@@ -156,6 +156,15 @@ void mal_http_conn_respond_framed(
     usize body_len,
     i64 declared_content_length);
 
+/* Queue a 1xx informational head ("HTTP/1.1 100 Continue" plus `headers`, each line
+ * "Name: Value\r\n") ahead of the final response. False once the final response has
+ * started, or for 101, which only an upgrade may send. An HTTP/1.0 request gets no
+ * interim answer (RFC 9110 §15.2), which still counts as success. A request that
+ * expects 100-continue and gets a final answer without one closes the connection
+ * after it, since its body may or may not follow. */
+bool mal_http_conn_write_interim(
+    MalHttpConn *conn, int status, const char *reason, const char *headers, usize headers_len);
+
 /* Receives the response head as it will be sent; the bytes live only for the call. */
 typedef void (*MalHttpResponseHeadSink)(void *data, const byte *head, usize length);
 

@@ -107,6 +107,18 @@ MalHttpCodecHead *mal_http_codec_take_head(MalHttpCodec *codec);
 byte *mal_http_codec_take_body(MalHttpCodec *codec, usize *length);
 void mal_http_codec_clear_event(MalHttpCodec *codec);
 
+typedef enum MalHttpExpectation {
+    MAL_HTTP_EXPECT_NONE = 0,
+    MAL_HTTP_EXPECT_CONTINUE,
+    MAL_HTTP_EXPECT_OTHER,
+} MalHttpExpectation;
+
+/* What a request head's Expect fields ask of the server. Only HTTP/1.1 carries
+ * expectations; an HTTP/1.0 client cannot receive the interim answer. The match is
+ * Node's: a "100-continue" token, in any case, anywhere in the combined field value,
+ * so any other value, an empty one included, is an expectation nobody can meet. */
+MalHttpExpectation mal_http_codec_head_expectation(const MalHttpCodecHead *head);
+
 const byte *mal_http_codec_head_method(const MalHttpCodecHead *head);
 const byte *mal_http_codec_head_target(const MalHttpCodecHead *head);
 const byte *mal_http_codec_head_status(const MalHttpCodecHead *head);

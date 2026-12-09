@@ -4066,7 +4066,13 @@ export const HOST_OBJECT_RESULTS: {
 			...outgoingMethods("HttpServerResponse"),
 			...exportsWithContracts(
 				[hostObject("HttpServerResponse", undefined, OBJECT | UNDEFINED), "writeHead"],
-				[returned(UNDEFINED), "_implicitHeader"],
+				[
+					returned(UNDEFINED),
+					"_implicitHeader",
+					"writeContinue",
+					"writeProcessing",
+					"writeEarlyHints",
+				],
 			),
 		]),
 		HttpClientRequest: new Map([

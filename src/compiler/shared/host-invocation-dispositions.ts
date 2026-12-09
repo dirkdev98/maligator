@@ -1076,6 +1076,13 @@ const memberGroups: ReadonlyArray<
 		"abort",
 	],
 	[
+		["HttpServerResponse"],
+		requestOptions,
+		"writeContinue",
+		"writeProcessing",
+		"writeEarlyHints",
+	],
+	[
 		["LegacyUrl", "URL"],
 		"Reads URL or input properties or coerces inputs for parsing and serialization.",
 		"parse",

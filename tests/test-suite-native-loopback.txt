@@ -18,6 +18,7 @@ tests/native/node-http-client-url.test.ts
 tests/native/node-http-client.test.ts
 tests/native/node-http-connection-alias.test.ts
 tests/native/node-http-credit-boundary.test.ts
+tests/native/node-http-expect.test.ts
 tests/native/node-http-half-close.test.ts
 tests/native/node-http-hostname.test.ts
 tests/native/node-http-inactivity-timeout.test.ts

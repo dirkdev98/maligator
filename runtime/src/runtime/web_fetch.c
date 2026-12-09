@@ -4315,8 +4315,15 @@ static void mal_fetch_stream_handler(
         mal_http_conn_respond(conn, 414, "URI Too Long", nullptr, 0, "URI too long", 12);
         return;
     }
-    // A declared length past the cap is refused before a single body byte is read;
-    // an undeclared (chunked) body is bounded while it accumulates instead.
+    // serve has no checkExpectation hook, so only 100-continue can be met.
+    MalHttpExpectation expectation = mal_http_codec_head_expectation(head);
+    if (expectation == MAL_HTTP_EXPECT_OTHER) {
+        mal_http_conn_respond(conn, 417, "Expectation Failed", nullptr, 0, "", 0);
+        return;
+    }
+    // A declared length past the cap is refused before a single body byte is read,
+    // and before a 100 Continue would invite it; an undeclared (chunked) body is
+    // bounded while it accumulates instead.
     MalFetchServer *server = data;
     if (head->content_length > 0 && (u64) head->content_length > (u64) server->max_request_body) {
         mal_http_conn_close_after_response(conn);
@@ -4339,6 +4346,12 @@ static void mal_fetch_stream_handler(
     mal_http_conn_on_request_stream(
         conn, mal_fetch_request_data, mal_fetch_request_end, req);
     mal_http_conn_on_response_complete(conn, mal_fetch_response_complete, req);
+    // The whole body is read before the handler runs, so the head alone decides.
+    if (expectation == MAL_HTTP_EXPECT_CONTINUE && (head->chunked || head->content_length > 0)
+        && !mal_http_conn_write_interim(conn, 100, "Continue", nullptr, 0)) {
+        mal_http_conn_abort(conn);
+        return;
+    }
     // Buffered semantics: consume the body as fast as the transport delivers it.
     // The per-turn read budget and the codec's body-event cap still apply; the total
     // is bounded by the server's maxRequestBodySize in mal_fetch_request_data.

@@ -70,6 +70,52 @@ function statusLine(response: string): string {
 	return response.split("\r\n", 1)[0] ?? "";
 }
 
+/**
+ * Send a request head and its body only once the server's first answer is a 100
+ * Continue, as a client that waits on `Expect: 100-continue` does. Resolves with
+ * that first head, everything after it, and whether the server closed.
+ */
+function expectingExchange(
+	base: string,
+	head: string,
+	body: string | Buffer,
+): Promise<{ first: string; rest: string; closed: boolean }> {
+	const url = new URL(base);
+	return new Promise((resolve) => {
+		const socket = connect(Number(url.port), url.hostname);
+		let received = "";
+		let first: string | undefined;
+		let closed = false;
+		let quiet: NodeJS.Timeout | undefined;
+		const settle = () => {
+			clearTimeout(quiet);
+			clearTimeout(deadline);
+			socket.destroy();
+			resolve({
+				first: first ?? "",
+				rest: first === undefined ? received : received.slice(first.length),
+				closed,
+			});
+		};
+		const deadline = setTimeout(settle, 3000);
+		socket.on("connect", () => socket.write(head));
+		socket.on("data", (chunk: Buffer) => {
+			received += chunk.toString("latin1");
+			if (first === undefined && received.includes("\r\n\r\n")) {
+				first = received.slice(0, received.indexOf("\r\n\r\n") + 4);
+				if (first.startsWith("HTTP/1.1 100 ")) socket.write(body);
+			}
+			clearTimeout(quiet);
+			quiet = setTimeout(settle, 300);
+		});
+		socket.on("close", () => {
+			closed = true;
+			settle();
+		});
+		socket.on("error", () => undefined);
+	});
+}
+
 // Defensive regressions for the maligator:http transport. Each case asserts that a
 // hostile or awkward message is *refused* or handled safely, and that the server
 // keeps serving afterwards — never that some smuggled request becomes reachable.
@@ -560,6 +606,82 @@ describe("maligator:http serve hardening", () => {
 
 			const atCap = await fetch(`${base}/len`, { method: "PUT", body: "c".repeat(1024) });
 			expect(await atCap.text()).toBe("len=1024");
+		});
+	});
+
+	it("defaults maxRequestBodySize to 128 MiB and lifts it for Infinity", async () => {
+		await withServer(bodyLimitsBin, {}, async (base) => {
+			const ports = (await (await fetch(`${base}/ports`)).json()) as Record<
+				string,
+				number
+			>;
+			const at = (name: string) => `http://127.0.0.1:${ports[name]}`;
+			const upload = (length: number) =>
+				`PUT /len HTTP/1.1\r\nHost: x\r\nContent-Length: ${length}\r\nExpect: 100-continue\r\n\r\n`;
+
+			// A declared length the cap admits is invited; the body is never sent.
+			const atDefault = await expectingExchange(at("defaults"), upload(134217728), "");
+			expect(statusLine(atDefault.first)).toBe("HTTP/1.1 100 Continue");
+			const pastDefault = await rawExchange(
+				at("defaults"),
+				"PUT /len HTTP/1.1\r\nHost: x\r\nContent-Length: 134217729\r\n\r\n",
+			);
+			expect(statusLine(pastDefault)).toContain("413");
+			const unlimited = await expectingExchange(at("unlimited"), upload(2 ** 40), "");
+			expect(statusLine(unlimited.first)).toBe("HTTP/1.1 100 Continue");
+
+			const body = new Uint8Array(17_000_000).fill(0x64);
+			const raised = await fetch(`${at("raised")}/len`, { method: "PUT", body });
+			expect(await raised.text()).toBe("len=17000000");
+		});
+	});
+
+	it("invites an expecting upload with 100 Continue", async () => {
+		await withServer(bodyLimitsBin, {}, async (base) => {
+			const invited = await expectingExchange(
+				base,
+				"PUT /len HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\nExpect: 100-continue\r\n\r\n",
+				"0123456789",
+			);
+			expect(invited.first).toBe("HTTP/1.1 100 Continue\r\n\r\n");
+			expect(statusLine(invited.rest)).toBe("HTTP/1.1 200 OK");
+			expect(invited.rest).toContain("len=10");
+			expect(invited.closed).toBe(false);
+
+			// HTTP/1.0 has no interim responses: the client sends its body unasked.
+			const legacy = await rawExchange(
+				base,
+				"PUT /len HTTP/1.0\r\nHost: x\r\nContent-Length: 10\r\nExpect: 100-continue\r\n\r\n0123456789",
+			);
+			expect(statusLine(legacy)).toBe("HTTP/1.1 200 OK");
+			expect(legacy).not.toContain("100 Continue");
+			expect(legacy).toContain("len=10");
+		});
+	});
+
+	it("refuses an expecting upload past the cap without inviting it", async () => {
+		await withServer(bodyLimitsBin, {}, async (base) => {
+			const refused = await expectingExchange(
+				base,
+				"PUT /len HTTP/1.1\r\nHost: x\r\nContent-Length: 1025\r\nExpect: 100-continue\r\n\r\n",
+				"never sent",
+			);
+			expect(statusLine(refused.first)).toContain("413");
+			expect(refused.rest).not.toContain("HTTP/1.1");
+			expect(refused.closed).toBe(true);
+		});
+	});
+
+	it("answers an expectation it cannot meet with 417", async () => {
+		await withServer(bodyLimitsBin, {}, async (base) => {
+			const response = await rawExchange(
+				base,
+				"PUT /len HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\nExpect: fictional-extension\r\n\r\nGET /len HTTP/1.1\r\nHost: x\r\n\r\n",
+			);
+			const responses = response.split("HTTP/1.1 ").filter((part) => part.length > 0);
+			expect(statusLine(response)).toBe("HTTP/1.1 417 Expectation Failed");
+			expect(responses.length).toBe(2);
+			expect(responses[1]).toContain("len=0");
 		});
 	});
 });

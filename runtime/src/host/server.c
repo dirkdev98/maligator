@@ -131,6 +131,10 @@ typedef struct MalHttpConn {
     bool request_discard;
     bool request_released;
     bool response_finished;
+    /* The request may receive 1xx answers: it is HTTP/1.1 or later. */
+    bool request_interim_allowed;
+    /* The request carries Expect: 100-continue and no 100 has been queued for it. */
+    bool continue_pending;
     MalHttpRequestDataCallback request_data_callback;
     MalHttpRequestEndCallback request_end_callback;
     void *request_data;
@@ -485,6 +489,9 @@ static bool conn_response_start(
         || (body != nullptr && (chunked || expected_body_length != (i64) body_len))) {
         return false;
     }
+    // A client still waiting for 100 Continue may or may not send its body after a
+    // final answer, so the bytes after it cannot be framed: Node closes too.
+    if (c->continue_pending && !c->request_message_complete) c->keep_alive = false;
     bool keep_alive = c->keep_alive && !c->server->closing;
     byte status_prefix[] = "HTTP/1.1 000 ";
     status_prefix[9] = (byte) ('0' + status / 100);
@@ -703,6 +710,47 @@ void mal_http_conn_respond(
         c, status, reason, headers, headers_len, body, body_len, (i64) body_len);
 }
 
+bool mal_http_conn_write_interim(
+    MalHttpConn *c, int status, const char *reason, const char *headers, usize headers_len) {
+    if (c == nullptr || reason == nullptr || status < 100 || status > 199 || status == 101
+        || c->response_started || c->response_ended || c->response_finished) {
+        return false;
+    }
+    if (!c->request_interim_allowed) return true;
+    usize reason_length = strlen(reason);
+    usize total = 13;
+    if (!conn_size_add(&total, reason_length) || !conn_size_add(&total, 2)
+        || !conn_size_add(&total, headers_len) || !conn_size_add(&total, 2)
+        || total > SIZE_MAX - sizeof(MalHttpWireWrite)) {
+        return false;
+    }
+    MalHttpWireWrite *write = calloc(1, sizeof(*write) + total);
+    if (write == nullptr) return false;
+    write->bytes = (byte *) (write + 1);
+    write->bytes_inline = true;
+    write->length = total;
+    byte *cursor = write->bytes;
+    memcpy(cursor, "HTTP/1.1 ", 9);
+    cursor[9] = (byte) ('0' + status / 100);
+    cursor[10] = (byte) ('0' + status / 10 % 10);
+    cursor[11] = (byte) ('0' + status % 10);
+    cursor[12] = ' ';
+    cursor += 13;
+    memcpy(cursor, reason, reason_length);
+    cursor += reason_length;
+    memcpy(cursor, "\r\n", 2);
+    cursor += 2;
+    if (headers_len > 0) memcpy(cursor, headers, headers_len);
+    cursor += headers_len;
+    memcpy(cursor, "\r\n", 2);
+    if (!conn_queue_write(c, write)) {
+        conn_wire_write_free(write);
+        return false;
+    }
+    if (status == 100) c->continue_pending = false;
+    return true;
+}
+
 void mal_http_conn_close_after_response(MalHttpConn *c) {
     c->keep_alive = false;
 }
@@ -837,6 +885,7 @@ static void conn_stream_error(MalHttpConn *c) {
 }
 
 static void conn_stream_reset_request(MalHttpConn *c) {
+    c->continue_pending = false;
     c->peer_end = nullptr;
     c->peer_end_data = nullptr;
     c->request_read_credit = 0;
@@ -866,6 +915,9 @@ static bool conn_stream_handle_event(MalHttpConn *c) {
             return false;
         }
         c->keep_alive = head->keep_alive && !c->read_ended;
+        c->request_interim_allowed = head->major_version > 1 || head->minor_version >= 1;
+        c->continue_pending = c->request_interim_allowed && (head->chunked || head->content_length > 0)
+            && mal_http_codec_head_expectation(head) == MAL_HTTP_EXPECT_CONTINUE;
         c->awaiting_response = true;
         c->request_stream_open = true;
         c->request_message_complete = false;
@@ -1311,6 +1363,11 @@ static void conn_write_cb(void *data) {
             // races a client that submits the remainder from its response
             // callback.
             if (!c->request_message_complete) {
+                // A client that was never told to continue has no body to send.
+                if (c->continue_pending) {
+                    conn_close(c);
+                    return;
+                }
                 conn_process_stream(c);
                 return;
             }

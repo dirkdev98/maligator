@@ -498,6 +498,53 @@ const byte *mal_http_codec_head_target(const MalHttpCodecHead *head) {
     return head == nullptr ? nullptr : head->arena + head->target_offset;
 }
 
+static bool codec_ascii_word(byte c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+        || c == '_';
+}
+
+/* Node's /(?:^|\W)100-continue(?:$|\W)/i over one field value. Joining duplicate
+ * fields with ", " adds only non-word bytes, so per-field matching is equivalent. */
+static bool codec_value_has_continue(const byte *value, usize length) {
+    static const char token[] = "100-continue";
+    usize token_length = sizeof(token) - 1;
+    for (usize start = 0; start + token_length <= length; start++) {
+        if (start > 0 && codec_ascii_word(value[start - 1])) continue;
+        usize end = start + token_length;
+        if (end < length && codec_ascii_word(value[end])) continue;
+        usize i = 0;
+        while (i < token_length) {
+            byte c = value[start + i];
+            if (c >= 'A' && c <= 'Z') c = (byte) (c + ('a' - 'A'));
+            if (c != (byte) token[i]) break;
+            i++;
+        }
+        if (i == token_length) return true;
+    }
+    return false;
+}
+
+MalHttpExpectation mal_http_codec_head_expectation(const MalHttpCodecHead *head) {
+    if (head == nullptr || head->major_version != 1 || head->minor_version != 1) {
+        return MAL_HTTP_EXPECT_NONE;
+    }
+    MalHttpExpectation expectation = MAL_HTTP_EXPECT_NONE;
+    for (usize i = 0; i < head->field_count; i++) {
+        const MalHttpCodecField *field = &head->fields[i];
+        if (field->name_length != 6) continue;
+        const byte *name = mal_http_codec_field_name(head, field);
+        static const char expect[] = "expect";
+        usize k = 0;
+        while (k < 6 && (name[k] | 0x20) == (byte) expect[k]) k++;
+        if (k != 6) continue;
+        if (codec_value_has_continue(mal_http_codec_field_value(head, field), field->value_length)) {
+            return MAL_HTTP_EXPECT_CONTINUE;
+        }
+        expectation = MAL_HTTP_EXPECT_OTHER;
+    }
+    return expectation;
+}
+
 const byte *mal_http_codec_head_status(const MalHttpCodecHead *head) {
     return head == nullptr ? nullptr : head->arena + head->status_offset;
 }

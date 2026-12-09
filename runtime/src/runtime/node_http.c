@@ -302,6 +302,8 @@ typedef struct MalNodeHttpRequestState {
     bool response_indexed;
     bool request_indexed;
     MalNodeHttpRequestReadyKind ready_kind;
+    /* A MalHttpExpectation, which decides the event the request dispatches as. */
+    u8 expectation;
     struct MalNodeHttpRequestState *response_index_next;
     struct MalNodeHttpRequestState *request_index_next;
     struct MalNodeHttpRequestState *ready_next;
@@ -964,6 +966,7 @@ static void http_queue_request(
     state->method_len = head->method_length;
     state->target_len = head->target_length;
     state->minor_version = head->minor_version;
+    state->expectation = (u8) mal_http_codec_head_expectation(head);
     state->header_count = header_count;
     char *cursor = (char *) &state->headers[header_count];
     state->method = http_request_snapshot_copy(
@@ -5149,6 +5152,189 @@ static MalValue http_response_implicit_header(
  * this.writeHead(this.statusCode); middleware such as on-headers wraps writeHead to
  * adjust headers first. Untouched methods commit directly, and a wrapper that
  * returns without committing still gets the head that the write needs. */
+static MalValue http_response_interim_written(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) receiver; (void) args; (void) argc; (void) nt;
+    MalValue callback =
+        mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0);
+    MalValue error = mal_value_new_null();
+    (void) mal_vm_call_value(vm, callback, mal_value_new_undefined(), &error, 1);
+    return mal_value_new_undefined();
+}
+
+/* Node's writeContinue and writeProcessing. The callback runs on a later tick, as
+ * Node's socket write callback does, with a null error. Once the final head is on
+ * its way nothing is written: a 1xx after it would desynchronize the peer. */
+static MalValue http_response_write_interim(
+    MalVm *vm, MalValue receiver, int status, const char *reason, MalValue callback) {
+    MalNodeHttpRequestState *state = http_response_state(receiver);
+    bool queued = state != nullptr && state->conn != nullptr && !state->head_committed
+        && mal_http_conn_write_interim(state->conn, status, reason, nullptr, 0);
+    if (queued && mal_value_is_callable(callback)) {
+        MalValue slots[] = {callback};
+        http_enqueue_destroy_task(vm, "interimWritten", http_response_interim_written, slots, 1);
+    }
+    return mal_value_new_undefined();
+}
+
+static MalValue http_response_write_continue(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) nt; (void) callee;
+    return http_response_write_interim(
+        vm, receiver, 100, "Continue", argc > 0 ? args[0] : mal_value_new_undefined());
+}
+
+static MalValue http_response_write_processing(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) nt; (void) callee;
+    return http_response_write_interim(
+        vm, receiver, 102, "Processing", argc > 0 ? args[0] : mal_value_new_undefined());
+}
+
+static bool http_link_unit(c16 unit) {
+    return unit != ';' && unit != '"' && !mal_ecma_is_string_whitespace(unit);
+}
+
+/* Node's link format, /^(?:<[^>]*>)(?:\s*;\s*[^;"\s]+(?:=(")?[^;"\s]*\1)?)*$/. A
+ * parameter token may hold '=', so a quoted value only follows a token ending in it. */
+static bool http_link_value_valid(const MalString *string) {
+    usize length = mal_string_length(string);
+    const c16 *units = mal_string_code_units(string);
+    if (length == 0 || units[0] != '<') return false;
+    usize i = 1;
+    while (i < length && units[i] != '>') i++;
+    if (i++ == length) return false;
+    while (i < length) {
+        while (i < length && mal_ecma_is_string_whitespace(units[i])) i++;
+        if (i == length || units[i++] != ';') return false;
+        while (i < length && mal_ecma_is_string_whitespace(units[i])) i++;
+        usize start = i;
+        while (i < length && http_link_unit(units[i])) i++;
+        if (i == start) return false;
+        if (i < length && units[i] == '"') {
+            if (i - start < 2 || units[i - 1] != '=') return false;
+            i++;
+            while (i < length && http_link_unit(units[i])) i++;
+            if (i == length || units[i++] != '"') return false;
+        }
+    }
+    return true;
+}
+
+static bool http_early_hint_append(MalVm *vm, MalNodeHttpHeaderBlock *block, MalValue value) {
+    static const char reason[] =
+        "The argument 'hints' must be an array or string of format \"</styles.css>; rel=preload; as=style\".";
+    MalString *string;
+    if (mal_value_is_undefined(value) || !mal_vm_to_string(vm, value, &string)) {
+        if (vm->completion.kind != MAL_COMPLETION_THROW) http_throw_invalid_arg_value(vm, reason, value);
+        return false;
+    }
+    if (!http_link_value_valid(string)) {
+        http_throw_invalid_arg_value(vm, reason, value);
+        return false;
+    }
+    usize length = mal_string_length(string);
+    if (!http_block_reserve(block, length)) {
+        mal_vm_throw_allocation_error(vm);
+        return false;
+    }
+    // The format admits any byte inside <...>, so the value check still guards the head.
+    if (!http_header_value_scan(string, (byte *) http_block_bytes(block) + block->length)) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+                           "Invalid character in HTTP header value");
+        return false;
+    }
+    block->length += length;
+    return true;
+}
+
+/* Node's writeEarlyHints: a 103 carrying `hints.link` and the other hints as fields.
+ * Node writes the other names and values unchecked; here they pass the same checks as
+ * any header, so a hint cannot split the head. */
+static MalValue http_response_write_early_hints(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) nt; (void) callee;
+    MalValue hints = argc > 0 ? args[0] : mal_value_new_undefined();
+    if (!mal_value_is_object(hints) || mal_value_is_callable(hints) || mal_value_is_array_object(hints)) {
+        mal_node_throw_invalid_arg_type(vm, "hints", "of type object", hints);
+        return mal_value_new_undefined();
+    }
+    MalValue roots[] = {hints, argc > 1 ? args[1] : mal_value_new_undefined(),
+        mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    MalNodeHttpHeaderBlock block = {0};
+    bool ok = mal_vm_get_property(
+        vm, roots[0], mal_intrinsic_static_string_key(vm, (const byte *) "link"), &roots[2]);
+    bool linked = false;
+    if (ok && !mal_value_is_nil(roots[2])) {
+        ok = http_block_append(&block, "Link: ", 6);
+        if (!ok) mal_vm_throw_allocation_error(vm);
+        if (ok && mal_value_is_array_object(roots[2])) {
+            u32 count = mal_array_object_length(mal_value_to_array_object(roots[2]));
+            for (u32 i = 0; ok && i < count; i++) {
+                ok = (i == 0 || http_block_append(&block, ", ", 2))
+                    && mal_vm_get_property(vm, roots[2], mal_key_index(i), &roots[3])
+                    && http_early_hint_append(vm, &block, roots[3]);
+            }
+            linked = count > 0;
+        } else if (ok && mal_value_is_string(roots[2])) {
+            ok = http_early_hint_append(vm, &block, roots[2]);
+            linked = mal_string_length(mal_value_to_string(roots[2])) > 0;
+        } else if (ok) {
+            http_throw_invalid_arg_value(vm,
+                "The argument 'hints' must be an array or string of format \"</styles.css>; rel=preload; as=style\".",
+                roots[2]);
+            ok = false;
+        }
+        if (ok && !http_block_append(&block, "\r\n", 2)) {
+            mal_vm_throw_allocation_error(vm);
+            ok = false;
+        }
+    }
+    if (ok && linked) ok = mal_vm_own_property_keys(vm, roots[0], &roots[4]);
+    MalArrayObject *keys = ok && linked ? mal_value_to_array_object(roots[4]) : nullptr;
+    for (u32 i = 0; keys != nullptr && ok && i < mal_array_object_length(keys); i++) {
+        (void) mal_array_object_dense_get(keys, i, &roots[2]);
+        if (!mal_value_is_string(roots[2])
+            || mal_string_equals_ascii(mal_value_to_string(roots[2]), "link")) {
+            continue;
+        }
+        MalKey key;
+        bool present;
+        MalPropertyDesc desc;
+        ok = mal_vm_value_to_property_key(vm, roots[2], &key)
+            && mal_vm_get_own_property(vm, roots[0], key, &present, &desc);
+        if (!ok || !present || !(desc.flags & MAL_PROPERTY_ENUMERABLE)) continue;
+        MalNodeHttpResponseNameView view;
+        ok = http_header_name_view(vm, roots[2], &view)
+            && mal_vm_get_property(vm, roots[0], key, &roots[3]);
+        if (!ok) break;
+        char inline_name[64];
+        char *name = view.length < sizeof inline_name ? inline_name : malloc(view.length + 1);
+        if (name == nullptr) {
+            mal_vm_throw_allocation_error(vm);
+            ok = false;
+            break;
+        }
+        http_response_name_copy(name, &view, false);
+        ok = http_serialize_header_line(vm, &block, name, view.length, roots[3], false);
+        if (name != inline_name) free(name);
+    }
+    if (ok && linked) {
+        MalNodeHttpRequestState *state = http_response_state(receiver);
+        bool queued = state != nullptr && state->conn != nullptr && !state->head_committed
+            && mal_http_conn_write_interim(
+                state->conn, 103, "Early Hints", http_block_bytes(&block), block.length);
+        if (queued && mal_value_is_callable(roots[1])) {
+            http_enqueue_destroy_task(vm, "interimWritten", http_response_interim_written, &roots[1], 1);
+        }
+    }
+    free(block.overflow);
+    mal_gc_unroot(&root);
+    return mal_value_new_undefined();
+}
+
 static bool http_response_start_implicit(
     MalVm *vm, MalNodeHttpRequestState *state, MalValue receiver,
     i64 automatic_length, bool streaming) {
@@ -5923,16 +6109,31 @@ static void http_request_dispatch(MalVm *vm, MalNodeHttpRequestState *state) {
         http_define_own(vm, roots[1], "connection", roots[4]);
     }
 
-    MalValue emit_args[] = {
-        mal_value_from_string(
-            mal_intrinsic_static_ascii(vm, (const byte *) "request")),
-        roots[0], roots[1],
-    };
-    if (!http_call_method(vm, state->server_receiver, "emit", emit_args, 3)) {
-        mal_gc_unroot(&root);
-        goto fail;
+    // Node's parserOnIncoming: an expectation picks the event, or is answered here.
+    const char *event = "request";
+    if (state->expectation == MAL_HTTP_EXPECT_CONTINUE) {
+        if (mal_node_events_listener_count(vm, state->server_receiver, "checkContinue") > 0)
+            event = "checkContinue";
+        else if (state->conn != nullptr)
+            (void) mal_http_conn_write_interim(state->conn, 100, "Continue", nullptr, 0);
+    } else if (state->expectation == MAL_HTTP_EXPECT_OTHER) {
+        event = mal_node_events_listener_count(vm, state->server_receiver, "checkExpectation") > 0
+            ? "checkExpectation" : nullptr;
+    }
+    bool dispatched;
+    if (event == nullptr) {
+        MalValue status = mal_value_from_i32(417);
+        dispatched = http_call_method(vm, roots[1], "writeHead", &status, 1)
+            && http_call_method(vm, roots[1], "end", nullptr, 0);
+    } else {
+        MalValue emit_args[] = {
+            mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) event)),
+            roots[0], roots[1],
+        };
+        dispatched = http_call_method(vm, state->server_receiver, "emit", emit_args, 3);
     }
     mal_gc_unroot(&root);
+    if (!dispatched) goto fail;
     mal_gc_unroot(&request_values_root);
 #if MAL_REALMS
     mal_realm_switch(vm, saved_realm);
@@ -9024,6 +9225,15 @@ static void http_install(
     mal_intrinsic_define_method_n(
         vm, mal_value_to_object(roots[HTTP_RESPONSE_PROTOTYPE]), (const byte *) "_implicitHeader", 0,
         http_response_implicit_header);
+    mal_intrinsic_define_method_n(
+        vm, mal_value_to_object(roots[HTTP_RESPONSE_PROTOTYPE]), (const byte *) "writeContinue", 1,
+        http_response_write_continue);
+    mal_intrinsic_define_method_n(
+        vm, mal_value_to_object(roots[HTTP_RESPONSE_PROTOTYPE]), (const byte *) "writeProcessing", 1,
+        http_response_write_processing);
+    mal_intrinsic_define_method_n(
+        vm, mal_value_to_object(roots[HTTP_RESPONSE_PROTOTYPE]), (const byte *) "writeEarlyHints", 2,
+        http_response_write_early_hints);
     roots[HTTP_INCOMING] = http_constructor(vm, "IncomingMessage", 1,
                                 http_incoming_message_constructor, roots[HTTP_INCOMING_PROTOTYPE]);
     roots[HTTP_RESPONSE] = http_constructor(vm, "ServerResponse", 2,
