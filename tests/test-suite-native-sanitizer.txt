@@ -176,6 +176,7 @@ tests/native/node-http-raw-socket.test.ts
 tests/native/node-http-supplied-socket.test.ts
 tests/native/node-http-limits.test.ts
 tests/native/node-http-request.test.ts
+tests/native/node-http-expect.test.ts
 tests/native/node-string-decoder.test.ts
 tests/native/numeric-abstract-ops.test.ts
 tests/native/private-batch.test.ts
