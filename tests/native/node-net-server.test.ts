@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
 	buildNativeBinary,
 	HOST_MAIN,
@@ -50,4 +51,16 @@ describe("node:net servers", () => {
 	it("matches Node under MAL_GC_STRESS + MAL_GC_VERIFY", () => {
 		expect(runToStdout(compiled, { env: STRESS_ENV, timeoutMs: 60000 })).toBe(expected);
 	});
+});
+
+it("links a production plain TCP server, which leaves out the TLS runtime", () => {
+	const binary = buildNativeBinary({
+		fixture: "tests/local/node-net-plain-tcp.mjs",
+		name: "node-net-plain-tcp",
+		mainFile: HOST_MAIN,
+		outDir,
+		config: resolveBuildConfig({}),
+		production: true,
+	});
+	expect(runToStdout(binary, { timeoutMs: 30000 })).toBe("pong\n");
 });

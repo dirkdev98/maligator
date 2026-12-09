@@ -147,6 +147,7 @@ typedef struct MalNodeNetTls {
     bool (*accept)(MalVm *, MalValue, MalNodeNetSocketState *, MalTlsServerConfig *);
     void (*hello)(MalVm *, MalNodeNetSocketState *, MalTcpProgress *);
     void (*describe)(MalVm *, MalNodeNetSocketState *);
+    void (*sessions)(MalVm *, MalNodeNetSocketState *, bool emit);
     typeof(mal_tcp_activate_tls) *activate;
     typeof(mal_tcp_tls_feed_owned) *feed_owned;
 } MalNodeNetTls;
@@ -2104,7 +2105,8 @@ static void net_dispatch_progress_in_context(
         if (listeners.kind == MAL_COMPLETION_THROW) return;
         bool listening = mal_ops_to_number(listeners.value) > 0;
         net_emit(vm, state->receiver, "secure", nullptr, 0);
-        if (!state->destroyed && vm->completion.kind != MAL_COMPLETION_THROW) net_tls_emit_sessions(vm, state, listening);
+        if (!state->destroyed && vm->completion.kind != MAL_COMPLETION_THROW)
+            mal_host(vm)->node_net_tls->sessions(vm, state, listening);
         return;
     }
     if (progress->kind == MAL_TCP_CONNECTED) {
@@ -2143,7 +2145,7 @@ static void net_dispatch_progress_in_context(
     if (progress->kind == MAL_TCP_DATA) {
         if (progress->decrypted && !state->secure) return;
         if (progress->decrypted) {
-            net_tls_emit_sessions(vm, state, true);
+            mal_host(vm)->node_net_tls->sessions(vm, state, true);
             if (state->destroyed || vm->completion.kind == MAL_COMPLETION_THROW) return;
         }
         if (mal_value_is_object(state->tls_parent) && !progress->decrypted) {
@@ -2765,6 +2767,7 @@ void mal_node_net_install_tls(MalVm *vm) {
         .accept = net_accept_tls,
         .hello = net_sni_hello,
         .describe = net_tls_describe,
+        .sessions = net_tls_emit_sessions,
         .activate = mal_tcp_activate_tls,
         .feed_owned = mal_tcp_tls_feed_owned,
     };
