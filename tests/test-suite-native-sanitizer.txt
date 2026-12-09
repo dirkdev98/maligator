@@ -219,6 +219,7 @@ tests/native/node-tls.test.ts
 tests/native/node-zlib.test.ts
 tests/native/node-zlib-compress.test.ts
 tests/native/node-zlib-process-chunk.test.ts
+tests/native/node-zlib-zstd.test.ts
 tests/native/websocket-transfer.test.ts
 tests/native/postgres-auth.test.ts
 tests/native/postgres-load.test.ts

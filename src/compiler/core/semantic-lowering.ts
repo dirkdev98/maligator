@@ -67,6 +67,7 @@ import {
 	UNICODE_NORMALIZATION_INSTALLER,
 	unsupportedHostApi,
 	ZLIB_DECODERS_INSTALLER,
+	ZLIB_WITHOUT_ZSTD_INSTALLER,
 } from "../frontend/host-modules.ts";
 import { isImportMeta, isImportMetaResolveCall } from "../frontend/import-meta.ts";
 import { linkModules } from "../frontend/linker.ts";
@@ -1481,6 +1482,16 @@ const ZLIB_DECODER_EXPORTS = new Set([
 	"constants",
 	"crc32",
 ]);
+const ZLIB_ZSTD_EXPORTS = new Set([
+	"ZstdCompress",
+	"ZstdDecompress",
+	"createZstdCompress",
+	"createZstdDecompress",
+	"zstdCompress",
+	"zstdCompressSync",
+	"zstdDecompress",
+	"zstdDecompressSync",
+]);
 const CRYPTO_DIGEST_EXPORTS = new Set([
 	"createHash",
 	"createHmac",
@@ -1559,6 +1570,14 @@ function selectHostExportInstallers(
 			exports.every((name) => ZLIB_DECODER_EXPORTS.has(name))
 		)
 			installers.set(hostInstallerSymbol(id), ZLIB_DECODERS_INSTALLER);
+		else if (
+			id === "node:zlib" &&
+			exports.every(
+				(name) =>
+					HOST_MODULES.get(id)!.named.includes(name) && !ZLIB_ZSTD_EXPORTS.has(name),
+			)
+		)
+			installers.set(hostInstallerSymbol(id), ZLIB_WITHOUT_ZSTD_INSTALLER);
 		else if (
 			id === "node:crypto" &&
 			exports.every((name) => CRYPTO_DIGEST_EXPORTS.has(name))

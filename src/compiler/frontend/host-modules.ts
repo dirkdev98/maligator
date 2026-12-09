@@ -108,6 +108,8 @@ export const HTTP_WITHOUT_WEBSOCKET_INSTALLER =
 	"mal_host_install_node_http_without_websocket";
 export const HTTP_SERVER_INSTALLER = "mal_host_install_node_http_server";
 export const ZLIB_DECODERS_INSTALLER = "mal_host_install_node_zlib_decoders";
+/** node:zlib without Zstandard, which is the only codec that links a C library. */
+export const ZLIB_WITHOUT_ZSTD_INSTALLER = "mal_host_install_node_zlib_without_zstd";
 export const CRYPTO_DIGESTS_INSTALLER = "mal_host_install_node_crypto_digests";
 
 /** Free messaging globals that node:worker_threads defines. */
@@ -370,6 +372,7 @@ export const FETCH_MEMBER_PROVIDERS: ReadonlySet<string> = new Set([
 	HTTP_SERVER_INSTALLER,
 	NODE_FS_READ_STREAM_INSTALLER,
 	NODE_BUILTIN_LOADER_INSTALLER,
+	ZLIB_WITHOUT_ZSTD_INSTALLER,
 	...[
 		"node:buffer",
 		"node:child_process",
@@ -1569,6 +1572,8 @@ const ZLIB: HostModuleSpec = {
 		"Inflate",
 		"InflateRaw",
 		"Unzip",
+		"ZstdCompress",
+		"ZstdDecompress",
 		"brotliCompress",
 		"brotliCompressSync",
 		"brotliDecompress",
@@ -1585,6 +1590,8 @@ const ZLIB: HostModuleSpec = {
 		"createInflate",
 		"createInflateRaw",
 		"createUnzip",
+		"createZstdCompress",
+		"createZstdDecompress",
 		"deflate",
 		"deflateRaw",
 		"deflateRawSync",
@@ -1599,6 +1606,10 @@ const ZLIB: HostModuleSpec = {
 		"inflateSync",
 		"unzip",
 		"unzipSync",
+		"zstdCompress",
+		"zstdCompressSync",
+		"zstdDecompress",
+		"zstdDecompressSync",
 	],
 	hasDefault: true,
 	installer: hostInstallerSymbol("node:zlib"),

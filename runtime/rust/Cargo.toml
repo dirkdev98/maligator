@@ -73,6 +73,13 @@ zlib-rs = { version = "0.6.8", default-features = false, features = [
 brotli-decompressor = { version = "6.3.1", default-features = false, optional = true }
 # Pure-Rust Brotli encoder (no C library); it shares brotli-decompressor above.
 brotli = { version = "9.1.1", default-features = false, optional = true }
+# Zstandard through the reference C library, built by cc: node:zlib accepts every
+# libzstd level and parameter and reports libzstd's own errors, which ruzstd's
+# encoder cannot match. Multithreaded like Node's, so ZSTD_c_nbWorkers works;
+# without the pre-1.0 legacy formats and the dictionary builder.
+zstd-sys = { version = "2.2.0", default-features = false, features = [
+	"zstdmt",
+], optional = true }
 # 0.23.46 or later: RUSTSEC-2026-0285.
 rustls = { version = "0.23.46", default-features = false, features = [
 	"ring",
@@ -193,8 +200,8 @@ regexp = ["dep:regress"]
 # compiled_data provider embeds deterministic IANA time-zone data.
 temporal = ["std", "dep:temporal_capi", "temporal_capi/compiled_data"]
 
-# node:zlib flat codec primitives (deflate, gzip and Brotli, both directions).
-zlib = ["dep:zlib-rs", "dep:brotli-decompressor", "dep:brotli"]
+# node:zlib flat codec primitives (deflate, gzip, Brotli and Zstandard, both directions).
+zlib = ["dep:zlib-rs", "dep:brotli-decompressor", "dep:brotli", "dep:zstd-sys"]
 tls = ["std", "dep:rustls", "dep:ring", "dep:aes", "dep:des", "dep:cbc"]
 node-argon2 = ["std", "dep:rust-argon2"]
 node-crypto = [

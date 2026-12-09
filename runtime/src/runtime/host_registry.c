@@ -163,6 +163,7 @@ MalHostInstaller mal_host_resolve_installer(const char *name, usize length) {
     MATCH_INSTALLER(mal_host_install_node_vm);
     MATCH_INSTALLER(mal_host_install_node_worker_threads);
     MATCH_INSTALLER(mal_host_install_node_zlib);
+    MATCH_INSTALLER(mal_host_install_node_zlib_without_zstd);
     MATCH_INSTALLER(mal_host_install_node_zlib_decoders);
     return mal_ffi_resolve_installer(name, length);
 }

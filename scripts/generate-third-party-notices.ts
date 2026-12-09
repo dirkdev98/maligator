@@ -76,6 +76,7 @@ const NODE_DERIVED: Array<Derivation> = [
 	{ file: "runtime/src/runtime/node_util.c", upstream: "lib/util.js" },
 	{ file: "runtime/src/runtime/node_util_mime.c", upstream: "lib/internal/mime.js" },
 	{ file: "runtime/rust/src/x509.rs", upstream: "src/crypto/crypto_common.cc" },
+	{ file: "runtime/rust/src/zlib/zstd.rs", upstream: "src/node_zlib.cc" },
 ];
 
 const LIBUV_DERIVED: Array<Derivation> = [

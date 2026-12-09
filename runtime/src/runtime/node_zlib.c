@@ -34,10 +34,15 @@
 #define ZLIB_STATUS_NO_MEMORY (-101)
 #define ZLIB_MAX_LENGTH 9007199254740991.0
 #define ZLIB_BROTLI_PARAMS 7
+#define ZLIB_ZSTD_PARAMS 32
+#define ZLIB_ZSTD_MAX_COMPRESS_PARAM 402
+#define ZLIB_ZSTD_MAX_DECOMPRESS_PARAM 100
+#define ZLIB_ZSTD_UNSET UINT32_MAX
 
 enum {
     ZLIB_FLUSH_NONE = 0, ZLIB_FLUSH_SYNC = 2, ZLIB_FLUSH_FULL = 3, ZLIB_FLUSH_FINISH = 4,
     ZLIB_BROTLI_FLUSH = 1, ZLIB_BROTLI_FINISH = 2,
+    ZLIB_ZSTD_FLUSH = 1, ZLIB_ZSTD_END = 2,
 };
 
 typedef struct ZlibKind {
@@ -68,7 +73,65 @@ static const ZlibKind zlib_kinds[] = {
         MAL_ZLIB_FORMAT_BROTLI, true},
     {"BrotliDecompress", "createBrotliDecompress", "brotliDecompressSync", "brotliDecompress",
         MAL_ZLIB_FORMAT_BROTLI, false},
+    {"ZstdCompress", "createZstdCompress", "zstdCompressSync", "zstdCompress",
+        MAL_ZLIB_FORMAT_ZSTD, true},
+    {"ZstdDecompress", "createZstdDecompress", "zstdDecompressSync", "zstdDecompress",
+        MAL_ZLIB_FORMAT_ZSTD, false},
 };
+
+/* Node's FLUSH_BOUND upper limits and its per-family flush defaults. */
+static i32 zlib_max_flush(u32 format) {
+    return format == MAL_ZLIB_FORMAT_BROTLI ? 3 : format == MAL_ZLIB_FORMAT_ZSTD ? 2 : 5;
+}
+
+static i32 zlib_finish_flush(u32 format) {
+    return format == MAL_ZLIB_FORMAT_BROTLI ? ZLIB_BROTLI_FINISH
+        : format == MAL_ZLIB_FORMAT_ZSTD ? ZLIB_ZSTD_END : ZLIB_FLUSH_FINISH;
+}
+
+static i32 zlib_full_flush(u32 format) {
+    return format == MAL_ZLIB_FORMAT_BROTLI ? ZLIB_BROTLI_FLUSH
+        : format == MAL_ZLIB_FORMAT_ZSTD ? ZLIB_ZSTD_FLUSH : ZLIB_FLUSH_FULL;
+}
+
+/* libzstd's ZSTD_ErrorCode values, which Node exposes as constants and as error codes. */
+static const struct {
+    const char *name;
+    u32 code;
+} zlib_zstd_errors[] = {
+    {"ZSTD_error_no_error", 0},
+    {"ZSTD_error_GENERIC", 1},
+    {"ZSTD_error_prefix_unknown", 10},
+    {"ZSTD_error_version_unsupported", 12},
+    {"ZSTD_error_frameParameter_unsupported", 14},
+    {"ZSTD_error_frameParameter_windowTooLarge", 16},
+    {"ZSTD_error_corruption_detected", 20},
+    {"ZSTD_error_checksum_wrong", 22},
+    {"ZSTD_error_literals_headerWrong", 24},
+    {"ZSTD_error_dictionary_corrupted", 30},
+    {"ZSTD_error_dictionary_wrong", 32},
+    {"ZSTD_error_dictionaryCreation_failed", 34},
+    {"ZSTD_error_parameter_unsupported", 40},
+    {"ZSTD_error_parameter_combination_unsupported", 41},
+    {"ZSTD_error_parameter_outOfBound", 42},
+    {"ZSTD_error_tableLog_tooLarge", 44},
+    {"ZSTD_error_maxSymbolValue_tooLarge", 46},
+    {"ZSTD_error_maxSymbolValue_tooSmall", 48},
+    {"ZSTD_error_stabilityCondition_notRespected", 50},
+    {"ZSTD_error_stage_wrong", 60},
+    {"ZSTD_error_init_missing", 62},
+    {"ZSTD_error_memory_allocation", 64},
+    {"ZSTD_error_workSpace_tooSmall", 66},
+    {"ZSTD_error_dstSize_tooSmall", 70},
+    {"ZSTD_error_srcSize_wrong", 72},
+    {"ZSTD_error_dstBuffer_null", 74},
+    {"ZSTD_error_noForwardProgress_destFull", 80},
+    {"ZSTD_error_noForwardProgress_inputEmpty", 82},
+};
+
+/* Set by the installers that expose zstd, so that only programs using zstd link
+ * libzstd's message table. Zstandard statuses come only from those codecs. */
+static const char *(*zlib_zstd_message)(u32 code);
 
 typedef struct ZlibOptions {
     i32 level;
@@ -80,7 +143,20 @@ typedef struct ZlibOptions {
     bool info;
     bool has_param[ZLIB_BROTLI_PARAMS];
     u32 param[ZLIB_BROTLI_PARAMS];
+    /* Zstandard: ascending (id, Uint32 value) pairs, the pledged size and an owned dictionary copy. */
+    u32 zstd_param[ZLIB_ZSTD_PARAMS][2];
+    usize zstd_param_count;
+    bool zstd_param_overflow;
+    u64 pledged_src_size;
+    byte *dictionary;
+    usize dictionary_length;
 } ZlibOptions;
+
+static void zlib_options_release(ZlibOptions *options) {
+    free(options->dictionary);
+    options->dictionary = nullptr;
+    options->dictionary_length = 0;
+}
 
 static MalKey zlib_key(MalVm *vm, const char *name) {
     return mal_intrinsic_string_key(vm, (const byte *) name);
@@ -203,13 +279,23 @@ static void zlib_throw_status(MalVm *vm, i32 status, usize max_output) {
         return;
     }
     if (status == ZLIB_STATUS_NO_MEMORY) { mal_vm_throw_allocation_error(vm); return; }
-    const char *message = status == MAL_ZLIB_STATUS_TRUNCATED ? "unexpected end of file"
-        : status == MAL_ZLIB_STATUS_DATA_ERROR ? "invalid compressed data" : "stream error";
-    const char *code = status == MAL_ZLIB_STATUS_TRUNCATED ? "Z_BUF_ERROR"
-        : status == MAL_ZLIB_STATUS_DATA_ERROR ? "Z_DATA_ERROR" : "Z_STREAM_ERROR";
     i32 errno_value = status == MAL_ZLIB_STATUS_TRUNCATED ? -5
         : status == MAL_ZLIB_STATUS_DATA_ERROR ? -3 : -2;
-    mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, code);
+    if (status <= MAL_ZLIB_STATUS_ZSTD_ERROR && zlib_zstd_message != nullptr) {
+        u32 zstd_code = (u32) (MAL_ZLIB_STATUS_ZSTD_ERROR - status);
+        // Node's ZstdStrerror falls back to the generic name for codes it does not list.
+        const char *name = "ZSTD_error_GENERIC";
+        for (usize i = 0; i < countof(zlib_zstd_errors); i++)
+            if (zlib_zstd_errors[i].code == zstd_code) name = zlib_zstd_errors[i].name;
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, zlib_zstd_message(zstd_code), name);
+        errno_value = (i32) zstd_code;
+    } else {
+        const char *message = status == MAL_ZLIB_STATUS_TRUNCATED ? "unexpected end of file"
+            : status == MAL_ZLIB_STATUS_DATA_ERROR ? "invalid compressed data" : "stream error";
+        const char *code = status == MAL_ZLIB_STATUS_TRUNCATED ? "Z_BUF_ERROR"
+            : status == MAL_ZLIB_STATUS_DATA_ERROR ? "Z_DATA_ERROR" : "Z_STREAM_ERROR";
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, code);
+    }
     MalValue error = vm->completion.value;
     MalRootSpan root;
     mal_gc_root(&root, &error, 1);
@@ -243,18 +329,147 @@ static bool zlib_option_range(MalVm *vm, MalValue options, const char *name, con
     return true;
 }
 
-static bool zlib_parse_options(MalVm *vm, const ZlibKind *kind, MalValue options, ZlibOptions *out) {
-    memset(out, 0, sizeof *out);
-    if (!mal_value_is_undefined(options) && !mal_value_is_null(options) && !mal_value_is_object(options)) {
-        zlib_throw_arg_type(vm, "options", "of type object", options);
-        return false;
+static void zlib_throw_zstd_param(MalVm *vm, MalValue key) {
+    usize length = 0;
+    byte *text = mal_node_buffer_decode_string(vm, key, mal_value_new_undefined(), &length);
+    if (text == nullptr) { mal_vm_throw_allocation_error(vm); return; }
+    char message[160];
+    snprintf(message, sizeof message, "%.*s is not a valid zstd parameter",
+        (int) (length > 100 ? 100 : length), (const char *) text);
+    free(text);
+    mal_node_throw_code(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, message, "ERR_ZSTD_INVALID_PARAM");
+}
+
+/* JavaScript ToUint32, which Node applies by storing each value in a Uint32Array. */
+static u32 zlib_to_uint32(f64 number) {
+    if (!isfinite(number)) return 0;
+    f64 wrapped = fmod(trunc(number), 4294967296.0);
+    return (u32) (wrapped < 0 ? wrapped + 4294967296.0 : wrapped);
+}
+
+/* Node's Zstd constructor: every own enumerable key must be a number up to the
+ * largest ZSTD_c_* (or ZSTD_d_*) id, given once, with a number or boolean value.
+ * libzstd later applies the ids in ascending order and rejects unknown ones. A
+ * value of -1 reads back as Node's unset marker and is skipped. */
+static bool zlib_parse_zstd_params(MalVm *vm, const ZlibKind *kind, MalValue params, ZlibOptions *out) {
+    if (!mal_value_is_object(params)) return true;
+    MalValue roots[] = {params, mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    f64 maximum = kind->encode ? ZLIB_ZSTD_MAX_COMPRESS_PARAM : ZLIB_ZSTD_MAX_DECOMPRESS_PARAM;
+    bool ok = mal_vm_own_property_keys(vm, roots[0], &roots[1]);
+    MalArrayObject *keys = ok ? mal_value_to_array_object(roots[1]) : nullptr;
+    for (u32 i = 0; ok && i < mal_array_object_length(keys); i++) {
+        (void) mal_array_object_dense_get(keys, i, &roots[2]);
+        if (!mal_value_is_string(roots[2])) continue;
+        MalKey key;
+        bool present;
+        MalPropertyDesc desc;
+        ok = mal_vm_value_to_property_key(vm, roots[2], &key)
+            && mal_vm_get_own_property(vm, roots[0], key, &present, &desc);
+        if (!ok || !present || !(desc.flags & MAL_PROPERTY_ENUMERABLE)) continue;
+        f64 id = 0;
+        ok = mal_vm_to_number(vm, roots[2], &id);
+        if (!ok) break;
+        usize slot = 0;
+        while (slot < out->zstd_param_count && out->zstd_param[slot][0] < id) slot++;
+        bool repeated = slot < out->zstd_param_count && out->zstd_param[slot][0] == id
+            && out->zstd_param[slot][1] != ZLIB_ZSTD_UNSET;
+        if (isnan(id) || id < 0 || id > maximum || floor(id) != id || repeated) {
+            zlib_throw_zstd_param(vm, roots[2]);
+            ok = false;
+            break;
+        }
+        ok = mal_vm_get_property(vm, roots[0], key, &roots[3]);
+        if (!ok) break;
+        if (!mal_ops_is_number(roots[3]) && !mal_value_is_boolean(roots[3])) {
+            zlib_throw_arg_type(vm, "options.params[key]", "of type number", roots[3]);
+            ok = false;
+            break;
+        }
+        u32 value = mal_value_is_boolean(roots[3]) ? mal_value_to_boolean(roots[3])
+            : zlib_to_uint32(mal_ops_number_as_f64(roots[3]));
+        if (slot < out->zstd_param_count && out->zstd_param[slot][0] == id) {
+            out->zstd_param[slot][1] = value;
+            continue;
+        }
+        if (out->zstd_param_count == ZLIB_ZSTD_PARAMS) {
+            // Only about twenty ids up to the maximum exist, so libzstd would refuse
+            // one of these; keep validating the rest as Node does first.
+            out->zstd_param_overflow = true;
+            continue;
+        }
+        memmove(out->zstd_param[slot + 1], out->zstd_param[slot],
+            (out->zstd_param_count - slot) * sizeof out->zstd_param[0]);
+        out->zstd_param[slot][0] = (u32) id;
+        out->zstd_param[slot][1] = value;
+        out->zstd_param_count++;
     }
+    mal_gc_unroot(&root);
+    return ok && vm->completion.kind != MAL_COMPLETION_THROW;
+}
+
+/* The zstd options Node checks before its common ones: params, then the
+ * dictionary type, then the pledged size in the native init. */
+static bool zlib_parse_zstd_options(MalVm *vm, const ZlibKind *kind, MalValue options, ZlibOptions *out) {
+    out->pledged_src_size = MAL_ZLIB_ZSTD_UNKNOWN_SIZE;
+    if (!mal_value_is_object(options)) return true;
+    MalValue roots[] = {options, mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    bool ok = mal_vm_get_property(vm, roots[0], zlib_key(vm, "params"), &roots[1])
+        && zlib_parse_zstd_params(vm, kind, roots[1], out)
+        && mal_vm_get_property(vm, roots[0], zlib_key(vm, "dictionary"), &roots[1]);
+    if (ok && !mal_value_is_undefined(roots[1])) {
+        MalBufferSourceSpan span;
+        if (mal_buffer_source_span(roots[1], &span) != MAL_BUFFER_SOURCE_SPAN_OK) {
+            zlib_throw_arg_type(vm, "options.dictionary",
+                "an instance of Buffer, TypedArray, DataView, or ArrayBuffer", roots[1]);
+            ok = false;
+        } else if (span.length > 0) {
+            byte *owned = nullptr;
+            const byte *bytes = mal_buffer_source_span_private(&span, &owned);
+            out->dictionary = owned != nullptr ? owned : malloc(span.length);
+            if (out->dictionary == nullptr || bytes == nullptr) {
+                mal_vm_throw_allocation_error(vm);
+                ok = false;
+            } else {
+                if (owned == nullptr) memcpy(out->dictionary, bytes, span.length);
+                out->dictionary_length = span.length;
+            }
+        }
+    }
+    if (ok) ok = mal_vm_get_property(vm, roots[0], zlib_key(vm, "pledgedSrcSize"), &roots[1]);
+    if (ok && !mal_value_is_undefined(roots[1])) {
+        f64 pledged = mal_ops_is_number(roots[1]) ? mal_ops_number_as_f64(roots[1]) : NAN;
+        if (!mal_ops_is_number(roots[1])) {
+            mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+                "pledgedSrcSize must be a number", "ERR_INVALID_ARG_TYPE");
+            ok = false;
+        } else if (!isfinite(pledged) || floor(pledged) != pledged || fabs(pledged) > ZLIB_MAX_LENGTH) {
+            mal_node_throw_code(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
+                "pledgedSrcSize must be a safe integer", "ERR_OUT_OF_RANGE");
+            ok = false;
+        } else if (pledged < 0) {
+            mal_node_throw_code(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
+                "pledgedSrcSize must be non-negative", "ERR_OUT_OF_RANGE");
+            ok = false;
+        } else {
+            out->pledged_src_size = (u64) pledged;
+        }
+    }
+    mal_gc_unroot(&root);
+    return ok && vm->completion.kind != MAL_COMPLETION_THROW;
+}
+
+static bool zlib_parse_format_options(MalVm *vm, const ZlibKind *kind, MalValue options, ZlibOptions *out) {
     bool brotli = kind->format == MAL_ZLIB_FORMAT_BROTLI;
     f64 value;
-    if (!zlib_option_range(vm, options, "flush", "options.flush", 0, brotli ? 3 : 5, 0, &value)) return false;
+    i32 maximum_flush = zlib_max_flush(kind->format);
+    if (!zlib_option_range(vm, options, "flush", "options.flush", 0, maximum_flush, 0, &value)) return false;
     out->flush = (i32) value;
-    if (!zlib_option_range(vm, options, "finishFlush", "options.finishFlush", 0, brotli ? 3 : 5,
-            brotli ? ZLIB_BROTLI_FINISH : ZLIB_FLUSH_FINISH, &value)) return false;
+    if (!zlib_option_range(vm, options, "finishFlush", "options.finishFlush", 0, maximum_flush,
+            zlib_finish_flush(kind->format), &value)) return false;
     out->finish_flush = (i32) value;
     if (!zlib_option_range(vm, options, "chunkSize", "options.chunkSize", 64, INFINITY,
             ZLIB_OUTPUT_CHUNK, &value)) return false;
@@ -268,6 +483,7 @@ static bool zlib_parse_options(MalVm *vm, const ZlibKind *kind, MalValue options
         MalValue info = zlib_get(vm, options, "info");
         out->info = mal_value_is_truthy(info);
     }
+    if (kind->format == MAL_ZLIB_FORMAT_ZSTD) return vm->completion.kind != MAL_COMPLETION_THROW;
     if (!brotli) {
         if (!zlib_option_range(vm, options, "windowBits", "options.windowBits",
                 kind->format == MAL_ZLIB_FORMAT_GZIP ? 9 : kind->encode ? 8 : 0, 15, 15, &value)) return false;
@@ -300,40 +516,77 @@ static bool zlib_parse_options(MalVm *vm, const ZlibKind *kind, MalValue options
     return vm->completion.kind != MAL_COMPLETION_THROW;
 }
 
-static i32 zlib_decoder(u32 format, i32 level, i32 window_bits, MalZlibStream **out) {
-    return format == MAL_ZLIB_FORMAT_BROTLI
-        ? mal_zlib_create_brotli_decoder(format, level, window_bits, out)
-        : mal_zlib_create_deflate_decoder(format, level, window_bits, out);
+/* On success the caller owns `out` and releases it with zlib_options_release. */
+static bool zlib_parse_options(MalVm *vm, const ZlibKind *kind, MalValue options, ZlibOptions *out) {
+    memset(out, 0, sizeof *out);
+    if (!mal_value_is_undefined(options) && !mal_value_is_null(options) && !mal_value_is_object(options)) {
+        zlib_throw_arg_type(vm, "options", "of type object", options);
+        return false;
+    }
+    bool ok = (kind->format != MAL_ZLIB_FORMAT_ZSTD || zlib_parse_zstd_options(vm, kind, options, out))
+        && zlib_parse_format_options(vm, kind, options, out);
+    if (!ok) zlib_options_release(out);
+    return ok;
 }
 
-static i32 zlib_encoder(u32 format, i32 level, i32 window_bits, MalZlibStream **out) {
-    return format == MAL_ZLIB_FORMAT_BROTLI
-        ? mal_zlib_create_brotli_encoder(format, level, window_bits, out)
-        : mal_zlib_create_deflate_encoder(format, level, window_bits, out);
+/* Creates a configured codec. Each installer passes only the openers for the
+ * formats it exposes, so a program links just the codecs it can reach. */
+typedef i32 ZlibOpen(const ZlibKind *kind, const ZlibOptions *options, MalZlibStream **out);
+
+static i32 zlib_decoder(const ZlibKind *kind, const ZlibOptions *options, MalZlibStream **out) {
+    return kind->format == MAL_ZLIB_FORMAT_BROTLI
+        ? mal_zlib_create_brotli_decoder(kind->format, options->level, options->window_bits, out)
+        : mal_zlib_create_deflate_decoder(kind->format, options->level, options->window_bits, out);
 }
 
-static i32 zlib_open(
-    const ZlibKind *kind, MalZlibCreate *create, const ZlibOptions *options, MalZlibStream **out) {
-    i32 status = create(kind->format, options->level, options->window_bits, out);
-    if (status < 0 || !kind->encode || kind->format != MAL_ZLIB_FORMAT_BROTLI) return status;
-    for (u32 id = 0; id < ZLIB_BROTLI_PARAMS; id++) {
-        if (options->has_param[id]
-            && mal_zlib_set_brotli_param(*out, id, options->param[id]) < 0) {
+static i32 zlib_encoder(const ZlibKind *kind, const ZlibOptions *options, MalZlibStream **out) {
+    if (kind->format != MAL_ZLIB_FORMAT_BROTLI)
+        return mal_zlib_create_deflate_encoder(kind->format, options->level, options->window_bits, out);
+    i32 status = mal_zlib_create_brotli_encoder(kind->format, options->level, options->window_bits, out);
+    for (u32 id = 0; status >= 0 && id < ZLIB_BROTLI_PARAMS; id++) {
+        if (options->has_param[id] && mal_zlib_set_brotli_param(*out, id, options->param[id]) < 0) {
             mal_zlib_free(out);
-            return MAL_ZLIB_STATUS_INVALID_ARGUMENT;
+            status = MAL_ZLIB_STATUS_INVALID_ARGUMENT;
         }
     }
     return status;
 }
 
-static void zlib_throw_init(MalVm *vm) {
-    mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Initialization failed",
-        "ERR_ZLIB_INITIALIZATION_FAILED");
+static i32 zlib_zstd(const ZlibKind *kind, const ZlibOptions *options, MalZlibStream **out) {
+    *out = nullptr;
+    if (options->zstd_param_overflow) return MAL_ZLIB_ZSTD_INIT_PARAMETER;
+    i32 params[ZLIB_ZSTD_PARAMS * 2];
+    usize count = 0;
+    for (usize i = 0; i < options->zstd_param_count; i++) {
+        if (options->zstd_param[i][1] == ZLIB_ZSTD_UNSET) continue;
+        params[count * 2] = (i32) options->zstd_param[i][0];
+        params[count * 2 + 1] = (i32) options->zstd_param[i][1];
+        count++;
+    }
+    const MalZlibZstdOptions zstd = {
+        .params = params,
+        .param_count = count,
+        .pledged_src_size = options->pledged_src_size,
+        .dictionary = (const uint8_t *) options->dictionary,
+        .dictionary_len = options->dictionary_length,
+    };
+    return kind->encode ? mal_zlib_create_zstd_encoder(&zstd, out) : mal_zlib_create_zstd_decoder(&zstd, out);
 }
 
+static void zlib_throw_init(MalVm *vm, const ZlibKind *kind, i32 status) {
+    const char *message = "Initialization failed";
+    if (kind->format == MAL_ZLIB_FORMAT_ZSTD) {
+        message = status == MAL_ZLIB_ZSTD_INIT_PARAMETER ? "Setting parameter failed"
+            : status == MAL_ZLIB_ZSTD_INIT_DICTIONARY ? "Failed to load zstd dictionary"
+            : status == MAL_ZLIB_ZSTD_INIT_PLEDGED_SIZE ? "Could not set pledged src size"
+            : "Could not initialize zstd instance";
+    }
+    mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, "ERR_ZLIB_INITIALIZATION_FAILED");
+}
+
+/* Decoders check for a complete stream when flushed with their format's finish flag. */
 static bool zlib_strict_finish(const ZlibKind *kind, i32 finish_flush) {
-    return !kind->encode && finish_flush
-        == (kind->format == MAL_ZLIB_FORMAT_BROTLI ? ZLIB_BROTLI_FINISH : ZLIB_FLUSH_FINISH);
+    return !kind->encode && finish_flush == zlib_finish_flush(kind->format);
 }
 
 /* Runs a whole buffer through `codec` into one exactly sized allocation; shared by
@@ -407,24 +660,26 @@ static bool zlib_input(MalVm *vm, MalValue value, const byte **bytes, usize *len
     return true;
 }
 
-static MalValue zlib_create_transform(MalVm *vm, const ZlibKind *kind, MalZlibCreate *create, MalValue options,
+static MalValue zlib_create_transform(MalVm *vm, const ZlibKind *kind, ZlibOpen *open, MalValue options,
     MalValue prototype);
 
 static MalValue zlib_sync(
-    MalVm *vm, const MalValue *args, i32 argc, MalValue callee, MalZlibCreate *create) {
+    MalVm *vm, const MalValue *args, i32 argc, MalValue callee, ZlibOpen *open) {
     const ZlibKind *kind = zlib_kind_from_callee(callee);
     MalValue input = argc > 0 ? args[0] : mal_value_new_undefined();
     MalValue option_value = argc > 1 ? args[1] : mal_value_new_undefined();
     ZlibOptions options;
     if (!zlib_parse_options(vm, kind, option_value, &options)) return mal_value_new_undefined();
+    // Node constructs the engine before it checks the input.
+    MalZlibStream *codec = nullptr;
+    i32 opened = open(kind, &options, &codec);
+    zlib_options_release(&options);
+    if (opened < 0) { zlib_throw_init(vm, kind, opened); return mal_value_new_undefined(); }
     const byte *bytes = nullptr;
     usize length = 0;
     byte *owned = nullptr;
-    if (!zlib_input(vm, input, &bytes, &length, &owned)) return mal_value_new_undefined();
-    MalZlibStream *codec = nullptr;
-    if (zlib_open(kind, create, &options, &codec) < 0) {
-        free(owned);
-        zlib_throw_init(vm);
+    if (!zlib_input(vm, input, &bytes, &length, &owned)) {
+        mal_zlib_free(&codec);
         return mal_value_new_undefined();
     }
     byte *output = nullptr;
@@ -441,7 +696,7 @@ static MalValue zlib_sync(
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     zlib_set(vm, roots[1], "buffer", roots[0]);
-    roots[2] = zlib_create_transform(vm, kind, create, option_value, zlib_slot(callee, 1));
+    roots[2] = zlib_create_transform(vm, kind, open, option_value, zlib_slot(callee, 1));
     if (vm->completion.kind != MAL_COMPLETION_THROW) {
         zlib_set(vm, roots[2], "bytesWritten", mal_value_from_f64((f64) length));
         zlib_set(vm, roots[1], "engine", roots[2]);
@@ -452,7 +707,7 @@ static MalValue zlib_sync(
 
 typedef struct ZlibJob {
     const ZlibKind *kind;
-    MalZlibCreate *create;
+    MalZlibStream *codec;
     ZlibOptions options;
     byte *input;
     usize length;
@@ -479,6 +734,7 @@ static MAL_ISOLATE_LOCAL bool zlib_async_installed;
 static void zlib_job_free(void *data) {
     ZlibJob *job = data;
     if (job == nullptr) return;
+    mal_zlib_free(&job->codec);
     free(job->input);
     free(job->output);
     free(job);
@@ -486,15 +742,10 @@ static void zlib_job_free(void *data) {
 
 static void zlib_job_run(void *data) {
     ZlibJob *job = data;
-    MalZlibStream *codec = nullptr;
-    if (zlib_open(job->kind, job->create, &job->options, &codec) < 0) {
-        job->status = MAL_ZLIB_STATUS_INVALID_ARGUMENT;
-        return;
-    }
-    job->status = zlib_run(codec, job->input, job->length, job->options.finish_flush,
+    job->status = zlib_run(job->codec, job->input, job->length, job->options.finish_flush,
         zlib_strict_finish(job->kind, job->options.finish_flush), job->options.max_output,
         job->kind->encode, &job->output, &job->produced, nullptr);
-    mal_zlib_free(&codec);
+    mal_zlib_free(&job->codec);
 }
 
 static void zlib_async_scan_roots(MalVm *vm, void *data) {
@@ -566,7 +817,7 @@ static bool zlib_async_drain(MalVm *vm) {
 }
 
 static MalValue zlib_async(
-    MalVm *vm, const MalValue *args, i32 argc, MalValue callee, MalZlibCreate *create) {
+    MalVm *vm, const MalValue *args, i32 argc, MalValue callee, ZlibOpen *open) {
     const ZlibKind *kind = zlib_kind_from_callee(callee);
     MalValue input = argc > 0 ? args[0] : mal_value_new_undefined();
     MalValue option_value = argc > 2 ? args[1] : mal_value_new_undefined();
@@ -579,15 +830,18 @@ static MalValue zlib_async(
     ZlibJob *job = calloc(1, sizeof *job);
     if (job == nullptr) { mal_vm_throw_allocation_error(vm); return mal_value_new_undefined(); }
     job->kind = kind;
-    job->create = create;
     if (!zlib_parse_options(vm, kind, option_value, &job->options)) { free(job); return mal_value_new_undefined(); }
+    // Opening here reports configuration errors synchronously, as Node's engine constructor does.
+    i32 opened = open(kind, &job->options, &job->codec);
+    zlib_options_release(&job->options);
+    if (opened < 0) { free(job); zlib_throw_init(vm, kind, opened); return mal_value_new_undefined(); }
     const byte *bytes = nullptr;
     byte *owned = nullptr;
-    if (!zlib_input(vm, input, &bytes, &job->length, &owned)) { free(job); return mal_value_new_undefined(); }
+    if (!zlib_input(vm, input, &bytes, &job->length, &owned)) { zlib_job_free(job); return mal_value_new_undefined(); }
     if (owned == nullptr && job->length > 0) {
         // Workers cannot retain borrowed pointers into detachable or resizable VM buffers.
         owned = malloc(job->length);
-        if (owned == nullptr) { free(job); mal_vm_throw_allocation_error(vm); return mal_value_new_undefined(); }
+        if (owned == nullptr) { zlib_job_free(job); mal_vm_throw_allocation_error(vm); return mal_value_new_undefined(); }
         memcpy(owned, bytes, job->length);
     }
     job->input = owned;
@@ -810,7 +1064,7 @@ static MalValue zlib_native(MalVm *vm, const char *name, MalNativeFunctionCallba
         mal_intrinsic_ascii(vm, (const byte *) name), callback, slots, count));
 }
 
-static MalValue zlib_create_transform(MalVm *vm, const ZlibKind *kind, MalZlibCreate *create, MalValue option_value,
+static MalValue zlib_create_transform(MalVm *vm, const ZlibKind *kind, ZlibOpen *open, MalValue option_value,
     MalValue prototype) {
     mal_host_install_node_stream(vm, nullptr, 0, nullptr);
     if (vm->completion.kind == MAL_COMPLETION_THROW) return mal_value_new_undefined();
@@ -818,11 +1072,14 @@ static MalValue zlib_create_transform(MalVm *vm, const ZlibKind *kind, MalZlibCr
     usize high_water_mark;
     if (!zlib_parse_options(vm, kind, option_value, &options)) return mal_value_new_undefined();
     f64 mark;
-    if (!zlib_option_range(vm, option_value, "readableHighWaterMark", "options.readableHighWaterMark",
-            1, INT32_MAX, options.chunk_size, &mark)) return mal_value_new_undefined();
-    high_water_mark = (usize) mark;
     MalZlibStream *handle = nullptr;
-    if (zlib_open(kind, create, &options, &handle) < 0) { zlib_throw_init(vm); return mal_value_new_undefined(); }
+    i32 opened = zlib_option_range(vm, option_value, "readableHighWaterMark", "options.readableHighWaterMark",
+            1, INT32_MAX, options.chunk_size, &mark)
+        ? open(kind, &options, &handle) : MAL_ZLIB_STATUS_INVALID_ARGUMENT;
+    zlib_options_release(&options);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return mal_value_new_undefined();
+    if (opened < 0) { zlib_throw_init(vm, kind, opened); return mal_value_new_undefined(); }
+    high_water_mark = (usize) mark;
 
     MalValue roots[5] = {
         mal_value_new_undefined(), mal_value_new_undefined(),
@@ -875,13 +1132,14 @@ static MalValue zlib_create_transform(MalVm *vm, const ZlibKind *kind, MalZlibCr
             mal_object_set_prototype_pointer(mal_value_to_object(roots[3]), mal_value_to_object(roots[4]));
         zlib_set(vm, roots[3], "_handle", roots[0]);
         zlib_set(vm, roots[3], "bytesWritten", mal_value_from_i32(0));
-        zlib_set(vm, roots[3], "_level", mal_value_from_i32(options.level));
-        zlib_set(vm, roots[3], "_strategy", mal_value_from_i32(0));
+        if (kind->format != MAL_ZLIB_FORMAT_ZSTD) {
+            zlib_set(vm, roots[3], "_level", mal_value_from_i32(options.level));
+            zlib_set(vm, roots[3], "_strategy", mal_value_from_i32(0));
+        }
         zlib_set(vm, roots[3], "_chunkSize", mal_value_from_f64((f64) options.chunk_size));
         zlib_set(vm, roots[3], "_defaultFlushFlag", mal_value_from_i32(options.flush));
         zlib_set(vm, roots[3], "_finishFlushFlag", mal_value_from_i32(options.finish_flush));
-        zlib_set(vm, roots[3], "_defaultFullFlushFlag", mal_value_from_i32(
-            kind->format == MAL_ZLIB_FORMAT_BROTLI ? ZLIB_BROTLI_FLUSH : ZLIB_FLUSH_FULL));
+        zlib_set(vm, roots[3], "_defaultFullFlushFlag", mal_value_from_i32(zlib_full_flush(kind->format)));
         zlib_set(vm, roots[3], "_maxOutputLength", mal_value_from_f64((f64) options.max_output));
     }
     MalValue result = roots[3];
@@ -957,7 +1215,7 @@ static MalValue zlib_process_chunk(MalVm *vm, MalValue receiver, const MalValue 
         goto done;
     }
     f64 flush_number = mal_ops_number_as_f64(flush_value);
-    i32 maximum_flush = state->format == MAL_ZLIB_FORMAT_BROTLI ? 3 : 5;
+    i32 maximum_flush = zlib_max_flush(state->format);
     if (!isfinite(flush_number) || floor(flush_number) != flush_number
         || flush_number < 0 || flush_number > maximum_flush) {
         zlib_throw_range(vm, "flushFlag", "a valid flush operation", flush_number);
@@ -1041,8 +1299,8 @@ static MalValue zlib_get_closed(MalVm *vm, MalValue receiver, const MalValue *ar
 }
 
 static MalValue zlib_create(
-    MalVm *vm, const MalValue *args, i32 argc, MalValue callee, MalZlibCreate *create) {
-    return zlib_create_transform(vm, zlib_kind_from_callee(callee), create,
+    MalVm *vm, const MalValue *args, i32 argc, MalValue callee, ZlibOpen *open) {
+    return zlib_create_transform(vm, zlib_kind_from_callee(callee), open,
         argc > 0 ? args[0] : mal_value_new_undefined(), zlib_slot(callee, 1));
 }
 
@@ -1097,7 +1355,7 @@ static MalValue zlib_method_flush(MalVm *vm, MalValue receiver, const MalValue *
         callback = kind;
         kind = mal_value_new_undefined();
     }
-    i32 flush = state->format == MAL_ZLIB_FORMAT_BROTLI ? ZLIB_BROTLI_FLUSH : ZLIB_FLUSH_FULL;
+    i32 flush = zlib_full_flush(state->format);
     if (mal_ops_is_number(kind)) flush = (i32) mal_ops_number_as_f64(kind);
     zlib_write_marker(vm, receiver, state, flush, callback);
     return mal_value_new_undefined();
@@ -1233,10 +1491,15 @@ ZLIB_CALLBACK(decoder, async)
 ZLIB_CALLBACK(encoder, create)
 ZLIB_CALLBACK(encoder, sync)
 ZLIB_CALLBACK(encoder, async)
+ZLIB_CALLBACK(zstd, create)
+ZLIB_CALLBACK(zstd, sync)
+ZLIB_CALLBACK(zstd, async)
 
+/* `encoders` and `zstd` are null in the installers that leave those formats out;
+ * only the installers with encoders publish and cache the module. */
 static void zlib_install(
     MalVm *vm, const MalHostInstallSlot *slots, i32 count,
-    const MalHostLaunchContext *launch, const ZlibCallbacks *encoders) {
+    const MalHostLaunchContext *launch, const ZlibCallbacks *encoders, const ZlibCallbacks *zstd) {
     (void) launch;
     MalValue cached = vm->intrinsics[MAL_INTRINSIC_NODE_ZLIB_MODULE];
     if (!mal_value_is_undefined(cached)) {
@@ -1256,7 +1519,7 @@ static void zlib_install(
         mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Could not register node:zlib runtime cleanup");
         return;
     }
-    enum { MODULE, BASE, SLOT_KIND, SLOT_PROTO, TEMP, CONSTANTS, ROOT_COUNT };
+    enum { MODULE, BASE, ZLIB, ZSTD, SLOT_KIND, SLOT_PROTO, TEMP, CONSTANTS, ROOT_COUNT };
     MalValue roots[ROOT_COUNT];
     for (usize i = 0; i < countof(roots); i++) roots[i] = mal_value_new_undefined();
     MalRootSpan root;
@@ -1266,24 +1529,31 @@ static void zlib_install(
     roots[TEMP] = zlib_get(vm, vm->intrinsics[MAL_INTRINSIC_NODE_TRANSFORM_CONSTRUCTOR], "prototype");
     if (mal_value_is_object(roots[TEMP]))
         mal_object_set_prototype_pointer(mal_value_to_object(roots[BASE]), mal_value_to_object(roots[TEMP]));
+    // Node's ZlibBase carries the shared methods; deflate and Brotli streams add
+    // params() through Zlib, while Zstd streams inherit ZlibBase directly.
+    roots[ZLIB] = mal_value_from_object(mal_intrinsic_new_object(vm));
+    mal_object_set_prototype_pointer(mal_value_to_object(roots[ZLIB]), mal_value_to_object(roots[BASE]));
+    roots[ZSTD] = mal_value_from_object(mal_intrinsic_new_object(vm));
+    mal_object_set_prototype_pointer(mal_value_to_object(roots[ZSTD]), mal_value_to_object(roots[BASE]));
     static const struct {
         const char *name;
         MalNativeFunctionCallback callback;
         u32 arity;
+        bool zlib_only;
     } methods[] = {
-        {"flush", zlib_method_flush, 2},
-        {"params", zlib_method_params, 3},
-        {"reset", zlib_method_reset, 0},
-        {"close", zlib_method_close, 1},
-        {"_processChunk", zlib_process_chunk, 3},
+        {"flush", zlib_method_flush, 2, false},
+        {"params", zlib_method_params, 3, true},
+        {"reset", zlib_method_reset, 0, false},
+        {"close", zlib_method_close, 1, false},
+        {"_processChunk", zlib_process_chunk, 3, false},
     };
     for (usize i = 0; i < countof(methods); i++) {
         roots[TEMP] = mal_value_from_native_function_object(mal_native_function_object_new_arity(
             &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
             mal_intrinsic_ascii(vm, (const byte *) methods[i].name), methods[i].arity,
             methods[i].callback));
-        mal_intrinsic_define_data(vm, mal_value_to_object(roots[BASE]), (const byte *) methods[i].name,
-            roots[TEMP], MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
+        mal_intrinsic_define_data(vm, mal_value_to_object(roots[methods[i].zlib_only ? ZLIB : BASE]),
+            (const byte *) methods[i].name, roots[TEMP], MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
     }
     roots[TEMP] = zlib_native(vm, "get _closed", zlib_get_closed, nullptr, 0);
     MalPropertyDesc closed = mal_intrinsic_accessor_desc(roots[TEMP], mal_value_new_undefined(),
@@ -1294,11 +1564,13 @@ static void zlib_install(
     };
     for (usize i = 0; i < countof(zlib_kinds); i++) {
         const ZlibKind *kind = &zlib_kinds[i];
-        const ZlibCallbacks *callbacks = kind->encode ? encoders : &decoders;
+        bool is_zstd = kind->format == MAL_ZLIB_FORMAT_ZSTD;
+        const ZlibCallbacks *callbacks = is_zstd ? zstd : kind->encode ? encoders : &decoders;
         if (callbacks == nullptr) continue;
         roots[SLOT_KIND] = mal_value_from_i32((i32) i);
         roots[SLOT_PROTO] = mal_value_from_object(mal_intrinsic_new_object(vm));
-        mal_object_set_prototype_pointer(mal_value_to_object(roots[SLOT_PROTO]), mal_value_to_object(roots[BASE]));
+        mal_object_set_prototype_pointer(mal_value_to_object(roots[SLOT_PROTO]),
+            mal_value_to_object(roots[is_zstd ? ZSTD : ZLIB]));
         zlib_define_function(vm, roots[MODULE], kind->class_name, callbacks->create,
             roots + SLOT_KIND, 2, 1, true);
         zlib_define_function(vm, roots[MODULE], kind->create, callbacks->create,
@@ -1458,39 +1730,16 @@ static void zlib_install(
         {"ZSTD_c_overlapLog", 402},
         {"ZSTD_d_windowLogMax", 100},
         {"ZSTD_CLEVEL_DEFAULT", 3},
-        {"ZSTD_error_no_error", 0},
-        {"ZSTD_error_GENERIC", 1},
-        {"ZSTD_error_prefix_unknown", 10},
-        {"ZSTD_error_version_unsupported", 12},
-        {"ZSTD_error_frameParameter_unsupported", 14},
-        {"ZSTD_error_frameParameter_windowTooLarge", 16},
-        {"ZSTD_error_corruption_detected", 20},
-        {"ZSTD_error_checksum_wrong", 22},
-        {"ZSTD_error_literals_headerWrong", 24},
-        {"ZSTD_error_dictionary_corrupted", 30},
-        {"ZSTD_error_dictionary_wrong", 32},
-        {"ZSTD_error_dictionaryCreation_failed", 34},
-        {"ZSTD_error_parameter_unsupported", 40},
-        {"ZSTD_error_parameter_combination_unsupported", 41},
-        {"ZSTD_error_parameter_outOfBound", 42},
-        {"ZSTD_error_tableLog_tooLarge", 44},
-        {"ZSTD_error_maxSymbolValue_tooLarge", 46},
-        {"ZSTD_error_maxSymbolValue_tooSmall", 48},
-        {"ZSTD_error_stabilityCondition_notRespected", 50},
-        {"ZSTD_error_stage_wrong", 60},
-        {"ZSTD_error_init_missing", 62},
-        {"ZSTD_error_memory_allocation", 64},
-        {"ZSTD_error_workSpace_tooSmall", 66},
-        {"ZSTD_error_dstSize_tooSmall", 70},
-        {"ZSTD_error_srcSize_wrong", 72},
-        {"ZSTD_error_dstBuffer_null", 74},
-        {"ZSTD_error_noForwardProgress_destFull", 80},
-        {"ZSTD_error_noForwardProgress_inputEmpty", 82},
     };
     for (usize i = 0; i < countof(constants); i++) {
         mal_intrinsic_define_data(
             vm, mal_value_to_object(roots[CONSTANTS]), (const byte *) constants[i].name,
             mal_value_from_f64(constants[i].value), MAL_PROPERTY_ENUMERABLE);
+    }
+    for (usize i = 0; i < countof(zlib_zstd_errors); i++) {
+        mal_intrinsic_define_data(
+            vm, mal_value_to_object(roots[CONSTANTS]), (const byte *) zlib_zstd_errors[i].name,
+            mal_value_from_i32((i32) zlib_zstd_errors[i].code), MAL_PROPERTY_ENUMERABLE);
     }
     mal_intrinsic_define_data(vm, mal_value_to_object(roots[MODULE]), (const byte *) "constants",
         roots[CONSTANTS], ZLIB_VISIBLE);
@@ -1529,13 +1778,21 @@ static void zlib_install(
 }
 
 
+static const ZlibCallbacks zlib_encoders = {zlib_encoder_create, zlib_encoder_sync, zlib_encoder_async};
+
 void mal_host_install_node_zlib(
     MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch) {
-    static const ZlibCallbacks encoders = {zlib_encoder_create, zlib_encoder_sync, zlib_encoder_async};
-    zlib_install(vm, slots, count, launch, &encoders);
+    static const ZlibCallbacks zstd = {zlib_zstd_create, zlib_zstd_sync, zlib_zstd_async};
+    zlib_zstd_message = mal_zlib_zstd_error_message;
+    zlib_install(vm, slots, count, launch, &zlib_encoders, &zstd);
+}
+
+void mal_host_install_node_zlib_without_zstd(
+    MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch) {
+    zlib_install(vm, slots, count, launch, &zlib_encoders, nullptr);
 }
 
 void mal_host_install_node_zlib_decoders(
     MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch) {
-    zlib_install(vm, slots, count, launch, nullptr);
+    zlib_install(vm, slots, count, launch, nullptr, nullptr);
 }

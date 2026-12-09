@@ -504,6 +504,8 @@ const moduleGroups: ReadonlyArray<readonly [string, string, ...Array<string>]> =
 		"Inflate",
 		"InflateRaw",
 		"Unzip",
+		"ZstdCompress",
+		"ZstdDecompress",
 		"createBrotliCompress",
 		"createBrotliDecompress",
 		"createDeflate",
@@ -513,6 +515,8 @@ const moduleGroups: ReadonlyArray<readonly [string, string, ...Array<string>]> =
 		"createInflate",
 		"createInflateRaw",
 		"createUnzip",
+		"createZstdCompress",
+		"createZstdDecompress",
 	],
 ];
 
@@ -525,6 +529,7 @@ const aliases = new Map([
 	["http_without_websocket", "http"],
 	["sys", "util"],
 	["zlib_decoders", "zlib"],
+	["zlib_without_zstd", "zlib"],
 ]);
 const prefix = "mal_host_install_node_";
 const reasons = new Map<string, ReadonlyMap<string, string>>();

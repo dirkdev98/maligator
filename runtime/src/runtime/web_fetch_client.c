@@ -415,7 +415,8 @@ static bool fetch_request_head(MalVm *vm, FetchClient *client, FetchBytes *head)
     char *path = url_component(client->url, mal_url_pathname);
     char *search = url_component(client->url, mal_url_search);
     char *host = url_component(client->url, mal_url_host);
-    if (ok && path != nullptr && search != nullptr && host != nullptr) {
+    char *protocol = url_component(client->url, mal_url_protocol);
+    if (ok && path != nullptr && search != nullptr && host != nullptr && protocol != nullptr) {
         bytes_append_cstr(head, client->method);
         bytes_append_cstr(head, " ");
         bytes_append_cstr(head, path[0] == '\0' ? "/" : path);
@@ -432,8 +433,11 @@ static bool fetch_request_head(MalVm *vm, FetchClient *client, FetchBytes *head)
             bytes_append_cstr(head, "\r\n");
         }
         if (!headers_have(headers, "accept")) bytes_append_cstr(head, "accept: */*\r\n");
+        // Node's fetch (undici) offers Brotli and Zstandard only over TLS, as
+        // browsers do, but decodes every coding it knows over either scheme.
         if (!headers_have(headers, "accept-encoding"))
-            bytes_append_cstr(head, "accept-encoding: gzip, deflate, br\r\n");
+            bytes_append_cstr(head, strcmp(protocol, "https:") == 0
+                ? "accept-encoding: br, gzip, deflate, zstd\r\n" : "accept-encoding: gzip, deflate\r\n");
         if (!headers_have(headers, "user-agent")) bytes_append_cstr(head, "user-agent: Maligator\r\n");
     } else {
         ok = false;
@@ -441,6 +445,7 @@ static bool fetch_request_head(MalVm *vm, FetchClient *client, FetchBytes *head)
     free(path);
     free(search);
     free(host);
+    free(protocol);
     mal_gc_unroot(&root);
     return ok && !head->failed;
 }
@@ -831,11 +836,16 @@ static void fetch_head(MalVm *vm, FetchClient *client, const MalHttpCodecHead *h
                 format = MAL_ZLIB_FORMAT_GZIP;
             else if (value_is(head, encoding, "deflate")) format = MAL_ZLIB_FORMAT_UNZIP;
             else if (value_is(head, encoding, "br")) format = MAL_ZLIB_FORMAT_BROTLI;
+            else if (value_is(head, encoding, "zstd")) format = MAL_ZLIB_FORMAT_ZSTD;
         }
-        if (format == MAL_ZLIB_FORMAT_BROTLI)
+        if (format == MAL_ZLIB_FORMAT_BROTLI) {
             (void) mal_zlib_create_brotli_decoder(format, -1, 15, &client->decoder);
-        else if (format != 0)
+        } else if (format == MAL_ZLIB_FORMAT_ZSTD) {
+            const MalZlibZstdOptions defaults = {.pledged_src_size = MAL_ZLIB_ZSTD_UNKNOWN_SIZE};
+            (void) mal_zlib_create_zstd_decoder(&defaults, &client->decoder);
+        } else if (format != 0) {
             (void) mal_zlib_create_deflate_decoder(format, -1, 15, &client->decoder);
+        }
         MalObject *streams = mal_web_streams_ensure(vm);
         if (streams != nullptr) {
             MalObject *source = mal_intrinsic_new_object(vm);

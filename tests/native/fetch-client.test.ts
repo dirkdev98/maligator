@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
-import { brotliCompressSync, deflateSync, gzipSync } from "node:zlib";
+import { brotliCompressSync, deflateSync, gzipSync, zstdCompressSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
@@ -50,6 +50,11 @@ const server = createServer((request, response) => {
 				response
 					.writeHead(200, { "content-encoding": "deflate" })
 					.end(deflateSync("deflate body"));
+				return;
+			case "/zstd":
+				response
+					.writeHead(200, { "content-encoding": "zstd" })
+					.end(Buffer.concat([zstdCompressSync("zstd "), zstdCompressSync("body")]));
 				return;
 			case "/slow":
 				response.writeHead(200).write("partial");
@@ -150,6 +155,7 @@ results.loop = await settle(fetch(base + "/loop"));
 results.gzip = (await (await fetch(base + "/gzip")).text()).length;
 results.br = await (await fetch(base + "/br")).text();
 results.deflate = await (await fetch(base + "/deflate")).text();
+results.zstd = await (await fetch(base + "/zstd")).text();
 r = await fetch(base + "/missing");
 results.missing = { status: r.status, statusText: r.statusText, ok: r.ok, body: await r.text() };
 r = await fetch(base + "/text", { method: "HEAD" });
@@ -237,7 +243,7 @@ describe("fetch over the native HTTP client", () => {
 			body: "hello",
 			custom: "c",
 			type: "text/plain;charset=UTF-8",
-			encoding: "gzip, deflate, br",
+			encoding: "gzip, deflate",
 		});
 	});
 
@@ -269,6 +275,7 @@ describe("fetch over the native HTTP client", () => {
 		["gzip", "compressed ".repeat(1000).length],
 		["br", "brotli body"],
 		["deflate", "deflate body"],
+		["zstd", "zstd body"],
 	])("decodes %s response bodies", (encoding, expected) => {
 		expect(results[encoding]).toBe(expected);
 	});

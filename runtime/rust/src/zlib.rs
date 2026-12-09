@@ -5,18 +5,21 @@
 
 mod brotli;
 mod deflate;
+mod zstd;
 
 use alloc::boxed::Box;
 use self::brotli::{BrotliDecoder, BrotliEncoder};
 use deflate::{DeflateDecoder, DeflateEncoder};
+use zstd::{MalZlibZstdOptions, ZstdDecoder, ZstdEncoder};
 
-pub const MAL_ZLIB_ABI_VERSION: u32 = 4;
+pub const MAL_ZLIB_ABI_VERSION: u32 = 5;
 
 pub const MAL_ZLIB_FORMAT_ZLIB: u32 = 1;
 pub const MAL_ZLIB_FORMAT_GZIP: u32 = 2;
 pub const MAL_ZLIB_FORMAT_BROTLI: u32 = 3;
 pub const MAL_ZLIB_FORMAT_RAW: u32 = 4;
 pub const MAL_ZLIB_FORMAT_UNZIP: u32 = 5;
+pub const MAL_ZLIB_FORMAT_ZSTD: u32 = 6;
 
 pub const MAL_ZLIB_STATUS_NEED_INPUT: i32 = 1;
 pub const MAL_ZLIB_STATUS_NEED_OUTPUT: i32 = 2;
@@ -24,6 +27,8 @@ pub const MAL_ZLIB_STATUS_STREAM_END: i32 = 3;
 pub const MAL_ZLIB_STATUS_DATA_ERROR: i32 = -1;
 pub const MAL_ZLIB_STATUS_TRUNCATED: i32 = -2;
 pub const MAL_ZLIB_STATUS_INVALID_ARGUMENT: i32 = -3;
+/// A libzstd failure: `MAL_ZLIB_STATUS_ZSTD_ERROR - ZSTD_ErrorCode`.
+pub const MAL_ZLIB_STATUS_ZSTD_ERROR: i32 = -1000;
 
 type PumpResult = (usize, usize, i32);
 type Pump = unsafe fn(*mut MalZlibStream, &[u8], &mut [u8], i32) -> PumpResult;
@@ -129,7 +134,7 @@ unsafe fn pump_stream(
         return (0, 0, error);
     }
     let result = unsafe { ((*handle).operations.pump)(handle, input, output, flush) };
-    if result.2 == MAL_ZLIB_STATUS_DATA_ERROR {
+    if result.2 == MAL_ZLIB_STATUS_DATA_ERROR || result.2 <= MAL_ZLIB_STATUS_ZSTD_ERROR {
         unsafe { (*handle).error = Some(result.2) };
     }
     result
@@ -231,6 +236,53 @@ pub unsafe extern "C" fn mal_zlib_create_brotli_encoder(
             (format == MAL_ZLIB_FORMAT_BROTLI).then(BrotliEncoder::new)
         })
     }
+}
+
+unsafe fn create_zstd_stream<C: Codec>(
+    options: *const MalZlibZstdOptions,
+    out: *mut *mut MalZlibStream,
+    create: impl FnOnce(&MalZlibZstdOptions) -> Result<C, i32>,
+) -> i32 {
+    if out.is_null() {
+        return MAL_ZLIB_STATUS_INVALID_ARGUMENT;
+    }
+    unsafe { out.write(core::ptr::null_mut()) };
+    let Some(options) = (unsafe { options.as_ref() }) else {
+        return MAL_ZLIB_STATUS_INVALID_ARGUMENT;
+    };
+    match create(options) {
+        Ok(codec) => {
+            unsafe { out.write(CodecStream::into_raw(codec)) };
+            MAL_ZLIB_STATUS_NEED_INPUT
+        }
+        Err(status) => status,
+    }
+}
+
+/// Create a Zstandard encoder; failures return a `MAL_ZLIB_ZSTD_INIT_*` status.
+///
+/// # Safety
+/// `options` must be null or valid, with `params` holding `param_count` id/value
+/// pairs and `dictionary` readable for `dictionary_len` bytes. `out_handle` must be
+/// null or point to aligned, writable storage for one pointer.
+#[no_mangle]
+pub unsafe extern "C" fn mal_zlib_create_zstd_encoder(
+    options: *const MalZlibZstdOptions,
+    out_handle: *mut *mut MalZlibStream,
+) -> i32 {
+    unsafe { create_zstd_stream(options, out_handle, ZstdEncoder::new) }
+}
+
+/// Create a Zstandard decoder; failures return a `MAL_ZLIB_ZSTD_INIT_*` status.
+///
+/// # Safety
+/// As for `mal_zlib_create_zstd_encoder`.
+#[no_mangle]
+pub unsafe extern "C" fn mal_zlib_create_zstd_decoder(
+    options: *const MalZlibZstdOptions,
+    out_handle: *mut *mut MalZlibStream,
+) -> i32 {
+    unsafe { create_zstd_stream(options, out_handle, ZstdDecoder::new) }
 }
 
 /// Consume and produce within caller-owned bounded buffers.

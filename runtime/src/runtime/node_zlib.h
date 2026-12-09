@@ -2,9 +2,12 @@
 
 #include "vm.h"
 
-/* node:zlib installer: deflate, gzip and Brotli codecs over the Rust backend. */
+/* node:zlib installers over the Rust backend: every codec, all but Zstandard
+ * (which links libzstd), and the deflate and Brotli decoders. */
 void mal_host_install_node_zlib(
     MalVm *vm, const MalHostInstallSlot *slots, i32 count,
     const MalHostLaunchContext *launch);
+void mal_host_install_node_zlib_without_zstd(
+    MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch);
 void mal_host_install_node_zlib_decoders(
     MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch);

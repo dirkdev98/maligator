@@ -1784,6 +1784,8 @@ const zlib = exportsWithContracts(
 		"Inflate",
 		"InflateRaw",
 		"Unzip",
+		"ZstdCompress",
+		"ZstdDecompress",
 	],
 	[
 		hostObject("ZlibStream"),
@@ -1796,6 +1798,8 @@ const zlib = exportsWithContracts(
 		"createInflate",
 		"createInflateRaw",
 		"createUnzip",
+		"createZstdCompress",
+		"createZstdDecompress",
 	],
 	[
 		selected("return", { kind: "compression-info", argument: 1 }, OBJECT),
@@ -1808,6 +1812,8 @@ const zlib = exportsWithContracts(
 		"inflateSync",
 		"inflateRawSync",
 		"unzipSync",
+		"zstdCompressSync",
+		"zstdDecompressSync",
 	],
 	[uint32, "crc32"],
 	[
@@ -1821,6 +1827,8 @@ const zlib = exportsWithContracts(
 		"inflate",
 		"inflateRaw",
 		"unzip",
+		"zstdCompress",
+		"zstdDecompress",
 	],
 );
 withInputs(zlib, [
@@ -2378,6 +2386,7 @@ export const HOST_RESULT_CONTRACTS: ReadonlyMap<
 	["mal_host_install_node_assert_strict", assertions],
 	["mal_host_install_node_zlib", zlib],
 	["mal_host_install_node_zlib_decoders", zlib],
+	["mal_host_install_node_zlib_without_zstd", zlib],
 	["mal_host_install_node_dns", dns],
 	["mal_host_install_node_dns_promises", dnsPromises],
 	["mal_host_install_node_tty", tty],
