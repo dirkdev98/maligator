@@ -4898,19 +4898,6 @@
 			"decisions": []
 		},
 		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%\",\"node:http2\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%",
-				"MAL_INTRINSIC_NODE_BUILTIN_MODULES"
-			],
-			"key": "node:http2",
-			"kind": "data",
-			"operations": [],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
 			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%\",\"node:inspector\"]",
 			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%",
 			"ownerPaths": [
@@ -15644,45 +15631,6 @@
 			"ownerPaths": [
 				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:domain\"].create",
 				"mal_host_install_node_domain:create"
-			],
-			"key": "name",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:http2\\\"]\",\"connect\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:http2\"]",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:http2\"]",
-				"mal_host_install_node_http2:default"
-			],
-			"key": "connect",
-			"kind": "data",
-			"operations": ["%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:http2\"].connect"],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:http2\\\"].connect\",\"length\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:http2\"].connect",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:http2\"].connect",
-				"mal_host_install_node_http2:connect"
-			],
-			"key": "length",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:http2\\\"].connect\",\"name\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:http2\"].connect",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:http2\"].connect",
-				"mal_host_install_node_http2:connect"
 			],
 			"key": "name",
 			"kind": "data",
@@ -28944,6 +28892,36 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%\",\"createECDH\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:crypto\"]",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%",
+				"MAL_INTRINSIC_NODE_CRYPTO_MODULE",
+				"mal_host_install_node_crypto:default"
+			],
+			"key": "createECDH",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%\",\"diffieHellman\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:crypto\"]",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%",
+				"MAL_INTRINSIC_NODE_CRYPTO_MODULE",
+				"mal_host_install_node_crypto:default"
+			],
+			"key": "diffieHellman",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.diffieHellman"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%\",\"publicEncrypt\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%",
 			"ownerPaths": [
@@ -29000,6 +28978,21 @@
 			"key": "Verify",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Verify"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%\",\"ECDH\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:crypto\"]",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%",
+				"MAL_INTRINSIC_NODE_CRYPTO_MODULE",
+				"mal_host_install_node_crypto:default"
+			],
+			"key": "ECDH",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -31565,6 +31558,272 @@
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.write\",\"name\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.write",
 			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.write"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.constructor",
+				"mal_host_install_node_crypto:ECDH"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.constructor",
+				"mal_host_install_node_crypto:ECDH"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH\",\"prototype\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.constructor",
+				"mal_host_install_node_crypto:ECDH"
+			],
+			"key": "prototype",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH\",\"convertKey\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.constructor",
+				"mal_host_install_node_crypto:ECDH"
+			],
+			"key": "convertKey",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.convertKey"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.convertKey\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.convertKey",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.convertKey"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.convertKey\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.convertKey",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.convertKey"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype\",\"constructor\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype"],
+			"key": "constructor",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH"],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype\",\"computeSecret\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype"],
+			"key": "computeSecret",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.computeSecret"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype\",\"setPrivateKey\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype"],
+			"key": "setPrivateKey",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.setPrivateKey"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype\",\"setPublicKey\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype"],
+			"key": "setPublicKey",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.setPublicKey"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype\",\"getPrivateKey\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype"],
+			"key": "getPrivateKey",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.getPrivateKey"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype\",\"generateKeys\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype"],
+			"key": "generateKeys",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.generateKeys"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype\",\"getPublicKey\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype"],
+			"key": "getPublicKey",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.getPublicKey"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.computeSecret\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.computeSecret",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.computeSecret"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.computeSecret\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.computeSecret",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.computeSecret"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.generateKeys\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.generateKeys",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.generateKeys"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.generateKeys\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.generateKeys",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.generateKeys"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.getPrivateKey\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.getPrivateKey",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.getPrivateKey"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.getPrivateKey\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.getPrivateKey",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.getPrivateKey"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.getPublicKey\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.getPublicKey",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.getPublicKey"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.getPublicKey\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.getPublicKey",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.getPublicKey"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.setPrivateKey\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.setPrivateKey",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.setPrivateKey"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.setPrivateKey\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.setPrivateKey",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.setPrivateKey"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.setPublicKey\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.setPublicKey",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.setPublicKey"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.setPublicKey\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.setPublicKey",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.setPublicKey"],
 			"key": "name",
 			"kind": "data",
 			"operations": [],
@@ -36145,6 +36404,32 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createECDH\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createECDH",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createECDH",
+				"mal_host_install_node_crypto:createECDH"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createECDH\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createECDH",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createECDH",
+				"mal_host_install_node_crypto:createECDH"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createHash\",\"length\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createHash",
 			"ownerPaths": [
@@ -36319,6 +36604,32 @@
 			"ownerPaths": [
 				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createVerify",
 				"mal_host_install_node_crypto:createVerify"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.diffieHellman\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.diffieHellman",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.diffieHellman",
+				"mal_host_install_node_crypto:diffieHellman"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.diffieHellman\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.diffieHellman",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.diffieHellman",
+				"mal_host_install_node_crypto:diffieHellman"
 			],
 			"key": "name",
 			"kind": "data",
@@ -68583,6 +68894,188 @@
 			"ownerPaths": [
 				"%mal_host_install_maligator_internal_fs_watch:openWatch%",
 				"mal_host_install_maligator_internal_fs_watch:openWatch"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%mal_host_install_maligator_internal_http2:close%\",\"length\"]",
+			"owner": "%mal_host_install_maligator_internal_http2:close%",
+			"ownerPaths": [
+				"%mal_host_install_maligator_internal_http2:close%",
+				"mal_host_install_maligator_internal_http2:close"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%mal_host_install_maligator_internal_http2:close%\",\"name\"]",
+			"owner": "%mal_host_install_maligator_internal_http2:close%",
+			"ownerPaths": [
+				"%mal_host_install_maligator_internal_http2:close%",
+				"mal_host_install_maligator_internal_http2:close"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%mal_host_install_maligator_internal_http2:open%\",\"length\"]",
+			"owner": "%mal_host_install_maligator_internal_http2:open%",
+			"ownerPaths": [
+				"%mal_host_install_maligator_internal_http2:open%",
+				"mal_host_install_maligator_internal_http2:open"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%mal_host_install_maligator_internal_http2:open%\",\"name\"]",
+			"owner": "%mal_host_install_maligator_internal_http2:open%",
+			"ownerPaths": [
+				"%mal_host_install_maligator_internal_http2:open%",
+				"mal_host_install_maligator_internal_http2:open"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%mal_host_install_maligator_internal_http2:output%\",\"length\"]",
+			"owner": "%mal_host_install_maligator_internal_http2:output%",
+			"ownerPaths": [
+				"%mal_host_install_maligator_internal_http2:output%",
+				"mal_host_install_maligator_internal_http2:output"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%mal_host_install_maligator_internal_http2:output%\",\"name\"]",
+			"owner": "%mal_host_install_maligator_internal_http2:output%",
+			"ownerPaths": [
+				"%mal_host_install_maligator_internal_http2:output%",
+				"mal_host_install_maligator_internal_http2:output"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%mal_host_install_maligator_internal_http2:query%\",\"length\"]",
+			"owner": "%mal_host_install_maligator_internal_http2:query%",
+			"ownerPaths": [
+				"%mal_host_install_maligator_internal_http2:query%",
+				"mal_host_install_maligator_internal_http2:query"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%mal_host_install_maligator_internal_http2:query%\",\"name\"]",
+			"owner": "%mal_host_install_maligator_internal_http2:query%",
+			"ownerPaths": [
+				"%mal_host_install_maligator_internal_http2:query%",
+				"mal_host_install_maligator_internal_http2:query"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%mal_host_install_maligator_internal_http2:receive%\",\"length\"]",
+			"owner": "%mal_host_install_maligator_internal_http2:receive%",
+			"ownerPaths": [
+				"%mal_host_install_maligator_internal_http2:receive%",
+				"mal_host_install_maligator_internal_http2:receive"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%mal_host_install_maligator_internal_http2:receive%\",\"name\"]",
+			"owner": "%mal_host_install_maligator_internal_http2:receive%",
+			"ownerPaths": [
+				"%mal_host_install_maligator_internal_http2:receive%",
+				"mal_host_install_maligator_internal_http2:receive"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%mal_host_install_maligator_internal_http2:settings%\",\"length\"]",
+			"owner": "%mal_host_install_maligator_internal_http2:settings%",
+			"ownerPaths": [
+				"%mal_host_install_maligator_internal_http2:settings%",
+				"mal_host_install_maligator_internal_http2:settings"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%mal_host_install_maligator_internal_http2:settings%\",\"name\"]",
+			"owner": "%mal_host_install_maligator_internal_http2:settings%",
+			"ownerPaths": [
+				"%mal_host_install_maligator_internal_http2:settings%",
+				"mal_host_install_maligator_internal_http2:settings"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%mal_host_install_maligator_internal_http2:submit%\",\"length\"]",
+			"owner": "%mal_host_install_maligator_internal_http2:submit%",
+			"ownerPaths": [
+				"%mal_host_install_maligator_internal_http2:submit%",
+				"mal_host_install_maligator_internal_http2:submit"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%mal_host_install_maligator_internal_http2:submit%\",\"name\"]",
+			"owner": "%mal_host_install_maligator_internal_http2:submit%",
+			"ownerPaths": [
+				"%mal_host_install_maligator_internal_http2:submit%",
+				"mal_host_install_maligator_internal_http2:submit"
 			],
 			"key": "name",
 			"kind": "data",
@@ -138893,30 +139386,20 @@
 			"decisions": []
 		},
 		{
-			"id": "[\"globalThis.SubtleCrypto.prototype\",\"digest\"]",
+			"id": "[\"globalThis.SubtleCrypto.prototype\",\"encrypt\"]",
 			"owner": "globalThis.SubtleCrypto.prototype",
 			"ownerPaths": ["globalThis.SubtleCrypto.prototype"],
-			"key": "digest",
+			"key": "encrypt",
 			"kind": "data",
 			"operations": ["globalThis.SubtleCrypto.prototype.decrypt"],
 			"task": "C-01",
 			"decisions": []
 		},
 		{
-			"id": "[\"globalThis.SubtleCrypto.prototype\",\"importKey\"]",
+			"id": "[\"globalThis.SubtleCrypto.prototype\",\"decrypt\"]",
 			"owner": "globalThis.SubtleCrypto.prototype",
 			"ownerPaths": ["globalThis.SubtleCrypto.prototype"],
-			"key": "importKey",
-			"kind": "data",
-			"operations": ["globalThis.SubtleCrypto.prototype.decrypt"],
-			"task": "C-01",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.SubtleCrypto.prototype\",\"deriveBits\"]",
-			"owner": "globalThis.SubtleCrypto.prototype",
-			"ownerPaths": ["globalThis.SubtleCrypto.prototype"],
-			"key": "deriveBits",
+			"key": "decrypt",
 			"kind": "data",
 			"operations": ["globalThis.SubtleCrypto.prototype.decrypt"],
 			"task": "C-01",
@@ -138943,20 +139426,50 @@
 			"decisions": []
 		},
 		{
-			"id": "[\"globalThis.SubtleCrypto.prototype\",\"encrypt\"]",
+			"id": "[\"globalThis.SubtleCrypto.prototype\",\"digest\"]",
 			"owner": "globalThis.SubtleCrypto.prototype",
 			"ownerPaths": ["globalThis.SubtleCrypto.prototype"],
-			"key": "encrypt",
+			"key": "digest",
 			"kind": "data",
 			"operations": ["globalThis.SubtleCrypto.prototype.decrypt"],
 			"task": "C-01",
 			"decisions": []
 		},
 		{
-			"id": "[\"globalThis.SubtleCrypto.prototype\",\"decrypt\"]",
+			"id": "[\"globalThis.SubtleCrypto.prototype\",\"generateKey\"]",
 			"owner": "globalThis.SubtleCrypto.prototype",
 			"ownerPaths": ["globalThis.SubtleCrypto.prototype"],
-			"key": "decrypt",
+			"key": "generateKey",
+			"kind": "data",
+			"operations": ["globalThis.SubtleCrypto.prototype.decrypt"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype\",\"deriveKey\"]",
+			"owner": "globalThis.SubtleCrypto.prototype",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype"],
+			"key": "deriveKey",
+			"kind": "data",
+			"operations": ["globalThis.SubtleCrypto.prototype.decrypt"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype\",\"deriveBits\"]",
+			"owner": "globalThis.SubtleCrypto.prototype",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype"],
+			"key": "deriveBits",
+			"kind": "data",
+			"operations": ["globalThis.SubtleCrypto.prototype.decrypt"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype\",\"importKey\"]",
+			"owner": "globalThis.SubtleCrypto.prototype",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype"],
+			"key": "importKey",
 			"kind": "data",
 			"operations": ["globalThis.SubtleCrypto.prototype.decrypt"],
 			"task": "C-01",
@@ -138973,10 +139486,20 @@
 			"decisions": []
 		},
 		{
-			"id": "[\"globalThis.SubtleCrypto.prototype\",\"generateKey\"]",
+			"id": "[\"globalThis.SubtleCrypto.prototype\",\"wrapKey\"]",
 			"owner": "globalThis.SubtleCrypto.prototype",
 			"ownerPaths": ["globalThis.SubtleCrypto.prototype"],
-			"key": "generateKey",
+			"key": "wrapKey",
+			"kind": "data",
+			"operations": ["globalThis.SubtleCrypto.prototype.decrypt"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype\",\"unwrapKey\"]",
+			"owner": "globalThis.SubtleCrypto.prototype",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype"],
+			"key": "unwrapKey",
 			"kind": "data",
 			"operations": ["globalThis.SubtleCrypto.prototype.decrypt"],
 			"task": "C-01",
@@ -139036,6 +139559,26 @@
 			"id": "[\"globalThis.SubtleCrypto.prototype.deriveBits\",\"name\"]",
 			"owner": "globalThis.SubtleCrypto.prototype.deriveBits",
 			"ownerPaths": ["globalThis.SubtleCrypto.prototype.deriveBits"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype.deriveKey\",\"length\"]",
+			"owner": "globalThis.SubtleCrypto.prototype.deriveKey",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype.deriveKey"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype.deriveKey\",\"name\"]",
+			"owner": "globalThis.SubtleCrypto.prototype.deriveKey",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype.deriveKey"],
 			"key": "name",
 			"kind": "data",
 			"operations": [],
@@ -139163,6 +139706,26 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"globalThis.SubtleCrypto.prototype.unwrapKey\",\"length\"]",
+			"owner": "globalThis.SubtleCrypto.prototype.unwrapKey",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype.unwrapKey"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype.unwrapKey\",\"name\"]",
+			"owner": "globalThis.SubtleCrypto.prototype.unwrapKey",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype.unwrapKey"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
 			"id": "[\"globalThis.SubtleCrypto.prototype.verify\",\"length\"]",
 			"owner": "globalThis.SubtleCrypto.prototype.verify",
 			"ownerPaths": ["globalThis.SubtleCrypto.prototype.verify"],
@@ -139176,6 +139739,26 @@
 			"id": "[\"globalThis.SubtleCrypto.prototype.verify\",\"name\"]",
 			"owner": "globalThis.SubtleCrypto.prototype.verify",
 			"ownerPaths": ["globalThis.SubtleCrypto.prototype.verify"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype.wrapKey\",\"length\"]",
+			"owner": "globalThis.SubtleCrypto.prototype.wrapKey",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype.wrapKey"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype.wrapKey\",\"name\"]",
+			"owner": "globalThis.SubtleCrypto.prototype.wrapKey",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype.wrapKey"],
 			"key": "name",
 			"kind": "data",
 			"operations": [],
@@ -156190,32 +156773,6 @@
 			"decisions": []
 		},
 		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:http2\\\"].connect\",\"<call>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:http2\"].connect",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:http2\"].connect",
-				"mal_host_install_node_http2:connect"
-			],
-			"key": "<call>",
-			"kind": "call",
-			"operations": ["%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:http2\"].connect"],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:http2\\\"].connect\",\"<construct>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:http2\"].connect",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:http2\"].connect",
-				"mal_host_install_node_http2:connect"
-			],
-			"key": "<construct>",
-			"kind": "construct",
-			"operations": ["%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:http2\"].connect"],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
 			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:https\\\"].Agent\",\"<call>\"]",
 			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent",
 			"ownerPaths": [
@@ -163508,6 +164065,174 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.constructor",
+				"mal_host_install_node_crypto:ECDH"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.constructor",
+				"mal_host_install_node_crypto:ECDH"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.convertKey\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.convertKey",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.convertKey"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.convertKey"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.convertKey\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.convertKey",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.convertKey"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.convertKey"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.computeSecret\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.computeSecret",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.computeSecret"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.computeSecret"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.computeSecret\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.computeSecret",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.computeSecret"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.computeSecret"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.generateKeys\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.generateKeys",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.generateKeys"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.generateKeys"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.generateKeys\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.generateKeys",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.generateKeys"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.generateKeys"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.getPrivateKey\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.getPrivateKey",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.getPrivateKey"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.getPrivateKey"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.getPrivateKey\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.getPrivateKey",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.getPrivateKey"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.getPrivateKey"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.getPublicKey\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.getPublicKey",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.getPublicKey"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.getPublicKey"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.getPublicKey\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.getPublicKey",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.getPublicKey"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.getPublicKey"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.setPrivateKey\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.setPrivateKey",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.setPrivateKey"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.setPrivateKey"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.setPrivateKey\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.setPrivateKey",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.setPrivateKey"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.setPrivateKey"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.setPublicKey\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.setPublicKey",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.setPublicKey"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.setPublicKey"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.setPublicKey\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.setPublicKey",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.setPublicKey"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.setPublicKey"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash\",\"<call>\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash",
 			"ownerPaths": [
@@ -166228,6 +166953,32 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createECDH\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createECDH",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createECDH",
+				"mal_host_install_node_crypto:createECDH"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createECDH\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createECDH",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createECDH",
+				"mal_host_install_node_crypto:createECDH"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createHash\",\"<call>\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createHash",
 			"ownerPaths": [
@@ -166406,6 +167157,32 @@
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createVerify"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.diffieHellman\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.diffieHellman",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.diffieHellman",
+				"mal_host_install_node_crypto:diffieHellman"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.diffieHellman"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.diffieHellman\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.diffieHellman",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.diffieHellman",
+				"mal_host_install_node_crypto:diffieHellman"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.diffieHellman"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -180900,6 +181677,188 @@
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": ["%mal_host_install_maligator_internal_fs_watch:openWatch%"],
+			"task": "N-05",
+			"decisions": []
+		},
+		{
+			"id": "[\"%mal_host_install_maligator_internal_http2:close%\",\"<call>\"]",
+			"owner": "%mal_host_install_maligator_internal_http2:close%",
+			"ownerPaths": [
+				"%mal_host_install_maligator_internal_http2:close%",
+				"mal_host_install_maligator_internal_http2:close"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%mal_host_install_maligator_internal_http2:close%"],
+			"task": "N-05",
+			"decisions": []
+		},
+		{
+			"id": "[\"%mal_host_install_maligator_internal_http2:close%\",\"<construct>\"]",
+			"owner": "%mal_host_install_maligator_internal_http2:close%",
+			"ownerPaths": [
+				"%mal_host_install_maligator_internal_http2:close%",
+				"mal_host_install_maligator_internal_http2:close"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%mal_host_install_maligator_internal_http2:close%"],
+			"task": "N-05",
+			"decisions": []
+		},
+		{
+			"id": "[\"%mal_host_install_maligator_internal_http2:open%\",\"<call>\"]",
+			"owner": "%mal_host_install_maligator_internal_http2:open%",
+			"ownerPaths": [
+				"%mal_host_install_maligator_internal_http2:open%",
+				"mal_host_install_maligator_internal_http2:open"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%mal_host_install_maligator_internal_http2:open%"],
+			"task": "N-05",
+			"decisions": []
+		},
+		{
+			"id": "[\"%mal_host_install_maligator_internal_http2:open%\",\"<construct>\"]",
+			"owner": "%mal_host_install_maligator_internal_http2:open%",
+			"ownerPaths": [
+				"%mal_host_install_maligator_internal_http2:open%",
+				"mal_host_install_maligator_internal_http2:open"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%mal_host_install_maligator_internal_http2:open%"],
+			"task": "N-05",
+			"decisions": []
+		},
+		{
+			"id": "[\"%mal_host_install_maligator_internal_http2:output%\",\"<call>\"]",
+			"owner": "%mal_host_install_maligator_internal_http2:output%",
+			"ownerPaths": [
+				"%mal_host_install_maligator_internal_http2:output%",
+				"mal_host_install_maligator_internal_http2:output"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%mal_host_install_maligator_internal_http2:output%"],
+			"task": "N-05",
+			"decisions": []
+		},
+		{
+			"id": "[\"%mal_host_install_maligator_internal_http2:output%\",\"<construct>\"]",
+			"owner": "%mal_host_install_maligator_internal_http2:output%",
+			"ownerPaths": [
+				"%mal_host_install_maligator_internal_http2:output%",
+				"mal_host_install_maligator_internal_http2:output"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%mal_host_install_maligator_internal_http2:output%"],
+			"task": "N-05",
+			"decisions": []
+		},
+		{
+			"id": "[\"%mal_host_install_maligator_internal_http2:query%\",\"<call>\"]",
+			"owner": "%mal_host_install_maligator_internal_http2:query%",
+			"ownerPaths": [
+				"%mal_host_install_maligator_internal_http2:query%",
+				"mal_host_install_maligator_internal_http2:query"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%mal_host_install_maligator_internal_http2:query%"],
+			"task": "N-05",
+			"decisions": []
+		},
+		{
+			"id": "[\"%mal_host_install_maligator_internal_http2:query%\",\"<construct>\"]",
+			"owner": "%mal_host_install_maligator_internal_http2:query%",
+			"ownerPaths": [
+				"%mal_host_install_maligator_internal_http2:query%",
+				"mal_host_install_maligator_internal_http2:query"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%mal_host_install_maligator_internal_http2:query%"],
+			"task": "N-05",
+			"decisions": []
+		},
+		{
+			"id": "[\"%mal_host_install_maligator_internal_http2:receive%\",\"<call>\"]",
+			"owner": "%mal_host_install_maligator_internal_http2:receive%",
+			"ownerPaths": [
+				"%mal_host_install_maligator_internal_http2:receive%",
+				"mal_host_install_maligator_internal_http2:receive"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%mal_host_install_maligator_internal_http2:receive%"],
+			"task": "N-05",
+			"decisions": []
+		},
+		{
+			"id": "[\"%mal_host_install_maligator_internal_http2:receive%\",\"<construct>\"]",
+			"owner": "%mal_host_install_maligator_internal_http2:receive%",
+			"ownerPaths": [
+				"%mal_host_install_maligator_internal_http2:receive%",
+				"mal_host_install_maligator_internal_http2:receive"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%mal_host_install_maligator_internal_http2:receive%"],
+			"task": "N-05",
+			"decisions": []
+		},
+		{
+			"id": "[\"%mal_host_install_maligator_internal_http2:settings%\",\"<call>\"]",
+			"owner": "%mal_host_install_maligator_internal_http2:settings%",
+			"ownerPaths": [
+				"%mal_host_install_maligator_internal_http2:settings%",
+				"mal_host_install_maligator_internal_http2:settings"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%mal_host_install_maligator_internal_http2:settings%"],
+			"task": "N-05",
+			"decisions": []
+		},
+		{
+			"id": "[\"%mal_host_install_maligator_internal_http2:settings%\",\"<construct>\"]",
+			"owner": "%mal_host_install_maligator_internal_http2:settings%",
+			"ownerPaths": [
+				"%mal_host_install_maligator_internal_http2:settings%",
+				"mal_host_install_maligator_internal_http2:settings"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%mal_host_install_maligator_internal_http2:settings%"],
+			"task": "N-05",
+			"decisions": []
+		},
+		{
+			"id": "[\"%mal_host_install_maligator_internal_http2:submit%\",\"<call>\"]",
+			"owner": "%mal_host_install_maligator_internal_http2:submit%",
+			"ownerPaths": [
+				"%mal_host_install_maligator_internal_http2:submit%",
+				"mal_host_install_maligator_internal_http2:submit"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%mal_host_install_maligator_internal_http2:submit%"],
+			"task": "N-05",
+			"decisions": []
+		},
+		{
+			"id": "[\"%mal_host_install_maligator_internal_http2:submit%\",\"<construct>\"]",
+			"owner": "%mal_host_install_maligator_internal_http2:submit%",
+			"ownerPaths": [
+				"%mal_host_install_maligator_internal_http2:submit%",
+				"mal_host_install_maligator_internal_http2:submit"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%mal_host_install_maligator_internal_http2:submit%"],
 			"task": "N-05",
 			"decisions": []
 		},
@@ -288746,6 +289705,26 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"globalThis.SubtleCrypto.prototype.deriveKey\",\"<call>\"]",
+			"owner": "globalThis.SubtleCrypto.prototype.deriveKey",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype.deriveKey"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.SubtleCrypto.prototype.decrypt"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype.deriveKey\",\"<construct>\"]",
+			"owner": "globalThis.SubtleCrypto.prototype.deriveKey",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype.deriveKey"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.SubtleCrypto.prototype.decrypt"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
 			"id": "[\"globalThis.SubtleCrypto.prototype.digest\",\"<call>\"]",
 			"owner": "globalThis.SubtleCrypto.prototype.digest",
 			"ownerPaths": ["globalThis.SubtleCrypto.prototype.digest"],
@@ -288866,6 +289845,26 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"globalThis.SubtleCrypto.prototype.unwrapKey\",\"<call>\"]",
+			"owner": "globalThis.SubtleCrypto.prototype.unwrapKey",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype.unwrapKey"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.SubtleCrypto.prototype.decrypt"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype.unwrapKey\",\"<construct>\"]",
+			"owner": "globalThis.SubtleCrypto.prototype.unwrapKey",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype.unwrapKey"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.SubtleCrypto.prototype.decrypt"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
 			"id": "[\"globalThis.SubtleCrypto.prototype.verify\",\"<call>\"]",
 			"owner": "globalThis.SubtleCrypto.prototype.verify",
 			"ownerPaths": ["globalThis.SubtleCrypto.prototype.verify"],
@@ -288879,6 +289878,26 @@
 			"id": "[\"globalThis.SubtleCrypto.prototype.verify\",\"<construct>\"]",
 			"owner": "globalThis.SubtleCrypto.prototype.verify",
 			"ownerPaths": ["globalThis.SubtleCrypto.prototype.verify"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.SubtleCrypto.prototype.decrypt"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype.wrapKey\",\"<call>\"]",
+			"owner": "globalThis.SubtleCrypto.prototype.wrapKey",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype.wrapKey"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.SubtleCrypto.prototype.decrypt"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype.wrapKey\",\"<construct>\"]",
+			"owner": "globalThis.SubtleCrypto.prototype.wrapKey",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype.wrapKey"],
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": ["globalThis.SubtleCrypto.prototype.decrypt"],
@@ -302093,6 +303112,76 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"[[roots]]\",\"mal_host_install_maligator_internal_http2:close\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "mal_host_install_maligator_internal_http2:close",
+			"kind": "binding",
+			"operations": ["%mal_host_install_maligator_internal_http2:close%"],
+			"task": "N-05",
+			"decisions": []
+		},
+		{
+			"id": "[\"[[roots]]\",\"mal_host_install_maligator_internal_http2:open\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "mal_host_install_maligator_internal_http2:open",
+			"kind": "binding",
+			"operations": ["%mal_host_install_maligator_internal_http2:open%"],
+			"task": "N-05",
+			"decisions": []
+		},
+		{
+			"id": "[\"[[roots]]\",\"mal_host_install_maligator_internal_http2:output\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "mal_host_install_maligator_internal_http2:output",
+			"kind": "binding",
+			"operations": ["%mal_host_install_maligator_internal_http2:output%"],
+			"task": "N-05",
+			"decisions": []
+		},
+		{
+			"id": "[\"[[roots]]\",\"mal_host_install_maligator_internal_http2:query\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "mal_host_install_maligator_internal_http2:query",
+			"kind": "binding",
+			"operations": ["%mal_host_install_maligator_internal_http2:query%"],
+			"task": "N-05",
+			"decisions": []
+		},
+		{
+			"id": "[\"[[roots]]\",\"mal_host_install_maligator_internal_http2:receive\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "mal_host_install_maligator_internal_http2:receive",
+			"kind": "binding",
+			"operations": ["%mal_host_install_maligator_internal_http2:receive%"],
+			"task": "N-05",
+			"decisions": []
+		},
+		{
+			"id": "[\"[[roots]]\",\"mal_host_install_maligator_internal_http2:settings\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "mal_host_install_maligator_internal_http2:settings",
+			"kind": "binding",
+			"operations": ["%mal_host_install_maligator_internal_http2:settings%"],
+			"task": "N-05",
+			"decisions": []
+		},
+		{
+			"id": "[\"[[roots]]\",\"mal_host_install_maligator_internal_http2:submit\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "mal_host_install_maligator_internal_http2:submit",
+			"kind": "binding",
+			"operations": ["%mal_host_install_maligator_internal_http2:submit%"],
+			"task": "N-05",
+			"decisions": []
+		},
+		{
 			"id": "[\"[[roots]]\",\"mal_host_install_maligator_internal_http:assetProxy\"]",
 			"owner": "[[roots]]",
 			"ownerPaths": ["[[roots]]"],
@@ -303399,6 +304488,16 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"[[roots]]\",\"mal_host_install_node_crypto:ECDH\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "mal_host_install_node_crypto:ECDH",
+			"kind": "binding",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"[[roots]]\",\"mal_host_install_node_crypto:Hash\"]",
 			"owner": "[[roots]]",
 			"ownerPaths": ["[[roots]]"],
@@ -303509,6 +304608,16 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"[[roots]]\",\"mal_host_install_node_crypto:createECDH\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "mal_host_install_node_crypto:createECDH",
+			"kind": "binding",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"[[roots]]\",\"mal_host_install_node_crypto:createHash\"]",
 			"owner": "[[roots]]",
 			"ownerPaths": ["[[roots]]"],
@@ -303585,6 +304694,16 @@
 			"key": "mal_host_install_node_crypto:default",
 			"kind": "binding",
 			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"[[roots]]\",\"mal_host_install_node_crypto:diffieHellman\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "mal_host_install_node_crypto:diffieHellman",
+			"kind": "binding",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.diffieHellman"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -306547,26 +307666,6 @@
 			"key": "mal_host_install_node_fs_promises:writeFile",
 			"kind": "binding",
 			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"[[roots]]\",\"mal_host_install_node_http2:connect\"]",
-			"owner": "[[roots]]",
-			"ownerPaths": ["[[roots]]"],
-			"key": "mal_host_install_node_http2:connect",
-			"kind": "binding",
-			"operations": ["%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:http2\"].connect"],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"[[roots]]\",\"mal_host_install_node_http2:default\"]",
-			"owner": "[[roots]]",
-			"ownerPaths": ["[[roots]]"],
-			"key": "mal_host_install_node_http2:default",
-			"kind": "binding",
-			"operations": [],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -313326,10 +314425,6 @@
 			"identities": ["%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:domain\"].create"]
 		},
 		{
-			"id": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:http2\"].connect",
-			"identities": ["%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:http2\"].connect"]
-		},
-		{
 			"id": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent",
 			"identities": ["%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent"]
 		},
@@ -314470,6 +315565,41 @@
 			"identities": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.setAuthTag"]
 		},
 		{
+			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createECDH"
+			]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.convertKey",
+			"identities": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.convertKey"]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.computeSecret",
+			"identities": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.computeSecret"]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.generateKeys",
+			"identities": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.generateKeys"]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.getPrivateKey",
+			"identities": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.getPrivateKey"]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.getPublicKey",
+			"identities": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.getPublicKey"]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.setPrivateKey",
+			"identities": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.setPrivateKey"]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.setPublicKey",
+			"identities": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH.prototype.setPublicKey"]
+		},
+		{
 			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash",
 			"identities": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash"]
 		},
@@ -314666,6 +315796,10 @@
 		{
 			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createVerify",
 			"identities": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createVerify"]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.diffieHellman",
+			"identities": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.diffieHellman"]
 		},
 		{
 			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.generateKey",
@@ -316779,6 +317913,34 @@
 		{
 			"id": "%mal_host_install_maligator_internal_fs_watch:openWatch%",
 			"identities": ["%mal_host_install_maligator_internal_fs_watch:openWatch%"]
+		},
+		{
+			"id": "%mal_host_install_maligator_internal_http2:close%",
+			"identities": ["%mal_host_install_maligator_internal_http2:close%"]
+		},
+		{
+			"id": "%mal_host_install_maligator_internal_http2:open%",
+			"identities": ["%mal_host_install_maligator_internal_http2:open%"]
+		},
+		{
+			"id": "%mal_host_install_maligator_internal_http2:output%",
+			"identities": ["%mal_host_install_maligator_internal_http2:output%"]
+		},
+		{
+			"id": "%mal_host_install_maligator_internal_http2:query%",
+			"identities": ["%mal_host_install_maligator_internal_http2:query%"]
+		},
+		{
+			"id": "%mal_host_install_maligator_internal_http2:receive%",
+			"identities": ["%mal_host_install_maligator_internal_http2:receive%"]
+		},
+		{
+			"id": "%mal_host_install_maligator_internal_http2:settings%",
+			"identities": ["%mal_host_install_maligator_internal_http2:settings%"]
+		},
+		{
+			"id": "%mal_host_install_maligator_internal_http2:submit%",
+			"identities": ["%mal_host_install_maligator_internal_http2:submit%"]
 		},
 		{
 			"id": "%mal_host_install_maligator_internal_http:assetProxy%",
@@ -320071,13 +321233,16 @@
 			"identities": [
 				"globalThis.SubtleCrypto.prototype.decrypt",
 				"globalThis.SubtleCrypto.prototype.deriveBits",
+				"globalThis.SubtleCrypto.prototype.deriveKey",
 				"globalThis.SubtleCrypto.prototype.digest",
 				"globalThis.SubtleCrypto.prototype.encrypt",
 				"globalThis.SubtleCrypto.prototype.exportKey",
 				"globalThis.SubtleCrypto.prototype.generateKey",
 				"globalThis.SubtleCrypto.prototype.importKey",
 				"globalThis.SubtleCrypto.prototype.sign",
-				"globalThis.SubtleCrypto.prototype.verify"
+				"globalThis.SubtleCrypto.prototype.unwrapKey",
+				"globalThis.SubtleCrypto.prototype.verify",
+				"globalThis.SubtleCrypto.prototype.wrapKey"
 			]
 		},
 		{ "id": "globalThis.TextDecoder", "identities": ["globalThis.TextDecoder"] },
