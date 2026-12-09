@@ -13,14 +13,26 @@ concurrency:
 jobs:
   build:
     name: Build ${{ matrix.target }}
-    runs-on: macos-15
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     strategy:
       matrix:
-        target:
-          - aarch64-apple-darwin
-          - aarch64-unknown-linux-gnu
-          - x86_64-unknown-linux-gnu
+        include:
+          - target: aarch64-apple-darwin
+            runner: macos-15
+            setup: macos
+            zig: zig-aarch64-macos-0.17.1
+            zig_sha256: 75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-26.04-arm
+            setup: linux
+            zig: zig-aarch64-linux-0.17.1
+            zig_sha256: a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-26.04
+            setup: linux
+            zig: zig-x86_64-linux-0.17.1
+            zig_sha256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
     steps:
       - name: Check out the selected revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -28,24 +40,41 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Set up Linux
+        if: matrix.setup == 'linux'
+        uses: ./.github/actions/setup-linux
+
       - name: Set up macOS
+        if: matrix.setup == 'macos'
         uses: ./.github/actions/setup-macos
 
-      - name: Install cross-build tools
+      - name: Install the pinned Zig
         shell: bash
-        run: |
-          zig_archive="$RUNNER_TEMP/zig-aarch64-macos-0.17.1.tar.xz"
-          zig_dir="$RUNNER_TEMP/zig-aarch64-macos-0.17.1"
-          curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
-            https://ziglang.org/download/0.17.1/zig-aarch64-macos-0.17.1.tar.xz \
-            --output "$zig_archive"
-          echo "75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d  $zig_archive" | shasum -a 256 --check
-          tar -xJf "$zig_archive" -C "$RUNNER_TEMP"
-          echo "ZIG=$zig_dir/zig" >> "$GITHUB_ENV"
-          "$zig_dir/zig" version
-          rustup target add "$RUST_TARGET"
         env:
           RUST_TARGET: ${{ matrix.target }}
+          ZIG_NAME: ${{ matrix.zig }}
+          ZIG_SHA256: ${{ matrix.zig_sha256 }}
+        run: |
+          zig_archive="$RUNNER_TEMP/$ZIG_NAME.tar.xz"
+          curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
+            "https://ziglang.org/download/0.17.1/$ZIG_NAME.tar.xz" --output "$zig_archive"
+          echo "$ZIG_SHA256  $zig_archive" | shasum -a 256 --check
+          tar -xJf "$zig_archive" -C "$RUNNER_TEMP"
+          echo "ZIG=$RUNNER_TEMP/$ZIG_NAME/zig" >> "$GITHUB_ENV"
+          "$RUNNER_TEMP/$ZIG_NAME/zig" version
+          rustup target add "$RUST_TARGET"
+
+      # Zig's clang reads a profile only after the llvm-profdata of its own LLVM release
+      # indexes it; the runner's LLVM is newer.
+      - name: Install the llvm-profdata of Zig's LLVM release
+        if: matrix.setup == 'linux'
+        shell: bash
+        run: |
+          major="$("$ZIG" cc --version | sed -n 's/.*clang version \([0-9]*\)\..*/\1/p' | head -n 1)"
+          test -n "$major"
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends "llvm-$major"
+          "llvm-profdata-$major" --version
 
       - name: Check the runner environment
         run: npm run env:check -- --json
@@ -64,6 +93,93 @@ jobs:
         with:
           name: release-target-${{ matrix.target }}
           path: ${{ runner.temp }}/release-target-${{ matrix.target }}.tar.gz
+          compression-level: 0
+          retention-days: 1
+          overwrite: true
+
+  # The release attaches clang profiles of its own CLI and self-compile workloads;
+  # preparing the next release pins them.
+  train:
+    name: Train the ${{ matrix.profile }} profile on ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    strategy:
+      matrix:
+        platform: [linux, darwin]
+        profile: [cli, self-compile]
+        include:
+          - platform: linux
+            runner: ubuntu-26.04
+          - platform: darwin
+            runner: macos-15
+    steps:
+      - name: Check out the selected revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Linux
+        if: matrix.platform == 'linux'
+        uses: ./.github/actions/setup-linux
+        with:
+          native-cache: linux-runtime-profile
+
+      - name: Set up macOS
+        if: matrix.platform == 'darwin'
+        uses: ./.github/actions/setup-macos
+        with:
+          native-cache: darwin-runtime-profile
+
+      - name: Check the runner environment
+        run: npm run env:check -- --json
+
+      - name: Train the profile
+        run: >-
+          node scripts/clang-profiles.ts train ${{ matrix.profile }}
+          --output .cache/release-profiles/${{ matrix.platform }}-${{ matrix.profile }}.proftext
+
+      - name: Upload the profile
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-profile-${{ matrix.platform }}-${{ matrix.profile }}
+          path: .cache/release-profiles/${{ matrix.platform }}-${{ matrix.profile }}.proftext
+          if-no-files-found: error
+          include-hidden-files: true
+          retention-days: 1
+          overwrite: true
+
+  profiles:
+    name: Merge the release profiles
+    needs: train
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out the selected revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Linux
+        uses: ./.github/actions/setup-linux
+
+      - name: Download the platform profiles
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-profile-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/release-profiles
+
+      - name: Write the release profile assets
+        run: >-
+          node scripts/clang-profiles.ts release
+          "$RUNNER_TEMP/release-profiles" "$RUNNER_TEMP/release-profile-assets"
+
+      - name: Upload the release profile assets
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-profile-assets
+          path: ${{ runner.temp }}/release-profile-assets
+          if-no-files-found: error
           compression-level: 0
           retention-days: 1
           overwrite: true
@@ -185,7 +301,7 @@ jobs:
 
   packages:
     name: Publish workflow artifact
-    needs: [assemble, smoke]
+    needs: [assemble, smoke, profiles]
     permissions:
       actions: write
       contents: read
@@ -198,14 +314,20 @@ jobs:
           name: ${{ needs.assemble.outputs.workspace_artifact_name }}
           path: ${{ runner.temp }}/release-workspace
 
-      - name: Extract the npm packages
+      - name: Download the release profile assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-profile-assets
+          path: ${{ runner.temp }}/release-profile-assets
+
+      - name: Collect the release assets
         shell: bash
         run: |
           tar -xzf "$RUNNER_TEMP/release-workspace/release-workspace.tar.gz"
           mkdir -p "$RUNNER_TEMP/release-packages"
-          cp dist/release/packs/* "$RUNNER_TEMP/release-packages/"
+          cp dist/release/packs/* "$RUNNER_TEMP/release-profile-assets"/* "$RUNNER_TEMP/release-packages/"
 
-      - name: Upload the validated packages
+      - name: Upload the validated release assets
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: maligator-${{ needs.assemble.outputs.version }}-packages

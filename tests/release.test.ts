@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
 	chmodSync,
 	mkdirSync,
@@ -18,16 +19,19 @@ import { nextAlphaVersion } from "../scripts/release-version.ts";
 import {
 	assertGitHubTrustedPublishingEnvironment,
 	assertReleaseTag,
+	collectReleaseAssets,
 	createLauncherPackageJson,
 	createPlatformPackageJson,
 	expectedReleaseTag,
 	matchingPublishedIntegrity,
+	parseReleaseAssets,
 	parseReleaseManifest,
 	parsePublishReleaseArguments,
 	preparedTarballIntegrity,
 	selectReleaseTargetTriples,
 } from "../scripts/release.ts";
 import { createBuildArtifact } from "../src/build-artifact.ts";
+import { CLANG_PROFILE_NAMES, clangProfileAssetName } from "../src/clang-profile-pins.ts";
 import { PLATFORM_MODULES } from "../src/platform/catalog.ts";
 import { MALIGATOR_VERSION } from "../src/version.ts";
 import { documentationModel } from "../website/docs/model.ts";
@@ -321,11 +325,11 @@ describe("npm launcher", () => {
 		expect(workflow).not.toMatch(/NPM_TOKEN|NODE_AUTH_TOKEN/);
 	});
 
-	it("builds each target in its own job, then packs and smokes all of them on their hosts", () => {
+	it("builds each target on a host of its platform, then packs and smokes all of them on their hosts", () => {
 		interface Job {
 			needs?: string | Array<string>;
 			strategy?: {
-				matrix: { target?: Array<string>; include?: Array<{ target: string }> };
+				matrix: { include?: Array<{ target: string; runner: string }> };
 			};
 			steps: Array<{ run?: string }>;
 		}
@@ -338,9 +342,13 @@ describe("npm launcher", () => {
 		const commands = (job: Job) => job.steps.map((step) => step.run ?? "").join("\n");
 		const allTargets = selectReleaseTargetTriples(["--all-targets"]);
 		const { build, assemble, smoke } = workflow.jobs;
+		const runnerPlatform = (runner: string) =>
+			runner.startsWith("macos") ? "apple-darwin" : "linux";
 
 		expect(workflow.on).toHaveProperty("workflow_dispatch");
-		expect(build!.strategy!.matrix.target).toEqual(allTargets);
+		const builds = build!.strategy!.matrix.include!;
+		expect(builds.map((leg) => leg.target)).toEqual(allTargets);
+		for (const leg of builds) expect(leg.target).toContain(runnerPlatform(leg.runner));
 		expect(commands(build!)).toContain("release:build -- --target ${{ matrix.target }}");
 		expect(assemble!.needs).toBe("build");
 		expect(commands(assemble!)).toContain("release:assemble -- --all-targets");
@@ -350,6 +358,74 @@ describe("npm launcher", () => {
 			[...allTargets].sort(),
 		);
 		expect(commands(smoke!)).toContain("release:smoke");
+	});
+
+	it("trains every pinned clang profile on both platforms and attaches them to the packages", () => {
+		interface Job {
+			needs?: string | Array<string>;
+			strategy?: { matrix: { platform?: Array<string>; profile?: Array<string> } };
+			steps: Array<{ run?: string }>;
+		}
+		const workflow = parse(
+			readFileSync(
+				path.resolve(import.meta.dirname, "../.github/workflows/release-packages.yml"),
+				"utf-8",
+			),
+		) as { jobs: Record<string, Job> };
+		const { train, profiles, packages } = workflow.jobs;
+
+		expect(train!.strategy!.matrix.profile).toEqual([...CLANG_PROFILE_NAMES]);
+		expect(train!.strategy!.matrix.platform!.sort()).toEqual(["darwin", "linux"]);
+		expect(profiles!.needs).toBe("train");
+		expect(profiles!.steps.map((step) => step.run ?? "").join("\n")).toContain(
+			"clang-profiles.ts release",
+		);
+		expect(packages!.needs).toContain("profiles");
+	});
+
+	it("lists the release's profiles and archives by digest", () => {
+		const directory = temporaryDirectory();
+		const version = "0.1.0-alpha.9";
+		const targets = ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu"];
+		const files = [
+			...CLANG_PROFILE_NAMES.map((name) => clangProfileAssetName(version, name)),
+			...targets.map((target) => `maligator-v${version}-${target}.tar.gz`),
+		];
+		for (const file of files) writeFileSync(path.join(directory, file), file);
+
+		const assets = collectReleaseAssets(directory, version, targets);
+
+		const listed = [...Object.values(assets.profiles), ...assets.archives];
+		expect(listed.map((entry) => entry.file).sort()).toEqual([...files].sort());
+		for (const entry of listed)
+			expect(entry.sha256).toBe(createHash("sha256").update(entry.file).digest("hex"));
+		expect(assets.archives.map((entry) => entry.target)).toEqual(targets);
+		expect(
+			parseReleaseAssets(JSON.parse(JSON.stringify(assets)) as Record<string, unknown>),
+		).toEqual(assets);
+	});
+
+	it("refuses a release without its clang profiles", () => {
+		const directory = temporaryDirectory();
+		const version = "0.1.0-alpha.9";
+		const archive = `maligator-v${version}-aarch64-apple-darwin.tar.gz`;
+		writeFileSync(path.join(directory, archive), "archive");
+
+		expect(() =>
+			collectReleaseAssets(directory, version, ["aarch64-apple-darwin"]),
+		).toThrow(`the release is missing ${clangProfileAssetName(version, "cli")}`);
+	});
+
+	it("rejects release assets that name files outside the release", () => {
+		const entry = { file: "../profile.proftext.gz", sha256: "0".repeat(64) };
+		expect(() =>
+			parseReleaseAssets({
+				schema: 1,
+				version: "0.1.0-alpha.9",
+				profiles: { cli: entry, "self-compile": entry },
+				archives: [],
+			}),
+		).toThrow("invalid release-assets.json");
 	});
 
 	it("resumes only when an existing package has identical tarball contents", () => {

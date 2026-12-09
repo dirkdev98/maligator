@@ -15,6 +15,15 @@ import {
 } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import {
+	CLANG_PROFILE_NAMES,
+	CLANG_PROFILE_PINS_FILE,
+	clangProfileAssetName,
+	pinnedClangProfile,
+	readClangProfilePin,
+	writeClangProfilePins,
+} from "../src/clang-profile-pins.ts";
+import type { ClangProfileName } from "../src/clang-profile-pins.ts";
 import { PLATFORM_MODULES } from "../src/platform/catalog.ts";
 import {
 	DEVELOPMENT_RUNNER,
@@ -27,7 +36,11 @@ import {
 	RELEASE_MACOS_VERSION,
 } from "../src/prebuilt-runtime.ts";
 import { buildProductCli } from "../src/product-builder.ts";
-import { clangMajorVersion, resolvePathExecutable } from "../src/toolchain.ts";
+import {
+	clangMajorVersion,
+	nativeRustTarget,
+	resolvePathExecutable,
+} from "../src/toolchain.ts";
 import { requireHeapLimit } from "./heap-limit.ts";
 import { prebuildRuntime } from "./prebuild-runtime.ts";
 import { createReleaseArchive } from "./release-archive.ts";
@@ -208,6 +221,63 @@ function incrementAlpha(): void {
 	writeJson(packageLockPath, lock);
 	writeFileSync(versionSourcePath, generatedVersionSource(next));
 	console.log(`${current} -> ${next}`);
+	pinNewestReleaseProfiles();
+}
+
+/**
+ * Pins the clang profiles the newest release attached, so the release being prepared
+ * builds its CLI with them while it trains the next ones.
+ */
+function pinNewestReleaseProfiles(): void {
+	let releases: Array<{ tagName: string }>;
+	try {
+		releases = JSON.parse(
+			execFileSync(
+				"gh",
+				["release", "list", "--exclude-drafts", "--limit", "30", "--json", "tagName"],
+				{ cwd: repositoryRoot, encoding: "utf-8" },
+			),
+		) as Array<{ tagName: string }>;
+	} catch (error) {
+		console.warn(
+			`kept ${CLANG_PROFILE_PINS_FILE}: listing the releases failed: ${error instanceof Error ? error.message : String(error)}`,
+		);
+		return;
+	}
+	for (const { tagName } of releases) {
+		const release = JSON.parse(
+			execFileSync("gh", ["release", "view", tagName, "--json", "assets"], {
+				cwd: repositoryRoot,
+				encoding: "utf-8",
+			}),
+		) as { assets?: Array<{ name?: string }> };
+		if (!release.assets?.some((asset) => asset.name === RELEASE_ASSETS_FILE)) continue;
+		const directory = mkdtempSync(path.join(os.tmpdir(), "mal-release-assets-"));
+		try {
+			execFileSync(
+				"gh",
+				[
+					"release",
+					"download",
+					tagName,
+					"--pattern",
+					RELEASE_ASSETS_FILE,
+					"--dir",
+					directory,
+				],
+				{ cwd: repositoryRoot, stdio: ["ignore", "ignore", "inherit"] },
+			);
+			const assets = parseReleaseAssets(
+				readJson(path.join(directory, RELEASE_ASSETS_FILE)),
+			);
+			writeClangProfilePins(repositoryRoot, tagName, assets.profiles);
+		} finally {
+			rmSync(directory, { recursive: true, force: true });
+		}
+		console.log(`pinned the clang profiles ${tagName} attached`);
+		return;
+	}
+	console.log("no release attaches clang profiles yet; the CLI builds without one");
 }
 
 function verifyReleaseTag(args: Array<string>): void {
@@ -375,12 +445,25 @@ function buildRelease(args: Array<string>): void {
 	releaseLog(
 		`building ${version} for ${selected.length} target${selected.length === 1 ? "" : "s"}: ${selected.map((target) => target.rust).join(", ")}`,
 	);
+	const cliProfile = pinnedClangProfile(repositoryRoot, "cli");
+	releaseLog(
+		cliProfile === undefined
+			? "no pinned CLI clang profile; the CLI builds without one"
+			: `the CLI builds with the clang profile ${readClangProfilePin(repositoryRoot, "cli")!.release} attached`,
+	);
+	const host = nativeRustTarget(process.platform, process.arch);
 	for (const [index, target] of selected.entries()) {
 		const targetStartedAt = performance.now();
 		const prefix = `[${index + 1}/${selected.length} ${target.rust}]`;
 		releaseLog(`${prefix} build started`);
 		const rootName = releaseRootName(version, target);
 		const artifactDirectory = path.join(releaseRoot, "artifacts", rootName);
+		// macOS builds with the host's Apple clang and linker, the toolchain macOS users
+		// build with. Linux targets keep Zig, which links against the oldest glibc the
+		// packages support instead of the build host's.
+		const native = target.platform === "darwin";
+		if (native && target.rust !== host)
+			throw new Error(`build ${target.rust} on a host of that platform`);
 		const deploymentTarget = process.env.MACOSX_DEPLOYMENT_TARGET;
 		if (target.platform === "darwin")
 			process.env.MACOSX_DEPLOYMENT_TARGET = RELEASE_MACOS_VERSION;
@@ -389,8 +472,9 @@ function buildRelease(args: Array<string>): void {
 				repositoryRoot,
 				outDir: path.join(releaseRoot, "build", target.rust),
 				name: "maligator",
-				target: target.rust,
+				target: native ? undefined : target.rust,
 				production: true,
+				pgo: cliProfile === undefined ? undefined : { kind: "use", path: cliProfile },
 				artifactDirectory,
 				onProgress: (message) => releaseLog(`${prefix} ${message}`),
 			});
@@ -419,7 +503,10 @@ function buildRelease(args: Array<string>): void {
 	releaseLog(`release artifacts ready: ${releaseRoot}`);
 }
 
-function releaseRootName(version: string, target: (typeof targets)[number]): string {
+function releaseRootName(
+	version: string,
+	target: Pick<(typeof targets)[number], "rust">,
+): string {
 	return `maligator-v${version}-${target.rust}`;
 }
 
@@ -632,6 +719,82 @@ export interface ReleaseManifest {
 	version: string;
 	targets: Array<string>;
 	packages: Array<ReleasePackageEntry>;
+}
+
+/**
+ * The manifest of a release's assets beside the npm packages: the clang profiles it
+ * trained and the release archives. Preparing the next release pins its profiles.
+ */
+export const RELEASE_ASSETS_FILE = "release-assets.json";
+
+interface ReleaseAssetEntry {
+	file: string;
+	sha256: string;
+}
+
+export interface ReleaseAssets {
+	schema: 1;
+	version: string;
+	profiles: Record<ClangProfileName, ReleaseAssetEntry>;
+	archives: Array<ReleaseAssetEntry & { target: string }>;
+}
+
+/**
+ * Digests the release archives `pack` stages next to the tarballs and the clang
+ * profiles `scripts/clang-profiles.ts release` writes there.
+ */
+export function collectReleaseAssets(
+	directory: string,
+	version: string,
+	targets: ReadonlyArray<string>,
+): ReleaseAssets {
+	const entry = (file: string): ReleaseAssetEntry => {
+		const source = path.join(directory, file);
+		if (!existsSync(source)) throw new Error(`the release is missing ${file}`);
+		return { file, sha256: hash("sha256", readFileSync(source), "hex") };
+	};
+	return {
+		schema: 1,
+		version,
+		profiles: Object.fromEntries(
+			CLANG_PROFILE_NAMES.map((name) => [
+				name,
+				entry(clangProfileAssetName(version, name)),
+			]),
+		) as Record<ClangProfileName, ReleaseAssetEntry>,
+		archives: targets.map((target) => ({
+			target,
+			...entry(`${releaseRootName(version, { rust: target })}.tar.gz`),
+		})),
+	};
+}
+
+export function parseReleaseAssets(value: Record<string, unknown>): ReleaseAssets {
+	const asset = (entry: unknown): entry is ReleaseAssetEntry => {
+		if (typeof entry !== "object" || entry === null) return false;
+		const { file, sha256 } = entry as Record<string, unknown>;
+		return (
+			typeof file === "string" &&
+			file === path.basename(file) &&
+			typeof sha256 === "string" &&
+			/^[a-f0-9]{64}$/.test(sha256)
+		);
+	};
+	const profiles = value.profiles as Record<string, unknown> | null | undefined;
+	if (
+		value.schema !== 1 ||
+		typeof value.version !== "string" ||
+		typeof profiles !== "object" ||
+		profiles === null ||
+		!CLANG_PROFILE_NAMES.every((name) => asset(profiles[name])) ||
+		!Array.isArray(value.archives) ||
+		!value.archives.every(
+			(archive: unknown) =>
+				asset(archive) && typeof (archive as { target?: unknown }).target === "string",
+		)
+	)
+		throw new Error(`invalid ${RELEASE_ASSETS_FILE}`);
+	return value as unknown as ReleaseAssets;
 }
 
 function packDirectory(
@@ -897,7 +1060,11 @@ function packRelease(args: Array<string>): void {
 		targets: selectedNames,
 		packages: packedPackages,
 	});
-	releaseLog(`npm tarballs ready: ${packs}`);
+	for (const target of selected) {
+		const archive = `${releaseRootName(version, target)}.tar.gz`;
+		copyFileSync(path.join(releaseRoot, "artifacts", archive), path.join(packs, archive));
+	}
+	releaseLog(`npm tarballs and release archives ready: ${packs}`);
 }
 
 export function parseReleaseManifest(
@@ -1007,9 +1174,16 @@ function createGitHubRelease(args: Array<string>): void {
 	const manifest = readReleaseManifest(version);
 	for (const entry of manifest.packages) verifiedTarball(entry);
 	const tag = expectedReleaseTag(version);
+	const packs = path.join(releaseRoot, "packs");
+	const releaseAssets = collectReleaseAssets(packs, version, manifest.targets);
+	writeJson(path.join(packs, RELEASE_ASSETS_FILE), releaseAssets);
 	const assets = [
-		path.join(releaseRoot, "packs/packages.json"),
-		...manifest.packages.map((entry) => path.join(releaseRoot, "packs", entry.file)),
+		path.join(packs, "packages.json"),
+		path.join(packs, RELEASE_ASSETS_FILE),
+		...manifest.packages.map((entry) => path.join(packs, entry.file)),
+		...[...Object.values(releaseAssets.profiles), ...releaseAssets.archives].map(
+			(entry) => path.join(packs, entry.file),
+		),
 	];
 	releaseLog(`creating draft GitHub prerelease ${tag} with ${assets.length} assets`);
 	execFileSync(

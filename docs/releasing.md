@@ -10,7 +10,7 @@ Node.js launcher with exact-version optional dependencies on the native packages
 The launcher requires a supported host and its optional platform package. The
 native CLI in that package embeds the runtime sources for local application
 builds. The native host and runtime use POSIX APIs. The alpha binaries are unsigned,
-and macOS artifacts are not notarized. Zig cross-builds target macOS 15 or newer.
+and macOS artifacts are not notarized. macOS builds target macOS 15 or newer.
 Linux builds target glibc 2.31 and kernel 5.10 or newer. CI checks compatibility on
 clean hosts.
 
@@ -21,7 +21,9 @@ and checked before building or publishing. Every prerelease is published explici
 under the npm `alpha` dist-tag. The release automation does not attempt to change or
 remove the registry's `latest` tag.
 
-Prepare the next numeric alpha with `npm run version:alpha`, write its release notes in
+Prepare the next numeric alpha with `npm run version:alpha`. It also pins the CLI and
+self-compile clang profiles the newest release attached in `profile/profiles.json`,
+reading the releases through `gh`, so the new CLI compiles with them. Write its release notes in
 `docs/releases/<version>.md`, and run `npm run site:update` so the website shows the new
 version. Commit that as `release: prepare alpha.<n>` and push that exact commit to
 `main` before dispatching the workflow. The notes become the GitHub release body.
@@ -38,9 +40,14 @@ crate has no license text; a crate that publishes none gets its repository's
 `LICENSE` under `runtime/vendor/crate-licenses`.
 
 The `Prepare release packages` GitHub Actions workflow is the preferred packaging
-path. Dispatch it on the exact release commit. It cross-builds each of the three
-targets in its own macOS ARM job, including the development runtime archives and
-runner for its platform package. It assembles and packs them in one workspace.
+path. Dispatch it on the exact release commit. It builds each of the three targets,
+including the development runtime archives and runner for its platform package, on a
+runner of the target's platform, and assembles and packs them in one workspace. macOS
+builds with the host's Apple clang. Linux builds through Zig, which links against the
+oldest supported glibc, with the `llvm-profdata` of Zig's LLVM release, so Zig's clang
+reads the runtime profile and the pinned CLI profile. Next to the builds, the workflow
+trains the CLI and self-compile clang profiles on Linux and macOS and merges each
+profile's platforms into one gzipped LLVM text profile.
 
 Packing checks each compressed npm tarball against its package budget in
 [`scripts/release.ts`](../scripts/release.ts). To investigate growth, run
@@ -50,8 +57,9 @@ applications link.
 
 On each host the smoke matrix checks `run` and `test` with Intl enabled on a
 Node-only `PATH`, then builds an application with the packaged archives. The workflow
-retains the validated tarballs and `packages.json` for seven days and deletes the
-intermediate builds and workspace after the smoke matrix passes.
+retains the validated tarballs, `packages.json`, the release archives and the trained
+profiles for seven days, and deletes the intermediate builds and workspace after the
+smoke matrix passes.
 
 Build the development archives and runner with the Zig version pinned in the
 workflow. The Rust toolchain needs the target's standard library installed.
@@ -69,8 +77,9 @@ SHA-256 digest and size.
 Download the successful run's `maligator-<version>-packages` artifact into
 `dist/release/packs` in a clean checkout. `release:create-github` then verifies the
 commit and tarball checksums, creates the exact `v<package.json version>` tag and a
-draft GitHub prerelease, uploads every npm tarball plus `packages.json`, verifies the
-complete draft, and publishes the GitHub release. Publishing the prerelease triggers
+draft GitHub prerelease, and uploads every npm tarball, `packages.json`, the release
+archives, the profiles and `release-assets.json`, which lists the archives and
+profiles by digest. It verifies the complete draft and publishes the GitHub release. Publishing the prerelease triggers
 the separate `Publish npm alpha` workflow.
 
 ```shell
@@ -138,6 +147,9 @@ The local single-target build remains available when the workflow cannot run:
 npm run release:build -- --target aarch64-apple-darwin
 npm run release:smoke
 npm run release:pack -- --target aarch64-apple-darwin
+node scripts/clang-profiles.ts train cli --output dist/release/profiles/darwin-cli.proftext
+node scripts/clang-profiles.ts train self-compile --output dist/release/profiles/darwin-self-compile.proftext
+node scripts/clang-profiles.ts release dist/release/profiles dist/release/packs
 git push origin main
 npm run release:create-github -- --confirm "$(node -p "require('./package.json').version")"
 ```

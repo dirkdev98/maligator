@@ -11,10 +11,12 @@ import {
 } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { gzipSync } from "node:zlib";
 import type { MaligatorBuildConfig } from "../src/build-config.ts";
 import {
 	CLANG_PROFILE_NAMES,
 	CLANG_PROFILE_PINS_FILE,
+	clangProfileAssetName,
 	pinnedClangProfile,
 } from "../src/clang-profile-pins.ts";
 import { RUNTIME_PROFILE_FILE } from "../src/native-profile.ts";
@@ -29,6 +31,7 @@ import { cleanTestEnvironment } from "./test-environment.ts";
 const HELP = `Usage: node scripts/clang-profiles.ts train runtime [--output FILE]
        node scripts/clang-profiles.ts train self-compile|cli --output FILE
        node scripts/clang-profiles.ts merge OUTPUT INPUT...
+       node scripts/clang-profiles.ts release INPUT_DIR OUTPUT_DIR
        node scripts/clang-profiles.ts check-pins
 
 train       Builds the profile's training subject instrumented, runs its workloads,
@@ -40,6 +43,8 @@ train       Builds the profile's training subject instrumented, runs its workloa
               cli           The product CLI, building the benchmark programs from a
                             cold cache.
 merge       Sums text profiles, such as one per platform, into OUTPUT.
+release     Sums each profile's <platform>-<name>.proftext files in INPUT_DIR and
+            writes them to OUTPUT_DIR as the gzipped assets a release attaches.
 check-pins  Downloads the profiles ${CLANG_PROFILE_PINS_FILE} pins and checks that
             llvm-profdata reads them.
 
@@ -421,6 +426,32 @@ async function train(kind: ProfileKind, output: string): Promise<void> {
 	}
 }
 
+function writeReleaseProfiles(input: string, output: string): void {
+	const { version } = JSON.parse(
+		readFileSync(path.join(root, "package.json"), "utf8"),
+	) as {
+		version: string;
+	};
+	const profdata = profileTool();
+	mkdirSync(output, { recursive: true });
+	const work = mkdtempSync(path.join(os.tmpdir(), "mal-release-profiles-"));
+	try {
+		for (const name of CLANG_PROFILE_NAMES) {
+			const platforms = readdirSync(input)
+				.filter((file) => file.endsWith(`-${name}.proftext`))
+				.map((file) => path.join(input, file));
+			if (platforms.length === 0) fail(`${input} holds no ${name} profiles`);
+			const merged = path.join(work, `${name}.proftext`);
+			runTool(profdata, ["merge", "--sparse", "--text", "-o", merged, ...platforms]);
+			const asset = path.join(output, clangProfileAssetName(version, name));
+			writeFileSync(asset, gzipSync(readFileSync(merged), { level: 9 }));
+			console.log(`wrote ${asset} from ${platforms.length} platforms`);
+		}
+	} finally {
+		rmSync(work, { recursive: true, force: true });
+	}
+}
+
 /** Fails when a pinned profile cannot be downloaded or read, ahead of a release. */
 function checkPins(): void {
 	const profdata = profileTool();
@@ -457,6 +488,8 @@ if (command === "train") {
 				? path.join(root, "runtime", RUNTIME_PROFILE_FILE)
 				: fail(HELP);
 	await train(kind, path.resolve(output));
+} else if (command === "release" && rest.length === 2) {
+	writeReleaseProfiles(path.resolve(rest[0]!), path.resolve(rest[1]!));
 } else if (command === "check-pins" && rest.length === 0) {
 	checkPins();
 } else if (command === "merge" && rest.length >= 2) {
