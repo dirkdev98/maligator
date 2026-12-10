@@ -162,6 +162,9 @@ void mal_h2_event_free(MalH2Event *event);
  * mal_h2_session_wrote; the pointer stays valid until then or the next submit. */
 const byte *mal_h2_session_output(MalH2Session *session, usize *length);
 void mal_h2_session_wrote(MalH2Session *session, usize length);
+/* Takes every waiting byte as a malloc'd block the caller frees, marking it written.
+ * Null when nothing waits or memory runs out. */
+byte *mal_h2_session_take_output(MalH2Session *session, usize *length);
 usize mal_h2_session_output_pending(const MalH2Session *session);
 
 /* Whether a new stream can be opened now: no GOAWAY either way, the peer's

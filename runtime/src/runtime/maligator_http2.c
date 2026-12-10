@@ -149,19 +149,23 @@ typedef struct H2Writer {
     bool failed;
 } H2Writer;
 
-static void h2_write(H2Writer *writer, const void *bytes, usize length) {
-    if (writer->failed || length == 0) return;
-    if (writer->capacity - writer->length < length) {
-        usize capacity = writer->capacity == 0 ? 256 : writer->capacity;
-        while (capacity - writer->length < length) capacity *= 2;
-        byte *grown = realloc(writer->bytes, capacity);
-        if (grown == nullptr) {
-            writer->failed = true;
-            return;
-        }
-        writer->bytes = grown;
-        writer->capacity = capacity;
+static bool h2_writer_reserve(H2Writer *writer, usize length) {
+    if (writer->failed) return false;
+    if (writer->capacity - writer->length >= length) return true;
+    usize capacity = writer->capacity == 0 ? 256 : writer->capacity;
+    while (capacity - writer->length < length) capacity *= 2;
+    byte *grown = realloc(writer->bytes, capacity);
+    if (grown == nullptr) {
+        writer->failed = true;
+        return false;
     }
+    writer->bytes = grown;
+    writer->capacity = capacity;
+    return true;
+}
+
+static void h2_write(H2Writer *writer, const void *bytes, usize length) {
+    if (length == 0 || !h2_writer_reserve(writer, length)) return;
     memcpy(writer->bytes + writer->length, bytes, length);
     writer->length += length;
 }
@@ -175,23 +179,6 @@ static void h2_write_u32(H2Writer *writer, u32 value) {
  * last stream), u8 end_stream, u32 payload length, payload. A header payload is
  * a header list record; an error's payload is its message. */
 static void h2_encode_event(H2Writer *writer, const MalH2Event *event) {
-    H2Writer payload = {0};
-    if (event->kind == MAL_H2_EVENT_HEADERS || event->kind == MAL_H2_EVENT_PUSH_PROMISE) {
-        h2_write_u32(&payload, (u32) event->field_count);
-        for (usize i = 0; i < event->field_count; i++) {
-            const MalH2Field *field = &event->fields[i];
-            byte sensitive = field->sensitive;
-            h2_write(&payload, &sensitive, 1);
-            h2_write_u32(&payload, field->name_length);
-            h2_write(&payload, field->name, field->name_length);
-            h2_write_u32(&payload, field->value_length);
-            h2_write(&payload, field->value, field->value_length);
-        }
-    } else if (event->kind == MAL_H2_EVENT_STREAM_ERROR || event->kind == MAL_H2_EVENT_CONNECTION_ERROR) {
-        if (event->message != nullptr) h2_write(&payload, event->message, strlen(event->message));
-    } else {
-        h2_write(&payload, event->bytes, event->length);
-    }
     u32 extra = event->kind == MAL_H2_EVENT_PUSH_PROMISE ? event->promised_id : event->error_code;
     byte kind = (byte) event->kind;
     byte end = event->end_stream;
@@ -199,10 +186,30 @@ static void h2_encode_event(H2Writer *writer, const MalH2Event *event) {
     h2_write_u32(writer, event->stream_id);
     h2_write_u32(writer, extra);
     h2_write(writer, &end, 1);
-    h2_write_u32(writer, (u32) payload.length);
-    h2_write(writer, payload.bytes, payload.length);
-    writer->failed |= payload.failed;
-    free(payload.bytes);
+    // The payload is written in place and its length patched in after it.
+    usize length_at = writer->length;
+    h2_write_u32(writer, 0);
+    usize start = writer->length;
+    if (event->kind == MAL_H2_EVENT_HEADERS || event->kind == MAL_H2_EVENT_PUSH_PROMISE) {
+        h2_write_u32(writer, (u32) event->field_count);
+        for (usize i = 0; i < event->field_count; i++) {
+            const MalH2Field *field = &event->fields[i];
+            byte sensitive = field->sensitive;
+            h2_write(writer, &sensitive, 1);
+            h2_write_u32(writer, field->name_length);
+            h2_write(writer, field->name, field->name_length);
+            h2_write_u32(writer, field->value_length);
+            h2_write(writer, field->value, field->value_length);
+        }
+    } else if (event->kind == MAL_H2_EVENT_STREAM_ERROR || event->kind == MAL_H2_EVENT_CONNECTION_ERROR) {
+        if (event->message != nullptr) h2_write(writer, event->message, strlen(event->message));
+    } else {
+        h2_write(writer, event->bytes, event->length);
+    }
+    if (writer->failed) return;
+    u32 length = (u32) (writer->length - start);
+    byte *at = writer->bytes + length_at;
+    at[0] = (byte) length, at[1] = (byte) (length >> 8), at[2] = (byte) (length >> 16), at[3] = (byte) (length >> 24);
 }
 
 static MalValue h2_buffer(MalVm *vm, byte *bytes, usize length) {
@@ -262,17 +269,25 @@ static MalValue h2_receive(MalVm *vm, MalValue self, const MalValue *args, i32 a
     MalH2Session *session = h2_session(args, argc);
     if (session == nullptr) return mal_value_new_undefined();
     MalBufferSourceSpan span;
-    if (h2_bytes(h2_argument(args, argc, 1), &span) && span.length > 0) {
-        byte *bytes = malloc(span.length);
-        if (bytes == nullptr) {
-            mal_vm_throw_allocation_error(vm);
-            return mal_value_new_undefined();
-        }
-        mal_buffer_source_span_read(&span, 0, bytes, span.length);
-        (void) mal_h2_session_receive(session, bytes, span.length);
-        free(bytes);
-    }
     H2Writer writer = {0};
+    if (h2_bytes(h2_argument(args, argc, 1), &span) && span.length > 0) {
+        // The session reads the bytes before this returns and runs no script meanwhile,
+        // so only a SharedArrayBuffer, which another agent may write, needs a copy.
+        if (span.shared) {
+            byte *bytes = malloc(span.length);
+            if (bytes == nullptr) {
+                mal_vm_throw_allocation_error(vm);
+                return mal_value_new_undefined();
+            }
+            mal_buffer_source_span_read(&span, 0, bytes, span.length);
+            (void) mal_h2_session_receive(session, bytes, span.length);
+            free(bytes);
+        } else {
+            (void) mal_h2_session_receive(session, span.data, span.length);
+        }
+        // Mostly DATA, whose payloads the event records repeat.
+        (void) h2_writer_reserve(&writer, span.length + 256);
+    }
     MalH2Event *event;
     while ((event = mal_h2_session_next_event(session)) != nullptr) {
         h2_encode_event(&writer, event);
@@ -290,14 +305,9 @@ static MalValue h2_output(MalVm *vm, MalValue self, const MalValue *args, i32 ar
     (void) self, (void) nt, (void) callee;
     MalH2Session *session = h2_session(args, argc);
     usize length = 0;
-    const byte *output = session == nullptr ? nullptr : mal_h2_session_output(session, &length);
-    if (length == 0) return mal_value_new_undefined();
-    byte *copy = malloc(length);
-    if (copy != nullptr) {
-        memcpy(copy, output, length);
-        mal_h2_session_wrote(session, length);
-    }
-    return h2_buffer(vm, copy, length);
+    if (session == nullptr || mal_h2_session_output_pending(session) == 0) return mal_value_new_undefined();
+    byte *output = mal_h2_session_take_output(session, &length);
+    return h2_buffer(vm, output, length);
 }
 
 static MalValue h2_submit(MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
@@ -307,6 +317,12 @@ static MalValue h2_submit(MalVm *vm, MalValue self, const MalValue *args, i32 ar
     i64 op = h2_integer(h2_argument(args, argc, 1));
     u32 stream = (u32) h2_integer(h2_argument(args, argc, 2));
     i64 flags = h2_integer(h2_argument(args, argc, 3));
+    MalBufferSourceSpan data;
+    if (op == H2_SUBMIT_DATA && h2_bytes(h2_argument(args, argc, 4), &data) && !data.shared) {
+        // Framing copies the payload into the session's output, so it needs no private copy.
+        return mal_value_from_f64(
+            (f64) mal_h2_session_submit_data(session, stream, data.data, data.length, flags != 0));
+    }
     usize length;
     byte *payload = h2_copy(h2_argument(args, argc, 4), &length);
     if (payload == nullptr) {

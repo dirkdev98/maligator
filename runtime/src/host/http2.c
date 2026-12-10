@@ -1058,6 +1058,27 @@ void mal_h2_session_wrote(MalH2Session *session, usize length) {
     }
 }
 
+byte *mal_h2_session_take_output(MalH2Session *session, usize *length) {
+    *length = session->output_length - session->output_offset;
+    if (*length == 0) return nullptr;
+    byte *taken;
+    if (session->output_offset == 0 && *length >= session->output_capacity / 2) {
+        // A mostly full buffer goes to the caller instead of a copy of it, and the session
+        // starts a fresh one at the same capacity so the next turn's frames don't regrow
+        // it. Small output, such as a WINDOW_UPDATE after a burst, is copied instead of
+        // pinning a large buffer.
+        taken = session->output;
+        session->output = malloc(session->output_capacity);
+        if (session->output == nullptr) session->output_capacity = 0;
+    } else {
+        taken = malloc(*length);
+        if (taken == nullptr) return nullptr;
+        memcpy(taken, session->output + session->output_offset, *length);
+    }
+    mal_h2_session_wrote(session, *length);
+    return taken;
+}
+
 usize mal_h2_session_output_pending(const MalH2Session *session) {
     return session->output_length - session->output_offset;
 }
@@ -1471,37 +1492,48 @@ static bool h2_on_frame(MalH2Session *session, u8 type, u8 flags, u32 stream_id,
 
 bool mal_h2_session_receive(MalH2Session *session, const byte *bytes, usize length) {
     if (session->failed) return false;
-    if (length > 0) {
+    // Whole frames parse straight from the caller's bytes; only an incomplete frame
+    // waits in `input`, which then collects what follows until it completes.
+    bool buffered = session->input_length > 0;
+    if (buffered && length > 0) {
         if (!h2_reserve(&session->input, session->input_length, &session->input_capacity, length))
             return h2_connection_error(session, MAL_H2_INTERNAL_ERROR, "out of memory");
         memcpy(session->input + session->input_length, bytes, length);
         session->input_length += length;
     }
+    const u8 *input = buffered ? (const u8 *) session->input : (const u8 *) bytes;
+    usize available = buffered ? session->input_length : length;
     usize offset = 0;
-    const u8 *input = (const u8 *) session->input;
-    if (!session->preface_received) {
-        usize compare = session->input_length < H2_PREFACE_LENGTH ? session->input_length : H2_PREFACE_LENGTH;
+    if (!session->preface_received && available > 0) {
+        usize compare = available < H2_PREFACE_LENGTH ? available : H2_PREFACE_LENGTH;
         if (memcmp(input, H2_PREFACE, compare) != 0)
             return h2_connection_error(session, MAL_H2_PROTOCOL_ERROR, "invalid connection preface");
-        if (compare < H2_PREFACE_LENGTH) return true;
-        session->preface_received = true;
-        offset = H2_PREFACE_LENGTH;
+        if (compare == H2_PREFACE_LENGTH) {
+            session->preface_received = true;
+            offset = H2_PREFACE_LENGTH;
+        }
     }
-    while (!session->failed && session->input_length - offset >= H2_FRAME_HEADER) {
+    while (session->preface_received && !session->failed && available - offset >= H2_FRAME_HEADER) {
         const u8 *header = input + offset;
         usize frame_length = ((usize) header[0] << 16) | ((usize) header[1] << 8) | header[2];
         if (frame_length > session->local.max_frame_size)
             return h2_connection_error(session, MAL_H2_FRAME_SIZE_ERROR, "frame exceeds MAX_FRAME_SIZE");
-        if (session->input_length - offset - H2_FRAME_HEADER < frame_length) break;
+        if (available - offset - H2_FRAME_HEADER < frame_length) break;
         u8 type = header[3];
         u8 flags = header[4];
         u32 stream_id = h2_get_u32(header + 5) & MAL_H2_MAX_WINDOW;
         offset += H2_FRAME_HEADER + frame_length;
         if (!h2_on_frame(session, type, flags, stream_id, header + H2_FRAME_HEADER, frame_length)) break;
     }
-    if (offset > 0) {
-        memmove(session->input, session->input + offset, session->input_length - offset);
-        session->input_length -= offset;
+    usize rest = available - offset;
+    if (buffered) {
+        memmove(session->input, session->input + offset, rest);
+        session->input_length = rest;
+    } else if (rest > 0) {
+        if (!h2_reserve(&session->input, 0, &session->input_capacity, rest))
+            return h2_connection_error(session, MAL_H2_INTERNAL_ERROR, "out of memory");
+        memcpy(session->input, input + offset, rest);
+        session->input_length = rest;
     }
     return !session->failed;
 }
