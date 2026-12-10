@@ -64,6 +64,7 @@ typedef struct MalTcpTls {
     void (*destroy)(MalTcpConnection *);
     typeof(mal_tls_session_info) *session_info;
     typeof(mal_tls_client_is_handshaking) *is_handshaking;
+    usize (*try_write)(MalTcpConnection *, const byte *, usize);
 } MalTcpTls;
 
 void mal_tcp_progress_free(void *data) {
@@ -542,6 +543,23 @@ static bool tcp_flush_secure(MalTcpConnection *connection) {
     return connection->tls_acceptor != nullptr || tcp_flush_tls(connection);
 }
 
+/*
+ * Encrypts what the session takes now and sends it, but only with no ciphertext left from earlier
+ * writes, so at most one batch waits on the kernel. A failed send stays pending, and the armed write
+ * reports it, because the caller treats the plaintext as written.
+ */
+static usize tcp_try_write_tls(MalTcpConnection *connection, const byte *bytes, usize length) {
+    if (connection->tls_deferred || connection->tls == nullptr || connection->tls_acceptor != nullptr
+        || connection->awaiting_identity || connection->tls_ciphertext != nullptr
+        || mal_tls_client_is_handshaking(connection->tls) != 0 || mal_tls_client_wants_write(connection->tls) > 0)
+        return 0;
+    usize consumed = 0;
+    if (mal_tls_client_write_plaintext(connection->tls, bytes, length, &consumed) != MAL_TLS_STATUS_OK) return 0;
+    if (consumed != 0 && !tcp_flush_tls(connection) && !connection->write_op.active)
+        (void) tcp_arm_write(connection);
+    return consumed;
+}
+
 static void tcp_destroy_tls(MalTcpConnection *connection) {
     mal_tls_client_free(&connection->tls);
     mal_tls_acceptor_free(&connection->tls_acceptor);
@@ -555,6 +573,7 @@ static const MalTcpTls tcp_tls_operations = {
     .destroy = tcp_destroy_tls,
     .session_info = mal_tls_session_info,
     .is_handshaking = mal_tls_client_is_handshaking,
+    .try_write = tcp_try_write_tls,
 };
 
 static void tcp_shutdown(MalHost *host);
@@ -682,8 +701,9 @@ bool mal_tcp_write_owned(
 
 usize mal_tcp_try_write(MalHost *host, MalHostHandle operation, const byte *bytes, usize length) {
     MalTcpConnection *connection = host == nullptr ? nullptr : tcp_find(host, operation);
-    if (connection == nullptr || connection->connecting || connection->tls_operations != nullptr
-        || connection->write_head != nullptr || connection->shutdown_requested) return 0;
+    if (connection == nullptr || connection->connecting || connection->write_head != nullptr
+        || connection->shutdown_requested) return 0;
+    if (connection->tls_operations != nullptr) return connection->tls_operations->try_write(connection, bytes, length);
     usize written = 0;
     while (written < length) {
         ssize_t count = mal_net_write(connection->fd, bytes + written, length - written);
