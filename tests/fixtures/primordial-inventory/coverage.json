@@ -41069,12 +41069,48 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_FS_MODULE%.FileReadStream.prototype\",\"pending\"]",
+			"owner": "%MAL_INTRINSIC_NODE_FS_MODULE%.FileReadStream.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_FS_MODULE%.FileReadStream.prototype"],
+			"key": "pending",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_FS_MODULE%.FileReadStream.prototype.pending<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_FS_MODULE%.FileReadStream.prototype\",\"constructor\"]",
 			"owner": "%MAL_INTRINSIC_NODE_FS_MODULE%.FileReadStream.prototype",
 			"ownerPaths": ["%MAL_INTRINSIC_NODE_FS_MODULE%.FileReadStream.prototype"],
 			"key": "constructor",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.FileReadStream"],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_FS_MODULE%.FileReadStream.prototype.pending<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_FS_MODULE%.FileReadStream.prototype.pending<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_FS_MODULE%.FileReadStream.prototype.pending<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_FS_MODULE%.FileReadStream.prototype.pending<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_FS_MODULE%.FileReadStream.prototype.pending<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_FS_MODULE%.FileReadStream.prototype.pending<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
 			"task": "H-10",
 			"decisions": []
 		},
@@ -41127,12 +41163,48 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_FS_MODULE%.FileWriteStream.prototype\",\"pending\"]",
+			"owner": "%MAL_INTRINSIC_NODE_FS_MODULE%.FileWriteStream.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_FS_MODULE%.FileWriteStream.prototype"],
+			"key": "pending",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_FS_MODULE%.FileReadStream.prototype.pending<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_FS_MODULE%.FileWriteStream.prototype\",\"constructor\"]",
 			"owner": "%MAL_INTRINSIC_NODE_FS_MODULE%.FileWriteStream.prototype",
 			"ownerPaths": ["%MAL_INTRINSIC_NODE_FS_MODULE%.FileWriteStream.prototype"],
 			"key": "constructor",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.FileWriteStream"],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_FS_MODULE%.FileWriteStream.prototype.pending<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_FS_MODULE%.FileWriteStream.prototype.pending<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_FS_MODULE%.FileWriteStream.prototype.pending<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_FS_MODULE%.FileWriteStream.prototype.pending<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_FS_MODULE%.FileWriteStream.prototype.pending<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_FS_MODULE%.FileWriteStream.prototype.pending<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
 			"task": "H-10",
 			"decisions": []
 		},
@@ -50564,6 +50636,19 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype\",\"sendDate\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype",
+				"MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_PROTOTYPE"
+			],
+			"key": "sendDate",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype\",\"constructor\"]",
 			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype",
 			"ownerPaths": [
@@ -50757,6 +50842,21 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]]\",\"flushHeaders\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]]",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]]",
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].constructor.prototype"
+			],
+			"key": "flushHeaders",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].flushHeaders"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]]\",\"headersSent\"]",
 			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]]",
 			"ownerPaths": [
@@ -50782,6 +50882,21 @@
 			"kind": "accessor",
 			"operations": [
 				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].errored<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]]\",\"writableLength\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]]",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]]",
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].constructor.prototype"
+			],
+			"key": "writableLength",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableLength<get>"
 			],
 			"task": "N-06",
 			"decisions": []
@@ -50917,6 +51032,30 @@
 			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].errored<get>",
 			"ownerPaths": [
 				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].errored<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].flushHeaders\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].flushHeaders",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].flushHeaders"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].flushHeaders\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].flushHeaders",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].flushHeaders"
 			],
 			"key": "name",
 			"kind": "data",
@@ -51109,6 +51248,30 @@
 			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].setHeader",
 			"ownerPaths": [
 				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].setHeader"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableLength<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableLength<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableLength<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableLength<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableLength<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableLength<get>"
 			],
 			"key": "name",
 			"kind": "data",
@@ -62540,6 +62703,22 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]]\",\"bufferSize\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]]",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.[[Prototype]].prototype",
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]]",
+				"MAL_INTRINSIC_NODE_NET_SOCKET_PROTOTYPE"
+			],
+			"key": "bufferSize",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bufferSize<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]]\",\"readyState\"]",
 			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]]",
 			"ownerPaths": [
@@ -62610,6 +62789,30 @@
 			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]]._read",
 			"ownerPaths": [
 				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]]._read"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bufferSize<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bufferSize<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bufferSize<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bufferSize<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bufferSize<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bufferSize<get>"
 			],
 			"key": "name",
 			"kind": "data",
@@ -72421,11 +72624,11 @@
 			"decisions": []
 		},
 		{
-			"id": "[\"%mal_host_install_maligator_internal_fs_descriptor:readChunk%\",\"length\"]",
-			"owner": "%mal_host_install_maligator_internal_fs_descriptor:readChunk%",
+			"id": "[\"%mal_host_install_maligator_internal_fs_descriptor:readChunks%\",\"length\"]",
+			"owner": "%mal_host_install_maligator_internal_fs_descriptor:readChunks%",
 			"ownerPaths": [
-				"%mal_host_install_maligator_internal_fs_descriptor:readChunk%",
-				"mal_host_install_maligator_internal_fs_descriptor:readChunk"
+				"%mal_host_install_maligator_internal_fs_descriptor:readChunks%",
+				"mal_host_install_maligator_internal_fs_descriptor:readChunks"
 			],
 			"key": "length",
 			"kind": "data",
@@ -72434,11 +72637,11 @@
 			"decisions": []
 		},
 		{
-			"id": "[\"%mal_host_install_maligator_internal_fs_descriptor:readChunk%\",\"name\"]",
-			"owner": "%mal_host_install_maligator_internal_fs_descriptor:readChunk%",
+			"id": "[\"%mal_host_install_maligator_internal_fs_descriptor:readChunks%\",\"name\"]",
+			"owner": "%mal_host_install_maligator_internal_fs_descriptor:readChunks%",
 			"ownerPaths": [
-				"%mal_host_install_maligator_internal_fs_descriptor:readChunk%",
-				"mal_host_install_maligator_internal_fs_descriptor:readChunk"
+				"%mal_host_install_maligator_internal_fs_descriptor:readChunks%",
+				"mal_host_install_maligator_internal_fs_descriptor:readChunks"
 			],
 			"key": "name",
 			"kind": "data",
@@ -72447,11 +72650,11 @@
 			"decisions": []
 		},
 		{
-			"id": "[\"%mal_host_install_maligator_internal_fs_descriptor:writeChunk%\",\"length\"]",
-			"owner": "%mal_host_install_maligator_internal_fs_descriptor:writeChunk%",
+			"id": "[\"%mal_host_install_maligator_internal_fs_descriptor:writeChunks%\",\"length\"]",
+			"owner": "%mal_host_install_maligator_internal_fs_descriptor:writeChunks%",
 			"ownerPaths": [
-				"%mal_host_install_maligator_internal_fs_descriptor:writeChunk%",
-				"mal_host_install_maligator_internal_fs_descriptor:writeChunk"
+				"%mal_host_install_maligator_internal_fs_descriptor:writeChunks%",
+				"mal_host_install_maligator_internal_fs_descriptor:writeChunks"
 			],
 			"key": "length",
 			"kind": "data",
@@ -72460,11 +72663,11 @@
 			"decisions": []
 		},
 		{
-			"id": "[\"%mal_host_install_maligator_internal_fs_descriptor:writeChunk%\",\"name\"]",
-			"owner": "%mal_host_install_maligator_internal_fs_descriptor:writeChunk%",
+			"id": "[\"%mal_host_install_maligator_internal_fs_descriptor:writeChunks%\",\"name\"]",
+			"owner": "%mal_host_install_maligator_internal_fs_descriptor:writeChunks%",
 			"ownerPaths": [
-				"%mal_host_install_maligator_internal_fs_descriptor:writeChunk%",
-				"mal_host_install_maligator_internal_fs_descriptor:writeChunk"
+				"%mal_host_install_maligator_internal_fs_descriptor:writeChunks%",
+				"mal_host_install_maligator_internal_fs_descriptor:writeChunks"
 			],
 			"key": "name",
 			"kind": "data",
@@ -173643,6 +173846,34 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_FS_MODULE%.FileReadStream.prototype.pending<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_FS_MODULE%.FileReadStream.prototype.pending<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_FS_MODULE%.FileReadStream.prototype.pending<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_FS_MODULE%.FileReadStream.prototype.pending<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_FS_MODULE%.FileReadStream.prototype.pending<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_FS_MODULE%.FileReadStream.prototype.pending<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_FS_MODULE%.FileReadStream.prototype.pending<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_FS_MODULE%.FileReadStream.prototype.pending<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_FS_MODULE%.FileWriteStream\",\"<call>\"]",
 			"owner": "%MAL_INTRINSIC_NODE_FS_MODULE%.FileWriteStream",
 			"ownerPaths": [
@@ -173671,6 +173902,34 @@
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.FileWriteStream"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_FS_MODULE%.FileWriteStream.prototype.pending<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_FS_MODULE%.FileWriteStream.prototype.pending<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_FS_MODULE%.FileWriteStream.prototype.pending<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_FS_MODULE%.FileReadStream.prototype.pending<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_FS_MODULE%.FileWriteStream.prototype.pending<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_FS_MODULE%.FileWriteStream.prototype.pending<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_FS_MODULE%.FileWriteStream.prototype.pending<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_FS_MODULE%.FileReadStream.prototype.pending<get>"
+			],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -178279,6 +178538,34 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].flushHeaders\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].flushHeaders",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].flushHeaders"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].flushHeaders"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].flushHeaders\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].flushHeaders",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].flushHeaders"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].flushHeaders"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].getHeader\",\"<call>\"]",
 			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].getHeader",
 			"ownerPaths": [
@@ -178498,6 +178785,34 @@
 			"kind": "construct",
 			"operations": [
 				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].setHeader"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableLength<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableLength<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableLength<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableLength<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableLength<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableLength<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableLength<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableLength<get>"
 			],
 			"task": "N-06",
 			"decisions": []
@@ -183315,6 +183630,34 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bufferSize<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bufferSize<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bufferSize<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bufferSize<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bufferSize<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bufferSize<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bufferSize<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bufferSize<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bytesRead<get>\",\"<call>\"]",
 			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bytesRead<get>",
 			"ownerPaths": [
@@ -187823,11 +188166,11 @@
 			"decisions": []
 		},
 		{
-			"id": "[\"%mal_host_install_maligator_internal_fs_descriptor:readChunk%\",\"<call>\"]",
-			"owner": "%mal_host_install_maligator_internal_fs_descriptor:readChunk%",
+			"id": "[\"%mal_host_install_maligator_internal_fs_descriptor:readChunks%\",\"<call>\"]",
+			"owner": "%mal_host_install_maligator_internal_fs_descriptor:readChunks%",
 			"ownerPaths": [
-				"%mal_host_install_maligator_internal_fs_descriptor:readChunk%",
-				"mal_host_install_maligator_internal_fs_descriptor:readChunk"
+				"%mal_host_install_maligator_internal_fs_descriptor:readChunks%",
+				"mal_host_install_maligator_internal_fs_descriptor:readChunks"
 			],
 			"key": "<call>",
 			"kind": "call",
@@ -187838,11 +188181,11 @@
 			"decisions": []
 		},
 		{
-			"id": "[\"%mal_host_install_maligator_internal_fs_descriptor:readChunk%\",\"<construct>\"]",
-			"owner": "%mal_host_install_maligator_internal_fs_descriptor:readChunk%",
+			"id": "[\"%mal_host_install_maligator_internal_fs_descriptor:readChunks%\",\"<construct>\"]",
+			"owner": "%mal_host_install_maligator_internal_fs_descriptor:readChunks%",
 			"ownerPaths": [
-				"%mal_host_install_maligator_internal_fs_descriptor:readChunk%",
-				"mal_host_install_maligator_internal_fs_descriptor:readChunk"
+				"%mal_host_install_maligator_internal_fs_descriptor:readChunks%",
+				"mal_host_install_maligator_internal_fs_descriptor:readChunks"
 			],
 			"key": "<construct>",
 			"kind": "construct",
@@ -187853,11 +188196,11 @@
 			"decisions": []
 		},
 		{
-			"id": "[\"%mal_host_install_maligator_internal_fs_descriptor:writeChunk%\",\"<call>\"]",
-			"owner": "%mal_host_install_maligator_internal_fs_descriptor:writeChunk%",
+			"id": "[\"%mal_host_install_maligator_internal_fs_descriptor:writeChunks%\",\"<call>\"]",
+			"owner": "%mal_host_install_maligator_internal_fs_descriptor:writeChunks%",
 			"ownerPaths": [
-				"%mal_host_install_maligator_internal_fs_descriptor:writeChunk%",
-				"mal_host_install_maligator_internal_fs_descriptor:writeChunk"
+				"%mal_host_install_maligator_internal_fs_descriptor:writeChunks%",
+				"mal_host_install_maligator_internal_fs_descriptor:writeChunks"
 			],
 			"key": "<call>",
 			"kind": "call",
@@ -187868,11 +188211,11 @@
 			"decisions": []
 		},
 		{
-			"id": "[\"%mal_host_install_maligator_internal_fs_descriptor:writeChunk%\",\"<construct>\"]",
-			"owner": "%mal_host_install_maligator_internal_fs_descriptor:writeChunk%",
+			"id": "[\"%mal_host_install_maligator_internal_fs_descriptor:writeChunks%\",\"<construct>\"]",
+			"owner": "%mal_host_install_maligator_internal_fs_descriptor:writeChunks%",
 			"ownerPaths": [
-				"%mal_host_install_maligator_internal_fs_descriptor:writeChunk%",
-				"mal_host_install_maligator_internal_fs_descriptor:writeChunk"
+				"%mal_host_install_maligator_internal_fs_descriptor:writeChunks%",
+				"mal_host_install_maligator_internal_fs_descriptor:writeChunks"
 			],
 			"key": "<construct>",
 			"kind": "construct",
@@ -309860,10 +310203,10 @@
 			"decisions": []
 		},
 		{
-			"id": "[\"[[roots]]\",\"mal_host_install_maligator_internal_fs_descriptor:readChunk\"]",
+			"id": "[\"[[roots]]\",\"mal_host_install_maligator_internal_fs_descriptor:readChunks\"]",
 			"owner": "[[roots]]",
 			"ownerPaths": ["[[roots]]"],
-			"key": "mal_host_install_maligator_internal_fs_descriptor:readChunk",
+			"key": "mal_host_install_maligator_internal_fs_descriptor:readChunks",
 			"kind": "binding",
 			"operations": [
 				"%mal_host_install_maligator_internal_fs_descriptor:closeDescriptor%"
@@ -309872,10 +310215,10 @@
 			"decisions": []
 		},
 		{
-			"id": "[\"[[roots]]\",\"mal_host_install_maligator_internal_fs_descriptor:writeChunk\"]",
+			"id": "[\"[[roots]]\",\"mal_host_install_maligator_internal_fs_descriptor:writeChunks\"]",
 			"owner": "[[roots]]",
 			"ownerPaths": ["[[roots]]"],
-			"key": "mal_host_install_maligator_internal_fs_descriptor:writeChunk",
+			"key": "mal_host_install_maligator_internal_fs_descriptor:writeChunks",
 			"kind": "binding",
 			"operations": [
 				"%mal_host_install_maligator_internal_fs_descriptor:closeDescriptor%"
@@ -323120,6 +323463,13 @@
 			]
 		},
 		{
+			"id": "%MAL_INTRINSIC_NODE_FS_MODULE%.FileReadStream.prototype.pending<get>",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_FS_MODULE%.FileReadStream.prototype.pending<get>",
+				"%MAL_INTRINSIC_NODE_FS_MODULE%.FileWriteStream.prototype.pending<get>"
+			]
+		},
+		{
 			"id": "%MAL_INTRINSIC_NODE_FS_MODULE%.FileWriteStream",
 			"identities": [
 				"%MAL_INTRINSIC_NODE_FS_MODULE%.FileWriteStream",
@@ -323636,6 +323986,12 @@
 			]
 		},
 		{
+			"id": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].flushHeaders",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].flushHeaders"
+			]
+		},
+		{
 			"id": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].getHeader",
 			"identities": [
 				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].getHeader"
@@ -323681,6 +324037,12 @@
 			"id": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].setHeader",
 			"identities": [
 				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].setHeader"
+			]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableLength<get>",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableLength<get>"
 			]
 		},
 		{
@@ -324463,6 +324825,12 @@
 			]
 		},
 		{
+			"id": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bufferSize<get>",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bufferSize<get>"
+			]
+		},
+		{
 			"id": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bytesRead<get>",
 			"identities": [
 				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bytesRead<get>"
@@ -325173,8 +325541,8 @@
 				"%mal_host_install_maligator_internal_fs_descriptor:closeDescriptor%",
 				"%mal_host_install_maligator_internal_fs_descriptor:flushDescriptor%",
 				"%mal_host_install_maligator_internal_fs_descriptor:openDescriptor%",
-				"%mal_host_install_maligator_internal_fs_descriptor:readChunk%",
-				"%mal_host_install_maligator_internal_fs_descriptor:writeChunk%"
+				"%mal_host_install_maligator_internal_fs_descriptor:readChunks%",
+				"%mal_host_install_maligator_internal_fs_descriptor:writeChunks%"
 			]
 		},
 		{

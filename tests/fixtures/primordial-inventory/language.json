@@ -13182,11 +13182,11 @@
 			["runtime", "primitive"]
 		],
 		[
-			"mal_host_install_maligator_internal_fs_descriptor:readChunk",
+			"mal_host_install_maligator_internal_fs_descriptor:readChunks",
 			["runtime", "primitive"]
 		],
 		[
-			"mal_host_install_maligator_internal_fs_descriptor:writeChunk",
+			"mal_host_install_maligator_internal_fs_descriptor:writeChunks",
 			["runtime", "primitive"]
 		],
 		[
