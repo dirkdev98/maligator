@@ -3626,6 +3626,9 @@ static bool http_client_pump(MalVm *vm, MalNodeHttpClientState *state) {
     }
     if (!state->headers_committed || state->final_submitted) return true;
     if (state->pending_head != nullptr) {
+        // Node holds a chunked request's head with the writes it buffers until the next
+        // tick or end(), so raw socket writes made meanwhile reach the wire first.
+        if (state->cork_start != nullptr && state->unsent == state->cork_start) return true;
         byte *head = state->pending_head;
         state->pending_head = nullptr;
         if (!mal_http_agent_send_head(mal_host(vm), state->operation, head, state->pending_head_length,
