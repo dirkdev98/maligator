@@ -37,6 +37,7 @@ const QUERY_CONNECTION_RECEIVE_WINDOW = 3;
 const QUERY_CAN_OPEN = 4;
 const QUERY_OUTPUT_PENDING = 6;
 const QUERY_LAST_PEER_STREAM = 7;
+const QUERY_FAILED = 11;
 
 const EVENT_HEADERS = 1;
 const EVENT_DATA = 2;
@@ -814,7 +815,39 @@ type SettingsCallback = (
 interface SessionOptions {
 	settings?: Settings;
 	maxOutstandingPings?: number;
+	maxHeaderListPairs?: number;
+	maxSettings?: number;
+	maxSessionInvalidFrames?: number;
+	maxSessionRejectedStreams?: number;
+	maxSessionMemory?: number;
+	streamResetBurst?: number;
+	streamResetRate?: number;
 	[option: string]: unknown;
+}
+
+/**
+ * The session's limits in the order `open` takes them, with Node's defaults. Node stores
+ * each option in a Uint32Array, so values convert the same way here.
+ */
+function sessionLimits(server: boolean, options: SessionOptions): Uint32Array {
+	const option = (value: unknown, fallback: number) =>
+		typeof value === "number" ? value : fallback;
+	const atLeastOne = (value: unknown, fallback: number) =>
+		typeof value === "number" ? Math.max(1, value) : fallback;
+	// Node limits resets only when both options are given.
+	const resetLimit =
+		typeof options.streamResetBurst === "number" &&
+		typeof options.streamResetRate === "number";
+	return Uint32Array.of(
+		// Room for the pseudo-headers: four in a request, `:status` in a response.
+		Math.max(option(options.maxHeaderListPairs, 128) >>> 0, server ? 4 : 1),
+		atLeastOne(options.maxSettings, 32),
+		option(options.maxSessionInvalidFrames, 1000),
+		option(options.maxSessionRejectedStreams, 100),
+		atLeastOne(options.maxSessionMemory, 10),
+		resetLimit ? atLeastOne(options.streamResetBurst, 1000) : 1000,
+		resetLimit ? atLeastOne(options.streamResetRate, 33) : 33,
+	);
 }
 
 const kCore = Symbol("kCore");
@@ -871,7 +904,12 @@ class SessionCore {
 				delete local.maxHeaderListSize;
 		}
 		if (server) delete local.enablePush;
-		this.handle = openHandle(server, packSettings(settingEntries(local)), 65535);
+		this.handle = openHandle(
+			server,
+			packSettings(settingEntries(local)),
+			65535,
+			sessionLimits(server, options),
+		);
 		this.localSettings = unpackHandleSettings(this.handle, false);
 		this.remoteSettings = unpackHandleSettings(this.handle, true);
 		this.settingsAcks.push({ started: performance.now(), callback: undefined });
@@ -959,6 +997,15 @@ class SessionCore {
 		return this.congested;
 	}
 
+	/**
+	 * The session hit a connection error that dispatch has yet to reach. Events queued
+	 * before it describe a live connection, as nghttp2 delivers them to Node, so what
+	 * handlers submit in reply is discarded instead of refused.
+	 */
+	get failing(): boolean {
+		return this.query(QUERY_FAILED) === 1;
+	}
+
 	query(what: number, stream = 0): number {
 		return this.handle === 0 ? -1 : query(this.handle, what, stream);
 	}
@@ -1031,15 +1078,16 @@ class SessionCore {
 				case EVENT_PUSH_PROMISE:
 					this.onPushPromise(id, extra, decodeHeaders(events, start));
 					break;
-				case EVENT_CONNECTION_ERROR:
-					this.destroy(
-						codedError(
-							"ERR_HTTP2_ERROR",
-							events.toString("latin1", start, start + length),
-						),
-						extra,
-					);
+				case EVENT_CONNECTION_ERROR: {
+					const message = events.toString("latin1", start, start + length);
+					// The session words this failure as Node does, which gives it its own code.
+					const code =
+						message === "Too many invalid HTTP/2 frames"
+							? "ERR_HTTP2_TOO_MANY_INVALID_FRAMES"
+							: "ERR_HTTP2_ERROR";
+					this.destroy(codedError(code, message), extra);
 					return;
+				}
 			}
 			if (this.handle === 0) return;
 		}
@@ -1138,7 +1186,7 @@ class SessionCore {
 			const push = entries.findIndex(([id]) => id === 2);
 			if (push >= 0) entries.splice(push, 1);
 		}
-		if (this.submit(OP_SETTINGS, 0, 0, packSettings(entries)) < 0)
+		if (this.submit(OP_SETTINGS, 0, 0, packSettings(entries)) < 0 && !this.failing)
 			throw codedError(
 				"ERR_HTTP2_INVALID_SETTING_VALUE",
 				"Invalid HTTP/2 settings",
@@ -2104,7 +2152,10 @@ class ServerHttp2Stream extends Http2Stream {
 		core.waitForTrailers = settings.waitForTrailers === true;
 		const list = encodeHeaders(fields, RESPONSE_PSEUDO_HEADERS);
 		const finishInHeaders = endStream && !core.waitForTrailers;
-		if (core.session.submit(OP_HEADERS, core.id!, finishInHeaders ? 1 : 0, list) < 0)
+		if (
+			core.session.submit(OP_HEADERS, core.id!, finishInHeaders ? 1 : 0, list) < 0 &&
+			!core.session.failing
+		)
 			throw invalidStream();
 		core.headersSent = true;
 		core.sentHeaders = fields;
@@ -2390,6 +2441,35 @@ type RequestListener = (
 	response: Http2ServerResponse,
 ) => void;
 
+/** A server checks these as Node's validateUint32 does; a client applies them as given. */
+function validateLimitOption(
+	options: ServerOptions,
+	name: "maxSessionInvalidFrames" | "maxSessionRejectedStreams",
+): void {
+	const value: unknown = options[name];
+	if (value === undefined) return;
+	if (typeof value !== "number") {
+		const received =
+			typeof value === "string" ? `type string ('${value}')` : `type ${typeof value}`;
+		throw codedError(
+			"ERR_INVALID_ARG_TYPE",
+			`The "options.${name}" property must be of type number. Received ${received}`,
+			TypeError,
+		);
+	}
+	const expected = !Number.isInteger(value)
+		? "an integer"
+		: value < 0 || value > 0xffffffff
+			? ">= 0 && <= 4294967295"
+			: undefined;
+	if (expected !== undefined)
+		throw codedError(
+			"ERR_OUT_OF_RANGE",
+			`The value of "options.${name}" is out of range. It must be ${expected}. Received ${value}`,
+			RangeError,
+		);
+}
+
 /** Session bookkeeping shared by the cleartext and the TLS server. */
 class ServerState {
 	readonly sessions = new Set<ServerHttp2Session>();
@@ -2400,6 +2480,8 @@ class ServerState {
 	settings: Settings | undefined;
 
 	constructor(server: Http2Server | Http2SecureServer, options: ServerOptions) {
+		validateLimitOption(options, "maxSessionInvalidFrames");
+		validateLimitOption(options, "maxSessionRejectedStreams");
 		this.server = server;
 		this.options = options;
 		this.settings = options.settings;

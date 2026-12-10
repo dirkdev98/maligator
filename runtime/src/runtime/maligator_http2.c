@@ -44,6 +44,20 @@ enum {
     H2_QUERY_GOAWAY_RECEIVED,
     H2_QUERY_OPEN_STREAMS,
     H2_QUERY_STREAM_EXISTS,
+    H2_QUERY_FAILED,
+};
+
+/* The session limits `open` takes as a Uint32Array, in this order. */
+enum {
+    H2_LIMIT_HEADER_FIELDS,
+    H2_LIMIT_SETTINGS,
+    H2_LIMIT_INVALID_FRAMES,
+    H2_LIMIT_REJECTED_STREAMS,
+    /* In millions of bytes, as Node's maxSessionMemory. */
+    H2_LIMIT_MEMORY,
+    H2_LIMIT_RESET_BURST,
+    H2_LIMIT_RESET_RATE,
+    H2_LIMIT_COUNT,
 };
 
 static MAL_ISOLATE_LOCAL MalH2Session **h2_sessions;
@@ -231,6 +245,18 @@ static MalValue h2_open(MalVm *vm, MalValue self, const MalValue *args, i32 argc
     free(packed);
     i64 window = h2_integer(h2_argument(args, argc, 2));
     if (window >= MAL_H2_DEFAULT_WINDOW && window <= MAL_H2_MAX_WINDOW) options.connection_window = (u32) window;
+    byte *limits = h2_copy(h2_argument(args, argc, 3), &length);
+    if (limits == nullptr) valid = false;
+    else if (length == H2_LIMIT_COUNT * 4) {
+        options.max_header_fields = h2_read_u32(limits + H2_LIMIT_HEADER_FIELDS * 4);
+        options.max_settings = h2_read_u32(limits + H2_LIMIT_SETTINGS * 4);
+        options.max_invalid_frames = h2_read_u32(limits + H2_LIMIT_INVALID_FRAMES * 4);
+        options.max_rejected_streams = h2_read_u32(limits + H2_LIMIT_REJECTED_STREAMS * 4);
+        options.max_memory = (u64) h2_read_u32(limits + H2_LIMIT_MEMORY * 4) * 1000000u;
+        options.reset_burst = h2_read_u32(limits + H2_LIMIT_RESET_BURST * 4);
+        options.reset_rate = h2_read_u32(limits + H2_LIMIT_RESET_RATE * 4);
+    }
+    free(limits);
     usize slot = 0;
     while (slot < h2_session_capacity && h2_sessions[slot] != nullptr) slot++;
     if (valid && slot == h2_session_capacity) {
@@ -409,6 +435,7 @@ static MalValue h2_query(MalVm *vm, MalValue self, const MalValue *args, i32 arg
         case H2_QUERY_GOAWAY_RECEIVED: return mal_value_from_i32(mal_h2_session_goaway_received(session));
         case H2_QUERY_OPEN_STREAMS: return mal_value_from_f64((f64) mal_h2_session_open_streams(session));
         case H2_QUERY_STREAM_EXISTS: return mal_value_from_i32(mal_h2_session_stream_exists(session, stream));
+        case H2_QUERY_FAILED: return mal_value_from_i32(mal_h2_session_failed(session));
         default: return mal_value_from_i32(-1);
     }
 }
@@ -449,7 +476,7 @@ void mal_host_install_maligator_internal_http2(
         i32 arity;
         MalNativeFunctionCallback callback;
     } bindings[] = {
-        {"open", 3, h2_open}, {"close", 1, h2_close}, {"receive", 2, h2_receive}, {"output", 1, h2_output},
+        {"open", 4, h2_open}, {"close", 1, h2_close}, {"receive", 2, h2_receive}, {"output", 1, h2_output},
         {"submit", 5, h2_submit}, {"query", 3, h2_query}, {"settings", 2, h2_settings},
     };
     for (i32 i = 0; i < count; i++) {

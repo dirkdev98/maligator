@@ -9,32 +9,24 @@
 #define H2_FRAME_HEADER 9
 #define H2_PREFACE "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
 #define H2_PREFACE_LENGTH 24
-#define H2_STREAM_BUCKETS 64
+#define H2_INITIAL_BUCKETS 64
 #define HPACK_ENTRY_OVERHEAD 32
 
 /*
- * Limits on what a peer can make the session do, from nghttp2's defaults (which Node and
- * undici inherit) where it has one. Each failure is a GOAWAY with ENHANCE_YOUR_CALM.
+ * Fixed limits on what a peer can make the session do, from nghttp2's defaults, which
+ * Node and undici inherit; MalH2Options carries the ones Node lets callers tune. Each
+ * failure sends the GOAWAY code Node sends for it.
  */
 /* Acknowledgements and resets the peer's frames demanded that are still unwritten
  * (nghttp2 max_outbound_ack). A peer that keeps asking without reading the output
  * would otherwise grow it without bound: CVE-2019-9512, 9514 and 9515. */
 #define H2_MAX_REACTIVE_FRAMES 1000u
-/* Node's maxSettings. Each INITIAL_WINDOW_SIZE entry walks every stream. */
-#define H2_MAX_SETTINGS_ENTRIES 32u
 /* nghttp2 max_continuations. Empty CONTINUATION frames cost the peer nothing and
  * otherwise hold the header block open forever (CVE-2024-27316). */
 #define H2_MAX_CONTINUATIONS 8u
-/* Node's maxSessionInvalidFrames: stream errors the peer caused and empty DATA frames
- * without END_STREAM (CVE-2019-9518), over the session's lifetime. */
-#define H2_MAX_INVALID_FRAMES 1000u
-/* Node's maxSessionRejectedStreams: streams refused for want of capacity. */
-#define H2_MAX_REFUSED_STREAMS 100u
-/* nghttp2's stream reset rate limit: a server answers a burst of 1000 resets of open
- * streams, refilled at 33 per second. Each reset stream frees its slot at once, so the
- * concurrency limit alone never bounds the handlers a client starts (CVE-2023-44487). */
-#define H2_RESET_BURST 1000u
-#define H2_RESET_RATE 33u
+/* What a stream costs against max_memory. Node charges its native stream state, about
+ * 0.75 KiB, so a flat 1 KiB admits a similar number of streams for the same budget. */
+#define H2_STREAM_MEMORY 1024u
 
 enum {
     H2_DATA = 0x0,
@@ -328,8 +320,17 @@ static MalH2Field *hpack_list_finish(HpackFieldList *list) {
     return packed;
 }
 
-bool mal_hpack_decode(MalHpackDecoder *decoder, const byte *block, usize length, u32 max_list_size,
-    MalH2Field **fields, usize *count, bool *oversized) {
+typedef enum HpackLimit {
+    HPACK_WITHIN_LIMITS,
+    HPACK_LIST_TOO_LARGE,
+    HPACK_TOO_MANY_FIELDS,
+} HpackLimit;
+
+/* A list past either limit keeps decoding, so the dynamic table stays in sync, but
+ * collects nothing more: a block of one-byte references to a large table entry would
+ * otherwise expand to gigabytes. `*exceeded` names the limit it broke first. */
+static bool hpack_decode(MalHpackDecoder *decoder, const byte *block, usize length, u32 max_list_size,
+    u32 max_fields, MalH2Field **fields, usize *count, HpackLimit *exceeded) {
     const u8 *cursor = (const u8 *) block;
     const u8 *end = cursor + length;
     HpackFieldList list = {0};
@@ -338,13 +339,15 @@ bool mal_hpack_decode(MalHpackDecoder *decoder, const byte *block, usize length,
     bool ok = name_scratch != nullptr && value_scratch != nullptr;
     bool fields_seen = false;
     u64 list_size = 0;
-    *oversized = false;
+    *exceeded = HPACK_WITHIN_LIMITS;
     while (ok && cursor < end) {
         u8 first = *cursor;
         const byte *name = nullptr;
         const byte *value = nullptr;
         u32 name_length = 0;
         u32 value_length = 0;
+        bool indexing = false;
+        bool sensitive = false;
         if (first & 0x80) {
             u64 index;
             ok = hpack_read_integer(&cursor, end, 7, &index)
@@ -357,8 +360,8 @@ bool mal_hpack_decode(MalHpackDecoder *decoder, const byte *block, usize length,
             if (ok) hpack_table_resize(&decoder->table, (usize) table_size);
             continue;
         } else {
-            bool indexing = (first & 0xc0) == 0x40;
-            bool sensitive = (first & 0xf0) == 0x10;
+            indexing = (first & 0xc0) == 0x40;
+            sensitive = (first & 0xf0) == 0x10;
             u64 index;
             ok = hpack_read_integer(&cursor, end, indexing ? 6 : 4, &index);
             if (!ok) break;
@@ -371,26 +374,24 @@ bool mal_hpack_decode(MalHpackDecoder *decoder, const byte *block, usize length,
             }
             if (ok) ok = hpack_read_string(&cursor, end, value_scratch, &value, &value_length);
             if (!ok) break;
-            fields_seen = true;
-            list_size += hpack_entry_size(name_length, value_length);
-            if (list_size > max_list_size) *oversized = true;
-            if (!*oversized) ok = hpack_list_push(&list, name, name_length, value, value_length, sensitive);
-            // The name may point into the table; copy before an insertion can evict it.
-            if (ok && indexing) {
-                byte *copy = malloc((usize) name_length + 1);
-                ok = copy != nullptr;
-                if (ok) {
-                    if (name_length) memcpy(copy, name, name_length);
-                    ok = hpack_table_add(&decoder->table, copy, name_length, value, value_length);
-                    free(copy);
-                }
-            }
-            continue;
         }
         fields_seen = true;
         list_size += hpack_entry_size(name_length, value_length);
-        if (list_size > max_list_size) *oversized = true;
-        if (!*oversized) ok = hpack_list_push(&list, name, name_length, value, value_length, false);
+        if (*exceeded == HPACK_WITHIN_LIMITS) {
+            if (list_size > max_list_size) *exceeded = HPACK_LIST_TOO_LARGE;
+            else if (list.count >= max_fields) *exceeded = HPACK_TOO_MANY_FIELDS;
+            else ok = hpack_list_push(&list, name, name_length, value, value_length, sensitive);
+        }
+        // The name may point into the table; copy before an insertion can evict it.
+        if (ok && indexing) {
+            byte *copy = malloc((usize) name_length + 1);
+            ok = copy != nullptr;
+            if (ok) {
+                if (name_length) memcpy(copy, name, name_length);
+                ok = hpack_table_add(&decoder->table, copy, name_length, value, value_length);
+                free(copy);
+            }
+        }
     }
     free(name_scratch);
     free(value_scratch);
@@ -401,6 +402,14 @@ bool mal_hpack_decode(MalHpackDecoder *decoder, const byte *block, usize length,
     }
     free(list.fields);
     free(list.bytes);
+    return ok;
+}
+
+bool mal_hpack_decode(MalHpackDecoder *decoder, const byte *block, usize length, u32 max_list_size,
+    MalH2Field **fields, usize *count, bool *oversized) {
+    HpackLimit exceeded;
+    bool ok = hpack_decode(decoder, block, length, max_list_size, MAL_H2_UNLIMITED, fields, count, &exceeded);
+    *oversized = exceeded != HPACK_WITHIN_LIMITS;
     return ok;
 }
 
@@ -571,6 +580,8 @@ typedef struct H2Stream {
     /* Consumed bytes not yet returned through WINDOW_UPDATE. */
     u32 unacknowledged;
     bool counted;
+    /* The peer sent its request or final response head; only trailers may follow. */
+    bool final_head;
     struct H2Stream *next;
 } H2Stream;
 
@@ -593,24 +604,32 @@ struct MalH2Session {
     MalHpackDecoder *decoder;
     MalHpackEncoder *encoder;
     /* The fewest peer streams any SETTINGS we sent allow, enforced before the peer
-     * acknowledges it as nghttp2 does, and never above the unadvertised cap. */
+     * acknowledges it as nghttp2 does. */
     u32 peer_stream_limit;
-    u32 max_peer_streams;
     /* Reactive frames queued and not yet written, and the output offset just past the
      * newest; nothing before an offset moves until the output drains completely. */
     u32 reactive_frames;
     usize reactive_end;
     u32 continuations;
-    u32 invalid_frames;
-    u32 refused_streams;
+    u64 invalid_frames;
+    u64 rejected_streams;
     u32 reset_tokens;
     u64 reset_refilled_ns;
+    u32 max_settings;
+    u32 max_invalid_frames;
+    u32 max_rejected_streams;
+    u64 max_memory;
+    u32 reset_burst;
+    u32 reset_rate;
     u32 max_header_block;
+    u32 max_header_fields;
     /* The last header list limit we stated, or the unadvertised default. */
     u32 max_header_list;
     bool header_list_advertised;
 
-    H2Stream *buckets[H2_STREAM_BUCKETS];
+    /* Each side's stream ids share a parity, so buckets are chosen by `id >> 1`. */
+    H2Stream **buckets;
+    usize bucket_mask;
     usize stream_count;
     /* Open streams that count against each side's concurrency limit. */
     usize local_streams;
@@ -633,6 +652,7 @@ struct MalH2Session {
     u32 block_promised;
     u8 block_type;
     bool block_end_stream;
+    bool block_self_dependent;
     byte *block;
     usize block_length;
     usize block_capacity;
@@ -671,16 +691,46 @@ MalH2Options mal_h2_default_options(bool server) {
         .connection_window = MAL_H2_DEFAULT_WINDOW,
         .max_header_block = 256 * 1024,
         .max_header_list = 64 * 1024,
-        // Node's 10 MB maxSessionMemory at roughly 10 KiB for a stream and its objects.
-        .max_peer_streams = server ? 1000 : 0,
+        // Node's defaults for the options of the same purpose.
+        .max_header_fields = 128,
+        .max_settings = 32,
+        .max_invalid_frames = 1000,
+        .max_rejected_streams = 100,
+        .max_memory = 10 * 1000 * 1000,
+        .reset_burst = 1000,
+        .reset_rate = 33,
     };
 }
 
+static H2Stream **h2_bucket(const MalH2Session *session, u32 id) {
+    return &session->buckets[(id >> 1) & session->bucket_mask];
+}
+
 static H2Stream *h2_stream(const MalH2Session *session, u32 id) {
-    for (H2Stream *stream = session->buckets[id % H2_STREAM_BUCKETS]; stream != nullptr; stream = stream->next) {
+    for (H2Stream *stream = *h2_bucket(session, id); stream != nullptr; stream = stream->next) {
         if (stream->id == id) return stream;
     }
     return nullptr;
+}
+
+/* Doubles the table once it holds a stream per bucket, so lookups stay short however
+ * many streams the memory budget admits. */
+static void h2_grow_buckets(MalH2Session *session) {
+    usize count = (session->bucket_mask + 1) * 2;
+    H2Stream **buckets = calloc(count, sizeof(*buckets));
+    // Without memory the chains only grow longer, which stays correct.
+    if (buckets == nullptr) return;
+    for (usize i = 0; i <= session->bucket_mask; i++) {
+        for (H2Stream *stream = session->buckets[i], *next; stream != nullptr; stream = next) {
+            next = stream->next;
+            H2Stream **bucket = &buckets[(stream->id >> 1) & (count - 1)];
+            stream->next = *bucket;
+            *bucket = stream;
+        }
+    }
+    free(session->buckets);
+    session->buckets = buckets;
+    session->bucket_mask = count - 1;
 }
 
 static bool h2_locally_initiated(const MalH2Session *session, u32 id) {
@@ -694,7 +744,8 @@ static H2Stream *h2_stream_new(MalH2Session *session, u32 id, H2StreamState stat
     stream->state = state;
     stream->send_window = session->remote.initial_window_size;
     stream->receive_window = session->local.initial_window_size;
-    H2Stream **bucket = &session->buckets[id % H2_STREAM_BUCKETS];
+    if (session->stream_count > session->bucket_mask) h2_grow_buckets(session);
+    H2Stream **bucket = h2_bucket(session, id);
     stream->next = *bucket;
     *bucket = stream;
     session->stream_count++;
@@ -714,7 +765,7 @@ static void h2_stream_count(MalH2Session *session, H2Stream *stream) {
 }
 
 static void h2_stream_remove(MalH2Session *session, H2Stream *stream) {
-    H2Stream **link = &session->buckets[stream->id % H2_STREAM_BUCKETS];
+    H2Stream **link = h2_bucket(session, stream->id);
     while (*link != stream) link = &(*link)->next;
     *link = stream->next;
     session->stream_count--;
@@ -824,7 +875,7 @@ static bool h2_connection_error(MalH2Session *session, u32 code, const char *mes
 static bool h2_reactive_frame(MalH2Session *session, u8 type, u8 flags, u32 stream_id, const void *payload,
     usize length) {
     if (session->reactive_frames >= H2_MAX_REACTIVE_FRAMES)
-        return h2_connection_error(session, MAL_H2_ENHANCE_YOUR_CALM, "too many unwritten control frames");
+        return h2_connection_error(session, MAL_H2_INTERNAL_ERROR, "too many unwritten control frames");
     if (!h2_frame(session, type, flags, stream_id, payload, length))
         return h2_connection_error(session, MAL_H2_INTERNAL_ERROR, "out of memory");
     session->reactive_frames++;
@@ -844,21 +895,51 @@ static bool h2_reactive_reset(MalH2Session *session, u32 stream_id, u32 code) {
     return h2_reactive_frame(session, H2_RST_STREAM, 0, stream_id, payload, sizeof(payload));
 }
 
+/* Node fails the session once the count before this frame exceeds the limit. The
+ * message is Node's, which gives this failure its own error code. */
 static bool h2_invalid_frame(MalH2Session *session) {
-    return ++session->invalid_frames <= H2_MAX_INVALID_FRAMES
-        || h2_connection_error(session, MAL_H2_ENHANCE_YOUR_CALM, "too many invalid frames");
+    return session->invalid_frames++ <= session->max_invalid_frames
+        || h2_connection_error(session, MAL_H2_INTERNAL_ERROR, "Too many invalid HTTP/2 frames");
 }
 
-/* A stream error: reset the stream and tell the consumer, keep the connection. */
-static bool h2_stream_error(MalH2Session *session, u32 stream_id, u32 code, const char *message) {
+/* Resets a stream and tells the consumer, keeping the connection. */
+static bool h2_reset_stream(MalH2Session *session, u32 stream_id, u32 code, const char *message) {
     H2Stream *stream = h2_stream(session, stream_id);
     if (stream != nullptr) h2_stream_remove(session, stream);
-    if (!h2_invalid_frame(session) || !h2_reactive_reset(session, stream_id, code)) return false;
+    if (!h2_reactive_reset(session, stream_id, code)) return false;
     MalH2Event *event = h2_event(session, MAL_H2_EVENT_STREAM_ERROR, stream_id);
     if (event == nullptr) return h2_connection_error(session, MAL_H2_INTERNAL_ERROR, "out of memory");
     event->error_code = code;
     event->message = message;
     return true;
+}
+
+/* A stream error the peer caused, which also counts as an invalid frame. */
+static bool h2_stream_error(MalH2Session *session, u32 stream_id, u32 code, const char *message) {
+    return h2_invalid_frame(session) && h2_reset_stream(session, stream_id, code, message);
+}
+
+/* What counts against max_memory, as Node's maxSessionMemory counts its streams, header
+ * compression state and data waiting to be sent. */
+static u64 h2_memory(const MalH2Session *session) {
+    return (u64) session->stream_count * H2_STREAM_MEMORY + session->decoder->table.size
+        + session->encoder->table.size + (session->output_length - session->output_offset) + session->input_length
+        + session->block_length;
+}
+
+/* Charges a new peer stream against the memory budget. One that does not fit is reset;
+ * false then means rejected, or failed once rejections exceed max_rejected_streams.
+ * A stream that fits ends the run of rejections, as in Node. */
+static bool h2_memory_admits(MalH2Session *session, u32 stream_id) {
+    if (h2_memory(session) + H2_STREAM_MEMORY <= session->max_memory) {
+        session->rejected_streams = 0;
+        return true;
+    }
+    if (session->rejected_streams++ > session->max_rejected_streams)
+        (void) h2_connection_error(session, MAL_H2_INTERNAL_ERROR, "too many rejected streams");
+    else
+        (void) h2_reactive_reset(session, stream_id, MAL_H2_ENHANCE_YOUR_CALM);
+    return false;
 }
 
 static void h2_close_local(MalH2Session *session, H2Stream *stream) {
@@ -907,10 +988,8 @@ static bool h2_write_settings(MalH2Session *session, const MalH2Settings *settin
         session->max_header_list = settings->max_header_list_size;
         session->header_list_advertised = true;
     }
-    if (mask & (1u << MAL_H2_SETTING_MAX_CONCURRENT_STREAMS)) {
-        session->peer_stream_limit = settings->max_concurrent_streams < session->max_peer_streams
-            ? settings->max_concurrent_streams : session->max_peer_streams;
-    }
+    if (mask & (1u << MAL_H2_SETTING_MAX_CONCURRENT_STREAMS))
+        session->peer_stream_limit = settings->max_concurrent_streams;
     H2PendingSettings *pending = calloc(1, sizeof(*pending));
     if (pending == nullptr) return false;
     pending->settings = *settings;
@@ -966,17 +1045,26 @@ MalH2Session *mal_h2_session_new(const MalH2Options *options) {
         ? MAL_H2_DEFAULT_WINDOW : options->connection_window;
     session->max_header_block = options->max_header_block;
     session->max_header_list = options->max_header_list;
-    session->max_peer_streams = options->max_peer_streams == 0 ? MAL_H2_UNLIMITED : options->max_peer_streams;
-    session->peer_stream_limit = session->max_peer_streams;
-    session->reset_tokens = H2_RESET_BURST;
+    session->max_header_fields = options->max_header_fields;
+    session->max_settings = options->max_settings;
+    session->max_invalid_frames = options->max_invalid_frames;
+    session->max_rejected_streams = options->max_rejected_streams;
+    session->max_memory = options->max_memory;
+    session->reset_burst = options->reset_burst;
+    session->reset_rate = options->reset_rate;
+    session->peer_stream_limit = MAL_H2_UNLIMITED;
+    session->reset_tokens = options->reset_burst;
     session->reset_refilled_ns = mal_monotonic_now_ns();
+    session->buckets = calloc(H2_INITIAL_BUCKETS, sizeof(*session->buckets));
+    session->bucket_mask = H2_INITIAL_BUCKETS - 1;
     session->decoder = mal_hpack_decoder_new(options->settings.header_table_size);
     session->encoder = mal_hpack_encoder_new(4096);
     MalH2Settings settings = options->settings;
     if (options->server) settings.enable_push = 1;
     MalH2SettingsMask mask = h2_settings_differences(&settings);
     if (options->server) mask &= ~(1u << MAL_H2_SETTING_ENABLE_PUSH);
-    bool ok = session->decoder != nullptr && session->encoder != nullptr && h2_validate_settings(&settings, mask);
+    bool ok = session->buckets != nullptr && session->decoder != nullptr && session->encoder != nullptr
+        && h2_validate_settings(&settings, mask);
     if (ok && !options->server) {
         ok = h2_output_reserve(session, H2_PREFACE_LENGTH);
         if (ok) {
@@ -1009,13 +1097,14 @@ void mal_h2_event_free(MalH2Event *event) {
 
 void mal_h2_session_free(MalH2Session *session) {
     if (session == nullptr) return;
-    for (usize i = 0; i < H2_STREAM_BUCKETS; i++) {
+    for (usize i = 0; session->buckets != nullptr && i <= session->bucket_mask; i++) {
         while (session->buckets[i] != nullptr) {
             H2Stream *stream = session->buckets[i];
             session->buckets[i] = stream->next;
             free(stream);
         }
     }
+    free(session->buckets);
     while (session->pending_settings != nullptr) {
         H2PendingSettings *pending = session->pending_settings;
         session->pending_settings = pending->next;
@@ -1094,7 +1183,7 @@ static void h2_apply_local_settings(MalH2Session *session, const MalH2Settings *
     if (mask & (1u << MAL_H2_SETTING_INITIAL_WINDOW_SIZE)) {
         i64 delta = (i64) settings->initial_window_size - session->local.initial_window_size;
         session->local.initial_window_size = settings->initial_window_size;
-        for (usize i = 0; i < H2_STREAM_BUCKETS; i++) {
+        for (usize i = 0; i <= session->bucket_mask; i++) {
             for (H2Stream *stream = session->buckets[i]; stream != nullptr; stream = stream->next)
                 stream->receive_window += delta;
         }
@@ -1119,8 +1208,12 @@ static bool h2_on_settings(MalH2Session *session, u8 flags, const u8 *payload, u
             || h2_connection_error(session, MAL_H2_INTERNAL_ERROR, "out of memory");
     }
     if (length % 6 != 0) return h2_connection_error(session, MAL_H2_FRAME_SIZE_ERROR, "SETTINGS length");
-    if (length / 6 > H2_MAX_SETTINGS_ENTRIES)
+    if (length / 6 > session->max_settings)
         return h2_connection_error(session, MAL_H2_ENHANCE_YOUR_CALM, "too many SETTINGS entries");
+    // INITIAL_WINDOW_SIZE applies once per frame with its last value, as in nghttp2:
+    // each change walks every stream, so repeating it must not multiply that work.
+    bool window_set = false;
+    u32 window = 0;
     for (usize offset = 0; offset < length; offset += 6) {
         u16 id = (u16) ((payload[offset] << 8) | payload[offset + 1]);
         u32 value = h2_get_u32(payload + offset + 2);
@@ -1137,20 +1230,12 @@ static bool h2_on_settings(MalH2Session *session, u8 flags, const u8 *payload, u
             case MAL_H2_SETTING_MAX_CONCURRENT_STREAMS:
                 session->remote.max_concurrent_streams = value;
                 break;
-            case MAL_H2_SETTING_INITIAL_WINDOW_SIZE: {
+            case MAL_H2_SETTING_INITIAL_WINDOW_SIZE:
                 if (value > MAL_H2_MAX_WINDOW)
                     return h2_connection_error(session, MAL_H2_FLOW_CONTROL_ERROR, "invalid INITIAL_WINDOW_SIZE");
-                i64 delta = (i64) value - session->remote.initial_window_size;
-                session->remote.initial_window_size = value;
-                for (usize i = 0; i < H2_STREAM_BUCKETS; i++) {
-                    for (H2Stream *stream = session->buckets[i]; stream != nullptr; stream = stream->next) {
-                        stream->send_window += delta;
-                        if (stream->send_window > MAL_H2_MAX_WINDOW)
-                            return h2_connection_error(session, MAL_H2_FLOW_CONTROL_ERROR, "window overflow");
-                    }
-                }
+                window_set = true;
+                window = value;
                 break;
-            }
             case MAL_H2_SETTING_MAX_FRAME_SIZE:
                 if (value < MAL_H2_MIN_FRAME_SIZE || value > MAL_H2_MAX_FRAME_SIZE)
                     return h2_connection_error(session, MAL_H2_PROTOCOL_ERROR, "invalid MAX_FRAME_SIZE");
@@ -1166,6 +1251,17 @@ static bool h2_on_settings(MalH2Session *session, u8 flags, const u8 *payload, u
             default:
                 // Unknown settings must be ignored (section 6.5.2).
                 break;
+        }
+    }
+    if (window_set && window != session->remote.initial_window_size) {
+        i64 delta = (i64) window - session->remote.initial_window_size;
+        session->remote.initial_window_size = window;
+        for (usize i = 0; i <= session->bucket_mask; i++) {
+            for (H2Stream *stream = session->buckets[i]; stream != nullptr; stream = stream->next) {
+                stream->send_window += delta;
+                if (stream->send_window > MAL_H2_MAX_WINDOW)
+                    return h2_connection_error(session, MAL_H2_FLOW_CONTROL_ERROR, "window overflow");
+            }
         }
     }
     session->settings_received = true;
@@ -1244,91 +1340,106 @@ static bool h2_on_data(MalH2Session *session, u32 stream_id, u8 flags, const u8 
     return true;
 }
 
-static bool h2_finish_block(MalH2Session *session) {
-    u32 stream_id = session->block_stream;
-    u32 promised = session->block_promised;
-    bool end_stream = session->block_end_stream;
-    u8 type = session->block_type;
-    session->block_stream = 0;
-    MalH2Field *fields = nullptr;
-    usize count = 0;
-    bool oversized = false;
-    if (!mal_hpack_decode(session->decoder, session->block, session->block_length, session->max_header_list, &fields,
-            &count, &oversized))
-        return h2_connection_error(session, MAL_H2_COMPRESSION_ERROR, "header block decoding failed");
-    session->block_length = 0;
-    if (type == H2_PUSH_PROMISE) {
-        H2Stream *parent = h2_stream(session, stream_id);
-        if (parent == nullptr || session->goaway_sent) {
-            free(fields);
-            return h2_reactive_reset(session, promised, MAL_H2_REFUSED_STREAM);
-        }
-        if (h2_stream_new(session, promised, H2_STREAM_RESERVED_REMOTE) == nullptr) {
-            free(fields);
-            return h2_connection_error(session, MAL_H2_INTERNAL_ERROR, "out of memory");
-        }
-        MalH2Event *event = h2_event(session, MAL_H2_EVENT_PUSH_PROMISE, stream_id);
-        if (event == nullptr) {
-            free(fields);
-            return h2_connection_error(session, MAL_H2_INTERNAL_ERROR, "out of memory");
-        }
-        event->promised_id = promised;
-        event->fields = fields;
-        event->field_count = count;
-        return true;
+/* Whether a response head is informational (1xx), which a final head still follows. */
+static bool h2_informational(const MalH2Field *fields, usize count) {
+    for (usize i = 0; i < count && fields[i].name_length > 0 && fields[i].name[0] == ':'; i++) {
+        if (hpack_name_is(&fields[i], ":status")) return fields[i].value_length == 3 && fields[i].value[0] == '1';
     }
+    return false;
+}
+
+/* Node refuses a list past its unadvertised size default as REFUSED_STREAM, and one past
+ * a size it stated or past maxHeaderListPairs as ENHANCE_YOUR_CALM. Neither counts as an
+ * invalid frame there. */
+static u32 h2_header_limit_code(const MalH2Session *session, HpackLimit exceeded) {
+    return exceeded == HPACK_LIST_TOO_LARGE && !session->header_list_advertised ? MAL_H2_REFUSED_STREAM
+                                                                                 : MAL_H2_ENHANCE_YOUR_CALM;
+}
+
+/* Takes `*fields` into an event, leaving null, unless the stream is refused. */
+static bool h2_receive_push_promise(MalH2Session *session, u32 parent_id, u32 promised, MalH2Field **fields,
+    usize count, HpackLimit exceeded) {
+    if (h2_stream(session, parent_id) == nullptr || session->goaway_sent)
+        return h2_reactive_reset(session, promised, MAL_H2_REFUSED_STREAM);
+    if (exceeded != HPACK_WITHIN_LIMITS)
+        return h2_reactive_reset(session, promised, h2_header_limit_code(session, exceeded));
+    if (!h2_memory_admits(session, promised)) return !session->failed;
+    if (h2_stream_new(session, promised, H2_STREAM_RESERVED_REMOTE) == nullptr)
+        return h2_connection_error(session, MAL_H2_INTERNAL_ERROR, "out of memory");
+    MalH2Event *event = h2_event(session, MAL_H2_EVENT_PUSH_PROMISE, parent_id);
+    if (event == nullptr) return h2_connection_error(session, MAL_H2_INTERNAL_ERROR, "out of memory");
+    event->promised_id = promised;
+    event->fields = *fields;
+    event->field_count = count;
+    *fields = nullptr;
+    return true;
+}
+
+/* Takes `*fields` into an event, leaving null, unless the stream is refused or reset. */
+static bool h2_receive_headers(MalH2Session *session, u32 stream_id, bool end_stream, bool self_dependent,
+    MalH2Field **fields, usize count, HpackLimit exceeded) {
     H2Stream *stream = h2_stream(session, stream_id);
     if (stream == nullptr) {
         if (h2_locally_initiated(session, stream_id) || stream_id <= session->last_peer_stream) {
             // Trailers or a late head for a stream we already reset or finished.
-            free(fields);
             return h2_stream_was_used(session, stream_id)
                 || h2_connection_error(session, MAL_H2_PROTOCOL_ERROR, "HEADERS on idle stream");
         }
         session->last_peer_stream = stream_id;
-        if (!session->server) {
-            free(fields);
-            return h2_connection_error(session, MAL_H2_PROTOCOL_ERROR, "server opened a stream");
-        }
-        if (session->goaway_sent) {
-            free(fields);
-            return true;
-        }
-        if (session->peer_streams >= session->peer_stream_limit) {
-            free(fields);
-            if (++session->refused_streams > H2_MAX_REFUSED_STREAMS)
-                return h2_connection_error(session, MAL_H2_ENHANCE_YOUR_CALM, "too many refused streams");
-            return h2_reactive_reset(session, stream_id, MAL_H2_REFUSED_STREAM);
-        }
+        if (!session->server) return h2_connection_error(session, MAL_H2_PROTOCOL_ERROR, "server opened a stream");
+        if (session->goaway_sent) return true;
+    } else if (stream->state == H2_STREAM_HALF_CLOSED_REMOTE || stream->state == H2_STREAM_RESERVED_LOCAL) {
+        return h2_stream_error(session, stream_id, MAL_H2_STREAM_CLOSED, "HEADERS after END_STREAM");
+    }
+    // RFC 9113 section 5.3.1 makes a stream that depends on itself a stream error.
+    if (self_dependent) return h2_stream_error(session, stream_id, MAL_H2_PROTOCOL_ERROR, "stream depends on itself");
+    if (stream == nullptr) {
+        // As in nghttp2, the limit binds before the peer acknowledges it, and Node counts
+        // each refusal as an invalid frame.
+        if (session->peer_streams >= session->peer_stream_limit)
+            return h2_reactive_reset(session, stream_id, MAL_H2_REFUSED_STREAM) && h2_invalid_frame(session);
+        if (!h2_memory_admits(session, stream_id)) return !session->failed;
         stream = h2_stream_new(session, stream_id, H2_STREAM_OPEN);
-        if (stream == nullptr) {
-            free(fields);
-            return h2_connection_error(session, MAL_H2_INTERNAL_ERROR, "out of memory");
-        }
+        if (stream == nullptr) return h2_connection_error(session, MAL_H2_INTERNAL_ERROR, "out of memory");
     } else if (stream->state == H2_STREAM_RESERVED_REMOTE) {
         stream->state = H2_STREAM_HALF_CLOSED_LOCAL;
         h2_stream_count(session, stream);
-    } else if (stream->state == H2_STREAM_HALF_CLOSED_REMOTE || stream->state == H2_STREAM_RESERVED_LOCAL) {
-        free(fields);
-        return h2_stream_error(session, stream_id, MAL_H2_STREAM_CLOSED, "HEADERS after END_STREAM");
     }
-    if (oversized) {
-        // Node refuses a list past its unadvertised default as REFUSED_STREAM, and one
-        // past a limit it stated as ENHANCE_YOUR_CALM.
-        free(fields);
-        return h2_stream_error(session, stream_id,
-            session->header_list_advertised ? MAL_H2_ENHANCE_YOUR_CALM : MAL_H2_REFUSED_STREAM, "header list too large");
-    }
+    if (exceeded != HPACK_WITHIN_LIMITS)
+        return h2_reset_stream(session, stream_id, h2_header_limit_code(session, exceeded), "header list too large");
+    // RFC 9113 section 8.1: after the request or final response head, only trailers,
+    // which end the stream, may follow.
+    if (stream->final_head && !end_stream)
+        return h2_stream_error(session, stream_id, MAL_H2_PROTOCOL_ERROR, "trailers without END_STREAM");
+    if (!stream->final_head) stream->final_head = session->server || end_stream || !h2_informational(*fields, count);
     MalH2Event *event = h2_event(session, MAL_H2_EVENT_HEADERS, stream_id);
-    if (event == nullptr) {
-        free(fields);
-        return h2_connection_error(session, MAL_H2_INTERNAL_ERROR, "out of memory");
-    }
-    event->fields = fields;
+    if (event == nullptr) return h2_connection_error(session, MAL_H2_INTERNAL_ERROR, "out of memory");
+    event->fields = *fields;
     event->field_count = count;
     event->end_stream = end_stream;
+    *fields = nullptr;
     if (end_stream) h2_close_remote(session, stream);
     return true;
+}
+
+static bool h2_finish_block(MalH2Session *session) {
+    u32 stream_id = session->block_stream;
+    session->block_stream = 0;
+    MalH2Field *fields = nullptr;
+    usize count = 0;
+    HpackLimit exceeded;
+    // Every block decodes, even one whose stream is refused or reset: it may change the
+    // dynamic table the peer's later blocks refer to.
+    if (!hpack_decode(session->decoder, session->block, session->block_length, session->max_header_list,
+            session->max_header_fields, &fields, &count, &exceeded))
+        return h2_connection_error(session, MAL_H2_COMPRESSION_ERROR, "header block decoding failed");
+    session->block_length = 0;
+    bool ok = session->block_type == H2_PUSH_PROMISE
+        ? h2_receive_push_promise(session, stream_id, session->block_promised, &fields, count, exceeded)
+        : h2_receive_headers(session, stream_id, session->block_end_stream, session->block_self_dependent, &fields,
+              count, exceeded);
+    free(fields);
+    return ok;
 }
 
 static bool h2_append_block(MalH2Session *session, const u8 *bytes, usize length) {
@@ -1344,10 +1455,10 @@ static bool h2_append_block(MalH2Session *session, const u8 *bytes, usize length
 static bool h2_on_headers(MalH2Session *session, u32 stream_id, u8 flags, const u8 *payload, usize length) {
     if (stream_id == 0) return h2_connection_error(session, MAL_H2_PROTOCOL_ERROR, "HEADERS on stream 0");
     if (!h2_strip_padding(session, flags, &payload, &length)) return false;
+    bool self_dependent = false;
     if (flags & H2_FLAG_PRIORITY) {
         if (length < 5) return h2_connection_error(session, MAL_H2_FRAME_SIZE_ERROR, "HEADERS priority too short");
-        if ((h2_get_u32(payload) & MAL_H2_MAX_WINDOW) == stream_id)
-            return h2_stream_error(session, stream_id, MAL_H2_PROTOCOL_ERROR, "stream depends on itself");
+        self_dependent = (h2_get_u32(payload) & MAL_H2_MAX_WINDOW) == stream_id;
         payload += 5;
         length -= 5;
     }
@@ -1356,6 +1467,7 @@ static bool h2_on_headers(MalH2Session *session, u32 stream_id, u8 flags, const 
     session->continuations = 0;
     session->block_type = H2_HEADERS;
     session->block_end_stream = (flags & H2_FLAG_END_STREAM) != 0;
+    session->block_self_dependent = self_dependent;
     session->block_length = 0;
     if (!h2_append_block(session, payload, length)) return false;
     return (flags & H2_FLAG_END_HEADERS) == 0 || h2_finish_block(session);
@@ -1378,6 +1490,7 @@ static bool h2_on_push_promise(MalH2Session *session, u32 stream_id, u8 flags, c
     session->continuations = 0;
     session->block_type = H2_PUSH_PROMISE;
     session->block_end_stream = false;
+    session->block_self_dependent = false;
     session->block_length = 0;
     if (!h2_append_block(session, payload + 4, length - 4)) return false;
     return (flags & H2_FLAG_END_HEADERS) == 0 || h2_finish_block(session);
@@ -1385,10 +1498,12 @@ static bool h2_on_push_promise(MalH2Session *session, u32 stream_id, u8 flags, c
 
 static bool h2_reset_allowed(MalH2Session *session) {
     u64 now = mal_monotonic_now_ns();
-    u64 earned = (now - session->reset_refilled_ns) * H2_RESET_RATE / 1000000000u;
+    u64 elapsed = now - session->reset_refilled_ns;
+    // Split so a long idle session cannot overflow the product.
+    u64 earned = elapsed / 1000000000u * session->reset_rate + elapsed % 1000000000u * session->reset_rate / 1000000000u;
     if (earned > 0) {
-        session->reset_tokens = earned >= H2_RESET_BURST - session->reset_tokens
-            ? H2_RESET_BURST : session->reset_tokens + (u32) earned;
+        session->reset_tokens = earned >= session->reset_burst - session->reset_tokens
+            ? session->reset_burst : session->reset_tokens + (u32) earned;
         session->reset_refilled_ns = now;
     }
     if (session->reset_tokens == 0) return false;
@@ -1405,7 +1520,7 @@ static bool h2_on_reset(MalH2Session *session, u32 stream_id, const u8 *payload,
             || h2_connection_error(session, MAL_H2_PROTOCOL_ERROR, "RST_STREAM on idle stream");
     }
     if (session->server && !h2_reset_allowed(session))
-        return h2_connection_error(session, MAL_H2_ENHANCE_YOUR_CALM, "too many stream resets");
+        return h2_connection_error(session, MAL_H2_INTERNAL_ERROR, "too many stream resets");
     h2_stream_remove(session, stream);
     MalH2Event *event = h2_event(session, MAL_H2_EVENT_STREAM_RESET, stream_id);
     if (event == nullptr) return h2_connection_error(session, MAL_H2_INTERNAL_ERROR, "out of memory");
@@ -1460,7 +1575,7 @@ static bool h2_on_frame(MalH2Session *session, u8 type, u8 flags, u32 stream_id,
         if (type != H2_CONTINUATION || stream_id != session->block_stream)
             return h2_connection_error(session, MAL_H2_PROTOCOL_ERROR, "expected CONTINUATION");
         if (++session->continuations > H2_MAX_CONTINUATIONS)
-            return h2_connection_error(session, MAL_H2_ENHANCE_YOUR_CALM, "too many CONTINUATION frames");
+            return h2_connection_error(session, MAL_H2_INTERNAL_ERROR, "too many CONTINUATION frames");
         if (!h2_append_block(session, payload, length)) return false;
         return (flags & H2_FLAG_END_HEADERS) == 0 || h2_finish_block(session);
     }

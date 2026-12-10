@@ -138,10 +138,27 @@ typedef struct MalH2Options {
     /* The header list limit enforced until SETTINGS advertise one. A longer list
      * is refused per stream; peers see no limit, as with Node's default. */
     u32 max_header_list;
-    /* Streams the peer may hold open at once whatever SETTINGS advertise, refused with
-     * REFUSED_STREAM past it; 0 leaves only the advertised limit. Node bounds an
-     * unlimited stream count with maxSessionMemory, which this stands in for. */
-    u32 max_peer_streams;
+    /* Fields a received header block may carry; more reset the stream with
+     * ENHANCE_YOUR_CALM (Node's maxHeaderListPairs). */
+    u32 max_header_fields;
+    /* Entries a received SETTINGS frame may carry (Node's maxSettings). */
+    u32 max_settings;
+    /* Invalid frames tolerated over the session's lifetime: stream errors the peer
+     * caused, streams refused past the advertised limit and empty DATA frames without
+     * END_STREAM. As in Node (maxSessionInvalidFrames), the session fails on the
+     * second frame past it. */
+    u32 max_invalid_frames;
+    /* Consecutive new streams rejected for want of memory before the session fails
+     * (Node's maxSessionRejectedStreams); the first past it fails the session. */
+    u32 max_rejected_streams;
+    /* Bytes the session may hold before it rejects new peer streams with
+     * ENHANCE_YOUR_CALM (Node's maxSessionMemory): its streams, HPACK tables and
+     * output the transport has not taken. Existing streams may still exceed it. */
+    u64 max_memory;
+    /* A server's budget of resets that close a peer's streams: a burst and its
+     * refill per second (Node's streamResetBurst and streamResetRate). */
+    u32 reset_burst;
+    u32 reset_rate;
 } MalH2Options;
 
 MalH2Options mal_h2_default_options(bool server);

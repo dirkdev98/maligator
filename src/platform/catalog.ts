@@ -1306,8 +1306,8 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 		exports: [
 			workerExport(
 				"open",
-				"(server: boolean, settings: Uint8Array, connectionWindow: number) => number",
-				"Create a session that advertises the packed settings and queues its preface.",
+				"(server: boolean, settings: Uint8Array, connectionWindow: number, limits: Uint32Array) => number",
+				"Create a session that advertises the packed settings, enforces the limits and queues its preface.",
 			),
 			workerExport("close", "(session: number) => void", "Free a session."),
 			workerExport(

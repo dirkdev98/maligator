@@ -5,12 +5,14 @@
  */
 declare module "maligator:internal/http2" {
 	/**
-	 * Create a session that advertises the packed settings and queues its preface.
+	 * Create a session that advertises the packed settings, enforces the limits and
+	 * queues its preface.
 	 */
 	export const open: (
 		server: boolean,
 		settings: Uint8Array,
 		connectionWindow: number,
+		limits: Uint32Array,
 	) => number;
 	/**
 	 * Free a session.
