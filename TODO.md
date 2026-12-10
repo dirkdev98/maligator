@@ -1117,10 +1117,6 @@ completions.
       for the response head or between body chunks, but pauses the body timer while
       the consumer holds back the body; the transport's deadline has to learn that first.
 
-- [ ] DecompressionStream: inflate in bounded segments, as fetch bodies do. It inflates
-      each written chunk whole, so 64 KiB of gzip becomes 64 MiB before the reader asks
-      for any of it.
-
 - [ ] node:http2: honour `maxSettings`, `maxSessionInvalidFrames`,
       `maxSessionRejectedStreams` and `maxSessionMemory`. The session enforces Node's
       defaults for them as fixed limits and ignores the options.
