@@ -154,16 +154,32 @@ static i32 ee_event_count(MalVm *vm, MalValue receiver) {
         : 0;
 }
 
+/*
+ * Tables up to this width are scanned by identity. Streams register several
+ * lifecycle events, and an emit for an event nobody listens to, such as 'data'
+ * on a piped stream, must then still miss without hashing its name.
+ */
+#define EE_EVENT_SCAN_SLOTS 16
+
 static MalValue ee_listener_value(MalObject *events, MalKey event) {
     const MalShape *shape = events->shape;
     // Registration and emit usually share interned names. Small event tables can
     // find those names by identity, including symbols, before a content lookup.
-    if (shape->inline_count <= EE_EVENT_TABLE_SLOTS) {
+    if (shape->inline_count <= EE_EVENT_SCAN_SLOTS) {
+        // A symbol or atom that no key matches by identity is absent, unless a
+        // non-atom string key could hold the same name.
+        bool exact = event.kind == MAL_KEY_SYMBOL
+            || (event.kind == MAL_KEY_STRING && mal_value_to_string(event.value)->property_atom);
         for (u32 i = 0; i < shape->inline_count; i++) {
+            MalValue key = shape->props[i].key;
             if (mal_shape_slot_holds_data_key(shape, i, event.value)) {
                 return mal_object_field_load_shaped(events, shape->props[i].slot);
             }
+            if (key == event.value || (mal_value_is_string(key) && !mal_value_to_string(key)->property_atom)) {
+                exact = false;
+            }
         }
+        if (exact && mal_object_overflow(events) == nullptr) return mal_value_new_undefined();
     }
     if (event.kind == MAL_KEY_STRING) {
         i32 index = mal_shape_find(shape, event, MAL_SHAPE_FIND_GET_OWN);
@@ -714,6 +730,44 @@ static MalValue ee_emit(
     return mal_value_new_boolean(emitted);
 }
 
+/*
+ * Native code emits on every kind of emitter, so the VM's shared static site for
+ * `emit` goes megamorphic and evicts other names. These sites serve only that
+ * load, one per bucket of receiver shapes. They are ordinary inline caches, so a
+ * replaced `emit` misses them like any other load.
+ */
+#define EE_EMIT_WAYS 4
+
+// Inline caches register with the prototypes they depend on, so one VM owns them.
+static MAL_ISOLATE_LOCAL struct {
+    MalVm *vm;
+    MalInlineCache sites[EE_EMIT_WAYS];
+} ee_emit_loads;
+
+static void ee_emit_loads_release(MalVm *vm) {
+    if (ee_emit_loads.vm != vm) return;
+    for (u32 way = 0; way < EE_EMIT_WAYS; way++) mal_object_unregister_prototype_cache(&ee_emit_loads.sites[way]);
+    memset(&ee_emit_loads, 0, sizeof(ee_emit_loads));
+}
+
+static bool ee_load_emit(MalVm *vm, MalValue receiver, MalValue *out) {
+    if (__builtin_expect(ee_emit_loads.vm != vm, 0)) {
+        if (ee_emit_loads.vm != nullptr || !mal_vm_register_runtime_cleanup(vm, ee_emit_loads_release)) {
+            return mal_vm_get_static(vm, receiver, (const byte *) "emit", out);
+        }
+        ee_emit_loads.vm = vm;
+    }
+    usize way = 0;
+    if (mal_value_is_object(receiver)) {
+        way = (usize) (((uptr) mal_value_to_object(receiver)->shape >> 4) * 0x9E3779B97F4A7C15ull >> 62);
+    }
+    MalInlineCache *site = &ee_emit_loads.sites[way];
+    if (mal_vm_property_try_load_static_method(vm, receiver, site, out)) return true;
+    *out = mal_vm_op_load_property_ic(
+        vm, receiver, mal_intrinsic_static_string_key(vm, (const byte *) "emit").value, site);
+    return vm->completion.kind != MAL_COMPLETION_THROW;
+}
+
 MalCompletion mal_node_events_emit_named(
     MalVm *vm, MalValue receiver, const char *name, const MalValue *argument
 ) {
@@ -727,8 +781,7 @@ MalCompletion mal_node_events_emit_named(
     mal_gc_root(&root, roots, countof(roots));
     MalKey event = mal_intrinsic_static_string_key(vm, (const byte *) name);
     roots[2] = event.value;
-    if (!mal_vm_get_static(vm, roots[0], (const byte *) "emit", &roots[3])
-        || vm->completion.kind == MAL_COMPLETION_THROW) {
+    if (!ee_load_emit(vm, roots[0], &roots[3]) || vm->completion.kind == MAL_COMPLETION_THROW) {
         mal_gc_unroot(&root);
         return vm->completion;
     }
