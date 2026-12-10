@@ -19,6 +19,10 @@ typedef enum MalFetchBodyConsumeKind {
     MAL_FETCH_BODY_CONSUME_FORM_DATA,
 } MalFetchBodyConsumeKind;
 
+/*
+ * Stream operations the Fetch body types need. A program that never observes a
+ * stream links none of them and leaves `mal_fetch_streams` null.
+ */
 typedef struct MalFetchStreamOps {
     MalObject *(*ensure)(MalVm *vm);
     MalValue (*from_bytes)(MalVm *vm, const byte *bytes, usize length);
@@ -27,6 +31,13 @@ typedef struct MalFetchStreamOps {
     MalValue (*proxy)(MalVm *vm, MalValue stream);
     bool (*tee)(MalVm *vm, MalValue stream, MalValue *first, MalValue *second);
     MalValue (*collect)(MalVm *vm, MalValue self, MalFetchBody *body, MalFetchBodyConsumeKind kind);
+    /* `new ReadableStream(source, { highWaterMark: 0 })`, so the source is pulled only
+     * for a pending read. */
+    MalValue (*create)(MalVm *vm, MalValue source);
+    MalValue (*reader)(MalVm *vm, MalValue stream);
+    /* A promise for the reader's next `{ value, done }`. */
+    MalValue (*read)(MalVm *vm, MalValue reader);
+    MalValue (*cancel)(MalVm *vm, MalValue reader, MalValue reason);
 } MalFetchStreamOps;
 
 extern const MalFetchStreamOps *mal_fetch_streams;

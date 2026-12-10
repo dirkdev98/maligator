@@ -388,7 +388,7 @@ const httpTypes: ReadonlyArray<PlatformTypeDefinition> = [
 	workerType(
 		"Handler",
 		"(request: Request) => Response | PromiseLike<Response>",
-		"Answers a buffered request. A thrown error or rejection reaches the server's error handler.",
+		"Answers a request. `request.body` streams the upload as it arrives, and a Response whose body is a stream is sent as the stream produces it, so neither side is buffered whole. A thrown error or rejection reaches the server's error handler.",
 	),
 	workerType(
 		"ErrorHandler",
@@ -397,7 +397,7 @@ const httpTypes: ReadonlyArray<PlatformTypeDefinition> = [
 	),
 	workerType(
 		"ServeOptions",
-		"{\n /** Answers each request. */\n fetch: Handler;\n /** Answers instead when `fetch` throws or rejects. Defaults to logging the error and a plain 500 response. */\n error?: ErrorHandler;\n /** Bind address. Defaults to 0.0.0.0; use 127.0.0.1 for a local-only listener. */\n hostname?: string;\n /** TCP port, 0 through 65535. Defaults to 0, which lets the OS choose. */\n port?: number;\n /** Closes the server when aborted. */\n signal?: AbortSignal;\n /** Header deadline in milliseconds; 0 selects the default of 60000. */\n headersTimeout?: number;\n /** Request deadline in milliseconds; 0 selects the default of 300000. */\n requestTimeout?: number;\n /** Idle keep-alive deadline in milliseconds; 0 selects the default of 5000. */\n keepAliveTimeout?: number;\n /** Concurrent connection limit; 0 selects the default of 1024. */\n maxConnections?: number;\n /** Largest request body in bytes, which the server buffers before calling `fetch`. A larger body is answered with 413. Defaults to 134217728 (128 MiB); `Infinity` removes the limit. */\n maxRequestBodySize?: number;\n}",
+		"{\n /** Answers each request. */\n fetch: Handler;\n /** Answers instead when `fetch` throws or rejects. Defaults to logging the error and a plain 500 response. */\n error?: ErrorHandler;\n /** Bind address. Defaults to 0.0.0.0; use 127.0.0.1 for a local-only listener. */\n hostname?: string;\n /** TCP port, 0 through 65535. Defaults to 0, which lets the OS choose. */\n port?: number;\n /** Closes the server when aborted. */\n signal?: AbortSignal;\n /** Header deadline in milliseconds; 0 selects the default of 60000. */\n headersTimeout?: number;\n /** Request deadline in milliseconds; 0 selects the default of 300000. */\n requestTimeout?: number;\n /** Idle keep-alive deadline in milliseconds; 0 selects the default of 5000. */\n keepAliveTimeout?: number;\n /** Concurrent connection limit; 0 selects the default of 1024. */\n maxConnections?: number;\n /** Largest request body in bytes. A larger body is answered with 413, and a handler still reading it sees the read fail. Defaults to 134217728 (128 MiB); `Infinity` removes the limit. */\n maxRequestBodySize?: number;\n}",
 		"Where to listen and how to answer. Limits are integers from 0 through 2147483647.",
 	),
 	{

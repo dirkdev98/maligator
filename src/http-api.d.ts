@@ -6,8 +6,9 @@
 declare module "maligator:http" {
 	import type * as Assets from "maligator:assets";
 	/**
-	 * Answers a buffered request. A thrown error or rejection reaches the server's error
-	 * handler.
+	 * Answers a request. `request.body` streams the upload as it arrives, and a Response
+	 * whose body is a stream is sent as the stream produces it, so neither side is
+	 * buffered whole. A thrown error or rejection reaches the server's error handler.
 	 *
 	 * @see https://maligator.ddv.tools/api/http#Handler
 	 */
@@ -47,7 +48,7 @@ declare module "maligator:http" {
 		keepAliveTimeout?: number;
 		/** Concurrent connection limit; 0 selects the default of 1024. */
 		maxConnections?: number;
-		/** Largest request body in bytes, which the server buffers before calling `fetch`. A larger body is answered with 413. Defaults to 134217728 (128 MiB); `Infinity` removes the limit. */
+		/** Largest request body in bytes. A larger body is answered with 413, and a handler still reading it sees the read fail. Defaults to 134217728 (128 MiB); `Infinity` removes the limit. */
 		maxRequestBodySize?: number;
 	};
 

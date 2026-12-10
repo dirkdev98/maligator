@@ -589,7 +589,7 @@ describe("maligator:http serve hardening", () => {
 		});
 	});
 
-	it("caps the buffered body at maxRequestBodySize", async () => {
+	it("caps the request body at maxRequestBodySize", async () => {
 		await withServer(bodyLimitsBin, {}, async (base) => {
 			const declared = await rawExchange(
 				base,

@@ -203,14 +203,15 @@ void mal_http_conn_on_request_stream(
     MalHttpRequestDataCallback data_callback,
     MalHttpRequestEndCallback end_callback,
     void *data);
+/* Grant `bytes` more request-body credit. Outside a transport callback the body
+ * resumes at once; inside one, the drain loop underneath picks it up on return. */
 bool mal_http_conn_request_read_credit(MalHttpConn *conn, usize bytes);
 
 /* Keep the request-body credit topped up from the transport's own loop for the rest
- * of this message. Buffered consumers want the whole body and must not call
- * mal_http_conn_request_read_credit from inside a transport callback — that
- * re-enters the connection's drain loop underneath an active frame. Per-turn read
- * budgets and the codec's body-event cap still apply; a total-size limit is the
- * consumer's responsibility. */
+ * of this message, for consumers that want the whole body. Like read credit, it
+ * resumes a blocked body outside a callback and defers to the loop inside one.
+ * Per-turn read budgets and the codec's body-event cap still apply; a total-size
+ * limit is the consumer's responsibility. */
 void mal_http_conn_request_autoread(MalHttpConn *conn);
 void mal_http_conn_request_discard(MalHttpConn *conn);
 void mal_http_conn_request_release(MalHttpConn *conn);

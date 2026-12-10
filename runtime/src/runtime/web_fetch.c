@@ -51,6 +51,12 @@
 
 const MalFetchStreamOps *mal_fetch_streams;
 
+typedef struct MalFetchRequest MalFetchRequest;
+static void mal_fetch_request_release(MalFetchRequest *req);
+static bool mal_fetch_pending_settle(MalVm *vm, MalRequestObject *r);
+static bool mal_fetch_pending_consume(
+    MalVm *vm, MalValue self, MalFetchBodyConsumeKind kind, MalValue *out);
+
 static const char *mal_fetch_reason(int status) {
     switch (status) {
         case 200: return "OK";
@@ -1508,6 +1514,8 @@ static MalValue mal_fetch_body_method_text(
     if (!mal_fetch_body_from_value(self, &body)) {
         return mal_fetch_reject_type_error(vm);
     }
+    MalValue pending;
+    if (mal_fetch_pending_consume(vm, self, MAL_FETCH_BODY_CONSUME_TEXT, &pending)) return pending;
     if (mal_fetch_body_is_stream_only(&body)) {
         return mal_fetch_streams->collect(
             vm, self, &body, MAL_FETCH_BODY_CONSUME_TEXT);
@@ -1534,6 +1542,8 @@ static MalValue mal_fetch_body_method_array_buffer(
     if (!mal_fetch_body_from_value(self, &body)) {
         return mal_fetch_reject_type_error(vm);
     }
+    MalValue pending;
+    if (mal_fetch_pending_consume(vm, self, MAL_FETCH_BODY_CONSUME_ARRAY_BUFFER, &pending)) return pending;
     if (mal_fetch_body_is_stream_only(&body)) {
         return mal_fetch_streams->collect(
             vm, self, &body, MAL_FETCH_BODY_CONSUME_ARRAY_BUFFER);
@@ -1561,6 +1571,8 @@ static MalValue mal_fetch_body_method_bytes(
     if (!mal_fetch_body_from_value(self, &body)) {
         return mal_fetch_reject_type_error(vm);
     }
+    MalValue pending;
+    if (mal_fetch_pending_consume(vm, self, MAL_FETCH_BODY_CONSUME_BYTES, &pending)) return pending;
     if (mal_fetch_body_is_stream_only(&body)) {
         return mal_fetch_streams->collect(
             vm, self, &body, MAL_FETCH_BODY_CONSUME_BYTES);
@@ -1588,6 +1600,8 @@ static MalValue mal_fetch_body_method_json(
     if (!mal_fetch_body_from_value(self, &body)) {
         return mal_fetch_reject_type_error(vm);
     }
+    MalValue pending;
+    if (mal_fetch_pending_consume(vm, self, MAL_FETCH_BODY_CONSUME_JSON, &pending)) return pending;
     if (mal_fetch_body_is_stream_only(&body)) {
         return mal_fetch_streams->collect(
             vm, self, &body, MAL_FETCH_BODY_CONSUME_JSON);
@@ -2005,6 +2019,8 @@ static MalValue mal_fetch_body_method_form_data(
     if (!mal_fetch_body_from_value(self, &body)) {
         return mal_fetch_reject_type_error(vm);
     }
+    MalValue pending;
+    if (mal_fetch_pending_consume(vm, self, MAL_FETCH_BODY_CONSUME_FORM_DATA, &pending)) return pending;
     if (mal_fetch_body_is_stream_only(&body)) {
         return mal_fetch_streams->collect(
             vm, self, &body, MAL_FETCH_BODY_CONSUME_FORM_DATA);
@@ -2064,6 +2080,8 @@ static MalValue mal_fetch_body_method_blob(
     if (!mal_fetch_body_from_value(self, &body)) {
         return mal_fetch_reject_type_error(vm);
     }
+    MalValue pending;
+    if (mal_fetch_pending_consume(vm, self, MAL_FETCH_BODY_CONSUME_BLOB, &pending)) return pending;
     if (mal_fetch_body_is_stream_only(&body)) {
         return mal_fetch_streams->collect(
             vm, self, &body, MAL_FETCH_BODY_CONSUME_BLOB);
@@ -2308,6 +2326,9 @@ static MalValue mal_fetch_body_get_body(
             "Body getter called on incompatible receiver");
         return mal_value_new_undefined();
     }
+    if (mal_value_is_request_object(self)
+        && !mal_fetch_pending_settle(vm, mal_value_to_request_object(self)))
+        return mal_value_new_undefined();
     return mal_fetch_body_stream(vm, self, &body);
 }
 
@@ -2629,6 +2650,7 @@ MalRequestObject *mal_request_object_new(MalHeap *heap, MalObject *prototype) {
     r->integrity = mal_value_new_undefined();
     r->signal = mal_value_new_undefined();
     r->source = nullptr;
+    r->pending = nullptr;
     return r;
 }
 
@@ -2651,6 +2673,10 @@ static void mal_request_finalize(MalHeapHeader *cell) {
     if (r->source != nullptr) {
         gc_free_raw(mal_gc_current_heap(), r->source);
         r->source = nullptr;
+    }
+    if (r->pending != nullptr) {
+        mal_fetch_request_release(r->pending);
+        r->pending = nullptr;
     }
 }
 
@@ -2942,6 +2968,7 @@ static MalValue mal_request_constructor(
 
     if (argc >= 1 && mal_value_is_request_object(args[0])) {
         MalRequestObject *src = mal_value_to_request_object(args[0]);
+        if (!mal_fetch_pending_settle(vm, src)) goto request_error;
         source_request = src;
         slots[1] = mal_request_method(vm, src);
         slots[2] = mal_request_url(vm, src);
@@ -3282,7 +3309,7 @@ static MalValue mal_request_clone(
     (void) nt;
     (void) callee;
     MalRequestObject *source = mal_request_this_or_throw(vm, self);
-    if (source == nullptr) return mal_value_new_undefined();
+    if (source == nullptr || !mal_fetch_pending_settle(vm, source)) return mal_value_new_undefined();
     if (source->body_used || mal_readable_stream_is_locked(source->body_stream)
         || mal_readable_stream_is_disturbed(source->body_stream)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
@@ -3356,9 +3383,9 @@ static MalValue mal_request_clone(
 /* ---------------------------------------------------------------------------
  * maligator:http request state.
  *
- * Inbound framing is llhttp's (MalHttpCodec) — this layer only buffers the decoded
- * body so the WinterTC handler can see a whole Request. Two bounds matter: the total
- * buffered body (413 past the server's maxRequestBodySize) and the request target
+ * Inbound framing is llhttp's (MalHttpCodec); this layer streams or buffers the
+ * decoded body for the WinterTC handler. Two bounds matter: the total body (413
+ * past the server's maxRequestBodySize, streamed or not) and the request target
  * (414 past MAL_FETCH_TARGET_MAX); per-turn read bounds stay in the transport.
  * --------------------------------------------------------------------------- */
 
@@ -3391,12 +3418,26 @@ typedef struct MalFetchHead {
 /*
  * Per-request host state, packed into one allocation (struct, header array, then
  * NUL-terminated field bytes). It deliberately outlives MalHttpConn: a handler's
- * promise can settle after the peer disconnected or the response already flushed,
- * so `conn` is cleared the instant the transport reports completion or failure and
- * `refs` (transport + pending promise reaction) keeps the struct itself alive.
- * Nothing may dereference `conn` without a null check.
+ * promise can settle after the peer disconnected or the response already flushed.
+ * The transport reports each side of the transaction once, and `conn` is cleared
+ * when both have finished or the connection failed; `refs` (the transport, the
+ * served Request while its body is pending, promise reactions and queued jobs)
+ * keeps the struct itself alive. Nothing may dereference `conn` without a null
+ * check.
  */
 typedef struct MalFetchServer MalFetchServer;
+
+/* How a streamed request body is being consumed. */
+typedef enum MalFetchBodyMode : u8 {
+    /* Nothing asked for the bytes yet, so the transport holds them back. */
+    MAL_FETCH_BODY_IDLE,
+    /* A ReadableStream grants read credit for each pull. */
+    MAL_FETCH_BODY_STREAM,
+    /* A consume method such as text() reads everything into `body`. */
+    MAL_FETCH_BODY_COLLECT,
+    /* Delivered, failed, cancelled or abandoned: later bytes are dropped. */
+    MAL_FETCH_BODY_DONE,
+} MalFetchBodyMode;
 
 typedef struct MalFetchRequest {
     MalVm *vm;
@@ -3407,13 +3448,86 @@ typedef struct MalFetchRequest {
     bool head_request;
     bool body_overflow;
     bool body_failed;
+    bool http10;
+    /* The handler ran at the head and the body follows on demand. */
+    bool streaming;
+    /* Each side of the transaction finished on the transport. */
+    bool request_done;
+    bool response_done;
+    bool transport_released;
+    MalFetchBodyMode body_mode;
+    /* A reader asked the body stream for data, so it is being consumed. */
+    bool body_pulled;
+    /* A streamed body cannot be read anymore; consumers that come later fail. */
+    const char *body_error;
     byte *body;
     usize body_len;
     usize body_cap;
+    /* Bytes received, counted against the cap. */
+    usize body_seen;
     /* The server's cap, copied because the request can outlive the server. */
     usize body_max;
+    MalFetchBodyConsumeKind body_kind;
+    /* Response streaming: bytes handed to the transport and reported sent, and the
+     * chunk still being cut into segments. */
+    bool pumping;
+    bool pump_reading;
+    bool pump_ended;
+    bool pump_finished;
+    bool pump_scheduled;
+    bool disconnect_scheduled;
+    u64 pump_written;
+    u64 pump_flushed;
+    byte *pump_chunk;
+    usize pump_chunk_length;
+    usize pump_chunk_offset;
+    /* Traced by mal_fetch_live_scan while the request is on `fetch_live_requests`. */
+    MalValue body_request;
+    MalValue body_controller;
+    MalValue body_resolve;
+    MalValue body_reject;
+    MalValue pump_reader;
+    MalValue pump_reactions[2];
+    struct MalFetchRequest *live_previous;
+    struct MalFetchRequest *live_next;
+    bool live;
     MalFetchHead head;
 } MalFetchRequest;
+
+/* Requests whose JavaScript state lives outside any object: a body in flight or a
+ * response being streamed. */
+static MAL_ISOLATE_LOCAL MalFetchRequest *fetch_live_requests;
+
+static void mal_fetch_live_scan(MalVm *vm, void *data) {
+    (void) data;
+    for (MalFetchRequest *req = fetch_live_requests; req != nullptr; req = req->live_next) {
+        if (req->vm != vm) continue;
+        mal_gc_mark_value(req->body_request);
+        mal_gc_mark_value(req->body_controller);
+        mal_gc_mark_value(req->body_resolve);
+        mal_gc_mark_value(req->body_reject);
+        mal_gc_mark_value(req->pump_reader);
+        mal_gc_mark_value(req->pump_reactions[0]);
+        mal_gc_mark_value(req->pump_reactions[1]);
+    }
+}
+
+static void mal_fetch_live_add(MalFetchRequest *req) {
+    if (req->live) return;
+    req->live = true;
+    req->live_previous = nullptr;
+    req->live_next = fetch_live_requests;
+    if (fetch_live_requests != nullptr) fetch_live_requests->live_previous = req;
+    fetch_live_requests = req;
+}
+
+static void mal_fetch_live_remove(MalFetchRequest *req) {
+    if (!req->live) return;
+    req->live = false;
+    if (req->live_previous == nullptr) fetch_live_requests = req->live_next;
+    else req->live_previous->live_next = req->live_next;
+    if (req->live_next != nullptr) req->live_next->live_previous = req->live_previous;
+}
 
 static bool mal_fetch_snapshot_add(usize *total, usize length) {
     if (length == SIZE_MAX || *total > SIZE_MAX - (length + 1)) return false;
@@ -3495,6 +3609,14 @@ static MalFetchRequest *mal_fetch_request_new(
     req->vm = vm;
     req->conn = conn;
     req->refs = 1; // the transport's reference
+    req->http10 = head->major_version == 1 && head->minor_version == 0;
+    req->body_request = mal_value_new_undefined();
+    req->body_controller = mal_value_new_undefined();
+    req->body_resolve = mal_value_new_undefined();
+    req->body_reject = mal_value_new_undefined();
+    req->pump_reader = mal_value_new_undefined();
+    req->pump_reactions[0] = mal_value_new_undefined();
+    req->pump_reactions[1] = mal_value_new_undefined();
     MalFetchHead *snapshot = &req->head;
     snapshot->headers = (MalFetchSnapshotHeader *) (req + 1);
     snapshot->header_count = head->field_count;
@@ -3528,17 +3650,42 @@ static void mal_fetch_request_retain(MalFetchRequest *req) {
 
 static void mal_fetch_request_release(MalFetchRequest *req) {
     if (--req->refs > 0) return;
+    mal_fetch_live_remove(req);
     free(req->body);
+    free(req->pump_chunk);
     free(req);
 }
 
-/* The transport is gone (peer disconnect, abort, or a flushed response): drop the
- * connection pointer so a later promise settlement cannot reach freed memory. */
-static void mal_fetch_response_complete(void *data, bool success) {
-    (void) success;
-    MalFetchRequest *req = data;
+/* The transport is done with this transaction once both sides finished: drop the
+ * connection pointer, which may already carry the next request, and the
+ * transport's reference. */
+static void mal_fetch_transport_side_done(MalFetchRequest *req) {
+    if (!req->request_done || !req->response_done || req->transport_released) return;
+    req->transport_released = true;
     req->conn = nullptr;
     mal_fetch_request_release(req);
+}
+
+static void mal_fetch_disconnected(MalFetchRequest *req);
+static void mal_fetch_body_abandon(MalFetchRequest *req, const char *message);
+
+/* The response reached the socket, or the connection failed. This runs on the
+ * reactor path and must not enter JavaScript. */
+static void mal_fetch_response_complete(void *data, bool success) {
+    MalFetchRequest *req = data;
+    req->response_done = true;
+    if (!success) {
+        req->conn = nullptr;
+        mal_fetch_disconnected(req);
+    } else if (req->streaming && !req->request_done && req->conn != nullptr && !req->body_pulled
+        && (req->body_mode == MAL_FETCH_BODY_IDLE || req->body_mode == MAL_FETCH_BODY_STREAM)) {
+        // Nothing reads the rest of the body, so drop it and let the connection move
+        // on, as Node does with an unconsumed request. A reader that has started keeps
+        // the body flowing after the response, also like Node.
+        mal_fetch_body_abandon(req, "the response ended before the request body was read");
+        mal_http_conn_request_discard(req->conn);
+    }
+    mal_fetch_transport_side_done(req);
 }
 
 /* A served Request builds its method, url and headers slots on first read: most
@@ -3628,7 +3775,14 @@ static MalValue mal_fetch_make_request(MalVm *vm, MalFetchRequest *req) {
         req->body_cap = 0;
     }
     r->source = mal_fetch_head_copy(vm, &req->head);
-    return mal_value_from_request_object(r);
+    MalValue request = mal_value_from_request_object(r);
+    if (req->streaming) {
+        r->pending = req;
+        mal_fetch_request_retain(req);
+        req->body_request = request;
+        mal_fetch_live_add(req);
+    }
+    return request;
 }
 
 /* ---------------------------------------------------------------------------
@@ -3787,9 +3941,10 @@ static char *mal_fetch_serialize_headers(
 }
 
 /* The handler's Content-Length when it is exactly one non-negative decimal, else -1.
- * Only a response that transmits no body may advertise it: HEAD and 304 describe
- * the representation a GET would carry (RFC 9110 §8.6), which a bodiless Response
- * cannot measure. Duplicates or anything else stay unadvertised. */
+ * A buffered body is measured instead, so only a response that transmits no body
+ * advertises it, because HEAD and 304 describe the representation a GET would carry
+ * (RFC 9110 §8.6), and a streamed body, which it frames. Duplicates or anything
+ * else stay unadvertised. */
 static i64 mal_fetch_declared_length(MalResponseObject *r) {
     if (!mal_value_is_headers_object(r->headers)) return -1;
     MalHeadersObject *headers = mal_value_to_headers_object(r->headers);
@@ -3826,8 +3981,287 @@ static void mal_fetch_respond_text(
 /* Serialize a settled handler result (a Response, or a 500 if it isn't one). */
 static void mal_fetch_respond_after_body(MalFetchRequest *req, MalValue response);
 
+/* ---------------------------------------------------------------------------
+ * Streamed response bodies. The head goes out when the handler's Response
+ * settles and its body stream is pumped to the socket: chunked, or fixed when the
+ * handler declared a Content-Length. At most MAL_FETCH_PUMP_WINDOW bytes wait in
+ * the transport, so a slow client stops the reads instead of buffering the stream.
+ * A client that disconnects cancels the stream.
+ * --------------------------------------------------------------------------- */
+
+#define MAL_FETCH_PUMP_SEGMENT ((usize) 64 * 1024)
+#define MAL_FETCH_PUMP_WINDOW ((u64) 128 * 1024)
+
+static MalValue mal_fetch_error_value(MalVm *vm, const char *message);
+
+/* The pump's own reference goes last: callers hold one of their own. */
+static void mal_fetch_pump_finish(MalFetchRequest *req) {
+    if (req->pump_finished) return;
+    req->pump_finished = true;
+    free(req->pump_chunk);
+    req->pump_chunk = nullptr;
+    req->pump_chunk_length = 0;
+    req->pump_chunk_offset = 0;
+    req->pump_reader = mal_value_new_undefined();
+    req->pump_reactions[0] = mal_value_new_undefined();
+    req->pump_reactions[1] = mal_value_new_undefined();
+    mal_fetch_request_release(req);
+}
+
+/* Cancel a body stream nobody will read, so its source can release what it holds.
+ * The cancel promise reports nothing: the server has no one to report it to. */
+static void mal_fetch_cancel_reader(MalVm *vm, MalValue reader, const char *message) {
+    if (mal_fetch_streams == nullptr || !mal_value_is_object(reader)) return;
+    MalValue roots[2] = {reader, mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    roots[1] = message == nullptr ? mal_value_new_undefined() : mal_fetch_error_value(vm, message);
+    MalValue promise = mal_fetch_streams->cancel(vm, roots[0], roots[1]);
+    if (vm->completion.kind == MAL_COMPLETION_NORMAL && mal_value_is_promise_object(promise))
+        mal_promise_mark_handled(vm, mal_value_to_promise_object(promise));
+    vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
+    mal_gc_unroot(&root);
+}
+
+static void mal_fetch_cancel_body(MalVm *vm, MalValue response, const char *message) {
+    if (mal_fetch_streams == nullptr || !mal_value_is_response_object(response)) return;
+    MalValue stream = mal_value_to_response_object(response)->body_stream;
+    if (!mal_value_is_object(stream) || mal_readable_stream_is_locked(stream)) return;
+    MalValue roots[2] = {response, mal_fetch_streams->reader(vm, stream)};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    if (vm->completion.kind == MAL_COMPLETION_THROW) {
+        vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
+    } else {
+        mal_fetch_cancel_reader(vm, roots[1], message);
+    }
+    mal_gc_unroot(&root);
+}
+
+/* Stop the pump and cut the response short, so the client sees an incomplete body
+ * rather than a complete one. */
+static void mal_fetch_pump_abort(MalVm *vm, MalFetchRequest *req, const char *message) {
+    if (req->pump_finished) return;
+    mal_fetch_request_retain(req);
+    if (message != nullptr) mal_fetch_cancel_reader(vm, req->pump_reader, message);
+    mal_fetch_pump_finish(req);
+    if (req->conn != nullptr && !req->response_done) mal_http_conn_abort(req->conn);
+    mal_fetch_request_release(req);
+}
+
+static void mal_fetch_pump(MalVm *vm, MalFetchRequest *req) {
+    if (req->pump_finished) return;
+    if (req->conn == nullptr || req->response_done) {
+        mal_fetch_pump_abort(vm, req, "the client closed the connection");
+        return;
+    }
+    while (req->pump_chunk != nullptr && req->pump_written - req->pump_flushed < MAL_FETCH_PUMP_WINDOW) {
+        usize remaining = req->pump_chunk_length - req->pump_chunk_offset;
+        usize length = remaining < MAL_FETCH_PUMP_SEGMENT ? remaining : MAL_FETCH_PUMP_SEGMENT;
+        byte *segment;
+        if (length == req->pump_chunk_length) {
+            segment = req->pump_chunk;
+            req->pump_chunk = nullptr;
+        } else {
+            segment = malloc(length);
+            if (segment == nullptr) {
+                mal_fetch_pump_abort(vm, req, "the response body could not be allocated");
+                return;
+            }
+            memcpy(segment, req->pump_chunk + req->pump_chunk_offset, length);
+            req->pump_chunk_offset += length;
+            if (req->pump_chunk_offset == req->pump_chunk_length) {
+                free(req->pump_chunk);
+                req->pump_chunk = nullptr;
+            }
+        }
+        req->pump_written += length;
+        if (!mal_http_conn_response_write_owned(req->conn, segment, length, req->pump_written, false)) {
+            // Past a declared Content-Length, or the connection is failing.
+            free(segment);
+            mal_fetch_pump_abort(vm, req, "the response body could not be sent");
+            return;
+        }
+    }
+    if (req->pump_chunk != nullptr || req->pump_reading) return;
+    if (req->pump_ended) {
+        byte *last = malloc(1);
+        // Short of a declared Content-Length, the final write is refused.
+        if (last == nullptr
+            || !mal_http_conn_response_write_owned(req->conn, last, 0, req->pump_written, true)) {
+            free(last);
+            mal_fetch_pump_abort(vm, req, nullptr);
+            return;
+        }
+        mal_fetch_pump_finish(req);
+        return;
+    }
+    // The write callback resumes the pump once the window drains.
+    if (req->pump_written - req->pump_flushed >= MAL_FETCH_PUMP_WINDOW) return;
+    MalValue promise = mal_fetch_streams->read(vm, req->pump_reader);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) {
+        vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
+        mal_fetch_pump_abort(vm, req, nullptr);
+        return;
+    }
+    req->pump_reading = true;
+    mal_fetch_request_retain(req); // the reaction's
+    mal_promise_perform_then(vm, promise, req->pump_reactions[0], req->pump_reactions[1],
+        mal_value_new_undefined(), mal_value_new_undefined());
+}
+
+static MalValue mal_fetch_pump_on_read(
+    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue nt, MalValue callee) {
+    (void) this_value; (void) nt;
+    MalFetchRequest *req = mal_fetch_unbox_request(
+        mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0));
+    req->pump_reading = false;
+    MalValue roots[2] = {arg_count > 0 ? args[0] : mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    if (!req->pump_finished) {
+        MalBufferSourceSpan span;
+        if (!mal_vm_get_property(vm, roots[0], mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_DONE), &roots[1])) {
+            vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
+            mal_fetch_pump_abort(vm, req, nullptr);
+        } else if (mal_value_is_truthy(roots[1])) {
+            req->pump_ended = true;
+            mal_fetch_pump(vm, req);
+        } else if (!mal_vm_get_property(vm, roots[0], mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_VALUE), &roots[1])) {
+            vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
+            mal_fetch_pump_abort(vm, req, nullptr);
+        } else if (!mal_value_is_typed_array_object(roots[1])
+            || mal_value_to_typed_array_object(roots[1])->kind != MAL_TA_UINT8
+            || mal_buffer_source_span(roots[1], &span) != MAL_BUFFER_SOURCE_SPAN_OK) {
+            mal_fetch_pump_abort(vm, req, "a response body chunk must be a Uint8Array");
+        } else if (span.length == 0) {
+            mal_fetch_pump(vm, req);
+        } else {
+            // The bytes are taken as the chunk is read; the stream's producer may
+            // reuse its buffer afterwards.
+            req->pump_chunk = malloc(span.length);
+            if (req->pump_chunk == nullptr) {
+                mal_fetch_pump_abort(vm, req, "the response body could not be allocated");
+            } else {
+                mal_buffer_source_span_read(&span, 0, req->pump_chunk, span.length);
+                req->pump_chunk_length = span.length;
+                req->pump_chunk_offset = 0;
+                mal_fetch_pump(vm, req);
+            }
+        }
+    }
+    mal_gc_unroot(&root);
+    mal_fetch_request_release(req);
+    return mal_value_new_undefined();
+}
+
+static MalValue mal_fetch_pump_on_error(
+    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue nt, MalValue callee) {
+    (void) this_value; (void) args; (void) arg_count; (void) nt;
+    MalFetchRequest *req = mal_fetch_unbox_request(
+        mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0));
+    req->pump_reading = false;
+    // The stream errored, so there is nothing to cancel.
+    mal_fetch_pump_abort(vm, req, nullptr);
+    mal_fetch_request_release(req);
+    return mal_value_new_undefined();
+}
+
+static void mal_fetch_pump_job(MalVm *vm, void *data, MalValue argument, bool is_reject) {
+    (void) argument; (void) is_reject;
+    MalFetchRequest *req = data;
+    req->pump_scheduled = false;
+    mal_fetch_pump(vm, req);
+    mal_fetch_request_release(req);
+}
+
+/* Segments reached the socket. Runs on the transport's write path, so the pump
+ * continues from a job instead of entering JavaScript here. */
+static void mal_fetch_pump_flushed(void *data, u64 token) {
+    MalFetchRequest *req = data;
+    req->pump_flushed = token;
+    if (req->pump_finished || req->pump_scheduled) return;
+    req->pump_scheduled = true;
+    mal_fetch_request_retain(req);
+    mal_vm_enqueue_host_job(req->vm, mal_fetch_pump_job, req, false, mal_value_new_undefined());
+}
+
+static void mal_fetch_disconnect_job(MalVm *vm, void *data, MalValue argument, bool is_reject) {
+    (void) argument; (void) is_reject;
+    MalFetchRequest *req = data;
+    mal_fetch_pump_abort(vm, req, "the client closed the connection");
+    mal_fetch_request_release(req);
+}
+
+/* The connection failed. Runs where JavaScript may not, so the body and response
+ * streams learn of it from jobs. */
+static void mal_fetch_disconnected(MalFetchRequest *req) {
+    mal_fetch_body_abandon(req, "the connection closed before the request body ended");
+    if (!req->pumping || req->pump_finished || req->disconnect_scheduled) return;
+    if (req->server != nullptr && req->server->torn_down) {
+        // The isolate is going away and runs no more jobs.
+        mal_fetch_pump_finish(req);
+        return;
+    }
+    req->disconnect_scheduled = true;
+    mal_fetch_request_retain(req);
+    mal_vm_enqueue_host_job(req->vm, mal_fetch_disconnect_job, req, false, mal_value_new_undefined());
+}
+
+/* Commit the head and start pumping the Response's body stream. */
+static void mal_fetch_respond_stream(MalVm *vm, MalFetchRequest *req, MalValue response,
+    const char *reason, const char *block, usize block_length) {
+    MalResponseObject *r = mal_value_to_response_object(response);
+    if (mal_readable_stream_is_locked(r->body_stream) || mal_readable_stream_is_disturbed(r->body_stream)) {
+        mal_fetch_respond_text(req, 500, "Internal Server Error",
+            "handler returned a used body", 28);
+        return;
+    }
+    MalValue roots[3] = {response, mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    roots[1] = mal_fetch_streams->reader(vm, r->body_stream);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) {
+        vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
+        mal_gc_unroot(&root);
+        mal_fetch_respond_text(req, 500, "Internal Server Error", "handler error", 13);
+        return;
+    }
+    i64 declared = mal_fetch_declared_length(r);
+    // HTTP/1.0 has no chunked coding, so an unmeasured body ends with the connection.
+    bool chunked = declared < 0 && !req->http10;
+    if (declared < 0 && req->http10) mal_http_conn_close_after_response(req->conn);
+    mal_http_conn_on_response_write(req->conn, mal_fetch_pump_flushed, req);
+    if (!mal_http_conn_response_start(req->conn, r->status, reason, block, block_length,
+            declared, declared, chunked, nullptr, nullptr)) {
+        mal_fetch_cancel_reader(vm, roots[1], nullptr);
+        mal_gc_unroot(&root);
+        mal_fetch_respond_text(req, 500, "Internal Server Error", "handler error", 13);
+        return;
+    }
+    req->responded = true;
+    req->pumping = true;
+    req->pump_reader = roots[1];
+    mal_fetch_live_add(req);
+    MalObject *fn_proto = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]);
+    MalString *name = mal_intrinsic_static_ascii(vm, (const byte *) "");
+    MalValue slot = mal_fetch_box_request(req);
+    req->pump_reactions[0] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots(
+        &vm->heap, fn_proto, name, mal_fetch_pump_on_read, &slot, 1));
+    req->pump_reactions[1] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots(
+        &vm->heap, fn_proto, name, mal_fetch_pump_on_error, &slot, 1));
+    mal_fetch_request_retain(req); // the pump's
+    mal_gc_unroot(&root);
+    mal_fetch_pump(vm, req);
+}
+
 static void mal_fetch_respond_with(MalFetchRequest *req, MalValue result) {
-    if (req->conn == nullptr || req->responded) return;
+    MalVm *vm = req->vm;
+    if (req->conn == nullptr || req->responded) {
+        // Nobody reads this body; its source may hold timers or sockets.
+        mal_fetch_cancel_body(vm, result, nullptr);
+        return;
+    }
     if (!mal_value_is_response_object(result)) {
         mal_fetch_respond_text(req, 500, "Internal Server Error",
             "handler must return a Response", 30);
@@ -3843,7 +4277,8 @@ static void mal_fetch_respond_with(MalFetchRequest *req, MalValue result) {
         return;
     }
     bool sends_body = !req->head_request && r->status >= 200 && r->status != 204 && r->status != 304;
-    if (sends_body && r->body == nullptr && mal_value_is_object(r->body_stream)) {
+    bool streamed = r->body == nullptr && mal_value_is_object(r->body_stream);
+    if (sends_body && streamed && mal_fetch_streams == nullptr) {
         mal_fetch_respond_after_body(req, result);
         return;
     }
@@ -3879,6 +4314,16 @@ static void mal_fetch_respond_with(MalFetchRequest *req, MalValue result) {
     // is measured; a bodiless HEAD or 304 can only state the handler's length.
     bool entity_forbidden =
         (r->status >= 100 && r->status < 200) || r->status == 204 || r->status == 304;
+    if (sends_body && streamed) {
+        MalValue response = result;
+        MalRootSpan root;
+        mal_gc_root(&root, &response, 1);
+        mal_fetch_respond_stream(vm, req, response, reason, block, hlen);
+        mal_gc_unroot(&root);
+        free(custom_reason);
+        if (block != stack_block) free(block);
+        return;
+    }
     req->responded = true;
     if (entity_forbidden) {
         i64 declared = r->status == 304 ? mal_fetch_declared_length(r) : -1;
@@ -3894,6 +4339,7 @@ static void mal_fetch_respond_with(MalFetchRequest *req, MalValue result) {
     }
     free(custom_reason);
     if (block != stack_block) free(block);
+    if (streamed) mal_fetch_cancel_body(vm, result, nullptr);
 }
 
 static MalValue mal_fetch_on_fulfilled(
@@ -3957,7 +4403,7 @@ static MalValue mal_fetch_on_body(
     return mal_value_new_undefined();
 }
 
-// The server writes whole bodies, so a Response with a stream body is read first.
+// Without stream operations linked, a Response with a stream body is read first.
 static void mal_fetch_respond_after_body(MalFetchRequest *req, MalValue response) {
     MalVm *vm = req->vm;
     MalValue roots[4] = {response, mal_value_new_undefined(), mal_value_new_undefined(),
@@ -4053,7 +4499,8 @@ static void mal_fetch_dispatch_asset(MalVm *vm, MalFetchRequest *req) {
     mal_http_asset_reply_dispose(&reply);
 }
 
-/* Run the WinterTC handler now that the whole request is buffered. */
+/* Run the WinterTC handler, at the head for a streamed body and otherwise once the
+ * whole request is buffered. */
 static void mal_fetch_dispatch(MalVm *vm, MalFetchRequest *req) {
     if (req->responded || req->conn == nullptr) return;
     if (req->body_overflow) {
@@ -4196,14 +4643,396 @@ static void mal_fetch_request_data(void *data, byte *owned_bytes, usize length) 
 
 static void mal_fetch_request_end(void *data, bool success) {
     MalFetchRequest *req = data;
-    if (req->conn == nullptr) return;
+    req->request_done = true;
     // conn_close invokes the request-end callback after freeing the transport and
-    // invokes the response-complete callback (which clears req->conn) afterwards.
-    // On failure the transport is therefore already gone; touching req->conn here
-    // would recreate the disconnect use-after-free this state is meant to prevent.
-    if (!success) return;
+    // invokes the response-complete callback afterwards. On failure the transport
+    // is therefore already gone; touching req->conn here would recreate the
+    // disconnect use-after-free this state is meant to prevent.
+    if (!success) {
+        req->conn = nullptr;
+        return;
+    }
+    if (req->conn == nullptr) return;
     mal_http_conn_request_release(req->conn);
     mal_fetch_dispatch(req->vm, req);
+}
+
+/* ---------------------------------------------------------------------------
+ * Streamed request bodies. When the program links Web Streams, a request with a
+ * body reaches its handler as soon as the head arrives and the body stays on the
+ * connection until something reads it. A consume method such as text() collects
+ * it natively; `request.body` pulls it through a ReadableStream that grants one
+ * read credit per pull, so a slow reader stops the socket instead of buffering.
+ * --------------------------------------------------------------------------- */
+
+#define MAL_FETCH_BODY_CREDIT ((usize) 64 * 1024)
+
+static MalValue mal_fetch_error_value(MalVm *vm, const char *message) {
+    mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, (const byte *) message);
+    MalValue error = vm->completion.value;
+    vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
+    return error;
+}
+
+/* `receiver[name](...args)`. A throw is dropped: the stream or promise it reaches
+ * reports its own failure. */
+static void mal_fetch_invoke(MalVm *vm, MalValue receiver, const char *name, MalValue *args, i32 argc) {
+    MalValue roots[2] = {receiver, mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    if (mal_vm_get_property(vm, receiver, mal_intrinsic_string_key(vm, (const byte *) name), &roots[1])
+        && mal_value_is_callable(roots[1])) {
+        (void) mal_vm_call_value(vm, roots[1], receiver, args, argc);
+    }
+    vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
+    mal_gc_unroot(&root);
+}
+
+/* Drop the body's JavaScript state; it no longer reaches the transaction. */
+static void mal_fetch_body_forget(MalFetchRequest *req) {
+    req->body_request = mal_value_new_undefined();
+    req->body_controller = mal_value_new_undefined();
+    req->body_resolve = mal_value_new_undefined();
+    req->body_reject = mal_value_new_undefined();
+}
+
+/* The served Request's body now lives in its own bytes or stream. A failed body
+ * keeps the link instead, so a consumer that comes later learns why. */
+static void mal_fetch_body_detach(MalFetchRequest *req) {
+    MalValue request = req->body_request;
+    mal_fetch_body_forget(req);
+    if (!mal_value_is_request_object(request)) return;
+    MalRequestObject *r = mal_value_to_request_object(request);
+    if (r->pending != req) return;
+    r->pending = nullptr;
+    mal_fetch_request_release(req);
+}
+
+/* Every path that drops a body also settles or forgets its JavaScript state: the
+ * live list traces that state, and it holds the Request that holds the transaction. */
+static void mal_fetch_body_drop(MalFetchRequest *req, const char *message) {
+    req->body_mode = MAL_FETCH_BODY_DONE;
+    req->body_error = message;
+    free(req->body);
+    req->body = nullptr;
+    req->body_len = 0;
+    req->body_cap = 0;
+}
+
+/* Tell a dropped body's stream or pending consume why it ended, and let go of them. */
+static void mal_fetch_body_report(MalVm *vm, MalFetchRequest *req) {
+    MalValue roots[3] = {req->body_controller, req->body_reject, mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    mal_fetch_body_forget(req);
+    if (mal_value_is_object(roots[0]) || mal_value_is_callable(roots[1])) {
+        roots[2] = mal_fetch_error_value(vm, req->body_error);
+        if (mal_value_is_object(roots[0])) {
+            mal_fetch_invoke(vm, roots[0], "error", &roots[2], 1);
+        } else {
+            (void) mal_vm_call_value(vm, roots[1], mal_value_new_undefined(), &roots[2], 1);
+            vm->completion = (MalCompletion) {
+                .kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
+        }
+    }
+    mal_gc_unroot(&root);
+}
+
+/* Fail a streamed body: its stream errors and a pending consume rejects. */
+static void mal_fetch_body_fail(MalVm *vm, MalFetchRequest *req, const char *message) {
+    if (!req->streaming || req->body_mode == MAL_FETCH_BODY_DONE) return;
+    mal_fetch_body_drop(req, message);
+    mal_fetch_body_report(vm, req);
+}
+
+static void mal_fetch_body_report_job(MalVm *vm, void *data, MalValue argument, bool is_reject) {
+    (void) argument; (void) is_reject;
+    MalFetchRequest *req = data;
+    mal_fetch_body_report(vm, req);
+    mal_fetch_request_release(req);
+}
+
+/* Fail a streamed body from where JavaScript may not run: a stream or consume that
+ * waits on it learns why from a job. */
+static void mal_fetch_body_abandon(MalFetchRequest *req, const char *message) {
+    if (!req->streaming || req->body_mode == MAL_FETCH_BODY_DONE) return;
+    mal_fetch_body_drop(req, message);
+    bool waiting = mal_value_is_object(req->body_controller) || mal_value_is_callable(req->body_reject);
+    if (!waiting || (req->server != nullptr && req->server->torn_down)) {
+        mal_fetch_body_forget(req);
+        return;
+    }
+    mal_fetch_request_retain(req);
+    mal_vm_enqueue_host_job(req->vm, mal_fetch_body_report_job, req, false, mal_value_new_undefined());
+}
+
+/* Hand a received segment to the body stream without copying it. */
+static void mal_fetch_body_enqueue(MalVm *vm, MalFetchRequest *req, byte *owned, usize length) {
+    MalArrayBufferObject *buffer = mal_array_buffer_object_adopt(&vm->heap,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_BUFFER_PROTOTYPE]),
+        owned, (u32) length, false);
+    if (buffer == nullptr) {
+        mal_fetch_body_fail(vm, req, "the request body could not be allocated");
+        return;
+    }
+    MalValue roots[2] = {mal_value_from_array_buffer_object(buffer), req->body_controller};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    MalTypedArrayObject *view = mal_typed_array_object_new(&vm->heap,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_TYPED_ARRAY_UINT8_PROTOTYPE]),
+        buffer, MAL_TA_UINT8, 0, (u32) length, false);
+    if (view == nullptr) {
+        mal_gc_unroot(&root);
+        mal_fetch_body_fail(vm, req, "the request body could not be allocated");
+        return;
+    }
+    roots[0] = mal_value_from_typed_array_object(view);
+    mal_fetch_invoke(vm, roots[1], "enqueue", &roots[0], 1);
+    mal_gc_unroot(&root);
+}
+
+static bool mal_fetch_body_buffer(MalFetchRequest *req, const byte *bytes, usize length) {
+    usize required = req->body_len + length;
+    if (required > req->body_cap) {
+        usize capacity = req->body_cap == 0 ? 1024 : req->body_cap;
+        while (capacity < required) capacity = capacity > SIZE_MAX / 2 ? required : capacity * 2;
+        byte *grown = realloc(req->body, capacity);
+        if (grown == nullptr) return false;
+        req->body = grown;
+        req->body_cap = capacity;
+    }
+    memcpy(req->body + req->body_len, bytes, length);
+    req->body_len = required;
+    return true;
+}
+
+static void mal_fetch_stream_body_data(void *data, byte *owned_bytes, usize length) {
+    MalFetchRequest *req = data;
+    MalVm *vm = req->vm;
+    if (req->body_mode == MAL_FETCH_BODY_DONE || length == 0) {
+        free(owned_bytes);
+        return;
+    }
+    if (length > req->body_max - req->body_seen) {
+        free(owned_bytes);
+        if (req->conn != nullptr) {
+            mal_http_conn_request_discard(req->conn);
+            mal_http_conn_close_after_response(req->conn);
+        }
+        mal_fetch_body_fail(vm, req, "the request body exceeds the server's maxRequestBodySize");
+        mal_fetch_respond_text(req, 413, "Content Too Large", "request body too large", 22);
+        return;
+    }
+    req->body_seen += length;
+    if (req->body_mode == MAL_FETCH_BODY_STREAM) {
+        mal_fetch_body_enqueue(vm, req, owned_bytes, length);
+        return;
+    }
+    bool buffered = mal_fetch_body_buffer(req, owned_bytes, length);
+    free(owned_bytes);
+    if (!buffered) mal_fetch_body_fail(vm, req, "the request body could not be allocated");
+}
+
+/* A collected body is complete: settle its consume promise. */
+static void mal_fetch_body_collected(MalVm *vm, MalFetchRequest *req) {
+    MalValue roots[4] = {req->body_request, req->body_resolve, req->body_reject,
+        mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    MalRequestObject *r = mal_value_to_request_object(roots[0]);
+    MalFetchBody body = {
+        .owner = &r->object,
+        .bytes = req->body != nullptr ? req->body : (byte *) "",
+        .length = req->body_len,
+        .stream = &r->body_stream,
+        .used = &r->body_used,
+    };
+    roots[3] = mal_fetch_collect_conversion(vm, roots[0], &body, req->body_kind);
+    MalValue settler = roots[1];
+    if (vm->completion.kind == MAL_COMPLETION_THROW) {
+        roots[3] = vm->completion.value;
+        vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
+        settler = roots[2];
+    }
+    if (mal_value_is_callable(settler)) (void) mal_vm_call_value(vm, settler, mal_value_new_undefined(), &roots[3], 1);
+    vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
+    mal_gc_unroot(&root);
+}
+
+static void mal_fetch_stream_body_end(void *data, bool success) {
+    MalFetchRequest *req = data;
+    req->request_done = true;
+    if (!success) {
+        // The transport is freed already; its response report follows and releases
+        // the transport's reference.
+        req->conn = nullptr;
+        mal_fetch_disconnected(req);
+        return;
+    }
+    if (req->conn != nullptr) mal_http_conn_request_release(req->conn);
+    MalVm *vm = req->vm;
+    mal_fetch_request_retain(req);
+    MalValue roots[1] = {req->body_request};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    MalFetchBodyMode mode = req->body_mode;
+    if (mode != MAL_FETCH_BODY_DONE) req->body_mode = MAL_FETCH_BODY_DONE;
+    if (mode == MAL_FETCH_BODY_STREAM) {
+        mal_fetch_invoke(vm, req->body_controller, "close", nullptr, 0);
+    } else if (mode == MAL_FETCH_BODY_COLLECT) {
+        mal_fetch_body_collected(vm, req);
+    } else if (mode == MAL_FETCH_BODY_IDLE && mal_value_is_request_object(roots[0])) {
+        // Everything arrived before anyone asked: the Request keeps the bytes.
+        MalRequestObject *r = mal_value_to_request_object(roots[0]);
+        r->body = req->body != nullptr ? req->body : malloc(1);
+        if (r->body != nullptr) {
+            r->body_len = req->body_len;
+            mal_request_body_adopted(&vm->heap, r, req->body_cap);
+            req->body = nullptr;
+            req->body_len = 0;
+            req->body_cap = 0;
+        }
+    }
+    free(req->body);
+    req->body = nullptr;
+    req->body_len = 0;
+    req->body_cap = 0;
+    // A dropped body's JavaScript state belongs to the path that dropped it, which
+    // may still have a report pending.
+    if (req->body_error == nullptr) mal_fetch_body_detach(req);
+    mal_gc_unroot(&root);
+    mal_fetch_transport_side_done(req);
+    mal_fetch_request_release(req);
+}
+
+static MalFetchRequest *mal_fetch_source_request(MalValue callee) {
+    MalValue request = mal_native_function_object_get_slot(
+        mal_value_to_native_function_object(callee), 0);
+    return mal_value_is_request_object(request) ? mal_value_to_request_object(request)->pending : nullptr;
+}
+
+static MalValue mal_fetch_source_start(
+    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) vm; (void) self; (void) nt;
+    MalFetchRequest *req = mal_fetch_source_request(callee);
+    if (req != nullptr && argc > 0) req->body_controller = args[0];
+    return mal_value_new_undefined();
+}
+
+static MalValue mal_fetch_source_pull(
+    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) vm; (void) self; (void) args; (void) argc; (void) nt;
+    MalFetchRequest *req = mal_fetch_source_request(callee);
+    if (req == nullptr || req->body_mode != MAL_FETCH_BODY_STREAM) return mal_value_new_undefined();
+    req->body_pulled = true;
+    if (req->conn != nullptr && !req->request_done)
+        (void) mal_http_conn_request_read_credit(req->conn, MAL_FETCH_BODY_CREDIT);
+    return mal_value_new_undefined();
+}
+
+static MalValue mal_fetch_source_cancel(
+    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) vm; (void) self; (void) args; (void) argc; (void) nt;
+    MalFetchRequest *req = mal_fetch_source_request(callee);
+    if (req == nullptr || req->body_mode != MAL_FETCH_BODY_STREAM) return mal_value_new_undefined();
+    mal_fetch_body_drop(req, "the request body was cancelled");
+    mal_fetch_body_forget(req);
+    if (req->conn != nullptr && !req->request_done) mal_http_conn_request_discard(req->conn);
+    return mal_value_new_undefined();
+}
+
+/* Give a served Request whose body is still on its connection a body stream, as
+ * any access other than a consume method needs one. False after throwing. */
+static bool mal_fetch_pending_settle(MalVm *vm, MalRequestObject *r) {
+    if (r->pending == nullptr || !mal_value_is_undefined(r->body_stream) || mal_fetch_streams == nullptr)
+        return true;
+    MalFetchRequest *req = r->pending;
+    MalValue roots[3] = {mal_value_from_request_object(r), mal_value_new_undefined(),
+        mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    MalObject *source = mal_intrinsic_new_object(vm);
+    roots[1] = mal_value_from_object(source);
+    static const struct {
+        const char *name;
+        MalNativeFunctionCallback callback;
+    } methods[] = {
+        {"start", mal_fetch_source_start},
+        {"pull", mal_fetch_source_pull},
+        {"cancel", mal_fetch_source_cancel},
+    };
+    for (usize i = 0; i < countof(methods); i++) {
+        roots[2] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots_arity(
+            &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+            mal_intrinsic_ascii(vm, (const byte *) methods[i].name), 1, methods[i].callback,
+            &roots[0], 1));
+        mal_intrinsic_define_data(vm, source, (const byte *) methods[i].name, roots[2],
+            MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
+    }
+    bool idle = req->body_mode == MAL_FETCH_BODY_IDLE && !r->body_used;
+    if (idle) req->body_mode = MAL_FETCH_BODY_STREAM;
+    roots[2] = mal_fetch_streams->create(vm, roots[1]);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) {
+        if (idle) req->body_mode = MAL_FETCH_BODY_IDLE;
+        mal_gc_unroot(&root);
+        return false;
+    }
+    r->body_stream = roots[2];
+    mal_gc_card(&r->object.header, roots[2]);
+    if (idle && req->body_len > 0) {
+        // Bytes that arrived before the stream existed come first.
+        byte *early = req->body;
+        usize length = req->body_len;
+        req->body = nullptr;
+        req->body_len = 0;
+        req->body_cap = 0;
+        mal_fetch_body_enqueue(vm, req, early, length);
+    } else if (!idle && req->body_mode == MAL_FETCH_BODY_DONE && req->body_error != nullptr) {
+        roots[1] = mal_fetch_error_value(vm, req->body_error);
+        mal_fetch_invoke(vm, req->body_controller, "error", &roots[1], 1);
+        req->body_controller = mal_value_new_undefined();
+    } else if (!idle) {
+        // A consume method took the body, so its stream is disturbed and locked.
+        req->body_controller = mal_value_new_undefined();
+        (void) mal_fetch_streams->consume(vm, roots[2]);
+    }
+    mal_gc_unroot(&root);
+    return vm->completion.kind != MAL_COMPLETION_THROW;
+}
+
+/* A consume method on a served Request whose body is still on its connection.
+ * Returns false when the ordinary body path applies. */
+static bool mal_fetch_pending_consume(
+    MalVm *vm, MalValue self, MalFetchBodyConsumeKind kind, MalValue *out) {
+    if (!mal_value_is_request_object(self)) return false;
+    MalRequestObject *r = mal_value_to_request_object(self);
+    MalFetchRequest *req = r->pending;
+    if (req == nullptr || !mal_value_is_undefined(r->body_stream)) return false;
+    if (r->body_used || req->body_mode != MAL_FETCH_BODY_IDLE) {
+        MalValue error = mal_fetch_error_value(vm, r->body_used || req->body_error == nullptr
+            ? "Body has already been used" : req->body_error);
+        *out = mal_fetch_reject(vm, error);
+        return true;
+    }
+    MalValue roots[4] = {self, mal_value_new_undefined(), mal_value_new_undefined(),
+        mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    if (!mal_promise_new_capability(vm, vm->intrinsics[MAL_INTRINSIC_PROMISE_CONSTRUCTOR],
+            &roots[1], &roots[2], &roots[3])) {
+        mal_gc_unroot(&root);
+        *out = mal_fetch_reject_completion(vm);
+        return true;
+    }
+    r->body_used = true;
+    req->body_mode = MAL_FETCH_BODY_COLLECT;
+    req->body_kind = kind;
+    req->body_resolve = roots[2];
+    req->body_reject = roots[3];
+    if (req->conn != nullptr && !req->request_done) mal_http_conn_request_autoread(req->conn);
+    *out = roots[1];
+    mal_gc_unroot(&root);
+    return true;
 }
 
 /* Bytes that may appear in a reg-name. Everything a URL parser treats as a
@@ -4343,13 +5172,27 @@ static void mal_fetch_stream_handler(
             "request allocation failed", 25);
         return;
     }
-    mal_http_conn_on_request_stream(
-        conn, mal_fetch_request_data, mal_fetch_request_end, req);
+    // A program that links Web Streams can watch a body arrive, so its handler runs
+    // at the head and reads the body on demand. Otherwise the body is buffered
+    // first; asset routes answer from the head alone.
+    bool has_body = head->chunked || head->content_length > 0;
+    req->streaming = has_body && mal_fetch_streams != nullptr && server->route == nullptr;
+    if (req->streaming) {
+        mal_http_conn_on_request_stream(
+            conn, mal_fetch_stream_body_data, mal_fetch_stream_body_end, req);
+    } else {
+        mal_http_conn_on_request_stream(
+            conn, mal_fetch_request_data, mal_fetch_request_end, req);
+    }
     mal_http_conn_on_response_complete(conn, mal_fetch_response_complete, req);
-    // The whole body is read before the handler runs, so the head alone decides.
-    if (expectation == MAL_HTTP_EXPECT_CONTINUE && (head->chunked || head->content_length > 0)
+    // serve has no checkContinue hook, so the head alone decides.
+    if (expectation == MAL_HTTP_EXPECT_CONTINUE && has_body
         && !mal_http_conn_write_interim(conn, 100, "Continue", nullptr, 0)) {
         mal_http_conn_abort(conn);
+        return;
+    }
+    if (req->streaming) {
+        mal_fetch_dispatch(vm, req);
         return;
     }
     // Buffered semantics: consume the body as fast as the transport delivers it.
@@ -4598,6 +5441,7 @@ MalValue mal_fetch_server_start(MalVm *vm, MalValue options) {
     server->vm = vm;
     server->route = route;
     server->max_request_body = max_request_body;
+    mal_gc_register_root_source(mal_fetch_live_scan, nullptr);
     server->native = mal_http_server_start_stream_handler(
         vm, host, port, 128, false, mal_fetch_stream_handler, server);
     if (server->native == nullptr) {

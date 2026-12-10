@@ -2,7 +2,7 @@
 
 #include <stdlib.h>
 
-#include "array_object.h"
+#include "array_buffer_object.h"
 #include "builtin_data_view.h"
 #include "builtin_promise.h"
 #include "function_object.h"
@@ -15,7 +15,7 @@
 
 enum {
     MAL_FETCH_COLLECT_READER,
-    MAL_FETCH_COLLECT_CHUNKS,
+    MAL_FETCH_COLLECT_STORE,
     MAL_FETCH_COLLECT_TOTAL,
     MAL_FETCH_COLLECT_RESOLVE,
     MAL_FETCH_COLLECT_REJECT,
@@ -74,45 +74,24 @@ static MalValue mal_fetch_body_collect_fulfilled(
         return mal_value_new_undefined();
     }
 
+    MalValue store_value = mal_native_function_object_get_slot(function, MAL_FETCH_COLLECT_STORE);
+    usize total = (usize) mal_value_to_f64(mal_native_function_object_get_slot(
+        function, MAL_FETCH_COLLECT_TOTAL));
     if (mal_value_is_truthy(done)) {
-        MalValue chunks_value = mal_native_function_object_get_slot(
-            function, MAL_FETCH_COLLECT_CHUNKS);
-        MalArrayObject *chunks = mal_value_to_array_object(chunks_value);
-        usize total = (usize) mal_value_to_f64(mal_native_function_object_get_slot(
-            function, MAL_FETCH_COLLECT_TOTAL));
-        byte *bytes = malloc(total == 0 ? 1 : total);
-        if (bytes == nullptr) {
-            mal_vm_throw_allocation_error(vm);
-            mal_fetch_collect_reject_completion(vm, function);
-            return mal_value_new_undefined();
-        }
-        usize offset = 0;
-        for (u32 i = 0; i < mal_array_object_length(chunks); i++) {
-            MalValue chunk;
-            MalBufferSourceSpan chunk_span;
-            if (!mal_array_object_dense_get(chunks, i, &chunk) ||
-                mal_buffer_source_span(chunk, &chunk_span) != MAL_BUFFER_SOURCE_SPAN_OK) {
-                free(bytes);
-                mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                    "Body stream chunk became unusable");
-                mal_fetch_collect_reject_completion(vm, function);
-                return mal_value_new_undefined();
-            }
-            mal_buffer_source_span_read(&chunk_span, 0, bytes + offset, chunk_span.length);
-            offset += chunk_span.length;
-        }
         MalValue body_self = mal_native_function_object_get_slot(
             function, MAL_FETCH_COLLECT_SELF);
         MalFetchBody body = {
             .owner = mal_value_to_object(body_self),
-            .bytes = bytes,
+            .bytes = total == 0 ? (byte *) "" : mal_value_to_array_buffer_object(store_value)->data,
             .length = total,
             .stream = nullptr,
         };
         MalFetchBodyConsumeKind kind = (MalFetchBodyConsumeKind) mal_value_to_i32(
             mal_native_function_object_get_slot(function, MAL_FETCH_COLLECT_KIND));
+        MalRootSpan store_root;
+        mal_gc_root(&store_root, &store_value, 1);
         MalValue result = mal_fetch_collect_conversion(vm, body_self, &body, kind);
-        free(bytes);
+        mal_gc_unroot(&store_root);
         if (vm->completion.kind == MAL_COMPLETION_THROW) {
             mal_fetch_collect_reject_completion(vm, function);
         } else {
@@ -143,37 +122,36 @@ static MalValue mal_fetch_body_collect_fulfilled(
         mal_fetch_collect_reject_completion(vm, function);
         return mal_value_new_undefined();
     }
-    usize total = (usize) mal_value_to_f64(mal_native_function_object_get_slot(
-        function, MAL_FETCH_COLLECT_TOTAL));
     if (chunk_span.length > UINT32_MAX - total) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
             "Body stream exceeds the supported size");
         mal_fetch_collect_reject_completion(vm, function);
         return mal_value_new_undefined();
     }
-    byte *owned_chunk;
-    const byte *chunk_bytes = mal_buffer_source_span_private(&chunk_span, &owned_chunk);
-    if (chunk_span.length > 0 && chunk_bytes == nullptr) {
-        mal_vm_throw_allocation_error(vm);
-        mal_fetch_collect_reject_completion(vm, function);
-        return mal_value_new_undefined();
+    // The bytes are copied as each chunk is read, as the Fetch body algorithms
+    // read them, into one store that grows geometrically.
+    usize capacity = mal_value_is_array_buffer_object(store_value)
+        ? mal_value_to_array_buffer_object(store_value)->byte_length : 0;
+    usize required = total + chunk_span.length;
+    if (required > capacity) {
+        usize grown = capacity < 16 * 1024 ? 16 * 1024 : capacity;
+        while (grown < required) grown = grown > UINT32_MAX / 2 ? UINT32_MAX : grown * 2;
+        MalArrayBufferObject *store = mal_array_buffer_object_new_uninitialized(&vm->heap,
+            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_BUFFER_PROTOTYPE]),
+            (u32) grown, (u32) grown, false, false, false);
+        if (store == nullptr || store->data == nullptr) {
+            mal_vm_throw_allocation_error(vm);
+            mal_fetch_collect_reject_completion(vm, function);
+            return mal_value_new_undefined();
+        }
+        if (total > 0) memcpy(store->data, mal_value_to_array_buffer_object(store_value)->data, total);
+        store_value = mal_value_from_array_buffer_object(store);
+        mal_native_function_object_set_slot(function, MAL_FETCH_COLLECT_STORE, store_value);
     }
-    MalValue copy = mal_fetch_new_uint8array(vm, chunk_bytes, chunk_span.length);
-    free(owned_chunk);
-    if (vm->completion.kind == MAL_COMPLETION_THROW) {
-        mal_fetch_collect_reject_completion(vm, function);
-        return mal_value_new_undefined();
-    }
-    MalArrayObject *chunks = mal_value_to_array_object(
-        mal_native_function_object_get_slot(function, MAL_FETCH_COLLECT_CHUNKS));
-    if (!mal_array_object_store(chunks,
-            mal_key_index(mal_array_object_length(chunks)), copy)) {
-        mal_vm_throw_allocation_error(vm);
-        mal_fetch_collect_reject_completion(vm, function);
-        return mal_value_new_undefined();
-    }
+    mal_buffer_source_span_read(&chunk_span, 0,
+        mal_value_to_array_buffer_object(store_value)->data + total, chunk_span.length);
     mal_native_function_object_set_slot(function, MAL_FETCH_COLLECT_TOTAL,
-        mal_value_from_f64((f64) (total + chunk_span.length)));
+        mal_value_from_f64((f64) required));
 
     MalValue read_promise = mal_readable_stream_default_reader_read(vm,
         mal_native_function_object_get_slot(function, MAL_FETCH_COLLECT_READER));
@@ -218,9 +196,8 @@ static MalValue mal_fetch_body_collect_stream(
         mal_gc_unroot(&span);
         return promise;
     }
-    roots[4] = mal_value_from_array_object(mal_intrinsic_new_array(vm, 0));
     MalValue rejected_slots[MAL_FETCH_COLLECT_SLOT_COUNT] = {
-        roots[3], roots[4], mal_value_from_f64(0), roots[1], roots[2],
+        roots[3], mal_value_new_undefined(), mal_value_from_f64(0), roots[1], roots[2],
         self, mal_value_from_i32((i32) kind), mal_value_new_undefined(),
     };
     roots[6] = mal_value_from_native_function_object(
@@ -229,7 +206,7 @@ static MalValue mal_fetch_body_collect_stream(
             nullptr, mal_fetch_body_collect_rejected,
             rejected_slots, MAL_FETCH_COLLECT_SLOT_COUNT));
     MalValue fulfilled_slots[MAL_FETCH_COLLECT_SLOT_COUNT] = {
-        roots[3], roots[4], mal_value_from_f64(0), roots[1], roots[2],
+        roots[3], mal_value_new_undefined(), mal_value_from_f64(0), roots[1], roots[2],
         self, mal_value_from_i32((i32) kind), roots[6],
     };
     roots[7] = mal_value_from_native_function_object(
@@ -261,6 +238,24 @@ static bool mal_fetch_tee_body(MalVm *vm, MalValue stream, MalValue *first, MalV
     return mal_readable_stream_tee(vm, stream, clone, first, second);
 }
 
+static MalValue mal_fetch_create_stream(MalVm *vm, MalValue source) {
+    MalObject *streams = mal_web_streams_ensure(vm);
+    if (streams == nullptr) return mal_value_new_undefined();
+    MalValue roots[2] = {source, mal_value_from_object(mal_intrinsic_new_object(vm))};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    mal_intrinsic_define_data(vm, mal_value_to_object(roots[1]), (const byte *) "highWaterMark",
+        mal_value_from_i32(0), MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
+    MalCompletion made = mal_vm_construct_value(
+        vm, mal_web_group_export(vm, streams, "ReadableStream"), roots, 2);
+    mal_gc_unroot(&root);
+    if (made.kind == MAL_COMPLETION_THROW) {
+        vm->completion = made;
+        return mal_value_new_undefined();
+    }
+    return made.value;
+}
+
 static const MalFetchStreamOps fetch_stream_operations = {
     .ensure = mal_web_streams_ensure,
     .from_bytes = mal_readable_stream_from_bytes,
@@ -269,6 +264,10 @@ static const MalFetchStreamOps fetch_stream_operations = {
     .proxy = mal_readable_stream_create_proxy,
     .tee = mal_fetch_tee_body,
     .collect = mal_fetch_body_collect_stream,
+    .create = mal_fetch_create_stream,
+    .reader = mal_readable_stream_acquire_default_reader,
+    .read = mal_readable_stream_default_reader_read,
+    .cancel = mal_readable_stream_default_reader_cancel,
 };
 
 __attribute__((constructor))

@@ -1072,6 +1072,18 @@ completions.
       allocates 146 B more per request since ReadableState took Node's fields and an
       eager `pipes` array; Express routes lost about 1.6% requests per second.
 
+- [ ] `maligator:http`: abort `request.signal` when the client disconnects. Streamed
+      request and response bodies already learn of it from a job; the signal needs an
+      abort entry point exported from the events runtime.
+
+- [ ] `maligator:http`: send `100 Continue` when the handler first reads a streamed
+      body instead of at the head, so a handler that refuses an upload spares the
+      client from sending it.
+
+- [ ] `maligator:http`: report a response stream that errors after the head went out.
+      The connection aborts so the client sees a truncated body, but the error itself
+      reaches nobody.
+
 - [ ] Add route tables to `maligator:http` once a server API settles in WinterTC or a
       clear consumer pattern emerges. A literal table can compile to a native matcher
       that dispatches static files without entering JavaScript.
@@ -1108,18 +1120,11 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       semantics, and curate the streams/transform-streams WPT. Keep active Streams WPT
       slices green under normal and GC-stress execution.
 
-- [ ] Bridge host llhttp headers and bodies to Web Streams without exposing parser
-      buffers or socket ownership. Backpressure, EOF, abort, failure, and teardown each
-      need one completion path.
-
 ## W2: bytes, bodies, URLs, and transforms
 
 - [ ] Complete BodyInit validation, arbitrary stream bodies, asynchronous consumption,
       BYOB, tee, and remaining Request and Response properties, and curate
       `fetch/api/response/json.any.js`. Preserve single-use and cancellation behavior.
-      Stream `maligator:http` request and response bodies instead of buffering both
-      whole around the handler; today `maxRequestBodySize` (128 MiB by default) bounds
-      the buffered request body.
 
 - [ ] Complete Blob, File and FormData Web IDL behavior and curate the applicable
       File API, XHR and Fetch WPT. Check byte ownership, lifetime and MIME behavior

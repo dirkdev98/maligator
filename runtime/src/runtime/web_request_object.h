@@ -33,6 +33,9 @@ typedef struct MalRequestObject {
     MalValue integrity;
     MalValue signal;
     struct MalFetchHead *source; // raw heap buffer, freed by the finalizer
+    /* A served Request whose body is still on its connection holds a reference to
+     * the transaction it arrives through; null once the body has a stream or bytes. */
+    struct MalFetchRequest *pending;
     bool body_used;
 } MalRequestObject;
 

@@ -159,6 +159,7 @@ tests/native/fetch-multipart.test.ts
 tests/native/fetch-iterable-body.test.ts
 tests/native/web-body-pressure.test.ts
 tests/native/fetch-hardening.test.ts
+tests/native/fetch-stream.test.ts
 tests/native/float16.test.ts
 tests/native/global-var-batch.test.ts
 tests/native/json-parse-source.test.ts

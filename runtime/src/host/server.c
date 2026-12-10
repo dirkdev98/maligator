@@ -794,14 +794,18 @@ bool mal_http_conn_request_read_credit(MalHttpConn *c, usize bytes) {
         return false;
     }
     c->request_read_credit += bytes;
-    conn_process_stream(c);
+    // Inside a transport callback the drain loop underneath picks the credit up when
+    // the callback returns; processing here would re-enter it.
+    if (!c->in_handler) conn_process_stream(c);
     return true;
 }
 
 void mal_http_conn_request_autoread(MalHttpConn *c) {
     if (c == nullptr || !c->request_stream_open || c->request_message_complete) return;
     c->request_autoread = true;
-    // Credit is refreshed inside conn_process_stream, never from a callback frame.
+    // Credit is refreshed inside conn_process_stream, never from a callback frame. A
+    // body blocked on credit has no read armed, so outside a callback it resumes here.
+    if (!c->in_handler) conn_process_stream(c);
 }
 
 void mal_http_conn_request_discard(MalHttpConn *c) {
@@ -814,6 +818,9 @@ void mal_http_conn_request_discard(MalHttpConn *c) {
 void mal_http_conn_request_release(MalHttpConn *c) {
     if (c == nullptr || !c->request_message_complete) return;
     c->request_released = true;
+    // From the request-end callback, the completion handler underneath moves the
+    // connection on; continuing here would start the next request inside it.
+    if (c->in_handler) return;
     if (!c->response_finished) {
         conn_wait_response(c);
         return;
