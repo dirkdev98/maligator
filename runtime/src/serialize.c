@@ -56,6 +56,7 @@ typedef enum {
     SER_ERROR,
     SER_BOXED,
     SER_DOM_EXCEPTION,
+    SER_ARRAY_BUFFER_BYTES,
 } SerTag;
 
 // Error prototypes a clone may name; anything else deserializes as Error.
@@ -84,6 +85,12 @@ typedef struct {
     // Transferred buffers stay sender-owned (no bytes) until commit.
     bool transfer;
     bool resizable;
+    // A transferred store small enough for an inline ArrayBuffer travels as payload
+    // bytes: commit copies it to `payload_offset`, or drops it when that is
+    // UINT32_MAX (listed but unreachable), and detaches the source, which keeps its
+    // store until then. The resource only carries validation and commit.
+    bool payload_copy;
+    u32 payload_offset;
     byte *data;
     u32 length;
     u32 max_length;
@@ -99,7 +106,11 @@ typedef struct {
     MalSerializeHostDescriptor host;
 } SerResource;
 
+// Payload bytes kept inside the snapshot record, enough for a small typed array.
+#define SER_INLINE_BYTES 128u
+
 struct MalSerializedValue {
+    // `inline_bytes` until the payload outgrows it.
     byte *bytes;
     usize length;
     SerResource *resources;
@@ -119,10 +130,21 @@ struct MalSerializedValue {
     // vector, resource and transfer tables); buffer payloads charge apart.
     usize native_charge;
     const MalSerializeHooks *hooks;
+    // A small message is one allocation: the start of the payload and the first
+    // resource and transfer slot live in the record. The sender allocates it and the
+    // receiving thread frees it, so every extra block is a cross-thread free.
+    // Transfer-only parts come last, after the bytes every message touches.
+    alignas(16) byte inline_bytes[SER_INLINE_BYTES];
+    SerResource inline_resource;
+    MalArrayBufferObject *inline_transfer_source;
+    u32 inline_transfer_resource;
 };
 
 #define ENC_INLINE_ROOTS 64
 #define ENC_INLINE_MEMO 32
+// Graphs up to this many records find backreferences by scanning memo_roots, which
+// holds every memoized value in id order; a larger one builds the hash table.
+#define ENC_MEMO_LINEAR 8u
 
 // A rooted value stack whose first entries live in the encoder itself.
 typedef struct {
@@ -133,9 +155,10 @@ typedef struct {
     MalValue inline_values[ENC_INLINE_ROOTS];
 } EncRoots;
 
-// Open-addressed identity table from object values to record ids. It keys on raw
-// value bits, so the encoder roots every memoized object: a getter may drop the
-// last other reference, and a collection would let a new object reuse the address.
+// Open-addressed identity table from object values to record ids, null until the
+// graph passes ENC_MEMO_LINEAR records. It keys on raw value bits, so the encoder
+// roots every memoized object: a getter may drop the last other reference, and a
+// collection would let a new object reuse the address.
 typedef struct {
     MalValue *keys;
     u32 *ids;
@@ -207,15 +230,14 @@ static void enc_roots_truncate(EncRoots *roots, u32 count) {
 }
 
 static void enc_memo_init(EncMemo *memo) {
-    memset(memo->inline_keys, 0, sizeof memo->inline_keys);
-    memo->keys = memo->inline_keys;
-    memo->ids = memo->inline_ids;
-    memo->mask = ENC_INLINE_MEMO - 1;
+    memo->keys = nullptr;
+    memo->ids = nullptr;
+    memo->mask = 0;
     memo->count = 0;
 }
 
 static void enc_memo_dispose(EncMemo *memo) {
-    if (memo->keys == memo->inline_keys) return;
+    if (memo->keys == nullptr || memo->keys == memo->inline_keys) return;
     free(memo->keys);
     free(memo->ids);
 }
@@ -225,7 +247,18 @@ static u32 enc_memo_slot(MalValue value, u32 mask) {
     return (u32) (((value >> 3) * UINT64_C(0x9E3779B97F4A7C15)) >> 32) & mask;
 }
 
-static bool enc_memo_find(const EncMemo *memo, MalValue value, u32 *id) {
+static bool enc_memo_find(const SerEncoder *enc, MalValue value, u32 *id) {
+    const EncMemo *memo = &enc->memo;
+    if (memo->keys == nullptr) {
+        const EncRoots *records = &enc->memo_roots;
+        for (u32 i = 0; i < records->count; i++) {
+            if (records->values[i] == value) {
+                *id = i;
+                return true;
+            }
+        }
+        return false;
+    }
     for (u32 i = enc_memo_slot(value, memo->mask);; i = (i + 1) & memo->mask) {
         if (memo->keys[i] == value) {
             *id = memo->ids[i];
@@ -243,8 +276,17 @@ static void enc_memo_place(EncMemo *memo, MalValue value, u32 id) {
     memo->count++;
 }
 
+// Called after `value` was pushed to memo_roots as record `id`.
 static bool enc_memo_insert(SerEncoder *enc, MalValue value, u32 id) {
     EncMemo *memo = &enc->memo;
+    if (memo->keys == nullptr) {
+        if (id < ENC_MEMO_LINEAR) return true;
+        memset(memo->inline_keys, 0, sizeof memo->inline_keys);
+        memo->keys = memo->inline_keys;
+        memo->ids = memo->inline_ids;
+        memo->mask = ENC_INLINE_MEMO - 1;
+        for (u32 i = 0; i < id; i++) enc_memo_place(memo, enc->memo_roots.values[i], i);
+    }
     if ((memo->count + 1) * 2 > memo->mask + 1) {
         if (memo->mask >= UINT32_MAX / 4) return enc_fail(enc, "out of memory while serializing");
         u32 capacity = (memo->mask + 1) * 2;
@@ -287,14 +329,16 @@ static bool enc_reserve(SerEncoder *enc, usize extra) {
     if (required <= enc->capacity) {
         return true;
     }
-    usize capacity = enc->capacity == 0 ? 256 : enc->capacity;
+    usize capacity = enc->capacity * 2;
     while (capacity < required) {
         capacity = capacity > SIZE_MAX / 2 ? required : capacity * 2;
     }
-    byte *bytes = realloc(snap->bytes, capacity);
+    bool inline_bytes = snap->bytes == snap->inline_bytes;
+    byte *bytes = realloc(inline_bytes ? nullptr : snap->bytes, capacity);
     if (bytes == nullptr) {
         return enc_fail(enc, "out of memory while serializing");
     }
+    if (inline_bytes) memcpy(bytes, snap->inline_bytes, snap->length);
     snap->bytes = bytes;
     enc->capacity = capacity;
     return true;
@@ -320,12 +364,15 @@ static bool enc_u32(SerEncoder *enc, u32 value) {
 static SerResource *enc_resource(SerEncoder *enc, u32 *out_index) {
     MalSerializedValue *snap = enc->snap;
     if (snap->resource_count == enc->resource_capacity) {
-        u32 capacity = enc->resource_capacity == 0 ? 4 : enc->resource_capacity * 2;
-        SerResource *resources = realloc(snap->resources, capacity * sizeof(SerResource));
+        u32 capacity = enc->resource_capacity * 4;
+        bool inline_resources = snap->resources == &snap->inline_resource;
+        SerResource *resources = realloc(inline_resources ? nullptr : snap->resources,
+            capacity * sizeof(SerResource));
         if (resources == nullptr) {
             enc_fail(enc, "out of memory while serializing");
             return nullptr;
         }
+        if (inline_resources) memcpy(resources, &snap->inline_resource, sizeof(SerResource));
         snap->resources = resources;
         enc->resource_capacity = capacity;
     }
@@ -390,6 +437,38 @@ static bool enc_array_buffer(SerEncoder *enc, MalValue value) {
         return enc_fail(enc, "a detached ArrayBuffer cannot be cloned");
     }
     i32 transfer = transfer_index_of(enc, value);
+    // A small fixed buffer's bytes travel in the payload and the receiver copies them
+    // into an inline store, so neither side allocates or frees a native store. A
+    // transfer only takes this path from an inline store, which is never pinned,
+    // leased or sensitive; commit fills in its bytes.
+    if (transfer >= 0 ? mal_array_buffer_object_store_is_inline(buffer)
+                      : !buffer->resizable && !buffer->sensitive &&
+                            buffer->byte_length <= MAL_ARRAY_BUFFER_INLINE_MAX_BYTES) {
+        u32 length = buffer->byte_length;
+        if (!enc_memoize(enc, value) || !enc_u8(enc, SER_ARRAY_BUFFER_BYTES) || !enc_u32(enc, length) ||
+            !enc_reserve(enc, length)) {
+            return false;
+        }
+        usize offset = enc->snap->length;
+        if (transfer >= 0) {
+            SerResource *resource = enc_resource(enc, &index);
+            if (resource == nullptr) {
+                return false;
+            }
+            resource->kind = SER_RESOURCE_BUFFER;
+            resource->transfer = true;
+            resource->payload_copy = true;
+            resource->payload_offset = (u32) offset;
+            resource->length = length;
+            resource->max_length = length;
+            resource->capacity = buffer->allocation_capacity;
+            enc->snap->transfer_resources[transfer] = index;
+        } else if (length > 0) {
+            memcpy(enc->snap->bytes + offset, buffer->data, length);
+        }
+        enc->snap->length += length;
+        return true;
+    }
     SerResource *resource = enc_resource(enc, &index);
     if (resource == nullptr) {
         return false;
@@ -637,7 +716,7 @@ static bool enc_value(SerEncoder *enc, MalValue value) {
         return enc_u8(enc, SER_NUMBER) && enc_put(enc, &number, sizeof number);
     }
     u32 id;
-    if (enc_memo_find(&enc->memo, value, &id)) {
+    if (enc_memo_find(enc, value, &id)) {
         return enc_u8(enc, SER_BACKREF) && enc_u32(enc, id);
     }
     if (enc->hooks != nullptr && enc->hooks->reject != nullptr && enc->hooks->reject(enc->hooks->data, vm, value)) {
@@ -745,10 +824,16 @@ static bool enc_validate_transfers(SerEncoder *enc, MalValue list_value) {
         return true;
     }
     MalSerializedValue *snap = enc->snap;
-    snap->transfer_sources = calloc(length == 0 ? 1 : length, sizeof(MalArrayBufferObject *));
-    snap->transfer_resources = calloc(length == 0 ? 1 : length, sizeof(u32));
-    if (snap->transfer_sources == nullptr || snap->transfer_resources == nullptr) {
-        return enc_fail(enc, "out of memory while serializing");
+    if (length == 1) {
+        snap->inline_transfer_source = nullptr;
+        snap->transfer_sources = &snap->inline_transfer_source;
+        snap->transfer_resources = &snap->inline_transfer_resource;
+    } else {
+        snap->transfer_sources = calloc(length, sizeof(MalArrayBufferObject *));
+        snap->transfer_resources = calloc(length, sizeof(u32));
+        if (snap->transfer_sources == nullptr || snap->transfer_resources == nullptr) {
+            return enc_fail(enc, "out of memory while serializing");
+        }
     }
     for (u32 i = 0; i < length; i++) {
         MalValue item;
@@ -770,11 +855,8 @@ static bool enc_validate_transfers(SerEncoder *enc, MalValue list_value) {
                 mal_array_buffer_object_is_pinned(buffer)) {
                 return enc_fail(enc, "ArrayBuffer cannot be transferred");
             }
-            // Commit hands the store itself to the receiver, and an inline store
-            // cannot outlive the sender's cell.
-            if (!mal_array_buffer_object_externalize(&enc->vm->heap, buffer)) {
-                return enc_fail(enc, "out of memory while serializing");
-            }
+            // Commit hands a native store itself to the receiver. An inline store
+            // cannot outlive the sender's cell, so commit copies it instead.
             snap->transfer_sources[i] = buffer;
         } else if (enc->hooks == nullptr || enc->hooks->encode == nullptr) {
             return enc_fail(enc, "transfer list item is not transferable");
@@ -784,20 +866,26 @@ static bool enc_validate_transfers(SerEncoder *enc, MalValue list_value) {
     return true;
 }
 
-// Transfer tables are allocated with at least one slot.
-static usize ser_transfer_slots(const MalSerializedValue *snap) {
-    return snap->transfer_count == 0 ? 1 : snap->transfer_count;
+static bool ser_transfer_tables_inline(const MalSerializedValue *snap) {
+    return snap->transfer_resources == &snap->inline_transfer_resource;
 }
 
+// Allocated transfer tables hold one slot per transfer list item.
 static usize ser_transfer_sources_bytes(const MalSerializedValue *snap) {
-    return snap->transfer_sources == nullptr ? 0 : ser_transfer_slots(snap) * sizeof(MalArrayBufferObject *);
+    return snap->transfer_sources == nullptr || ser_transfer_tables_inline(snap)
+        ? 0 : snap->transfer_count * sizeof(MalArrayBufferObject *);
+}
+
+static usize ser_transfer_resources_bytes(const MalSerializedValue *snap) {
+    return snap->transfer_resources == nullptr || ser_transfer_tables_inline(snap)
+        ? 0 : snap->transfer_count * sizeof(u32);
 }
 
 // Commit drops the sender heap pointers on either outcome, before the snapshot
 // can leave the sender mutator.
 static void ser_drop_transfer_sources(MalSerializedValue *snap) {
     usize bytes = ser_transfer_sources_bytes(snap);
-    free(snap->transfer_sources);
+    if (!ser_transfer_tables_inline(snap)) free(snap->transfer_sources);
     snap->transfer_sources = nullptr;
     mal_gc_process_release(bytes);
     snap->native_charge -= bytes;
@@ -808,11 +896,24 @@ MalSerializedValue *mal_serialize(
     const MalSerializeLimits *limits, const MalSerializeHooks *hooks,
     const char **out_error) {
     *out_error = nullptr;
-    MalSerializedValue *snap = calloc(1, sizeof(MalSerializedValue));
+    // Header fields only: the inline payload and slots are written before use.
+    MalSerializedValue *snap = malloc(sizeof(MalSerializedValue));
     if (snap == nullptr) {
         *out_error = "out of memory while serializing";
         return nullptr;
     }
+    snap->bytes = snap->inline_bytes;
+    snap->length = 0;
+    snap->resources = &snap->inline_resource;
+    snap->resource_count = 0;
+    snap->object_count = 0;
+    snap->committed = false;
+    snap->consumed = false;
+    snap->abort_error = nullptr;
+    snap->transfer_sources = nullptr;
+    snap->transfer_resources = nullptr;
+    snap->transfer_count = 0;
+    snap->native_charge = 0;
     snap->hooks = hooks;
     MalValue roots[2] = {value, transfer_list};
     MalRootSpan span;
@@ -820,6 +921,8 @@ MalSerializedValue *mal_serialize(
     SerEncoder enc = {
         .vm = vm,
         .snap = snap,
+        .capacity = SER_INLINE_BYTES,
+        .resource_capacity = 1,
         .limits = limits,
         .hooks = hooks,
     };
@@ -840,6 +943,9 @@ MalSerializedValue *mal_serialize(
             if (ok) {
                 resource->kind = SER_RESOURCE_BUFFER;
                 resource->transfer = true;
+                // The receiver cannot reach it, so an inline store is only detached.
+                resource->payload_copy = mal_array_buffer_object_store_is_inline(snap->transfer_sources[i]);
+                resource->payload_offset = UINT32_MAX;
                 resource->sensitive = snap->transfer_sources[i]->sensitive;
                 resource->length = snap->transfer_sources[i]->byte_length;
                 resource->max_length = snap->transfer_sources[i]->max_byte_length;
@@ -891,9 +997,10 @@ MalSerializedValue *mal_serialize(
         mal_serialized_value_release(snap);
         return nullptr;
     }
-    snap->native_charge = sizeof *snap + enc.capacity +
-        (usize) enc.resource_capacity * sizeof(SerResource) + ser_transfer_sources_bytes(snap) +
-        (snap->transfer_resources == nullptr ? 0 : ser_transfer_slots(snap) * sizeof(u32));
+    snap->native_charge = sizeof *snap +
+        (snap->bytes == snap->inline_bytes ? 0 : enc.capacity) +
+        (snap->resources == &snap->inline_resource ? 0 : (usize) enc.resource_capacity * sizeof(SerResource)) +
+        ser_transfer_sources_bytes(snap) + ser_transfer_resources_bytes(snap);
     mal_gc_process_charge(snap->native_charge);
     return snap;
 }
@@ -956,6 +1063,15 @@ bool mal_serialize_commit(MalVm *vm, MalSerializedValue *snap) {
             continue;
         }
         SerResource *resource = &snap->resources[index];
+        if (resource->payload_copy) {
+            // A getter may have moved the store out of the cell since encode, and
+            // detach then frees it. The length is fixed.
+            if (resource->payload_offset != UINT32_MAX && resource->length > 0) {
+                memcpy(snap->bytes + resource->payload_offset, source->data, resource->length);
+            }
+            mal_array_buffer_object_detach(&vm->heap, source);
+            continue;
+        }
         // Steal the allocation together with its process charge; the sender
         // wrapper keeps no path to it and releases nothing. A getter may have
         // resized the source since encode, so take its current length; the
@@ -1253,6 +1369,23 @@ static bool dec_value(SerDecoder *dec, MalValue *out) {
         dec_record(dec, *out);
         return true;
     }
+    case SER_ARRAY_BUFFER_BYTES: {
+        u32 length;
+        if (!dec_u32(dec, &length) || length > MAL_ARRAY_BUFFER_INLINE_MAX_BYTES ||
+            length > dec->snap->length - dec->cursor) {
+            return false;
+        }
+        MalArrayBufferObject *buffer = mal_array_buffer_object_new_uninitialized(&vm->heap,
+            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_BUFFER_PROTOTYPE]), length, length,
+            false, false, false);
+        if (length > 0) {
+            memcpy(buffer->data, dec->snap->bytes + dec->cursor, length);
+        }
+        dec->cursor += length;
+        *out = mal_value_from_array_buffer_object(buffer);
+        dec_record(dec, *out);
+        return true;
+    }
     case SER_TYPED_ARRAY: {
         u8 kind;
         u32 byte_offset;
@@ -1478,7 +1611,8 @@ static bool deserialize(
     }
     if (take) snap->consumed = true;
     u32 slots = snap->object_count == 0 ? 1 : snap->object_count;
-    MalValue *table = calloc(slots, sizeof(MalValue));
+    MalValue inline_table[ENC_MEMO_LINEAR];
+    MalValue *table = slots <= countof(inline_table) ? inline_table : malloc((usize) slots * sizeof(MalValue));
     if (table == nullptr) {
         mal_vm_throw_allocation_error(vm);
         return false;
@@ -1494,7 +1628,7 @@ static bool deserialize(
     bool ok = dec_value(&dec, out);
     mal_gc_unroot(&out_span);
     mal_gc_unroot(&table_span);
-    free(table);
+    if (table != inline_table) free(table);
     if (!ok && vm->completion.kind != MAL_COMPLETION_THROW) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "malformed structured clone");
     }
@@ -1539,10 +1673,12 @@ void mal_serialized_value_release(MalSerializedValue *snap) {
             break;
         }
     }
-    free(snap->resources);
-    free(snap->transfer_sources);
-    free(snap->transfer_resources);
-    free(snap->bytes);
+    if (snap->resources != &snap->inline_resource) free(snap->resources);
+    if (!ser_transfer_tables_inline(snap)) {
+        free(snap->transfer_sources);
+        free(snap->transfer_resources);
+    }
+    if (snap->bytes != snap->inline_bytes) free(snap->bytes);
     mal_gc_process_release(snap->native_charge);
     free(snap);
 }

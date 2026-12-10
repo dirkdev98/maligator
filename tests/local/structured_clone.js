@@ -254,6 +254,48 @@ check(
 	unusedTransfer.byteLength === 0 && unusedTransferClone.ok,
 );
 
+// A transfer moves the bytes the buffer holds when serialization finishes, so a
+// getter that runs after the buffer was reached still writes into the clone.
+const lateWriteBuffer = new Uint8Array([1, 2, 3]).buffer;
+const lateWriteClone = structuredClone(
+	{
+		buffer: lateWriteBuffer,
+		get later() {
+			new Uint8Array(lateWriteBuffer)[0] = 9;
+			return true;
+		},
+	},
+	{ transfer: [lateWriteBuffer] },
+);
+check(
+	"transfer carries writes made after the buffer was reached",
+	lateWriteBuffer.byteLength === 0 &&
+		lateWriteClone.later &&
+		new Uint8Array(lateWriteClone.buffer)[0] === 9,
+);
+
+const sharedCopy = new ArrayBuffer(8);
+const sharedCopyViews = structuredClone([
+	new Uint8Array(sharedCopy),
+	new Uint16Array(sharedCopy, 2),
+]);
+sharedCopyViews[0][2] = 0xff;
+check(
+	"copied views keep sharing one small buffer",
+	sharedCopyViews[0].buffer === sharedCopyViews[1].buffer &&
+		sharedCopyViews[1][0] === 0xff,
+);
+
+const sharedLeaf = { leaf: true };
+const manyRecords = Array.from({ length: 20 }, (_, index) => ({ index, sharedLeaf }));
+const manyRecordsClone = structuredClone([sharedLeaf, ...manyRecords, manyRecords[3]]);
+check(
+	"identity survives graphs with many records",
+	manyRecordsClone[0] === manyRecordsClone[20].sharedLeaf &&
+		manyRecordsClone[21] === manyRecordsClone[4] &&
+		manyRecordsClone[20].index === 19,
+);
+
 const duplicateTransfer = new ArrayBuffer(2);
 let duplicateTransferThrew = false;
 try {
