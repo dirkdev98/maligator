@@ -129,7 +129,9 @@ function npmEnvironment(): NodeJS.ProcessEnv {
 }
 
 const MEBIBYTE = 1024 ** 2;
-const LAUNCHER_PACKED_SIZE_BUDGET = 60 * 1024;
+// THIRD_PARTY_NOTICES.md is about half of the launcher's packed size and grows with
+// every crate the runtime links, so a new crate can cross this budget by itself.
+const LAUNCHER_PACKED_SIZE_BUDGET = 72 * 1024;
 
 const targets = [
 	{
