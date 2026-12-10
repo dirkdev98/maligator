@@ -2992,6 +2992,17 @@ static MalValue stream_readable_aborted(MalVm *vm, MalValue receiver, const MalV
         && !stream_truthy_own(vm, state, "endEmitted"));
 }
 
+/* Node's writableNeedDrain: a write returned false and no drain has followed, on a stream
+ * still open for writing. Node reads its state's `ending`, which writableEnded mirrors here;
+ * sockets mark only the stream itself destroyed. */
+static MalValue stream_writable_need_drain(MalVm *vm, MalValue receiver, const MalValue *args,
+    i32 argc, MalValue nt, MalValue callee) {
+    (void) args; (void) argc; (void) nt; (void) callee;
+    MalValue state = stream_own(vm, receiver, "_writableState");
+    return mal_value_new_boolean(mal_value_is_object(state) && stream_truthy_own(vm, state, "needDrain")
+        && !stream_truthy_own(vm, state, "destroyed") && !stream_truthy_own(vm, receiver, "destroyed")
+        && !stream_truthy_own(vm, receiver, "writableEnded"));
+}
 
 static MalValue stream_read_method(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
@@ -7177,6 +7188,12 @@ void mal_host_install_node_stream(
                           countof(writable_methods), &roots[12]);
     stream_define_methods(vm, mal_value_to_object(roots[5]), writable_methods,
                           countof(writable_methods), &roots[12]);
+    for (usize i = 4; i <= 5; i++) {
+        mal_intrinsic_define_accessor_n(vm, mal_value_to_object(roots[i]),
+            mal_intrinsic_static_string_key(vm, (const byte *) "writableNeedDrain"),
+            (const byte *) "get writableNeedDrain", 0, stream_writable_need_drain, nullptr, 0, nullptr,
+            MAL_PROPERTY_CONFIGURABLE);
+    }
     static const StreamMethod pass_through_methods[] = {
         {"_transform", 3, stream_pass_through_transform},
     };

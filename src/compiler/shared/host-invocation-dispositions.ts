@@ -1654,6 +1654,7 @@ const gettersByBrand: ReadonlyArray<
 		"writableCorked",
 		"writableHighWaterMark",
 		"writableLength",
+		"writableNeedDrain",
 		"writableObjectMode",
 	],
 	[

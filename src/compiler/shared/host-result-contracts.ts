@@ -3280,13 +3280,16 @@ const readableStateFields = exportsWithContracts(
 		"readableFlowing",
 	],
 );
-const writableStateFields = exportsWithContracts([
-	dynamic("Returns a public _writableState field without converting it."),
-	"writableLength",
-	"writableHighWaterMark",
-	"writableObjectMode",
-	"writableCorked",
-]);
+const writableStateFields = exportsWithContracts(
+	[returned(BOOLEAN), "writableNeedDrain"],
+	[
+		dynamic("Returns a public _writableState field without converting it."),
+		"writableLength",
+		"writableHighWaterMark",
+		"writableObjectMode",
+		"writableCorked",
+	],
+);
 const duplexStateFields = new Map([...readableStateFields, ...writableStateFields]);
 
 const mutableDispatch = dynamic("Forwards the result of a mutable method lookup.");
