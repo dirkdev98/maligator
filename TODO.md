@@ -842,17 +842,18 @@ distinct when measuring text work.
       allocate two queue arrays. Measure their use in an HTTP request before changing
       when they are created.
 
-- [ ] Close the node:stream per-chunk gap in `pipe`, PassThrough and Transform. The
-      `node-stream-pipeline`, `-passthrough` and `-transform` runtime-gap cases take
-      about 100, 180 and 190 ns per chunk on a loaded laptop, 3x to 4x Node and about
-      1.8x Bun; a PassThrough chunk retires about 5,300 instructions. A Writable's
-      `write()` with a trivial `_write` retires about 1,600 instructions against
-      Node's 370, mostly state bookkeeping in own properties of the stream and its two
-      state objects. Node keeps those flags in a bit field behind prototype getters,
-      and the other runtime files that read the fields by name, node_http.c among
-      them, would have to follow such a move. Native `emit` calls on streams miss
-      their inline cache in the VM's `rows_full` path (about 7% of PassThrough
-      samples), likely because stream receivers aren't compact.
+- [ ] Close the rest of the node:stream per-chunk gap in `pipe`, PassThrough and
+      Transform. The `node-stream-pipeline`, `-passthrough` and `-transform`
+      runtime-gap cases take about 84, 143 and 155 ns per chunk on a loaded laptop,
+      2.3x to 3.4x Node and about 1.5x Bun; a PassThrough chunk retires about 4,100
+      instructions against Node's 2,600, and a `write()` with a trivial `_write`
+      about 1,300 against 660. Stream receivers still carry Maligator's `_mal*`
+      bookkeeping and Node's prototype getters (`destroyed`, `readable`,
+      `readableEnded`, `writable`, `writableEnded`, `writableFinished`) as own data
+      properties: a PassThrough has 24 own keys against Node's 9, which
+      `Object.keys(stream)` shows. Move them into the native stream state with the
+      getters on the stream prototypes; node_net.c, node_http.c and the fs streams
+      set several of them by name.
 
 - [ ] Reduce EventEmitter listener costs. Isolate the creation of a once wrapper
       and its own `listener` property from removal and dispatch. One persistent
