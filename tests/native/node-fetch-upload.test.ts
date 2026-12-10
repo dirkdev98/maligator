@@ -28,6 +28,7 @@ describe.each(["compiled", "interpreted"] as const)(
 			["response-headers", "preserves native header lists and separate cookies"],
 			["body-init", "encodes body bytes and inferred media types"],
 			["stream-upload", "streams chunks before EOF and honors backpressure"],
+			["oversized-upload", "sends a chunk or body larger than the write budget in order"],
 			["upload-failure", "settles failed uploads and cancels aborted sources"],
 			["redirects", "replays buffered bodies and rejects replay of streams"],
 			["request-input", "inherits and consumes a Request body"],

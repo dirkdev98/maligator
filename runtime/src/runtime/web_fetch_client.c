@@ -48,6 +48,10 @@
  */
 
 #define FETCH_SEGMENT (64 * 1024)
+/* The upload body bytes the transport may hold unwritten, the HTTP client's own write
+ * limit. Reading ahead up to it keeps the socket busy while the page produces the next
+ * chunk; one write at a time cost a reactor turn per chunk. */
+#define FETCH_UPLOAD_BUDGET (256 * 1024)
 #define FETCH_CREDIT (64 * 1024)
 #define FETCH_MAX_REDIRECTS 20
 // Replays of a request the server never processed, such as one caught by an
@@ -102,7 +106,14 @@ typedef struct FetchClient {
     bool head_seen;
     bool response_complete;
     bool upload_complete;
-    bool write_in_flight;
+    // Upload writes the transport accepted and has not reported written, and their bytes.
+    usize upload_writes;
+    usize upload_queued;
+    bool upload_reading;
+    // The rest of a streamed chunk that did not fit the budget yet.
+    byte *upload_chunk;
+    usize upload_chunk_length;
+    usize upload_chunk_offset;
     bool aborted;
     bool body_closed;
     bool body_collected;
@@ -275,6 +286,7 @@ static void fetch_free(MalVm *vm, FetchClient *client) {
     free(client->encoded);
     free(client->method);
     free(client->body);
+    free(client->upload_chunk);
     free(client);
 }
 
@@ -493,7 +505,9 @@ static bool fetch_request_head(MalVm *vm, FetchClient *client, FetchBytes *head)
  * Upload.
  * --------------------------------------------------------------------------- */
 
-/* Hands `owned` to the transport, which frees it, or frees it on failure. */
+/* Hands `owned` to the transport, which frees it, or frees it on failure. Callers stay
+ * within FETCH_UPLOAD_BUDGET, the transport's own limit on unwritten bytes, so it
+ * refuses a write only when it is out of memory or the request is gone. */
 static bool fetch_write_owned(MalVm *vm, FetchClient *client, byte *owned, usize length, bool end) {
     MalHttpClientWriteResult result = mal_http_client_write_owned(
         mal_host(vm), client->operation, owned, length, ++client->next_token, end);
@@ -501,32 +515,35 @@ static bool fetch_write_owned(MalVm *vm, FetchClient *client, byte *owned, usize
         free(owned);
         return false;
     }
-    client->write_in_flight = true;
+    client->upload_writes++;
+    client->upload_queued += length;
     if (end) client->upload_complete = true;
     return true;
 }
 
-static bool fetch_write(MalVm *vm, FetchClient *client, const byte *bytes, usize length, bool end) {
-    byte *owned = malloc(length == 0 ? 1 : length);
-    if (owned == nullptr) return false;
-    if (length > 0) memcpy(owned, bytes, length);
-    return fetch_write_owned(vm, client, owned, length, end);
+/* How many of `remaining` held bytes may go out now: all of them when they fit beside
+ * the queued writes, else a segment that does, else none until a write completes. */
+static usize fetch_upload_room(const FetchClient *client, usize remaining) {
+    usize room = FETCH_UPLOAD_BUDGET - client->upload_queued;
+    if (remaining <= room) return remaining;
+    return room >= FETCH_SEGMENT ? FETCH_SEGMENT : 0;
 }
 
 static void fetch_pump_buffered(MalVm *vm, FetchClient *client) {
-    if (client->write_in_flight || client->upload_complete) return;
-    usize remaining = client->body_len - client->body_offset;
-    usize segment = remaining > FETCH_SEGMENT ? FETCH_SEGMENT : remaining;
-    bool end = segment == remaining;
-    // An empty upload has no buffer and still sends a final segment.
-    const byte *bytes = client->body;
-    if (client->body_offset != 0) bytes += client->body_offset;
-    if (!fetch_write(vm, client, bytes, segment, end)) {
-        fetch_fail(vm, client, fetch_failure(vm, "the request body could not be sent"));
-        fetch_abandon(vm, client);
-        return;
+    while (!client->upload_complete) {
+        usize remaining = client->body_len - client->body_offset;
+        usize segment = fetch_upload_room(client, remaining);
+        if (segment == 0 && remaining > 0) return;
+        // An empty upload has no buffer and still sends a final segment.
+        byte *owned = malloc(segment == 0 ? 1 : segment);
+        if (owned != nullptr && segment > 0) memcpy(owned, client->body + client->body_offset, segment);
+        if (owned == nullptr || !fetch_write_owned(vm, client, owned, segment, segment == remaining)) {
+            fetch_fail(vm, client, fetch_failure(vm, "the request body could not be sent"));
+            fetch_abandon(vm, client);
+            return;
+        }
+        client->body_offset += segment;
     }
-    client->body_offset += segment;
 }
 
 static FetchClient *fetch_upload_client(MalVm *vm, MalValue callee) {
@@ -546,6 +563,8 @@ static void fetch_upload_failed(MalVm *vm, FetchClient *client, MalValue failure
     fetch_abandon(vm, client);
     mal_gc_unroot(&root);
 }
+
+static void fetch_pump_stream(MalVm *vm, FetchClient *client);
 
 static MalValue fetch_upload_chunk(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
@@ -570,8 +589,19 @@ static MalValue fetch_upload_chunk(
             fetch_type_error(vm, "fetch request body chunks must be Uint8Array", mal_value_new_undefined()));
         return mal_value_new_undefined();
     }
-    if (bytes == nullptr || !fetch_write_owned(vm, client, bytes, length, false))
+    if (bytes == nullptr) {
         fetch_upload_failed(vm, client, fetch_failure(vm, "the request body could not be sent"));
+        return mal_value_new_undefined();
+    }
+    client->upload_reading = false;
+    if (length == 0) {
+        free(bytes);
+    } else {
+        client->upload_chunk = bytes;
+        client->upload_chunk_length = length;
+        client->upload_chunk_offset = 0;
+    }
+    fetch_pump_stream(vm, client);
     return mal_value_new_undefined();
 }
 
@@ -581,7 +611,9 @@ static MalValue fetch_upload_closed(
     FetchClient *client = fetch_upload_client(vm, callee);
     if (client == nullptr) return mal_value_new_undefined();
     client->reader = mal_value_new_undefined();
-    if (!fetch_write(vm, client, nullptr, 0, true))
+    client->upload_reading = false;
+    byte *end = malloc(1);
+    if (end == nullptr || !fetch_write_owned(vm, client, end, 0, true))
         fetch_upload_failed(vm, client, fetch_failure(vm, "the request body could not be sent"));
     return mal_value_new_undefined();
 }
@@ -598,18 +630,45 @@ static MalValue fetch_upload_rejected(
     return mal_value_new_undefined();
 }
 
-static void fetch_read_upload(MalVm *vm, FetchClient *client) {
-    if (!mal_value_is_object(client->reader) || client->write_in_flight) return;
+/* Sends the held chunk as the budget allows, then reads the next one while there is
+ * room. Read steps run as jobs, so a stream with chunks ready fills the budget within
+ * one microtask checkpoint. */
+static void fetch_pump_stream(MalVm *vm, FetchClient *client) {
+    while (client->upload_chunk != nullptr) {
+        usize remaining = client->upload_chunk_length - client->upload_chunk_offset;
+        usize segment = fetch_upload_room(client, remaining);
+        if (segment == 0) return;
+        byte *owned;
+        if (segment == client->upload_chunk_length) {
+            owned = client->upload_chunk;
+            client->upload_chunk = nullptr;
+        } else {
+            owned = malloc(segment);
+            if (owned != nullptr) memcpy(owned, client->upload_chunk + client->upload_chunk_offset, segment);
+            client->upload_chunk_offset += segment;
+            if (client->upload_chunk_offset == client->upload_chunk_length) {
+                free(client->upload_chunk);
+                client->upload_chunk = nullptr;
+            }
+        }
+        if (owned == nullptr || !fetch_write_owned(vm, client, owned, segment, false)) {
+            fetch_upload_failed(vm, client, fetch_failure(vm, "the request body could not be sent"));
+            return;
+        }
+    }
+    if (!mal_value_is_object(client->reader) || client->upload_reading
+        || client->upload_queued >= FETCH_UPLOAD_BUDGET) return;
     if (mal_value_is_undefined(client->upload_steps)) {
         client->upload_steps = mal_readable_stream_read_steps_new(vm, mal_value_from_f64((f64) client->id),
             fetch_upload_chunk, fetch_upload_closed, fetch_upload_rejected);
     }
+    client->upload_reading = true;
     mal_readable_stream_default_reader_read_steps(vm, client->reader, client->upload_steps);
     if (vm->completion.kind == MAL_COMPLETION_THROW) fetch_fail(vm, client, fetch_take_exception(vm));
 }
 
 static void fetch_upload_next(MalVm *vm, FetchClient *client) {
-    if (client->stream_body) fetch_read_upload(vm, client);
+    if (client->stream_body) fetch_pump_stream(vm, client);
     else fetch_pump_buffered(vm, client);
 }
 
@@ -643,7 +702,8 @@ static bool fetch_start(MalVm *vm, FetchClient *client) {
     i64 content_length = client->stream_body ? -1 : client->has_body ? (i64) client->body_len : 0;
     bool reused;
     client->upload_complete = false;
-    client->write_in_flight = false;
+    client->upload_writes = 0;
+    client->upload_queued = 0;
     client->body_offset = 0;
     MalNodeConnectOptions options;
     mal_node_net_connect_options(vm, mal_value_new_undefined(), false, &options);
@@ -872,6 +932,8 @@ static bool fetch_follow(MalVm *vm, FetchClient *client, const MalHttpCodecHead 
             client->reader = mal_value_new_undefined();
             mal_readable_stream_default_reader_release(vm, reader);
         }
+        free(client->upload_chunk);
+        client->upload_chunk = nullptr;
         client->stream_body = false;
         char *get = strdup("GET");
         if (get != nullptr) {
@@ -989,9 +1051,11 @@ static void fetch_progress(MalVm *vm, FetchClient *client, MalHttpClientProgress
     if (progress == nullptr || client->aborted) return;
     switch (progress->kind) {
         case MAL_HTTP_CLIENT_PROGRESS_WRITE_COMPLETE:
-            client->write_in_flight = false;
+            // Writes complete in the order they were queued.
+            client->upload_writes--;
+            client->upload_queued -= progress->length;
             if (!client->upload_complete) fetch_upload_next(vm, client);
-            else if (client->response_complete)
+            else if (client->upload_writes == 0 && client->response_complete)
                 (void) mal_http_client_response_complete_ack(mal_host(vm), client->operation);
             return;
         case MAL_HTTP_CLIENT_PROGRESS_RESPONSE_HEAD:
@@ -1020,10 +1084,8 @@ static void fetch_progress(MalVm *vm, FetchClient *client, MalHttpClientProgress
             }
             // A body still inflating reports once it closes, with its whole decoded size.
             if (client->body_closed) fetch_report_timing(vm, client);
-            if (!client->upload_complete || client->write_in_flight) {
-                if (!client->write_in_flight)
-                    (void) mal_http_client_response_complete_ack(mal_host(vm), client->operation);
-            }
+            if (!client->upload_complete && client->upload_writes == 0)
+                (void) mal_http_client_response_complete_ack(mal_host(vm), client->operation);
             return;
     }
 }

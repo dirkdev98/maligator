@@ -116,6 +116,20 @@ const cases = {
 		});
 		assert.equal((await post(large, { duplex: "half" })).length, chunk.length * 4);
 	},
+	async "oversized-upload"() {
+		const bytes = new Uint8Array(600 * 1024);
+		for (let block = 0; block < 600; block++)
+			bytes.fill(65 + (block % 26), block * 1024, (block + 1) * 1024);
+		const text = new TextDecoder().decode(bytes);
+		const streamed = new ReadableStream({
+			start(controller) {
+				controller.enqueue(bytes);
+				controller.close();
+			},
+		});
+		assert.equal((await post(streamed, { duplex: "half" })).body, text);
+		assert.equal((await post(bytes)).body, text);
+	},
 	async "upload-failure"() {
 		const invalid = new ReadableStream({
 			start(controller) {
