@@ -578,6 +578,8 @@ typedef enum MalHeapType : u8 {
     /** A node:fs Dir with a finalizable directory stream and its buffered entries. */
     MAL_HEAP_NODE_FS_DIR_OBJECT,
     MAL_HEAP_URL_PATTERN_OBJECT,
+    /** A decoded node:crypto asymmetric key, held privately by its KeyObject or CryptoKey. */
+    MAL_HEAP_NODE_CRYPTO_KEY_OBJECT,
 
     /**
      * Sentinel: number of distinct heap types. Must stay last. Sizes the baked
