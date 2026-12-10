@@ -854,10 +854,15 @@ distinct when measuring text work.
       plain `update` calls (245M against 182M for 256 MiB), which leaves that pipeline
       about 21% behind Node and 27% behind Bun.
 
-- [ ] Cut the promises per chunk in `pipeThrough(new TransformStream())`, about 12 now,
-      with promise creation near 15% of self time. Each backpressure toggle allocates
-      a fresh backpressure promise, and the writer's ready promise flips on every
-      write. Create the backpressure promise only when a write has to wait.
+- [ ] Let `pipeTo` read and write without a promise per chunk. Through
+      `pipeThrough(new TransformStream())` a chunk still creates 6 promises: each of
+      the two pipes' `reader.read()` and `writer.write()` makes one, `read()` also
+      makes a `{ value, done }` result, and the transform's pull and transform result
+      make one each. A pipe could take its chunk through a read request with native
+      steps, as the spec's pipe does, and track its last pending write without a
+      promise. Every settle path of a read request (close, error, cancel, release,
+      BYOB) has to learn the native form, and the async context has to stay the one
+      the pipe registered in.
 
 - [ ] Reduce EventEmitter listener costs. Isolate the creation of a once wrapper
       and its own `listener` property from removal and dispatch. One persistent

@@ -147,7 +147,17 @@ typedef struct MalReadableStreamObject {
         struct {
             MalValue stream;
             MalValue closed_promise;
+            /**
+             * Undefined after each change until something reads it, and every write
+             * under backpressure changes it. Meanwhile `ready_pending` says whether
+             * it would be pending, and a pipe's reaction to it waits in
+             * `ready_on_fulfilled`, `ready_on_rejected` and `ready_context`.
+             */
             MalValue ready_promise;
+            MalValue ready_on_fulfilled;
+            MalValue ready_on_rejected;
+            MalValue ready_context;
+            bool ready_pending;
         } writer;
         struct {
             MalValue readable;
@@ -226,7 +236,12 @@ void mal_readable_stream_default_reader_release(MalVm *vm, MalValue value);
 bool mal_writable_stream_is_stream(MalValue value);
 bool mal_writable_stream_is_locked(MalValue value);
 MalValue mal_writable_stream_acquire_default_writer(MalVm *vm, MalValue value);
-MalValue mal_writable_stream_default_writer_ready(MalValue value);
+/**
+ * PerformPromiseThen on the writer's ready promise, with no result promise. A pending
+ * ready promise nothing has read stays uncreated; the reaction waits on the writer.
+ */
+void mal_writable_stream_default_writer_react_to_ready(
+    MalVm *vm, MalValue value, MalValue on_fulfilled, MalValue on_rejected);
 MalValue mal_writable_stream_default_writer_closed(MalValue value);
 bool mal_writable_stream_default_writer_is_writable(MalValue value);
 MalValue mal_writable_stream_default_writer_write(

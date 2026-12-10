@@ -15,6 +15,7 @@
 #include "array_buffer_object.h"
 #include "ascii.h"
 #include "intrinsics.h"
+#include "microtask.h"
 #include "object.h"
 #include "object_ops.h"
 #include "promise_object.h"
@@ -172,13 +173,25 @@ static MalReadableStreamObject *ts_stream_of(MalReadableStreamObject *controller
     return mal_value_to_readable_stream_object(controller->as.transform_controller.stream);
 }
 
+/*
+ * TransformStreamSetBackpressure. Only a write or a pull waiting for the next change
+ * can observe [[backpressureChangePromise]], so ts_backpressure_change creates it for
+ * them instead of every toggle creating one.
+ */
 static void ts_set_backpressure(MalVm *vm, MalReadableStreamObject *stream, bool backpressure) {
     if (mal_value_is_promise_object(stream->as.transform.backpressure_promise)) {
         ts_resolve(vm, stream->as.transform.backpressure_promise, mal_value_new_undefined());
+        ts_store(stream, &stream->as.transform.backpressure_promise, mal_value_new_undefined());
     }
-    MalValue promise = ts_promise(vm);
-    ts_store(stream, &stream->as.transform.backpressure_promise, promise);
     stream->as.transform.backpressure = backpressure;
+}
+
+// [[backpressureChangePromise]]: it settles at the next TransformStreamSetBackpressure.
+static MalValue ts_backpressure_change(MalVm *vm, MalReadableStreamObject *stream) {
+    if (!mal_value_is_promise_object(stream->as.transform.backpressure_promise)) {
+        ts_store(stream, &stream->as.transform.backpressure_promise, ts_promise(vm));
+    }
+    return stream->as.transform.backpressure_promise;
 }
 
 static void ts_clear_algorithms(MalReadableStreamObject *controller) {
@@ -265,31 +278,32 @@ static bool ts_codec_chunk(MalVm *vm, MalReadableStreamObject *controller, MalVa
     return codec->chunk(vm, controller, chunk, flush, pending);
 }
 
-static MalValue ts_transform_algorithm(MalVm *vm, MalReadableStreamObject *controller, MalValue chunk) {
+// Runs the transform: true with its completion value in `result`, or false with the error there.
+static bool ts_transform_algorithm(MalVm *vm, MalReadableStreamObject *controller, MalValue chunk, MalValue *result) {
     MalValue roots[2] = {mal_value_from_readable_stream_object(controller), chunk};
     MalRootSpan root;
     mal_gc_root(&root, roots, 2);
     MalReadableStreamObject *stream = ts_stream_of(controller);
-    MalValue result = mal_value_new_undefined();
+    *result = mal_value_new_undefined();
     bool ok = true;
     switch (controller->as.transform_controller.algorithm) {
         case TS_ALGORITHM_ENCODE: ok = ts_encode_chunk(vm, controller, roots[1]); break;
         case TS_ALGORITHM_DECODE: ok = ts_decode_chunk(vm, controller, roots[1], false); break;
-        case TS_ALGORITHM_CODEC: ok = ts_codec_chunk(vm, controller, roots[1], false, &result); break;
+        case TS_ALGORITHM_CODEC: ok = ts_codec_chunk(vm, controller, roots[1], false, result); break;
         default:
             if (mal_value_is_callable(controller->as.transform_controller.transform_method)) {
                 MalValue args[2] = {roots[1], roots[0]};
                 MalCompletion called = mal_vm_call_value(vm, controller->as.transform_controller.transform_method,
                     controller->as.transform_controller.transformer, args, 2);
                 if (called.kind == MAL_COMPLETION_THROW) ok = false;
-                else result = called.value;
+                else *result = called.value;
             } else {
                 ok = ts_enqueue(vm, stream, roots[1]);
             }
     }
-    MalValue promise = ok ? ts_promise_resolve(vm, result) : ts_settled(vm, ts_take_throw(vm), true);
+    if (!ok) *result = ts_take_throw(vm);
     mal_gc_unroot(&root);
-    return promise;
+    return ok;
 }
 
 static MalValue ts_perform_rejected(MalVm *vm, MalValue self, const MalValue *args, i32 argc,
@@ -302,18 +316,27 @@ static MalValue ts_perform_rejected(MalVm *vm, MalValue self, const MalValue *ar
 }
 
 static MalValue ts_perform_transform(MalVm *vm, MalReadableStreamObject *controller, MalValue chunk) {
-    MalValue roots[2] = {mal_value_from_readable_stream_object(controller), MAL_VALUE_UNDEFINED};
+    MalValue roots[3] = {mal_value_from_readable_stream_object(controller), MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
     MalRootSpan root;
-    mal_gc_root(&root, roots, 2);
-    roots[1] = ts_transform_algorithm(vm, controller, chunk);
+    mal_gc_root(&root, roots, 3);
+    bool ok = ts_transform_algorithm(vm, controller, chunk, &roots[1]);
     // The handler is bound to the stream alone and never reaches user code, so one serves every chunk.
     if (mal_value_is_undefined(controller->as.transform_controller.perform_rejected)) {
         MalValue handler = ts_function(vm, "", 1, ts_perform_rejected, &controller->as.transform_controller.stream, 1);
         ts_store(controller, &controller->as.transform_controller.perform_rejected, handler);
     }
-    MalValue result = ts_react(vm, roots[1], MAL_VALUE_UNDEFINED, controller->as.transform_controller.perform_rejected);
+    if (ok && !mal_value_is_object(roots[1])) {
+        // PromiseResolve fulfills a primitive at once, and reacting to a fulfilled
+        // promise only queues this job, so the transform promise is never needed.
+        roots[2] = ts_promise(vm);
+        mal_vm_enqueue_reaction_job(vm, MAL_VALUE_UNDEFINED, false, roots[2],
+            vm->intrinsics[MAL_INTRINSIC_PROMISE_CONSTRUCTOR], roots[1]);
+    } else {
+        roots[1] = ok ? ts_promise_resolve(vm, roots[1]) : ts_settled(vm, roots[1], true);
+        roots[2] = ts_react(vm, roots[1], MAL_VALUE_UNDEFINED, controller->as.transform_controller.perform_rejected);
+    }
     mal_gc_unroot(&root);
-    return result;
+    return roots[2];
 }
 
 static MalValue ts_sink_write_after_backpressure(MalVm *vm, MalValue self, const MalValue *args, i32 argc,
@@ -347,8 +370,9 @@ static MalValue ts_sink_write(MalVm *vm, MalValue self, const MalValue *args, i3
         return ts_perform_transform(vm, mal_value_to_readable_stream_object(stream->as.transform.controller), chunk);
     }
     MalValue slots[2] = {stream_value, chunk};
+    MalValue change = ts_backpressure_change(vm, stream);
     MalValue handler = ts_function(vm, "", 0, ts_sink_write_after_backpressure, slots, 2);
-    return ts_react(vm, stream->as.transform.backpressure_promise, handler, MAL_VALUE_UNDEFINED);
+    return ts_react(vm, change, handler, MAL_VALUE_UNDEFINED);
 }
 
 // Shared reaction for flush/cancel completions. Slots: controller, mode (0 close, 1 abort, 2 cancel), reason.
@@ -468,7 +492,7 @@ static MalValue ts_source_pull(MalVm *vm, MalValue self, const MalValue *args, i
     (void) self; (void) args; (void) argc; (void) nt;
     MalReadableStreamObject *stream = mal_value_to_readable_stream_object(ts_slot(callee, 0));
     ts_set_backpressure(vm, stream, false);
-    return stream->as.transform.backpressure_promise;
+    return ts_backpressure_change(vm, stream);
 }
 
 static MalValue ts_source_cancel(MalVm *vm, MalValue self, const MalValue *args, i32 argc,
@@ -965,7 +989,7 @@ static TsInflateResult ts_zlib_inflate(MalVm *vm, MalReadableStreamObject *contr
         if (stream->as.transform.backpressure) {
             if (mal_value_is_undefined(roots[1])) roots[1] = ts_promise(vm);
             roots[2] = ts_function(vm, "", 0, ts_zlib_resume, roots, 2);
-            mal_promise_perform_then(vm, stream->as.transform.backpressure_promise, roots[2], MAL_VALUE_UNDEFINED,
+            mal_promise_perform_then(vm, ts_backpressure_change(vm, stream), roots[2], MAL_VALUE_UNDEFINED,
                 MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED);
             *pending = roots[1];
             free(output);

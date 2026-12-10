@@ -13,6 +13,7 @@
 #include "function_object.h"
 #include "gc.h"
 #include "intrinsics.h"
+#include "microtask.h"
 #include "promise_object.h"
 #include "typed_array_object.h"
 #include "value.h"
@@ -845,17 +846,26 @@ static void rs_call_pull_if_needed(MalVm *vm, MalReadableStreamObject *controlle
     MalRootSpan span;
     mal_gc_root(&span, roots, 6);
     MalCompletion call = mal_vm_call_value(vm, roots[2], roots[1], roots, 1);
-    if (call.kind == MAL_COMPLETION_THROW) {
-        MalValue error = call.value;
-        vm->completion = rs_normal();
-        roots[3] = rs_rejected_promise(vm, error);
-    } else if (!mal_promise_resolve_value(vm, call.value, &roots[3])) {
+    bool threw = call.kind == MAL_COMPLETION_THROW;
+    if (threw) vm->completion = rs_normal();
+    roots[3] = call.value;
+    roots[4] = rs_owned_callback(vm, controller, &controller->as.controller.pull_fulfilled, rs_pull_fulfilled);
+    roots[5] = rs_owned_callback(vm, controller, &controller->as.controller.pull_rejected, rs_pull_rejected);
+    if (!threw && !mal_value_is_object(roots[3])) {
+        // PromiseResolve fulfills a primitive at once, and reacting to a fulfilled
+        // promise only queues this job.
+        mal_vm_enqueue_reaction_job(vm, roots[4], false, mal_value_new_undefined(),
+            mal_value_new_undefined(), roots[3]);
+        mal_gc_unroot(&span);
+        return;
+    }
+    if (threw) {
+        roots[3] = rs_rejected_promise(vm, roots[3]);
+    } else if (!mal_promise_resolve_value(vm, roots[3], &roots[3])) {
         MalValue error = vm->completion.value;
         vm->completion = rs_normal();
         roots[3] = rs_rejected_promise(vm, error);
     }
-    roots[4] = rs_owned_callback(vm, controller, &controller->as.controller.pull_fulfilled, rs_pull_fulfilled);
-    roots[5] = rs_owned_callback(vm, controller, &controller->as.controller.pull_rejected, rs_pull_rejected);
     mal_promise_perform_then(vm, roots[3], roots[4], roots[5],
         mal_value_new_undefined(), mal_value_new_undefined());
     mal_gc_unroot(&span);
@@ -3403,11 +3413,16 @@ static MalValue rs_pipe_ready_fulfilled(MalVm *vm, MalValue self,
 }
 
 static void rs_pipe_pump(MalVm *vm, MalNativeFunctionObject *state) {
-    MalValue ready = mal_writable_stream_default_writer_ready(
-        mal_native_function_object_get_slot(state, RS_PIPE_WRITER));
-    rs_pipe_attach(vm, ready, rs_pipe_ready_fulfilled,
-        rs_pipe_destination_rejected,
-        mal_value_from_native_function_object(state));
+    MalValue roots[3] = {
+        mal_value_from_native_function_object(state), mal_value_new_undefined(), mal_value_new_undefined(),
+    };
+    MalRootSpan span;
+    mal_gc_root(&span, roots, 3);
+    roots[1] = rs_pipe_handler(vm, roots[0], rs_pipe_ready_fulfilled);
+    roots[2] = rs_pipe_handler(vm, roots[0], rs_pipe_destination_rejected);
+    mal_writable_stream_default_writer_react_to_ready(vm,
+        mal_native_function_object_get_slot(state, RS_PIPE_WRITER), roots[1], roots[2]);
+    mal_gc_unroot(&span);
 }
 
 static MalValue rs_pipe_destination_closed(MalVm *vm, MalValue self,
@@ -4929,6 +4944,9 @@ static void rs_trace(MalHeapHeader *cell) {
             mal_gc_mark_value(object->as.writer.stream);
             mal_gc_mark_value(object->as.writer.closed_promise);
             mal_gc_mark_value(object->as.writer.ready_promise);
+            mal_gc_mark_value(object->as.writer.ready_on_fulfilled);
+            mal_gc_mark_value(object->as.writer.ready_on_rejected);
+            mal_gc_mark_value(object->as.writer.ready_context);
             break;
         case MAL_TRANSFORM_STREAM:
             mal_gc_mark_value(object->as.transform.readable);

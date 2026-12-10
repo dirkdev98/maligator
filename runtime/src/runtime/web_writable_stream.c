@@ -4,10 +4,12 @@
 #include <math.h>
 #include <stdlib.h>
 
+#include "async_context.h"
 #include "builtin_promise.h"
 #include "function_object.h"
 #include "gc.h"
 #include "intrinsics.h"
+#include "microtask.h"
 #include "promise_object.h"
 #include "value.h"
 #include "vm.h"
@@ -144,8 +146,51 @@ static MalReadableStreamObject *ws_writer_for(MalReadableStreamObject *stream) {
     return mal_value_to_readable_stream_object(stream->as.writable_stream.writer);
 }
 
+static void ws_store(MalReadableStreamObject *owner, MalValue *field, MalValue value) {
+    mal_gc_write_barrier(*field);
+    *field = value;
+    mal_gc_card(&owner->object.header, value);
+}
+
+static void ws_clear_ready_reaction(MalReadableStreamObject *writer) {
+    ws_store(writer, &writer->as.writer.ready_on_fulfilled, mal_value_new_undefined());
+    ws_store(writer, &writer->as.writer.ready_on_rejected, mal_value_new_undefined());
+    ws_store(writer, &writer->as.writer.ready_context, mal_value_new_undefined());
+}
+
+/*
+ * writer.[[readyPromise]], created when first read. Each write under backpressure
+ * replaces a settled ready promise with a pending one that the write's completion
+ * settles, and a pipe's writer is never read: its pump waits without a promise.
+ */
+static MalValue ws_ready(MalVm *vm, MalReadableStreamObject *writer) {
+    if (!mal_value_is_undefined(writer->as.writer.ready_promise)) return writer->as.writer.ready_promise;
+    MalValue promise = mal_value_from_promise_object(ws_new_promise(vm));
+    ws_store(writer, &writer->as.writer.ready_promise, promise);
+    if (!writer->as.writer.ready_pending) {
+        mal_promise_fulfill(vm, mal_value_to_promise_object(promise), mal_value_new_undefined());
+    } else if (!mal_value_is_undefined(writer->as.writer.ready_on_fulfilled)) {
+        // The waiting reaction keeps the context it was registered in.
+        MalValue context = writer->as.writer.ready_context;
+        MalAsyncContextScope scope;
+        mal_async_context_scope_enter(vm, &scope,
+            mal_value_is_undefined(context) ? nullptr : (MalAsyncContext *) mal_value_to_heap(context));
+        mal_promise_perform_then(vm, promise, writer->as.writer.ready_on_fulfilled,
+            writer->as.writer.ready_on_rejected, mal_value_new_undefined(), mal_value_new_undefined());
+        mal_async_context_scope_exit(vm, &scope);
+        ws_clear_ready_reaction(writer);
+    }
+    return promise;
+}
+
 static void ws_ensure_writer_promise_rejected(MalVm *vm,
     MalReadableStreamObject *writer, MalValue *slot, MalValue reason) {
+    if (slot == &writer->as.writer.ready_promise) {
+        // A waiting pump's reaction moves to the pending promise this rejects.
+        if (writer->as.writer.ready_pending) ws_ready(vm, writer);
+        writer->as.writer.ready_pending = false;
+        if (mal_value_is_undefined(*slot)) ws_store(writer, slot, mal_value_from_promise_object(ws_new_promise(vm)));
+    }
     MalPromiseObject *promise = mal_value_to_promise_object(*slot);
     if (promise->state != MAL_PROMISE_PENDING) {
         promise = ws_new_promise(vm);
@@ -158,25 +203,39 @@ static void ws_ensure_writer_promise_rejected(MalVm *vm,
     mal_promise_reject(vm, promise, reason);
 }
 
-static void ws_set_ready_pending(MalVm *vm, MalReadableStreamObject *stream) {
+static void ws_set_ready_pending(MalReadableStreamObject *stream) {
     MalReadableStreamObject *writer = ws_writer_for(stream);
-    if (writer == nullptr ||
-        mal_value_to_promise_object(writer->as.writer.ready_promise)->state ==
-            MAL_PROMISE_PENDING) {
+    if (writer == nullptr) return;
+    MalValue ready = writer->as.writer.ready_promise;
+    if (mal_value_is_undefined(ready) ? writer->as.writer.ready_pending
+                                      : mal_value_to_promise_object(ready)->state == MAL_PROMISE_PENDING) {
         return;
     }
-    writer->as.writer.ready_promise =
-        mal_value_from_promise_object(ws_new_promise(vm));
-    mal_gc_card(&writer->object.header, writer->as.writer.ready_promise);
+    ws_store(writer, &writer->as.writer.ready_promise, mal_value_new_undefined());
+    writer->as.writer.ready_pending = true;
 }
 
 static void ws_set_ready_fulfilled(MalVm *vm, MalReadableStreamObject *stream) {
     MalReadableStreamObject *writer = ws_writer_for(stream);
     if (writer == nullptr) return;
-    MalPromiseObject *ready = mal_value_to_promise_object(writer->as.writer.ready_promise);
-    if (ready->state == MAL_PROMISE_PENDING) {
-        mal_promise_fulfill(vm, ready, mal_value_new_undefined());
+    MalValue ready = writer->as.writer.ready_promise;
+    if (!mal_value_is_undefined(ready)) {
+        if (mal_value_to_promise_object(ready)->state == MAL_PROMISE_PENDING) {
+            mal_promise_fulfill(vm, mal_value_to_promise_object(ready), mal_value_new_undefined());
+        }
+        return;
     }
+    writer->as.writer.ready_pending = false;
+    if (mal_value_is_undefined(writer->as.writer.ready_on_fulfilled)) return;
+    // The reaction job the fulfilled promise would have queued.
+    MalValue context = writer->as.writer.ready_context;
+    MalAsyncContextScope scope;
+    mal_async_context_scope_enter(vm, &scope,
+        mal_value_is_undefined(context) ? nullptr : (MalAsyncContext *) mal_value_to_heap(context));
+    mal_vm_enqueue_reaction_job(vm, writer->as.writer.ready_on_fulfilled, false, mal_value_new_undefined(),
+        mal_value_new_undefined(), mal_value_new_undefined());
+    mal_async_context_scope_exit(vm, &scope);
+    ws_clear_ready_reaction(writer);
 }
 
 static void ws_update_backpressure(MalVm *vm, MalReadableStreamObject *controller) {
@@ -185,7 +244,7 @@ static void ws_update_backpressure(MalVm *vm, MalReadableStreamObject *controlle
     if (stream->as.writable_stream.state != MAL_READABLE_STREAM_READABLE) return;
     if (controller->as.writable_controller.queue_total_size >=
         controller->as.writable_controller.high_water_mark) {
-        ws_set_ready_pending(vm, stream);
+        ws_set_ready_pending(stream);
     } else {
         ws_set_ready_fulfilled(vm, stream);
     }
@@ -354,31 +413,38 @@ static void ws_process_queue(MalVm *vm, MalReadableStreamObject *controller) {
     MalRootSpan span;
     mal_gc_root(&span, roots, 7);
     controller->as.writable_controller.writing = true;
-    if (mal_value_is_undefined(method)) {
-        roots[4] = ws_resolved_promise(vm);
-        goto settle;
+    bool threw = false;
+    if (!mal_value_is_undefined(method)) {
+        MalCompletion call;
+        if (request->close) {
+            call = mal_vm_call_value(vm, roots[2], roots[1], nullptr, 0);
+        } else {
+            MalValue call_args[2] = {roots[3], roots[0]};
+            call = mal_vm_call_value(vm, roots[2], roots[1], call_args, 2);
+        }
+        threw = call.kind == MAL_COMPLETION_THROW;
+        if (threw) vm->completion = ws_normal();
+        roots[4] = call.value;
     }
-    MalCompletion call;
-    if (request->close) {
-        call = mal_vm_call_value(vm, roots[2], roots[1], nullptr, 0);
-    } else {
-        MalValue call_args[2] = {roots[3], roots[0]};
-        call = mal_vm_call_value(vm, roots[2], roots[1], call_args, 2);
-    }
-    if (call.kind == MAL_COMPLETION_THROW) {
-        MalValue error = call.value;
-        vm->completion = ws_normal();
-        roots[4] = ws_rejected_promise(vm, error);
-    } else if (!mal_promise_resolve_value(vm, call.value, &roots[4])) {
-        MalValue error = vm->completion.value;
-        vm->completion = ws_normal();
-        roots[4] = ws_rejected_promise(vm, error);
-    }
-settle:
     roots[5] = ws_owned_callback(vm, controller,
         &controller->as.writable_controller.operation_fulfilled, ws_operation_fulfilled);
     roots[6] = ws_owned_callback(vm, controller,
         &controller->as.writable_controller.operation_rejected, ws_operation_rejected);
+    if (!threw && !mal_value_is_object(roots[4])) {
+        // PromiseResolve fulfills a primitive at once, and reacting to a fulfilled
+        // promise only queues this job.
+        mal_vm_enqueue_reaction_job(vm, roots[5], false, mal_value_new_undefined(),
+            mal_value_new_undefined(), roots[4]);
+        mal_gc_unroot(&span);
+        return;
+    }
+    if (threw) {
+        roots[4] = ws_rejected_promise(vm, roots[4]);
+    } else if (!mal_promise_resolve_value(vm, roots[4], &roots[4])) {
+        MalValue error = vm->completion.value;
+        vm->completion = ws_normal();
+        roots[4] = ws_rejected_promise(vm, error);
+    }
     mal_promise_perform_then(vm, roots[4], roots[5], roots[6],
         mal_value_new_undefined(), mal_value_new_undefined());
     mal_gc_unroot(&span);
@@ -560,34 +626,34 @@ static MalReadableStreamObject *ws_acquire_writer(
             "WritableStream is already locked");
         return nullptr;
     }
-    MalValue roots[4] = {
+    MalValue roots[3] = {
         mal_value_from_readable_stream_object(stream),
-        mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined(),
+        mal_value_new_undefined(), mal_value_new_undefined(),
     };
     MalRootSpan span;
-    mal_gc_root(&span, roots, 4);
+    mal_gc_root(&span, roots, 3);
     MalReadableStreamObject *writer =
         ws_new(vm, MAL_WRITABLE_STREAM_DEFAULT_WRITER, prototype);
     roots[1] = mal_value_from_readable_stream_object(writer);
     roots[2] = mal_value_from_promise_object(ws_new_promise(vm));
-    roots[3] = mal_value_from_promise_object(ws_new_promise(vm));
     writer->as.writer.stream = roots[0];
     writer->as.writer.closed_promise = roots[2];
-    writer->as.writer.ready_promise = roots[3];
+    writer->as.writer.ready_promise = mal_value_new_undefined();
+    writer->as.writer.ready_on_fulfilled = mal_value_new_undefined();
+    writer->as.writer.ready_on_rejected = mal_value_new_undefined();
+    writer->as.writer.ready_context = mal_value_new_undefined();
+    writer->as.writer.ready_pending = false;
     MalReadableStreamObject *controller = ws_controller_for(stream);
     if (stream->as.writable_stream.state == MAL_READABLE_STREAM_CLOSED) {
         mal_promise_fulfill(vm, mal_value_to_promise_object(roots[2]),
-            mal_value_new_undefined());
-        mal_promise_fulfill(vm, mal_value_to_promise_object(roots[3]),
             mal_value_new_undefined());
     } else if (stream->as.writable_stream.state == MAL_READABLE_STREAM_ERRORED) {
         MalValue reason = stream->as.writable_stream.stored_error;
         ws_ensure_writer_promise_rejected(vm, writer, &writer->as.writer.closed_promise, reason);
         ws_ensure_writer_promise_rejected(vm, writer, &writer->as.writer.ready_promise, reason);
-    } else if (controller->as.writable_controller.queue_total_size <
-        controller->as.writable_controller.high_water_mark) {
-        mal_promise_fulfill(vm, mal_value_to_promise_object(roots[3]),
-            mal_value_new_undefined());
+    } else {
+        writer->as.writer.ready_pending = controller->as.writable_controller.queue_total_size >=
+            controller->as.writable_controller.high_water_mark;
     }
     stream->as.writable_stream.writer = roots[1];
     mal_gc_card(&stream->object.header, roots[1]);
@@ -654,7 +720,7 @@ static MalValue ws_writer_get_ready(MalVm *vm, MalValue self,
     (void) nt;
     (void) callee;
     MalReadableStreamObject *writer = ws_require_writer(vm, self);
-    return writer == nullptr ? mal_value_new_undefined() : writer->as.writer.ready_promise;
+    return writer == nullptr ? mal_value_new_undefined() : ws_ready(vm, writer);
 }
 
 static MalValue ws_writer_get_desired_size(MalVm *vm, MalValue self,
@@ -907,8 +973,30 @@ MalValue mal_writable_stream_acquire_default_writer(MalVm *vm, MalValue value) {
                              : mal_value_from_readable_stream_object(writer);
 }
 
-MalValue mal_writable_stream_default_writer_ready(MalValue value) {
-    return mal_value_to_readable_stream_object(value)->as.writer.ready_promise;
+void mal_writable_stream_default_writer_react_to_ready(
+    MalVm *vm, MalValue value, MalValue on_fulfilled, MalValue on_rejected) {
+    MalReadableStreamObject *writer = mal_value_to_readable_stream_object(value);
+    if (mal_value_is_undefined(writer->as.writer.ready_promise) && writer->as.writer.ready_pending
+        && mal_value_is_undefined(writer->as.writer.ready_on_fulfilled)) {
+        // Registered like a promise reaction, with the current async context.
+        MalValue context = mal_async_internal_value((MalHeapHeader *) mal_async_context_capture(vm));
+        ws_store(writer, &writer->as.writer.ready_on_fulfilled, on_fulfilled);
+        ws_store(writer, &writer->as.writer.ready_on_rejected, on_rejected);
+        ws_store(writer, &writer->as.writer.ready_context, context);
+        return;
+    }
+    if (mal_value_is_undefined(writer->as.writer.ready_promise) && !writer->as.writer.ready_pending) {
+        // The reaction job a fulfilled promise queues at once.
+        mal_vm_enqueue_reaction_job(vm, mal_value_is_callable(on_fulfilled) ? on_fulfilled : mal_value_new_undefined(),
+            false, mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined());
+        return;
+    }
+    MalValue roots[3] = {value, on_fulfilled, on_rejected};
+    MalRootSpan span;
+    mal_gc_root(&span, roots, 3);
+    MalValue ready = ws_ready(vm, writer);
+    mal_promise_perform_then(vm, ready, roots[1], roots[2], mal_value_new_undefined(), mal_value_new_undefined());
+    mal_gc_unroot(&span);
 }
 
 MalValue mal_writable_stream_default_writer_closed(MalValue value) {
