@@ -8890,10 +8890,8 @@ static MalValue node_fs_file_handle_read_lines(
         argc < 1 ? argc : 1);
     if (input.kind == MAL_COMPLETION_THROW) goto done;
     roots[INPUT] = input.value;
-    mal_host_install_node_readline(vm, nullptr, 0, nullptr);
+    roots[INTERFACE] = mal_node_readline_interface(vm);
     if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
-    if (!mal_vm_get_property(vm, mal_node_module_get_cached(vm, "node:readline"),
-            mal_intrinsic_string_key(vm, "Interface"), &roots[INTERFACE])) goto done;
     roots[OPTIONS] = mal_value_from_object(mal_intrinsic_new_object(vm));
     mal_intrinsic_define_data(vm, mal_value_to_object(roots[OPTIONS]), "input", roots[INPUT],
         NODE_FS_VISIBLE);

@@ -28,6 +28,8 @@
     (MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE)
 #define RL_STATE_KEY "maligator.readline.state"
 #define RL_MIN_CRLF_DELAY 100.0
+// A private module cache entry, which the builtin resolver does not list.
+#define RL_BASE_ID "internal/readline/interface"
 #define RL_ITERATOR_HIGH_WATER 1024
 
 /* Slots of the native function that carries an interface's private state. */
@@ -533,14 +535,14 @@ failed:
 
 static MalValue rl_interface_prototype(MalVm *vm, bool promises);
 
+// The constructor's slot holds its own prototype, the fallback for a new.target without one.
 static MalValue rl_interface_constructor(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
     (void) receiver;
     MalValue target = mal_value_is_undefined(new_target) ? callee : new_target;
     MalValue prototype = mal_vm_function_prototype(vm, target);
     if (!mal_value_is_object(prototype)) {
-        prototype = rl_interface_prototype(vm, mal_value_is_truthy(
-            mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0)));
+        prototype = mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0);
     }
     return rl_construct(vm, prototype, args, argc);
 }
@@ -774,40 +776,72 @@ static void rl_define(MalVm *vm, MalObject *target, const char *name, i32 length
     mal_gc_unroot(&root);
 }
 
-/* Builds Interface for readline (false) or readline/promises (true), cached per module. */
-static MalValue rl_build_interface(MalVm *vm, bool promises) {
+/* An Interface constructor for `prototype`, inheriting statics from `parent`. */
+static MalValue rl_new_interface(MalVm *vm, MalValue prototype, MalValue parent) {
+    MalNativeFunctionObject *constructor = mal_native_function_object_new_with_slots_arity(&vm->heap,
+        mal_value_to_object(parent), mal_intrinsic_ascii(vm, (const byte *) "Interface"), 4,
+        rl_interface_constructor, &prototype, 1);
+    mal_native_function_object_set_constructor(constructor);
+    mal_native_function_object_set_handles_new_target_prototype(constructor);
+    MalValue result = mal_value_from_native_function_object(constructor);
+    MalRootSpan root;
+    mal_gc_root(&root, &result, 1);
+    mal_intrinsic_define_data(vm, (MalObject *) constructor, (const byte *) "prototype", prototype,
+        MAL_PROPERTY_NONE);
+    mal_intrinsic_define_data(vm, mal_value_to_object(prototype), (const byte *) "constructor", result,
+        MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
+    mal_gc_unroot(&root);
+    return result;
+}
+
+static void rl_export_base_interface(MalVm *vm, MalObject *module) {
     mal_host_install_node_events(vm, nullptr, 0, nullptr);
     MalValue roots[] = {mal_value_from_object(mal_object_new(&vm->heap,
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_NODE_EVENT_EMITTER_PROTOTYPE]))),
-        mal_value_new_undefined(), mal_value_new_boolean(promises)};
+        mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     MalObject *prototype = mal_value_to_object(roots[0]);
-    rl_define(vm, prototype, "question", promises ? 2 : 3, rl_method_question, promises);
-    rl_define(vm, prototype, "setPrompt", 1, rl_method_set_prompt, promises);
-    rl_define(vm, prototype, "getPrompt", 0, rl_method_get_prompt, promises);
-    rl_define(vm, prototype, "prompt", 1, rl_method_prompt, promises);
-    rl_define(vm, prototype, "close", 0, rl_method_close, promises);
-    rl_define(vm, prototype, "pause", 0, rl_method_pause, promises);
-    rl_define(vm, prototype, "resume", 0, rl_method_resume, promises);
-    rl_define(vm, prototype, "write", 2, rl_method_write, promises);
-    rl_define(vm, prototype, "getCursorPos", 0, rl_method_get_cursor_pos, promises);
-    MalValue iterator = mal_value_from_native_function_object(mal_native_function_object_new_arity(&vm->heap,
+    rl_define(vm, prototype, "setPrompt", 1, rl_method_set_prompt, false);
+    rl_define(vm, prototype, "getPrompt", 0, rl_method_get_prompt, false);
+    rl_define(vm, prototype, "prompt", 1, rl_method_prompt, false);
+    rl_define(vm, prototype, "close", 0, rl_method_close, false);
+    rl_define(vm, prototype, "pause", 0, rl_method_pause, false);
+    rl_define(vm, prototype, "resume", 0, rl_method_resume, false);
+    rl_define(vm, prototype, "write", 2, rl_method_write, false);
+    rl_define(vm, prototype, "getCursorPos", 0, rl_method_get_cursor_pos, false);
+    roots[1] = mal_value_from_native_function_object(mal_native_function_object_new_arity(&vm->heap,
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
         mal_intrinsic_ascii(vm, (const byte *) "[Symbol.asyncIterator]"), 0, rl_method_async_iterator));
-    MalPropertyDesc iterator_desc = mal_intrinsic_data_desc(iterator, MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
+    MalPropertyDesc iterator_desc = mal_intrinsic_data_desc(roots[1], MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
     mal_object_define_own(prototype, mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_ASYNC_ITERATOR), &iterator_desc);
-    MalNativeFunctionObject *constructor = mal_native_function_object_new_with_slots_arity(&vm->heap,
-        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-        mal_intrinsic_ascii(vm, (const byte *) "Interface"), 4, rl_interface_constructor, &roots[2], 1);
-    mal_native_function_object_set_constructor(constructor);
-    mal_native_function_object_set_handles_new_target_prototype(constructor);
-    roots[1] = mal_value_from_native_function_object(constructor);
-    mal_intrinsic_define_data(vm, (MalObject *) constructor, (const byte *) "prototype", roots[0], MAL_PROPERTY_NONE);
-    mal_intrinsic_define_data(vm, prototype, (const byte *) "constructor", roots[1],
-        MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
+    roots[1] = rl_new_interface(vm, roots[0], vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]);
+    mal_intrinsic_define_data(vm, module, (const byte *) "Interface", roots[1], MAL_PROPERTY_NONE);
     mal_gc_unroot(&root);
-    return roots[1];
+}
+
+MalValue mal_node_readline_interface(MalVm *vm) {
+    static const MalNodeExportInstaller exports[] = {rl_export_base_interface};
+    mal_node_module_install_selected(vm, RL_BASE_ID, nullptr, 0, exports, countof(exports));
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return mal_value_new_undefined();
+    return rl_get(vm, mal_node_module_get_cached(vm, RL_BASE_ID), "Interface");
+}
+
+/* Builds Interface for readline (false) or readline/promises (true), which add only their
+ * question() to the base Interface, cached per module. */
+static MalValue rl_build_interface(MalVm *vm, bool promises) {
+    MalValue roots[] = {mal_node_readline_interface(vm), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    MalValue result = mal_value_new_undefined();
+    if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
+    roots[1] = rl_get(vm, roots[0], "prototype");
+    roots[1] = mal_value_from_object(mal_object_new(&vm->heap, mal_value_to_object(roots[1])));
+    rl_define(vm, mal_value_to_object(roots[1]), "question", promises ? 2 : 3, rl_method_question, promises);
+    result = rl_new_interface(vm, roots[1], roots[0]);
+done:
+    mal_gc_unroot(&root);
+    return result;
 }
 
 static MalValue rl_interface_prototype(MalVm *vm, bool promises) {

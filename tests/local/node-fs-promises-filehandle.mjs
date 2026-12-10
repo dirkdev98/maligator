@@ -11,6 +11,8 @@ import {
 import * as fsp from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import readline from "node:readline";
+import readlinePromises from "node:readline/promises";
 
 const root = mkdtempSync(path.join(tmpdir(), "fs-filehandle-"));
 const file = path.join(root, "letters");
@@ -489,7 +491,20 @@ async function nodeStreams() {
 
 	const lines = await fsp.open(large);
 	const read = [];
-	for await (const line of lines.readLines()) read.push(line);
+	const reader = lines.readLines();
+	const base = Object.getPrototypeOf(reader);
+	print("readLines returns the Interface both readline modules extend", [
+		reader instanceof readline.Interface,
+		reader instanceof readlinePromises.Interface,
+		reader instanceof EventEmitter,
+		typeof reader.question,
+		Object.getPrototypeOf(readline.Interface.prototype) === base,
+		Object.getPrototypeOf(readlinePromises.Interface.prototype) === base,
+		base.constructor.name,
+		typeof readline.Interface.prototype.question,
+		typeof readlinePromises.Interface.prototype.question,
+	]);
+	for await (const line of reader) read.push(line);
 	await tick();
 	print("readLines splits CRLF lines and closes the handle", [
 		read.length,
