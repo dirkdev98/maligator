@@ -1072,6 +1072,16 @@ completions.
       fd-reuse safety and avoid idle spin; accept only lower end-to-end CPU or request
       latency with stable throughput and bounded registrations.
 
+- [ ] Move node:fs/promises FileHandle IO off the main thread, then add its stream
+      methods. Each FileHandle operation runs the sync call in a reaction job, so a
+      slow disk blocks the event loop. `readableWebStream`, `createReadStream`,
+      `createWriteStream` and `readLines` are missing. Node's `readableWebStream` is
+      a byte stream of 16 KiB auto-allocated chunks that holds a reference on the
+      handle, and `close()` waits for those references. Model that first, or a close
+      frees a descriptor that a worker still reads. On a cached 512 MiB file, Node's
+      `readableWebStream` reads about 1.2 GiB/s, and Bun's `Bun.file().stream()` about
+      6.5 GiB/s.
+
 - [ ] node:sqlite: add `backup(sourceDb, path, options)`, stepping on the
       blocking-work pool, reporting progress through the macrotask drain and keeping
       `close()` safe while a step is in flight. Then Node 26's async `Database` and
