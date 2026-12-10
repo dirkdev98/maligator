@@ -2259,6 +2259,8 @@ typedef struct MalVm {
 
     /** Shared final shape for CreateIterResultObject's `{ value, done }` layout. */
     struct MalShape *iterator_result_shape;
+    /** Shared final shape for a Web Streams ReadableStreamReadResult, `{ done, value }`. */
+    struct MalShape *read_result_shape;
     struct MalShape *arguments_shapes[2];
 
     /** Shared `{ proxy, revoke }` layout of Proxy.revocable results. */

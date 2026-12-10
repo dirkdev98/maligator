@@ -810,6 +810,7 @@ static void mal_vm_init_execution_state(MalVm *vm, const MalRuntimeImage *progra
     vm->builtin_missing_rows = nullptr;
     vm->launch = (MalHostLaunchContext) {0};
     vm->iterator_result_shape = nullptr;
+    vm->read_result_shape = nullptr;
     memset(vm->arguments_shapes, 0, sizeof(vm->arguments_shapes));
     vm->uint8_set_from_result_shape = nullptr;
     vm->proxy_revocable_result_shape = nullptr;
