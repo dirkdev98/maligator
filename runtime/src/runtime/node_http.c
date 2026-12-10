@@ -1859,7 +1859,7 @@ static MalValue http_new_incoming_message(MalVm *vm) {
         mal_object_new_reserved(&vm->heap, prototype, HTTP_INCOMING_MESSAGE_SLOTS));
     roots[1] = mal_value_from_object(
         mal_object_new_reserved(&vm->heap, nullptr, HTTP_EVENTS_SLOTS));
-    roots[2] = mal_node_stream_new_readable_state(vm, 16384);
+    roots[2] = mal_node_stream_new_readable_state(vm);
 
     http_incoming_message_dispatch_shapes(vm);
     static const char *request_names[] = {

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { createServer, request } from "node:http";
-const payload = "x".repeat(16 * 1024);
+import { getDefaultHighWaterMark } from "node:stream";
+// A request reads in high-water-mark grants, so this body takes exactly one.
+const payload = "x".repeat(getDefaultHighWaterMark(false));
 let delivered = 0;
 const server = createServer((incoming, response) => {
 	const read = incoming._read;
@@ -8,6 +10,7 @@ const server = createServer((incoming, response) => {
 	incoming._read = function (size) {
 		if (!granted) {
 			granted = true;
+			assert.equal(size, payload.length);
 			read.call(this, size);
 		}
 	};

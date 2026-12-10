@@ -920,11 +920,8 @@ static void stream_init_readable(MalVm *vm, MalValue receiver, MalValue options,
     mal_gc_unroot(&root);
 }
 
-MalValue mal_node_stream_new_readable_state(MalVm *vm, i32 high_water_mark) {
-    MalValue state = stream_new_readable_state(vm, mal_value_new_undefined(), false, true);
-    MalValue *data = stream_state_data(stream_state_native(state));
-    data[STREAM_READABLE_DATA_HIGH_WATER_MARK] = mal_value_from_i32(high_water_mark);
-    return state;
+MalValue mal_node_stream_new_readable_state(MalVm *vm) {
+    return stream_new_readable_state(vm, mal_value_new_undefined(), false, true);
 }
 
 // Node's WritableState(options, stream, isDuplex), without the stream.

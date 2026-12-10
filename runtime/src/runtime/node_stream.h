@@ -42,8 +42,9 @@ void mal_node_stream_destroy_complete(MalVm *vm, MalValue stream, MalValue error
  */
 void mal_node_stream_state_set(MalVm *vm, MalValue state, const char *name, MalValue value);
 
-// A default ReadableState for host-built readables such as IncomingMessage.
-MalValue mal_node_stream_new_readable_state(MalVm *vm, i32 high_water_mark);
+// A default ReadableState for host-built readables such as IncomingMessage, with the
+// default high-water mark Readable's constructor would give it.
+MalValue mal_node_stream_new_readable_state(MalVm *vm);
 
 // Host producers stop at readable capacity and resume through their _read hook.
 i32 mal_node_stream_readable_capacity(MalVm *vm, MalValue receiver);
