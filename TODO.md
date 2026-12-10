@@ -844,15 +844,15 @@ distinct when measuring text work.
 
 - [ ] Close the node:stream per-chunk gap in `pipe`, PassThrough and Transform. The
       `node-stream-pipeline`, `-passthrough` and `-transform` runtime-gap cases take
-      about 150, 290 and 330 ns per chunk on a loaded laptop, 3x to 5x Node and about
-      2x Bun; a PassThrough chunk retires about 7,100 instructions. Three costs remain.
-      Inherited `write`, `_read`, `_transform` and `emit` loads through
-      `mal_vm_get_static` miss its per-name cache, which goes megamorphic across the
-      stream classes (about 14% of samples). `emit('data')` looks the event up in a
-      listener table too wide for the identity scan (about 8%). The state bookkeeping
-      in own properties of the stream and its two state objects takes about a third;
-      Node keeps those flags in a bit field behind prototype getters, and the other
-      runtime files that read the fields by name would have to follow such a move.
+      about 100, 180 and 190 ns per chunk on a loaded laptop, 3x to 4x Node and about
+      1.8x Bun; a PassThrough chunk retires about 5,300 instructions. A Writable's
+      `write()` with a trivial `_write` retires about 1,600 instructions against
+      Node's 370, mostly state bookkeeping in own properties of the stream and its two
+      state objects. Node keeps those flags in a bit field behind prototype getters,
+      and the other runtime files that read the fields by name, node_http.c among
+      them, would have to follow such a move. Native `emit` calls on streams miss
+      their inline cache in the VM's `rows_full` path (about 7% of PassThrough
+      samples), likely because stream receivers aren't compact.
 
 - [ ] Reduce EventEmitter listener costs. Isolate the creation of a once wrapper
       and its own `listener` property from removal and dispatch. One persistent
