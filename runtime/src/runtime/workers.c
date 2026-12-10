@@ -108,6 +108,10 @@ static_assert(sizeof(Message) <= MAL_SERIALIZE_USER_DATA_BYTES, "a port message 
 typedef struct Endpoint {
     Channel *channel;
     PostingPolicy posting_policy;
+    // Producers to an unbounded endpoint push here without the channel lock, newest
+    // first; endpoint_collect_locked moves the stack behind `head` in post order.
+    _Atomic(Message *) incoming;
+    // The shared queue, under the channel lock.
     Message *head;
     Message *tail;
     u32 count;
@@ -128,7 +132,8 @@ typedef struct Endpoint {
 struct Channel {
     _Atomic(u32) refcount;
     pthread_mutex_t mutex;
-    bool closed;
+    // Set under the mutex; lock-free publishes read it to drop posts to a closed channel.
+    _Atomic(bool) closed;
     Endpoint side[2];
 };
 
@@ -231,7 +236,34 @@ static void message_free(Message *message) {
     process_release_message();
 }
 
+// Caller holds the channel lock, or the last channel reference. Every reader of the
+// shared queue calls this first, so it holds every message published before the lock
+// was taken, oldest first.
+static void endpoint_collect_locked(Endpoint *endpoint) {
+    if (atomic_load_explicit(&endpoint->incoming, memory_order_relaxed) == nullptr) return;
+    Message *stack = atomic_exchange_explicit(&endpoint->incoming, nullptr, memory_order_acquire);
+    Message *head = nullptr;
+    Message *tail = stack;
+    u32 count = 0;
+    u64 bytes = 0;
+    while (stack != nullptr) {
+        Message *next = stack->next;
+        stack->next = head;
+        head = stack;
+        stack = next;
+        count++;
+        bytes += head->bytes;
+    }
+    if (head == nullptr) return;
+    if (endpoint->tail != nullptr) endpoint->tail->next = head;
+    else endpoint->head = head;
+    endpoint->tail = tail;
+    endpoint->count += count;
+    endpoint->bytes += bytes;
+}
+
 static void endpoint_drop_queue(Endpoint *endpoint) {
+    endpoint_collect_locked(endpoint);
     Message *message = endpoint->head;
     endpoint->head = endpoint->tail = nullptr;
     endpoint->count = 0;
@@ -262,8 +294,10 @@ static Channel *channel_new(u32 max_count, u64 max_bytes, u64 max_message_bytes,
     // descriptors own them.
     atomic_init(&channel->refcount, 2);
     pthread_mutex_init(&channel->mutex, nullptr);
+    atomic_init(&channel->closed, false);
     for (int i = 0; i < 2; i++) {
         Endpoint *endpoint = &channel->side[i];
+        atomic_init(&endpoint->incoming, nullptr);
         endpoint->channel = channel;
         endpoint->posting_policy = posting_policy;
         endpoint->max_count = max_count;
@@ -318,6 +352,7 @@ static void endpoint_bind(Endpoint *endpoint, Owner *owner) {
     }
     if (owner != nullptr) owner_retain(owner);
     endpoint->owner = owner;
+    endpoint_collect_locked(endpoint);
     if (owner != nullptr && (endpoint->count > 0 || endpoint->close_pending)) {
         endpoint_notify_locked(endpoint);
     }
@@ -405,16 +440,43 @@ static void endpoint_cancel_admitted(Endpoint *receiver, u64 bytes) {
     process_release_message();
 }
 
+// An unbounded endpoint takes posts without the channel lock: a stream of posts
+// contends with the receiver only when it announces the first message since the
+// receiver last collected. Announcing takes the lock, because `owner` changes under it.
+// A later push skips it: the stack it joins is on the owner's ready chain, or the
+// drain that took it off collects under the lock, or a port that left it uncollected
+// (not started, transferred) collects and announces when it binds. A post racing a
+// close may land after the receiver's last collection; channel teardown frees it.
+static void endpoint_publish_unbounded(Endpoint *receiver, Message *message) {
+    Channel *channel = receiver->channel;
+    message->charged = false;
+    if (atomic_load_explicit(&channel->closed, memory_order_acquire)) {
+        message_free(message);
+        return;
+    }
+    Message *top = atomic_load_explicit(&receiver->incoming, memory_order_relaxed);
+    do {
+        message->next = top;
+    } while (!atomic_compare_exchange_weak_explicit(
+        &receiver->incoming, &top, message, memory_order_release, memory_order_relaxed));
+    if (top != nullptr) return;
+    pthread_mutex_lock(&channel->mutex);
+    endpoint_notify_locked(receiver);
+    pthread_mutex_unlock(&channel->mutex);
+}
+
 // Publish an admitted, committed message, which takes over the admission's
 // reservations. A channel closed since admission drops it; its transfers are already
 // committed, so the payload is lost with the channel.
 static void endpoint_publish(Endpoint *receiver, Message *message) {
+    if (!endpoint_bounded(receiver)) {
+        endpoint_publish_unbounded(receiver, message);
+        return;
+    }
     Channel *channel = receiver->channel;
-    bool bounded = endpoint_bounded(receiver);
-    message->charged = bounded;
+    message->charged = true;
     pthread_mutex_lock(&channel->mutex);
-    if (bounded) receiver->reserved_count--;
-    else receiver->bytes += message->bytes;
+    receiver->reserved_count--;
     if (channel->closed) {
         receiver->bytes -= message->bytes;
         pthread_mutex_unlock(&channel->mutex);
@@ -438,6 +500,7 @@ static bool endpoint_discard(Endpoint *receiver, const Endpoint *sender, u64 tic
     Channel *channel = receiver->channel;
     Message *found = nullptr;
     pthread_mutex_lock(&channel->mutex);
+    endpoint_collect_locked(receiver);
     Message *previous = nullptr;
     for (Message *message = receiver->head; message != nullptr; previous = message, message = message->next) {
         if (message->ticket != ticket || message->sender != sender) continue;
@@ -457,6 +520,7 @@ static bool endpoint_discard(Endpoint *receiver, const Endpoint *sender, u64 tic
 
 // The popped message keeps its process charge until the receiver frees it.
 static Message *endpoint_pop_locked(Endpoint *endpoint) {
+    endpoint_collect_locked(endpoint);
     Message *message = endpoint->head;
     if (message != nullptr) {
         endpoint->head = message->next;
@@ -520,6 +584,7 @@ static AdmitResult endpoint_forward(Endpoint *source, Endpoint *receiver, const 
         if (result == ADMIT_OK) {
             message->sender = sender;
             message->next = nullptr;
+            endpoint_collect_locked(receiver);
             if (receiver->tail != nullptr) receiver->tail->next = message;
             else receiver->head = message;
             receiver->tail = message;
@@ -1084,6 +1149,7 @@ static bool port_pinned(const PortRecord *port) {
     if (port->referenced || port->closing || port->stream_pipe || port->inbox_head != nullptr) return true;
     Channel *channel = port->endpoint->channel;
     pthread_mutex_lock(&channel->mutex);
+    endpoint_collect_locked(port->endpoint);
     bool pending = port->endpoint->count > 0 || port->endpoint->close_pending;
     pthread_mutex_unlock(&channel->mutex);
     return pending;
@@ -1184,6 +1250,7 @@ static void port_return_inbox(PortRecord *port) {
     Endpoint *endpoint = port->endpoint;
     Channel *channel = endpoint->channel;
     pthread_mutex_lock(&channel->mutex);
+    endpoint_collect_locked(endpoint);
     port->inbox_tail->next = endpoint->head;
     if (endpoint->head == nullptr) endpoint->tail = port->inbox_tail;
     endpoint->head = head;
@@ -3450,6 +3517,7 @@ static bool worker_has_pending_messages(WorkerRecord *worker) {
     if (port->inbox_head != nullptr) return true;
     Channel *channel = port->endpoint->channel;
     pthread_mutex_lock(&channel->mutex);
+    endpoint_collect_locked(port->endpoint);
     bool pending = port->endpoint->count != 0;
     pthread_mutex_unlock(&channel->mutex);
     return pending;
@@ -3524,6 +3592,7 @@ static bool port_take_queue(Isolate *iso, PortRecord *port) {
     Endpoint *endpoint = port->endpoint;
     Channel *channel = endpoint->channel;
     pthread_mutex_lock(&channel->mutex);
+    endpoint_collect_locked(endpoint);
     Message *head = endpoint->head;
     Message *tail = endpoint->tail;
     u32 count = endpoint->count;
