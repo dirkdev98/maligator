@@ -40,7 +40,19 @@ typedef struct MalReadableStreamQueueEntry {
 
 typedef struct MalReadableStreamReadRequest {
     struct MalReadableStreamReadRequest *next;
+    /**
+     * The promise read() returned. A request with `steps` has none of its own: this
+     * is undefined or the promise its steps' results resolve.
+     */
     MalValue promise;
+    /**
+     * A native read request's chunk, close and error handlers, as the spec's pipe
+     * reads. Settling queues the handler as the job read()'s promise reaction would
+     * have been, in `context`, the async context the read was requested in, without
+     * a promise or a {value, done} result. Undefined for read().
+     */
+    MalValue steps;
+    MalValue context;
     MalValue view;
     usize bytes_filled;
     usize buffer_byte_length;
@@ -51,6 +63,7 @@ typedef struct MalReadableStreamReadRequest {
 typedef struct MalWritableStreamWriteRequest {
     struct MalWritableStreamWriteRequest *next;
     MalValue chunk;
+    /** Undefined for a pipe's write until the pipe waits on it. */
     MalValue promise;
     f64 size;
     bool close;
@@ -109,9 +122,8 @@ typedef struct MalReadableStreamObject {
         struct {
             MalValue reader;
             MalValue ongoing_promise;
-            /** Read promise reactions, created on the first next() and reused for every later one. */
-            MalValue read_fulfilled;
-            MalValue read_rejected;
+            /** Native read request steps, created on the first next() and reused for every later one. */
+            MalValue read_steps;
             bool prevent_cancel;
             bool finished;
         } iterator;
@@ -138,11 +150,19 @@ typedef struct MalReadableStreamObject {
             MalWritableStreamWriteRequest *queue_tail;
             /** One completed request kept for the next write; see rs_entry_new. */
             MalWritableStreamWriteRequest *spare_request;
+            /**
+             * A pipe's latest write while it is queued. Once it settles, the outcome
+             * stays in `pipe_write_rejected` and `pipe_write_error` until the next
+             * pipe write, for a shutdown that waits on it later.
+             */
+            MalWritableStreamWriteRequest *pipe_write;
+            MalValue pipe_write_error;
             f64 queue_total_size;
             f64 high_water_mark;
             bool started;
             bool writing;
             bool close_requested;
+            bool pipe_write_rejected;
         } writable_controller;
         struct {
             MalValue stream;
@@ -246,6 +266,16 @@ MalValue mal_writable_stream_default_writer_closed(MalValue value);
 bool mal_writable_stream_default_writer_is_writable(MalValue value);
 MalValue mal_writable_stream_default_writer_write(
     MalVm *vm, MalValue value, MalValue chunk);
+/**
+ * WritableStreamDefaultWriterWrite for a pipe, which keeps no promise per write: the
+ * stream tracks the latest such write instead, and nothing rejects unhandled.
+ */
+void mal_writable_stream_default_writer_pipe_write(MalVm *vm, MalValue value, MalValue chunk);
+/**
+ * A promise for the latest pipe write through the writer's stream, settled as the write
+ * settles or already did. Call it only after such a write.
+ */
+MalValue mal_writable_stream_default_writer_pipe_write_promise(MalVm *vm, MalValue value);
 MalValue mal_writable_stream_default_writer_close(MalVm *vm, MalValue value);
 MalValue mal_writable_stream_default_writer_abort(
     MalVm *vm, MalValue value, MalValue reason);

@@ -114,31 +114,6 @@ static MalValue rs_rejected_type_error(MalVm *vm, const byte *message) {
     return rs_rejected_promise(vm, error);
 }
 
-/*
- * Splits a {value, done} read result. Results this file creates reach only its own
- * reactions, so they still have the iterator-result shape and skip the lookups.
- */
-static bool rs_read_result_split(MalVm *vm, MalValue result, MalValue *value_out, bool *done_out) {
-    const MalShape *shape = vm->iterator_result_shape;
-    if (mal_value_is_object(result) && shape != nullptr &&
-        mal_value_to_object(result)->shape == shape) {
-        MalObject *object = mal_value_to_object(result);
-        *value_out = mal_object_field_load_shaped(object, shape->props[0].slot);
-        *done_out = mal_value_is_truthy(mal_object_field_load_shaped(object, shape->props[1].slot));
-        return true;
-    }
-    MalValue done;
-    if (!mal_vm_get_property(vm, result, mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_DONE), &done)) {
-        return false;
-    }
-    *done_out = mal_value_is_truthy(done);
-    if (*done_out) {
-        *value_out = mal_value_new_undefined();
-        return true;
-    }
-    return mal_vm_get_property(vm, result, mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_VALUE), value_out);
-}
-
 static bool rs_byob_view_is_valid(MalVm *vm, MalValue view,
     MalTypedArrayObject **array_out, MalBufferSourceSpan *span_out) {
     if (!mal_value_is_typed_array_object(view) &&
@@ -369,12 +344,94 @@ static void rs_request_remove(
         reader->as.reader.requests_tail = nullptr;
     }
     mal_gc_write_barrier(request->promise);
+    mal_gc_write_barrier(request->steps);
+    mal_gc_write_barrier(request->context);
     mal_gc_write_barrier(request->view);
     if (reader->as.reader.spare_request == nullptr) {
         reader->as.reader.spare_request = request;
     } else {
         free(request);
     }
+}
+
+/* A native read request's steps, which hold one handler per outcome. */
+enum {
+    RS_READ_CHUNK,
+    RS_READ_CLOSE,
+    RS_READ_ERROR,
+    RS_READ_STEP_COUNT,
+};
+
+static MalValue rs_read_steps_holder(MalVm *vm, MalValue self, const MalValue *args,
+    i32 argc, MalValue nt, MalValue callee) {
+    (void) vm;
+    (void) self;
+    (void) args;
+    (void) argc;
+    (void) nt;
+    (void) callee;
+    return mal_value_new_undefined();
+}
+
+/*
+ * Steps for native read requests on behalf of `owner`, whose handlers each receive it
+ * in slot 0: the chunk handler gets the chunk, the error handler the error, and the
+ * close handler nothing.
+ */
+static MalValue rs_read_steps_new(MalVm *vm, MalValue owner,
+    MalNativeFunctionCallback chunk, MalNativeFunctionCallback close,
+    MalNativeFunctionCallback error) {
+    MalNativeFunctionCallback callbacks[RS_READ_STEP_COUNT] = {chunk, close, error};
+    MalValue roots[RS_READ_STEP_COUNT + 1] = {owner};
+    for (i32 index = 1; index <= RS_READ_STEP_COUNT; index++) roots[index] = mal_value_new_undefined();
+    MalRootSpan span;
+    mal_gc_root(&span, roots, RS_READ_STEP_COUNT + 1);
+    MalObject *fn_proto = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]);
+    for (i32 step = 0; step < RS_READ_STEP_COUNT; step++) {
+        roots[step + 1] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots(
+            &vm->heap, fn_proto, mal_intrinsic_hot_ascii(vm, MAL_HOT_KEY_EMPTY), callbacks[step], &roots[0], 1));
+    }
+    MalValue steps = mal_value_from_native_function_object(mal_native_function_object_new_with_slots(
+        &vm->heap, fn_proto, mal_intrinsic_hot_ascii(vm, MAL_HOT_KEY_EMPTY), rs_read_steps_holder,
+        &roots[1], RS_READ_STEP_COUNT));
+    mal_gc_unroot(&span);
+    return steps;
+}
+
+/*
+ * Queues one of a native read request's steps where read()'s promise reaction would
+ * run, with `promise` as the capability its result resolves, if defined.
+ */
+static void rs_read_steps_run(MalVm *vm, MalValue steps, MalValue promise, i32 step, MalValue argument) {
+    MalValue handler = mal_native_function_object_get_slot(mal_value_to_native_function_object(steps), step);
+    mal_vm_enqueue_reaction_job(vm, handler, step == RS_READ_ERROR, promise,
+        mal_value_is_undefined(promise) ? promise : vm->intrinsics[MAL_INTRINSIC_PROMISE_CONSTRUCTOR],
+        step == RS_READ_CLOSE ? mal_value_new_undefined() : argument);
+}
+
+/*
+ * Removes the reader's first request and runs its chunk, close or error steps. read()'s
+ * steps settle its promise, with a {value, done} result for a chunk or a close.
+ */
+static void rs_request_settle(MalVm *vm, MalReadableStreamObject *reader, i32 step, MalValue value) {
+    MalReadableStreamReadRequest *request = reader->as.reader.requests_head;
+    MalValue roots[4] = {request->promise, request->steps, request->context, value};
+    MalRootSpan span;
+    mal_gc_root(&span, roots, 4);
+    rs_request_remove(reader, request);
+    if (!mal_value_is_undefined(roots[1])) {
+        MalAsyncContextScope scope;
+        mal_async_context_scope_enter(vm, &scope,
+            mal_value_is_undefined(roots[2]) ? nullptr : (MalAsyncContext *) mal_value_to_heap(roots[2]));
+        rs_read_steps_run(vm, roots[1], roots[0], step, roots[3]);
+        mal_async_context_scope_exit(vm, &scope);
+    } else if (step == RS_READ_ERROR) {
+        mal_promise_reject(vm, mal_value_to_promise_object(roots[0]), roots[3]);
+    } else {
+        roots[3] = mal_vm_create_iter_result(vm, roots[3], step == RS_READ_CLOSE);
+        rs_resolve_promise(vm, roots[0], roots[3]);
+    }
+    mal_gc_unroot(&span);
 }
 
 static void rs_close_stream(MalVm *vm, MalReadableStreamObject *stream) {
@@ -400,21 +457,13 @@ static void rs_close_stream(MalVm *vm, MalReadableStreamObject *stream) {
     }
     while (reader->as.reader.requests_head != nullptr) {
         MalReadableStreamReadRequest *request = reader->as.reader.requests_head;
-        MalValue roots[3] = {
-            request->promise, request->view, mal_value_new_undefined(),
-        };
-        MalRootSpan span;
-        mal_gc_root(&span, roots, 3);
         MalValue value = mal_value_new_undefined();
-        if (!mal_value_is_undefined(roots[1])) {
+        if (!mal_value_is_undefined(request->view)) {
             value = rs_byob_result_view(
-                vm, mal_value_to_typed_array_object(roots[1]), 0,
+                vm, mal_value_to_typed_array_object(request->view), 0,
                 request->data_view);
         }
-        roots[2] = mal_vm_create_iter_result(vm, value, true);
-        rs_request_remove(reader, request);
-        rs_resolve_promise(vm, roots[0], roots[2]);
-        mal_gc_unroot(&span);
+        rs_request_settle(vm, reader, RS_READ_CLOSE, value);
     }
 }
 
@@ -556,13 +605,7 @@ static void rs_error_stream(
     mal_promise_mark_handled(vm, mal_value_to_promise_object(reader->as.reader.closed_promise));
     mal_promise_reject(vm, mal_value_to_promise_object(reader->as.reader.closed_promise), error);
     while (reader->as.reader.requests_head != nullptr) {
-        MalReadableStreamReadRequest *request = reader->as.reader.requests_head;
-        MalValue promise = request->promise;
-        MalRootSpan span;
-        mal_gc_root(&span, &promise, 1);
-        rs_request_remove(reader, request);
-        mal_promise_reject(vm, mal_value_to_promise_object(promise), error);
-        mal_gc_unroot(&span);
+        rs_request_settle(vm, reader, RS_READ_ERROR, error);
     }
 }
 
@@ -1515,17 +1558,7 @@ static MalValue rs_cancel_internal(
     MalReadableStreamObject *reader = rs_reader_for(stream);
     rs_invalidate_byob_request(controller);
     while (reader != nullptr && reader->as.reader.requests_head != nullptr) {
-        MalReadableStreamReadRequest *request = reader->as.reader.requests_head;
-        MalValue pending_roots[2] = {
-            request->promise, mal_value_new_undefined(),
-        };
-        MalRootSpan pending_span;
-        mal_gc_root(&pending_span, pending_roots, 2);
-        pending_roots[1] = mal_vm_create_iter_result(
-            vm, mal_value_new_undefined(), true);
-        rs_request_remove(reader, request);
-        rs_resolve_promise(vm, pending_roots[0], pending_roots[1]);
-        mal_gc_unroot(&pending_span);
+        rs_request_settle(vm, reader, RS_READ_CLOSE, mal_value_new_undefined());
     }
     rs_close_stream(vm, stream);
     if (mal_value_is_undefined(roots[3])) {
@@ -1808,12 +1841,9 @@ static MalValue rs_byob_request_respond(MalVm *vm, MalValue self,
         mal_gc_unroot(&span);
         return mal_value_new_undefined();
     }
-    MalValue roots[5] = {
-        self, read_request->view, read_request->promise,
-        mal_value_new_undefined(), mal_value_new_undefined(),
-    };
+    MalValue roots[3] = {self, read_request->view, mal_value_new_undefined()};
     MalRootSpan span;
-    mal_gc_root(&span, roots, 5);
+    mal_gc_root(&span, roots, 3);
     roots[1] = rs_transfer_typed_array_view(vm, roots[1]);
     if (vm->completion.kind == MAL_COMPLETION_THROW) {
         mal_gc_unroot(&span);
@@ -1839,22 +1869,13 @@ static MalValue rs_byob_request_respond(MalVm *vm, MalValue self,
     u32 committed = total_filled - (total_filled % element_size);
     rs_invalidate_byob_request(controller);
     if (stream->as.stream.state == MAL_READABLE_STREAM_CLOSED) {
-        roots[3] = mal_vm_create_iter_result(vm,
-            rs_byob_result_view(vm, destination, committed,
-                read_request->data_view), true);
-        rs_request_remove(reader, read_request);
-        rs_resolve_promise(vm, roots[2], roots[3]);
+        rs_request_settle(vm, reader, RS_READ_CLOSE,
+            rs_byob_result_view(vm, destination, committed, read_request->data_view));
         while (reader->as.reader.requests_head != nullptr) {
             MalReadableStreamReadRequest *next = reader->as.reader.requests_head;
-            roots[1] = next->view;
-            roots[2] = next->promise;
-            MalTypedArrayObject *next_destination =
-                mal_value_to_typed_array_object(roots[1]);
-            roots[3] = mal_vm_create_iter_result(vm,
-                rs_byob_result_view(vm, next_destination, 0,
-                    next->data_view), true);
-            rs_request_remove(reader, next);
-            rs_resolve_promise(vm, roots[2], roots[3]);
+            rs_request_settle(vm, reader, RS_READ_CLOSE,
+                rs_byob_result_view(vm, mal_value_to_typed_array_object(next->view), 0,
+                    next->data_view));
         }
         mal_gc_unroot(&span);
         return mal_value_new_undefined();
@@ -1866,21 +1887,18 @@ static MalValue rs_byob_request_respond(MalVm *vm, MalValue self,
     }
     u32 remainder = total_filled - committed;
     if (remainder > 0) {
-        roots[4] = mal_value_from_typed_array_object(mal_typed_array_object_new(
+        roots[2] = mal_value_from_typed_array_object(mal_typed_array_object_new(
             &vm->heap,
             mal_value_to_object(vm->intrinsics[
                 MAL_INTRINSIC_TYPED_ARRAY_UINT8_PROTOTYPE]),
             destination->buffer, MAL_TA_UINT8,
             destination->byte_offset + committed, remainder, false));
     }
-    roots[3] = mal_vm_create_iter_result(vm,
-        rs_byob_result_view(vm, destination, committed,
-            read_request->data_view), false);
-    rs_request_remove(reader, read_request);
-    rs_resolve_promise(vm, roots[2], roots[3]);
+    rs_request_settle(vm, reader, RS_READ_CHUNK,
+        rs_byob_result_view(vm, destination, committed, read_request->data_view));
     if (remainder > 0) {
         (void) rs_controller_enqueue_kind(vm,
-            mal_value_from_readable_stream_object(controller), &roots[4], 1,
+            mal_value_from_readable_stream_object(controller), &roots[2], 1,
             MAL_READABLE_BYTE_STREAM_CONTROLLER,
             (const byte *) "ReadableByteStreamController.enqueue called on incompatible receiver",
             true);
@@ -2166,7 +2184,7 @@ static MalValue rs_controller_enqueue_kind(MalVm *vm, MalValue self,
             controller->as.controller.orphaned_bytes_filled > 0) {
             MalValue roots[4] = {
                 controller->as.controller.orphaned_pull_into_view,
-                pending->promise, mal_value_new_undefined(),
+                mal_value_new_undefined(), mal_value_new_undefined(),
                 mal_value_new_undefined(),
             };
             MalRootSpan span;
@@ -2210,9 +2228,7 @@ static MalValue rs_controller_enqueue_kind(MalVm *vm, MalValue self,
                     mal_value_to_object(vm->intrinsics[
                         MAL_INTRINSIC_TYPED_ARRAY_UINT8_PROTOTYPE]),
                     prefix_buffer, MAL_TA_UINT8, 0, prefix_length, false));
-            roots[3] = mal_vm_create_iter_result(vm, roots[2], false);
-            rs_request_remove(reader, pending);
-            rs_resolve_promise(vm, roots[1], roots[3]);
+            rs_request_settle(vm, reader, RS_READ_CHUNK, roots[2]);
             mal_gc_unroot(&span);
         }
         mal_gc_write_barrier(
@@ -2229,16 +2245,10 @@ static MalValue rs_controller_enqueue_kind(MalVm *vm, MalValue self,
         reader->as.reader.requests_head != nullptr &&
         mal_value_is_typed_array_object(
             reader->as.reader.requests_head->view)) {
-        MalReadableStreamReadRequest *pending = reader->as.reader.requests_head;
-        MalValue roots[3] = {
-            chunk, pending->promise, mal_value_new_undefined(),
-        };
         MalRootSpan span;
-        mal_gc_root(&span, roots, 3);
-        roots[2] = mal_vm_create_iter_result(vm, roots[0], false);
+        mal_gc_root(&span, &chunk, 1);
         rs_invalidate_byob_request(controller);
-        rs_request_remove(reader, pending);
-        rs_resolve_promise(vm, roots[1], roots[2]);
+        rs_request_settle(vm, reader, RS_READ_CHUNK, chunk);
         mal_gc_unroot(&span);
         rs_call_pull_if_needed(vm, controller);
         return mal_value_new_undefined();
@@ -2251,7 +2261,7 @@ static MalValue rs_controller_enqueue_kind(MalVm *vm, MalValue self,
     if (reader != nullptr && reader->as.reader.requests_head != nullptr) {
         MalReadableStreamReadRequest *request = reader->as.reader.requests_head;
         MalValue roots[5] = {
-            chunk, request->promise, request->view,
+            chunk, mal_value_new_undefined(), request->view,
             mal_value_new_undefined(), mal_value_new_undefined(),
         };
         MalRootSpan span;
@@ -2316,15 +2326,13 @@ static MalValue rs_controller_enqueue_kind(MalVm *vm, MalValue self,
                 rs_queue_append(controller, roots[0], copied,
                     (f64) (source_span.length - copied));
             }
-            roots[3] = mal_vm_create_iter_result(vm,
-                rs_byob_result_view(vm, destination, (u32) committed,
-                    request->data_view), false);
+            roots[3] = rs_byob_result_view(vm, destination, (u32) committed,
+                request->data_view);
         } else {
-            roots[3] = mal_vm_create_iter_result(vm, roots[0], false);
+            roots[3] = roots[0];
         }
         rs_invalidate_byob_request(controller);
-        rs_request_remove(reader, request);
-        rs_resolve_promise(vm, roots[1], roots[3]);
+        rs_request_settle(vm, reader, RS_READ_CHUNK, roots[3]);
         mal_gc_unroot(&span);
     } else {
         f64 chunk_size;
@@ -2528,18 +2536,28 @@ static MalValue rs_reader_get_closed(MalVm *vm, MalValue self, const MalValue *a
     return reader == nullptr ? mal_value_new_undefined() : reader->as.reader.closed_promise;
 }
 
-static MalValue rs_reader_read(MalVm *vm, MalValue self, const MalValue *args,
-    i32 argc, MalValue nt, MalValue callee) {
-    (void) nt;
-    (void) callee;
+/*
+ * ReadableStreamDefaultReaderRead or ReadableStreamBYOBReaderRead, returning read()'s
+ * promise. Given `steps` (see rs_read_steps_new), a default reader instead makes a
+ * native read request, which returns undefined and resolves `promise` with the
+ * steps' result if it is defined. The caller keeps `steps` and `promise` rooted.
+ */
+static MalValue rs_reader_read_request(MalVm *vm, MalValue self, const MalValue *args,
+    i32 argc, MalValue steps, MalValue promise) {
     MalReadableStreamObject *reader = rs_require_reader(vm, self,
         (const byte *) "ReadableStream reader read called on incompatible receiver");
     if (reader == nullptr) {
         return mal_value_new_undefined();
     }
+    bool native = !mal_value_is_undefined(steps);
     if (mal_value_is_undefined(reader->as.reader.stream)) {
-        return rs_rejected_type_error(vm,
-            (const byte *) "Cannot read from a released ReadableStream reader");
+        if (!native) {
+            return rs_rejected_type_error(vm,
+                (const byte *) "Cannot read from a released ReadableStream reader");
+        }
+        rs_read_steps_run(vm, steps, promise, RS_READ_ERROR, rs_take_type_error(vm,
+            (const byte *) "Cannot read from a released ReadableStream reader"));
+        return mal_value_new_undefined();
     }
     bool byob = reader->kind == MAL_READABLE_STREAM_BYOB_READER;
     MalValue view = mal_value_new_undefined();
@@ -2611,6 +2629,10 @@ static MalValue rs_reader_read(MalVm *vm, MalValue self, const MalValue *args,
         mal_value_to_readable_stream_object(reader->as.reader.stream);
     stream->as.stream.disturbed = true;
     if (stream->as.stream.state == MAL_READABLE_STREAM_CLOSED) {
+        if (native) {
+            rs_read_steps_run(vm, steps, promise, RS_READ_CLOSE, mal_value_new_undefined());
+            return mal_value_new_undefined();
+        }
         MalValue value = byob
             ? rs_byob_result_view(vm, destination, 0, data_view)
             : mal_value_new_undefined();
@@ -2618,6 +2640,10 @@ static MalValue rs_reader_read(MalVm *vm, MalValue self, const MalValue *args,
         return rs_resolved_promise(vm, result);
     }
     if (stream->as.stream.state == MAL_READABLE_STREAM_ERRORED) {
+        if (native) {
+            rs_read_steps_run(vm, steps, promise, RS_READ_ERROR, stream->as.stream.stored_error);
+            return mal_value_new_undefined();
+        }
         return rs_rejected_promise(vm, stream->as.stream.stored_error);
     }
     MalReadableStreamObject *controller = rs_controller_for(stream);
@@ -2738,14 +2764,19 @@ static MalValue rs_reader_read(MalVm *vm, MalValue self, const MalValue *args,
             }
             rs_entry_release(controller, entry);
         }
-        roots[2] = mal_vm_create_iter_result(vm, roots[2], false);
-        roots[3] = rs_resolved_promise(vm, roots[2]);
+        if (!native) {
+            roots[2] = mal_vm_create_iter_result(vm, roots[2], false);
+            roots[3] = rs_resolved_promise(vm, roots[2]);
+        }
         if (controller->as.controller.close_requested &&
             controller->as.controller.queue_head == nullptr) {
             rs_close_stream(vm, stream);
         } else {
             rs_call_pull_if_needed(vm, controller);
         }
+        // The chunk steps run after the pull the dequeue started, as in the spec's
+        // pull steps, which is also when a reaction to read()'s promise would queue.
+        if (native) rs_read_steps_run(vm, steps, promise, RS_READ_CHUNK, roots[2]);
         mal_gc_unroot(&span);
         return roots[3];
     }
@@ -2755,14 +2786,19 @@ static MalValue rs_reader_read(MalVm *vm, MalValue self, const MalValue *args,
         view = rs_auto_allocate_view(
             vm, controller->as.controller.auto_allocate_chunk_size);
         if (vm->completion.kind == MAL_COMPLETION_THROW) {
+            if (native) {
+                MalValue error = vm->completion.value;
+                vm->completion = rs_normal();
+                rs_read_steps_run(vm, steps, promise, RS_READ_ERROR, error);
+            }
             return mal_value_new_undefined();
         }
         buffer_byte_length = controller->as.controller.auto_allocate_chunk_size;
     }
-    MalValue request_roots[2] = {view, mal_value_new_undefined()};
+    MalValue request_roots[2] = {view, promise};
     MalRootSpan request_span;
     mal_gc_root(&request_span, request_roots, 2);
-    request_roots[1] = mal_value_from_promise_object(rs_new_promise(vm));
+    if (!native) request_roots[1] = mal_value_from_promise_object(rs_new_promise(vm));
     MalReadableStreamReadRequest *request = reader->as.reader.spare_request;
     if (request == nullptr) {
         request = malloc(sizeof *request);
@@ -2771,6 +2807,10 @@ static MalValue rs_reader_read(MalVm *vm, MalValue self, const MalValue *args,
     }
     request->next = nullptr;
     request->promise = request_roots[1];
+    request->steps = steps;
+    request->context = native
+        ? mal_async_internal_value((MalHeapHeader *) mal_async_context_capture(vm))
+        : mal_value_new_undefined();
     request->view = request_roots[0];
     request->bytes_filled = initial_bytes_filled;
     request->buffer_byte_length = buffer_byte_length;
@@ -2784,10 +2824,22 @@ static MalValue rs_reader_read(MalVm *vm, MalValue self, const MalValue *args,
     reader->as.reader.requests_tail = request;
     mal_gc_card(&reader->object.header, request_roots[1]);
     mal_gc_card(&reader->object.header, request_roots[0]);
+    if (native) {
+        mal_gc_card(&reader->object.header, request->steps);
+        mal_gc_card(&reader->object.header, request->context);
+    }
     rs_call_pull_if_needed(vm, controller);
-    MalValue promise = request_roots[1];
+    MalValue result = native ? mal_value_new_undefined() : request_roots[1];
     mal_gc_unroot(&request_span);
-    return promise;
+    return result;
+}
+
+static MalValue rs_reader_read(MalVm *vm, MalValue self, const MalValue *args,
+    i32 argc, MalValue nt, MalValue callee) {
+    (void) nt;
+    (void) callee;
+    return rs_reader_read_request(vm, self, args, argc,
+        mal_value_new_undefined(), mal_value_new_undefined());
 }
 
 MalValue mal_readable_stream_acquire_default_reader(MalVm *vm, MalValue value) {
@@ -2884,10 +2936,7 @@ static MalValue rs_reader_release_lock(MalVm *vm, MalValue self,
                 request->buffer_byte_length;
             mal_gc_card(&controller->object.header, request->view);
         }
-        roots[2] = request->promise;
-        rs_request_remove(reader, request);
-        mal_promise_reject(
-            vm, mal_value_to_promise_object(roots[2]), roots[1]);
+        rs_request_settle(vm, reader, RS_READ_ERROR, roots[1]);
     }
     MalPromiseObject *closed;
     if (stream->as.stream.state == MAL_READABLE_STREAM_READABLE) {
@@ -2931,14 +2980,15 @@ enum {
     RS_PIPE_SETTLED,
     RS_PIPE_READING,
     RS_PIPE_SOURCE_CLOSED,
-    RS_PIPE_PENDING_WRITE,
+    /** Whether the pipe has written; the destination tracks its latest write. */
+    RS_PIPE_WROTE,
     RS_PIPE_SIGNAL,
     RS_PIPE_ABORT_PENDING_ACTIONS,
     RS_PIPE_ABORT_DESTINATION_ERROR,
     RS_PIPE_ABORT_DESTINATION_ERROR_SET,
     RS_PIPE_ABORT_SOURCE_ERROR,
     RS_PIPE_ABORT_SOURCE_ERROR_SET,
-    RS_PIPE_ON_READ,
+    RS_PIPE_READ_STEPS,
     RS_PIPE_ON_READY,
     RS_PIPE_ON_SOURCE_REJECTED,
     RS_PIPE_ON_DESTINATION_REJECTED,
@@ -3011,8 +3061,6 @@ static void rs_pipe_settle(
     mal_gc_unroot(&span);
 }
 
-static MalValue rs_pipe_read_fulfilled(MalVm *vm, MalValue self,
-    const MalValue *args, i32 argc, MalValue nt, MalValue callee);
 static MalValue rs_pipe_ready_fulfilled(MalVm *vm, MalValue self,
     const MalValue *args, i32 argc, MalValue nt, MalValue callee);
 static MalValue rs_pipe_source_rejected(MalVm *vm, MalValue self,
@@ -3027,8 +3075,7 @@ static MalValue rs_pipe_destination_rejected(MalVm *vm, MalValue self,
  */
 static MalValue rs_pipe_handler(MalVm *vm, MalValue state_value,
     MalNativeFunctionCallback callback) {
-    i32 slot = callback == rs_pipe_read_fulfilled ? RS_PIPE_ON_READ
-        : callback == rs_pipe_ready_fulfilled ? RS_PIPE_ON_READY
+    i32 slot = callback == rs_pipe_ready_fulfilled ? RS_PIPE_ON_READY
         : callback == rs_pipe_source_rejected ? RS_PIPE_ON_SOURCE_REJECTED
         : callback == rs_pipe_destination_rejected ? RS_PIPE_ON_DESTINATION_REJECTED
         : -1;
@@ -3060,6 +3107,23 @@ static void rs_pipe_attach(MalVm *vm, MalValue promise,
     mal_promise_perform_then(vm, roots[0], roots[2], roots[3],
         mal_value_new_undefined(), mal_value_new_undefined());
     mal_gc_unroot(&span);
+}
+
+/*
+ * Reacts to the pipe's latest write settling, as a reaction to that write's promise
+ * would. False when the pipe has not written.
+ */
+static bool rs_pipe_after_write(MalVm *vm, MalNativeFunctionObject *state,
+    MalNativeFunctionCallback fulfilled_callback, MalNativeFunctionCallback rejected_callback) {
+    if (!rs_pipe_state_bool(state, RS_PIPE_WROTE)) return false;
+    MalValue state_value = mal_value_from_native_function_object(state);
+    MalRootSpan span;
+    mal_gc_root(&span, &state_value, 1);
+    MalValue promise = mal_writable_stream_default_writer_pipe_write_promise(vm,
+        mal_native_function_object_get_slot(state, RS_PIPE_WRITER));
+    rs_pipe_attach(vm, promise, fulfilled_callback, rejected_callback, state_value);
+    mal_gc_unroot(&span);
+    return true;
 }
 
 static MalValue rs_pipe_action_fulfilled(MalVm *vm, MalValue self,
@@ -3200,14 +3264,8 @@ static void rs_pipe_abort_begin(
     mal_native_function_object_set_slot(
         state, RS_PIPE_SHUTTING_DOWN, mal_value_new_boolean(true));
     mal_native_function_object_set_slot(state, RS_PIPE_REASON, reason);
-    MalValue pending_write = mal_native_function_object_get_slot(
-        state, RS_PIPE_PENDING_WRITE);
-    if (mal_value_is_undefined(pending_write)) {
+    if (!rs_pipe_after_write(vm, state, rs_pipe_abort_write_settled, rs_pipe_abort_write_settled)) {
         rs_pipe_abort_run_actions(vm, state);
-    } else {
-        rs_pipe_attach(vm, pending_write, rs_pipe_abort_write_settled,
-            rs_pipe_abort_write_settled,
-            mal_value_from_native_function_object(state));
     }
 }
 
@@ -3240,14 +3298,11 @@ static void rs_pipe_shutdown_source_error(
     mal_native_function_object_set_slot(
         state, RS_PIPE_SHUTTING_DOWN, mal_value_new_boolean(true));
     mal_native_function_object_set_slot(state, RS_PIPE_REASON, reason);
-    MalValue pending_write = mal_native_function_object_get_slot(state, RS_PIPE_PENDING_WRITE);
     MalValue writer = mal_native_function_object_get_slot(state, RS_PIPE_WRITER);
     // Writes are FIFO, and shutting down prevents the pipe from enqueueing more.
-    if (!mal_value_is_undefined(pending_write) &&
-        mal_writable_stream_default_writer_is_writable(writer)) {
-        rs_pipe_attach(vm, pending_write, rs_pipe_source_error_write_settled,
-            rs_pipe_source_error_write_settled, mal_value_from_native_function_object(state));
-    } else {
+    if (!mal_writable_stream_default_writer_is_writable(writer) ||
+        !rs_pipe_after_write(vm, state, rs_pipe_source_error_write_settled,
+            rs_pipe_source_error_write_settled)) {
         rs_pipe_source_error_run_action(vm, state);
     }
 }
@@ -3306,14 +3361,8 @@ static void rs_pipe_shutdown_source_closed(
     mal_native_function_object_set_slot(
         state, RS_PIPE_SHUTTING_DOWN, mal_value_new_boolean(true));
     if (rs_pipe_has_flag(state, RS_PIPE_PREVENT_CLOSE)) {
-        MalValue pending_write = mal_native_function_object_get_slot(
-            state, RS_PIPE_PENDING_WRITE);
-        if (mal_value_is_undefined(pending_write)) {
+        if (!rs_pipe_after_write(vm, state, rs_pipe_close_fulfilled, rs_pipe_close_rejected)) {
             rs_pipe_settle(vm, state, false, mal_value_new_undefined());
-        } else {
-            rs_pipe_attach(vm, pending_write, rs_pipe_close_fulfilled,
-                rs_pipe_close_rejected,
-                mal_value_from_native_function_object(state));
         }
         return;
     }
@@ -3339,48 +3388,41 @@ static MalValue rs_pipe_source_closed(MalVm *vm, MalValue self,
     return mal_value_new_undefined();
 }
 
-static MalValue rs_pipe_read_fulfilled(MalVm *vm, MalValue self,
-    const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
-    (void) self;
-    (void) nt;
-    MalNativeFunctionObject *state = rs_pipe_state(callee);
+static void rs_pipe_read_settled(
+    MalVm *vm, MalNativeFunctionObject *state, bool done, MalValue chunk) {
     mal_native_function_object_set_slot(
         state, RS_PIPE_READING, mal_value_new_boolean(false));
-    if (rs_pipe_state_bool(state, RS_PIPE_SHUTTING_DOWN)) {
-        return mal_value_new_undefined();
-    }
-    MalValue roots[3] = {
-        argc >= 1 ? args[0] : mal_value_new_undefined(),
-        mal_value_new_undefined(), mal_value_new_undefined(),
-    };
-    MalRootSpan span;
-    mal_gc_root(&span, roots, 3);
-    bool done;
-    if (!rs_read_result_split(vm, roots[0], &roots[1], &done)) {
-        MalValue error = vm->completion.value;
-        vm->completion = rs_normal();
-        rs_pipe_shutdown_source_error(vm, state, error);
-        mal_gc_unroot(&span);
-        return mal_value_new_undefined();
-    }
+    if (rs_pipe_state_bool(state, RS_PIPE_SHUTTING_DOWN)) return;
     if (done) {
         rs_pipe_shutdown_source_closed(vm, state);
-        mal_gc_unroot(&span);
-        return mal_value_new_undefined();
+        return;
     }
-    roots[2] = mal_writable_stream_default_writer_write(vm,
-        mal_native_function_object_get_slot(state, RS_PIPE_WRITER), roots[1]);
-    mal_native_function_object_set_slot(
-        state, RS_PIPE_PENDING_WRITE, roots[2]);
-    rs_pipe_attach(vm, roots[2], nullptr,
-        rs_pipe_destination_rejected,
-        mal_value_from_native_function_object(state));
+    mal_writable_stream_default_writer_pipe_write(vm,
+        mal_native_function_object_get_slot(state, RS_PIPE_WRITER), chunk);
+    mal_native_function_object_set_slot(state, RS_PIPE_WROTE, mal_value_new_boolean(true));
     if (rs_pipe_state_bool(state, RS_PIPE_SOURCE_CLOSED)) {
         rs_pipe_shutdown_source_closed(vm, state);
     } else {
         rs_pipe_pump(vm, state);
     }
-    mal_gc_unroot(&span);
+}
+
+static MalValue rs_pipe_read_chunk(MalVm *vm, MalValue self,
+    const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) self;
+    (void) nt;
+    rs_pipe_read_settled(vm, rs_pipe_state(callee), false,
+        argc >= 1 ? args[0] : mal_value_new_undefined());
+    return mal_value_new_undefined();
+}
+
+static MalValue rs_pipe_read_closed(MalVm *vm, MalValue self,
+    const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) self;
+    (void) args;
+    (void) argc;
+    (void) nt;
+    rs_pipe_read_settled(vm, rs_pipe_state(callee), true, mal_value_new_undefined());
     return mal_value_new_undefined();
 }
 
@@ -3405,10 +3447,14 @@ static MalValue rs_pipe_ready_fulfilled(MalVm *vm, MalValue self,
     }
     mal_native_function_object_set_slot(
         state, RS_PIPE_READING, mal_value_new_boolean(true));
-    MalValue promise = mal_readable_stream_default_reader_read(vm,
-        mal_native_function_object_get_slot(state, RS_PIPE_READER));
-    rs_pipe_attach(vm, promise, rs_pipe_read_fulfilled,
-        rs_pipe_source_rejected, mal_value_from_native_function_object(state));
+    MalValue steps = mal_native_function_object_get_slot(state, RS_PIPE_READ_STEPS);
+    if (mal_value_is_undefined(steps)) {
+        steps = rs_read_steps_new(vm, mal_value_from_native_function_object(state),
+            rs_pipe_read_chunk, rs_pipe_read_closed, rs_pipe_source_rejected);
+        mal_native_function_object_set_slot(state, RS_PIPE_READ_STEPS, steps);
+    }
+    (void) rs_reader_read_request(vm, mal_native_function_object_get_slot(state, RS_PIPE_READER),
+        nullptr, 0, steps, mal_value_new_undefined());
     return mal_value_new_undefined();
 }
 
@@ -4412,37 +4458,40 @@ static MalValue rs_iterator_set_ongoing(
     return promise;
 }
 
-static MalValue rs_iterator_read_fulfilled(MalVm *vm, MalValue self,
-    const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
-    (void) self;
-    (void) nt;
+static MalReadableStreamObject *rs_iterator_settle_read(MalValue callee) {
     MalReadableStreamObject *iterator = mal_value_to_readable_stream_object(
         mal_native_function_object_get_slot(
             mal_value_to_native_function_object(callee), 0));
     rs_iterator_set_ongoing(iterator, mal_value_new_undefined());
-    MalValue result = argc >= 1 ? args[0] : mal_value_new_undefined();
-    MalValue value;
-    bool done;
-    if (!rs_read_result_split(vm, result, &value, &done)) {
-        iterator->as.iterator.finished = true;
-        rs_iterator_release_reader(vm, iterator);
-        return mal_value_new_undefined();
-    }
-    if (done) {
-        iterator->as.iterator.finished = true;
-        rs_iterator_release_reader(vm, iterator);
-    }
-    return result;
+    return iterator;
+}
+
+static MalValue rs_iterator_read_chunk(MalVm *vm, MalValue self,
+    const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) self;
+    (void) nt;
+    rs_iterator_settle_read(callee);
+    return mal_vm_create_iter_result(
+        vm, argc >= 1 ? args[0] : mal_value_new_undefined(), false);
+}
+
+static MalValue rs_iterator_read_closed(MalVm *vm, MalValue self,
+    const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) self;
+    (void) args;
+    (void) argc;
+    (void) nt;
+    MalReadableStreamObject *iterator = rs_iterator_settle_read(callee);
+    iterator->as.iterator.finished = true;
+    rs_iterator_release_reader(vm, iterator);
+    return mal_vm_create_iter_result(vm, mal_value_new_undefined(), true);
 }
 
 static MalValue rs_iterator_read_rejected(MalVm *vm, MalValue self,
     const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
     (void) self;
     (void) nt;
-    MalReadableStreamObject *iterator = mal_value_to_readable_stream_object(
-        mal_native_function_object_get_slot(
-            mal_value_to_native_function_object(callee), 0));
-    rs_iterator_set_ongoing(iterator, mal_value_new_undefined());
+    MalReadableStreamObject *iterator = rs_iterator_settle_read(callee);
     iterator->as.iterator.finished = true;
     rs_iterator_release_reader(vm, iterator);
     vm->completion = (MalCompletion) {
@@ -4461,19 +4510,19 @@ static MalValue rs_iterator_next_steps(MalVm *vm, MalValue iterator_value) {
                 vm, mal_value_new_undefined(), true));
     }
 
-    MalValue roots[4] = {
-        iterator_value, mal_value_new_undefined(),
-        mal_value_new_undefined(), mal_value_new_undefined(),
-    };
+    MalValue roots[2] = {iterator_value, mal_value_new_undefined()};
     MalRootSpan span;
-    mal_gc_root(&span, roots, 4);
-    roots[1] = rs_reader_read(vm, iterator->as.iterator.reader,
-        nullptr, 0, mal_value_new_undefined(), mal_value_new_undefined());
-    roots[2] = rs_owned_callback(vm, iterator, &iterator->as.iterator.read_fulfilled,
-        rs_iterator_read_fulfilled);
-    roots[3] = rs_owned_callback(vm, iterator, &iterator->as.iterator.read_rejected,
-        rs_iterator_read_rejected);
-    MalValue result = rs_iterator_then(vm, roots[1], roots[2], roots[3]);
+    mal_gc_root(&span, roots, 2);
+    if (mal_value_is_undefined(iterator->as.iterator.read_steps)) {
+        MalValue steps = rs_read_steps_new(vm, iterator_value,
+            rs_iterator_read_chunk, rs_iterator_read_closed, rs_iterator_read_rejected);
+        iterator->as.iterator.read_steps = steps;
+        mal_gc_card(&iterator->object.header, steps);
+    }
+    roots[1] = mal_value_from_promise_object(rs_new_promise(vm));
+    (void) rs_reader_read_request(vm, iterator->as.iterator.reader,
+        nullptr, 0, iterator->as.iterator.read_steps, roots[1]);
+    MalValue result = roots[1];
     mal_gc_unroot(&span);
     return result;
 }
@@ -4641,8 +4690,7 @@ static MalValue rs_values(MalVm *vm, MalValue self,
     roots[2] = mal_value_from_readable_stream_object(iterator);
     iterator->as.iterator.reader = reader_value;
     iterator->as.iterator.ongoing_promise = mal_value_new_undefined();
-    iterator->as.iterator.read_fulfilled = mal_value_new_undefined();
-    iterator->as.iterator.read_rejected = mal_value_new_undefined();
+    iterator->as.iterator.read_steps = mal_value_new_undefined();
     iterator->as.iterator.prevent_cancel = prevent_cancel;
     iterator->as.iterator.finished = false;
     MalValue result = roots[2];
@@ -4903,8 +4951,7 @@ static void rs_trace(MalHeapHeader *cell) {
         case MAL_READABLE_STREAM_ASYNC_ITERATOR:
             mal_gc_mark_value(object->as.iterator.reader);
             mal_gc_mark_value(object->as.iterator.ongoing_promise);
-            mal_gc_mark_value(object->as.iterator.read_fulfilled);
-            mal_gc_mark_value(object->as.iterator.read_rejected);
+            mal_gc_mark_value(object->as.iterator.read_steps);
             break;
         case MAL_READABLE_STREAM_DEFAULT_READER:
         case MAL_READABLE_STREAM_BYOB_READER:
@@ -4913,6 +4960,8 @@ static void rs_trace(MalHeapHeader *cell) {
             for (MalReadableStreamReadRequest *request = object->as.reader.requests_head;
                  request != nullptr; request = request->next) {
                 mal_gc_mark_value(request->promise);
+                mal_gc_mark_value(request->steps);
+                mal_gc_mark_value(request->context);
                 mal_gc_mark_value(request->view);
             }
             break;
@@ -4933,6 +4982,7 @@ static void rs_trace(MalHeapHeader *cell) {
             mal_gc_mark_value(object->as.writable_controller.size_algorithm);
             mal_gc_mark_value(object->as.writable_controller.operation_fulfilled);
             mal_gc_mark_value(object->as.writable_controller.operation_rejected);
+            mal_gc_mark_value(object->as.writable_controller.pipe_write_error);
             for (MalWritableStreamWriteRequest *request =
                      object->as.writable_controller.queue_head;
                  request != nullptr; request = request->next) {
@@ -4990,6 +5040,8 @@ static void rs_finalize(MalHeapHeader *cell) {
         while (request != nullptr) {
             MalReadableStreamReadRequest *next = request->next;
             mal_gc_write_barrier(request->promise);
+            mal_gc_write_barrier(request->steps);
+            mal_gc_write_barrier(request->context);
             mal_gc_write_barrier(request->view);
             free(request);
             request = next;

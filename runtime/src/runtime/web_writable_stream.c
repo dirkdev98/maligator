@@ -260,6 +260,27 @@ static void ws_free_request(MalReadableStreamObject *controller, MalWritableStre
     }
 }
 
+static void ws_record_pipe_write(MalReadableStreamObject *controller,
+    MalWritableStreamWriteRequest *pending, bool rejected, MalValue error) {
+    controller->as.writable_controller.pipe_write = pending;
+    controller->as.writable_controller.pipe_write_rejected = rejected;
+    ws_store(controller, &controller->as.writable_controller.pipe_write_error, error);
+}
+
+/* Settles a write or close request, then recycles it. */
+static void ws_settle_request(MalVm *vm, MalReadableStreamObject *controller,
+    MalWritableStreamWriteRequest *request, bool rejected, MalValue reason) {
+    if (request == controller->as.writable_controller.pipe_write) {
+        ws_record_pipe_write(controller, nullptr, rejected,
+            rejected ? reason : mal_value_new_undefined());
+    }
+    if (!mal_value_is_undefined(request->promise)) {
+        if (rejected) mal_promise_reject(vm, mal_value_to_promise_object(request->promise), reason);
+        else mal_promise_fulfill(vm, mal_value_to_promise_object(request->promise), mal_value_new_undefined());
+    }
+    ws_free_request(controller, request);
+}
+
 static void ws_error_stream(
     MalVm *vm, MalReadableStreamObject *stream, MalValue reason) {
     if (stream->as.writable_stream.state != MAL_READABLE_STREAM_READABLE) return;
@@ -290,8 +311,7 @@ static void ws_error_stream(
     }
     while (request != nullptr) {
         MalWritableStreamWriteRequest *next = request->next;
-        mal_promise_reject(vm, mal_value_to_promise_object(request->promise), roots[1]);
-        ws_free_request(controller, request);
+        ws_settle_request(vm, controller, request, true, roots[1]);
         request = next;
     }
     if (!controller->as.writable_controller.writing) {
@@ -349,13 +369,13 @@ static MalValue ws_operation_fulfilled(MalVm *vm, MalValue self,
     }
     MalReadableStreamObject *stream = mal_value_to_readable_stream_object(
         controller->as.writable_controller.stream);
-    if (!request->close ||
-        stream->as.writable_stream.state == MAL_READABLE_STREAM_READABLE) {
-        mal_promise_fulfill(vm, mal_value_to_promise_object(request->promise),
-            mal_value_new_undefined());
-        if (request->close) ws_finish_close(vm, stream);
+    bool close = request->close;
+    if (!close || stream->as.writable_stream.state == MAL_READABLE_STREAM_READABLE) {
+        ws_settle_request(vm, controller, request, false, mal_value_new_undefined());
+        if (close) ws_finish_close(vm, stream);
+    } else {
+        ws_free_request(controller, request);
     }
-    ws_free_request(controller, request);
     ws_update_backpressure(vm, controller);
     ws_process_queue(vm, controller);
     return mal_value_new_undefined();
@@ -383,8 +403,7 @@ static MalValue ws_operation_rejected(MalVm *vm, MalValue self,
         && stream->as.writable_stream.state != MAL_READABLE_STREAM_READABLE) {
         controller->as.writable_controller.queue_head = request->next;
         if (request->next == nullptr) controller->as.writable_controller.queue_tail = nullptr;
-        mal_promise_reject(vm, mal_value_to_promise_object(request->promise), reason);
-        ws_free_request(controller, request);
+        ws_settle_request(vm, controller, request, true, reason);
     }
     ws_error_stream(vm, stream, reason);
     return mal_value_new_undefined();
@@ -581,11 +600,14 @@ static MalValue ws_constructor(MalVm *vm, MalValue self, const MalValue *args,
     controller->as.writable_controller.queue_head = nullptr;
     controller->as.writable_controller.queue_tail = nullptr;
     controller->as.writable_controller.spare_request = nullptr;
+    controller->as.writable_controller.pipe_write = nullptr;
+    controller->as.writable_controller.pipe_write_error = mal_value_new_undefined();
     controller->as.writable_controller.queue_total_size = 0;
     controller->as.writable_controller.high_water_mark = high_water_mark;
     controller->as.writable_controller.started = false;
     controller->as.writable_controller.writing = false;
     controller->as.writable_controller.close_requested = false;
+    controller->as.writable_controller.pipe_write_rejected = false;
     stream->as.writable_stream.controller = roots[9];
     mal_gc_card(&stream->object.header, roots[9]);
     MalValue start_result = mal_value_new_undefined();
@@ -750,19 +772,35 @@ static MalValue ws_writer_get_desired_size(MalVm *vm, MalValue self,
         controller->as.writable_controller.queue_total_size);
 }
 
+/*
+ * A write or close rejected before it queues. A pipe's write keeps the error for its
+ * shutdown instead of returning a promise.
+ */
+static MalValue ws_enqueue_rejected(MalVm *vm, MalReadableStreamObject *controller,
+    bool pipe, MalValue reason) {
+    if (!pipe) return ws_rejected_promise(vm, reason);
+    ws_record_pipe_write(controller, nullptr, true, reason);
+    return mal_value_new_undefined();
+}
+
+/*
+ * WritableStreamDefaultWriterWrite or WritableStreamDefaultWriterClose. Returns the
+ * request's promise, or undefined for a pipe's write, which has none.
+ */
 static MalValue ws_enqueue(MalVm *vm, MalReadableStreamObject *stream,
-    MalReadableStreamObject *writer, MalValue chunk, bool close) {
-    if (stream->as.writable_stream.state == MAL_READABLE_STREAM_ERRORED) {
-        return ws_rejected_promise(vm, stream->as.writable_stream.stored_error);
-    }
+    MalReadableStreamObject *writer, MalValue chunk, bool close, bool pipe) {
     MalReadableStreamObject *controller = ws_controller_for(stream);
+    if (stream->as.writable_stream.state == MAL_READABLE_STREAM_ERRORED) {
+        return ws_enqueue_rejected(vm, controller, pipe, stream->as.writable_stream.stored_error);
+    }
     if (stream->as.writable_stream.state == MAL_READABLE_STREAM_CLOSED ||
         controller->as.writable_controller.close_requested) {
-        return ws_rejected_type_error(vm, "WritableStream is closing or closed");
+        return ws_enqueue_rejected(vm, controller, pipe,
+            ws_take_type_error(vm, "WritableStream is closing or closed"));
     }
     MalValue roots[4] = {
         mal_value_from_readable_stream_object(stream), chunk,
-        mal_value_new_undefined(), mal_value_new_undefined(),
+        mal_value_new_undefined(), mal_value_from_readable_stream_object(controller),
     };
     MalRootSpan span;
     mal_gc_root(&span, roots, 4);
@@ -771,52 +809,42 @@ static MalValue ws_enqueue(MalVm *vm, MalReadableStreamObject *stream,
         MalCompletion call = mal_vm_call_value(vm,
             controller->as.writable_controller.size_algorithm,
             mal_value_new_undefined(), &roots[1], 1);
+        bool size_failed = true;
         if (call.kind == MAL_COMPLETION_THROW) {
             vm->completion = ws_normal();
-            ws_error_stream(vm, stream, call.value);
-            MalValue result = ws_rejected_promise(vm, call.value);
-            mal_gc_unroot(&span);
-            return result;
-        }
-        if (!mal_vm_to_number(vm, call.value, &chunk_size)) {
-            MalValue error = vm->completion.value;
+            roots[2] = call.value;
+        } else if (!mal_vm_to_number(vm, call.value, &chunk_size)) {
+            roots[2] = vm->completion.value;
             vm->completion = ws_normal();
-            ws_error_stream(vm, stream, error);
-            MalValue result = ws_rejected_promise(vm, error);
-            mal_gc_unroot(&span);
-            return result;
-        }
-        if (!isfinite(chunk_size) || chunk_size < 0) {
-            MalValue error = ws_take_range_error(vm,
+        } else if (!isfinite(chunk_size) || chunk_size < 0) {
+            roots[2] = ws_take_range_error(vm,
                 "WritableStream chunk size must be finite and non-negative");
-            ws_error_stream(vm, stream, error);
-            MalValue result = ws_rejected_promise(vm, error);
-            mal_gc_unroot(&span);
-            return result;
+        } else {
+            size_failed = false;
         }
-        if (mal_value_is_undefined(writer->as.writer.stream) ||
+        bool rejected = true;
+        if (size_failed) {
+            ws_error_stream(vm, stream, roots[2]);
+        } else if (mal_value_is_undefined(writer->as.writer.stream) ||
             stream->as.writable_stream.writer !=
                 mal_value_from_readable_stream_object(writer)) {
-            MalValue result = ws_rejected_type_error(
+            roots[2] = ws_take_type_error(
                 vm, "WritableStreamDefaultWriter was released during size calculation");
-            mal_gc_unroot(&span);
-            return result;
-        }
-        if (stream->as.writable_stream.state == MAL_READABLE_STREAM_ERRORED) {
-            MalValue result = ws_rejected_promise(
-                vm, stream->as.writable_stream.stored_error);
-            mal_gc_unroot(&span);
-            return result;
-        }
-        if (stream->as.writable_stream.state == MAL_READABLE_STREAM_CLOSED ||
+        } else if (stream->as.writable_stream.state == MAL_READABLE_STREAM_ERRORED) {
+            roots[2] = stream->as.writable_stream.stored_error;
+        } else if (stream->as.writable_stream.state == MAL_READABLE_STREAM_CLOSED ||
             controller->as.writable_controller.close_requested) {
-            MalValue result = ws_rejected_type_error(
-                vm, "WritableStream is closing or closed");
+            roots[2] = ws_take_type_error(vm, "WritableStream is closing or closed");
+        } else {
+            rejected = false;
+        }
+        if (rejected) {
+            MalValue result = ws_enqueue_rejected(vm, controller, pipe, roots[2]);
             mal_gc_unroot(&span);
             return result;
         }
     }
-    roots[2] = mal_value_from_promise_object(ws_new_promise(vm));
+    if (!pipe) roots[2] = mal_value_from_promise_object(ws_new_promise(vm));
     MalWritableStreamWriteRequest *request = controller->as.writable_controller.spare_request;
     if (request == nullptr) {
         request = malloc(sizeof *request);
@@ -844,6 +872,11 @@ static MalValue ws_enqueue(MalVm *vm, MalReadableStreamObject *stream,
     mal_gc_card(&controller->object.header, roots[2]);
     ws_update_backpressure(vm, controller);
     ws_process_queue(vm, controller);
+    // A pipe that the sink's write() shuts down still waits on its previous write, as
+    // it would before this write returned its promise. The request is still queued:
+    // the sink only runs it in flight, and nothing settles a write in flight until
+    // the operation's reaction job.
+    if (pipe) ws_record_pipe_write(controller, request, false, mal_value_new_undefined());
     MalValue result = roots[2];
     mal_gc_unroot(&span);
     return result;
@@ -860,7 +893,7 @@ static MalValue ws_writer_write(MalVm *vm, MalValue self,
     }
     return ws_enqueue(vm,
         mal_value_to_readable_stream_object(writer->as.writer.stream), writer,
-        argc >= 1 ? args[0] : mal_value_new_undefined(), false);
+        argc >= 1 ? args[0] : mal_value_new_undefined(), false, false);
 }
 
 static MalValue ws_writer_close(MalVm *vm, MalValue self,
@@ -876,7 +909,7 @@ static MalValue ws_writer_close(MalVm *vm, MalValue self,
     }
     return ws_enqueue(vm,
         mal_value_to_readable_stream_object(writer->as.writer.stream), writer,
-        mal_value_new_undefined(), true);
+        mal_value_new_undefined(), true, false);
 }
 
 static MalValue ws_abort_stream(
@@ -1018,6 +1051,28 @@ MalValue mal_writable_stream_default_writer_write(
         mal_value_new_undefined(), mal_value_new_undefined());
 }
 
+void mal_writable_stream_default_writer_pipe_write(MalVm *vm, MalValue value, MalValue chunk) {
+    MalReadableStreamObject *writer = mal_value_to_readable_stream_object(value);
+    (void) ws_enqueue(vm, mal_value_to_readable_stream_object(writer->as.writer.stream), writer,
+        chunk, false, true);
+}
+
+MalValue mal_writable_stream_default_writer_pipe_write_promise(MalVm *vm, MalValue value) {
+    MalReadableStreamObject *writer = mal_value_to_readable_stream_object(value);
+    MalReadableStreamObject *controller =
+        ws_controller_for(mal_value_to_readable_stream_object(writer->as.writer.stream));
+    MalWritableStreamWriteRequest *pending = controller->as.writable_controller.pipe_write;
+    if (pending == nullptr) {
+        return ws_settled_promise(vm, controller->as.writable_controller.pipe_write_error,
+            controller->as.writable_controller.pipe_write_rejected);
+    }
+    if (mal_value_is_undefined(pending->promise)) {
+        pending->promise = mal_value_from_promise_object(ws_new_promise(vm));
+        mal_gc_card(&controller->object.header, pending->promise);
+    }
+    return pending->promise;
+}
+
 MalValue mal_writable_stream_default_writer_close(MalVm *vm, MalValue value) {
     return ws_writer_close(vm, value, nullptr, 0,
         mal_value_new_undefined(), mal_value_new_undefined());
@@ -1060,7 +1115,7 @@ static MalValue ws_stream_close(MalVm *vm, MalValue self,
     if (!mal_value_is_undefined(stream->as.writable_stream.writer)) {
         return ws_rejected_type_error(vm, "Cannot close a locked WritableStream");
     }
-    return ws_enqueue(vm, stream, nullptr, mal_value_new_undefined(), true);
+    return ws_enqueue(vm, stream, nullptr, mal_value_new_undefined(), true, false);
 }
 
 static MalValue ws_controller_constructor(MalVm *vm, MalValue self,
