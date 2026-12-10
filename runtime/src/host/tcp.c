@@ -53,6 +53,7 @@ typedef struct MalTcpConnection {
     bool report_read_end;
     bool read_ended;
     bool shutdown_requested;
+    struct MalTcpConnection *previous;
     struct MalTcpConnection *next;
 } MalTcpConnection;
 
@@ -81,12 +82,19 @@ static MalTcpConnection *tcp_find(MalHost *host, MalHostHandle operation) {
     return mal_host_operation_owner(&host->tasks, operation);
 }
 
+static void tcp_link(MalTcpConnection *connection) {
+    MalHost *host = connection->host;
+    connection->next = host->tcp_connections;
+    if (host->tcp_connections != nullptr) host->tcp_connections->previous = connection;
+    host->tcp_connections = connection;
+}
+
 static void tcp_destroy(MalTcpConnection *connection) {
-    mal_host_operation_unbind(
-        &connection->host->tasks, connection->operation, connection);
-    MalTcpConnection **link = &connection->host->tcp_connections;
-    while (*link != nullptr && *link != connection) link = &(*link)->next;
-    if (*link == connection) *link = connection->next;
+    MalHost *host = connection->host;
+    mal_host_operation_unbind(&host->tasks, connection->operation, connection);
+    if (connection->previous != nullptr) connection->previous->next = connection->next;
+    else if (host->tcp_connections == connection) host->tcp_connections = connection->next;
+    if (connection->next != nullptr) connection->next->previous = connection->previous;
     mal_reactor_cancel_timer(&connection->host->reactor, &connection->connect_deadline);
     mal_reactor_cancel_timer(&connection->host->reactor, &connection->handshake_deadline);
     (void) mal_reactor_cancel_op(&connection->host->reactor, &connection->read_op);
@@ -584,8 +592,7 @@ static bool tcp_connect_address_start(
         || !mal_host_operation_activate(&host->tasks, *operation)) {
         goto fail_connection;
     }
-    connection->next = host->tcp_connections;
-    host->tcp_connections = connection;
+    tcp_link(connection);
     host->tcp_shutdown = tcp_shutdown;
     return true;
 
@@ -984,8 +991,7 @@ static bool tcp_adopt(MalTcpListener *listener, int fd) {
         (void) mal_host_operation_abort_start(&host->tasks, operation);
         return false;
     }
-    connection->next = host->tcp_connections;
-    host->tcp_connections = connection;
+    tcp_link(connection);
     progress->kind = MAL_TCP_ACCEPTED;
     progress->accepted = operation;
     if (!mal_host_operation_progress(&host->tasks, listener->operation, progress, mal_tcp_progress_free)) {

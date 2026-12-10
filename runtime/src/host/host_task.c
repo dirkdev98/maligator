@@ -19,7 +19,12 @@ typedef struct MalHostOperationSlot {
     MalHostTaskNode *terminal;
     void *owner;
     u64 generation;
-    u32 next_free;
+    union {
+        /* A free slot links the next free slot here. */
+        u32 next_free;
+        /* An occupied slot counts its progress tasks in the queue, so a cancel need not walk the queue for none. */
+        u32 queued_progress;
+    };
     u8 state;
     bool occupied;
 } MalHostOperationSlot;
@@ -212,7 +217,7 @@ bool mal_host_operation_start(MalHostTasks *tasks, MalHostHandle *operation) {
     usize index = (usize) tasks->free_operation - 1;
     MalHostOperationSlot *slot = &tasks->operations[index];
     tasks->free_operation = slot->next_free;
-    slot->next_free = 0;
+    slot->queued_progress = 0;
     slot->terminal = terminal;
     slot->owner = nullptr;
     slot->state = MAL_HOST_OPERATION_STARTING;
@@ -302,6 +307,7 @@ bool mal_host_operation_progress(
     node->operation_index = (u32) index;
     mal_host_task_own(tasks, node);
     mal_host_task_enqueue(tasks, node);
+    slot->queued_progress++;
     return true;
 }
 
@@ -340,7 +346,7 @@ bool mal_host_operation_cancel(MalHostTasks *tasks, MalHostHandle operation) {
 
     MalHostTaskNode *previous = nullptr;
     MalHostTaskNode *node = tasks->head;
-    while (node != nullptr) {
+    while (node != nullptr && slot->queued_progress != 0) {
         MalHostTaskNode *next = node->queue_next;
         if (node->task.kind == MAL_HOST_TASK_PROGRESS &&
             node->operation_index == (u32) index) {
@@ -353,6 +359,7 @@ bool mal_host_operation_cancel(MalHostTasks *tasks, MalHostHandle operation) {
                 tasks->tail = previous;
             }
             tasks->queued_count--;
+            slot->queued_progress--;
             mal_host_task_destroy(tasks, node);
         } else {
             previous = node;
@@ -376,6 +383,8 @@ bool mal_host_next_task(MalHostTasks *tasks, MalHostTask *task) {
     }
     node->queue_next = nullptr;
     tasks->queued_count--;
+    // The terminal queues behind its progress, so the slot is still occupied here.
+    if (node->task.kind == MAL_HOST_TASK_PROGRESS) tasks->operations[node->operation_index].queued_progress--;
     *task = node->task;
     return true;
 }

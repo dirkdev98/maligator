@@ -493,6 +493,50 @@ static bool host_tasks_cancellation_wins(void) {
     return ok;
 }
 
+static bool host_tasks_cancellation_keeps_other_progress(void) {
+    MalHostTasks tasks;
+    MalHostHandle cancelled = 0;
+    MalHostHandle kept = 0;
+    MalHostTask task;
+    mal_host_tasks_init(&tasks);
+    g_payload_releases = 0;
+    g_payload_sum = 0;
+
+    bool ok = mal_host_operation_start(&tasks, &cancelled) &&
+        mal_host_operation_activate(&tasks, cancelled) &&
+        mal_host_operation_start(&tasks, &kept) &&
+        mal_host_operation_activate(&tasks, kept);
+    for (int value = 1; ok && value <= 6; value++) {
+        int *payload = task_payload(value);
+        ok = payload != nullptr && mal_host_operation_progress(
+            &tasks, value % 2 == 1 ? cancelled : kept, payload, task_payload_release);
+        if (!ok && payload != nullptr) {
+            free(payload);
+        }
+    }
+    // The first progress task of `cancelled` is already delivered when it is cancelled.
+    ok = ok && mal_host_next_task(&tasks, &task) && task.operation == cancelled;
+    if (ok) {
+        mal_host_task_release(&tasks, &task);
+    }
+    ok = ok && mal_host_operation_cancel(&tasks, cancelled) &&
+        g_payload_releases == 3 && g_payload_sum == 1 + 3 + 5;
+    int kept_sum = 0;
+    bool terminal_last = false;
+    while (ok && mal_host_next_task(&tasks, &task)) {
+        if (task.kind == MAL_HOST_TASK_PROGRESS && task.operation == kept) {
+            kept_sum += *(int *) task.data;
+            terminal_last = false;
+        } else {
+            terminal_last = task.operation == cancelled && task.result == MAL_HOST_TERMINAL_CANCELLED;
+        }
+        mal_host_task_release(&tasks, &task);
+    }
+    ok = ok && kept_sum == 2 + 4 + 6 && terminal_last;
+    mal_host_tasks_free(&tasks);
+    return ok;
+}
+
 #define POST_PRODUCERS 2
 #define POSTS_PER_PRODUCER 32
 
@@ -1587,6 +1631,7 @@ int main(void) {
         {"host operation handles reject stale and cross-host reuse", host_tasks_stale_handles()},
         {"first terminal completion wins exactly once", host_tasks_completion_wins()},
         {"cancellation suppresses progress and wins exactly once", host_tasks_cancellation_wins()},
+        {"cancellation keeps other operations' progress", host_tasks_cancellation_keeps_other_progress()},
         {"pthread producers wake and preserve per-producer FIFO", host_cross_thread_posts()},
         {"main cancellation rejects an owned posted completion", host_post_cancellation()},
         {"numeric IPv4/IPv6 DNS bypasses the worker pool", dns_numeric_literals_bypass_workers()},
