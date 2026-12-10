@@ -1995,6 +1995,10 @@ typedef struct {
     u32 counter_bits;
     usize split;
     usize tag_length;
+    // AES-CTR and AES-GCM copy their input into `output` and transform it there, so a large call
+    // faults in and holds one buffer instead of two.
+    bool in_place;
+    usize in_place_length;
     byte *cipher_storage;
     // Asymmetric work: the key handles, which the job owns, and their MAL_PKEY_* parameters. `peer` is
     // an agreement's public key.
@@ -2104,11 +2108,18 @@ static void crypto_job_fail(CryptoJob *job, const char *message, const char *nam
     job->error_name = name;
 }
 
+static i32 crypto_job_aes_update(const CryptoJob *job, MalCipher *cipher, const u8 *input, usize length, u8 *out,
+    usize capacity, usize *written) {
+    return job->in_place ? mal_cipher_update_in_place(cipher, out, length, written)
+                         : mal_cipher_update(cipher, input, length, out, capacity, written);
+}
+
 static void crypto_job_aes(CryptoJob *job) {
-    const u8 *data = (const u8 *) job->input.data;
+    const u8 *data = (const u8 *) (job->in_place ? job->output : job->input.data);
+    usize length = job->in_place ? job->in_place_length : job->input.length;
     const u8 *key = (const u8 *) job->key.data;
     const u8 *iv = (const u8 *) job->iv.data;
-    usize body = job->encrypt ? job->input.length : job->input.length - job->tag_length;
+    usize body = job->encrypt ? length : length - job->tag_length;
     usize storage_size = mal_cipher_state_size();
     MalCipher *cipher = (MalCipher *) job->cipher_storage;
     u8 *out = (u8 *) job->output;
@@ -2121,7 +2132,7 @@ static void crypto_job_aes(CryptoJob *job) {
     if (status == MAL_CIPHER_OK && job->tag_length > 0 && !job->encrypt) {
         status = mal_cipher_set_tag(cipher, data + body, job->tag_length);
     }
-    if (status == MAL_CIPHER_OK) status = mal_cipher_update(cipher, data, job->split, out, body + 32, &written);
+    if (status == MAL_CIPHER_OK) status = crypto_job_aes_update(job, cipher, data, job->split, out, body + 32, &written);
     if (status == MAL_CIPHER_OK && job->split < body) {
         // The AES-CTR counter wrapped: continue from the IV with its counter bits cleared.
         u8 wrapped[16];
@@ -2131,8 +2142,8 @@ static void crypto_job_aes(CryptoJob *job) {
         status = mal_cipher_init((u8 *) job->cipher_storage, storage_size, job->cipher, job->encrypt, key,
             job->key.length, wrapped, sizeof(wrapped));
         if (status == MAL_CIPHER_OK) {
-            status = mal_cipher_update(cipher, data + job->split, body - job->split, out + written, body + 32 - written,
-                &more);
+            status = crypto_job_aes_update(job, cipher, data + job->split, body - job->split, out + written,
+                body + 32 - written, &more);
         }
         written += more;
     }
@@ -5031,11 +5042,19 @@ static void crypto_web_aes_run(MalVm *vm, MalValue promise, u8 tag, const MalVal
         goto done;
     }
     // The result ArrayBuffer has a u32 length; a longer output would silently lose its tag.
-    job = body <= UINT32_MAX - 32 ? crypto_job_new(vm, CRYPTO_JOB_AES, &data, body + 32) : nullptr;
+    bool in_place = gcm || ctr;
+    job = body <= UINT32_MAX - 32
+        ? crypto_job_new(vm, CRYPTO_JOB_AES, in_place ? nullptr : &data, (in_place ? data.length : body) + 32)
+        : nullptr;
     if (body > UINT32_MAX - 32) mal_vm_throw_allocation_error(vm);
     if (job == nullptr) {
         crypto_settle_with_completion(vm, roots[0]);
         goto done;
+    }
+    if (in_place) {
+        mal_buffer_source_span_read(&data, 0, job->output, data.length);
+        job->in_place = true;
+        job->in_place_length = data.length;
     }
     job->cipher_storage = crypto_cipher_storage(mal_cipher_state_size());
     if (job->cipher_storage == nullptr

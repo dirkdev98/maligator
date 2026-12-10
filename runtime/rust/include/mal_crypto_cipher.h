@@ -52,6 +52,9 @@ int32_t mal_cipher_set_message_length(MalCipher *cipher, uint64_t len);
 int32_t mal_cipher_set_aad(MalCipher *cipher, const uint8_t *aad, size_t len);
 int32_t mal_cipher_update(MalCipher *cipher, const uint8_t *input, size_t input_len,
     uint8_t *out, size_t out_cap, size_t *written);
+/* update() over `data` in place, writing exactly `len` bytes: CTR and GCM only, any other
+ * mode is MAL_CIPHER_INVALID_STATE. */
+int32_t mal_cipher_update_in_place(MalCipher *cipher, uint8_t *data, size_t len, size_t *written);
 int32_t mal_cipher_final(MalCipher *cipher, uint8_t *out, size_t out_cap, size_t *written);
 /* After an encrypting final: the first `len` (<= 16) tag bytes. */
 int32_t mal_cipher_get_tag(const MalCipher *cipher, uint8_t *out, size_t len);

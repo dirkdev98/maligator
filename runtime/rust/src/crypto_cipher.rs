@@ -196,6 +196,64 @@ impl CounterMode {
             absorb(if encrypt { &out[done..] } else { &input[done..] });
         }
     }
+
+    /// `apply` over `data` in place: `mac` takes each chunk's ciphertext before a decrypting
+    /// XOR and after an encrypting one.
+    fn apply_in_place(&mut self, encrypt: bool, data: &mut [u8], mut mac: Option<&mut Mac<GHash>>) {
+        let mut absorb = |data: &[u8]| {
+            if let Some(mac) = mac.as_deref_mut() {
+                mac.absorb(data);
+            }
+        };
+        let mut done = 0;
+        if self.used < 16 {
+            let take = (16 - self.used).min(data.len());
+            if !encrypt {
+                absorb(&data[..take]);
+            }
+            xor_in_place(&mut data[..take], &self.keystream[self.used..self.used + take]);
+            if encrypt {
+                absorb(&data[..take]);
+            }
+            self.used += take;
+            done = take;
+        }
+        let mut blocks = [aes::Block::default(); CTR_CHUNK_BLOCKS];
+        while data.len() - done >= 16 {
+            let count = ((data.len() - done) / 16).min(CTR_CHUNK_BLOCKS);
+            for block in &mut blocks[..count] {
+                *block = self.next_counter().into();
+            }
+            self.block.encrypt_blocks(&mut blocks[..count]);
+            let end = done + count * 16;
+            if !encrypt {
+                absorb(&data[done..end]);
+            }
+            for (chunk, keystream) in data[done..end].chunks_exact_mut(16).zip(&blocks) {
+                let value = u128::from_ne_bytes((&*chunk).try_into().unwrap());
+                let keystream = u128::from_ne_bytes(keystream.0);
+                chunk.copy_from_slice(&(value ^ keystream).to_ne_bytes());
+            }
+            if encrypt {
+                absorb(&data[done..end]);
+            }
+            done = end;
+        }
+        blocks.zeroize();
+        if done < data.len() {
+            self.keystream = self.next_counter();
+            self.block.encrypt(&mut self.keystream);
+            let rest = data.len() - done;
+            if !encrypt {
+                absorb(&data[done..]);
+            }
+            xor_in_place(&mut data[done..], &self.keystream[..rest]);
+            if encrypt {
+                absorb(&data[done..]);
+            }
+            self.used = rest;
+        }
+    }
 }
 
 /// ChaCha20-Poly1305 bytes per cipher/MAC step where the chacha20 crate supplies the cipher:
@@ -444,6 +502,12 @@ mod chacha_neon {
 fn xor_into(out: &mut [u8], input: &[u8], keystream: &[u8]) {
     for ((o, i), k) in out.iter_mut().zip(input).zip(keystream) {
         *o = i ^ k;
+    }
+}
+
+fn xor_in_place(data: &mut [u8], keystream: &[u8]) {
+    for (byte, k) in data.iter_mut().zip(keystream) {
+        *byte ^= k;
     }
 }
 
@@ -1079,6 +1143,28 @@ impl MalCipher {
     }
 
     /// Writes at most `input.len() + 16` bytes.
+    /// `update` over `data` in place, for the counter modes (CTR and GCM), whose output is as
+    /// long as their input.
+    fn update_in_place(&mut self, data: &mut [u8]) -> Result<usize, i32> {
+        let limit = match self.mode {
+            Mode::Gcm { .. } => GCM_MAX_DATA_BYTES,
+            Mode::Ctr(_) => u64::MAX,
+            _ => return Err(MAL_CIPHER_INVALID_STATE),
+        };
+        if self.finished || self.data_len.saturating_add(data.len() as u64) > limit {
+            return Err(MAL_CIPHER_INVALID_STATE);
+        }
+        self.begin_data();
+        self.data_len += data.len() as u64;
+        let encrypt = self.encrypt;
+        match &mut self.mode {
+            Mode::Ctr(ctr) => ctr.apply_in_place(encrypt, data, None),
+            Mode::Gcm { ctr, mac, .. } => ctr.apply_in_place(encrypt, data, Some(mac)),
+            _ => {}
+        }
+        Ok(data.len())
+    }
+
     fn update(&mut self, input: &[u8], out: &mut [u8]) -> Result<usize, i32> {
         if self.finished {
             return Err(MAL_CIPHER_INVALID_STATE);
@@ -1487,6 +1573,25 @@ pub unsafe extern "C" fn mal_cipher_update(
 }
 
 /// # Safety
+/// `cipher` is a live handle, `data` is readable and writable for `len` bytes, and
+/// `written` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mal_cipher_update_in_place(
+    cipher: *mut MalCipher,
+    data: *mut u8,
+    len: usize,
+    written: *mut usize,
+) -> i32 {
+    match unsafe { (*cipher).update_in_place(slice_mut(data, len)) } {
+        Ok(n) => {
+            unsafe { *written = n };
+            MAL_CIPHER_OK
+        }
+        Err(code) => code,
+    }
+}
+
+/// # Safety
 /// `cipher` is a live handle, `out` is writable for `out_cap` (>= 16) bytes and
 /// `written` is writable.
 #[unsafe(no_mangle)]
@@ -1708,5 +1813,79 @@ mod poly1305_tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod in_place_tests {
+    use super::*;
+    use core::mem::MaybeUninit;
+
+    const AES_256_CTR: u32 = 6;
+    const AES_256_GCM: u32 = 9;
+    /// Update sizes that start and end updates inside keystream blocks and span whole chunks.
+    const SPLITS: [usize; 6] = [1, 15, 17, 256, 300, 411];
+
+    /// Runs `input` through a new cipher in SPLITS-sized updates, in place or into a second
+    /// buffer, and returns the output, the final status and an encrypting call's tag.
+    fn run(kind: u32, encrypt: bool, input: &[u8], in_place: bool, tag: Option<&[u8; 16]>) -> (Vec<u8>, i32, [u8; 16]) {
+        let mut state = MaybeUninit::<MalCipher>::uninit();
+        let storage = state.as_mut_ptr().cast::<u8>();
+        let (key, iv) = ([5u8; 32], [9u8; 16]);
+        let iv_len = if kind == AES_256_GCM { 12 } else { 16 };
+        let status = unsafe {
+            mal_cipher_init(storage, size_of::<MalCipher>(), kind, encrypt, key.as_ptr(), 32, iv.as_ptr(), iv_len)
+        };
+        assert_eq!(status, MAL_CIPHER_OK);
+        let cipher = storage.cast::<MalCipher>();
+        if let Some(tag) = tag {
+            assert_eq!(unsafe { mal_cipher_set_tag(cipher, tag.as_ptr(), 16) }, MAL_CIPHER_OK);
+        }
+        let mut data = input.to_vec();
+        let mut out = vec![0u8; input.len() + 16];
+        let mut offset = 0;
+        for size in SPLITS {
+            let (mut written, chunk) = (0, &mut data[offset..offset + size]);
+            let status = unsafe {
+                if in_place {
+                    mal_cipher_update_in_place(cipher, chunk.as_mut_ptr(), size, &mut written)
+                } else {
+                    let target = out[offset..].as_mut_ptr();
+                    mal_cipher_update(cipher, chunk.as_ptr(), size, target, out.len() - offset, &mut written)
+                }
+            };
+            assert_eq!((status, written), (MAL_CIPHER_OK, size));
+            offset += size;
+        }
+        let mut tail = [0u8; 16];
+        let finished = unsafe { mal_cipher_final(cipher, tail.as_mut_ptr(), 16, &mut 0) };
+        let mut computed = [0u8; 16];
+        if encrypt && kind == AES_256_GCM {
+            assert_eq!(unsafe { mal_cipher_get_tag(cipher, computed.as_mut_ptr(), 16) }, MAL_CIPHER_OK);
+        }
+        if !in_place {
+            data.copy_from_slice(&out[..input.len()]);
+        }
+        (data, finished, computed)
+    }
+
+    #[test]
+    fn in_place_updates_match_the_two_buffer_path_across_partial_blocks() {
+        let message: Vec<u8> = (0..SPLITS.iter().sum::<usize>()).map(|i| (i * 7 + 3) as u8).collect();
+        for kind in [AES_256_CTR, AES_256_GCM] {
+            let sealed = run(kind, true, &message, false, None);
+            assert_eq!(run(kind, true, &message, true, None), sealed);
+            let tag = (kind == AES_256_GCM).then_some(&sealed.2);
+            let opened = run(kind, false, &sealed.0, true, tag);
+            assert_eq!((opened.0, opened.1), (message.clone(), MAL_CIPHER_OK));
+        }
+    }
+
+    #[test]
+    fn in_place_gcm_decryption_rejects_a_changed_tag() {
+        let message = [1u8; 1000];
+        let (sealed, _, mut tag) = run(AES_256_GCM, true, &message, true, None);
+        tag[0] ^= 1;
+        assert_eq!(run(AES_256_GCM, false, &sealed, true, Some(&tag)).1, MAL_CIPHER_AUTH_FAILED);
     }
 }
