@@ -70,6 +70,8 @@ typedef struct MalHttpCodec {
     byte *event_body;
     usize event_body_length;
     usize event_body_capacity;
+    /* The end of the input the parser is executing, which bounds the body it can report. */
+    const char *input_end;
     MalHttpCodecEventKind event;
     bool paused;
     bool complete_pending;

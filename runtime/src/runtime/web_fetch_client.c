@@ -251,15 +251,10 @@ static void fetch_call_method(MalVm *vm, MalValue receiver, const char *name, Ma
     mal_gc_unroot(&root);
 }
 
-static MalValue fetch_uint8_array(MalVm *vm, const byte *bytes, usize length) {
-    MalArrayBufferObject *buffer = mal_array_buffer_object_new(&vm->heap,
-        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_BUFFER_PROTOTYPE]),
-        (u32) length, (u32) length, false, false);
-    if (length > 0 && buffer->data == nullptr) {
-        mal_vm_throw_allocation_error(vm);
-        return mal_value_new_undefined();
-    }
-    if (length > 0) memcpy(buffer->data, bytes, length);
+// Wraps a malloc'd block of body bytes in a Uint8Array that takes ownership of it.
+static MalValue fetch_uint8_array(MalVm *vm, byte *bytes, usize length) {
+    MalArrayBufferObject *buffer = mal_array_buffer_object_adopt(&vm->heap,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_BUFFER_PROTOTYPE]), bytes, (u32) length, false);
     MalValue buffer_value = mal_value_from_array_buffer_object(buffer);
     MalRootSpan root;
     mal_gc_root(&root, &buffer_value, 1);
@@ -757,10 +752,16 @@ static MalValue fetch_body_start(
 
 static bool fetch_inflate(MalVm *vm, FetchClient *client);
 
-static void fetch_decode_failed(MalVm *vm, FetchClient *client) {
-    fetch_fail(vm, client, fetch_type_error(vm, "terminated", fetch_cause(vm, "the response body failed to decompress")));
+// Errors an open body with `error` and stops its transport.
+static void fetch_body_failed(MalVm *vm, FetchClient *client, MalValue error) {
+    fetch_fail(vm, client, error);
     if (client->operation != 0 && !client->response_complete)
         (void) mal_http_client_cancel(mal_host(vm), client->operation);
+}
+
+static void fetch_decode_failed(MalVm *vm, FetchClient *client) {
+    fetch_body_failed(vm, client,
+        fetch_type_error(vm, "terminated", fetch_cause(vm, "the response body failed to decompress")));
 }
 
 static MalValue fetch_body_pull(
@@ -795,27 +796,45 @@ static MalValue fetch_body_cancel(
     return mal_value_new_undefined();
 }
 
-static void fetch_enqueue(MalVm *vm, FetchClient *client, const byte *bytes, usize length) {
-    if (length == 0 || client->body_closed || !mal_value_is_object(client->controller)) return;
+// Enqueues a malloc'd block of `length` body bytes, which the body chunk then owns.
+static void fetch_enqueue(MalVm *vm, FetchClient *client, byte *bytes, usize length) {
+    if (bytes == nullptr || length == 0 || client->body_closed || !mal_value_is_object(client->controller)) {
+        free(bytes);
+        return;
+    }
     client->timing.decoded_body_size += length;
     MalValue roots[2] = {client->controller, mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     roots[1] = fetch_uint8_array(vm, bytes, length);
-    if (vm->completion.kind != MAL_COMPLETION_THROW)
-        fetch_call_method(vm, roots[0], "enqueue", &roots[1], 1);
+    fetch_call_method(vm, roots[0], "enqueue", &roots[1], 1);
     mal_gc_unroot(&root);
 }
 
-static bool fetch_buffer_encoded(FetchClient *client, const byte *bytes, usize length) {
+// Appends a malloc'd block of compressed bytes to the decoder's input, taking ownership of it.
+static bool fetch_buffer_encoded(FetchClient *client, byte *bytes, usize length) {
     usize kept = client->encoded_length - client->encoded_offset;
+    if (kept == 0 && length > 0) {
+        free(client->encoded);
+        client->encoded = bytes;
+        client->encoded_offset = 0;
+        client->encoded_length = length;
+        return true;
+    }
     if (client->encoded_offset > 0) memmove(client->encoded, client->encoded + client->encoded_offset, kept);
     client->encoded_offset = 0;
     client->encoded_length = kept;
-    if (length == 0) return true;
+    if (length == 0) {
+        free(bytes);
+        return true;
+    }
     byte *grown = realloc(client->encoded, kept + length);
-    if (grown == nullptr) return false;
+    if (grown == nullptr) {
+        free(bytes);
+        return false;
+    }
     memcpy(grown + kept, bytes, length);
+    free(bytes);
     client->encoded = grown;
     client->encoded_length = kept + length;
     return true;
@@ -831,8 +850,10 @@ static void fetch_close_body(MalVm *vm, FetchClient *client) {
  * FETCH_SEGMENT bytes whatever the compression ratio, and asks the network for more only
  * once the input is used up. False when the body fails to decode. */
 static bool fetch_inflate(MalVm *vm, FetchClient *client) {
-    byte output[FETCH_SEGMENT];
+    // Each segment inflates into its own block, which becomes the chunk's backing store.
+    byte *output = nullptr;
     bool starved = false;
+    bool decoded = true;
     while (!client->body_closed && mal_readable_stream_controller_has_pending_reads(client->controller)) {
         // Bytes after a complete stream are ignored, as browsers do.
         if (client->decoder_done) client->encoded_offset = client->encoded_length;
@@ -840,24 +861,39 @@ static bool fetch_inflate(MalVm *vm, FetchClient *client) {
         if (client->decoder_done || ((available == 0 || starved) && !client->decoder_full)) {
             if (!client->response_complete) {
                 fetch_grant(vm, client);
-                return true;
+            } else if (!client->decoder_done && mal_zlib_finish(client->decoder) != MAL_ZLIB_STATUS_STREAM_END) {
+                decoded = false;
+            } else {
+                fetch_close_body(vm, client);
             }
-            if (!client->decoder_done && mal_zlib_finish(client->decoder) != MAL_ZLIB_STATUS_STREAM_END) return false;
-            fetch_close_body(vm, client);
-            return true;
+            break;
+        }
+        if (output == nullptr && (output = malloc(FETCH_SEGMENT)) == nullptr) {
+            fetch_body_failed(vm, client, fetch_failure(vm, "out of memory"));
+            break;
         }
         usize consumed = 0, produced = 0;
         i32 status = mal_zlib_pump(client->decoder, client->encoded + client->encoded_offset, available, output,
-            sizeof output, 0, &consumed, &produced);
-        if (status < 0) return false;
+            FETCH_SEGMENT, 0, &consumed, &produced);
+        if (status < 0) {
+            decoded = false;
+            break;
+        }
         client->encoded_offset += consumed;
         client->decoder_full = status == MAL_ZLIB_STATUS_NEED_OUTPUT;
         client->decoder_done = status == MAL_ZLIB_STATUS_STREAM_END;
         // A decoder holding back a partial unit waits for more input with the rest kept.
         starved = consumed == 0 && produced == 0;
+        if (produced == 0) continue;
+        if (produced < FETCH_SEGMENT) {
+            byte *fitted = realloc(output, produced);
+            if (fitted != nullptr) output = fitted;
+        }
         fetch_enqueue(vm, client, output, produced);
+        output = nullptr;
     }
-    return true;
+    free(output);
+    return decoded;
 }
 
 static bool field_named(const MalHttpCodecHead *head, const MalHttpCodecField *field, const char *name) {
@@ -1061,19 +1097,21 @@ static void fetch_progress(MalVm *vm, FetchClient *client, MalHttpClientProgress
         case MAL_HTTP_CLIENT_PROGRESS_RESPONSE_HEAD:
             fetch_head(vm, client, progress->head);
             return;
-        case MAL_HTTP_CLIENT_PROGRESS_RESPONSE_BODY:
+        case MAL_HTTP_CLIENT_PROGRESS_RESPONSE_BODY: {
             client->timing.encoded_body_size += progress->length;
-            if (client->decoder != nullptr) {
-                if (client->body_closed) return;
-                if (!fetch_buffer_encoded(client, progress->bytes, progress->length)) {
-                    fetch_fail(vm, client, fetch_failure(vm, "out of memory"));
-                } else if (!fetch_inflate(vm, client)) {
-                    fetch_decode_failed(vm, client);
-                }
-            } else {
-                fetch_enqueue(vm, client, progress->bytes, progress->length);
+            byte *bytes = progress->bytes;
+            progress->bytes = nullptr;
+            if (client->decoder == nullptr) {
+                fetch_enqueue(vm, client, bytes, progress->length);
+            } else if (client->body_closed) {
+                free(bytes);
+            } else if (!fetch_buffer_encoded(client, bytes, progress->length)) {
+                fetch_fail(vm, client, fetch_failure(vm, "out of memory"));
+            } else if (!fetch_inflate(vm, client)) {
+                fetch_decode_failed(vm, client);
             }
             return;
+        }
         case MAL_HTTP_CLIENT_PROGRESS_RESPONSE_COMPLETE:
             client->response_complete = true;
             if (client->decoder != nullptr) {

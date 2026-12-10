@@ -259,15 +259,9 @@ static int codec_body(llhttp_t *parser, const char *at, size_t length) {
     }
     usize required = codec->event_body_length + length;
     if (required > codec->event_body_capacity) {
-        usize capacity = codec->event_body_capacity == 0 ? 1024
-            : codec->event_body_capacity;
-        while (capacity < required) {
-            if (capacity > MAL_HTTP_CODEC_BODY_MAX / 2) {
-                capacity = MAL_HTTP_CODEC_BODY_MAX;
-                break;
-            }
-            capacity *= 2;
-        }
+        // The rest of this input bounds the event, so one allocation holds it.
+        usize capacity = codec->input_end == nullptr ? required
+            : codec->event_body_length + (usize) (codec->input_end - at);
         byte *body = realloc(codec->event_body, capacity);
         if (body == nullptr) {
             return codec_fail(parser, "HTTP body allocation failed");
@@ -424,7 +418,9 @@ MalHttpCodecResult mal_http_codec_execute(
         codec->paused = false;
     }
     const char *input = length == 0 ? "" : (const char *) bytes;
+    codec->input_end = input + length;
     llhttp_errno_t error = llhttp_execute(&codec->parser, input, length);
+    codec->input_end = nullptr;
     return codec_publish_result(
         codec, error, (const byte *) input, length, consumed);
 }
@@ -481,6 +477,12 @@ byte *mal_http_codec_take_body(MalHttpCodec *codec, usize *length) {
     }
     byte *body = codec->event_body;
     *length = codec->event_body_length;
+    // Consumers adopt the block as a chunk's backing store, which accounts only its length;
+    // chunk framing or a pipelined message after the body leaves it larger.
+    if (codec->event_body_capacity > *length) {
+        byte *fitted = realloc(body, *length);
+        if (fitted != nullptr) body = fitted;
+    }
     codec->event_body = nullptr;
     codec->event_body_length = 0;
     codec->event_body_capacity = 0;
