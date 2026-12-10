@@ -240,17 +240,6 @@ static MalValue fetch_verify_error(MalVm *vm, const MalHttpClientResult *result,
     return vm->completion.kind == MAL_COMPLETION_THROW ? fetch_take_exception(vm) : error;
 }
 
-static void fetch_call_method(MalVm *vm, MalValue receiver, const char *name, MalValue *args, i32 argc) {
-    MalValue roots[2] = {receiver, mal_value_new_undefined()};
-    MalRootSpan root;
-    mal_gc_root(&root, roots, countof(roots));
-    if (mal_vm_get_property(vm, receiver, mal_intrinsic_string_key(vm, (const byte *) name), &roots[1])
-        && mal_value_is_callable(roots[1])) {
-        (void) mal_vm_call_value(vm, roots[1], receiver, args, argc);
-    }
-    mal_gc_unroot(&root);
-}
-
 // Wraps a malloc'd block of body bytes in a Uint8Array that takes ownership of it.
 static MalValue fetch_uint8_array(MalVm *vm, byte *bytes, usize length) {
     MalArrayBufferObject *buffer = mal_array_buffer_object_adopt(&vm->heap,
@@ -325,8 +314,7 @@ static void fetch_fail(MalVm *vm, FetchClient *client, MalValue error) {
         fetch_settle(vm, client, true, error);
     } else if (!client->body_closed && mal_value_is_object(client->controller)) {
         client->body_closed = true;
-        fetch_call_method(vm, client->controller, "error", &error, 1);
-        if (vm->completion.kind == MAL_COMPLETION_THROW) (void) fetch_take_exception(vm);
+        mal_readable_stream_default_controller_error(vm, client->controller, error);
     }
     if (mal_value_is_object(client->reader)) {
         MalValue reader = client->reader;
@@ -807,7 +795,7 @@ static void fetch_enqueue(MalVm *vm, FetchClient *client, byte *bytes, usize len
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     roots[1] = fetch_uint8_array(vm, bytes, length);
-    fetch_call_method(vm, roots[0], "enqueue", &roots[1], 1);
+    mal_readable_stream_default_controller_enqueue(vm, roots[0], roots[1]);
     mal_gc_unroot(&root);
 }
 
@@ -842,7 +830,7 @@ static bool fetch_buffer_encoded(FetchClient *client, byte *bytes, usize length)
 
 static void fetch_close_body(MalVm *vm, FetchClient *client) {
     client->body_closed = true;
-    if (mal_value_is_object(client->controller)) fetch_call_method(vm, client->controller, "close", nullptr, 0);
+    if (mal_value_is_object(client->controller)) mal_readable_stream_default_controller_close(vm, client->controller);
     fetch_report_timing(vm, client);
 }
 
@@ -1040,7 +1028,11 @@ static void fetch_head(MalVm *vm, FetchClient *client, const MalHttpCodecHead *h
         }
         MalObject *streams = mal_web_streams_ensure(vm);
         if (streams != nullptr) {
-            MalObject *source = mal_intrinsic_new_object(vm);
+            /* Fetch sets the stream up and feeds it through the stream's abstract operations,
+             * which a page's patched prototypes cannot reach. The source and strategy have no
+             * prototype, so an inherited `type` or `size` cannot turn the controller those
+             * operations take into another kind. */
+            MalObject *source = mal_object_new(&vm->heap, nullptr);
             roots[2] = mal_value_from_object(source);
             static const struct {
                 const char *name;
@@ -1053,7 +1045,7 @@ static void fetch_head(MalVm *vm, FetchClient *client, const MalHttpCodecHead *h
                 mal_intrinsic_define_data(vm, source, (const byte *) methods[i].name, roots[4],
                     MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
             }
-            MalObject *strategy = mal_intrinsic_new_object(vm);
+            MalObject *strategy = mal_object_new(&vm->heap, nullptr);
             roots[4] = mal_value_from_object(strategy);
             mal_intrinsic_define_data(vm, strategy, (const byte *) "highWaterMark", mal_value_from_i32(0),
                 MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
@@ -1118,7 +1110,7 @@ static void fetch_progress(MalVm *vm, FetchClient *client, MalHttpClientProgress
                 if (!client->body_closed && !fetch_inflate(vm, client)) fetch_decode_failed(vm, client);
             } else if (!client->body_closed && mal_value_is_object(client->controller)) {
                 client->body_closed = true;
-                fetch_call_method(vm, client->controller, "close", nullptr, 0);
+                mal_readable_stream_default_controller_close(vm, client->controller);
             }
             // A body still inflating reports once it closes, with its whole decoded size.
             if (client->body_closed) fetch_report_timing(vm, client);

@@ -97,6 +97,8 @@ typedef struct MalHttpClientProgress {
     MalHttpCodecHead *head;
     const struct MalTlsTicket *ticket;
     void (*release_ticket)(const struct MalTlsTicket *);
+    /* A malloc'd block that mal_http_client_progress_free releases; a consumer takes it by
+     * clearing the field. */
     byte *bytes;
     usize length;
     u64 token;
