@@ -19,6 +19,7 @@ import {
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-fetch-client-"));
 const exec = promisify(execFile);
 const droppedConnections: Array<Promise<void>> = [];
+let gzipBomb: Buffer | undefined;
 
 const server = createServer((request, response) => {
 	const chunks: Array<Buffer> = [];
@@ -40,6 +41,21 @@ const server = createServer((request, response) => {
 				response
 					.writeHead(200, { "content-encoding": "gzip" })
 					.end(gzipSync("compressed ".repeat(1000)));
+				return;
+			case "/gzip-big":
+				response
+					.writeHead(200, { "content-encoding": "gzip" })
+					.end(gzipSync("x".repeat(1_000_000)));
+				return;
+			case "/gzip-bomb":
+				// 128 KiB that inflates to 128 MiB, left incomplete so only the reader paces it.
+				gzipBomb ??= gzipSync(Buffer.alloc(128 * 1024 * 1024));
+				response
+					.writeHead(200, {
+						"content-encoding": "gzip",
+						"content-length": gzipBomb.length + 1,
+					})
+					.write(gzipBomb);
 				return;
 			case "/br":
 				response
@@ -114,6 +130,23 @@ case "delayed-read": {
 	const text = await new Response(body).text();
 	if (text !== "x".repeat(1_000_000)) throw new Error("response body changed");
 	console.log(text.length);
+	break;
+}
+case "delayed-gzip-read": {
+	const body = (await fetch(base + "/gzip-big")).body;
+	await new Promise((resolve) => setTimeout(resolve, 100));
+	collectGarbage();
+	console.log((await new Response(body).text()).length);
+	break;
+}
+case "gzip-bomb": {
+	const before = process.memoryUsage().rss;
+	const reader = (await fetch(base + "/gzip-bomb")).body.getReader();
+	await reader.read();
+	await new Promise((resolve) => setTimeout(resolve, 300));
+	const grown = process.memoryUsage().rss - before;
+	await reader.cancel();
+	console.log(Math.round(grown / 1048576));
 	break;
 }
 case "unread-collected":
@@ -319,12 +352,26 @@ describe("fetch over the native HTTP client", () => {
 		expect(stressResults).toEqual(results);
 	});
 
+	it("inflates a compressed body only as fast as it is read", async () => {
+		const { stdout } = await exec(
+			invocation.executable,
+			[...invocation.args, "gzip-bomb"],
+			{
+				encoding: "utf8",
+				timeout: scaledNativeRunTimeoutMs(10_000, process.env),
+			},
+		);
+		// Inflating each network read as it arrives grows by the whole 128 MiB.
+		expect(Number(stdout)).toBeLessThan(16);
+	});
+
 	it("releases unread responses and resumes a body that stays reachable", async () => {
 		for (const gc of [{}, STRESS_ENV]) {
 			const env = { ...process.env, ...gc, MAL_HOST_GC: "1" };
 			for (const [mode, expected] of [
 				["unread-exit", "200"],
 				["delayed-read", "1000000"],
+				["delayed-gzip-read", "1000000"],
 				["unread-collected", "3"],
 			] as const) {
 				const { stdout } = await exec(invocation.executable, [...invocation.args, mode], {
