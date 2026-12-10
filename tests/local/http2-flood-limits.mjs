@@ -12,11 +12,14 @@ const RST_STREAM = 0x3;
 const SETTINGS = 0x4;
 const PING = 0x6;
 const GOAWAY = 0x7;
+const WINDOW_UPDATE = 0x8;
 const CONTINUATION = 0x9;
 const END_STREAM = 0x1;
 const ACK = 0x1;
 const END_HEADERS = 0x4;
 const CANCEL = 0x8;
+const FLOW_CONTROL_ERROR = 0x3;
+const MAX_WINDOW = 2 ** 31 - 1;
 const PREFACE = Buffer.from("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n", "latin1");
 const MARKER = Buffer.from("finished");
 
@@ -81,7 +84,9 @@ function parseFrames(bytes) {
 
 /**
  * An h2c server whose sessions log their errors. `/ok` is answered, `/empty` answered
- * without a body, and every other stream held open, as a slow handler would.
+ * without a body, `/body` answered with 1000 bytes once the request body starts,
+ * `/shrink` held after asking the peer for an INITIAL_WINDOW_SIZE of 50, and every other
+ * stream held open, as a slow handler would.
  */
 async function serve(options) {
 	const server = http2.createServer(options);
@@ -102,6 +107,13 @@ async function serve(options) {
 			stream.end("ok");
 		} else if (headers[":path"] === "/empty") {
 			stream.respond({ ":status": 204 }, { endStream: true });
+		} else if (headers[":path"] === "/body") {
+			stream.once("data", () => {
+				stream.respond({ ":status": 200 });
+				stream.end(Buffer.alloc(1000, 0x61));
+			});
+		} else if (headers[":path"] === "/shrink") {
+			stream.session.settings({ initialWindowSize: 50 });
 		}
 	});
 	server.on("session", (session) => {
@@ -154,6 +166,33 @@ function exchange(state, attack, { ack = true } = {}) {
 	});
 }
 
+/** A raw HTTP/2 peer that writes in phases, each once the server's frames pass a check. */
+function rawPeer(port) {
+	const socket = net.connect(port, "127.0.0.1");
+	let received = Buffer.alloc(0);
+	let closed = false;
+	let wake = () => {};
+	socket.on("error", () => {});
+	socket.on("data", (chunk) => {
+		received = Buffer.concat([received, chunk]);
+		wake();
+	});
+	socket.on("close", () => {
+		closed = true;
+		wake();
+	});
+	return {
+		write: (bytes) => socket.write(bytes),
+		frames: () => parseFrames(received),
+		/** Resolves once `check` holds for the frames so far or the connection closes. */
+		async until(check) {
+			while (!closed && !check(parseFrames(received)))
+				await new Promise((resolve) => (wake = resolve));
+		},
+		end: () => socket.end(),
+	};
+}
+
 async function finished(state) {
 	await new Promise((resolve) => state.server.close(resolve));
 	await Promise.all(state.closed);
@@ -167,6 +206,16 @@ function goaway(frames) {
 function resets(frames, code) {
 	return frames.filter((f) => f.type === RST_STREAM && f.payload.readUInt32BE(0) === code)
 		.length;
+}
+
+function dataBytes(frames, stream) {
+	return frames
+		.filter((f) => f.type === DATA && f.stream === stream)
+		.reduce((sum, f) => sum + f.payload.length, 0);
+}
+
+function pinged(frames) {
+	return frames.some((f) => f.type === PING && f.flags & ACK && f.payload.equals(MARKER));
 }
 
 function answered(frames, stream) {
@@ -359,6 +408,105 @@ async function resetAndFloodLimits() {
 	);
 }
 
+/** Writes each phase once the previous one's check holds, then waits for a PING. */
+async function phased(label, phases, describe) {
+	const state = await serve({});
+	const peer = rawPeer(state.port);
+	for (const [bytes, check] of phases) {
+		peer.write(bytes);
+		await peer.until(check);
+	}
+	peer.write(frame(PING, 0, 0, MARKER));
+	await peer.until(pinged);
+	// Before the server closes, which may add a GOAWAY of its own.
+	const frames = peer.frames();
+	peer.end();
+	await finished(state);
+	console.log(`${label}: ${describe(frames, state)}`);
+}
+
+const windowSize = (size) => frame(SETTINGS, 0, 0, Buffer.from([0, 4, ...u32(size)]));
+const grant = (stream, increment) => frame(WINDOW_UPDATE, 0, stream, u32(increment));
+const opening = (...frames) =>
+	Buffer.concat([PREFACE, frame(SETTINGS, 0, 0), frame(SETTINGS, ACK, 0), ...frames]);
+const startBody = (stream) =>
+	Buffer.concat([
+		frame(HEADERS, END_HEADERS, stream, request("/body")),
+		frame(DATA, 0, stream, Buffer.from("x")),
+	]);
+
+async function windowChanges() {
+	await phased(
+		"a smaller INITIAL_WINDOW_SIZE takes an open stream's window negative",
+		[
+			[opening(windowSize(100), startBody(1)), (frames) => dataBytes(frames, 1) >= 100],
+			[
+				Buffer.concat([windowSize(40), grant(1, 80)]),
+				(frames) => dataBytes(frames, 1) >= 120,
+			],
+		],
+		(frames, state) =>
+			`data=${dataBytes(frames, 1)} goaway=${goaway(frames)} errors=[${state.errors}]`,
+	);
+	const raised = (increment, size) =>
+		Buffer.concat([
+			frame(HEADERS, END_HEADERS, 1, request("/")),
+			grant(1, increment),
+			windowSize(size),
+		]);
+	await attackOnce(
+		"INITIAL_WINDOW_SIZE taking an open stream's window to the maximum",
+		{},
+		raised(MAX_WINDOW - 65536, 65536),
+		goawayOnly,
+	);
+	await attackOnce(
+		"INITIAL_WINDOW_SIZE taking an open stream's window past the maximum",
+		{},
+		raised(MAX_WINDOW - 65535, 65536),
+		(frames) =>
+			`FLOW_CONTROL_ERROR=${resets(frames, FLOW_CONTROL_ERROR)} goaway=${goaway(frames)}`,
+	);
+	// Stream 3 starts with the larger surplus and spends 1000 bytes of it, which leaves
+	// stream 1's the one a raise of 700 takes past the maximum.
+	const surplus = MAX_WINDOW - 65535 - 600;
+	await phased(
+		"INITIAL_WINDOW_SIZE past the maximum for the stream left with the largest surplus",
+		[
+			[
+				opening(
+					frame(HEADERS, END_HEADERS, 1, request("/")),
+					grant(1, surplus),
+					frame(HEADERS, END_HEADERS, 3, request("/body")),
+					grant(3, surplus + 500),
+					frame(DATA, 0, 3, Buffer.from("x")),
+				),
+				(frames) => dataBytes(frames, 3) >= 1000,
+			],
+			[windowSize(65535 + 700), () => true],
+		],
+		(frames, state) =>
+			`FLOW_CONTROL_ERROR=${resets(frames, FLOW_CONTROL_ERROR)} goaway=${goaway(frames)} errors=[${state.errors}]`,
+	);
+	// Node fails the connection where the runtime resets the stream; both refuse the upload.
+	await phased(
+		"an acknowledged smaller INITIAL_WINDOW_SIZE bounds an open stream's upload",
+		[
+			[
+				opening(frame(HEADERS, END_HEADERS, 1, request("/shrink"))),
+				(frames) =>
+					frames.filter((f) => f.type === SETTINGS && !(f.flags & ACK)).length >= 2,
+			],
+			[
+				Buffer.concat([frame(SETTINGS, ACK, 0), frame(DATA, 0, 1, Buffer.alloc(60))]),
+				() => true,
+			],
+		],
+		(frames) =>
+			`refused=${resets(frames, FLOW_CONTROL_ERROR) > 0 || goaway(frames) === String(FLOW_CONTROL_ERROR)}`,
+	);
+}
+
 async function secondHeadersWithoutEndStream() {
 	// The second HEADERS adds x-b to the dynamic table, which stream 3 then refers to.
 	await attackOnce(
@@ -449,6 +597,7 @@ if (process.argv[2] === "serve") {
 	await memoryLimits();
 	await headerFieldLimits();
 	await resetAndFloodLimits();
+	await windowChanges();
 	await secondHeadersWithoutEndStream();
 	await clientHeads();
 }

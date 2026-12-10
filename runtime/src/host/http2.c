@@ -575,10 +575,14 @@ typedef enum H2StreamState {
 typedef struct H2Stream {
     u32 id;
     H2StreamState state;
-    i64 send_window;
-    i64 receive_window;
+    /* Each window as its distance from that side's INITIAL_WINDOW_SIZE, so a SETTINGS
+     * change moves every stream's window at once (RFC 9113 6.9.2). */
+    i64 send_offset;
+    i64 receive_offset;
     /* Consumed bytes not yet returned through WINDOW_UPDATE. */
     u32 unacknowledged;
+    /* One past this stream's slot in the session's surplus heap, or 0 outside it. */
+    u32 surplus_slot;
     bool counted;
     /* The peer sent its request or final response head; only trailers may follow. */
     bool final_head;
@@ -634,6 +638,12 @@ struct MalH2Session {
     /* Open streams that count against each side's concurrency limit. */
     usize local_streams;
     usize peer_streams;
+    /* Streams the peer granted more than INITIAL_WINDOW_SIZE, in a max-heap by
+     * `send_offset`. Only they can pass the window maximum when the peer raises
+     * INITIAL_WINDOW_SIZE, so the top one answers for all of them. */
+    H2Stream **surplus;
+    u32 surplus_count;
+    u32 surplus_capacity;
     u32 next_stream_id;
     u32 last_peer_stream;
     u32 goaway_last_stream;
@@ -737,13 +747,72 @@ static bool h2_locally_initiated(const MalH2Session *session, u32 id) {
     return (id % 2 == 1) != session->server;
 }
 
+static i64 h2_stream_send_window(const MalH2Session *session, const H2Stream *stream) {
+    return (i64) session->remote.initial_window_size + stream->send_offset;
+}
+
+static i64 h2_stream_receive_window(const MalH2Session *session, const H2Stream *stream) {
+    return (i64) session->local.initial_window_size + stream->receive_offset;
+}
+
+static void h2_surplus_place(MalH2Session *session, u32 slot, H2Stream *stream) {
+    session->surplus[slot] = stream;
+    stream->surplus_slot = slot + 1;
+}
+
+/* Moves the stream at `slot` up or down until the heap is ordered again. */
+static void h2_surplus_sift(MalH2Session *session, u32 slot) {
+    H2Stream **heap = session->surplus;
+    H2Stream *stream = heap[slot];
+    while (slot > 0 && heap[(slot - 1) / 2]->send_offset < stream->send_offset) {
+        h2_surplus_place(session, slot, heap[(slot - 1) / 2]);
+        slot = (slot - 1) / 2;
+    }
+    for (;;) {
+        u32 child = 2 * slot + 1;
+        if (child >= session->surplus_count) break;
+        if (child + 1 < session->surplus_count && heap[child + 1]->send_offset > heap[child]->send_offset) child++;
+        if (heap[child]->send_offset <= stream->send_offset) break;
+        h2_surplus_place(session, slot, heap[child]);
+        slot = child;
+    }
+    h2_surplus_place(session, slot, stream);
+}
+
+static void h2_surplus_remove(MalH2Session *session, H2Stream *stream) {
+    u32 slot = stream->surplus_slot - 1;
+    stream->surplus_slot = 0;
+    H2Stream *last = session->surplus[--session->surplus_count];
+    if (last == stream) return;
+    session->surplus[slot] = last;
+    h2_surplus_sift(session, slot);
+}
+
+/* Files a stream by its changed `send_offset`; false when out of memory. */
+static bool h2_surplus_update(MalH2Session *session, H2Stream *stream) {
+    if (stream->send_offset <= 0) {
+        if (stream->surplus_slot != 0) h2_surplus_remove(session, stream);
+        return true;
+    }
+    if (stream->surplus_slot == 0) {
+        if (session->surplus_count == session->surplus_capacity) {
+            u32 capacity = session->surplus_capacity > 0 ? session->surplus_capacity * 2 : 8;
+            H2Stream **grown = realloc(session->surplus, capacity * sizeof(*grown));
+            if (grown == nullptr) return false;
+            session->surplus = grown;
+            session->surplus_capacity = capacity;
+        }
+        h2_surplus_place(session, session->surplus_count++, stream);
+    }
+    h2_surplus_sift(session, stream->surplus_slot - 1);
+    return true;
+}
+
 static H2Stream *h2_stream_new(MalH2Session *session, u32 id, H2StreamState state) {
     H2Stream *stream = calloc(1, sizeof(*stream));
     if (stream == nullptr) return nullptr;
     stream->id = id;
     stream->state = state;
-    stream->send_window = session->remote.initial_window_size;
-    stream->receive_window = session->local.initial_window_size;
     if (session->stream_count > session->bucket_mask) h2_grow_buckets(session);
     H2Stream **bucket = h2_bucket(session, id);
     stream->next = *bucket;
@@ -769,6 +838,7 @@ static void h2_stream_remove(MalH2Session *session, H2Stream *stream) {
     while (*link != stream) link = &(*link)->next;
     *link = stream->next;
     session->stream_count--;
+    if (stream->surplus_slot != 0) h2_surplus_remove(session, stream);
     if (stream->counted) {
         if (h2_locally_initiated(session, stream->id)) session->local_streams--;
         else session->peer_streams--;
@@ -1105,6 +1175,7 @@ void mal_h2_session_free(MalH2Session *session) {
         }
     }
     free(session->buckets);
+    free(session->surplus);
     while (session->pending_settings != nullptr) {
         H2PendingSettings *pending = session->pending_settings;
         session->pending_settings = pending->next;
@@ -1180,14 +1251,9 @@ static void h2_apply_local_settings(MalH2Session *session, const MalH2Settings *
     if (mask & (1u << MAL_H2_SETTING_ENABLE_PUSH)) session->local.enable_push = settings->enable_push;
     if (mask & (1u << MAL_H2_SETTING_MAX_CONCURRENT_STREAMS))
         session->local.max_concurrent_streams = settings->max_concurrent_streams;
-    if (mask & (1u << MAL_H2_SETTING_INITIAL_WINDOW_SIZE)) {
-        i64 delta = (i64) settings->initial_window_size - session->local.initial_window_size;
+    // A receive window never exceeds INITIAL_WINDOW_SIZE: credit only returns bytes received.
+    if (mask & (1u << MAL_H2_SETTING_INITIAL_WINDOW_SIZE))
         session->local.initial_window_size = settings->initial_window_size;
-        for (usize i = 0; i <= session->bucket_mask; i++) {
-            for (H2Stream *stream = session->buckets[i]; stream != nullptr; stream = stream->next)
-                stream->receive_window += delta;
-        }
-    }
     if (mask & (1u << MAL_H2_SETTING_MAX_FRAME_SIZE)) session->local.max_frame_size = settings->max_frame_size;
     if (mask & (1u << MAL_H2_SETTING_MAX_HEADER_LIST_SIZE))
         session->local.max_header_list_size = settings->max_header_list_size;
@@ -1210,10 +1276,6 @@ static bool h2_on_settings(MalH2Session *session, u8 flags, const u8 *payload, u
     if (length % 6 != 0) return h2_connection_error(session, MAL_H2_FRAME_SIZE_ERROR, "SETTINGS length");
     if (length / 6 > session->max_settings)
         return h2_connection_error(session, MAL_H2_ENHANCE_YOUR_CALM, "too many SETTINGS entries");
-    // INITIAL_WINDOW_SIZE applies once per frame with its last value, as in nghttp2:
-    // each change walks every stream, so repeating it must not multiply that work.
-    bool window_set = false;
-    u32 window = 0;
     for (usize offset = 0; offset < length; offset += 6) {
         u16 id = (u16) ((payload[offset] << 8) | payload[offset + 1]);
         u32 value = h2_get_u32(payload + offset + 2);
@@ -1233,8 +1295,9 @@ static bool h2_on_settings(MalH2Session *session, u8 flags, const u8 *payload, u
             case MAL_H2_SETTING_INITIAL_WINDOW_SIZE:
                 if (value > MAL_H2_MAX_WINDOW)
                     return h2_connection_error(session, MAL_H2_FLOW_CONTROL_ERROR, "invalid INITIAL_WINDOW_SIZE");
-                window_set = true;
-                window = value;
+                if (session->surplus_count > 0 && (i64) value + session->surplus[0]->send_offset > MAL_H2_MAX_WINDOW)
+                    return h2_connection_error(session, MAL_H2_FLOW_CONTROL_ERROR, "window overflow");
+                session->remote.initial_window_size = value;
                 break;
             case MAL_H2_SETTING_MAX_FRAME_SIZE:
                 if (value < MAL_H2_MIN_FRAME_SIZE || value > MAL_H2_MAX_FRAME_SIZE)
@@ -1251,17 +1314,6 @@ static bool h2_on_settings(MalH2Session *session, u8 flags, const u8 *payload, u
             default:
                 // Unknown settings must be ignored (section 6.5.2).
                 break;
-        }
-    }
-    if (window_set && window != session->remote.initial_window_size) {
-        i64 delta = (i64) window - session->remote.initial_window_size;
-        session->remote.initial_window_size = window;
-        for (usize i = 0; i <= session->bucket_mask; i++) {
-            for (H2Stream *stream = session->buckets[i]; stream != nullptr; stream = stream->next) {
-                stream->send_window += delta;
-                if (stream->send_window > MAL_H2_MAX_WINDOW)
-                    return h2_connection_error(session, MAL_H2_FLOW_CONTROL_ERROR, "window overflow");
-            }
         }
     }
     session->settings_received = true;
@@ -1291,7 +1343,7 @@ static bool h2_stream_credit(MalH2Session *session, H2Stream *stream, usize leng
     stream->unacknowledged += (u32) length;
     if (stream->unacknowledged >= session->local.initial_window_size / 2) {
         if (!h2_window_update(session, stream->id, stream->unacknowledged)) return false;
-        stream->receive_window += stream->unacknowledged;
+        stream->receive_offset += stream->unacknowledged;
         stream->unacknowledged = 0;
     }
     return true;
@@ -1323,8 +1375,8 @@ static bool h2_on_data(MalH2Session *session, u32 stream_id, u8 flags, const u8 
         if (stream != nullptr) return h2_stream_error(session, stream_id, MAL_H2_STREAM_CLOSED, "DATA after END_STREAM");
         return true;
     }
-    stream->receive_window -= (i64) flow;
-    if (stream->receive_window < 0)
+    stream->receive_offset -= (i64) flow;
+    if (h2_stream_receive_window(session, stream) < 0)
         return h2_stream_error(session, stream_id, MAL_H2_FLOW_CONTROL_ERROR, "stream window exceeded");
     if (length == 0 && (flags & H2_FLAG_END_STREAM) == 0 && !h2_invalid_frame(session)) return false;
     // Padding counts against flow control but never reaches the application.
@@ -1562,9 +1614,11 @@ static bool h2_on_window_update(MalH2Session *session, u32 stream_id, const u8 *
                 || h2_connection_error(session, MAL_H2_PROTOCOL_ERROR, "WINDOW_UPDATE on idle stream");
         }
         if (increment == 0) return h2_stream_error(session, stream_id, MAL_H2_PROTOCOL_ERROR, "zero WINDOW_UPDATE");
-        stream->send_window += increment;
-        if (stream->send_window > MAL_H2_MAX_WINDOW)
+        if (h2_stream_send_window(session, stream) + increment > MAL_H2_MAX_WINDOW)
             return h2_stream_error(session, stream_id, MAL_H2_FLOW_CONTROL_ERROR, "stream window overflow");
+        stream->send_offset += increment;
+        if (!h2_surplus_update(session, stream))
+            return h2_connection_error(session, MAL_H2_INTERNAL_ERROR, "out of memory");
     }
     return h2_event(session, MAL_H2_EVENT_WINDOW, stream_id) != nullptr
         || h2_connection_error(session, MAL_H2_INTERNAL_ERROR, "out of memory");
@@ -1752,7 +1806,8 @@ i64 mal_h2_session_submit_data(
         || stream->state == H2_STREAM_RESERVED_REMOTE) return -1;
     usize sent = 0;
     while (sent < length) {
-        i64 window = stream->send_window < session->send_window ? stream->send_window : session->send_window;
+        i64 window = h2_stream_send_window(session, stream);
+        if (session->send_window < window) window = session->send_window;
         if (window <= 0) break;
         usize chunk = length - sent;
         if (chunk > (usize) window) chunk = (usize) window;
@@ -1762,10 +1817,12 @@ i64 mal_h2_session_submit_data(
             h2_connection_error(session, MAL_H2_INTERNAL_ERROR, "out of memory");
             return -1;
         }
-        stream->send_window -= (i64) chunk;
+        stream->send_offset -= (i64) chunk;
         session->send_window -= (i64) chunk;
         sent += chunk;
     }
+    // A shrinking surplus only moves the stream down the heap, which needs no memory.
+    if (stream->surplus_slot != 0) h2_surplus_update(session, stream);
     if (end_stream && sent == length) {
         if (length == 0 && !h2_frame(session, H2_DATA, H2_FLAG_END_STREAM, stream_id, nullptr, 0)) {
             h2_connection_error(session, MAL_H2_INTERNAL_ERROR, "out of memory");
@@ -1838,7 +1895,8 @@ const MalH2Settings *mal_h2_session_local_settings(const MalH2Session *session) 
 i64 mal_h2_session_send_window(const MalH2Session *session, u32 stream_id) {
     H2Stream *stream = h2_stream(session, stream_id);
     if (stream == nullptr) return -1;
-    return stream->send_window < session->send_window ? stream->send_window : session->send_window;
+    i64 window = h2_stream_send_window(session, stream);
+    return window < session->send_window ? window : session->send_window;
 }
 
 i64 mal_h2_session_connection_send_window(const MalH2Session *session) {
