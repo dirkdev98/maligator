@@ -329,6 +329,25 @@ static void rs_request_remove(
     }
 }
 
+/*
+ * A ReadableStreamReadResult for read(). WebIDL converts the dictionary member by member in
+ * lexicographic order, so `done` comes before `value`, as in Node. Every result shares one
+ * shape, so a page's property accesses on them stay monomorphic.
+ */
+static MalValue rs_read_result(MalVm *vm, MalValue value, bool done) {
+    if (vm->read_result_shape == nullptr) {
+        MalString *keys[2] = {
+            mal_intrinsic_hot_ascii(vm, MAL_HOT_KEY_DONE),
+            mal_intrinsic_hot_ascii(vm, MAL_HOT_KEY_VALUE),
+        };
+        vm->read_result_shape = mal_shape_from_string_keys(&vm->heap, keys, 2);
+    }
+    MalValue values[2] = {mal_value_new_boolean(done), value};
+    MalObject *prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]);
+    // Allocation cannot collect before the local value pair is copied into the cell.
+    return mal_value_from_object(mal_object_new_shaped(&vm->heap, prototype, vm->read_result_shape, values, 2));
+}
+
 /* A native read request's steps, which hold one handler per outcome. */
 enum {
     RS_READ_CHUNK,
@@ -398,7 +417,7 @@ static void rs_request_settle(MalVm *vm, MalReadableStreamObject *reader, i32 st
     } else if (step == RS_READ_ERROR) {
         mal_promise_reject(vm, mal_value_to_promise_object(roots[0]), roots[3]);
     } else {
-        roots[3] = mal_vm_create_iter_result(vm, roots[3], step == RS_READ_CLOSE);
+        roots[3] = rs_read_result(vm, roots[3], step == RS_READ_CLOSE);
         rs_resolve_promise(vm, roots[0], roots[3]);
     }
     mal_gc_unroot(&span);
@@ -2125,7 +2144,7 @@ static bool rs_byte_controller_fulfill_byob_requests(
                     (u32) remainder, false));
             rs_queue_append(controller, remainder_view, 0, (f64) remainder);
         }
-        roots[result_slot] = mal_vm_create_iter_result(vm,
+        roots[result_slot] = rs_read_result(vm,
             rs_byob_result_view(vm, destination, (u32) committed,
                 request->data_view), false);
         rs_invalidate_byob_request(controller);
@@ -2640,7 +2659,7 @@ static MalValue rs_reader_read_request(MalVm *vm, MalValue self, const MalValue 
         MalValue value = byob
             ? rs_byob_result_view(vm, destination, 0, data_view)
             : mal_value_new_undefined();
-        MalValue result = mal_vm_create_iter_result(vm, value, true);
+        MalValue result = rs_read_result(vm, value, true);
         return rs_resolved_promise(vm, result);
     }
     if (stream->as.stream.state == MAL_READABLE_STREAM_ERRORED) {
@@ -2708,7 +2727,7 @@ static MalValue rs_reader_read_request(MalVm *vm, MalValue self, const MalValue 
                         destination->byte_offset + (u32) committed,
                         (u32) remainder, false));
             }
-            roots[1] = mal_vm_create_iter_result(vm,
+            roots[1] = rs_read_result(vm,
                 rs_byob_result_view(vm, destination, (u32) committed,
                     data_view),
                 false);
@@ -2769,7 +2788,7 @@ static MalValue rs_reader_read_request(MalVm *vm, MalValue self, const MalValue 
             rs_entry_release(controller, entry);
         }
         if (!native) {
-            roots[2] = mal_vm_create_iter_result(vm, roots[2], false);
+            roots[2] = rs_read_result(vm, roots[2], false);
             roots[3] = rs_resolved_promise(vm, roots[2]);
         }
         if (controller->as.controller.close_requested &&

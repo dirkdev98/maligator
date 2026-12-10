@@ -256,6 +256,33 @@ async function enqueueAfterCancelAndError() {
 }
 await enqueueAfterCancelAndError();
 
+async function readResultKeys() {
+	const stream = new TransformStream();
+	const writer = stream.writable.getWriter();
+	writer.write("k");
+	writer.close();
+	const reader = stream.readable.getReader();
+	console.log(
+		"read result keys",
+		Object.keys(await reader.read()),
+		Object.keys(await reader.read()),
+	);
+	const bytes = new ReadableStream({
+		type: "bytes",
+		start(c) {
+			c.enqueue(new Uint8Array([1]));
+			c.close();
+		},
+	}).getReader({ mode: "byob" });
+	const chunk = await bytes.read(new Uint8Array(2));
+	console.log(
+		"byob result keys",
+		Object.keys(chunk),
+		Object.keys(await bytes.read(new Uint8Array(2))),
+	);
+}
+await readResultKeys();
+
 // A page that replaces the controllers' methods changes its own calls, but a
 // TransformStream errors, closes and measures its sides through the abstract operations.
 async function patchedControllers() {
