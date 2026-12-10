@@ -5125,7 +5125,10 @@ static void mal_gc_incremental_safepoint(MalVm *vm) {
         : pressure ? 0 : MAL_GC_MIN_MAJOR_DEBT;
     usize raw_growth = vm->heap.current_usage.raw_owned_bytes > g_gc->last_major_raw_owned_bytes
         ? vm->heap.current_usage.raw_owned_bytes - g_gc->last_major_raw_owned_bytes : 0;
-    // Minor survivors can own much more external storage than their managed cells.
+    // Minor survivors can own much more external storage than their managed cells. Their
+    // growth owes a major whatever clock brought this collection: a stream whose queue
+    // outlives each minor promotes dead buffers while allocation, not the buffer
+    // trigger, paces the minors, and that trigger resets to twice the dead bytes.
     usize last_major_buffers = g_gc->last_major_array_buffer_bytes;
     usize surviving_buffers = g_gc->last_collection_array_buffer_bytes;
     usize buffer_growth = surviving_buffers > last_major_buffers ? surviving_buffers - last_major_buffers : 0;
@@ -5134,7 +5137,7 @@ static void mal_gc_incremental_safepoint(MalVm *vm) {
         ? (pressure && g_gc->promotion_debt >= major_debt) ||
             (g_gc->collection_index % g_gc->major_every) == 0
         : g_gc->collection_index == 0 || g_gc->promotion_debt >= required_debt ||
-            (buffers_due && buffer_growth >= buffer_major_debt) ||
+            buffer_growth >= buffer_major_debt ||
             (pressure && raw_growth >= required_debt - g_gc->promotion_debt);
     if (!major) {
         g_gc->process_pressure = false;
