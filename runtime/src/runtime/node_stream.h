@@ -46,6 +46,9 @@ void mal_node_stream_state_set(MalVm *vm, MalValue state, const char *name, MalV
 // default high-water mark Readable's constructor would give it.
 MalValue mal_node_stream_new_readable_state(MalVm *vm);
 
+// stream.getDefaultHighWaterMark(false), the mark a byte stream such as a socket starts with.
+f64 mal_node_stream_default_high_water_mark(MalVm *vm);
+
 // Host producers stop at readable capacity and resume through their _read hook.
 i32 mal_node_stream_readable_capacity(MalVm *vm, MalValue receiver);
 bool mal_node_stream_push_chunk(MalVm *vm, MalValue receiver, MalValue chunk);

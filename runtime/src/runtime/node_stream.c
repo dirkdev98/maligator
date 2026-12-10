@@ -924,6 +924,10 @@ MalValue mal_node_stream_new_readable_state(MalVm *vm) {
     return stream_new_readable_state(vm, mal_value_new_undefined(), false, true);
 }
 
+f64 mal_node_stream_default_high_water_mark(MalVm *vm) {
+    return stream_default_high_water_mark(vm, false);
+}
+
 // Node's WritableState(options, stream, isDuplex), without the stream.
 static MalValue stream_new_writable_state(MalVm *vm, MalValue options, bool duplex) {
     MalValue roots[] = {mal_value_new_undefined(), options, mal_value_new_undefined()};
