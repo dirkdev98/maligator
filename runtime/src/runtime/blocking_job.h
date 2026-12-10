@@ -50,3 +50,9 @@ bool mal_blocking_jobs_install(MalVm *vm);
  * caller still owns both. */
 MalBlockingJobStart mal_blocking_job_start(
     MalVm *vm, const MalBlockingJob *job, MalBlockingWorkReservation *reservation);
+
+/* Run a job's payload on the calling thread, then settle it from the event loop like a pooled
+ * job: in the realm and async context that started it, after the current macrotask. For work
+ * too small to repay a pool round trip, or too large for the pool's budget. On success the
+ * payload belongs to the job; on failure nothing ran and the caller still owns it. */
+MalBlockingJobStart mal_blocking_job_complete(MalVm *vm, const MalBlockingJob *job);

@@ -18,6 +18,8 @@ typedef struct BlockingJobPending {
 #if MAL_REALMS
     MalRealm *realm;
 #endif
+    // The payload ran on the mutator, so its task holds the payload itself, not a pool wrapper.
+    bool ran_inline;
     // The work itself, kept only while the job waits for pool capacity.
     MalBlockingWorkRun run;
     MalHostTaskDestroy destroy;
@@ -175,7 +177,7 @@ static bool blocking_job_drain(MalVm *vm) {
     BlockingJobPending *state = *link;
     if (state == nullptr || !mal_host_next_task(&host->tasks, &task)) return false;
     *link = state->next;
-    blocking_job_settle(vm, state, mal_blocking_work_result_data(task.data),
+    blocking_job_settle(vm, state, state->ran_inline ? task.data : mal_blocking_work_result_data(task.data),
         task.result == MAL_HOST_TERMINAL_CANCELLED);
     // Releasing the task returns its capacity to the pool.
     mal_host_task_release(&host->tasks, &task);
@@ -192,10 +194,9 @@ bool mal_blocking_jobs_install(MalVm *vm) {
     return mal_vm_register_runtime_cleanup(vm, blocking_job_free);
 }
 
-MalBlockingJobStart mal_blocking_job_start(
-    MalVm *vm, const MalBlockingJob *job, MalBlockingWorkReservation *reservation) {
+static BlockingJobPending *blocking_job_pending_new(MalVm *vm, const MalBlockingJob *job) {
     BlockingJobPending *state = calloc(1, sizeof(*state));
-    if (state == nullptr) return MAL_BLOCKING_JOB_NO_MEMORY;
+    if (state == nullptr) return nullptr;
     *state = (BlockingJobPending) {
         .vm = vm,
         .settle = job->settle,
@@ -206,6 +207,13 @@ MalBlockingJobStart mal_blocking_job_start(
 #endif
     };
     for (usize i = 0; i < MAL_BLOCKING_JOB_VALUES; i++) state->values[i] = job->values[i];
+    return state;
+}
+
+MalBlockingJobStart mal_blocking_job_start(
+    MalVm *vm, const MalBlockingJob *job, MalBlockingWorkReservation *reservation) {
+    BlockingJobPending *state = blocking_job_pending_new(vm, job);
+    if (state == nullptr) return MAL_BLOCKING_JOB_NO_MEMORY;
     state->run = job->run;
     state->destroy = job->destroy;
     state->data = job->data;
@@ -225,5 +233,29 @@ MalBlockingJobStart mal_blocking_job_start(
     if (blocking_job_waiting_tail == nullptr) blocking_job_waiting = state;
     else blocking_job_waiting_tail->next = state;
     blocking_job_waiting_tail = state;
+    return MAL_BLOCKING_JOB_STARTED;
+}
+
+MalBlockingJobStart mal_blocking_job_complete(MalVm *vm, const MalBlockingJob *job) {
+    MalHost *host = mal_host(vm);
+    MalHostHandle operation = 0;
+    if (host == nullptr || !mal_host_operation_start(&host->tasks, &operation)) return MAL_BLOCKING_JOB_BUSY;
+    BlockingJobPending *state = blocking_job_pending_new(vm, job);
+    if (state == nullptr || !mal_host_operation_activate(&host->tasks, operation)) {
+        (void) mal_host_operation_abort_start(&host->tasks, operation);
+        free(state);
+        return state == nullptr ? MAL_BLOCKING_JOB_NO_MEMORY : MAL_BLOCKING_JOB_BUSY;
+    }
+    state->operation = operation;
+    state->ran_inline = true;
+    job->run(job->data);
+    // Linked before the terminal is published, so the drain always finds the task's owner.
+    state->next = blocking_job_pending;
+    blocking_job_pending = state;
+    if (!mal_host_operation_complete(&host->tasks, operation, MAL_HOST_TERMINAL_OK, job->data, job->destroy)) {
+        // The task did not take the payload; the cancellation settles the job without it.
+        job->destroy(job->data);
+        (void) mal_host_operation_cancel(&host->tasks, operation);
+    }
     return MAL_BLOCKING_JOB_STARTED;
 }
