@@ -1518,6 +1518,24 @@ static void http_socket_release(void *data) {
     free(state);
 }
 
+/* Attaches a fresh socket state to a connection that has none; it lives until the
+ * connection closes and calls `http_socket_release`. */
+static MalNodeHttpSocketState *http_socket_state_attach(MalVm *vm, MalHttpConn *conn) {
+    MalNodeHttpSocketState *state = malloc(sizeof(*state));
+    if (state == nullptr) return nullptr;
+    *state = (MalNodeHttpSocketState) {
+        .vm = vm, .receiver = mal_value_new_undefined(), .conn = conn, .next = http_sockets,
+    };
+    if (!mal_http_conn_attach_context(conn, state, http_socket_release)) {
+        free(state);
+        return nullptr;
+    }
+    if (http_sockets != nullptr) http_sockets->previous = state;
+    http_sockets = state;
+    MAL_PERF_COUNT(http_socket_context_creations);
+    return state;
+}
+
 static MalValue http_server_socket_facade(MalVm *vm, MalHttpConn *conn, MalValue server) {
     MalNodeHttpSocketState *state = mal_http_conn_context(conn);
     if (state != nullptr && !mal_value_is_undefined(state->receiver)) {
@@ -1620,29 +1638,15 @@ static MalValue http_server_socket_facade(MalVm *vm, MalHttpConn *conn, MalValue
         mal_intrinsic_static_string_key(vm, (const byte *) "destroyed"),
         (const byte *) "destroyed", 0, http_socket_get_destroyed,
         nullptr, 0, nullptr, MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
-    if (state != nullptr) {
-        state->receiver = roots[0];
-    } else if (conn != nullptr) {
-        state = malloc(sizeof(*state));
+    if (state == nullptr && conn != nullptr) {
+        state = http_socket_state_attach(vm, conn);
         if (state == nullptr) {
             mal_gc_unroot(&root);
             mal_vm_throw_allocation_error(vm);
             return mal_value_new_undefined();
         }
-        *state = (MalNodeHttpSocketState) {
-            .vm = vm, .receiver = roots[0], .conn = conn, .next = http_sockets,
-        };
-        if (!mal_http_conn_attach_context(conn, state, http_socket_release)) {
-            free(state);
-            mal_gc_unroot(&root);
-            mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
-                               "Failed to initialize HTTP connection");
-            return mal_value_new_undefined();
-        }
-        if (http_sockets != nullptr) http_sockets->previous = state;
-        http_sockets = state;
-        MAL_PERF_COUNT(http_socket_context_creations);
     }
+    if (state != nullptr) state->receiver = roots[0];
     if (mal_vm_get_property(vm, server, mal_intrinsic_static_string_key(vm, "allowHalfOpen"), &roots[1]))
         http_define_own(vm, roots[0], "allowHalfOpen", mal_value_new_boolean(mal_value_is_truthy(roots[1])));
     mal_gc_unroot(&root);
@@ -7613,19 +7617,7 @@ static bool http_server_collect_limits(
 /* The connection's socket state, attached now so a close before dispatch unqueues it. */
 static MalNodeHttpSocketState *http_socket_state_for(MalNodeHttpServerState *server, MalHttpConn *conn) {
     MalNodeHttpSocketState *state = mal_http_conn_context(conn);
-    if (state != nullptr) return state;
-    state = malloc(sizeof(*state));
-    if (state == nullptr) return nullptr;
-    *state = (MalNodeHttpSocketState) {
-        .vm = server->vm, .receiver = mal_value_new_undefined(), .conn = conn, .next = http_sockets,
-    };
-    if (!mal_http_conn_attach_context(conn, state, http_socket_release)) {
-        free(state);
-        return nullptr;
-    }
-    if (http_sockets != nullptr) http_sockets->previous = state;
-    http_sockets = state;
-    return state;
+    return state != nullptr ? state : http_socket_state_attach(server->vm, conn);
 }
 
 static void http_server_inactivity_event(void *data, MalHttpConn *conn, u64 generation) {
