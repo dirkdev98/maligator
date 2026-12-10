@@ -162,12 +162,17 @@ static MalValue ts_promise_resolve(MalVm *vm, MalValue value) {
     return ts_settled(vm, ts_take_throw(vm), true);
 }
 
-static MalValue ts_call_method(MalVm *vm, MalValue target, const char *name, const MalValue *args, i32 argc) {
+/*
+ * Calls a text stream's TextEncoder or TextDecoder method by name. Unlike the streams'
+ * controllers, these helpers have no internal entry point, so a page that patches their
+ * prototypes sees the call.
+ */
+static MalValue ts_call_text_helper(MalVm *vm, MalValue helper, const char *name, const MalValue *args, i32 argc) {
     MalValue method;
-    if (!mal_vm_get_property(vm, target, ts_key(vm, name), &method) || ts_throwing(vm)) {
+    if (!mal_vm_get_property(vm, helper, ts_key(vm, name), &method) || ts_throwing(vm)) {
         return mal_value_new_undefined();
     }
-    MalCompletion result = mal_vm_call_value(vm, method, target, args, argc);
+    MalCompletion result = mal_vm_call_value(vm, method, helper, args, argc);
     return result.kind == MAL_COMPLETION_THROW ? mal_value_new_undefined() : result.value;
 }
 
@@ -209,30 +214,23 @@ static void ts_clear_algorithms(MalReadableStreamObject *controller) {
     controller->as.transform_controller.cleared = true;
 }
 
-// WritableStreamDefaultControllerErrorIfNeeded, then TransformStreamUnblockWrite.
+/*
+ * TransformStreamErrorWritableAndUnblockWrite. The sides' controllers are reached through
+ * the abstract operations, never through their prototypes' methods, which a page can patch.
+ */
 static void ts_error_writable_and_unblock(MalVm *vm, MalReadableStreamObject *stream, MalValue error) {
     MalValue roots[2] = {mal_value_from_readable_stream_object(stream), error};
     MalRootSpan root;
     mal_gc_root(&root, roots, 2);
     MalValue controller = stream->as.transform.controller;
     if (mal_value_is_readable_stream_object(controller)) ts_clear_algorithms(mal_value_to_readable_stream_object(controller));
-    MalValue writable = stream->as.transform.writable;
-    if (mal_writable_stream_is_stream(writable)
-        && mal_value_to_readable_stream_object(writable)->as.writable_stream.state == MAL_READABLE_STREAM_READABLE) {
-        ts_call_method(vm, stream->as.transform.writable_controller, "error", &roots[1], 1);
-        if (ts_throwing(vm)) ts_take_throw(vm);
-    }
+    mal_writable_stream_default_controller_error_if_needed(vm, stream->as.transform.writable_controller, roots[1]);
     if (stream->as.transform.backpressure) ts_set_backpressure(vm, stream, false);
     mal_gc_unroot(&root);
 }
 
 static void ts_readable_error(MalVm *vm, MalReadableStreamObject *stream, MalValue error) {
-    MalValue readable = stream->as.transform.readable;
-    if (mal_value_is_readable_stream_object(readable)
-        && mal_value_to_readable_stream_object(readable)->as.stream.state == MAL_READABLE_STREAM_READABLE) {
-        ts_call_method(vm, stream->as.transform.readable_controller, "error", &error, 1);
-        if (ts_throwing(vm)) ts_take_throw(vm);
-    }
+    mal_readable_stream_default_controller_error(vm, stream->as.transform.readable_controller, error);
 }
 
 static void ts_error(MalVm *vm, MalReadableStreamObject *stream, MalValue error) {
@@ -244,24 +242,31 @@ static void ts_error(MalVm *vm, MalReadableStreamObject *stream, MalValue error)
     mal_gc_unroot(&root);
 }
 
-// TransformStreamDefaultControllerEnqueue; false leaves the readable's stored error thrown.
+/*
+ * TransformStreamDefaultControllerEnqueue; false leaves the exception thrown. Only a failing
+ * size algorithm errors the writable side; a readable side that can no longer take a chunk
+ * just throws.
+ */
 static bool ts_enqueue(MalVm *vm, MalReadableStreamObject *stream, MalValue chunk) {
+    if (!mal_readable_stream_default_controller_can_close_or_enqueue(stream->as.transform.readable_controller)) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+            (const byte *) "Cannot enqueue into a closing or non-readable stream");
+        return false;
+    }
     MalValue roots[2] = {mal_value_from_readable_stream_object(stream), chunk};
     MalRootSpan root;
     mal_gc_root(&root, roots, 2);
     mal_readable_stream_default_controller_enqueue_or_throw(vm, stream->as.transform.readable_controller, roots[1]);
     bool ok = !ts_throwing(vm);
     if (!ok) {
-        MalValue error = ts_take_throw(vm);
-        ts_error_writable_and_unblock(vm, stream, error);
+        roots[1] = ts_take_throw(vm);
+        ts_error_writable_and_unblock(vm, stream, roots[1]);
         MalValue readable = stream->as.transform.readable;
-        MalValue stored = mal_value_to_readable_stream_object(readable)->as.stream.stored_error;
         vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_THROW,
-            .value = mal_value_is_undefined(stored) ? error : stored};
-    } else {
-        f64 desired = mal_readable_stream_default_controller_desired_size(stream->as.transform.readable_controller);
-        bool backpressure = isnan(desired) || desired <= 0;
-        if (backpressure && !stream->as.transform.backpressure) ts_set_backpressure(vm, stream, true);
+            .value = mal_value_to_readable_stream_object(readable)->as.stream.stored_error};
+    } else if (!stream->as.transform.backpressure
+        && mal_readable_stream_default_controller_has_backpressure(stream->as.transform.readable_controller)) {
+        ts_set_backpressure(vm, stream, true);
     }
     mal_gc_unroot(&root);
     return ok;
@@ -462,8 +467,7 @@ static MalValue ts_finish_fulfilled(MalVm *vm, MalValue self, const MalValue *ar
         ts_reject(vm, finish, readable->as.stream.stored_error);
     } else {
         if (mode == 0) {
-            ts_call_method(vm, stream->as.transform.readable_controller, "close", nullptr, 0);
-            if (ts_throwing(vm)) ts_take_throw(vm);
+            mal_readable_stream_default_controller_close(vm, stream->as.transform.readable_controller);
         } else {
             ts_readable_error(vm, stream, reason);
         }
@@ -570,49 +574,110 @@ static MalValue ts_source_cancel(MalVm *vm, MalValue self, const MalValue *args,
         argc > 0 ? args[0] : mal_value_new_undefined());
 }
 
-static bool ts_strategy(MalVm *vm, MalValue strategy, f64 default_hwm, MalValue *out) {
-    MalValue roots[3] = {strategy, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
-    MalRootSpan root;
-    mal_gc_root(&root, roots, 3);
-    bool ok = true;
-    if (mal_value_is_object(roots[0])) {
-        ok = mal_vm_get_property(vm, roots[0], ts_key(vm, "highWaterMark"), &roots[1]) && !ts_throwing(vm)
-            && mal_vm_get_property(vm, roots[0], ts_key(vm, "size"), &roots[2]) && !ts_throwing(vm);
-    } else if (!mal_value_is_nil(roots[0])) {
+/*
+ * A QueuingStrategy argument converted as WebIDL converts the dictionary: highWaterMark is
+ * read and converted to a number, then size is read and must be callable. A missing
+ * highWaterMark stays NaN until ExtractHighWaterMark supplies the side's default.
+ */
+typedef struct TsStrategy {
+    f64 high_water_mark;
+    bool has_high_water_mark;
+} TsStrategy;
+
+static bool ts_strategy_convert(MalVm *vm, MalValue strategy, TsStrategy *out, MalValue *size) {
+    *out = (TsStrategy) {.high_water_mark = NAN, .has_high_water_mark = false};
+    *size = mal_value_new_undefined();
+    if (mal_value_is_nil(strategy)) return true;
+    if (!mal_value_is_object(strategy)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, (const byte *) "Strategy must be an object");
-        ok = false;
+        return false;
     }
-    if (ok) {
-        MalObject *object = mal_intrinsic_new_object(vm);
-        *out = mal_value_from_object(object);
-        mal_intrinsic_define_data(vm, object, (const byte *) "highWaterMark",
-            mal_value_is_undefined(roots[1]) ? mal_value_from_f64(default_hwm) : roots[1], TS_VISIBLE);
-        if (!mal_value_is_undefined(roots[2])) {
-            mal_intrinsic_define_data(vm, object, (const byte *) "size", roots[2], TS_VISIBLE);
-        }
+    MalValue roots[2] = {strategy, MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, 2);
+    bool ok = mal_vm_get_property(vm, roots[0], ts_key(vm, "highWaterMark"), &roots[1]) && !ts_throwing(vm);
+    if (ok && !mal_value_is_undefined(roots[1])) {
+        out->has_high_water_mark = true;
+        ok = mal_vm_to_number(vm, roots[1], &out->high_water_mark);
+    }
+    ok = ok && mal_vm_get_property(vm, roots[0], ts_key(vm, "size"), size) && !ts_throwing(vm);
+    if (ok && !mal_value_is_undefined(*size) && !mal_value_is_callable(*size)) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, (const byte *) "Strategy size must be a function");
+        ok = false;
     }
     mal_gc_unroot(&root);
     return ok;
 }
 
+// ExtractHighWaterMark.
+static bool ts_strategy_high_water_mark(MalVm *vm, TsStrategy *strategy, f64 default_hwm) {
+    if (!strategy->has_high_water_mark) {
+        strategy->high_water_mark = default_hwm;
+        return true;
+    }
+    if (isnan(strategy->high_water_mark) || strategy->high_water_mark < 0) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
+            (const byte *) "The highWaterMark must be a non-negative number");
+        return false;
+    }
+    return true;
+}
+
+/*
+ * The strategy, sink and source each side's constructor reads. They have no prototype and
+ * hold only converted values, so constructing a side reads nothing a page can intercept,
+ * as CreateReadableStream and CreateWritableStream read nothing.
+ */
+static MalObject *ts_internal_object(MalVm *vm) {
+    return mal_object_new(&vm->heap, nullptr);
+}
+
+static MalValue ts_strategy_object(MalVm *vm, const TsStrategy *strategy, MalValue size) {
+    MalValue roots[2] = {size, MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, 2);
+    MalObject *object = ts_internal_object(vm);
+    roots[1] = mal_value_from_object(object);
+    mal_intrinsic_define_data(vm, object, (const byte *) "highWaterMark",
+        mal_value_from_f64_convert_nan(strategy->high_water_mark), TS_VISIBLE);
+    if (!mal_value_is_undefined(roots[0])) {
+        mal_intrinsic_define_data(vm, object, (const byte *) "size", roots[0], TS_VISIBLE);
+    }
+    mal_gc_unroot(&root);
+    return roots[1];
+}
+
+/*
+ * GetPrototypeFromConstructor with the constructor's own interface prototype as the
+ * fallback; null when reading new.target's prototype threw.
+ */
 static MalObject *ts_prototype_of(MalVm *vm, MalValue new_target, MalValue callee) {
     MalValue prototype;
-    MalValue target = mal_value_is_undefined(new_target) ? callee : new_target;
-    if (mal_vm_get_property(vm, target, ts_key(vm, "prototype"), &prototype) && mal_value_is_object(prototype)) {
+    if (!mal_value_is_undefined(new_target)) {
+        if (!mal_vm_get_property(vm, new_target, ts_key(vm, "prototype"), &prototype) || ts_throwing(vm)) {
+            return nullptr;
+        }
+        if (mal_value_is_object(prototype)) return mal_value_to_object(prototype);
+    }
+    if (mal_vm_get_property(vm, callee, ts_key(vm, "prototype"), &prototype) && mal_value_is_object(prototype)) {
         return mal_value_to_object(prototype);
     }
     return mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]);
 }
 
-// InitializeTransformStream plus SetUpTransformStreamDefaultController. `transformer` may be undefined.
+/*
+ * InitializeTransformStream plus SetUpTransformStreamDefaultController. `transformer` may be
+ * undefined; the strategies were converted and their high water marks extracted.
+ */
 static MalValue ts_create(MalVm *vm, MalObject *prototype, MalValue controller_prototype,
-    MalValue transformer, MalValue writable_strategy,
-    MalValue readable_strategy, u8 algorithm, MalValue start, MalValue transform, MalValue flush, MalValue cancel) {
+    MalValue transformer, const TsStrategy *writable_strategy, MalValue writable_size,
+    const TsStrategy *readable_strategy, MalValue readable_size,
+    u8 algorithm, MalValue start, MalValue transform, MalValue flush, MalValue cancel) {
     MalValue roots[12];
     for (usize i = 0; i < countof(roots); i++) roots[i] = mal_value_new_undefined();
     roots[0] = transformer;
-    roots[1] = writable_strategy;
-    roots[2] = readable_strategy;
+    roots[1] = writable_size;
+    roots[2] = readable_size;
     roots[8] = start;
     roots[9] = transform;
     roots[10] = flush;
@@ -638,9 +703,9 @@ static MalValue ts_create(MalVm *vm, MalObject *prototype, MalValue controller_p
     controller->as.transform_controller.algorithm = algorithm;
     ts_store(stream, &stream->as.transform.controller, roots[4]);
     ts_set_backpressure(vm, stream, true);
-    if (!ts_strategy(vm, roots[1], 1, &roots[5])) goto done;
-    if (!ts_strategy(vm, roots[2], 0, &roots[6])) goto done;
-    MalObject *sink = mal_intrinsic_new_object(vm);
+    roots[5] = ts_strategy_object(vm, writable_strategy, roots[1]);
+    roots[6] = ts_strategy_object(vm, readable_strategy, roots[2]);
+    MalObject *sink = ts_internal_object(vm);
     roots[7] = mal_value_from_object(sink);
     mal_intrinsic_define_data(vm, sink, (const byte *) "start", ts_function(vm, "start", 1, ts_sink_start, &roots[3], 1), TS_VISIBLE);
     mal_intrinsic_define_data(vm, sink, (const byte *) "write", ts_function(vm, "write", 2, ts_sink_write, &roots[3], 1), TS_VISIBLE);
@@ -652,7 +717,7 @@ static MalValue ts_create(MalVm *vm, MalObject *prototype, MalValue controller_p
     ts_store(stream, &stream->as.transform.writable, writable.value);
     mal_value_to_readable_stream_object(stream->as.transform.writable_controller)
         ->as.writable_controller.sink_settles_writes = true;
-    MalObject *source = mal_intrinsic_new_object(vm);
+    MalObject *source = ts_internal_object(vm);
     roots[7] = mal_value_from_object(source);
     mal_intrinsic_define_data(vm, source, (const byte *) "start", ts_function(vm, "start", 1, ts_source_start, &roots[3], 1), TS_VISIBLE);
     mal_intrinsic_define_data(vm, source, (const byte *) "pull", ts_function(vm, "pull", 1, ts_source_pull, &roots[3], 1), TS_VISIBLE);
@@ -703,10 +768,20 @@ static MalValue ts_constructor(MalVm *vm, MalValue self, const MalValue *args, i
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     MalValue result = mal_value_new_undefined();
+    // WebIDL converts the arguments and reads new.target's prototype before the
+    // constructor steps convert the transformer dictionary.
     if (!mal_value_is_nil(roots[0]) && !mal_value_is_object(roots[0])) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, (const byte *) "transformer must be an object");
         goto done;
     }
+    TsStrategy writable_strategy, readable_strategy;
+    if (!ts_strategy_convert(vm, argc > 1 ? args[1] : mal_value_new_undefined(), &writable_strategy, &roots[5])
+        || !ts_strategy_convert(vm, argc > 2 ? args[2] : mal_value_new_undefined(), &readable_strategy, &roots[6])) {
+        goto done;
+    }
+    MalObject *prototype = ts_prototype_of(vm, new_target, callee);
+    if (prototype == nullptr) goto done;
+    roots[7] = mal_value_from_object(prototype);
     MalValue readable_type, writable_type;
     if (!ts_get_member(vm, roots[0], "cancel", &roots[4], true)
         || !ts_get_member(vm, roots[0], "flush", &roots[3], true)
@@ -724,9 +799,13 @@ static MalValue ts_constructor(MalVm *vm, MalValue self, const MalValue *args, i
         mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, (const byte *) "Invalid writableType specified");
         goto done;
     }
-    result = ts_create(vm, ts_prototype_of(vm, new_target, callee), ts_slot(callee, 0), roots[0],
-        argc > 1 ? args[1] : mal_value_new_undefined(), argc > 2 ? args[2] : mal_value_new_undefined(),
-        TS_ALGORITHM_JS, roots[1], roots[2], roots[3], roots[4]);
+    // ExtractHighWaterMark takes the readable side's first.
+    if (!ts_strategy_high_water_mark(vm, &readable_strategy, 0)
+        || !ts_strategy_high_water_mark(vm, &writable_strategy, 1)) {
+        goto done;
+    }
+    result = ts_create(vm, prototype, ts_slot(callee, 0), roots[0], &writable_strategy, roots[5],
+        &readable_strategy, roots[6], TS_ALGORITHM_JS, roots[1], roots[2], roots[3], roots[4]);
 done:
     mal_gc_unroot(&root);
     return result;
@@ -758,12 +837,9 @@ static MalValue ts_controller_desired_size(MalVm *vm, MalValue self, const MalVa
     (void) args; (void) argc; (void) nt; (void) callee;
     MalReadableStreamObject *controller = ts_require_controller(vm, self);
     if (controller == nullptr) return mal_value_new_undefined();
-    MalValue size;
-    if (!mal_vm_get_property(vm, ts_stream_of(controller)->as.transform.readable_controller,
-            ts_key(vm, "desiredSize"), &size)) {
-        return mal_value_new_undefined();
-    }
-    return size;
+    f64 desired = mal_readable_stream_default_controller_desired_size(
+        ts_stream_of(controller)->as.transform.readable_controller);
+    return isnan(desired) ? mal_value_new_null() : mal_value_from_f64_convert_nan(desired);
 }
 
 static MalValue ts_controller_enqueue(MalVm *vm, MalValue self, const MalValue *args, i32 argc,
@@ -790,11 +866,7 @@ static MalValue ts_controller_terminate(MalVm *vm, MalValue self, const MalValue
     MalReadableStreamObject *controller = ts_require_controller(vm, self);
     if (controller == nullptr) return mal_value_new_undefined();
     MalReadableStreamObject *stream = ts_stream_of(controller);
-    MalReadableStreamObject *readable = mal_value_to_readable_stream_object(stream->as.transform.readable);
-    if (readable->as.stream.state == MAL_READABLE_STREAM_READABLE) {
-        ts_call_method(vm, stream->as.transform.readable_controller, "close", nullptr, 0);
-        if (ts_throwing(vm)) ts_take_throw(vm);
-    }
+    mal_readable_stream_default_controller_close(vm, stream->as.transform.readable_controller);
     mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, (const byte *) "TransformStream terminated");
     MalValue error = ts_take_throw(vm);
     MalRootSpan root;
@@ -860,13 +932,22 @@ static MalValue ts_wrapper_new(MalVm *vm, MalReadableStreamKind kind, MalValue n
     MalValue roots[3] = {helper, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
     MalRootSpan root;
     mal_gc_root(&root, roots, 3);
-    MalReadableStreamObject *wrapper = ts_new_cell(vm, kind, ts_prototype_of(vm, new_target, callee));
+    MalValue result = mal_value_new_undefined();
+    MalObject *prototype = ts_prototype_of(vm, new_target, callee);
+    if (prototype == nullptr) {
+        if (codec != nullptr) codec_free(codec);
+        mal_gc_unroot(&root);
+        return result;
+    }
+    MalReadableStreamObject *wrapper = ts_new_cell(vm, kind, prototype);
     roots[1] = mal_value_from_readable_stream_object(wrapper);
     ts_store(wrapper, &wrapper->as.transform_wrapper.helper, roots[0]);
     MalValue undefined = mal_value_new_undefined();
+    TsStrategy writable_strategy = {.high_water_mark = 1, .has_high_water_mark = true};
+    TsStrategy readable_strategy = {.high_water_mark = 0, .has_high_water_mark = true};
     roots[2] = ts_create(vm, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]),
-        ts_slot(callee, 0), undefined, undefined, undefined, algorithm, undefined, undefined, undefined, undefined);
-    MalValue result = mal_value_new_undefined();
+        ts_slot(callee, 0), undefined, &writable_strategy, undefined, &readable_strategy, undefined,
+        algorithm, undefined, undefined, undefined, undefined);
     if (!ts_throwing(vm) && mal_value_is_readable_stream_object(roots[2])) {
         ts_store(wrapper, &wrapper->as.transform_wrapper.transform, roots[2]);
         MalReadableStreamObject *controller = ts_wrapper_controller(wrapper);
@@ -913,7 +994,7 @@ static bool ts_encode_chunk(MalVm *vm, MalReadableStreamObject *controller, MalV
     MalRootSpan root;
     mal_gc_root(&root, roots, 2);
     MalValue encoder = controller->as.transform_controller.helper;
-    roots[1] = ts_call_method(vm, encoder, "encode", &roots[0], 1);
+    roots[1] = ts_call_text_helper(vm, encoder, "encode", &roots[0], 1);
     bool ok = !ts_throwing(vm) && ts_enqueue(vm, stream, roots[1]);
     mal_gc_unroot(&root);
     return ok;
@@ -927,13 +1008,13 @@ static bool ts_decode_chunk(MalVm *vm, MalReadableStreamObject *controller, MalV
     bool ok = true;
     MalValue decoder = controller->as.transform_controller.helper;
     if (flush) {
-        roots[1] = ts_call_method(vm, decoder, "decode", nullptr, 0);
+        roots[1] = ts_call_text_helper(vm, decoder, "decode", nullptr, 0);
     } else {
         MalObject *options = mal_intrinsic_new_object(vm);
         roots[2] = mal_value_from_object(options);
         mal_intrinsic_define_data(vm, options, (const byte *) "stream", mal_value_new_boolean(true), TS_VISIBLE);
         MalValue call_args[2] = {roots[0], roots[2]};
-        roots[1] = ts_call_method(vm, decoder, "decode", call_args, 2);
+        roots[1] = ts_call_text_helper(vm, decoder, "decode", call_args, 2);
     }
     if (ts_throwing(vm)) ok = false;
     else if (mal_value_is_string(roots[1]) && mal_string_length(mal_value_to_string(roots[1])) > 0) {

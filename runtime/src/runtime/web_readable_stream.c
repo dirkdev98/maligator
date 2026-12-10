@@ -5295,6 +5295,14 @@ static bool rs_controller_can_close_or_enqueue(MalValue controller) {
             MAL_READABLE_STREAM_READABLE;
 }
 
+bool mal_readable_stream_default_controller_can_close_or_enqueue(MalValue controller) {
+    return rs_controller_can_close_or_enqueue(controller);
+}
+
+bool mal_readable_stream_default_controller_has_backpressure(MalValue controller) {
+    return !rs_should_call_pull(mal_value_to_readable_stream_object(controller));
+}
+
 void mal_readable_stream_default_controller_enqueue(MalVm *vm, MalValue controller, MalValue chunk) {
     if (!rs_controller_can_close_or_enqueue(controller)) return;
     rs_controller_enqueue_kind(vm, controller, &chunk, 1, MAL_READABLE_STREAM_DEFAULT_CONTROLLER,

@@ -226,3 +226,102 @@ await broken.readable
 	.getReader()
 	.read()
 	.catch((error) => console.log("bad gzip", error.constructor.name));
+
+async function enqueueAfterCancelAndError() {
+	let controller;
+	const canceled = new TransformStream({
+		start(c) {
+			controller = c;
+		},
+	});
+	const cancel = canceled.readable.cancel("reason");
+	try {
+		controller.enqueue("x");
+	} catch (error) {
+		console.log("enqueue after cancel", error.constructor.name);
+	}
+	await cancel.then(() => console.log("cancel resolved"));
+	const errored = new TransformStream({
+		start(c) {
+			controller = c;
+		},
+	});
+	controller.error(new Error("first"));
+	console.log("desiredSize after error", controller.desiredSize);
+	try {
+		controller.enqueue("x");
+	} catch (error) {
+		console.log("enqueue after error", error.constructor.name);
+	}
+}
+await enqueueAfterCancelAndError();
+
+// A page that replaces the controllers' methods changes its own calls, but a
+// TransformStream errors, closes and measures its sides through the abstract operations.
+async function patchedControllers() {
+	const calls = [];
+	const restore = [];
+	const patch = (prototype, name) => {
+		const descriptor = Object.getOwnPropertyDescriptor(prototype, name);
+		restore.push(() => Object.defineProperty(prototype, name, descriptor));
+		const key = descriptor.get ? "get" : "value";
+		Object.defineProperty(prototype, name, {
+			...descriptor,
+			[key]() {
+				calls.push(`${prototype.constructor.name}.${name}`);
+				throw new Error("patched");
+			},
+		});
+	};
+	for (const name of ["close", "error", "desiredSize"]) {
+		patch(ReadableStreamDefaultController.prototype, name);
+	}
+	patch(WritableStreamDefaultController.prototype, "error");
+	try {
+		const flushed = new TransformStream({
+			transform(chunk, c) {
+				c.enqueue(`${chunk}:${c.desiredSize}`);
+			},
+		});
+		const writer = flushed.writable.getWriter();
+		writer.write("a");
+		writer.close();
+		console.log("flushed", await collect(flushed.readable));
+
+		const errored = new TransformStream({
+			start(c) {
+				c.error(new Error("errored"));
+			},
+		});
+		await errored.writable
+			.getWriter()
+			.closed.catch((error) => console.log("errored writable", error.message));
+		await errored.readable
+			.getReader()
+			.closed.catch((error) => console.log("errored readable", error.message));
+
+		const terminated = new TransformStream({
+			start(c) {
+				c.terminate();
+			},
+		});
+		await terminated.writable
+			.getWriter()
+			.closed.catch((error) =>
+				console.log("terminated writable", error.constructor.name),
+			);
+		await terminated.readable
+			.getReader()
+			.closed.then(() => console.log("terminated readable closed"));
+
+		const aborted = new TransformStream();
+		await aborted.writable.abort(new Error("aborted"));
+		await aborted.readable
+			.getReader()
+			.closed.catch((error) => console.log("aborted readable", error.message));
+	} finally {
+		for (const undo of restore) undo();
+	}
+	console.log("patched calls", calls);
+}
+await patchedControllers();

@@ -330,6 +330,10 @@ void mal_readable_stream_default_controller_enqueue(MalVm *vm, MalValue controll
 void mal_readable_stream_default_controller_enqueue_or_throw(MalVm *vm, MalValue controller, MalValue chunk);
 /** The desiredSize getter's value; NaN for an errored stream or a value that is not a default controller. */
 f64 mal_readable_stream_default_controller_desired_size(MalValue controller);
+/** ReadableStreamDefaultControllerCanCloseOrEnqueue. */
+bool mal_readable_stream_default_controller_can_close_or_enqueue(MalValue controller);
+/** ReadableStreamDefaultControllerHasBackpressure: true unless a pull would be due now. */
+bool mal_readable_stream_default_controller_has_backpressure(MalValue controller);
 /**
  * Completes a pull that a `source_completes_pulls` source left pending, in the async
  * context it was called in, as the fulfillment of its promise would have.
