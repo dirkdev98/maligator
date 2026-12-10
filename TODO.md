@@ -1142,24 +1142,37 @@ completions.
       primordials) by passing the sockets to each new process. Only supervised
       isolates keep their sockets across a restart now.
 
-- [ ] WebSocket: bound a server that accepts the connection and then stalls. A
-      WebSocket stays in CONNECTING forever; undici fails it after 10 s to connect
-      (DNS, TCP and TLS) and 300 s for the 101 response, with an ErrorEvent and close 1006.
-
 - [ ] fetch: accept undici's `dispatcher` init with an `Agent` carrying `connect.timeout`,
       `headersTimeout` and `bodyTimeout`, so callers (and tests) can shorten the defaults.
 
 - [ ] HTTP/2: apply a SETTINGS INITIAL_WINDOW_SIZE change in O(1) with windows relative
       to a session base, instead of walking every open stream per SETTINGS frame.
 
-- [ ] node:http: give OutgoingMessage `flushHeaders()`. It is missing, so a handler
-      that calls it throws; Node sends the head at once.
+- [ ] node:http: answer HTTP/1.0 requests as Node does. Node omits Content-Length
+      and never keeps a 1.0 connection alive; ours sends Content-Length and honours
+      keep-alive.
 
-- [ ] node:http: emit `clientError` for parse errors and expired deadlines and leave
-      the socket to a listener, as Node does. The transport always answers itself.
+- [ ] node:http: coalesce writes made in one tick into one chunk, as Node does
+      (`2\r\nab`); each write is its own chunk today.
 
-- [ ] node:http: send Node's `Date` and `Keep-Alive: timeout=N` headers on
-      `res.end()` responses; they are missing today.
+- [ ] node:http: send no body framing for a ClientRequest GET, HEAD, DELETE,
+      OPTIONS, TRACE or CONNECT whose head goes out through `flushHeaders()` or
+      `write()`; ours adds `Transfer-Encoding: chunked`.
+
+- [ ] node:http: keep an application's `Transfer-Encoding` header in place; the
+      transport strips it and adds its own.
+
+- [ ] node:http clientError: emit HPE_INVALID_EOF_STATE when the peer ends
+      mid-request, and emit clientError once a response has started. Report
+      `bytesParsed` and `rawPacket` against the whole read rather than the input
+      after the head, which differs for body and pipelined errors.
+
+- [ ] node:http clientError socket: run write and end callbacks after the flush
+      instead of on the next tick, emit `finish` and `close` after `end()`, and keep
+      an ignored socket open past the request deadline as Node does.
+
+- [ ] WebSocket: cover the 300 s wait for the 101 response with a test; only the
+      10 s connect window has one.
 
 # WinterTC web platform
 
