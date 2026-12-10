@@ -77,6 +77,9 @@ typedef struct MalReadableStreamObject {
             MalValue size_algorithm;
             MalValue byob_request;
             MalValue orphaned_pull_into_view;
+            /** Pull promise reactions, created on the first pull and reused for every later one. */
+            MalValue pull_fulfilled;
+            MalValue pull_rejected;
             usize orphaned_bytes_filled;
             usize orphaned_buffer_byte_length;
             MalReadableStreamQueueEntry *queue_head;
@@ -102,6 +105,9 @@ typedef struct MalReadableStreamObject {
         struct {
             MalValue reader;
             MalValue ongoing_promise;
+            /** Read promise reactions, created on the first next() and reused for every later one. */
+            MalValue read_fulfilled;
+            MalValue read_rejected;
             bool prevent_cancel;
             bool finished;
         } iterator;
@@ -121,6 +127,9 @@ typedef struct MalReadableStreamObject {
             MalValue close_method;
             MalValue abort_method;
             MalValue size_algorithm;
+            /** Sink operation reactions, created on the first write or close and reused afterwards. */
+            MalValue operation_fulfilled;
+            MalValue operation_rejected;
             MalWritableStreamWriteRequest *queue_head;
             MalWritableStreamWriteRequest *queue_tail;
             f64 queue_total_size;

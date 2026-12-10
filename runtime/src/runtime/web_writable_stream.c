@@ -94,8 +94,23 @@ static MalValue ws_callback(
     MalObject *fn_proto =
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]);
     return mal_value_from_native_function_object(mal_native_function_object_new_with_slots(
-        &vm->heap, fn_proto, mal_intrinsic_ascii(vm, (const byte *) ""),
+        &vm->heap, fn_proto, mal_intrinsic_hot_ascii(vm, MAL_HOT_KEY_EMPTY),
         callback, &slot, 1));
+}
+
+/*
+ * Returns the reaction handler cached in `cache`, creating it on first use. Promise
+ * reactions never expose their handlers to user code, so one closure bound to `owner`
+ * serves every reaction attached on its behalf. The caller keeps `owner` rooted.
+ */
+static MalValue ws_owned_callback(MalVm *vm, MalReadableStreamObject *owner, MalValue *cache,
+    MalNativeFunctionCallback callback) {
+    if (mal_value_is_undefined(*cache)) {
+        MalValue created = ws_callback(vm, callback, mal_value_from_readable_stream_object(owner));
+        *cache = created;
+        mal_gc_card(&owner->object.header, created);
+    }
+    return *cache;
 }
 
 static MalObject *ws_instance_prototype(
@@ -356,8 +371,10 @@ static void ws_process_queue(MalVm *vm, MalReadableStreamObject *controller) {
         roots[4] = ws_rejected_promise(vm, error);
     }
 settle:
-    roots[5] = ws_callback(vm, ws_operation_fulfilled, roots[0]);
-    roots[6] = ws_callback(vm, ws_operation_rejected, roots[0]);
+    roots[5] = ws_owned_callback(vm, controller,
+        &controller->as.writable_controller.operation_fulfilled, ws_operation_fulfilled);
+    roots[6] = ws_owned_callback(vm, controller,
+        &controller->as.writable_controller.operation_rejected, ws_operation_rejected);
     mal_promise_perform_then(vm, roots[4], roots[5], roots[6],
         mal_value_new_undefined(), mal_value_new_undefined());
     mal_gc_unroot(&span);
@@ -489,6 +506,8 @@ static MalValue ws_constructor(MalVm *vm, MalValue self, const MalValue *args,
     controller->as.writable_controller.close_method = roots[5];
     controller->as.writable_controller.abort_method = roots[7];
     controller->as.writable_controller.size_algorithm = roots[6];
+    controller->as.writable_controller.operation_fulfilled = mal_value_new_undefined();
+    controller->as.writable_controller.operation_rejected = mal_value_new_undefined();
     controller->as.writable_controller.queue_head = nullptr;
     controller->as.writable_controller.queue_tail = nullptr;
     controller->as.writable_controller.queue_total_size = 0;
