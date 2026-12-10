@@ -28907,6 +28907,96 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%\",\"createDiffieHellman\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:crypto\"]",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%",
+				"MAL_INTRINSIC_NODE_CRYPTO_MODULE",
+				"mal_host_install_node_crypto:default"
+			],
+			"key": "createDiffieHellman",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%\",\"checkPrime\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:crypto\"]",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%",
+				"MAL_INTRINSIC_NODE_CRYPTO_MODULE",
+				"mal_host_install_node_crypto:default"
+			],
+			"key": "checkPrime",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.checkPrime"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%\",\"checkPrimeSync\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:crypto\"]",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%",
+				"MAL_INTRINSIC_NODE_CRYPTO_MODULE",
+				"mal_host_install_node_crypto:default"
+			],
+			"key": "checkPrimeSync",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.checkPrimeSync"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%\",\"generatePrime\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:crypto\"]",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%",
+				"MAL_INTRINSIC_NODE_CRYPTO_MODULE",
+				"mal_host_install_node_crypto:default"
+			],
+			"key": "generatePrime",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.generatePrime"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%\",\"generatePrimeSync\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:crypto\"]",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%",
+				"MAL_INTRINSIC_NODE_CRYPTO_MODULE",
+				"mal_host_install_node_crypto:default"
+			],
+			"key": "generatePrimeSync",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.generatePrimeSync"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%\",\"secureHeapUsed\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:crypto\"]",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%",
+				"MAL_INTRINSIC_NODE_CRYPTO_MODULE",
+				"mal_host_install_node_crypto:default"
+			],
+			"key": "secureHeapUsed",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.secureHeapUsed"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%\",\"diffieHellman\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%",
 			"ownerPaths": [
@@ -29038,6 +29128,66 @@
 			"key": "ECDH",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%\",\"DiffieHellman\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:crypto\"]",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%",
+				"MAL_INTRINSIC_NODE_CRYPTO_MODULE",
+				"mal_host_install_node_crypto:default"
+			],
+			"key": "DiffieHellman",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%\",\"DiffieHellmanGroup\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:crypto\"]",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%",
+				"MAL_INTRINSIC_NODE_CRYPTO_MODULE",
+				"mal_host_install_node_crypto:default"
+			],
+			"key": "DiffieHellmanGroup",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%\",\"createDiffieHellmanGroup\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:crypto\"]",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%",
+				"MAL_INTRINSIC_NODE_CRYPTO_MODULE",
+				"mal_host_install_node_crypto:default"
+			],
+			"key": "createDiffieHellmanGroup",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%\",\"getDiffieHellman\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:crypto\"]",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%",
+				"MAL_INTRINSIC_NODE_CRYPTO_MODULE",
+				"mal_host_install_node_crypto:default"
+			],
+			"key": "getDiffieHellman",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -31607,6 +31757,482 @@
 			"kind": "data",
 			"operations": [],
 			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.constructor",
+				"mal_host_install_node_crypto:DiffieHellman"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.constructor",
+				"mal_host_install_node_crypto:DiffieHellman"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman\",\"prototype\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.constructor",
+				"mal_host_install_node_crypto:DiffieHellman"
+			],
+			"key": "prototype",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype\",\"constructor\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype"],
+			"key": "constructor",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman"],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype\",\"generateKeys\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype"],
+			"key": "generateKeys",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.generateKeys"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype\",\"computeSecret\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype"],
+			"key": "computeSecret",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.computeSecret"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype\",\"getPrime\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype"],
+			"key": "getPrime",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPrime"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype\",\"getGenerator\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype"],
+			"key": "getGenerator",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getGenerator"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype\",\"getPublicKey\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype"],
+			"key": "getPublicKey",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPublicKey"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype\",\"getPrivateKey\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype"],
+			"key": "getPrivateKey",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPrivateKey"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype\",\"setPublicKey\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype"],
+			"key": "setPublicKey",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.setPublicKey"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype\",\"setPrivateKey\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype"],
+			"key": "setPrivateKey",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.setPrivateKey"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.computeSecret\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.computeSecret",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.computeSecret",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup.prototype.computeSecret"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.computeSecret\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.computeSecret",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.computeSecret",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup.prototype.computeSecret"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.generateKeys\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.generateKeys",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.generateKeys",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup.prototype.generateKeys"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.generateKeys\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.generateKeys",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.generateKeys",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup.prototype.generateKeys"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getGenerator\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getGenerator",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getGenerator",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup.prototype.getGenerator"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getGenerator\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getGenerator",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getGenerator",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup.prototype.getGenerator"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPrime\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPrime",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPrime",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup.prototype.getPrime"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPrime\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPrime",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPrime",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup.prototype.getPrime"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPrivateKey\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPrivateKey",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPrivateKey",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup.prototype.getPrivateKey"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPrivateKey\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPrivateKey",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPrivateKey",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup.prototype.getPrivateKey"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPublicKey\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPublicKey",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPublicKey",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup.prototype.getPublicKey"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPublicKey\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPublicKey",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPublicKey",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup.prototype.getPublicKey"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.setPrivateKey\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.setPrivateKey",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.setPrivateKey"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.setPrivateKey\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.setPrivateKey",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.setPrivateKey"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.setPublicKey\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.setPublicKey",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.setPublicKey"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.setPublicKey\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.setPublicKey",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.setPublicKey"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup.prototype.constructor",
+				"mal_host_install_node_crypto:DiffieHellmanGroup"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup.prototype.constructor",
+				"mal_host_install_node_crypto:DiffieHellmanGroup"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup\",\"prototype\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup.prototype.constructor",
+				"mal_host_install_node_crypto:DiffieHellmanGroup"
+			],
+			"key": "prototype",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup.prototype\",\"constructor\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup.prototype"],
+			"key": "constructor",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup"],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup.prototype\",\"generateKeys\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup.prototype"],
+			"key": "generateKeys",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.generateKeys"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup.prototype\",\"computeSecret\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup.prototype"],
+			"key": "computeSecret",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.computeSecret"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup.prototype\",\"getPrime\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup.prototype"],
+			"key": "getPrime",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPrime"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup.prototype\",\"getGenerator\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup.prototype"],
+			"key": "getGenerator",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getGenerator"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup.prototype\",\"getPublicKey\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup.prototype"],
+			"key": "getPublicKey",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPublicKey"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup.prototype\",\"getPrivateKey\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup.prototype"],
+			"key": "getPrivateKey",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPrivateKey"
+			],
+			"task": "N-06",
 			"decisions": []
 		},
 		{
@@ -35949,6 +36575,58 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.checkPrime\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.checkPrime",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.checkPrime",
+				"mal_host_install_node_crypto:checkPrime"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.checkPrime\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.checkPrime",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.checkPrime",
+				"mal_host_install_node_crypto:checkPrime"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.checkPrimeSync\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.checkPrimeSync",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.checkPrimeSync",
+				"mal_host_install_node_crypto:checkPrimeSync"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.checkPrimeSync\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.checkPrimeSync",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.checkPrimeSync",
+				"mal_host_install_node_crypto:checkPrimeSync"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.constants\",\"OPENSSL_VERSION_NUMBER\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.constants",
 			"ownerPaths": [
@@ -36742,6 +37420,62 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createDiffieHellman\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createDiffieHellman",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createDiffieHellman",
+				"mal_host_install_node_crypto:createDiffieHellman"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createDiffieHellman\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createDiffieHellman",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createDiffieHellman",
+				"mal_host_install_node_crypto:createDiffieHellman"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createDiffieHellmanGroup\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createDiffieHellmanGroup",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createDiffieHellmanGroup",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getDiffieHellman",
+				"mal_host_install_node_crypto:createDiffieHellmanGroup",
+				"mal_host_install_node_crypto:getDiffieHellman"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createDiffieHellmanGroup\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createDiffieHellmanGroup",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createDiffieHellmanGroup",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getDiffieHellman",
+				"mal_host_install_node_crypto:createDiffieHellmanGroup",
+				"mal_host_install_node_crypto:getDiffieHellman"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createECDH\",\"length\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createECDH",
 			"ownerPaths": [
@@ -37072,6 +37806,58 @@
 			"ownerPaths": [
 				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.generateKeySync",
 				"mal_host_install_node_crypto:generateKeySync"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.generatePrime\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.generatePrime",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.generatePrime",
+				"mal_host_install_node_crypto:generatePrime"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.generatePrime\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.generatePrime",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.generatePrime",
+				"mal_host_install_node_crypto:generatePrime"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.generatePrimeSync\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.generatePrimeSync",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.generatePrimeSync",
+				"mal_host_install_node_crypto:generatePrimeSync"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.generatePrimeSync\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.generatePrimeSync",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.generatePrimeSync",
+				"mal_host_install_node_crypto:generatePrimeSync"
 			],
 			"key": "name",
 			"kind": "data",
@@ -37644,6 +38430,32 @@
 			"ownerPaths": [
 				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.scryptSync",
 				"mal_host_install_node_crypto:scryptSync"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.secureHeapUsed\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.secureHeapUsed",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.secureHeapUsed",
+				"mal_host_install_node_crypto:secureHeapUsed"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.secureHeapUsed\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.secureHeapUsed",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.secureHeapUsed",
+				"mal_host_install_node_crypto:secureHeapUsed"
 			],
 			"key": "name",
 			"kind": "data",
@@ -49707,6 +50519,51 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype\",\"writeContinue\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype",
+				"MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_PROTOTYPE"
+			],
+			"key": "writeContinue",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeContinue"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype\",\"writeProcessing\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype",
+				"MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_PROTOTYPE"
+			],
+			"key": "writeProcessing",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeProcessing"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype\",\"writeEarlyHints\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype",
+				"MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_PROTOTYPE"
+			],
+			"key": "writeEarlyHints",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeEarlyHints"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype\",\"constructor\"]",
 			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype",
 			"ownerPaths": [
@@ -50308,6 +51165,54 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeContinue\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeContinue",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeContinue"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeContinue\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeContinue",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeContinue"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeEarlyHints\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeEarlyHints",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeEarlyHints"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeEarlyHints\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeEarlyHints",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeEarlyHints"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeHead\",\"length\"]",
 			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeHead",
 			"ownerPaths": [
@@ -50324,6 +51229,30 @@
 			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeHead",
 			"ownerPaths": [
 				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeHead"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeProcessing\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeProcessing",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeProcessing"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeProcessing\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeProcessing",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeProcessing"
 			],
 			"key": "name",
 			"kind": "data",
@@ -65610,6 +66539,126 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%\",\"ZstdCompress\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:zlib\"]",
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%",
+				"MAL_INTRINSIC_NODE_ZLIB_MODULE",
+				"mal_host_install_node_zlib:default"
+			],
+			"key": "ZstdCompress",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%\",\"createZstdCompress\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:zlib\"]",
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%",
+				"MAL_INTRINSIC_NODE_ZLIB_MODULE",
+				"mal_host_install_node_zlib:default"
+			],
+			"key": "createZstdCompress",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%\",\"zstdCompressSync\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:zlib\"]",
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%",
+				"MAL_INTRINSIC_NODE_ZLIB_MODULE",
+				"mal_host_install_node_zlib:default"
+			],
+			"key": "zstdCompressSync",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompressSync"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%\",\"zstdCompress\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:zlib\"]",
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%",
+				"MAL_INTRINSIC_NODE_ZLIB_MODULE",
+				"mal_host_install_node_zlib:default"
+			],
+			"key": "zstdCompress",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompress"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%\",\"ZstdDecompress\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:zlib\"]",
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%",
+				"MAL_INTRINSIC_NODE_ZLIB_MODULE",
+				"mal_host_install_node_zlib:default"
+			],
+			"key": "ZstdDecompress",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%\",\"createZstdDecompress\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:zlib\"]",
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%",
+				"MAL_INTRINSIC_NODE_ZLIB_MODULE",
+				"mal_host_install_node_zlib:default"
+			],
+			"key": "createZstdDecompress",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%\",\"zstdDecompressSync\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:zlib\"]",
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%",
+				"MAL_INTRINSIC_NODE_ZLIB_MODULE",
+				"mal_host_install_node_zlib:default"
+			],
+			"key": "zstdDecompressSync",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompressSync"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%\",\"zstdDecompress\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:zlib\"]",
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%",
+				"MAL_INTRINSIC_NODE_ZLIB_MODULE",
+				"mal_host_install_node_zlib:default"
+			],
+			"key": "zstdDecompress",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompress"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%\",\"crc32\"]",
 			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%",
 			"ownerPaths": [
@@ -65707,20 +66756,6 @@
 			"decisions": []
 		},
 		{
-			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]\",\"flush\"]",
-			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]"
-			],
-			"key": "flush",
-			"kind": "data",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].flush"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
 			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]\",\"params\"]",
 			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]",
 			"ownerPaths": [
@@ -65735,66 +66770,80 @@
 			"decisions": []
 		},
 		{
-			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]\",\"reset\"]",
-			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]",
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]]\",\"flush\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]]",
 			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]"
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]]"
+			],
+			"key": "flush",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].flush"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]]\",\"reset\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]]",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]]"
 			],
 			"key": "reset",
 			"kind": "data",
 			"operations": [
-				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].reset"
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].reset"
 			],
 			"task": "N-06",
 			"decisions": []
 		},
 		{
-			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]\",\"close\"]",
-			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]",
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]]\",\"close\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]]",
 			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]"
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]]"
 			],
 			"key": "close",
 			"kind": "data",
 			"operations": [
-				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].close"
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].close"
 			],
 			"task": "N-06",
 			"decisions": []
 		},
 		{
-			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]\",\"_processChunk\"]",
-			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]",
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]]\",\"_processChunk\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]]",
 			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]"
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]]"
 			],
 			"key": "_processChunk",
 			"kind": "data",
 			"operations": [
-				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]._processChunk"
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]]._processChunk"
 			],
 			"task": "N-06",
 			"decisions": []
 		},
 		{
-			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]\",\"_closed\"]",
-			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]",
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]]\",\"_closed\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]]",
 			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]"
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]]"
 			],
 			"key": "_closed",
 			"kind": "accessor",
 			"operations": [
-				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]._closed<get>"
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]]._closed<get>"
 			],
 			"task": "N-06",
 			"decisions": []
 		},
 		{
-			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]._closed<get>\",\"length\"]",
-			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]._closed<get>",
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]]._closed<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]]._closed<get>",
 			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]._closed<get>"
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]]._closed<get>"
 			],
 			"key": "length",
 			"kind": "data",
@@ -65803,10 +66852,10 @@
 			"decisions": []
 		},
 		{
-			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]._closed<get>\",\"name\"]",
-			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]._closed<get>",
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]]._closed<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]]._closed<get>",
 			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]._closed<get>"
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]]._closed<get>"
 			],
 			"key": "name",
 			"kind": "data",
@@ -65815,10 +66864,10 @@
 			"decisions": []
 		},
 		{
-			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]._processChunk\",\"length\"]",
-			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]._processChunk",
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]]._processChunk\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]]._processChunk",
 			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]._processChunk"
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]]._processChunk"
 			],
 			"key": "length",
 			"kind": "data",
@@ -65827,10 +66876,10 @@
 			"decisions": []
 		},
 		{
-			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]._processChunk\",\"name\"]",
-			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]._processChunk",
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]]._processChunk\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]]._processChunk",
 			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]._processChunk"
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]]._processChunk"
 			],
 			"key": "name",
 			"kind": "data",
@@ -65839,10 +66888,10 @@
 			"decisions": []
 		},
 		{
-			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].close\",\"length\"]",
-			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].close",
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].close\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].close",
 			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].close"
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].close"
 			],
 			"key": "length",
 			"kind": "data",
@@ -65851,10 +66900,10 @@
 			"decisions": []
 		},
 		{
-			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].close\",\"name\"]",
-			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].close",
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].close\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].close",
 			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].close"
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].close"
 			],
 			"key": "name",
 			"kind": "data",
@@ -65863,10 +66912,10 @@
 			"decisions": []
 		},
 		{
-			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].flush\",\"length\"]",
-			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].flush",
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].flush\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].flush",
 			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].flush"
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].flush"
 			],
 			"key": "length",
 			"kind": "data",
@@ -65875,10 +66924,34 @@
 			"decisions": []
 		},
 		{
-			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].flush\",\"name\"]",
-			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].flush",
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].flush\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].flush",
 			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].flush"
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].flush"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].reset\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].reset",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].reset"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].reset\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].reset",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].reset"
 			],
 			"key": "name",
 			"kind": "data",
@@ -65903,30 +66976,6 @@
 			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].params",
 			"ownerPaths": [
 				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].params"
-			],
-			"key": "name",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].reset\",\"length\"]",
-			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].reset",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].reset"
-			],
-			"key": "length",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].reset\",\"name\"]",
-			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].reset",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].reset"
 			],
 			"key": "name",
 			"kind": "data",
@@ -66347,6 +67396,110 @@
 			"key": "constructor",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliDecompress"],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress",
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress.prototype.constructor",
+				"mal_host_install_node_zlib:ZstdCompress"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress",
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress.prototype.constructor",
+				"mal_host_install_node_zlib:ZstdCompress"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress\",\"prototype\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress",
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress.prototype.constructor",
+				"mal_host_install_node_zlib:ZstdCompress"
+			],
+			"key": "prototype",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress.prototype\",\"constructor\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress.prototype"],
+			"key": "constructor",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress"],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdDecompress\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdDecompress",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdDecompress",
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdDecompress.prototype.constructor",
+				"mal_host_install_node_zlib:ZstdDecompress"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdDecompress\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdDecompress",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdDecompress",
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdDecompress.prototype.constructor",
+				"mal_host_install_node_zlib:ZstdDecompress"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdDecompress\",\"prototype\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdDecompress",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdDecompress",
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdDecompress.prototype.constructor",
+				"mal_host_install_node_zlib:ZstdDecompress"
+			],
+			"key": "prototype",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdDecompress.prototype\",\"constructor\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdDecompress.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdDecompress.prototype"],
+			"key": "constructor",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress"],
 			"task": "H-10",
 			"decisions": []
 		},
@@ -69172,6 +70325,58 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.createZstdCompress\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.createZstdCompress",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.createZstdCompress",
+				"mal_host_install_node_zlib:createZstdCompress"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.createZstdCompress\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.createZstdCompress",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.createZstdCompress",
+				"mal_host_install_node_zlib:createZstdCompress"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.createZstdDecompress\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.createZstdDecompress",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.createZstdDecompress",
+				"mal_host_install_node_zlib:createZstdDecompress"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.createZstdDecompress\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.createZstdDecompress",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.createZstdDecompress",
+				"mal_host_install_node_zlib:createZstdDecompress"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.deflate\",\"length\"]",
 			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.deflate",
 			"ownerPaths": [
@@ -69528,6 +70733,110 @@
 			"ownerPaths": [
 				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.unzipSync",
 				"mal_host_install_node_zlib:unzipSync"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompress\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompress",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompress",
+				"mal_host_install_node_zlib:zstdCompress"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompress\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompress",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompress",
+				"mal_host_install_node_zlib:zstdCompress"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompressSync\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompressSync",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompressSync",
+				"mal_host_install_node_zlib:zstdCompressSync"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompressSync\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompressSync",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompressSync",
+				"mal_host_install_node_zlib:zstdCompressSync"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdDecompress\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdDecompress",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdDecompress",
+				"mal_host_install_node_zlib:zstdDecompress"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdDecompress\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdDecompress",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdDecompress",
+				"mal_host_install_node_zlib:zstdDecompress"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdDecompressSync\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdDecompressSync",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdDecompressSync",
+				"mal_host_install_node_zlib:zstdDecompressSync"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdDecompressSync\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdDecompressSync",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdDecompressSync",
+				"mal_host_install_node_zlib:zstdDecompressSync"
 			],
 			"key": "name",
 			"kind": "data",
@@ -137002,6 +138311,49 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"globalThis.Performance.prototype\",\"markResourceTiming\"]",
+			"owner": "globalThis.Performance.prototype",
+			"ownerPaths": ["globalThis.Performance.prototype"],
+			"key": "markResourceTiming",
+			"kind": "data",
+			"operations": ["globalThis.Performance.prototype.markResourceTiming"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Performance.prototype\",\"clearResourceTimings\"]",
+			"owner": "globalThis.Performance.prototype",
+			"ownerPaths": ["globalThis.Performance.prototype"],
+			"key": "clearResourceTimings",
+			"kind": "data",
+			"operations": ["globalThis.Performance.prototype.clearResourceTimings"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Performance.prototype\",\"setResourceTimingBufferSize\"]",
+			"owner": "globalThis.Performance.prototype",
+			"ownerPaths": ["globalThis.Performance.prototype"],
+			"key": "setResourceTimingBufferSize",
+			"kind": "data",
+			"operations": ["globalThis.Performance.prototype.setResourceTimingBufferSize"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Performance.prototype\",\"onresourcetimingbufferfull\"]",
+			"owner": "globalThis.Performance.prototype",
+			"ownerPaths": ["globalThis.Performance.prototype"],
+			"key": "onresourcetimingbufferfull",
+			"kind": "accessor",
+			"operations": [
+				"globalThis.Performance.prototype.onresourcetimingbufferfull<get>",
+				"globalThis.Performance.prototype.onresourcetimingbufferfull<set>"
+			],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
 			"id": "[\"globalThis.Performance.prototype\",\"nodeTiming\"]",
 			"owner": "globalThis.Performance.prototype",
 			"ownerPaths": ["globalThis.Performance.prototype"],
@@ -137055,6 +138407,26 @@
 			"id": "[\"globalThis.Performance.prototype.clearMeasures\",\"name\"]",
 			"owner": "globalThis.Performance.prototype.clearMeasures",
 			"ownerPaths": ["globalThis.Performance.prototype.clearMeasures"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Performance.prototype.clearResourceTimings\",\"length\"]",
+			"owner": "globalThis.Performance.prototype.clearResourceTimings",
+			"ownerPaths": ["globalThis.Performance.prototype.clearResourceTimings"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Performance.prototype.clearResourceTimings\",\"name\"]",
+			"owner": "globalThis.Performance.prototype.clearResourceTimings",
+			"ownerPaths": ["globalThis.Performance.prototype.clearResourceTimings"],
 			"key": "name",
 			"kind": "data",
 			"operations": [],
@@ -137155,6 +138527,26 @@
 			"id": "[\"globalThis.Performance.prototype.mark\",\"name\"]",
 			"owner": "globalThis.Performance.prototype.mark",
 			"ownerPaths": ["globalThis.Performance.prototype.mark"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Performance.prototype.markResourceTiming\",\"length\"]",
+			"owner": "globalThis.Performance.prototype.markResourceTiming",
+			"ownerPaths": ["globalThis.Performance.prototype.markResourceTiming"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Performance.prototype.markResourceTiming\",\"name\"]",
+			"owner": "globalThis.Performance.prototype.markResourceTiming",
+			"ownerPaths": ["globalThis.Performance.prototype.markResourceTiming"],
 			"key": "name",
 			"kind": "data",
 			"operations": [],
@@ -137305,6 +138697,66 @@
 			"id": "[\"globalThis.Performance.prototype.nodeTiming.toJSON\",\"name\"]",
 			"owner": "globalThis.Performance.prototype.nodeTiming.toJSON",
 			"ownerPaths": ["globalThis.Performance.prototype.nodeTiming.toJSON"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Performance.prototype.onresourcetimingbufferfull<get>\",\"length\"]",
+			"owner": "globalThis.Performance.prototype.onresourcetimingbufferfull<get>",
+			"ownerPaths": ["globalThis.Performance.prototype.onresourcetimingbufferfull<get>"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Performance.prototype.onresourcetimingbufferfull<get>\",\"name\"]",
+			"owner": "globalThis.Performance.prototype.onresourcetimingbufferfull<get>",
+			"ownerPaths": ["globalThis.Performance.prototype.onresourcetimingbufferfull<get>"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Performance.prototype.onresourcetimingbufferfull<set>\",\"length\"]",
+			"owner": "globalThis.Performance.prototype.onresourcetimingbufferfull<set>",
+			"ownerPaths": ["globalThis.Performance.prototype.onresourcetimingbufferfull<set>"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Performance.prototype.onresourcetimingbufferfull<set>\",\"name\"]",
+			"owner": "globalThis.Performance.prototype.onresourcetimingbufferfull<set>",
+			"ownerPaths": ["globalThis.Performance.prototype.onresourcetimingbufferfull<set>"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Performance.prototype.setResourceTimingBufferSize\",\"length\"]",
+			"owner": "globalThis.Performance.prototype.setResourceTimingBufferSize",
+			"ownerPaths": ["globalThis.Performance.prototype.setResourceTimingBufferSize"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Performance.prototype.setResourceTimingBufferSize\",\"name\"]",
+			"owner": "globalThis.Performance.prototype.setResourceTimingBufferSize",
+			"ownerPaths": ["globalThis.Performance.prototype.setResourceTimingBufferSize"],
 			"key": "name",
 			"kind": "data",
 			"operations": [],
@@ -138225,10 +139677,894 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype\",\"name\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype"],
+			"key": "name",
+			"kind": "accessor",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype\",\"startTime\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype"],
+			"key": "startTime",
+			"kind": "accessor",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype\",\"duration\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype"],
+			"key": "duration",
+			"kind": "accessor",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype\",\"initiatorType\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype"],
+			"key": "initiatorType",
+			"kind": "accessor",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype\",\"workerStart\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype"],
+			"key": "workerStart",
+			"kind": "accessor",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype\",\"redirectStart\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype"],
+			"key": "redirectStart",
+			"kind": "accessor",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype\",\"redirectEnd\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype"],
+			"key": "redirectEnd",
+			"kind": "accessor",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype\",\"fetchStart\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype"],
+			"key": "fetchStart",
+			"kind": "accessor",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype\",\"domainLookupStart\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype"],
+			"key": "domainLookupStart",
+			"kind": "accessor",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype\",\"domainLookupEnd\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype"],
+			"key": "domainLookupEnd",
+			"kind": "accessor",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype\",\"connectStart\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype"],
+			"key": "connectStart",
+			"kind": "accessor",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype\",\"connectEnd\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype"],
+			"key": "connectEnd",
+			"kind": "accessor",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype\",\"secureConnectionStart\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype"],
+			"key": "secureConnectionStart",
+			"kind": "accessor",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype\",\"nextHopProtocol\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype"],
+			"key": "nextHopProtocol",
+			"kind": "accessor",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype\",\"requestStart\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype"],
+			"key": "requestStart",
+			"kind": "accessor",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype\",\"finalResponseHeadersStart\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype"],
+			"key": "finalResponseHeadersStart",
+			"kind": "accessor",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype\",\"firstInterimResponseStart\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype"],
+			"key": "firstInterimResponseStart",
+			"kind": "accessor",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype\",\"responseStart\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype"],
+			"key": "responseStart",
+			"kind": "accessor",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype\",\"responseEnd\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype"],
+			"key": "responseEnd",
+			"kind": "accessor",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype\",\"encodedBodySize\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype"],
+			"key": "encodedBodySize",
+			"kind": "accessor",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype\",\"decodedBodySize\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype"],
+			"key": "decodedBodySize",
+			"kind": "accessor",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype\",\"transferSize\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype"],
+			"key": "transferSize",
+			"kind": "accessor",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype\",\"deliveryType\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype"],
+			"key": "deliveryType",
+			"kind": "accessor",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype\",\"responseStatus\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype"],
+			"key": "responseStatus",
+			"kind": "accessor",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype\",\"renderBlockingStatus\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype"],
+			"key": "renderBlockingStatus",
+			"kind": "accessor",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype\",\"contentType\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype"],
+			"key": "contentType",
+			"kind": "accessor",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype\",\"contentEncoding\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype"],
+			"key": "contentEncoding",
+			"kind": "accessor",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype\",\"toJSON\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype"],
+			"key": "toJSON",
+			"kind": "data",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.toJSON"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
 			"id": "[\"globalThis.PerformanceResourceTiming.prototype\",\"symbol:%Symbol.toStringTag%\"]",
 			"owner": "globalThis.PerformanceResourceTiming.prototype",
 			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype"],
 			"key": "symbol:%Symbol.toStringTag%",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.connectEnd<get>\",\"length\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.connectEnd<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.connectEnd<get>\",\"name\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.connectEnd<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.connectStart<get>\",\"length\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.connectStart<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.connectStart<get>"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.connectStart<get>\",\"name\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.connectStart<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.connectStart<get>"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.contentEncoding<get>\",\"length\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.contentEncoding<get>",
+			"ownerPaths": [
+				"globalThis.PerformanceResourceTiming.prototype.contentEncoding<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.contentEncoding<get>\",\"name\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.contentEncoding<get>",
+			"ownerPaths": [
+				"globalThis.PerformanceResourceTiming.prototype.contentEncoding<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.contentType<get>\",\"length\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.contentType<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.contentType<get>"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.contentType<get>\",\"name\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.contentType<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.contentType<get>"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.decodedBodySize<get>\",\"length\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.decodedBodySize<get>",
+			"ownerPaths": [
+				"globalThis.PerformanceResourceTiming.prototype.decodedBodySize<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.decodedBodySize<get>\",\"name\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.decodedBodySize<get>",
+			"ownerPaths": [
+				"globalThis.PerformanceResourceTiming.prototype.decodedBodySize<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.deliveryType<get>\",\"length\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.deliveryType<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.deliveryType<get>"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.deliveryType<get>\",\"name\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.deliveryType<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.deliveryType<get>"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.domainLookupEnd<get>\",\"length\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.domainLookupEnd<get>",
+			"ownerPaths": [
+				"globalThis.PerformanceResourceTiming.prototype.domainLookupEnd<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.domainLookupEnd<get>\",\"name\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.domainLookupEnd<get>",
+			"ownerPaths": [
+				"globalThis.PerformanceResourceTiming.prototype.domainLookupEnd<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.domainLookupStart<get>\",\"length\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.domainLookupStart<get>",
+			"ownerPaths": [
+				"globalThis.PerformanceResourceTiming.prototype.domainLookupStart<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.domainLookupStart<get>\",\"name\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.domainLookupStart<get>",
+			"ownerPaths": [
+				"globalThis.PerformanceResourceTiming.prototype.domainLookupStart<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.duration<get>\",\"length\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.duration<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.duration<get>"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.duration<get>\",\"name\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.duration<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.duration<get>"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.encodedBodySize<get>\",\"length\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.encodedBodySize<get>",
+			"ownerPaths": [
+				"globalThis.PerformanceResourceTiming.prototype.encodedBodySize<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.encodedBodySize<get>\",\"name\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.encodedBodySize<get>",
+			"ownerPaths": [
+				"globalThis.PerformanceResourceTiming.prototype.encodedBodySize<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.fetchStart<get>\",\"length\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.fetchStart<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.fetchStart<get>"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.fetchStart<get>\",\"name\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.fetchStart<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.fetchStart<get>"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.finalResponseHeadersStart<get>\",\"length\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.finalResponseHeadersStart<get>",
+			"ownerPaths": [
+				"globalThis.PerformanceResourceTiming.prototype.finalResponseHeadersStart<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.finalResponseHeadersStart<get>\",\"name\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.finalResponseHeadersStart<get>",
+			"ownerPaths": [
+				"globalThis.PerformanceResourceTiming.prototype.finalResponseHeadersStart<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.firstInterimResponseStart<get>\",\"length\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.firstInterimResponseStart<get>",
+			"ownerPaths": [
+				"globalThis.PerformanceResourceTiming.prototype.firstInterimResponseStart<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.firstInterimResponseStart<get>\",\"name\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.firstInterimResponseStart<get>",
+			"ownerPaths": [
+				"globalThis.PerformanceResourceTiming.prototype.firstInterimResponseStart<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.initiatorType<get>\",\"length\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.initiatorType<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.initiatorType<get>"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.initiatorType<get>\",\"name\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.initiatorType<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.initiatorType<get>"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.name<get>\",\"length\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.name<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.name<get>"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.name<get>\",\"name\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.name<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.name<get>"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.nextHopProtocol<get>\",\"length\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.nextHopProtocol<get>",
+			"ownerPaths": [
+				"globalThis.PerformanceResourceTiming.prototype.nextHopProtocol<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.nextHopProtocol<get>\",\"name\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.nextHopProtocol<get>",
+			"ownerPaths": [
+				"globalThis.PerformanceResourceTiming.prototype.nextHopProtocol<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.redirectEnd<get>\",\"length\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.redirectEnd<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.redirectEnd<get>"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.redirectEnd<get>\",\"name\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.redirectEnd<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.redirectEnd<get>"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.redirectStart<get>\",\"length\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.redirectStart<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.redirectStart<get>"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.redirectStart<get>\",\"name\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.redirectStart<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.redirectStart<get>"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.renderBlockingStatus<get>\",\"length\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.renderBlockingStatus<get>",
+			"ownerPaths": [
+				"globalThis.PerformanceResourceTiming.prototype.renderBlockingStatus<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.renderBlockingStatus<get>\",\"name\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.renderBlockingStatus<get>",
+			"ownerPaths": [
+				"globalThis.PerformanceResourceTiming.prototype.renderBlockingStatus<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.requestStart<get>\",\"length\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.requestStart<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.requestStart<get>"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.requestStart<get>\",\"name\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.requestStart<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.requestStart<get>"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.responseEnd<get>\",\"length\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.responseEnd<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.responseEnd<get>"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.responseEnd<get>\",\"name\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.responseEnd<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.responseEnd<get>"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.responseStart<get>\",\"length\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.responseStart<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.responseStart<get>"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.responseStart<get>\",\"name\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.responseStart<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.responseStart<get>"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.responseStatus<get>\",\"length\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.responseStatus<get>",
+			"ownerPaths": [
+				"globalThis.PerformanceResourceTiming.prototype.responseStatus<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.responseStatus<get>\",\"name\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.responseStatus<get>",
+			"ownerPaths": [
+				"globalThis.PerformanceResourceTiming.prototype.responseStatus<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.secureConnectionStart<get>\",\"length\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.secureConnectionStart<get>",
+			"ownerPaths": [
+				"globalThis.PerformanceResourceTiming.prototype.secureConnectionStart<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.secureConnectionStart<get>\",\"name\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.secureConnectionStart<get>",
+			"ownerPaths": [
+				"globalThis.PerformanceResourceTiming.prototype.secureConnectionStart<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.startTime<get>\",\"length\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.startTime<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.startTime<get>"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.startTime<get>\",\"name\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.startTime<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.startTime<get>"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.toJSON\",\"length\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.toJSON",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.toJSON"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.toJSON\",\"name\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.toJSON",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.toJSON"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.transferSize<get>\",\"length\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.transferSize<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.transferSize<get>"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.transferSize<get>\",\"name\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.transferSize<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.transferSize<get>"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.workerStart<get>\",\"length\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.workerStart<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.workerStart<get>"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.workerStart<get>\",\"name\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.workerStart<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.workerStart<get>"],
+			"key": "name",
 			"kind": "data",
 			"operations": [],
 			"task": "H-10",
@@ -166183,6 +168519,298 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.constructor",
+				"mal_host_install_node_crypto:DiffieHellman"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.constructor",
+				"mal_host_install_node_crypto:DiffieHellman"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.computeSecret\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.computeSecret",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.computeSecret",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup.prototype.computeSecret"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.computeSecret"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.computeSecret\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.computeSecret",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.computeSecret",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup.prototype.computeSecret"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.computeSecret"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.generateKeys\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.generateKeys",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.generateKeys",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup.prototype.generateKeys"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.generateKeys"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.generateKeys\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.generateKeys",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.generateKeys",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup.prototype.generateKeys"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.generateKeys"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getGenerator\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getGenerator",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getGenerator",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup.prototype.getGenerator"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getGenerator"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getGenerator\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getGenerator",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getGenerator",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup.prototype.getGenerator"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getGenerator"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPrime\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPrime",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPrime",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup.prototype.getPrime"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPrime"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPrime\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPrime",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPrime",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup.prototype.getPrime"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPrime"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPrivateKey\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPrivateKey",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPrivateKey",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup.prototype.getPrivateKey"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPrivateKey"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPrivateKey\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPrivateKey",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPrivateKey",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup.prototype.getPrivateKey"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPrivateKey"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPublicKey\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPublicKey",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPublicKey",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup.prototype.getPublicKey"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPublicKey"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPublicKey\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPublicKey",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPublicKey",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup.prototype.getPublicKey"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPublicKey"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.setPrivateKey\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.setPrivateKey",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.setPrivateKey"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.setPrivateKey"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.setPrivateKey\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.setPrivateKey",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.setPrivateKey"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.setPrivateKey"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.setPublicKey\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.setPublicKey",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.setPublicKey"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.setPublicKey"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.setPublicKey\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.setPublicKey",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.setPublicKey"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.setPublicKey"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup.prototype.constructor",
+				"mal_host_install_node_crypto:DiffieHellmanGroup"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup.prototype.constructor",
+				"mal_host_install_node_crypto:DiffieHellmanGroup"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH\",\"<call>\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH",
 			"ownerPaths": [
@@ -169059,6 +171687,58 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.checkPrime\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.checkPrime",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.checkPrime",
+				"mal_host_install_node_crypto:checkPrime"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.checkPrime"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.checkPrime\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.checkPrime",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.checkPrime",
+				"mal_host_install_node_crypto:checkPrime"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.checkPrime"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.checkPrimeSync\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.checkPrimeSync",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.checkPrimeSync",
+				"mal_host_install_node_crypto:checkPrimeSync"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.checkPrimeSync"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.checkPrimeSync\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.checkPrimeSync",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.checkPrimeSync",
+				"mal_host_install_node_crypto:checkPrimeSync"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.checkPrimeSync"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createCipheriv\",\"<call>\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createCipheriv",
 			"ownerPaths": [
@@ -169107,6 +171787,62 @@
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createDiffieHellman\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createDiffieHellman",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createDiffieHellman",
+				"mal_host_install_node_crypto:createDiffieHellman"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createDiffieHellman\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createDiffieHellman",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createDiffieHellman",
+				"mal_host_install_node_crypto:createDiffieHellman"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createDiffieHellmanGroup\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createDiffieHellmanGroup",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createDiffieHellmanGroup",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getDiffieHellman",
+				"mal_host_install_node_crypto:createDiffieHellmanGroup",
+				"mal_host_install_node_crypto:getDiffieHellman"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createDiffieHellmanGroup\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createDiffieHellmanGroup",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createDiffieHellmanGroup",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getDiffieHellman",
+				"mal_host_install_node_crypto:createDiffieHellmanGroup",
+				"mal_host_install_node_crypto:getDiffieHellman"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -169445,6 +172181,58 @@
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.generateKeySync"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.generatePrime\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.generatePrime",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.generatePrime",
+				"mal_host_install_node_crypto:generatePrime"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.generatePrime"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.generatePrime\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.generatePrime",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.generatePrime",
+				"mal_host_install_node_crypto:generatePrime"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.generatePrime"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.generatePrimeSync\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.generatePrimeSync",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.generatePrimeSync",
+				"mal_host_install_node_crypto:generatePrimeSync"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.generatePrimeSync"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.generatePrimeSync\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.generatePrimeSync",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.generatePrimeSync",
+				"mal_host_install_node_crypto:generatePrimeSync"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.generatePrimeSync"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -170017,6 +172805,32 @@
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.scryptSync"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.secureHeapUsed\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.secureHeapUsed",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.secureHeapUsed",
+				"mal_host_install_node_crypto:secureHeapUsed"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.secureHeapUsed"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.secureHeapUsed\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.secureHeapUsed",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.secureHeapUsed",
+				"mal_host_install_node_crypto:secureHeapUsed"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.secureHeapUsed"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -175705,6 +178519,62 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeContinue\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeContinue",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeContinue"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeContinue"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeContinue\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeContinue",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeContinue"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeContinue"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeEarlyHints\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeEarlyHints",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeEarlyHints"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeEarlyHints"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeEarlyHints\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeEarlyHints",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeEarlyHints"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeEarlyHints"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeHead\",\"<call>\"]",
 			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeHead",
 			"ownerPaths": [
@@ -175728,6 +178598,34 @@
 			"kind": "construct",
 			"operations": [
 				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeHead"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeProcessing\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeProcessing",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeProcessing"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeProcessing"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeProcessing\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeProcessing",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeProcessing"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeProcessing"
 			],
 			"task": "N-06",
 			"decisions": []
@@ -182733,113 +185631,141 @@
 			"decisions": []
 		},
 		{
-			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]._closed<get>\",\"<call>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]._closed<get>",
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]]._closed<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]]._closed<get>",
 			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]._closed<get>"
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]]._closed<get>"
 			],
 			"key": "<call>",
 			"kind": "call",
 			"operations": [
-				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]._closed<get>"
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]]._closed<get>"
 			],
 			"task": "N-06",
 			"decisions": []
 		},
 		{
-			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]._closed<get>\",\"<construct>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]._closed<get>",
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]]._closed<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]]._closed<get>",
 			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]._closed<get>"
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]]._closed<get>"
 			],
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": [
-				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]._closed<get>"
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]]._closed<get>"
 			],
 			"task": "N-06",
 			"decisions": []
 		},
 		{
-			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]._processChunk\",\"<call>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]._processChunk",
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]]._processChunk\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]]._processChunk",
 			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]._processChunk"
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]]._processChunk"
 			],
 			"key": "<call>",
 			"kind": "call",
 			"operations": [
-				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]._processChunk"
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]]._processChunk"
 			],
 			"task": "N-06",
 			"decisions": []
 		},
 		{
-			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]._processChunk\",\"<construct>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]._processChunk",
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]]._processChunk\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]]._processChunk",
 			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]._processChunk"
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]]._processChunk"
 			],
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": [
-				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]._processChunk"
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]]._processChunk"
 			],
 			"task": "N-06",
 			"decisions": []
 		},
 		{
-			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].close\",\"<call>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].close",
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].close\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].close",
 			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].close"
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].close"
 			],
 			"key": "<call>",
 			"kind": "call",
 			"operations": [
-				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].close"
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].close"
 			],
 			"task": "N-06",
 			"decisions": []
 		},
 		{
-			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].close\",\"<construct>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].close",
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].close\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].close",
 			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].close"
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].close"
 			],
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": [
-				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].close"
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].close"
 			],
 			"task": "N-06",
 			"decisions": []
 		},
 		{
-			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].flush\",\"<call>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].flush",
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].flush\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].flush",
 			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].flush"
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].flush"
 			],
 			"key": "<call>",
 			"kind": "call",
 			"operations": [
-				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].flush"
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].flush"
 			],
 			"task": "N-06",
 			"decisions": []
 		},
 		{
-			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].flush\",\"<construct>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].flush",
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].flush\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].flush",
 			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].flush"
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].flush"
 			],
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": [
-				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].flush"
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].flush"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].reset\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].reset",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].reset"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].reset"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].reset\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].reset",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].reset"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].reset"
 			],
 			"task": "N-06",
 			"decisions": []
@@ -182868,34 +185794,6 @@
 			"kind": "construct",
 			"operations": [
 				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].params"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].reset\",\"<call>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].reset",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].reset"
-			],
-			"key": "<call>",
-			"kind": "call",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].reset"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].reset\",\"<construct>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].reset",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].reset"
-			],
-			"key": "<construct>",
-			"kind": "construct",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].reset"
 			],
 			"task": "N-06",
 			"decisions": []
@@ -183121,6 +186019,62 @@
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliDecompress"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress",
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress.prototype.constructor",
+				"mal_host_install_node_zlib:ZstdCompress"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress",
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress.prototype.constructor",
+				"mal_host_install_node_zlib:ZstdCompress"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdDecompress\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdDecompress",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdDecompress",
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdDecompress.prototype.constructor",
+				"mal_host_install_node_zlib:ZstdDecompress"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdDecompress\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdDecompress",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdDecompress",
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdDecompress.prototype.constructor",
+				"mal_host_install_node_zlib:ZstdDecompress"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -183489,6 +186443,58 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.createZstdCompress\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.createZstdCompress",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.createZstdCompress",
+				"mal_host_install_node_zlib:createZstdCompress"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.createZstdCompress\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.createZstdCompress",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.createZstdCompress",
+				"mal_host_install_node_zlib:createZstdCompress"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.createZstdDecompress\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.createZstdDecompress",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.createZstdDecompress",
+				"mal_host_install_node_zlib:createZstdDecompress"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.createZstdDecompress\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.createZstdDecompress",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.createZstdDecompress",
+				"mal_host_install_node_zlib:createZstdDecompress"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.deflate\",\"<call>\"]",
 			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.deflate",
 			"ownerPaths": [
@@ -183849,6 +186855,110 @@
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.brotliDecompressSync"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompress\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompress",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompress",
+				"mal_host_install_node_zlib:zstdCompress"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompress"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompress\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompress",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompress",
+				"mal_host_install_node_zlib:zstdCompress"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompress"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompressSync\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompressSync",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompressSync",
+				"mal_host_install_node_zlib:zstdCompressSync"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompressSync"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompressSync\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompressSync",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompressSync",
+				"mal_host_install_node_zlib:zstdCompressSync"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompressSync"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdDecompress\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdDecompress",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdDecompress",
+				"mal_host_install_node_zlib:zstdDecompress"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompress"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdDecompress\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdDecompress",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdDecompress",
+				"mal_host_install_node_zlib:zstdDecompress"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompress"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdDecompressSync\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdDecompressSync",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdDecompressSync",
+				"mal_host_install_node_zlib:zstdDecompressSync"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompressSync"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdDecompressSync\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdDecompressSync",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdDecompressSync",
+				"mal_host_install_node_zlib:zstdDecompressSync"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompressSync"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -289879,6 +292989,26 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"globalThis.Performance.prototype.clearResourceTimings\",\"<call>\"]",
+			"owner": "globalThis.Performance.prototype.clearResourceTimings",
+			"ownerPaths": ["globalThis.Performance.prototype.clearResourceTimings"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.Performance.prototype.clearResourceTimings"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Performance.prototype.clearResourceTimings\",\"<construct>\"]",
+			"owner": "globalThis.Performance.prototype.clearResourceTimings",
+			"ownerPaths": ["globalThis.Performance.prototype.clearResourceTimings"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.Performance.prototype.clearResourceTimings"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
 			"id": "[\"globalThis.Performance.prototype.eventLoopUtilization\",\"<call>\"]",
 			"owner": "globalThis.Performance.prototype.eventLoopUtilization",
 			"ownerPaths": ["globalThis.Performance.prototype.eventLoopUtilization"],
@@ -289979,6 +293109,26 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"globalThis.Performance.prototype.markResourceTiming\",\"<call>\"]",
+			"owner": "globalThis.Performance.prototype.markResourceTiming",
+			"ownerPaths": ["globalThis.Performance.prototype.markResourceTiming"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.Performance.prototype.markResourceTiming"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Performance.prototype.markResourceTiming\",\"<construct>\"]",
+			"owner": "globalThis.Performance.prototype.markResourceTiming",
+			"ownerPaths": ["globalThis.Performance.prototype.markResourceTiming"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.Performance.prototype.markResourceTiming"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
 			"id": "[\"globalThis.Performance.prototype.measure\",\"<call>\"]",
 			"owner": "globalThis.Performance.prototype.measure",
 			"ownerPaths": ["globalThis.Performance.prototype.measure"],
@@ -290035,6 +293185,66 @@
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": ["globalThis.Performance.prototype.nodeTiming.toJSON"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Performance.prototype.onresourcetimingbufferfull<get>\",\"<call>\"]",
+			"owner": "globalThis.Performance.prototype.onresourcetimingbufferfull<get>",
+			"ownerPaths": ["globalThis.Performance.prototype.onresourcetimingbufferfull<get>"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.Performance.prototype.onresourcetimingbufferfull<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Performance.prototype.onresourcetimingbufferfull<get>\",\"<construct>\"]",
+			"owner": "globalThis.Performance.prototype.onresourcetimingbufferfull<get>",
+			"ownerPaths": ["globalThis.Performance.prototype.onresourcetimingbufferfull<get>"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.Performance.prototype.onresourcetimingbufferfull<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Performance.prototype.onresourcetimingbufferfull<set>\",\"<call>\"]",
+			"owner": "globalThis.Performance.prototype.onresourcetimingbufferfull<set>",
+			"ownerPaths": ["globalThis.Performance.prototype.onresourcetimingbufferfull<set>"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.Performance.prototype.onresourcetimingbufferfull<set>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Performance.prototype.onresourcetimingbufferfull<set>\",\"<construct>\"]",
+			"owner": "globalThis.Performance.prototype.onresourcetimingbufferfull<set>",
+			"ownerPaths": ["globalThis.Performance.prototype.onresourcetimingbufferfull<set>"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.Performance.prototype.onresourcetimingbufferfull<set>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Performance.prototype.setResourceTimingBufferSize\",\"<call>\"]",
+			"owner": "globalThis.Performance.prototype.setResourceTimingBufferSize",
+			"ownerPaths": ["globalThis.Performance.prototype.setResourceTimingBufferSize"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.Performance.prototype.setResourceTimingBufferSize"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Performance.prototype.setResourceTimingBufferSize\",\"<construct>\"]",
+			"owner": "globalThis.Performance.prototype.setResourceTimingBufferSize",
+			"ownerPaths": ["globalThis.Performance.prototype.setResourceTimingBufferSize"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.Performance.prototype.setResourceTimingBufferSize"],
 			"task": "C-01",
 			"decisions": []
 		},
@@ -290503,6 +293713,610 @@
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": ["globalThis.Performance"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.connectEnd<get>\",\"<call>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.connectEnd<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.connectEnd<get>\",\"<construct>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.connectEnd<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.connectStart<get>\",\"<call>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.connectStart<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.connectStart<get>"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.connectStart<get>\",\"<construct>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.connectStart<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.connectStart<get>"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.contentEncoding<get>\",\"<call>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.contentEncoding<get>",
+			"ownerPaths": [
+				"globalThis.PerformanceResourceTiming.prototype.contentEncoding<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.contentEncoding<get>\",\"<construct>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.contentEncoding<get>",
+			"ownerPaths": [
+				"globalThis.PerformanceResourceTiming.prototype.contentEncoding<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.contentType<get>\",\"<call>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.contentType<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.contentType<get>"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.contentType<get>\",\"<construct>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.contentType<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.contentType<get>"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.decodedBodySize<get>\",\"<call>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.decodedBodySize<get>",
+			"ownerPaths": [
+				"globalThis.PerformanceResourceTiming.prototype.decodedBodySize<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.decodedBodySize<get>\",\"<construct>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.decodedBodySize<get>",
+			"ownerPaths": [
+				"globalThis.PerformanceResourceTiming.prototype.decodedBodySize<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.deliveryType<get>\",\"<call>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.deliveryType<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.deliveryType<get>"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.deliveryType<get>\",\"<construct>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.deliveryType<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.deliveryType<get>"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.domainLookupEnd<get>\",\"<call>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.domainLookupEnd<get>",
+			"ownerPaths": [
+				"globalThis.PerformanceResourceTiming.prototype.domainLookupEnd<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.domainLookupEnd<get>\",\"<construct>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.domainLookupEnd<get>",
+			"ownerPaths": [
+				"globalThis.PerformanceResourceTiming.prototype.domainLookupEnd<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.domainLookupStart<get>\",\"<call>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.domainLookupStart<get>",
+			"ownerPaths": [
+				"globalThis.PerformanceResourceTiming.prototype.domainLookupStart<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.domainLookupStart<get>\",\"<construct>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.domainLookupStart<get>",
+			"ownerPaths": [
+				"globalThis.PerformanceResourceTiming.prototype.domainLookupStart<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.duration<get>\",\"<call>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.duration<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.duration<get>"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.duration<get>\",\"<construct>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.duration<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.duration<get>"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.encodedBodySize<get>\",\"<call>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.encodedBodySize<get>",
+			"ownerPaths": [
+				"globalThis.PerformanceResourceTiming.prototype.encodedBodySize<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.encodedBodySize<get>\",\"<construct>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.encodedBodySize<get>",
+			"ownerPaths": [
+				"globalThis.PerformanceResourceTiming.prototype.encodedBodySize<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.fetchStart<get>\",\"<call>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.fetchStart<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.fetchStart<get>"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.fetchStart<get>\",\"<construct>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.fetchStart<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.fetchStart<get>"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.finalResponseHeadersStart<get>\",\"<call>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.finalResponseHeadersStart<get>",
+			"ownerPaths": [
+				"globalThis.PerformanceResourceTiming.prototype.finalResponseHeadersStart<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.finalResponseHeadersStart<get>\",\"<construct>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.finalResponseHeadersStart<get>",
+			"ownerPaths": [
+				"globalThis.PerformanceResourceTiming.prototype.finalResponseHeadersStart<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.firstInterimResponseStart<get>\",\"<call>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.firstInterimResponseStart<get>",
+			"ownerPaths": [
+				"globalThis.PerformanceResourceTiming.prototype.firstInterimResponseStart<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.firstInterimResponseStart<get>\",\"<construct>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.firstInterimResponseStart<get>",
+			"ownerPaths": [
+				"globalThis.PerformanceResourceTiming.prototype.firstInterimResponseStart<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.initiatorType<get>\",\"<call>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.initiatorType<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.initiatorType<get>"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.initiatorType<get>\",\"<construct>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.initiatorType<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.initiatorType<get>"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.name<get>\",\"<call>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.name<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.name<get>"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.name<get>\",\"<construct>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.name<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.name<get>"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.nextHopProtocol<get>\",\"<call>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.nextHopProtocol<get>",
+			"ownerPaths": [
+				"globalThis.PerformanceResourceTiming.prototype.nextHopProtocol<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.nextHopProtocol<get>\",\"<construct>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.nextHopProtocol<get>",
+			"ownerPaths": [
+				"globalThis.PerformanceResourceTiming.prototype.nextHopProtocol<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.redirectEnd<get>\",\"<call>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.redirectEnd<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.redirectEnd<get>"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.redirectEnd<get>\",\"<construct>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.redirectEnd<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.redirectEnd<get>"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.redirectStart<get>\",\"<call>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.redirectStart<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.redirectStart<get>"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.redirectStart<get>\",\"<construct>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.redirectStart<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.redirectStart<get>"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.renderBlockingStatus<get>\",\"<call>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.renderBlockingStatus<get>",
+			"ownerPaths": [
+				"globalThis.PerformanceResourceTiming.prototype.renderBlockingStatus<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.renderBlockingStatus<get>\",\"<construct>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.renderBlockingStatus<get>",
+			"ownerPaths": [
+				"globalThis.PerformanceResourceTiming.prototype.renderBlockingStatus<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.requestStart<get>\",\"<call>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.requestStart<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.requestStart<get>"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.requestStart<get>\",\"<construct>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.requestStart<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.requestStart<get>"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.responseEnd<get>\",\"<call>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.responseEnd<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.responseEnd<get>"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.responseEnd<get>\",\"<construct>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.responseEnd<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.responseEnd<get>"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.responseStart<get>\",\"<call>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.responseStart<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.responseStart<get>"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.responseStart<get>\",\"<construct>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.responseStart<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.responseStart<get>"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.responseStatus<get>\",\"<call>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.responseStatus<get>",
+			"ownerPaths": [
+				"globalThis.PerformanceResourceTiming.prototype.responseStatus<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.responseStatus<get>\",\"<construct>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.responseStatus<get>",
+			"ownerPaths": [
+				"globalThis.PerformanceResourceTiming.prototype.responseStatus<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.secureConnectionStart<get>\",\"<call>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.secureConnectionStart<get>",
+			"ownerPaths": [
+				"globalThis.PerformanceResourceTiming.prototype.secureConnectionStart<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.secureConnectionStart<get>\",\"<construct>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.secureConnectionStart<get>",
+			"ownerPaths": [
+				"globalThis.PerformanceResourceTiming.prototype.secureConnectionStart<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.startTime<get>\",\"<call>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.startTime<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.startTime<get>"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.startTime<get>\",\"<construct>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.startTime<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.startTime<get>"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.toJSON\",\"<call>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.toJSON",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.toJSON"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.toJSON"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.toJSON\",\"<construct>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.toJSON",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.toJSON"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.toJSON"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.transferSize<get>\",\"<call>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.transferSize<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.transferSize<get>"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.transferSize<get>\",\"<construct>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.transferSize<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.transferSize<get>"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.workerStart<get>\",\"<call>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.workerStart<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.workerStart<get>"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.PerformanceResourceTiming.prototype.workerStart<get>\",\"<construct>\"]",
+			"owner": "globalThis.PerformanceResourceTiming.prototype.workerStart<get>",
+			"ownerPaths": ["globalThis.PerformanceResourceTiming.prototype.workerStart<get>"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.PerformanceResourceTiming.prototype.connectEnd<get>"],
 			"task": "C-01",
 			"decisions": []
 		},
@@ -307338,6 +311152,26 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"[[roots]]\",\"mal_host_install_node_crypto:DiffieHellman\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "mal_host_install_node_crypto:DiffieHellman",
+			"kind": "binding",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"[[roots]]\",\"mal_host_install_node_crypto:DiffieHellmanGroup\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "mal_host_install_node_crypto:DiffieHellmanGroup",
+			"kind": "binding",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"[[roots]]\",\"mal_host_install_node_crypto:ECDH\"]",
 			"owner": "[[roots]]",
 			"ownerPaths": ["[[roots]]"],
@@ -307428,6 +311262,26 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"[[roots]]\",\"mal_host_install_node_crypto:checkPrime\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "mal_host_install_node_crypto:checkPrime",
+			"kind": "binding",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.checkPrime"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"[[roots]]\",\"mal_host_install_node_crypto:checkPrimeSync\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "mal_host_install_node_crypto:checkPrimeSync",
+			"kind": "binding",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.checkPrimeSync"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"[[roots]]\",\"mal_host_install_node_crypto:constants\"]",
 			"owner": "[[roots]]",
 			"ownerPaths": ["[[roots]]"],
@@ -307454,6 +311308,26 @@
 			"key": "mal_host_install_node_crypto:createDecipheriv",
 			"kind": "binding",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"[[roots]]\",\"mal_host_install_node_crypto:createDiffieHellman\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "mal_host_install_node_crypto:createDiffieHellman",
+			"kind": "binding",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"[[roots]]\",\"mal_host_install_node_crypto:createDiffieHellmanGroup\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "mal_host_install_node_crypto:createDiffieHellmanGroup",
+			"kind": "binding",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -307598,6 +311472,26 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"[[roots]]\",\"mal_host_install_node_crypto:generatePrime\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "mal_host_install_node_crypto:generatePrime",
+			"kind": "binding",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.generatePrime"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"[[roots]]\",\"mal_host_install_node_crypto:generatePrimeSync\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "mal_host_install_node_crypto:generatePrimeSync",
+			"kind": "binding",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.generatePrimeSync"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"[[roots]]\",\"mal_host_install_node_crypto:getCipherInfo\"]",
 			"owner": "[[roots]]",
 			"ownerPaths": ["[[roots]]"],
@@ -307624,6 +311518,16 @@
 			"key": "mal_host_install_node_crypto:getCurves",
 			"kind": "binding",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getCurves"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"[[roots]]\",\"mal_host_install_node_crypto:getDiffieHellman\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "mal_host_install_node_crypto:getDiffieHellman",
+			"kind": "binding",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -307814,6 +311718,16 @@
 			"key": "mal_host_install_node_crypto:scryptSync",
 			"kind": "binding",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.scryptSync"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"[[roots]]\",\"mal_host_install_node_crypto:secureHeapUsed\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "mal_host_install_node_crypto:secureHeapUsed",
+			"kind": "binding",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.secureHeapUsed"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -315420,6 +319334,26 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"[[roots]]\",\"mal_host_install_node_zlib:ZstdCompress\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "mal_host_install_node_zlib:ZstdCompress",
+			"kind": "binding",
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"[[roots]]\",\"mal_host_install_node_zlib:ZstdDecompress\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "mal_host_install_node_zlib:ZstdDecompress",
+			"kind": "binding",
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"[[roots]]\",\"mal_host_install_node_zlib:brotliCompress\"]",
 			"owner": "[[roots]]",
 			"ownerPaths": ["[[roots]]"],
@@ -315580,6 +319514,26 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"[[roots]]\",\"mal_host_install_node_zlib:createZstdCompress\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "mal_host_install_node_zlib:createZstdCompress",
+			"kind": "binding",
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"[[roots]]\",\"mal_host_install_node_zlib:createZstdDecompress\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "mal_host_install_node_zlib:createZstdDecompress",
+			"kind": "binding",
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"[[roots]]\",\"mal_host_install_node_zlib:default\"]",
 			"owner": "[[roots]]",
 			"ownerPaths": ["[[roots]]"],
@@ -315726,6 +319680,46 @@
 			"key": "mal_host_install_node_zlib:unzipSync",
 			"kind": "binding",
 			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.brotliDecompressSync"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"[[roots]]\",\"mal_host_install_node_zlib:zstdCompress\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "mal_host_install_node_zlib:zstdCompress",
+			"kind": "binding",
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompress"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"[[roots]]\",\"mal_host_install_node_zlib:zstdCompressSync\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "mal_host_install_node_zlib:zstdCompressSync",
+			"kind": "binding",
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompressSync"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"[[roots]]\",\"mal_host_install_node_zlib:zstdDecompress\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "mal_host_install_node_zlib:zstdDecompress",
+			"kind": "binding",
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompress"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"[[roots]]\",\"mal_host_install_node_zlib:zstdDecompressSync\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "mal_host_install_node_zlib:zstdDecompressSync",
+			"kind": "binding",
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompressSync"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -318465,6 +322459,68 @@
 			"identities": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.setAuthTag"]
 		},
 		{
+			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createDiffieHellman"
+			]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.computeSecret",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.computeSecret"
+			]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.generateKeys",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.generateKeys"
+			]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getGenerator",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getGenerator"
+			]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPrime",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPrime"
+			]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPrivateKey",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPrivateKey"
+			]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPublicKey",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.getPublicKey"
+			]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.setPrivateKey",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.setPrivateKey"
+			]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.setPublicKey",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellman.prototype.setPublicKey"
+			]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.DiffieHellmanGroup",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createDiffieHellmanGroup"
+			]
+		},
+		{
 			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH",
 			"identities": [
 				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.ECDH",
@@ -318676,6 +322732,14 @@
 			"identities": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.argon2Sync"]
 		},
 		{
+			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.checkPrime",
+			"identities": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.checkPrime"]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.checkPrimeSync",
+			"identities": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.checkPrimeSync"]
+		},
+		{
 			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createHash",
 			"identities": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.createHash"]
 		},
@@ -318722,6 +322786,14 @@
 		{
 			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.generateKeySync",
 			"identities": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.generateKeySync"]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.generatePrime",
+			"identities": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.generatePrime"]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.generatePrimeSync",
+			"identities": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.generatePrimeSync"]
 		},
 		{
 			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getCipherInfo",
@@ -318810,6 +322882,10 @@
 		{
 			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.scryptSync",
 			"identities": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.scryptSync"]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.secureHeapUsed",
+			"identities": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.secureHeapUsed"]
 		},
 		{
 			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.sign",
@@ -319552,9 +323628,27 @@
 			]
 		},
 		{
+			"id": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeContinue",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeContinue"
+			]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeEarlyHints",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeEarlyHints"
+			]
+		},
+		{
 			"id": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeHead",
 			"identities": [
 				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeHead"
+			]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeProcessing",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.writeProcessing"
 			]
 		},
 		{
@@ -320757,39 +324851,39 @@
 			]
 		},
 		{
-			"id": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]._closed<get>",
+			"id": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]]._closed<get>",
 			"identities": [
-				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]._closed<get>"
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]]._closed<get>"
 			]
 		},
 		{
-			"id": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]._processChunk",
+			"id": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]]._processChunk",
 			"identities": [
-				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]]._processChunk"
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]]._processChunk"
 			]
 		},
 		{
-			"id": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].close",
+			"id": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].close",
 			"identities": [
-				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].close"
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].close"
 			]
 		},
 		{
-			"id": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].flush",
+			"id": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].flush",
 			"identities": [
-				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].flush"
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].flush"
+			]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].reset",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].[[Prototype]].reset"
 			]
 		},
 		{
 			"id": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].params",
 			"identities": [
 				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].params"
-			]
-		},
-		{
-			"id": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].reset",
-			"identities": [
-				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.BrotliCompress.prototype.[[Prototype]].reset"
 			]
 		},
 		{
@@ -320805,6 +324899,15 @@
 				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.createInflate",
 				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.createInflateRaw",
 				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.createUnzip"
+			]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress",
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdDecompress",
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.createZstdCompress",
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.createZstdDecompress"
 			]
 		},
 		{
@@ -320848,6 +324951,20 @@
 		{
 			"id": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.crc32",
 			"identities": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.crc32"]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompress",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompress",
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdDecompress"
+			]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompressSync",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompressSync",
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdDecompressSync"
+			]
 		},
 		{
 			"id": "%MAL_INTRINSIC_REGEXP_STRING_ITERATOR_PROTOTYPE%.next",
@@ -323887,6 +328004,10 @@
 			"identities": ["globalThis.Performance.prototype.clearMeasures"]
 		},
 		{
+			"id": "globalThis.Performance.prototype.clearResourceTimings",
+			"identities": ["globalThis.Performance.prototype.clearResourceTimings"]
+		},
+		{
 			"id": "globalThis.Performance.prototype.getEntries",
 			"identities": [
 				"globalThis.Performance.prototype.getEntries",
@@ -323912,6 +328033,10 @@
 			"identities": ["globalThis.Performance.prototype.mark"]
 		},
 		{
+			"id": "globalThis.Performance.prototype.markResourceTiming",
+			"identities": ["globalThis.Performance.prototype.markResourceTiming"]
+		},
+		{
 			"id": "globalThis.Performance.prototype.measure",
 			"identities": ["globalThis.Performance.prototype.measure"]
 		},
@@ -323922,6 +328047,18 @@
 		{
 			"id": "globalThis.Performance.prototype.nodeTiming.toJSON",
 			"identities": ["globalThis.Performance.prototype.nodeTiming.toJSON"]
+		},
+		{
+			"id": "globalThis.Performance.prototype.onresourcetimingbufferfull<get>",
+			"identities": ["globalThis.Performance.prototype.onresourcetimingbufferfull<get>"]
+		},
+		{
+			"id": "globalThis.Performance.prototype.onresourcetimingbufferfull<set>",
+			"identities": ["globalThis.Performance.prototype.onresourcetimingbufferfull<set>"]
+		},
+		{
+			"id": "globalThis.Performance.prototype.setResourceTimingBufferSize",
+			"identities": ["globalThis.Performance.prototype.setResourceTimingBufferSize"]
 		},
 		{
 			"id": "globalThis.Performance.prototype.toJSON",
@@ -323956,6 +328093,42 @@
 		{
 			"id": "globalThis.PerformanceObserver.prototype.takeRecords",
 			"identities": ["globalThis.PerformanceObserver.prototype.takeRecords"]
+		},
+		{
+			"id": "globalThis.PerformanceResourceTiming.prototype.connectEnd<get>",
+			"identities": [
+				"globalThis.PerformanceResourceTiming.prototype.connectEnd<get>",
+				"globalThis.PerformanceResourceTiming.prototype.connectStart<get>",
+				"globalThis.PerformanceResourceTiming.prototype.contentEncoding<get>",
+				"globalThis.PerformanceResourceTiming.prototype.contentType<get>",
+				"globalThis.PerformanceResourceTiming.prototype.decodedBodySize<get>",
+				"globalThis.PerformanceResourceTiming.prototype.deliveryType<get>",
+				"globalThis.PerformanceResourceTiming.prototype.domainLookupEnd<get>",
+				"globalThis.PerformanceResourceTiming.prototype.domainLookupStart<get>",
+				"globalThis.PerformanceResourceTiming.prototype.duration<get>",
+				"globalThis.PerformanceResourceTiming.prototype.encodedBodySize<get>",
+				"globalThis.PerformanceResourceTiming.prototype.fetchStart<get>",
+				"globalThis.PerformanceResourceTiming.prototype.finalResponseHeadersStart<get>",
+				"globalThis.PerformanceResourceTiming.prototype.firstInterimResponseStart<get>",
+				"globalThis.PerformanceResourceTiming.prototype.initiatorType<get>",
+				"globalThis.PerformanceResourceTiming.prototype.name<get>",
+				"globalThis.PerformanceResourceTiming.prototype.nextHopProtocol<get>",
+				"globalThis.PerformanceResourceTiming.prototype.redirectEnd<get>",
+				"globalThis.PerformanceResourceTiming.prototype.redirectStart<get>",
+				"globalThis.PerformanceResourceTiming.prototype.renderBlockingStatus<get>",
+				"globalThis.PerformanceResourceTiming.prototype.requestStart<get>",
+				"globalThis.PerformanceResourceTiming.prototype.responseEnd<get>",
+				"globalThis.PerformanceResourceTiming.prototype.responseStart<get>",
+				"globalThis.PerformanceResourceTiming.prototype.responseStatus<get>",
+				"globalThis.PerformanceResourceTiming.prototype.secureConnectionStart<get>",
+				"globalThis.PerformanceResourceTiming.prototype.startTime<get>",
+				"globalThis.PerformanceResourceTiming.prototype.transferSize<get>",
+				"globalThis.PerformanceResourceTiming.prototype.workerStart<get>"
+			]
+		},
+		{
+			"id": "globalThis.PerformanceResourceTiming.prototype.toJSON",
+			"identities": ["globalThis.PerformanceResourceTiming.prototype.toJSON"]
 		},
 		{
 			"id": "globalThis.ReadableByteStreamController",
