@@ -1131,7 +1131,6 @@ dependencies = [
  "cpufeatures",
  "crypto-bigint",
  "crypto-primes",
- "ctr",
  "des",
  "digest",
  "fixed_decimal",

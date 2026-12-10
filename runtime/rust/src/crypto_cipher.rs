@@ -3,16 +3,36 @@
 //! GCM and ChaCha20-Poly1305 are composed from their stream cipher and
 //! universal hash so `update` emits output as it goes; only CBC's partial
 //! block (and, when decrypting with padding, the last full block) is held back.
+//! Both AEADs alternate cipher and MAC over at most a kilobyte at a time, so the
+//! MAC reads ciphertext still in L1 and the CPU overlaps the two; whole-update
+//! passes ran at two thirds of the speed.
 //! Pointers are borrowed for one call; no message string crosses the ABI.
 
-use aes::cipher::{BlockCipherDecrypt, BlockCipherEncrypt, KeyInit, KeyIvInit, StreamCipher};
+use aes::cipher::{BlockCipherDecrypt, BlockCipherEncrypt, KeyInit};
 use aes::{Aes128, Aes192, Aes256};
 use des::{TdesEde2, TdesEde3};
-use chacha20::ChaCha20;
+#[cfg(not(target_arch = "aarch64"))]
+use chacha20::{
+    cipher::{KeyIvInit, StreamCipher},
+    ChaCha20,
+};
 use ghash::GHash;
 use poly1305::universal_hash::UniversalHash;
-use poly1305::Poly1305;
 use zeroize::Zeroize;
+
+/// RustCrypto's Poly1305 has an AVX2 backend for x86; elsewhere it computes with 26-bit
+/// limbs, at half the speed of the 64-bit limbs in `Poly1305Wide`.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+type Poly1305 = poly1305::Poly1305;
+#[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+type Poly1305 = Poly1305Wide;
+
+fn poly1305_new(key: &[u8; 32]) -> Poly1305 {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    return poly1305::Poly1305::new(key.into());
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    return Poly1305Wide::new(key);
+}
 
 pub const MAL_CIPHER_OK: i32 = 0;
 pub const MAL_CIPHER_INVALID_KEY: i32 = 1;
@@ -58,6 +78,16 @@ impl Block {
         }
     }
 
+    /// Encrypts AES blocks in parallel; DES never reaches the modes that call this.
+    fn encrypt_blocks(&self, blocks: &mut [aes::Block]) {
+        match self {
+            Block::A128(c) => c.encrypt_blocks(blocks),
+            Block::A192(c) => c.encrypt_blocks(blocks),
+            Block::A256(c) => c.encrypt_blocks(blocks),
+            Block::Ede3(_) | Block::Ede2(_) => unreachable!("DES has no counter mode"),
+        }
+    }
+
     /// Encrypts the first `size()` bytes of `block`.
     fn encrypt(&self, block: &mut [u8; 16]) {
         match self {
@@ -84,51 +114,475 @@ fn half(block: &mut [u8; 16]) -> &mut [u8; 8] {
     (&mut block[..8]).try_into().unwrap()
 }
 
-type Ctr128<C> = ctr::Ctr128BE<C>;
-type Ctr32<C> = ctr::Ctr32BE<C>;
+/// AES blocks counter mode encrypts per step. Sixteen keeps the AES pipeline full while
+/// GCM's ciphertext stays in L1 for GHASH; 64 ran 20% slower.
+const CTR_CHUNK_BLOCKS: usize = 16;
 
-enum Ctr {
-    A128(Ctr128<Aes128>),
-    A192(Ctr128<Aes192>),
-    A256(Ctr128<Aes256>),
-    G128(Ctr32<Aes128>),
-    G192(Ctr32<Aes192>),
-    G256(Ctr32<Aes256>),
+/// AES in counter mode: CTR's 128-bit big-endian counter, or GCM's 32-bit one after the
+/// IV-derived prefix. Built here rather than from the ctr crate, whose per-call keystream
+/// buffering ran 15% slower at GCM's 256-byte steps; whole-update CTR runs alike either way.
+struct CounterMode {
+    block: Block,
+    counter: u128,
+    /// The counter bits that increment; the rest stay fixed.
+    increment: u128,
+    keystream: [u8; 16],
+    /// Keystream bytes already used; 16 when none are left.
+    used: usize,
 }
 
-impl Ctr {
-    fn new(key: &[u8], counter: &[u8; 16], gcm: bool) -> Option<Ctr> {
-        Some(match (key.len(), gcm) {
-            (16, false) => Ctr::A128(Ctr128::new_from_slices(key, counter).ok()?),
-            (24, false) => Ctr::A192(Ctr128::new_from_slices(key, counter).ok()?),
-            (32, false) => Ctr::A256(Ctr128::new_from_slices(key, counter).ok()?),
-            (16, true) => Ctr::G128(Ctr32::new_from_slices(key, counter).ok()?),
-            (24, true) => Ctr::G192(Ctr32::new_from_slices(key, counter).ok()?),
-            (32, true) => Ctr::G256(Ctr32::new_from_slices(key, counter).ok()?),
-            _ => return None,
-        })
+impl CounterMode {
+    fn new(block: Block, counter: [u8; 16], increment: u128) -> CounterMode {
+        CounterMode {
+            block,
+            counter: u128::from_be_bytes(counter),
+            increment,
+            keystream: [0; 16],
+            used: 16,
+        }
     }
 
-    fn apply(&mut self, data: &mut [u8]) {
-        match self {
-            Ctr::A128(c) => c.apply_keystream(data),
-            Ctr::A192(c) => c.apply_keystream(data),
-            Ctr::A256(c) => c.apply_keystream(data),
-            Ctr::G128(c) => c.apply_keystream(data),
-            Ctr::G192(c) => c.apply_keystream(data),
-            Ctr::G256(c) => c.apply_keystream(data),
+    fn next_counter(&mut self) -> [u8; 16] {
+        let block = self.counter.to_be_bytes();
+        self.counter = (self.counter & !self.increment) | (self.counter.wrapping_add(1) & self.increment);
+        block
+    }
+
+    /// Writes `input` XOR the keystream to `out` and hands each chunk's ciphertext to `mac`
+    /// while it is still in L1.
+    fn apply(&mut self, encrypt: bool, input: &[u8], out: &mut [u8], mut mac: Option<&mut Mac<GHash>>) {
+        let mut absorb = |data: &[u8]| {
+            if let Some(mac) = mac.as_deref_mut() {
+                mac.absorb(data);
+            }
+        };
+        let mut done = 0;
+        if self.used < 16 {
+            let take = (16 - self.used).min(input.len());
+            xor_into(&mut out[..take], &input[..take], &self.keystream[self.used..self.used + take]);
+            self.used += take;
+            absorb(if encrypt { &out[..take] } else { &input[..take] });
+            done = take;
+        }
+        let mut blocks = [aes::Block::default(); CTR_CHUNK_BLOCKS];
+        while input.len() - done >= 16 {
+            let count = ((input.len() - done) / 16).min(CTR_CHUNK_BLOCKS);
+            for block in &mut blocks[..count] {
+                *block = self.next_counter().into();
+            }
+            self.block.encrypt_blocks(&mut blocks[..count]);
+            let end = done + count * 16;
+            if !encrypt {
+                absorb(&input[done..end]);
+            }
+            let source = input[done..end].chunks_exact(16);
+            for ((out, input), keystream) in out[done..end].chunks_exact_mut(16).zip(source).zip(&blocks) {
+                let input = u128::from_ne_bytes(input.try_into().unwrap());
+                let keystream = u128::from_ne_bytes(keystream.0);
+                out.copy_from_slice(&(input ^ keystream).to_ne_bytes());
+            }
+            if encrypt {
+                absorb(&out[done..end]);
+            }
+            done = end;
+        }
+        blocks.zeroize();
+        if done < input.len() {
+            self.keystream = self.next_counter();
+            self.block.encrypt(&mut self.keystream);
+            let rest = input.len() - done;
+            xor_into(&mut out[done..], &input[done..], &self.keystream[..rest]);
+            self.used = rest;
+            absorb(if encrypt { &out[done..] } else { &input[done..] });
         }
     }
 }
 
+/// ChaCha20-Poly1305 bytes per cipher/MAC step where the chacha20 crate supplies the cipher:
+/// whole batches for its four-block vector backends.
+#[cfg(not(target_arch = "aarch64"))]
+const CHACHA_CHUNK_BYTES: usize = 1024;
+
+/// The ChaCha20 keystream (RFC 8439), from block 0 on. Block 0 keys Poly1305 and data starts
+/// at block 1.
+#[cfg(not(target_arch = "aarch64"))]
+struct ChaChaStream(ChaCha20);
+
+#[cfg(not(target_arch = "aarch64"))]
+impl ChaChaStream {
+    fn new(key: &[u8; 32], nonce: &[u8; 12]) -> Self {
+        ChaChaStream(ChaCha20::new(key.into(), nonce.into()))
+    }
+
+    fn poly1305_key(&mut self) -> [u8; 32] {
+        let mut block0 = [0u8; 64];
+        self.0.apply_keystream(&mut block0);
+        let mut key = [0u8; 32];
+        key.copy_from_slice(&block0[..32]);
+        block0.zeroize();
+        key
+    }
+
+    fn apply(&mut self, encrypt: bool, input: &[u8], out: &mut [u8], mac: &mut Mac<Poly1305>) {
+        for (chunk, out) in input.chunks(CHACHA_CHUNK_BYTES).zip(out.chunks_mut(CHACHA_CHUNK_BYTES)) {
+            let out = &mut out[..chunk.len()];
+            if !encrypt {
+                mac.absorb(chunk);
+            }
+            self.0.apply_keystream_b2b(chunk, out);
+            if encrypt {
+                mac.absorb(out);
+            }
+        }
+    }
+}
+
+/// The ChaCha20 keystream (RFC 8439), from block 0 on, eight blocks per NEON pass with
+/// Poly1305 absorbing between the double rounds. The vector units run the cipher while the
+/// scalar multiplier runs the MAC; the chacha20 crate's NEON passes, with the MAC after
+/// each kilobyte, ran at about 60% of this speed.
+#[cfg(target_arch = "aarch64")]
+struct ChaChaStream {
+    /// The input block; word 12, the block counter, names the next block to generate.
+    state: [u32; 16],
+    keystream: [u8; CHACHA_BATCH_BYTES],
+    used: usize,
+}
+
+#[cfg(target_arch = "aarch64")]
+const CHACHA_BATCH_BYTES: usize = 512;
+
+#[cfg(target_arch = "aarch64")]
+impl ChaChaStream {
+    fn new(key: &[u8; 32], nonce: &[u8; 12]) -> Self {
+        let mut state = [0x6170_7865, 0x3320_646e, 0x7962_2d32, 0x6b20_6574, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        for (word, bytes) in state[4..12].iter_mut().zip(key.chunks_exact(4)) {
+            *word = u32::from_le_bytes(bytes.try_into().unwrap());
+        }
+        for (word, bytes) in state[13..].iter_mut().zip(nonce.chunks_exact(4)) {
+            *word = u32::from_le_bytes(bytes.try_into().unwrap());
+        }
+        let mut stream = ChaChaStream { state, keystream: [0; CHACHA_BATCH_BYTES], used: CHACHA_BATCH_BYTES };
+        stream.refill();
+        stream
+    }
+
+    fn poly1305_key(&mut self) -> [u8; 32] {
+        let mut key = [0u8; 32];
+        key.copy_from_slice(&self.keystream[..32]);
+        self.used = 64;
+        key
+    }
+
+    fn refill(&mut self) {
+        let zeros = [0u8; CHACHA_BATCH_BYTES];
+        // SAFETY: both buffers hold a whole batch.
+        unsafe { chacha_neon::xor8(&self.state, &zeros, &mut self.keystream, |_| {}) };
+        self.state[12] = self.state[12].wrapping_add(8);
+        self.used = 0;
+    }
+
+    fn apply(&mut self, encrypt: bool, input: &[u8], out: &mut [u8], mac: &mut Mac<Poly1305>) {
+        let leftover = (CHACHA_BATCH_BYTES - self.used).min(input.len());
+        let (head, input) = input.split_at(leftover);
+        let (head_out, out) = out.split_at_mut(leftover);
+        xor_into(head_out, head, &self.keystream[self.used..self.used + leftover]);
+        self.used += leftover;
+        mac.absorb(if encrypt { head_out } else { head });
+
+        let (bulk, tail) = input.as_chunks::<CHACHA_BATCH_BYTES>();
+        let (bulk_out, tail_out) = out.split_at_mut(bulk.len() * CHACHA_BATCH_BYTES);
+        let (bulk_out, _) = bulk_out.as_chunks_mut::<CHACHA_BATCH_BYTES>();
+        for index in 0..bulk.len() {
+            let (done, rest) = bulk_out.split_at_mut(index);
+            // Encryption authenticates ciphertext, so each pass absorbs the previous
+            // pass's output; decryption absorbs the ciphertext it is about to decrypt.
+            let authenticated = if encrypt { done.last() } else { Some(&bulk[index]) };
+            // SAFETY: both blocks hold a whole batch.
+            unsafe {
+                chacha_neon::xor8(&self.state, &bulk[index], &mut rest[0], |round| {
+                    if let Some(data) = authenticated {
+                        mac.absorb(&data[chacha_neon::mac_section(round)]);
+                    }
+                })
+            };
+            self.state[12] = self.state[12].wrapping_add(8);
+        }
+        if encrypt {
+            if let Some(last) = bulk_out.last() {
+                mac.absorb(last);
+            }
+        }
+
+        if !tail.is_empty() {
+            self.refill();
+            let tail_out = &mut tail_out[..tail.len()];
+            xor_into(tail_out, tail, &self.keystream[..tail.len()]);
+            self.used = tail.len();
+            mac.absorb(if encrypt { tail_out } else { tail });
+        }
+    }
+}
+
+/// Two sets of four ChaCha20 blocks, one block per vector lane: state word `i` of every
+/// block lives in vector `i`, so the quarter rounds run on whole vectors without shuffles,
+/// and two independent sets keep the NEON pipelines full.
+#[cfg(target_arch = "aarch64")]
+mod chacha_neon {
+    use core::arch::aarch64::*;
+
+    #[inline(always)]
+    unsafe fn rotate16(x: uint32x4_t) -> uint32x4_t {
+        unsafe { vreinterpretq_u32_u16(vrev32q_u16(vreinterpretq_u16_u32(x))) }
+    }
+
+    #[inline(always)]
+    unsafe fn rotate12(x: uint32x4_t) -> uint32x4_t {
+        unsafe { vsriq_n_u32::<20>(vshlq_n_u32::<12>(x), x) }
+    }
+
+    #[inline(always)]
+    unsafe fn rotate8(x: uint32x4_t, table: uint8x16_t) -> uint32x4_t {
+        unsafe { vreinterpretq_u32_u8(vqtbl1q_u8(vreinterpretq_u8_u32(x), table)) }
+    }
+
+    #[inline(always)]
+    unsafe fn rotate7(x: uint32x4_t) -> uint32x4_t {
+        unsafe { vsriq_n_u32::<25>(vshlq_n_u32::<7>(x), x) }
+    }
+
+    macro_rules! quarter_rounds {
+        ($x:ident, $y:ident, $a:literal, $b:literal, $c:literal, $d:literal, $table:ident) => {
+            $x[$a] = vaddq_u32($x[$a], $x[$b]);
+            $y[$a] = vaddq_u32($y[$a], $y[$b]);
+            $x[$d] = rotate16(veorq_u32($x[$d], $x[$a]));
+            $y[$d] = rotate16(veorq_u32($y[$d], $y[$a]));
+            $x[$c] = vaddq_u32($x[$c], $x[$d]);
+            $y[$c] = vaddq_u32($y[$c], $y[$d]);
+            $x[$b] = rotate12(veorq_u32($x[$b], $x[$c]));
+            $y[$b] = rotate12(veorq_u32($y[$b], $y[$c]));
+            $x[$a] = vaddq_u32($x[$a], $x[$b]);
+            $y[$a] = vaddq_u32($y[$a], $y[$b]);
+            $x[$d] = rotate8(veorq_u32($x[$d], $x[$a]), $table);
+            $y[$d] = rotate8(veorq_u32($y[$d], $y[$a]), $table);
+            $x[$c] = vaddq_u32($x[$c], $x[$d]);
+            $y[$c] = vaddq_u32($y[$c], $y[$d]);
+            $x[$b] = rotate7(veorq_u32($x[$b], $x[$c]));
+            $y[$b] = rotate7(veorq_u32($y[$b], $y[$c]));
+        };
+    }
+
+    /// The bytes of a 512-byte pass that Poly1305 absorbs after double round `round`: four
+    /// blocks after each of the first two, three after each of the other eight.
+    pub(super) fn mac_section(round: usize) -> core::ops::Range<usize> {
+        if round < 2 {
+            round * 64..round * 64 + 64
+        } else {
+            128 + (round - 2) * 48..128 + (round - 1) * 48
+        }
+    }
+
+    /// Adds the input block to the lanes of `x`, transposes them back into four consecutive
+    /// 64-byte blocks of keystream and writes `input` XOR that keystream to `out`.
+    #[inline(always)]
+    unsafe fn emit(state: &[u32; 16], counter: uint32x4_t, x: &[uint32x4_t; 16], input: &[u8], out: &mut [u8]) {
+        unsafe {
+            for group in 0..4 {
+                let words: [uint32x4_t; 4] = core::array::from_fn(|k| {
+                    let i = group * 4 + k;
+                    vaddq_u32(x[i], if i == 12 { counter } else { vdupq_n_u32(state[i]) })
+                });
+                let t0 = vreinterpretq_u64_u32(vtrn1q_u32(words[0], words[1]));
+                let t1 = vreinterpretq_u64_u32(vtrn2q_u32(words[0], words[1]));
+                let t2 = vreinterpretq_u64_u32(vtrn1q_u32(words[2], words[3]));
+                let t3 = vreinterpretq_u64_u32(vtrn2q_u32(words[2], words[3]));
+                let blocks = [vtrn1q_u64(t0, t2), vtrn1q_u64(t1, t3), vtrn2q_u64(t0, t2), vtrn2q_u64(t1, t3)];
+                for (block, keystream) in blocks.into_iter().enumerate() {
+                    let at = block * 64 + group * 16;
+                    let data = vld1q_u8(input.as_ptr().add(at));
+                    vst1q_u8(out.as_mut_ptr().add(at), veorq_u8(data, vreinterpretq_u8_u64(keystream)));
+                }
+            }
+        }
+    }
+
+    /// Writes `input` XOR the keystream of the eight blocks from `state`'s counter on to
+    /// `out`, calling `between` after each double round.
+    ///
+    /// # Safety
+    /// `input` and `out` must hold at least 512 bytes.
+    #[inline(always)]
+    pub(super) unsafe fn xor8(state: &[u32; 16], input: &[u8], out: &mut [u8], mut between: impl FnMut(usize)) {
+        debug_assert!(input.len() >= 512 && out.len() >= 512);
+        unsafe {
+            let table = vld1q_u8([3u8, 0, 1, 2, 7, 4, 5, 6, 11, 8, 9, 10, 15, 12, 13, 14].as_ptr());
+            let lanes = vld1q_u32([0u32, 1, 2, 3].as_ptr());
+            let counter_x = vaddq_u32(vdupq_n_u32(state[12]), lanes);
+            let counter_y = vaddq_u32(vdupq_n_u32(state[12].wrapping_add(4)), lanes);
+            let mut x: [uint32x4_t; 16] = core::array::from_fn(|i| vdupq_n_u32(state[i]));
+            x[12] = counter_x;
+            let mut y = x;
+            y[12] = counter_y;
+            for round in 0..10 {
+                quarter_rounds!(x, y, 0, 4, 8, 12, table);
+                quarter_rounds!(x, y, 1, 5, 9, 13, table);
+                quarter_rounds!(x, y, 2, 6, 10, 14, table);
+                quarter_rounds!(x, y, 3, 7, 11, 15, table);
+                quarter_rounds!(x, y, 0, 5, 10, 15, table);
+                quarter_rounds!(x, y, 1, 6, 11, 12, table);
+                quarter_rounds!(x, y, 2, 7, 8, 13, table);
+                quarter_rounds!(x, y, 3, 4, 9, 14, table);
+                between(round);
+            }
+            emit(state, counter_x, &x, input, out);
+            emit(state, counter_y, &y, &input[256..], &mut out[256..]);
+        }
+    }
+}
+
+/// `out[i] = input[i] ^ keystream[i]` over `out`'s length.
+fn xor_into(out: &mut [u8], input: &[u8], keystream: &[u8]) {
+    for ((o, i), k) in out.iter_mut().zip(input).zip(keystream) {
+        *o = i ^ k;
+    }
+}
+
+/// Poly1305 over two 64-bit limbs plus a carry limb, the layout OpenSSL's scalar code uses.
+/// `r`'s clamping keeps every partial product sum below 2^128. Compiled on x86 as well,
+/// where RustCrypto's AVX2 backend runs instead, so the unit tests compare the two on every
+/// target.
+#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), allow(dead_code))]
+struct Poly1305Wide {
+    r: [u64; 2],
+    /// 5/4 of r[1], which folds the 2^128 overflow back in: 2^130 = 5 mod p.
+    s1: u64,
+    h: [u64; 3],
+    pad: [u64; 2],
+}
+
+#[cfg_attr(any(target_arch = "x86", target_arch = "x86_64"), allow(dead_code))]
+impl Poly1305Wide {
+    fn new(key: &[u8; 32]) -> Poly1305Wide {
+        let word = |i: usize| u64::from_le_bytes(key[i..i + 8].try_into().unwrap());
+        let r = [word(0) & 0x0fff_fffc_0fff_ffff, word(8) & 0x0fff_fffc_0fff_fffc];
+        Poly1305Wide {
+            r,
+            s1: r[1] + (r[1] >> 2),
+            h: [0; 3],
+            pad: [word(16), word(24)],
+        }
+    }
+
+    /// Absorbs whole blocks, each with its 2^128 bit set.
+    fn blocks(&mut self, data: &[u8]) {
+        let [r0, r1] = self.r;
+        let s1 = self.s1;
+        let [mut h0, mut h1, mut h2] = self.h;
+        let wide = |a: u64, b: u64| a as u128 * b as u128;
+        for block in data.chunks_exact(16) {
+            let m0 = u64::from_le_bytes(block[..8].try_into().unwrap());
+            let m1 = u64::from_le_bytes(block[8..].try_into().unwrap());
+            let (sum0, carry) = h0.overflowing_add(m0);
+            let (sum1, carry1) = h1.overflowing_add(m1);
+            let (sum1, carry2) = sum1.overflowing_add(carry as u64);
+            let sum2 = h2 + carry1 as u64 + carry2 as u64 + 1;
+            let d0 = wide(sum0, r0) + wide(sum1, s1);
+            let d1 = wide(sum0, r1) + wide(sum1, r0) + (sum2 * s1) as u128 + (d0 >> 64);
+            let d2 = sum2 * r0 + (d1 >> 64) as u64;
+            // Keep two bits above 2^128 and fold the rest in as 5 * (d2 >> 2).
+            let fold = (d2 >> 2) + (d2 & !3);
+            let (low0, carry) = (d0 as u64).overflowing_add(fold);
+            let (low1, carry1) = (d1 as u64).overflowing_add(carry as u64);
+            h0 = low0;
+            h1 = low1;
+            h2 = (d2 & 3) + carry1 as u64;
+        }
+        self.h = [h0, h1, h2];
+    }
+
+    fn update_padded(&mut self, data: &[u8]) {
+        let whole = data.len() / 16 * 16;
+        self.blocks(&data[..whole]);
+        if whole < data.len() {
+            let mut last = [0u8; 16];
+            last[..data.len() - whole].copy_from_slice(&data[whole..]);
+            self.blocks(&last);
+        }
+    }
+
+    fn finalize(self) -> [u8; 16] {
+        let [h0, h1, h2] = self.h;
+        // h < 2p here; h + 5 reaching 2^130 means h >= p, so the reduced value is h + 5 - 2^130.
+        let (g0, carry) = h0.overflowing_add(5);
+        let (g1, carry) = h1.overflowing_add(carry as u64);
+        let g2 = h2 + carry as u64;
+        let mask = 0u64.wrapping_sub(g2 >> 2);
+        let h0 = (h0 & !mask) | (g0 & mask);
+        let h1 = (h1 & !mask) | (g1 & mask);
+        let (t0, carry) = h0.overflowing_add(self.pad[0]);
+        let t1 = h1.wrapping_add(self.pad[1]).wrapping_add(carry as u64);
+        let mut tag = [0u8; 16];
+        tag[..8].copy_from_slice(&t0.to_le_bytes());
+        tag[8..].copy_from_slice(&t1.to_le_bytes());
+        tag
+    }
+}
+
+impl Drop for Poly1305Wide {
+    fn drop(&mut self) {
+        self.r.zeroize();
+        self.s1.zeroize();
+        self.h.zeroize();
+        self.pad.zeroize();
+    }
+}
+
+/// The polynomial MACs of GCM and ChaCha20-Poly1305, each section zero-padded to 16 bytes.
+trait Polynomial {
+    fn absorb_padded(&mut self, data: &[u8]);
+    fn tag(self) -> [u8; 16];
+}
+
+impl Polynomial for GHash {
+    fn absorb_padded(&mut self, data: &[u8]) {
+        UniversalHash::update_padded(self, data);
+    }
+
+    fn tag(self) -> [u8; 16] {
+        self.finalize().into()
+    }
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+impl Polynomial for poly1305::Poly1305 {
+    fn absorb_padded(&mut self, data: &[u8]) {
+        UniversalHash::update_padded(self, data);
+    }
+
+    fn tag(self) -> [u8; 16] {
+        self.finalize().into()
+    }
+}
+
+#[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+impl Polynomial for Poly1305Wide {
+    fn absorb_padded(&mut self, data: &[u8]) {
+        Poly1305Wide::update_padded(self, data);
+    }
+
+    fn tag(self) -> [u8; 16] {
+        self.finalize()
+    }
+}
+
 /// A universal hash fed in arbitrary chunks, zero-padding each section to 16 bytes.
-struct Mac<H: UniversalHash> {
+struct Mac<H: Polynomial> {
     hash: Option<H>,
     pending: [u8; 16],
     pending_len: usize,
 }
 
-impl<H: UniversalHash> Mac<H> {
+impl<H: Polynomial> Mac<H> {
     fn new(hash: H) -> Self {
         Mac {
             hash: Some(hash),
@@ -137,7 +591,19 @@ impl<H: UniversalHash> Mac<H> {
         }
     }
 
-    fn absorb(&mut self, mut data: &[u8]) {
+    /// Inlined so the cipher loops' whole-block steps reach the hash without the buffering.
+    #[inline]
+    fn absorb(&mut self, data: &[u8]) {
+        if self.pending_len == 0 && data.len() % 16 == 0 {
+            if let Some(hash) = self.hash.as_mut() {
+                hash.absorb_padded(data);
+            }
+            return;
+        }
+        self.absorb_unaligned(data);
+    }
+
+    fn absorb_unaligned(&mut self, mut data: &[u8]) {
         let Some(hash) = self.hash.as_mut() else {
             return;
         };
@@ -149,12 +615,12 @@ impl<H: UniversalHash> Mac<H> {
             if self.pending_len < 16 {
                 return;
             }
-            hash.update_padded(&self.pending);
+            hash.absorb_padded(&self.pending);
             self.pending_len = 0;
         }
         let full = data.len() / 16 * 16;
         if full > 0 {
-            hash.update_padded(&data[..full]);
+            hash.absorb_padded(&data[..full]);
         }
         let rest = &data[full..];
         self.pending[..rest.len()].copy_from_slice(rest);
@@ -164,7 +630,7 @@ impl<H: UniversalHash> Mac<H> {
     fn pad(&mut self) {
         if self.pending_len > 0 {
             if let Some(hash) = self.hash.as_mut() {
-                hash.update_padded(&self.pending[..self.pending_len]);
+                hash.absorb_padded(&self.pending[..self.pending_len]);
             }
             self.pending_len = 0;
         }
@@ -174,12 +640,19 @@ impl<H: UniversalHash> Mac<H> {
         self.pad();
         let mut out = [0u8; 16];
         if let Some(mut hash) = self.hash.take() {
-            hash.update_padded(lengths);
-            out.copy_from_slice(&hash.finalize());
+            hash.absorb_padded(lengths);
+            out = hash.tag();
         }
         out
     }
 }
+
+/// The data an AEAD message may hold before its 32-bit block counter would wrap and reuse
+/// keystream: GCM's 2^32 - 2 blocks after the tag mask (NIST SP 800-38D) and
+/// ChaCha20-Poly1305's 2^32 - 1 blocks after the Poly1305 key (RFC 8439). OpenSSL refuses
+/// the update that crosses either.
+const GCM_MAX_DATA_BYTES: u64 = (1 << 36) - 32;
+const CHACHA20_POLY1305_MAX_DATA_BYTES: u64 = (1 << 38) - 64;
 
 /// A block-cipher mode with a feedback register; `pos` counts the keystream bytes used.
 enum Mode {
@@ -191,14 +664,14 @@ enum Mode {
         buffered: usize,
         ecb: bool,
     },
-    Ctr(Ctr),
+    Ctr(CounterMode),
     Gcm {
-        ctr: Ctr,
+        ctr: CounterMode,
         mac: Mac<GHash>,
         mask: [u8; 16],
     },
     Chacha {
-        stream: ChaCha20,
+        stream: ChaChaStream,
         mac: Mac<Poly1305>,
     },
     /// Full-block CFB: the keystream is the encrypted previous ciphertext block.
@@ -484,9 +957,9 @@ impl MalCipher {
                 }
             }
             4..=6 => {
-                Block::new(key).ok_or(MAL_CIPHER_INVALID_KEY)?;
+                let block = Block::new(key).ok_or(MAL_CIPHER_INVALID_KEY)?;
                 let counter: [u8; 16] = iv.try_into().map_err(|_| MAL_CIPHER_INVALID_IV)?;
-                Mode::Ctr(Ctr::new(key, &counter, false).ok_or(MAL_CIPHER_INVALID_KEY)?)
+                Mode::Ctr(CounterMode::new(block, counter, u128::MAX))
             }
             7..=9 => {
                 let block = Block::new(key).ok_or(MAL_CIPHER_INVALID_KEY)?;
@@ -498,10 +971,8 @@ impl MalCipher {
                 let j0 = gcm_j0(iv, &h);
                 let mut mask = j0;
                 block.encrypt(&mut mask);
-                let mut counter = j0;
-                let next = u32::from_be_bytes([j0[12], j0[13], j0[14], j0[15]]).wrapping_add(1);
-                counter[12..].copy_from_slice(&next.to_be_bytes());
-                let ctr = Ctr::new(key, &counter, true).ok_or(MAL_CIPHER_INVALID_KEY)?;
+                let mut ctr = CounterMode::new(block, j0, 0xffff_ffff);
+                ctr.next_counter();
                 Mode::Gcm {
                     ctr,
                     mac: Mac::new(GHash::new((&h).into())),
@@ -509,19 +980,12 @@ impl MalCipher {
                 }
             }
             10 => {
-                if key.len() != 32 {
-                    return Err(MAL_CIPHER_INVALID_KEY);
-                }
-                if iv.len() != 12 {
-                    return Err(MAL_CIPHER_INVALID_IV);
-                }
-                let mut stream =
-                    ChaCha20::new_from_slices(key, iv).map_err(|_| MAL_CIPHER_INVALID_KEY)?;
-                let mut block0 = [0u8; 64];
-                stream.apply_keystream(&mut block0);
-                let mac = Mac::new(
-                    Poly1305::new_from_slice(&block0[..32]).map_err(|_| MAL_CIPHER_INVALID_KEY)?,
-                );
+                let key = key.try_into().map_err(|_| MAL_CIPHER_INVALID_KEY)?;
+                let nonce = iv.try_into().map_err(|_| MAL_CIPHER_INVALID_IV)?;
+                let mut stream = ChaChaStream::new(key, nonce);
+                let mut one_time_key = stream.poly1305_key();
+                let mac = Mac::new(poly1305_new(&one_time_key));
+                one_time_key.zeroize();
                 Mode::Chacha { stream, mac }
             }
             _ => new_mode(kind, key, iv)?,
@@ -625,6 +1089,14 @@ impl MalCipher {
         if matches!(self.mode, Mode::Ccm(_)) {
             return self.update_ccm(input, out);
         }
+        let limit = match self.mode {
+            Mode::Gcm { .. } => GCM_MAX_DATA_BYTES,
+            Mode::Chacha { .. } => CHACHA20_POLY1305_MAX_DATA_BYTES,
+            _ => u64::MAX,
+        };
+        if self.data_len.saturating_add(input.len() as u64) > limit {
+            return Err(MAL_CIPHER_INVALID_STATE);
+        }
         self.begin_data();
         self.data_len += input.len() as u64;
         let encrypt = self.encrypt;
@@ -664,30 +1136,15 @@ impl MalCipher {
                 Ok(written)
             }
             Mode::Ctr(ctr) => {
-                out[..input.len()].copy_from_slice(input);
-                ctr.apply(&mut out[..input.len()]);
+                ctr.apply(encrypt, input, &mut out[..input.len()], None);
                 Ok(input.len())
             }
             Mode::Gcm { ctr, mac, .. } => {
-                out[..input.len()].copy_from_slice(input);
-                if !encrypt {
-                    mac.absorb(input);
-                }
-                ctr.apply(&mut out[..input.len()]);
-                if encrypt {
-                    mac.absorb(&out[..input.len()]);
-                }
+                ctr.apply(encrypt, input, &mut out[..input.len()], Some(mac));
                 Ok(input.len())
             }
             Mode::Chacha { stream, mac } => {
-                out[..input.len()].copy_from_slice(input);
-                if !encrypt {
-                    mac.absorb(input);
-                }
-                stream.apply_keystream(&mut out[..input.len()]);
-                if encrypt {
-                    mac.absorb(&out[..input.len()]);
-                }
+                stream.apply(encrypt, input, &mut out[..input.len()], mac);
                 Ok(input.len())
             }
             Mode::Cfb {
@@ -1219,5 +1676,37 @@ mod key_wrap_tests {
         let (_, mut wrapped) = wrap(&kek, &[1u8; 16]);
         wrapped[3] ^= 1;
         assert_eq!(unwrap(&kek, &wrapped), (MAL_CIPHER_AUTH_FAILED, vec![0u8; 16]));
+    }
+}
+
+#[cfg(test)]
+mod poly1305_tests {
+    use super::*;
+    use poly1305::universal_hash::KeyInit;
+
+    fn rustcrypto_tag(key: &[u8; 32], message: &[u8]) -> [u8; 16] {
+        let mut mac = poly1305::Poly1305::new(key.into());
+        mac.update_padded(message);
+        mac.finalize().into()
+    }
+
+    fn wide_tag(key: &[u8; 32], message: &[u8]) -> [u8; 16] {
+        let mut mac = Poly1305Wide::new(key);
+        mac.update_padded(message);
+        mac.finalize()
+    }
+
+    #[test]
+    fn wide_limbs_match_rustcrypto_for_saturated_and_patterned_input() {
+        let saturated = [0xffu8; 96];
+        let patterned: Vec<u8> = (0..96u32).map(|i| (i * 37 + 11) as u8).collect();
+        let keys: [[u8; 32]; 2] = [[0xff; 32], core::array::from_fn(|i| (i * 13 + 1) as u8)];
+        for key in &keys {
+            for length in 0..=96 {
+                for message in [&saturated[..length], &patterned[..length]] {
+                    assert_eq!(wide_tag(key, message), rustcrypto_tag(key, message), "length {length}");
+                }
+            }
+        }
     }
 }
