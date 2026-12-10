@@ -461,6 +461,12 @@ await clientErrorCode(
 	(port) => connectClient(port, { ca: CA }),
 );
 
+try {
+	tls.createServer({ cert: CERT, key: KEY, handshakeTimeout: "soon" });
+} catch (error) {
+	console.log("handshakeTimeout", error.code, error.message);
+}
+
 {
 	const serverEvents = [];
 	let secureSocket;

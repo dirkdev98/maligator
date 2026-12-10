@@ -34,7 +34,8 @@ typedef struct MalTcpProgress {
 
 typedef struct MalTcpTerminal {
     int error;
-    bool attempt_timed_out;
+    /* The connect or handshake deadline set on the connection ended it. */
+    bool deadline_expired;
     /* OpenSSL's reason text for an EPROTO TLS failure with a known cause, else empty. */
     char tls_failure[48];
 } MalTcpTerminal;
@@ -54,6 +55,10 @@ bool mal_tcp_connect_tls_address_start(
     const MalTlsClientConfig *config, MalHostHandle *operation);
 /* Only bounds the TCP handshake. A completed connect or cancellation disarms it. */
 void mal_tcp_set_connect_deadline(MalHost *host, MalHostHandle operation, u32 timeout_ms);
+/* Ends a TLS connection with ETIMEDOUT unless its handshake completes within `timeout_ms`
+ * from now. The deadline is absolute, so a peer trickling handshake bytes cannot extend it,
+ * and it keeps no event loop alive on its own. */
+void mal_tcp_set_handshake_deadline(MalHost *host, MalHostHandle operation, u32 timeout_ms);
 /* Protocols with bounded whole-frame writes can select their own queue budget. */
 void mal_tcp_set_write_limit(MalHost *host, MalHostHandle operation, usize limit);
 bool mal_tcp_write_owned(

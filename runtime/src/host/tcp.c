@@ -43,7 +43,8 @@ typedef struct MalTcpConnection {
     usize queued_write_bytes;
     usize write_limit;
     MalTimer connect_deadline;
-    bool attempt_timed_out;
+    MalTimer handshake_deadline;
+    bool deadline_expired;
     bool connecting;
     bool tls_connected_reported;
     bool awaiting_identity;
@@ -87,6 +88,7 @@ static void tcp_destroy(MalTcpConnection *connection) {
     while (*link != nullptr && *link != connection) link = &(*link)->next;
     if (*link == connection) *link = connection->next;
     mal_reactor_cancel_timer(&connection->host->reactor, &connection->connect_deadline);
+    mal_reactor_cancel_timer(&connection->host->reactor, &connection->handshake_deadline);
     (void) mal_reactor_cancel_op(&connection->host->reactor, &connection->read_op);
     (void) mal_reactor_cancel_op(&connection->host->reactor, &connection->write_op);
     mal_net_close(connection->fd);
@@ -106,7 +108,7 @@ static void tcp_complete(
     MalTcpTerminal *terminal = malloc(sizeof(MalTcpTerminal));
     if (terminal != nullptr) {
         terminal->error = error;
-        terminal->attempt_timed_out = connection->attempt_timed_out;
+        terminal->deadline_expired = connection->deadline_expired;
         terminal->tls_failure[0] = '\0';
         if (error == EPROTO && connection->tls != nullptr) {
             intptr_t length = connection->tls_operations->session_info(connection->tls, MAL_TLS_INFO_FAILURE,
@@ -154,6 +156,7 @@ static int tcp_tls_publish_plaintext(MalTcpConnection *connection) {
         if (secure == nullptr) return ENOMEM;
         secure->kind = MAL_TCP_SECURE_CONNECTED;
         connection->tls_connected_reported = true;
+        mal_reactor_cancel_timer(&connection->host->reactor, &connection->handshake_deadline);
         if (!tcp_progress(connection, secure)) return ENOMEM;
     }
     for (;;) {
@@ -320,14 +323,14 @@ static bool tcp_arm_read(MalTcpConnection *connection) {
     return mal_reactor_add_op(&connection->host->reactor, &connection->read_op);
 }
 
-static void tcp_connect_deadline(void *data);
+static void tcp_deadline_expired(void *data);
 
 static void tcp_write_ready(void *data) {
     MalTcpConnection *connection = data;
     if (connection->connecting) {
         // The reactor can dispatch fd readiness before an already-due timer in the same turn.
         if (connection->connect_deadline.deadline_ns && mal_reactor_now_ns() >= connection->connect_deadline.deadline_ns) {
-            tcp_connect_deadline(connection);
+            tcp_deadline_expired(connection);
             return;
         }
         int error = mal_net_socket_error(connection->fd);
@@ -601,17 +604,26 @@ bool mal_tcp_connect_start(
             host, (const struct sockaddr *) &address, length, operation);
 }
 
-static void tcp_connect_deadline(void *data) {
+static void tcp_deadline_expired(void *data) {
     MalTcpConnection *connection = data;
-    connection->attempt_timed_out = true;
+    connection->deadline_expired = true;
     tcp_complete(connection, MAL_HOST_TERMINAL_ERROR, ETIMEDOUT);
 }
 
 void mal_tcp_set_connect_deadline(MalHost *host, MalHostHandle operation, u32 timeout_ms) {
     MalTcpConnection *connection = tcp_find(host, operation);
     if (connection == nullptr || !connection->connecting) return;
-    connection->connect_deadline.waker = (MalWaker) {.fn = tcp_connect_deadline, .data = connection};
+    connection->connect_deadline.waker = (MalWaker) {.fn = tcp_deadline_expired, .data = connection};
     mal_reactor_rearm_timer(&host->reactor, &connection->connect_deadline,
+        mal_reactor_now_ns() + (i64) timeout_ms * 1000000);
+}
+
+void mal_tcp_set_handshake_deadline(MalHost *host, MalHostHandle operation, u32 timeout_ms) {
+    MalTcpConnection *connection = tcp_find(host, operation);
+    if (connection == nullptr || connection->tls_connected_reported) return;
+    connection->handshake_deadline.waker = (MalWaker) {.fn = tcp_deadline_expired, .data = connection};
+    mal_reactor_timer_set_referenced(&host->reactor, &connection->handshake_deadline, false);
+    mal_reactor_rearm_timer(&host->reactor, &connection->handshake_deadline,
         mal_reactor_now_ns() + (i64) timeout_ms * 1000000);
 }
 

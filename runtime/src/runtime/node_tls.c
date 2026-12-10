@@ -1621,6 +1621,18 @@ bool mal_node_tls_server_setup(MalVm *vm, MalValue server, MalValue options) {
     }
     mal_intrinsic_define_data(vm, mal_value_to_object(roots[0]), (const byte *) "_malSNICallback", roots[3],
         MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
+    // Node's `options.handshakeTimeout || 120000`: a falsy value means the default and a
+    // negative one disables the deadline.
+    roots[3] = mal_value_new_undefined();
+    if (mal_value_is_object(roots[1]) && !node_tls_get(vm, roots[1], "handshakeTimeout", &roots[3])) goto done;
+    if (!mal_value_is_truthy(roots[3])) {
+        roots[3] = mal_value_from_i32(120000);
+    } else if (!mal_ops_is_number(roots[3])) {
+        mal_node_throw_invalid_arg_type(vm, "options.handshakeTimeout", "of type number", roots[3]);
+        goto done;
+    }
+    mal_intrinsic_define_data(vm, mal_value_to_object(roots[0]), (const byte *) "_malHandshakeTimeout", roots[3],
+        MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
     mal_intrinsic_define_data(vm, mal_value_to_object(roots[0]), (const byte *) "_contexts",
         mal_value_from_array_object(mal_array_object_new(&vm->heap,
             mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]))), TLS_VISIBLE);

@@ -2243,7 +2243,10 @@ static void net_dispatch_terminal(
     if (tls_client_error) {
         MalNodeNetServerState *server = net_server_state(state->server);
         int code = terminal == nullptr ? EIO : terminal->error;
-        error = code != EPROTO ? net_error(vm, code)
+        error = terminal != nullptr && terminal->deadline_expired
+            ? mal_node_plain_code_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "TLS handshake timeout",
+                "ERR_TLS_HANDSHAKE_TIMEOUT")
+            : code != EPROTO ? net_error(vm, code)
             : terminal->tls_failure[0] != '\0'
             ? mal_node_plain_code_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, terminal->tls_failure, failure_code)
             : server != nullptr && server->tls_without_cert
@@ -2754,6 +2757,13 @@ static bool net_accept_tls(
     }
     socket->tls_server = true;
     socket->tls_context = mal_async_context_capture(vm);
+    MalValue timeout;
+    if (!net_get(vm, server, "_malHandshakeTimeout", &timeout)) return false;
+    if (mal_ops_is_number(timeout) && mal_ops_number_as_f64(timeout) > 0) {
+        f64 milliseconds = mal_ops_number_as_f64(timeout);
+        mal_tcp_set_handshake_deadline(host, socket->operation,
+            milliseconds < 1 ? 1 : milliseconds > (f64) INT32_MAX ? (u32) INT32_MAX : (u32) milliseconds);
+    }
     return net_tls_listen_secure(vm, socket->receiver);
 }
 
@@ -3244,7 +3254,7 @@ static void net_attempt_failure(MalNodeNetSocketState *state, const MalTcpTermin
     MalVm *vm = state->vm;
     const MalNetAddress *address = &state->addresses[state->address_index - 1];
     int code = terminal == nullptr ? EIO : terminal->error;
-    bool timeout = terminal != nullptr && terminal->attempt_timed_out;
+    bool timeout = terminal != nullptr && terminal->deadline_expired;
     MalValue error = mal_node_socket_error(vm, code, "connect", address->text, state->port);
     MalRootSpan root;
     mal_gc_root(&root, &error, 1);
