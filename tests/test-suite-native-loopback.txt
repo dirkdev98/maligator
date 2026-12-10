@@ -11,6 +11,7 @@ tests/native/node-crypto-async.test.ts
 tests/native/node-crypto-encrypted-pkcs8.test.ts
 tests/native/node-dgram-dns-ticks.test.ts
 tests/native/node-fetch-upload.test.ts
+tests/native/node-http-1-0-response.test.ts
 tests/native/node-http-agent.test.ts
 tests/native/node-http-bodyless-length.test.ts
 tests/native/node-http-client-cancellation.test.ts

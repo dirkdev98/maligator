@@ -515,11 +515,8 @@ static bool codec_ascii_word(byte c) {
         || c == '_';
 }
 
-/* Node's /(?:^|\W)100-continue(?:$|\W)/i over one field value. Joining duplicate
- * fields with ", " adds only non-word bytes, so per-field matching is equivalent. */
-static bool codec_value_has_continue(const byte *value, usize length) {
-    static const char token[] = "100-continue";
-    usize token_length = sizeof(token) - 1;
+bool mal_http_value_has_token(const byte *value, usize length, const char *token) {
+    usize token_length = strlen(token);
     for (usize start = 0; start + token_length <= length; start++) {
         if (start > 0 && codec_ascii_word(value[start - 1])) continue;
         usize end = start + token_length;
@@ -536,6 +533,17 @@ static bool codec_value_has_continue(const byte *value, usize length) {
     return false;
 }
 
+/* `lower` is the field name in lower case. */
+static bool codec_field_named(const MalHttpCodecHead *head, const MalHttpCodecField *field, const char *lower) {
+    usize length = strlen(lower);
+    if (field->name_length != length) return false;
+    const byte *name = mal_http_codec_field_name(head, field);
+    for (usize i = 0; i < length; i++) {
+        if ((name[i] | 0x20) != (byte) lower[i]) return false;
+    }
+    return true;
+}
+
 MalHttpExpectation mal_http_codec_head_expectation(const MalHttpCodecHead *head) {
     if (head == nullptr || head->major_version != 1 || head->minor_version != 1) {
         return MAL_HTTP_EXPECT_NONE;
@@ -543,18 +551,25 @@ MalHttpExpectation mal_http_codec_head_expectation(const MalHttpCodecHead *head)
     MalHttpExpectation expectation = MAL_HTTP_EXPECT_NONE;
     for (usize i = 0; i < head->field_count; i++) {
         const MalHttpCodecField *field = &head->fields[i];
-        if (field->name_length != 6) continue;
-        const byte *name = mal_http_codec_field_name(head, field);
-        static const char expect[] = "expect";
-        usize k = 0;
-        while (k < 6 && (name[k] | 0x20) == (byte) expect[k]) k++;
-        if (k != 6) continue;
-        if (codec_value_has_continue(mal_http_codec_field_value(head, field), field->value_length)) {
+        if (!codec_field_named(head, field, "expect")) continue;
+        if (mal_http_value_has_token(mal_http_codec_field_value(head, field), field->value_length, "100-continue")) {
             return MAL_HTTP_EXPECT_CONTINUE;
         }
         expectation = MAL_HTTP_EXPECT_OTHER;
     }
     return expectation;
+}
+
+bool mal_http_codec_head_chunked_by_default(const MalHttpCodecHead *head) {
+    if (head->major_version >= 1 && head->minor_version >= 1) return true;
+    for (usize i = 0; i < head->field_count; i++) {
+        const MalHttpCodecField *field = &head->fields[i];
+        if (codec_field_named(head, field, "te")
+            && mal_http_value_has_token(mal_http_codec_field_value(head, field), field->value_length, "chunked")) {
+            return true;
+        }
+    }
+    return false;
 }
 
 const byte *mal_http_codec_head_status(const MalHttpCodecHead *head) {

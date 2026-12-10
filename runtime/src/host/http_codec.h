@@ -129,6 +129,17 @@ typedef enum MalHttpExpectation {
  * so any other value, an empty one included, is an expectation nobody can meet. */
 MalHttpExpectation mal_http_codec_head_expectation(const MalHttpCodecHead *head);
 
+/* Node's /(?:^|\W)token(?:$|\W)/i over one field value, with `token` in lower case.
+ * Joining duplicate fields with ", " adds only non-word bytes, so matching each field
+ * on its own is equivalent to matching the combined value. */
+bool mal_http_value_has_token(const byte *value, usize length, const char *token);
+
+/* Whether a response to this request may frame its body as chunks, Node's
+ * useChunkedEncodingByDefault: an HTTP/1.1 request, or an older one whose TE field
+ * names chunked. A response that may not and has no length is delimited by closing
+ * the connection. */
+bool mal_http_codec_head_chunked_by_default(const MalHttpCodecHead *head);
+
 const byte *mal_http_codec_head_method(const MalHttpCodecHead *head);
 const byte *mal_http_codec_head_target(const MalHttpCodecHead *head);
 const byte *mal_http_codec_head_status(const MalHttpCodecHead *head);

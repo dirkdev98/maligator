@@ -269,6 +269,8 @@ typedef struct MalNodeHttpRequestState {
     char *target;
     usize target_len;
     int minor_version;
+    /* Node's useChunkedEncodingByDefault for the response, from the request. */
+    bool chunked_by_default;
     usize header_count;
     MalValue request;
     MalValue response;
@@ -984,6 +986,7 @@ static void http_queue_request(
     state->method_len = head->method_length;
     state->target_len = head->target_length;
     state->minor_version = head->minor_version;
+    state->chunked_by_default = mal_http_codec_head_chunked_by_default(head);
     state->expectation = (u8) mal_http_codec_head_expectation(head);
     state->header_count = header_count;
     char *cursor = (char *) &state->headers[header_count];
@@ -4984,9 +4987,13 @@ static bool http_response_start_commit(
         declared_content_length = -1;
     }
     bool chunked = streaming && !state->suppress_response_body
-        && !has_content_length && state->minor_version >= 1;
-    if (streaming && !chunked && !has_content_length
-        && !state->suppress_response_body && state->minor_version == 0) {
+        && !has_content_length && state->chunked_by_default;
+    bool has_connection = http_outgoing_header_byte_index(record, "connection", 10, HTTP_OUTGOING_ENTRIES) >= 0;
+    // Node's _storeHeader: without a length, a body the peer cannot take as chunks
+    // ends with the connection, and even a bodiless answer ends it unless the
+    // application named the connection's fate itself.
+    if (!has_content_length && !state->chunked_by_default
+        && (!state->suppress_response_body || !has_connection)) {
         declared_content_length = -1;
         mal_http_conn_close_after_response(state->conn);
     }
@@ -5033,7 +5040,7 @@ static bool http_response_start_commit(
         .date = mal_value_is_truthy(send_date)
             && http_outgoing_header_byte_index(record, "date", 4, HTTP_OUTGOING_ENTRIES) < 0,
         .content_length = has_content_length,
-        .connection = http_outgoing_header_byte_index(record, "connection", 10, HTTP_OUTGOING_ENTRIES) >= 0,
+        .connection = has_connection,
         .keep_alive_timeout_ms = state->keep_alive_timeout_ms,
     });
     mal_http_conn_on_response_complete(state->conn, http_response_complete, state);
