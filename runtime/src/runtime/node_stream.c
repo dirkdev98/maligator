@@ -1637,6 +1637,23 @@ static bool stream_flow_blocked(MalVm *vm, StreamView *self, StreamView *state) 
 }
 
 /*
+ * A synchronous flow can move an unbounded stream through one receiver job, whose
+ * collection suppression would keep every chunk alive until the job returns. Between
+ * chunks no native temporaries are live and each frame from that job down roots its
+ * values, so the loop lifts the job's contribution while a requested collection runs.
+ * Under any other unrooted native the count stays above zero and nothing is collected.
+ * An ended stream produces nothing more, and push(null) enters from frames this does
+ * not vouch for, so it skips the poll. Returns whether the isolate is terminating.
+ */
+static bool stream_flow_safepoint(MalVm *vm, MalValue state) {
+    if (!mal_gc_poll_requested() || stream_truthy_own(vm, state, "ended")) return false;
+    mal_gc_native_rooted_begin(vm);
+    mal_gc_safepoint(vm);
+    mal_gc_native_rooted_end(vm);
+    return mal_gc_poll_termination(vm);
+}
+
+/*
  * The flowing loop of Node 26's flowSync(), entered after read(0) with at most the
  * one chunk that read prefetched. Each turn calls _read for the next chunk before it
  * delivers the current one, the order read() keeps, and stops where read() would
@@ -1711,6 +1728,7 @@ static void stream_flow_sync(MalVm *vm, MalValue receiver, MalValue state) {
             && stream_view_i32(vm, &frame.state, STREAM_FIELD_LENGTH, 0) != 0) break;
         // The stream's own state object may have been replaced; read() would follow it.
         if (stream_view_get(vm, &frame.self, STREAM_FIELD_READABLE_STATE) != state) break;
+        if (stream_flow_safepoint(vm, state)) break;
     }
     stream_flow_frames = frame.previous;
     if (!mal_value_is_undefined(frame.values[1])) {
@@ -1736,8 +1754,9 @@ static void stream_start_pull(MalVm *vm, MalValue receiver) {
         || stream_truthy_own(vm, receiver, "destroyed")) {
         return;
     }
+    MalValue roots[] = {receiver, state};
     MalRootSpan root;
-    mal_gc_root(&root, &receiver, 1);
+    mal_gc_root(&root, roots, countof(roots));
     if (stream_truthy_own(vm, state, "ended")
         && stream_i32_own(vm, state, "length", 0) == 0
         && stream_i32_own(vm, state, "highWaterMark", 16384) >= 0) {
@@ -1759,6 +1778,7 @@ static void stream_start_pull(MalVm *vm, MalValue receiver) {
                && !stream_truthy_own(vm, receiver, "destroyed")) {
             MalValue chunk = stream_read_core(vm, receiver, mal_value_new_undefined());
             if (mal_value_is_null(chunk)) break;
+            stream_flow_safepoint(vm, state);
         }
     }
     if (vm->completion.kind != MAL_COMPLETION_THROW) stream_iterator_drain(vm, receiver);

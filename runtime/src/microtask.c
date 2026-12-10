@@ -684,6 +684,14 @@ static inline __attribute__((always_inline)) bool mal_vm_run_promise_job(MalVm *
     return completed;
 }
 
+/* Generated code polls only at loop back-edges, so work that advances one job at a
+ * time, such as a stream moving each chunk through ticks and promise reactions, would
+ * otherwise allocate until the queue empties without ever collecting. Between jobs the
+ * dequeued job is recycled and the drain's own values are rooted. */
+static inline void mal_vm_job_safepoint(MalVm *vm) {
+    if (mal_gc_poll_requested()) mal_gc_safepoint(vm);
+}
+
 static void mal_vm_drain_queue(MalVm *vm, MalJobQueue *queue) {
     MalAsyncContext *caller_context = vm->async_context;
     MalAsyncContextScope async_scope;
@@ -752,6 +760,7 @@ static void mal_vm_drain_queue(MalVm *vm, MalJobQueue *queue) {
         // calls; settlement of dependents has already captured anything it
         // needed.
         vm->completion = mal_completion_normal();
+        mal_vm_job_safepoint(vm);
     }
     if (async_scope_active) {
         mal_async_context_scope_exit(vm, &async_scope);
@@ -810,6 +819,7 @@ static __attribute__((noinline)) void mal_vm_drain_next_ticks(MalVm *vm) {
         if (vm->completion.kind == MAL_COMPLETION_THROW &&
             (vm->errors_forwarded || !mal_vm_report_uncaught(vm))) break;
         vm->completion = mal_completion_normal();
+        mal_vm_job_safepoint(vm);
     }
     if (queue->head == nullptr && queue->tail != nullptr) {
         mal_job_release(vm, queue->tail);

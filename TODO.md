@@ -845,15 +845,6 @@ distinct when measuring text work.
       Node keeps those flags in a bit field behind prototype getters, and the other
       runtime files that read the fields by name would have to follow such a move.
 
-- [ ] node:stream: keep resident memory flat while chunks pass through a stream. A
-      `Readable.from` of fresh 64 KiB Buffers read through a `data` listener peaks at
-      277 MB RSS for 256 MiB and 1.09 GB for 1 GiB; Transform, `pipe` and `pipeline`
-      grow the same way, while a synchronous loop over the same Buffers stays near
-      12 MB and Node at 130 to 180 MB. The page faults cost
-      `pipeline(source, createCipheriv('aes-256-gcm'))` about a third more cycles than
-      plain `update` calls (245M against 182M for 256 MiB), which leaves that pipeline
-      about 21% behind Node and 27% behind Bun.
-
 - [ ] Let `pipeTo` read and write without a promise per chunk. Through
       `pipeThrough(new TransformStream())` a chunk still creates 6 promises: each of
       the two pipes' `reader.read()` and `writer.write()` makes one, `read()` also
