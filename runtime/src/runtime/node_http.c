@@ -244,6 +244,8 @@ typedef struct MalNodeHttpRequestBody {
 typedef struct MalNodeHttpRequestState {
     MalVm *vm;
     MalValue server_receiver;
+    /* The server's keepAliveTimeout when the request arrived, Node's _keepAliveTimeout. */
+    u32 keep_alive_timeout_ms;
     MalAsyncContext *async_context;
     MalAsyncContext *end_context;
 #if MAL_REALMS
@@ -953,6 +955,7 @@ static void http_queue_request(
     MAL_PERF_COUNT(http_request_state_allocations);
     state->vm = server->vm;
     state->server_receiver = server->receiver;
+    state->keep_alive_timeout_ms = server->keep_alive_timeout_ms;
     state->async_context = server->async_context;
 #if MAL_REALMS
     state->realm = server->realm;
@@ -2838,8 +2841,11 @@ static bool http_outgoing_merge_headers(
     return ok;
 }
 
+/* The transport frames the message, so the framing fields are left to it. A server
+ * response keeps an application's Content-Length and Connection where Node writes
+ * them, as `in_place` asks, and the transport then omits its own. */
 static bool http_outgoing_serialize_headers(
-    MalVm *vm, MalArrayObject *record, MalNodeHttpHeaderBlock *block) {
+    MalVm *vm, MalArrayObject *record, MalNodeHttpHeaderBlock *block, bool in_place) {
     MalValue roots[] = {
         record == nullptr ? mal_value_new_undefined() : mal_value_from_array_object(record),
         mal_value_new_undefined(), mal_value_new_undefined(),
@@ -2860,9 +2866,10 @@ static bool http_outgoing_serialize_headers(
             break;
         }
         http_response_name_copy(name, &view, false);
-        if (!http_header_name_equals(name, view.length, "content-length")
-            && !http_header_name_equals(name, view.length, "connection")
-            && !http_header_name_equals(name, view.length, "transfer-encoding")) {
+        bool framing = http_header_name_equals(name, view.length, "transfer-encoding")
+            || (!in_place && (http_header_name_equals(name, view.length, "content-length")
+                || http_header_name_equals(name, view.length, "connection")));
+        if (!framing) {
             ok = http_serialize_header(vm, block, name, view.length, roots[2]);
         }
         if (name != inline_name) free(name);
@@ -3359,7 +3366,7 @@ static bool http_client_start_request(
     bool keep_alive = state->keep_alive && !http_outgoing_connection_close(vm, record);
     state->wire_keep_alive = keep_alive;
     if (vm->completion.kind == MAL_COMPLETION_THROW
-        || !http_outgoing_serialize_headers(vm, record, &headers)) goto done;
+        || !http_outgoing_serialize_headers(vm, record, &headers, false)) goto done;
     if (state->cancelled || state->terminal_pending || record != http_outgoing_headers(vm, owner)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "ClientRequest is not writable");
         goto done;
@@ -4925,13 +4932,27 @@ static bool http_response_start_commit(
         reason = (const char *) status_message;
     }
     MalNodeHttpHeaderBlock headers = {0};
-    if (!http_outgoing_serialize_headers(vm, record, &headers)) {
+    if (!http_outgoing_serialize_headers(vm, record, &headers, true)) {
         free(status_message);
         free(headers.overflow);
         return false;
     }
     if (http_outgoing_connection_close(vm, record)) mal_http_conn_close_after_response(state->conn);
-    if (vm->completion.kind == MAL_COMPLETION_THROW) { free(status_message); free(headers.overflow); return false; }
+    MalValue send_date = mal_value_new_undefined();
+    if (vm->completion.kind == MAL_COMPLETION_THROW
+        || !mal_vm_get_static(vm, receiver, (const byte *) "sendDate", &send_date)) {
+        free(status_message);
+        free(headers.overflow);
+        return false;
+    }
+    // Node's own fields give way to those the application set.
+    mal_http_conn_set_node_head(state->conn, &(MalHttpNodeHead) {
+        .date = mal_value_is_truthy(send_date)
+            && http_outgoing_header_byte_index(record, "date", 4, HTTP_OUTGOING_ENTRIES) < 0,
+        .content_length = has_content_length,
+        .connection = http_outgoing_header_byte_index(record, "connection", 10, HTTP_OUTGOING_ENTRIES) >= 0,
+        .keep_alive_timeout_ms = state->keep_alive_timeout_ms,
+    });
     mal_http_conn_on_response_complete(state->conn, http_response_complete, state);
     mal_http_conn_on_response_write(
         state->conn, http_response_write_ready, state);
@@ -5030,7 +5051,7 @@ static bool http_response_record_head(
     bool ok = mal_vm_get_static(vm, receiver, (const byte *) "statusMessage", &message)
         && (mal_value_is_nil(message)
             || http_header_value_bytes(vm, message, &reason_bytes, &reason_length))
-        && http_outgoing_serialize_headers(vm, record, &headers);
+        && http_outgoing_serialize_headers(vm, record, &headers, true);
     http_outgoing_flag(vm, receiver, HTTP_OUTGOING_SERIALIZING, false);
     mal_gc_unroot(&root);
     if (ok) {
@@ -9334,6 +9355,10 @@ static void http_install(
     mal_intrinsic_define_method_n(
         vm, mal_value_to_object(roots[HTTP_RESPONSE_PROTOTYPE]), (const byte *) "writeEarlyHints", 2,
         http_response_write_early_hints);
+    // Node sets sendDate on each response; the prototype default spares every response
+    // a slot, and an assignment shadows it the same way.
+    mal_intrinsic_define_data(vm, mal_value_to_object(roots[HTTP_RESPONSE_PROTOTYPE]),
+        (const byte *) "sendDate", mal_value_new_boolean(true), HTTP_VISIBLE);
     roots[HTTP_INCOMING] = http_constructor(vm, "IncomingMessage", 1,
                                 http_incoming_message_constructor, roots[HTTP_INCOMING_PROTOTYPE]);
     roots[HTTP_RESPONSE] = http_constructor(vm, "ServerResponse", 2,

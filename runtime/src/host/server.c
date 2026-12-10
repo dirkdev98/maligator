@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/uio.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "host.h"
@@ -84,6 +85,10 @@ struct MalHttpServer {
     MalHttpServerTlsCallback tls_callback;
     void *tls_data;
     MalHttpServerTlsHelloCallback tls_hello;
+    /* The Date field of the current second, formatted once as Node caches it. */
+    i64 date_second;
+    char date[32];
+    usize date_length;
 };
 
 typedef struct MalHttpWireWrite {
@@ -148,6 +153,9 @@ typedef struct MalHttpConn {
     i64 response_remaining;
 
     bool keep_alive;
+    /* Set by mal_http_conn_set_node_head for the next response head only. */
+    bool node_head_set;
+    MalHttpNodeHead node_head;
     bool awaiting_response;
     bool response_started;
     bool response_chunked;
@@ -481,6 +489,50 @@ static void conn_wire_write_free(MalHttpWireWrite *write) {
     free(write);
 }
 
+static void conn_framing_append(byte *framing, usize *length, const void *bytes, usize count) {
+    memcpy(framing + *length, bytes, count);
+    *length += count;
+}
+
+static void conn_framing_text(byte *framing, usize *length, const char *text) {
+    conn_framing_append(framing, length, text, strlen(text));
+}
+
+/* An IMF-fixdate (RFC 9110 section 5.6.7), as Date.prototype.toUTCString prints it. */
+static const char *conn_http_date(MalHttpServer *server) {
+    struct timespec now;
+    clock_gettime(CLOCK_REALTIME, &now);
+    if (server->date_length == 0 || (i64) now.tv_sec != server->date_second) {
+        static const char days[7][4] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+        static const char months[12][4] = {
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+        time_t seconds = now.tv_sec;
+        struct tm parts;
+        gmtime_r(&seconds, &parts);
+        int length = snprintf(server->date, sizeof server->date, "%s, %02d %s %04d %02d:%02d:%02d GMT",
+            days[parts.tm_wday], parts.tm_mday, months[parts.tm_mon], parts.tm_year + 1900,
+            parts.tm_hour, parts.tm_min, parts.tm_sec);
+        server->date_length = length < 0 ? 0 : (usize) length < sizeof server->date ? (usize) length
+            : sizeof server->date - 1;
+        server->date_second = (i64) now.tv_sec;
+    }
+    return server->date;
+}
+
+/* A zero `keep_alive_timeout_ms` leaves out the Keep-Alive field. */
+static void conn_framing_connection(byte *framing, usize *length, bool keep_alive, u32 keep_alive_timeout_ms) {
+    if (!keep_alive) {
+        conn_framing_text(framing, length, "Connection: close\r\n");
+        return;
+    }
+    conn_framing_text(framing, length, "Connection: keep-alive\r\n");
+    if (keep_alive_timeout_ms != 0) {
+        conn_framing_text(framing, length, "Keep-Alive: timeout=");
+        *length += conn_u64_decimal(framing + *length, keep_alive_timeout_ms / 1000);
+        conn_framing_text(framing, length, "\r\n");
+    }
+}
+
 /* A non-null `body` completes the response in the head's own write: one allocation
  * and one queue entry instead of a head write plus an owned body write. */
 static bool conn_response_start(
@@ -497,7 +549,10 @@ static bool conn_response_start(
     const byte *body,
     usize body_len) {
     static const char default_ct[] = "Content-Type: text/plain; charset=utf-8\r\n";
-    if (c == nullptr || reason == nullptr || status < 100 || status > 999
+    if (c == nullptr) return false;
+    const MalHttpNodeHead *node_head = c->node_head_set ? &c->node_head : nullptr;
+    c->node_head_set = false;
+    if (reason == nullptr || status < 100 || status > 999
         || c->response_started || c->response_ended
         || (chunked && (declared_content_length >= 0 || expected_body_length >= 0))
         || (body != nullptr && (chunked || expected_body_length != (i64) body_len))) {
@@ -513,59 +568,30 @@ static bool conn_response_start(
     status_prefix[11] = (byte) ('0' + status % 10);
     usize status_prefix_length = sizeof(status_prefix) - 1;
     usize reason_length = strlen(reason);
-    byte framing_buffer[96];
-    const char *framing;
-    usize framing_length;
-    if (chunked) {
-        static const char keep_alive_framing[] =
-            "Transfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n";
-        static const char close_framing[] =
-            "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
-        if (keep_alive) {
-            framing = keep_alive_framing;
-            framing_length = sizeof(keep_alive_framing) - 1;
-        } else {
-            framing = close_framing;
-            framing_length = sizeof(close_framing) - 1;
-        }
-    } else if (declared_content_length >= 0) {
-        static const char prefix[] = "Content-Length: ";
-        static const char keep_alive_suffix[] =
-            "\r\nConnection: keep-alive\r\n\r\n";
-        static const char close_suffix[] = "\r\nConnection: close\r\n\r\n";
-        memcpy(framing_buffer, prefix, sizeof(prefix) - 1);
-        framing_length = sizeof(prefix) - 1;
-        framing_length += conn_u64_decimal(
-            framing_buffer + framing_length, (u64) declared_content_length);
-        const char *suffix;
-        usize suffix_length;
-        if (keep_alive) {
-            suffix = keep_alive_suffix;
-            suffix_length = sizeof(keep_alive_suffix) - 1;
-        } else {
-            suffix = close_suffix;
-            suffix_length = sizeof(close_suffix) - 1;
-        }
-        memcpy(framing_buffer + framing_length, suffix, suffix_length);
-        framing_length += suffix_length;
-        framing = (const char *) framing_buffer;
-    } else {
-        static const char keep_alive_framing[] =
-            "Connection: keep-alive\r\n\r\n";
-        static const char close_framing[] = "Connection: close\r\n\r\n";
-        if (keep_alive) {
-            framing = keep_alive_framing;
-            framing_length = sizeof(keep_alive_framing) - 1;
-        } else {
-            framing = close_framing;
-            framing_length = sizeof(close_framing) - 1;
-        }
+    // Holds the longest field set: Date, Connection, Keep-Alive and a 20-digit length.
+    byte framing[192];
+    usize framing_length = 0;
+    if (node_head != nullptr && node_head->date) {
+        conn_framing_text(framing, &framing_length, "Date: ");
+        conn_framing_append(framing, &framing_length, conn_http_date(c->server), c->server->date_length);
+        conn_framing_text(framing, &framing_length, "\r\n");
     }
+    // Node names the connection's fate ahead of the body framing.
+    if (node_head != nullptr && !node_head->connection)
+        conn_framing_connection(framing, &framing_length, keep_alive, node_head->keep_alive_timeout_ms);
+    if (chunked) {
+        conn_framing_text(framing, &framing_length, "Transfer-Encoding: chunked\r\n");
+    } else if (declared_content_length >= 0 && (node_head == nullptr || !node_head->content_length)) {
+        conn_framing_text(framing, &framing_length, "Content-Length: ");
+        framing_length += conn_u64_decimal(framing + framing_length, (u64) declared_content_length);
+        conn_framing_text(framing, &framing_length, "\r\n");
+    }
+    if (node_head == nullptr) conn_framing_connection(framing, &framing_length, keep_alive, 0);
+    conn_framing_text(framing, &framing_length, "\r\n");
     const char *header_bytes = headers == nullptr ? default_ct : headers;
     usize header_length = headers == nullptr ? sizeof(default_ct) - 1 : headers_len;
     usize total = 0;
-    if (framing_length > sizeof(framing_buffer)
-        || !conn_size_add(&total, status_prefix_length)
+    if (!conn_size_add(&total, status_prefix_length)
         || !conn_size_add(&total, reason_length)
         || !conn_size_add(&total, 2)
         || !conn_size_add(&total, header_length)
@@ -767,6 +793,11 @@ bool mal_http_conn_write_interim(
 
 void mal_http_conn_close_after_response(MalHttpConn *c) {
     c->keep_alive = false;
+}
+
+void mal_http_conn_set_node_head(MalHttpConn *c, const MalHttpNodeHead *head) {
+    c->node_head_set = true;
+    c->node_head = *head;
 }
 
 void mal_http_conn_on_response_complete(
