@@ -259,9 +259,13 @@ static int codec_body(llhttp_t *parser, const char *at, size_t length) {
     }
     usize required = codec->event_body_length + length;
     if (required > codec->event_body_capacity) {
-        // The rest of this input bounds the event, so one allocation holds it.
-        usize capacity = codec->input_end == nullptr ? required
+        // The rest of this input bounds the event, so one allocation holds it. The block
+        // rounds up to a power of two: adopted chunks live until the next collection, and
+        // exact sizes would spread them over many allocator size classes that cannot reuse
+        // each other's freed memory.
+        usize bound = codec->input_end == nullptr ? required
             : codec->event_body_length + (usize) (codec->input_end - at);
+        usize capacity = bound <= 1 ? 1 : (usize) 1 << (64 - __builtin_clzll(bound - 1));
         byte *body = realloc(codec->event_body, capacity);
         if (body == nullptr) {
             return codec_fail(parser, "HTTP body allocation failed");
@@ -477,9 +481,10 @@ byte *mal_http_codec_take_body(MalHttpCodec *codec, usize *length) {
     }
     byte *body = codec->event_body;
     *length = codec->event_body_length;
-    // Consumers adopt the block as a chunk's backing store, which accounts only its length;
-    // chunk framing or a pipelined message after the body leaves it larger.
-    if (codec->event_body_capacity > *length) {
+    // Consumers adopt the block as a chunk's backing store, which accounts only its length.
+    // Rounding keeps a block within twice that; input after the body, such as a pipelined
+    // message, can leave it larger.
+    if (codec->event_body_capacity / 2 >= *length) {
         byte *fitted = realloc(body, *length);
         if (fitted != nullptr) body = fitted;
     }
