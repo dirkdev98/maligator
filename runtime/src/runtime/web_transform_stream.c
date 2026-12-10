@@ -72,7 +72,7 @@ static MalReadableStreamObject *ts_new_cell(MalVm *vm, MalReadableStreamKind kin
     MalValue undefined = mal_value_new_undefined();
     if (kind == MAL_TRANSFORM_STREAM) {
         object->as.transform = (typeof(object->as.transform)) {
-            undefined, undefined, undefined, undefined, undefined, undefined, undefined, false,
+            undefined, undefined, undefined, undefined, undefined, undefined, undefined, false, false,
         };
     } else if (kind == MAL_TRANSFORM_STREAM_DEFAULT_CONTROLLER) {
         object->as.transform_controller.stream = undefined;
@@ -83,6 +83,8 @@ static MalReadableStreamObject *ts_new_cell(MalVm *vm, MalReadableStreamKind kin
         object->as.transform_controller.finish_promise = undefined;
         object->as.transform_controller.helper = undefined;
         object->as.transform_controller.perform_rejected = undefined;
+        object->as.transform_controller.write_fulfilled = undefined;
+        object->as.transform_controller.write_rejected = undefined;
     } else {
         object->as.transform_wrapper.transform = undefined;
         object->as.transform_wrapper.helper = undefined;
@@ -174,14 +176,20 @@ static MalReadableStreamObject *ts_stream_of(MalReadableStreamObject *controller
 }
 
 /*
- * TransformStreamSetBackpressure. Only a write or a pull waiting for the next change
- * can observe [[backpressureChangePromise]], so ts_backpressure_change creates it for
- * them instead of every toggle creating one.
+ * TransformStreamSetBackpressure. Only work waiting under backpressure, a write or a
+ * codec's remaining output, can observe [[backpressureChangePromise]], so
+ * ts_backpressure_change creates it for that work instead of every toggle creating one.
+ * The pull that the spec also completes with it completes natively here, as that
+ * promise's reaction would have.
  */
 static void ts_set_backpressure(MalVm *vm, MalReadableStreamObject *stream, bool backpressure) {
     if (mal_value_is_promise_object(stream->as.transform.backpressure_promise)) {
         ts_resolve(vm, stream->as.transform.backpressure_promise, mal_value_new_undefined());
         ts_store(stream, &stream->as.transform.backpressure_promise, mal_value_new_undefined());
+    }
+    if (stream->as.transform.pull_pending) {
+        stream->as.transform.pull_pending = false;
+        mal_readable_stream_default_controller_pull_completed(vm, stream->as.transform.readable_controller);
     }
     stream->as.transform.backpressure = backpressure;
 }
@@ -315,6 +323,62 @@ static MalValue ts_perform_rejected(MalVm *vm, MalValue self, const MalValue *ar
     return mal_value_new_undefined();
 }
 
+static MalValue ts_write_fulfilled(MalVm *vm, MalValue self, const MalValue *args, i32 argc,
+    MalValue nt, MalValue callee) {
+    (void) self; (void) args; (void) argc; (void) nt;
+    MalReadableStreamObject *stream = mal_value_to_readable_stream_object(ts_slot(callee, 0));
+    mal_writable_stream_default_controller_write_settled(vm, stream->as.transform.writable_controller, false,
+        mal_value_new_undefined());
+    return mal_value_new_undefined();
+}
+
+static MalValue ts_write_rejected(MalVm *vm, MalValue self, const MalValue *args, i32 argc,
+    MalValue nt, MalValue callee) {
+    (void) self; (void) nt;
+    MalValue roots[2] = {ts_slot(callee, 0), argc > 0 ? args[0] : mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, 2);
+    MalReadableStreamObject *stream = mal_value_to_readable_stream_object(roots[0]);
+    ts_error(vm, stream, roots[1]);
+    mal_writable_stream_default_controller_write_settled(vm, stream->as.transform.writable_controller, true,
+        roots[1]);
+    mal_gc_unroot(&root);
+    return mal_value_new_undefined();
+}
+
+/*
+ * TransformStreamDefaultSinkWriteAlgorithm without backpressure, for a writable side that
+ * waits on no promise. Where the spec reacts to the transform's promise and the writable
+ * then to that reaction's promise, the transform's settling runs a native reaction that
+ * queues the writable's, so both run at the same points.
+ */
+static void ts_write_transform(MalVm *vm, MalReadableStreamObject *controller, MalValue chunk) {
+    MalValue roots[2] = {mal_value_from_readable_stream_object(controller), MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, 2);
+    bool ok = ts_transform_algorithm(vm, controller, chunk, &roots[1]);
+    // Bound to the stream alone and never reaching user code, so one pair serves every chunk.
+    if (mal_value_is_undefined(controller->as.transform_controller.write_fulfilled)) {
+        MalValue *slot = &controller->as.transform_controller.stream;
+        ts_store(controller, &controller->as.transform_controller.write_fulfilled,
+            ts_function(vm, "", 1, ts_write_fulfilled, slot, 1));
+        ts_store(controller, &controller->as.transform_controller.write_rejected,
+            ts_function(vm, "", 1, ts_write_rejected, slot, 1));
+    }
+    MalValue on_fulfilled = controller->as.transform_controller.write_fulfilled;
+    MalValue on_rejected = controller->as.transform_controller.write_rejected;
+    if (!ok) {
+        mal_vm_enqueue_reaction_job(vm, on_rejected, true, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, roots[1]);
+    } else if (!mal_value_is_object(roots[1])) {
+        // PromiseResolve fulfills a primitive at once, so its reaction queues now.
+        mal_vm_enqueue_reaction_job(vm, on_fulfilled, false, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, roots[1]);
+    } else {
+        roots[1] = ts_promise_resolve(vm, roots[1]);
+        mal_promise_perform_then(vm, roots[1], on_fulfilled, on_rejected, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED);
+    }
+    mal_gc_unroot(&root);
+}
+
 static MalValue ts_perform_transform(MalVm *vm, MalReadableStreamObject *controller, MalValue chunk) {
     MalValue roots[3] = {mal_value_from_readable_stream_object(controller), MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
     MalRootSpan root;
@@ -367,7 +431,8 @@ static MalValue ts_sink_write(MalVm *vm, MalValue self, const MalValue *args, i3
     MalReadableStreamObject *stream = mal_value_to_readable_stream_object(stream_value);
     MalValue chunk = argc > 0 ? args[0] : mal_value_new_undefined();
     if (!stream->as.transform.backpressure) {
-        return ts_perform_transform(vm, mal_value_to_readable_stream_object(stream->as.transform.controller), chunk);
+        ts_write_transform(vm, mal_value_to_readable_stream_object(stream->as.transform.controller), chunk);
+        return mal_value_new_undefined();
     }
     MalValue slots[2] = {stream_value, chunk};
     MalValue change = ts_backpressure_change(vm, stream);
@@ -487,12 +552,14 @@ static MalValue ts_source_start(MalVm *vm, MalValue self, const MalValue *args, 
     return stream->as.transform.start_promise;
 }
 
+// The pull completes at the next backpressure change, through ts_set_backpressure.
 static MalValue ts_source_pull(MalVm *vm, MalValue self, const MalValue *args, i32 argc,
     MalValue nt, MalValue callee) {
     (void) self; (void) args; (void) argc; (void) nt;
     MalReadableStreamObject *stream = mal_value_to_readable_stream_object(ts_slot(callee, 0));
     ts_set_backpressure(vm, stream, false);
-    return ts_backpressure_change(vm, stream);
+    stream->as.transform.pull_pending = true;
+    return mal_value_new_undefined();
 }
 
 static MalValue ts_source_cancel(MalVm *vm, MalValue self, const MalValue *args, i32 argc,
@@ -583,6 +650,8 @@ static MalValue ts_create(MalVm *vm, MalObject *prototype, MalValue controller_p
     MalCompletion writable = mal_vm_construct_value(vm, vm->intrinsics[MAL_INTRINSIC_WRITABLE_STREAM_CONSTRUCTOR], writable_args, 2);
     if (writable.kind == MAL_COMPLETION_THROW) goto done;
     ts_store(stream, &stream->as.transform.writable, writable.value);
+    mal_value_to_readable_stream_object(stream->as.transform.writable_controller)
+        ->as.writable_controller.sink_settles_writes = true;
     MalObject *source = mal_intrinsic_new_object(vm);
     roots[7] = mal_value_from_object(source);
     mal_intrinsic_define_data(vm, source, (const byte *) "start", ts_function(vm, "start", 1, ts_source_start, &roots[3], 1), TS_VISIBLE);
@@ -592,6 +661,8 @@ static MalValue ts_create(MalVm *vm, MalObject *prototype, MalValue controller_p
     MalCompletion readable = mal_vm_construct_value(vm, vm->intrinsics[MAL_INTRINSIC_READABLE_STREAM_CONSTRUCTOR], readable_args, 2);
     if (readable.kind == MAL_COMPLETION_THROW) goto done;
     ts_store(stream, &stream->as.transform.readable, readable.value);
+    mal_value_to_readable_stream_object(stream->as.transform.readable_controller)
+        ->as.controller.source_completes_pulls = true;
     MalValue started = mal_value_new_undefined();
     if (mal_value_is_callable(roots[8])) {
         MalCompletion called = mal_vm_call_value(vm, roots[8], roots[0], &roots[4], 1);

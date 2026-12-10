@@ -93,6 +93,8 @@ typedef struct MalReadableStreamObject {
             /** Pull promise reactions, created on the first pull and reused for every later one. */
             MalValue pull_fulfilled;
             MalValue pull_rejected;
+            /** The async context a pull that `source_completes_pulls` left pending was called in. */
+            MalValue pull_context;
             usize orphaned_bytes_filled;
             usize orphaned_buffer_byte_length;
             MalReadableStreamQueueEntry *queue_head;
@@ -106,6 +108,12 @@ typedef struct MalReadableStreamObject {
             bool close_requested;
             bool pulling;
             bool pull_again;
+            /**
+             * The source is the host's, and a pull() that returns undefined completes
+             * later, through mal_readable_stream_default_controller_pull_completed,
+             * rather than at once.
+             */
+            bool source_completes_pulls;
         } controller;
         struct {
             MalValue stream;
@@ -163,6 +171,12 @@ typedef struct MalReadableStreamObject {
             bool writing;
             bool close_requested;
             bool pipe_write_rejected;
+            /**
+             * The sink is the host's, and a write() that returns undefined settles
+             * later, through mal_writable_stream_default_controller_write_settled,
+             * rather than at once.
+             */
+            bool sink_settles_writes;
         } writable_controller;
         struct {
             MalValue stream;
@@ -188,6 +202,8 @@ typedef struct MalReadableStreamObject {
             MalValue backpressure_promise;
             MalValue start_promise;
             bool backpressure;
+            /** The readable side's pull waits for the next backpressure change. */
+            bool pull_pending;
         } transform;
         struct {
             MalValue stream;
@@ -198,8 +214,14 @@ typedef struct MalReadableStreamObject {
             MalValue finish_promise;
             /** TextEncoder or TextDecoder backing a text stream's transform. */
             MalValue helper;
-            /** Rejection reaction of every transform, created on the first one. */
+            /** Rejection reaction of a transform that waited for backpressure, created on the first one. */
             MalValue perform_rejected;
+            /**
+             * Reactions that settle the writable side's write once its transform
+             * settles, created on the first transform.
+             */
+            MalValue write_fulfilled;
+            MalValue write_rejected;
             /** Native codec state (a MalZlibStream) released by codec_free when finalized. */
             void *codec;
             void (*codec_free)(void *codec);
@@ -297,6 +319,18 @@ void mal_readable_stream_default_controller_enqueue(MalVm *vm, MalValue controll
 void mal_readable_stream_default_controller_enqueue_or_throw(MalVm *vm, MalValue controller, MalValue chunk);
 /** The desiredSize getter's value; NaN for an errored stream or a value that is not a default controller. */
 f64 mal_readable_stream_default_controller_desired_size(MalValue controller);
+/**
+ * Completes a pull that a `source_completes_pulls` source left pending, in the async
+ * context it was called in, as the fulfillment of its promise would have.
+ */
+void mal_readable_stream_default_controller_pull_completed(MalVm *vm, MalValue controller);
 void mal_readable_stream_default_controller_close(MalVm *vm, MalValue controller);
 void mal_readable_stream_default_controller_error(MalVm *vm, MalValue controller, MalValue error);
 void mal_writable_stream_default_controller_error_if_needed(MalVm *vm, MalValue controller, MalValue error);
+/**
+ * Settles the in-flight write of a `sink_settles_writes` sink, as the settling of the
+ * promise its write() would have returned does: the controller's reaction runs as a
+ * job queued now, in the current async context.
+ */
+void mal_writable_stream_default_controller_write_settled(
+    MalVm *vm, MalValue controller, bool rejected, MalValue reason);

@@ -444,6 +444,11 @@ static void ws_process_queue(MalVm *vm, MalReadableStreamObject *controller) {
         threw = call.kind == MAL_COMPLETION_THROW;
         if (threw) vm->completion = ws_normal();
         roots[4] = call.value;
+        if (!threw && !request->close && controller->as.writable_controller.sink_settles_writes
+            && mal_value_is_undefined(roots[4])) {
+            mal_gc_unroot(&span);
+            return;
+        }
     }
     roots[5] = ws_owned_callback(vm, controller,
         &controller->as.writable_controller.operation_fulfilled, ws_operation_fulfilled);
@@ -608,6 +613,7 @@ static MalValue ws_constructor(MalVm *vm, MalValue self, const MalValue *args,
     controller->as.writable_controller.writing = false;
     controller->as.writable_controller.close_requested = false;
     controller->as.writable_controller.pipe_write_rejected = false;
+    controller->as.writable_controller.sink_settles_writes = false;
     stream->as.writable_stream.controller = roots[9];
     mal_gc_card(&stream->object.header, roots[9]);
     MalValue start_result = mal_value_new_undefined();
@@ -1244,6 +1250,22 @@ void mal_writable_stream_install(MalVm *vm, MalObject *global_this) {
     mal_builtin_members_define(vm, writer_proto, MAL_BUILTIN_MEMBER_writable_stream_3);
     mal_intrinsic_define_method_n(vm, writer_proto,
         (const byte *) "write", 1, ws_writer_write);
+}
+
+void mal_writable_stream_default_controller_write_settled(
+    MalVm *vm, MalValue value, bool rejected, MalValue reason) {
+    MalReadableStreamObject *controller = mal_value_to_readable_stream_object(value);
+    MalValue roots[2] = {value, reason};
+    MalRootSpan span;
+    mal_gc_root(&span, roots, 2);
+    MalValue handler = rejected
+        ? ws_owned_callback(vm, controller, &controller->as.writable_controller.operation_rejected,
+              ws_operation_rejected)
+        : ws_owned_callback(vm, controller, &controller->as.writable_controller.operation_fulfilled,
+              ws_operation_fulfilled);
+    mal_vm_enqueue_reaction_job(vm, handler, rejected, mal_value_new_undefined(), mal_value_new_undefined(),
+        roots[1]);
+    mal_gc_unroot(&span);
 }
 
 /* WritableStreamDefaultControllerErrorIfNeeded, for transferred streams. */

@@ -505,6 +505,7 @@ MalValue mal_readable_stream_from_bytes(
     controller->as.controller.orphaned_pull_into_view = mal_value_new_undefined();
     controller->as.controller.pull_fulfilled = mal_value_new_undefined();
     controller->as.controller.pull_rejected = mal_value_new_undefined();
+    controller->as.controller.pull_context = mal_value_new_undefined();
     controller->as.controller.orphaned_bytes_filled = 0;
     controller->as.controller.orphaned_buffer_byte_length = 0;
     controller->as.controller.queue_head = nullptr;
@@ -517,6 +518,7 @@ MalValue mal_readable_stream_from_bytes(
     controller->as.controller.close_requested = true;
     controller->as.controller.pulling = false;
     controller->as.controller.pull_again = false;
+    controller->as.controller.source_completes_pulls = false;
     stream->as.stream.controller = roots[1];
     mal_gc_card(&stream->object.header, roots[1]);
 
@@ -892,6 +894,15 @@ static void rs_call_pull_if_needed(MalVm *vm, MalReadableStreamObject *controlle
     bool threw = call.kind == MAL_COMPLETION_THROW;
     if (threw) vm->completion = rs_normal();
     roots[3] = call.value;
+    if (!threw && controller->as.controller.source_completes_pulls && mal_value_is_undefined(roots[3])) {
+        // The context a reaction to the pull's promise would have been registered in.
+        MalValue context = mal_async_internal_value((MalHeapHeader *) mal_async_context_capture(vm));
+        mal_gc_write_barrier(controller->as.controller.pull_context);
+        controller->as.controller.pull_context = context;
+        mal_gc_card(&controller->object.header, context);
+        mal_gc_unroot(&span);
+        return;
+    }
     roots[4] = rs_owned_callback(vm, controller, &controller->as.controller.pull_fulfilled, rs_pull_fulfilled);
     roots[5] = rs_owned_callback(vm, controller, &controller->as.controller.pull_rejected, rs_pull_rejected);
     if (!threw && !mal_value_is_object(roots[3])) {
@@ -1120,6 +1131,7 @@ static MalValue rs_constructor(MalVm *vm, MalValue self, const MalValue *args,
     controller->as.controller.orphaned_pull_into_view = mal_value_new_undefined();
     controller->as.controller.pull_fulfilled = mal_value_new_undefined();
     controller->as.controller.pull_rejected = mal_value_new_undefined();
+    controller->as.controller.pull_context = mal_value_new_undefined();
     controller->as.controller.orphaned_bytes_filled = 0;
     controller->as.controller.orphaned_buffer_byte_length = 0;
     controller->as.controller.queue_head = nullptr;
@@ -1132,6 +1144,7 @@ static MalValue rs_constructor(MalVm *vm, MalValue self, const MalValue *args,
     controller->as.controller.close_requested = false;
     controller->as.controller.pulling = false;
     controller->as.controller.pull_again = false;
+    controller->as.controller.source_completes_pulls = false;
     stream->as.stream.controller = roots[7];
     mal_gc_card(&stream->object.header, roots[7]);
 
@@ -4939,6 +4952,7 @@ static void rs_trace(MalHeapHeader *cell) {
             mal_gc_mark_value(object->as.controller.orphaned_pull_into_view);
             mal_gc_mark_value(object->as.controller.pull_fulfilled);
             mal_gc_mark_value(object->as.controller.pull_rejected);
+            mal_gc_mark_value(object->as.controller.pull_context);
             for (MalReadableStreamQueueEntry *entry = object->as.controller.queue_head;
                  entry != nullptr; entry = entry->next) {
                 mal_gc_mark_value(entry->chunk);
@@ -5016,6 +5030,8 @@ static void rs_trace(MalHeapHeader *cell) {
             mal_gc_mark_value(object->as.transform_controller.finish_promise);
             mal_gc_mark_value(object->as.transform_controller.helper);
             mal_gc_mark_value(object->as.transform_controller.perform_rejected);
+            mal_gc_mark_value(object->as.transform_controller.write_fulfilled);
+            mal_gc_mark_value(object->as.transform_controller.write_rejected);
             break;
         case MAL_TEXT_ENCODER_STREAM:
         case MAL_TEXT_DECODER_STREAM:
@@ -5303,6 +5319,23 @@ void mal_readable_stream_default_controller_enqueue(MalVm *vm, MalValue controll
 void mal_readable_stream_default_controller_enqueue_or_throw(MalVm *vm, MalValue controller, MalValue chunk) {
     rs_controller_enqueue_kind(vm, controller, &chunk, 1, MAL_READABLE_STREAM_DEFAULT_CONTROLLER,
         (const byte *) "ReadableStreamDefaultController expected", false);
+}
+
+void mal_readable_stream_default_controller_pull_completed(MalVm *vm, MalValue value) {
+    MalReadableStreamObject *controller = mal_value_to_readable_stream_object(value);
+    MalValue roots[2] = {value, controller->as.controller.pull_context};
+    MalRootSpan span;
+    mal_gc_root(&span, roots, 2);
+    mal_gc_write_barrier(controller->as.controller.pull_context);
+    controller->as.controller.pull_context = mal_value_new_undefined();
+    MalValue handler = rs_owned_callback(vm, controller, &controller->as.controller.pull_fulfilled, rs_pull_fulfilled);
+    MalAsyncContextScope scope;
+    mal_async_context_scope_enter(vm, &scope,
+        mal_value_is_undefined(roots[1]) ? nullptr : (MalAsyncContext *) mal_value_to_heap(roots[1]));
+    mal_vm_enqueue_reaction_job(vm, handler, false, mal_value_new_undefined(), mal_value_new_undefined(),
+        mal_value_new_undefined());
+    mal_async_context_scope_exit(vm, &scope);
+    mal_gc_unroot(&span);
 }
 
 f64 mal_readable_stream_default_controller_desired_size(MalValue controller) {

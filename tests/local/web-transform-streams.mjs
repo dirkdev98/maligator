@@ -31,6 +31,50 @@ const piped = new ReadableStream({
 }).pipeThrough(identity);
 console.log(await collect(piped));
 
+// A microtask clock between the events shows the job each transform, write and read
+// settles in, once both sides have started.
+async function transformJobOrder() {
+	const log = [];
+	const stream = new TransformStream({
+		transform(chunk, controller) {
+			log.push(`transform:${chunk}`);
+			if (chunk === "bad") throw new Error("bad");
+			controller.enqueue(chunk);
+			if (chunk === "later") return Promise.resolve();
+		},
+	});
+	const writer = stream.writable.getWriter();
+	const reader = stream.readable.getReader();
+	await new Promise((resolve) => setTimeout(resolve, 0));
+	let tick = 0;
+	(function clock() {
+		if (tick === 12) return;
+		log.push(tick++);
+		Promise.resolve().then(clock);
+	})();
+	const read = () =>
+		reader.read().then(
+			({ value }) => log.push(`read:${value}`),
+			(error) => log.push(`read:${error.message}`),
+		);
+	const write = (chunk) =>
+		writer.write(chunk).then(
+			() => log.push(`wrote:${chunk}`),
+			(error) => log.push(`write ${chunk}:${error.message}`),
+		);
+	read();
+	write("now");
+	write("waiting");
+	read();
+	write("later");
+	read();
+	write("bad");
+	read();
+	await new Promise((resolve) => setTimeout(resolve, 0));
+	console.log("job order", log.join(" "));
+}
+await transformJobOrder();
+
 const failing = new TransformStream({
 	transform() {
 		throw new Error("bad chunk");
