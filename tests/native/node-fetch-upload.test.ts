@@ -31,6 +31,11 @@ describe.each(["compiled", "interpreted"] as const)(
 			["oversized-upload", "sends a chunk or body larger than the write budget in order"],
 			["upload-failure", "settles failed uploads and cancels aborted sources"],
 			["redirects", "replays buffered bodies and rejects replay of streams"],
+			["buffered-snapshot", "sends the bytes a buffered body held when fetch was called"],
+			[
+				"buffered-upload-interrupted",
+				"ends a buffered upload cut short by a redirect, an abort or a dropped connection",
+			],
 			["request-input", "inherits and consumes a Request body"],
 		])("%s: %s", (selection) => {
 			for (const stress of [{}, STRESS_ENV]) {

@@ -11,6 +11,7 @@
 #include "builtin_data_view.h"
 #include "function_object.h"
 #include "gc.h"
+#include "gc_process.h"
 #include "heap_string.h"
 #include "host.h"
 #include "http_client.h"
@@ -82,6 +83,9 @@ typedef struct FetchClient {
     MalValue timing_url;
     void *url;
     char *method;
+    /* The request body's bytes, taken over from the Request. Buffered uploads borrow them
+     * for the transport, so whatever frees or replaces them first ends the exchange, which
+     * drops the writes still queued. */
     byte *body;
     usize body_len;
     usize body_offset;
@@ -488,6 +492,12 @@ static bool fetch_request_head(MalVm *vm, FetchClient *client, FetchBytes *head)
  * Upload.
  * --------------------------------------------------------------------------- */
 
+static void fetch_wrote(FetchClient *client, usize length, bool end) {
+    client->upload_writes++;
+    client->upload_queued += length;
+    if (end) client->upload_complete = true;
+}
+
 /* Hands `owned` to the transport, which frees it, or frees it on failure. Callers stay
  * within FETCH_UPLOAD_BUDGET, the transport's own limit on unwritten bytes, so it
  * refuses a write only when it is out of memory or the request is gone. */
@@ -498,9 +508,7 @@ static bool fetch_write_owned(MalVm *vm, FetchClient *client, byte *owned, usize
         free(owned);
         return false;
     }
-    client->upload_writes++;
-    client->upload_queued += length;
-    if (end) client->upload_complete = true;
+    fetch_wrote(client, length, end);
     return true;
 }
 
@@ -512,19 +520,22 @@ static usize fetch_upload_room(const FetchClient *client, usize remaining) {
     return room >= FETCH_SEGMENT ? FETCH_SEGMENT : 0;
 }
 
+/* Sends the body's segments from the body itself as the budget allows. An empty upload,
+ * which may have no buffer, still sends a final segment. */
 static void fetch_pump_buffered(MalVm *vm, FetchClient *client) {
     while (!client->upload_complete) {
         usize remaining = client->body_len - client->body_offset;
         usize segment = fetch_upload_room(client, remaining);
         if (segment == 0 && remaining > 0) return;
-        // An empty upload has no buffer and still sends a final segment.
-        byte *owned = malloc(segment == 0 ? 1 : segment);
-        if (owned != nullptr && segment > 0) memcpy(owned, client->body + client->body_offset, segment);
-        if (owned == nullptr || !fetch_write_owned(vm, client, owned, segment, segment == remaining)) {
+        bool end = segment == remaining;
+        const byte *bytes = client->body == nullptr ? nullptr : client->body + client->body_offset;
+        if (mal_http_client_write_borrowed(mal_host(vm), client->operation, bytes, segment, ++client->next_token, end)
+            != MAL_HTTP_CLIENT_WRITE_ACCEPTED) {
             fetch_fail(vm, client, fetch_failure(vm, "the request body could not be sent"));
             fetch_abandon(vm, client);
             return;
         }
+        fetch_wrote(client, segment, end);
         client->body_offset += segment;
     }
 }
@@ -950,6 +961,9 @@ static bool fetch_follow(MalVm *vm, FetchClient *client, const MalHttpCodecHead 
         client->drop_credentials = true;
     free(origin);
     free(next_origin);
+    // The old exchange ends before the body can go: its queued writes borrow the body.
+    fetch_orphan(vm, client->operation);
+    client->operation = 0;
     if (to_get) {
         if (mal_value_is_object(client->reader)) {
             MalValue reader = client->reader;
@@ -974,8 +988,6 @@ static bool fetch_follow(MalVm *vm, FetchClient *client, const MalHttpCodecHead 
     client->timing.redirect_end_ns = mal_monotonic_now_ns();
     mal_url_free(client->url);
     client->url = next;
-    fetch_orphan(vm, client->operation);
-    client->operation = 0;
     if (fetch_start(vm, client)) fetch_upload_next(vm, client);
     else fetch_free(vm, client);
     return true;
@@ -1628,10 +1640,17 @@ static MalValue fetch_function(
     client->timing_url = roots[2];
     client->timing.start_ns = mal_monotonic_now_ns();
     if (request->body != nullptr) {
-        client->body = malloc(request->body_len == 0 ? 1 : request->body_len);
-        if (client->body != nullptr) memcpy(client->body, request->body, request->body_len);
+        /* The Request constructor made these bytes, its snapshot of the page's BodyInit, and
+         * no other object shares them, so the fetch consumes the body by taking them over
+         * rather than copying them. */
+        client->body = request->body;
         client->body_len = request->body_len;
         client->has_body = true;
+        request->body = nullptr;
+        request->body_len = 0;
+        mal_gc_process_release(request->body_charge);
+        request->body_charge = 0;
+        request->body_used = true;
     } else if (!mal_value_is_undefined(request->body_stream)) {
         client->stream_body = true;
         client->reader = mal_readable_stream_acquire_default_reader(vm, request->body_stream);

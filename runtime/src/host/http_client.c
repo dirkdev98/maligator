@@ -60,6 +60,9 @@ typedef struct MalHttpClientWireWrite {
     MalHostHandle raw_operation;
     bool notify;
     bool end_stream;
+    // The caller owns `bytes` and keeps them until the write completes or the exchange
+    // ends; the transport never frees or hands them on.
+    bool borrowed;
     struct MalHttpClientWireWrite *next;
 } MalHttpClientWireWrite;
 
@@ -257,7 +260,7 @@ static void client_drop_writes(MalHttpClient *client) {
         client->write_head = write->next;
         if (write->raw_operation != 0)
             mal_host_operation_cancel(&client->host->tasks, write->raw_operation);
-        free(write->bytes);
+        if (!write->borrowed) free(write->bytes);
         free(write);
     }
     client->write_tail = nullptr;
@@ -1307,7 +1310,7 @@ static bool client_finish_write(MalHttpClient *client, MalHttpClientWireWrite *w
     usize plain_length = write->plain_length;
     if (write->raw_operation != 0)
         mal_host_operation_complete(&client->host->tasks, write->raw_operation, MAL_HOST_TERMINAL_OK, nullptr, nullptr);
-    free(write->bytes);
+    if (!write->borrowed) free(write->bytes);
     free(write);
     if (notify) {
         MalHttpClientProgress *progress = calloc(1, sizeof(*progress));
@@ -1346,7 +1349,8 @@ static void client_stream_write(MalHttpClient *client) {
     }
     progress->kind = MAL_HTTP_CLIENT_PROGRESS_STREAM_WRITE;
     progress->length = write->prefix_length + write->length + write->suffix_length;
-    if (write->prefix_length == 0 && write->suffix_length == 0) {
+    // The stream's write owns its bytes, so a borrowed body goes out as a copy.
+    if (write->prefix_length == 0 && write->suffix_length == 0 && !write->borrowed) {
         progress->bytes = write->bytes;
         write->bytes = nullptr;
     } else {
@@ -2017,9 +2021,11 @@ static bool h2_pump(MalHttp2Connection *conn) {
             && mal_h2_session_output_pending(conn->session) < MAL_HTTP2_OUTPUT_HIGH) {
             MalHttpClientWireWrite *write = client->write_head;
             usize remaining = write->length - write->offset;
+            // An empty borrowed write may have no buffer to offset into.
+            const byte *bytes = remaining == 0 ? nullptr : write->bytes + write->offset;
             // A stream that can no longer send settles through its reset event.
             i64 sent = mal_h2_session_submit_data(
-                conn->session, client->h2_stream, write->bytes + write->offset, remaining, write->end_stream);
+                conn->session, client->h2_stream, bytes, remaining, write->end_stream);
             if (sent < 0) break;
             write->offset += (usize) sent;
             client->queued_plain_bytes -= (usize) sent;
@@ -2740,11 +2746,12 @@ bool mal_http_agent_socket_write(MalHttpAgentSocket *socket, byte *bytes, usize 
     return true;
 }
 
-MalHttpClientWriteResult mal_http_client_write_frame_owned(
+static MalHttpClientWriteResult client_write_frame(
     MalHost *host, MalHostHandle operation, byte *bytes, usize length,
-    u64 token, bool end_stream, usize frame_length, bool frame_end) {
+    u64 token, bool end_stream, usize frame_length, bool frame_end, bool borrowed) {
     MalHttpClient *client = client_find(host, operation);
-    if (client == nullptr || bytes == nullptr || client->request_final_queued) {
+    // An owned write without bytes is a failed allocation; an empty borrowed one needs none.
+    if (client == nullptr || (bytes == nullptr && (!borrowed || length > 0)) || client->request_final_queued) {
         return MAL_HTTP_CLIENT_WRITE_CLOSED;
     }
     if (length > MAL_HTTP_CLIENT_WRITE_MAX - client->queued_plain_bytes) {
@@ -2763,6 +2770,7 @@ MalHttpClientWriteResult mal_http_client_write_frame_owned(
     write->token = token;
     write->notify = true;
     write->end_stream = end_stream;
+    write->borrowed = borrowed;
     if (client->request_chunked && client->h2 == nullptr) {
         if (frame_length > 0) {
             int prefix_length = snprintf(
@@ -2796,9 +2804,22 @@ MalHttpClientWriteResult mal_http_client_write_frame_owned(
     return MAL_HTTP_CLIENT_WRITE_ACCEPTED;
 }
 
+MalHttpClientWriteResult mal_http_client_write_frame_owned(
+    MalHost *host, MalHostHandle operation, byte *bytes, usize length,
+    u64 token, bool end_stream, usize frame_length, bool frame_end) {
+    return client_write_frame(host, operation, bytes, length, token, end_stream, frame_length, frame_end, false);
+}
+
 MalHttpClientWriteResult mal_http_client_write_owned(
     MalHost *host, MalHostHandle operation, byte *bytes, usize length, u64 token, bool end_stream) {
-    return mal_http_client_write_frame_owned(host, operation, bytes, length, token, end_stream, length, length != 0);
+    return client_write_frame(host, operation, bytes, length, token, end_stream, length, length != 0, false);
+}
+
+MalHttpClientWriteResult mal_http_client_write_borrowed(
+    MalHost *host, MalHostHandle operation, const byte *bytes, usize length, u64 token, bool end_stream) {
+    // A borrowed write is only read: the transport sends it and never frees it.
+    return client_write_frame(
+        host, operation, (byte *) bytes, length, token, end_stream, length, length != 0, true);
 }
 
 bool mal_http_client_set_timeout(

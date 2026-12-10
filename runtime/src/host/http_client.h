@@ -233,6 +233,18 @@ MalHttpClientWriteResult mal_http_client_write_owned(
     usize length,
     u64 token,
     bool end_stream);
+/* Queues `bytes` without taking them: the transport sends them from where they are. The
+ * caller keeps them alive and unchanged until the write's WRITE_COMPLETE progress, or
+ * until the exchange ends: a failure drops its queued writes before its terminal is
+ * delivered, and mal_http_client_cancel drops them before it returns. `bytes` may be
+ * null for an empty write. */
+MalHttpClientWriteResult mal_http_client_write_borrowed(
+    MalHost *host,
+    MalHostHandle operation,
+    const byte *bytes,
+    usize length,
+    u64 token,
+    bool end_stream);
 /* A chunk may span multiple upload segments. Only its first segment supplies the
  * frame length, and only its last supplies the trailing CRLF. */
 MalHttpClientWriteResult mal_http_client_write_frame_owned(

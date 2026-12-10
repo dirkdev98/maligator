@@ -4,6 +4,20 @@ import { Readable } from "node:stream";
 
 let firstChunk;
 const server = createServer((request, response) => {
+	// These answer, stall or fail before the body has arrived.
+	if (request.url === "/early303" || request.url === "/early307") {
+		response.writeHead(request.url === "/early307" ? 307 : 303, { location: "/echo" });
+		response.end();
+		return;
+	}
+	if (request.url === "/stall") {
+		request.pause();
+		return;
+	}
+	if (request.url === "/drop") {
+		request.once("data", () => request.socket.destroy());
+		return;
+	}
 	const chunks = [];
 	request.on("error", () => response.destroy());
 	request.on("data", (chunk) => {
@@ -186,6 +200,30 @@ const cases = {
 		assert.equal(rewritten.method, "GET");
 		assert.equal(rewritten.body, "");
 	},
+	async "buffered-snapshot"() {
+		const bytes = new TextEncoder().encode("before");
+		const pending = post(bytes);
+		bytes.set(new TextEncoder().encode("after!"));
+		assert.equal((await pending).body, "before");
+	},
+	async "buffered-upload-interrupted"() {
+		// Far more than the transport holds, so writes are still queued when the upload ends.
+		const bytes = new Uint8Array(4 * 1024 * 1024);
+		for (let block = 0; block < 4096; block++)
+			bytes.fill(65 + (block % 26), block * 1024, (block + 1) * 1024);
+		const rewritten = await post(bytes, {}, "/early303");
+		assert.equal(rewritten.method, "GET");
+		assert.equal(rewritten.length, 0);
+		const replayed = await post(bytes, {}, "/early307");
+		assert.equal(replayed.method, "POST");
+		assert.equal(replayed.body, new TextDecoder().decode(bytes));
+		const controller = new AbortController();
+		const reason = new Error("stop upload");
+		const pending = post(bytes, { signal: controller.signal }, "/stall");
+		setTimeout(() => controller.abort(reason), 20);
+		await assert.rejects(pending, (error) => error === reason);
+		await assert.rejects(post(bytes, {}, "/drop"), TypeError);
+	},
 	async "request-input"() {
 		const request = new Request(base + "/echo", {
 			method: "POST",
@@ -207,5 +245,7 @@ try {
 	else for (const run of Object.values(cases)) await run();
 	console.log("FETCH UPLOAD PASS");
 } finally {
+	// An interrupted upload can leave its connection open on the server side.
+	server.closeAllConnections();
 	await new Promise((resolve) => server.close(resolve));
 }
