@@ -43,6 +43,33 @@ async function queuedWrites() {
 	);
 }
 
+async function largeBacklog() {
+	const file = at("backlog.bin");
+	const stream = fs.createWriteStream(file);
+	const events = [];
+	const closed = track(stream, events);
+	const hash = createHash("sha256");
+	const callbacks = [];
+	for (let i = 0; i < 48; i++) {
+		const chunk = Buffer.alloc(100_000 + i, i);
+		hash.update(chunk);
+		stream.write(chunk, () => callbacks.push(i));
+		const text = `text ${i} \u00e9\n`;
+		hash.update(text);
+		stream.write(text);
+	}
+	stream.end();
+	await closed;
+	console.log(
+		"backlog",
+		events.join(" "),
+		stream.bytesWritten,
+		fs.statSync(file).size,
+		callbacks.every((value, index) => value === index) && callbacks.length,
+		digest(file) === hash.digest("hex").slice(0, 16),
+	);
+}
+
 async function corkedBatch() {
 	const file = at("corked.txt");
 	const stream = fs.createWriteStream(file, { highWaterMark: 64 });
@@ -181,6 +208,7 @@ async function copiedFile() {
 
 try {
 	await queuedWrites();
+	await largeBacklog();
 	await corkedBatch();
 	await positioned();
 	await failedWrites();

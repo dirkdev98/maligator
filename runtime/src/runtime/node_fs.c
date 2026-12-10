@@ -6372,7 +6372,11 @@ finished:
     return result;
 }
 
-/* Slots: the Writable's write callback, the stream, and the stream state. */
+static void node_fs_write_stream_submit(MalVm *vm, MalValue state, MalValue stream,
+    MalValue data, MalValue encoding, bool vector, u32 next, f64 written, MalValue callback);
+
+/* Slots: the Writable's write callback, the stream, the stream state, and for a _writev
+ * batch its entries, the first entry not yet written, and the bytes its portions wrote. */
 static MalValue node_fs_write_stream_written(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
     (void) self; (void) nt;
@@ -6380,15 +6384,26 @@ static MalValue node_fs_write_stream_written(
     MalValue roots[] = {mal_native_function_object_get_slot(function, 0),
         mal_native_function_object_get_slot(function, 1),
         mal_native_function_object_get_slot(function, 2),
-        argc > 0 ? args[0] : mal_value_new_null(), mal_value_new_undefined()};
+        argc > 0 ? args[0] : mal_value_new_null(),
+        mal_native_function_object_get_slot(function, 3)};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     node_fs_stream_set(vm, roots[2], "writing", mal_value_new_boolean(false));
     if (!node_fs_truthy_property(vm, roots[1], "destroyed")) {
         if (mal_value_is_nil(roots[3]) && argc > 1) {
-            f64 written = mal_ops_number_as_f64(node_fs_stream_get(vm, roots[1], "bytesWritten"));
-            node_fs_stream_set(vm, roots[1], "bytesWritten",
-                mal_value_from_f64(written + mal_ops_number_as_f64(args[1])));
+            f64 written = mal_ops_number_as_f64(mal_native_function_object_get_slot(function, 5))
+                + mal_ops_number_as_f64(args[1]);
+            u32 next = (u32) mal_value_to_i32(mal_native_function_object_get_slot(function, 4));
+            if (mal_value_is_array_object(roots[4])
+                && next < mal_array_object_length(mal_value_to_array_object(roots[4]))) {
+                node_fs_write_stream_submit(vm, roots[2], roots[1], roots[4],
+                    mal_value_new_undefined(), true, next, written, roots[0]);
+                mal_gc_unroot(&root);
+                return mal_value_new_undefined();
+            }
+            // Like Node's writev, the batch counts once all of it is written.
+            f64 total = mal_ops_number_as_f64(node_fs_stream_get(vm, roots[1], "bytesWritten"));
+            node_fs_stream_set(vm, roots[1], "bytesWritten", mal_value_from_f64(total + written));
         }
         node_fs_call_callback(vm, roots[0], roots[3]);
         mal_gc_unroot(&root);
@@ -6436,9 +6451,14 @@ static bool node_fs_write_bound(MalVm *vm, MalValue data, MalValue encoding, usi
     return false;
 }
 
-/* Copies the { chunk, encoding } entries of a _writev batch into one private buffer, so a
- * single write job writes the whole batch in order. */
-static bool node_fs_write_stream_gather(MalVm *vm, MalValue entries, NodeFsJob *job,
+/* A _writev batch is written in portions of about this size, or one larger chunk, so a
+ * backlog of any size fits the blocking-work budget and is not copied all at once. Each
+ * portion costs one worker roundtrip, which this size keeps small next to the write. */
+#define NODE_FS_WRITEV_PORTION ((usize) 1024 * 1024)
+
+/* Copies the { chunk, encoding } entries of a _writev batch from `*next` into one private
+ * buffer, up to a portion, and advances `*next` past them. */
+static bool node_fs_write_stream_gather(MalVm *vm, MalValue entries, u32 *next, NodeFsJob *job,
     MalBlockingWorkReservation *reservation) {
     if (!mal_value_is_array_object(entries)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
@@ -6446,31 +6466,34 @@ static bool node_fs_write_stream_gather(MalVm *vm, MalValue entries, NodeFsJob *
         return false;
     }
     u32 count = mal_array_object_length(mal_value_to_array_object(entries));
+    u32 end = *next;
     usize capacity = 0;
-    for (u32 i = 0; i < count; i++) {
-        MalValue entry = node_fs_array_get(entries, i);
+    for (; end < count; end++) {
+        MalValue entry = node_fs_array_get(entries, end);
         usize bound;
         if (!node_fs_write_bound(vm, node_fs_stream_get(vm, entry, "chunk"),
                 node_fs_stream_get(vm, entry, "encoding"), &bound)) return false;
-        if (bound > SIZE_MAX - capacity) {
-            mal_vm_throw_allocation_error(vm);
-            return false;
-        }
+        if (end > *next && bound > NODE_FS_WRITEV_PORTION - capacity) break;
         capacity += bound;
+        if (capacity >= NODE_FS_WRITEV_PORTION) {
+            end++;
+            break;
+        }
     }
     if (!mal_blocking_work_reserve(mal_host(vm), capacity == 0 ? 1 : capacity, reservation)) {
         node_fs_throw_errno(vm, EAGAIN, "write", nullptr);
         return false;
     }
-    if (capacity == 0) return true;
-    job->bytes = malloc(capacity);
-    if (job->bytes == nullptr) {
-        mal_vm_throw_allocation_error(vm);
-        return false;
+    if (capacity > 0) {
+        job->bytes = malloc(capacity);
+        if (job->bytes == nullptr) {
+            mal_vm_throw_allocation_error(vm);
+            return false;
+        }
     }
     // Reading the entries' own data properties and decoding strings run no user code, so
     // the bounds from the first pass still hold.
-    for (u32 i = 0; i < count; i++) {
+    for (u32 i = *next; i < end; i++) {
         MalValue entry = node_fs_array_get(entries, i);
         const byte *bytes;
         usize length;
@@ -6484,18 +6507,21 @@ static bool node_fs_write_stream_gather(MalVm *vm, MalValue entries, NodeFsJob *
             mal_vm_throw_allocation_error(vm);
             return false;
         }
-        memcpy(job->bytes + job->length, bytes, length);
+        if (length > 0) memcpy(job->bytes + job->length, bytes, length);
         job->length += length;
         free(owned);
     }
+    *next = end;
     return true;
 }
 
-/* Starts one write job for `data`: a chunk, or with `vector` the entry array of a _writev
- * batch. Failures to start reach `callback` like a failed write. */
+/* Starts one write job for `data`: a chunk, or with `vector` the next portion of a _writev
+ * batch's entries, from entry `next` with `written` bytes behind it. Failures to start
+ * reach `callback` like a failed write. */
 static void node_fs_write_stream_submit(MalVm *vm, MalValue state, MalValue stream,
-    MalValue data, MalValue encoding, bool vector, MalValue callback) {
-    MalValue slots[] = {callback, stream, state, mal_value_new_undefined()};
+    MalValue data, MalValue encoding, bool vector, u32 next, f64 written, MalValue callback) {
+    MalValue slots[] = {callback, stream, state, vector ? data : mal_value_new_undefined(),
+        mal_value_new_undefined(), mal_value_new_undefined(), data};
     MalRootSpan root;
     mal_gc_root(&root, slots, countof(slots));
     MalBlockingWorkReservation reservation = {0};
@@ -6507,7 +6533,7 @@ static void node_fs_write_stream_submit(MalVm *vm, MalValue state, MalValue stre
     job->kind = NODE_FS_JOB_WRITEV;
     job->fd = mal_value_to_i32(node_fs_stream_get(vm, state, "fd"));
     if (vector) {
-        if (!node_fs_write_stream_gather(vm, data, job, &reservation)) goto failed;
+        if (!node_fs_write_stream_gather(vm, data, &next, job, &reservation)) goto failed;
     } else {
         const byte *bytes;
         byte *owned = nullptr;
@@ -6531,10 +6557,12 @@ static void node_fs_write_stream_submit(MalVm *vm, MalValue state, MalValue stre
         node_fs_stream_set(vm, state, "position",
             mal_value_from_f64((f64) job->position + (f64) job->length));
     }
-    slots[3] = node_fs_slot_function(vm, "", 2, node_fs_write_stream_written, slots, 3);
+    slots[4] = mal_value_from_i32((i32) next);
+    slots[5] = mal_value_from_f64(written);
+    slots[6] = node_fs_slot_function(vm, "", 2, node_fs_write_stream_written, slots, 6);
     NodeFsJob *started = job;
     job = nullptr;
-    if (node_fs_start_job(vm, started, &reservation, slots[3], true, mal_value_new_undefined(),
+    if (node_fs_start_job(vm, started, &reservation, slots[6], true, mal_value_new_undefined(),
             mal_value_new_undefined())) {
         node_fs_stream_set(vm, state, "writing", mal_value_new_boolean(true));
         mal_gc_unroot(&root);
@@ -6543,9 +6571,9 @@ static void node_fs_write_stream_submit(MalVm *vm, MalValue state, MalValue stre
 failed:
     if (job != nullptr) node_fs_job_free(job);
     mal_blocking_work_reservation_release(&reservation);
-    slots[3] = vm->completion.value;
+    slots[6] = vm->completion.value;
     node_fs_clear_completion(vm);
-    node_fs_call_callback(vm, callback, slots[3]);
+    node_fs_call_callback(vm, callback, slots[6]);
     mal_gc_unroot(&root);
 }
 
@@ -6559,7 +6587,7 @@ static void node_fs_write_stream_request(MalVm *vm, MalValue state, MalValue str
         node_fs_stream_set(vm, state, "pendingCallback", callback);
         return;
     }
-    node_fs_write_stream_submit(vm, state, stream, data, encoding, vector, callback);
+    node_fs_write_stream_submit(vm, state, stream, data, encoding, vector, 0, 0, callback);
 }
 
 static MalValue node_fs_write_stream_write(
@@ -6686,7 +6714,7 @@ static MalValue node_fs_write_stream_opened(
         mal_gc_root(&pending_root, pending, countof(pending));
         node_fs_stream_set(vm, roots[0], "pendingCallback", mal_value_new_undefined());
         node_fs_stream_set(vm, roots[0], "pendingChunk", mal_value_new_undefined());
-        node_fs_write_stream_submit(vm, roots[0], roots[1], pending[0], pending[1], vector,
+        node_fs_write_stream_submit(vm, roots[0], roots[1], pending[0], pending[1], vector, 0, 0,
             roots[4]);
         mal_gc_unroot(&pending_root);
         goto finished;
