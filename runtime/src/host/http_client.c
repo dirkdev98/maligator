@@ -21,6 +21,11 @@
 #define MAL_HTTP_CLIENT_READ_INIT 4096
 #define MAL_HTTP_CLIENT_READ_MAX (256 * 1024)
 #define MAL_HTTP_CLIENT_WRITE_MAX (256 * 1024)
+/* A request may flush its whole write queue in one writable turn. Slicing an upload
+ * into IO_TURN pieces cost a reactor round trip per slice, which doubled the kernel
+ * time of a loopback upload. */
+#define MAL_HTTP_CLIENT_WRITE_TURN MAL_HTTP_CLIENT_WRITE_MAX
+#define MAL_HTTP_CLIENT_WRITE_IOV 16
 #define MAL_HTTP_CLIENT_IDLE_MAX 16
 #define MAL_HTTP_CLIENT_IDLE_NS 5000000000LL
 // TCP keep-alive on pooled HTTP/2 connections: probe after this much silence,
@@ -1415,6 +1420,52 @@ MalHttpStreamEnd mal_http_client_stream_end(MalHost *host, MalHostHandle operati
     return !had_response && client_find(host, operation) == nullptr ? MAL_HTTP_STREAM_TRUNCATED : MAL_HTTP_STREAM_END;
 }
 
+/* Gathers the unsent pieces of the queued writes, from the head on, up to `limit` bytes
+ * and `capacity` pieces. A chunked write's size line, body and terminator are three
+ * pieces, and sending them in separate calls cost two tiny segments per chunk. The
+ * gather stops after a raw or final write, whose completion the loop handles first. */
+static int client_gather_writes(MalHttpClient *client, struct iovec *iov, int capacity, usize limit) {
+    int count = 0;
+    usize total = 0;
+    for (MalHttpClientWireWrite *write = client->write_head; write != nullptr; write = write->next) {
+        if (write != client->write_head && write->raw_operation != 0) break;
+        struct { byte *bytes; usize length; } pieces[] = {
+            {write->prefix + write->prefix_offset, write->prefix_length - write->prefix_offset},
+            {write->bytes, write->length - write->offset},
+            {write->suffix + write->suffix_offset, write->suffix_length - write->suffix_offset},
+        };
+        for (usize i = 0; i < countof(pieces); i++) {
+            if (pieces[i].length == 0) continue;
+            if (count == capacity || total == limit) return count;
+            usize length = pieces[i].length < limit - total ? pieces[i].length : limit - total;
+            byte *bytes = i == 1 ? pieces[i].bytes + write->offset : pieces[i].bytes;
+            iov[count++] = (struct iovec) {.iov_base = bytes, .iov_len = length};
+            total += length;
+        }
+        if (write->raw_operation != 0 || write->end_stream) break;
+    }
+    return count;
+}
+
+/* Advances the queued writes past `length` bytes the transport took. */
+static void client_advance_writes(MalHttpClient *client, usize length) {
+    for (MalHttpClientWireWrite *write = client->write_head; length > 0 && write != nullptr; write = write->next) {
+        usize step = write->prefix_length - write->prefix_offset;
+        if (step > length) step = length;
+        write->prefix_offset += step;
+        length -= step;
+        step = write->length - write->offset;
+        if (step > length) step = length;
+        write->offset += step;
+        if (write->plain_length > 0) client->queued_plain_bytes -= step;
+        length -= step;
+        step = write->suffix_length - write->suffix_offset;
+        if (step > length) step = length;
+        write->suffix_offset += step;
+        length -= step;
+    }
+}
+
 static void client_write_ready(void *data) {
     MalHttpClient *client = data;
     if (client->connecting) {
@@ -1481,20 +1532,8 @@ static void client_write_ready(void *data) {
         }
         if (client->write_head == nullptr) break;
         MalHttpClientWireWrite *write = client->write_head;
-        byte *bytes;
-        usize available;
-        bool body = false;
-        if (write->prefix_offset < write->prefix_length) {
-            bytes = write->prefix + write->prefix_offset;
-            available = write->prefix_length - write->prefix_offset;
-        } else if (write->offset < write->length) {
-            bytes = write->bytes + write->offset;
-            available = write->length - write->offset;
-            body = write->plain_length > 0;
-        } else if (write->suffix_offset < write->suffix_length) {
-            bytes = write->suffix + write->suffix_offset;
-            available = write->suffix_length - write->suffix_offset;
-        } else {
+        if (write->prefix_offset == write->prefix_length && write->offset == write->length
+            && write->suffix_offset == write->suffix_length) {
             bool raw = write->raw_operation != 0;
             if (!client_finish_write(client, write)) return;
             if (raw && client->write_head != nullptr) {
@@ -1505,25 +1544,17 @@ static void client_write_ready(void *data) {
             }
             continue;
         }
-        if (turn >= MAL_HTTP_CLIENT_IO_TURN) break;
-        if (available > MAL_HTTP_CLIENT_IO_TURN - turn) {
-            available = MAL_HTTP_CLIENT_IO_TURN - turn;
-        }
-        ssize_t count = client_transport_write(client, bytes, available);
+        if (turn >= MAL_HTTP_CLIENT_WRITE_TURN) break;
+        struct iovec iov[MAL_HTTP_CLIENT_WRITE_IOV];
+        // TLS encrypts each call into records of its own, so it takes one piece at a time.
+        int pieces = client_gather_writes(client, iov, client->tls == nullptr ? MAL_HTTP_CLIENT_WRITE_IOV : 1,
+            MAL_HTTP_CLIENT_WRITE_TURN - turn);
+        ssize_t count = client->tls == nullptr ? mal_net_writev(client->fd, iov, pieces)
+            : client_transport_write(client, iov[0].iov_base, iov[0].iov_len);
         if (count > 0) {
-            usize length = (usize) count;
-            turn += length;
+            turn += (usize) count;
             client_activity(client, true);
-            if (write->prefix_offset < write->prefix_length) {
-                write->prefix_offset += length;
-            } else if (body) {
-                write->offset += length;
-                client->queued_plain_bytes -= length;
-            } else if (write->offset < write->length) {
-                write->offset += length;
-            } else {
-                write->suffix_offset += length;
-            }
+            client_advance_writes(client, (usize) count);
             continue;
         }
         if (count < 0 && errno == EINTR) continue;
