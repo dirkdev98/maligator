@@ -9,8 +9,9 @@
  * so builds that install neither crypto surface do not retain random support.
  *
  * There is no non-cryptographic fallback: a total platform failure is reported
- * as an errno and every caller turns that into a thrown JavaScript error. A
- * login path must never silently degrade to a predictable source.
+ * as an errno and every caller turns that into a thrown JavaScript error, or, where
+ * the platform generator is arc4random_buf, aborts the process inside it. A login
+ * path must never silently degrade to a predictable source.
  *
  * All three entry points are safe to call from any thread. The UUID cache and
  * the fallback device descriptor are process-global and internally locked; this

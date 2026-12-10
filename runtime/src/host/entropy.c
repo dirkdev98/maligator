@@ -14,11 +14,24 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <pthread.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
 /* getrandom (Linux) and getentropy (macOS/BSD) both live here. */
 #include <sys/random.h>
+
+/*
+ * arc4random_buf draws from a userspace generator that the kernel seeds and reseeds,
+ * is safe across threads and fork, and fills a large request in one call at memory
+ * speed. The kernel interfaces under it cost a syscall per request, and getentropy
+ * takes at most 256 bytes a call. glibc has it from 2.36; musl does not.
+ */
+#if defined(__APPLE__) || (defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 36)))
+#define MAL_ENTROPY_ARC4RANDOM 1
+#else
+#define MAL_ENTROPY_ARC4RANDOM 0
+#endif
 
 /* getentropy(2) refuses requests above 256 bytes on every platform that has it. */
 #define MAL_ENTROPY_CHUNK 256
@@ -33,8 +46,10 @@
  * the order uuid -> device and never the other way, so serving a UUID batch can
  * fall back to the device without deadlocking against itself.
  */
-static pthread_mutex_t mal_entropy_device_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t mal_entropy_uuid_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+#if !MAL_ENTROPY_ARC4RANDOM
+static pthread_mutex_t mal_entropy_device_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 /* Lazily opened, O_CLOEXEC, process-lifetime device fd. Only reached when the
  * entropy syscall is missing (an old kernel reporting ENOSYS), so the common
@@ -78,6 +93,7 @@ static int mal_host_entropy_device(void *buffer, usize length) {
     pthread_mutex_unlock(&mal_entropy_device_mutex);
     return status;
 }
+#endif
 
 int mal_host_entropy(void *buffer, usize length) {
     if (length == 0) {
@@ -87,6 +103,10 @@ int mal_host_entropy(void *buffer, usize length) {
         return EFAULT;
     }
 
+#if MAL_ENTROPY_ARC4RANDOM
+    arc4random_buf(buffer, length);
+    return 0;
+#else
     byte *cursor = buffer;
     usize remaining = length;
     while (remaining > 0) {
@@ -124,6 +144,7 @@ int mal_host_entropy(void *buffer, usize length) {
 #endif
     }
     return 0;
+#endif
 }
 
 static byte mal_entropy_uuid_cache[MAL_ENTROPY_UUID_BATCH * 16];

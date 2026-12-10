@@ -2402,8 +2402,10 @@ static void crypto_job_dispatch(MalVm *vm, MalValue completion, MalValue target,
     mal_gc_unroot(&root);
 }
 
-// A getentropy draw fits 256 bytes. Each isolate consumes its own batch from the
-// end, clearing issued bytes. A fork must refill before returning inherited bytes.
+// Small synchronous draws share one platform call, whose fixed cost (a lock in
+// arc4random_buf, a syscall elsewhere) exceeds the copy; 256 bytes is getentropy's
+// limit. Each isolate consumes its own batch from the end, clearing issued bytes.
+// A fork must refill before returning inherited bytes.
 static MAL_ISOLATE_LOCAL struct {
     byte bytes[256];
     usize available;
