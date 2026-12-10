@@ -1140,11 +1140,12 @@ completions.
       primordials) by passing the sockets to each new process. Only supervised
       isolates keep their sockets across a restart now.
 
-- [ ] fetch: bound a server that accepts the connection and then stalls. fetch sets no
-      inactivity deadline, so a server that never answers holds the request, or a
-      WebSocket in CONNECTING, forever. undici fails after 10 s to connect and 300 s
-      for the response head or between body chunks, but pauses the body timer while
-      the consumer holds back the body; the transport's deadline has to learn that first.
+- [ ] WebSocket: bound a server that accepts the connection and then stalls. A
+      WebSocket stays in CONNECTING forever; undici fails it after 10 s to connect
+      (DNS, TCP and TLS) and 300 s for the 101 response, with an ErrorEvent and close 1006.
+
+- [ ] fetch: accept undici's `dispatcher` init with an `Agent` carrying `connect.timeout`,
+      `headersTimeout` and `bodyTimeout`, so callers (and tests) can shorten the defaults.
 
 - [ ] node:http2: honour `maxSettings`, `maxSessionInvalidFrames`,
       `maxSessionRejectedStreams` and `maxSessionMemory`. The session enforces Node's
@@ -1422,11 +1423,6 @@ The target is the complete ECMA-429 server surface except WebAssembly.
 - [ ] zlib: pass zlib's own data error messages ("incorrect header check"), as Node
       does, instead of "invalid compressed data". Decide whether the decoders-only
       installer should provide the Fetch members like the other zlib installers.
-
-- [ ] fetch: give a certificate failure undici's cause, an Error whose `code` is
-      OpenSSL's verify code (`DEPTH_ZERO_SELF_SIGNED_CERT`, `CERT_HAS_EXPIRED`) and whose
-      message is OpenSSL's text. The cause now says only "TLS record or certificate
-      verification failed"; `ServerTrust` already produces the code through `verify_code`.
 
 - [ ] fetch: decode stacked content codings such as `gzip, zstd`, and link only
       libzstd's decoder for fetch (zstd decoding adds 82,768 B to a fetch program).
