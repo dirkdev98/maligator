@@ -337,6 +337,20 @@ f64 mal_readable_stream_default_controller_desired_size(MalValue controller);
 void mal_readable_stream_default_controller_pull_completed(MalVm *vm, MalValue controller);
 void mal_readable_stream_default_controller_close(MalVm *vm, MalValue controller);
 void mal_readable_stream_default_controller_error(MalVm *vm, MalValue controller, MalValue error);
+/**
+ * ReadableByteStreamControllerEnqueue for a host source; a stream that can no longer take
+ * a chunk is left as is. `chunk` is a Uint8Array over a buffer nothing else references,
+ * so the stream takes it without the transfer a page's chunk needs, and a pending BYOB
+ * read gets its bytes copied straight into its view.
+ */
+void mal_readable_byte_stream_controller_enqueue_owned(MalVm *vm, MalValue controller, MalValue chunk);
+/**
+ * ReadableByteStreamControllerClose for a host source, followed by what a source's
+ * byobRequest.respond(0) after close() does: a BYOB read still waiting completes with
+ * the bytes it has.
+ */
+void mal_readable_byte_stream_controller_close(MalVm *vm, MalValue controller);
+void mal_readable_byte_stream_controller_error(MalVm *vm, MalValue controller, MalValue error);
 void mal_writable_stream_default_controller_error_if_needed(MalVm *vm, MalValue controller, MalValue error);
 /**
  * Settles the in-flight write of a `sink_settles_writes` sink, as the settling of the

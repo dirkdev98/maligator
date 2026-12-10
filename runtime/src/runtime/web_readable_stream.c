@@ -162,6 +162,23 @@ static MalValue rs_byob_result_view(
         destination->byte_offset, byte_length / element_size, false));
 }
 
+/*
+ * TransferArrayBuffer: a new fixed-length buffer takes the source's bytes and the source
+ * detaches. The store moves rather than copies, so a BYOB read's view and the byte
+ * chunks a source enqueues pass through the stream without a copy of their buffer.
+ */
+static MalArrayBufferObject *rs_transfer_array_buffer(MalVm *vm, MalArrayBufferObject *source) {
+    if (source->detached || source->shared ||
+        source->immutable || mal_array_buffer_object_is_pinned(source)) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+            "A byte stream cannot transfer this ArrayBuffer");
+        return nullptr;
+    }
+    return mal_array_buffer_object_move_store(&vm->heap,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_BUFFER_PROTOTYPE]),
+        source, source->byte_length, source->byte_length, false, false);
+}
+
 static MalValue rs_transfer_byob_view(
     MalVm *vm, MalValue view, bool *data_view_out) {
     *data_view_out = mal_value_is_data_view_object(view);
@@ -169,81 +186,39 @@ static MalValue rs_transfer_byob_view(
         return rs_transfer_typed_array_view(vm, view);
     }
     MalDataViewObject *source = mal_value_to_data_view_object(view);
-    MalArrayBufferObject *source_buffer =
-        mal_data_view_object_buffer(source);
-    if (source_buffer->detached || source_buffer->shared ||
-        source_buffer->immutable || mal_array_buffer_object_is_pinned(source_buffer)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-            "A byte stream cannot transfer this ArrayBuffer");
-        return mal_value_new_undefined();
-    }
     u32 byte_offset = mal_data_view_object_byte_offset(source);
     u32 byte_length = mal_data_view_object_byte_length(source);
     MalValue roots[2] = {view, mal_value_new_undefined()};
     MalRootSpan span;
     mal_gc_root(&span, roots, 2);
-    MalArrayBufferObject *transferred = mal_array_buffer_object_new(
-        &vm->heap,
-        mal_value_to_object(vm->intrinsics[
-            MAL_INTRINSIC_ARRAY_BUFFER_PROTOTYPE]),
-        source_buffer->byte_length, source_buffer->byte_length, false, false);
-    roots[1] = mal_value_from_array_buffer_object(transferred);
-    if (source_buffer->byte_length > 0 && transferred->data == nullptr) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
-            "Byte stream ArrayBuffer transfer allocation failed");
-        mal_gc_unroot(&span);
-        return mal_value_new_undefined();
+    MalArrayBufferObject *transferred =
+        rs_transfer_array_buffer(vm, mal_data_view_object_buffer(source));
+    MalValue result = mal_value_new_undefined();
+    if (transferred != nullptr) {
+        roots[1] = mal_value_from_array_buffer_object(transferred);
+        result = mal_value_from_typed_array_object(
+            mal_typed_array_object_new(&vm->heap,
+                mal_value_to_object(vm->intrinsics[
+                    MAL_INTRINSIC_TYPED_ARRAY_UINT8_PROTOTYPE]),
+                transferred, MAL_TA_UINT8, byte_offset, byte_length, false));
     }
-    transferred->sensitive = source_buffer->sensitive;
-    if (source_buffer->byte_length > 0) {
-        memcpy(transferred->data, source_buffer->data,
-            source_buffer->byte_length);
-    }
-    mal_array_buffer_object_detach(&vm->heap, source_buffer);
-    MalValue result = mal_value_from_typed_array_object(
-        mal_typed_array_object_new(&vm->heap,
-            mal_value_to_object(vm->intrinsics[
-                MAL_INTRINSIC_TYPED_ARRAY_UINT8_PROTOTYPE]),
-            transferred, MAL_TA_UINT8, byte_offset, byte_length, false));
     mal_gc_unroot(&span);
     return result;
 }
 
 static MalValue rs_transfer_typed_array_view(MalVm *vm, MalValue view) {
     MalTypedArrayObject *source = mal_value_to_typed_array_object(view);
-    MalArrayBufferObject *source_buffer = source->buffer;
-    if (source_buffer->detached || source_buffer->shared ||
-        source_buffer->immutable || mal_array_buffer_object_is_pinned(source_buffer)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-            "A byte stream cannot transfer this ArrayBuffer");
-        return mal_value_new_undefined();
-    }
-
-    MalValue roots[3] = {
-        view, mal_value_new_undefined(), mal_value_new_undefined(),
-    };
+    MalValue roots[2] = {view, mal_value_new_undefined()};
     MalRootSpan span;
-    mal_gc_root(&span, roots, 3);
-    MalArrayBufferObject *transferred = mal_array_buffer_object_new(
-        &vm->heap,
-        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_BUFFER_PROTOTYPE]),
-        source_buffer->byte_length, source_buffer->byte_length, false, false);
-    roots[1] = mal_value_from_array_buffer_object(transferred);
-    if (source_buffer->byte_length > 0 && transferred->data == nullptr) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
-            "Byte stream ArrayBuffer transfer allocation failed");
-        mal_gc_unroot(&span);
-        return mal_value_new_undefined();
+    mal_gc_root(&span, roots, 2);
+    MalArrayBufferObject *transferred = rs_transfer_array_buffer(vm, source->buffer);
+    MalValue result = mal_value_new_undefined();
+    if (transferred != nullptr) {
+        roots[1] = mal_value_from_array_buffer_object(transferred);
+        result = mal_value_from_typed_array_object(mal_typed_array_object_new(
+            &vm->heap, mal_object_prototype(&source->object), transferred, source->kind,
+            source->byte_offset, source->length, source->length_tracking));
     }
-    transferred->sensitive = source_buffer->sensitive;
-    if (source_buffer->byte_length > 0) {
-        memcpy(transferred->data, source_buffer->data, source_buffer->byte_length);
-    }
-    mal_array_buffer_object_detach(&vm->heap, source_buffer);
-    roots[2] = mal_value_from_typed_array_object(mal_typed_array_object_new(
-        &vm->heap, mal_object_prototype(&source->object), transferred, source->kind,
-        source->byte_offset, source->length, source->length_tracking));
-    MalValue result = roots[2];
     mal_gc_unroot(&span);
     return result;
 }
@@ -2027,6 +2002,25 @@ static MalValue rs_byob_request_respond_with_new_view(MalVm *vm, MalValue self,
     }
     MalValue count = mal_value_from_f64_convert_nan((f64) view_span.length);
     return rs_byob_request_respond(vm, self, &count, 1,
+        mal_value_new_undefined(), mal_value_new_undefined());
+}
+
+/*
+ * Completes the pending BYOB reads of a closed byte stream with the bytes each holds, as
+ * a source calling byobRequest.respond(0) after close() does. A BYOB read that waits when
+ * the stream closes settles only through such a response.
+ */
+static void rs_byte_controller_respond_closed(MalVm *vm, MalValue controller) {
+    MalReadableStreamObject *cell = mal_value_to_readable_stream_object(controller);
+    if (mal_value_to_readable_stream_object(cell->as.controller.stream)->as.stream.state !=
+        MAL_READABLE_STREAM_CLOSED) {
+        return;
+    }
+    MalValue byob_request = rs_byte_controller_get_byob_request(vm, controller, nullptr, 0,
+        mal_value_new_undefined(), mal_value_new_undefined());
+    if (!rs_is_kind(byob_request, MAL_READABLE_STREAM_BYOB_REQUEST)) return;
+    MalValue zero = mal_value_from_i32(0);
+    (void) rs_byob_request_respond(vm, byob_request, &zero, 1,
         mal_value_new_undefined(), mal_value_new_undefined());
 }
 
@@ -3972,17 +3966,7 @@ static MalValue rs_tee_read_fulfilled(MalVm *vm, MalValue self,
                     (const byte *) "ReadableStream tee branch controller is invalid");
                 if (branch_controller->kind ==
                     MAL_READABLE_BYTE_STREAM_CONTROLLER) {
-                    MalValue byob_request = rs_byte_controller_get_byob_request(
-                        vm, controller, nullptr, 0,
-                        mal_value_new_undefined(),
-                        mal_value_new_undefined());
-                    MalValue zero = mal_value_from_i32(0);
-                    if (rs_is_kind(byob_request,
-                            MAL_READABLE_STREAM_BYOB_REQUEST)) {
-                        (void) rs_byob_request_respond(vm, byob_request,
-                            &zero, 1, mal_value_new_undefined(),
-                            mal_value_new_undefined());
-                    }
+                    rs_byte_controller_respond_closed(vm, controller);
                 }
             }
         }
@@ -5353,4 +5337,30 @@ void mal_readable_stream_default_controller_close(MalVm *vm, MalValue controller
 void mal_readable_stream_default_controller_error(MalVm *vm, MalValue controller, MalValue error) {
     rs_error_stream(vm, mal_value_to_readable_stream_object(
         mal_value_to_readable_stream_object(controller)->as.controller.stream), error);
+}
+
+void mal_readable_byte_stream_controller_enqueue_owned(MalVm *vm, MalValue controller, MalValue chunk) {
+    if (!rs_controller_can_close_or_enqueue(controller)) return;
+    rs_controller_enqueue_kind(vm, controller, &chunk, 1, MAL_READABLE_BYTE_STREAM_CONTROLLER,
+        (const byte *) "ReadableByteStreamController expected", true);
+}
+
+void mal_readable_byte_stream_controller_close(MalVm *vm, MalValue controller) {
+    if (!rs_controller_can_close_or_enqueue(controller)) return;
+    rs_controller_close_kind(vm, controller, MAL_READABLE_BYTE_STREAM_CONTROLLER,
+        (const byte *) "ReadableByteStreamController expected");
+    // A pending BYOB read with an incomplete element errors the stream instead; that
+    // error is the close's whole outcome for a host source.
+    if (vm->completion.kind == MAL_COMPLETION_THROW) vm->completion = rs_normal();
+    rs_byte_controller_respond_closed(vm, controller);
+}
+
+void mal_readable_byte_stream_controller_error(MalVm *vm, MalValue controller, MalValue error) {
+    MalReadableStreamObject *cell = mal_value_to_readable_stream_object(controller);
+    // ReadableByteStreamControllerClearPendingPullIntos, for a read its reader released.
+    mal_gc_write_barrier(cell->as.controller.orphaned_pull_into_view);
+    cell->as.controller.orphaned_pull_into_view = mal_value_new_undefined();
+    cell->as.controller.orphaned_bytes_filled = 0;
+    cell->as.controller.orphaned_buffer_byte_length = 0;
+    rs_error_stream(vm, mal_value_to_readable_stream_object(cell->as.controller.stream), error);
 }

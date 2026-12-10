@@ -1,25 +1,33 @@
-// A page that replaces ReadableStreamDefaultController's methods changes its own
-// streams, but fetch feeds a response body through the stream's abstract operations.
+// A page that replaces the stream controllers' methods changes its own streams, but
+// fetch feeds a response body through the stream's abstract operations.
 import { createServer } from "node:http";
 import { gzipSync } from "node:zlib";
 
 const calls = [];
-for (const name of ["enqueue", "close", "error"]) {
-	ReadableStreamDefaultController.prototype[name] = function () {
-		calls.push(name);
-		throw new Error(`patched ${name}`);
-	};
+for (const Controller of [
+	ReadableStreamDefaultController,
+	ReadableByteStreamController,
+]) {
+	for (const name of ["enqueue", "close", "error"]) {
+		Controller.prototype[name] = function () {
+			calls.push(name);
+			throw new Error(`patched ${Controller.name}.${name}`);
+		};
+	}
 }
 
-new ReadableStream({
-	start(controller) {
-		try {
-			controller.enqueue("page chunk");
-		} catch (error) {
-			console.log("page stream:", error.message);
-		}
-	},
-});
+for (const type of [undefined, "bytes"]) {
+	new ReadableStream({
+		type,
+		start(controller) {
+			try {
+				controller.enqueue(new Uint8Array(1));
+			} catch (error) {
+				console.log("page stream:", error.message);
+			}
+		},
+	});
+}
 calls.length = 0;
 
 const text = "fetched body ".repeat(20_000);

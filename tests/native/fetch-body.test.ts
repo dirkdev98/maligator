@@ -171,12 +171,35 @@ it("clones Response metadata and gives each body an independent reader", () => {
 	}
 });
 
-it("feeds a response body past a page's patched ReadableStreamDefaultController methods", () => {
+it("feeds a response body past a page's patched stream controller methods", () => {
 	const fixture = "tests/local/fetch-body-patched-controller.mjs";
-	const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	// Node's undici calls the byte controller's public methods, so it can't be the oracle.
+	const expected = [
+		"page stream: patched ReadableStreamDefaultController.enqueue",
+		"page stream: patched ReadableByteStreamController.enqueue",
+		"plain: true",
+		"gzip: true",
+		"cut: TypeError",
+		"patched calls: 0",
+		"",
+	].join("\n");
 	const pair = buildBackendPairFromOneProgramImage({
 		fixture,
 		name: "fetch-body-patched-controller",
+		mainFile: HOST_MAIN,
+		outDir,
+	});
+	for (const binary of [pair.compiled, pair.interpreted]) {
+		expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
+	}
+});
+
+it("reads a fetched body through a BYOB reader as Node does", () => {
+	const fixture = "tests/local/fetch-byob-body.mjs";
+	const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	const pair = buildBackendPairFromOneProgramImage({
+		fixture,
+		name: "fetch-byob-body",
 		mainFile: HOST_MAIN,
 		outDir,
 	});
