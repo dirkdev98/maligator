@@ -833,6 +833,18 @@ distinct when measuring text work.
       allocate two queue arrays. Measure their use in an HTTP request before changing
       when they are created.
 
+- [ ] Close the node:stream per-chunk gap in `pipe`, PassThrough and Transform. The
+      `node-stream-pipeline`, `-passthrough` and `-transform` runtime-gap cases take
+      298 to 353 ns per chunk, 5x to 7x Node and about 3x Bun. Node's JIT inlines the
+      synchronous flow, write and `ondata` chain, while Maligator pays a generic call
+      and an emit at each stage. Profile one case for its leading stage cost before
+      changing the stream state machine.
+
+- [ ] Cut the promises per chunk in `pipeThrough(new TransformStream())`, about 12 now,
+      with promise creation near 15% of self time. Each backpressure toggle allocates
+      a fresh backpressure promise, and the writer's ready promise flips on every
+      write. Create the backpressure promise only when a write has to wait.
+
 - [ ] Reduce EventEmitter listener costs. Isolate the creation of a once wrapper
       and its own `listener` property from removal and dispatch. One persistent
       string listener with one argument takes about 585 instructions per emit,
@@ -1146,6 +1158,11 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       semantics, and curate the streams/transform-streams WPT. Keep active Streams WPT
       slices green under normal and GC-stress execution.
 
+- [ ] TransformStream: derive backpressure after an enqueue from the readable's
+      HasBackpressure, as the spec does, instead of its desired size. They differ
+      while several reads are pending or before the readable starts. The error paths
+      still look up `error` and `close` as properties.
+
 ## W2: bytes, bodies, URLs, and transforms
 
 - [ ] Complete BodyInit validation, arbitrary stream bodies, asynchronous consumption,
@@ -1396,6 +1413,12 @@ The target is the complete ECMA-429 server surface except WebAssembly.
 
 - [ ] node:stream: give the pipeline iterator for non-iterable Readables Node's
       async-generator brand. `util.types.isGeneratorObject(source)` should return true.
+
+- [ ] node:stream: match Node's Readable flow at the edges. A `push(Buffer.alloc(0))`
+      stalls the next push, pausing inside `'data'` stops reading ahead to the
+      high-water mark, `destroy()` inside `'data'` drops chunks already buffered, and a
+      `_read` that throws drops the chunk it pushed first. `writableNeedDrain` is
+      missing on Writable.
 
 - [ ] Trace filesystem callback and Promise requests, TCP handles, connects,
       shutdowns and queued writes in async_hooks. Cover await continuations,
