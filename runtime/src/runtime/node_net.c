@@ -60,6 +60,9 @@ typedef struct MalNodeNetWrite {
     struct MalNodeNetWrite *next;
 } MalNodeNetWrite;
 
+/* What a socket state is found by: its JS socket, its host operation, and the raw socket a TLS wrap took over. */
+enum { NET_BY_RECEIVER, NET_BY_OPERATION, NET_BY_TLS_PARENT, NET_INDEXES };
+
 typedef struct MalNodeNetSocketState {
     MalVm *vm;
     MalValue receiver;
@@ -115,6 +118,11 @@ typedef struct MalNodeNetSocketState {
     bool secure;
     /* A ClientHello waits for SNICallback to pick its context. */
     bool sni_pending;
+    bool linked;
+    /* The key this state is filed under in each `net_index` table, 0 when unfiled, and its chain link there. */
+    u64 index_key[NET_INDEXES];
+    struct MalNodeNetSocketState *index_next[NET_INDEXES];
+    struct MalNodeNetSocketState *prev;
     struct MalNodeNetSocketState *next;
 } MalNodeNetSocketState;
 
@@ -217,13 +225,120 @@ static bool net_emit(
     return ok;
 }
 
-static MalNodeNetSocketState *net_state(MalValue receiver) {
-    if (!mal_value_is_object(receiver)) return nullptr;
-    MalObject *object = mal_value_to_object(receiver);
-    for (MalNodeNetSocketState *state = net_sockets; state != nullptr; state = state->next) {
-        if (mal_value_to_object(state->receiver) == object) return state;
+/*
+ * Every host event and socket method looks its state up, so lookups go through hash tables instead of
+ * walking `net_sockets`, which holds every open connection. Linked states are filed by object address,
+ * which the GC never changes, and by host operation handle, which is never 0.
+ */
+typedef struct MalNodeNetIndex {
+    MalNodeNetSocketState **buckets;
+    usize capacity;
+    usize count;
+} MalNodeNetIndex;
+
+static MAL_ISOLATE_LOCAL MalNodeNetIndex net_index[NET_INDEXES];
+
+#define NET_INDEX_INITIAL_CAPACITY 64
+
+static u64 net_object_key(MalValue value) {
+    return mal_value_is_object(value) ? (u64) (uintptr_t) mal_value_to_object(value) : 0;
+}
+
+static usize net_index_bucket(u64 key, usize capacity) {
+    key ^= key >> 33;
+    key *= UINT64_C(0xff51afd7ed558ccd);
+    key ^= key >> 33;
+    return (usize) key & (capacity - 1);
+}
+
+static bool net_index_resize(usize which, usize capacity) {
+    MalNodeNetIndex *index = &net_index[which];
+    MalNodeNetSocketState **buckets = calloc(capacity, sizeof(*buckets));
+    if (buckets == nullptr) return false;
+    for (usize i = 0; i < index->capacity; i++) {
+        MalNodeNetSocketState *state = index->buckets[i];
+        while (state != nullptr) {
+            MalNodeNetSocketState *next = state->index_next[which];
+            usize bucket = net_index_bucket(state->index_key[which], capacity);
+            state->index_next[which] = buckets[bucket];
+            buckets[bucket] = state;
+            state = next;
+        }
     }
-    return nullptr;
+    free(index->buckets);
+    index->buckets = buckets;
+    index->capacity = capacity;
+    return true;
+}
+
+/* Allocates every table before a state is linked, so filing it later cannot fail. */
+static bool net_index_reserve(void) {
+    for (usize which = 0; which < NET_INDEXES; which++) {
+        if (net_index[which].capacity == 0 && !net_index_resize(which, NET_INDEX_INITIAL_CAPACITY)) return false;
+    }
+    return true;
+}
+
+/* Refiles a linked state under `key`, or unfiles it for 0. */
+static void net_index_file(MalNodeNetSocketState *state, usize which, u64 key) {
+    MalNodeNetIndex *index = &net_index[which];
+    if (state->index_key[which] == key) return;
+    if (state->index_key[which] != 0) {
+        MalNodeNetSocketState **link = &index->buckets[net_index_bucket(state->index_key[which], index->capacity)];
+        while (*link != state) link = &(*link)->index_next[which];
+        *link = state->index_next[which];
+        state->index_next[which] = nullptr;
+        index->count--;
+    }
+    state->index_key[which] = key;
+    if (key == 0) return;
+    // A table that cannot grow stays correct with longer chains.
+    if (index->count >= index->capacity / 4 * 3 && index->capacity <= SIZE_MAX / 2)
+        (void) net_index_resize(which, index->capacity * 2);
+    usize bucket = net_index_bucket(key, index->capacity);
+    state->index_next[which] = index->buckets[bucket];
+    index->buckets[bucket] = state;
+    index->count++;
+}
+
+static MalNodeNetSocketState *net_index_find(usize which, u64 key) {
+    const MalNodeNetIndex *index = &net_index[which];
+    if (key == 0 || index->capacity == 0) return nullptr;
+    MalNodeNetSocketState *state = index->buckets[net_index_bucket(key, index->capacity)];
+    while (state != nullptr && state->index_key[which] != key) state = state->index_next[which];
+    return state;
+}
+
+/* Links a state whose tables `net_index_reserve` allocated. */
+static void net_state_link(MalNodeNetSocketState *state) {
+    state->prev = nullptr;
+    state->next = net_sockets;
+    if (net_sockets != nullptr) net_sockets->prev = state;
+    net_sockets = state;
+    state->linked = true;
+    net_index_file(state, NET_BY_RECEIVER, net_object_key(state->receiver));
+    net_index_file(state, NET_BY_OPERATION, state->operation);
+    net_index_file(state, NET_BY_TLS_PARENT, net_object_key(state->tls_parent));
+}
+
+static void net_state_unlink(MalNodeNetSocketState *state) {
+    if (!state->linked) return;
+    for (usize which = 0; which < NET_INDEXES; which++) net_index_file(state, which, 0);
+    if (state->prev != nullptr) state->prev->next = state->next;
+    else net_sockets = state->next;
+    if (state->next != nullptr) state->next->prev = state->prev;
+    state->prev = nullptr;
+    state->next = nullptr;
+    state->linked = false;
+}
+
+static void net_state_set_operation(MalNodeNetSocketState *state, MalHostHandle operation) {
+    state->operation = operation;
+    if (state->linked) net_index_file(state, NET_BY_OPERATION, operation);
+}
+
+static MalNodeNetSocketState *net_state(MalValue receiver) {
+    return net_index_find(NET_BY_RECEIVER, net_object_key(receiver));
 }
 
 enum {
@@ -358,12 +473,6 @@ static void net_read_unblock(MalVm *vm, MalNodeNetSocketState *state) {
     net_read_backpressured--;
     if (!state->read_paused && !state->resolving && !state->destroyed)
         (void) mal_tcp_read_resume(mal_host(vm), state->operation);
-}
-
-static MalNodeNetSocketState **net_state_link(MalNodeNetSocketState *state) {
-    MalNodeNetSocketState **link = &net_sockets;
-    while (*link != nullptr && *link != state) link = &(*link)->next;
-    return link;
 }
 
 static void net_state_free(MalNodeNetSocketState *state) {
@@ -630,11 +739,14 @@ static MalValue net_socket_constructor(
 static bool net_start_address(
     MalNodeNetSocketState *state, const struct sockaddr *address, socklen_t length) {
     MalHost *host = mal_host(state->vm);
+    MalHostHandle operation = 0;
     bool started = state->tls_config == nullptr
-        ? mal_tcp_connect_address_start(host, address, length, &state->operation)
-        : host->node_net_tls->connect(host, address, length, state->tls_config, &state->operation);
-    if (started) mal_tcp_report_read_end(host, state->operation);
-    return started;
+        ? mal_tcp_connect_address_start(host, address, length, &operation)
+        : host->node_net_tls->connect(host, address, length, state->tls_config, &operation);
+    if (!started) return false;
+    net_state_set_operation(state, operation);
+    mal_tcp_report_read_end(host, operation);
+    return true;
 }
 
 static bool net_emit_attempt(MalNodeNetSocketState *state, const char *event, MalValue error) {
@@ -928,7 +1040,7 @@ static MalValue net_socket_connect_config(
         roots[5] = options.family;
         roots[6] = options.hints;
     }
-    MalNodeNetSocketState *state = calloc(1, sizeof(MalNodeNetSocketState));
+    MalNodeNetSocketState *state = net_index_reserve() ? calloc(1, sizeof(MalNodeNetSocketState)) : nullptr;
     if (state == nullptr) {
         mal_vm_throw_allocation_error(vm);
         goto done;
@@ -980,8 +1092,7 @@ static MalValue net_socket_connect_config(
                            "Failed to start socket connection");
         goto done;
     }
-    state->next = net_sockets;
-    net_sockets = state;
+    net_state_link(state);
     net_set(vm, receiver, "connecting", mal_value_new_boolean(true));
     net_set(vm, receiver, "pending", mal_value_new_boolean(true));
     net_set(vm, receiver, "destroyed", mal_value_new_boolean(false));
@@ -1015,7 +1126,7 @@ static MalValue net_socket_connect_config(
         mal_node_net_lookup(vm, roots[2], &options, callback);
         if (vm->completion.kind == MAL_COMPLETION_THROW) {
             if (net_state(receiver) == state && state->resolving && !state->destroyed) {
-                *net_state_link(state) = state->next;
+                net_state_unlink(state);
                 net_state_free(state);
             }
             goto done;
@@ -1268,8 +1379,7 @@ static MalValue net_resolving_close_task(
     MalValue socket = mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0);
     MalNodeNetSocketState *state = net_state(socket);
     if (state == nullptr || !state->resolving) return mal_value_new_undefined();
-    MalNodeNetSocketState **link = net_state_link(state);
-    if (*link == state) *link = state->next;
+    net_state_unlink(state);
     MalValue values[] = {socket, state->destroy_error};
     MalRootSpan root;
     mal_gc_root(&root, values, countof(values));
@@ -1320,12 +1430,11 @@ static MalValue net_socket_destroy(
     (void) new_target;
     (void) callee;
     MalNodeNetSocketState *state = net_state(receiver);
-    if (state == nullptr && mal_value_is_object(receiver)) {
-        for (MalNodeNetSocketState *wrapped = net_sockets; wrapped != nullptr; wrapped = wrapped->next) {
-            if (wrapped->vm == vm && wrapped->tls_parent == receiver) {
-                net_socket_destroy(vm, wrapped->receiver, args, argc, new_target, callee);
-                return receiver;
-            }
+    if (state == nullptr) {
+        MalNodeNetSocketState *wrapped = net_index_find(NET_BY_TLS_PARENT, net_object_key(receiver));
+        if (wrapped != nullptr && wrapped->vm == vm) {
+            net_socket_destroy(vm, wrapped->receiver, args, argc, new_target, callee);
+            return receiver;
         }
     }
     net_clear_idle_timeout(vm, receiver, state);
@@ -2233,6 +2342,8 @@ bool mal_node_net_wrap_tls(MalVm *vm, MalValue raw, MalValue socket, const MalTl
     state->tls_parent = raw;
     state->tls_context = mal_async_context_capture(vm);
     state->receiver = socket;
+    net_index_file(state, NET_BY_RECEIVER, net_object_key(socket));
+    net_index_file(state, NET_BY_TLS_PARENT, net_object_key(raw));
     state->tls_bare = bare;
     state->tls_server = server != nullptr;
     state->tls_first_write = state->next_write_token;
@@ -2522,7 +2633,7 @@ static void net_server_accept(MalVm *vm, MalNodeNetServerState *server, MalHostH
         mal_gc_unroot(&root);
         return;
     }
-    MalNodeNetSocketState *state = calloc(1, sizeof(MalNodeNetSocketState));
+    MalNodeNetSocketState *state = net_index_reserve() ? calloc(1, sizeof(MalNodeNetSocketState)) : nullptr;
     if (state == nullptr) {
         net_drop_connection(vm, accepted);
         mal_gc_unroot(&root);
@@ -2549,8 +2660,7 @@ static void net_server_accept(MalVm *vm, MalNodeNetServerState *server, MalHostH
 #if MAL_REALMS
     state->realm = vm->current_realm;
 #endif
-    state->next = net_sockets;
-    net_sockets = state;
+    net_state_link(state);
     server->connections++;
     net_set(vm, roots[0], "_connections", mal_value_from_i32((i32) server->connections));
     net_set(vm, roots[1], "connecting", mal_value_new_boolean(false));
@@ -3303,7 +3413,7 @@ static void net_attempt_failure(MalNodeNetSocketState *state, const MalTcpTermin
     MalRootSpan root;
     mal_gc_root(&root, &error, 1);
     // Between attempts a listener can destroy the socket before a new handle exists.
-    state->operation = 0;
+    net_state_set_operation(state, 0);
     state->resolving = true;
     if (state->address_count > 1) {
         MalArrayObject *errors = mal_value_to_array_object(state->attempt_errors);
@@ -3330,12 +3440,8 @@ bool mal_node_net_drain(MalVm *vm) {
     if (host == nullptr || mal_host_tasks_pending(&host->tasks) == 0) return false;
     MalHostTask peek;
     if (!mal_host_peek_task(&host->tasks, &peek)) return false;
-    MalNodeNetSocketState *state = net_sockets;
-    while (state != nullptr
-           && (state->vm != vm || state->operation != peek.operation)) {
-        state = state->next;
-    }
-    if (state == nullptr) return net_server_drain(vm, host, &peek);
+    MalNodeNetSocketState *state = net_index_find(NET_BY_OPERATION, peek.operation);
+    if (state == nullptr || state->vm != vm) return net_server_drain(vm, host, &peek);
     MalHostTask task;
     if (!mal_host_next_task(&host->tasks, &task)) return false;
     void *data = mal_host_task_take_data(&host->tasks, &task);
@@ -3351,8 +3457,7 @@ bool mal_node_net_drain(MalVm *vm) {
     } else if (task.kind == MAL_HOST_TASK_PROGRESS) {
         net_dispatch_progress(vm, state, data);
     } else {
-        MalNodeNetSocketState **link = net_state_link(state);
-        if (*link == state) *link = state->next;
+        net_state_unlink(state);
         MalValue server = state->server;
         MalRootSpan server_root;
         mal_gc_root(&server_root, &server, 1);
