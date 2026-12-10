@@ -6147,14 +6147,22 @@ static void http_request_dispatch(MalVm *vm, MalNodeHttpRequestState *state) {
     }
     bool dispatched;
     if (refusal != 0) {
-        MalValue connection[] = {
-            mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) "Connection")),
-            mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) "close")),
-        };
-        MalValue status = mal_value_from_i32(refusal);
-        dispatched = (refusal != 400 || http_call_method(vm, roots[1], "setHeader", connection, 2))
-            && http_call_method(vm, roots[1], "writeHead", &status, 1)
+        // As Node does, the missing-Host 400 passes its Connection: close to writeHead
+        // rather than calling setHeader, which a response subclass may override.
+        MalValue head[] = {mal_value_from_i32(refusal), mal_value_new_undefined()};
+        MalRootSpan head_root;
+        mal_gc_root(&head_root, head, countof(head));
+        if (refusal == 400) {
+            MalValue connection[] = {
+                mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) "Connection")),
+                mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) "close")),
+            };
+            head[1] = mal_value_from_array_object(mal_array_object_new_from_values(&vm->heap,
+                mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), connection, 2));
+        }
+        dispatched = http_call_method(vm, roots[1], "writeHead", head, refusal == 400 ? 2 : 1)
             && http_call_method(vm, roots[1], "end", nullptr, 0);
+        mal_gc_unroot(&head_root);
     } else {
         MalValue emit_args[] = {
             mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) event)),
