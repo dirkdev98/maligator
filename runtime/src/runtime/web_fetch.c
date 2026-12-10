@@ -3990,7 +3990,9 @@ static void mal_fetch_respond_after_body(MalFetchRequest *req, MalValue response
  * --------------------------------------------------------------------------- */
 
 #define MAL_FETCH_PUMP_SEGMENT ((usize) 64 * 1024)
-#define MAL_FETCH_PUMP_WINDOW ((u64) 128 * 1024)
+/* The transport's cap on queued response bytes. Each event-loop turn refills at most
+ * one window, so a smaller one costs throughput on fast clients. */
+#define MAL_FETCH_PUMP_WINDOW ((u64) 256 * 1024)
 
 static MalValue mal_fetch_error_value(MalVm *vm, const char *message);
 
@@ -4055,9 +4057,11 @@ static void mal_fetch_pump(MalVm *vm, MalFetchRequest *req) {
         mal_fetch_pump_abort(vm, req, "the client closed the connection");
         return;
     }
-    while (req->pump_chunk != nullptr && req->pump_written - req->pump_flushed < MAL_FETCH_PUMP_WINDOW) {
+    while (req->pump_chunk != nullptr) {
         usize remaining = req->pump_chunk_length - req->pump_chunk_offset;
         usize length = remaining < MAL_FETCH_PUMP_SEGMENT ? remaining : MAL_FETCH_PUMP_SEGMENT;
+        // A segment past the window would be refused; the write callback resumes.
+        if (req->pump_written - req->pump_flushed + length > MAL_FETCH_PUMP_WINDOW) return;
         byte *segment;
         if (length == req->pump_chunk_length) {
             segment = req->pump_chunk;
