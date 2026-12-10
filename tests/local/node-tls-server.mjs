@@ -126,6 +126,26 @@ hJBdutA3varC6N5Wc/LF4vnpuBmhRANCAASx/d50GClMmB45nVn5R07oJdfIGO2i
 -----END PRIVATE KEY-----
 `;
 
+// tests/fixtures/tls/self-signed-ca-*.pem: a self-signed localhost certificate marked as a CA,
+// as `openssl req -x509` writes by default, and its key.
+const SELF_SIGNED_CA_CERT = `-----BEGIN CERTIFICATE-----
+MIIBcTCCARigAwIBAgIUNCi58Kxwm1nv9qWWlD82ulnxbaowCgYIKoZIzj0EAwIw
+FDESMBAGA1UEAwwJbG9jYWxob3N0MB4XDTI2MTIxMDEzNTAzNFoXDTM2MTIwNzEz
+NTAzNFowFDESMBAGA1UEAwwJbG9jYWxob3N0MFkwEwYHKoZIzj0CAQYIKoZIzj0D
+AQcDQgAEmmJyj6ODcX8RyeIzWOfavbKx5tf2mfv63kf+/Ev8uZ7Z1VmgCCEGjuIJ
+IUc1H/MVMZu1etGvJ4cKm8iCLos7vaNIMEYwHQYDVR0OBBYEFBQgzrCpKbDwvnV4
+c4Lzi2Wicj5TMA8GA1UdEwEB/wQFMAMBAf8wFAYDVR0RBA0wC4IJbG9jYWxob3N0
+MAoGCCqGSM49BAMCA0cAMEQCIAq/MCPjvV/XZBMf3zvBMM2Is/3MLh6cNnzZ/K9D
+/dZJAiAg6ZWvsjXhksN9GGn8huQzkJYcpjUJSPVJNnM9wn7cmQ==
+-----END CERTIFICATE-----
+`;
+const SELF_SIGNED_CA_KEY = `-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgIRkDY/KREcLoG0Hi
+LphR2d8o8KeT5eEdtM0g8SRueDKhRANCAASaYnKPo4NxfxHJ4jNY59q9srHm1/aZ
++/reR/78S/y5ntnVWaAIIQaO4gkhRzUf8xUxm7V60a8nhwqbyIIuizu9
+-----END PRIVATE KEY-----
+`;
+
 function connectClient(port, options) {
 	return new Promise((resolve) => {
 		const raw = net.connect(port, "127.0.0.1", () => {
@@ -274,6 +294,11 @@ for (const [label, serverOptions, clientOptions] of [
 		{ rejectUnauthorized: false, ca: CA, servername: "example.com" },
 	],
 	["verdict trusted", {}, { rejectUnauthorized: false, ca: CA }],
+	[
+		"verdict self-signed CA server trusted through ca",
+		{ cert: SELF_SIGNED_CA_CERT, key: SELF_SIGNED_CA_KEY },
+		{ ca: SELF_SIGNED_CA_CERT },
+	],
 	[
 		"verdict missing client cert",
 		{ requestCert: true, rejectUnauthorized: false, ca: CLIENT_CA },

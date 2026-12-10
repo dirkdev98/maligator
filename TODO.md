@@ -1384,6 +1384,11 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       does, instead of "invalid compressed data". Decide whether the decoders-only
       installer should provide the Fetch members like the other zlib installers.
 
+- [ ] fetch: give a certificate failure undici's cause, an Error whose `code` is
+      OpenSSL's verify code (`DEPTH_ZERO_SELF_SIGNED_CERT`, `CERT_HAS_EXPIRED`) and whose
+      message is OpenSSL's text. The cause now says only "TLS record or certificate
+      verification failed"; `ServerTrust` already produces the code through `verify_code`.
+
 - [ ] fetch: decode stacked content codings such as `gzip, zstd`, and link only
       libzstd's decoder for fetch (zstd decoding adds 82,768 B to a fetch program).
 

@@ -202,16 +202,10 @@ impl MalTlsClient {
             let Some((leaf, intermediates)) = chain.split_first() else {
                 return Some("UNABLE_TO_VERIFY_LEAF_SIGNATURE");
             };
-            let result = rustls::server::ParsedCertificate::try_from(leaf).and_then(|cert| {
-                rustls::client::verify_server_cert_signed_by_trust_anchor(
-                    &cert, &verifier.roots, intermediates, UnixTime::now(), verifier.algorithms.all,
-                )?;
-                if !verifier.node_identity {
-                    rustls::client::verify_server_name(&cert, name)?;
-                }
-                Ok(())
-            });
-            return result.err().map(|error| verify_code(&error, chain));
+            return verifier
+                .verify(leaf, intermediates, name, UnixTime::now())
+                .err()
+                .map(|error| verify_code(&error, chain));
         }
         None
     }
@@ -239,10 +233,96 @@ impl MalTlsClient {
     }
 }
 
+/// Judges a server certificate the way OpenSSL does for Node: by its chain to a configured
+/// root, or as one of the configured certificates itself.
+#[derive(Debug)]
 struct ServerTrust {
     roots: RootCertStore,
+    configured: Vec<CertificateDer<'static>>,
     algorithms: rustls::crypto::WebPkiSupportedAlgorithms,
+    /// Node's checkServerIdentity judges the name once the handshake completes.
     node_identity: bool,
+}
+
+impl ServerTrust {
+    fn verify(
+        &self,
+        leaf: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        name: &ServerName<'_>,
+        now: UnixTime,
+    ) -> Result<(), rustls::Error> {
+        let cert = rustls::server::ParsedCertificate::try_from(leaf)?;
+        let chained = rustls::client::verify_server_cert_signed_by_trust_anchor(
+            &cert, &self.roots, intermediates, now, self.algorithms.all,
+        );
+        if let Err(error) = chained {
+            // OpenSSL trusts a configured certificate that the peer presents as its own and
+            // checks only its validity period. Webpki refuses a CA certificate as an end
+            // entity, and `openssl req -x509` marks self-signed certificates as CAs by default.
+            if !self.configured.iter().any(|configured| configured.as_ref() == leaf.as_ref()) {
+                return Err(error);
+            }
+            within_validity(leaf, now)?;
+        }
+        if !self.node_identity {
+            rustls::client::verify_server_name(&cert, name)?;
+        }
+        Ok(())
+    }
+}
+
+impl ServerCertVerifier for ServerTrust {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        self.verify(end_entity, intermediates, server_name, now).map(|()| ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        certificate: &CertificateDer<'_>,
+        signature: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(message, certificate, signature, &self.algorithms)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        certificate: &CertificateDer<'_>,
+        signature: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(message, certificate, signature, &self.algorithms)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.algorithms.supported_schemes()
+    }
+}
+
+fn within_validity(certificate: &[u8], now: UnixTime) -> Result<(), rustls::Error> {
+    use rustls::CertificateError as E;
+    let parsed = crate::x509::parse(certificate).ok_or(rustls::Error::InvalidCertificate(E::BadEncoding))?;
+    let seconds = |(tag, time): (u8, &[u8])| {
+        crate::x509::time_fields(tag, time)
+            .map(|(_, seconds)| seconds)
+            .ok_or(rustls::Error::InvalidCertificate(E::BadEncoding))
+    };
+    let now = i64::try_from(now.as_secs()).unwrap_or(i64::MAX);
+    if now < seconds(parsed.not_before)? {
+        return Err(rustls::Error::InvalidCertificate(E::NotValidYet));
+    }
+    if now > seconds(parsed.not_after)? {
+        return Err(rustls::Error::InvalidCertificate(E::Expired));
+    }
+    Ok(())
 }
 
 struct ClientPolicy {
@@ -339,34 +419,32 @@ fn client_config(
     let identity = client_identity(cert_pem, key_pem)?;
     let provider = Arc::new(policy.provider());
     let mut roots = RootCertStore::empty();
-    let mut added = 0;
+    let mut configured = Vec::new();
     for certificate in CertificateDer::pem_slice_iter(ca_pem) {
         let certificate = certificate.map_err(|_| MAL_TLS_STATUS_INVALID_ARGUMENT)?;
-        if roots.add(certificate).is_ok() {
-            added += 1;
+        if roots.add(certificate.clone()).is_ok() {
+            configured.push(certificate);
         }
     }
-    if added == 0 && !insecure && !node_identity {
+    if configured.is_empty() && !insecure && !node_identity {
         return Err(MAL_TLS_STATUS_INVALID_ARGUMENT);
     }
     let builder = ClientConfig::builder_with_provider(provider.clone())
         .with_protocol_versions(&policy.versions)
         .map_err(|_| MAL_TLS_STATUS_ERROR)?;
+    let trust = Arc::new(ServerTrust {
+        roots,
+        configured,
+        algorithms: provider.signature_verification_algorithms,
+        node_identity,
+    });
     let (verifier, deferred): (Arc<dyn ServerCertVerifier>, _) = if insecure || node_identity {
-        let verifier = Arc::new(ServerTrust {
-            roots,
-            algorithms: provider.signature_verification_algorithms,
-            node_identity,
-        });
         let deferred = Arc::new(DeferredServerVerifier {
             algorithms: provider.signature_verification_algorithms,
         });
-        (deferred, Some(verifier))
+        (deferred, Some(trust))
     } else {
-        let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider.clone())
-            .build()
-            .map_err(|_| MAL_TLS_STATUS_INVALID_ARGUMENT)?;
-        (verifier, None)
+        (trust, None)
     };
     let verifier: Arc<dyn ServerCertVerifier> = match &policy.schemes {
         Some(schemes) => Arc::new(SchemeFilter { inner: verifier, schemes: schemes.clone() }),
