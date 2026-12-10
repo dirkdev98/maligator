@@ -737,14 +737,22 @@ distinct when measuring text work.
 
 ## Focused performance work
 
-- [ ] Cut the posting worker's cost for small transfers. With Node-policy ports draining
-      in batches, one million 64-byte transfers from a worker take 0.57-0.61 s against
-      Bun's 0.59-0.60 s (Node 0.79-0.88 s), and the poster bounds the run: three quarters
-      of its samples are in `mal_serialize` and its allocations. Its loop runs 1.5-1.8x
-      slower while the main thread drains concurrently than while the main thread waits,
-      though lock waits are under a tenth of its samples: the receiver frees every
-      Message, snapshot and buffer the poster allocated. Measure recycling those blocks to
-      the poster and a lock-free publish for Node-policy endpoints.
+- [ ] Cut the per-message handoff while a port's receiver keeps up. Posts to
+      Node-policy ports push onto a lock-free stack, and the first post after each
+      collection announces the endpoint under the channel lock and wakes the receiver.
+      A receiver that keeps up collects one message at a time, so one million numbers
+      from a worker take 0.27-0.30 s with 0.07-0.18 s of system time (Bun 0.29-0.34 s),
+      against 0.19-0.20 s for the locked publish, whose backlog grew with the run: 37-66
+      MB at one million numbers, 262-289 MB at four million 64-byte transfers. Skipping
+      the announce while the receiver drains let the poster outrun it (150-190 MB), and
+      inline listener arrays in `listeners_emit` cut 7% of instructions but ran 6%
+      slower, since a faster receiver pays more handoffs. Measure a short receiver spin
+      before parking and a cheaper wake.
+
+- [ ] Find the occasional 150-300 ms stall between a worker benchmark's last message and
+      process exit. It showed in 3 of 162 runs of one million cross-thread posts, on
+      several builds including one without the current port changes, and not in 40
+      short runs.
 
 - [ ] Profile the remaining gap on public semver parsing. Strict x-ranges,
       comparators and hyphen ranges have complete plans. Loose forms use the
