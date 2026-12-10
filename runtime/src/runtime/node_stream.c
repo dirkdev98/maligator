@@ -54,14 +54,26 @@ static MalKey stream_static_key(MalVm *vm, const char *name) {
     X(CLOSE_EMITTED, "closeEmitted") X(ERROR_EMITTED, "errorEmitted")                    \
     X(NEED_DRAIN, "needDrain") X(ENDING, "ending") X(FINISHED, "finished")               \
     X(DECODE_STRINGS, "decodeStrings") X(WRITING, "writing")                             \
-    X(BUFFER_PROCESSING, "bufferProcessing")
+    X(BUFFER_PROCESSING, "bufferProcessing") X(END_EMITTED, "endEmitted")                \
+    X(READING, "reading") X(SYNC, "sync") X(NEED_READABLE, "needReadable")                \
+    X(EMITTED_READABLE, "emittedReadable") X(READABLE_LISTENING, "readableListening")    \
+    X(RESUME_SCHEDULED, "resumeScheduled") X(DATA_EMITTED, "dataEmitted")                \
+    X(READING_MORE, "readingMore") X(PAUSED, "paused") X(RESUME_PENDING, "resumePending") \
+    X(READABLE_ONCE, "readableOnce")
 
 typedef enum StreamFlag : u8 {
 #define STREAM_FLAG_ENUM(id, name) STREAM_FLAG_##id,
     STREAM_STATE_FLAGS(STREAM_FLAG_ENUM)
 #undef STREAM_FLAG_ENUM
-    STREAM_FLAG_COUNT
+    STREAM_FLAG_COUNT,
+    // `flowing` is null until a consumer picks a mode, so it takes two bits.
+    STREAM_FLAG_HAS_FLOWING = STREAM_FLAG_COUNT,
+    STREAM_FLAG_FLOWING,
 } StreamFlag;
+static_assert(STREAM_FLAG_FLOWING < 32);
+
+// Accessor ids past the flags: the native values Node also keeps behind accessors.
+enum { STREAM_VALUE_ERRORED = STREAM_FLAG_FLOWING + 1, STREAM_VALUE_FLOWING, STREAM_VALUE_DECODER, STREAM_VALUE_ENCODING };
 
 static const char *const stream_flag_names[STREAM_FLAG_COUNT] = {
 #define STREAM_FLAG_NAME(id, name) name,
@@ -83,6 +95,9 @@ typedef struct MalStreamStateObject {
     MalValue errored;
     // A writable side's onwrite function, reused by every _write call that finishes.
     MalValue write_done;
+    // A readable side's StringDecoder and its normalized encoding, or null.
+    MalValue decoder;
+    MalValue encoding;
 } MalStreamStateObject;
 
 static inline MalStreamStateObject *stream_state_native(MalValue value) {
@@ -94,6 +109,10 @@ static inline MalStreamStateObject *stream_state_native(MalValue value) {
 enum {
     STREAM_WRITABLE_DATA_HIGH_WATER_MARK, STREAM_WRITABLE_DATA_LENGTH, STREAM_WRITABLE_DATA_CORKED,
     STREAM_WRITABLE_DATA_COUNT,
+};
+enum {
+    STREAM_READABLE_DATA_HIGH_WATER_MARK, STREAM_READABLE_DATA_BUFFER, STREAM_READABLE_DATA_BUFFER_INDEX,
+    STREAM_READABLE_DATA_LENGTH, STREAM_READABLE_DATA_PIPES, STREAM_READABLE_DATA_COUNT,
 };
 
 // The current slot storage while the state keeps its constructor's shape, null after that.
@@ -128,12 +147,49 @@ static void stream_state_trace(MalHeapHeader *cell) {
     MalStreamStateObject *state = (MalStreamStateObject *) cell;
     mal_gc_mark_value(state->errored);
     mal_gc_mark_value(state->write_done);
+    mal_gc_mark_value(state->decoder);
+    mal_gc_mark_value(state->encoding);
 }
 
-static i32 stream_state_flag_named(const char *name) {
+static MalValue stream_native_flowing(const MalStreamStateObject *state) {
+    return stream_native_flag(state, STREAM_FLAG_HAS_FLOWING)
+        ? mal_value_new_boolean(stream_native_flag(state, STREAM_FLAG_FLOWING)) : mal_value_new_null();
+}
+
+static void stream_native_set_flowing(MalStreamStateObject *state, MalValue value) {
+    stream_native_set_flag(state, STREAM_FLAG_HAS_FLOWING, !mal_value_is_nil(value));
+    stream_native_set_flag(state, STREAM_FLAG_FLOWING, !mal_value_is_nil(value) && mal_value_is_truthy(value));
+}
+
+// One native field by accessor id: a StreamFlag or a STREAM_VALUE_* id.
+static MalValue stream_native_get(const MalStreamStateObject *state, i32 id) {
+    switch (id) {
+        case STREAM_VALUE_ERRORED: return state->errored;
+        case STREAM_VALUE_FLOWING: return stream_native_flowing(state);
+        case STREAM_VALUE_DECODER: return state->decoder;
+        case STREAM_VALUE_ENCODING: return state->encoding;
+        default: return mal_value_new_boolean(stream_native_flag(state, (StreamFlag) id));
+    }
+}
+
+static void stream_native_set(MalStreamStateObject *state, i32 id, MalValue value) {
+    switch (id) {
+        case STREAM_VALUE_ERRORED: stream_state_store(state, &state->errored, value); return;
+        case STREAM_VALUE_FLOWING: stream_native_set_flowing(state, value); return;
+        case STREAM_VALUE_DECODER: stream_state_store(state, &state->decoder, value); return;
+        case STREAM_VALUE_ENCODING: stream_state_store(state, &state->encoding, value); return;
+        default: stream_native_set_flag(state, (StreamFlag) id, mal_value_is_truthy(value));
+    }
+}
+
+static i32 stream_state_field_named(const char *name) {
     for (i32 flag = 0; flag < STREAM_FLAG_COUNT; flag++) {
         if (strcmp(stream_flag_names[flag], name) == 0) return flag;
     }
+    if (strcmp(name, "errored") == 0) return STREAM_VALUE_ERRORED;
+    if (strcmp(name, "flowing") == 0) return STREAM_VALUE_FLOWING;
+    if (strcmp(name, "decoder") == 0) return STREAM_VALUE_DECODER;
+    if (strcmp(name, "encoding") == 0) return STREAM_VALUE_ENCODING;
     return -1;
 }
 
@@ -143,24 +199,16 @@ static i32 stream_state_flag_named(const char *name) {
  * replacement `_writableState`, keep every field as an own property.
  */
 static bool stream_state_get_named(MalStreamStateObject *state, const char *name, MalValue *out) {
-    if (strcmp(name, "errored") == 0) {
-        *out = state->errored;
-        return true;
-    }
-    i32 flag = stream_state_flag_named(name);
-    if (flag < 0) return false;
-    *out = mal_value_new_boolean(stream_native_flag(state, (StreamFlag) flag));
+    i32 id = stream_state_field_named(name);
+    if (id < 0) return false;
+    *out = stream_native_get(state, id);
     return true;
 }
 
 static bool stream_state_set_named(MalStreamStateObject *state, const char *name, MalValue value) {
-    if (strcmp(name, "errored") == 0) {
-        stream_state_store(state, &state->errored, value);
-        return true;
-    }
-    i32 flag = stream_state_flag_named(name);
-    if (flag < 0) return false;
-    stream_native_set_flag(state, (StreamFlag) flag, mal_value_is_truthy(value));
+    i32 id = stream_state_field_named(name);
+    if (id < 0) return false;
+    stream_native_set(state, id, value);
     return true;
 }
 
@@ -348,7 +396,7 @@ static inline StreamView stream_view(MalVm *vm, MalValue value) {
     };
 }
 
-// A native writable state's own data slot for `field`, or -1. Callers pass constants.
+// A native state's own data slot for `field`, or -1. Callers pass constants.
 static inline __attribute__((always_inline)) i32 stream_field_writable_data(StreamField field) {
     switch (field) {
         case STREAM_FIELD_HIGH_WATER_MARK: return STREAM_WRITABLE_DATA_HIGH_WATER_MARK;
@@ -356,6 +404,21 @@ static inline __attribute__((always_inline)) i32 stream_field_writable_data(Stre
         case STREAM_FIELD_CORKED: return STREAM_WRITABLE_DATA_CORKED;
         default: return -1;
     }
+}
+
+static inline __attribute__((always_inline)) i32 stream_field_readable_data(StreamField field) {
+    switch (field) {
+        case STREAM_FIELD_HIGH_WATER_MARK: return STREAM_READABLE_DATA_HIGH_WATER_MARK;
+        case STREAM_FIELD_BUFFER: return STREAM_READABLE_DATA_BUFFER;
+        case STREAM_FIELD_BUFFER_INDEX: return STREAM_READABLE_DATA_BUFFER_INDEX;
+        case STREAM_FIELD_LENGTH: return STREAM_READABLE_DATA_LENGTH;
+        case STREAM_FIELD_PIPES: return STREAM_READABLE_DATA_PIPES;
+        default: return -1;
+    }
+}
+
+static inline __attribute__((always_inline)) i32 stream_field_data(const MalStreamStateObject *state, StreamField field) {
+    return state->writable ? stream_field_writable_data(field) : stream_field_readable_data(field);
 }
 
 // The fields a native state keeps as flags. Every caller passes a constant, so this folds.
@@ -368,6 +431,12 @@ static inline __attribute__((always_inline)) i32 stream_field_flag(StreamField f
         case STREAM_FIELD_ENDING: return STREAM_FLAG_ENDING;
         case STREAM_FIELD_WRITING: return STREAM_FLAG_WRITING;
         case STREAM_FIELD_BUFFER_PROCESSING: return STREAM_FLAG_BUFFER_PROCESSING;
+        case STREAM_FIELD_END_EMITTED: return STREAM_FLAG_END_EMITTED;
+        case STREAM_FIELD_READING: return STREAM_FLAG_READING;
+        case STREAM_FIELD_SYNC: return STREAM_FLAG_SYNC;
+        case STREAM_FIELD_DATA_EMITTED: return STREAM_FLAG_DATA_EMITTED;
+        case STREAM_FIELD_NEED_READABLE: return STREAM_FLAG_NEED_READABLE;
+        case STREAM_FIELD_READABLE_LISTENING: return STREAM_FLAG_READABLE_LISTENING;
         default: return -1;
     }
 }
@@ -415,9 +484,11 @@ static inline __attribute__((always_inline)) MalValue stream_view_get(
     if (view->native != nullptr) {
         i32 flag = stream_field_flag(field);
         if (flag >= 0) return mal_value_new_boolean(stream_native_flag(view->native, (StreamFlag) flag));
-        i32 slot = stream_field_writable_data(field);
+        if (field == STREAM_FIELD_FLOWING) return stream_native_flowing(view->native);
+        if (field == STREAM_FIELD_DECODER) return view->native->decoder;
+        i32 slot = stream_field_data(view->native, field);
         MalValue *data = stream_state_data(view->native);
-        if (slot >= 0 && data != nullptr && view->native->writable) return data[slot];
+        if (slot >= 0 && data != nullptr) return data[slot];
     }
     MalObject *object = view->object;
     if (__builtin_expect(object != nullptr && view->layout->shape == object->shape, 1)) {
@@ -431,6 +502,10 @@ static inline __attribute__((always_inline)) bool stream_view_true(
     MalVm *vm, StreamView *view, StreamField field) {
     i32 flag = stream_field_flag(field);
     if (flag >= 0 && view->native != nullptr) return stream_native_flag(view->native, (StreamFlag) flag);
+    if (field == STREAM_FIELD_FLOWING && view->native != nullptr) {
+        return stream_native_flag(view->native, STREAM_FLAG_HAS_FLOWING)
+            && stream_native_flag(view->native, STREAM_FLAG_FLOWING);
+    }
     MalValue value = stream_view_get(vm, view, field);
     return mal_value_is_boolean(value) && mal_value_to_boolean(value);
 }
@@ -449,9 +524,17 @@ static inline __attribute__((always_inline)) void stream_view_set(
             stream_native_set_flag(view->native, (StreamFlag) flag, mal_value_is_truthy(value));
             return;
         }
-        i32 slot = stream_field_writable_data(field);
+        if (field == STREAM_FIELD_FLOWING) {
+            stream_native_set_flowing(view->native, value);
+            return;
+        }
+        if (field == STREAM_FIELD_DECODER) {
+            stream_state_store(view->native, &view->native->decoder, value);
+            return;
+        }
+        i32 slot = stream_field_data(view->native, field);
         MalValue *data = stream_state_data(view->native);
-        if (slot >= 0 && data != nullptr && view->native->writable) {
+        if (slot >= 0 && data != nullptr) {
             stream_state_data_store(view->native, data, (u32) slot, value);
             return;
         }
@@ -670,23 +753,25 @@ static MalValue stream_new_state(MalVm *vm, bool writable) {
     state->data_shape = nullptr;
     state->errored = mal_value_new_null();
     state->write_done = mal_value_new_undefined();
+    state->decoder = mal_value_new_null();
+    state->encoding = mal_value_new_null();
     return mal_value_from_object(&state->object);
 }
 
-/* Node's ReadableState/WritableState: a Duplex also takes readableObjectMode/writableObjectMode. */
-static void stream_init_readable(MalVm *vm, MalValue receiver, MalValue options, i32 kind) {
-    bool duplex = kind != STREAM_READABLE;
+/*
+ * Node's ReadableState(options, stream, isDuplex), without the stream: a Duplex also
+ * takes readableObjectMode and readableHighWaterMark. Undefined if the decoder throws.
+ */
+static MalValue stream_new_readable_state(MalVm *vm, MalValue options, bool duplex, bool sync) {
     MalValue roots[] = {
-        receiver, options, mal_value_new_undefined(), mal_value_new_undefined(),
-        mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined(),
-        mal_value_new_undefined(), mal_value_new_undefined(),
+        mal_value_new_undefined(), options, mal_value_new_undefined(), mal_value_new_undefined(),
+        mal_value_new_null(), mal_value_new_undefined(), mal_value_new_undefined(),
+        mal_value_new_null(), mal_value_new_undefined(),
     };
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    roots[2] = mal_value_from_object(mal_object_new_reserved(
-        &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]), 26));
+    roots[2] = stream_new_state(vm, false);
     roots[3] = stream_new_array(vm);
-    roots[5] = stream_new_array(vm);
     roots[8] = stream_new_array(vm);
     roots[6] = stream_option(vm, roots[1], "encoding");
     bool object_mode = mal_value_is_truthy(stream_option(vm, roots[1], "objectMode"))
@@ -699,55 +784,67 @@ static void stream_init_readable(MalVm *vm, MalValue receiver, MalValue options,
         if (isfinite(number) && number >= 0) high_water_mark = floor(number);
     }
     if (high_water_mark > INT32_MAX) high_water_mark = INT32_MAX;
-    roots[4] = mal_value_new_null();
-    roots[7] = mal_value_new_null();
     if (mal_value_is_string(roots[6])) {
         roots[4] = stream_new_decoder(vm, roots[6]);
         if (vm->completion.kind == MAL_COMPLETION_THROW) {
             mal_gc_unroot(&root);
-            return;
+            return mal_value_new_undefined();
         }
         roots[7] = stream_own(vm, roots[4], "encoding");
         if (!mal_value_is_string(roots[7])) roots[7] = roots[6];
     }
     /*
-     * Node's own ReadableState fields that libraries read directly: undici drains
-     * `buffer` from `bufferIndex`, so they are this file's live queue, not a copy.
-     * `flowing` stays null until a consumer picks flowing or paused mode. The flags
-     * the first chunks set start out false, so every state keeps one shape.
+     * Node's own ReadableState data fields: undici drains `buffer` from `bufferIndex`,
+     * so they are this file's live queue, not a copy. `flowing` stays null until a
+     * consumer picks flowing or paused mode.
      */
-    static const char *const state_names[] = {
-        "highWaterMark", "buffer", "bufferIndex", "length", "pipes", "flowing",
-        "errored", "encoding", "decoder", "ended", "endEmitted", "destroyed",
-        "closeEmitted", "objectMode", "reading", "sync", "resumeScheduled",
-        "needReadable", "emittedReadable", "readableListening", "resumePending",
-        "dataEmitted", "readingMore", "readableOnce",
-    };
+    static const char *const state_names[] = {"highWaterMark", "buffer", "bufferIndex", "length", "pipes"};
     MalValue state_values[] = {
-        mal_value_from_i32((i32) high_water_mark), roots[3], mal_value_from_i32(0),
-        mal_value_from_i32(0), roots[8], mal_value_new_null(), mal_value_new_null(), roots[7],
-        roots[4], mal_value_new_boolean(false), mal_value_new_boolean(false),
-        mal_value_new_boolean(false), mal_value_new_boolean(false),
-        mal_value_new_boolean(object_mode), mal_value_new_boolean(false),
-        mal_value_new_boolean(kind != STREAM_TRANSFORM), mal_value_new_boolean(false),
-        mal_value_new_boolean(false), mal_value_new_boolean(false), mal_value_new_boolean(false),
-        mal_value_new_boolean(false), mal_value_new_boolean(false), mal_value_new_boolean(false),
-        mal_value_new_boolean(false),
+        mal_value_from_i32((i32) high_water_mark), roots[3], mal_value_from_i32(0), mal_value_from_i32(0),
+        roots[8],
     };
     stream_set_fields(vm, roots[2], &stream_readable_state_fields, state_names,
                       state_values, countof(state_names));
+    MalStreamStateObject *state = stream_state_native(roots[2]);
+    static_assert(countof(state_names) == STREAM_READABLE_DATA_COUNT);
+    state->data_shape = state->object.shape;
+    stream_native_set_flag(state, STREAM_FLAG_OBJECT_MODE, object_mode);
+    stream_native_set_flag(state, STREAM_FLAG_SYNC, sync);
+    stream_state_store(state, &state->decoder, roots[4]);
+    stream_state_store(state, &state->encoding, roots[7]);
+    mal_gc_unroot(&root);
+    return roots[2];
+}
+
+static void stream_init_readable(MalVm *vm, MalValue receiver, MalValue options, i32 kind) {
+    MalValue roots[] = {receiver, options, mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    roots[2] = stream_new_readable_state(vm, roots[1], kind != STREAM_READABLE, kind != STREAM_TRANSFORM);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) {
+        mal_gc_unroot(&root);
+        return;
+    }
+    roots[3] = stream_new_array(vm);
     static const char *const names[] = {
         "_readableState", "_malBlockedPipes", "_malPaused", "_malReading",
         "_malReadScheduled", "readable", "readableEnded",
     };
     MalValue values[] = {
-        roots[2], roots[5], mal_value_new_boolean(true), mal_value_new_boolean(false),
+        roots[2], roots[3], mal_value_new_boolean(true), mal_value_new_boolean(false),
         mal_value_new_boolean(false), mal_value_new_boolean(true),
         mal_value_new_boolean(false),
     };
     stream_set_fields(vm, roots[0], &stream_readable_fields[kind], names, values,
                       countof(names));
     mal_gc_unroot(&root);
+}
+
+MalValue mal_node_stream_new_readable_state(MalVm *vm, i32 high_water_mark) {
+    MalValue state = stream_new_readable_state(vm, mal_value_new_undefined(), false, true);
+    MalValue *data = stream_state_data(stream_state_native(state));
+    data[STREAM_READABLE_DATA_HIGH_WATER_MARK] = mal_value_from_i32(high_water_mark);
+    return state;
 }
 
 // Node's WritableState(options, stream, isDuplex), without the stream.
@@ -5646,14 +5743,13 @@ static MalValue stream_add_abort_signal(MalVm *vm, MalValue self, const MalValue
     return vm->completion.kind == MAL_COMPLETION_THROW ? mal_value_new_undefined() : roots[1];
 }
 
-/* The state prototypes' flag accessors. Slot 0 is the StreamFlag, or -1 for `errored`. */
+/* The state prototypes' accessors. Slot 0 is the native field's accessor id. */
 static MalValue stream_state_accessor_get(MalVm *vm, MalValue self, const MalValue *args,
     i32 argc, MalValue nt, MalValue callee) {
     (void) vm; (void) args; (void) argc; (void) nt;
     MalStreamStateObject *state = stream_state_native(self);
     if (state == nullptr) return mal_value_new_undefined();
-    i32 flag = mal_value_to_i32(mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0));
-    return flag < 0 ? state->errored : mal_value_new_boolean(stream_native_flag(state, (StreamFlag) flag));
+    return stream_native_get(state, mal_value_to_i32(mal_value_to_native_function_object(callee)->slots[0]));
 }
 
 static MalValue stream_state_accessor_set(MalVm *vm, MalValue self, const MalValue *args,
@@ -5661,11 +5757,16 @@ static MalValue stream_state_accessor_set(MalVm *vm, MalValue self, const MalVal
     (void) vm; (void) nt;
     MalStreamStateObject *state = stream_state_native(self);
     if (state == nullptr) return mal_value_new_undefined();
-    i32 flag = mal_value_to_i32(mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0));
-    MalValue value = argc > 0 ? args[0] : mal_value_new_undefined();
-    if (flag < 0) stream_state_store(state, &state->errored, value);
-    else stream_native_set_flag(state, (StreamFlag) flag, mal_value_is_truthy(value));
+    stream_native_set(state, mal_value_to_i32(mal_value_to_native_function_object(callee)->slots[0]),
+        argc > 0 ? args[0] : mal_value_new_undefined());
     return mal_value_new_undefined();
+}
+
+static MalValue stream_readable_state_constructor(MalVm *vm, MalValue self, const MalValue *args,
+    i32 argc, MalValue nt, MalValue callee) {
+    (void) self; (void) nt; (void) callee;
+    return stream_new_readable_state(vm, argc > 0 ? args[0] : mal_value_new_undefined(),
+        argc > 2 && mal_value_is_truthy(args[2]), true);
 }
 
 static MalValue stream_writable_state_constructor(MalVm *vm, MalValue self, const MalValue *args,
@@ -5682,7 +5783,7 @@ static MalValue stream_writable_state_constructor(MalVm *vm, MalValue self, cons
  */
 static void stream_install_state_prototype(
     MalVm *vm, MalValue owner, const char *name, MalNativeFunctionCallback constructor,
-    const StreamFlag *flags, usize flag_count, MalIntrinsic slot) {
+    const i32 *fields, usize field_count, MalIntrinsic slot) {
     MalValue roots[] = {owner, mal_value_new_undefined(), mal_value_new_undefined(),
         mal_value_new_undefined(), mal_value_new_undefined()};
     MalRootSpan root;
@@ -5692,10 +5793,11 @@ static void stream_install_state_prototype(
     mal_native_function_object_set_constructor(mal_value_to_native_function_object(roots[2]));
     mal_intrinsic_define_data(vm, mal_value_to_object(roots[2]), (const byte *) "prototype", roots[1], 0);
     mal_intrinsic_define_data(vm, mal_value_to_object(roots[1]), (const byte *) "constructor", roots[2], STREAM_METHOD);
-    for (usize i = 0; i <= flag_count; i++) {
-        i32 flag = i < flag_count ? (i32) flags[i] : -1;
-        const char *field = flag < 0 ? "errored" : stream_flag_names[flag];
-        MalValue slots[] = {mal_value_from_i32(flag)};
+    static const char *const value_names[] = {"errored", "flowing", "decoder", "encoding"};
+    for (usize i = 0; i < field_count; i++) {
+        i32 id = fields[i];
+        const char *field = id < STREAM_FLAG_COUNT ? stream_flag_names[id] : value_names[id - STREAM_VALUE_ERRORED];
+        MalValue slots[] = {mal_value_from_i32(id)};
         roots[3] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots_arity(
             &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
             mal_intrinsic_ascii(vm, (const byte *) field), 0, stream_state_accessor_get, slots, 1));
@@ -7470,13 +7572,25 @@ void mal_host_install_node_stream(
     mal_object_set_prototype(mal_value_to_object(roots[10]), mal_value_to_object(roots[8]));
     mal_object_set_prototype(mal_value_to_object(roots[11]), mal_value_to_object(roots[10]));
     mal_object_set_prototype(mal_value_to_object(roots[14]), mal_value_to_object(roots[11]));
-    static const StreamFlag writable_state_flags[] = {
+    // Node's ReadableState/WritableState accessors that these states keep natively.
+    static const i32 readable_state_fields[] = {
+        STREAM_FLAG_OBJECT_MODE, STREAM_FLAG_ENDED, STREAM_FLAG_END_EMITTED, STREAM_FLAG_READING,
+        STREAM_FLAG_SYNC, STREAM_FLAG_NEED_READABLE, STREAM_FLAG_EMITTED_READABLE,
+        STREAM_FLAG_READABLE_LISTENING, STREAM_FLAG_RESUME_SCHEDULED, STREAM_FLAG_ERROR_EMITTED,
+        STREAM_FLAG_DESTROYED, STREAM_FLAG_CLOSE_EMITTED, STREAM_FLAG_READING_MORE,
+        STREAM_FLAG_DATA_EMITTED, STREAM_VALUE_ERRORED, STREAM_VALUE_DECODER, STREAM_VALUE_ENCODING,
+        STREAM_VALUE_FLOWING, STREAM_FLAG_PAUSED,
+    };
+    static const i32 writable_state_fields[] = {
         STREAM_FLAG_OBJECT_MODE, STREAM_FLAG_NEED_DRAIN, STREAM_FLAG_ENDING, STREAM_FLAG_ENDED,
         STREAM_FLAG_FINISHED, STREAM_FLAG_DESTROYED, STREAM_FLAG_DECODE_STRINGS, STREAM_FLAG_WRITING,
         STREAM_FLAG_BUFFER_PROCESSING, STREAM_FLAG_CLOSE_EMITTED, STREAM_FLAG_ERROR_EMITTED,
+        STREAM_VALUE_ERRORED,
     };
+    stream_install_state_prototype(vm, roots[8], "ReadableState", stream_readable_state_constructor,
+        readable_state_fields, countof(readable_state_fields), MAL_INTRINSIC_NODE_READABLE_STATE_PROTOTYPE);
     stream_install_state_prototype(vm, roots[9], "WritableState", stream_writable_state_constructor,
-        writable_state_flags, countof(writable_state_flags), MAL_INTRINSIC_NODE_WRITABLE_STATE_PROTOTYPE);
+        writable_state_fields, countof(writable_state_fields), MAL_INTRINSIC_NODE_WRITABLE_STATE_PROTOTYPE);
     mal_gc_register_tracer(MAL_HEAP_NODE_STREAM_STATE_OBJECT, stream_state_trace);
 
     static const StreamMethod stream_methods[] = {

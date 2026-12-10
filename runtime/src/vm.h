@@ -2286,7 +2286,6 @@ typedef struct MalVm {
     MalShapeAppendPlan node_http_socket_append_plan;
 
     /** Canonical node:http IncomingMessage layout before/after dispatch fields. */
-    MalShapeAppendPlan node_http_readable_state_append_plan;
     MalShapeAppendPlan node_http_incoming_message_source_append_plan;
     MalShapeAppendPlan node_http_incoming_message_dispatch_append_plan;
 

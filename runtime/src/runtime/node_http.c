@@ -913,8 +913,8 @@ static void http_incoming_mark_destroyed(MalVm *vm, MalValue message, MalValue e
     MalPropertyLookup readable = mal_object_get_own(mal_value_to_object(message),
         mal_intrinsic_static_string_key(vm, (const byte *) "_readableState"));
     if (readable.present && mal_value_is_object(readable.desc.value)) {
-        http_define(vm, readable.desc.value, "destroyed", mal_value_new_boolean(true));
-        http_define(vm, readable.desc.value, "errored", error);
+        mal_node_stream_state_set(vm, readable.desc.value, "destroyed", mal_value_new_boolean(true));
+        mal_node_stream_state_set(vm, readable.desc.value, "errored", error);
     }
 }
 
@@ -1761,30 +1761,6 @@ static void http_initialize_shaped_object(
     }
 }
 
-// The same fields, in the same order, as node:stream's ReadableState.
-static const char *http_readable_state_names[] = {
-    "highWaterMark", "buffer", "bufferIndex", "length", "pipes", "flowing",
-    "errored", "encoding", "decoder", "ended", "endEmitted", "destroyed",
-    "closeEmitted", "objectMode", "reading", "sync", "resumeScheduled",
-};
-
-static const MalShapeAppendPlan *http_readable_state_append_plan(MalVm *vm) {
-    if (vm->node_http_readable_state_append_plan.source != nullptr) {
-        return &vm->node_http_readable_state_append_plan;
-    }
-    MalShape *source = mal_shape_root(&vm->heap);
-    MalShape *shape = source;
-    for (usize i = 0; i < countof(http_readable_state_names); i++) {
-        shape = mal_shape_add_property(
-            shape, mal_intrinsic_string_key(vm, (const byte *) http_readable_state_names[i]),
-            HTTP_VISIBLE);
-    }
-    (void) mal_object_append_plan_init(
-        &vm->node_http_readable_state_append_plan, source, shape,
-        (u32) countof(http_readable_state_names));
-    return &vm->node_http_readable_state_append_plan;
-}
-
 static usize http_object_property_count(const MalObject *object) {
     return (usize) object->shape->inline_count
         + (mal_object_overflow(object) == nullptr ? 0 : mal_table_size(mal_object_overflow(object)));
@@ -1887,25 +1863,8 @@ static MalValue http_new_incoming_message(MalVm *vm) {
         mal_object_new_reserved(&vm->heap, prototype, HTTP_INCOMING_MESSAGE_SLOTS));
     roots[1] = mal_value_from_object(
         mal_object_new_reserved(&vm->heap, nullptr, HTTP_EVENTS_SLOTS));
-    roots[2] = mal_value_from_object(mal_object_new_reserved(
-        &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]),
-        countof(http_readable_state_names)));
-    roots[3] = mal_value_from_array_object(mal_intrinsic_new_dense_array(vm, 0));
+    roots[2] = mal_node_stream_new_readable_state(vm, 16384);
     roots[4] = mal_value_from_array_object(mal_intrinsic_new_dense_array(vm, 0));
-    roots[5] = mal_value_from_array_object(mal_intrinsic_new_dense_array(vm, 0));
-
-    MalValue state_values[] = {
-        mal_value_from_i32(16384), roots[3], mal_value_from_i32(0), mal_value_from_i32(0),
-        roots[5], mal_value_new_null(), mal_value_new_null(), mal_value_new_null(),
-        mal_value_new_null(), mal_value_new_boolean(false), mal_value_new_boolean(false),
-        mal_value_new_boolean(false), mal_value_new_boolean(false),
-        mal_value_new_boolean(false), mal_value_new_boolean(false),
-        mal_value_new_boolean(true), mal_value_new_boolean(false),
-    };
-    static_assert(countof(state_values) == countof(http_readable_state_names));
-    http_initialize_shaped_object(
-        vm, roots[2], http_readable_state_append_plan(vm),
-        http_readable_state_names, state_values, countof(state_values));
 
     http_incoming_message_dispatch_shapes(vm);
     static const char *request_names[] = {
