@@ -1,10 +1,10 @@
 //! Every node:crypto digest except MD5, which the C runtime keeps.
 //!
-//! SHA-256 and SHA-224 compress through this module's own ARMv8 kernel where the CPU has
-//! the SHA-256 instructions; everything else, including SHA-256 on other CPUs, comes from
-//! RustCrypto, which detects x86 SHA-NI and the ARMv8 SHA-1 and SHA-512 instructions at
-//! runtime. ring would match the kernel, but hash-only programs deliberately link without
-//! ring's native archive.
+//! SHA-1, SHA-224 and SHA-256 compress through this module's own ARMv8 kernels where the
+//! CPU has the SHA instructions; everything else, including those digests on other CPUs,
+//! comes from RustCrypto, which detects x86 SHA-NI and the ARMv8 SHA-512 instructions at
+//! runtime. ring would match the SHA-256 kernel, but hash-only programs deliberately link
+//! without ring's native archive.
 //!
 //! The C side keeps each hasher in a fixed, 16-byte-aligned slot of its digest state and
 //! duplicates that state bytewise (Hash.copy, HMAC pads, PBKDF2 iterations). Every hasher
@@ -58,18 +58,19 @@ enum Hasher {
     Sm3(sm3::Sm3),
     Sha512_224(sha2::Sha512_224),
     Sha512_256(sha2::Sha512_256),
-    Sha1(sha1::Sha1),
+    Sha1(Sha1),
     Sha256(Sha256),
     Sha384(sha2::Sha384),
     Sha512(sha2::Sha512),
     /// The MD5 and SHA-1 digests concatenated, as TLS 1.0 signs; only short inputs.
-    Md5Sha1(md5::Md5, sha1::Sha1),
+    Md5Sha1(md5::Md5, Sha1),
 }
 
 const _: () = assert!(size_of::<Hasher>() <= MAL_DIGEST_STATE_BYTES);
 
 const _: () = assert!(align_of::<Hasher>() <= 16);
 
+const SHA1_INITIAL_STATE: [u32; 5] = [0x6745_2301, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476, 0xc3d2_e1f0];
 const SHA224_INITIAL_STATE: [u32; 8] = [
     0xc105_9ed8, 0x367c_d507, 0x3070_dd17, 0xf70e_5939, 0xffc0_0b31, 0x6858_1511, 0x64f9_8fa7,
     0xbefa_4fa4,
@@ -79,18 +80,39 @@ const SHA256_INITIAL_STATE: [u32; 8] = [
     0x5be0_cd19,
 ];
 
-/// SHA-256, or SHA-224 when started from its initial state; the digest is the first
-/// `out.len()` bytes of the final state either way.
+/// A compression function over 64-byte blocks and a state of 32-bit words, digested big
+/// endian: the shape SHA-1 and SHA-256 share, padding included.
+trait BlockCompression: Clone + AsRef<[u32]> {
+    fn compress(&mut self, blocks: &[[u8; 64]]);
+}
+
+impl BlockCompression for [u32; 5] {
+    fn compress(&mut self, blocks: &[[u8; 64]]) {
+        sha1_compress(self, blocks);
+    }
+}
+
+impl BlockCompression for [u32; 8] {
+    fn compress(&mut self, blocks: &[[u8; 64]]) {
+        sha256_compress(self, blocks);
+    }
+}
+
+/// A Merkle-Damgard hasher over `BlockCompression`. The digest is the first `out.len()`
+/// bytes of the final state, which also gives SHA-224 as SHA-256 from its own initial state.
 #[derive(Clone)]
-struct Sha256 {
-    state: [u32; 8],
+struct BlockHasher<S: BlockCompression> {
+    state: S,
     block: [u8; 64],
     buffered: usize,
     length: u64,
 }
 
-impl Sha256 {
-    fn new(state: [u32; 8]) -> Self {
+type Sha1 = BlockHasher<[u32; 5]>;
+type Sha256 = BlockHasher<[u32; 8]>;
+
+impl<S: BlockCompression> BlockHasher<S> {
+    fn new(state: S) -> Self {
         Self { state, block: [0; 64], buffered: 0, length: 0 }
     }
 
@@ -104,11 +126,11 @@ impl Sha256 {
             if self.buffered < 64 {
                 return;
             }
-            sha256_compress(&mut self.state, core::slice::from_ref(&self.block));
+            self.state.compress(core::slice::from_ref(&self.block));
             self.buffered = 0;
         }
         let (blocks, tail) = data.as_chunks::<64>();
-        sha256_compress(&mut self.state, blocks);
+        self.state.compress(blocks);
         self.block[..tail.len()].copy_from_slice(tail);
         self.buffered = tail.len();
     }
@@ -119,15 +141,29 @@ impl Sha256 {
         padding[self.buffered] = 0x80;
         let end = if self.buffered < 56 { 64 } else { 128 };
         padding[end - 8..end].copy_from_slice(&self.length.wrapping_mul(8).to_be_bytes());
-        sha256_compress(&mut self.state, padding[..end].as_chunks::<64>().0);
-        for (bytes, word) in out.chunks_mut(4).zip(self.state) {
+        self.state.compress(padding[..end].as_chunks::<64>().0);
+        for (bytes, word) in out.chunks_mut(4).zip(self.state.as_ref()) {
             bytes.copy_from_slice(&word.to_be_bytes()[..bytes.len()]);
         }
     }
 }
 
+// Rust's `sha2` target feature, and the capability cpufeatures checks for it, covers the
+// SHA-1 instructions as well as SHA-256's.
 #[cfg(target_arch = "aarch64")]
 cpufeatures::new!(sha2_instructions, "sha2");
+
+fn sha1_compress(state: &mut [u32; 5], blocks: &[[u8; 64]]) {
+    if blocks.is_empty() {
+        return;
+    }
+    #[cfg(target_arch = "aarch64")]
+    if sha2_instructions::get() {
+        // SAFETY: the CPU has the SHA-1 instructions.
+        return unsafe { sha1_armv8(state, blocks) };
+    }
+    sha1::block_api::compress(state, blocks);
+}
 
 fn sha256_compress(state: &mut [u32; 8], blocks: &[[u8; 64]]) {
     if blocks.is_empty() {
@@ -251,6 +287,156 @@ unsafe fn sha256_armv8(state: &mut [u32; 8], blocks: &[[u8; 64]]) {
     }
 }
 
+#[cfg(target_arch = "aarch64")]
+const SHA1_ROUND_CONSTANTS: [u32; 4] = [0x5a82_7999, 0x6ed9_eba1, 0x8f1b_bcdc, 0xca62_c1d6];
+
+/// SHA-1 compression with the ARMv8 SHA-1 instructions. Each step of four rounds derives
+/// the next E with SHA1H, hashes, then adds the round constant to the message words of two
+/// steps ahead and continues their expansion. Assembly pins that order: LLVM moves the
+/// expansion and the addition directly in front of the hash instruction that consumes them,
+/// and RustCrypto's kernel takes 6% more cycles per block for it on Apple silicon.
+///
+/// Registers: v0 holds abcd, s1/s2 alternate as E, v4-v7 the message schedule, v16/v17
+/// alternate as the constant-plus-word operand, v20-v23 the round constants, v24/v25 the
+/// state at the start of the block. It leaves v8-v15, whose low halves are callee-saved,
+/// alone.
+///
+/// # Safety
+/// The CPU must have the SHA-1 instructions, and `blocks` must not be empty.
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "sha2")]
+unsafe fn sha1_armv8(state: &mut [u32; 5], blocks: &[[u8; 64]]) {
+    unsafe {
+        core::arch::asm!(
+            "ld1r {{v20.4s}}, [{constants}], #4",
+            "ld1r {{v21.4s}}, [{constants}], #4",
+            "ld1r {{v22.4s}}, [{constants}], #4",
+            "ld1r {{v23.4s}}, [{constants}]",
+            "ld1 {{v0.4s}}, [{state}]",
+            "ldr s1, [{state}, #16]",
+            "2:",
+            "ld1 {{v4.16b, v5.16b, v6.16b, v7.16b}}, [{data}], #64",
+            "mov v24.16b, v0.16b",
+            "mov v25.16b, v1.16b",
+            "rev32 v4.16b, v4.16b",
+            "rev32 v5.16b, v5.16b",
+            "rev32 v6.16b, v6.16b",
+            "rev32 v7.16b, v7.16b",
+            "add v16.4s, v4.4s, v20.4s",
+            "add v17.4s, v5.4s, v20.4s",
+            // Rounds 0-19: Ch.
+            "sha1h s2, s0",
+            "sha1c q0, s1, v16.4s",
+            "add v16.4s, v6.4s, v20.4s",
+            "sha1su0 v4.4s, v5.4s, v6.4s",
+            "sha1h s1, s0",
+            "sha1c q0, s2, v17.4s",
+            "add v17.4s, v7.4s, v20.4s",
+            "sha1su1 v4.4s, v7.4s",
+            "sha1su0 v5.4s, v6.4s, v7.4s",
+            "sha1h s2, s0",
+            "sha1c q0, s1, v16.4s",
+            "add v16.4s, v4.4s, v20.4s",
+            "sha1su1 v5.4s, v4.4s",
+            "sha1su0 v6.4s, v7.4s, v4.4s",
+            "sha1h s1, s0",
+            "sha1c q0, s2, v17.4s",
+            "add v17.4s, v5.4s, v21.4s",
+            "sha1su1 v6.4s, v5.4s",
+            "sha1su0 v7.4s, v4.4s, v5.4s",
+            "sha1h s2, s0",
+            "sha1c q0, s1, v16.4s",
+            "add v16.4s, v6.4s, v21.4s",
+            "sha1su1 v7.4s, v6.4s",
+            "sha1su0 v4.4s, v5.4s, v6.4s",
+            // Rounds 20-39: parity.
+            "sha1h s1, s0",
+            "sha1p q0, s2, v17.4s",
+            "add v17.4s, v7.4s, v21.4s",
+            "sha1su1 v4.4s, v7.4s",
+            "sha1su0 v5.4s, v6.4s, v7.4s",
+            "sha1h s2, s0",
+            "sha1p q0, s1, v16.4s",
+            "add v16.4s, v4.4s, v21.4s",
+            "sha1su1 v5.4s, v4.4s",
+            "sha1su0 v6.4s, v7.4s, v4.4s",
+            "sha1h s1, s0",
+            "sha1p q0, s2, v17.4s",
+            "add v17.4s, v5.4s, v21.4s",
+            "sha1su1 v6.4s, v5.4s",
+            "sha1su0 v7.4s, v4.4s, v5.4s",
+            "sha1h s2, s0",
+            "sha1p q0, s1, v16.4s",
+            "add v16.4s, v6.4s, v22.4s",
+            "sha1su1 v7.4s, v6.4s",
+            "sha1su0 v4.4s, v5.4s, v6.4s",
+            "sha1h s1, s0",
+            "sha1p q0, s2, v17.4s",
+            "add v17.4s, v7.4s, v22.4s",
+            "sha1su1 v4.4s, v7.4s",
+            "sha1su0 v5.4s, v6.4s, v7.4s",
+            // Rounds 40-59: Maj.
+            "sha1h s2, s0",
+            "sha1m q0, s1, v16.4s",
+            "add v16.4s, v4.4s, v22.4s",
+            "sha1su1 v5.4s, v4.4s",
+            "sha1su0 v6.4s, v7.4s, v4.4s",
+            "sha1h s1, s0",
+            "sha1m q0, s2, v17.4s",
+            "add v17.4s, v5.4s, v22.4s",
+            "sha1su1 v6.4s, v5.4s",
+            "sha1su0 v7.4s, v4.4s, v5.4s",
+            "sha1h s2, s0",
+            "sha1m q0, s1, v16.4s",
+            "add v16.4s, v6.4s, v22.4s",
+            "sha1su1 v7.4s, v6.4s",
+            "sha1su0 v4.4s, v5.4s, v6.4s",
+            "sha1h s1, s0",
+            "sha1m q0, s2, v17.4s",
+            "add v17.4s, v7.4s, v23.4s",
+            "sha1su1 v4.4s, v7.4s",
+            "sha1su0 v5.4s, v6.4s, v7.4s",
+            "sha1h s2, s0",
+            "sha1m q0, s1, v16.4s",
+            "add v16.4s, v4.4s, v23.4s",
+            "sha1su1 v5.4s, v4.4s",
+            "sha1su0 v6.4s, v7.4s, v4.4s",
+            // Rounds 60-79: parity.
+            "sha1h s1, s0",
+            "sha1p q0, s2, v17.4s",
+            "add v17.4s, v5.4s, v23.4s",
+            "sha1su1 v6.4s, v5.4s",
+            "sha1su0 v7.4s, v4.4s, v5.4s",
+            "sha1h s2, s0",
+            "sha1p q0, s1, v16.4s",
+            "add v16.4s, v6.4s, v23.4s",
+            "sha1su1 v7.4s, v6.4s",
+            "sha1h s1, s0",
+            "sha1p q0, s2, v17.4s",
+            "add v17.4s, v7.4s, v23.4s",
+            "sha1h s2, s0",
+            "sha1p q0, s1, v16.4s",
+            "sha1h s1, s0",
+            "sha1p q0, s2, v17.4s",
+            "add v0.4s, v0.4s, v24.4s",
+            "add v1.4s, v1.4s, v25.4s",
+            "subs {blocks}, {blocks}, #1",
+            "b.ne 2b",
+            "st1 {{v0.4s}}, [{state}]",
+            "str s1, [{state}, #16]",
+            state = in(reg) state.as_mut_ptr(),
+            data = inout(reg) blocks.as_ptr() => _,
+            blocks = inout(reg) blocks.len() => _,
+            constants = inout(reg) SHA1_ROUND_CONSTANTS.as_ptr() => _,
+            out("v0") _, out("v1") _, out("v2") _,
+            out("v4") _, out("v5") _, out("v6") _, out("v7") _,
+            out("v16") _, out("v17") _,
+            out("v20") _, out("v21") _, out("v22") _, out("v23") _, out("v24") _, out("v25") _,
+            options(nostack),
+        );
+    }
+}
+
 fn finish_fixed<D: Digest>(hasher: D, out: &mut [u8]) {
     let digest = hasher.finalize();
     let length = out.len().min(digest.len());
@@ -285,12 +471,12 @@ pub unsafe extern "C" fn mal_digest_init(algorithm: u32, state: *mut u8) -> bool
         MAL_DIGEST_SM3 => Hasher::Sm3(Default::default()),
         MAL_DIGEST_SHA512_224 => Hasher::Sha512_224(Default::default()),
         MAL_DIGEST_SHA512_256 => Hasher::Sha512_256(Default::default()),
-        MAL_DIGEST_SHA1 => Hasher::Sha1(Default::default()),
+        MAL_DIGEST_SHA1 => Hasher::Sha1(Sha1::new(SHA1_INITIAL_STATE)),
         MAL_DIGEST_SHA224 => Hasher::Sha256(Sha256::new(SHA224_INITIAL_STATE)),
         MAL_DIGEST_SHA256 => Hasher::Sha256(Sha256::new(SHA256_INITIAL_STATE)),
         MAL_DIGEST_SHA384 => Hasher::Sha384(Default::default()),
         MAL_DIGEST_SHA512 => Hasher::Sha512(Default::default()),
-        MAL_DIGEST_MD5_SHA1 => Hasher::Md5Sha1(Default::default(), Default::default()),
+        MAL_DIGEST_MD5_SHA1 => Hasher::Md5Sha1(Default::default(), Sha1::new(SHA1_INITIAL_STATE)),
         _ => return false,
     };
     if state.is_null() {
@@ -329,13 +515,13 @@ pub unsafe extern "C" fn mal_digest_update(state: *mut u8, data: *const u8, len:
         Hasher::Sm3(h) => Digest::update(h, data),
         Hasher::Sha512_224(h) => Digest::update(h, data),
         Hasher::Sha512_256(h) => Digest::update(h, data),
-        Hasher::Sha1(h) => Digest::update(h, data),
+        Hasher::Sha1(h) => h.update(data),
         Hasher::Sha256(h) => h.update(data),
         Hasher::Sha384(h) => Digest::update(h, data),
         Hasher::Sha512(h) => Digest::update(h, data),
         Hasher::Md5Sha1(md5, sha1) => {
             Digest::update(md5, data);
-            Digest::update(sha1, data);
+            sha1.update(data);
         }
     }
 }
@@ -373,14 +559,14 @@ pub unsafe extern "C" fn mal_digest_finish(state: *mut u8, out: *mut u8, len: us
         Hasher::Sm3(h) => finish_fixed(h, out),
         Hasher::Sha512_224(h) => finish_fixed(h, out),
         Hasher::Sha512_256(h) => finish_fixed(h, out),
-        Hasher::Sha1(h) => finish_fixed(h, out),
+        Hasher::Sha1(h) => h.finish(out),
         Hasher::Sha256(h) => h.finish(out),
         Hasher::Sha384(h) => finish_fixed(h, out),
         Hasher::Sha512(h) => finish_fixed(h, out),
         Hasher::Md5Sha1(md5, sha1) => {
             let (head, tail) = out.split_at_mut(out.len().min(16));
             finish_fixed(md5, head);
-            finish_fixed(sha1, tail);
+            sha1.finish(tail);
         }
     }
 }
