@@ -1850,7 +1850,7 @@ static bool h2_connection_field(const byte *name, usize length, const byte *valu
  * Turns the HTTP/1.1 head the exchange was started with into an HTTP/2 field list
  * that borrows `bytes`, lowercasing field names in place. The head is
  * `METHOD SP target SP HTTP/1.1 CRLF`, then `name: value CRLF` lines and an empty
- * line, as mal_http_client_encode_head produces it.
+ * line, as client_encode_head produces it.
  */
 static MalH2Field *h2_request_fields(MalHttpClient *client, byte *bytes, usize length, bool has_body, usize *count) {
     usize lines = 0;
@@ -2359,7 +2359,7 @@ static bool client_fetch_offers_h2(void) {
     return value != 0;
 }
 
-byte *mal_http_client_encode_head(const byte *request_head, usize request_head_len,
+static byte *client_encode_head(const byte *request_head, usize request_head_len,
     i64 content_length, bool keep_alive, usize *length) {
     const char *connection = keep_alive ? "keep-alive" : "close";
     char framing[128];
@@ -2393,24 +2393,39 @@ static void client_queue_behind_leader(MalHttpClient *client) {
     if (client->h2_offered && client->keep_alive) (void) h2_park(client);
 }
 
-static bool client_queue_head(MalHttpClient *client, const byte *request_head, usize request_head_len,
-    i64 content_length, bool keep_alive) {
+/* Takes ownership of `bytes`, the complete head. */
+static bool client_queue_head_bytes(MalHttpClient *client, byte *bytes, usize length,
+    i64 content_length, bool chunked, bool keep_alive) {
     MalHttpClientWireWrite *head = calloc(1, sizeof(*head));
-    if (head == nullptr) return false;
-    head->bytes = mal_http_client_encode_head(request_head, request_head_len, content_length, keep_alive, &head->length);
-    if (head->bytes == nullptr) { free(head); return false; }
-    client->request_chunked = content_length < 0;
+    if (head == nullptr) {
+        free(bytes);
+        return false;
+    }
+    head->bytes = bytes;
+    head->length = length;
+    client->request_chunked = chunked;
     client->request_remaining = content_length;
     client->keep_alive = keep_alive;
     client_queue_write(client, head);
-
     return true;
 }
 
-bool mal_http_agent_send_head(MalHost *host, MalHostHandle operation, const byte *bytes, usize length,
+static bool client_queue_head(MalHttpClient *client, const byte *request_head, usize request_head_len,
     i64 content_length, bool keep_alive) {
+    usize length;
+    byte *bytes = client_encode_head(request_head, request_head_len, content_length, keep_alive, &length);
+    return bytes != nullptr
+        && client_queue_head_bytes(client, bytes, length, content_length, content_length < 0, keep_alive);
+}
+
+bool mal_http_agent_send_head(MalHost *host, MalHostHandle operation, byte *bytes, usize length,
+    i64 content_length, bool chunked, bool keep_alive) {
     MalHttpClient *client = client_find(host, operation);
-    if (client == nullptr || !client_queue_head(client, bytes, length, content_length, keep_alive)) return false;
+    if (client == nullptr) {
+        free(bytes);
+        return false;
+    }
+    if (!client_queue_head_bytes(client, bytes, length, content_length, chunked, keep_alive)) return false;
     if (client->supplied_stream) { client_stream_write(client); return true; }
     return client->fd < 0 || client_arm_write(client);
 }

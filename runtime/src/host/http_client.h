@@ -175,8 +175,12 @@ MalHttpAgentConnectFn mal_http_agent_connect;
 MalHttpAgentConnectFn mal_https_agent_connect;
 const MalTlsClient *mal_http_agent_tls_session(MalHost *host, MalHostHandle operation);
 void mal_http_agent_tls_verified(MalHost *host, MalHostHandle operation);
-byte *mal_http_client_encode_head(const byte *, usize, i64, bool, usize *);
-bool mal_http_agent_send_head(MalHost *, MalHostHandle, const byte *, usize, i64, bool);
+/* Queues a request head on an Agent connection. The head is complete and owned: the
+ * transport adds no field to it and frees it on failure. The body that follows is
+ * `content_length` bytes long, or of unknown length when negative, in which case
+ * `chunked` decides whether each write goes out as a chunk or as raw bytes. */
+bool mal_http_agent_send_head(MalHost *, MalHostHandle, byte *head, usize length,
+    i64 content_length, bool chunked, bool keep_alive);
 /* A supplied stream owns its I/O. Feed one owned chunk,
  * acknowledge its write callbacks, and pause it while the codec waits for credit. */
 void mal_http_client_stream_input(MalHost *, MalHostHandle, byte *bytes, usize length);

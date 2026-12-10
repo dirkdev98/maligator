@@ -400,6 +400,8 @@ typedef struct MalNodeHttpClientState {
     byte *pending_head;
     usize pending_head_length;
     i64 content_length;
+    // The body goes out as chunks; otherwise it is `content_length` long or unframed.
+    bool request_chunked;
     bool wire_keep_alive;
     bool tcp_keep_alive;
     bool agent_timeout;
@@ -2927,11 +2929,11 @@ static bool http_outgoing_merge_headers(
     return ok;
 }
 
-/* The transport frames the message, so the framing fields are left to it. A server
- * response keeps an application's Content-Length and Connection where Node writes
- * them, as `in_place` asks, and the transport then omits its own. */
+/* An application's Content-Length and Connection stay where it set them, as Node
+ * writes them, and the head then carries no field of Node's own for them. The
+ * transport frames the message, so Transfer-Encoding is left to it. */
 static bool http_outgoing_serialize_headers(
-    MalVm *vm, MalArrayObject *record, MalNodeHttpHeaderBlock *block, bool in_place) {
+    MalVm *vm, MalArrayObject *record, MalNodeHttpHeaderBlock *block) {
     MalValue roots[] = {
         record == nullptr ? mal_value_new_undefined() : mal_value_from_array_object(record),
         mal_value_new_undefined(), mal_value_new_undefined(),
@@ -2952,10 +2954,7 @@ static bool http_outgoing_serialize_headers(
             break;
         }
         http_response_name_copy(name, &view, false);
-        bool framing = http_header_name_equals(name, view.length, "transfer-encoding")
-            || (!in_place && (http_header_name_equals(name, view.length, "content-length")
-                || http_header_name_equals(name, view.length, "connection")));
-        if (!framing) {
+        if (!http_header_name_equals(name, view.length, "transfer-encoding")) {
             ok = http_serialize_header(vm, block, name, view.length, roots[2]);
         }
         if (name != inline_name) free(name);
@@ -3416,6 +3415,16 @@ MalValue mal_node_http_connect_error(MalVm *vm, const MalHttpClientResult *resul
 static bool http_client_replace_string(MalVm *vm, MalValue value, char **target, usize *length);
 static bool http_client_validate_endpoint(MalVm *vm, const char *host, const char *path, usize path_len);
 
+// Node's ClientRequest leaves these methods' bodies unframed, as its false
+// useChunkedEncodingByDefault does, unless the application frames them itself.
+static bool http_client_method_unframed(const char *method, usize length) {
+    static const char *const methods[] = {"GET", "HEAD", "DELETE", "OPTIONS", "TRACE", "CONNECT"};
+    for (usize i = 0; i < countof(methods); i++) {
+        if (strlen(methods[i]) == length && memcmp(methods[i], method, length) == 0) return true;
+    }
+    return false;
+}
+
 static bool http_client_start_request(
     MalVm *vm, MalNodeHttpClientState *state, i64 automatic_length, bool streaming) {
     if (state->headers_committed) return true;
@@ -3433,7 +3442,6 @@ static bool http_client_start_request(
     i64 explicit_length;
     bool has_content_length = http_outgoing_content_length(vm, record, &explicit_length);
     if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
-    i64 content_length = has_content_length ? explicit_length : streaming ? -1 : automatic_length;
     i64 transfer = http_outgoing_header_byte_index(record, "transfer-encoding", 17, HTTP_OUTGOING_ENTRIES);
     if (transfer >= 0) {
         byte *encoding = nullptr;
@@ -3447,12 +3455,33 @@ static bool http_client_start_request(
             mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Unsupported HTTP transfer encoding or conflicting content length");
             goto done;
         }
-        content_length = -1;
     }
     bool keep_alive = state->keep_alive && !http_outgoing_connection_close(vm, record);
     state->wire_keep_alive = keep_alive;
+    bool has_connection = http_outgoing_header_byte_index(record, "connection", 10, HTTP_OUTGOING_ENTRIES) >= 0;
+    // Node's _storeHeader: the application's fields stay where it set them, then come
+    // the connection's fate and the body framing the application left to Node.
+    i64 content_length = -1;
+    bool chunked = false;
+    char framing[64];
+    int framing_length = 0;
+    if (transfer >= 0) {
+        chunked = true;
+        framing_length = snprintf(framing, sizeof framing, "Transfer-Encoding: chunked\r\n");
+    } else if (has_content_length) {
+        content_length = explicit_length;
+    } else if (http_client_method_unframed(state->method, state->method_len)) {
+        // The body bytes, if any, follow the head as they are.
+    } else if (!streaming) {
+        content_length = automatic_length;
+        framing_length = snprintf(framing, sizeof framing, "Content-Length: %lld\r\n", (long long) content_length);
+    } else {
+        chunked = true;
+        framing_length = snprintf(framing, sizeof framing, "Transfer-Encoding: chunked\r\n");
+    }
+    const char *connection = has_connection ? "" : keep_alive ? "Connection: keep-alive\r\n" : "Connection: close\r\n";
     if (vm->completion.kind == MAL_COMPLETION_THROW
-        || !http_outgoing_serialize_headers(vm, record, &headers, false)) goto done;
+        || !http_outgoing_serialize_headers(vm, record, &headers)) goto done;
     if (state->cancelled || state->terminal_pending || record != http_outgoing_headers(vm, owner)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "ClientRequest is not writable");
         goto done;
@@ -3463,7 +3492,9 @@ static bool http_client_start_request(
             || !http_client_replace_string(vm, path, &state->path, &state->path_len)
             || !http_client_validate_endpoint(vm, state->host, state->path, state->path_len)) goto done;
     }
-    usize request_length = state->method_len + 1 + state->path_len + 11 + headers.length;
+    usize connection_length = strlen(connection);
+    usize request_length = state->method_len + 1 + state->path_len + 11 + headers.length
+        + connection_length + (usize) framing_length + 2;
     request = malloc(request_length);
     if (request == nullptr) { mal_vm_throw_allocation_error(vm); goto done; }
     usize offset = 0;
@@ -3477,10 +3508,14 @@ static bool http_client_start_request(
     HTTP_CLIENT_COPY(state->path, state->path_len);
     HTTP_CLIENT_COPY(" HTTP/1.1\r\n", 11);
     HTTP_CLIENT_COPY(http_block_bytes(&headers), headers.length);
+    HTTP_CLIENT_COPY(connection, connection_length);
+    HTTP_CLIENT_COPY(framing, (usize) framing_length);
+    HTTP_CLIENT_COPY("\r\n", 2);
 #undef HTTP_CLIENT_COPY
     state->pending_head = request;
     state->pending_head_length = request_length;
     state->content_length = content_length;
+    state->request_chunked = chunked;
     request = nullptr;
     state->headers_committed = true;
     http_outgoing_flag(vm, owner, HTTP_OUTGOING_COMMITTED, true);
@@ -3502,14 +3537,8 @@ static MalValue http_client_implicit_header(MalVm *vm, MalValue receiver, const 
         mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Cannot render headers after they are sent", "ERR_HTTP_HEADERS_SENT");
         return mal_value_new_undefined();
     }
-    usize length;
-    byte *bytes = mal_http_client_encode_head(state->pending_head, state->pending_head_length,
-        state->content_length, state->wire_keep_alive, &length);
-    if (bytes == nullptr) mal_vm_throw_allocation_error(vm);
-    else {
-        http_define(vm, receiver, "_header", http_ascii_value(vm, (const char *) bytes, length));
-        free(bytes);
-    }
+    http_define(vm, receiver, "_header",
+        http_ascii_value(vm, (const char *) state->pending_head, state->pending_head_length));
     return mal_value_new_undefined();
 }
 
@@ -3548,13 +3577,13 @@ static bool http_client_pump(MalVm *vm, MalNodeHttpClientState *state) {
     if (!state->headers_committed || state->final_submitted
         || (state->cork_start != nullptr && state->write_head == state->cork_start)) return true;
     if (state->pending_head != nullptr) {
-        if (!mal_http_agent_send_head(mal_host(vm), state->operation, state->pending_head, state->pending_head_length,
-                state->content_length, state->wire_keep_alive)) {
+        byte *head = state->pending_head;
+        state->pending_head = nullptr;
+        if (!mal_http_agent_send_head(mal_host(vm), state->operation, head, state->pending_head_length,
+                state->content_length, state->request_chunked, state->wire_keep_alive)) {
             mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Failed to write HTTP request headers");
             return false;
         }
-        free(state->pending_head);
-        state->pending_head = nullptr;
     }
     MalNodeHttpResponseWrite *write = state->write_head;
     if (write == nullptr) return true;
@@ -3644,7 +3673,7 @@ static MalValue http_client_write(
     }
     // Node buffers a published socket's chunked writes together until end or next tick.
     // Raw writes go straight to the socket while this chunk is still being assembled.
-    if (state->socket_published && state->content_length < 0 && state->cork_start == nullptr && length > 0) {
+    if (state->socket_published && state->request_chunked && state->cork_start == nullptr && length > 0) {
         state->cork_start = state->write_tail;
         mal_vm_enqueue_next_tick_job(vm, http_client_uncork_job, nullptr, state->request);
     }
@@ -5022,7 +5051,7 @@ static bool http_response_start_commit(
         reason = (const char *) status_message;
     }
     MalNodeHttpHeaderBlock headers = {0};
-    if (!http_outgoing_serialize_headers(vm, record, &headers, true)) {
+    if (!http_outgoing_serialize_headers(vm, record, &headers)) {
         free(status_message);
         free(headers.overflow);
         return false;
@@ -5141,7 +5170,7 @@ static bool http_response_record_head(
     bool ok = mal_vm_get_static(vm, receiver, (const byte *) "statusMessage", &message)
         && (mal_value_is_nil(message)
             || http_header_value_bytes(vm, message, &reason_bytes, &reason_length))
-        && http_outgoing_serialize_headers(vm, record, &headers, true);
+        && http_outgoing_serialize_headers(vm, record, &headers);
     http_outgoing_flag(vm, receiver, HTTP_OUTGOING_SERIALIZING, false);
     mal_gc_unroot(&root);
     if (ok) {

@@ -34,6 +34,7 @@ tests/native/node-http-outgoing-methods.test.ts
 tests/native/node-http-pipeline.test.ts
 tests/native/node-http-ready-queues.test.ts
 tests/native/node-http-request-cancel.test.ts
+tests/native/node-http-request-framing.test.ts
 tests/native/node-http-request.test.ts
 tests/native/node-http-response-destroy.test.ts
 tests/native/node-http-response-head.test.ts
