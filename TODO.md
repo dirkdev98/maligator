@@ -1352,20 +1352,24 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       functions report (`privateKey.key`, `KeyObject, CryptoKey, or URL`), and
       Node's code for certificate DER given as a public key.
 
-- [ ] crypto: keep the decoded key with a CryptoKey. subtle's ECDSA and ECDH calls on
-      P-256 import the key's PKCS#8 DER again on the main thread for every call, about
-      160 us: sign runs 5.3k/s sequential and 6.1k/s concurrent against Node's 35k and
-      194k, deriveBits 2.9k and 5.1k against 22k and 89k. It needs a shareable handle
-      from `mal_pkey`, or a cheaper P-256 import.
+- [ ] crypto: P-256 ECDH runs 5.7k/s sequential and 22k/s concurrent against Node's
+      22.9k and 101k (Bun 23k and 216k). Keys no longer decode per call; what remains
+      is RustCrypto's `primeorder` variable-base scalar multiplication, about 170 us,
+      and ring exposes no static-key agreement. It needs a faster P-256
+      multiplication. P-384 trails less: 2.0k and 7.6k against 2.4k and 8.8k.
 
-- [ ] crypto: draw randomBytes and randomFill from a kernel-seeded userspace generator
-      such as arc4random_buf in `host/entropy.c`. getentropy's 256-byte calls give
-      about 275 MiB/s on macOS against Node's 6.5 GiB/s for a 64 MiB callback call.
+- [ ] crypto: concurrent subtle P-256 sign reaches 113k/s against Node's 198k and
+      Bun's 418k. The four pool threads bound it while the main thread waits about
+      57% of its samples; Node gets 198k from a pool of the same size, so look at
+      per-job pool overhead before adding threads.
 
-- [ ] crypto: recover single-call AES-GCM throughput. A 64 MiB call runs 20-25% below
-      its old on-main-thread rate (encrypt 2,138-3,581 against 4,426-4,689 MiB/s) from
-      the call-time copy and the worker's cold output pages; Node leads by 5-10% on
-      decrypt.
+- [ ] crypto: large random draws run at about 4 GiB/s, the arc4random_buf ceiling on
+      macOS: randomFillSync over 64 MiB 4.3 against Node's 11.0 GiB/s, getRandomValues
+      over 64 KiB 4.2 against 9.7. A per-isolate AES-CTR generator keyed from
+      arc4random_buf would lift it; keep the batch's fork refill rule.
+
+- [ ] crypto: `createECDH().computeSecret` decodes its raw private key on every call.
+      Keep a decoded handle with the ECDH object, as KeyObject and CryptoKey do.
 
 - [ ] crypto: keep the extra digests out of programs that hash with SHA-2 only.
       `createHash` takes the algorithm at run time, so SM3, BLAKE2, RIPEMD-160, SHA-3
@@ -1384,6 +1388,9 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       ARMv8 backend works in batches of 8; a kernel that keeps the round keys in
       registers across the whole input and interleaves the counter increments, as
       OpenSSL's `aes_v8_ctr32_encrypt_blocks` does, is the next step.
+      AES-GCM shows the same kernel gap: node:crypto over 64 MiB runs 6.0 GiB/s
+      against Node's 7.0 and Bun's 8.3, subtle encrypt 5.2 against Node's 6.1. A fused
+      kernel would also interleave GHASH with the counter blocks.
 
 - [ ] crypto: X509Certificate: OpenSSL-exact checkIssued (key identifiers and
       keyUsage), checkHost options, RSA-PSS verify, toLegacyObject's public-key
