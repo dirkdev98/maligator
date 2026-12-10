@@ -1099,6 +1099,32 @@ completions.
       primordials) by passing the sockets to each new process. Only supervised
       isolates keep their sockets across a restart now.
 
+- [ ] fetch: bound a server that accepts the connection and then stalls. fetch sets no
+      inactivity deadline, so a server that never answers holds the request, or a
+      WebSocket in CONNECTING, forever. undici fails after 10 s to connect and 300 s
+      for the response head or between body chunks, but pauses the body timer while
+      the consumer holds back the body; the transport's deadline has to learn that first.
+
+- [ ] DecompressionStream: inflate in bounded segments, as fetch bodies do. It inflates
+      each written chunk whole, so 64 KiB of gzip becomes 64 MiB before the reader asks
+      for any of it.
+
+- [ ] node:http2: honour `maxSettings`, `maxSessionInvalidFrames`,
+      `maxSessionRejectedStreams` and `maxSessionMemory`. The session enforces Node's
+      defaults for them as fixed limits and ignores the options.
+
+- [ ] HTTP/2: decode the header block of a HEADERS frame that names its own stream as
+      its parent, and refuse a second HEADERS without END_STREAM as a stream error.
+      The first skips HPACK decoding and desyncs the peer's own dynamic table; the
+      second reaches the application as trailers.
+
+- [ ] WebSocket client: fail the connection on a close frame with a one-byte payload,
+      a reserved or unassigned code, or a reason that is not UTF-8, as RFC 6455
+      section 7.4 and undici require. The client echoes whatever code it receives.
+
+- [ ] node:http: answer an expired `headersTimeout` or `requestTimeout` with Node's 408
+      instead of closing silently, and give ServerResponse a `writableLength`.
+
 # WinterTC web platform
 
 The target is the complete ECMA-429 server surface except WebAssembly.
