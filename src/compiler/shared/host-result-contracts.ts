@@ -4904,7 +4904,13 @@ export const HOST_OBJECT_RESULTS: {
 		PerformanceResourceTiming: exportsWithContracts(
 			[returned(STRING), "entryType", "renderBlockingStatus"],
 			[returned(UNDEFINED), "detail"],
-			[returned(NUMBER | BIGINT), "duration"],
+			[
+				numericResult(
+					"Duration subtracts application-supplied timing values, which can be fractional or BigInt.",
+					NUMBER | BIGINT,
+				),
+				"duration",
+			],
 			[
 				dynamic(
 					"Resource entries retain application-supplied arguments and read timing and response metadata when observed.",

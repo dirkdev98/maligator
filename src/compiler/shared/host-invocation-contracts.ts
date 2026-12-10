@@ -561,6 +561,7 @@ const net = calls(
 const crypto = calls(
 	[{ body: body(["array-element"], [], false, true, "primitive") }, "timingSafeEqual"],
 	[freshFixedData, "getHashes", "getCurves", "getCiphers"],
+	[freshHostData, "secureHeapUsed"],
 	[{ body: body(["host"], ["host"], true, true, "fresh") }, "createHash"],
 	[
 		{
