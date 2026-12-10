@@ -68,6 +68,52 @@ it("matches Node for fs vector IO, directory handles, file write streams, and th
 	}
 });
 
+it("matches Node for batched write stream writes, positions, failures, and destroy during a write", () => {
+	const directory = mkdtempSync(path.join(tmpdir(), "mal-fs-write-batches-test-"));
+	const fixture = "tests/local/node-fs-write-stream-batches.mjs";
+	try {
+		const expected = execFileSync(process.execPath, [fixture], {
+			encoding: "utf8",
+		}).trim();
+		const pair = buildBackendPairFromOneProgramImage({
+			fixture,
+			name: "node-fs-write-stream-batches",
+			outDir: directory,
+			mainFile: HOST_MAIN,
+		});
+		for (const binary of [pair.compiled, pair.interpreted]) {
+			for (const env of [{}, STRESS_ENV]) {
+				expect(runToStdout(binary, { env }).trim()).toBe(expected);
+			}
+		}
+	} finally {
+		rmSync(directory, { recursive: true, force: true });
+	}
+});
+
+it("matches Node for fs stream open, finish, end, destroy, and close ordering", () => {
+	const directory = mkdtempSync(path.join(tmpdir(), "mal-fs-lifecycle-test-"));
+	const fixture = "tests/local/node-fs-stream-lifecycle.mjs";
+	try {
+		const expected = execFileSync(process.execPath, [fixture], {
+			encoding: "utf8",
+		}).trim();
+		const pair = buildBackendPairFromOneProgramImage({
+			fixture,
+			name: "node-fs-stream-lifecycle",
+			outDir: directory,
+			mainFile: HOST_MAIN,
+		});
+		for (const binary of [pair.compiled, pair.interpreted]) {
+			for (const env of [{}, STRESS_ENV]) {
+				expect(runToStdout(binary, { env }).trim()).toBe(expected);
+			}
+		}
+	} finally {
+		rmSync(directory, { recursive: true, force: true });
+	}
+});
+
 it("keeps the named filesystem binding when getBuiltinModule loads the complete module", () => {
 	const outDir = mkdtempSync(path.join(tmpdir(), "mal-fs-builtin-"));
 	try {
