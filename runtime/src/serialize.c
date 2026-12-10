@@ -130,10 +130,12 @@ struct MalSerializedValue {
     // vector, resource and transfer tables); buffer payloads charge apart.
     usize native_charge;
     const MalSerializeHooks *hooks;
-    // A small message is one allocation: the start of the payload and the first
-    // resource and transfer slot live in the record. The sender allocates it and the
-    // receiving thread frees it, so every extra block is a cross-thread free.
-    // Transfer-only parts come last, after the bytes every message touches.
+    // A small message is one allocation: the transport's header, the start of the
+    // payload and the first resource and transfer slot live in the record. The sender
+    // allocates it and the receiving thread frees it, so every extra block is a
+    // cross-thread free. Transfer-only parts come last, after the bytes every message
+    // touches.
+    alignas(16) byte user_data[MAL_SERIALIZE_USER_DATA_BYTES];
     alignas(16) byte inline_bytes[SER_INLINE_BYTES];
     SerResource inline_resource;
     MalArrayBufferObject *inline_transfer_source;
@@ -1100,6 +1102,10 @@ bool mal_serialize_commit(MalVm *vm, MalSerializedValue *snap) {
     ser_drop_transfer_sources(snap);
     snap->committed = true;
     return true;
+}
+
+void *mal_serialized_value_user_data(MalSerializedValue *snap) {
+    return snap->user_data;
 }
 
 u32 mal_serialized_value_transfer_count(const MalSerializedValue *snap) {

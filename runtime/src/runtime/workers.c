@@ -99,7 +99,11 @@ typedef struct Message {
     u8 stream_kind;
     // Holds a process quota slot and `bytes` until message_free.
     bool charged;
+    // Lives in `value`'s user data, so releasing the snapshot frees it.
+    bool embedded;
 } Message;
+
+static_assert(sizeof(Message) <= MAL_SERIALIZE_USER_DATA_BYTES, "a port message fits in its snapshot");
 
 typedef struct Endpoint {
     Channel *channel;
@@ -218,9 +222,10 @@ static void shared_payload_release(SharedPayload *payload) {
 static void message_free(Message *message) {
     u64 bytes = message->bytes;
     bool charged = message->charged;
+    bool embedded = message->embedded;
     if (message->shared != nullptr) shared_payload_release(message->shared);
     else mal_serialized_value_release(message->value);
-    free(message);
+    if (!embedded) free(message);
     if (!charged) return;
     process_release_bytes(bytes);
     process_release_message();
@@ -2247,13 +2252,12 @@ static u64 endpoint_post(MalVm *vm, PortRecord *from, MalValue value, MalValue t
     } else {
         u64 bytes = mal_serialized_value_size(snapshot);
         admit = endpoint_admit_bytes(receiver, bytes);
-        Message *message = admit == ADMIT_OK ? malloc(sizeof(Message)) : nullptr;
         // No JS ran since mal_serialize validated, so commit fails only if that
         // contract breaks; it then detaches nothing and the message is not published.
-        bool committed = message != nullptr && mal_serialize_commit(vm, snapshot);
+        bool committed = admit == ADMIT_OK && mal_serialize_commit(vm, snapshot);
         if (!committed) {
-            if (admit == ADMIT_OK) endpoint_cancel_admitted(receiver, bytes);
-            if (message != nullptr) {
+            if (admit == ADMIT_OK) {
+                endpoint_cancel_admitted(receiver, bytes);
                 error = nullptr;
                 mal_serialized_value_validate(vm, snapshot, &error);
                 throw_clone_error(vm, error, "could not clone message");
@@ -2262,15 +2266,16 @@ static u64 endpoint_post(MalVm *vm, PortRecord *from, MalValue value, MalValue t
             } else {
                 throw_admission_error(vm, admit);
             }
-            free(message);
             mal_serialized_value_release(snapshot);
         } else {
-            message->value = snapshot;
-            message->shared = nullptr;
-            message->bytes = bytes;
-            message->ticket = atomic_fetch_add_explicit(&g_next_ticket, 1, memory_order_relaxed);
-            message->sender = sender;
-            message->stream_kind = 0;
+            Message *message = mal_serialized_value_user_data(snapshot);
+            *message = (Message) {
+                .value = snapshot,
+                .bytes = bytes,
+                .ticket = atomic_fetch_add_explicit(&g_next_ticket, 1, memory_order_relaxed),
+                .sender = sender,
+                .embedded = true,
+            };
             ticket = message->ticket;
             endpoint_publish(receiver, message);
         }

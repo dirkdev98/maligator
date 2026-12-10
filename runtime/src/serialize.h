@@ -123,6 +123,14 @@ void mal_serialized_value_release(MalSerializedValue *snapshot);
 u64 mal_serialized_value_size(const MalSerializedValue *snapshot);
 
 /*
+ * MAL_SERIALIZE_USER_DATA_BYTES of 16-byte-aligned memory inside the snapshot, which
+ * the serializer never reads or writes. A transport keeps its per-message header there
+ * instead of allocating one; it lives exactly as long as the snapshot.
+ */
+#define MAL_SERIALIZE_USER_DATA_BYTES 64u
+void *mal_serialized_value_user_data(MalSerializedValue *snapshot);
+
+/*
  * The transfer list as serialized. Host transferables are encoded even when
  * unreachable from the value (a Node reply MessagePort), so the receiver
  * recovers them by transfer-list position; null for ArrayBuffer entries.
