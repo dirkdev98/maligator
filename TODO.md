@@ -1169,15 +1169,6 @@ completions.
       onFinish does, and pass them the error when the message fails. Ours registers
       the callback as a `finish` listener.
 
-- [ ] node:http: cut the system time of an IncomingMessage download. A 1 GiB in-process
-      `http.get` runs at 2600-4400 MiB/s on 1.7 G instructions with 2-3x fetch's system
-      time, against fetch's 6000+ on 1.6 G; samples show read, sendmsg and kevent, not
-      copies.
-
-- [ ] Find the RSS rise on the in-process 1 GiB `http.request` upload since
-      bb4b778d8: 16-18 MiB at cfba2645f, 25-26 MiB after. Start with the codec's
-      body sizing and `take_body` reallocation in host/http_codec.c and server.c.
-
 - [ ] node:http: return `false` from `res.write()` once `writableLength` reaches
       `writableHighWaterMark`, as Node does. The 256 KiB response budget makes the
       first three 64 KiB writes return `true` where Node returns `false` for all
