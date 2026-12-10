@@ -1,10 +1,13 @@
+import { readFileSync } from "node:fs";
 import { request } from "node:http";
+import { request as secureRequest } from "node:https";
 import { createServer } from "node:net";
+import { createServer as createSecureServer } from "node:tls";
 
-// The raw server answers once the request body ends and reports the body bytes the
+// The raw servers answer once the request body ends and report the body bytes the
 // connection carried, so the client's chunk framing shows up as sent.
 let report;
-const server = createServer((socket) => {
+const accept = (socket) => {
 	let received = "";
 	socket.setEncoding("latin1");
 	socket.on("data", (chunk) => {
@@ -17,9 +20,17 @@ const server = createServer((socket) => {
 		socket.end("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
 	});
 	socket.on("close", () => report(received.slice(received.indexOf("\r\n\r\n") + 4)));
-});
+};
+const server = createServer(accept);
+const secureServer = createSecureServer(
+	{
+		key: readFileSync("tests/fixtures/tls/localhost-server-key.pem"),
+		cert: readFileSync("tests/fixtures/tls/localhost-server-cert.pem"),
+	},
+	accept,
+);
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-const { port } = server.address();
+await new Promise((resolve) => secureServer.listen(0, "127.0.0.1", resolve));
 
 const large = "a".repeat(300 * 1024);
 // Chunk sizes stay readable for a body larger than a socket read.
@@ -35,10 +46,12 @@ const describe = (body) => {
 		payload += body.slice(line + 2, line + 2 + size);
 		at = line + 2 + size + 2;
 	}
-	return `chunks ${JSON.stringify(sizes)} payload ${payload.length}`;
+	// Runs of one letter show the payload's order.
+	const runs = payload.replace(/(.)\1*/g, (run) => `${run[0]}${run.length} `).trim();
+	return `chunks ${JSON.stringify(sizes)} payload ${runs}`;
 };
 
-const send = (label, act, headers = {}) =>
+const send = (label, act, headers = {}, secure = false) =>
 	new Promise((resolve) => {
 		const events = [];
 		const log = (event) => events.push(event);
@@ -46,18 +59,21 @@ const send = (label, act, headers = {}) =>
 			console.log(label, describe(body), events.join(", "));
 			resolve();
 		};
-		const outgoing = request({
-			port,
+		const outgoing = (secure ? secureRequest : request)({
+			port: (secure ? secureServer : server).address().port,
 			host: "127.0.0.1",
 			method: "POST",
 			path: "/",
 			headers,
 			agent: false,
+			rejectUnauthorized: false,
 		});
 		outgoing.on("response", (response) => response.resume());
 		outgoing.on("drain", () => log("drain"));
 		// Writes made once the socket is connected go out through a published socket.
-		outgoing.on("socket", (socket) => socket.once("connect", () => act(outgoing, log)));
+		outgoing.on("socket", (socket) =>
+			socket.once(secure ? "secureConnect" : "connect", () => act(outgoing, log)),
+		);
 	});
 
 await send("one tick", (outgoing) => {
@@ -112,4 +128,12 @@ await send(
 	},
 	{ "content-length": "3" },
 );
+const letters = (outgoing, log) => {
+	for (let i = 0; i < 20; i++)
+		outgoing.write(String.fromCharCode(97 + i).repeat(20 * 1024));
+	outgoing.end(() => log("end callback"));
+};
+await send("letters", letters);
+await send("letters over TLS", letters, {}, true);
 server.close();
+secureServer.close();

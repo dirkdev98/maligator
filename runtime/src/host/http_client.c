@@ -26,6 +26,10 @@
  * time of a loopback upload. */
 #define MAL_HTTP_CLIENT_WRITE_TURN MAL_HTTP_CLIENT_WRITE_MAX
 #define MAL_HTTP_CLIENT_WRITE_IOV 16
+/* Plaintext encrypted before the records go out. Rustls refuses plaintext once 64 KiB
+ * of records wait, so a batch stays well under that, and its records share one send. */
+#define MAL_HTTP_CLIENT_TLS_BATCH (32 * 1024)
+#define MAL_HTTP_CLIENT_TLS_FLUSH (64 * 1024)
 #define MAL_HTTP_CLIENT_IDLE_MAX 16
 #define MAL_HTTP_CLIENT_IDLE_NS 5000000000LL
 // TCP keep-alive on pooled HTTP/2 connections: probe after this much silence,
@@ -1044,14 +1048,14 @@ static void client_process_response(MalHttpClient *client) {
 
 static int client_flush_tls(MalHttpClient *client) {
     usize turn = 0;
-    while (turn < MAL_HTTP_CLIENT_IO_TURN) {
+    while (turn < MAL_HTTP_CLIENT_WRITE_TURN) {
         if (client->tls_ciphertext == nullptr) {
             if (mal_tls_client_wants_write(client->tls) <= 0) return 1;
-            byte *bytes = malloc(16384);
+            byte *bytes = malloc(MAL_HTTP_CLIENT_TLS_FLUSH);
             usize produced = 0;
             if (bytes == nullptr) { errno = ENOMEM; return -1; }
             if (mal_tls_client_write_ciphertext(client->tls, (uint8_t *)bytes,
-                    16384, &produced) != MAL_TLS_STATUS_OK) {
+                    MAL_HTTP_CLIENT_TLS_FLUSH, &produced) != MAL_TLS_STATUS_OK) {
                 free(bytes); errno = EPROTO; return -1;
             }
             if (produced == 0) { free(bytes); return 1; }
@@ -1546,11 +1550,27 @@ static void client_write_ready(void *data) {
         }
         if (turn >= MAL_HTTP_CLIENT_WRITE_TURN) break;
         struct iovec iov[MAL_HTTP_CLIENT_WRITE_IOV];
-        // TLS encrypts each call into records of its own, so it takes one piece at a time.
-        int pieces = client_gather_writes(client, iov, client->tls == nullptr ? MAL_HTTP_CLIENT_WRITE_IOV : 1,
-            MAL_HTTP_CLIENT_WRITE_TURN - turn);
-        ssize_t count = client->tls == nullptr ? mal_net_writev(client->fd, iov, pieces)
-            : client_transport_write(client, iov[0].iov_base, iov[0].iov_len);
+        usize limit = MAL_HTTP_CLIENT_WRITE_TURN - turn;
+        if (client->tls != nullptr && limit > MAL_HTTP_CLIENT_TLS_BATCH) limit = MAL_HTTP_CLIENT_TLS_BATCH;
+        int pieces = client_gather_writes(client, iov, MAL_HTTP_CLIENT_WRITE_IOV, limit);
+        ssize_t count;
+        if (client->tls == nullptr) {
+            count = mal_net_writev(client->fd, iov, pieces);
+        } else {
+            // Each piece is encrypted now; the flush at the top of the loop sends the records.
+            count = 0;
+            for (int i = 0; i < pieces; i++) {
+                usize done = 0;
+                while (done < iov[i].iov_len) {
+                    ssize_t step = client_transport_write(client, (byte *) iov[i].iov_base + done, iov[i].iov_len - done);
+                    if (step <= 0) break;
+                    done += (usize) step;
+                }
+                count += (ssize_t) done;
+                if (done < iov[i].iov_len) break;
+            }
+            if (count == 0) count = -1;
+        }
         if (count > 0) {
             turn += (usize) count;
             client_activity(client, true);
