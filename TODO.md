@@ -1050,11 +1050,6 @@ completions.
 
 ## Active host work
 
-- [ ] Error and close a TransformStream's controllers through the spec's abstract
-      operations. The runtime calls `error` and `close` on them through a property
-      lookup, so a page that patches `ReadableStreamDefaultController.prototype` or
-      `TransformStreamDefaultController.prototype` sees and changes those calls.
-
 - [ ] Stop linking Ada and libc++ into programs that only hash. The digest installer
       shares node:crypto's `crypto_install`, whose stream and fetch support reaches
       `mal_url_*`, so `CRYPTO_DIGESTS_INSTALLER` now selects the URL parser. Without it,
@@ -1092,9 +1087,6 @@ completions.
 
 - [ ] Reject fs reads into an immutable ArrayBuffer. readSync, fs.read and
       FileHandle.read copy into one today.
-
-- [ ] Order web stream read results as Node does, `{ done, value }`; ours are
-      `{ value, done }`, which key order and logging show.
 
 - [ ] Print process warnings in Node's format, `(node:PID) Name: message` plus the
       `--trace-warnings` hint.
@@ -1199,15 +1191,29 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       server-global mechanism explicitly.
 
 - [ ] Complete residual byte-stream BYOB, descriptor, error, and cancellation
-      semantics, and curate the streams/transform-streams WPT. Keep active Streams WPT
-      slices green under normal and GC-stress execution.
+      semantics. Keep active Streams WPT slices green under normal and GC-stress
+      execution.
 
-- [ ] TransformStream: derive backpressure after an enqueue from the readable's
-      HasBackpressure, as the spec does, instead of its desired size. They differ
-      while several reads are pending or before the readable starts. The error paths
-      still look up `error` and `close` as properties.
+- [ ] Give WritableStream the spec's erroring state. Abort runs the sink's abort()
+      only after an in-flight write or close settles, through a pending abort
+      request, and controller.error() after readable.cancel() or terminate() leaves
+      the writable erroring until then. The W2 streams/transform-streams WPT
+      expectations name the subtests it fixes.
 
-## W2: bytes, bodies, URLs, and transforms
+- [ ] Read a tee's branches and a fetch body proxy's source with native read steps.
+      Their promise-based reads resolve with the read result, whose `then` lookup a
+      page sees when it patches `Object.prototype.then`; the spec uses read requests.
+
+- [ ] Give TextEncoderStream and TextDecoderStream an internal codec entry point.
+      They call `encode` and `decode` and read `encoding`, `fatal` and `ignoreBOM`
+      as properties, so patching `TextEncoder.prototype` or `TextDecoder.prototype`
+      changes them.
+
+- [ ] Close the for-await gap over a ReadableStream with Node and Bun: 81 ns and 2,230
+      instructions per chunk against Node's 64 and 1,780 and Bun's 60 and 1,710. The
+      stream side is native; the rest is the per-chunk await and job dispatch, a
+      promise per next(), and the inherited `controller.enqueue` load on a host
+      object, which misses the ordinary inline-cache row.
 
 - [ ] Complete BodyInit validation, arbitrary stream bodies, asynchronous consumption,
       BYOB, tee, and remaining Request and Response properties, and curate
