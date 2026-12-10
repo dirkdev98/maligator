@@ -329,6 +329,15 @@ static int mal_proc_make_channel(int fds[2]) {
     int one = 1;
     (void) setsockopt(fds[0], SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
 #endif
+    // BSD kernels give stream socket pairs 8 KiB buffers, and the sender's send buffer
+    // bounds what may wait in its peer, so a busy child stalled every 8 KiB and each
+    // read returned that much: about 1.4 GiB/s where 256 KiB moves over 20 GiB/s.
+    // Linux defaults to about that size already. A refusal leaves the default.
+    int buffer_size = 256 * 1024;
+    for (usize i = 0; i < 2; i++) {
+        (void) setsockopt(fds[i], SOL_SOCKET, SO_SNDBUF, &buffer_size, sizeof(buffer_size));
+        (void) setsockopt(fds[i], SOL_SOCKET, SO_RCVBUF, &buffer_size, sizeof(buffer_size));
+    }
     if (mal_proc_set_nonblock(fds[0]) != 0) {
         int e = errno;
         mal_proc_close_pipe(fds);
