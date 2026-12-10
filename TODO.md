@@ -1162,20 +1162,10 @@ completions.
       onFinish does, and pass them the error when the message fails. Ours registers
       the callback as a `finish` listener.
 
-- [ ] fetch: make a response body a readable byte stream, as undici's is, so
-      `response.body.getReader({ mode: "byob" })` reads instead of throwing a TypeError.
-      The body then needs the byte controller's native enqueue, close and error.
-
 - [ ] node:http: cut the system time of an IncomingMessage download. A 1 GiB in-process
       `http.get` runs at 2600-4400 MiB/s on 1.7 G instructions with 2-3x fetch's system
       time, against fetch's 6000+ on 1.6 G; samples show read, sendmsg and kevent, not
       copies.
-
-- [ ] fetch: send a buffered request body without copying each segment out of the
-      client's own copy of it. Bun uploads a 256 MiB Uint8Array at 4471-5089 MiB/s
-      on 2.5 G instructions to our 2079-3167 on 3.3 G (Node 1703-2178). The
-      transport needs borrowed writes that a redirect or cancel drops before the
-      body is freed.
 
 - [ ] node:http: return `false` from `res.write()` once `writableLength` reaches
       `writableHighWaterMark`, as Node does. The 256 KiB response budget makes the
