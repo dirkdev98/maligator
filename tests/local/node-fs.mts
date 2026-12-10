@@ -219,6 +219,13 @@ eq(
 );
 eq("readFileSync leaves a supplied descriptor open", fstatSync(readDescriptor).size, 6);
 closeSync(readDescriptor);
+const defaultDescriptor = openSync(openedFile);
+eq(
+	"openSync without flags opens for reading",
+	readFileSync(defaultDescriptor, "utf8"),
+	"abcdef",
+);
+closeSync(defaultDescriptor);
 
 let readDescriptorCode = "";
 let readDescriptorPath = false;

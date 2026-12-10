@@ -1650,16 +1650,16 @@ static MalValue node_fs_open_sync(
     (void) callee;
     char *path = node_fs_path_cstr(vm, argc >= 1 ? args[0] : mal_value_new_undefined());
     if (path == nullptr) return mal_value_new_undefined();
-    u32 flags;
-    bool native_flags;
-    if (!node_fs_open_flags(
-            vm, argc >= 2 ? args[1] : mal_value_new_undefined(),
-            &flags, &native_flags)) {
+    // Like Node, missing or null flags open for reading and a missing mode is 0o666.
+    u32 flags = MAL_POSIX_OPEN_READ;
+    bool native_flags = false;
+    if (argc >= 2 && !mal_value_is_nil(args[1])
+        && !node_fs_open_flags(vm, args[1], &flags, &native_flags)) {
         free(path);
         return mal_value_new_undefined();
     }
     u32 mode = 0666;
-    if (argc >= 3 && !mal_value_is_undefined(args[2]) &&
+    if (argc >= 3 && !mal_value_is_nil(args[2]) &&
         !node_fs_open_mode(vm, args[2], &mode)) {
         free(path);
         return mal_value_new_undefined();
