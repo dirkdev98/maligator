@@ -46220,7 +46220,7 @@
 			],
 			"key": "chmod",
 			"kind": "data",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -46236,7 +46236,7 @@
 			],
 			"key": "link",
 			"kind": "data",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -46252,7 +46252,7 @@
 			],
 			"key": "lstat",
 			"kind": "data",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -46268,7 +46268,7 @@
 			],
 			"key": "mkdir",
 			"kind": "data",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -46284,7 +46284,7 @@
 			],
 			"key": "opendir",
 			"kind": "data",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -46300,7 +46300,7 @@
 			],
 			"key": "readFile",
 			"kind": "data",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.readFile"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -46316,7 +46316,7 @@
 			],
 			"key": "readlink",
 			"kind": "data",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -46332,7 +46332,7 @@
 			],
 			"key": "readdir",
 			"kind": "data",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -46348,7 +46348,7 @@
 			],
 			"key": "realpath",
 			"kind": "data",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -46364,7 +46364,7 @@
 			],
 			"key": "rm",
 			"kind": "data",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.rm"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -46380,7 +46380,7 @@
 			],
 			"key": "rmdir",
 			"kind": "data",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -46396,7 +46396,7 @@
 			],
 			"key": "stat",
 			"kind": "data",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -46412,7 +46412,7 @@
 			],
 			"key": "symlink",
 			"kind": "data",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -46428,7 +46428,7 @@
 			],
 			"key": "utimes",
 			"kind": "data",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -46460,7 +46460,103 @@
 			],
 			"key": "open",
 			"kind": "data",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.open"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%\",\"chown\"]",
+			"owner": "%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:fs/promises\"]",
+				"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%",
+				"MAL_INTRINSIC_NODE_FS_PROMISES_MODULE",
+				"mal_host_install_node_fs:promises",
+				"mal_host_install_node_fs_promises:default"
+			],
+			"key": "chown",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%\",\"copyFile\"]",
+			"owner": "%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:fs/promises\"]",
+				"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%",
+				"MAL_INTRINSIC_NODE_FS_PROMISES_MODULE",
+				"mal_host_install_node_fs:promises",
+				"mal_host_install_node_fs_promises:default"
+			],
+			"key": "copyFile",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%\",\"lchown\"]",
+			"owner": "%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:fs/promises\"]",
+				"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%",
+				"MAL_INTRINSIC_NODE_FS_PROMISES_MODULE",
+				"mal_host_install_node_fs:promises",
+				"mal_host_install_node_fs_promises:default"
+			],
+			"key": "lchown",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%\",\"lutimes\"]",
+			"owner": "%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:fs/promises\"]",
+				"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%",
+				"MAL_INTRINSIC_NODE_FS_PROMISES_MODULE",
+				"mal_host_install_node_fs:promises",
+				"mal_host_install_node_fs_promises:default"
+			],
+			"key": "lutimes",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%\",\"statfs\"]",
+			"owner": "%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:fs/promises\"]",
+				"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%",
+				"MAL_INTRINSIC_NODE_FS_PROMISES_MODULE",
+				"mal_host_install_node_fs:promises",
+				"mal_host_install_node_fs_promises:default"
+			],
+			"key": "statfs",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%\",\"truncate\"]",
+			"owner": "%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:fs/promises\"]",
+				"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%",
+				"MAL_INTRINSIC_NODE_FS_PROMISES_MODULE",
+				"mal_host_install_node_fs:promises",
+				"mal_host_install_node_fs_promises:default"
+			],
+			"key": "truncate",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -46541,102 +46637,6 @@
 			"key": "rename",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.access"],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%\",\"chown\"]",
-			"owner": "%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:fs/promises\"]",
-				"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%",
-				"MAL_INTRINSIC_NODE_FS_PROMISES_MODULE",
-				"mal_host_install_node_fs:promises",
-				"mal_host_install_node_fs_promises:default"
-			],
-			"key": "chown",
-			"kind": "data",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chown"],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%\",\"copyFile\"]",
-			"owner": "%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:fs/promises\"]",
-				"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%",
-				"MAL_INTRINSIC_NODE_FS_PROMISES_MODULE",
-				"mal_host_install_node_fs:promises",
-				"mal_host_install_node_fs_promises:default"
-			],
-			"key": "copyFile",
-			"kind": "data",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chown"],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%\",\"lchown\"]",
-			"owner": "%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:fs/promises\"]",
-				"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%",
-				"MAL_INTRINSIC_NODE_FS_PROMISES_MODULE",
-				"mal_host_install_node_fs:promises",
-				"mal_host_install_node_fs_promises:default"
-			],
-			"key": "lchown",
-			"kind": "data",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chown"],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%\",\"lutimes\"]",
-			"owner": "%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:fs/promises\"]",
-				"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%",
-				"MAL_INTRINSIC_NODE_FS_PROMISES_MODULE",
-				"mal_host_install_node_fs:promises",
-				"mal_host_install_node_fs_promises:default"
-			],
-			"key": "lutimes",
-			"kind": "data",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chown"],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%\",\"statfs\"]",
-			"owner": "%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:fs/promises\"]",
-				"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%",
-				"MAL_INTRINSIC_NODE_FS_PROMISES_MODULE",
-				"mal_host_install_node_fs:promises",
-				"mal_host_install_node_fs_promises:default"
-			],
-			"key": "statfs",
-			"kind": "data",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chown"],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%\",\"truncate\"]",
-			"owner": "%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:fs/promises\"]",
-				"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%",
-				"MAL_INTRINSIC_NODE_FS_PROMISES_MODULE",
-				"mal_host_install_node_fs:promises",
-				"mal_host_install_node_fs_promises:default"
-			],
-			"key": "truncate",
-			"kind": "data",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chown"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -176820,7 +176820,7 @@
 			],
 			"key": "<call>",
 			"kind": "call",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -176833,7 +176833,7 @@
 			],
 			"key": "<construct>",
 			"kind": "construct",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -176846,7 +176846,7 @@
 			],
 			"key": "<call>",
 			"kind": "call",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chown"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -176859,7 +176859,7 @@
 			],
 			"key": "<construct>",
 			"kind": "construct",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chown"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -176872,7 +176872,7 @@
 			],
 			"key": "<call>",
 			"kind": "call",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chown"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -176885,7 +176885,7 @@
 			],
 			"key": "<construct>",
 			"kind": "construct",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chown"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -176950,7 +176950,7 @@
 			],
 			"key": "<call>",
 			"kind": "call",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chown"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -176963,7 +176963,7 @@
 			],
 			"key": "<construct>",
 			"kind": "construct",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chown"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -176976,7 +176976,7 @@
 			],
 			"key": "<call>",
 			"kind": "call",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -176989,7 +176989,7 @@
 			],
 			"key": "<construct>",
 			"kind": "construct",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -177002,7 +177002,7 @@
 			],
 			"key": "<call>",
 			"kind": "call",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -177015,7 +177015,7 @@
 			],
 			"key": "<construct>",
 			"kind": "construct",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -177028,7 +177028,7 @@
 			],
 			"key": "<call>",
 			"kind": "call",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chown"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -177041,7 +177041,7 @@
 			],
 			"key": "<construct>",
 			"kind": "construct",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chown"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -177054,7 +177054,7 @@
 			],
 			"key": "<call>",
 			"kind": "call",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -177067,7 +177067,7 @@
 			],
 			"key": "<construct>",
 			"kind": "construct",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -177132,7 +177132,7 @@
 			],
 			"key": "<call>",
 			"kind": "call",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.open"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -177145,7 +177145,7 @@
 			],
 			"key": "<construct>",
 			"kind": "construct",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.open"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -177158,7 +177158,7 @@
 			],
 			"key": "<call>",
 			"kind": "call",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -177171,7 +177171,7 @@
 			],
 			"key": "<construct>",
 			"kind": "construct",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -177184,7 +177184,7 @@
 			],
 			"key": "<call>",
 			"kind": "call",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.readFile"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -177197,7 +177197,7 @@
 			],
 			"key": "<construct>",
 			"kind": "construct",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.readFile"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -177210,7 +177210,7 @@
 			],
 			"key": "<call>",
 			"kind": "call",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -177223,7 +177223,7 @@
 			],
 			"key": "<construct>",
 			"kind": "construct",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -177236,7 +177236,7 @@
 			],
 			"key": "<call>",
 			"kind": "call",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -177249,7 +177249,7 @@
 			],
 			"key": "<construct>",
 			"kind": "construct",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -177262,7 +177262,7 @@
 			],
 			"key": "<call>",
 			"kind": "call",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -177275,7 +177275,7 @@
 			],
 			"key": "<construct>",
 			"kind": "construct",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -177314,7 +177314,7 @@
 			],
 			"key": "<call>",
 			"kind": "call",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.rm"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -177327,7 +177327,7 @@
 			],
 			"key": "<construct>",
 			"kind": "construct",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.rm"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -177340,7 +177340,7 @@
 			],
 			"key": "<call>",
 			"kind": "call",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -177353,7 +177353,7 @@
 			],
 			"key": "<construct>",
 			"kind": "construct",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -177366,7 +177366,7 @@
 			],
 			"key": "<call>",
 			"kind": "call",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -177379,7 +177379,7 @@
 			],
 			"key": "<construct>",
 			"kind": "construct",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -177392,7 +177392,7 @@
 			],
 			"key": "<call>",
 			"kind": "call",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chown"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -177405,7 +177405,7 @@
 			],
 			"key": "<construct>",
 			"kind": "construct",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chown"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -177418,7 +177418,7 @@
 			],
 			"key": "<call>",
 			"kind": "call",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -177431,7 +177431,7 @@
 			],
 			"key": "<construct>",
 			"kind": "construct",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -177444,7 +177444,7 @@
 			],
 			"key": "<call>",
 			"kind": "call",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chown"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -177457,7 +177457,7 @@
 			],
 			"key": "<construct>",
 			"kind": "construct",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chown"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -177496,7 +177496,7 @@
 			],
 			"key": "<call>",
 			"kind": "call",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -177509,7 +177509,7 @@
 			],
 			"key": "<construct>",
 			"kind": "construct",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -314570,7 +314570,7 @@
 			"ownerPaths": ["[[roots]]"],
 			"key": "mal_host_install_node_fs_promises:chmod",
 			"kind": "binding",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -314580,7 +314580,7 @@
 			"ownerPaths": ["[[roots]]"],
 			"key": "mal_host_install_node_fs_promises:chown",
 			"kind": "binding",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chown"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -314600,7 +314600,7 @@
 			"ownerPaths": ["[[roots]]"],
 			"key": "mal_host_install_node_fs_promises:copyFile",
 			"kind": "binding",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chown"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -314640,7 +314640,7 @@
 			"ownerPaths": ["[[roots]]"],
 			"key": "mal_host_install_node_fs_promises:lchown",
 			"kind": "binding",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chown"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -314650,7 +314650,7 @@
 			"ownerPaths": ["[[roots]]"],
 			"key": "mal_host_install_node_fs_promises:link",
 			"kind": "binding",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -314660,7 +314660,7 @@
 			"ownerPaths": ["[[roots]]"],
 			"key": "mal_host_install_node_fs_promises:lstat",
 			"kind": "binding",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -314670,7 +314670,7 @@
 			"ownerPaths": ["[[roots]]"],
 			"key": "mal_host_install_node_fs_promises:lutimes",
 			"kind": "binding",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chown"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -314680,7 +314680,7 @@
 			"ownerPaths": ["[[roots]]"],
 			"key": "mal_host_install_node_fs_promises:mkdir",
 			"kind": "binding",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -314710,7 +314710,7 @@
 			"ownerPaths": ["[[roots]]"],
 			"key": "mal_host_install_node_fs_promises:open",
 			"kind": "binding",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.open"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -314720,7 +314720,7 @@
 			"ownerPaths": ["[[roots]]"],
 			"key": "mal_host_install_node_fs_promises:opendir",
 			"kind": "binding",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -314730,7 +314730,7 @@
 			"ownerPaths": ["[[roots]]"],
 			"key": "mal_host_install_node_fs_promises:readFile",
 			"kind": "binding",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.readFile"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -314740,7 +314740,7 @@
 			"ownerPaths": ["[[roots]]"],
 			"key": "mal_host_install_node_fs_promises:readdir",
 			"kind": "binding",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -314750,7 +314750,7 @@
 			"ownerPaths": ["[[roots]]"],
 			"key": "mal_host_install_node_fs_promises:readlink",
 			"kind": "binding",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -314760,7 +314760,7 @@
 			"ownerPaths": ["[[roots]]"],
 			"key": "mal_host_install_node_fs_promises:realpath",
 			"kind": "binding",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -314780,7 +314780,7 @@
 			"ownerPaths": ["[[roots]]"],
 			"key": "mal_host_install_node_fs_promises:rm",
 			"kind": "binding",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.rm"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -314790,7 +314790,7 @@
 			"ownerPaths": ["[[roots]]"],
 			"key": "mal_host_install_node_fs_promises:rmdir",
 			"kind": "binding",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -314800,7 +314800,7 @@
 			"ownerPaths": ["[[roots]]"],
 			"key": "mal_host_install_node_fs_promises:stat",
 			"kind": "binding",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -314810,7 +314810,7 @@
 			"ownerPaths": ["[[roots]]"],
 			"key": "mal_host_install_node_fs_promises:statfs",
 			"kind": "binding",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chown"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -314820,7 +314820,7 @@
 			"ownerPaths": ["[[roots]]"],
 			"key": "mal_host_install_node_fs_promises:symlink",
 			"kind": "binding",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -314830,7 +314830,7 @@
 			"ownerPaths": ["[[roots]]"],
 			"key": "mal_host_install_node_fs_promises:truncate",
 			"kind": "binding",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chown"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -314850,7 +314850,7 @@
 			"ownerPaths": ["[[roots]]"],
 			"key": "mal_host_install_node_fs_promises:utimes",
 			"kind": "binding",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -323756,31 +323756,32 @@
 			"id": "%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile",
 			"identities": [
 				"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.appendFile",
-				"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod",
-				"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.link",
-				"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.lstat",
-				"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.mkdir",
-				"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.opendir",
-				"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.readFile",
-				"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.readdir",
-				"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.readlink",
-				"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.realpath",
-				"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.rmdir",
-				"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.stat",
-				"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.symlink",
-				"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.utimes",
 				"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.writeFile"
 			]
 		},
 		{
-			"id": "%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chown",
+			"id": "%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod",
 			"identities": [
+				"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chmod",
 				"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.chown",
 				"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.copyFile",
 				"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.lchown",
+				"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.link",
+				"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.lstat",
 				"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.lutimes",
+				"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.mkdir",
+				"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.open",
+				"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.opendir",
+				"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.readdir",
+				"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.readlink",
+				"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.realpath",
+				"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.rm",
+				"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.rmdir",
+				"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.stat",
 				"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.statfs",
-				"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.truncate"
+				"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.symlink",
+				"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.truncate",
+				"%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.utimes"
 			]
 		},
 		{
@@ -323800,12 +323801,8 @@
 			"identities": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.mkdtempDisposable"]
 		},
 		{
-			"id": "%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.open",
-			"identities": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.open"]
-		},
-		{
-			"id": "%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.rm",
-			"identities": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.rm"]
+			"id": "%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.readFile",
+			"identities": ["%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.readFile"]
 		},
 		{
 			"id": "%MAL_INTRINSIC_NODE_FS_PROMISES_MODULE%.watch",
