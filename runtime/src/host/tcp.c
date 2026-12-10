@@ -149,6 +149,17 @@ static void tcp_tls_send_alert(MalTcpConnection *connection) {
     if (produced > 0) (void) mal_net_write(connection->fd, alert, produced);
 }
 
+/* A reader can hold a read's buffer for long, so a short read moves to a buffer of its own
+ * size instead of pinning a whole turn's allocation for a few bytes. */
+static byte *tcp_fit(byte *bytes, usize length) {
+    if (length >= MAL_TCP_IO_TURN / 2) return bytes;
+    byte *fitted = malloc(length);
+    if (fitted == nullptr) return bytes;
+    memcpy(fitted, bytes, length);
+    free(bytes);
+    return fitted;
+}
+
 static int tcp_tls_publish_plaintext(MalTcpConnection *connection) {
     if (!connection->tls_connected_reported
         && mal_tls_client_is_handshaking(connection->tls) == 0) {
@@ -180,7 +191,7 @@ static int tcp_tls_publish_plaintext(MalTcpConnection *connection) {
         }
         progress->kind = MAL_TCP_DATA;
         progress->decrypted = true;
-        progress->bytes = plain;
+        progress->bytes = tcp_fit(plain, produced);
         progress->length = produced;
         if (!tcp_progress(connection, progress)) return ENOMEM;
     }
@@ -274,7 +285,7 @@ static void tcp_read_ready(void *data) {
             return;
         }
         progress->kind = MAL_TCP_DATA;
-        progress->bytes = bytes;
+        progress->bytes = tcp_fit(bytes, (usize) count);
         progress->length = (usize) count;
         if (!tcp_progress(connection, progress)
             || (!connection->read_paused && !tcp_arm_read(connection))) {

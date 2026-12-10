@@ -106,6 +106,8 @@ typedef struct MalNodeNetSocketState {
     bool write_in_flight;
     bool backpressured;
     bool read_paused;
+    /* The transport is paused because push() found the readable buffer full; _read resumes it. */
+    bool read_backpressured;
     bool ending;
     bool finish_scheduled;
     bool destroyed;
@@ -347,6 +349,17 @@ static MalValue net_socket_set_timeout(
     return socket;
 }
 
+/* Sockets with read_backpressured set, so _read skips the socket search while there are none. */
+static MAL_ISOLATE_LOCAL usize net_read_backpressured;
+
+static void net_read_unblock(MalVm *vm, MalNodeNetSocketState *state) {
+    if (!state->read_backpressured) return;
+    state->read_backpressured = false;
+    net_read_backpressured--;
+    if (!state->read_paused && !state->resolving && !state->destroyed)
+        (void) mal_tcp_read_resume(mal_host(vm), state->operation);
+}
+
 static MalNodeNetSocketState **net_state_link(MalNodeNetSocketState *state) {
     MalNodeNetSocketState **link = &net_sockets;
     while (*link != nullptr && *link != state) link = &(*link)->next;
@@ -354,6 +367,7 @@ static MalNodeNetSocketState **net_state_link(MalNodeNetSocketState *state) {
 }
 
 static void net_state_free(MalNodeNetSocketState *state) {
+    if (state->read_backpressured) net_read_backpressured--;
     MalNodeNetWrite *write = state->write_head;
     while (write != nullptr) {
         MalNodeNetWrite *next = write->next;
@@ -1428,6 +1442,15 @@ static MalValue net_socket_resume(
     return result;
 }
 
+// Node's Socket._read: the stream wants more data, so restart a transport its full buffer paused.
+static MalValue net_socket_read(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) args, (void) argc, (void) new_target, (void) callee;
+    MalNodeNetSocketState *state = net_read_backpressured == 0 ? nullptr : net_state(receiver);
+    if (state != nullptr) net_read_unblock(vm, state);
+    return mal_value_new_undefined();
+}
+
 static MalValue net_ready_state(MalVm *vm, MalValue socket, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
     (void) args; (void) argc; (void) nt; (void) callee;
     MalValue connecting, readable, writable;
@@ -2163,8 +2186,14 @@ static void net_dispatch_progress_in_context(
         usize length = progress->length;
         progress->bytes = nullptr;
         MalValue buffer = mal_node_buffer_from_owned_bytes(vm, bytes, length);
-        if (vm->completion.kind != MAL_COMPLETION_THROW) {
-            net_call_method(vm, state->receiver, "push", &buffer, 1);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) return;
+        MalCompletion pushed = net_call_method(vm, state->receiver, "push", &buffer, 1);
+        // As Node does, stop reading while the buffer is full instead of queueing whatever the peer sends.
+        if (pushed.kind != MAL_COMPLETION_THROW && !mal_value_is_truthy(pushed.value) && !state->destroyed
+            && !state->read_backpressured) {
+            state->read_backpressured = true;
+            net_read_backpressured++;
+            (void) mal_tcp_read_pause(mal_host(vm), state->operation);
         }
     }
 }
@@ -2196,6 +2225,8 @@ bool mal_node_net_wrap_tls(MalVm *vm, MalValue raw, MalValue socket, const MalTl
     state->tls_first_write = state->next_write_token;
     state->tls_start_requested = !bare || server != nullptr;
     state->read_paused = false;
+    // The raw socket's buffered bytes move into the TLS layer below, so its full buffer no longer applies.
+    net_read_unblock(vm, state);
     net_set(vm, socket, "pending", mal_value_new_boolean(false));
     net_set_endpoints(vm, socket, state->operation);
     MalValue pending;
@@ -3381,6 +3412,7 @@ void mal_host_install_node_net(
         (const byte *) "pause", 0, net_socket_pause);
     mal_intrinsic_define_method_n(vm, mal_value_to_object(roots[1]),
         (const byte *) "resume", 0, net_socket_resume);
+    mal_intrinsic_define_method_n(vm, mal_value_to_object(roots[1]), (const byte *) "_read", 1, net_socket_read);
     mal_intrinsic_define_method_n(vm, mal_value_to_object(roots[1]),
         (const byte *) "setKeepAlive", 2, net_socket_set_keep_alive);
     mal_intrinsic_define_method_n(vm, mal_value_to_object(roots[1]),
