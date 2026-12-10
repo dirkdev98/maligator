@@ -1162,6 +1162,12 @@ completions.
       in `tests/native/node-http-request.test.ts` fails with 37 releases for 36
       creations.
 
+- [ ] node:http: return `false` from `res.write()` once `writableLength` reaches
+      `writableHighWaterMark`, as Node does. The 256 KiB response budget makes the
+      first three 64 KiB writes return `true` where Node returns `false` for all
+      four. The transport can keep its larger budget; only the signal to the page
+      follows the high-water mark.
+
 - [ ] node:http clientError: emit HPE_INVALID_EOF_STATE when the peer ends
       mid-request, and emit clientError once a response has started. Report
       `bytesParsed` and `rawPacket` against the whole read rather than the input
