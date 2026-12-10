@@ -15,6 +15,8 @@ const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-fetch-stream-"));
 
 interface RawConnection {
 	write(data: string | Buffer): void;
+	/** Resolves once `data` has been handed to the kernel. */
+	send(data: Buffer): Promise<void>;
 	/** Resolves with everything received once `predicate` holds for it. */
 	waitFor(predicate: (received: string) => boolean): Promise<string>;
 	/** Resolves with everything received once the server closes the connection. */
@@ -42,6 +44,10 @@ function openRaw(base: string): Promise<RawConnection> {
 		socket.on("connect", () => {
 			resolve({
 				write: (data) => socket.write(data),
+				send: (data) =>
+					new Promise((done) => {
+						socket.write(data, () => done());
+					}),
 				waitFor: (predicate) =>
 					new Promise((done, fail) => {
 						const timer = setTimeout(() => {
@@ -152,6 +158,27 @@ describe("maligator:http streamed bodies", () => {
 		await withServer(bin, {}, async (base) => {
 			const response = await fetch(`${base}/clone`, { method: "POST", body: "twin" });
 			expect(await response.text()).toBe("twin|twin");
+		});
+	});
+
+	// curl paces an upload in 64 KiB writes after 100 Continue. That lines the body up
+	// with the transport's 64 KiB read turns, so its last segment is decoded in a turn
+	// that has no budget left; only some uploads hit it, hence the repetitions.
+	it("answers paced uploads whose body ends on a read-turn boundary", async () => {
+		await withServer(bin, {}, async (base) => {
+			const piece = Buffer.alloc(65536, 0x61);
+			const pieces = 16;
+			for (let round = 0; round < 16; round++) {
+				const raw = await openRaw(base);
+				const length = pieces * piece.length;
+				raw.write(
+					`PUT /count HTTP/1.1\r\nHost: x\r\nContent-Length: ${length}\r\nExpect: 100-continue\r\n\r\n`,
+				);
+				await raw.waitFor((received) => received.includes("100 Continue\r\n\r\n"));
+				for (let i = 0; i < pieces; i++) await raw.send(piece);
+				const received = await raw.waitFor((text) => text.endsWith(`len=${length}`));
+				expect(received).toContain("HTTP/1.1 200");
+			}
 		});
 	});
 

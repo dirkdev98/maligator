@@ -1016,15 +1016,28 @@ static bool conn_stream_handle_event(MalHttpConn *c) {
     return true;
 }
 
+/* Continue on the next reactor turn without waiting for readiness. */
+static bool conn_defer_read(MalHttpConn *c) {
+    if (c->tls_selecting) return true;
+    if (c->read_op.active) (void) mal_reactor_cancel_op(conn_reactor(c), &c->read_op);
+    c->read_op.fd = c->fd;
+    c->read_op.interest = MAL_IO_READ;
+    c->read_op.waker = (MalWaker) {.fn = conn_read_cb, .data = c};
+    return mal_reactor_defer_op(conn_reactor(c), &c->read_op);
+}
+
 static void conn_process_stream(MalHttpConn *c) {
     if (!c->codec_initialized) return;
     usize turn = 0;
-    while (turn < MAL_HTTP_READ_TURN) {
+    for (;;) {
+        // A decoded event costs no reads, so it is delivered past the turn budget
+        // too. Left in the codec, it would wait for bytes a finished peer never sends.
         MalHttpCodecEventKind pending = mal_http_codec_event(&c->codec);
         if (pending != MAL_HTTP_CODEC_EVENT_NONE) {
             if (!conn_stream_handle_event(c)) return;
             continue;
         }
+        if (turn >= MAL_HTTP_READ_TURN) break;
         if (c->request_message_complete) {
             conn_wait_response(c);
             return;
@@ -1075,8 +1088,11 @@ static void conn_process_stream(MalHttpConn *c) {
         if (!c->read_op.active && !conn_arm_read(c)) conn_close(c);
         return;
     }
-    if (c->rlen > 0) {
-        if (!c->read_op.active && !conn_arm_read(c)) conn_close(c);
+    // The turn budget ran out. Buffered bytes and a completion the codec still holds
+    // continue next turn instead of on readiness, which a peer that has sent
+    // everything never signals again.
+    if (c->rlen > 0 || c->codec.complete_pending) {
+        if (!conn_defer_read(c)) conn_close(c);
     } else if (!c->read_ended && !c->read_op.active && !conn_arm_read(c)) {
         conn_close(c);
     }
