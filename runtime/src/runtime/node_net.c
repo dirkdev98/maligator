@@ -1308,6 +1308,22 @@ static bool net_chunk_view(MalValue chunk, const byte **view, usize *length) {
     return true;
 }
 
+/*
+ * Node keeps a socket's write queue in its Writable state, where writableLength reads
+ * it and libraries such as ws read _writableState.length directly. Native writes bypass
+ * that state, so the queued bytes and the drain flag are mirrored into it as they change.
+ */
+static void net_sync_write_state(MalVm *vm, MalNodeNetSocketState *state) {
+    if (!mal_value_is_object(state->receiver)) return;
+    MalPropertyLookup writable = mal_object_get_own_static(
+        vm, mal_value_to_object(state->receiver), (const byte *) "_writableState");
+    if (!writable.present || !mal_value_is_object(writable.desc.value)) return;
+    usize length = state->pending_write_bytes;
+    net_set(vm, writable.desc.value, "length",
+        length <= INT32_MAX ? mal_value_from_i32((i32) length) : mal_value_from_f64((f64) length));
+    net_set(vm, writable.desc.value, "needDrain", mal_value_new_boolean(state->backpressured));
+}
+
 /* A write that leaves writableLength at this mark returns false; Node fixes it when the socket is built. */
 static bool net_write_high_water(MalVm *vm, MalNodeNetSocketState *state, usize *out) {
     if (!state->write_high_water_read) {
@@ -1389,6 +1405,7 @@ static MalValue net_write(MalVm *vm, MalValue receiver, MalNodeNetSocketState *s
     if (!net_write_high_water(vm, state, &high_water)) return mal_value_new_undefined();
     bool below_high_water = state->pending_write_bytes < high_water;
     if (!below_high_water) state->backpressured = true;
+    net_sync_write_state(vm, state);
     if (!net_pump_writes(state)) return mal_value_new_boolean(false);
     if (state->idle_timeout != nullptr) {
         net_refresh_idle_timeout(vm, state->idle_timeout);
@@ -1670,6 +1687,14 @@ static MalValue net_bytes_written(MalVm *vm, MalValue receiver, const MalValue *
     return mal_value_from_f64(state == nullptr ? 0 : (f64) state->bytes_written);
 }
 
+/* Node's deprecated alias of writableLength, defined only while the socket has a handle. */
+static MalValue net_buffer_size(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) vm; (void) args; (void) argc; (void) nt; (void) callee;
+    MalNodeNetSocketState *state = net_state(receiver);
+    if (state == nullptr || state->destroyed) return mal_value_new_undefined();
+    return mal_value_from_f64((f64) state->pending_write_bytes);
+}
+
 static MalValue net_socket_set_ref(MalVm *vm, MalValue receiver, MalValue method, bool referenced) {
     MalNodeNetSocketState *state = net_state(receiver);
     if (state != nullptr && !state->resolving) {
@@ -1799,6 +1824,7 @@ static void net_finish_head_write(MalVm *vm, MalNodeNetSocketState *state) {
     state->write_head = write->next;
     if (state->write_head == nullptr) state->write_tail = nullptr;
     state->pending_write_bytes -= write->charged;
+    net_sync_write_state(vm, state);
     MalValue callback = write->callback;
     MalAsyncContext *async_context = write->async_context;
     free(write->bytes);
@@ -1839,6 +1865,7 @@ static void net_write_complete(MalVm *vm, MalNodeNetSocketState *state, u64 toke
     if (vm->completion.kind == MAL_COMPLETION_THROW) return;
     if (state->backpressured && state->write_head == nullptr) {
         state->backpressured = false;
+        net_sync_write_state(vm, state);
         net_emit(vm, state->receiver, "drain", nullptr, 0);
     }
     if (vm->completion.kind != MAL_COMPLETION_THROW) {
@@ -3632,6 +3659,8 @@ void mal_host_install_node_net(
         "get bytesRead", 0, net_bytes_read, nullptr, 0, nullptr, MAL_PROPERTY_CONFIGURABLE);
     mal_intrinsic_define_accessor_n(vm, mal_value_to_object(roots[1]), mal_intrinsic_static_string_key(vm, "bytesWritten"),
         "get bytesWritten", 0, net_bytes_written, nullptr, 0, nullptr, MAL_PROPERTY_CONFIGURABLE);
+    mal_intrinsic_define_accessor_n(vm, mal_value_to_object(roots[1]), mal_intrinsic_static_string_key(vm, "bufferSize"),
+        "get bufferSize", 0, net_buffer_size, nullptr, 0, nullptr, MAL_PROPERTY_CONFIGURABLE);
     mal_intrinsic_define_accessor_n(vm, mal_value_to_object(roots[1]), mal_intrinsic_static_string_key(vm, "readyState"),
         "get readyState", 0, net_ready_state, nullptr, 0, nullptr, MAL_PROPERTY_CONFIGURABLE);
     roots[2] = net_constructor(vm, "Socket", net_socket_constructor, roots[1]);

@@ -143,8 +143,25 @@ function runLarge(port) {
 			socket.write(Buffer.alloc(LARGE_BODY, 0x61), () => writeCallbacks++) === false,
 			"large body applies backpressure",
 		);
+		check(socket.writableLength >= LARGE_BODY, "queued body counts in writableLength");
+		check(
+			socket._writableState.length === socket.writableLength &&
+				socket._writableState.needDrain === true,
+			"writable state mirrors the queue",
+		);
+		check(
+			socket.bufferSize === socket.writableLength,
+			"bufferSize aliases writableLength",
+		);
 	});
-	socket.on("drain", () => drained++);
+	socket.on("drain", () => {
+		drained++;
+		check(
+			socket.writableLength === 0 && socket.bufferSize === 0,
+			"drain empties the queue",
+		);
+		check(socket._writableState.needDrain === false, "drain clears needDrain");
+	});
 	socket.on("data", (chunk) => {
 		dataEvents++;
 		chunks.push(chunk);
@@ -169,6 +186,7 @@ function runLarge(port) {
 		check(dataEvents > 1, "paused response resumes across read turns");
 		check(resumed, "resume timer ran");
 		check(hadError === false, "large close hadError");
+		check(socket.bufferSize === undefined, "bufferSize ends with the handle");
 		runCancellation(port);
 	});
 }

@@ -3405,6 +3405,13 @@ const clientSocketProperties = new Map([
 		"bytesWritten",
 	]),
 	...exportsWithContracts([
+		numericResult(
+			"Counts queued write bytes of any size; undefined after destroy.",
+			NUMBER | UNDEFINED,
+		),
+		"bufferSize",
+	]),
+	...exportsWithContracts([
 		{
 			kind: "return",
 			value: {

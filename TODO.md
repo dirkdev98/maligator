@@ -737,6 +737,13 @@ distinct when measuring text work.
 
 ## Focused performance work
 
+- [ ] Deliver small worker messages with fewer lock round trips. One million 64-byte
+      transfers from a worker take 0.76-0.85 s against Bun's 0.59 s (Node 0.97 s), and
+      a fifth of the main thread's samples wait in the kernel on mutexes: the drain takes
+      the owner and channel mutexes three times per message and pops one message per
+      macrotask, and the poster takes the channel mutex for reserve, admission and
+      publish. Node-policy endpoints no longer need reserve or admission bookkeeping.
+
 - [ ] Profile the remaining gap on public semver parsing. Strict x-ranges,
       comparators and hyphen ranges have complete plans. Loose forms use the
       general engine when the first ordered path cannot settle the captures.
@@ -1036,6 +1043,10 @@ the host owns DNS, sockets, TLS, clocks, entropy, cancellation, and reactor
 completions.
 
 ## Active host work
+
+- [ ] Give Writable and Duplex Node's `writableNeedDrain` getter
+      (`!destroyed && !ending && needDrain`). Streams and sockets keep `needDrain` in
+      their writable state, but no prototype exposes it.
 
 - [ ] Stop linking Ada and libc++ into programs that only hash. The digest installer
       shares node:crypto's `crypto_install`, whose stream and fetch support reaches

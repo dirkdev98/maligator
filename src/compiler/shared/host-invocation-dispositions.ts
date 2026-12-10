@@ -1607,6 +1607,11 @@ const gettersByBrand: ReadonlyArray<
 	],
 	[
 		["NetSocket"],
+		"Reads the bytes still queued, which every write and completion changes.",
+		"bufferSize",
+	],
+	[
+		["NetSocket"],
 		"Derives opening, open, readOnly, writeOnly or closed from the live half-close state.",
 		"readyState",
 	],
