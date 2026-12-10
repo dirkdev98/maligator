@@ -1,7 +1,8 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
 	buildNativeBinary,
@@ -57,4 +58,22 @@ describe("global WebSocket client", () => {
 			runToStdout(compiled, { env: { ...STRESS_ENV, ...TRUST_ENV }, timeoutMs: 60000 }),
 		).toBe(expected);
 	});
+});
+
+describe("global WebSocket against a server that accepts and never answers", () => {
+	const stalledFixture = "tests/local/websocket-stalled-handshake.mjs";
+
+	it("fails after undici's connect timeout with an error and close 1006", async () => {
+		const node = promisify(execFile)(process.execPath, [stalledFixture], {
+			encoding: "utf8",
+			timeout: 30_000,
+		});
+		const binary = buildNativeBinary({
+			fixture: stalledFixture,
+			name: "websocket-stalled-handshake",
+			mainFile: HOST_MAIN,
+			outDir,
+		});
+		expect(runToStdout(binary, { timeoutMs: 30_000 })).toBe((await node).stdout);
+	}, 120_000);
 });

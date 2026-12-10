@@ -45,6 +45,11 @@ enum {
     WS_MAX_WIRE_QUEUE = 17 * 1024 * 1024,
 };
 
+/* undici's dispatcher defaults: connectTimeout covers DNS, TCP and TLS, headersTimeout
+ * the wait for the 101 response. */
+#define WS_CONNECT_TIMEOUT_MS 10000
+#define WS_HANDSHAKE_TIMEOUT_MS 300000
+
 typedef struct WsBuffer {
     byte *data;
     usize length;
@@ -107,6 +112,7 @@ typedef struct MalWebSocket {
     byte reason[123];
     usize reason_length;
     bool failed;
+    MalTimer deadline;
     struct MalWebSocket *next;
 } MalWebSocket;
 
@@ -200,6 +206,8 @@ static void ws_dispatch(MalVm *vm, MalValue target, MalValue event) {
 }
 
 static void ws_free(MalWebSocket *ws) {
+    MalHost *host = mal_host(ws->vm);
+    if (host != nullptr) mal_reactor_cancel_timer(&host->reactor, &ws->deadline);
     MalWebSocket **link = &ws_list;
     while (*link != nullptr && *link != ws) link = &(*link)->next;
     if (*link == ws) *link = ws->next;
@@ -434,6 +442,7 @@ static bool ws_handshake(MalVm *vm, MalWebSocket *ws) {
     memmove(ws->input, end, ws->input_length - head_length);
     ws->input_length -= head_length;
     ws->handshake_done = true;
+    mal_reactor_cancel_timer(&mal_host(vm)->reactor, &ws->deadline);
     MalValue receiver = ws->receiver;
     MalRootSpan root;
     mal_gc_root(&root, &receiver, 1);
@@ -646,6 +655,19 @@ static void ws_on_data(MalVm *vm, MalWebSocket *ws, const byte *bytes, usize len
     if (ws->handshake_done) (void) ws_frames(vm, ws);
 }
 
+/* Cancelling the operation queues its terminal task, which fires error and close 1006. */
+static void ws_deadline_cb(void *data) {
+    MalWebSocket *ws = data;
+    if (ws->handshake_done || ws->failed || ws->operation == 0) return;
+    ws->failed = true;
+    MalHost *host = mal_host(ws->vm);
+    (void) (ws->resolving ? mal_dns_cancel(host, ws->operation) : mal_tcp_cancel(host, ws->operation));
+}
+
+static void ws_arm_deadline(MalWebSocket *ws, i64 ms) {
+    mal_reactor_rearm_timer(&mal_host(ws->vm)->reactor, &ws->deadline, mal_reactor_now_ns() + ms * 1000000);
+}
+
 static void ws_send_request(MalWebSocket *ws) {
     if (mal_tcp_write_owned(mal_host(ws->vm), ws->operation, ws->request, ws->request_length, 0))
         ws->request = nullptr;
@@ -718,9 +740,11 @@ static bool mal_web_websocket_drain(MalVm *vm) {
                     ws_fail(vm, ws, 0);
                 }
             } else {
+                ws_arm_deadline(ws, WS_HANDSHAKE_TIMEOUT_MS);
                 ws_send_request(ws);
             }
         } else if (progress->kind == MAL_TCP_SECURE_CONNECTED) {
+            ws_arm_deadline(ws, WS_HANDSHAKE_TIMEOUT_MS);
             ws_send_request(ws);
         } else if (progress->kind == MAL_TCP_DATA) {
             ws_on_data(vm, ws, progress->bytes, progress->length);
@@ -912,6 +936,7 @@ static MalValue mal_web_websocket_constructor(
     MalWebSocket *ws = calloc(1, sizeof(*ws));
     if (ws == nullptr) { mal_vm_throw_allocation_error(vm); goto done; }
     ws->vm = vm;
+    ws->deadline = (MalTimer) {.heap_index = -1, .unreferenced = true, .waker = {.fn = ws_deadline_cb, .data = ws}};
     ws->receiver = roots[3];
     ws->async_context = mal_async_context_capture(vm);
     ws->secure = secure;
@@ -961,6 +986,7 @@ static MalValue mal_web_websocket_constructor(
     }
     ws->next = ws_list;
     ws_list = ws;
+    ws_arm_deadline(ws, WS_CONNECT_TIMEOUT_MS);
     u16 port_number = default_port ? (secure ? 443 : 80) : (u16) strtoul(port, nullptr, 10);
     char service[6];
     snprintf(service, sizeof service, "%u", port_number);
