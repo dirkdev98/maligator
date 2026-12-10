@@ -1080,21 +1080,12 @@ completions.
       fd-reuse safety and avoid idle spin; accept only lower end-to-end CPU or request
       latency with stable throughput and bounded registrations.
 
-- [ ] Close the FileHandle.read gap: a 64 KiB read loop on a cached 512 MiB file runs
-      4.6 GiB/s against Node's 5.1 and Bun's 5.8. Each read is one worker round trip
-      plus a copy, because workers cannot write into VM buffers that may detach.
+- [ ] Let a single fs write over 512 MiB that needs a copy, an encoded string or a
+      shared view, start when the blocking pool is idle. It can never reserve its
+      footprint and fails with EAGAIN, where Node writes it.
 
-- [ ] Give fs read offset and length validation Node's `ERR_OUT_OF_RANGE` code and
-      message. FileHandle.read and fs.read throw "read offset is out of range" without
-      a code.
-
-- [ ] Let fs writes queue past the blocking pool's 1024 retained jobs and 512 MiB of
-      copied bytes. They reserve before copying and still fail with EAGAIN there,
-      where Node holds the caller's buffers.
-
-- [ ] Return Node's base readline `Interface` from `FileHandle.readLines()`. Ours
-      returns a node:readline `Interface`, which has `question()` and passes
-      `instanceof readline.Interface`.
+- [ ] Reject fs reads into an immutable ArrayBuffer. readSync, fs.read and
+      FileHandle.read copy into one today.
 
 - [ ] Order web stream read results as Node does, `{ done, value }`; ours are
       `{ value, done }`, which key order and logging show.
