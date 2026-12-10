@@ -1616,6 +1616,11 @@ const gettersByBrand: ReadonlyArray<
 		"readyState",
 	],
 	[
+		["NodeFsReadStream", "NodeFsWriteStream"],
+		"Reads the stream's mutable fd, which opening and closing replace.",
+		"pending",
+	],
+	[
 		[
 			"NodeReadable",
 			"NodeWritable",

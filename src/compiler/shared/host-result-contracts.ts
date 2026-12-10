@@ -3341,6 +3341,7 @@ function netSocketMethods(kind: "NetSocket" | "TlsSocket") {
 				"setKeepAlive",
 			],
 			[returned(BOOLEAN), "write"],
+			[returned(UNDEFINED), "_read"],
 			[mutableDispatch, "destroy", "pause", "resume"],
 			[callback, "_destroy"],
 		),
@@ -5094,6 +5095,7 @@ export const HOST_OBJECT_RESULTS: {
 			...exportsWithContracts(
 				[returned(STRING), "path"],
 				[integerResult(COMPILER_INT32_RANGE, "return", NUMBER | NULL), "fd"],
+				[returned(BOOLEAN), "pending"],
 			),
 		]),
 		NodeFsWriteStream: new Map([
@@ -5101,7 +5103,7 @@ export const HOST_OBJECT_RESULTS: {
 			...exportsWithContracts(
 				[returned(STRING | UNDEFINED), "path"],
 				[integerResult(COMPILER_INT32_RANGE, "return", NUMBER | NULL), "fd"],
-				[returned(BOOLEAN), "autoClose"],
+				[returned(BOOLEAN), "autoClose", "pending"],
 				[numericResult("Total bytes written can exceed a safe integer."), "bytesWritten"],
 				[numericResult("Preserves the provided stream mode."), "mode"],
 				[
