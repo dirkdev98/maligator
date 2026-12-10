@@ -61,6 +61,9 @@
 #define WORKERS_NODE_MAX_MESSAGES UINT32_MAX
 #define WORKERS_NODE_MAX_BYTES UINT64_MAX
 #define WORKERS_STACK_BYTES (16u << 20)
+// Inbox deliveries between two looks at the owner mailbox, so worker events and newly
+// ready ports wait for at most this many messages of a long batch.
+#define WORKERS_INBOX_TURNS 64u
 
 enum {
     DESCRIPTOR_PORT_PENDING = 0x50505254u,
@@ -958,6 +961,19 @@ typedef struct PortRecord {
     // The piping side stays a GC root while entangled: only the peer isolate still
     // reaches the pipe, and collecting it would stall the peer's stream.
     bool stream_pipe;
+    // A Node-policy channel closed and its last messages went to the inbox: the drain
+    // emits 'close' once the inbox is empty.
+    bool close_observed;
+    // On the isolate's delivery list, which holds one `refs` reference.
+    bool inbox_listed;
+    struct PortRecord *inbox_next;
+    // Node-policy messages taken from the endpoint's shared queue in one lock round
+    // trip and not yet delivered, all older than the shared queue. Only this isolate's
+    // mutator touches them; port_return_inbox gives them back before the endpoint leaves.
+    Message *inbox_head;
+    Message *inbox_tail;
+    u32 inbox_count;
+    u64 inbox_bytes;
     MalValue stream_slots[MAL_STREAM_PORT_SLOT_COUNT];
 } PortRecord;
 
@@ -1039,6 +1055,11 @@ typedef struct Isolate {
     Endpoint *sending; // endpoint whose postMessage is serializing
     // Streams encoded for transfer by a serialization that has not committed yet.
     StreamTransfer *stream_pending;
+    // Ports whose inbox holds messages (or a 'close' after them), served round-robin.
+    PortRecord *inbox_head;
+    PortRecord *inbox_tail;
+    // Inbox deliveries since the drain last looked at the owner mailbox.
+    u32 inbox_turns;
 } Isolate;
 
 static MAL_ISOLATE_LOCAL Isolate *g_isolate;
@@ -1055,7 +1076,7 @@ static void listeners_mark(const Listeners *listeners) {
 // while JS reaches it; collecting it closes the channel.
 static bool port_pinned(const PortRecord *port) {
     if (port->endpoint == nullptr || !port->started) return false;
-    if (port->referenced || port->closing || port->stream_pipe) return true;
+    if (port->referenced || port->closing || port->stream_pipe || port->inbox_head != nullptr) return true;
     Channel *channel = port->endpoint->channel;
     pthread_mutex_lock(&channel->mutex);
     bool pending = port->endpoint->count > 0 || port->endpoint->close_pending;
@@ -1148,12 +1169,44 @@ static void port_trace(void *native) {
 static void port_record_release(PortRecord *port);
 static void broadcast_leave(Channel *channel);
 
+// Give the undelivered inbox back to the front of the shared queue before the endpoint
+// leaves this isolate, so a transferred port carries its messages in order and the
+// channel's teardown frees them exactly once. A listed record stays on the delivery list
+// until the drain reaches it and drops the list's reference.
+static void port_return_inbox(PortRecord *port) {
+    Message *head = port->inbox_head;
+    if (head == nullptr) return;
+    Endpoint *endpoint = port->endpoint;
+    Channel *channel = endpoint->channel;
+    pthread_mutex_lock(&channel->mutex);
+    port->inbox_tail->next = endpoint->head;
+    if (endpoint->head == nullptr) endpoint->tail = port->inbox_tail;
+    endpoint->head = head;
+    endpoint->count += port->inbox_count;
+    endpoint->bytes += port->inbox_bytes;
+    pthread_mutex_unlock(&channel->mutex);
+    port->inbox_head = port->inbox_tail = nullptr;
+    port->inbox_count = 0;
+    port->inbox_bytes = 0;
+}
+
+static Message *port_inbox_pop(PortRecord *port) {
+    Message *message = port->inbox_head;
+    if (message == nullptr) return nullptr;
+    port->inbox_head = message->next;
+    if (port->inbox_head == nullptr) port->inbox_tail = nullptr;
+    port->inbox_count--;
+    port->inbox_bytes -= message->bytes;
+    return message;
+}
+
 // Owner sweep or teardown, never JS. An unreachable port is unpinned, so it holds no
 // loop work; dropping it closes the channel and the peer observes 'close'.
 static void port_finalize(void *native) {
     PortRecord *port = native;
     port->wrapper = mal_value_new_undefined();
     if (port->endpoint != nullptr) {
+        port_return_inbox(port);
         Endpoint *endpoint = port->endpoint;
         port->endpoint = nullptr;
         if (port->broadcast) broadcast_leave(endpoint->channel);
@@ -1591,6 +1644,7 @@ static void hooks_commit(void *data, MalVm *vm, MalValue value, MalSerializeHost
     PortRecord *port = moving->record;
     moving->record = nullptr;
     if (port->endpoint == moving->endpoint) {
+        port_return_inbox(port);
         Endpoint *endpoint = port->endpoint;
         endpoint_bind(endpoint, nullptr);
         port->endpoint = nullptr;
@@ -2565,7 +2619,10 @@ static MalValue receive_message_on_port(MalVm *vm, MalValue receiver, const MalV
         return mal_value_new_undefined();
     }
     if (port->endpoint == nullptr) return mal_value_new_undefined();
-    Message *message = endpoint_pop(port->endpoint);
+    // The inbox holds the oldest messages; a record it empties leaves the delivery list
+    // when the drain next reaches it.
+    Message *message = port_inbox_pop(port);
+    if (message == nullptr) message = endpoint_pop(port->endpoint);
     if (message == nullptr) return mal_value_new_undefined();
     MalValue roots[] = {mal_value_new_undefined(), mal_value_new_undefined()};
     MalRootSpan root;
@@ -3385,6 +3442,7 @@ static void worker_requeue_exit(Owner *owner, WorkerThread *thread) {
 static bool worker_has_pending_messages(WorkerRecord *worker) {
     PortRecord *port = port_record(worker->port);
     if (port == nullptr || port->endpoint == nullptr) return false;
+    if (port->inbox_head != nullptr) return true;
     Channel *channel = port->endpoint->channel;
     pthread_mutex_lock(&channel->mutex);
     bool pending = port->endpoint->count != 0;
@@ -3392,9 +3450,141 @@ static bool worker_has_pending_messages(WorkerRecord *worker) {
     return pending;
 }
 
+// One received message to its port's listeners, or to the stream transfer ops.
+static void port_deliver(MalVm *vm, PortRecord *port, Message *message) {
+    // A closed BroadcastChannel has already dropped its listeners (Node io.js close()).
+    if (port->broadcast && port->closing) {
+        message_free(message);
+        return;
+    }
+    if (port->stream) {
+        stream_port_deliver(vm, port, message);
+        message_free(message);
+        return;
+    }
+    // The wrapper is rooted before decoding allocates: an unreferenced port whose last
+    // message this is no longer pins itself.
+    MalValue values[] = {port->wrapper, mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, values, countof(values));
+    bool decoded = message->shared != nullptr
+        ? mal_deserialize(vm, message->value, &g_hooks, &values[1])
+        : mal_deserialize_take(vm, message->value, &g_hooks, &values[1]);
+    if (decoded) {
+        values[2] = transferred_ports(vm, message->value);
+        decoded = !thrown(vm);
+    }
+    if (decoded) {
+        port_dispatch(vm, port, "message", values[1], values[2]);
+    } else {
+        values[1] = vm->completion.value;
+        vm->completion.kind = MAL_COMPLETION_NORMAL;
+        port_dispatch(vm, port, "messageerror", values[1], mal_value_new_undefined());
+    }
+    mal_gc_unroot(&root);
+    message_free(message);
+}
+
+// The channel closed and every message before the close was delivered.
+static void port_emit_close(MalVm *vm, PortRecord *port) {
+    // Rooted first: without its endpoint the port is no longer pinned.
+    MalValue wrapper = port->wrapper;
+    MalRootSpan root;
+    mal_gc_root(&root, &wrapper, 1);
+    Endpoint *endpoint = port->endpoint;
+    port->closed_emitted = true;
+    endpoint_bind(endpoint, nullptr);
+    port->endpoint = nullptr;
+    port_update_work(vm, port);
+    // The record stays linked and branded like a transferred-away port, so later
+    // close/ref/start/listener calls are no-ops rather than brand failures;
+    // port_finalize frees it with the wrapper.
+    if (!port->broadcast && !port->stream) {
+        port_dispatch(vm, port, "close", mal_value_new_undefined(), mal_value_new_undefined());
+    }
+    mal_gc_unroot(&root);
+    channel_release(endpoint->channel); // the wrapper's endpoint handle
+}
+
+static void inbox_append(Isolate *iso, PortRecord *port) {
+    port->inbox_next = nullptr;
+    if (iso->inbox_tail != nullptr) iso->inbox_tail->inbox_next = port;
+    else iso->inbox_head = port;
+    iso->inbox_tail = port;
+}
+
+// Move the endpoint's whole shared queue behind the port's inbox under one lock, and
+// list the port for delivery. True when the close can be emitted now.
+static bool port_take_queue(Isolate *iso, PortRecord *port) {
+    Endpoint *endpoint = port->endpoint;
+    Channel *channel = endpoint->channel;
+    pthread_mutex_lock(&channel->mutex);
+    Message *head = endpoint->head;
+    Message *tail = endpoint->tail;
+    u32 count = endpoint->count;
+    u64 bytes = endpoint->bytes;
+    endpoint->head = endpoint->tail = nullptr;
+    endpoint->count = 0;
+    endpoint->bytes = 0;
+    // A closed channel admits nothing more, so the queue taken here is its last.
+    bool close_pending = endpoint->close_pending;
+    pthread_mutex_unlock(&channel->mutex);
+    if (head != nullptr) {
+        if (port->inbox_tail != nullptr) port->inbox_tail->next = head;
+        else port->inbox_head = head;
+        port->inbox_tail = tail;
+        port->inbox_count += count;
+        port->inbox_bytes += bytes;
+    }
+    if (port->inbox_head == nullptr) return close_pending && !port->closed_emitted;
+    port->close_observed |= close_pending;
+    if (!port->inbox_listed) {
+        port->inbox_listed = true;
+        port->refs++;
+        inbox_append(iso, port);
+    }
+    return false;
+}
+
+// Deliver the next message of the first listed port, which goes to the back while it
+// holds more, so ports interleave one message per macrotask. A record whose endpoint
+// left, or whose inbox receiveMessageOnPort emptied, drops off here. False when no
+// listed port had anything to deliver.
+static bool inbox_deliver(MalVm *vm, Isolate *iso) {
+    while (iso->inbox_head != nullptr) {
+        PortRecord *port = iso->inbox_head;
+        iso->inbox_head = port->inbox_next;
+        if (iso->inbox_head == nullptr) iso->inbox_tail = nullptr;
+        Message *message = port_inbox_pop(port);
+        bool closing = port->endpoint != nullptr && port->close_observed && !port->closed_emitted;
+        if (message != nullptr && (port->inbox_head != nullptr || closing)) {
+            inbox_append(iso, port);
+        } else {
+            port->inbox_next = nullptr;
+            port->inbox_listed = false;
+            // The port list or a rooted wrapper keeps a record with work to do alive.
+            port_record_release(port);
+        }
+        if (message != nullptr) {
+            port_deliver(vm, port, message);
+            return true;
+        }
+        if (closing) {
+            port_emit_close(vm, port);
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool workers_drain(MalVm *vm) {
     Isolate *iso = g_isolate;
     if (iso == nullptr) return false;
+    if (iso->inbox_head != nullptr && iso->inbox_turns < WORKERS_INBOX_TURNS) {
+        iso->inbox_turns++;
+        if (inbox_deliver(vm, iso)) return true;
+    }
+    iso->inbox_turns = 0;
     urls_prune(iso);
     Owner *owner = iso->owner;
     pthread_mutex_lock(&owner->mutex);
@@ -3448,7 +3638,7 @@ static bool workers_drain(MalVm *vm) {
         endpoint->ready_queued = false;
     }
     pthread_mutex_unlock(&owner->mutex);
-    if (endpoint == nullptr) return false;
+    if (endpoint == nullptr) return inbox_deliver(vm, iso);
     Channel *channel = endpoint->channel;
     PortRecord *port = iso->ports;
     while (port != nullptr && port->endpoint != endpoint) port = port->next;
@@ -3457,6 +3647,17 @@ static bool workers_drain(MalVm *vm) {
         channel_release(channel);
         return true;
     }
+    if (!endpoint_bounded(endpoint) && !port->broadcast) {
+        bool closing = port_take_queue(iso, port);
+        if (closing) port_emit_close(vm, port);
+        else inbox_deliver(vm, iso);
+        channel_release(channel); // the ready-chain reference
+        return true;
+    }
+    // A bounded endpoint's queue stays shared until delivery: its messages hold
+    // admission capacity, and _discard and _forward take them from the shared queue.
+    // BroadcastChannel receivers keep one task per post and destination, so instances
+    // in one isolate interleave in post order (HTML), which a batch would not.
     pthread_mutex_lock(&channel->mutex);
     Message *message = endpoint_pop_locked(endpoint);
     if (message != nullptr && (endpoint->count > 0 || endpoint->close_pending)) {
@@ -3465,59 +3666,8 @@ static bool workers_drain(MalVm *vm) {
     }
     bool closing = message == nullptr && endpoint->close_pending && !port->closed_emitted;
     pthread_mutex_unlock(&channel->mutex);
-    // A closed BroadcastChannel has already dropped its listeners (Node io.js close()).
-    if (message != nullptr && port->broadcast && port->closing) {
-        message_free(message);
-        channel_release(channel);
-        return true;
-    }
-    if (message != nullptr && port->stream) {
-        stream_port_deliver(vm, port, message);
-        message_free(message);
-        channel_release(channel);
-        return true;
-    }
-    if (message != nullptr) {
-        MalValue values[] = {mal_value_new_undefined(), mal_value_new_undefined()};
-        MalRootSpan root;
-        mal_gc_root(&root, values, countof(values));
-        bool decoded = message->shared != nullptr
-            ? mal_deserialize(vm, message->value, &g_hooks, &values[0])
-            : mal_deserialize_take(vm, message->value, &g_hooks, &values[0]);
-        if (decoded) {
-            values[1] = transferred_ports(vm, message->value);
-            decoded = !thrown(vm);
-        }
-        if (decoded) {
-            port_dispatch(vm, port, "message", values[0], values[1]);
-        } else {
-            values[0] = vm->completion.value;
-            vm->completion.kind = MAL_COMPLETION_NORMAL;
-            port_dispatch(vm, port, "messageerror", values[0], mal_value_new_undefined());
-        }
-        mal_gc_unroot(&root);
-        message_free(message);
-        channel_release(channel);
-        return true;
-    }
-    if (closing) {
-        // Rooted first: without its endpoint the port is no longer pinned.
-        MalValue wrapper = port->wrapper;
-        MalRootSpan root;
-        mal_gc_root(&root, &wrapper, 1);
-        port->closed_emitted = true;
-        endpoint_bind(endpoint, nullptr);
-        port->endpoint = nullptr;
-        port_update_work(vm, port);
-        // The record stays linked and branded like a transferred-away port, so later
-        // close/ref/start/listener calls are no-ops rather than brand failures;
-        // port_finalize frees it with the wrapper.
-        if (!port->broadcast && !port->stream) {
-            port_dispatch(vm, port, "close", mal_value_new_undefined(), mal_value_new_undefined());
-        }
-        mal_gc_unroot(&root);
-        channel_release(channel); // the wrapper's endpoint handle
-    }
+    if (message != nullptr) port_deliver(vm, port, message);
+    else if (closing) port_emit_close(vm, port);
     channel_release(channel); // the ready-chain reference
     return true;
 }
@@ -4561,10 +4711,19 @@ void mal_workers_shutdown(MalVm *vm) {
         worker_thread_release(events);
         events = next;
     }
+    while (iso->inbox_head != nullptr) {
+        PortRecord *port = iso->inbox_head;
+        iso->inbox_head = port->inbox_next;
+        port->inbox_next = nullptr;
+        port->inbox_listed = false;
+        port_record_release(port);
+    }
+    iso->inbox_tail = nullptr;
     while (iso->ports != nullptr) {
         PortRecord *port = iso->ports;
         iso->ports = port->next;
         if (port->endpoint != nullptr) {
+            port_return_inbox(port);
             Channel *channel = port->endpoint->channel;
             if (port->broadcast) broadcast_leave(channel);
             channel_close(channel);
