@@ -58,6 +58,9 @@ struct MalHttpServer {
     MalVm *vm;
     int listen_fd;
     MalOp accept_op;
+    /* Armed instead of accept_op while accept() lacks descriptors. */
+    MalTimer accept_backoff;
+    i64 accept_backoff_ns;
     MalHttpServerStreamHandler stream_handler;
     void *handler_data;
     struct MalHttpConn *connections;
@@ -1458,6 +1461,22 @@ static void conn_write_cb(void *data) {
     if (c->write_head != nullptr && !conn_defer_write(c)) conn_close(c);
 }
 
+static void server_accept_cb(void *data);
+
+static void server_arm_accept(MalHttpServer *server) {
+    server->accept_op.fd = server->listen_fd;
+    server->accept_op.interest = MAL_IO_READ;
+    server->accept_op.waker = (MalWaker) {.fn = server_accept_cb, .data = server};
+    if (!mal_reactor_add_op(&mal_host(server->vm)->reactor, &server->accept_op)) {
+        mal_listener_pool_close(server->listen_fd);
+        server->listen_fd = -1;
+    }
+}
+
+static void server_accept_resume(void *data) {
+    server_arm_accept(data);
+}
+
 static void server_accept_cb(void *data) {
     MalHttpServer *server = data;
 
@@ -1469,8 +1488,16 @@ static void server_accept_cb(void *data) {
     for (;;) {
         int fd = mal_net_accept(server->listen_fd);
         if (fd < 0) {
-            break;
+            i64 backoff_ns = mal_net_accept_backoff_ns(errno, server->accept_backoff_ns);
+            if (backoff_ns == 0) break;
+            server->accept_backoff_ns = backoff_ns;
+            server->accept_backoff.waker = (MalWaker) {.fn = server_accept_resume, .data = server};
+            MalReactor *reactor = &mal_host(server->vm)->reactor;
+            mal_reactor_rearm_timer(reactor, &server->accept_backoff,
+                mal_reactor_loop_now_ns(reactor) + backoff_ns);
+            return;
         }
+        server->accept_backoff_ns = 0;
         if (server->connection_count >= server->max_connections) {
             mal_net_close(fd);
             continue;
@@ -1520,14 +1547,7 @@ static void server_accept_cb(void *data) {
         }
     }
 
-    // Re-arm the accept op (one-shot).
-    server->accept_op.fd = server->listen_fd;
-    server->accept_op.interest = MAL_IO_READ;
-    server->accept_op.waker = (MalWaker) {.fn = server_accept_cb, .data = server};
-    if (!mal_reactor_add_op(&mal_host(server->vm)->reactor, &server->accept_op)) {
-        mal_listener_pool_close(server->listen_fd);
-        server->listen_fd = -1;
-    }
+    server_arm_accept(server);
 }
 
 MalHttpServer *mal_http_server_start_address(
@@ -1547,6 +1567,7 @@ MalHttpServer *mal_http_server_start_address(
     }
     server->vm = vm;
     server->listen_fd = fd;
+    server->accept_backoff.heap_index = -1;
     server->stream_handler = stream_handler;
     server->handler_data = handler_data;
     server->headers_timeout_ns = server_timeout_ns(0, MAL_HTTP_DEFAULT_HEADERS_TIMEOUT_MS);
@@ -1704,6 +1725,7 @@ void mal_http_server_close(
     server->close_callback = callback;
     server->close_data = data;
     (void) mal_reactor_cancel_op(&mal_host(server->vm)->reactor, &server->accept_op);
+    mal_reactor_cancel_timer(&mal_host(server->vm)->reactor, &server->accept_backoff);
     mal_listener_pool_close(server->listen_fd);
     server->listen_fd = -1;
     MalHttpConn *conn = server->connections;

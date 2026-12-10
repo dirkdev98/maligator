@@ -899,6 +899,9 @@ typedef struct MalTcpListener {
     MalHostHandle operation;
     int fd;
     MalOp accept_op;
+    /* Armed instead of accept_op while accept() lacks descriptors. */
+    MalTimer backoff;
+    i64 backoff_ns;
     struct MalTcpListener *next;
 } MalTcpListener;
 
@@ -907,6 +910,7 @@ static MAL_ISOLATE_LOCAL MalTcpListener *tcp_listeners;
 
 static bool tcp_listener_disarm(MalTcpListener *listener) {
     MalReactor *reactor = &listener->host->reactor;
+    mal_reactor_cancel_timer(reactor, &listener->backoff);
     return mal_reactor_cancel_op(reactor, &listener->accept_op);
 }
 
@@ -964,18 +968,30 @@ static bool tcp_adopt(MalTcpListener *listener, int fd) {
     return true;
 }
 
+static void tcp_accept_resume(void *data) {
+    MalTcpListener *listener = data;
+    if (!listener->accept_op.active) (void) tcp_listener_arm(listener);
+}
+
 static void tcp_accept_ready(void *data) {
     MalTcpListener *listener = data;
     for (usize turn = 0; turn < 64; turn++) {
         int fd = mal_net_accept_connection(listener->fd);
         if (fd >= 0) {
+            listener->backoff_ns = 0;
             (void) tcp_adopt(listener, fd);
             continue;
         }
-        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == ECONNABORTED || errno == EMFILE
-            || errno == ENFILE) {
-            break;
+        i64 backoff_ns = mal_net_accept_backoff_ns(errno, listener->backoff_ns);
+        if (backoff_ns > 0) {
+            MalReactor *reactor = &listener->host->reactor;
+            listener->backoff_ns = backoff_ns;
+            listener->backoff.waker = (MalWaker) {.fn = tcp_accept_resume, .data = listener};
+            mal_reactor_timer_set_referenced(reactor, &listener->backoff, !listener->accept_op.unreferenced);
+            mal_reactor_rearm_timer(reactor, &listener->backoff, mal_reactor_loop_now_ns(reactor) + backoff_ns);
+            return;
         }
+        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == ECONNABORTED) break;
         MalTcpTerminal *terminal = malloc(sizeof(MalTcpTerminal));
         if (terminal != nullptr) terminal->error = errno;
         if (!mal_host_operation_complete(&listener->host->tasks, listener->operation,
@@ -1014,6 +1030,7 @@ int mal_tcp_listen_start(
     listener->host = host;
     listener->operation = *operation;
     listener->fd = fd;
+    listener->backoff.heap_index = -1;
     if (!mal_host_operation_bind(&host->tasks, *operation, listener) || !tcp_listener_arm(listener)
         || !mal_host_operation_activate(&host->tasks, *operation)) {
         (void) mal_reactor_cancel_op(&host->reactor, &listener->accept_op);
@@ -1052,6 +1069,7 @@ bool mal_tcp_listen_set_referenced(MalHost *host, MalHostHandle operation, bool 
     MalTcpListener *listener = tcp_listener_find(host, operation);
     if (listener == nullptr) return false;
     mal_reactor_op_set_referenced(&listener->accept_op, referenced);
+    mal_reactor_timer_set_referenced(&host->reactor, &listener->backoff, referenced);
     return true;
 }
 

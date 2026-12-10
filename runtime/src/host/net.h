@@ -60,6 +60,13 @@ int mal_net_listen_address(
 /* Accepts one nonblocking connection without the HTTP server's TCP_NODELAY default. */
 int mal_net_accept_connection(int listen_fd);
 
+/* How long a listener whose accept() just failed with `error` waits before it is polled
+ * again; 0 means at once. Running out of descriptors or kernel memory leaves the connection
+ * queued on Linux, so the listener stays readable and an immediate re-poll spins. The delay
+ * doubles from 5 ms to 1 s over consecutive failures, as Go's net/http does; `previous_ns`
+ * is the last delay returned, or 0 after a successful accept. */
+i64 mal_net_accept_backoff_ns(int error, i64 previous_ns);
+
 /*
  * Create a non-blocking IPv4/IPv6 socket and begin connecting to host:port. Returns the
  * fd immediately; the connection may still be in progress (wait for the fd to

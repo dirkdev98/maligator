@@ -138,6 +138,14 @@ int mal_net_accept_connection(int listen_fd) {
     return client;
 }
 
+i64 mal_net_accept_backoff_ns(int error, i64 previous_ns) {
+    if (error != EMFILE && error != ENFILE && error != ENOBUFS && error != ENOMEM) return 0;
+    const i64 first_ns = (i64) 5 * 1000000;
+    const i64 limit_ns = (i64) 1000 * 1000000;
+    if (previous_ns <= 0) return first_ns;
+    return previous_ns >= limit_ns / 2 ? limit_ns : previous_ns * 2;
+}
+
 int mal_net_accept(int listen_fd) {
     int client = accept(listen_fd, nullptr, nullptr);
     if (client < 0) {
