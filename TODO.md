@@ -1177,11 +1177,6 @@ completions.
       transport needs borrowed writes that a redirect or cancel drops before the
       body is freed.
 
-- [ ] node:http stats: count the socket contexts `http_socket_state_for` creates for
-      clientError and inactivity events. `tracks indexed active response lifecycle`
-      in `tests/native/node-http-request.test.ts` fails with 37 releases for 36
-      creations.
-
 - [ ] node:http: return `false` from `res.write()` once `writableLength` reaches
       `writableHighWaterMark`, as Node does. The 256 KiB response budget makes the
       first three 64 KiB writes return `true` where Node returns `false` for all
