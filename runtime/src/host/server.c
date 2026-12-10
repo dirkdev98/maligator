@@ -85,6 +85,8 @@ struct MalHttpServer {
     MalHttpServerTlsCallback tls_callback;
     void *tls_data;
     MalHttpServerTlsHelloCallback tls_hello;
+    MalHttpServerClientErrorCallback client_error;
+    void *client_error_data;
     /* The Date field of the current second, formatted once as Node caches it. */
     i64 date_second;
     char date[32];
@@ -153,6 +155,14 @@ typedef struct MalHttpConn {
     i64 response_remaining;
 
     bool keep_alive;
+    /* The application holds a request the transport gave up on. Nothing is read or
+     * answered for it until mal_http_conn_answer_client_error, a raw write, an end or
+     * a close; the request deadline still bounds the wait. */
+    bool client_error_held;
+    int client_error_status;
+    const char *client_error_phrase;
+    /* Close once every queued write has reached the socket. */
+    bool end_after_flush;
     /* Set by mal_http_conn_set_node_head for the next response head only. */
     bool node_head_set;
     MalHttpNodeHead node_head;
@@ -239,6 +249,8 @@ static void conn_process_stream(MalHttpConn *c);
 static void conn_stream_reset_request(MalHttpConn *c);
 static void conn_close(MalHttpConn *c);
 static void conn_fail_request(MalHttpConn *c, int status, const char *reason);
+static void conn_give_up(
+    MalHttpConn *c, int status, const char *reason, const MalHttpClientError *error);
 static void conn_wire_write_free(MalHttpWireWrite *write);
 
 static i64 server_timeout_ns(u32 configured, u32 fallback) {
@@ -315,8 +327,11 @@ static void conn_timeout_cb(void *data) {
         || (phase == MAL_HTTP_TIMEOUT_REQUEST && !c->request_message_complete);
     // A TLS handshake that never finished has no channel to answer on.
     bool answerable = (c->tls == nullptr && c->tls_acceptor == nullptr) || c->tls_secure;
-    if (arriving && answerable) conn_fail_request(c, 408, "Request Timeout");
-    else conn_close(c);
+    if (arriving && answerable) {
+        conn_give_up(c, 408, "Request Timeout", &(MalHttpClientError) {.code = "ERR_HTTP_REQUEST_TIMEOUT"});
+    } else {
+        conn_close(c);
+    }
 }
 
 static void conn_arm_timeout(
@@ -816,6 +831,42 @@ void mal_http_conn_abort(MalHttpConn *c) {
     if (c != nullptr) conn_close(c);
 }
 
+void mal_http_server_set_client_error(
+    MalHttpServer *server, MalHttpServerClientErrorCallback callback, void *data) {
+    server->client_error = callback;
+    server->client_error_data = data;
+}
+
+bool mal_http_conn_answer_client_error(MalHttpConn *c) {
+    if (c == nullptr || !c->client_error_held) return false;
+    c->client_error_held = false;
+    mal_http_conn_respond_framed(c, c->client_error_status, c->client_error_phrase, "", 0, "", 0, -1);
+    return true;
+}
+
+bool mal_http_conn_write_raw(MalHttpConn *c, const byte *bytes, usize length) {
+    if (c == nullptr || c->end_after_flush || length > SIZE_MAX - sizeof(MalHttpWireWrite)) return false;
+    if (length == 0) return true;
+    MalHttpWireWrite *write = calloc(1, sizeof(*write) + length);
+    if (write == nullptr) return false;
+    write->bytes = (byte *) (write + 1);
+    write->bytes_inline = true;
+    write->length = length;
+    memcpy(write->bytes, bytes, length);
+    if (!conn_queue_write(c, write)) {
+        conn_wire_write_free(write);
+        return false;
+    }
+    return true;
+}
+
+void mal_http_conn_end(MalHttpConn *c) {
+    if (c == nullptr || c->end_after_flush) return;
+    c->end_after_flush = true;
+    c->keep_alive = false;
+    if (c->write_head == nullptr) conn_close(c);
+}
+
 void mal_http_conn_on_peer_end(MalHttpConn *conn, void (*notify)(void *), void *data) {
     conn->peer_end = notify;
     conn->peer_end_data = data;
@@ -891,50 +942,100 @@ static void conn_consume_read(MalHttpConn *c, usize consumed) {
  * answer `status` and close after it flushes. Once any response byte has been queued or
  * sent, a second status line would desynchronize the peer, so the only safe move left
  * is to close. */
-static void conn_fail_request(MalHttpConn *c, int status, const char *reason) {
-    if (!c->response_started && !c->response_ended && !c->response_finished) {
-        MalHttpRequestEndCallback request_end_callback = c->request_end_callback;
-        void *request_data = c->request_data;
-        MalHttpResponseCompleteCallback response_callback = c->response_callback;
-        void *response_data = c->response_data;
-        bool request_stream_open = c->request_stream_open;
-        c->request_read_credit = 0;
-        c->request_stream_open = false;
-        c->request_message_complete = true;
-        c->request_has_body = false;
-        c->request_autoread = false;
-        c->request_discard = false;
-        c->request_released = true;
-        c->request_data_callback = nullptr;
-        c->request_end_callback = nullptr;
-        c->request_data = nullptr;
-        c->response_callback = nullptr;
-        c->response_data = nullptr;
-        c->in_handler = true;
-        if (request_stream_open && request_end_callback != nullptr) {
-            request_end_callback(request_data, false);
-        }
-        if (response_callback != nullptr) response_callback(response_data, false);
-        c->in_handler = false;
-        if (c->close_pending) {
-            conn_close(c);
-            return;
-        }
-        // The request deadline bounds the flush, as the peer may never read the
-        // answer. Like Node's, it is a bare status line that the connection's end
-        // delimits.
-        conn_arm_request_timeout(c);
-        c->keep_alive = false;
-        mal_http_conn_respond_framed(c, status, reason, "", 0, "", 0, -1);
-    } else {
-        conn_close(c);
+static bool conn_answerable(const MalHttpConn *c) {
+    return !c->response_started && !c->response_ended && !c->response_finished;
+}
+
+/* Ends the request side as failed and drops the application's callbacks for it.
+ * False when a callback closed the connection meanwhile. */
+static bool conn_abandon_request(MalHttpConn *c) {
+    MalHttpRequestEndCallback request_end_callback = c->request_end_callback;
+    void *request_data = c->request_data;
+    MalHttpResponseCompleteCallback response_callback = c->response_callback;
+    void *response_data = c->response_data;
+    bool request_stream_open = c->request_stream_open;
+    c->request_read_credit = 0;
+    c->request_stream_open = false;
+    c->request_message_complete = true;
+    c->request_has_body = false;
+    c->request_autoread = false;
+    c->request_discard = false;
+    c->request_released = true;
+    c->request_data_callback = nullptr;
+    c->request_end_callback = nullptr;
+    c->request_data = nullptr;
+    c->response_callback = nullptr;
+    c->response_data = nullptr;
+    c->in_handler = true;
+    if (request_stream_open && request_end_callback != nullptr) {
+        request_end_callback(request_data, false);
     }
+    if (response_callback != nullptr) response_callback(response_data, false);
+    c->in_handler = false;
+    if (c->close_pending) {
+        conn_close(c);
+        return false;
+    }
+    return true;
+}
+
+static void conn_fail_request(MalHttpConn *c, int status, const char *reason) {
+    if (!conn_answerable(c)) {
+        conn_close(c);
+        return;
+    }
+    if (!conn_abandon_request(c)) return;
+    // The request deadline bounds the flush, as the peer may never read the
+    // answer. Like Node's, it is a bare status line that the connection's end
+    // delimits.
+    conn_arm_request_timeout(c);
+    c->keep_alive = false;
+    mal_http_conn_respond_framed(c, status, reason, "", 0, "", 0, -1);
+}
+
+/* Like conn_fail_request, but a server with a client-error callback hands the
+ * connection to the application instead of answering. */
+static void conn_give_up(
+    MalHttpConn *c, int status, const char *reason, const MalHttpClientError *error) {
+    MalHttpServer *server = c->server;
+    if (server->client_error == nullptr || !conn_answerable(c)) {
+        conn_fail_request(c, status, reason);
+        return;
+    }
+    if (!conn_abandon_request(c)) return;
+    conn_arm_request_timeout(c);
+    c->keep_alive = false;
+    c->client_error_held = true;
+    c->client_error_status = status;
+    c->client_error_phrase = reason;
+    c->in_handler = true;
+    server->client_error(server->client_error_data, c, error);
+    c->in_handler = false;
+    if (c->close_pending) conn_close(c);
 }
 
 static void conn_stream_error(MalHttpConn *c) {
     if (c->codec.chunk_extensions_overflow) conn_fail_request(c, 413, "Payload Too Large");
     else if (c->codec.header_overflow) conn_fail_request(c, 431, "Request Header Fields Too Large");
     else conn_fail_request(c, 400, "Bad Request");
+}
+
+/* The parser rejected the staged input, which starts where its last execute did. */
+static void conn_parse_error(MalHttpConn *c) {
+    MalHttpCodecError parse = mal_http_codec_error(&c->codec);
+    const byte *packet = (const byte *) c->rbuf;
+    // After a body event the error belongs to input released since.
+    bool within = parse.position >= packet && parse.position <= packet + c->rlen;
+    MalHttpClientError error = {
+        .code = parse.code,
+        .reason = parse.reason,
+        .packet = packet,
+        .packet_length = c->rlen,
+        .bytes_parsed = within ? (usize) (parse.position - packet) : 0,
+    };
+    if (c->codec.chunk_extensions_overflow) conn_give_up(c, 413, "Payload Too Large", &error);
+    else if (c->codec.header_overflow) conn_give_up(c, 431, "Request Header Fields Too Large", &error);
+    else conn_give_up(c, 400, "Bad Request", &error);
 }
 
 static void conn_stream_reset_request(MalHttpConn *c) {
@@ -1070,7 +1171,7 @@ static bool conn_defer_read(MalHttpConn *c) {
 }
 
 static void conn_process_stream(MalHttpConn *c) {
-    if (!c->codec_initialized) return;
+    if (!c->codec_initialized || c->client_error_held) return;
     usize turn = 0;
     for (;;) {
         // A decoded event costs no reads, so it is delivered past the turn budget
@@ -1113,7 +1214,7 @@ static void conn_process_stream(MalHttpConn *c) {
         conn_consume_read(c, consumed);
         turn += consumed;
         if (result == MAL_HTTP_CODEC_ERROR) {
-            conn_stream_error(c);
+            conn_parse_error(c);
             return;
         }
         if (result == MAL_HTTP_CODEC_EVENT) continue;
@@ -1514,6 +1615,10 @@ static void conn_write_cb(void *data) {
             }
             return;
         }
+        conn_close(c);
+        return;
+    }
+    if (c->write_head == nullptr && c->end_after_flush) {
         conn_close(c);
         return;
     }

@@ -195,6 +195,37 @@ void mal_http_conn_on_response_write(
     MalHttpConn *conn, MalHttpResponseWriteCallback callback, void *data);
 void mal_http_conn_abort(MalHttpConn *conn);
 
+/* Why the transport gave up on a request, in the terms of Node's clientError. A
+ * parse error carries llhttp's code and reason, the staged input it rejected and
+ * how far into it the parser got; an expired deadline only its code. The code is
+ * static storage. */
+typedef struct MalHttpClientError {
+    const char *code;
+    const char *reason;
+    const byte *packet;
+    usize packet_length;
+    usize bytes_parsed;
+} MalHttpClientError;
+typedef void (*MalHttpServerClientErrorCallback)(
+    void *data, MalHttpConn *conn, const MalHttpClientError *error);
+
+/* With a callback, a request the transport gives up on while no response has
+ * started goes to the application instead of the built-in 400, 408, 413 or 431
+ * answer. The connection then reads nothing and writes nothing of its own until
+ * the application answers through mal_http_conn_answer_client_error, writes raw
+ * bytes, ends or aborts it; the request deadline closes it otherwise. The reason
+ * and packet live only for the call, which runs on the reactor path and must not
+ * enter JavaScript. */
+void mal_http_server_set_client_error(
+    MalHttpServer *server, MalHttpServerClientErrorCallback callback, void *data);
+/* Sends the built-in answer for a held request and closes after it. */
+bool mal_http_conn_answer_client_error(MalHttpConn *conn);
+/* Queues bytes for the socket after everything queued before them; the transport
+ * frames nothing. False after mal_http_conn_end or when the queue refuses them. */
+bool mal_http_conn_write_raw(MalHttpConn *conn, const byte *bytes, usize length);
+/* Closes the connection once its queued writes reach the socket. */
+void mal_http_conn_end(MalHttpConn *conn);
+
 /* Notify an outstanding response when its peer sends FIN after request dispatch. */
 void mal_http_conn_on_peer_end(MalHttpConn *conn, void (*notify)(void *), void *data);
 

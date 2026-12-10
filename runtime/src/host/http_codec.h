@@ -102,6 +102,16 @@ MalHttpCodecResult mal_http_codec_execute(
     MalHttpCodec *codec, const byte *bytes, usize length, usize *consumed);
 MalHttpCodecResult mal_http_codec_finish(MalHttpCodec *codec);
 
+/* A failed parse as Node's parser binding reports it: the llhttp error name, or
+ * the code of the limit that stopped the parse, llhttp's reason, and where in the
+ * last input it stopped. The position can point into input since released. */
+typedef struct MalHttpCodecError {
+    const char *code;
+    const char *reason;
+    const byte *position;
+} MalHttpCodecError;
+MalHttpCodecError mal_http_codec_error(const MalHttpCodec *codec);
+
 MalHttpCodecEventKind mal_http_codec_event(const MalHttpCodec *codec);
 MalHttpCodecHead *mal_http_codec_take_head(MalHttpCodec *codec);
 byte *mal_http_codec_take_body(MalHttpCodec *codec, usize *length);

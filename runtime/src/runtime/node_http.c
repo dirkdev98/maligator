@@ -163,6 +163,9 @@ typedef struct MalNodeHttpServerState {
     struct MalNodeHttpSocketState *hello_tail;
     struct MalNodeHttpSocketState *timeout_head;
     struct MalNodeHttpSocketState *timeout_tail;
+    /* Connections the transport gave up on, in order, awaiting their 'clientError' turn. */
+    struct MalNodeHttpSocketState *client_error_head;
+    struct MalNodeHttpSocketState *client_error_tail;
     struct MalNodeHttpServerState *next;
 } MalNodeHttpServerState;
 
@@ -196,6 +199,15 @@ typedef struct MalNodeHttpSocketState {
     MalNodeHttpServerState *timeout_server;
     struct MalNodeHttpSocketState *timeout_next;
     u64 timeout_generation;
+    MalNodeHttpServerState *client_error_server;
+    struct MalNodeHttpSocketState *client_error_next;
+    /* The transport's error, copied out of its callback: a static code, and the
+     * reason and the input it rejected, owned and null for an expired deadline. */
+    const char *client_error_code;
+    char *client_error_reason;
+    byte *client_error_packet;
+    usize client_error_packet_length;
+    usize client_error_bytes_parsed;
     struct MalNodeHttpSocketState *previous;
     struct MalNodeHttpSocketState *next;
 } MalNodeHttpSocketState;
@@ -492,11 +504,13 @@ static void http_response_complete(void *data, bool success);
 static void http_queue_request_body(void *data, byte *owned_bytes, usize length);
 static void http_queue_request_end(void *data, bool success);
 static MalValue http_client_error(MalVm *vm, const char *message);
+static bool http_response_chunk_owned(MalVm *vm, MalValue chunk, byte **out, usize *out_length);
 static void http_define(MalVm *vm, MalValue receiver, const char *name, MalValue value);
 static bool http_emit(MalVm *vm, MalValue receiver, const char *event);
 static bool http_emit_error(MalVm *vm, MalValue receiver, MalValue error);
 static MalNodeHttpSocketState *http_socket_for_receiver(MalValue receiver);
 static void http_server_inactivity_event(void *data, MalHttpConn *conn, u64 generation);
+static void http_server_client_error_event(void *data, MalHttpConn *conn, const MalHttpClientError *error);
 static void http_client_cancel(
     MalVm *vm, MalNodeHttpClientState *state, MalValue error);
 
@@ -1333,6 +1347,55 @@ static MalValue http_socket_set_timeout(
     return vm->completion.kind == MAL_COMPLETION_THROW ? mal_value_new_undefined() : receiver;
 }
 
+static void http_server_socket_queue_callback(MalVm *vm, const MalValue *args, i32 argc) {
+    if (argc > 0 && mal_value_is_callable(args[argc - 1])) mal_vm_enqueue_next_tick(vm, args[argc - 1]);
+}
+
+/* Queues bytes on the raw connection, as a net.Socket would write them. */
+static bool http_server_socket_write_bytes(MalVm *vm, MalNodeHttpSocketState *state, const MalValue *args, i32 argc) {
+    MalValue chunk = args[0];
+    MalRootSpan root;
+    mal_gc_root(&root, &chunk, 1);
+    if (mal_value_is_string(chunk) && argc > 1 && mal_value_is_string(args[1]))
+        chunk = mal_node_buffer_from_value(vm, chunk, args[1]);
+    byte *bytes = nullptr;
+    usize length = 0;
+    bool ok = vm->completion.kind != MAL_COMPLETION_THROW && http_response_chunk_owned(vm, chunk, &bytes, &length);
+    mal_gc_unroot(&root);
+    if (!ok) return false;
+    ok = mal_http_conn_write_raw(state->conn, bytes, length);
+    free(bytes);
+    return ok;
+}
+
+static MalValue http_server_socket_write(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
+    MalValue new_target, MalValue callee) {
+    (void) new_target; (void) callee;
+    MalNodeHttpSocketState *state = http_socket_for_receiver(receiver);
+    if (state == nullptr || state->conn == nullptr || argc < 1) return mal_value_new_boolean(false);
+    if (!http_server_socket_write_bytes(vm, state, args, argc)) return mal_value_new_boolean(false);
+    http_server_socket_queue_callback(vm, args, argc);
+    return mal_value_new_boolean(true);
+}
+
+/* Like net.Socket.end: the connection closes once what was written reaches the peer. */
+static MalValue http_server_socket_end(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
+    MalValue new_target, MalValue callee) {
+    (void) new_target; (void) callee;
+    MalNodeHttpSocketState *state = http_socket_for_receiver(receiver);
+    if (state == nullptr || state->conn == nullptr) return receiver;
+    if (argc > 0 && !mal_value_is_callable(args[0]) && !mal_value_is_nil(args[0])
+        && !http_server_socket_write_bytes(vm, state, args, argc)
+        && vm->completion.kind == MAL_COMPLETION_THROW)
+        return mal_value_new_undefined();
+    http_define(vm, receiver, "writable", mal_value_new_boolean(false));
+    http_server_socket_queue_callback(vm, args, argc);
+    mal_http_conn_end(state->conn);
+    return receiver;
+}
+
 static void http_socket_unqueue_timeout(MalNodeHttpSocketState *state) {
     MalNodeHttpServerState *server = state->timeout_server;
     if (server == nullptr) return;
@@ -1348,6 +1411,23 @@ static void http_socket_unqueue_timeout(MalNodeHttpSocketState *state) {
     }
     state->timeout_server = nullptr;
     state->timeout_next = nullptr;
+}
+
+static void http_socket_unqueue_client_error(MalNodeHttpSocketState *state) {
+    MalNodeHttpServerState *server = state->client_error_server;
+    if (server == nullptr) return;
+    MalNodeHttpSocketState *previous = nullptr;
+    for (MalNodeHttpSocketState *at = server->client_error_head; at != nullptr; at = at->client_error_next) {
+        if (at == state) {
+            if (previous == nullptr) server->client_error_head = at->client_error_next;
+            else previous->client_error_next = at->client_error_next;
+            if (server->client_error_tail == at) server->client_error_tail = previous;
+            break;
+        }
+        previous = at;
+    }
+    state->client_error_server = nullptr;
+    state->client_error_next = nullptr;
 }
 
 static void http_socket_unqueue_secure(MalNodeHttpSocketState *state) {
@@ -1390,6 +1470,9 @@ static void http_socket_release(void *data) {
     http_socket_unqueue_secure(state);
     http_socket_unqueue_hello(state);
     http_socket_unqueue_timeout(state);
+    http_socket_unqueue_client_error(state);
+    free(state->client_error_reason);
+    free(state->client_error_packet);
     free(state->hello_name);
     if (state->previous == nullptr) http_sockets = state->next;
     else state->previous->next = state->next;
@@ -6905,6 +6988,7 @@ static bool http_client_drain(MalVm *vm) {
 }
 
 static bool http_server_drain_timeout(MalVm *vm, MalNodeHttpServerState *state);
+static bool http_server_drain_client_error(MalVm *vm, MalNodeHttpServerState *server);
 static void http_server_free_tls_errors(MalNodeHttpServerState *server);
 
 static bool http_server_drain_tasks(MalVm *vm) {
@@ -6925,6 +7009,7 @@ static bool http_server_drain_tasks(MalVm *vm) {
         }
         if (state->tls_operations != nullptr && state->tls_operations->drain(vm, state)) return true;
         if (http_server_drain_timeout(vm, state)) return true;
+        if (http_server_drain_client_error(vm, state)) return true;
         if (state->close_ready) {
             MAL_PERF_COUNT(http_close_scans);
             if (mal_host(vm)->pending_http_completions > 0) {
@@ -7393,6 +7478,118 @@ static bool http_server_drain_timeout(MalVm *vm, MalNodeHttpServerState *server)
     return true;
 }
 
+static void http_server_client_error_event(void *data, MalHttpConn *conn, const MalHttpClientError *error) {
+    MalNodeHttpServerState *server = data;
+    MalNodeHttpSocketState *state = http_socket_state_for(server, conn);
+    if (state == nullptr || state->client_error_server != nullptr) {
+        mal_http_conn_abort(conn);
+        return;
+    }
+    char *reason = nullptr;
+    byte *packet = nullptr;
+    if (error->reason != nullptr) {
+        reason = strdup(error->reason);
+        packet = malloc(error->packet_length == 0 ? 1 : error->packet_length);
+        if (reason == nullptr || packet == nullptr) {
+            free(reason);
+            free(packet);
+            mal_http_conn_abort(conn);
+            return;
+        }
+        if (error->packet_length > 0) memcpy(packet, error->packet, error->packet_length);
+    }
+    free(state->client_error_reason);
+    free(state->client_error_packet);
+    state->client_error_code = error->code;
+    state->client_error_reason = reason;
+    state->client_error_packet = packet;
+    state->client_error_packet_length = reason != nullptr ? error->packet_length : 0;
+    state->client_error_bytes_parsed = error->bytes_parsed;
+    state->client_error_server = server;
+    if (server->client_error_tail == nullptr) server->client_error_head = state;
+    else server->client_error_tail->client_error_next = state;
+    server->client_error_tail = state;
+}
+
+/* A parse error as Node's parser binding builds it, with the reason in the message
+ * and the input it rejected, or Node's ERR_HTTP_REQUEST_TIMEOUT. */
+static MalValue http_server_client_error_value(MalVm *vm, MalNodeHttpSocketState *socket) {
+    if (socket->client_error_reason == nullptr)
+        return http_client_coded_error(vm, "Request timeout", socket->client_error_code);
+    usize reason_length = strlen(socket->client_error_reason);
+    char *message = malloc(sizeof("Parse Error: ") + reason_length);
+    if (message == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        return mal_value_new_undefined();
+    }
+    memcpy(message, "Parse Error: ", sizeof("Parse Error: ") - 1);
+    memcpy(message + sizeof("Parse Error: ") - 1, socket->client_error_reason, reason_length + 1);
+    MalValue roots[] = {http_client_error(vm, message), mal_value_new_undefined()};
+    free(message);
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    http_define(vm, roots[0], "bytesParsed", mal_value_from_f64((f64) socket->client_error_bytes_parsed));
+    roots[1] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) socket->client_error_code));
+    http_define(vm, roots[0], "code", roots[1]);
+    roots[1] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) socket->client_error_reason));
+    http_define(vm, roots[0], "reason", roots[1]);
+    byte *packet = socket->client_error_packet;
+    socket->client_error_packet = nullptr;
+    roots[1] = mal_node_buffer_from_owned_bytes(vm, packet, socket->client_error_packet_length);
+    if (vm->completion.kind != MAL_COMPLETION_THROW) http_define(vm, roots[0], "rawPacket", roots[1]);
+    mal_gc_unroot(&root);
+    return vm->completion.kind == MAL_COMPLETION_THROW ? mal_value_new_undefined() : roots[0];
+}
+
+/* Node's socketOnError: a 'clientError' listener owns the socket, which the
+ * transport holds unanswered; without one, the transport answers itself. */
+static bool http_server_drain_client_error(MalVm *vm, MalNodeHttpServerState *server) {
+    MalNodeHttpSocketState *socket = server->client_error_head;
+    if (socket == nullptr) return false;
+    // A parsed request's earlier dispatch must run before its socket's error.
+    for (MalNodeHttpRequestState *at = http_requests; at != nullptr; at = at->next) {
+        if (at->conn == socket->conn && !at->response_transport_complete
+            && at->ready_kind == HTTP_REQUEST_READY_DISPATCH)
+            return false;
+    }
+    http_socket_unqueue_client_error(socket);
+    MalHttpConn *conn = socket->conn;
+#if MAL_REALMS
+    MalRealm *saved_realm = vm->current_realm;
+    mal_realm_switch(vm, server->realm);
+#endif
+    MalValue roots[] = {server->receiver, mal_value_new_undefined(), mal_value_new_undefined(),
+        mal_value_new_undefined(), mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) "clientError"))};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    MalAsyncContextScope scope;
+    mal_async_context_scope_enter(vm, &scope, server->async_context);
+    roots[1] = http_server_client_error_value(vm, socket);
+    if (vm->completion.kind != MAL_COMPLETION_THROW)
+        roots[2] = http_server_socket_facade(vm, conn, server->receiver);
+    bool handled = false;
+    if (vm->completion.kind != MAL_COMPLETION_THROW && mal_vm_get_static(vm, roots[0], (const byte *) "emit", &roots[3])) {
+        // The facade is built for every request, so only a socket handed to a
+        // listener gets the raw write side.
+        mal_intrinsic_define_method_n(vm, mal_value_to_object(roots[2]), (const byte *) "write", 3, http_server_socket_write);
+        mal_intrinsic_define_method_n(vm, mal_value_to_object(roots[2]), (const byte *) "end", 3, http_server_socket_end);
+        MalValue arguments[] = {roots[4], roots[1], roots[2]};
+        MalCompletion result = mal_vm_call_value(vm, roots[3], roots[0], arguments, 3);
+        handled = result.kind == MAL_COMPLETION_THROW || mal_value_is_truthy(result.value);
+    }
+    if (!handled) {
+        // The emit may have run code that closed the connection.
+        MalNodeHttpSocketState *held = mal_value_is_object(roots[2]) ? http_socket_for_receiver(roots[2]) : socket;
+        if (held != nullptr && held->conn != nullptr) mal_http_conn_answer_client_error(held->conn);
+    }
+    mal_async_context_scope_exit(vm, &scope);
+    mal_gc_unroot(&root);
+#if MAL_REALMS
+    mal_realm_switch(vm, saved_realm);
+#endif
+    return true;
+}
+
 static void http_server_tls_event(void *data, MalHttpConn *conn, int error) {
     MalNodeHttpServerState *server = data;
     if (error != 0) {
@@ -7715,6 +7912,7 @@ static void http_server_bind(MalVm *vm, const MalNodeNetListen *listen, const Ma
         goto discard;
     }
     mal_http_server_set_inactivity_timeout(state->native, milliseconds, http_server_inactivity_event, state);
+    mal_http_server_set_client_error(state->native, http_server_client_error_event, state);
     MalNetEndpoint endpoint;
     if (mal_http_server_local_endpoint(state->native, &endpoint)) {
         state->port = endpoint.port;

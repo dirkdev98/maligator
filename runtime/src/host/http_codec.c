@@ -301,7 +301,7 @@ static int codec_chunk_extension(llhttp_t *parser, const char *at, size_t length
     codec->chunk_extensions_length += length;
     if (codec->chunk_extensions_length > MAL_HTTP_CODEC_CHUNK_EXTENSIONS_MAX) {
         codec->chunk_extensions_overflow = true;
-        return codec_fail(parser, "HTTP chunk extensions exceed their limit");
+        return codec_fail(parser, "Chunk extensions overflow");
     }
     return 0;
 }
@@ -448,6 +448,18 @@ MalHttpCodecResult mal_http_codec_finish(MalHttpCodec *codec) {
     if (codec->event_body_length > 0) codec->event = MAL_HTTP_CODEC_EVENT_BODY;
     return codec->event == MAL_HTTP_CODEC_EVENT_NONE
         ? MAL_HTTP_CODEC_OK : MAL_HTTP_CODEC_EVENT;
+}
+
+MalHttpCodecError mal_http_codec_error(const MalHttpCodec *codec) {
+    llhttp_errno_t error = llhttp_get_errno(&codec->parser);
+    const char *reason = llhttp_get_error_reason(&codec->parser);
+    return (MalHttpCodecError) {
+        .code = codec->header_overflow ? "HPE_HEADER_OVERFLOW"
+            : codec->chunk_extensions_overflow ? "HPE_CHUNK_EXTENSIONS_OVERFLOW"
+            : llhttp_errno_name(error),
+        .reason = reason == nullptr ? "" : reason,
+        .position = (const byte *) llhttp_get_error_pos(&codec->parser),
+    };
 }
 
 MalHttpCodecEventKind mal_http_codec_event(const MalHttpCodec *codec) {
