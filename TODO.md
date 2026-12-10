@@ -1076,15 +1076,27 @@ completions.
       fd-reuse safety and avoid idle spin; accept only lower end-to-end CPU or request
       latency with stable throughput and bounded registrations.
 
-- [ ] Move node:fs/promises FileHandle IO off the main thread, then add its stream
-      methods. Each FileHandle operation runs the sync call in a reaction job, so a
-      slow disk blocks the event loop. `readableWebStream`, `createReadStream`,
-      `createWriteStream` and `readLines` are missing. Node's `readableWebStream` is
-      a byte stream of 16 KiB auto-allocated chunks that holds a reference on the
-      handle, and `close()` waits for those references. Model that first, or a close
-      frees a descriptor that a worker still reads. On a cached 512 MiB file, Node's
-      `readableWebStream` reads about 1.2 GiB/s, and Bun's `Bun.file().stream()` about
-      6.5 GiB/s.
+- [ ] Close the FileHandle.read gap: a 64 KiB read loop on a cached 512 MiB file runs
+      4.6 GiB/s against Node's 5.1 and Bun's 5.8. Each read is one worker round trip
+      plus a copy, because workers cannot write into VM buffers that may detach.
+
+- [ ] Give fs read offset and length validation Node's `ERR_OUT_OF_RANGE` code and
+      message. FileHandle.read and fs.read throw "read offset is out of range" without
+      a code.
+
+- [ ] Let fs writes queue past the blocking pool's 1024 retained jobs and 512 MiB of
+      copied bytes. They reserve before copying and still fail with EAGAIN there,
+      where Node holds the caller's buffers.
+
+- [ ] Return Node's base readline `Interface` from `FileHandle.readLines()`. Ours
+      returns a node:readline `Interface`, which has `question()` and passes
+      `instanceof readline.Interface`.
+
+- [ ] Order web stream read results as Node does, `{ done, value }`; ours are
+      `{ value, done }`, which key order and logging show.
+
+- [ ] Print process warnings in Node's format, `(node:PID) Name: message` plus the
+      `--trace-warnings` hint.
 
 - [ ] node:sqlite: add `backup(sourceDb, path, options)`, stepping on the
       blocking-work pool, reporting progress through the macrotask drain and keeping
