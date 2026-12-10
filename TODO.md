@@ -845,6 +845,15 @@ distinct when measuring text work.
       Node keeps those flags in a bit field behind prototype getters, and the other
       runtime files that read the fields by name would have to follow such a move.
 
+- [ ] node:stream: keep resident memory flat while chunks pass through a stream. A
+      `Readable.from` of fresh 64 KiB Buffers read through a `data` listener peaks at
+      277 MB RSS for 256 MiB and 1.09 GB for 1 GiB; Transform, `pipe` and `pipeline`
+      grow the same way, while a synchronous loop over the same Buffers stays near
+      12 MB and Node at 130 to 180 MB. The page faults cost
+      `pipeline(source, createCipheriv('aes-256-gcm'))` about a third more cycles than
+      plain `update` calls (245M against 182M for 256 MiB), which leaves that pipeline
+      about 21% behind Node and 27% behind Bun.
+
 - [ ] Cut the promises per chunk in `pipeThrough(new TransformStream())`, about 12 now,
       with promise creation near 15% of self time. Each backpressure toggle allocates
       a fresh backpressure promise, and the writer's ready promise flips on every
@@ -1317,6 +1326,14 @@ The target is the complete ECMA-429 server surface except WebAssembly.
 - [ ] crypto streams: `readable` and `writable` on a Hash, Hmac, Cipheriv or
       Decipheriv before first use, `instanceof Writable` for Transform streams, and
       `pipe` on Sign and Verify.
+
+- [ ] crypto: AES-CTR on aarch64 measured about 9% behind Node's best run (8,157
+      against 8,918 MiB/s over 256 MiB on a loaded laptop), but ahead of its other
+      runs (7,464 and 6,876). Confirm the gap with interleaved pairs on an idle
+      machine first. `CounterMode` hands 16 blocks at a time to the `aes` crate, whose
+      ARMv8 backend works in batches of 8; a kernel that keeps the round keys in
+      registers across the whole input and interleaves the counter increments, as
+      OpenSSL's `aes_v8_ctr32_encrypt_blocks` does, is the next step.
 
 - [ ] crypto: X509Certificate: OpenSSL-exact checkIssued (key identifiers and
       keyUsage), checkHost options, RSA-PSS verify, toLegacyObject's public-key
