@@ -34,7 +34,7 @@ The application prints `workers` and then the terminal reason after shutdown. In
 
 ## Set queue limits
 
-Use [WorkerOptions](/api/workers#WorkerOptions) and [MessageChannelOptions](/api/workers#MessageChannelOptions) to bound pending messages and bytes. Defaults are 4096 messages, 64 MiB queued, and 16 MiB per message per endpoint. Native process-wide admission limits also apply: 65536 pending messages and 512 MiB across endpoints. A large local limit does not reserve host capacity.
+Use [WorkerOptions](/api/workers#WorkerOptions) and [MessageChannelOptions](/api/workers#MessageChannelOptions) to bound pending messages and bytes. Defaults are 4096 messages, 64 MiB queued, and 16 MiB per message per endpoint. Native process-wide admission limits also apply: 65536 pending messages and 512 MiB across endpoints. A large local limit does not reserve host capacity. Ports from `node:worker_threads`, the global `MessageChannel` and `BroadcastChannel` queue without a bound, as in Node; transfer a stream when a consumer needs backpressure.
 
 A rejected message can throw `DataCloneError` for unsupported values or transfer lists, and `QueueFullError` for saturation. Keep a retry policy at the application layer and retain ownership until admission succeeds. Do not repeatedly post a detached buffer.
 

@@ -80,8 +80,9 @@ async function largeTransfers() {
 }
 
 async function quotaPreservesOwnership() {
-	const first = new MessageChannel(queueOptions());
-	const second = new MessageChannel();
+	const roomy = { maxQueuedBytes: 256 * mib, maxMessageBytes: 256 * mib };
+	const first = new RawChannel(roomy);
+	const second = new RawChannel(roomy);
 	const buffers = [
 		new ArrayBuffer(200 * mib),
 		new ArrayBuffer(200 * mib),
@@ -103,17 +104,35 @@ async function quotaPreservesOwnership() {
 	check(new Uint8Array(buffers[2])[0] === 3, "rejected bytes changed");
 	error = undefined;
 	try {
-		new Worker(fileURLToPath(entry.href), {
-			workerData: { mode: "quota-startup", buffer: buffers[2] },
-			transferList: [buffers[2]],
+		new RawWorker(entry, {
+			data: { mode: "quota-startup", buffer: buffers[2] },
+			transfer: [buffers[2]],
+			maxMessageBytes: 256 * mib,
 		});
 	} catch (caught) {
 		error = caught;
 	}
 	check(
 		error instanceof RangeError && buffers[2].byteLength === 200 * mib,
-		"workerData bypassed the process budget or detached rejected ownership",
+		"raw workerData bypassed the process budget or detached rejected ownership",
 	);
+	const node = new MessageChannel(queueOptions());
+	node.port1.postMessage(buffers[2], [buffers[2]]);
+	check(buffers[2].byteLength === 0, "Node port took the process quota");
+	buffers[2] = receiveMessageOnPort(node.port2).message;
+	node.port1.close();
+	const startup = new ArrayBuffer(200 * mib);
+	new Uint8Array(startup)[0] = 99;
+	const accepted = new Worker(fileURLToPath(entry.href), {
+		workerData: { mode: "quota-startup", buffer: startup },
+		transferList: [startup],
+	});
+	const reply = new Promise((resolve, reject) => {
+		accepted.once("message", resolve);
+		accepted.once("error", reject);
+	});
+	const exit = new Promise((resolve) => accepted.once("exit", resolve));
+	check(startup.byteLength === 0, "Node workerData took the process quota");
 	check(
 		new Uint8Array(receiveMessageOnPort(first.port2).message)[0] === 1,
 		"first admitted transfer changed",
@@ -150,18 +169,6 @@ async function quotaPreservesOwnership() {
 		error instanceof RangeError && retained.byteLength === 2048,
 		"raw workerData bypassed its message quota",
 	);
-	const startup = new ArrayBuffer(200 * mib);
-	new Uint8Array(startup)[0] = 99;
-	const accepted = new Worker(fileURLToPath(entry.href), {
-		workerData: { mode: "quota-startup", buffer: startup },
-		transferList: [startup],
-	});
-	const reply = new Promise((resolve, reject) => {
-		accepted.once("message", resolve);
-		accepted.once("error", reject);
-	});
-	const exit = new Promise((resolve) => accepted.once("exit", resolve));
-	check(startup.byteLength === 0, "released constructor quota did not admit transfer");
 	const value = await reply;
 	check(
 		value.byte === 99 && value.length === 200 * mib && (await exit) === 0,

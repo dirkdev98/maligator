@@ -111,34 +111,21 @@ function failedSerializationPreservesTransfers(Channel) {
 	}
 }
 
-function nodeQueueFailurePreservesTransfers() {
+function nodeQueueOutgrowsTheProcessQuota() {
+	const rawProcessMessageQuota = 65536;
 	const { port1, port2 } = new NodeChannel();
-	for (let index = 0; index < 65536; index++) {
+	for (let index = 0; index <= rawProcessMessageQuota; index++) {
 		check(port1.postMessage(index) === undefined, "Node post leaked its native ticket");
 	}
 	const buffer = new ArrayBuffer(8);
-	let getterCalls = 0;
-	throwsName(
-		() =>
-			port1.postMessage(
-				{
-					get value() {
-						getterCalls++;
-						return buffer;
-					},
-				},
-				[buffer],
-			),
-		"RangeError",
-	);
-	check(buffer.byteLength === 8 && getterCalls === 0, "quota rejection consumed input");
-	for (let index = 0; index < 65536; index++) {
+	port1.postMessage(buffer, [buffer]);
+	check(buffer.byteLength === 0, "Node queue rejected a transfer");
+	for (let index = 0; index <= rawProcessMessageQuota; index++) {
 		check(receiveMessageOnPort(port2).message === index, "queue ordering changed");
 	}
-	check(port1.postMessage(buffer, [buffer]) === undefined, "Node accepted post return");
 	check(
-		buffer.byteLength === 0 && receiveMessageOnPort(port2).message.byteLength === 8,
-		"quota release did not permit transfer",
+		receiveMessageOnPort(port2).message.byteLength === 8,
+		"transfer lost behind the queue",
 	);
 	port1.close();
 }
@@ -195,7 +182,7 @@ transferPolicy(NodeChannel, RawChannel, NodePort, 0);
 transferPolicy(RawChannel, NodeChannel, RawPort, 8);
 failedSerializationPreservesTransfers(NodeChannel);
 failedSerializationPreservesTransfers(RawChannel);
-nodeQueueFailurePreservesTransfers();
+nodeQueueOutgrowsTheProcessQuota();
 
 const nodeTransfer = new NodeChannel();
 const rawTransfer = new RawChannel();

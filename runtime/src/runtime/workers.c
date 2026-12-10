@@ -54,6 +54,12 @@
 #define WORKERS_DEFAULT_MAX_MESSAGE_BYTES (16ull << 20)
 #define WORKERS_PROCESS_MAX_MESSAGES 65536u
 #define WORKERS_PROCESS_MAX_BYTES (512ull << 20)
+// Node, Deno, Bun and browsers queue postMessage without bound. Their posters get no
+// backpressure signal to act on, so a bound would only turn a consumer's pause into a
+// RangeError. Node-policy endpoints therefore take these limits and stay outside the
+// process quota; bounded cross-thread flow is a transferred stream's job.
+#define WORKERS_NODE_MAX_MESSAGES UINT32_MAX
+#define WORKERS_NODE_MAX_BYTES UINT64_MAX
 #define WORKERS_STACK_BYTES (16u << 20)
 
 enum {
@@ -88,6 +94,8 @@ typedef struct Message {
     const struct Endpoint *sender;
     // A transferred stream's protocol message, or 0 for a user message.
     u8 stream_kind;
+    // Holds a process quota slot and `bytes` until message_free.
+    bool charged;
 } Message;
 
 typedef struct Endpoint {
@@ -160,10 +168,10 @@ static void channel_retain(Channel *channel) {
     atomic_fetch_add_explicit(&channel->refcount, 1, memory_order_relaxed);
 }
 
-// Process-wide bound on user messages and workerData across every channel and isolate, on top of each
-// endpoint's own limits. A post reserves its slot before serialization runs getters
-// and admits its bytes before commit; the Message then holds both until message_free,
-// including while the receiver deserializes and dispatches it. Lock-free so producer,
+// Process-wide bound on transactional messages and workerData across every channel and
+// isolate, on top of each endpoint's own limits. A post reserves its slot before
+// serialization runs getters and admits its bytes before commit; the Message then holds
+// both until message_free, including while the receiver deserializes and dispatches it. Lock-free so producer,
 // receiver and teardown threads release without a lock order; never holds JS values.
 // Worker lifecycle events and error snapshots use the owner mailbox, not this quota.
 static _Atomic(u32) g_process_messages;
@@ -198,7 +206,6 @@ static void process_release_bytes(u64 bytes) {
     if (previous < bytes) abort();
 }
 
-// Every Message is admitted, so freeing it returns its process slot and bytes once.
 static void shared_payload_release(SharedPayload *payload) {
     if (atomic_fetch_sub_explicit(&payload->refcount, 1, memory_order_acq_rel) != 1) return;
     mal_serialized_value_release(payload->value);
@@ -207,9 +214,11 @@ static void shared_payload_release(SharedPayload *payload) {
 
 static void message_free(Message *message) {
     u64 bytes = message->bytes;
+    bool charged = message->charged;
     if (message->shared != nullptr) shared_payload_release(message->shared);
     else mal_serialized_value_release(message->value);
     free(message);
+    if (!charged) return;
     process_release_bytes(bytes);
     process_release_message();
 }
@@ -325,15 +334,20 @@ typedef enum AdmitResult {
     ADMIT_OK, ADMIT_CLOSED, ADMIT_FULL, ADMIT_TOO_LARGE, ADMIT_PROCESS_FULL, ADMIT_PROCESS_BYTES,
 } AdmitResult;
 
-// Reserve one endpoint and one process queue slot before serialization runs getters.
-// count + reserved_count <= max_count, so the sum cannot wrap.
+static bool endpoint_charged(const Endpoint *receiver) {
+    return receiver->posting_policy == POST_TRANSACTIONAL;
+}
+
+// Reserve one endpoint slot, and for a transactional receiver one process queue slot,
+// before serialization runs getters. count + reserved_count <= max_count, so the sum
+// cannot wrap.
 static AdmitResult endpoint_reserve(Endpoint *receiver) {
     Channel *channel = receiver->channel;
     pthread_mutex_lock(&channel->mutex);
     AdmitResult result = ADMIT_OK;
     if (channel->closed) result = ADMIT_CLOSED;
     else if (receiver->count + receiver->reserved_count >= receiver->max_count) result = ADMIT_FULL;
-    else if (!process_reserve_message()) result = ADMIT_PROCESS_FULL;
+    else if (endpoint_charged(receiver) && !process_reserve_message()) result = ADMIT_PROCESS_FULL;
     else receiver->reserved_count++;
     pthread_mutex_unlock(&channel->mutex);
     return result;
@@ -344,7 +358,7 @@ static void endpoint_unreserve(Endpoint *receiver) {
     pthread_mutex_lock(&channel->mutex);
     receiver->reserved_count--;
     pthread_mutex_unlock(&channel->mutex);
-    process_release_message();
+    if (endpoint_charged(receiver)) process_release_message();
 }
 
 // Byte admission for a reserved slot, after getters and before commit detaches
@@ -358,11 +372,11 @@ static AdmitResult endpoint_admit_bytes(Endpoint *receiver, u64 bytes) {
     if (channel->closed) result = ADMIT_CLOSED;
     else if (bytes > receiver->max_message_bytes) result = ADMIT_TOO_LARGE;
     else if (bytes > receiver->max_bytes - receiver->bytes) result = ADMIT_FULL;
-    else if (!process_admit_bytes(bytes)) result = ADMIT_PROCESS_BYTES;
+    else if (endpoint_charged(receiver) && !process_admit_bytes(bytes)) result = ADMIT_PROCESS_BYTES;
     if (result == ADMIT_OK) receiver->bytes += bytes;
     else receiver->reserved_count--;
     pthread_mutex_unlock(&channel->mutex);
-    if (result != ADMIT_OK) process_release_message();
+    if (result != ADMIT_OK && endpoint_charged(receiver)) process_release_message();
     return result;
 }
 
@@ -373,14 +387,17 @@ static void endpoint_cancel_admitted(Endpoint *receiver, u64 bytes) {
     receiver->reserved_count--;
     receiver->bytes -= bytes;
     pthread_mutex_unlock(&channel->mutex);
+    if (!endpoint_charged(receiver)) return;
     process_release_bytes(bytes);
     process_release_message();
 }
 
-// Publish an admitted, committed message. A channel closed since admission drops it;
-// its transfers are already committed, so the payload is lost with the channel.
+// Publish an admitted, committed message, which takes over the admission's
+// reservations. A channel closed since admission drops it; its transfers are already
+// committed, so the payload is lost with the channel.
 static void endpoint_publish(Endpoint *receiver, Message *message) {
     Channel *channel = receiver->channel;
+    message->charged = endpoint_charged(receiver);
     pthread_mutex_lock(&channel->mutex);
     receiver->reserved_count--;
     if (channel->closed) {
@@ -799,6 +816,7 @@ struct WorkerThread {
     // Child-side endpoint handle (the worker's parentPort); moved into the thread.
     Endpoint *child_endpoint;
     MalSerializedValue *data;
+    // Process quota bytes `data` holds; zero when the startup message is uncharged.
     u64 data_bytes;
     // `data` is [workerData, environmentData] for a Node worker with inherited environment data.
     bool data_has_environment;
@@ -1363,8 +1381,8 @@ static bool stream_encode(MalVm *vm, const MalStreamTransferOps *streams, MalStr
     if (moving == nullptr) return false;
     moving->kind = kind;
     for (u32 i = 0; i < stream_transfer_sides(moving); i++) {
-        moving->channels[i] = channel_new(WORKERS_DEFAULT_MAX_MESSAGES, WORKERS_PROCESS_MAX_BYTES,
-            WORKERS_PROCESS_MAX_BYTES, POST_NODE);
+        moving->channels[i] = channel_new(WORKERS_NODE_MAX_MESSAGES, WORKERS_NODE_MAX_BYTES,
+            WORKERS_NODE_MAX_BYTES, POST_NODE);
         if (moving->channels[i] == nullptr) {
             for (u32 j = 0; j < i; j++) {
                 channel_release(moving->channels[j]);
@@ -2644,8 +2662,8 @@ static MalValue broadcast_construct(MalVm *vm, MalValue receiver, const MalValue
     usize length = 0;
     byte *bytes = mal_string_to_utf8(name, &length);
     Channel *channel = bytes == nullptr ? nullptr
-        : channel_new(WORKERS_DEFAULT_MAX_MESSAGES, WORKERS_DEFAULT_MAX_BYTES,
-            WORKERS_DEFAULT_MAX_MESSAGE_BYTES, POST_NODE);
+        : channel_new(WORKERS_NODE_MAX_MESSAGES, WORKERS_NODE_MAX_BYTES,
+            WORKERS_NODE_MAX_BYTES, POST_NODE);
     if (channel == nullptr || !broadcast_join(channel, bytes, length)) {
         free(bytes);
         if (channel != nullptr) {
@@ -3515,10 +3533,9 @@ static bool option_u64(MalVm *vm, MalValue options, const char *name, u64 fallba
 static bool queue_limits(MalVm *vm, MalValue options, PostingPolicy posting_policy,
     u32 *max_count, u64 *max_bytes, u64 *max_message) {
     if (posting_policy == POST_NODE) {
-        // Node has no endpoint quota options; admission remains bounded by the process budget.
-        *max_count = WORKERS_PROCESS_MAX_MESSAGES;
-        *max_bytes = WORKERS_PROCESS_MAX_BYTES;
-        *max_message = WORKERS_PROCESS_MAX_BYTES;
+        *max_count = WORKERS_NODE_MAX_MESSAGES;
+        *max_bytes = WORKERS_NODE_MAX_BYTES;
+        *max_message = WORKERS_NODE_MAX_BYTES;
         return true;
     }
     u64 count;
@@ -3941,7 +3958,9 @@ static MalValue worker_construct_entry(MalVm *vm, const MalValue *args, i32 argc
         mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "worker thread limit reached");
         return mal_value_new_undefined();
     }
-    if (!process_reserve_message()) {
+    // The startup message takes the process quota exactly when the worker's posts do.
+    bool charged = !node;
+    if (charged && !process_reserve_message()) {
         atomic_fetch_sub_explicit(&g_live_workers, 1, memory_order_acq_rel);
         throw_admission_error(vm, ADMIT_PROCESS_FULL);
         return mal_value_new_undefined();
@@ -3961,17 +3980,17 @@ static MalValue worker_construct_entry(MalVm *vm, const MalValue *args, i32 argc
     MalSerializedValue *snapshot = mal_serialize(vm, payload[2], transfer, &limits, &g_hooks, &error);
     mal_gc_unroot(&payload_root);
     if (snapshot == nullptr) {
-        process_release_message();
+        if (charged) process_release_message();
         atomic_fetch_sub_explicit(&g_live_workers, 1, memory_order_acq_rel);
         if (!thrown(vm)) throw_clone_error(vm, error, "could not clone workerData");
         return mal_value_new_undefined();
     }
     u64 data_bytes = mal_serialized_value_size(snapshot);
     AdmitResult admission = data_bytes > max_message ? ADMIT_TOO_LARGE
-        : process_admit_bytes(data_bytes) ? ADMIT_OK : ADMIT_PROCESS_BYTES;
+        : !charged || process_admit_bytes(data_bytes) ? ADMIT_OK : ADMIT_PROCESS_BYTES;
     if (admission != ADMIT_OK) {
         mal_serialized_value_release(snapshot);
-        process_release_message();
+        if (charged) process_release_message();
         atomic_fetch_sub_explicit(&g_live_workers, 1, memory_order_acq_rel);
         throw_admission_error(vm, admission);
         return mal_value_new_undefined();
@@ -3995,8 +4014,10 @@ static MalValue worker_construct_entry(MalVm *vm, const MalValue *args, i32 argc
         }
         free(thread);
         mal_serialized_value_release(snapshot);
-        process_release_bytes(data_bytes);
-        process_release_message();
+        if (charged) {
+            process_release_bytes(data_bytes);
+            process_release_message();
+        }
         mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Worker: out of memory");
         return mal_value_new_undefined();
     }
@@ -4012,7 +4033,7 @@ static MalValue worker_construct_entry(MalVm *vm, const MalValue *args, i32 argc
     thread->name = value_to_cstring(name);
     thread->child_endpoint = &channel->side[1];
     thread->data = snapshot;
-    thread->data_bytes = data_bytes;
+    thread->data_bytes = charged ? data_bytes : 0;
     thread->data_has_environment = with_environment;
     thread->interrupt = interrupt;
     thread->parent = iso->owner;
