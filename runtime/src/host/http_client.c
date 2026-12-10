@@ -157,6 +157,7 @@ typedef struct MalHttpClientTls {
     typeof(mal_tls_client_free) *free;
     typeof(mal_tls_client_can_reuse) *can_reuse;
     typeof(mal_tls_client_is_handshaking) *is_handshaking;
+    typeof(mal_tls_session_info) *session_info;
     void (*pending_session)(MalHttpClient *, MalHttpClientProgress *);
     bool (*clean)(MalHttpClient *);
     int (*flush)(MalHttpClient *);
@@ -518,7 +519,7 @@ static void client_fail_socket(
 static void client_fail_verify(MalHttpClient *client) {
     MalHttpClientResult *result = client_result(client->tls_error, MAL_HTTP_CLIENT_FAILURE_TLS_VERIFY);
     if (result != nullptr) {
-        intptr_t length = mal_tls_session_info(client->tls, MAL_TLS_INFO_AUTHORIZATION_ERROR,
+        intptr_t length = client->tls_operations->session_info(client->tls, MAL_TLS_INFO_AUTHORIZATION_ERROR,
             (uint8_t *) result->verify_code, sizeof(result->verify_code) - 1);
         result->verify_code[length > 0 && (usize) length < sizeof(result->verify_code) ? length : 0] = '\0';
     }
@@ -1117,7 +1118,7 @@ static ssize_t client_read_tls(MalHttpClient *client, byte *bytes, usize length)
                     available, &consumed);
             if (status != MAL_TLS_STATUS_OK || consumed > available || consumed == 0) {
                 if (status == MAL_TLS_STATUS_NAME_MISMATCH) client->tls_failure = MAL_HTTP_CLIENT_FAILURE_TLS_NAME;
-                else if (mal_tls_session_info(client->tls, MAL_TLS_INFO_AUTHORIZATION_ERROR, nullptr, 0) > 0)
+                else if (client->tls_operations->session_info(client->tls, MAL_TLS_INFO_AUTHORIZATION_ERROR, nullptr, 0) > 0)
                     client->tls_failure = MAL_HTTP_CLIENT_FAILURE_TLS_VERIFY;
                 client->tls_error = "TLS record or certificate verification failed";
                 errno = EPROTO; return -1;
@@ -1563,7 +1564,7 @@ static bool client_negotiated_h2(MalHttpClient *client) {
         return false;
     client->h2_offered = false;
     byte protocol[3];
-    bool h2 = mal_tls_session_info(client->tls, MAL_TLS_INFO_ALPN, (uint8_t *) protocol, sizeof(protocol)) == 2
+    bool h2 = client->tls_operations->session_info(client->tls, MAL_TLS_INFO_ALPN, (uint8_t *) protocol, sizeof(protocol)) == 2
         && memcmp(protocol, "h2", 2) == 0;
     // h2_adopt takes the waiters along; over HTTP/1.1 each needs its own connection.
     if (!h2) h2_release_followers(client);
@@ -2583,6 +2584,7 @@ static const MalHttpClientTls client_tls_operations = {
     .free = mal_tls_client_free,
     .can_reuse = mal_tls_client_can_reuse,
     .is_handshaking = mal_tls_client_is_handshaking,
+    .session_info = mal_tls_session_info,
     .pending_session = client_tls_pending_session,
     .clean = client_tls_clean,
     .flush = client_flush_tls,
