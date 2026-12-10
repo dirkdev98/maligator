@@ -1147,14 +1147,8 @@ completions.
 - [ ] fetch: accept undici's `dispatcher` init with an `Agent` carrying `connect.timeout`,
       `headersTimeout` and `bodyTimeout`, so callers (and tests) can shorten the defaults.
 
-- [ ] node:http2: honour `maxSettings`, `maxSessionInvalidFrames`,
-      `maxSessionRejectedStreams` and `maxSessionMemory`. The session enforces Node's
-      defaults for them as fixed limits and ignores the options.
-
-- [ ] HTTP/2: decode the header block of a HEADERS frame that names its own stream as
-      its parent, and refuse a second HEADERS without END_STREAM as a stream error.
-      The first skips HPACK decoding and desyncs the peer's own dynamic table; the
-      second reaches the application as trailers.
+- [ ] HTTP/2: apply a SETTINGS INITIAL_WINDOW_SIZE change in O(1) with windows relative
+      to a session base, instead of walking every open stream per SETTINGS frame.
 
 - [ ] node:http: give OutgoingMessage `flushHeaders()`. It is missing, so a handler
       that calls it throws; Node sends the head at once.
