@@ -1659,7 +1659,7 @@ static void http_incoming_message_dispatch_shapes(MalVm *vm) {
     // The source layout is what `new IncomingMessage()` builds, its own `socket` included.
     static const char *source_names[] = {
         "_events", "_eventsCount", "_maxListeners", "destroyed", "_malStreamKind",
-        "_readableState", "readable", "readableEnded", "socket",
+        "_readableState", "readable", "socket",
     };
     static const char *dispatch_names[] = {
         "method", "url", "headers", "rawHeaders", "httpVersion",
@@ -1867,12 +1867,12 @@ static MalValue http_new_incoming_message(MalVm *vm) {
     http_incoming_message_dispatch_shapes(vm);
     static const char *request_names[] = {
         "_events", "_eventsCount", "_maxListeners", "destroyed", "_malStreamKind",
-        "_readableState", "readable", "readableEnded", "socket",
+        "_readableState", "readable", "socket",
     };
     MalValue request_values[] = {
         roots[1], mal_value_from_i32(0), mal_value_new_undefined(),
         mal_value_new_boolean(false), mal_value_from_i32(STREAM_READABLE),
-        roots[2], mal_value_new_boolean(true), mal_value_new_boolean(false), mal_value_new_undefined(),
+        roots[2], mal_value_new_boolean(true), mal_value_new_undefined(),
     };
     http_initialize_shaped_object(
         vm, roots[0], &vm->node_http_incoming_message_source_append_plan,

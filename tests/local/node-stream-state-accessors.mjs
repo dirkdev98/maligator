@@ -1,5 +1,6 @@
 // Node keeps stream state flags behind accessors on ReadableState.prototype and
-// WritableState.prototype; only its data fields are own properties of a state.
+// WritableState.prototype; only its data fields are own properties of a state. The
+// streams' end flags are getters on the stream prototypes that read those states.
 import { Duplex, Readable, Writable } from "node:stream";
 
 const publicFields = [
@@ -137,8 +138,34 @@ const accessor = (prototype, key) => {
 	state.needDrain = false;
 	console.log("cleared needDrain:", writable.writableNeedDrain);
 	writable.end();
-	console.log("ending:", state.ending, state.ended, state.finished);
+	console.log(
+		"ending:",
+		state.ending,
+		state.ended,
+		state.finished,
+		writable.writableEnded,
+	);
 	writable.on("finish", () =>
 		console.log("finished:", state.finished, writable.writableFinished),
+	);
+}
+
+{
+	console.log(
+		"stream accessors:",
+		[
+			[Readable.prototype, "readableEnded"],
+			[Writable.prototype, "writableEnded"],
+			[Writable.prototype, "writableFinished"],
+			[Duplex.prototype, "writableEnded"],
+			[Duplex.prototype, "writableFinished"],
+		]
+			.map(([prototype, key]) => accessor(prototype, key))
+			.join(" "),
+	);
+	const disabled = new Duplex({ readable: false, writable: false });
+	console.log(
+		"own end flags:",
+		Object.keys(disabled).filter((key) => /Ended|Finished/.test(key)).length,
 	);
 }

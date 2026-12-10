@@ -914,8 +914,8 @@ static void stream_init_readable(MalVm *vm, MalValue receiver, MalValue options,
         mal_gc_unroot(&root);
         return;
     }
-    static const char *const names[] = {"_readableState", "readable", "readableEnded"};
-    MalValue values[] = {roots[2], mal_value_new_boolean(true), mal_value_new_boolean(false)};
+    static const char *const names[] = {"_readableState", "readable"};
+    MalValue values[] = {roots[2], mal_value_new_boolean(true)};
     stream_set_fields(vm, roots[0], &stream_readable_fields[kind], names, values,
                       countof(names));
     mal_gc_unroot(&root);
@@ -976,10 +976,8 @@ static void stream_init_writable(MalVm *vm, MalValue receiver, MalValue options,
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     roots[2] = stream_new_writable_state(vm, roots[1], kind != STREAM_WRITABLE);
-    static const char *const names[] = {"_writableState", "writable", "writableEnded", "writableFinished"};
-    MalValue values[] = {
-        roots[2], mal_value_new_boolean(true), mal_value_new_boolean(false), mal_value_new_boolean(false),
-    };
+    static const char *const names[] = {"_writableState", "writable"};
+    MalValue values[] = {roots[2], mal_value_new_boolean(true)};
     stream_set_fields(vm, roots[0], &stream_writable_fields[kind], names, values,
                       countof(names));
     mal_gc_unroot(&root);
@@ -1047,7 +1045,6 @@ static void stream_init_kind(
         if (mal_value_is_boolean(roots[2]) && !mal_value_to_boolean(roots[2])) {
             MalValue state = stream_own(vm, roots[0], "_readableState");
             stream_set(vm, roots[0], "readable", mal_value_new_boolean(false));
-            stream_set(vm, roots[0], "readableEnded", mal_value_new_boolean(true));
             if (mal_value_is_object(state)) {
                 stream_set(vm, state, "ended", mal_value_new_boolean(true));
                 stream_set(vm, state, "endEmitted", mal_value_new_boolean(true));
@@ -1057,9 +1054,8 @@ static void stream_init_kind(
         if (mal_value_is_boolean(roots[2]) && !mal_value_to_boolean(roots[2])) {
             MalValue state = stream_own(vm, roots[0], "_writableState");
             stream_set(vm, roots[0], "writable", mal_value_new_boolean(false));
-            stream_set(vm, roots[0], "writableEnded", mal_value_new_boolean(true));
-            stream_set(vm, roots[0], "writableFinished", mal_value_new_boolean(true));
             if (mal_value_is_object(state)) {
+                stream_set(vm, state, "ending", mal_value_new_boolean(true));
                 stream_set(vm, state, "ended", mal_value_new_boolean(true));
                 stream_set(vm, state, "finished", mal_value_new_boolean(true));
             }
@@ -1190,6 +1186,7 @@ static void stream_emit_readable_now(MalVm *vm, MalValue receiver);
 static void stream_maybe_read_more(MalVm *vm, MalValue receiver);
 static void stream_finish_if_ready(MalVm *vm, MalValue receiver, bool final_callback);
 static void stream_process_writes(MalVm *vm, MalValue receiver);
+static bool stream_flag(MalVm *vm, MalValue object, const char *name);
 static MalValue stream_write(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee);
@@ -1253,7 +1250,7 @@ static void stream_enqueue_receiver_task(MalVm *vm, i32 action, MalValue receive
 
 static void stream_schedule_readable_end(MalVm *vm, MalValue receiver) {
     MalValue state = stream_own(vm, receiver, "_readableState");
-    if (stream_truthy_own(vm, state, "_malEndScheduled") || stream_truthy_own(vm, receiver, "readableEnded")) return;
+    if (stream_truthy_own(vm, state, "_malEndScheduled") || stream_truthy_own(vm, state, "endEmitted")) return;
     mal_node_stream_state_set(vm, state, "_malEndScheduled", mal_value_new_boolean(true));
     stream_enqueue_receiver_task(vm, STREAM_TASK_END_READABLE, receiver);
 }
@@ -1535,12 +1532,11 @@ static void stream_end_pipes(MalVm *vm, MalValue receiver) {
 }
 
 static void stream_end_readable(MalVm *vm, MalValue receiver) {
-    if (stream_truthy_own(vm, receiver, "readableEnded")) {
+    MalValue state = stream_own(vm, receiver, "_readableState");
+    if (stream_truthy_own(vm, state, "endEmitted")) {
         return;
     }
     stream_set(vm, receiver, "readable", mal_value_new_boolean(false));
-    stream_set(vm, receiver, "readableEnded", mal_value_new_boolean(true));
-    MalValue state = stream_own(vm, receiver, "_readableState");
     stream_set(vm, state, "endEmitted", mal_value_new_boolean(true));
     mal_node_events_emit_named(vm, receiver, "end", nullptr);
     if (vm->completion.kind != MAL_COMPLETION_THROW) {
@@ -2878,12 +2874,11 @@ static bool stream_auto_destroy_after(MalVm *vm, MalValue receiver, bool after_f
 }
 
 static void stream_emit_finish(MalVm *vm, MalValue receiver) {
-    if (stream_truthy_own(vm, receiver, "writableFinished")) {
+    MalValue state = stream_own(vm, receiver, "_writableState");
+    if (stream_truthy_own(vm, state, "finished")) {
         return;
     }
     stream_set(vm, receiver, "writable", mal_value_new_boolean(false));
-    stream_set(vm, receiver, "writableFinished", mal_value_new_boolean(true));
-    MalValue state = stream_own(vm, receiver, "_writableState");
     stream_set(vm, state, "finished", mal_value_new_boolean(true));
     stream_clear_end_callbacks(
         vm, receiver, mal_value_new_undefined(), false);
@@ -2898,7 +2893,7 @@ static void stream_emit_finish(MalVm *vm, MalValue receiver) {
 
 static void stream_schedule_finish(MalVm *vm, MalValue receiver, i32 action) {
     MalValue state = stream_own(vm, receiver, "_writableState");
-    if (stream_truthy_own(vm, state, "_malFinishScheduled") || stream_truthy_own(vm, receiver, "writableFinished")) return;
+    if (stream_truthy_own(vm, state, "_malFinishScheduled") || stream_truthy_own(vm, state, "finished")) return;
     mal_node_stream_state_set(vm, state, "_malFinishScheduled", mal_value_new_boolean(true));
     stream_enqueue_receiver_task(vm, action, receiver);
 }
@@ -2910,7 +2905,7 @@ void mal_node_stream_schedule_finish(MalVm *vm, MalValue receiver) {
 static void stream_finish_if_ready(MalVm *vm, MalValue receiver, bool final_callback) {
     MalValue state = stream_own(vm, receiver, "_writableState");
     if (!stream_truthy_own(vm, state, "ending") || stream_truthy_own(vm, state, "writing")
-        || stream_truthy_own(vm, state, "_malFinalBusy") || stream_truthy_own(vm, receiver, "writableFinished")
+        || stream_truthy_own(vm, state, "_malFinalBusy") || stream_truthy_own(vm, state, "finished")
         || stream_truthy_own(vm, receiver, "destroyed")) {
         return;
     }
@@ -3073,7 +3068,6 @@ static MalValue stream_end(
         if (vm->completion.kind == MAL_COMPLETION_THROW) return mal_value_new_undefined();
     }
     mal_node_stream_append_end_callback(vm, receiver, callback);
-    stream_set(vm, receiver, "writableEnded", mal_value_new_boolean(true));
     MalValue state = stream_own(vm, receiver, "_writableState");
     if (mal_value_is_object(state)) {
         stream_set(vm, state, "ending", mal_value_new_boolean(true));
@@ -3428,15 +3422,38 @@ static MalValue stream_readable_aborted(MalVm *vm, MalValue receiver, const MalV
 }
 
 /* Node's writableNeedDrain: a write returned false and no drain has followed, on a stream
- * still open for writing. Node reads its state's `ending`, which writableEnded mirrors here;
- * sockets mark only the stream itself destroyed. */
+ * still open for writing. Sockets mark only the stream itself destroyed. */
 static MalValue stream_writable_need_drain(MalVm *vm, MalValue receiver, const MalValue *args,
     i32 argc, MalValue nt, MalValue callee) {
     (void) args; (void) argc; (void) nt; (void) callee;
     MalValue state = stream_own(vm, receiver, "_writableState");
     return mal_value_new_boolean(mal_value_is_object(state) && stream_truthy_own(vm, state, "needDrain")
         && !stream_truthy_own(vm, state, "destroyed") && !stream_truthy_own(vm, receiver, "destroyed")
-        && !stream_truthy_own(vm, receiver, "writableEnded"));
+        && !stream_truthy_own(vm, state, "ending"));
+}
+
+static bool stream_side_flag(MalVm *vm, MalValue receiver, const char *side, const char *flag) {
+    if (!mal_value_is_object(receiver)) return false;
+    MalValue state = stream_own(vm, receiver, side);
+    return mal_value_is_object(state) && stream_truthy_own(vm, state, flag);
+}
+
+static MalValue stream_readable_ended(MalVm *vm, MalValue receiver, const MalValue *args,
+    i32 argc, MalValue nt, MalValue callee) {
+    (void) args; (void) argc; (void) nt; (void) callee;
+    return mal_value_new_boolean(stream_side_flag(vm, receiver, "_readableState", "endEmitted"));
+}
+
+static MalValue stream_writable_ended(MalVm *vm, MalValue receiver, const MalValue *args,
+    i32 argc, MalValue nt, MalValue callee) {
+    (void) args; (void) argc; (void) nt; (void) callee;
+    return mal_value_new_boolean(stream_side_flag(vm, receiver, "_writableState", "ending"));
+}
+
+static MalValue stream_writable_finished(MalVm *vm, MalValue receiver, const MalValue *args,
+    i32 argc, MalValue nt, MalValue callee) {
+    (void) args; (void) argc; (void) nt; (void) callee;
+    return mal_value_new_boolean(stream_side_flag(vm, receiver, "_writableState", "finished"));
 }
 
 static MalValue stream_read_method(
@@ -3891,10 +3908,8 @@ static MalValue stream_finished(
 
 static bool stream_pipeline_role_complete(
     MalVm *vm, MalValue stream, i32 index, i32 count) {
-    return (index >= count - 1
-            || stream_truthy_own(vm, stream, "readableEnded"))
-        && (index <= 0
-            || stream_truthy_own(vm, stream, "writableFinished"));
+    return (index >= count - 1 || stream_flag(vm, stream, "readableEnded"))
+        && (index <= 0 || stream_flag(vm, stream, "writableFinished"));
 }
 
 static void stream_pipeline_fail(
@@ -4124,7 +4139,7 @@ static MalValue stream_pipeline_common(
             break;
         }
     }
-    if (ok && stream_truthy_own(vm, roots[4], "writableFinished")) {
+    if (ok && stream_flag(vm, roots[4], "writableFinished")) {
         stream_schedule_completion(
             vm, roots[2], mal_value_new_undefined(), false);
     }
@@ -7737,6 +7752,10 @@ void mal_host_install_node_stream(
         mal_intrinsic_static_string_key(vm, (const byte *) "readableAborted"),
         (const byte *) "get readableAborted", 0, stream_readable_aborted, nullptr, 0, nullptr,
         MAL_PROPERTY_CONFIGURABLE | MAL_PROPERTY_ENUMERABLE);
+    // Node defines these with bare getters: neither enumerable nor configurable.
+    mal_intrinsic_define_accessor_n(vm, mal_value_to_object(roots[3]),
+        mal_intrinsic_static_string_key(vm, (const byte *) "readableEnded"),
+        (const byte *) "get readableEnded", 0, stream_readable_ended, nullptr, 0, nullptr, 0);
     stream_define_methods(vm, mal_value_to_object(roots[3]), readable_methods,
                           countof(readable_methods), &roots[12]);
     stream_define_methods(vm, mal_value_to_object(roots[4]), writable_methods,
@@ -7748,6 +7767,12 @@ void mal_host_install_node_stream(
             mal_intrinsic_static_string_key(vm, (const byte *) "writableNeedDrain"),
             (const byte *) "get writableNeedDrain", 0, stream_writable_need_drain, nullptr, 0, nullptr,
             MAL_PROPERTY_CONFIGURABLE);
+        mal_intrinsic_define_accessor_n(vm, mal_value_to_object(roots[i]),
+            mal_intrinsic_static_string_key(vm, (const byte *) "writableEnded"),
+            (const byte *) "get writableEnded", 0, stream_writable_ended, nullptr, 0, nullptr, 0);
+        mal_intrinsic_define_accessor_n(vm, mal_value_to_object(roots[i]),
+            mal_intrinsic_static_string_key(vm, (const byte *) "writableFinished"),
+            (const byte *) "get writableFinished", 0, stream_writable_finished, nullptr, 0, nullptr, 0);
     }
     static const StreamMethod pass_through_methods[] = {
         {"_transform", 3, stream_pass_through_transform},

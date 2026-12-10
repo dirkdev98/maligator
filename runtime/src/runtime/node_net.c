@@ -1324,6 +1324,14 @@ static void net_sync_write_state(MalVm *vm, MalNodeNetSocketState *state) {
     mal_node_stream_state_set(vm, writable.desc.value, "needDrain", mal_value_new_boolean(state->backpressured));
 }
 
+/* Node's writableEnded reads the Writable state's `ending`, which native ends set here. */
+static void net_mark_write_ending(MalVm *vm, MalValue receiver) {
+    MalPropertyLookup writable = mal_object_get_own_static(
+        vm, mal_value_to_object(receiver), (const byte *) "_writableState");
+    if (!writable.present || !mal_value_is_object(writable.desc.value)) return;
+    mal_node_stream_state_set(vm, writable.desc.value, "ending", mal_value_new_boolean(true));
+}
+
 /* A write that leaves writableLength at this mark returns false; Node fixes it when the socket is built. */
 static bool net_write_high_water(MalVm *vm, MalNodeNetSocketState *state, usize *out) {
     if (!state->write_high_water_read) {
@@ -1445,7 +1453,7 @@ static MalValue net_socket_end(
     }
     if (state->destroyed) {
         // Node's Writable still ends a stream destroyed without an error; the callback never runs.
-        if (mal_value_is_nil(state->destroy_error)) net_set(vm, receiver, "writableEnded", mal_value_new_boolean(true));
+        if (mal_value_is_nil(state->destroy_error)) net_mark_write_ending(vm, receiver);
         return receiver;
     }
     if (mal_value_is_callable(callback)) mal_node_stream_append_end_callback(vm, receiver, callback);
@@ -1454,7 +1462,7 @@ static MalValue net_socket_end(
         if (vm->completion.kind == MAL_COMPLETION_THROW) return mal_value_new_undefined();
     }
     state->ending = true;
-    net_set(vm, receiver, "writableEnded", mal_value_new_boolean(true));
+    net_mark_write_ending(vm, receiver);
     net_set(vm, receiver, "writable", mal_value_new_boolean(false));
     net_maybe_shutdown_write(state);
     return receiver;
