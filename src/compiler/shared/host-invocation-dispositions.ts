@@ -1072,6 +1072,7 @@ const memberGroups: ReadonlyArray<
 		"writeHead",
 		"end",
 		"write",
+		"flushHeaders",
 		"_implicitHeader",
 		"setTimeout",
 		"abort",

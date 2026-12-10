@@ -3357,7 +3357,7 @@ function outgoingMethods(
 			[hostObject(kind, undefined, OBJECT | UNDEFINED), "end"],
 			[returned(BOOLEAN | UNDEFINED), "write"],
 			[returned(BOOLEAN), "hasHeader"],
-			[returned(UNDEFINED), "removeHeader"],
+			[returned(UNDEFINED), "removeHeader", "flushHeaders"],
 			[
 				dynamicRecordContents(
 					"Header names and values come from caller mutations on the outgoing message.",

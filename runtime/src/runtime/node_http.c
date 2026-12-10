@@ -459,6 +459,7 @@ typedef struct {
     bool (*destroy_response)(MalVm *, MalValue, const MalValue *, i32);
     MalValue (*write_request)(MalVm *, MalNodeHttpClientState *, const MalValue *, i32);
     MalValue (*end_request)(MalVm *, MalNodeHttpClientState *, const MalValue *, i32);
+    void (*flush_request)(MalVm *, MalNodeHttpClientState *);
 } MalNodeHttpClientHooks;
 
 // Value-holding lists belong to, and are traced on, their isolate's mutator.
@@ -3562,6 +3563,11 @@ static MalValue http_client_write(
     return mal_value_new_boolean(below_high_water);
 }
 
+static void http_client_flush_headers(MalVm *vm, MalNodeHttpClientState *state) {
+    if (state->cancelled || state->headers_committed) return;
+    if (http_client_start_request(vm, state, -1, true)) (void) http_client_pump(vm, state);
+}
+
 static void http_client_cancel(
     MalVm *vm, MalNodeHttpClientState *state, MalValue error) {
     if (state->cancelled || state->released) return;
@@ -5776,6 +5782,27 @@ static MalValue http_outgoing_writable_length(
     if (response != nullptr) return mal_value_from_f64((f64) response->queued_write_bytes);
     MalNodeHttpClientState *client = http_client_state(receiver);
     return mal_value_from_f64(client != nullptr ? (f64) client->queued_write_bytes : 0);
+}
+
+/* Node's OutgoingMessage.prototype.flushHeaders: the head goes out now, framed for a
+ * body that follows, so the peer sees it before the first write. Event streams and
+ * long polls rely on that. Node commits even a response whose connection failed,
+ * through _implicitHeader, and writes nothing then. */
+static MalValue http_outgoing_flush_headers(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) args; (void) argc; (void) nt; (void) callee;
+    MalNodeHttpRequestState *response = http_response_state(receiver);
+    if (response != nullptr) {
+        if (response->head_committed) return mal_value_new_undefined();
+        if (response->response_failed) (void) http_call_method(vm, receiver, "_implicitHeader", nullptr, 0);
+        else (void) http_response_start_implicit(vm, response, receiver, -1, true);
+        return mal_value_new_undefined();
+    }
+    if (http_client_hooks != nullptr) {
+        MalNodeHttpClientState *client = http_client_state(receiver);
+        if (client != nullptr) http_client_hooks->flush_request(vm, client);
+    }
+    return mal_value_new_undefined();
 }
 
 static MalValue http_outgoing_write(
@@ -9168,6 +9195,7 @@ static const MalNodeHttpClientHooks http_client_operations = {
     .destroy_response = http_client_destroy_response,
     .write_request = http_client_write,
     .end_request = http_client_end,
+    .flush_request = http_client_flush_headers,
 };
 
 static void http_install_drain(const MalNodeHttpClientHooks *client) {
@@ -9266,6 +9294,7 @@ static void http_install(
         {"destroy", 1, http_outgoing_destroy},
         {"write", 3, http_outgoing_write},
         {"end", 3, http_outgoing_end},
+        {"flushHeaders", 0, http_outgoing_flush_headers},
     };
     for (usize i = 0; i < countof(outgoing_methods); i++) {
         roots[HTTP_EXPORT_METHOD] = mal_value_from_native_function_object(
