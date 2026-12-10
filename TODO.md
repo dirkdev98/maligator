@@ -1366,8 +1366,20 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       functions report (`privateKey.key`, `KeyObject, CryptoKey, or URL`), and
       Node's code for certificate DER given as a public key.
 
-- [ ] crypto: run checkPrime and generatePrime on the blocking-work pool; the search
-      runs on the calling thread and only the callback waits.
+- [ ] crypto: keep the decoded key with a CryptoKey. subtle's ECDSA and ECDH calls on
+      P-256 import the key's PKCS#8 DER again on the main thread for every call, about
+      160 us: sign runs 5.3k/s sequential and 6.1k/s concurrent against Node's 35k and
+      194k, deriveBits 2.9k and 5.1k against 22k and 89k. It needs a shareable handle
+      from `mal_pkey`, or a cheaper P-256 import.
+
+- [ ] crypto: draw randomBytes and randomFill from a kernel-seeded userspace generator
+      such as arc4random_buf in `host/entropy.c`. getentropy's 256-byte calls give
+      about 275 MiB/s on macOS against Node's 6.5 GiB/s for a 64 MiB callback call.
+
+- [ ] crypto: recover single-call AES-GCM throughput. A 64 MiB call runs 20-25% below
+      its old on-main-thread rate (encrypt 2,138-3,581 against 4,426-4,689 MiB/s) from
+      the call-time copy and the worker's cold output pages; Node leads by 5-10% on
+      decrypt.
 
 - [ ] crypto: keep the extra digests out of programs that hash with SHA-2 only.
       `createHash` takes the algorithm at run time, so SM3, BLAKE2, RIPEMD-160, SHA-3
