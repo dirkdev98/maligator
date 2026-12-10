@@ -1,6 +1,7 @@
 #include "maligator_fs.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -24,13 +25,18 @@ typedef enum FsDescriptorOperation : u32 {
     FS_DESCRIPTOR_CLOSE,
 } FsDescriptorOperation;
 
+/* One read fills at most this many chunks, which stays within one preadv(2) call. */
+#define FS_DESCRIPTOR_READ_CHUNKS 16
+
 typedef struct FsDescriptorJob {
     FsDescriptorOperation operation;
     char *path;
     char *parent;
     byte *bytes;
     usize length;
-    // A write's chunks and their lengths; one job writes them in order.
+    // A read fills `count` chunk buffers, and a write gathers `count` chunks into `bytes`;
+    // `lengths` holds each chunk's length.
+    byte **chunks;
     usize *lengths;
     u32 count;
     i64 offset;
@@ -61,6 +67,10 @@ static void fs_descriptor_job_free(void *data) {
     free(job->path);
     free(job->parent);
     free(job->bytes);
+    if (job->chunks != nullptr) {
+        for (u32 i = 0; i < job->count; i++) free(job->chunks[i]);
+        free(job->chunks);
+    }
     free(job->lengths);
     free(job);
 }
@@ -80,18 +90,37 @@ static void fs_descriptor_job_run(void *data) {
             job->error = mal_posix_fs_open(job->path, job->flags, false, job->mode, &job->fd);
             break;
         case FS_DESCRIPTOR_READ: {
-            usize capacity = job->length;
-            job->bytes = malloc(capacity);
-            if (job->bytes == nullptr) {
-                job->error = ENOMEM;
-                return;
+            // Each chunk gets its own buffer, so every chunk JavaScript sees owns its
+            // ArrayBuffer, as with one read per chunk.
+            MalPosixIoVec vectors[FS_DESCRIPTOR_READ_CHUNKS];
+            for (u32 i = 0; i < job->count; i++) {
+                job->chunks[i] = malloc(job->lengths[i]);
+                if (job->chunks[i] == nullptr) {
+                    job->error = ENOMEM;
+                    return;
+                }
+                vectors[i] = (MalPosixIoVec) {.data = job->chunks[i], .length = job->lengths[i]};
             }
-            job->error = mal_posix_fs_read_fd(job->fd, job->bytes, capacity, true, job->offset, &job->length);
-            if (job->error == 0 && job->length > 0 && job->length < capacity) {
+            usize read = 0;
+            job->error = mal_posix_fs_readv_fd(job->fd, vectors, job->count, true, job->offset, &read);
+            if (job->error != 0) return;
+            for (u32 i = 0; i < job->count; i++) {
+                usize filled = read < job->lengths[i] ? read : job->lengths[i];
+                read -= filled;
+                if (filled == job->lengths[i]) continue;
+                job->lengths[i] = filled;
+                if (filled == 0) {
+                    free(job->chunks[i]);
+                    job->chunks[i] = nullptr;
+                    continue;
+                }
                 // Charge the buffer for the allocation it keeps after a short read.
-                byte *trimmed = realloc(job->bytes, job->length);
-                if (trimmed == nullptr) job->error = ENOMEM;
-                else job->bytes = trimmed;
+                byte *trimmed = realloc(job->chunks[i], filled);
+                if (trimmed == nullptr) {
+                    job->error = ENOMEM;
+                    return;
+                }
+                job->chunks[i] = trimmed;
             }
             break;
         }
@@ -135,10 +164,21 @@ static MalValue fs_descriptor_result(MalVm *vm, FsDescriptorJob *job) {
             return mal_value_from_heap((MalHeapHeader *) handle);
         }
         case FS_DESCRIPTOR_READ: {
-            if (job->length == 0) return mal_value_new_undefined();
-            byte *bytes = job->bytes;
-            job->bytes = nullptr;
-            return mal_fs_take_bytes(vm, bytes, job->length);
+            MalValue roots[] = {mal_value_from_array_object(mal_intrinsic_new_array(vm, 0)),
+                mal_value_new_undefined()};
+            MalRootSpan root;
+            mal_gc_root(&root, roots, countof(roots));
+            MalArrayObject *array = mal_value_to_array_object(roots[0]);
+            u32 index = 0;
+            for (u32 i = 0; i < job->count && job->lengths[i] > 0; i++) {
+                byte *bytes = job->chunks[i];
+                job->chunks[i] = nullptr;
+                roots[1] = mal_fs_take_bytes(vm, bytes, job->lengths[i]);
+                if (vm->completion.kind == MAL_COMPLETION_THROW) break;
+                mal_array_object_store(array, mal_key_index(index++), roots[1]);
+            }
+            mal_gc_unroot(&root);
+            return roots[0];
         }
         case FS_DESCRIPTOR_WRITE: {
             MalValue lengths = mal_value_from_array_object(mal_intrinsic_new_array(vm, 0));
@@ -191,8 +231,8 @@ static MalValue fs_descriptor_start(MalVm *vm, FsDescriptorJob *job, MalValue de
         .destroy = fs_descriptor_job_free,
         .settle = fs_descriptor_settle,
         .data = job,
-        .footprint = sizeof(*job) + job->length + job->count * sizeof(*job->lengths)
-            + strlen(job->path) + 1,
+        .footprint = sizeof(*job) + job->length
+            + job->count * (sizeof(*job->lengths) + sizeof(*job->chunks)) + strlen(job->path) + 1,
         .tag = job->operation,
         // Keep the descriptor alive until the worker has stopped using its fd.
         .values = {roots[0], roots[1]},
@@ -214,6 +254,32 @@ static MalValue fs_descriptor_start(MalVm *vm, FsDescriptorJob *job, MalValue de
 }
 
 enum { FS_OPEN_READ, FS_OPEN_WRITE, FS_OPEN_APPEND };
+
+/* Splits a read of `total` bytes into chunks of `chunk` bytes, the last one shorter. */
+static bool fs_descriptor_read_plan(MalVm *vm, f64 offset, f64 chunk, f64 total, FsDescriptorJob *job) {
+    if (!(offset >= 0 && offset <= 9007199254740991.0 && chunk >= 1 && chunk <= UINT32_MAX
+            && total >= 1 && total <= chunk * FS_DESCRIPTOR_READ_CHUNKS
+            && floor(offset) == offset && floor(chunk) == chunk && floor(total) == total)) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, (const byte *) "Invalid file range");
+        return false;
+    }
+    u32 count = (u32) ceil(total / chunk);
+    job->chunks = calloc(count, sizeof(*job->chunks));
+    job->lengths = calloc(count, sizeof(*job->lengths));
+    if (job->chunks == nullptr || job->lengths == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        return false;
+    }
+    job->count = count;
+    job->offset = (i64) offset;
+    usize left = (usize) total;
+    for (u32 i = 0; i < count; i++) {
+        job->lengths[i] = left < (usize) chunk ? left : (usize) chunk;
+        left -= job->lengths[i];
+        job->length += job->lengths[i];
+    }
+    return true;
+}
 
 /* Copies a writer's batch of chunks into one buffer for a single worker write, and keeps
  * each chunk's length for its own write's result. Nothing here runs user code, so the
@@ -320,14 +386,10 @@ static MalValue fs_descriptor_operation(MalVm *vm, MalValue self, const MalValue
             break;
         }
         case FS_DESCRIPTOR_READ: {
-            f64 offset = argc > 2 && mal_ops_is_number(args[2]) ? mal_ops_number_as_f64(args[2]) : -1;
-            f64 length = argc > 3 && mal_ops_is_number(args[3]) ? mal_ops_number_as_f64(args[3]) : 0;
-            if (!(offset >= 0 && offset <= 9007199254740991.0 && length >= 1 && length <= UINT32_MAX)) {
-                mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, (const byte *) "Invalid file range");
-                goto failed;
-            }
-            job->offset = (i64) offset;
-            job->length = (usize) length;
+            f64 numbers[3];
+            for (i32 i = 0; i < 3; i++)
+                numbers[i] = argc > 2 + i && mal_ops_is_number(args[2 + i]) ? mal_ops_number_as_f64(args[2 + i]) : -1;
+            if (!fs_descriptor_read_plan(vm, numbers[0], numbers[1], numbers[2], job)) goto failed;
             break;
         }
         case FS_DESCRIPTOR_WRITE:
@@ -363,7 +425,7 @@ void mal_host_install_maligator_internal_fs_descriptor(
         i32 length;
     } functions[] = {
         {"openDescriptor", FS_DESCRIPTOR_OPEN, 4},
-        {"readChunk", FS_DESCRIPTOR_READ, 4},
+        {"readChunks", FS_DESCRIPTOR_READ, 5},
         {"writeChunks", FS_DESCRIPTOR_WRITE, 3},
         {"flushDescriptor", FS_DESCRIPTOR_FLUSH, 2},
         {"closeDescriptor", FS_DESCRIPTOR_CLOSE, 2},

@@ -10,6 +10,12 @@ async function bytes(stream) {
 	return result;
 }
 
+async function chunkLengths(stream) {
+	const lengths = [];
+	for await (const chunk of stream) lengths.push(chunk.byteLength);
+	return lengths;
+}
+
 async function readScenario() {
 	const source = await fs.open("input.bin");
 	try {
@@ -24,7 +30,13 @@ async function readScenario() {
 		} catch (error) {
 			missing = ["FileSystemError", error.code, error.syscall, error.path];
 		}
-		return { all, range, pastEnd, missing };
+		const chunks = [
+			await chunkLengths(createReadStream("input.bin", { highWaterMark: 1 })),
+			await chunkLengths(
+				createReadStream("input.bin", { start: 1, end: 7, highWaterMark: 2 }),
+			),
+		];
+		return { all, range, pastEnd, missing, chunks };
 	} finally {
 		await source.close();
 	}

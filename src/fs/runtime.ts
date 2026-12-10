@@ -42,7 +42,7 @@ import {
 	closeDescriptor,
 	flushDescriptor,
 	openDescriptor,
-	readChunk,
+	readChunks,
 	writeChunks,
 } from "maligator:internal/fs-descriptor";
 import type { Descriptor } from "maligator:internal/fs-descriptor";
@@ -218,6 +218,14 @@ function byteOffset(
 	return value;
 }
 
+// A file stream reads one chunk on its first pull and doubles each later read up to this
+// many bytes, or READ_BATCH_CHUNKS chunks. A consumer that keeps pulling then pays one
+// worker roundtrip per batch rather than per chunk, and one that stops early reads
+// little ahead.
+const READ_BATCH_BYTES = 1024 * 1024;
+// maligator_fs_descriptor.c reads at most this many chunks in one call.
+const READ_BATCH_CHUNKS = 16;
+
 function fileStream(
 	path: string,
 	options?: FileStreamOptions,
@@ -226,8 +234,12 @@ function fileStream(
 	let offset = byteOffset(start, "start", 0, Number.MAX_SAFE_INTEGER);
 	if (end !== undefined) byteOffset(end, "end", offset, Number.MAX_SAFE_INTEGER);
 	const size = byteOffset(chunkSize, "chunkSize", 1, 0xffff_ffff);
+	const batchLimit =
+		size * Math.max(1, Math.min(READ_BATCH_CHUNKS, Math.floor(READ_BATCH_BYTES / size)));
+	let batch = size;
+	let queued: Array<Uint8Array<ArrayBuffer>> = [];
 	let opening: Promise<Descriptor> | undefined;
-	let reading: Promise<Uint8Array<ArrayBuffer> | undefined> | undefined;
+	let reading: Promise<Array<Uint8Array<ArrayBuffer>>> | undefined;
 	let closing: Promise<void> | undefined;
 	let cancelled = false;
 
@@ -243,19 +255,25 @@ function fileStream(
 		{
 			async pull(controller) {
 				try {
-					const descriptor = await (opening ??= openDescriptor(
-						path,
-						0,
-						false,
-						undefined,
-					));
-					if (cancelled) return;
-					const length = end === undefined ? size : Math.min(size, end - offset + 1);
-					const chunk = await (reading = readChunk(path, descriptor, offset, length));
-					reading = undefined;
-					if (cancelled) return;
-					if (chunk !== undefined) offset += chunk.byteLength;
-					const done = chunk === undefined || (end !== undefined && offset > end);
+					if (queued.length === 0) {
+						const descriptor = await (opening ??= openDescriptor(
+							path,
+							0,
+							false,
+							undefined,
+						));
+						if (cancelled) return;
+						const length = end === undefined ? batch : Math.min(batch, end - offset + 1);
+						queued = await (reading = readChunks(path, descriptor, offset, size, length));
+						reading = undefined;
+						if (cancelled) return;
+						for (const chunk of queued) offset += chunk.byteLength;
+						batch = Math.min(batch * 2, batchLimit);
+					}
+					const chunk = queued.shift();
+					const done =
+						chunk === undefined ||
+						(queued.length === 0 && end !== undefined && offset > end);
 					if (done) await close();
 					if (cancelled) return;
 					if (chunk !== undefined) controller.enqueue(chunk);

@@ -1545,9 +1545,9 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 				"Open a descriptor for reading, writing, or appending.",
 			),
 			workerExport(
-				"readChunk",
-				"(path: string, descriptor: Descriptor, offset: number, length: number) => Promise<Uint8Array<ArrayBuffer> | undefined>",
-				"Read up to length bytes, or return undefined at EOF.",
+				"readChunks",
+				"(path: string, descriptor: Descriptor, offset: number, chunkLength: number, length: number) => Promise<Array<Uint8Array<ArrayBuffer>>>",
+				"Read up to length bytes from offset in one call, as chunks of chunkLength bytes that each own their buffer. A length of at most 16 chunks is accepted, and EOF gives no chunks.",
 			),
 			workerExport(
 				"writeChunks",

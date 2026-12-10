@@ -874,7 +874,7 @@ const modules = new Map<string, ReadonlyMap<string, HostInvocationContract>>([
 				{
 					body: { ...body(["host", "io"], ["host"], true, true, "fresh"), retains: [1] },
 				},
-				"readChunk",
+				"readChunks",
 			],
 			[
 				{

@@ -8,13 +8,23 @@ async function bytes(stream) {
 	return values;
 }
 
+async function chunkLengths(stream) {
+	const lengths = [];
+	for await (const chunk of stream) lengths.push(chunk.byteLength);
+	return lengths;
+}
+
 async function readScenario() {
 	const source = file("input.bin");
 	const all = await bytes(source.stream({ chunkSize: 3 }));
 	const range = await bytes(source.stream({ start: 2, end: 7, chunkSize: 4 }));
 	const pastEnd = await bytes(source.stream({ start: 100, chunkSize: 2 }));
 	const missing = await sourceMissing();
-	console.log(JSON.stringify({ all, range, pastEnd, missing }));
+	const chunks = [
+		await chunkLengths(source.stream({ chunkSize: 1 })),
+		await chunkLengths(source.stream({ start: 1, end: 7, chunkSize: 2 })),
+	];
+	console.log(JSON.stringify({ all, range, pastEnd, missing, chunks }));
 }
 
 async function sourceMissing() {

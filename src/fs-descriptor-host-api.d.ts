@@ -18,14 +18,17 @@ declare module "maligator:internal/fs-descriptor" {
 		mode: number | undefined,
 	) => Promise<Descriptor>;
 	/**
-	 * Read up to length bytes, or return undefined at EOF.
+	 * Read up to length bytes from offset in one call, as chunks of chunkLength bytes
+	 * that each own their buffer. A length of at most 16 chunks is accepted, and EOF
+	 * gives no chunks.
 	 */
-	export const readChunk: (
+	export const readChunks: (
 		path: string,
 		descriptor: Descriptor,
 		offset: number,
+		chunkLength: number,
 		length: number,
-	) => Promise<Uint8Array<ArrayBuffer> | undefined>;
+	) => Promise<Array<Uint8Array<ArrayBuffer>>>;
 	/**
 	 * Write the chunks in order and in full at the descriptor's current write position,
 	 * and fulfill with each chunk's byte length.
