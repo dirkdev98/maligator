@@ -862,6 +862,12 @@ distinct when measuring text work.
       getters that read the native states; node_net.c, node_http.c and the fs
       streams read and set them by name.
 
+- [ ] stream: make `Readable.pipe` cheap when the destination refuses a write. Each
+      refusal builds a native onDrain closure, a record and a new pipes array, then
+      calls `dest.once('drain')`: about 15K instructions per 64 KiB chunk. Piping 1 GiB
+      into `res` rose from 3.15 G to 3.40 G instructions once `res.write()` began
+      refusing at the high-water mark.
+
 - [ ] Reduce EventEmitter listener costs. Isolate the creation of a once wrapper
       and its own `listener` property from removal and dispatch. One persistent
       string listener with one argument takes about 585 instructions per emit,
@@ -1115,6 +1121,16 @@ completions.
 
 ## HTTP serving
 
+- [ ] node:http: accept the `highWaterMark` option of `http.createServer()` and
+      `http.request()`; OutgoingMessage always uses the default byte mark.
+
+- [ ] node:http: count the unsent head in `writableLength` as Node does, and drop the
+      corked framing once `end()` flushes it. After 'drain', `end("tail")` with a full
+      transport budget leaves `writableLength` at 4 where Node reports 0.
+
+- [ ] node:http: give failed writes and `end()` callbacks Node's error codes, such as
+      EPIPE, and run a late `end()` callback after a failure before 'close'.
+
 - [ ] node:http: allocate the Node-shaped ReadableState lazily. An IncomingMessage
       allocates 146 B more per request since ReadableState took Node's fields and an
       eager `pipes` array; Express routes lost about 1.6% requests per second.
@@ -1149,22 +1165,9 @@ completions.
 - [ ] fetch: accept undici's `dispatcher` init with an `Agent` carrying `connect.timeout`,
       `headersTimeout` and `bodyTimeout`, so callers (and tests) can shorten the defaults.
 
-- [ ] HTTP/2: apply a SETTINGS INITIAL_WINDOW_SIZE change in O(1) with windows relative
-      to a session base, instead of walking every open stream per SETTINGS frame.
-
 - [ ] node:http: give OutgoingMessage `cork()` and `uncork()`; `res.cork()` throws
       today. The response already holds a tick's writes for one chunk, so an
       explicit cork extends that hold until the matching `uncork()`.
-
-- [ ] node:http: run `end()` callbacks before the `finish` listeners, as Node 26's
-      onFinish does, and pass them the error when the message fails. Ours registers
-      the callback as a `finish` listener.
-
-- [ ] node:http: return `false` from `res.write()` once `writableLength` reaches
-      `writableHighWaterMark`, as Node does. The 256 KiB response budget makes the
-      first three 64 KiB writes return `true` where Node returns `false` for all
-      four. The transport can keep its larger budget; only the signal to the page
-      follows the high-water mark.
 
 - [ ] node:http clientError: emit HPE_INVALID_EOF_STATE when the peer ends
       mid-request, and emit clientError once a response has started. Report
