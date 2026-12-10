@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { createServer as createHttpsServer } from "node:https";
 import type { AddressInfo } from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -117,7 +118,19 @@ const server = createServer((request, response) => {
 	});
 });
 
-const program = (base: string) => `const base = ${JSON.stringify(base)};
+const selfSignedServer = createHttpsServer(
+	{
+		cert: readFileSync("tests/fixtures/tls/self-signed-cert.pem"),
+		key: readFileSync("tests/fixtures/tls/self-signed-key.pem"),
+	},
+	(_request, response) => response.end(),
+);
+
+const program = (
+	base: string,
+	selfSigned: string,
+) => `const base = ${JSON.stringify(base)};
+const selfSigned = ${JSON.stringify(selfSigned)};
 const collectGarbage = globalThis.__mal_collect_garbage ?? globalThis.gc;
 switch (process.argv.at(-1)) {
 case "unread-exit":
@@ -170,7 +183,7 @@ async function dropUnreadResponse() {
 async function exerciseFetch() {
 const settle = (promise) => promise.then(
 	(value) => value,
-	(error) => ({ error: error.name, message: error.message, cause: error.cause?.message }),
+	(error) => ({ error: error.name, message: error.message, cause: error.cause?.message, code: error.cause?.code }),
 );
 const results = {};
 let r = await fetch(base + "/text?a=1");
@@ -210,6 +223,7 @@ r = await fetch(base + "/echo", { method: "POST", body: upload, duplex: "half" }
 results.upload = (await r.json()).body;
 results.refused = await settle(fetch("http://127.0.0.1:1/"));
 results.scheme = await settle(fetch("ftp://example/"));
+results.selfSigned = await settle(fetch(selfSigned));
 r = await fetch("data:text/plain;base64,aGVsbG8=");
 results.data = { status: r.status, type: r.headers.get("content-type"), body: await r.text() };
 console.log(JSON.stringify(results));
@@ -226,9 +240,16 @@ beforeAll(async () => {
 	await new Promise<void>((resolve) => {
 		server.listen(0, "127.0.0.1", resolve);
 	});
+	await new Promise<void>((resolve) => {
+		selfSignedServer.listen(0, "127.0.0.1", resolve);
+	});
 	const { port } = server.address() as AddressInfo;
+	const { port: securePort } = selfSignedServer.address() as AddressInfo;
 	const fixture = path.join(outDir, "fetch-client.mjs");
-	writeFileSync(fixture, program(`http://127.0.0.1:${port}`));
+	writeFileSync(
+		fixture,
+		program(`http://127.0.0.1:${port}`, `https://127.0.0.1:${securePort}/`),
+	);
 	const binary = buildNativeBinary({
 		fixture,
 		name: "fetch-client",
@@ -256,6 +277,7 @@ beforeAll(async () => {
 afterAll(() => {
 	server.closeAllConnections();
 	server.close();
+	selfSignedServer.close();
 	rmSync(outDir, { recursive: true, force: true });
 });
 
@@ -341,6 +363,16 @@ describe("fetch over the native HTTP client", () => {
 			error: "TypeError",
 			message: "fetch failed",
 			cause: "unknown scheme",
+		});
+	});
+
+	it("rejects an untrusted certificate with OpenSSL's verify code and Node's text", () => {
+		expect(results.selfSigned).toEqual({
+			error: "TypeError",
+			message: "fetch failed",
+			cause:
+				"self-signed certificate; if the root CA is installed locally, try running Node.js with --use-system-ca",
+			code: "DEPTH_ZERO_SELF_SIGNED_CERT",
 		});
 	});
 

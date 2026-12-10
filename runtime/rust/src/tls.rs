@@ -13,6 +13,7 @@ use rustls::{
     RootCertStore, ServerConfig, ServerConnection, SignatureScheme,
 };
 use crate::x509::describe_certificate;
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::io::{self, Cursor, Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -163,6 +164,8 @@ pub struct MalTlsClient {
     connection: Connection,
     /// OpenSSL's reason text for the failure that ended the session, when one corresponds.
     failure: Option<&'static str>,
+    /// The OpenSSL verify code for a peer certificate that ended the handshake.
+    rejected: Option<&'static str>,
     /// Judges a client certificate the handshake admitted without verifying it.
     client_verifier: Option<Arc<dyn ClientCertVerifier>>,
     server_verdict: Option<Arc<ServerTrust>>,
@@ -178,8 +181,12 @@ pub struct MalTlsClient {
 }
 
 impl MalTlsClient {
-    /// The OpenSSL verify code for an admitted but unverified peer, or None once it verifies.
+    /// The OpenSSL verify code for a peer that was rejected or admitted unverified, or None
+    /// once it verifies.
     fn authorization_error(&self) -> Option<&'static str> {
+        if self.rejected.is_some() {
+            return self.rejected;
+        }
         if self.connection.is_handshaking() {
             return None;
         }
@@ -233,6 +240,14 @@ impl MalTlsClient {
     }
 }
 
+thread_local! {
+    /// The OpenSSL verify code for the chain `ServerTrust` last rejected on this thread. Rustls
+    /// verifies inside `process_new_packets` on the caller's thread and keeps no chain after a
+    /// rejection, and resumption requires the connections of one config to share its verifier,
+    /// so the verdict cannot live on a per-connection verifier.
+    static REJECTED: Cell<Option<&'static str>> = const { Cell::new(None) };
+}
+
 /// Judges a server certificate the way OpenSSL does for Node: by its chain to a configured
 /// root, or as one of the configured certificates itself.
 #[derive(Debug)]
@@ -281,7 +296,13 @@ impl ServerCertVerifier for ServerTrust {
         _ocsp_response: &[u8],
         now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
-        self.verify(end_entity, intermediates, server_name, now).map(|()| ServerCertVerified::assertion())
+        self.verify(end_entity, intermediates, server_name, now)
+            .inspect_err(|error| {
+                let chain: Vec<_> =
+                    core::iter::once(end_entity.clone()).chain(intermediates.iter().cloned()).collect();
+                REJECTED.set(Some(verify_code(error, &chain)));
+            })
+            .map(|()| ServerCertVerified::assertion())
     }
 
     fn verify_tls12_signature(
@@ -905,6 +926,7 @@ fn new_session(
     Box::into_raw(Box::new(MalTlsClient {
         connection,
         failure: None,
+        rejected: None,
         client_verifier,
         server_verdict: None,
         verdict: OnceLock::new(),
@@ -1443,6 +1465,7 @@ pub unsafe extern "C" fn mal_tls_client_read_ciphertext(
             }
             Err(error) => {
                 client.failure = failure_reason(&error, first.then_some(input));
+                client.rejected = REJECTED.take();
                 if matches!(error, rustls::Error::InvalidCertificate(
                     rustls::CertificateError::NotValidForName | rustls::CertificateError::NotValidForNameContext { .. }
                 )) {

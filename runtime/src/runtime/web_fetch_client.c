@@ -200,6 +200,29 @@ static MalValue fetch_failure(MalVm *vm, const char *reason) {
     return fetch_type_error(vm, "fetch failed", fetch_cause(vm, reason));
 }
 
+#define FETCH_SYSTEM_CA_HINT "; if the root CA is installed locally, try running Node.js with --use-system-ca"
+
+// Node's text for the OpenSSL verify codes a server certificate can fail with: OpenSSL's
+// reason, with a hint for the codes a root installed only in the system store explains.
+static const struct { const char *code; const char *reason; } fetch_verify_reasons[] = {
+    {"DEPTH_ZERO_SELF_SIGNED_CERT", "self-signed certificate" FETCH_SYSTEM_CA_HINT},
+    {"UNABLE_TO_VERIFY_LEAF_SIGNATURE", "unable to verify the first certificate" FETCH_SYSTEM_CA_HINT},
+    {"SELF_SIGNED_CERT_IN_CHAIN", "self-signed certificate in certificate chain"},
+    {"UNABLE_TO_GET_ISSUER_CERT_LOCALLY", "unable to get local issuer certificate"},
+    {"CERT_HAS_EXPIRED", "certificate has expired"},
+    {"CERT_NOT_YET_VALID", "certificate is not yet valid"},
+    {"CERT_SIGNATURE_FAILURE", "certificate signature failure"},
+    {"CERT_REVOKED", "certificate revoked"},
+    {"INVALID_PURPOSE", "unsuitable certificate purpose"},
+};
+
+static MalValue fetch_verify_error(MalVm *vm, const MalHttpClientResult *result, const char *reason) {
+    for (usize i = 0; i < countof(fetch_verify_reasons); i++)
+        if (strcmp(fetch_verify_reasons[i].code, result->verify_code) == 0) reason = fetch_verify_reasons[i].reason;
+    MalValue error = mal_node_plain_code_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, reason, result->verify_code);
+    return vm->completion.kind == MAL_COMPLETION_THROW ? fetch_take_exception(vm) : error;
+}
+
 static void fetch_call_method(MalVm *vm, MalValue receiver, const char *name, MalValue *args, i32 argc) {
     MalValue roots[2] = {receiver, mal_value_new_undefined()};
     MalRootSpan root;
@@ -991,6 +1014,13 @@ static void fetch_progress(MalVm *vm, FetchClient *client, MalHttpClientProgress
     }
 }
 
+static MalValue fetch_network_cause(MalVm *vm, const MalHttpClientResult *result, const char *reason) {
+    MalHttpClientFailure failure = result == nullptr ? MAL_HTTP_CLIENT_FAILURE_OTHER : result->failure;
+    if (failure == MAL_HTTP_CLIENT_FAILURE_CONNECT) return mal_node_http_connect_error(vm, result);
+    if (failure == MAL_HTTP_CLIENT_FAILURE_TLS_VERIFY) return fetch_verify_error(vm, result, reason);
+    return fetch_cause(vm, reason);
+}
+
 static void fetch_terminal(MalVm *vm, FetchClient *client, const MalHostTask *task, MalHttpClientResult *result) {
     client->operation = 0;
     // The rest of a compressed body inflates as it is read; its end or cancel frees the client.
@@ -1011,8 +1041,7 @@ static void fetch_terminal(MalVm *vm, FetchClient *client, const MalHostTask *ta
         const char *reason = result != nullptr && result->error != nullptr ? result->error
             : task->result == MAL_HOST_TERMINAL_CANCELLED ? "the request was cancelled" : "network error";
         MalValue cause = mal_node_http_lookup_error(client->lookup_callback);
-        if (mal_value_is_nil(cause)) cause = result != nullptr && result->failure == MAL_HTTP_CLIENT_FAILURE_CONNECT
-            ? mal_node_http_connect_error(vm, result) : fetch_cause(vm, reason);
+        if (mal_value_is_nil(cause)) cause = fetch_network_cause(vm, result, reason);
         fetch_fail(vm, client, fetch_type_error(vm, client->head_seen ? "terminated" : "fetch failed", cause));
     } else if (!client->aborted && !client->head_seen) {
         fetch_fail(vm, client, fetch_failure(vm, "the connection closed before a response"));

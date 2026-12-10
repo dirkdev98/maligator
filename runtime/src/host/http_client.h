@@ -31,6 +31,8 @@ typedef enum MalHttpClientFailure {
     /* The response head or trailers reached the request's header budget. */
     MAL_HTTP_CLIENT_FAILURE_HEADER_OVERFLOW,
     MAL_HTTP_CLIENT_FAILURE_TLS_NAME,
+    /* The peer's certificate failed verification; `verify_code` is OpenSSL's code for it. */
+    MAL_HTTP_CLIENT_FAILURE_TLS_VERIFY,
     /* The peer never processed the request: an HTTP/2 server refused the stream or
      * closed the connection before reaching it. Sending it again is safe. */
     MAL_HTTP_CLIENT_FAILURE_UNPROCESSED,
@@ -51,6 +53,7 @@ typedef struct MalHttpClientResult {
     MalDnsError resolution;
     char address[MAL_NET_ADDRESS_MAX + IF_NAMESIZE];
     u16 port;
+    char verify_code[48];
 } MalHttpClientResult;
 
 typedef enum MalHttpClientProgressKind {

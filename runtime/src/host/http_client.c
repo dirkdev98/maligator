@@ -512,10 +512,22 @@ static void client_fail_socket(
     client_complete(client, MAL_HOST_TERMINAL_ERROR, result);
 }
 
+static void client_fail_verify(MalHttpClient *client) {
+    MalHttpClientResult *result = client_result(client->tls_error, MAL_HTTP_CLIENT_FAILURE_TLS_VERIFY);
+    if (result != nullptr) {
+        intptr_t length = mal_tls_session_info(client->tls, MAL_TLS_INFO_AUTHORIZATION_ERROR,
+            (uint8_t *) result->verify_code, sizeof(result->verify_code) - 1);
+        result->verify_code[length > 0 && (usize) length < sizeof(result->verify_code) ? length : 0] = '\0';
+    }
+    client_complete(client, MAL_HOST_TERMINAL_ERROR, result);
+}
+
 static void client_fail_read(MalHttpClient *client) {
     if (client->agent_managed && client->read_ended && !client->response_head_seen
         && client->tls != nullptr && !client->tls_operations->is_handshaking(client->tls)) {
         client_fail_as(client, "HTTP peer closed before responding", MAL_HTTP_CLIENT_FAILURE_PEER_CLOSED);
+    } else if (client->tls_failure == MAL_HTTP_CLIENT_FAILURE_TLS_VERIFY && client->operation != 0) {
+        client_fail_verify(client);
     } else if (client->tls_error != nullptr) {
         client_fail_as(client, client->tls_error, client->tls_failure);
     } else {
@@ -1033,6 +1045,8 @@ static ssize_t client_read_tls(MalHttpClient *client, byte *bytes, usize length)
                     available, &consumed);
             if (status != MAL_TLS_STATUS_OK || consumed > available || consumed == 0) {
                 if (status == MAL_TLS_STATUS_NAME_MISMATCH) client->tls_failure = MAL_HTTP_CLIENT_FAILURE_TLS_NAME;
+                else if (mal_tls_session_info(client->tls, MAL_TLS_INFO_AUTHORIZATION_ERROR, nullptr, 0) > 0)
+                    client->tls_failure = MAL_HTTP_CLIENT_FAILURE_TLS_VERIFY;
                 client->tls_error = "TLS record or certificate verification failed";
                 errno = EPROTO; return -1;
             }
