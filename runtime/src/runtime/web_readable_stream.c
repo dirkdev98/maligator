@@ -2195,9 +2195,11 @@ static MalValue rs_controller_enqueue_kind(MalVm *vm, MalValue self,
         MalReadableStreamReadRequest *pending = reader->as.reader.requests_head;
         if (mal_value_is_undefined(pending->view) &&
             controller->as.controller.orphaned_bytes_filled > 0) {
+            // `chunk` may be the fresh copy, reachable only from here while the
+            // prefix allocations below run.
             MalValue roots[4] = {
                 controller->as.controller.orphaned_pull_into_view,
-                mal_value_new_undefined(), mal_value_new_undefined(),
+                chunk, mal_value_new_undefined(),
                 mal_value_new_undefined(),
             };
             MalRootSpan span;

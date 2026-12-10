@@ -854,16 +854,6 @@ distinct when measuring text work.
       Node keeps those flags in a bit field behind prototype getters, and the other
       runtime files that read the fields by name would have to follow such a move.
 
-- [ ] Let `pipeTo` read and write without a promise per chunk. Through
-      `pipeThrough(new TransformStream())` a chunk still creates 6 promises: each of
-      the two pipes' `reader.read()` and `writer.write()` makes one, `read()` also
-      makes a `{ value, done }` result, and the transform's pull and transform result
-      make one each. A pipe could take its chunk through a read request with native
-      steps, as the spec's pipe does, and track its last pending write without a
-      promise. Every settle path of a read request (close, error, cancel, release,
-      BYOB) has to learn the native form, and the async context has to stay the one
-      the pipe registered in.
-
 - [ ] Reduce EventEmitter listener costs. Isolate the creation of a once wrapper
       and its own `listener` property from removal and dispatch. One persistent
       string listener with one argument takes about 585 instructions per emit,
@@ -1049,6 +1039,11 @@ completions.
 - [ ] Give Writable and Duplex Node's `writableNeedDrain` getter
       (`!destroyed && !ending && needDrain`). Streams and sockets keep `needDrain` in
       their writable state, but no prototype exposes it.
+
+- [ ] Error and close a TransformStream's controllers through the spec's abstract
+      operations. The runtime calls `error` and `close` on them through a property
+      lookup, so a page that patches `ReadableStreamDefaultController.prototype` or
+      `TransformStreamDefaultController.prototype` sees and changes those calls.
 
 - [ ] Stop linking Ada and libc++ into programs that only hash. The digest installer
       shares node:crypto's `crypto_install`, whose stream and fetch support reaches
