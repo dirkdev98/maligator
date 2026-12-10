@@ -836,6 +836,10 @@ const WPT_DOMAINS: Array<WptDomain> = [
 				name: "CountQueuingStrategy#constructor",
 				tests: ["streams/queuing-strategies.any.js"],
 			},
+			{
+				name: "TransformStream transfer",
+				tests: ["streams/transferable/transform-stream-members.any.js"],
+			},
 		],
 	},
 	{
