@@ -14,6 +14,7 @@
 #include "array_buffer_object.h"
 #include "async_context.h"
 #include "base64.h"
+#include "blocking_job.h"
 #include "blocking_work.h"
 #include "promise_object.h"
 #include "array_object.h"
@@ -1922,6 +1923,404 @@ bool mal_node_crypto_drain(MalVm *vm) {
     return true;
 }
 
+static void crypto_settle_with_completion(MalVm *vm, MalValue promise) {
+    MalValue error = vm->completion.value;
+    vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, &error, 1);
+    mal_promise_reject(vm, mal_value_to_promise_object(promise), error);
+    mal_gc_unroot(&root);
+}
+
+/*
+ * Bulk crypto work: WebCrypto's digests, HMAC, AES and RSA-OAEP ciphers and signatures, and the
+ * callback forms of sign, verify, randomBytes and randomFill. A call validates its arguments on
+ * the calling thread and copies its input there, which is WebCrypto's "copy of the bytes held by"
+ * step, so later writes to the caller's buffer cannot change the result. The work then runs on
+ * the blocking pool, as Node runs it on libuv's, so a large input does not stall the event loop
+ * and concurrent calls use several cores.
+ */
+
+typedef enum : u8 {
+    CRYPTO_JOB_DIGEST,
+    CRYPTO_JOB_HMAC,
+    CRYPTO_JOB_AES,
+    CRYPTO_JOB_AES_KW,
+    CRYPTO_JOB_RSA_OAEP,
+    CRYPTO_JOB_SIGNATURE,
+    CRYPTO_JOB_RANDOM,
+} CryptoJobKind;
+
+// The settle tag: what the job's first value is.
+enum { CRYPTO_JOB_PROMISE, CRYPTO_JOB_CALLBACK };
+
+typedef struct {
+    byte *data;
+    usize length;
+} CryptoJobBytes;
+
+typedef struct {
+    CryptoJobKind kind;
+    // Settle a Node (error, value) callback instead of a promise.
+    bool callback;
+    bool encrypt;
+    // Compare against `expected` and settle with a boolean instead of the output.
+    bool verify;
+    // The output is key material, so its ArrayBuffer scrubs it when collected.
+    bool sensitive;
+    bool has_aad;
+    MalNodeCryptoStateKind hash;
+    // AES: the mal_cipher kind, the counter width, and where a wrapping AES-CTR counter restarts.
+    u32 cipher;
+    u32 counter_bits;
+    usize split;
+    usize tag_length;
+    byte *cipher_storage;
+    // Asymmetric work: the key handle, which the job owns, and its MAL_PKEY_* parameters.
+    MalPkey *pkey;
+    u32 pkey_hash;
+    u32 padding;
+    i32 salt;
+    // ECDSA signatures use the IEEE P1363 r || s encoding.
+    bool p1363;
+    // A failed signature's MAL_PKEY_* status and key kind, which a callback's error reports.
+    i32 status;
+    u32 key_kind;
+    // Where randomFill writes the output in its target.
+    usize offset;
+    // Owned copies, scrubbed when freed. `iv` is the IV, the AES-CTR counter or the OAEP label.
+    CryptoJobBytes input;
+    CryptoJobBytes key;
+    CryptoJobBytes iv;
+    CryptoJobBytes aad;
+    CryptoJobBytes expected;
+    byte *output;
+    usize output_capacity;
+    usize output_length;
+    bool verified;
+    // Fixed literals, null on success: the DOMException a promise rejects with.
+    const char *error;
+    const char *error_name;
+} CryptoJob;
+
+/* Inputs up to this size run on the calling thread: hashing or encrypting them costs less than
+ * a pool round trip. They still settle from the event loop, so the size never changes when a
+ * result arrives relative to the caller's own microtasks. */
+#define CRYPTO_JOB_INLINE_LIMIT ((usize) 16 * 1024)
+
+static void crypto_job_bytes_dispose(CryptoJobBytes *bytes) {
+    if (bytes->data != nullptr) crypto_scrub_free(bytes->data, bytes->length);
+    *bytes = (CryptoJobBytes) {0};
+}
+
+static bool crypto_job_bytes_copy(CryptoJobBytes *bytes, const void *data, usize length) {
+    bytes->data = malloc(length == 0 ? 1 : length);
+    if (bytes->data == nullptr) return false;
+    if (length > 0) memcpy(bytes->data, data, length);
+    bytes->length = length;
+    return true;
+}
+
+static void crypto_job_free(void *data) {
+    CryptoJob *job = data;
+    if (job == nullptr) return;
+    crypto_job_bytes_dispose(&job->input);
+    crypto_job_bytes_dispose(&job->key);
+    crypto_job_bytes_dispose(&job->iv);
+    crypto_job_bytes_dispose(&job->aad);
+    crypto_job_bytes_dispose(&job->expected);
+    if (job->cipher_storage != nullptr) crypto_scrub_free(job->cipher_storage, mal_cipher_state_size());
+    if (job->output != nullptr) crypto_scrub_free(job->output, job->output_capacity);
+    mal_pkey_free(job->pkey);
+    free(job);
+}
+
+/* A job over a copy of `input`, if any, with room for `output_capacity` bytes of result, or null
+ * with an allocation error thrown. */
+static CryptoJob *crypto_job_new(MalVm *vm, CryptoJobKind kind, const MalBufferSourceSpan *input,
+    usize output_capacity) {
+    CryptoJob *job = calloc(1, sizeof(*job));
+    if (job != nullptr) {
+        job->kind = kind;
+        job->output_capacity = output_capacity;
+        job->output = output_capacity == 0 ? nullptr : malloc(output_capacity);
+    }
+    if (job != nullptr && input != nullptr) {
+        job->input.data = malloc(input->length == 0 ? 1 : input->length);
+        job->input.length = input->length;
+    }
+    if (job == nullptr || (output_capacity > 0 && job->output == nullptr)
+        || (input != nullptr && job->input.data == nullptr)) {
+        crypto_job_free(job);
+        mal_vm_throw_allocation_error(vm);
+        return nullptr;
+    }
+    if (input != nullptr) mal_buffer_source_span_read(input, 0, job->input.data, input->length);
+    return job;
+}
+
+static void crypto_job_fail(CryptoJob *job, const char *message, const char *name) {
+    job->error = message;
+    job->error_name = name;
+}
+
+static void crypto_job_aes(CryptoJob *job) {
+    const u8 *data = (const u8 *) job->input.data;
+    const u8 *key = (const u8 *) job->key.data;
+    const u8 *iv = (const u8 *) job->iv.data;
+    usize body = job->encrypt ? job->input.length : job->input.length - job->tag_length;
+    usize storage_size = mal_cipher_state_size();
+    MalCipher *cipher = (MalCipher *) job->cipher_storage;
+    u8 *out = (u8 *) job->output;
+    usize written = 0, tail = 0;
+    i32 status = mal_cipher_init((u8 *) job->cipher_storage, storage_size, job->cipher, job->encrypt, key,
+        job->key.length, iv, job->iv.length);
+    if (status == MAL_CIPHER_OK && job->has_aad) {
+        status = mal_cipher_set_aad(cipher, (const u8 *) job->aad.data, job->aad.length);
+    }
+    if (status == MAL_CIPHER_OK && job->tag_length > 0 && !job->encrypt) {
+        status = mal_cipher_set_tag(cipher, data + body, job->tag_length);
+    }
+    if (status == MAL_CIPHER_OK) status = mal_cipher_update(cipher, data, job->split, out, body + 32, &written);
+    if (status == MAL_CIPHER_OK && job->split < body) {
+        // The AES-CTR counter wrapped: continue from the IV with its counter bits cleared.
+        u8 wrapped[16];
+        memcpy(wrapped, iv, sizeof(wrapped));
+        for (u32 bit = 0; bit < job->counter_bits; bit++) wrapped[15 - bit / 8] &= (u8) ~(1u << (bit % 8));
+        usize more = 0;
+        status = mal_cipher_init((u8 *) job->cipher_storage, storage_size, job->cipher, job->encrypt, key,
+            job->key.length, wrapped, sizeof(wrapped));
+        if (status == MAL_CIPHER_OK) {
+            status = mal_cipher_update(cipher, data + job->split, body - job->split, out + written, body + 32 - written,
+                &more);
+        }
+        written += more;
+    }
+    if (status == MAL_CIPHER_OK) status = mal_cipher_final(cipher, out + written, 16, &tail);
+    if (status == MAL_CIPHER_OK && job->tag_length > 0 && job->encrypt) {
+        status = mal_cipher_get_tag(cipher, out + written + tail, job->tag_length);
+        tail += job->tag_length;
+    }
+    if (status != MAL_CIPHER_OK) {
+        crypto_job_fail(job, "The operation failed for an operation-specific reason", "OperationError");
+        return;
+    }
+    job->output_length = written + tail;
+}
+
+static void crypto_job_signature(CryptoJob *job) {
+    const u8 *data = (const u8 *) job->input.data;
+    if (job->verify) {
+        job->status = mal_pkey_verify(job->pkey, job->pkey_hash, job->padding, job->salt, job->p1363, data,
+            job->input.length, (const u8 *) job->expected.data, job->expected.length);
+        job->verified = job->status == MAL_PKEY_OK;
+        if (job->status == MAL_PKEY_BAD_SIGNATURE) job->status = MAL_PKEY_OK;
+    } else {
+        job->status = mal_pkey_sign(job->pkey, job->pkey_hash, job->padding, job->salt, job->p1363, data,
+            job->input.length, (u8 *) job->output, job->output_capacity, &job->output_length);
+    }
+    if (job->status != MAL_PKEY_OK) crypto_job_fail(job, "Unsupported operation", "NotSupportedError");
+}
+
+static void crypto_job_run(void *data) {
+    CryptoJob *job = data;
+    const u8 *input = (const u8 *) job->input.data;
+    switch (job->kind) {
+        case CRYPTO_JOB_DIGEST: {
+            MalNodeCryptoState state;
+            crypto_digest_start(&state, job->hash);
+            if (job->input.length > 0) mal_node_crypto_state_update(&state, input, job->input.length);
+            crypto_digest_finish(&state, (u8 *) job->output);
+            job->output_length = job->output_capacity;
+            break;
+        }
+        case CRYPTO_JOB_HMAC: {
+            u8 tag[64];
+            CryptoHmac hmac;
+            crypto_hmac_init(&hmac, job->hash, (const u8 *) job->key.data, job->key.length);
+            crypto_hmac(&hmac, input, job->input.length, nullptr, 0, nullptr, 0, tag);
+            usize length = crypto_digest_size(job->hash);
+            if (job->verify) {
+                u8 difference = (u8) (job->expected.length != length);
+                for (usize i = 0; i < length && i < job->expected.length; i++) {
+                    difference |= (u8) (tag[i] ^ (u8) job->expected.data[i]);
+                }
+                job->verified = difference == 0;
+            } else {
+                memcpy(job->output, tag, length);
+                job->output_length = length;
+            }
+            mal_secure_scrub((byte *) &hmac, sizeof(hmac));
+            mal_secure_scrub((byte *) tag, sizeof(tag));
+            break;
+        }
+        case CRYPTO_JOB_AES_KW: {
+            i32 status = job->encrypt
+                ? mal_aes_key_wrap((const u8 *) job->key.data, job->key.length, input, job->input.length, (u8 *) job->output)
+                : mal_aes_key_unwrap((const u8 *) job->key.data, job->key.length, input, job->input.length,
+                    (u8 *) job->output);
+            if (status != MAL_CIPHER_OK) {
+                crypto_job_fail(job, "The operation failed for an operation-specific reason", "OperationError");
+            }
+            job->output_length = job->output_capacity;
+            break;
+        }
+        case CRYPTO_JOB_AES: crypto_job_aes(job); break;
+        case CRYPTO_JOB_RSA_OAEP:
+            if (mal_pkey_rsa_crypt(job->pkey, job->encrypt ? MAL_PKEY_PUBLIC_ENCRYPT : MAL_PKEY_PRIVATE_DECRYPT,
+                    MAL_PKEY_PADDING_OAEP, job->pkey_hash, (const u8 *) job->iv.data, job->iv.length, input,
+                    job->input.length, (u8 *) job->output, job->output_capacity, &job->output_length) != MAL_PKEY_OK) {
+                crypto_job_fail(job, "The operation failed for an operation-specific reason", "OperationError");
+            }
+            break;
+        case CRYPTO_JOB_SIGNATURE: crypto_job_signature(job); break;
+        case CRYPTO_JOB_RANDOM:
+            if (job->output_capacity > 0 && mal_host_entropy(job->output, job->output_capacity) != 0) {
+                crypto_job_fail(job, CRYPTO_ENTROPY_UNAVAILABLE, "OperationError");
+            }
+            job->output_length = job->output_capacity;
+            break;
+    }
+    // Scrub the input copy, and the partial output of a failed job, here rather than on the
+    // event loop, where the payload is freed.
+    crypto_job_bytes_dispose(&job->input);
+    if (job->error != nullptr && job->output != nullptr) {
+        crypto_scrub_free(job->output, job->output_capacity);
+        job->output = nullptr;
+    }
+}
+
+/* The output as an allocation of its own length, or null with an allocation error thrown. A short
+ * result, such as a signature, is copied out instead of holding the capacity reserved for it. */
+static byte *crypto_job_take_output(MalVm *vm, CryptoJob *job) {
+    usize length = job->output_length;
+    if (length > 0 && length + 64 >= job->output_capacity) {
+        byte *output = job->output;
+        job->output = nullptr;
+        return output;
+    }
+    byte *output = malloc(length == 0 ? 1 : length);
+    if (output == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        return nullptr;
+    }
+    if (length > 0) memcpy(output, job->output, length);
+    return output;
+}
+
+/* `job` is null when the job was cancelled. */
+static void crypto_job_settle_promise(MalVm *vm, CryptoJob *job, MalValue promise) {
+    if (job == nullptr) {
+        crypto_throw(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Crypto operation cancelled");
+        crypto_settle_with_completion(vm, promise);
+        return;
+    }
+    if (job->error != nullptr) {
+        mal_dom_exception_throw(vm, (const byte *) job->error, (const byte *) job->error_name);
+        crypto_settle_with_completion(vm, promise);
+        return;
+    }
+    if (job->verify) {
+        mal_promise_fulfill(vm, mal_value_to_promise_object(promise), mal_value_new_boolean(job->verified));
+        return;
+    }
+    byte *output = crypto_job_take_output(vm, job);
+    if (output == nullptr) {
+        crypto_settle_with_completion(vm, promise);
+        return;
+    }
+    MalValue result = mal_value_from_array_buffer_object(mal_array_buffer_object_adopt(&vm->heap,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_BUFFER_PROTOTYPE]), output, (u32) job->output_length,
+        job->sensitive));
+    MalRootSpan root;
+    mal_gc_root(&root, &result, 1);
+    mal_promise_fulfill(vm, mal_value_to_promise_object(promise), result);
+    mal_gc_unroot(&root);
+}
+
+static void crypto_throw_signature_status(MalVm *vm, u32 kind, i32 status);
+
+/* Calls Node's (error, value) callback; `job` is null when the job was cancelled. randomFill's
+ * `target` receives the output now, as long as it still holds the window it was called with. */
+static void crypto_job_settle_callback(MalVm *vm, CryptoJob *job, MalValue callback, MalValue target) {
+    MalValue args[] = {mal_value_new_null(), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, args, countof(args));
+    MalBufferSourceSpan span;
+    if (job == nullptr) {
+        crypto_throw(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Crypto operation cancelled");
+    } else if (job->kind == CRYPTO_JOB_SIGNATURE && job->error != nullptr) {
+        crypto_throw_signature_status(vm, job->key_kind, job->status);
+    } else if (job->error != nullptr) {
+        crypto_throw(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, job->error);
+    } else if (job->verify) {
+        args[1] = mal_value_new_boolean(job->verified);
+    } else if (mal_value_is_undefined(target)) {
+        byte *output = crypto_job_take_output(vm, job);
+        if (output != nullptr) args[1] = mal_node_buffer_from_owned_secret_bytes(vm, output, job->output_length);
+    } else {
+        if (job->output_length > 0 && mal_buffer_source_span(target, &span) == MAL_BUFFER_SOURCE_SPAN_OK
+            && job->offset <= span.length && job->output_length <= span.length - job->offset) {
+            mal_buffer_source_span_write(&span, job->offset, job->output, job->output_length);
+        }
+        args[1] = target;
+    }
+    if (vm->completion.kind == MAL_COMPLETION_THROW) {
+        args[0] = vm->completion.value;
+        args[1] = mal_value_new_undefined();
+        vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
+    }
+    mal_vm_call_value(vm, callback, mal_value_new_undefined(), args, countof(args));
+    mal_gc_unroot(&root);
+}
+
+static void crypto_job_settle(MalVm *vm, void *data, bool cancelled, u32 tag, MalValue values[]) {
+    CryptoJob *job = cancelled ? nullptr : data;
+    if (tag == CRYPTO_JOB_CALLBACK) crypto_job_settle_callback(vm, job, values[0], values[1]);
+    else crypto_job_settle_promise(vm, job, values[0]);
+}
+
+/* Runs `job` and settles `completion`, a promise or a callback, with its result. `target` is
+ * randomFill's buffer, else undefined. The job is consumed either way. A callback form that could
+ * not start throws instead of calling back. */
+static void crypto_job_dispatch(MalVm *vm, MalValue completion, MalValue target, CryptoJob *job) {
+    MalValue values[MAL_BLOCKING_JOB_VALUES] = {completion, target, mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, values, countof(values));
+    u32 tag = job->callback ? CRYPTO_JOB_CALLBACK : CRYPTO_JOB_PROMISE;
+    if (mal_host(vm) == nullptr) {
+        // An embedding without an event loop settles at once, as it has nowhere to post the result.
+        crypto_job_run(job);
+        crypto_job_settle(vm, job, false, tag, values);
+        crypto_job_free(job);
+        mal_gc_unroot(&root);
+        return;
+    }
+    MalBlockingJob blocking = {
+        .run = crypto_job_run, .destroy = crypto_job_free, .settle = crypto_job_settle, .data = job,
+        .footprint = sizeof(*job) + job->input.length + job->output_capacity, .tag = tag,
+        .values = {completion, target, mal_value_new_undefined()},
+    };
+    // Asymmetric operations cost a key operation whatever the input size.
+    usize work = job->input.length > job->output_capacity ? job->input.length : job->output_capacity;
+    bool pooled = job->pkey != nullptr || work > CRYPTO_JOB_INLINE_LIMIT;
+    MalBlockingJobStart started = MAL_BLOCKING_JOB_BUSY;
+    if (pooled) {
+        MalBlockingWorkReservation reservation = {0};
+        started = mal_blocking_job_start(vm, &blocking, &reservation);
+        if (started != MAL_BLOCKING_JOB_STARTED) mal_blocking_work_reservation_release(&reservation);
+    }
+    // Small work, and work larger than the pool's budget, runs here and settles the same way.
+    if (started != MAL_BLOCKING_JOB_STARTED) started = mal_blocking_job_complete(vm, &blocking);
+    if (started != MAL_BLOCKING_JOB_STARTED) {
+        crypto_job_free(job);
+        if (started == MAL_BLOCKING_JOB_NO_MEMORY) mal_vm_throw_allocation_error(vm);
+        else crypto_throw(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Crypto operation could not be scheduled");
+        if (tag == CRYPTO_JOB_PROMISE) crypto_settle_with_completion(vm, completion);
+    }
+    mal_gc_unroot(&root);
+}
+
 // A getentropy draw fits 256 bytes. Each isolate consumes its own batch from the
 // end, clearing issued bytes. A fork must refill before returning inherited bytes.
 static MAL_ISOLATE_LOCAL struct {
@@ -1992,49 +2391,26 @@ static MalValue mal_node_crypto_random_bytes(
     MalValue callback = argc >= 2 ? args[1] : mal_value_new_undefined();
     // Argument errors throw synchronously even in the callback form.
     if (!crypto_check_callback(vm, callback)) return mal_value_new_undefined();
-    bool async = !mal_value_is_undefined(callback);
-    if (async && !crypto_require_host(vm)) return mal_value_new_undefined();
-
+    if (!mal_value_is_undefined(callback)) {
+        // A platform failure reaches the callback rather than escaping as a synchronous throw.
+        if (!crypto_require_host(vm)) return mal_value_new_undefined();
+        CryptoJob *job = crypto_job_new(vm, CRYPTO_JOB_RANDOM, nullptr, length);
+        if (job == nullptr) return mal_value_new_undefined();
+        job->callback = true;
+        crypto_job_dispatch(vm, callback, mal_value_new_undefined(), job);
+        return mal_value_new_undefined();
+    }
     byte *bytes = length == 0 ? nullptr : malloc(length);
     if (length > 0 && bytes == nullptr) {
         mal_vm_throw_allocation_error(vm);
         return mal_value_new_undefined();
     }
-    // The draw itself is synchronous even in the callback form; see the
-    // "asynchrony" note in node_crypto.h. A platform failure must still reach
-    // the callback exactly once rather than escape as a synchronous throw.
-    bool drawn = (async ? mal_host_entropy(bytes, length) : crypto_sync_random_bytes(bytes, length)) == 0;
-    if (!async) {
-        if (!drawn) {
-            crypto_scrub_free(bytes, length);
-            crypto_throw(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, CRYPTO_ENTROPY_UNAVAILABLE);
-            return mal_value_new_undefined();
-        }
-        return mal_node_buffer_from_owned_secret_bytes(vm, bytes, length);
-    }
-
-    CryptoImmediateResult *result = calloc(1, sizeof(CryptoImmediateResult));
-    MalNodeCryptoAsync *state = crypto_async_new(vm, CRYPTO_ASYNC_RANDOM_BYTES, callback);
-    if (result == nullptr || state == nullptr) {
-        free(result);
-        free(state);
+    if (crypto_sync_random_bytes(bytes, length) != 0) {
         crypto_scrub_free(bytes, length);
-        mal_vm_throw_allocation_error(vm);
+        crypto_throw(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, CRYPTO_ENTROPY_UNAVAILABLE);
         return mal_value_new_undefined();
     }
-    result->failed = !drawn;
-    if (drawn) {
-        result->bytes = bytes;
-        result->length = length;
-    } else {
-        crypto_scrub_free(bytes, length);
-    }
-    if (!crypto_complete_immediately(vm, state, result)) {
-        crypto_immediate_destroy(result);
-        free(state);
-        crypto_throw(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Crypto operation failed");
-    }
-    return mal_value_new_undefined();
+    return mal_node_buffer_from_owned_secret_bytes(vm, bytes, length);
 }
 
 static MalValue mal_node_crypto_random_int(
@@ -3105,7 +3481,7 @@ static MalValue mal_node_crypto_random_fill_sync(
     return buffer;
 }
 
-/* Fills in place at once and posts the callback, matching randomBytes' delivery. */
+/* Draws the window's bytes in a job and writes them into `buf` when it settles. */
 static MalValue mal_node_crypto_random_fill(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
     (void) receiver; (void) new_target; (void) callee;
@@ -3123,22 +3499,11 @@ static MalValue mal_node_crypto_random_fill(
     MalValue requested = argc > 3 ? args[2] : undefined;
     if (!crypto_fill_window(vm, offset, requested, length, element, &start, &count)) return undefined;
     if (!crypto_require_host(vm)) return undefined;
-    bool drawn = count == 0 || mal_host_entropy(data + start, count) == 0;
-    CryptoImmediateResult *result = calloc(1, sizeof(CryptoImmediateResult));
-    MalNodeCryptoAsync *state = crypto_async_new(vm, CRYPTO_ASYNC_RANDOM_FILL, callback);
-    if (result == nullptr || state == nullptr) {
-        free(result);
-        free(state);
-        mal_vm_throw_allocation_error(vm);
-        return undefined;
-    }
-    state->value = buffer;
-    result->failed = !drawn;
-    if (!crypto_complete_immediately(vm, state, result)) {
-        crypto_immediate_destroy(result);
-        free(state);
-        crypto_throw(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Crypto operation failed");
-    }
+    CryptoJob *job = crypto_job_new(vm, CRYPTO_JOB_RANDOM, nullptr, count);
+    if (job == nullptr) return undefined;
+    job->callback = true;
+    job->offset = start;
+    crypto_job_dispatch(vm, callback, buffer, job);
     return undefined;
 }
 
@@ -3582,22 +3947,13 @@ static void crypto_install_key_objects(MalVm *vm, MalObject *module) {
 }
 
 
-static void crypto_settle_with_completion(MalVm *vm, MalValue promise) {
-    MalValue error = vm->completion.value;
-    vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
-    MalRootSpan root;
-    mal_gc_root(&root, &error, 1);
-    mal_promise_reject(vm, mal_value_to_promise_object(promise), error);
-    mal_gc_unroot(&root);
-}
-
-/* WebCrypto digest: computed on the calling thread, delivered through a promise. */
+/* WebCrypto digest: validated on the calling thread, hashed by a job. */
 static MalValue mal_node_crypto_subtle_digest(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
     (void) receiver; (void) new_target; (void) callee;
     MalValue roots[] = {mal_value_from_promise_object(mal_promise_object_new(&vm->heap,
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_PROMISE_PROTOTYPE]))),
-        argc > 0 ? args[0] : mal_value_new_undefined(), mal_value_new_undefined()};
+        argc > 0 ? args[0] : mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     if (mal_value_is_object(roots[1]) && !mal_vm_get_property(vm, roots[1], mal_key_from_value(
@@ -3626,20 +3982,13 @@ static MalValue mal_node_crypto_subtle_digest(
         crypto_settle_with_completion(vm, roots[0]);
         goto done;
     }
-    MalNodeCryptoState state;
-    crypto_digest_start(&state, kind);
-    if (span.length > 0) mal_node_crypto_state_update(&state, (const u8 *) span.data, span.length);
-    usize length = crypto_digest_size(kind);
-    byte *out = malloc(length);
-    if (out == nullptr) {
-        mal_vm_throw_allocation_error(vm);
+    CryptoJob *job = crypto_job_new(vm, CRYPTO_JOB_DIGEST, &span, crypto_digest_size(kind));
+    if (job == nullptr) {
         crypto_settle_with_completion(vm, roots[0]);
         goto done;
     }
-    crypto_digest_finish(&state, (u8 *) out);
-    roots[2] = mal_value_from_array_buffer_object(mal_array_buffer_object_adopt(&vm->heap,
-        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_BUFFER_PROTOTYPE]), out, (u32) length, false));
-    mal_promise_fulfill(vm, mal_value_to_promise_object(roots[0]), roots[2]);
+    job->hash = kind;
+    crypto_job_dispatch(vm, roots[0], mal_value_new_undefined(), job);
 done:
     mal_gc_unroot(&root);
     return roots[0];
@@ -4455,7 +4804,7 @@ static MalValue mal_node_crypto_subtle_derive_key(MalVm *vm, MalValue receiver, 
 }
 
 /* An optional BufferSource dictionary member, resolved after every getter has run. */
-static bool crypto_web_bytes_member(MalVm *vm, MalValue value, const char *name, MalBufferSourceSpan *span,
+static bool crypto_job_bytes_member(MalVm *vm, MalValue value, const char *name, MalBufferSourceSpan *span,
     bool *present) {
     *present = false;
     if (mal_value_is_undefined(value)) return true;
@@ -4503,10 +4852,7 @@ static void crypto_web_aes_run(MalVm *vm, MalValue promise, u8 tag, const MalVal
         mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    byte *storage = nullptr;
-    usize storage_size = mal_cipher_state_size();
-    u8 *out = nullptr;
-    usize out_capacity = 0;
+    CryptoJob *job = nullptr;
     // Unwrapped bytes are key material.
     bool sensitive = wrapping && !encrypt;
     bool ok = true;
@@ -4543,26 +4889,17 @@ static void crypto_web_aes_run(MalVm *vm, MalValue promise, u8 tag, const MalVal
             crypto_web_reject_dom(vm, roots[0], "The operation failed for an operation-specific reason", "OperationError");
             goto done;
         }
-        out_capacity = encrypt ? data.length + 8 : data.length - 8;
-        out = malloc(out_capacity);
-        if (out == nullptr) {
-            mal_vm_throw_allocation_error(vm);
+        job = crypto_job_new(vm, CRYPTO_JOB_AES_KW, &data, encrypt ? data.length + 8 : data.length - 8);
+        if (job == nullptr || !crypto_job_bytes_copy(&job->key, stored->data + CRYPTO_WEB_KEY_HEADER,
+                stored->byte_length - CRYPTO_WEB_KEY_HEADER)) {
+            if (job != nullptr) mal_vm_throw_allocation_error(vm);
             crypto_settle_with_completion(vm, roots[0]);
             goto done;
         }
-        const u8 *kek = (const u8 *) stored->data + CRYPTO_WEB_KEY_HEADER;
-        usize kek_length = stored->byte_length - CRYPTO_WEB_KEY_HEADER;
-        i32 status = encrypt ? mal_aes_key_wrap(kek, kek_length, (const u8 *) data.data, data.length, out)
-            : mal_aes_key_unwrap(kek, kek_length, (const u8 *) data.data, data.length, out);
-        if (status != MAL_CIPHER_OK) {
-            crypto_web_reject_dom(vm, roots[0], "The operation failed for an operation-specific reason", "OperationError");
-            goto done;
-        }
-        roots[2] = mal_value_from_array_buffer_object(mal_array_buffer_object_adopt(&vm->heap,
-            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_BUFFER_PROTOTYPE]), (byte *) out, (u32) out_capacity,
-            sensitive));
-        out = nullptr;
-        mal_promise_fulfill(vm, mal_value_to_promise_object(roots[0]), roots[2]);
+        job->encrypt = encrypt;
+        job->sensitive = sensitive;
+        crypto_job_dispatch(vm, roots[0], mal_value_new_undefined(), job);
+        job = nullptr;
         goto done;
     }
     if (gcm) roots[4] = crypto_get(vm, roots[1], "additionalData", &ok);
@@ -4594,8 +4931,8 @@ static void crypto_web_aes_run(MalVm *vm, MalValue promise, u8 tag, const MalVal
     usize tag_length = gcm ? tag_bits / 8 : 0;
     MalBufferSourceSpan iv, aad, data;
     bool has_iv, has_aad;
-    if (!crypto_web_bytes_member(vm, roots[3], ctr ? "counter" : "iv", &iv, &has_iv)
-        || !crypto_web_bytes_member(vm, roots[4], "additionalData", &aad, &has_aad)) {
+    if (!crypto_job_bytes_member(vm, roots[3], ctr ? "counter" : "iv", &iv, &has_iv)
+        || !crypto_job_bytes_member(vm, roots[4], "additionalData", &aad, &has_aad)) {
         crypto_settle_with_completion(vm, roots[0]);
         goto done;
     }
@@ -4613,64 +4950,41 @@ static void crypto_web_aes_run(MalVm *vm, MalValue promise, u8 tag, const MalVal
         crypto_web_reject_dom(vm, roots[0], "The operation failed for an operation-specific reason", "OperationError");
         goto done;
     }
-    // All member getters have run, so the borrowed spans stay valid through the cipher calls.
+    // All member getters have run, so the spans are copied as they stand now.
     usize key_length = stored->byte_length - CRYPTO_WEB_KEY_HEADER;
-    u32 kind = (gcm ? 7 : ctr ? 4 : 1) + (key_length == 16 ? 0 : key_length == 24 ? 1 : 2);
     usize body = encrypt ? data.length : data.length - tag_length;
     usize split = body;
     if (ctr && !crypto_web_ctr_split((const u8 *) iv.data, counter_bits, body, &split)) {
         crypto_web_reject_dom(vm, roots[0], "The AES-CTR counter would repeat", "OperationError");
         goto done;
     }
-    storage = crypto_cipher_storage(storage_size);
     // The result ArrayBuffer has a u32 length; a longer output would silently lose its tag.
-    out_capacity = body + 32;
-    out = body <= UINT32_MAX - 32 ? malloc(out_capacity) : nullptr;
-    if (storage == nullptr || out == nullptr) {
+    job = body <= UINT32_MAX - 32 ? crypto_job_new(vm, CRYPTO_JOB_AES, &data, body + 32) : nullptr;
+    if (body > UINT32_MAX - 32) mal_vm_throw_allocation_error(vm);
+    if (job == nullptr) {
+        crypto_settle_with_completion(vm, roots[0]);
+        goto done;
+    }
+    job->cipher_storage = crypto_cipher_storage(mal_cipher_state_size());
+    if (job->cipher_storage == nullptr
+        || !crypto_job_bytes_copy(&job->key, stored->data + CRYPTO_WEB_KEY_HEADER, key_length)
+        || !crypto_job_bytes_copy(&job->iv, iv.data, iv.length)
+        || (has_aad && !crypto_job_bytes_copy(&job->aad, aad.data, aad.length))) {
         mal_vm_throw_allocation_error(vm);
         crypto_settle_with_completion(vm, roots[0]);
         goto done;
     }
-    MalCipher *cipher = (MalCipher *) storage;
-    usize written = 0, tail = 0;
-    i32 status = mal_cipher_init((u8 *) storage, storage_size, kind, encrypt, (const u8 *) stored->data + CRYPTO_WEB_KEY_HEADER,
-        key_length, (const u8 *) iv.data, iv.length);
-    if (status == MAL_CIPHER_OK && has_aad) status = mal_cipher_set_aad(cipher, (const u8 *) aad.data, aad.length);
-    if (status == MAL_CIPHER_OK && gcm && !encrypt) {
-        status = mal_cipher_set_tag(cipher, (const u8 *) data.data + body, tag_length);
-    }
-    if (status == MAL_CIPHER_OK) status = mal_cipher_update(cipher, (const u8 *) data.data, split, out, body + 32, &written);
-    if (status == MAL_CIPHER_OK && split < body) {
-        u8 wrapped[16];
-        memcpy(wrapped, iv.data, sizeof(wrapped));
-        for (u32 bit = 0; bit < counter_bits; bit++) wrapped[15 - bit / 8] &= (u8) ~(1u << (bit % 8));
-        usize more = 0;
-        status = mal_cipher_init((u8 *) storage, storage_size, kind, encrypt, (const u8 *) stored->data + CRYPTO_WEB_KEY_HEADER,
-            key_length, wrapped, sizeof(wrapped));
-        if (status == MAL_CIPHER_OK) {
-            status = mal_cipher_update(cipher, (const u8 *) data.data + split, body - split, out + written,
-                body + 32 - written, &more);
-        }
-        written += more;
-    }
-    if (status == MAL_CIPHER_OK) status = mal_cipher_final(cipher, out + written, 16, &tail);
-    if (status == MAL_CIPHER_OK && gcm && encrypt) {
-        status = mal_cipher_get_tag(cipher, out + written + tail, tag_length);
-        tail += tag_length;
-    }
-    if (status != MAL_CIPHER_OK) {
-        crypto_web_reject_dom(vm, roots[0], "The operation failed for an operation-specific reason", "OperationError");
-        goto done;
-    }
-    roots[2] = mal_value_from_array_buffer_object(mal_array_buffer_object_adopt(&vm->heap,
-        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_BUFFER_PROTOTYPE]), (byte *) out, (u32) (written + tail),
-        sensitive));
-    out = nullptr;
-    mal_promise_fulfill(vm, mal_value_to_promise_object(roots[0]), roots[2]);
+    job->cipher = (gcm ? 7 : ctr ? 4 : 1) + (key_length == 16 ? 0 : key_length == 24 ? 1 : 2);
+    job->encrypt = encrypt;
+    job->sensitive = sensitive;
+    job->has_aad = has_aad;
+    job->tag_length = tag_length;
+    job->counter_bits = counter_bits;
+    job->split = split;
+    crypto_job_dispatch(vm, roots[0], mal_value_new_undefined(), job);
+    job = nullptr;
 done:
-    if (storage != nullptr) crypto_scrub_free(storage, storage_size);
-    // A failed GCM check leaves the streamed plaintext behind.
-    if (out != nullptr) crypto_scrub_free((byte *) out, out_capacity);
+    crypto_job_free(job);
     mal_gc_unroot(&root);
 }
 
@@ -4683,7 +4997,7 @@ static CryptoWebAsym crypto_web_asym(MalVm *vm, MalValue algorithm, bool *ok);
  * wrapKey and unwrapKey and requires their usages instead of encrypt or decrypt. */
 static void crypto_web_rsa_oaep_run(MalVm *vm, MalValue promise, const MalValue *args, i32 argc, bool encrypt,
     bool wrapping) {
-    enum { PROMISE, ALGORITHM, KEY, DATA, LABEL, KEY_ALGORITHM, RESULT, ROOT_COUNT };
+    enum { PROMISE, ALGORITHM, KEY, DATA, LABEL, KEY_ALGORITHM, ROOT_COUNT };
     MalValue roots[ROOT_COUNT];
     for (usize i = 0; i < ROOT_COUNT; i++) roots[i] = mal_value_new_undefined();
     roots[PROMISE] = promise;
@@ -4691,8 +5005,7 @@ static void crypto_web_rsa_oaep_run(MalVm *vm, MalValue promise, const MalValue 
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     MalPkey *key = nullptr;
-    u8 *out = nullptr;
-    usize out_capacity = 0;
+    CryptoJob *job = nullptr;
     bool ok = true;
     if (mal_value_is_object(roots[ALGORITHM])) roots[LABEL] = crypto_get(vm, roots[ALGORITHM], "label", &ok);
     if (!ok) goto settle;
@@ -4734,24 +5047,28 @@ static void crypto_web_rsa_oaep_run(MalVm *vm, MalValue promise, const MalValue 
         label = (MalBufferSourceSpan) {0};
     }
     key = crypto_web_pkey(roots[KEY]);
-    out_capacity = key == nullptr ? 0 : (mal_pkey_modulus_bits(key) + 7) / 8;
-    out = out_capacity == 0 ? nullptr : malloc(out_capacity);
-    usize written = 0;
-    if (out == nullptr || mal_pkey_rsa_crypt(key, encrypt ? MAL_PKEY_PUBLIC_ENCRYPT : MAL_PKEY_PRIVATE_DECRYPT,
-            MAL_PKEY_PADDING_OAEP, crypto_web_pkey_hash(hash), (const u8 *) label.data, label.length,
-            (const u8 *) data.data, data.length, out, out_capacity, &written) != MAL_PKEY_OK) {
+    if (key == nullptr) {
         crypto_web_reject_dom(vm, roots[PROMISE], "The operation failed for an operation-specific reason", "OperationError");
         goto done;
     }
-    roots[RESULT] = mal_value_from_array_buffer_object(mal_array_buffer_object_adopt(&vm->heap,
-        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_BUFFER_PROTOTYPE]), (byte *) out, (u32) written, !encrypt));
-    out = nullptr;
-    mal_promise_fulfill(vm, mal_value_to_promise_object(roots[PROMISE]), roots[RESULT]);
+    job = crypto_job_new(vm, CRYPTO_JOB_RSA_OAEP, &data, (mal_pkey_modulus_bits(key) + 7) / 8);
+    if (job == nullptr) goto settle;
+    if (!crypto_job_bytes_copy(&job->iv, label.data, label.length)) {
+        mal_vm_throw_allocation_error(vm);
+        goto settle;
+    }
+    job->pkey = key;
+    key = nullptr;
+    job->pkey_hash = crypto_web_pkey_hash(hash);
+    job->encrypt = encrypt;
+    job->sensitive = !encrypt;
+    crypto_job_dispatch(vm, roots[PROMISE], mal_value_new_undefined(), job);
+    job = nullptr;
     goto done;
 settle:
     crypto_settle_with_completion(vm, roots[PROMISE]);
 done:
-    if (out != nullptr) crypto_scrub_free((byte *) out, out_capacity);
+    crypto_job_free(job);
     mal_pkey_free(key);
     mal_gc_unroot(&root);
 }
@@ -4818,14 +5135,13 @@ static MalValue mal_node_crypto_subtle_import_key(
     return roots[0];
 }
 
-/* HMAC tag for sign/verify, or false with the promise already rejected. */
-static bool crypto_web_hmac(MalVm *vm, MalValue promise, const MalValue *args, i32 argc, i32 data_index,
-    u8 tag[64], usize *tag_length) {
+/* The HMAC job for sign/verify, or null with the promise already rejected. */
+static CryptoJob *crypto_web_hmac(MalVm *vm, MalValue promise, const MalValue *args, i32 argc, i32 data_index) {
     bool ok = true;
     if (!crypto_web_is_hmac(vm, argc > 0 ? args[0] : mal_value_new_undefined(), &ok)) {
         if (!ok) crypto_settle_with_completion(vm, promise);
         else crypto_web_reject_dom(vm, promise, "Unrecognized algorithm name", "NotSupportedError");
-        return false;
+        return nullptr;
     }
     MalValue key = argc > 1 ? args[1] : mal_value_new_undefined();
     MalPropertyLookup lookup = {0};
@@ -4837,7 +5153,7 @@ static bool crypto_web_hmac(MalVm *vm, MalValue promise, const MalValue *args, i
         mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
             "The \"key\" argument must be an instance of CryptoKey.", "ERR_INVALID_ARG_TYPE");
         crypto_settle_with_completion(vm, promise);
-        return false;
+        return nullptr;
     }
     MalValue data = argc > data_index ? args[data_index] : mal_value_new_undefined();
     MalBufferSourceSpan span;
@@ -4846,27 +5162,36 @@ static bool crypto_web_hmac(MalVm *vm, MalValue promise, const MalValue *args, i
             "The \"data\" argument must be an instance of ArrayBuffer, Buffer, TypedArray, or DataView.",
             "ERR_INVALID_ARG_TYPE");
         crypto_settle_with_completion(vm, promise);
-        return false;
+        return nullptr;
     }
     MalArrayBufferObject *stored = mal_value_to_array_buffer_object(lookup.desc.value);
+    bool verify = data_index == 3;
     if ((u8) stored->data[0] >= CRYPTO_WEB_AES_GCM
-        || !crypto_web_key_has_usage(key, data_index == 3 ? CRYPTO_WEB_VERIFY : CRYPTO_WEB_SIGN)) {
+        || !crypto_web_key_has_usage(key, verify ? CRYPTO_WEB_VERIFY : CRYPTO_WEB_SIGN)) {
         crypto_web_reject_dom(vm, promise, "Key algorithm mismatch", "InvalidAccessError");
-        return false;
+        return nullptr;
     }
     MalNodeCryptoStateKind kind = (MalNodeCryptoStateKind) (u8) stored->data[0];
-    CryptoHmac hmac;
-    crypto_hmac_init(&hmac, kind, (const u8 *) stored->data + CRYPTO_WEB_KEY_HEADER, stored->byte_length - CRYPTO_WEB_KEY_HEADER);
-    crypto_hmac(&hmac, (const u8 *) span.data, span.length, nullptr, 0, nullptr, 0, tag);
-    *tag_length = crypto_digest_size(kind);
-    mal_secure_scrub((byte *) &hmac, sizeof(hmac));
-    return true;
+    CryptoJob *job = crypto_job_new(vm, CRYPTO_JOB_HMAC, &span, verify ? 0 : crypto_digest_size(kind));
+    if (job != nullptr && !crypto_job_bytes_copy(&job->key, stored->data + CRYPTO_WEB_KEY_HEADER,
+            stored->byte_length - CRYPTO_WEB_KEY_HEADER)) {
+        crypto_job_free(job);
+        job = nullptr;
+        mal_vm_throw_allocation_error(vm);
+    }
+    if (job == nullptr) {
+        crypto_settle_with_completion(vm, promise);
+        return nullptr;
+    }
+    job->hash = kind;
+    job->verify = verify;
+    return job;
 }
 
 static MalValue mal_node_crypto_subtle_sign(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
     (void) receiver; (void) new_target; (void) callee;
-    MalValue roots[] = {crypto_new_promise(vm), mal_value_new_undefined()};
+    MalValue roots[] = {crypto_new_promise(vm)};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     bool ok = true;
@@ -4877,21 +5202,8 @@ static MalValue mal_node_crypto_subtle_sign(
         mal_gc_unroot(&root);
         return roots[0];
     }
-    u8 tag[64];
-    usize length = 0;
-    if (crypto_web_hmac(vm, roots[0], args, argc, 2, tag, &length)) {
-        byte *out = malloc(length);
-        if (out == nullptr) {
-            mal_vm_throw_allocation_error(vm);
-            crypto_settle_with_completion(vm, roots[0]);
-        } else {
-            memcpy(out, tag, length);
-            roots[1] = mal_value_from_array_buffer_object(mal_array_buffer_object_adopt(&vm->heap,
-                mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_BUFFER_PROTOTYPE]), out, (u32) length, false));
-            mal_promise_fulfill(vm, mal_value_to_promise_object(roots[0]), roots[1]);
-        }
-    }
-    mal_secure_scrub((byte *) tag, sizeof(tag));
+    CryptoJob *job = crypto_web_hmac(vm, roots[0], args, argc, 2);
+    if (job != nullptr) crypto_job_dispatch(vm, roots[0], mal_value_new_undefined(), job);
     mal_gc_unroot(&root);
     return roots[0];
 }
@@ -4910,23 +5222,27 @@ static MalValue mal_node_crypto_subtle_verify(
         mal_gc_unroot(&root);
         return roots[0];
     }
-    u8 tag[64];
-    usize length = 0;
     MalValue signature = argc > 2 ? args[2] : mal_value_new_undefined();
     MalBufferSourceSpan expected;
+    CryptoJobBytes copy = {0};
     if (!crypto_is_byte_source(signature) || mal_buffer_source_span(signature, &expected) != MAL_BUFFER_SOURCE_SPAN_OK) {
         mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
             "The \"signature\" argument must be an instance of ArrayBuffer, Buffer, TypedArray, or DataView.",
             "ERR_INVALID_ARG_TYPE");
         crypto_settle_with_completion(vm, roots[0]);
-    } else if (crypto_web_hmac(vm, roots[0], args, argc, 3, tag, &length)) {
-        u8 difference = (u8) (expected.length != length);
-        for (usize i = 0; i < length && i < expected.length; i++) {
-            difference |= (u8) (tag[i] ^ (u8) expected.data[i]);
+    } else if (!crypto_job_bytes_copy(&copy, expected.data, expected.length)) {
+        // Copied before the algorithm's getters run, which could detach the signature's buffer.
+        mal_vm_throw_allocation_error(vm);
+        crypto_settle_with_completion(vm, roots[0]);
+    } else {
+        CryptoJob *job = crypto_web_hmac(vm, roots[0], args, argc, 3);
+        if (job != nullptr) {
+            job->expected = copy;
+            copy = (CryptoJobBytes) {0};
+            crypto_job_dispatch(vm, roots[0], mal_value_new_undefined(), job);
         }
-        mal_promise_fulfill(vm, mal_value_to_promise_object(roots[0]), mal_value_new_boolean(difference == 0));
     }
-    mal_secure_scrub((byte *) tag, sizeof(tag));
+    crypto_job_bytes_dispose(&copy);
     mal_gc_unroot(&root);
     return roots[0];
 }
@@ -6415,8 +6731,39 @@ static void crypto_throw_signature_status(MalVm *vm, u32 kind, i32 status) {
     crypto_throw_rsa_status(vm, status);
 }
 
+/* The callback form of sign (`signature` null) or verify. Like Node, key and option errors have
+ * already thrown; from here on a failure reaches the callback. Takes `key`. */
+static MalValue crypto_signature_job(MalVm *vm, MalPkey *key, u32 hash, const CryptoSignOptions *options,
+    const byte *message, usize length, const byte *signature, usize signature_length, MalValue callback) {
+    MalBufferSourceSpan span = {.data = (byte *) message, .length = length};
+    bool verify = signature != nullptr;
+    // Room for the largest signature: RSA at 8192 bits.
+    CryptoJob *job = crypto_require_host(vm) ? crypto_job_new(vm, CRYPTO_JOB_SIGNATURE, &span, verify ? 0 : 1024)
+        : nullptr;
+    if (job != nullptr && verify && !crypto_job_bytes_copy(&job->expected, signature, signature_length)) {
+        crypto_job_free(job);
+        job = nullptr;
+        mal_vm_throw_allocation_error(vm);
+    }
+    if (job == nullptr) {
+        mal_pkey_free(key);
+        return mal_value_new_undefined();
+    }
+    job->pkey = key;
+    job->key_kind = mal_pkey_kind(key);
+    job->pkey_hash = hash;
+    job->padding = options->padding;
+    job->salt = options->salt;
+    job->p1363 = options->p1363;
+    job->verify = verify;
+    job->callback = true;
+    crypto_job_dispatch(vm, callback, mal_value_new_undefined(), job);
+    return mal_value_new_undefined();
+}
+
+/* Signs `message`, or starts a job that calls back with the signature when `callback` is set. */
 static MalValue crypto_sign_with(MalVm *vm, u32 hash, const byte *message, usize length, MalValue key_input,
-    MalValue encoding) {
+    MalValue encoding, MalValue callback) {
     MalPkey *key = crypto_pkey_from_input(vm, key_input, true, nullptr);
     if (key == nullptr) return mal_value_new_undefined();
     hash = crypto_default_hash(key, hash);
@@ -6424,6 +6771,9 @@ static MalValue crypto_sign_with(MalVm *vm, u32 hash, const byte *message, usize
     if (!crypto_sign_options(vm, key, key_input, true, &options)) {
         mal_pkey_free(key);
         return mal_value_new_undefined();
+    }
+    if (!mal_value_is_undefined(callback)) {
+        return crypto_signature_job(vm, key, hash, &options, message, length, nullptr, 0, callback);
     }
     u8 signature[1024];
     usize written = 0;
@@ -6435,8 +6785,9 @@ static MalValue crypto_sign_with(MalVm *vm, u32 hash, const byte *message, usize
     return mal_node_buffer_encode_bytes(vm, (const byte *) signature, written, encoding, false);
 }
 
+/* Verifies `signature`, or starts a job that calls back with the result when `callback` is set. */
 static MalValue crypto_verify_with(MalVm *vm, u32 hash, const byte *message, usize length, MalValue key_input,
-    MalValue signature, MalValue encoding) {
+    MalValue signature, MalValue encoding, MalValue callback) {
     byte *sig;
     usize sig_length;
     if (!crypto_input_bytes(vm, signature, encoding, "signature", &sig, &sig_length)) return mal_value_new_undefined();
@@ -6448,6 +6799,11 @@ static MalValue crypto_verify_with(MalVm *vm, u32 hash, const byte *message, usi
         mal_pkey_free(key);
         free(sig);
         return mal_value_new_undefined();
+    }
+    if (!mal_value_is_undefined(callback)) {
+        MalValue result = crypto_signature_job(vm, key, hash, &options, message, length, sig, sig_length, callback);
+        free(sig);
+        return result;
     }
     i32 status = mal_pkey_verify(key, hash, options.padding, options.salt, options.p1363, (const u8 *) message, length,
         (const u8 *) sig, sig_length);
@@ -6598,7 +6954,7 @@ static MalValue mal_node_crypto_signer_sign(
     u32 hash;
     if (!crypto_signer_state(vm, receiver, &buffer, &used, &hash)) return mal_value_new_undefined();
     MalValue result = crypto_sign_with(vm, hash, buffer->data, used, argc > 0 ? args[0] : mal_value_new_undefined(),
-        argc > 1 ? args[1] : mal_value_new_undefined());
+        argc > 1 ? args[1] : mal_value_new_undefined(), mal_value_new_undefined());
     if (vm->completion.kind != MAL_COMPLETION_THROW) {
         crypto_signer_set(vm, receiver, crypto_signer_meta_symbol, mal_ops_number_value(-1));
     }
@@ -6613,11 +6969,19 @@ static MalValue mal_node_crypto_signer_verify(
     u32 hash;
     if (!crypto_signer_state(vm, receiver, &buffer, &used, &hash)) return mal_value_new_undefined();
     MalValue result = crypto_verify_with(vm, hash, buffer->data, used, argc > 0 ? args[0] : mal_value_new_undefined(),
-        argc > 1 ? args[1] : mal_value_new_undefined(), argc > 2 ? args[2] : mal_value_new_undefined());
+        argc > 1 ? args[1] : mal_value_new_undefined(), argc > 2 ? args[2] : mal_value_new_undefined(),
+        mal_value_new_undefined());
     if (vm->completion.kind != MAL_COMPLETION_THROW) {
         crypto_signer_set(vm, receiver, crypto_signer_meta_symbol, mal_ops_number_value(-1));
     }
     return result;
+}
+
+/* Node checks the optional callback right after the algorithm. */
+static bool crypto_one_shot_callback(MalVm *vm, MalValue callback) {
+    if (mal_value_is_undefined(callback) || mal_value_is_callable(callback)) return true;
+    crypto_throw_arg_type(vm, "callback", "of type function", callback);
+    return false;
 }
 
 static bool crypto_one_shot_hash(MalVm *vm, MalValue algorithm, u32 *hash) {
@@ -6632,7 +6996,8 @@ static MalValue mal_node_crypto_sign_one_shot(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
     (void) receiver; (void) new_target; (void) callee;
     u32 hash;
-    if (!crypto_one_shot_hash(vm, argc > 0 ? args[0] : mal_value_new_undefined(), &hash)) {
+    if (!crypto_one_shot_hash(vm, argc > 0 ? args[0] : mal_value_new_undefined(), &hash)
+        || !crypto_one_shot_callback(vm, argc > 3 ? args[3] : mal_value_new_undefined())) {
         return mal_value_new_undefined();
     }
     MalValue data = argc > 1 ? args[1] : mal_value_new_undefined();
@@ -6646,7 +7011,7 @@ static MalValue mal_node_crypto_sign_one_shot(
         return mal_value_new_undefined();
     }
     MalValue result = crypto_sign_with(vm, hash, bytes, length, argc > 2 ? args[2] : mal_value_new_undefined(),
-        mal_value_new_undefined());
+        mal_value_new_undefined(), argc > 3 ? args[3] : mal_value_new_undefined());
     free(bytes);
     return result;
 }
@@ -6655,7 +7020,8 @@ static MalValue mal_node_crypto_verify_one_shot(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
     (void) receiver; (void) new_target; (void) callee;
     u32 hash;
-    if (!crypto_one_shot_hash(vm, argc > 0 ? args[0] : mal_value_new_undefined(), &hash)) {
+    if (!crypto_one_shot_hash(vm, argc > 0 ? args[0] : mal_value_new_undefined(), &hash)
+        || !crypto_one_shot_callback(vm, argc > 4 ? args[4] : mal_value_new_undefined())) {
         return mal_value_new_undefined();
     }
     MalValue data = argc > 1 ? args[1] : mal_value_new_undefined();
@@ -6675,7 +7041,7 @@ static MalValue mal_node_crypto_verify_one_shot(
         return mal_value_new_undefined();
     }
     MalValue result = crypto_verify_with(vm, hash, bytes, length, argc > 2 ? args[2] : mal_value_new_undefined(),
-        signature, mal_value_new_undefined());
+        signature, mal_value_new_undefined(), argc > 4 ? args[4] : mal_value_new_undefined());
     free(bytes);
     return result;
 }
@@ -7314,46 +7680,40 @@ static void crypto_web_sign_asym(MalVm *vm, MalValue promise, CryptoWebAsym algo
         crypto_settle_with_completion(vm, promise);
         return;
     }
-    if (!mal_value_is_undefined(signature)) {
-        MalBufferSourceSpan sig;
-        if (!crypto_is_byte_source(signature) || mal_buffer_source_span(signature, &sig) != MAL_BUFFER_SOURCE_SPAN_OK) {
-            mal_pkey_free(key);
-            mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                "The \"signature\" argument must be an instance of ArrayBuffer, Buffer, TypedArray, or DataView.",
-                "ERR_INVALID_ARG_TYPE");
-            crypto_settle_with_completion(vm, promise);
-            return;
-        }
-        i32 status = mal_pkey_verify(key, hash, padding, salt, algorithm == CRYPTO_WEB_ECDSA,
-            (const u8 *) span.data, span.length, (const u8 *) sig.data, sig.length);
+    bool verify = !mal_value_is_undefined(signature);
+    MalBufferSourceSpan sig = {0};
+    if (verify && (!crypto_is_byte_source(signature) || mal_buffer_source_span(signature, &sig) != MAL_BUFFER_SOURCE_SPAN_OK)) {
         mal_pkey_free(key);
-        if (status != MAL_PKEY_OK && status != MAL_PKEY_BAD_SIGNATURE) {
-            crypto_web_reject_dom(vm, promise, "Unsupported operation", "NotSupportedError");
-            return;
-        }
-        mal_promise_fulfill(vm, mal_value_to_promise_object(promise), mal_value_new_boolean(status == MAL_PKEY_OK));
+        mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+            "The \"signature\" argument must be an instance of ArrayBuffer, Buffer, TypedArray, or DataView.",
+            "ERR_INVALID_ARG_TYPE");
+        crypto_settle_with_completion(vm, promise);
         return;
     }
-    if (!mal_pkey_is_private(key)) {
+    if (!verify && !mal_pkey_is_private(key)) {
         mal_pkey_free(key);
         crypto_web_reject_dom(vm, promise, "Unable to use this key to sign", "InvalidAccessError");
         return;
     }
-    u8 out[1024];
-    usize written = 0;
-    i32 status = mal_pkey_sign(key, hash, padding, salt, algorithm == CRYPTO_WEB_ECDSA, (const u8 *) span.data,
-        span.length, out, sizeof(out), &written);
-    mal_pkey_free(key);
-    if (status != MAL_PKEY_OK) { crypto_web_reject_dom(vm, promise, "Unsupported operation", "NotSupportedError"); return; }
-    byte *copy = malloc(written > 0 ? written : 1);
-    if (copy == nullptr) { mal_vm_throw_allocation_error(vm); crypto_settle_with_completion(vm, promise); return; }
-    memcpy(copy, out, written);
-    MalValue buffer = mal_value_from_array_buffer_object(mal_array_buffer_object_adopt(&vm->heap,
-        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_BUFFER_PROTOTYPE]), copy, (u32) written, false));
-    MalRootSpan root;
-    mal_gc_root(&root, &buffer, 1);
-    mal_promise_fulfill(vm, mal_value_to_promise_object(promise), buffer);
-    mal_gc_unroot(&root);
+    // Room for the largest signature: RSA at 8192 bits.
+    CryptoJob *job = crypto_job_new(vm, CRYPTO_JOB_SIGNATURE, &span, verify ? 0 : 1024);
+    if (job != nullptr && verify && !crypto_job_bytes_copy(&job->expected, sig.data, sig.length)) {
+        crypto_job_free(job);
+        job = nullptr;
+        mal_vm_throw_allocation_error(vm);
+    }
+    if (job == nullptr) {
+        mal_pkey_free(key);
+        crypto_settle_with_completion(vm, promise);
+        return;
+    }
+    job->pkey = key;
+    job->pkey_hash = hash;
+    job->padding = padding;
+    job->salt = salt;
+    job->p1363 = algorithm == CRYPTO_WEB_ECDSA;
+    job->verify = verify;
+    crypto_job_dispatch(vm, promise, mal_value_new_undefined(), job);
 }
 
 /* The JWK `alg` registered for a CryptoKey's algorithm, or null when JWA names none. */
@@ -10698,7 +11058,8 @@ static bool crypto_finish_full_install(MalVm *vm, MalObject *module) {
         mal_builtin_math_set_seed_source(mal_host_entropy);
         crypto_roots_installed = true;
     }
-    if (!mal_vm_register_runtime_cleanup(vm, mal_node_crypto_free)) {
+    // The WebCrypto methods run their bulk work as blocking jobs.
+    if (!mal_vm_register_runtime_cleanup(vm, mal_node_crypto_free) || !mal_blocking_jobs_install(vm)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
                            "Could not register node:crypto runtime cleanup");
         return false;

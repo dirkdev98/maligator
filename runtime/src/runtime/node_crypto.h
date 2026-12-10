@@ -28,11 +28,13 @@
  * Transform stream (update/final only), and `crypto.hash` accepts an ArrayBuffer
  * input that Node rejects.
  *
- * Asynchrony: Argon2, pbkdf2, scrypt and hkdf run on host worker pools.
- * `randomBytes`, `randomFill` and `randomInt` draw entropy on the calling thread
- * and post the finished value, so the callback lands as a macrotask with Node's
- * ordering while the draw itself stays on the loop. `subtle` key derivation shares the worker pool; small digest and cipher operations
- * settle their promises on the calling thread.
+ * Asynchrony: Argon2, the key derivations, key-pair generation, `subtle`'s
+ * digests, ciphers and signatures, and the callback forms of `sign`, `verify`,
+ * `randomBytes` and `randomFill` run on host worker pools over a copy of their
+ * input. Inputs of a few KiB run on the calling thread instead, which is cheaper
+ * than the round trip; every form still settles as a macrotask, with Node's
+ * ordering. `randomInt` and the prime functions compute on the calling thread
+ * and post the result the same way.
  */
 
 typedef struct MalVm MalVm;
@@ -52,8 +54,8 @@ void mal_host_install_node_crypto_digests(
     MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch);
 
 /**
- * Macrotask source for the asynchronous crypto callbacks (`argon2`, the
- * key derivations, `randomBytes(cb)`, `randomFill(cb)`, `randomInt(cb)`). Returns false when the head host task
+ * Macrotask source for the crypto callbacks that do not settle as blocking
+ * jobs. Returns false when the head host task
  * belongs to another runtime module, so the cooperative drain protocol keeps
  * net/http from being starved.
  */
