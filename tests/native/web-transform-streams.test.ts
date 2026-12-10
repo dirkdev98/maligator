@@ -3,7 +3,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { buildNativeBinary, HOST_MAIN, runToStdout } from "../../src/test-harness.ts";
+import {
+	buildNativeBinary,
+	HOST_MAIN,
+	runToStdout,
+	STRESS_ENV,
+} from "../../src/test-harness.ts";
 
 const fixture = "tests/local/web-transform-streams.mjs";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-web-transform-streams-"));
@@ -28,5 +33,11 @@ describe("WHATWG TransformStream, text and compression streams", () => {
 
 	it.each(["compiled", "interpreted"])("matches Node when %s", (variant) => {
 		expect(runToStdout(binaries[variant]!)).toBe(expected);
+	});
+
+	it("keeps stream state reachable under GC stress", () => {
+		expect(runToStdout(binaries.compiled!, { env: STRESS_ENV, timeoutMs: 60_000 })).toBe(
+			expected,
+		);
 	});
 });

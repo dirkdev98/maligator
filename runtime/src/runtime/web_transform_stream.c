@@ -87,6 +87,17 @@ static MalReadableStreamObject *ts_new_cell(MalVm *vm, MalReadableStreamKind kin
     return object;
 }
 
+/*
+ * Stores into a cell's MalValue fields after it was created. The cell may already be
+ * old or marked, so each store records the overwritten value for marking and the
+ * new one in the remembered set, as the other web stream cells do.
+ */
+static void ts_store(MalReadableStreamObject *owner, MalValue *field, MalValue value) {
+    mal_gc_write_barrier(*field);
+    *field = value;
+    mal_gc_card(&owner->object.header, value);
+}
+
 static MalValue ts_promise(MalVm *vm) {
     return mal_value_from_promise_object(mal_promise_object_new(
         &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_PROMISE_PROTOTYPE])));
@@ -149,14 +160,15 @@ static void ts_set_backpressure(MalVm *vm, MalReadableStreamObject *stream, bool
     if (mal_value_is_promise_object(stream->as.transform.backpressure_promise)) {
         ts_resolve(vm, stream->as.transform.backpressure_promise, mal_value_new_undefined());
     }
-    stream->as.transform.backpressure_promise = ts_promise(vm);
+    MalValue promise = ts_promise(vm);
+    ts_store(stream, &stream->as.transform.backpressure_promise, promise);
     stream->as.transform.backpressure = backpressure;
 }
 
 static void ts_clear_algorithms(MalReadableStreamObject *controller) {
-    controller->as.transform_controller.transform_method = mal_value_new_undefined();
-    controller->as.transform_controller.flush_method = mal_value_new_undefined();
-    controller->as.transform_controller.cancel_method = mal_value_new_undefined();
+    ts_store(controller, &controller->as.transform_controller.transform_method, mal_value_new_undefined());
+    ts_store(controller, &controller->as.transform_controller.flush_method, mal_value_new_undefined());
+    ts_store(controller, &controller->as.transform_controller.cancel_method, mal_value_new_undefined());
     controller->as.transform_controller.cleared = true;
 }
 
@@ -322,7 +334,7 @@ static MalValue ts_sink_start(MalVm *vm, MalValue self, const MalValue *args, i3
     MalValue nt, MalValue callee) {
     (void) vm; (void) self; (void) nt;
     MalReadableStreamObject *stream = mal_value_to_readable_stream_object(ts_slot(callee, 0));
-    stream->as.transform.writable_controller = argc > 0 ? args[0] : mal_value_new_undefined();
+    ts_store(stream, &stream->as.transform.writable_controller, argc > 0 ? args[0] : mal_value_new_undefined());
     return stream->as.transform.start_promise;
 }
 
@@ -409,7 +421,8 @@ static MalValue ts_finish(MalVm *vm, MalReadableStreamObject *controller, i32 mo
         MAL_VALUE_UNDEFINED};
     MalRootSpan root;
     mal_gc_root(&root, roots, 4);
-    controller->as.transform_controller.finish_promise = ts_promise(vm);
+    MalValue finish_promise = ts_promise(vm);
+    ts_store(controller, &controller->as.transform_controller.finish_promise, finish_promise);
     bool ok = true;
     MalValue result = mal_value_new_undefined();
     u8 algorithm = controller->as.transform_controller.algorithm;
@@ -466,7 +479,7 @@ static MalValue ts_source_start(MalVm *vm, MalValue self, const MalValue *args, 
     MalValue nt, MalValue callee) {
     (void) vm; (void) self; (void) nt;
     MalReadableStreamObject *stream = mal_value_to_readable_stream_object(ts_slot(callee, 0));
-    stream->as.transform.readable_controller = argc > 0 ? args[0] : mal_value_new_undefined();
+    ts_store(stream, &stream->as.transform.readable_controller, argc > 0 ? args[0] : mal_value_new_undefined());
     return stream->as.transform.start_promise;
 }
 
@@ -538,20 +551,21 @@ static MalValue ts_create(MalVm *vm, MalObject *prototype, MalValue controller_p
     MalValue result = mal_value_new_undefined();
     MalReadableStreamObject *stream = ts_new_cell(vm, MAL_TRANSFORM_STREAM, prototype);
     roots[3] = mal_value_from_readable_stream_object(stream);
-    stream->as.transform.start_promise = ts_promise(vm);
+    MalValue start_promise = ts_promise(vm);
+    ts_store(stream, &stream->as.transform.start_promise, start_promise);
     MalReadableStreamObject *controller = ts_new_cell(vm, MAL_TRANSFORM_STREAM_DEFAULT_CONTROLLER,
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]));
     roots[4] = mal_value_from_readable_stream_object(controller);
     if (mal_value_is_object(controller_prototype)) {
         mal_object_set_prototype((MalObject *) controller, mal_value_to_object(controller_prototype));
     }
-    controller->as.transform_controller.stream = roots[3];
-    controller->as.transform_controller.transformer = roots[0];
-    controller->as.transform_controller.transform_method = roots[9];
-    controller->as.transform_controller.flush_method = roots[10];
-    controller->as.transform_controller.cancel_method = roots[11];
+    ts_store(controller, &controller->as.transform_controller.stream, roots[3]);
+    ts_store(controller, &controller->as.transform_controller.transformer, roots[0]);
+    ts_store(controller, &controller->as.transform_controller.transform_method, roots[9]);
+    ts_store(controller, &controller->as.transform_controller.flush_method, roots[10]);
+    ts_store(controller, &controller->as.transform_controller.cancel_method, roots[11]);
     controller->as.transform_controller.algorithm = algorithm;
-    stream->as.transform.controller = roots[4];
+    ts_store(stream, &stream->as.transform.controller, roots[4]);
     ts_set_backpressure(vm, stream, true);
     if (!ts_strategy(vm, roots[1], 1, &roots[5])) goto done;
     if (!ts_strategy(vm, roots[2], 0, &roots[6])) goto done;
@@ -564,7 +578,7 @@ static MalValue ts_create(MalVm *vm, MalObject *prototype, MalValue controller_p
     MalValue writable_args[2] = {roots[7], roots[5]};
     MalCompletion writable = mal_vm_construct_value(vm, vm->intrinsics[MAL_INTRINSIC_WRITABLE_STREAM_CONSTRUCTOR], writable_args, 2);
     if (writable.kind == MAL_COMPLETION_THROW) goto done;
-    stream->as.transform.writable = writable.value;
+    ts_store(stream, &stream->as.transform.writable, writable.value);
     MalObject *source = mal_intrinsic_new_object(vm);
     roots[7] = mal_value_from_object(source);
     mal_intrinsic_define_data(vm, source, (const byte *) "start", ts_function(vm, "start", 1, ts_source_start, &roots[3], 1), TS_VISIBLE);
@@ -573,7 +587,7 @@ static MalValue ts_create(MalVm *vm, MalObject *prototype, MalValue controller_p
     MalValue readable_args[2] = {roots[7], roots[6]};
     MalCompletion readable = mal_vm_construct_value(vm, vm->intrinsics[MAL_INTRINSIC_READABLE_STREAM_CONSTRUCTOR], readable_args, 2);
     if (readable.kind == MAL_COMPLETION_THROW) goto done;
-    stream->as.transform.readable = readable.value;
+    ts_store(stream, &stream->as.transform.readable, readable.value);
     MalValue started = mal_value_new_undefined();
     if (mal_value_is_callable(roots[8])) {
         MalCompletion called = mal_vm_call_value(vm, roots[8], roots[0], &roots[4], 1);
@@ -773,15 +787,15 @@ static MalValue ts_wrapper_new(MalVm *vm, MalReadableStreamKind kind, MalValue n
     mal_gc_root(&root, roots, 3);
     MalReadableStreamObject *wrapper = ts_new_cell(vm, kind, ts_prototype_of(vm, new_target, callee));
     roots[1] = mal_value_from_readable_stream_object(wrapper);
-    wrapper->as.transform_wrapper.helper = roots[0];
+    ts_store(wrapper, &wrapper->as.transform_wrapper.helper, roots[0]);
     MalValue undefined = mal_value_new_undefined();
     roots[2] = ts_create(vm, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]),
         ts_slot(callee, 0), undefined, undefined, undefined, algorithm, undefined, undefined, undefined, undefined);
     MalValue result = mal_value_new_undefined();
     if (!ts_throwing(vm) && mal_value_is_readable_stream_object(roots[2])) {
-        wrapper->as.transform_wrapper.transform = roots[2];
+        ts_store(wrapper, &wrapper->as.transform_wrapper.transform, roots[2]);
         MalReadableStreamObject *controller = ts_wrapper_controller(wrapper);
-        controller->as.transform_controller.helper = roots[0];
+        ts_store(controller, &controller->as.transform_controller.helper, roots[0]);
         controller->as.transform_controller.codec = codec;
         controller->as.transform_controller.codec_free = codec_free;
         codec = nullptr;
