@@ -733,36 +733,66 @@ static MalValue ee_emit(
 /*
  * Native code emits on every kind of emitter, so the VM's shared static site for
  * `emit` goes megamorphic and evicts other names. These sites serve only that
- * load, one per bucket of receiver shapes. They are ordinary inline caches, so a
+ * load. A set of receiver shapes holds two rows, because a pipe emits on its
+ * source and its destination in turn and two shapes that share a one-row set
+ * would evict each other on every chunk. They are ordinary inline caches, so a
  * replaced `emit` misses them like any other load.
  */
-#define EE_EMIT_WAYS 4
+#define EE_EMIT_SETS 4
+#define EE_EMIT_ROWS 2
 
-// Inline caches register with the prototypes they depend on, so one VM owns them.
-static MAL_ISOLATE_LOCAL struct {
-    MalVm *vm;
-    MalInlineCache sites[EE_EMIT_WAYS];
-} ee_emit_loads;
+// The VM owns these, since inline caches register with the prototypes they depend on.
+struct MalNodeEmitLoads {
+    MalInlineCache sites[EE_EMIT_SETS][EE_EMIT_ROWS];
+    u8 refill[EE_EMIT_SETS];
+};
 
-static void ee_emit_loads_release(MalVm *vm) {
-    if (ee_emit_loads.vm != vm) return;
-    for (u32 way = 0; way < EE_EMIT_WAYS; way++) mal_object_unregister_prototype_cache(&ee_emit_loads.sites[way]);
-    memset(&ee_emit_loads, 0, sizeof(ee_emit_loads));
+static void ee_emit_loads_free(MalVm *vm) {
+    struct MalNodeEmitLoads *loads = vm->node_emit_loads;
+    if (loads == nullptr) return;
+    for (u32 set = 0; set < EE_EMIT_SETS; set++) {
+        for (u32 row = 0; row < EE_EMIT_ROWS; row++) {
+            mal_object_unregister_prototype_cache(&loads->sites[set][row]);
+        }
+    }
+    free(loads);
+    vm->node_emit_loads = nullptr;
+}
+
+static __attribute__((noinline)) struct MalNodeEmitLoads *ee_emit_loads_create(MalVm *vm) {
+    struct MalNodeEmitLoads *loads = calloc(1, sizeof(*loads));
+    if (loads == nullptr || !mal_vm_register_runtime_cleanup(vm, ee_emit_loads_free)) {
+        free(loads);
+        return nullptr;
+    }
+    vm->node_emit_loads = loads;
+    return loads;
 }
 
 static bool ee_load_emit(MalVm *vm, MalValue receiver, MalValue *out) {
-    if (__builtin_expect(ee_emit_loads.vm != vm, 0)) {
-        if (ee_emit_loads.vm != nullptr || !mal_vm_register_runtime_cleanup(vm, ee_emit_loads_release)) {
-            return mal_vm_get_static(vm, receiver, (const byte *) "emit", out);
-        }
-        ee_emit_loads.vm = vm;
+    struct MalNodeEmitLoads *loads = vm->node_emit_loads;
+    if (__builtin_expect(loads == nullptr, 0) && (loads = ee_emit_loads_create(vm)) == nullptr) {
+        return mal_vm_get_static(vm, receiver, (const byte *) "emit", out);
     }
-    usize way = 0;
+    const MalShape *shape = nullptr;
+    usize set = 0;
     if (mal_value_is_object(receiver)) {
-        way = (usize) (((uptr) mal_value_to_object(receiver)->shape >> 4) * 0x9E3779B97F4A7C15ull >> 62);
+        shape = mal_value_to_object(receiver)->shape;
+        set = (usize) (((uptr) shape >> 4) * 0x9E3779B97F4A7C15ull >> 62);
     }
-    MalInlineCache *site = &ee_emit_loads.sites[way];
-    if (mal_vm_property_try_load_static_method(vm, receiver, site, out)) return true;
+    MalInlineCache *rows = loads->sites[set];
+    MalInlineCache *site = rows[0].shape == shape ? &rows[0]
+        : rows[1].shape == shape ? &rows[1]
+        : nullptr;
+    if (site != nullptr && mal_vm_property_try_load_static_method(vm, receiver, site, out)) return true;
+    if (site == nullptr) {
+        // A row the miss path cannot replace would keep its old shape and never match,
+        // so the victim starts empty. Registered rows stay at their address until then.
+        site = &rows[loads->refill[set]];
+        loads->refill[set] ^= 1;
+        mal_object_unregister_prototype_cache(site);
+        *site = (MalInlineCache) {0};
+    }
     *out = mal_vm_op_load_property_ic(
         vm, receiver, mal_intrinsic_static_string_key(vm, (const byte *) "emit").value, site);
     return vm->completion.kind != MAL_COMPLETION_THROW;

@@ -2521,6 +2521,10 @@ typedef struct MalVm {
     } regexp_protocol_methods[5];
     /** Inline caches for mal_vm_get_static, keyed by literal address. */
     struct MalStaticLoadSites *static_load_sites;
+    /** node:stream's per-shape field layouts and method load sites, owned by node_stream.c. */
+    struct MalNodeStreamCaches *node_stream_caches;
+    /** The native `emit` load sites, owned by node_events.c. */
+    struct MalNodeEmitLoads *node_emit_loads;
     /** Final shapes of flat object literal templates, owned by vm_ops.c. */
     struct MalLiteralTemplateShapes *literal_template_shapes;
     /** JSON.parse's keys by source bytes and last record shape, owned by builtin_json.c. */

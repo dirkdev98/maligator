@@ -299,6 +299,30 @@ enum {
 };
 
 /*
+ * Methods a chunk loads from its streams. The VM's shared static sites hash every
+ * name into a few sets, where these names evict each other, and one site serves
+ * every stream class, so these loads kept missing. Each name here keeps its own
+ * sites, one per bucket of receiver shapes. They are ordinary inline caches, so a
+ * reassigned, shadowed or deleted method misses them like any other load.
+ */
+#define STREAM_LOADS(X) \
+    X(READ, "_read") X(WRITE, "write") X(WRITE_IMPL, "_write") X(WRITEV_IMPL, "_writev") \
+    X(TRANSFORM, "_transform")
+
+typedef enum StreamLoad : u8 {
+#define STREAM_LOAD_ENUM(id, name) STREAM_LOAD_##id,
+    STREAM_LOADS(STREAM_LOAD_ENUM)
+#undef STREAM_LOAD_ENUM
+    STREAM_LOAD_COUNT
+} StreamLoad;
+
+static const char *const stream_load_names[STREAM_LOAD_COUNT] = {
+#define STREAM_LOAD_NAME(id, name) name,
+    STREAM_LOADS(STREAM_LOAD_NAME)
+#undef STREAM_LOAD_NAME
+};
+
+/*
  * Where one shape keeps the hot fields, all resolved when the shape is first seen.
  * Shapes never change their properties and outlive every object of their heap, so
  * an entry stays exact for the shape it names.
@@ -308,18 +332,49 @@ typedef struct StreamLayout {
     i16 slots[STREAM_FIELD_COUNT];
 } StreamLayout;
 
-/*
- * Open addressing, so shapes that hash alike share the table instead of evicting
- * each other on every chunk. It empties once half full, which only a program with
- * that many stream shapes reaches. One isolate-local block, so a lookup pays for
- * one thread-local address.
- */
 #define STREAM_LAYOUT_CAPACITY 64
-static MAL_ISOLATE_LOCAL struct {
-    u64 heap;
-    u32 count;
-    StreamLayout entries[STREAM_LAYOUT_CAPACITY];
-} stream_layouts;
+#define STREAM_LOAD_WAYS 4
+
+/*
+ * The VM's node:stream tables, reached through the VM so a chunk pays no thread-local
+ * lookups. Layouts use open addressing, so shapes that hash alike share the table
+ * instead of evicting each other on every chunk; it empties once half full, which only
+ * a program with that many stream shapes reaches. The load sites are inline caches,
+ * which register with the prototypes they depend on until the VM frees them.
+ */
+struct MalNodeStreamCaches {
+    u32 layout_count;
+    StreamLayout layouts[STREAM_LAYOUT_CAPACITY];
+    MalInlineCache sites[STREAM_LOAD_COUNT][STREAM_LOAD_WAYS];
+};
+
+static void stream_caches_free(MalVm *vm) {
+    struct MalNodeStreamCaches *caches = vm->node_stream_caches;
+    if (caches == nullptr) return;
+    for (u32 name = 0; name < STREAM_LOAD_COUNT; name++) {
+        for (u32 way = 0; way < STREAM_LOAD_WAYS; way++) {
+            mal_object_unregister_prototype_cache(&caches->sites[name][way]);
+        }
+    }
+    free(caches);
+    vm->node_stream_caches = nullptr;
+}
+
+// Null only when the tables cannot be allocated, and callers then take the named path.
+static __attribute__((noinline)) struct MalNodeStreamCaches *stream_caches_create(MalVm *vm) {
+    struct MalNodeStreamCaches *caches = calloc(1, sizeof(*caches));
+    if (caches == nullptr || !mal_vm_register_runtime_cleanup(vm, stream_caches_free)) {
+        free(caches);
+        return nullptr;
+    }
+    vm->node_stream_caches = caches;
+    return caches;
+}
+
+static inline struct MalNodeStreamCaches *stream_caches(MalVm *vm) {
+    struct MalNodeStreamCaches *caches = vm->node_stream_caches;
+    return __builtin_expect(caches != nullptr, 1) ? caches : stream_caches_create(vm);
+}
 
 /*
  * One stream object's hot fields through its shape's layout, so a chunk's many
@@ -350,32 +405,33 @@ static i16 stream_layout_resolve(MalVm *vm, const MalShape *shape, StreamField f
 }
 
 static __attribute__((noinline)) const StreamLayout *stream_layout_insert(
-    MalVm *vm, const MalShape *shape, usize index) {
-    if (stream_layouts.heap != vm->heap.identity || stream_layouts.count >= STREAM_LAYOUT_CAPACITY / 2) {
-        memset(&stream_layouts, 0, sizeof(stream_layouts));
-        stream_layouts.heap = vm->heap.identity;
+    MalVm *vm, struct MalNodeStreamCaches *caches, const MalShape *shape, usize index) {
+    if (caches->layout_count >= STREAM_LAYOUT_CAPACITY / 2) {
+        memset(caches->layouts, 0, sizeof(caches->layouts));
+        caches->layout_count = 0;
         index = stream_layout_hash(shape);
     }
-    StreamLayout *layout = &stream_layouts.entries[index];
+    StreamLayout *layout = &caches->layouts[index];
     for (u32 field = 0; field < STREAM_FIELD_COUNT; field++) {
         layout->slots[field] = stream_layout_resolve(vm, shape, (StreamField) field);
     }
     layout->shape = shape;
-    stream_layouts.count++;
+    caches->layout_count++;
     return layout;
 }
 
+// Null only when the VM's tables cannot be allocated.
 static inline const StreamLayout *stream_layout_for(MalVm *vm, const MalShape *shape) {
+    struct MalNodeStreamCaches *caches = stream_caches(vm);
+    if (__builtin_expect(caches == nullptr, 0)) return nullptr;
     usize index = stream_layout_hash(shape);
-    if (__builtin_expect(stream_layouts.heap == vm->heap.identity, 1)) {
-        for (;;) {
-            const StreamLayout *layout = &stream_layouts.entries[index];
-            if (layout->shape == shape) return layout;
-            if (layout->shape == nullptr) break;
-            index = (index + 1) & (STREAM_LAYOUT_CAPACITY - 1);
-        }
+    for (;;) {
+        const StreamLayout *layout = &caches->layouts[index];
+        if (layout->shape == shape) return layout;
+        if (layout->shape == nullptr) break;
+        index = (index + 1) & (STREAM_LAYOUT_CAPACITY - 1);
     }
-    return stream_layout_insert(vm, shape, index);
+    return stream_layout_insert(vm, caches, shape, index);
 }
 
 static inline StreamView stream_view(MalVm *vm, MalValue value) {
@@ -391,8 +447,9 @@ static inline StreamView stream_view(MalVm *vm, MalValue value) {
     if (object->header.type != MAL_HEAP_OBJECT) {
         return (StreamView) {.value = value, .object = nullptr, .layout = nullptr, .native = nullptr};
     }
+    const StreamLayout *layout = stream_layout_for(vm, object->shape);
     return (StreamView) {
-        .value = value, .object = object, .layout = stream_layout_for(vm, object->shape), .native = nullptr,
+        .value = value, .object = layout != nullptr ? object : nullptr, .layout = layout, .native = nullptr,
     };
 }
 
@@ -454,8 +511,11 @@ static inline __attribute__((always_inline)) bool stream_plain_store_target(cons
  */
 static __attribute__((noinline)) MalValue stream_view_get_named(MalVm *vm, StreamView *view, StreamField field) {
     MalObject *object = view->object;
+    if (object != nullptr && view->layout->shape != object->shape) {
+        view->layout = stream_layout_for(vm, object->shape);
+        if (view->layout == nullptr) object = view->object = nullptr;
+    }
     if (object != nullptr) {
-        if (view->layout->shape != object->shape) view->layout = stream_layout_for(vm, object->shape);
         i32 slot = view->layout->slots[field];
         if (slot >= 0) return mal_object_field_load_shaped(object, (u32) slot);
         if (slot == STREAM_SLOT_UNSHAPED && !mal_object_has_public_overflow(object)) {
@@ -468,8 +528,11 @@ static __attribute__((noinline)) MalValue stream_view_get_named(MalVm *vm, Strea
 static __attribute__((noinline)) void stream_view_set_named(
     MalVm *vm, StreamView *view, StreamField field, MalValue value) {
     MalObject *object = view->object;
+    if (object != nullptr && view->layout->shape != object->shape) {
+        view->layout = stream_layout_for(vm, object->shape);
+        if (view->layout == nullptr) object = view->object = nullptr;
+    }
     if (object != nullptr) {
-        if (view->layout->shape != object->shape) view->layout = stream_layout_for(vm, object->shape);
         i32 slot = view->layout->slots[field];
         if (slot >= 0 && stream_plain_store_target(object)) {
             mal_object_field_store_shaped(object, (u32) slot, value);
@@ -494,6 +557,8 @@ static inline __attribute__((always_inline)) MalValue stream_view_get(
     if (__builtin_expect(object != nullptr && view->layout->shape == object->shape, 1)) {
         i32 slot = view->layout->slots[field];
         if (__builtin_expect(slot >= 0, 1)) return mal_object_field_load_shaped(object, (u32) slot);
+        // Fields such as a stream's pending error are absent on most chunks.
+        if (slot == STREAM_SLOT_UNSHAPED && !mal_object_has_public_overflow(object)) return MAL_VALUE_UNDEFINED;
     }
     return stream_view_get_named(vm, view, field);
 }
@@ -602,63 +667,14 @@ static bool stream_get(MalVm *vm, MalValue object, const char *name, MalValue *o
     return mal_vm_get_static(vm, object, (const byte *) name, out);
 }
 
-/*
- * Methods a chunk loads from its streams. The VM's shared static sites hash every
- * name into a few sets, where these names evict each other, and one site serves
- * every stream class, so these loads kept missing. Each name here keeps its own
- * sites, one per bucket of receiver shapes. They are ordinary inline caches, so a
- * reassigned, shadowed or deleted method misses them like any other load.
- */
-#define STREAM_LOADS(X) \
-    X(READ, "_read") X(WRITE, "write") X(WRITE_IMPL, "_write") X(WRITEV_IMPL, "_writev") \
-    X(TRANSFORM, "_transform")
-
-typedef enum StreamLoad : u8 {
-#define STREAM_LOAD_ENUM(id, name) STREAM_LOAD_##id,
-    STREAM_LOADS(STREAM_LOAD_ENUM)
-#undef STREAM_LOAD_ENUM
-    STREAM_LOAD_COUNT
-} StreamLoad;
-
-static const char *const stream_load_names[STREAM_LOAD_COUNT] = {
-#define STREAM_LOAD_NAME(id, name) name,
-    STREAM_LOADS(STREAM_LOAD_NAME)
-#undef STREAM_LOAD_NAME
-};
-
-#define STREAM_LOAD_WAYS 4
-
-// Inline caches register with the prototypes they depend on, so one VM owns them.
-static MAL_ISOLATE_LOCAL struct {
-    MalVm *vm;
-    MalInlineCache sites[STREAM_LOAD_COUNT][STREAM_LOAD_WAYS];
-} stream_loads;
-
-static void stream_loads_release(MalVm *vm) {
-    if (stream_loads.vm != vm) return;
-    for (u32 name = 0; name < STREAM_LOAD_COUNT; name++) {
-        for (u32 way = 0; way < STREAM_LOAD_WAYS; way++) {
-            mal_object_unregister_prototype_cache(&stream_loads.sites[name][way]);
-        }
-    }
-    memset(&stream_loads, 0, sizeof(stream_loads));
-}
-
-static __attribute__((noinline)) bool stream_loads_claim(MalVm *vm) {
-    if (stream_loads.vm != nullptr || !mal_vm_register_runtime_cleanup(vm, stream_loads_release)) return false;
-    stream_loads.vm = vm;
-    return true;
-}
-
 static bool stream_load(MalVm *vm, MalValue receiver, StreamLoad name, MalValue *out) {
-    if (__builtin_expect(stream_loads.vm != vm, 0) && !stream_loads_claim(vm)) {
-        return stream_get(vm, receiver, stream_load_names[name], out);
-    }
+    struct MalNodeStreamCaches *caches = stream_caches(vm);
+    if (__builtin_expect(caches == nullptr, 0)) return stream_get(vm, receiver, stream_load_names[name], out);
     usize way = 0;
     if (mal_value_is_object(receiver)) {
         way = (usize) (((uptr) mal_value_to_object(receiver)->shape >> 4) * 0x9E3779B97F4A7C15ull >> 62);
     }
-    MalInlineCache *site = &stream_loads.sites[name][way];
+    MalInlineCache *site = &caches->sites[name][way];
     if (mal_vm_property_try_load_static_method(vm, receiver, site, out)) return true;
     *out = mal_vm_op_load_property_ic(vm, receiver, stream_static_key(vm, stream_load_names[name]).value, site);
     return vm->completion.kind != MAL_COMPLETION_THROW;
