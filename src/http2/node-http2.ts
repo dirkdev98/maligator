@@ -931,12 +931,17 @@ class SessionCore {
 		});
 	}
 
-	flush(): void {
+	/**
+	 * Hands session output to the socket until it is congested. The rest waits in the
+	 * session, which bounds what a peer that never reads can make it queue, and goes
+	 * out on 'drain'; `final` writes everything before the session closes.
+	 */
+	flush(final = false): void {
 		// Output after the socket's writable side ended, as when the peer ends the
 		// connection first, has nowhere to go: the write would destroy the socket with
 		// ERR_STREAM_WRITE_AFTER_END before its close reaches the session.
 		if (this.handle === 0 || this.connecting || !this.socket.writable) return;
-		for (;;) {
+		while (final || !this.congested) {
 			const bytes = takeOutput(this.handle);
 			if (bytes === undefined) return;
 			this.idle.touch();
@@ -1188,7 +1193,7 @@ class SessionCore {
 		if (this.handle !== 0) {
 			if (!this.connecting && !this.socket.destroyed) {
 				if (!this.goawaySent) this.submit(OP_GOAWAY, 0, this.destroyCode);
-				this.flush();
+				this.flush(true);
 			}
 			closeHandle(this.handle);
 			this.handle = 0;

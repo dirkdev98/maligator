@@ -138,6 +138,10 @@ typedef struct MalH2Options {
     /* The header list limit enforced until SETTINGS advertise one. A longer list
      * is refused per stream; peers see no limit, as with Node's default. */
     u32 max_header_list;
+    /* Streams the peer may hold open at once whatever SETTINGS advertise, refused with
+     * REFUSED_STREAM past it; 0 leaves only the advertised limit. Node bounds an
+     * unlimited stream count with maxSessionMemory, which this stands in for. */
+    u32 max_peer_streams;
 } MalH2Options;
 
 MalH2Options mal_h2_default_options(bool server);

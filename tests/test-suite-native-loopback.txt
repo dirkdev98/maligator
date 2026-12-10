@@ -75,3 +75,4 @@ tests/native/node-socket-lifecycle.test.ts
 tests/native/node-http2-stream-close.test.ts
 tests/native/node-fetch-resource-timing.test.ts
 tests/native/accept-exhaustion.test.ts
+tests/native/http2-flood-limits.test.ts
