@@ -64,7 +64,8 @@ static MalKey stream_static_key(MalVm *vm, const char *name) {
     X(MAL_FINAL_BUSY, "_malFinalBusy") X(MAL_FINAL_STARTED, "_malFinalStarted")          \
     X(MAL_FLUSH_STARTED, "_malFlushStarted") X(MAL_FINISH_SCHEDULED, "_malFinishScheduled") \
     X(MAL_PREFINISHED, "_malPrefinished") X(MAL_PAUSED, "_malPaused")                     \
-    X(MAL_READING, "_malReading") X(MAL_READ_SCHEDULED, "_malReadScheduled")
+    X(MAL_READING, "_malReading") X(MAL_READ_SCHEDULED, "_malReadScheduled")                \
+    X(MAL_TRANSFORM, "_malTransform")
 
 typedef enum StreamFlag : u8 {
 #define STREAM_FLAG_ENUM(id, name) STREAM_FLAG_##id,
@@ -318,7 +319,7 @@ general:
     X(ENDING, "ending") X(MAL_WRITE_QUEUE, "_malWriteQueue")                              \
     X(MAL_WRITE_INDEX, "_malWriteIndex") X(MAL_PENDING_AFTER_WRITES, "_malPendingAfterWrites") \
     X(BUFFER_PROCESSING, "bufferProcessing")                                              \
-    X(MAL_STREAM_KIND, "_malStreamKind") X(HIGH_WATER_MARK, "highWaterMark")              \
+    X(MAL_TRANSFORM, "_malTransform") X(HIGH_WATER_MARK, "highWaterMark")                 \
     X(LENGTH, "length") X(OBJECT_MODE, "objectMode") X(BUFFER, "buffer")                  \
     X(BUFFER_INDEX, "bufferIndex") X(PIPES, "pipes") X(FLOWING, "flowing")                \
     X(DECODER, "decoder") X(ENDED, "ended") X(END_EMITTED, "endEmitted")                  \
@@ -550,6 +551,7 @@ static inline __attribute__((always_inline)) i32 stream_field_flag(StreamField f
         case STREAM_FIELD_READABLE_ONCE: return STREAM_FLAG_READABLE_ONCE;
         case STREAM_FIELD_MAL_READING: return STREAM_FLAG_MAL_READING;
         case STREAM_FIELD_MAL_READ_SCHEDULED: return STREAM_FLAG_MAL_READ_SCHEDULED;
+        case STREAM_FIELD_MAL_TRANSFORM: return STREAM_FLAG_MAL_TRANSFORM;
         default: return -1;
     }
 }
@@ -801,12 +803,9 @@ static void stream_init_events(MalVm *vm, MalValue receiver, i32 kind) {
     MalValue events = mal_value_from_object(mal_object_new_reserved(&vm->heap, nullptr, 4));
     MalRootSpan root;
     mal_gc_root(&root, &events, 1);
-    static const char *const names[] = {
-        "_events", "_eventsCount", "_maxListeners", "destroyed", "_malStreamKind",
-    };
+    static const char *const names[] = {"_events", "_eventsCount", "_maxListeners", "destroyed"};
     MalValue values[] = {
-        events, mal_value_from_i32(0), mal_value_new_undefined(),
-        mal_value_new_boolean(false), mal_value_from_i32(kind),
+        events, mal_value_from_i32(0), mal_value_new_undefined(), mal_value_new_boolean(false),
     };
     stream_set_fields(vm, receiver, &stream_head_fields[kind], names, values, countof(names));
     mal_gc_unroot(&root);
@@ -976,6 +975,8 @@ static void stream_init_writable(MalVm *vm, MalValue receiver, MalValue options,
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     roots[2] = stream_new_writable_state(vm, roots[1], kind != STREAM_WRITABLE);
+    // A Transform's writes run _transform and its end runs _flush; the state carries the kind.
+    stream_native_set_flag(stream_state_native(roots[2]), STREAM_FLAG_MAL_TRANSFORM, kind == STREAM_TRANSFORM);
     static const char *const names[] = {"_writableState", "writable"};
     MalValue values[] = {roots[2], mal_value_new_boolean(true)};
     stream_set_fields(vm, roots[0], &stream_writable_fields[kind], names, values,
@@ -2608,10 +2609,8 @@ static void stream_start_write(
         stream_view_set(vm, state, STREAM_FIELD_WRITING, mal_value_new_boolean(true));
     }
     roots[4] = stream_write_done(vm, self, state, roots[3], chunk_size);
-    bool transform = false;
-    MalValue kind = stream_view_get(vm, self, STREAM_FIELD_MAL_STREAM_KIND);
-    if (mal_value_is_int32(kind) && mal_value_to_i32(kind) == STREAM_TRANSFORM) {
-        transform = true;
+    bool transform = mal_value_is_object(state->value) && stream_view_true(vm, state, STREAM_FIELD_MAL_TRANSFORM);
+    if (transform) {
         if (stream_load(vm, roots[0], STREAM_LOAD_TRANSFORM, &roots[5])
             && stream_is_native(vm, roots[5], stream_pass_through_transform)) {
             // PassThrough's _transform only completes with its chunk, so the
@@ -2917,9 +2916,7 @@ static void stream_finish_if_ready(MalVm *vm, MalValue receiver, bool final_call
         stream_process_writes(vm, receiver);
         return;
     }
-    MalValue kind = stream_own(vm, receiver, "_malStreamKind");
-    bool transform = mal_value_is_int32(kind)
-        && mal_value_to_i32(kind) == STREAM_TRANSFORM;
+    bool transform = stream_truthy_own(vm, state, "_malTransform");
     if (transform && !stream_truthy_own(vm, state, "_malFlushStarted")) {
         stream_set(vm, state, "_malFlushStarted", mal_value_new_boolean(true));
         MalValue roots[] = {receiver, mal_value_new_undefined(), mal_value_new_undefined(), state};

@@ -236,7 +236,6 @@ const server = http.createServer(function (request, response) {
 			response instanceof http.ServerResponse,
 			response.__httpResponseRealmMarker === "request-realm",
 			!Object.prototype.hasOwnProperty.call(response, "__httpResponseRealmMarker"),
-			response._malStreamKind === 0,
 			visibleDataProperty(response, "statusCode", 200),
 			visibleDataProperty(response, "statusMessage", undefined),
 			visibleDataProperty(response, "headersSent", false),
@@ -252,11 +251,11 @@ const server = http.createServer(function (request, response) {
 	}
 
 	if (request.url === "/prepare-unusual-response") {
-		Object.defineProperty(http.IncomingMessage.prototype, "_malStreamKind", {
+		Object.defineProperty(http.IncomingMessage.prototype, "_maxListeners", {
 			set(_value) {},
 			configurable: true,
 		});
-		Object.defineProperty(http.ServerResponse.prototype, "_malStreamKind", {
+		Object.defineProperty(http.ServerResponse.prototype, "_maxListeners", {
 			set(_value) {},
 			configurable: true,
 		});
@@ -265,8 +264,8 @@ const server = http.createServer(function (request, response) {
 	}
 
 	if (request.url === "/unusual-response-shape") {
-		delete http.IncomingMessage.prototype._malStreamKind;
-		delete http.ServerResponse.prototype._malStreamKind;
+		delete http.IncomingMessage.prototype._maxListeners;
+		delete http.ServerResponse.prototype._maxListeners;
 		const methodDescriptor = Object.getOwnPropertyDescriptor(request, "method");
 		const requestSocketDescriptor = Object.getOwnPropertyDescriptor(request, "socket");
 		const socketDescriptor = Object.getOwnPropertyDescriptor(response, "socket");
@@ -294,8 +293,8 @@ const server = http.createServer(function (request, response) {
 			);
 		});
 		const checks = [
-			!Object.prototype.hasOwnProperty.call(request, "_malStreamKind"),
-			request._malStreamKind === undefined,
+			!Object.prototype.hasOwnProperty.call(request, "_maxListeners"),
+			request._maxListeners === undefined,
 			methodDescriptor.value === "GET",
 			methodDescriptor.writable === true,
 			methodDescriptor.enumerable === true,
@@ -307,8 +306,8 @@ const server = http.createServer(function (request, response) {
 			!Object.prototype.hasOwnProperty.call(request, "connection"),
 			Object.getPrototypeOf(request) === http.IncomingMessage.prototype,
 			request.__httpRequestRealmMarker === "request-realm",
-			!Object.prototype.hasOwnProperty.call(response, "_malStreamKind"),
-			response._malStreamKind === undefined,
+			!Object.prototype.hasOwnProperty.call(response, "_maxListeners"),
+			response._maxListeners === undefined,
 			constructorDescriptorsMatch,
 			socketDescriptor.value === request.socket,
 			socketDescriptor.writable === true,
