@@ -674,6 +674,25 @@ impl Write for BoundedWriter<'_> {
         Ok(selected)
     }
 
+    // Rustls hands every queued record to one vectored write. The default implementation
+    // takes only the first, so each 16 KiB record cost its caller a send of its own.
+    fn write_vectored(&mut self, slices: &[io::IoSlice<'_>]) -> io::Result<usize> {
+        let mut written = 0;
+        for slice in slices {
+            match self.write(slice) {
+                Ok(count) => {
+                    written += count;
+                    if count < slice.len() {
+                        break;
+                    }
+                }
+                Err(error) if written == 0 => return Err(error),
+                Err(_) => break,
+            }
+        }
+        Ok(written)
+    }
+
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
@@ -1398,21 +1417,39 @@ pub unsafe extern "C" fn mal_tls_client_read_ciphertext(
     let first = !client.seen_ciphertext && !input.is_empty();
     client.seen_ciphertext |= !input.is_empty();
     let mut cursor = Cursor::new(input);
-    if client.connection.read_tls(&mut cursor).is_err() {
-        return MAL_TLS_STATUS_ERROR;
-    }
-    client.consumed_ciphertext(&input[..cursor.position() as usize]);
-    unsafe { *consumed = cursor.position() as usize };
-    match client.connection.process_new_packets() {
-        Ok(state) => client.peer_closed = state.peer_has_closed(),
-        Err(error) => {
-            client.failure = failure_reason(&error, first.then_some(input));
-            if matches!(error, rustls::Error::InvalidCertificate(
-                rustls::CertificateError::NotValidForName | rustls::CertificateError::NotValidForNameContext { .. }
-            )) {
-                return MAL_TLS_STATUS_NAME_MISMATCH;
-            }
+    // Rustls takes at most 4 KiB per read_tls, a quarter of a full record. An established
+    // session keeps feeding it until a record's plaintext is ready, so the caller drains
+    // once per record instead of after every 4 KiB. A handshake stops after each step,
+    // because its caller acts on every state change.
+    loop {
+        let start = cursor.position() as usize;
+        if client.connection.read_tls(&mut cursor).is_err() {
             return MAL_TLS_STATUS_ERROR;
+        }
+        let end = cursor.position() as usize;
+        client.consumed_ciphertext(&input[start..end]);
+        unsafe { *consumed = end };
+        match client.connection.process_new_packets() {
+            Ok(state) => {
+                client.peer_closed = state.peer_has_closed();
+                if client.peer_closed
+                    || state.plaintext_bytes_to_read() > 0
+                    || end == start
+                    || end == input.len()
+                    || client.connection.is_handshaking()
+                {
+                    break;
+                }
+            }
+            Err(error) => {
+                client.failure = failure_reason(&error, first.then_some(input));
+                if matches!(error, rustls::Error::InvalidCertificate(
+                    rustls::CertificateError::NotValidForName | rustls::CertificateError::NotValidForNameContext { .. }
+                )) {
+                    return MAL_TLS_STATUS_NAME_MISMATCH;
+                }
+                return MAL_TLS_STATUS_ERROR;
+            }
         }
     }
     MAL_TLS_STATUS_OK

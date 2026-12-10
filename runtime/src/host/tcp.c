@@ -151,8 +151,8 @@ static void tcp_tls_send_alert(MalTcpConnection *connection) {
 
 /* A reader can hold a read's buffer for long, so a short read moves to a buffer of its own
  * size instead of pinning a whole turn's allocation for a few bytes. */
-static byte *tcp_fit(byte *bytes, usize length) {
-    if (length >= MAL_TCP_IO_TURN / 2) return bytes;
+static byte *tcp_fit(byte *bytes, usize length, usize capacity) {
+    if (length >= capacity / 2) return bytes;
     byte *fitted = malloc(length);
     if (fitted == nullptr) return bytes;
     memcpy(fitted, bytes, length);
@@ -170,12 +170,15 @@ static int tcp_tls_publish_plaintext(MalTcpConnection *connection) {
         mal_reactor_cancel_timer(&connection->host->reactor, &connection->handshake_deadline);
         if (!tcp_progress(connection, secure)) return ENOMEM;
     }
+    // Rustls decrypts a record at a time, so a buffer of one record's plaintext usually
+    // fills exactly and reaches the reader without the copy tcp_fit makes of a short read.
+    // Node's TLS sockets also emit at most one record per chunk.
+    const usize record = 16 * 1024;
     for (;;) {
-        byte *plain = malloc(MAL_TCP_IO_TURN);
+        byte *plain = malloc(record);
         if (plain == nullptr) return ENOMEM;
         usize produced = 0;
-        int status = mal_tls_client_read_plaintext(
-            connection->tls, plain, MAL_TCP_IO_TURN, &produced);
+        int status = mal_tls_client_read_plaintext(connection->tls, plain, record, &produced);
         if (status != MAL_TLS_STATUS_OK) {
             free(plain);
             return EPROTO;
@@ -191,9 +194,11 @@ static int tcp_tls_publish_plaintext(MalTcpConnection *connection) {
         }
         progress->kind = MAL_TCP_DATA;
         progress->decrypted = true;
-        progress->bytes = tcp_fit(plain, produced);
+        progress->bytes = tcp_fit(plain, produced, record);
         progress->length = produced;
         if (!tcp_progress(connection, progress)) return ENOMEM;
+        // A short read drained rustls's plaintext.
+        if (produced < record) break;
     }
     return 0;
 }
@@ -285,7 +290,7 @@ static void tcp_read_ready(void *data) {
             return;
         }
         progress->kind = MAL_TCP_DATA;
-        progress->bytes = tcp_fit(bytes, (usize) count);
+        progress->bytes = tcp_fit(bytes, (usize) count, MAL_TCP_IO_TURN);
         progress->length = (usize) count;
         if (!tcp_progress(connection, progress)
             || (!connection->read_paused && !tcp_arm_read(connection))) {
