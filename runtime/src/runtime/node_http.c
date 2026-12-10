@@ -4195,7 +4195,7 @@ static MalValue http_agent_publish_socket(MalVm *vm, MalValue receiver, const Ma
 
 static void http_socket_update_length(MalNodeHttpAgentSocket *s) {
     MalValue writable = http_agent_data(s->vm, s->socket, "_writableState");
-    if (mal_value_is_object(writable)) http_define(s->vm, writable, "length", mal_value_from_f64((double) s->raw_bytes));
+    mal_node_stream_state_set(s->vm, writable, "length", mal_value_from_f64((double) s->raw_bytes));
 }
 
 static void http_socket_maybe_drain(MalNodeHttpAgentSocket *s) {

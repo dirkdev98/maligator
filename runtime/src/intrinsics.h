@@ -497,6 +497,9 @@ typedef enum MalIntrinsic {
     MAL_INTRINSIC_NODE_DUPLEX_PROTOTYPE,
     MAL_INTRINSIC_NODE_TRANSFORM_CONSTRUCTOR,
     MAL_INTRINSIC_NODE_TRANSFORM_PROTOTYPE,
+    /* Shared prototypes of every _readableState and _writableState, with the flag accessors. */
+    MAL_INTRINSIC_NODE_READABLE_STATE_PROTOTYPE,
+    MAL_INTRINSIC_NODE_WRITABLE_STATE_PROTOTYPE,
     /* Shared node:stream/promises module, also exposed as Stream.promises. */
     MAL_INTRINSIC_NODE_STREAM_PROMISES_MODULE,
     /* Per-realm Node filesystem/crypto modules with default + named identity. */

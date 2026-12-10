@@ -1307,6 +1307,7 @@ static const char *const mal_gc_census_type_names[MAL_HEAP_TYPE_COUNT] = {
     [MAL_HEAP_EVENT_TARGET_OBJECT] = "event_target",
     [MAL_HEAP_READABLE_STREAM_OBJECT] = "readable_stream",
     [MAL_HEAP_NODE_ZLIB_OBJECT] = "node_zlib",
+    [MAL_HEAP_NODE_STREAM_STATE_OBJECT] = "node_stream_state",
     [MAL_HEAP_NODE_SQLITE_DATABASE_OBJECT] = "node_sqlite_database",
     [MAL_HEAP_NODE_SQLITE_STATEMENT_OBJECT] = "node_sqlite_statement",
     [MAL_HEAP_NODE_SQLITE_ITERATOR_OBJECT] = "node_sqlite_iterator",

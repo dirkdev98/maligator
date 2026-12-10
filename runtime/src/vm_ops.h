@@ -5532,6 +5532,7 @@ static inline bool mal_ic_builtin_storage_receiver(MalHeapType type) {
         case MAL_HEAP_EVENT_TARGET_OBJECT:
         case MAL_HEAP_READABLE_STREAM_OBJECT:
         case MAL_HEAP_NODE_ZLIB_OBJECT:
+        case MAL_HEAP_NODE_STREAM_STATE_OBJECT:
         case MAL_HEAP_NODE_SQLITE_DATABASE_OBJECT:
         case MAL_HEAP_NODE_SQLITE_STATEMENT_OBJECT:
         case MAL_HEAP_NODE_SQLITE_ITERATOR_OBJECT:

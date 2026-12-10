@@ -10789,10 +10789,7 @@ static bool crypto_lazy_stream_init(MalVm *vm, MalValue receiver) {
     if (ok) {
         // Strings reach update() with their encoding instead of being decoded to Buffers first.
         MalPropertyLookup state = mal_object_get_own(object, mal_intrinsic_string_key(vm, (const byte *) "_writableState"));
-        if (state.present && mal_value_is_object(state.desc.value)) {
-            mal_object_set(mal_value_to_object(state.desc.value),
-                mal_intrinsic_string_key(vm, (const byte *) "decodeStrings"), mal_value_new_boolean(false));
-        }
+        if (state.present) mal_node_stream_state_set(vm, state.desc.value, "decodeStrings", mal_value_new_boolean(false));
     }
     mal_gc_unroot(&root);
     return ok;

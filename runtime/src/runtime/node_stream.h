@@ -36,6 +36,12 @@ void mal_node_stream_append_end_callback(MalVm *vm, MalValue receiver, MalValue 
 /* Finish destruction and queue its events after the current callback returns. */
 void mal_node_stream_destroy_complete(MalVm *vm, MalValue stream, MalValue error);
 
+/*
+ * Writes a _readableState or _writableState field by Node's name. State flags live in
+ * native fields behind prototype accessors, which a plain [[Set]] or define would shadow.
+ */
+void mal_node_stream_state_set(MalVm *vm, MalValue state, const char *name, MalValue value);
+
 // Host producers stop at readable capacity and resume through their _read hook.
 i32 mal_node_stream_readable_capacity(MalVm *vm, MalValue receiver);
 bool mal_node_stream_push_chunk(MalVm *vm, MalValue receiver, MalValue chunk);

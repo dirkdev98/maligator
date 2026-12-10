@@ -1319,9 +1319,9 @@ static void net_sync_write_state(MalVm *vm, MalNodeNetSocketState *state) {
         vm, mal_value_to_object(state->receiver), (const byte *) "_writableState");
     if (!writable.present || !mal_value_is_object(writable.desc.value)) return;
     usize length = state->pending_write_bytes;
-    net_set(vm, writable.desc.value, "length",
+    mal_node_stream_state_set(vm, writable.desc.value, "length",
         length <= INT32_MAX ? mal_value_from_i32((i32) length) : mal_value_from_f64((f64) length));
-    net_set(vm, writable.desc.value, "needDrain", mal_value_new_boolean(state->backpressured));
+    mal_node_stream_state_set(vm, writable.desc.value, "needDrain", mal_value_new_boolean(state->backpressured));
 }
 
 /* A write that leaves writableLength at this mark returns false; Node fixes it when the socket is built. */

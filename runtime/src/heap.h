@@ -539,6 +539,11 @@ typedef enum MalHeapType : u8 {
      * codec handle. See runtime/node_zlib_object.h.
      */
     MAL_HEAP_NODE_ZLIB_OBJECT,
+    /**
+     * node:stream ReadableState/WritableState: an ordinary object whose flags live in
+     * native fields behind prototype accessors. See runtime/node_stream.c.
+     */
+    MAL_HEAP_NODE_STREAM_STATE_OBJECT,
     /** node:sqlite DatabaseSync instances. See runtime/node_sqlite_object.h. */
     MAL_HEAP_NODE_SQLITE_DATABASE_OBJECT,
     /** node:sqlite StatementSync instances. See runtime/node_sqlite_object.h. */
