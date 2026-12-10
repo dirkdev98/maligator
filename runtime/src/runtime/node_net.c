@@ -47,14 +47,14 @@
     (MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE)
 #define NET_METHOD (MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE)
 #define NET_WRITE_SEGMENT (64 * 1024)
-#define NET_WRITE_HIGH_WATER (256 * 1024)
-#define NET_WRITE_LOW_WATER (128 * 1024)
 
 typedef struct MalNodeNetWrite {
     u64 token;
     byte *bytes;
     usize length;
     usize offset;
+    /* The whole chunk, which Node keeps in writableLength until the write completes. */
+    usize charged;
     MalValue callback;
     MalAsyncContext *async_context;
     struct MalNodeNetWrite *next;
@@ -97,7 +97,10 @@ typedef struct MalNodeNetSocketState {
     u32 attempt_timeout_ms;
     usize address_count;
     usize address_index;
-    usize queued_write_bytes;
+    /* Node's writableLength: whole chunks still queued or partly written. */
+    usize pending_write_bytes;
+    usize write_high_water;
+    bool write_high_water_read;
     u16 port;
     usize active_segment;
     u64 next_write_token;
@@ -1279,12 +1282,55 @@ static MalValue net_refuse_write(
     return mal_value_new_boolean(false);
 }
 
+/* Slots: [socket, callback]. */
+static MalValue net_write_done_task(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) receiver; (void) args; (void) argc; (void) new_target;
+    MalValue null = mal_value_new_null();
+    mal_vm_call_value(vm, mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 1),
+        mal_value_new_undefined(), &null, 1);
+    return mal_value_new_undefined();
+}
+
+/* Whether a write may go straight to the kernel: nothing queued or in flight ahead of it, and no TLS layer. */
+static bool net_writes_idle(const MalNodeNetSocketState *state) {
+    return state->connected && !state->resolving && !state->destroyed && !state->ending && !state->write_in_flight
+        && state->write_head == nullptr && state->tls_first_write == 0;
+}
+
+/* Borrows a byte view's memory for a synchronous write; strings and shared memory need a copy. */
+static bool net_chunk_view(MalValue chunk, const byte **view, usize *length) {
+    if (!mal_value_is_typed_array_object(chunk)) return false;
+    MalTypedArrayObject *array = mal_value_to_typed_array_object(chunk);
+    if (mal_typed_array_object_is_out_of_bounds(array) || array->buffer->shared_memory != nullptr) return false;
+    *view = array->buffer->data + array->byte_offset;
+    *length = mal_typed_array_object_byte_length(array);
+    return true;
+}
+
+/* A write that leaves writableLength at this mark returns false; Node fixes it when the socket is built. */
+static bool net_write_high_water(MalVm *vm, MalNodeNetSocketState *state, usize *out) {
+    if (!state->write_high_water_read) {
+        MalValue value;
+        f64 number;
+        if (!net_get(vm, state->receiver, "writableHighWaterMark", &value) || !mal_vm_to_number(vm, value, &number))
+            return false;
+        state->write_high_water = number > 0 ? (usize) number : 0;
+        state->write_high_water_read = true;
+    }
+    *out = state->write_high_water;
+    return true;
+}
+
 static MalValue net_write(MalVm *vm, MalValue receiver, MalNodeNetSocketState *state, const MalValue *args, i32 argc,
     MalValue callback, bool from_end) {
-    byte *bytes;
-    usize length;
-    if (argc < 1 || !net_chunk_bytes(vm, args[0], &bytes, &length)) {
-        return mal_value_new_boolean(false);
+    byte *bytes = nullptr;
+    const byte *view = nullptr;
+    usize length = 0;
+    bool idle = argc > 0 && net_writes_idle(state);
+    if (!idle || !net_chunk_view(args[0], &view, &length)) {
+        if (argc < 1 || !net_chunk_bytes(vm, args[0], &bytes, &length)) return mal_value_new_boolean(false);
+        view = bytes;
     }
     if (state->destroyed || state->ending) {
         free(bytes);
@@ -1297,6 +1343,31 @@ static MalValue net_write(MalVm *vm, MalValue receiver, MalNodeNetSocketState *s
         }
         return mal_value_new_boolean(true);
     }
+    // Like libuv's try-write: with nothing queued ahead, the kernel takes what it can straight from the
+    // chunk, so a stream it keeps up with costs no copy and no completion turn per chunk.
+    usize written = idle ? mal_tcp_try_write(mal_host(vm), state->operation, view, length) : 0;
+    usize charged = length;
+    state->bytes_written += length;
+    if (written == length) {
+        free(bytes);
+        if (state->idle_timeout != nullptr) {
+            net_refresh_idle_timeout(vm, state->idle_timeout);
+            if (vm->completion.kind == MAL_COMPLETION_THROW) return mal_value_new_undefined();
+        }
+        // Node runs a synchronously completed write's callback on the next tick.
+        if (!mal_value_is_undefined(callback)) net_next_tick(vm, receiver, net_write_done_task, &callback, 1);
+        return mal_value_new_boolean(true);
+    }
+    if (bytes == nullptr) {
+        bytes = malloc(length - written);
+        if (bytes == nullptr) {
+            mal_vm_throw_allocation_error(vm);
+            return mal_value_new_boolean(false);
+        }
+        memcpy(bytes, view + written, length - written);
+        length -= written;
+        written = 0;
+    }
     MalNodeNetWrite *write = calloc(1, sizeof(MalNodeNetWrite));
     if (write == nullptr) {
         free(bytes);
@@ -1306,14 +1377,17 @@ static MalValue net_write(MalVm *vm, MalValue receiver, MalNodeNetSocketState *s
     write->token = state->next_write_token++;
     write->bytes = bytes;
     write->length = length;
+    write->offset = written;
+    write->charged = charged;
     write->callback = callback;
     write->async_context = mal_async_context_capture(vm);
     if (state->write_tail == nullptr) state->write_head = write;
     else state->write_tail->next = write;
     state->write_tail = write;
-    state->queued_write_bytes += length;
-    state->bytes_written += length;
-    bool below_high_water = state->queued_write_bytes < NET_WRITE_HIGH_WATER;
+    state->pending_write_bytes += charged;
+    usize high_water;
+    if (!net_write_high_water(vm, state, &high_water)) return mal_value_new_undefined();
+    bool below_high_water = state->pending_write_bytes < high_water;
     if (!below_high_water) state->backpressured = true;
     if (!net_pump_writes(state)) return mal_value_new_boolean(false);
     if (state->idle_timeout != nullptr) {
@@ -1719,37 +1793,51 @@ static void net_scan_roots(MalVm *vm, void *data) {
     }
 }
 
+/* Pops the fully written head write and runs its callback in the write's async context. */
+static void net_finish_head_write(MalVm *vm, MalNodeNetSocketState *state) {
+    MalNodeNetWrite *write = state->write_head;
+    state->write_head = write->next;
+    if (state->write_head == nullptr) state->write_tail = nullptr;
+    state->pending_write_bytes -= write->charged;
+    MalValue callback = write->callback;
+    MalAsyncContext *async_context = write->async_context;
+    free(write->bytes);
+    free(write);
+    if (mal_value_is_undefined(callback)) return;
+    MalRootSpan root;
+    mal_gc_root(&root, &callback, 1);
+    MalAsyncContextScope scope;
+    mal_async_context_scope_enter(vm, &scope, async_context);
+    MalValue null = mal_value_new_null();
+    mal_vm_call_value(vm, callback, mal_value_new_undefined(), &null, 1);
+    mal_async_context_scope_exit(vm, &scope);
+    mal_gc_unroot(&root);
+}
+
 static void net_write_complete(MalVm *vm, MalNodeNetSocketState *state, u64 token) {
     MalNodeNetWrite *write = state->write_head;
     if (write == nullptr || write->token != token || !state->write_in_flight) return;
     write->offset += state->active_segment;
-    state->queued_write_bytes -= state->active_segment;
     state->active_segment = 0;
     state->write_in_flight = false;
     if (state->idle_timeout != nullptr) {
         net_refresh_idle_timeout(vm, state->idle_timeout);
         if (vm->completion.kind == MAL_COMPLETION_THROW) return;
     }
-    if (write->offset == write->length) {
-        state->write_head = write->next;
-        if (state->write_head == nullptr) state->write_tail = nullptr;
-        MalValue callback = write->callback;
-        MalAsyncContext *async_context = write->async_context;
-        free(write->bytes);
-        free(write);
-        if (!mal_value_is_undefined(callback)) {
-            MalRootSpan root;
-            mal_gc_root(&root, &callback, 1);
-            MalAsyncContextScope scope;
-            mal_async_context_scope_enter(vm, &scope, async_context);
-            mal_vm_call_value(vm, callback, mal_value_new_undefined(), nullptr, 0);
-            mal_async_context_scope_exit(vm, &scope);
-            mal_gc_unroot(&root);
+    // The kernel just had room: give it all it takes of the queue now rather than one segment per turn.
+    // A callback can write, destroy or start TLS, so each pass rechecks the state.
+    while ((write = state->write_head) != nullptr && vm->completion.kind != MAL_COMPLETION_THROW) {
+        if (write->offset < write->length) {
+            if (state->write_in_flight || state->destroyed || state->tls_first_write != 0) break;
+            usize written = mal_tcp_try_write(
+                mal_host(vm), state->operation, write->bytes + write->offset, write->length - write->offset);
+            write->offset += written;
+            if (write->offset < write->length) break;
         }
+        net_finish_head_write(vm, state);
     }
     if (vm->completion.kind == MAL_COMPLETION_THROW) return;
-    if (state->backpressured
-        && state->queued_write_bytes <= NET_WRITE_LOW_WATER) {
+    if (state->backpressured && state->write_head == nullptr) {
         state->backpressured = false;
         net_emit(vm, state->receiver, "drain", nullptr, 0);
     }
@@ -2342,6 +2430,7 @@ bool mal_node_net_wrap_tls(MalVm *vm, MalValue raw, MalValue socket, const MalTl
     state->tls_parent = raw;
     state->tls_context = mal_async_context_capture(vm);
     state->receiver = socket;
+    state->write_high_water_read = false;
     net_index_file(state, NET_BY_RECEIVER, net_object_key(socket));
     net_index_file(state, NET_BY_TLS_PARENT, net_object_key(raw));
     state->tls_bare = bare;

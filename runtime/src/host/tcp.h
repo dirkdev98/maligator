@@ -64,6 +64,9 @@ void mal_tcp_set_write_limit(MalHost *host, MalHostHandle operation, usize limit
 bool mal_tcp_write_owned(
     MalHost *host, MalHostHandle operation, byte *bytes, usize length,
     u64 write_token);
+/* Writes what the kernel takes right now on a plain connection with no write queued, and returns the
+ * count. The caller queues the rest with `mal_tcp_write_owned`, which also reports a failed socket. */
+usize mal_tcp_try_write(MalHost *host, MalHostHandle operation, const byte *bytes, usize length);
 bool mal_tcp_shutdown_write(MalHost *host, MalHostHandle operation);
 /* A stream consumer handles peer FIN and owns the final close after both halves end. */
 void mal_tcp_report_read_end(MalHost *host, MalHostHandle operation);

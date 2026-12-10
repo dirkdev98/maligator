@@ -3,6 +3,8 @@ const net = require("node:net");
 const stream = require("node:stream");
 
 let failures = 0;
+// Larger than a loopback socket's kernel buffers on macOS and Linux, so one write cannot complete synchronously.
+const LARGE_BODY = 16 * 1024 * 1024;
 
 function check(condition, name) {
 	if (!condition) {
@@ -34,7 +36,7 @@ const server = http.createServer((request, response) => {
 			return;
 		}
 		if (request.url === "/large") {
-			check(body.length === 400000, "large request body");
+			check(body.length === LARGE_BODY, "large request body");
 			response.end("b".repeat(200000));
 			return;
 		}
@@ -49,6 +51,7 @@ server.listen(0, "127.0.0.1", () => {
 	const chunks = [];
 	const events = [];
 	let writeCallbacks = 0;
+	let writeCallbackArgument;
 	let ended = false;
 
 	check(socket instanceof net.Socket, "Socket instance");
@@ -71,12 +74,14 @@ server.listen(0, "127.0.0.1", () => {
 			"Connection: close\r\n\r\n" +
 			"request-body";
 		check(
-			socket.write(Buffer.from(request), () => {
+			socket.write(Buffer.from(request), (error) => {
 				writeCallbacks++;
+				writeCallbackArgument = error;
 				events.push("write");
 			}) === true,
 			"write return",
 		);
+		process.nextTick(() => events.push("tick"));
 	});
 	socket.on("data", (chunk) => {
 		check(Buffer.isBuffer(chunk), "data is Buffer");
@@ -104,8 +109,12 @@ server.listen(0, "127.0.0.1", () => {
 			"response body: " + JSON.stringify(response),
 		);
 		check(writeCallbacks === 1, "write callback count");
+		check(writeCallbackArgument === null, "write callback gets null");
+		check(
+			events.indexOf("write") === events.indexOf("tick") - 1,
+			"a write the kernel takes calls back on the next tick: " + events.join(),
+		);
 		check(events[0] === "connect", "connect event first");
-		check(events.includes("write"), "write callback event");
 		check(events.includes("end"), "end event: " + events.join(","));
 		check(events[events.length - 1] === "close", "close event last");
 		check(hadError === false, "normal close hadError");
@@ -127,11 +136,11 @@ function runLarge(port) {
 		const header =
 			"POST /large HTTP/1.1\r\n" +
 			"Host: localhost\r\n" +
-			"Content-Length: 400000\r\n" +
+			`Content-Length: ${LARGE_BODY}\r\n` +
 			"Connection: close\r\n\r\n";
 		check(socket.write(header), "large header write return");
 		check(
-			socket.write(Buffer.alloc(400000, 0x61), () => writeCallbacks++) === false,
+			socket.write(Buffer.alloc(LARGE_BODY, 0x61), () => writeCallbacks++) === false,
 			"large body applies backpressure",
 		);
 	});
@@ -156,7 +165,7 @@ function runLarge(port) {
 		check(response.includes("HTTP/1.1 200 OK"), "large response status");
 		check(response.endsWith("b".repeat(200000)), "large response body");
 		check(writeCallbacks === 1, "large write callback count");
-		check(drained === 1, "one low-water drain event");
+		check(drained === 1, "one drain once the write completes");
 		check(dataEvents > 1, "paused response resumes across read turns");
 		check(resumed, "resume timer ran");
 		check(hadError === false, "large close hadError");

@@ -680,6 +680,20 @@ bool mal_tcp_write_owned(
     return true;
 }
 
+usize mal_tcp_try_write(MalHost *host, MalHostHandle operation, const byte *bytes, usize length) {
+    MalTcpConnection *connection = host == nullptr ? nullptr : tcp_find(host, operation);
+    if (connection == nullptr || connection->connecting || connection->tls_operations != nullptr
+        || connection->write_head != nullptr || connection->shutdown_requested) return 0;
+    usize written = 0;
+    while (written < length) {
+        ssize_t count = mal_net_write(connection->fd, bytes + written, length - written);
+        if (count > 0) written += (usize) count;
+        else if (count < 0 && errno == EINTR) continue;
+        else break;
+    }
+    return written;
+}
+
 bool mal_tcp_shutdown_write(MalHost *host, MalHostHandle operation) {
     MalTcpConnection *connection = host == nullptr ? nullptr : tcp_find(host, operation);
     if (connection == nullptr) return false;
