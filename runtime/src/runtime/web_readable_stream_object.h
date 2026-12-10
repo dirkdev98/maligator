@@ -84,6 +84,8 @@ typedef struct MalReadableStreamObject {
             usize orphaned_buffer_byte_length;
             MalReadableStreamQueueEntry *queue_head;
             MalReadableStreamQueueEntry *queue_tail;
+            /** One drained entry kept for the next enqueue; see rs_entry_new. */
+            MalReadableStreamQueueEntry *spare_entry;
             f64 queue_total_size;
             f64 high_water_mark;
             u32 auto_allocate_chunk_size;
@@ -97,6 +99,8 @@ typedef struct MalReadableStreamObject {
             MalValue closed_promise;
             MalReadableStreamReadRequest *requests_head;
             MalReadableStreamReadRequest *requests_tail;
+            /** One settled request kept for the next read; see rs_entry_new. */
+            MalReadableStreamReadRequest *spare_request;
         } reader;
         struct {
             MalValue controller;
@@ -132,6 +136,8 @@ typedef struct MalReadableStreamObject {
             MalValue operation_rejected;
             MalWritableStreamWriteRequest *queue_head;
             MalWritableStreamWriteRequest *queue_tail;
+            /** One completed request kept for the next write; see rs_entry_new. */
+            MalWritableStreamWriteRequest *spare_request;
             f64 queue_total_size;
             f64 high_water_mark;
             bool started;

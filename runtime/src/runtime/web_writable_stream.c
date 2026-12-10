@@ -191,10 +191,14 @@ static void ws_update_backpressure(MalVm *vm, MalReadableStreamObject *controlle
     }
 }
 
-static void ws_free_request(MalWritableStreamWriteRequest *request) {
+static void ws_free_request(MalReadableStreamObject *controller, MalWritableStreamWriteRequest *request) {
     mal_gc_write_barrier(request->chunk);
     mal_gc_write_barrier(request->promise);
-    free(request);
+    if (controller->as.writable_controller.spare_request == nullptr) {
+        controller->as.writable_controller.spare_request = request;
+    } else {
+        free(request);
+    }
 }
 
 static void ws_error_stream(
@@ -228,7 +232,7 @@ static void ws_error_stream(
     while (request != nullptr) {
         MalWritableStreamWriteRequest *next = request->next;
         mal_promise_reject(vm, mal_value_to_promise_object(request->promise), roots[1]);
-        ws_free_request(request);
+        ws_free_request(controller, request);
         request = next;
     }
     if (!controller->as.writable_controller.writing) {
@@ -292,7 +296,7 @@ static MalValue ws_operation_fulfilled(MalVm *vm, MalValue self,
             mal_value_new_undefined());
         if (request->close) ws_finish_close(vm, stream);
     }
-    ws_free_request(request);
+    ws_free_request(controller, request);
     ws_update_backpressure(vm, controller);
     ws_process_queue(vm, controller);
     return mal_value_new_undefined();
@@ -321,7 +325,7 @@ static MalValue ws_operation_rejected(MalVm *vm, MalValue self,
         controller->as.writable_controller.queue_head = request->next;
         if (request->next == nullptr) controller->as.writable_controller.queue_tail = nullptr;
         mal_promise_reject(vm, mal_value_to_promise_object(request->promise), reason);
-        ws_free_request(request);
+        ws_free_request(controller, request);
     }
     ws_error_stream(vm, stream, reason);
     return mal_value_new_undefined();
@@ -510,6 +514,7 @@ static MalValue ws_constructor(MalVm *vm, MalValue self, const MalValue *args,
     controller->as.writable_controller.operation_rejected = mal_value_new_undefined();
     controller->as.writable_controller.queue_head = nullptr;
     controller->as.writable_controller.queue_tail = nullptr;
+    controller->as.writable_controller.spare_request = nullptr;
     controller->as.writable_controller.queue_total_size = 0;
     controller->as.writable_controller.high_water_mark = high_water_mark;
     controller->as.writable_controller.started = false;
@@ -746,8 +751,14 @@ static MalValue ws_enqueue(MalVm *vm, MalReadableStreamObject *stream,
         }
     }
     roots[2] = mal_value_from_promise_object(ws_new_promise(vm));
-    MalWritableStreamWriteRequest *request = calloc(1, sizeof(*request));
-    if (request == nullptr) abort();
+    MalWritableStreamWriteRequest *request = controller->as.writable_controller.spare_request;
+    if (request == nullptr) {
+        request = malloc(sizeof *request);
+        if (request == nullptr) abort();
+    } else {
+        controller->as.writable_controller.spare_request = nullptr;
+    }
+    *request = (MalWritableStreamWriteRequest) {0};
     request->chunk = roots[1];
     request->promise = roots[2];
     request->size = chunk_size;

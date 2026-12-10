@@ -311,12 +311,32 @@ static void rs_clear_algorithms(MalReadableStreamObject *controller) {
     rs_clear_algorithms_kind(controller, true);
 }
 
+/*
+ * A steady stream enqueues and dequeues one chunk at a time, so each controller keeps
+ * one drained entry for the next enqueue instead of a malloc/free pair per chunk.
+ * Readers and writable controllers keep their request nodes the same way.
+ */
+static MalReadableStreamQueueEntry *rs_entry_new(MalReadableStreamObject *controller) {
+    MalReadableStreamQueueEntry *entry = controller->as.controller.spare_entry;
+    if (entry == nullptr) return malloc(sizeof *entry);
+    controller->as.controller.spare_entry = nullptr;
+    return entry;
+}
+
+static void rs_entry_release(MalReadableStreamObject *controller, MalReadableStreamQueueEntry *entry) {
+    mal_gc_write_barrier(entry->chunk);
+    if (controller->as.controller.spare_entry == nullptr) {
+        controller->as.controller.spare_entry = entry;
+    } else {
+        free(entry);
+    }
+}
+
 static void rs_queue_clear(MalReadableStreamObject *controller) {
     MalReadableStreamQueueEntry *entry = controller->as.controller.queue_head;
     while (entry != nullptr) {
         MalReadableStreamQueueEntry *next = entry->next;
-        mal_gc_write_barrier(entry->chunk);
-        free(entry);
+        rs_entry_release(controller, entry);
         entry = next;
     }
     controller->as.controller.queue_head = nullptr;
@@ -326,7 +346,7 @@ static void rs_queue_clear(MalReadableStreamObject *controller) {
 
 static void rs_queue_append(MalReadableStreamObject *controller,
     MalValue chunk, usize byte_offset, f64 queue_size) {
-    MalReadableStreamQueueEntry *entry = malloc(sizeof(MalReadableStreamQueueEntry));
+    MalReadableStreamQueueEntry *entry = rs_entry_new(controller);
     entry->next = nullptr;
     entry->chunk = chunk;
     entry->size = queue_size;
@@ -349,7 +369,11 @@ static void rs_request_remove(
     }
     mal_gc_write_barrier(request->promise);
     mal_gc_write_barrier(request->view);
-    free(request);
+    if (reader->as.reader.spare_request == nullptr) {
+        reader->as.reader.spare_request = request;
+    } else {
+        free(request);
+    }
 }
 
 static void rs_close_stream(MalVm *vm, MalReadableStreamObject *stream) {
@@ -435,6 +459,7 @@ MalValue mal_readable_stream_from_bytes(
     controller->as.controller.orphaned_buffer_byte_length = 0;
     controller->as.controller.queue_head = nullptr;
     controller->as.controller.queue_tail = nullptr;
+    controller->as.controller.spare_entry = nullptr;
     controller->as.controller.queue_total_size = length == 0 ? 0 : 1;
     controller->as.controller.high_water_mark = 1;
     controller->as.controller.auto_allocate_chunk_size = 0;
@@ -1046,6 +1071,7 @@ static MalValue rs_constructor(MalVm *vm, MalValue self, const MalValue *args,
     controller->as.controller.orphaned_buffer_byte_length = 0;
     controller->as.controller.queue_head = nullptr;
     controller->as.controller.queue_tail = nullptr;
+    controller->as.controller.spare_entry = nullptr;
     controller->as.controller.queue_total_size = 0;
     controller->as.controller.high_water_mark = high_water_mark;
     controller->as.controller.auto_allocate_chunk_size = auto_allocate_chunk_size;
@@ -1241,6 +1267,7 @@ static MalReadableStreamObject *rs_acquire_reader_kind(MalVm *vm,
     reader->as.reader.closed_promise = roots[2];
     reader->as.reader.requests_head = nullptr;
     reader->as.reader.requests_tail = nullptr;
+    reader->as.reader.spare_request = nullptr;
     if (stream->as.stream.state == MAL_READABLE_STREAM_CLOSED) {
         mal_promise_fulfill(
             vm, mal_value_to_promise_object(roots[2]), mal_value_new_undefined());
@@ -2294,7 +2321,7 @@ static MalValue rs_controller_enqueue_kind(MalVm *vm, MalValue self,
         if (!rs_chunk_size(vm, controller, chunk, &chunk_size)) {
             return mal_value_new_undefined();
         }
-        MalReadableStreamQueueEntry *entry = malloc(sizeof(MalReadableStreamQueueEntry));
+        MalReadableStreamQueueEntry *entry = rs_entry_new(controller);
         entry->next = nullptr;
         entry->chunk = chunk;
         entry->size = chunk_size;
@@ -2333,8 +2360,7 @@ static MalValue rs_controller_enqueue_kind(MalVm *vm, MalValue self,
             controller->as.controller.queue_tail = nullptr;
         }
         controller->as.controller.queue_total_size -= entry->size;
-        mal_gc_write_barrier(entry->chunk);
-        free(entry);
+        rs_entry_release(controller, entry);
         (void) rs_controller_enqueue_kind(vm, self, &queued, 1, kind,
             message, true);
         mal_gc_unroot(&queued_span);
@@ -2623,8 +2649,7 @@ static MalValue rs_reader_read(MalVm *vm, MalValue self, const MalValue *args,
                 if (controller->as.controller.queue_head == nullptr) {
                     controller->as.controller.queue_tail = nullptr;
                 }
-                mal_gc_write_barrier(entry->chunk);
-                free(entry);
+                rs_entry_release(controller, entry);
             }
         }
         if (controller->as.controller.queue_total_size < 0) {
@@ -2701,8 +2726,7 @@ static MalValue rs_reader_read(MalVm *vm, MalValue self, const MalValue *args,
             if (controller->as.controller.queue_total_size < 0) {
                 controller->as.controller.queue_total_size = 0;
             }
-            mal_gc_write_barrier(entry->chunk);
-            free(entry);
+            rs_entry_release(controller, entry);
         }
         roots[2] = mal_vm_create_iter_result(vm, roots[2], false);
         roots[3] = rs_resolved_promise(vm, roots[2]);
@@ -2729,7 +2753,12 @@ static MalValue rs_reader_read(MalVm *vm, MalValue self, const MalValue *args,
     MalRootSpan request_span;
     mal_gc_root(&request_span, request_roots, 2);
     request_roots[1] = mal_value_from_promise_object(rs_new_promise(vm));
-    MalReadableStreamReadRequest *request = malloc(sizeof(MalReadableStreamReadRequest));
+    MalReadableStreamReadRequest *request = reader->as.reader.spare_request;
+    if (request == nullptr) {
+        request = malloc(sizeof *request);
+    } else {
+        reader->as.reader.spare_request = nullptr;
+    }
     request->next = nullptr;
     request->promise = request_roots[1];
     request->view = request_roots[0];
@@ -4935,6 +4964,8 @@ static void rs_finalize(MalHeapHeader *cell) {
     if (object->kind == MAL_READABLE_STREAM_DEFAULT_CONTROLLER ||
         object->kind == MAL_READABLE_BYTE_STREAM_CONTROLLER) {
         rs_queue_clear(object);
+        free(object->as.controller.spare_entry);
+        object->as.controller.spare_entry = nullptr;
     } else if (object->kind == MAL_READABLE_STREAM_DEFAULT_READER ||
         object->kind == MAL_READABLE_STREAM_BYOB_READER) {
         MalReadableStreamReadRequest *request = object->as.reader.requests_head;
@@ -4947,6 +4978,8 @@ static void rs_finalize(MalHeapHeader *cell) {
         }
         object->as.reader.requests_head = nullptr;
         object->as.reader.requests_tail = nullptr;
+        free(object->as.reader.spare_request);
+        object->as.reader.spare_request = nullptr;
     } else if (object->kind == MAL_TRANSFORM_STREAM_DEFAULT_CONTROLLER) {
         if (object->as.transform_controller.codec_free != nullptr && object->as.transform_controller.codec != nullptr) {
             object->as.transform_controller.codec_free(object->as.transform_controller.codec);
@@ -4964,6 +4997,8 @@ static void rs_finalize(MalHeapHeader *cell) {
         }
         object->as.writable_controller.queue_head = nullptr;
         object->as.writable_controller.queue_tail = nullptr;
+        free(object->as.writable_controller.spare_request);
+        object->as.writable_controller.spare_request = nullptr;
     }
 }
 
