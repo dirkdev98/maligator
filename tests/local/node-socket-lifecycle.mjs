@@ -195,6 +195,35 @@ const refusedScenarios = [
 	["end(callback) after destroy", (c, callback) => (c.destroy(), c.end(callback) === c)],
 ];
 
+// A socket written once it has closed, as a handler finishing late does, refuses the
+// write without throwing.
+async function writeAfterClose(secure) {
+	const log = [];
+	let written;
+	const server = await listen(secure, (socket) => {
+		socket.on("error", (error) => log.push(`error ${error.code}`));
+		socket.on("close", () =>
+			setTimeout(() => {
+				const returned = socket.write("x", (error) => {
+					log.push(`callback ${error?.code}`);
+					written();
+				});
+				log.push(`returned ${returned} destroyed=${socket.destroyed}`);
+			}, 10),
+		);
+		socket.resume();
+	});
+	await new Promise((resolve) => {
+		written = resolve;
+		const client = connect(secure, server.address().port);
+		client.once(secure ? "secureConnect" : "connect", () => client.end());
+		client.resume();
+	});
+	server.close();
+	console.log(`-- ${secure ? "tls" : "net"} write after close`);
+	for (const line of log) console.log(line);
+}
+
 async function servernames() {
 	const lookup = (host, options, callback) =>
 		options.all
@@ -233,5 +262,6 @@ async function servernames() {
 for (const secure of [false, true]) {
 	for (const [name, act] of closeScenarios) await closeOrder(name, secure, act);
 	for (const [name, act] of refusedScenarios) await refusedWrite(name, secure, act);
+	await writeAfterClose(secure);
 }
 await servernames();

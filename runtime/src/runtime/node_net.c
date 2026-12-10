@@ -1130,21 +1130,37 @@ static MalValue net_write_error_task(
 static MalValue net_socket_destroy(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee);
 
+/* Whether the peer ended a socket that may not stay half open, and the socket ended in
+ * turn. Node's net.Socket then replaces write() with one that fails with EPIPE. */
+static bool net_ended_by_peer(MalVm *vm, MalValue receiver) {
+    MalValue value;
+    return net_get(vm, receiver, "allowHalfOpen", &value) && !mal_value_is_truthy(value)
+        && net_get(vm, receiver, "readableEnded", &value) && mal_value_is_truthy(value)
+        && net_get(vm, receiver, "writableEnded", &value) && mal_value_is_truthy(value);
+}
+
 /* Node's Writable refuses a write after end or destroy without throwing: the callback
  * gets the error on the next tick, and a socket that is still open is destroyed with it.
- * end() reports a refused final chunk to its callback after the destroy's 'error'. */
+ * end() reports a refused final chunk to its callback after the destroy's 'error'. A
+ * closed socket has released its state and counts as destroyed. */
 static MalValue net_refuse_write(
     MalVm *vm, MalValue receiver, MalNodeNetSocketState *state, MalValue callback, bool from_end) {
     MalValue roots[] = {receiver, callback, mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    roots[2] = state->ending
-        ? mal_node_code_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "write after end", "ERR_STREAM_WRITE_AFTER_END")
-        : mal_node_code_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Cannot call write after a stream was destroyed",
-            "ERR_STREAM_DESTROYED");
+    if (!from_end && net_ended_by_peer(vm, receiver))
+        roots[2] = mal_node_code_error(
+            vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "This socket has been ended by the other party", "EPIPE");
+    else if (vm->completion.kind == MAL_COMPLETION_THROW)
+        roots[2] = mal_value_new_undefined();
+    else
+        roots[2] = state != nullptr && state->ending
+            ? mal_node_code_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "write after end", "ERR_STREAM_WRITE_AFTER_END")
+            : mal_node_code_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Cannot call write after a stream was destroyed",
+                "ERR_STREAM_DESTROYED");
     bool report = vm->completion.kind != MAL_COMPLETION_THROW && mal_value_is_callable(callback);
     if (report && !from_end) net_next_tick(vm, receiver, net_write_error_task, roots + 1, 2);
-    if (vm->completion.kind != MAL_COMPLETION_THROW && !state->destroyed)
+    if (vm->completion.kind != MAL_COMPLETION_THROW && state != nullptr && !state->destroyed)
         net_socket_destroy(vm, receiver, roots + 2, 1, mal_value_new_undefined(), mal_value_new_undefined());
     if (report && from_end && vm->completion.kind != MAL_COMPLETION_THROW)
         net_next_tick(vm, receiver, net_write_error_task, roots + 1, 2);
@@ -1202,12 +1218,9 @@ static MalValue net_socket_write(
     (void) new_target;
     (void) callee;
     MalNodeNetSocketState *state = net_state(receiver);
-    if (state == nullptr) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "write after end");
-        return mal_value_new_boolean(false);
-    }
     MalValue callback = argc > 1 && mal_value_is_callable(args[argc - 1])
         ? args[argc - 1] : mal_value_new_undefined();
+    if (state == nullptr) return net_refuse_write(vm, receiver, nullptr, callback, false);
     return net_write(vm, receiver, state, args, argc, callback, false);
 }
 
