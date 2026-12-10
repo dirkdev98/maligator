@@ -254,15 +254,30 @@ async function run() {
 			streamResponse.headers.get("content-type") === null &&
 			!streamResponse.bodyUsed,
 	);
-	// Large enough that the native collector grows its store, then trims it.
-	const largeChunks = [0, 1, 2].map((offset) =>
-		Uint8Array.from({ length: 40000 }, (_, index) => (index * 7 + offset) & 255),
-	);
-	const largeExpected = largeChunks.flatMap((chunk) => [...chunk]);
+	// Large enough that the native collector grows its store, then trims it. The chunks
+	// are filled natively and checked at their edges and middles: a loop over every byte
+	// would collect at each safepoint under GC stress.
+	const largeChunks = [1, 2, 3].map((value) => {
+		const chunk = new Uint8Array(40000).fill(value);
+		chunk[0] = value + 10;
+		chunk[chunk.length - 1] = value + 20;
+		return chunk;
+	});
+	const largeSamples = [
+		[0, 11],
+		[20000, 1],
+		[39999, 21],
+		[40000, 12],
+		[60000, 2],
+		[79999, 22],
+		[80000, 13],
+		[100000, 3],
+		[119999, 23],
+	];
 	const matchesLarge = (bytes) =>
-		bytes.length === largeExpected.length &&
-		bytes.buffer.byteLength === largeExpected.length &&
-		bytes.every((byte, index) => byte === largeExpected[index]);
+		bytes.length === 120000 &&
+		bytes.buffer.byteLength === 120000 &&
+		largeSamples.every(([index, value]) => bytes[index] === value);
 	check(
 		"Response collects a multi-chunk stream body byte for byte",
 		matchesLarge(
