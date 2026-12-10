@@ -56,20 +56,26 @@ typedef struct WsBuffer {
     usize capacity;
 } WsBuffer;
 
+/* Room for `extra` more bytes. An empty buffer takes exactly that much, so a message
+ * that arrives as one frame is allocated once at its final size. */
+static bool ws_reserve(WsBuffer *buffer, usize extra, usize limit) {
+    if (extra > limit - buffer->length) return false;
+    usize needed = buffer->length + extra;
+    if (needed <= buffer->capacity) return true;
+    usize capacity = buffer->capacity * 2;
+    if (capacity > limit) capacity = limit;
+    if (capacity < needed) capacity = needed;
+    byte *grown = realloc(buffer->data, capacity);
+    if (grown == nullptr) return false;
+    buffer->data = grown;
+    buffer->capacity = capacity;
+    return true;
+}
+
 static bool ws_append(WsBuffer *buffer, const byte *data, usize length, usize limit) {
-    if (length > limit - buffer->length) return false;
-    usize needed = buffer->length + length;
-    if (needed > buffer->capacity) {
-        usize capacity = buffer->capacity * 2;
-        if (capacity > limit) capacity = limit;
-        if (capacity < needed) capacity = needed;
-        byte *grown = realloc(buffer->data, capacity);
-        if (grown == nullptr) return false;
-        buffer->data = grown;
-        buffer->capacity = capacity;
-    }
+    if (!ws_reserve(buffer, length, limit)) return false;
     if (length != 0) memcpy(buffer->data + buffer->length, data, length);
-    buffer->length = needed;
+    buffer->length += length;
     return true;
 }
 
@@ -96,6 +102,10 @@ typedef struct MalWebSocket {
     usize input_capacity;
     WsBuffer message;
     usize message_wire_length;
+    /* Payload bytes of an uncompressed data frame still to arrive. They stream into
+     * `message` as they are read, so the input buffer is empty meanwhile. */
+    usize frame_remaining;
+    bool frame_fin;
     bool compressed;
     u8 server_window;
     u8 client_window;
@@ -542,10 +552,35 @@ static u16 ws_close_frame_failure(const u8 *payload, usize size) {
     return mal_utf8_is_valid((const byte *) payload + 2, size - 2) ? 0 : 1007;
 }
 
-/* Parses complete frames; false once the state is gone. */
-static bool ws_frames(MalVm *vm, MalWebSocket *ws) {
-    while (ws->input_length >= 2) {
-        const u8 *in = (const u8 *) ws->input;
+/* Hands the completed message to the page; false once the state is gone. */
+static bool ws_finish_message(MalVm *vm, MalWebSocket *ws) {
+    u8 kind = ws->message_opcode;
+    WsBuffer message = ws->message;
+    ws->message = (WsBuffer) {0};
+    ws->message_wire_length = 0;
+    ws->message_opcode = 0;
+    MalValue receiver = ws->receiver;
+    MalRootSpan root;
+    mal_gc_root(&root, &receiver, 1);
+    if (!ws->close_sent && !ws->close_received) ws_deliver(vm, ws, kind, &message);
+    free(message.data);
+    bool alive = ws_find(receiver) == ws && !ws->failed;
+    mal_gc_unroot(&root);
+    return alive;
+}
+
+/*
+ * Parses frames from `input` and sets *consumed to the bytes it used; false once the
+ * state is gone. An uncompressed data frame whose payload is still arriving takes the
+ * rest of the input into the message and leaves frame_remaining for ws_on_data, so a
+ * large payload is copied once instead of through the input buffer.
+ */
+static bool ws_frames(MalVm *vm, MalWebSocket *ws, const byte *input, usize available, usize *consumed) {
+    usize offset = 0;
+    *consumed = 0;
+    while (available - offset >= 2) {
+        const u8 *in = (const u8 *) input + offset;
+        usize left = available - offset;
         bool fin = in[0] & 0x80;
         u8 opcode = in[0] & 0x0f;
         bool compressed = in[0] & 0x40;
@@ -561,11 +596,11 @@ static bool ws_frames(MalVm *vm, MalWebSocket *ws) {
         u64 length = in[1] & 0x7f;
         usize at = 2;
         if (length == 126) {
-            if (ws->input_length < 4) return true;
+            if (left < 4) break;
             length = (u64) in[2] << 8 | in[3];
             at = 4;
         } else if (length == 127) {
-            if (ws->input_length < 10) return true;
+            if (left < 10) break;
             length = 0;
             for (int i = 0; i < 8; i++) length = length << 8 | in[2 + i];
             at = 10;
@@ -574,19 +609,19 @@ static bool ws_frames(MalVm *vm, MalWebSocket *ws) {
             ws_fail(vm, ws, 1009);
             return false;
         }
-        if (length > ws->input_length - at) return true;
-        byte *payload = ws->input + at;
-        const u8 *bytes = in + at;
+        const u8 *payload = in + at;
         usize size = (usize) length;
+        bool streamed = !control && !(data_start ? compressed : ws->compressed);
+        if (length > left - at && !streamed) break;
 
         if (opcode == 0x8) {
-            u16 failure = ws_close_frame_failure(bytes, size);
+            u16 failure = ws_close_frame_failure(payload, size);
             if (failure) {
                 ws_fail(vm, ws, failure);
                 return false;
             }
             ws->close_received = true;
-            ws->close_code = size >= 2 ? (u16) (bytes[0] << 8 | bytes[1]) : 1005;
+            ws->close_code = size >= 2 ? (u16) (payload[0] << 8 | payload[1]) : 1005;
             // CloseEvent.reason is the reason decoded without a byte order mark.
             usize skip = size >= 5 && memcmp(payload + 2, "\xEF\xBB\xBF", 3) == 0 ? 5 : 2;
             ws->reason_length = size > skip ? size - skip : 0;
@@ -598,7 +633,7 @@ static bool ws_frames(MalVm *vm, MalWebSocket *ws) {
             }
             (void) mal_tcp_shutdown_write(mal_host(vm), ws->operation);
         } else if (opcode == 0x9) {
-            if (!ws->close_sent && !ws_write_frame(ws, 0xA, payload, size, 1)) {
+            if (!ws->close_sent && !ws_write_frame(ws, 0xA, (const byte *) payload, size, 1)) {
                 ws_fail(vm, ws, 0); return false;
             }
         } else if (!control) {
@@ -608,51 +643,75 @@ static bool ws_frames(MalVm *vm, MalWebSocket *ws) {
             }
             ws->message_wire_length += size;
             u16 code = 0;
-            if (ws->compressed) code = ws_inflate(ws, payload, size, fin);
-            else if (!ws_append(&ws->message, payload, size, WS_MAX_MESSAGE)) code = 1009;
+            if (ws->compressed) {
+                code = ws_inflate(ws, (const byte *) payload, size, fin);
+            } else {
+                usize arrived = size < left - at ? size : left - at;
+                if (!ws_reserve(&ws->message, size, WS_MAX_MESSAGE)
+                    || !ws_append(&ws->message, (const byte *) payload, arrived, WS_MAX_MESSAGE)) {
+                    code = 1009;
+                } else if (arrived < size) {
+                    ws->frame_remaining = size - arrived;
+                    ws->frame_fin = fin;
+                    *consumed = available;
+                    return true;
+                }
+            }
             if (code) { ws_fail(vm, ws, code); return false; }
             if (fin) {
-                u8 kind = ws->message_opcode;
-                WsBuffer message = ws->message;
-                ws->message = (WsBuffer) {0};
-                ws->message_wire_length = 0;
-                ws->message_opcode = 0;
-                usize consumed = at + size;
-                memmove(ws->input, ws->input + consumed, ws->input_length - consumed);
-                ws->input_length -= consumed;
-                MalValue receiver = ws->receiver;
-                MalRootSpan root;
-                mal_gc_root(&root, &receiver, 1);
-                if (!ws->close_sent && !ws->close_received) ws_deliver(vm, ws, kind, &message);
-                free(message.data);
-                bool alive = ws_find(receiver) == ws && !ws->failed;
-                mal_gc_unroot(&root);
-                if (!alive) return false;
+                offset += at + size;
+                *consumed = offset;
+                if (!ws_finish_message(vm, ws)) return false;
                 continue;
             }
         }
-        usize consumed = at + size;
-        memmove(ws->input, ws->input + consumed, ws->input_length - consumed);
-        ws->input_length -= consumed;
+        offset += at + size;
+        *consumed = offset;
     }
     return true;
 }
 
-static void ws_on_data(MalVm *vm, MalWebSocket *ws, const byte *bytes, usize length) {
-    if (ws->failed) return;
+static bool ws_buffer_input(MalVm *vm, MalWebSocket *ws, const byte *bytes, usize length) {
     if (ws->input_length + length > ws->input_capacity) {
         usize needed = ws->input_length + length;
         usize capacity = needed * 2;
         if (capacity > WS_MAX_MESSAGE + 10) capacity = needed > WS_MAX_MESSAGE + 10 ? needed : WS_MAX_MESSAGE + 10;
         byte *grown = realloc(ws->input, capacity);
-        if (grown == nullptr) { ws_fail(vm, ws, 1009); return; }
+        if (grown == nullptr) { ws_fail(vm, ws, 1009); return false; }
         ws->input = grown;
         ws->input_capacity = capacity;
     }
-    memcpy(ws->input + ws->input_length, bytes, length);
+    if (length != 0) memcpy(ws->input + ws->input_length, bytes, length);
     ws->input_length += length;
-    if (!ws->handshake_done && !ws_handshake(vm, ws)) return;
-    if (ws->handshake_done) (void) ws_frames(vm, ws);
+    return true;
+}
+
+/* Frames are parsed straight from the read; only an incomplete tail waits in `input`. */
+static void ws_on_data(MalVm *vm, MalWebSocket *ws, const byte *bytes, usize length) {
+    if (ws->failed) return;
+    if (!ws->handshake_done) {
+        if (!ws_buffer_input(vm, ws, bytes, length) || !ws_handshake(vm, ws) || !ws->handshake_done) return;
+        // The handshake left any frames that followed the head in `input`.
+        length = 0;
+    }
+    if (ws->frame_remaining > 0) {
+        usize take = length < ws->frame_remaining ? length : ws->frame_remaining;
+        if (!ws_append(&ws->message, bytes, take, WS_MAX_MESSAGE)) { ws_fail(vm, ws, 1009); return; }
+        bytes += take;
+        length -= take;
+        ws->frame_remaining -= take;
+        if (ws->frame_remaining > 0) return;
+        if (ws->frame_fin && !ws_finish_message(vm, ws)) return;
+    }
+    usize consumed;
+    if (ws->input_length == 0) {
+        if (!ws_frames(vm, ws, bytes, length, &consumed)) return;
+        (void) ws_buffer_input(vm, ws, bytes + consumed, length - consumed);
+        return;
+    }
+    if (!ws_buffer_input(vm, ws, bytes, length) || !ws_frames(vm, ws, ws->input, ws->input_length, &consumed)) return;
+    memmove(ws->input, ws->input + consumed, ws->input_length - consumed);
+    ws->input_length -= consumed;
 }
 
 /* Cancelling the operation queues its terminal task, which fires error and close 1006. */
