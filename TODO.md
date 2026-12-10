@@ -737,14 +737,14 @@ distinct when measuring text work.
 
 ## Focused performance work
 
-- [ ] Deliver small worker messages with fewer lock round trips. One million 64-byte
-      transfers from a worker take 0.76-0.85 s against Bun's 0.59 s (Node 0.97 s), and
-      a fifth of the main thread's samples wait in the kernel on mutexes: the drain takes
-      the owner and channel mutexes three times per message and pops one message per
-      macrotask, contending with the poster's publish on the same mutex and channel
-      refcount. An isolate-private inbox per Node-policy endpoint would take one lock
-      per batch, but port transfer, close, receiveMessageOnPort and teardown must then
-      see its messages.
+- [ ] Cut the posting worker's cost for small transfers. With Node-policy ports draining
+      in batches, one million 64-byte transfers from a worker take 0.57-0.61 s against
+      Bun's 0.59-0.60 s (Node 0.79-0.88 s), and the poster bounds the run: three quarters
+      of its samples are in `mal_serialize` and its allocations. Its loop runs 1.5-1.8x
+      slower while the main thread drains concurrently than while the main thread waits,
+      though lock waits are under a tenth of its samples: the receiver frees every
+      Message, snapshot and buffer the poster allocated. Measure recycling those blocks to
+      the poster and a lock-free publish for Node-policy endpoints.
 
 - [ ] Profile the remaining gap on public semver parsing. Strict x-ranges,
       comparators and hyphen ranges have complete plans. Loose forms use the
