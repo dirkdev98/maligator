@@ -79,6 +79,17 @@ streams/readable-streams/reentrant-strategies.any.js
 streams/readable-streams/tee.any.js
 streams/readable-streams/templated.any.js
 streams/transferable/transform-stream-members.any.js
+streams/transform-streams/backpressure.any.js
+streams/transform-streams/cancel.any.js
+streams/transform-streams/errors.any.js
+streams/transform-streams/flush.any.js
+streams/transform-streams/general.any.js
+streams/transform-streams/lipfuzz.any.js
+streams/transform-streams/patched-global.any.js
+streams/transform-streams/properties.any.js
+streams/transform-streams/reentrant-strategies.any.js
+streams/transform-streams/strategies.any.js
+streams/transform-streams/terminate.any.js
 streams/writable-streams/bad-strategies.any.js
 streams/writable-streams/bad-underlying-sinks.any.js
 streams/writable-streams/byte-length-queuing-strategy.any.js
