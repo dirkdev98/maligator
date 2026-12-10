@@ -1165,9 +1165,11 @@ completions.
       onFinish does, and pass them the error when the message fails. Ours registers
       the callback as a `finish` listener.
 
-- [ ] node:http ClientRequest: send the writes of one coalesced chunk as one
-      transport write, as responses do. Each upload write still waits for its own
-      acknowledgement, a round trip per write.
+- [ ] fetch: send a buffered request body without copying each segment out of the
+      client's own copy of it. Bun uploads a 256 MiB Uint8Array at 4471-5089 MiB/s
+      on 2.5 G instructions to our 2079-3167 on 3.3 G (Node 1703-2178). The
+      transport needs borrowed writes that a redirect or cancel drops before the
+      body is freed.
 
 - [ ] node:http stats: count the socket contexts `http_socket_state_for` creates for
       clientError and inactivity events. `tracks indexed active response lifecycle`
