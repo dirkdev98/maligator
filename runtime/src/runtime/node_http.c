@@ -6003,6 +6003,17 @@ static void http_request_fail(MalNodeHttpRequestState *state, const char *messag
     }
 }
 
+static bool http_request_has_host(const MalNodeHttpRequestState *state) {
+    for (usize i = 0; i < state->header_count; i++) {
+        const MalNodeHttpIncomingHeader *header = &state->headers[i];
+        if (header->name_len != 4) continue;
+        usize at = 0;
+        while (at < 4 && mal_ascii_to_lower((u8) header->name[at]) == (c16) "host"[at]) at++;
+        if (at == 4) return true;
+    }
+    return false;
+}
+
 static void http_request_dispatch(MalVm *vm, MalNodeHttpRequestState *state) {
 #if MAL_REALMS
     MalRealm *saved_realm = vm->current_realm;
@@ -6109,21 +6120,40 @@ static void http_request_dispatch(MalVm *vm, MalNodeHttpRequestState *state) {
         http_define_own(vm, roots[1], "connection", roots[4]);
     }
 
-    // Node's parserOnIncoming: an expectation picks the event, or is answered here.
+    /* Node's parserOnIncoming answers some requests itself: an HTTP/1.1 request without
+     * Host gets the 400 RFC 9112 requires unless server.requireHostHeader is off, and an
+     * expectation picks the event or is refused. */
     const char *event = "request";
-    if (state->expectation == MAL_HTTP_EXPECT_CONTINUE) {
+    i32 refusal = 0;
+    if (state->minor_version == 1 && !http_request_has_host(state)) {
+        MalValue require = mal_value_new_undefined();
+        (void) mal_vm_get_static(vm, state->server_receiver, (const byte *) "requireHostHeader", &require);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) {
+            mal_gc_unroot(&root);
+            goto fail;
+        }
+        if (mal_value_is_truthy(require)) refusal = 400;
+    }
+    if (refusal == 0 && state->expectation == MAL_HTTP_EXPECT_CONTINUE) {
         if (mal_node_events_listener_count(vm, state->server_receiver, "checkContinue") > 0)
             event = "checkContinue";
         else if (state->conn != nullptr)
             (void) mal_http_conn_write_interim(state->conn, 100, "Continue", nullptr, 0);
-    } else if (state->expectation == MAL_HTTP_EXPECT_OTHER) {
-        event = mal_node_events_listener_count(vm, state->server_receiver, "checkExpectation") > 0
-            ? "checkExpectation" : nullptr;
+    } else if (refusal == 0 && state->expectation == MAL_HTTP_EXPECT_OTHER) {
+        if (mal_node_events_listener_count(vm, state->server_receiver, "checkExpectation") > 0)
+            event = "checkExpectation";
+        else
+            refusal = 417;
     }
     bool dispatched;
-    if (event == nullptr) {
-        MalValue status = mal_value_from_i32(417);
-        dispatched = http_call_method(vm, roots[1], "writeHead", &status, 1)
+    if (refusal != 0) {
+        MalValue connection[] = {
+            mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) "Connection")),
+            mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) "close")),
+        };
+        MalValue status = mal_value_from_i32(refusal);
+        dispatched = (refusal != 400 || http_call_method(vm, roots[1], "setHeader", connection, 2))
+            && http_call_method(vm, roots[1], "writeHead", &status, 1)
             && http_call_method(vm, roots[1], "end", nullptr, 0);
     } else {
         MalValue emit_args[] = {
@@ -8075,6 +8105,17 @@ static MalValue http_server_constructor(
             return mal_value_new_undefined();
         }
     }
+    MalValue require_host = mal_value_new_boolean(true);
+    if (mal_value_is_object(options)) {
+        MalValue value = mal_value_new_undefined();
+        if (!mal_vm_get_property(vm, options, mal_intrinsic_string_key(vm, (const byte *) "requireHostHeader"), &value))
+            return mal_value_new_undefined();
+        if (!mal_value_is_undefined(value) && !mal_value_is_boolean(value)) {
+            mal_node_throw_invalid_arg_type(vm, "options.requireHostHeader", "of type boolean", value);
+            return mal_value_new_undefined();
+        }
+        if (!mal_value_is_undefined(value)) require_host = value;
+    }
     if (!mal_value_is_undefined(listener) && !mal_value_is_callable(listener)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
                            "The listener argument must be a function");
@@ -8105,6 +8146,7 @@ static MalValue http_server_constructor(
             http_define_own(vm, roots[4], http_limit_names[i],
                             http_limit_value((MalNodeHttpLimit) i, limits[i]));
         }
+        http_define_own(vm, roots[4], "requireHostHeader", require_host);
     }
     if (vm->completion.kind != MAL_COMPLETION_THROW
         && !mal_value_is_undefined(roots[2])) {

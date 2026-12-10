@@ -77,3 +77,4 @@ tests/native/node-fetch-resource-timing.test.ts
 tests/native/accept-exhaustion.test.ts
 tests/native/http2-flood-limits.test.ts
 tests/native/node-tls-handshake-timeout.test.ts
+tests/native/node-http-host-header.test.ts
