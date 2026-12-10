@@ -43,7 +43,7 @@ import {
 	flushDescriptor,
 	openDescriptor,
 	readChunk,
-	writeChunk,
+	writeChunks,
 } from "maligator:internal/fs-descriptor";
 import type { Descriptor } from "maligator:internal/fs-descriptor";
 import { readableStream } from "maligator:internal/fs-stream";
@@ -274,14 +274,28 @@ function fileStream(
 	);
 }
 
+// A writer batch ends once it holds about this many bytes, which keeps its copy for the
+// worker well inside the blocking-work budget.
+const WRITE_BATCH_BYTES = 1024 * 1024;
+
+interface WriteBatch {
+	readonly chunks: Array<FileData>;
+	readonly written: Promise<Array<number>>;
+	bytes: number;
+}
+
 function fileWriter(path: string, options?: FileWriterOptions): FileWriter {
 	const { append, createDirectories, mode } = optionsObject(options, "writer");
 	const permissions = permissionMode(mode, "writer");
 	let opening: Promise<Descriptor> | undefined;
 	let tail = Promise.resolve();
 	let closing: Promise<void> | undefined;
+	// Writes made while an earlier operation runs share a batch, which one worker call
+	// writes in order instead of one call per write. Any other operation ends the batch.
+	let batch: WriteBatch | undefined;
 
 	const enqueue = <T>(operation: (descriptor: Descriptor) => Promise<T>): Promise<T> => {
+		batch = undefined;
 		const result = tail.then(() =>
 			settle(async () => {
 				const descriptor = await (opening ??= openDescriptor(
@@ -302,10 +316,36 @@ function fileWriter(path: string, options?: FileWriterOptions): FileWriter {
 
 	const close = () =>
 		(closing ??= enqueue((descriptor) => closeDescriptor(path, descriptor)));
-	const write = (data: FileData) =>
-		closing === undefined
-			? enqueue((descriptor) => writeChunk(path, descriptor, data))
-			: Promise.reject(new TypeError("File writer is closed"));
+	const write = (data: FileData): Promise<number> => {
+		if (closing !== undefined)
+			return Promise.reject(new TypeError("File writer is closed"));
+		// Checked here so an invalid chunk fails only its own write, not its batch.
+		if (
+			typeof data !== "string" &&
+			!ArrayBuffer.isView(data) &&
+			!(data instanceof ArrayBuffer)
+		) {
+			return Promise.reject(
+				new TypeError(
+					"write data must be a string, an ArrayBuffer or an ArrayBufferView",
+				),
+			);
+		}
+		if (batch === undefined || batch.bytes >= WRITE_BATCH_BYTES) {
+			const chunks: Array<FileData> = [];
+			// A failed batch rejects each of its writes, since any of them may be partly
+			// written.
+			const written = enqueue((descriptor) => {
+				if (batch?.chunks === chunks) batch = undefined;
+				return writeChunks(path, descriptor, chunks);
+			});
+			batch = { chunks, written, bytes: 0 };
+		}
+		const index = batch.chunks.push(data) - 1;
+		// A UTF-16 code unit encodes to at most three UTF-8 bytes.
+		batch.bytes += typeof data === "string" ? data.length * 3 : data.byteLength;
+		return batch.written.then((lengths) => lengths[index]!);
+	};
 	const flush = () =>
 		closing === undefined
 			? enqueue((descriptor) => flushDescriptor(path, descriptor))

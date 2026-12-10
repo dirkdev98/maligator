@@ -4,13 +4,16 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "array_object.h"
 #include "blocking_job.h"
+#include "builtin_data_view.h"
 #include "function_object.h"
 #include "gc.h"
 #include "intrinsics.h"
 #include "node_fs_object.h"
 #include "posix_fs.h"
 #include "promise_object.h"
+#include "utf8.h"
 #include "vm_ops.h"
 
 typedef enum FsDescriptorOperation : u32 {
@@ -27,6 +30,9 @@ typedef struct FsDescriptorJob {
     char *parent;
     byte *bytes;
     usize length;
+    // A write's chunks and their lengths; one job writes them in order.
+    usize *lengths;
+    u32 count;
     i64 offset;
     int fd;
     int error;
@@ -55,6 +61,7 @@ static void fs_descriptor_job_free(void *data) {
     free(job->path);
     free(job->parent);
     free(job->bytes);
+    free(job->lengths);
     free(job);
 }
 
@@ -133,8 +140,16 @@ static MalValue fs_descriptor_result(MalVm *vm, FsDescriptorJob *job) {
             job->bytes = nullptr;
             return mal_fs_take_bytes(vm, bytes, job->length);
         }
-        case FS_DESCRIPTOR_WRITE:
-            return mal_value_from_f64((f64) job->length);
+        case FS_DESCRIPTOR_WRITE: {
+            MalValue lengths = mal_value_from_array_object(mal_intrinsic_new_array(vm, 0));
+            MalRootSpan root;
+            mal_gc_root(&root, &lengths, 1);
+            MalArrayObject *array = mal_value_to_array_object(lengths);
+            for (u32 i = 0; i < job->count; i++)
+                mal_array_object_store(array, mal_key_index(i), mal_value_from_f64((f64) job->lengths[i]));
+            mal_gc_unroot(&root);
+            return lengths;
+        }
         case FS_DESCRIPTOR_FLUSH:
         case FS_DESCRIPTOR_CLOSE:
             return mal_value_new_undefined();
@@ -176,7 +191,8 @@ static MalValue fs_descriptor_start(MalVm *vm, FsDescriptorJob *job, MalValue de
         .destroy = fs_descriptor_job_free,
         .settle = fs_descriptor_settle,
         .data = job,
-        .footprint = sizeof(*job) + job->length + strlen(job->path) + 1,
+        .footprint = sizeof(*job) + job->length + job->count * sizeof(*job->lengths)
+            + strlen(job->path) + 1,
         .tag = job->operation,
         // Keep the descriptor alive until the worker has stopped using its fd.
         .values = {roots[0], roots[1]},
@@ -198,6 +214,70 @@ static MalValue fs_descriptor_start(MalVm *vm, FsDescriptorJob *job, MalValue de
 }
 
 enum { FS_OPEN_READ, FS_OPEN_WRITE, FS_OPEN_APPEND };
+
+/* Copies a writer's batch of chunks into one buffer for a single worker write, and keeps
+ * each chunk's length for its own write's result. Nothing here runs user code, so the
+ * lengths of the first pass hold for the copy. */
+static bool fs_descriptor_gather(MalVm *vm, MalValue chunks, FsDescriptorJob *job) {
+    if (!mal_value_is_array_object(chunks)) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, (const byte *) "write chunks must be an array");
+        return false;
+    }
+    MalArrayObject *array = mal_value_to_array_object(chunks);
+    u32 count = mal_array_object_length(array);
+    if (count == 0) return true;
+    job->lengths = calloc(count, sizeof(*job->lengths));
+    if (job->lengths == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        return false;
+    }
+    job->count = count;
+    usize total = 0;
+    for (u32 i = 0; i < count; i++) {
+        MalValue chunk = mal_value_new_undefined();
+        mal_array_object_dense_get(array, i, &chunk);
+        if (mal_value_is_string(chunk)) {
+            job->lengths[i] = mal_string_utf8_length(mal_value_to_string(chunk));
+        } else {
+            MalBufferSourceSpan span;
+            MalBufferSourceSpanStatus status = mal_buffer_source_span(chunk, &span);
+            if (status != MAL_BUFFER_SOURCE_SPAN_OK) {
+                mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+                    status == MAL_BUFFER_SOURCE_SPAN_NOT_BUFFER_SOURCE
+                        ? (const byte *) "write data must be a string, an ArrayBuffer or an ArrayBufferView"
+                        : (const byte *) "write data is detached or out of bounds");
+                return false;
+            }
+            job->lengths[i] = span.length;
+        }
+        if (job->lengths[i] > SIZE_MAX - total) {
+            mal_vm_throw_allocation_error(vm);
+            return false;
+        }
+        total += job->lengths[i];
+    }
+    if (total == 0) return true;
+    job->bytes = malloc(total);
+    if (job->bytes == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        return false;
+    }
+    for (u32 i = 0; i < count; i++) {
+        MalValue chunk = mal_value_new_undefined();
+        mal_array_object_dense_get(array, i, &chunk);
+        byte *target = job->bytes + job->length;
+        if (mal_value_is_string(chunk)) {
+            usize written = 0;
+            mal_string_utf8_encode_into(mal_value_to_string(chunk), target, job->lengths[i], nullptr, &written);
+        } else {
+            MalBufferSourceSpan span;
+            (void) mal_buffer_source_span(chunk, &span);
+            mal_buffer_source_span_read(&span, 0, target, span.length);
+        }
+        job->length += job->lengths[i];
+    }
+    return true;
+}
 
 static MalValue fs_descriptor_operation(MalVm *vm, MalValue self, const MalValue *args, i32 argc,
     MalValue nt, MalValue callee) {
@@ -251,8 +331,7 @@ static MalValue fs_descriptor_operation(MalVm *vm, MalValue self, const MalValue
             break;
         }
         case FS_DESCRIPTOR_WRITE:
-            if (!mal_fs_copy_data(vm, argc > 2 ? args[2] : mal_value_new_undefined(), &job->bytes, &job->length))
-                goto failed;
+            if (!fs_descriptor_gather(vm, argc > 2 ? args[2] : mal_value_new_undefined(), job)) goto failed;
             break;
         case FS_DESCRIPTOR_FLUSH:
         case FS_DESCRIPTOR_CLOSE:
@@ -285,7 +364,7 @@ void mal_host_install_maligator_internal_fs_descriptor(
     } functions[] = {
         {"openDescriptor", FS_DESCRIPTOR_OPEN, 4},
         {"readChunk", FS_DESCRIPTOR_READ, 4},
-        {"writeChunk", FS_DESCRIPTOR_WRITE, 3},
+        {"writeChunks", FS_DESCRIPTOR_WRITE, 3},
         {"flushDescriptor", FS_DESCRIPTOR_FLUSH, 2},
         {"closeDescriptor", FS_DESCRIPTOR_CLOSE, 2},
     };

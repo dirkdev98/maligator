@@ -883,7 +883,7 @@ const modules = new Map<string, ReadonlyMap<string, HostInvocationContract>>([
 						retains: [1],
 					},
 				},
-				"writeChunk",
+				"writeChunks",
 				"flushDescriptor",
 			],
 			[

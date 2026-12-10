@@ -27,13 +27,14 @@ declare module "maligator:internal/fs-descriptor" {
 		length: number,
 	) => Promise<Uint8Array<ArrayBuffer> | undefined>;
 	/**
-	 * Write the chunk in full at the descriptor's current write position.
+	 * Write the chunks in order and in full at the descriptor's current write position,
+	 * and fulfill with each chunk's byte length.
 	 */
-	export const writeChunk: (
+	export const writeChunks: (
 		path: string,
 		descriptor: Descriptor,
-		data: string | ArrayBufferView | ArrayBuffer,
-	) => Promise<number>;
+		chunks: ReadonlyArray<string | ArrayBufferView | ArrayBuffer>,
+	) => Promise<Array<number>>;
 	/**
 	 * Sync an open descriptor to disk.
 	 */

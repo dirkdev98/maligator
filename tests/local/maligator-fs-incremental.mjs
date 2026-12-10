@@ -85,6 +85,50 @@ async function writerScenario() {
 	);
 }
 
+const encoder = new TextEncoder();
+const chunkText = (index) =>
+	index % 3 === 0 ? `l\u00ednea ${index}\n` : `row ${index}\n`;
+const batchChunk = (index) =>
+	index % 3 === 0 ? chunkText(index) : encoder.encode(chunkText(index));
+const dots = ".".repeat(1536 * 1024);
+
+/** Whether the batched chunks landed in call order around the large write. */
+function batchLayout(contents) {
+	const text = new TextDecoder().decode(contents);
+	const at = text.indexOf(dots);
+	const prefix =
+		Array.from({ length: 300 }, (_, index) => chunkText(index)).join("") + "BDE";
+	return { ordered: text.slice(0, at) === prefix, rest: text.slice(at + dots.length) };
+}
+
+async function writerBatchScenario() {
+	const target = file("batched.txt");
+	const sink = target.writer();
+	const writes = [];
+	for (let index = 0; index < 300; index++) writes.push(sink.write(batchChunk(index)));
+	const invalid = sink.write(42).then(
+		() => "written",
+		(error) => error.name,
+	);
+	writes.push(sink.write(new DataView(new Uint8Array([65, 66, 67]).buffer, 1, 1)));
+	writes.push(sink.write(new Uint8Array([68, 69]).buffer));
+	const flushed = sink.flush();
+	writes.push(sink.write(new Uint8Array(1536 * 1024).fill(46)));
+	writes.push(sink.write("tail\n"));
+	await sink.close();
+	const written = await Promise.all(writes);
+	await flushed;
+	const contents = await target.bytes();
+	console.log(
+		JSON.stringify({
+			written,
+			invalid: await invalid,
+			size: contents.byteLength,
+			...batchLayout(contents),
+		}),
+	);
+}
+
 async function findChange(events, kind, path, after) {
 	let next = events.next();
 	await after();
@@ -182,6 +226,8 @@ export async function incrementalScenario(name) {
 			return sizeScenario();
 		case "writer":
 			return writerScenario();
+		case "writer-batch":
+			return writerBatchScenario();
 		case "watch":
 			return watchScenario(false);
 		case "watch-recursive":

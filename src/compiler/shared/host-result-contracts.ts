@@ -1074,7 +1074,7 @@ const os = exportsWithContracts(
 const fsDescriptor = exportsWithContracts(
 	[fulfilled(OBJECT), "openDescriptor"],
 	[fulfilled(OBJECT | UNDEFINED), "readChunk"],
-	[integerResult(byteCount, "fulfill"), "writeChunk"],
+	[fulfilled(OBJECT), "writeChunks"],
 	[fulfilled(UNDEFINED), "flushDescriptor"],
 	[
 		{ kind: "fulfill", value: { mask: UNDEFINED }, immediateMask: OBJECT | UNDEFINED },

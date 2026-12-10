@@ -1550,9 +1550,9 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 				"Read up to length bytes, or return undefined at EOF.",
 			),
 			workerExport(
-				"writeChunk",
-				"(path: string, descriptor: Descriptor, data: string | ArrayBufferView | ArrayBuffer) => Promise<number>",
-				"Write the chunk in full at the descriptor's current write position.",
+				"writeChunks",
+				"(path: string, descriptor: Descriptor, chunks: ReadonlyArray<string | ArrayBufferView | ArrayBuffer>) => Promise<Array<number>>",
+				"Write the chunks in order and in full at the descriptor's current write position, and fulfill with each chunk's byte length.",
 			),
 			workerExport(
 				"flushDescriptor",

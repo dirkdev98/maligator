@@ -55,6 +55,44 @@ async function writerScenario() {
 	};
 }
 
+const encoder = new TextEncoder();
+const chunkText = (index) =>
+	index % 3 === 0 ? `l\u00ednea ${index}\n` : `row ${index}\n`;
+const batchChunk = (index) =>
+	index % 3 === 0 ? chunkText(index) : encoder.encode(chunkText(index));
+const dots = ".".repeat(1536 * 1024);
+
+/** Whether the batched chunks landed in call order around the large write. */
+function batchLayout(contents) {
+	const text = new TextDecoder().decode(contents);
+	const at = text.indexOf(dots);
+	const prefix =
+		Array.from({ length: 300 }, (_, index) => chunkText(index)).join("") + "BDE";
+	return { ordered: text.slice(0, at) === prefix, rest: text.slice(at + dots.length) };
+}
+
+async function writerBatchScenario() {
+	const written = [];
+	let invalid;
+	{
+		await using sink = await fs.open("batched.txt", "w");
+		for (let index = 0; index < 300; index++) {
+			written.push((await sink.write(batchChunk(index))).bytesWritten);
+		}
+		invalid = await sink.write(42).then(
+			() => "written",
+			(error) => error.name,
+		);
+		written.push((await sink.write(new Uint8Array([66]))).bytesWritten);
+		written.push((await sink.write(new Uint8Array([68, 69]))).bytesWritten);
+		await sink.sync();
+		written.push((await sink.write(new Uint8Array(1536 * 1024).fill(46))).bytesWritten);
+		written.push((await sink.write("tail\n")).bytesWritten);
+	}
+	const contents = await fs.readFile("batched.txt");
+	return { written, invalid, size: contents.byteLength, ...batchLayout(contents) };
+}
+
 async function* watchEvents(recursive) {
 	const watcher = watch("watched", { recursive });
 	try {
@@ -141,6 +179,7 @@ async function abortScenario() {
 const scenarios = {
 	read: readScenario,
 	writer: writerScenario,
+	"writer-batch": writerBatchScenario,
 	watch: () => watchScenario(false),
 	"watch-recursive": () => watchScenario(true),
 	"watch-abort": abortScenario,

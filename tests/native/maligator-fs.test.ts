@@ -209,6 +209,17 @@ it("orders writer operations on an open descriptor and appends after reopening",
 	}
 });
 
+it("batches unawaited writer writes without changing their order or results", () => {
+	const expected = incrementalReference("writer-batch");
+	for (const binary of backends(pair)) {
+		for (const env of [{}, STRESS_ENV]) {
+			expect(
+				runToStdout(binary, { cwd: incrementalDirectory("writer-batch"), env }),
+			).toBe(expected);
+		}
+	}
+});
+
 it.each(["watch", "watch-recursive"])(
 	"matches Node's notifications for %s and closes on return",
 	(name) => {
