@@ -680,6 +680,8 @@ static bool conn_response_write_owned(
     usize length,
     u64 token,
     bool end_stream,
+    usize frame_length,
+    bool frame_end,
     bool enforce_limit) {
     if (c == nullptr || bytes == nullptr || !c->response_started || c->response_ended
         || (enforce_limit && length > MAL_HTTP_WRITE_MAX - c->queued_plain_bytes)
@@ -698,14 +700,16 @@ static bool conn_response_write_owned(
     write->notify = !end_stream;
     write->final = end_stream;
     if (c->response_chunked) {
-        if (length > 0) {
+        if (frame_length > 0) {
             int prefix_length = snprintf(
-                (char *) write->prefix, sizeof(write->prefix), "%zx\r\n", length);
+                (char *) write->prefix, sizeof(write->prefix), "%zx\r\n", frame_length);
             if (prefix_length < 0 || (usize) prefix_length >= sizeof(write->prefix)) {
                 free(write);
                 return false;
             }
             write->prefix_length = (usize) prefix_length;
+        }
+        if (frame_end) {
             const char *suffix = end_stream ? "\r\n0\r\n\r\n" : "\r\n";
             write->suffix_length = end_stream ? 7 : 2;
             memcpy(write->suffix, suffix, write->suffix_length);
@@ -734,7 +738,18 @@ bool mal_http_conn_response_write_owned(
     usize length,
     u64 token,
     bool end_stream) {
-    return conn_response_write_owned(c, bytes, length, token, end_stream, true);
+    return conn_response_write_owned(c, bytes, length, token, end_stream, length, length != 0, true);
+}
+
+bool mal_http_conn_response_write_frame_owned(
+    MalHttpConn *c,
+    byte *bytes,
+    usize length,
+    u64 token,
+    bool end_stream,
+    usize frame_length,
+    bool frame_end) {
+    return conn_response_write_owned(c, bytes, length, token, end_stream, frame_length, frame_end, true);
 }
 
 void mal_http_conn_respond_framed(

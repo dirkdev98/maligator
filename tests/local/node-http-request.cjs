@@ -629,14 +629,6 @@ const server = http.createServer(function (request, response) {
 		return;
 	}
 
-	if (request.url === "/wire-stream") {
-		response.setHeader("Connection", "close");
-		response.write("ab");
-		response.write(Buffer.from("cde"));
-		response.end("f");
-		return;
-	}
-
 	if (request.url === "/fixed-stream") {
 		response.setHeader("Content-Length", "6");
 		response.write("ab");

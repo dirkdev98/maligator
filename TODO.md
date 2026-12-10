@@ -1145,19 +1145,22 @@ completions.
 - [ ] HTTP/2: apply a SETTINGS INITIAL_WINDOW_SIZE change in O(1) with windows relative
       to a session base, instead of walking every open stream per SETTINGS frame.
 
-- [ ] node:http: answer HTTP/1.0 requests as Node does. Node omits Content-Length
-      and never keeps a 1.0 connection alive; ours sends Content-Length and honours
-      keep-alive.
+- [ ] node:http: give OutgoingMessage `cork()` and `uncork()`; `res.cork()` throws
+      today. The response already holds a tick's writes for one chunk, so an
+      explicit cork extends that hold until the matching `uncork()`.
 
-- [ ] node:http: coalesce writes made in one tick into one chunk, as Node does
-      (`2\r\nab`); each write is its own chunk today.
+- [ ] node:http: run `end()` callbacks before the `finish` listeners, as Node 26's
+      onFinish does, and pass them the error when the message fails. Ours registers
+      the callback as a `finish` listener.
 
-- [ ] node:http: send no body framing for a ClientRequest GET, HEAD, DELETE,
-      OPTIONS, TRACE or CONNECT whose head goes out through `flushHeaders()` or
-      `write()`; ours adds `Transfer-Encoding: chunked`.
+- [ ] node:http ClientRequest: send the writes of one coalesced chunk as one
+      transport write, as responses do. Each upload write still waits for its own
+      acknowledgement, a round trip per write.
 
-- [ ] node:http: keep an application's `Transfer-Encoding` header in place; the
-      transport strips it and adds its own.
+- [ ] node:http stats: count the socket contexts `http_socket_state_for` creates for
+      clientError and inactivity events. `tracks indexed active response lifecycle`
+      in `tests/native/node-http-request.test.ts` fails with 37 releases for 36
+      creations.
 
 - [ ] node:http clientError: emit HPE_INVALID_EOF_STATE when the peer ends
       mid-request, and emit clientError once a response has started. Report

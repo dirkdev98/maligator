@@ -191,6 +191,18 @@ bool mal_http_conn_response_write_owned(
     usize length,
     u64 token,
     bool end_stream);
+/* A chunked body's write that is part of a larger chunk: it opens one announcing
+ * `frame_length` bytes when that is non-zero, and `frame_end` closes it after these
+ * bytes. Other bodies ignore the framing. mal_http_conn_response_write_owned frames
+ * each write as its own chunk. */
+bool mal_http_conn_response_write_frame_owned(
+    MalHttpConn *conn,
+    byte *bytes,
+    usize length,
+    u64 token,
+    bool end_stream,
+    usize frame_length,
+    bool frame_end);
 void mal_http_conn_on_response_write(
     MalHttpConn *conn, MalHttpResponseWriteCallback callback, void *data);
 void mal_http_conn_abort(MalHttpConn *conn);
