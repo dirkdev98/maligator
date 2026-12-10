@@ -50,8 +50,30 @@ static MalValue stream_own(MalVm *vm, MalValue object, const char *name) {
     return lookup.present ? lookup.desc.value : mal_value_new_undefined();
 }
 
-static void stream_set(MalVm *vm, MalValue object, const char *name, MalValue value) {
-    mal_object_set(mal_value_to_object(object), stream_static_key(vm, name), value);
+/*
+ * Stream bookkeeping rewrites the same fields on every chunk. When the static slot
+ * cache that stream_own reads through already places `name` as a writable own data
+ * property, ordinary [[Set]] reduces to storing that field. Everything else, including
+ * additions and objects whose stores report to protectors, takes mal_object_set.
+ */
+static void stream_set(MalVm *vm, MalValue value_object, const char *name, MalValue value) {
+    MalObject *object = mal_value_to_object(value_object);
+    if (object->header.type == MAL_HEAP_OBJECT && !object->is_prototype && !object->watched_method_proto
+        && !object->primordial_locked && !mal_object_is_process_environment(object)) {
+        const MalShape *shape = object->shape;
+        const MalStaticSlotCacheEntry *set = mal_static_slot_cache_set(vm, shape, (const byte *) name);
+        for (u32 way = 0; way < MAL_STATIC_SLOT_CACHE_WAYS; way++) {
+            const MalStaticSlotCacheEntry *entry = &set[way];
+            if (entry->name != (const byte *) name || entry->shape != shape || entry->index < 0) continue;
+            const MalShapeProp *prop = &shape->props[entry->index];
+            if ((prop->attrs & (MAL_PROPERTY_ACCESSOR | MAL_PROPERTY_WRITABLE)) == MAL_PROPERTY_WRITABLE) {
+                mal_object_field_store_shaped(object, prop->slot, value);
+                return;
+            }
+            break;
+        }
+    }
+    mal_object_set(object, stream_static_key(vm, name), value);
 }
 
 /*
@@ -297,7 +319,7 @@ static void stream_init_writable(MalVm *vm, MalValue receiver, MalValue options,
         "_writableState", "_malWriteQueue", "_malEndCallbacks", "_malWriteIndex",
         "_malFinalBusy", "_malEnding", "_malFinalStarted", "_malFlushStarted",
         "_malFinishScheduled", "_malEndScheduled", "_malBufferedLength", "_malNeedDrain",
-        "writable", "writableEnded", "writableFinished",
+        "writable", "writableEnded", "writableFinished", "_malWriteDone",
     };
     MalValue values[] = {
         roots[2], roots[3], roots[4], mal_value_from_i32(0), mal_value_new_boolean(false),
@@ -305,7 +327,7 @@ static void stream_init_writable(MalVm *vm, MalValue receiver, MalValue options,
         mal_value_new_boolean(false), mal_value_new_boolean(false),
         mal_value_new_boolean(false), mal_value_from_i32(0), mal_value_new_boolean(false),
         mal_value_new_boolean(true), mal_value_new_boolean(false),
-        mal_value_new_boolean(false),
+        mal_value_new_boolean(false), mal_value_new_undefined(),
     };
     stream_set_fields(vm, roots[0], &stream_writable_fields[kind], names, values,
                       countof(names));
@@ -404,7 +426,7 @@ static void stream_init_kind(
 static u8 stream_receiver_slots(i32 kind) {
     u8 slots = 5 + 6;
     if (kind == STREAM_READABLE || kind == STREAM_DUPLEX || kind == STREAM_TRANSFORM) slots += 7;
-    if (kind == STREAM_WRITABLE || kind == STREAM_DUPLEX || kind == STREAM_TRANSFORM) slots += 15;
+    if (kind == STREAM_WRITABLE || kind == STREAM_DUPLEX || kind == STREAM_TRANSFORM) slots += 16;
     return slots;
 }
 
@@ -1564,6 +1586,35 @@ static MalValue stream_new_done(
             stream_transform_done, slots, countof(slots)));
 }
 
+/*
+ * The callback for one _write. Like Node's per-stream state.onwrite, a completed
+ * write's function serves the next write: a repeated call between writes is still
+ * ignored, and one during a later write completes that write, as it does in Node.
+ * A function whose _write call is still running (sync) is not reused, because
+ * start_write updates it once that call returns.
+ */
+static MalValue stream_write_done(MalVm *vm, MalValue receiver, MalValue callback, i32 chunk_size) {
+    MalValue previous = stream_own(vm, receiver, "_malWriteDone");
+    if (mal_value_is_native_function_object(previous)) {
+        MalNativeFunctionObject *done = mal_value_to_native_function_object(previous);
+        if (mal_native_function_object_callback(done) == stream_transform_done
+            && mal_value_to_boolean(mal_native_function_object_get_slot(done, 3))
+            && !mal_value_to_boolean(mal_native_function_object_get_slot(done, 5))) {
+            mal_native_function_object_set_slot(done, 1, callback);
+            mal_native_function_object_set_slot(done, 3, mal_value_new_boolean(false));
+            mal_native_function_object_set_slot(done, 4, mal_value_from_i32(chunk_size));
+            mal_native_function_object_set_slot(done, 5, mal_value_new_boolean(true));
+            return previous;
+        }
+    }
+    MalValue roots[] = {receiver, stream_new_done(vm, receiver, callback, 0, chunk_size)};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    stream_set(vm, roots[0], "_malWriteDone", roots[1]);
+    mal_gc_unroot(&root);
+    return roots[1];
+}
+
 // A write method that throws before calling `done` fails that write like done(error).
 static void stream_fail_pending_write(MalVm *vm, MalValue done) {
     if (vm->completion.kind != MAL_COMPLETION_THROW
@@ -1640,7 +1691,7 @@ static void stream_start_write(
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     stream_set_writing(vm, roots[0], true);
-    roots[4] = stream_new_done(vm, roots[0], roots[3], 0, chunk_size);
+    roots[4] = stream_write_done(vm, roots[0], roots[3], chunk_size);
     bool transform = false;
     MalValue kind = stream_own(vm, roots[0], "_malStreamKind");
     if (mal_value_is_int32(kind) && mal_value_to_i32(kind) == STREAM_TRANSFORM) {
@@ -1728,13 +1779,23 @@ static void stream_process_writes(MalVm *vm, MalValue receiver) {
         if (vm->completion.kind == MAL_COMPLETION_THROW || stream_writing(vm, receiver)
             || stream_truthy_own(vm, receiver, "destroyed")) break;
     }
-    if (index >= mal_array_object_length(queue)) {
-        roots[1] = stream_new_array(vm);
-        stream_set(vm, roots[0], "_malWriteQueue", roots[1]);
+    if (index >= mal_array_object_length(queue) && index != 0) {
+        mal_array_object_set_length(queue, 0);
         stream_set(vm, roots[0], "_malWriteIndex", mal_value_from_i32(0));
     }
     stream_set(vm, receiver, "_malBufferProcessing", mal_value_new_boolean(false));
     mal_gc_unroot(&root);
+}
+
+/* What stream_process_writes requires to start the next queued write at once, with an
+ * empty queue so that write would be the one just requested. */
+static bool stream_write_can_start(MalVm *vm, MalValue receiver) {
+    MalValue queue = stream_own(vm, receiver, "_malWriteQueue");
+    return mal_value_is_array_object(queue)
+        && mal_array_object_length(mal_value_to_array_object(queue)) == 0
+        && !stream_truthy_own(vm, receiver, "_malBufferProcessing")
+        && !stream_writing(vm, receiver) && !stream_corked(vm, receiver)
+        && !stream_truthy_own(vm, receiver, "destroyed");
 }
 
 static void stream_enqueue_write(
@@ -1849,8 +1910,14 @@ static MalValue stream_write(
         ? INT32_MAX
         : buffered + chunk_size;
     stream_set_buffered_length(vm, receiver, next_buffered);
-    stream_enqueue_write(vm, receiver, chunk, encoding, callback, chunk_size);
-    stream_process_writes(vm, receiver);
+    if (stream_write_can_start(vm, receiver)) {
+        // Node's writeOrBuffer: with nothing queued or in flight the chunk goes straight
+        // to _write, so it never becomes a queue entry.
+        stream_start_write(vm, receiver, chunk, encoding, callback, chunk_size);
+    } else {
+        stream_enqueue_write(vm, receiver, chunk, encoding, callback, chunk_size);
+        stream_process_writes(vm, receiver);
+    }
     i32 high_water_mark = stream_i32_own(vm, state, "highWaterMark", 16384);
     i32 remaining = stream_i32_own(vm, receiver, "_malBufferedLength", 0);
     bool below = remaining == 0 || remaining < high_water_mark;
@@ -2113,14 +2180,12 @@ static bool stream_queue_shift(MalVm *vm, MalValue receiver, MalValue *chunk) {
     u32 start = stream_queue_start(vm, state);
     if (start >= mal_array_object_length(array)) return false;
     *chunk = stream_array_at(array, start);
-    mal_array_object_store(array, mal_key_index(start), mal_value_new_null());
+    // Like Node's fromList, a drained buffer is truncated in place rather than replaced.
     if (start + 1 >= mal_array_object_length(array)) {
-        MalRootSpan root;
-        mal_gc_root(&root, chunk, 1);
-        stream_set(vm, state, "buffer", stream_new_array(vm));
-        stream_set(vm, state, "bufferIndex", mal_value_from_i32(0));
-        mal_gc_unroot(&root);
+        mal_array_object_set_length(array, 0);
+        if (start != 0) stream_set(vm, state, "bufferIndex", mal_value_from_i32(0));
     } else {
+        mal_array_object_store(array, mal_key_index(start), mal_value_new_null());
         stream_set(vm, state, "bufferIndex", mal_value_from_i32((i32) start + 1));
     }
     return true;
@@ -4141,8 +4206,7 @@ static void stream_iterator_drain(MalVm *vm, MalValue receiver) {
             i32 length = stream_i32_own(vm, roots[6], "length", 0) - stream_readable_bytes(vm, receiver, roots[5]);
             stream_set(vm, roots[6], "length", mal_value_from_i32(length > 0 ? length : 0));
             if ((u32) index == mal_array_object_length(queue)) {
-                roots[2] = stream_new_array(vm);
-                stream_set(vm, roots[6], "buffer", roots[2]);
+                mal_array_object_set_length(queue, 0);
                 stream_set(vm, roots[6], "bufferIndex", mal_value_from_i32(0));
             }
         } else if (ended && !destroyed) stream_schedule_readable_end(vm, receiver);
@@ -4150,9 +4214,10 @@ static void stream_iterator_drain(MalVm *vm, MalValue receiver) {
         mal_promise_fulfill(vm, mal_value_to_promise_object(roots[4]), roots[5]);
     }
     if ((u32) pending_index == mal_array_object_length(pending)) {
-        roots[1] = stream_new_array(vm);
-        stream_set(vm, receiver, "_malAsyncReads", roots[1]);
-        stream_set(vm, receiver, "_malAsyncReadIndex", mal_value_from_i32(0));
+        if (pending_index != 0) {
+            mal_array_object_set_length(pending, 0);
+            stream_set(vm, receiver, "_malAsyncReadIndex", mal_value_from_i32(0));
+        }
     } else if (!destroyed) stream_schedule_pull(vm, receiver);
     mal_gc_unroot(&root);
 }
