@@ -1563,9 +1563,6 @@ typedef enum {
     /* An operation that failed before it could be handed to a worker, carrying
      * only the reason. Shares the immediate payload and drain path below. */
     CRYPTO_ASYNC_FAILURE,
-    /* checkPrime and generatePrime: computed on the main thread, posted like randomInt. */
-    CRYPTO_ASYNC_CHECK_PRIME,
-    CRYPTO_ASYNC_GENERATE_PRIME,
 } CryptoAsyncKind;
 
 /* Payload for the entry points that need no worker: the value is produced on
@@ -1751,15 +1748,10 @@ static const char *crypto_argon2_status_message(i32 status) {
 /* Build the (error, value) callback arguments for one completed operation.
  * `args[0]` is `null` for randomBytes/argon2 and `undefined` for randomInt —
  * an asymmetry Node really has. */
-static void crypto_prime_throw_status(MalVm *vm, i32 status);
-static MalValue crypto_prime_value(MalVm *vm, byte *bytes, usize length, bool bigint);
-
 static bool crypto_async_arguments(
     MalVm *vm, MalNodeCryptoAsync *state, const MalHostTask *task, void *data,
     MalValue *args) {
-    bool undefined_error = state->kind == CRYPTO_ASYNC_RANDOM_INT || state->kind == CRYPTO_ASYNC_CHECK_PRIME
-        || state->kind == CRYPTO_ASYNC_GENERATE_PRIME;
-    args[0] = undefined_error ? mal_value_new_undefined() : mal_value_new_null();
+    args[0] = state->kind == CRYPTO_ASYNC_RANDOM_INT ? mal_value_new_undefined() : mal_value_new_null();
     args[1] = mal_value_new_undefined();
     args[2] = mal_value_new_undefined();
     if (task->kind != MAL_HOST_TASK_TERMINAL || task->result == MAL_HOST_TERMINAL_CANCELLED) {
@@ -1812,10 +1804,6 @@ static bool crypto_async_arguments(
         return crypto_key_pair_result(vm, job, &args[1], &args[2]);
     }
     CryptoImmediateResult *result = data;
-    if (state->kind == CRYPTO_ASYNC_GENERATE_PRIME && result != nullptr && result->failed && result->error == nullptr) {
-        crypto_prime_throw_status(vm, (i32) result->number);
-        return false;
-    }
     if (result == nullptr || result->failed) {
         const char *message = "Crypto operation failed";
         if (result != nullptr) {
@@ -1831,18 +1819,6 @@ static bool crypto_async_arguments(
     if (state->kind == CRYPTO_ASYNC_RANDOM_FILL) {
         args[1] = state->value;
         return true;
-    }
-    if (state->kind == CRYPTO_ASYNC_CHECK_PRIME) {
-        args[1] = mal_value_new_boolean(result->number != 0);
-        return true;
-    }
-    if (state->kind == CRYPTO_ASYNC_GENERATE_PRIME) {
-        byte *bytes = result->bytes;
-        usize length = result->length;
-        result->bytes = nullptr;
-        result->length = 0;
-        args[1] = crypto_prime_value(vm, bytes, length, result->number != 0);
-        return vm->completion.kind != MAL_COMPLETION_THROW;
     }
     // from_owned_bytes consumes the allocation on both paths, so clear the
     // payload's pointer before the destructor can double-free it.
@@ -1934,11 +1910,11 @@ static void crypto_settle_with_completion(MalVm *vm, MalValue promise) {
 
 /*
  * Bulk crypto work: WebCrypto's digests, HMAC, AES and RSA-OAEP ciphers and signatures, and the
- * callback forms of sign, verify, randomBytes and randomFill. A call validates its arguments on
- * the calling thread and copies its input there, which is WebCrypto's "copy of the bytes held by"
- * step, so later writes to the caller's buffer cannot change the result. The work then runs on
- * the blocking pool, as Node runs it on libuv's, so a large input does not stall the event loop
- * and concurrent calls use several cores.
+ * callback forms of sign, verify, randomBytes, randomFill, checkPrime and generatePrime. A call
+ * validates its arguments on the calling thread and copies its input there, which is WebCrypto's
+ * "copy of the bytes held by" step, so later writes to the caller's buffer cannot change the
+ * result. The work then runs on the blocking pool, as Node runs it on libuv's, so a large input
+ * or a long prime search does not stall the event loop and concurrent calls use several cores.
  */
 
 typedef enum : u8 {
@@ -1949,6 +1925,8 @@ typedef enum : u8 {
     CRYPTO_JOB_RSA_OAEP,
     CRYPTO_JOB_SIGNATURE,
     CRYPTO_JOB_RANDOM,
+    // checkPrime tests `input` and settles a boolean; generatePrime searches for `prime`.
+    CRYPTO_JOB_PRIME,
 } CryptoJobKind;
 
 // The settle tag: what the job's first value is.
@@ -1958,6 +1936,25 @@ typedef struct {
     byte *data;
     usize length;
 } CryptoJobBytes;
+
+typedef struct {
+    u32 bits;
+    bool safe;
+    bool bigint;
+    byte *add;
+    usize add_length;
+    byte *rem;
+    usize rem_length;
+} CryptoPrimeRequest;
+
+static void crypto_prime_request_free(CryptoPrimeRequest *request) {
+    free(request->add);
+    free(request->rem);
+}
+
+static i32 crypto_prime_generate(const CryptoPrimeRequest *request, byte **out, usize *length);
+static void crypto_prime_throw_status(MalVm *vm, i32 status);
+static MalValue crypto_prime_value(MalVm *vm, byte *bytes, usize length, bool bigint);
 
 typedef struct {
     CryptoJobKind kind;
@@ -1983,9 +1980,11 @@ typedef struct {
     i32 salt;
     // ECDSA signatures use the IEEE P1363 r || s encoding.
     bool p1363;
-    // A failed signature's MAL_PKEY_* status and key kind, which a callback's error reports.
+    // A failed signature's MAL_PKEY_* status and key kind, or a failed prime search's status,
+    // which a callback's error reports.
     i32 status;
     u32 key_kind;
+    CryptoPrimeRequest prime;
     // Where randomFill writes the output in its target.
     usize offset;
     // Owned copies, scrubbed when freed. `iv` is the IV, the AES-CTR counter or the OAEP label.
@@ -2007,6 +2006,10 @@ typedef struct {
  * a pool round trip. They still settle from the event loop, so the size never changes when a
  * result arrives relative to the caller's own microtasks. */
 #define CRYPTO_JOB_INLINE_LIMIT ((usize) 16 * 1024)
+
+/* checkPrime candidates up to this many bytes run on the calling thread too: testing 64 bits takes
+ * a few microseconds, and the cost grows with the cube of the width. */
+#define CRYPTO_JOB_PRIME_INLINE_BYTES ((usize) 8)
 
 static void crypto_job_bytes_dispose(CryptoJobBytes *bytes) {
     if (bytes->data != nullptr) crypto_scrub_free(bytes->data, bytes->length);
@@ -2032,6 +2035,7 @@ static void crypto_job_free(void *data) {
     if (job->cipher_storage != nullptr) crypto_scrub_free(job->cipher_storage, mal_cipher_state_size());
     if (job->output != nullptr) crypto_scrub_free(job->output, job->output_capacity);
     mal_pkey_free(job->pkey);
+    crypto_prime_request_free(&job->prime);
     free(job);
 }
 
@@ -2180,6 +2184,15 @@ static void crypto_job_run(void *data) {
             }
             job->output_length = job->output_capacity;
             break;
+        case CRYPTO_JOB_PRIME:
+            if (job->verify) {
+                job->verified = mal_prime_check(input, job->input.length) != 0;
+                break;
+            }
+            job->status = crypto_prime_generate(&job->prime, &job->output, &job->output_length);
+            job->output_capacity = job->output_length;
+            if (job->status != MAL_DH_OK) crypto_job_fail(job, "Prime generation failed", "OperationError");
+            break;
     }
     // Scrub the input copy, and the partial output of a failed job, here rather than on the
     // event loop, where the payload is freed.
@@ -2243,7 +2256,9 @@ static void crypto_throw_signature_status(MalVm *vm, u32 kind, i32 status);
 /* Calls Node's (error, value) callback; `job` is null when the job was cancelled. randomFill's
  * `target` receives the output now, as long as it still holds the window it was called with. */
 static void crypto_job_settle_callback(MalVm *vm, CryptoJob *job, MalValue callback, MalValue target) {
-    MalValue args[] = {mal_value_new_null(), mal_value_new_undefined()};
+    // The prime functions pass `undefined` rather than `null` for no error, as Node's do.
+    bool prime = job != nullptr && job->kind == CRYPTO_JOB_PRIME;
+    MalValue args[] = {prime ? mal_value_new_undefined() : mal_value_new_null(), mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, args, countof(args));
     MalBufferSourceSpan span;
@@ -2251,10 +2266,16 @@ static void crypto_job_settle_callback(MalVm *vm, CryptoJob *job, MalValue callb
         crypto_throw(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Crypto operation cancelled");
     } else if (job->kind == CRYPTO_JOB_SIGNATURE && job->error != nullptr) {
         crypto_throw_signature_status(vm, job->key_kind, job->status);
+    } else if (prime && job->error != nullptr) {
+        crypto_prime_throw_status(vm, job->status);
     } else if (job->error != nullptr) {
         crypto_throw(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, job->error);
     } else if (job->verify) {
         args[1] = mal_value_new_boolean(job->verified);
+    } else if (prime) {
+        byte *output = job->output;
+        job->output = nullptr;
+        args[1] = crypto_prime_value(vm, output, job->output_length, job->prime.bigint);
     } else if (mal_value_is_undefined(target)) {
         byte *output = crypto_job_take_output(vm, job);
         if (output != nullptr) args[1] = mal_node_buffer_from_owned_secret_bytes(vm, output, job->output_length);
@@ -2301,9 +2322,11 @@ static void crypto_job_dispatch(MalVm *vm, MalValue completion, MalValue target,
         .footprint = sizeof(*job) + job->input.length + job->output_capacity, .tag = tag,
         .values = {completion, target, mal_value_new_undefined()},
     };
-    // Asymmetric operations cost a key operation whatever the input size.
+    // Asymmetric operations and prime searches cost big-number work whatever the input size.
     usize work = job->input.length > job->output_capacity ? job->input.length : job->output_capacity;
-    bool pooled = job->pkey != nullptr || work > CRYPTO_JOB_INLINE_LIMIT;
+    bool big_number = job->pkey != nullptr
+        || (job->kind == CRYPTO_JOB_PRIME && (!job->verify || job->input.length > CRYPTO_JOB_PRIME_INLINE_BYTES));
+    bool pooled = big_number || work > CRYPTO_JOB_INLINE_LIMIT;
     MalBlockingJobStart started = MAL_BLOCKING_JOB_BUSY;
     if (pooled) {
         MalBlockingWorkReservation reservation = {0};
@@ -9646,17 +9669,6 @@ static MalValue mal_node_crypto_check_prime_sync(
     return mal_value_new_boolean(prime);
 }
 
-static bool crypto_post_prime_result(MalVm *vm, CryptoAsyncKind kind, MalValue callback, CryptoImmediateResult *result) {
-    MalNodeCryptoAsync *state = crypto_async_new(vm, kind, callback);
-    if (state == nullptr || !crypto_complete_immediately(vm, state, result)) {
-        free(state);
-        crypto_immediate_destroy(result);
-        mal_vm_throw_allocation_error(vm);
-        return false;
-    }
-    return true;
-}
-
 static MalValue mal_node_crypto_check_prime(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
     (void) receiver; (void) new_target; (void) callee;
@@ -9686,31 +9698,16 @@ static MalValue mal_node_crypto_check_prime(
         free(candidate);
         return undefined;
     }
-    CryptoImmediateResult *result = calloc(1, sizeof(CryptoImmediateResult));
-    if (result == nullptr) {
+    CryptoJob *job = crypto_job_new(vm, CRYPTO_JOB_PRIME, nullptr, 0);
+    if (job == nullptr) {
         free(candidate);
-        mal_vm_throw_allocation_error(vm);
         return undefined;
     }
-    result->number = crypto_check_prime_bytes(candidate, length);
-    free(candidate);
-    crypto_post_prime_result(vm, CRYPTO_ASYNC_CHECK_PRIME, callback, result);
+    job->callback = true;
+    job->verify = true;
+    job->input = (CryptoJobBytes) {candidate, length};
+    crypto_job_dispatch(vm, callback, undefined, job);
     return undefined;
-}
-
-typedef struct {
-    u32 bits;
-    bool safe;
-    bool bigint;
-    byte *add;
-    usize add_length;
-    byte *rem;
-    usize rem_length;
-} CryptoPrimeRequest;
-
-static void crypto_prime_request_free(CryptoPrimeRequest *request) {
-    free(request->add);
-    free(request->rem);
 }
 
 static bool crypto_prime_flag(MalVm *vm, MalValue options, const char *key, const char *name, bool *out) {
@@ -9843,18 +9840,15 @@ static MalValue mal_node_crypto_generate_prime(
         crypto_prime_request_free(&request);
         return undefined;
     }
-    CryptoImmediateResult *result = calloc(1, sizeof(CryptoImmediateResult));
-    if (result == nullptr) {
+    CryptoJob *job = crypto_job_new(vm, CRYPTO_JOB_PRIME, nullptr, 0);
+    if (job == nullptr) {
         crypto_prime_request_free(&request);
-        mal_vm_throw_allocation_error(vm);
         return undefined;
     }
-    i32 status = crypto_prime_generate(&request, &result->bytes, &result->length);
-    crypto_prime_request_free(&request);
-    // A failed search reaches the callback as OpenSSL's error; `number` carries its status.
-    result->failed = status != MAL_DH_OK;
-    result->number = result->failed ? status : request.bigint;
-    crypto_post_prime_result(vm, CRYPTO_ASYNC_GENERATE_PRIME, callback, result);
+    job->callback = true;
+    // A failed search reaches the callback as OpenSSL's error.
+    job->prime = request;
+    crypto_job_dispatch(vm, callback, undefined, job);
     return undefined;
 }
 

@@ -30,11 +30,12 @@
  *
  * Asynchrony: Argon2, the key derivations, key-pair generation, `subtle`'s
  * digests, ciphers and signatures, and the callback forms of `sign`, `verify`,
- * `randomBytes` and `randomFill` run on host worker pools over a copy of their
- * input. Inputs of a few KiB run on the calling thread instead, which is cheaper
- * than the round trip; every form still settles as a macrotask, with Node's
- * ordering. `randomInt` and the prime functions compute on the calling thread
- * and post the result the same way.
+ * `randomBytes`, `randomFill`, `checkPrime` and `generatePrime` run on host
+ * worker pools over a copy of their input. Hashing, ciphers and random bytes
+ * over a few KiB run on the calling thread instead, which is cheaper than the
+ * round trip; every form still settles as a macrotask, with Node's ordering. `randomInt` and
+ * `diffieHellman` compute on the calling thread and post the result the same
+ * way.
  */
 
 typedef struct MalVm MalVm;

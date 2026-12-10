@@ -138,8 +138,8 @@ const called = (start) =>
 		synchronous = false;
 	});
 
-/* sign, verify, randomBytes and randomFill call back after the caller returns, in its async
- * context, with a copy of the input. */
+/* sign, verify, randomBytes, randomFill and checkPrime call back after the caller returns, in its
+ * async context, with a copy of the input. */
 async function callbacks() {
 	const { privateKey, publicKey } = nodeCrypto.generateKeyPairSync("ed25519");
 	const storage = new AsyncLocalStorage();
@@ -180,6 +180,16 @@ async function callbacks() {
 			`randomFill ${label}: async ${!filled.synchronous}, same target ${filled.value === target}, outside untouched ${outside}, filled ${inside}`,
 		);
 	}
+	// 2^127 - 1 is prime, and wide enough that testing it runs on the pool.
+	const mersenne = Buffer.from((2n ** 127n - 1n).toString(16), "hex");
+	const prime = await called((done) => {
+		const candidate = new Uint8Array(mersenne);
+		nodeCrypto.checkPrime(candidate, done);
+		candidate.fill(0);
+	});
+	console.log(
+		`checkPrime 127 bits: async ${!prime.synchronous}, ${prime.error} ${prime.value}`,
+	);
 	for (const [name, call] of [
 		["sign", () => nodeCrypto.sign(null, input(64, 9), privateKey, "not a function")],
 		[
