@@ -60,6 +60,17 @@ static int mal_net_prepare_fd(int fd) {
     return mal_net_set_nonblock(fd) < 0 || mal_net_set_cloexec(fd) < 0 ? -1 : 0;
 }
 
+/*
+ * BSD kernels give Unix stream sockets 8 KiB buffers, and the sender's send buffer bounds what may wait
+ * in its peer, so a busy stream moved 8 KiB per wake. Linux defaults to about 256 KiB already. Accepted
+ * sockets inherit a listener's sizes, and a refusal leaves the default.
+ */
+static void mal_net_size_unix_buffers(int fd) {
+    int buffer_size = 256 * 1024;
+    (void) setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &buffer_size, sizeof(buffer_size));
+    (void) setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &buffer_size, sizeof(buffer_size));
+}
+
 bool mal_net_parse_ip(
     const char *host, u16 port, struct sockaddr_storage *address, socklen_t *length) {
     if (host == nullptr || address == nullptr || length == nullptr) {
@@ -107,6 +118,7 @@ int mal_net_listen_address(
     if (fd < 0) return -1;
     int one = 1;
     if (address->sa_family != AF_UNIX) setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    else mal_net_size_unix_buffers(fd);
     if (address->sa_family == AF_INET6) {
         int only = ipv6_only ? 1 : 0;
         setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &only, sizeof(only));
@@ -225,6 +237,8 @@ int mal_net_connect_bound(const struct sockaddr *address, socklen_t length, cons
     if (address->sa_family != AF_UNIX) {
         int no_delay = 1;
         setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &no_delay, sizeof(no_delay));
+    } else {
+        mal_net_size_unix_buffers(fd);
     }
     if (local_address != nullptr) {
         struct sockaddr_storage local;
