@@ -1128,6 +1128,7 @@ dependencies = [
  "cbc",
  "chacha20",
  "core_maths",
+ "cpufeatures",
  "crypto-bigint",
  "crypto-primes",
  "ctr",

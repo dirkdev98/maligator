@@ -19,9 +19,6 @@
 #include "array_object.h"
 #include "web_events_object.h"
 #include <time.h>
-#if defined(__aarch64__) && defined(__ARM_FEATURE_SHA2)
-#include <arm_neon.h>
-#endif
 #include "builtin_data_view.h"
 #include "builtin_error.h"
 #include "builtin_json.h"
@@ -43,7 +40,6 @@
 #include "object.h"
 #include "object_ops.h"
 #include "secure_scrub.h"
-#include "sha256.h"
 #include "utf8.h"
 #include "typed_array_object.h"
 #include "value.h"
@@ -62,165 +58,16 @@
 
 #define MAL_ROTL(x, n) (((x) << (n)) | ((x) >> (32 - (n))))
 
-/* SHA-1 (FIPS 180-4), retained only for the pinned etag compatibility slice. */
-typedef struct {
-    u32 state[5];
-    u64 bit_len;
-    u8 block[64];
-    usize block_len;
-} MalSha1;
-
-static void mal_sha1_init(MalSha1 *ctx) {
-    ctx->state[0] = 0x67452301;
-    ctx->state[1] = 0xefcdab89;
-    ctx->state[2] = 0x98badcfe;
-    ctx->state[3] = 0x10325476;
-    ctx->state[4] = 0xc3d2e1f0;
-    ctx->bit_len = 0;
-    ctx->block_len = 0;
-}
-
-#if defined(__aarch64__) && defined(__ARM_FEATURE_SHA2)
-// Etags hash every response body; the SHA-1 instructions run four rounds per step.
-static void mal_sha1_compress(MalSha1 *ctx, const u8 *p) {
-    static const u32 round_constants[4] = {0x5a827999, 0x6ed9eba1, 0x8f1bbcdc, 0xca62c1d6};
-    uint32x4_t schedule[4];
-    for (int i = 0; i < 4; i++) {
-        schedule[i] = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p + i * 16)));
-    }
-    uint32x4_t initial_abcd = vld1q_u32(ctx->state);
-    uint32x4_t abcd = initial_abcd;
-    u32 e = ctx->state[4];
-    for (int group = 0; group < 20; group++) {
-        uint32x4_t words = vaddq_u32(schedule[group & 3], vdupq_n_u32(round_constants[group / 5]));
-        u32 next_e = vsha1h_u32(vgetq_lane_u32(abcd, 0));
-        if (group < 5) abcd = vsha1cq_u32(abcd, e, words);
-        else if (group >= 10 && group < 15) abcd = vsha1mq_u32(abcd, e, words);
-        else abcd = vsha1pq_u32(abcd, e, words);
-        e = next_e;
-        if (group < 16) {
-            schedule[group & 3] = vsha1su1q_u32(
-                vsha1su0q_u32(
-                    schedule[group & 3], schedule[(group + 1) & 3], schedule[(group + 2) & 3]),
-                schedule[(group + 3) & 3]);
-        }
-    }
-    vst1q_u32(ctx->state, vaddq_u32(initial_abcd, abcd));
-    ctx->state[4] += e;
-}
-#else
-static void mal_sha1_compress(MalSha1 *ctx, const u8 *p) {
-    u32 w[80];
-    for (int i = 0; i < 16; i++) {
-        w[i] = ((u32) p[i * 4] << 24) | ((u32) p[i * 4 + 1] << 16)
-            | ((u32) p[i * 4 + 2] << 8) | (u32) p[i * 4 + 3];
-    }
-    for (int i = 16; i < 80; i++) {
-        w[i] = MAL_ROTL(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
-    }
-    u32 a = ctx->state[0], b = ctx->state[1], c = ctx->state[2];
-    u32 d = ctx->state[3], e = ctx->state[4];
-    for (int i = 0; i < 80; i++) {
-        u32 f;
-        u32 k;
-        if (i < 20) {
-            f = (b & c) | (~b & d);
-            k = 0x5a827999;
-        } else if (i < 40) {
-            f = b ^ c ^ d;
-            k = 0x6ed9eba1;
-        } else if (i < 60) {
-            f = (b & c) | (b & d) | (c & d);
-            k = 0x8f1bbcdc;
-        } else {
-            f = b ^ c ^ d;
-            k = 0xca62c1d6;
-        }
-        u32 temp = MAL_ROTL(a, 5) + f + e + k + w[i];
-        e = d;
-        d = c;
-        c = MAL_ROTL(b, 30);
-        b = a;
-        a = temp;
-    }
-    ctx->state[0] += a;
-    ctx->state[1] += b;
-    ctx->state[2] += c;
-    ctx->state[3] += d;
-    ctx->state[4] += e;
-}
-#endif
-
-static void mal_sha1_update(MalSha1 *ctx, const u8 *data, usize len) {
-    while (len != 0) {
-        if (ctx->block_len == 0 && len >= 64) {
-            mal_sha1_compress(ctx, data);
-            ctx->bit_len += 512;
-            data += 64;
-            len -= 64;
-            continue;
-        }
-        usize take = 64 - ctx->block_len < len ? 64 - ctx->block_len : len;
-        memcpy(ctx->block + ctx->block_len, data, take);
-        ctx->block_len += take;
-        data += take;
-        len -= take;
-        if (ctx->block_len == 64) {
-            mal_sha1_compress(ctx, ctx->block);
-            ctx->bit_len += 512;
-            ctx->block_len = 0;
-        }
-    }
-}
-
-static void mal_sha1_final(MalSha1 *ctx, u8 out[20]) {
-    usize i = ctx->block_len;
-    ctx->bit_len += (u64) ctx->block_len * 8;
-    ctx->block[i++] = 0x80;
-    if (i > 56) {
-        while (i < 64) ctx->block[i++] = 0;
-        mal_sha1_compress(ctx, ctx->block);
-        i = 0;
-    }
-    while (i < 56) ctx->block[i++] = 0;
-    for (int k = 0; k < 8; k++) ctx->block[63 - k] = (u8) (ctx->bit_len >> (k * 8));
-    mal_sha1_compress(ctx, ctx->block);
-    for (int j = 0; j < 5; j++) {
-        out[j * 4] = (u8) (ctx->state[j] >> 24);
-        out[j * 4 + 1] = (u8) (ctx->state[j] >> 16);
-        out[j * 4 + 2] = (u8) (ctx->state[j] >> 8);
-        out[j * 4 + 3] = (u8) ctx->state[j];
-    }
-}
-
-/* MD5 (RFC 1321), retained only for PostgreSQL's legacy password exchange. */
+/* MD5 (RFC 1321). No CPU has MD5 instructions and its rounds form one dependency chain, so
+ * the unrolled scalar loop is as fast as OpenSSL's assembly. The round functions are written
+ * so the operand produced by the previous step enters last: F as d ^ (b & (c ^ d)) and G
+ * with an addition, since its two masked terms never overlap. */
 typedef struct {
     u32 state[4];
     u64 bit_len;
     u8 block[64];
     usize block_len;
 } MalMd5;
-
-static const u32 MAL_MD5_K[64] = {
-    0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a,
-    0xa8304613, 0xfd469501, 0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be,
-    0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821, 0xf61e2562, 0xc040b340,
-    0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
-    0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8,
-    0x676f02d9, 0x8d2a4c8a, 0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c,
-    0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70, 0x289b7ec6, 0xeaa127fa,
-    0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
-    0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92,
-    0xffeff47d, 0x85845dd1, 0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1,
-    0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
-};
-
-static const u8 MAL_MD5_SHIFT[64] = {
-    7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
-    5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
-    4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
-    6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
-};
 
 static void mal_md5_init(MalMd5 *ctx) {
     ctx->state[0] = 0x67452301;
@@ -231,53 +78,119 @@ static void mal_md5_init(MalMd5 *ctx) {
     ctx->block_len = 0;
 }
 
-static void mal_md5_compress(MalMd5 *ctx, const u8 *block) {
-    u32 words[16];
-    for (usize i = 0; i < countof(words); i++) {
-        words[i] = (u32) block[i * 4] | ((u32) block[i * 4 + 1] << 8)
-            | ((u32) block[i * 4 + 2] << 16) | ((u32) block[i * 4 + 3] << 24);
-    }
-    u32 a = ctx->state[0];
-    u32 b = ctx->state[1];
-    u32 c = ctx->state[2];
-    u32 d = ctx->state[3];
-    for (u32 i = 0; i < 64; i++) {
-        u32 f;
-        u32 word;
-        if (i < 16) {
-            f = (b & c) | (~b & d);
-            word = i;
-        } else if (i < 32) {
-            f = (d & b) | (~d & c);
-            word = (5 * i + 1) % 16;
-        } else if (i < 48) {
-            f = b ^ c ^ d;
-            word = (3 * i + 5) % 16;
-        } else {
-            f = c ^ (b | ~d);
-            word = (7 * i) % 16;
+#define MAL_MD5_F(b, c, d) ((d) ^ ((b) & ((c) ^ (d))))
+#define MAL_MD5_G(b, c, d) (((b) & (d)) + ((c) & ~(d)))
+#define MAL_MD5_H(b, c, d) ((b) ^ (c) ^ (d))
+#define MAL_MD5_I(b, c, d) ((c) ^ ((b) | ~(d)))
+#define MAL_MD5_STEP(f, a, b, c, d, word, constant, shift) \
+    (a) += f((b), (c), (d)) + (word) + (constant); \
+    (a) = MAL_ROTL((a), (shift)) + (b);
+
+static void mal_md5_blocks(u32 state[4], const u8 *data, usize blocks) {
+    u32 a = state[0], b = state[1], c = state[2], d = state[3];
+    for (; blocks > 0; blocks--, data += 64) {
+        u32 x[16];
+        for (usize i = 0; i < countof(x); i++) {
+            x[i] = (u32) data[i * 4] | ((u32) data[i * 4 + 1] << 8) | ((u32) data[i * 4 + 2] << 16)
+                | ((u32) data[i * 4 + 3] << 24);
         }
-        u32 next = d;
-        d = c;
-        c = b;
-        b += MAL_ROTL(a + f + MAL_MD5_K[i] + words[word], MAL_MD5_SHIFT[i]);
-        a = next;
+        const u32 a0 = a, b0 = b, c0 = c, d0 = d;
+        MAL_MD5_STEP(MAL_MD5_F, a, b, c, d, x[0], 0xd76aa478, 7)
+        MAL_MD5_STEP(MAL_MD5_F, d, a, b, c, x[1], 0xe8c7b756, 12)
+        MAL_MD5_STEP(MAL_MD5_F, c, d, a, b, x[2], 0x242070db, 17)
+        MAL_MD5_STEP(MAL_MD5_F, b, c, d, a, x[3], 0xc1bdceee, 22)
+        MAL_MD5_STEP(MAL_MD5_F, a, b, c, d, x[4], 0xf57c0faf, 7)
+        MAL_MD5_STEP(MAL_MD5_F, d, a, b, c, x[5], 0x4787c62a, 12)
+        MAL_MD5_STEP(MAL_MD5_F, c, d, a, b, x[6], 0xa8304613, 17)
+        MAL_MD5_STEP(MAL_MD5_F, b, c, d, a, x[7], 0xfd469501, 22)
+        MAL_MD5_STEP(MAL_MD5_F, a, b, c, d, x[8], 0x698098d8, 7)
+        MAL_MD5_STEP(MAL_MD5_F, d, a, b, c, x[9], 0x8b44f7af, 12)
+        MAL_MD5_STEP(MAL_MD5_F, c, d, a, b, x[10], 0xffff5bb1, 17)
+        MAL_MD5_STEP(MAL_MD5_F, b, c, d, a, x[11], 0x895cd7be, 22)
+        MAL_MD5_STEP(MAL_MD5_F, a, b, c, d, x[12], 0x6b901122, 7)
+        MAL_MD5_STEP(MAL_MD5_F, d, a, b, c, x[13], 0xfd987193, 12)
+        MAL_MD5_STEP(MAL_MD5_F, c, d, a, b, x[14], 0xa679438e, 17)
+        MAL_MD5_STEP(MAL_MD5_F, b, c, d, a, x[15], 0x49b40821, 22)
+        MAL_MD5_STEP(MAL_MD5_G, a, b, c, d, x[1], 0xf61e2562, 5)
+        MAL_MD5_STEP(MAL_MD5_G, d, a, b, c, x[6], 0xc040b340, 9)
+        MAL_MD5_STEP(MAL_MD5_G, c, d, a, b, x[11], 0x265e5a51, 14)
+        MAL_MD5_STEP(MAL_MD5_G, b, c, d, a, x[0], 0xe9b6c7aa, 20)
+        MAL_MD5_STEP(MAL_MD5_G, a, b, c, d, x[5], 0xd62f105d, 5)
+        MAL_MD5_STEP(MAL_MD5_G, d, a, b, c, x[10], 0x02441453, 9)
+        MAL_MD5_STEP(MAL_MD5_G, c, d, a, b, x[15], 0xd8a1e681, 14)
+        MAL_MD5_STEP(MAL_MD5_G, b, c, d, a, x[4], 0xe7d3fbc8, 20)
+        MAL_MD5_STEP(MAL_MD5_G, a, b, c, d, x[9], 0x21e1cde6, 5)
+        MAL_MD5_STEP(MAL_MD5_G, d, a, b, c, x[14], 0xc33707d6, 9)
+        MAL_MD5_STEP(MAL_MD5_G, c, d, a, b, x[3], 0xf4d50d87, 14)
+        MAL_MD5_STEP(MAL_MD5_G, b, c, d, a, x[8], 0x455a14ed, 20)
+        MAL_MD5_STEP(MAL_MD5_G, a, b, c, d, x[13], 0xa9e3e905, 5)
+        MAL_MD5_STEP(MAL_MD5_G, d, a, b, c, x[2], 0xfcefa3f8, 9)
+        MAL_MD5_STEP(MAL_MD5_G, c, d, a, b, x[7], 0x676f02d9, 14)
+        MAL_MD5_STEP(MAL_MD5_G, b, c, d, a, x[12], 0x8d2a4c8a, 20)
+        MAL_MD5_STEP(MAL_MD5_H, a, b, c, d, x[5], 0xfffa3942, 4)
+        MAL_MD5_STEP(MAL_MD5_H, d, a, b, c, x[8], 0x8771f681, 11)
+        MAL_MD5_STEP(MAL_MD5_H, c, d, a, b, x[11], 0x6d9d6122, 16)
+        MAL_MD5_STEP(MAL_MD5_H, b, c, d, a, x[14], 0xfde5380c, 23)
+        MAL_MD5_STEP(MAL_MD5_H, a, b, c, d, x[1], 0xa4beea44, 4)
+        MAL_MD5_STEP(MAL_MD5_H, d, a, b, c, x[4], 0x4bdecfa9, 11)
+        MAL_MD5_STEP(MAL_MD5_H, c, d, a, b, x[7], 0xf6bb4b60, 16)
+        MAL_MD5_STEP(MAL_MD5_H, b, c, d, a, x[10], 0xbebfbc70, 23)
+        MAL_MD5_STEP(MAL_MD5_H, a, b, c, d, x[13], 0x289b7ec6, 4)
+        MAL_MD5_STEP(MAL_MD5_H, d, a, b, c, x[0], 0xeaa127fa, 11)
+        MAL_MD5_STEP(MAL_MD5_H, c, d, a, b, x[3], 0xd4ef3085, 16)
+        MAL_MD5_STEP(MAL_MD5_H, b, c, d, a, x[6], 0x04881d05, 23)
+        MAL_MD5_STEP(MAL_MD5_H, a, b, c, d, x[9], 0xd9d4d039, 4)
+        MAL_MD5_STEP(MAL_MD5_H, d, a, b, c, x[12], 0xe6db99e5, 11)
+        MAL_MD5_STEP(MAL_MD5_H, c, d, a, b, x[15], 0x1fa27cf8, 16)
+        MAL_MD5_STEP(MAL_MD5_H, b, c, d, a, x[2], 0xc4ac5665, 23)
+        MAL_MD5_STEP(MAL_MD5_I, a, b, c, d, x[0], 0xf4292244, 6)
+        MAL_MD5_STEP(MAL_MD5_I, d, a, b, c, x[7], 0x432aff97, 10)
+        MAL_MD5_STEP(MAL_MD5_I, c, d, a, b, x[14], 0xab9423a7, 15)
+        MAL_MD5_STEP(MAL_MD5_I, b, c, d, a, x[5], 0xfc93a039, 21)
+        MAL_MD5_STEP(MAL_MD5_I, a, b, c, d, x[12], 0x655b59c3, 6)
+        MAL_MD5_STEP(MAL_MD5_I, d, a, b, c, x[3], 0x8f0ccc92, 10)
+        MAL_MD5_STEP(MAL_MD5_I, c, d, a, b, x[10], 0xffeff47d, 15)
+        MAL_MD5_STEP(MAL_MD5_I, b, c, d, a, x[1], 0x85845dd1, 21)
+        MAL_MD5_STEP(MAL_MD5_I, a, b, c, d, x[8], 0x6fa87e4f, 6)
+        MAL_MD5_STEP(MAL_MD5_I, d, a, b, c, x[15], 0xfe2ce6e0, 10)
+        MAL_MD5_STEP(MAL_MD5_I, c, d, a, b, x[6], 0xa3014314, 15)
+        MAL_MD5_STEP(MAL_MD5_I, b, c, d, a, x[13], 0x4e0811a1, 21)
+        MAL_MD5_STEP(MAL_MD5_I, a, b, c, d, x[4], 0xf7537e82, 6)
+        MAL_MD5_STEP(MAL_MD5_I, d, a, b, c, x[11], 0xbd3af235, 10)
+        MAL_MD5_STEP(MAL_MD5_I, c, d, a, b, x[2], 0x2ad7d2bb, 15)
+        MAL_MD5_STEP(MAL_MD5_I, b, c, d, a, x[9], 0xeb86d391, 21)
+        a += a0;
+        b += b0;
+        c += c0;
+        d += d0;
     }
-    ctx->state[0] += a;
-    ctx->state[1] += b;
-    ctx->state[2] += c;
-    ctx->state[3] += d;
+    state[0] = a;
+    state[1] = b;
+    state[2] = c;
+    state[3] = d;
 }
 
 static void mal_md5_update(MalMd5 *ctx, const u8 *data, usize length) {
-    for (usize i = 0; i < length; i++) {
-        ctx->block[ctx->block_len++] = data[i];
-        if (ctx->block_len == 64) {
-            mal_md5_compress(ctx, ctx->block);
-            ctx->bit_len += 512;
-            ctx->block_len = 0;
-        }
+    if (ctx->block_len > 0) {
+        usize take = 64 - ctx->block_len < length ? 64 - ctx->block_len : length;
+        memcpy(ctx->block + ctx->block_len, data, take);
+        ctx->block_len += take;
+        data += take;
+        length -= take;
+        if (ctx->block_len < 64) return;
+        mal_md5_blocks(ctx->state, ctx->block, 1);
+        ctx->bit_len += 512;
+        ctx->block_len = 0;
     }
+    usize blocks = length / 64;
+    if (blocks > 0) {
+        mal_md5_blocks(ctx->state, data, blocks);
+        ctx->bit_len += (u64) blocks * 512;
+        data += blocks * 64;
+        length -= blocks * 64;
+    }
+    if (length > 0) memcpy(ctx->block, data, length);
+    ctx->block_len = length;
 }
 
 static void mal_md5_final(MalMd5 *ctx, u8 out[16]) {
@@ -286,12 +199,12 @@ static void mal_md5_final(MalMd5 *ctx, u8 out[16]) {
     ctx->block[i++] = 0x80;
     if (i > 56) {
         while (i < 64) ctx->block[i++] = 0;
-        mal_md5_compress(ctx, ctx->block);
+        mal_md5_blocks(ctx->state, ctx->block, 1);
         i = 0;
     }
     while (i < 56) ctx->block[i++] = 0;
     for (int k = 0; k < 8; k++) ctx->block[56 + k] = (u8) (ctx->bit_len >> (k * 8));
-    mal_md5_compress(ctx, ctx->block);
+    mal_md5_blocks(ctx->state, ctx->block, 1);
     for (int j = 0; j < 4; j++) {
         out[j * 4] = (u8) ctx->state[j];
         out[j * 4 + 1] = (u8) (ctx->state[j] >> 8);
@@ -566,145 +479,6 @@ static bool crypto_byte_source_span(
     return mal_node_crypto_byte_span(vm, value, out, owned);
 }
 
-#if defined(__APPLE__)
-#include <CommonCrypto/CommonDigest.h>
-
-typedef CC_SHA512_CTX MalSha512;
-
-static void mal_sha512_init(MalSha512 *ctx, bool sha384) {
-    if (sha384) CC_SHA384_Init(ctx);
-    else CC_SHA512_Init(ctx);
-}
-
-static void mal_sha512_update(MalSha512 *ctx, const u8 *data, usize length) {
-    // CommonCrypto's input length is 32 bits; Node byte sources are size_t-sized.
-    while (length > 0) {
-        CC_LONG chunk = length > UINT32_MAX ? UINT32_MAX : (CC_LONG) length;
-        CC_SHA512_Update(ctx, data, chunk);
-        data += chunk;
-        length -= chunk;
-    }
-}
-
-static void mal_sha512_final(MalSha512 *ctx, u8 *out, usize length) {
-    if (length == CC_SHA384_DIGEST_LENGTH) CC_SHA384_Final(out, ctx);
-    else CC_SHA512_Final(out, ctx);
-}
-#else
-typedef struct {
-    u64 state[8];
-    u64 bit_low;
-    u64 bit_high;
-    u8 block[128];
-    usize block_len;
-} MalSha512;
-
-static const u64 MAL_SHA512_K[80] = {
-    UINT64_C(0x428a2f98d728ae22), UINT64_C(0x7137449123ef65cd), UINT64_C(0xb5c0fbcfec4d3b2f), UINT64_C(0xe9b5dba58189dbbc),
-    UINT64_C(0x3956c25bf348b538), UINT64_C(0x59f111f1b605d019), UINT64_C(0x923f82a4af194f9b), UINT64_C(0xab1c5ed5da6d8118),
-    UINT64_C(0xd807aa98a3030242), UINT64_C(0x12835b0145706fbe), UINT64_C(0x243185be4ee4b28c), UINT64_C(0x550c7dc3d5ffb4e2),
-    UINT64_C(0x72be5d74f27b896f), UINT64_C(0x80deb1fe3b1696b1), UINT64_C(0x9bdc06a725c71235), UINT64_C(0xc19bf174cf692694),
-    UINT64_C(0xe49b69c19ef14ad2), UINT64_C(0xefbe4786384f25e3), UINT64_C(0x0fc19dc68b8cd5b5), UINT64_C(0x240ca1cc77ac9c65),
-    UINT64_C(0x2de92c6f592b0275), UINT64_C(0x4a7484aa6ea6e483), UINT64_C(0x5cb0a9dcbd41fbd4), UINT64_C(0x76f988da831153b5),
-    UINT64_C(0x983e5152ee66dfab), UINT64_C(0xa831c66d2db43210), UINT64_C(0xb00327c898fb213f), UINT64_C(0xbf597fc7beef0ee4),
-    UINT64_C(0xc6e00bf33da88fc2), UINT64_C(0xd5a79147930aa725), UINT64_C(0x06ca6351e003826f), UINT64_C(0x142929670a0e6e70),
-    UINT64_C(0x27b70a8546d22ffc), UINT64_C(0x2e1b21385c26c926), UINT64_C(0x4d2c6dfc5ac42aed), UINT64_C(0x53380d139d95b3df),
-    UINT64_C(0x650a73548baf63de), UINT64_C(0x766a0abb3c77b2a8), UINT64_C(0x81c2c92e47edaee6), UINT64_C(0x92722c851482353b),
-    UINT64_C(0xa2bfe8a14cf10364), UINT64_C(0xa81a664bbc423001), UINT64_C(0xc24b8b70d0f89791), UINT64_C(0xc76c51a30654be30),
-    UINT64_C(0xd192e819d6ef5218), UINT64_C(0xd69906245565a910), UINT64_C(0xf40e35855771202a), UINT64_C(0x106aa07032bbd1b8),
-    UINT64_C(0x19a4c116b8d2d0c8), UINT64_C(0x1e376c085141ab53), UINT64_C(0x2748774cdf8eeb99), UINT64_C(0x34b0bcb5e19b48a8),
-    UINT64_C(0x391c0cb3c5c95a63), UINT64_C(0x4ed8aa4ae3418acb), UINT64_C(0x5b9cca4f7763e373), UINT64_C(0x682e6ff3d6b2b8a3),
-    UINT64_C(0x748f82ee5defb2fc), UINT64_C(0x78a5636f43172f60), UINT64_C(0x84c87814a1f0ab72), UINT64_C(0x8cc702081a6439ec),
-    UINT64_C(0x90befffa23631e28), UINT64_C(0xa4506cebde82bde9), UINT64_C(0xbef9a3f7b2c67915), UINT64_C(0xc67178f2e372532b),
-    UINT64_C(0xca273eceea26619c), UINT64_C(0xd186b8c721c0c207), UINT64_C(0xeada7dd6cde0eb1e), UINT64_C(0xf57d4f7fee6ed178),
-    UINT64_C(0x06f067aa72176fba), UINT64_C(0x0a637dc5a2c898a6), UINT64_C(0x113f9804bef90dae), UINT64_C(0x1b710b35131c471b),
-    UINT64_C(0x28db77f523047d84), UINT64_C(0x32caab7b40c72493), UINT64_C(0x3c9ebe0a15c9bebc), UINT64_C(0x431d67c49c100d4c),
-    UINT64_C(0x4cc5d4becb3e42b6), UINT64_C(0x597f299cfc657e2a), UINT64_C(0x5fcb6fab3ad6faec), UINT64_C(0x6c44198c4a475817),
-};
-
-static u64 mal_sha512_rotr(u64 value, unsigned count) {
-    return (value >> count) | (value << (64 - count));
-}
-
-static void mal_sha512_init(MalSha512 *ctx, bool sha384) {
-    static const u64 initial[2][8] = {
-        {UINT64_C(0x6a09e667f3bcc908), UINT64_C(0xbb67ae8584caa73b),
-         UINT64_C(0x3c6ef372fe94f82b), UINT64_C(0xa54ff53a5f1d36f1),
-         UINT64_C(0x510e527fade682d1), UINT64_C(0x9b05688c2b3e6c1f),
-         UINT64_C(0x1f83d9abfb41bd6b), UINT64_C(0x5be0cd19137e2179)},
-        {UINT64_C(0xcbbb9d5dc1059ed8), UINT64_C(0x629a292a367cd507),
-         UINT64_C(0x9159015a3070dd17), UINT64_C(0x152fecd8f70e5939),
-         UINT64_C(0x67332667ffc00b31), UINT64_C(0x8eb44a8768581511),
-         UINT64_C(0xdb0c2e0d64f98fa7), UINT64_C(0x47b5481dbefa4fa4)},
-    };
-    memset(ctx, 0, sizeof(*ctx));
-    memcpy(ctx->state, initial[sha384 ? 1 : 0], sizeof(ctx->state));
-}
-
-static void mal_sha512_compress(MalSha512 *ctx, const u8 *data) {
-    u64 w[80];
-    for (usize i = 0; i < 16; i++) {
-        w[i] = 0;
-        for (usize j = 0; j < 8; j++) w[i] = (w[i] << 8) | data[i * 8 + j];
-    }
-    for (usize i = 16; i < 80; i++) {
-        u64 a = w[i - 15], b = w[i - 2];
-        w[i] = w[i - 16] + (mal_sha512_rotr(a, 1) ^ mal_sha512_rotr(a, 8) ^ (a >> 7))
-            + w[i - 7] + (mal_sha512_rotr(b, 19) ^ mal_sha512_rotr(b, 61) ^ (b >> 6));
-    }
-    u64 a = ctx->state[0], b = ctx->state[1], c = ctx->state[2], d = ctx->state[3];
-    u64 e = ctx->state[4], f = ctx->state[5], g = ctx->state[6], h = ctx->state[7];
-    for (usize i = 0; i < 80; i++) {
-        u64 t1 = h + (mal_sha512_rotr(e, 14) ^ mal_sha512_rotr(e, 18) ^ mal_sha512_rotr(e, 41))
-            + ((e & f) ^ (~e & g)) + MAL_SHA512_K[i] + w[i];
-        u64 t2 = (mal_sha512_rotr(a, 28) ^ mal_sha512_rotr(a, 34) ^ mal_sha512_rotr(a, 39))
-            + ((a & b) ^ (a & c) ^ (b & c));
-        h = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
-    }
-    ctx->state[0] += a; ctx->state[1] += b; ctx->state[2] += c; ctx->state[3] += d;
-    ctx->state[4] += e; ctx->state[5] += f; ctx->state[6] += g; ctx->state[7] += h;
-}
-
-static void mal_sha512_update(MalSha512 *ctx, const u8 *data, usize length) {
-    u64 before = ctx->bit_low;
-    ctx->bit_low += (u64) length << 3;
-    ctx->bit_high += ((u64) length >> 61) + (ctx->bit_low < before);
-    if (ctx->block_len > 0) {
-        usize take = length < 128 - ctx->block_len ? length : 128 - ctx->block_len;
-        if (take > 0) memcpy(ctx->block + ctx->block_len, data, take);
-        ctx->block_len += take;
-        data += take; length -= take;
-        if (ctx->block_len < 128) return;
-        mal_sha512_compress(ctx, ctx->block);
-        ctx->block_len = 0;
-    }
-    while (length >= 128) {
-        mal_sha512_compress(ctx, data);
-        data += 128; length -= 128;
-    }
-    if (length > 0) memcpy(ctx->block, data, length);
-    ctx->block_len = length;
-}
-
-static void mal_sha512_final(MalSha512 *ctx, u8 *out, usize length) {
-    usize filled = ctx->block_len;
-    ctx->block[filled++] = 0x80;
-    if (filled > 112) {
-        memset(ctx->block + filled, 0, 128 - filled);
-        mal_sha512_compress(ctx, ctx->block);
-        filled = 0;
-    }
-    memset(ctx->block + filled, 0, 112 - filled);
-    for (usize i = 0; i < 8; i++) {
-        ctx->block[112 + i] = (u8) (ctx->bit_high >> (56 - 8 * i));
-        ctx->block[120 + i] = (u8) (ctx->bit_low >> (56 - 8 * i));
-    }
-    mal_sha512_compress(ctx, ctx->block);
-    for (usize i = 0; i < length; i++) out[i] = (u8) (ctx->state[i / 8] >> (56 - 8 * (i % 8)));
-}
-
-#endif
-
 typedef enum {
     MAL_NODE_CRYPTO_SHA1,
     MAL_NODE_CRYPTO_SHA256,
@@ -716,7 +490,6 @@ typedef enum {
     MAL_NODE_CRYPTO_SHA256_192,
     /* The MD5 and SHA-1 digests concatenated, as TLS 1.0 signs. */
     MAL_NODE_CRYPTO_MD5_SHA1,
-    /* Rust hashers (mal_crypto_digest.h). */
     MAL_NODE_CRYPTO_SHA512_224,
     MAL_NODE_CRYPTO_SHA512_256,
     MAL_NODE_CRYPTO_SHA3_224,
@@ -737,14 +510,7 @@ typedef enum {
 } MalNodeCryptoStateKind;
 
 typedef union {
-    MalSha1 sha1;
-    MalSha256 sha256;
-    MalSha512 sha512;
     MalMd5 md5;
-    struct {
-        MalMd5 md5;
-        MalSha1 sha1;
-    } md5_sha1;
     _Alignas(16) u8 rust[MAL_DIGEST_STATE_BYTES];
 } MalNodeCryptoDigest;
 
@@ -772,9 +538,15 @@ typedef struct {
     MalNodeCryptoDigest outer;
 } CryptoHmac;
 
-/* The Rust hasher behind a digest kind, or 0 for the C ones. */
+/* The Rust hasher behind every digest kind but MD5. SHA-256/192 is SHA-256 truncated. */
 static u32 crypto_rust_digest(MalNodeCryptoStateKind kind) {
     switch (kind) {
+    case MAL_NODE_CRYPTO_SHA1: return MAL_DIGEST_SHA1;
+    case MAL_NODE_CRYPTO_SHA224: return MAL_DIGEST_SHA224;
+    case MAL_NODE_CRYPTO_SHA256: case MAL_NODE_CRYPTO_SHA256_192: return MAL_DIGEST_SHA256;
+    case MAL_NODE_CRYPTO_SHA384: return MAL_DIGEST_SHA384;
+    case MAL_NODE_CRYPTO_SHA512: return MAL_DIGEST_SHA512;
+    case MAL_NODE_CRYPTO_MD5_SHA1: return MAL_DIGEST_MD5_SHA1;
     case MAL_NODE_CRYPTO_SHA512_224: return MAL_DIGEST_SHA512_224;
     case MAL_NODE_CRYPTO_SHA512_256: return MAL_DIGEST_SHA512_256;
     case MAL_NODE_CRYPTO_SHA3_224: return MAL_DIGEST_SHA3_224;
@@ -800,25 +572,8 @@ static bool crypto_digest_is_xof(MalNodeCryptoStateKind kind) {
 }
 
 static void crypto_digest_init(MalNodeCryptoStateKind kind, MalNodeCryptoDigest *digest) {
-    if (crypto_rust_digest(kind) != 0) {
-        mal_digest_init(crypto_rust_digest(kind), digest->rust);
-    } else if (kind == MAL_NODE_CRYPTO_MD5_SHA1) {
-        mal_md5_init(&digest->md5_sha1.md5);
-        mal_sha1_init(&digest->md5_sha1.sha1);
-    } else if (kind == MAL_NODE_CRYPTO_SHA1) {
-        mal_sha1_init(&digest->sha1);
-    } else if (kind == MAL_NODE_CRYPTO_SHA256 || kind == MAL_NODE_CRYPTO_SHA224 || kind == MAL_NODE_CRYPTO_SHA256_192) {
-        mal_sha256_init(&digest->sha256);
-        if (kind == MAL_NODE_CRYPTO_SHA224) {
-            static const u32 iv[8] = {0xc1059ed8, 0x367cd507, 0x3070dd17, 0xf70e5939,
-                0xffc00b31, 0x68581511, 0x64f98fa7, 0xbefa4fa4};
-            memcpy(digest->sha256.state, iv, sizeof(iv));
-        }
-    } else if (kind == MAL_NODE_CRYPTO_MD5) {
-        mal_md5_init(&digest->md5);
-    } else {
-        mal_sha512_init(&digest->sha512, kind == MAL_NODE_CRYPTO_SHA384);
-    }
+    if (kind == MAL_NODE_CRYPTO_MD5) mal_md5_init(&digest->md5);
+    else mal_digest_init(crypto_rust_digest(kind), digest->rust);
 }
 
 /* An XOF's size is its default output length. */
@@ -856,38 +611,14 @@ static usize crypto_digest_block_size(MalNodeCryptoStateKind kind) {
 
 static void crypto_digest_absorb(
     MalNodeCryptoStateKind kind, MalNodeCryptoDigest *digest, const u8 *data, usize length) {
-    if (crypto_rust_digest(kind) != 0) mal_digest_update(digest->rust, data, length);
-    else if (kind == MAL_NODE_CRYPTO_MD5_SHA1) {
-        mal_md5_update(&digest->md5_sha1.md5, data, length);
-        mal_sha1_update(&digest->md5_sha1.sha1, data, length);
-    } else if (kind == MAL_NODE_CRYPTO_SHA1) mal_sha1_update(&digest->sha1, data, length);
-    else if (kind == MAL_NODE_CRYPTO_SHA256 || kind == MAL_NODE_CRYPTO_SHA224 || kind == MAL_NODE_CRYPTO_SHA256_192) {
-        mal_sha256_update(&digest->sha256, data, length);
-    } else if (kind == MAL_NODE_CRYPTO_MD5) mal_md5_update(&digest->md5, data, length);
-    else mal_sha512_update(&digest->sha512, data, length);
+    if (kind == MAL_NODE_CRYPTO_MD5) mal_md5_update(&digest->md5, data, length);
+    else mal_digest_update(digest->rust, data, length);
 }
 
 /* Writes crypto_digest_size(kind) bytes; an XOF's default length. */
 static void crypto_digest_emit(MalNodeCryptoStateKind kind, MalNodeCryptoDigest *digest, u8 *out) {
-    if (crypto_rust_digest(kind) != 0) {
-        mal_digest_finish(digest->rust, out, crypto_digest_size(kind));
-    } else if (kind == MAL_NODE_CRYPTO_MD5_SHA1) {
-        mal_md5_final(&digest->md5_sha1.md5, out);
-        mal_sha1_final(&digest->md5_sha1.sha1, out + 16);
-    } else if (kind == MAL_NODE_CRYPTO_SHA1) {
-        mal_sha1_final(&digest->sha1, out);
-    } else if (kind == MAL_NODE_CRYPTO_SHA256) {
-        mal_sha256_final(&digest->sha256, out);
-    } else if (kind == MAL_NODE_CRYPTO_SHA224 || kind == MAL_NODE_CRYPTO_SHA256_192) {
-        u8 full[32];
-        mal_sha256_final(&digest->sha256, full);
-        memcpy(out, full, crypto_digest_size(kind));
-        mal_secure_scrub((byte *) full, sizeof(full));
-    } else if (kind == MAL_NODE_CRYPTO_MD5) {
-        mal_md5_final(&digest->md5, out);
-    } else {
-        mal_sha512_final(&digest->sha512, out, crypto_digest_size(kind));
-    }
+    if (kind == MAL_NODE_CRYPTO_MD5) mal_md5_final(&digest->md5, out);
+    else mal_digest_finish(digest->rust, out, crypto_digest_size(kind));
 }
 
 static void crypto_digest_start(MalNodeCryptoState *state, MalNodeCryptoStateKind kind) {

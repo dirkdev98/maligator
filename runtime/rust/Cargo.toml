@@ -127,7 +127,8 @@ crypto-bigint = { version = "0.7.11", default-features = false, features = [
 	"zeroize",
 ], optional = true }
 crypto-primes = { version = "0.7.2", default-features = false, optional = true }
-# SHA-1 for RSA-OAEP and RSA signatures; already in the tree through pkcs8.
+# SHA-1 for node:crypto's digests, RSA-OAEP and RSA signatures; already in the tree
+# through pkcs8.
 sha1 = { version = "0.11.0", default-features = false, features = [
 	"oid",
 ], optional = true }
@@ -156,6 +157,9 @@ x25519-dalek = { version = "3.0.0", default-features = false, features = [
 	"zeroize",
 ], optional = true }
 sha2 = { version = "0.11.0", default-features = false, optional = true }
+# Runtime detection of the ARMv8 SHA-256 instructions for src/crypto_digest.rs's own kernel;
+# already in the tree through sha2.
+cpufeatures = { version = "0.3.1", optional = true }
 
 pkcs8 = { version = "0.11.0", default-features = false, features = [
 	"3des",
@@ -164,8 +168,8 @@ pkcs8 = { version = "0.11.0", default-features = false, features = [
 ], optional = true }
 # MD5 for EVP_BytesToKey, which keys OpenSSL's legacy encrypted PEM (`DEK-Info`).
 md5 = { package = "md-5", version = "0.11.0", default-features = false, optional = true }
-# The node:crypto digests the C runtime lacks: SHA-3 and Keccak, the SHAKE XOFs (split out of
-# sha3 into RustCrypto's XOF crates), RIPEMD-160, BLAKE2 and SM3.
+# The other node:crypto digests: SHA-3 and Keccak, the SHAKE XOFs (split out of sha3 into
+# RustCrypto's XOF crates), RIPEMD-160, BLAKE2 and SM3.
 sha3 = { version = "0.12.0", default-features = false, optional = true }
 shake = { version = "0.1.0", default-features = false, optional = true }
 ripemd = { version = "0.2.0", default-features = false, optional = true }
@@ -221,6 +225,7 @@ node-crypto = [
 	"dep:x25519-dalek",
 	"dep:sha1",
 	"dep:sha2",
+	"dep:cpufeatures",
 	"dep:pkcs8",
 	"dep:cbc",
 	"dep:des",

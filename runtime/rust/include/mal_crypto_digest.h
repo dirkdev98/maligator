@@ -1,7 +1,6 @@
 /*
- * mal_crypto_digest.h - the node:crypto digests beyond the C runtime's MD5, SHA-1 and SHA-2
- * family: SHA-512/t, SHA-3, SHAKE, Keccak, RIPEMD-160, BLAKE2b-512, BLAKE2s-256 and SM3 (Rust
- * backend, Cargo feature `node-crypto`).
+ * mal_crypto_digest.h - every node:crypto digest except MD5, which the C runtime keeps
+ * (Rust backend, Cargo feature `node-crypto`).
  *
  * Contract:
  *   * A hasher lives in a caller-owned slot of MAL_DIGEST_STATE_BYTES bytes, aligned to 16.
@@ -37,6 +36,13 @@ enum {
     MAL_DIGEST_SM3 = 14,
     MAL_DIGEST_SHA512_224 = 15,
     MAL_DIGEST_SHA512_256 = 16,
+    MAL_DIGEST_SHA1 = 17,
+    MAL_DIGEST_SHA224 = 18,
+    MAL_DIGEST_SHA256 = 19,
+    MAL_DIGEST_SHA384 = 20,
+    MAL_DIGEST_SHA512 = 21,
+    /* The MD5 and SHA-1 digests concatenated (36 bytes), as TLS 1.0 signs. */
+    MAL_DIGEST_MD5_SHA1 = 22,
 };
 
 bool mal_digest_init(uint32_t algorithm, void *state);
