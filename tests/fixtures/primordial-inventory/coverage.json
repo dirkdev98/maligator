@@ -66609,7 +66609,7 @@
 			],
 			"key": "ZstdDecompress",
 			"kind": "data",
-			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress"],
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdDecompress"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -66624,7 +66624,7 @@
 			],
 			"key": "createZstdDecompress",
 			"kind": "data",
-			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress"],
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdDecompress"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -66639,7 +66639,7 @@
 			],
 			"key": "zstdDecompressSync",
 			"kind": "data",
-			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompressSync"],
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdDecompressSync"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -66654,7 +66654,7 @@
 			],
 			"key": "zstdDecompress",
 			"kind": "data",
-			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompress"],
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdDecompress"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -67499,7 +67499,7 @@
 			"ownerPaths": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdDecompress.prototype"],
 			"key": "constructor",
 			"kind": "data",
-			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress"],
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdDecompress"],
 			"task": "H-10",
 			"decisions": []
 		},
@@ -186060,7 +186060,7 @@
 			],
 			"key": "<call>",
 			"kind": "call",
-			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress"],
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdDecompress"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -186074,7 +186074,7 @@
 			],
 			"key": "<construct>",
 			"kind": "construct",
-			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress"],
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdDecompress"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -186477,7 +186477,7 @@
 			],
 			"key": "<call>",
 			"kind": "call",
-			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress"],
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdDecompress"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -186490,7 +186490,7 @@
 			],
 			"key": "<construct>",
 			"kind": "construct",
-			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress"],
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdDecompress"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -186919,7 +186919,7 @@
 			],
 			"key": "<call>",
 			"kind": "call",
-			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompress"],
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdDecompress"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -186932,7 +186932,7 @@
 			],
 			"key": "<construct>",
 			"kind": "construct",
-			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompress"],
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdDecompress"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -186945,7 +186945,7 @@
 			],
 			"key": "<call>",
 			"kind": "call",
-			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompressSync"],
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdDecompressSync"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -186958,7 +186958,7 @@
 			],
 			"key": "<construct>",
 			"kind": "construct",
-			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompressSync"],
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdDecompressSync"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -319349,7 +319349,7 @@
 			"ownerPaths": ["[[roots]]"],
 			"key": "mal_host_install_node_zlib:ZstdDecompress",
 			"kind": "binding",
-			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress"],
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdDecompress"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -319529,7 +319529,7 @@
 			"ownerPaths": ["[[roots]]"],
 			"key": "mal_host_install_node_zlib:createZstdDecompress",
 			"kind": "binding",
-			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress"],
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdDecompress"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -319709,7 +319709,7 @@
 			"ownerPaths": ["[[roots]]"],
 			"key": "mal_host_install_node_zlib:zstdDecompress",
 			"kind": "binding",
-			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompress"],
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdDecompress"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -319719,7 +319719,7 @@
 			"ownerPaths": ["[[roots]]"],
 			"key": "mal_host_install_node_zlib:zstdDecompressSync",
 			"kind": "binding",
-			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompressSync"],
+			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdDecompressSync"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -324905,8 +324905,13 @@
 			"id": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress",
 			"identities": [
 				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdCompress",
+				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.createZstdCompress"
+			]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdDecompress",
+			"identities": [
 				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.ZstdDecompress",
-				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.createZstdCompress",
 				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.createZstdDecompress"
 			]
 		},
@@ -324954,17 +324959,19 @@
 		},
 		{
 			"id": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompress",
-			"identities": [
-				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompress",
-				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdDecompress"
-			]
+			"identities": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompress"]
 		},
 		{
 			"id": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompressSync",
-			"identities": [
-				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompressSync",
-				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdDecompressSync"
-			]
+			"identities": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdCompressSync"]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdDecompress",
+			"identities": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdDecompress"]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdDecompressSync",
+			"identities": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdDecompressSync"]
 		},
 		{
 			"id": "%MAL_INTRINSIC_REGEXP_STRING_ITERATOR_PROTOTYPE%.next",
