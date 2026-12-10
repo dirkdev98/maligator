@@ -835,10 +835,15 @@ distinct when measuring text work.
 
 - [ ] Close the node:stream per-chunk gap in `pipe`, PassThrough and Transform. The
       `node-stream-pipeline`, `-passthrough` and `-transform` runtime-gap cases take
-      298 to 353 ns per chunk, 5x to 7x Node and about 3x Bun. Node's JIT inlines the
-      synchronous flow, write and `ondata` chain, while Maligator pays a generic call
-      and an emit at each stage. Profile one case for its leading stage cost before
-      changing the stream state machine.
+      about 150, 290 and 330 ns per chunk on a loaded laptop, 3x to 5x Node and about
+      2x Bun; a PassThrough chunk retires about 7,100 instructions. Three costs remain.
+      Inherited `write`, `_read`, `_transform` and `emit` loads through
+      `mal_vm_get_static` miss its per-name cache, which goes megamorphic across the
+      stream classes (about 14% of samples). `emit('data')` looks the event up in a
+      listener table too wide for the identity scan (about 8%). The state bookkeeping
+      in own properties of the stream and its two state objects takes about a third;
+      Node keeps those flags in a bit field behind prototype getters, and the other
+      runtime files that read the fields by name would have to follow such a move.
 
 - [ ] Cut the promises per chunk in `pipeThrough(new TransformStream())`, about 12 now,
       with promise creation near 15% of self time. Each backpressure toggle allocates
