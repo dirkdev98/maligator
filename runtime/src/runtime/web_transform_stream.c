@@ -250,16 +250,19 @@ static bool ts_encode_chunk(MalVm *vm, MalReadableStreamObject *controller, MalV
 static bool ts_decode_chunk(MalVm *vm, MalReadableStreamObject *controller, MalValue chunk, bool flush);
 typedef struct TsCodec {
     // The constructor supplies the codec so a plain TransformStream can link without zlib.
-    bool (*chunk)(MalVm *vm, MalReadableStreamObject *controller, MalValue chunk, bool flush);
+    // A codec that keeps input to process as the readable side pulls stores the promise of
+    // that work in `pending`; the transform settles with it.
+    bool (*chunk)(MalVm *vm, MalReadableStreamObject *controller, MalValue chunk, bool flush, MalValue *pending);
 } TsCodec;
 
-static bool ts_codec_chunk(MalVm *vm, MalReadableStreamObject *controller, MalValue chunk, bool flush) {
+static bool ts_codec_chunk(MalVm *vm, MalReadableStreamObject *controller, MalValue chunk, bool flush,
+    MalValue *pending) {
     TsCodec *codec = controller->as.transform_controller.codec;
     if (codec == nullptr) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "The compression stream is closed");
         return false;
     }
-    return codec->chunk(vm, controller, chunk, flush);
+    return codec->chunk(vm, controller, chunk, flush, pending);
 }
 
 static MalValue ts_transform_algorithm(MalVm *vm, MalReadableStreamObject *controller, MalValue chunk) {
@@ -272,7 +275,7 @@ static MalValue ts_transform_algorithm(MalVm *vm, MalReadableStreamObject *contr
     switch (controller->as.transform_controller.algorithm) {
         case TS_ALGORITHM_ENCODE: ok = ts_encode_chunk(vm, controller, roots[1]); break;
         case TS_ALGORITHM_DECODE: ok = ts_decode_chunk(vm, controller, roots[1], false); break;
-        case TS_ALGORITHM_CODEC: ok = ts_codec_chunk(vm, controller, roots[1], false); break;
+        case TS_ALGORITHM_CODEC: ok = ts_codec_chunk(vm, controller, roots[1], false, &result); break;
         default:
             if (mal_value_is_callable(controller->as.transform_controller.transform_method)) {
                 MalValue args[2] = {roots[1], roots[0]};
@@ -409,7 +412,7 @@ static MalValue ts_finish(MalVm *vm, MalReadableStreamObject *controller, i32 mo
     if (mode == 0 && algorithm != TS_ALGORITHM_JS) {
         ok = algorithm == TS_ALGORITHM_ENCODE ? ts_encode_chunk(vm, controller, mal_value_new_undefined())
             : algorithm == TS_ALGORITHM_DECODE ? ts_decode_chunk(vm, controller, mal_value_new_undefined(), true)
-            : ts_codec_chunk(vm, controller, mal_value_new_undefined(), true);
+            : ts_codec_chunk(vm, controller, mal_value_new_undefined(), true, &result);
     } else {
         MalValue method = mode == 0 ? controller->as.transform_controller.flush_method
             : controller->as.transform_controller.cancel_method;
@@ -848,19 +851,163 @@ static bool ts_decode_chunk(MalVm *vm, MalReadableStreamObject *controller, MalV
 typedef struct TsZlibCodec {
     TsCodec base;
     MalZlibStream *stream;
+    /** Compressed bytes of the chunk being inflated, kept until the decoder consumes them. */
+    byte *input;
+    usize input_length;
+    usize input_offset;
     bool encode;
 } TsZlibCodec;
+
+static void ts_zlib_release_input(TsZlibCodec *codec) {
+    free(codec->input);
+    codec->input = nullptr;
+    codec->input_length = 0;
+    codec->input_offset = 0;
+}
 
 static void ts_zlib_free(void *codec) {
     TsZlibCodec *state = codec;
     mal_zlib_free(&state->stream);
+    ts_zlib_release_input(state);
     free(state);
 }
 
-static bool ts_zlib_chunk(MalVm *vm, MalReadableStreamObject *controller, MalValue chunk, bool flush) {
+static bool ts_enqueue_bytes(MalVm *vm, MalReadableStreamObject *stream, const byte *data, usize length) {
+    MalValue bytes = mal_value_new_undefined();
+    MalRootSpan root;
+    mal_gc_root(&root, &bytes, 1);
+    MalValue length_value = mal_value_from_i32((i32) length);
+    MalCompletion made = mal_vm_construct_value(vm, vm->intrinsics[MAL_INTRINSIC_TYPED_ARRAY_UINT8_CONSTRUCTOR],
+        &length_value, 1);
+    bool ok = made.kind != MAL_COMPLETION_THROW;
+    if (ok) {
+        bytes = made.value;
+        MalTypedArrayObject *array = mal_value_to_typed_array_object(bytes);
+        memcpy(array->buffer->data + array->byte_offset, data, length);
+        ok = ts_enqueue(vm, stream, bytes);
+    }
+    mal_gc_unroot(&root);
+    return ok;
+}
+
+static void ts_zlib_throw(MalVm *vm, i32 status) {
+    mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, (const byte *) (status == MAL_ZLIB_STATUS_TRUNCATED
+        ? "unexpected end of file" : "incorrect header check"));
+}
+
+typedef enum TsInflateResult : u8 {
+    TS_INFLATE_DONE,
+    TS_INFLATE_WAITING,
+    TS_INFLATE_FAILED,
+} TsInflateResult;
+
+enum { TS_INFLATE_PIECE = 64 * 1024 };
+
+static TsInflateResult ts_zlib_inflate(MalVm *vm, MalReadableStreamObject *controller, MalValue *pending);
+
+static MalValue ts_zlib_resume(MalVm *vm, MalValue self, const MalValue *args, i32 argc,
+    MalValue nt, MalValue callee) {
+    (void) self; (void) args; (void) argc; (void) nt;
+    MalReadableStreamObject *controller = mal_value_to_readable_stream_object(ts_slot(callee, 0));
+    MalValue pending = ts_slot(callee, 1);
+    TsInflateResult result = controller->as.transform_controller.codec == nullptr
+        ? TS_INFLATE_DONE : ts_zlib_inflate(vm, controller, &pending);
+    if (result == TS_INFLATE_FAILED) ts_reject(vm, ts_slot(callee, 1), ts_take_throw(vm));
+    else if (result == TS_INFLATE_DONE) ts_resolve(vm, ts_slot(callee, 1), mal_value_new_undefined());
+    return mal_value_new_undefined();
+}
+
+/*
+ * Inflates the kept input one piece per pull of the readable side. A small compressed
+ * chunk can expand a thousandfold, so inflating it whole before anyone reads would grow
+ * memory by its full output. While the readable side applies backpressure the work
+ * waits on the next pull, and `pending` holds the promise the transform settles with.
+ */
+static TsInflateResult ts_zlib_inflate(MalVm *vm, MalReadableStreamObject *controller, MalValue *pending) {
+    MalValue roots[3] = {mal_value_from_readable_stream_object(controller), *pending, MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, 3);
+    MalReadableStreamObject *stream = ts_stream_of(controller);
+    TsZlibCodec *codec = controller->as.transform_controller.codec;
+    byte *output = malloc(TS_INFLATE_PIECE);
+    TsInflateResult result = TS_INFLATE_FAILED;
+    if (output == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        goto done;
+    }
+    for (;;) {
+        usize used = 0, consumed = 0, produced = 0;
+        i32 status = MAL_ZLIB_STATUS_NEED_INPUT;
+        bool drained = false;
+        while (used < TS_INFLATE_PIECE) {
+            status = mal_zlib_pump(codec->stream, (const uint8_t *) codec->input + codec->input_offset,
+                codec->input_length - codec->input_offset, (uint8_t *) output + used, TS_INFLATE_PIECE - used, 0,
+                &consumed, &produced);
+            codec->input_offset += consumed;
+            used += produced;
+            drained = status < 0 || status == MAL_ZLIB_STATUS_STREAM_END
+                || (status == MAL_ZLIB_STATUS_NEED_INPUT && codec->input_offset == codec->input_length)
+                || (consumed == 0 && produced == 0 && status != MAL_ZLIB_STATUS_NEED_OUTPUT);
+            if (drained) break;
+        }
+        if (status == MAL_ZLIB_STATUS_STREAM_END && codec->input_offset < codec->input_length) {
+            status = MAL_ZLIB_STATUS_DATA_ERROR;
+        }
+        if (status < 0) {
+            ts_zlib_throw(vm, status);
+            goto done;
+        }
+        if (used > 0 && !ts_enqueue_bytes(vm, stream, output, used)) goto done;
+        if (drained) {
+            result = TS_INFLATE_DONE;
+            goto done;
+        }
+        if (stream->as.transform.backpressure) {
+            if (mal_value_is_undefined(roots[1])) roots[1] = ts_promise(vm);
+            roots[2] = ts_function(vm, "", 0, ts_zlib_resume, roots, 2);
+            mal_promise_perform_then(vm, stream->as.transform.backpressure_promise, roots[2], MAL_VALUE_UNDEFINED,
+                MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED);
+            *pending = roots[1];
+            free(output);
+            mal_gc_unroot(&root);
+            return TS_INFLATE_WAITING;
+        }
+    }
+done:
+    free(output);
+    ts_zlib_release_input(codec);
+    mal_gc_unroot(&root);
+    return result;
+}
+
+static bool ts_zlib_decompress_chunk(MalVm *vm, MalReadableStreamObject *controller, MalValue chunk,
+    MalValue *pending) {
+    TsZlibCodec *codec = controller->as.transform_controller.codec;
+    MalBufferSourceSpan span = {0};
+    if (mal_buffer_source_span(chunk, &span) != MAL_BUFFER_SOURCE_SPAN_OK) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+            (const byte *) "The \"chunk\" argument must be of type ArrayBuffer, Buffer, TypedArray, or DataView");
+        return false;
+    }
+    if (span.length == 0) return true;
+    // The chunk's buffer stays with the caller, who may change or detach it while the work waits.
+    codec->input = malloc(span.length);
+    if (codec->input == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        return false;
+    }
+    mal_buffer_source_span_read(&span, 0, codec->input, span.length);
+    codec->input_length = span.length;
+    codec->input_offset = 0;
+    return ts_zlib_inflate(vm, controller, pending) != TS_INFLATE_FAILED;
+}
+
+static bool ts_zlib_chunk(MalVm *vm, MalReadableStreamObject *controller, MalValue chunk, bool flush,
+    MalValue *pending) {
     MalReadableStreamObject *stream = ts_stream_of(controller);
     TsZlibCodec *codec = controller->as.transform_controller.codec;
     bool encode = codec->encode;
+    if (!encode && !flush) return ts_zlib_decompress_chunk(vm, controller, chunk, pending);
     MalBufferSourceSpan span = {0};
     if (!flush && mal_buffer_source_span(chunk, &span) != MAL_BUFFER_SOURCE_SPAN_OK) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
@@ -906,9 +1053,6 @@ static bool ts_zlib_chunk(MalVm *vm, MalReadableStreamObject *controller, MalVal
     if (ok && flush && !encode && status >= 0 && status != MAL_ZLIB_STATUS_STREAM_END) {
         status = mal_zlib_finish(codec->stream);
     }
-    if (ok && !flush && !encode && status == MAL_ZLIB_STATUS_STREAM_END && offset < length) {
-        status = MAL_ZLIB_STATUS_DATA_ERROR;
-    }
     if (!ok) {
         free(output);
         mal_vm_throw_allocation_error(vm);
@@ -916,32 +1060,14 @@ static bool ts_zlib_chunk(MalVm *vm, MalReadableStreamObject *controller, MalVal
     }
     if (status < 0) {
         free(output);
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, (const byte *) (status == MAL_ZLIB_STATUS_TRUNCATED
-            ? "unexpected end of file" : "incorrect header check"));
+        ts_zlib_throw(vm, status);
         return false;
     }
     if (flush) {
         ts_zlib_free(codec);
         controller->as.transform_controller.codec = nullptr;
     }
-    bool result = true;
-    if (used > 0) {
-        MalValue bytes = mal_value_new_undefined();
-        MalRootSpan root;
-        mal_gc_root(&root, &bytes, 1);
-        MalValue length_value = mal_value_from_i32((i32) used);
-        MalCompletion made = mal_vm_construct_value(vm, vm->intrinsics[MAL_INTRINSIC_TYPED_ARRAY_UINT8_CONSTRUCTOR],
-            &length_value, 1);
-        if (made.kind == MAL_COMPLETION_THROW) {
-            result = false;
-        } else {
-            bytes = made.value;
-            MalTypedArrayObject *array = mal_value_to_typed_array_object(bytes);
-            memcpy(array->buffer->data + array->byte_offset, output, used);
-            result = ts_enqueue(vm, stream, bytes);
-        }
-        mal_gc_unroot(&root);
-    }
+    bool result = used == 0 || ts_enqueue_bytes(vm, stream, output, used);
     free(output);
     return result;
 }

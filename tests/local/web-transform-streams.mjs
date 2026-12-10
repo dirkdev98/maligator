@@ -133,6 +133,43 @@ async function roundTrip(format) {
 await roundTrip("gzip");
 await roundTrip("deflate");
 await roundTrip("deflate-raw");
+
+function concat(chunks) {
+	const bytes = new Uint8Array(chunks.reduce((sum, chunk) => sum + chunk.length, 0));
+	let offset = 0;
+	for (const chunk of chunks) {
+		bytes.set(chunk, offset);
+		offset += chunk.length;
+	}
+	return bytes;
+}
+
+function source(chunks) {
+	return new ReadableStream({
+		start(controller) {
+			for (const chunk of chunks) controller.enqueue(chunk);
+			controller.close();
+		},
+	});
+}
+
+async function largeRoundTrip() {
+	const text = "0123456789abcdef".repeat(62_500);
+	const input = new TextEncoder().encode(text);
+	const compressed = concat(
+		await collect(source([input]).pipeThrough(new CompressionStream("gzip"))),
+	);
+	const half = compressed.length >> 1;
+	const restored = concat(
+		await collect(
+			source([compressed.subarray(0, half), compressed.subarray(half)]).pipeThrough(
+				new DecompressionStream("gzip"),
+			),
+		),
+	);
+	console.log("large", restored.length, new TextDecoder().decode(restored) === text);
+}
+await largeRoundTrip();
 try {
 	new CompressionStream("brotli-ish");
 } catch (error) {

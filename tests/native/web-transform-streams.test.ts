@@ -40,4 +40,16 @@ describe("WHATWG TransformStream, text and compression streams", () => {
 			expected,
 		);
 	});
+
+	it("inflates a compressed chunk only as fast as it is read", () => {
+		const binary = buildNativeBinary({
+			fixture: "tests/local/decompression-stream-bomb.mjs",
+			name: "decompression-stream-bomb",
+			mainFile: HOST_MAIN,
+			outDir,
+			compiled: true,
+		});
+		// Inflating the 128 MiB of zeros in one step grows by all of it before the read.
+		expect(Number(runToStdout(binary))).toBeLessThan(16);
+	}, 600_000);
 });
