@@ -201,23 +201,66 @@ static int mal_backend_create(void) {
 }
 
 #if MAL_REACTOR_KQUEUE
+#if defined(__APPLE__)
+/* Darwin spends about 12 µs in a kevent() or kevent64() poll whose zero timeout finds
+ * nothing ready, and the reactor polls that way on every turn with deferred work, such
+ * as each write of a streamed response. Only kevent64()'s KEVENT_FLAG_IMMEDIATE returns
+ * at once. A kqueue refuses the other call once it has used one, so every call on the
+ * reactor's kqueue goes through kevent64(). */
+typedef struct kevent64_s MalKevent;
+#define MAL_KEVENT_SET(kev, ident, filter, flags, fflags, udata) \
+    EV_SET64(kev, ident, filter, flags, fflags, 0, (u64) (uintptr_t) (udata), 0, 0)
+#define MAL_KEVENT_UDATA(kev) ((void *) (uintptr_t) (kev).udata)
+#else
+typedef struct kevent MalKevent;
+#define MAL_KEVENT_SET(kev, ident, filter, flags, fflags, udata) \
+    EV_SET(kev, ident, filter, flags, fflags, 0, udata)
+#define MAL_KEVENT_UDATA(kev) ((kev).udata)
+#endif
+
+/* Apply `changes`, then collect up to `capacity` events within `timeout_ns` (< 0 waits
+ * for one). With no event capacity it only applies the changes. */
+static int mal_kevent(int kq, const MalKevent *changes, int change_count, MalKevent *events,
+    int capacity, i64 timeout_ns) {
+    struct timespec ts;
+    struct timespec *tsp = nullptr;
+    if (timeout_ns >= 0) {
+        ts.tv_sec = (time_t) (timeout_ns / 1000000000);
+        ts.tv_nsec = (long) (timeout_ns % 1000000000);
+        tsp = &ts;
+    }
+#if defined(__APPLE__)
+    unsigned int flags = timeout_ns == 0 ? KEVENT_FLAG_IMMEDIATE : 0;
+    return kevent64(kq, changes, change_count, events, capacity, flags, tsp);
+#else
+    return kevent(kq, changes, change_count, events, capacity, tsp);
+#endif
+}
+
+static int mal_kevent_change(
+    int kq, uintptr_t ident, i16 filter, u16 flags, u32 fflags, void *udata) {
+    MalKevent change;
+    MAL_KEVENT_SET(&change, ident, filter, flags, fflags, udata);
+    return mal_kevent(kq, &change, 1, nullptr, 0, -1);
+}
+
 /* A cross-thread wake is one triggering kevent call; the cleared event needs no drain,
  * where a pipe costs a write and two reads per wake. */
 #define MAL_REACTOR_WAKE_IDENT ((uintptr_t) 0)
 
 static bool mal_backend_add_wake(MalReactor *r) {
     if (r->backend_fd < 0) return false;
-    struct kevent kev;
-    EV_SET(&kev, MAL_REACTOR_WAKE_IDENT, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0, r);
-    r->wake_ready = kevent(r->backend_fd, &kev, 1, nullptr, 0, nullptr) == 0;
+    r->wake_ready = mal_kevent_change(
+        r->backend_fd, MAL_REACTOR_WAKE_IDENT, EVFILT_USER, EV_ADD | EV_CLEAR, 0, r) == 0;
     return r->wake_ready;
 }
 
 static bool mal_backend_trigger_wake(MalReactor *r) {
-    struct kevent kev;
-    EV_SET(&kev, MAL_REACTOR_WAKE_IDENT, EVFILT_USER, 0, NOTE_TRIGGER, 0, r);
     for (;;) {
-        if (kevent(r->backend_fd, &kev, 1, nullptr, 0, nullptr) == 0) return true;
+        if (mal_kevent_change(r->backend_fd, MAL_REACTOR_WAKE_IDENT, EVFILT_USER, 0,
+                NOTE_TRIGGER, r) == 0) {
+            return true;
+        }
         if (errno != EINTR) return false;
     }
 }
@@ -482,10 +525,8 @@ static bool mal_backend_add_interest(MalReactor *r, MalReactorFd *state, MalIoIn
         r->changes[r->change_count++] =
             (MalReactorChange) {.fd = state->fd, .filter = filter, .token = token};
     } else {
-        struct kevent kev;
-        EV_SET(&kev, (uintptr_t) state->fd, filter, EV_ADD | EV_ENABLE | EV_DISPATCH, 0, 0,
-            token);
-        if (kevent(r->backend_fd, &kev, 1, nullptr, 0, nullptr) < 0) {
+        if (mal_kevent_change(r->backend_fd, (uintptr_t) state->fd, filter,
+                EV_ADD | EV_ENABLE | EV_DISPATCH, 0, token) < 0) {
             free(token);
             return false;
         }
@@ -509,9 +550,8 @@ static bool mal_backend_del_interest(MalReactor *r, MalReactorFd *state, MalIoIn
         }
     }
     if (!pending) {
-        struct kevent kev;
-        EV_SET(&kev, (uintptr_t) state->fd, filter, EV_DELETE, 0, 0, nullptr);
-        if (kevent(r->backend_fd, &kev, 1, nullptr, 0, nullptr) < 0 && errno != ENOENT &&
+        if (mal_kevent_change(r->backend_fd, (uintptr_t) state->fd, filter, EV_DELETE, 0,
+                nullptr) < 0 && errno != ENOENT &&
             errno != EBADF) {
             return false;
         }
@@ -598,31 +638,25 @@ static bool mal_reactor_dispatch_op(
 /* Block up to timeout_ns (< 0 = forever), firing the waker of each ready op. */
 static void mal_backend_wait(MalReactor *r, i64 timeout_ns) {
 #if MAL_REACTOR_KQUEUE
-    struct kevent evs[MAL_REACTOR_MAX_EVENTS];
-    struct timespec ts;
-    struct timespec *tsp = nullptr;
-    if (timeout_ns >= 0) {
-        ts.tv_sec = (time_t) (timeout_ns / 1000000000);
-        ts.tv_nsec = (long) (timeout_ns % 1000000000);
-        tsp = &ts;
-    }
-    struct kevent changes[MAL_REACTOR_CHANGE_CAPACITY];
+    MalKevent evs[MAL_REACTOR_MAX_EVENTS];
+    MalKevent changes[MAL_REACTOR_CHANGE_CAPACITY];
     i32 change_count = r->change_count;
     for (i32 i = 0; i < change_count; i++) {
-        EV_SET(&changes[i], (uintptr_t) r->changes[i].fd, r->changes[i].filter,
-            EV_ADD | EV_ENABLE | EV_DISPATCH, 0, 0, r->changes[i].token);
+        MAL_KEVENT_SET(&changes[i], (uintptr_t) r->changes[i].fd, r->changes[i].filter,
+            EV_ADD | EV_ENABLE | EV_DISPATCH, 0, r->changes[i].token);
     }
     // The kernel applies a change list before it waits, even when the wait is interrupted.
     r->change_count = 0;
-    int n = kevent(r->backend_fd, changes, change_count, evs, MAL_REACTOR_MAX_EVENTS, tsp);
+    int n = mal_kevent(
+        r->backend_fd, changes, change_count, evs, MAL_REACTOR_MAX_EVENTS, timeout_ns);
     atomic_store_explicit(&r->parked, false, memory_order_seq_cst);
     mal_reactor_update_time(r);
     for (int i = 0; i < n; i++) {
-        if (evs[i].udata == r) {
+        if (MAL_KEVENT_UDATA(evs[i]) == r) {
             mal_reactor_dispatch_wake(r);
             continue;
         }
-        MalReactorToken *token = (MalReactorToken *) evs[i].udata;
+        MalReactorToken *token = (MalReactorToken *) MAL_KEVENT_UDATA(evs[i]);
         if (token == nullptr) {
             continue;
         }
@@ -1139,10 +1173,11 @@ int mal_reactor_add_process(MalReactor *r, MalReactorProcess *process) {
     MalReactorToken *token = mal_reactor_alloc_token(r);
     if (token == nullptr) return ENOMEM;
     token->process = process;
-    struct kevent event;
-    EV_SET(&event, (uintptr_t) process->pid, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT, 0, token);
     int added;
-    do { added = kevent(r->backend_fd, &event, 1, nullptr, 0, nullptr); }
+    do {
+        added = mal_kevent_change(r->backend_fd, (uintptr_t) process->pid, EVFILT_PROC,
+            EV_ADD | EV_ONESHOT, NOTE_EXIT, token);
+    }
     while (added < 0 && errno == EINTR);
     int error = added == 0 ? 0 : errno;
     if (error != 0) free(token);
@@ -1184,10 +1219,11 @@ void mal_reactor_cancel_process(MalReactorProcess *process) {
     if (r == nullptr) return;
 #if MAL_REACTOR_KQUEUE
     if (process->_token != nullptr) {
-        struct kevent event;
-        EV_SET(&event, (uintptr_t) process->pid, EVFILT_PROC, EV_DELETE, 0, 0, nullptr);
         int removed;
-        do { removed = kevent(r->backend_fd, &event, 1, nullptr, 0, nullptr); }
+        do {
+            removed = mal_kevent_change(
+                r->backend_fd, (uintptr_t) process->pid, EVFILT_PROC, EV_DELETE, 0, nullptr);
+        }
         while (removed < 0 && errno == EINTR);
         MalReactorToken *token = process->_token;
         token->process = nullptr;
