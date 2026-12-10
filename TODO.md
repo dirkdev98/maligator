@@ -1036,10 +1036,6 @@ completions.
 
 ## Active host work
 
-- [ ] Give Writable and Duplex Node's `writableNeedDrain` getter
-      (`!destroyed && !ending && needDrain`). Streams and sockets keep `needDrain` in
-      their writable state, but no prototype exposes it.
-
 - [ ] Error and close a TransformStream's controllers through the spec's abstract
       operations. The runtime calls `error` and `close` on them through a property
       lookup, so a page that patches `ReadableStreamDefaultController.prototype` or
@@ -1164,6 +1160,15 @@ completions.
 - [ ] node:http: run `end()` callbacks before the `finish` listeners, as Node 26's
       onFinish does, and pass them the error when the message fails. Ours registers
       the callback as a `finish` listener.
+
+- [ ] fetch: make a response body a readable byte stream, as undici's is, so
+      `response.body.getReader({ mode: "byob" })` reads instead of throwing a TypeError.
+      The body then needs the byte controller's native enqueue, close and error.
+
+- [ ] node:http: cut the system time of an IncomingMessage download. A 1 GiB in-process
+      `http.get` runs at 2600-4400 MiB/s on 1.7 G instructions with 2-3x fetch's system
+      time, against fetch's 6000+ on 1.6 G; samples show read, sendmsg and kevent, not
+      copies.
 
 - [ ] fetch: send a buffered request body without copying each segment out of the
       client's own copy of it. Bun uploads a 256 MiB Uint8Array at 4471-5089 MiB/s
@@ -1482,8 +1487,7 @@ The target is the complete ECMA-429 server surface except WebAssembly.
 - [ ] node:stream: match Node's Readable flow at the edges. A `push(Buffer.alloc(0))`
       stalls the next push, pausing inside `'data'` stops reading ahead to the
       high-water mark, `destroy()` inside `'data'` drops chunks already buffered, and a
-      `_read` that throws drops the chunk it pushed first. `writableNeedDrain` is
-      missing on Writable.
+      `_read` that throws drops the chunk it pushed first.
 
 - [ ] Trace filesystem callback and Promise requests, TCP handles, connects,
       shutdowns and queued writes in async_hooks. Cover await continuations,
