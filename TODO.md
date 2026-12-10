@@ -844,16 +844,15 @@ distinct when measuring text work.
 
 - [ ] Close the rest of the node:stream per-chunk gap in `pipe`, PassThrough and
       Transform. The `node-stream-pipeline`, `-passthrough` and `-transform`
-      runtime-gap cases take about 84, 143 and 155 ns per chunk on a loaded laptop,
-      2.3x to 3.4x Node and about 1.5x Bun; a PassThrough chunk retires about 4,100
-      instructions against Node's 2,600, and a `write()` with a trivial `_write`
-      about 1,300 against 660. Stream receivers still carry Maligator's `_mal*`
-      bookkeeping and Node's prototype getters (`destroyed`, `readable`,
-      `readableEnded`, `writable`, `writableEnded`, `writableFinished`) as own data
-      properties: a PassThrough has 24 own keys against Node's 9, which
-      `Object.keys(stream)` shows. Move them into the native stream state with the
-      getters on the stream prototypes; node_net.c, node_http.c and the fs streams
-      set several of them by name.
+      runtime-gap cases retire about 2,330, 3,970 and 4,150 instructions per chunk
+      (about 82, 144 and 150 ns on a loaded laptop); Node retires about 2,600 for a
+      PassThrough chunk, and a `write()` with a trivial `_write` costs about 1,300
+      against 660. Stream receivers still carry `destroyed`, `readable` and
+      `writable` as own data properties where Node has prototype getters, and
+      sockets carry `_malNoAutoDestroy`: a PassThrough has 8 own keys against
+      Node's 6, which also differ in `allowHalfOpen` and order. Move them behind
+      getters that read the native states; node_net.c, node_http.c and the fs
+      streams read and set them by name.
 
 - [ ] Reduce EventEmitter listener costs. Isolate the creation of a once wrapper
       and its own `listener` property from removal and dispatch. One persistent
@@ -1166,6 +1165,10 @@ completions.
       `http.get` runs at 2600-4400 MiB/s on 1.7 G instructions with 2-3x fetch's system
       time, against fetch's 6000+ on 1.6 G; samples show read, sendmsg and kevent, not
       copies.
+
+- [ ] Find the RSS rise on the in-process 1 GiB `http.request` upload since
+      bb4b778d8: 16-18 MiB at cfba2645f, 25-26 MiB after. Start with the codec's
+      body sizing and `take_body` reallocation in host/http_codec.c and server.c.
 
 - [ ] node:http: return `false` from `res.write()` once `writableLength` reaches
       `writableHighWaterMark`, as Node does. The 256 KiB response budget makes the
