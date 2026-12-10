@@ -19,6 +19,7 @@ tests/native/node-http-client-error.test.ts
 tests/native/node-http-client-lifecycle.test.ts
 tests/native/node-http-client-url.test.ts
 tests/native/node-http-client.test.ts
+tests/native/node-http-client-writes.test.ts
 tests/native/node-http-coalesced-writes.test.ts
 tests/native/node-http-connection-alias.test.ts
 tests/native/node-http-credit-boundary.test.ts

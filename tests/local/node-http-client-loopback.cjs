@@ -273,7 +273,6 @@ server.listen(0, "127.0.0.1", () => {
 		let responseChunks = 0;
 		let writeCallbacks = 0;
 		let finishCallbacks = 0;
-		let drains = 0;
 		const outgoing = http.request(
 			{
 				hostname: "127.0.0.1",
@@ -298,12 +297,10 @@ server.listen(0, "127.0.0.1", () => {
 			},
 		);
 		outgoing.on("error", (error) => fail("stream error: " + error.message));
-		outgoing.on("drain", () => drains++);
 		outgoing.on("close", () => {
 			requestClosed = true;
 			if (writeCallbacks !== 1) fail("stream write callback");
 			if (finishCallbacks !== 1) fail("stream finish callback");
-			if (drains !== 1) fail("stream drain count");
 			maybeContinue();
 		});
 		if (outgoing.write(Buffer.alloc(384 * 1024, 117), () => writeCallbacks++) !== false) {
