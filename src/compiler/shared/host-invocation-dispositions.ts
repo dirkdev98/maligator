@@ -1609,7 +1609,9 @@ const gettersByBrand: ReadonlyArray<
 		"connection",
 		"errored",
 		"headersSent",
+		"writableHighWaterMark",
 		"writableLength",
+		"writableNeedDrain",
 	],
 	[["NetBlockList"], "Allocates a list of the current native block-list rules.", "rules"],
 	[

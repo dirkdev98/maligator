@@ -3439,9 +3439,13 @@ const clientSocketProperties = new Map([
 	]),
 ]);
 const outgoingProperties = exportsWithContracts(
-	[returned(BOOLEAN), "headersSent"],
+	[returned(BOOLEAN), "headersSent", "writableNeedDrain"],
 	[dynamic("Stores an arbitrary error supplied by the caller."), "errored"],
 	[numericResult("Counts buffered bytes of any size."), "writableLength"],
+	[
+		numericResult("stream.setDefaultHighWaterMark accepts any safe integer."),
+		"writableHighWaterMark",
+	],
 );
 const httpAgentProperties = exportsWithContracts(
 	[returned(OBJECT), "options", "sockets", "freeSockets", "requests"],

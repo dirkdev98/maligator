@@ -451,13 +451,13 @@ describe("node:http request bridge", () => {
 
 				const events = await fetch(`${base}/stream-backpressure-events`);
 				expect(await events.text()).toBe(
-					"return:true,return:true,return:true,return:false," +
+					"return:false,return:false,return:false,return:false," +
 						"drain,write:0,write:1,write:2,write:3,finish",
 				);
 				const endedBeforeDrain = await fetch(`${base}/end-before-drain`);
 				expect((await endedBeforeDrain.arrayBuffer()).byteLength).toBe(4 * 64 * 1024 + 4);
 				const endEvents = await fetch(`${base}/end-before-drain-events`);
-				expect(await endEvents.text()).toBe("finish,end");
+				expect(await endEvents.text()).toBe("end,finish");
 
 				const fixed = await fetch(`${base}/fixed-stream`);
 				expect(fixed.headers.get("content-length")).toBe("6");

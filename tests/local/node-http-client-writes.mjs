@@ -119,6 +119,17 @@ await send("drain then write", (outgoing, log) => {
 		outgoing.end(() => log("end callback"));
 	});
 });
+await send("high-water mark", (outgoing, log) => {
+	const chunk = "h".repeat(16 * 1024);
+	const writes = Array.from({ length: 5 }, () => outgoing.write(chunk));
+	log(
+		`mark ${outgoing.writableHighWaterMark} writes ${writes} needDrain ${outgoing.writableNeedDrain}`,
+	);
+	outgoing.once("drain", () => {
+		log(`drained ${outgoing.writableLength} needDrain ${outgoing.writableNeedDrain}`);
+		outgoing.end(() => log("end callback"));
+	});
+});
 await send(
 	"length",
 	(outgoing, log) => {
