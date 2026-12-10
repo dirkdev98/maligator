@@ -334,31 +334,35 @@ typedef enum AdmitResult {
     ADMIT_OK, ADMIT_CLOSED, ADMIT_FULL, ADMIT_TOO_LARGE, ADMIT_PROCESS_FULL, ADMIT_PROCESS_BYTES,
 } AdmitResult;
 
-static bool endpoint_charged(const Endpoint *receiver) {
+// Transactional endpoints enforce their limits and the process quota. Node-policy
+// endpoints admit every message, so posting to one skips the reservation and admission
+// round trips on the channel lock and endpoint_publish alone accounts the message.
+static bool endpoint_bounded(const Endpoint *receiver) {
     return receiver->posting_policy == POST_TRANSACTIONAL;
 }
 
-// Reserve one endpoint slot, and for a transactional receiver one process queue slot,
-// before serialization runs getters. count + reserved_count <= max_count, so the sum
-// cannot wrap.
+// Reserve one endpoint slot and one process queue slot before serialization runs
+// getters. count + reserved_count <= max_count, so the sum cannot wrap.
 static AdmitResult endpoint_reserve(Endpoint *receiver) {
+    if (!endpoint_bounded(receiver)) return ADMIT_OK;
     Channel *channel = receiver->channel;
     pthread_mutex_lock(&channel->mutex);
     AdmitResult result = ADMIT_OK;
     if (channel->closed) result = ADMIT_CLOSED;
     else if (receiver->count + receiver->reserved_count >= receiver->max_count) result = ADMIT_FULL;
-    else if (endpoint_charged(receiver) && !process_reserve_message()) result = ADMIT_PROCESS_FULL;
+    else if (!process_reserve_message()) result = ADMIT_PROCESS_FULL;
     else receiver->reserved_count++;
     pthread_mutex_unlock(&channel->mutex);
     return result;
 }
 
 static void endpoint_unreserve(Endpoint *receiver) {
+    if (!endpoint_bounded(receiver)) return;
     Channel *channel = receiver->channel;
     pthread_mutex_lock(&channel->mutex);
     receiver->reserved_count--;
     pthread_mutex_unlock(&channel->mutex);
-    if (endpoint_charged(receiver)) process_release_message();
+    process_release_message();
 }
 
 // Byte admission for a reserved slot, after getters and before commit detaches
@@ -366,28 +370,29 @@ static void endpoint_unreserve(Endpoint *receiver) {
 // attached. On ADMIT_OK the bytes are accounted on both levels; otherwise both slot
 // reservations are returned. receiver->bytes <= max_bytes, so the subtraction cannot wrap.
 static AdmitResult endpoint_admit_bytes(Endpoint *receiver, u64 bytes) {
+    if (!endpoint_bounded(receiver)) return ADMIT_OK;
     Channel *channel = receiver->channel;
     pthread_mutex_lock(&channel->mutex);
     AdmitResult result = ADMIT_OK;
     if (channel->closed) result = ADMIT_CLOSED;
     else if (bytes > receiver->max_message_bytes) result = ADMIT_TOO_LARGE;
     else if (bytes > receiver->max_bytes - receiver->bytes) result = ADMIT_FULL;
-    else if (endpoint_charged(receiver) && !process_admit_bytes(bytes)) result = ADMIT_PROCESS_BYTES;
+    else if (!process_admit_bytes(bytes)) result = ADMIT_PROCESS_BYTES;
     if (result == ADMIT_OK) receiver->bytes += bytes;
     else receiver->reserved_count--;
     pthread_mutex_unlock(&channel->mutex);
-    if (result != ADMIT_OK && endpoint_charged(receiver)) process_release_message();
+    if (result != ADMIT_OK) process_release_message();
     return result;
 }
 
 // Undo a successful admission whose message was never built or committed.
 static void endpoint_cancel_admitted(Endpoint *receiver, u64 bytes) {
+    if (!endpoint_bounded(receiver)) return;
     Channel *channel = receiver->channel;
     pthread_mutex_lock(&channel->mutex);
     receiver->reserved_count--;
     receiver->bytes -= bytes;
     pthread_mutex_unlock(&channel->mutex);
-    if (!endpoint_charged(receiver)) return;
     process_release_bytes(bytes);
     process_release_message();
 }
@@ -397,9 +402,11 @@ static void endpoint_cancel_admitted(Endpoint *receiver, u64 bytes) {
 // committed, so the payload is lost with the channel.
 static void endpoint_publish(Endpoint *receiver, Message *message) {
     Channel *channel = receiver->channel;
-    message->charged = endpoint_charged(receiver);
+    bool bounded = endpoint_bounded(receiver);
+    message->charged = bounded;
     pthread_mutex_lock(&channel->mutex);
-    receiver->reserved_count--;
+    if (bounded) receiver->reserved_count--;
+    else receiver->bytes += message->bytes;
     if (channel->closed) {
         receiver->bytes -= message->bytes;
         pthread_mutex_unlock(&channel->mutex);

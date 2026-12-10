@@ -741,8 +741,10 @@ distinct when measuring text work.
       transfers from a worker take 0.76-0.85 s against Bun's 0.59 s (Node 0.97 s), and
       a fifth of the main thread's samples wait in the kernel on mutexes: the drain takes
       the owner and channel mutexes three times per message and pops one message per
-      macrotask, and the poster takes the channel mutex for reserve, admission and
-      publish. Node-policy endpoints no longer need reserve or admission bookkeeping.
+      macrotask, contending with the poster's publish on the same mutex and channel
+      refcount. An isolate-private inbox per Node-policy endpoint would take one lock
+      per batch, but port transfer, close, receiveMessageOnPort and teardown must then
+      see its messages.
 
 - [ ] Profile the remaining gap on public semver parsing. Strict x-ranges,
       comparators and hyphen ranges have complete plans. Loose forms use the
