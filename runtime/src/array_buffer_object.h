@@ -192,6 +192,16 @@ void mal_array_buffer_object_release_store(MalHeap *heap, MalArrayBufferObject *
 void mal_array_buffer_object_detach(MalHeap *heap, MalArrayBufferObject *buffer);
 
 /**
+ * Resize a store that JavaScript has never seen, such as a native accumulator, to
+ * `capacity` bytes, keeping the contents that fit. The length follows the capacity
+ * and grown bytes are uninitialized, so the buffer stays private until its bytes
+ * are written. False, with the buffer unchanged, when the allocation fails or the
+ * store is shared, pinned, leased, sensitive or otherwise not plainly owned.
+ */
+bool mal_array_buffer_object_resize_private_store(
+    MalHeap *heap, MalArrayBufferObject *buffer, u32 capacity);
+
+/**
  * Resize a resizable buffer to new_byte_length (<= max_byte_length). Growth
  * zero-fills; shrink keeps the same allocation. Returns false if not resizable
  * or the request exceeds the maximum.

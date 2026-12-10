@@ -254,6 +254,21 @@ async function run() {
 			streamResponse.headers.get("content-type") === null &&
 			!streamResponse.bodyUsed,
 	);
+	// Large enough that the native collector grows its store, then trims it.
+	const largeChunks = [0, 1, 2].map((offset) =>
+		Uint8Array.from({ length: 40000 }, (_, index) => (index * 7 + offset) & 255),
+	);
+	const largeExpected = largeChunks.flatMap((chunk) => [...chunk]);
+	const matchesLarge = (bytes) =>
+		bytes.length === largeExpected.length &&
+		bytes.buffer.byteLength === largeExpected.length &&
+		bytes.every((byte, index) => byte === largeExpected[index]);
+	check(
+		"Response collects a multi-chunk stream body byte for byte",
+		matchesLarge(
+			new Uint8Array(await new Response(byteStream(...largeChunks)).arrayBuffer()),
+		) && matchesLarge(await new Response(byteStream(...largeChunks)).bytes()),
+	);
 	const earlyStreamError = new Error("before reader");
 	const erroredStream = new ReadableStream({
 		start(controller) {

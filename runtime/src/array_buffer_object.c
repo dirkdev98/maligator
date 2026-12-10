@@ -359,6 +359,38 @@ void mal_array_buffer_object_set_release_observer(MalArrayBufferReleaseObserver 
     atomic_store_explicit(&g_release_observer, observer, memory_order_release);
 }
 
+bool mal_array_buffer_object_resize_private_store(
+    MalHeap *heap, MalArrayBufferObject *buffer, u32 capacity
+) {
+    if (buffer->shared || buffer->detached || buffer->resizable || buffer->immutable
+        || buffer->sensitive || buffer->pins != 0 || buffer->retained_pin != nullptr
+        || buffer->store_lease != nullptr || capacity == 0
+        || !mal_array_buffer_object_externalize(heap, buffer)) {
+        return false;
+    }
+    u32 previous = buffer->allocation_capacity;
+    if (capacity == previous) return true;
+    // realloc can extend a large block or remap its pages instead of copying them,
+    // which is the point of resizing in place.
+    byte *data = realloc(buffer->data, capacity);
+    if (data == nullptr) return false;
+    buffer->data = data;
+    buffer->byte_length = capacity;
+    buffer->max_byte_length = capacity;
+    buffer->allocation_capacity = capacity;
+    if (capacity > previous) {
+        u32 grown = capacity - previous;
+        mal_heap_array_buffer_acquire(heap, grown);
+        mal_heap_charge_external(heap, grown);
+        mal_profile_native_allocation(heap, grown, MAL_PROFILE_ALLOCATION_FAMILY_BUFFER);
+    } else {
+        u32 shrunk = previous - capacity;
+        mal_heap_array_buffer_release(heap, shrunk);
+        mal_gc_process_release(shrunk);
+    }
+    return true;
+}
+
 bool mal_array_buffer_object_resize(MalArrayBufferObject *buffer, u32 new_byte_length) {
     if (buffer->shared_memory != nullptr) {
         if (!mal_shared_memory_grow(buffer->shared_memory, new_byte_length)) {
