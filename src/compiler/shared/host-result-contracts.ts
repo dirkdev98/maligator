@@ -937,7 +937,8 @@ export const NODE_FILE_HANDLE_RESULTS = {
 			ownRecord(
 				{
 					bytesRead: { ...numberField, integerRange: COMPILER_UINT32_RANGE },
-					buffer: { mask: TOP, argument: 0 },
+					// read() and read(options) fulfill with a buffer that is not argument 0.
+					buffer: { mask: OBJECT, argument: 0 },
 				},
 				"fulfill",
 				"FileHandleRead",
@@ -956,13 +957,21 @@ export const NODE_FILE_HANDLE_RESULTS = {
 			"write",
 		],
 		[selected("fulfill", { kind: "fstat-options", argument: 0 }, OBJECT), "stat"],
+		[hostObject("ReadableStream"), "readableWebStream"],
+		[hostObject("NodeFsReadStream"), "createReadStream"],
+		[hostObject("NodeFsWriteStream"), "createWriteStream"],
+		[hostObject("ReadlineInterface"), "readLines"],
+		[fulfilled(OBJECT), "readv", "writev"],
 		[
 			fulfilled(UNDEFINED),
 			"appendFile",
+			"chmod",
+			"chown",
 			"close",
 			"datasync",
 			"sync",
 			"truncate",
+			"utimes",
 			"writeFile",
 		],
 	),
@@ -2397,6 +2406,7 @@ export const HOST_RESULT_CONTRACTS: ReadonlyMap<
 	["mal_host_install_node_fs_read_file", fs],
 	["mal_host_install_node_fs_read_stream", fs],
 	["mal_host_install_node_fs_promises", fsPromises],
+	["mal_host_install_node_fs_promises_core", fsPromises],
 	["mal_host_install_maligator_internal_fs", maligatorFs],
 	["mal_host_install_maligator_internal_fs_descriptor", fsDescriptor],
 	[

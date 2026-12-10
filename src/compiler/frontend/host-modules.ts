@@ -147,6 +147,7 @@ export const WEB_STREAM_PROVIDERS: ReadonlySet<string> = new Set([
 	"mal_host_install_web_streams",
 	"mal_host_install_web_compression",
 	"mal_host_install_maligator_internal_fs_stream",
+	"mal_host_install_node_fs_promises",
 ]);
 
 /** Installers whose messages cross into another image's realm. */
@@ -398,6 +399,15 @@ export const NODE_FS_INSTALLER = hostInstallerSymbol("node:fs");
 export const NODE_FS_NAMED_INSTALLER = "mal_host_install_node_fs_named";
 export const NODE_FS_READ_STREAM_INSTALLER = "mal_host_install_node_fs_read_stream";
 export const NODE_FS_READ_FILE_INSTALLER = "mal_host_install_node_fs_read_file";
+export const NODE_FS_PROMISES_INSTALLER = hostInstallerSymbol("node:fs/promises");
+/** node:fs/promises without the FileHandle members below and the stream modules they reach. */
+export const NODE_FS_PROMISES_CORE_INSTALLER = "mal_host_install_node_fs_promises_core";
+export const FILE_HANDLE_STREAM_MEMBERS: ReadonlyArray<string> = [
+	"createReadStream",
+	"createWriteStream",
+	"readLines",
+	"readableWebStream",
+];
 
 // These installers can initialize Fetch internally, including its URL parser.
 export const FETCH_MEMBER_PROVIDERS: ReadonlySet<string> = new Set([
@@ -416,6 +426,7 @@ export const FETCH_MEMBER_PROVIDERS: ReadonlySet<string> = new Set([
 		"node:cluster",
 		"node:crypto",
 		"node:fs",
+		"node:fs/promises",
 		"node:http",
 		"node:https",
 		"node:net",
@@ -585,6 +596,8 @@ const FS_PROMISES: HostModuleSpec = {
 	],
 	hasDefault: true,
 	installer: hostInstallerSymbol("node:fs/promises"),
+	// FileHandle stream methods construct fs streams, readline and web streams.
+	requiresUrlParser: true,
 };
 
 const V8: HostModuleSpec = {

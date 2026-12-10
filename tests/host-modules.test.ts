@@ -15,12 +15,15 @@ import {
 	HOST_PERSONALITY_INSTALLERS,
 	NODE_BUILTIN_LOADER_INSTALLER,
 	NODE_ERROR_HOOKS_INSTALLER,
+	NODE_FS_PROMISES_CORE_INSTALLER,
+	NODE_FS_PROMISES_INSTALLER,
 	PROCESS_INSTALLER_SYMBOL,
 	REGEXP_INSTALLER,
 	WEB_FETCH_STREAMS_INSTALLER,
 } from "../src/compiler/frontend/host-modules.ts";
 import { loadEntrypointAndRunSemanticAnalysis } from "../src/compiler/frontend/semantic-program.ts";
 import { compileSemanticProgramToProgramImage } from "../src/compiler/pipeline/compile-core.ts";
+import { compileEntrypoint } from "../src/compiler/pipeline/compile-program.ts";
 import { compilerProgramFactsFromConfig } from "../src/compiler/shared/compiler-facts.ts";
 import {
 	deserializeCompilerArtifact,
@@ -181,6 +184,33 @@ describe("host-install manifest", () => {
 			}),
 		]);
 	});
+
+	it.each([
+		["await handle.stat()", NODE_FS_PROMISES_CORE_INSTALLER],
+		["handle.readableWebStream()", NODE_FS_PROMISES_INSTALLER],
+		['handle["createReadStream"]()', NODE_FS_PROMISES_INSTALLER],
+	])(
+		"links FileHandle stream methods only for a program that names them: %s",
+		(use, expected) => {
+			const root = mkdtempSync(path.join(tmpdir(), "maligator-host-"));
+			roots.push(root);
+			const entry = path.join(root, "main.mjs");
+			writeFileSync(
+				entry,
+				`import { open } from "node:fs/promises";\nconst handle = await open("data");\nexport const sink = ${use};\n`,
+			);
+			const image = compileEntrypoint(entry, {
+				buildConfig: resolveBuildConfig({
+					engine: { primordials: "locked", eval: false, realms: false },
+				}),
+			});
+			expect(
+				image.runtime.hostInstalls
+					.map(({ installer }) => installer)
+					.filter((installer) => installer.startsWith(NODE_FS_PROMISES_INSTALLER)),
+			).toEqual([expected]);
+		},
+	);
 
 	it("binds descriptor operations without the complete node:fs module", () => {
 		const def = compile(

@@ -15,6 +15,7 @@
 
 #include "ascii.h"
 #include "async_context.h"
+#include "array_buffer_object.h"
 #include "array_object.h"
 #include "blocking_job.h"
 #include "bound_function_object.h"
@@ -32,8 +33,11 @@
 #include "intrinsics.h"
 #include "microtask.h"
 #include "node_buffer.h"
+#include "node_events.h"
+#include "node_warning.h"
 #include "node_module.h"
 #include "node_path.h"
+#include "node_readline.h"
 #include "node_fs_object.h"
 #include "node_stream.h"
 #include "node_url.h"
@@ -50,6 +54,8 @@
 #include "vm.h"
 #include "vm_ops.h"
 #include "web_host_timer.h"
+#include "web_readable_stream_object.h"
+#include "web_surface.h"
 
 // The MalPosixFileType is stashed here (non-enumerable) so the shared isFile /
 // isDirectory predicates can classify `this` without the runtime layer touching
@@ -3042,85 +3048,6 @@ static void node_fs_clear_completion(MalVm *vm) {
     };
 }
 
-enum {
-    NODE_FS_RM_PROMISE,
-    NODE_FS_RM_PATH,
-    NODE_FS_RM_RECURSIVE,
-    NODE_FS_RM_FORCE,
-    NODE_FS_RM_RETRIES,
-    NODE_FS_RM_DELAY,
-    NODE_FS_RM_ATTEMPT,
-    NODE_FS_RM_SLOT_COUNT,
-};
-
-static MalValue node_fs_rm_task(MalVm *vm, MalValue self, const MalValue *args,
-    i32 argc, MalValue nt, MalValue callee) {
-    (void) self; (void) args; (void) argc; (void) nt;
-    MalNativeFunctionObject *task = mal_value_to_native_function_object(callee);
-    MalValue roots[NODE_FS_RM_SLOT_COUNT];
-    for (i32 i = 0; i < NODE_FS_RM_SLOT_COUNT; i++) roots[i] = mal_native_function_object_get_slot(task, i);
-    MalRootSpan root;
-    mal_gc_root(&root, roots, countof(roots));
-    char *path = node_fs_path_cstr(vm, roots[NODE_FS_RM_PATH]);
-    bool recursive = mal_value_is_truthy(roots[NODE_FS_RM_RECURSIVE]);
-    int err = path == nullptr ? EINVAL : mal_posix_fs_rm(path, recursive, mal_value_is_truthy(roots[NODE_FS_RM_FORCE]));
-    i64 attempt = (i64) mal_ops_number_as_f64(roots[NODE_FS_RM_ATTEMPT]);
-    i64 retries = (i64) mal_ops_number_as_f64(roots[NODE_FS_RM_RETRIES]);
-    if (path != nullptr && recursive && node_fs_rm_retryable(err) && attempt < retries) {
-        mal_native_function_object_set_slot(task, NODE_FS_RM_ATTEMPT, mal_value_from_f64((f64) (attempt + 1)));
-        i64 delay = (i64) mal_ops_number_as_f64(roots[NODE_FS_RM_DELAY]);
-        mal_host_set_timeout(vm, callee, delay * (attempt + 1), nullptr, 0);
-        free(path);
-        mal_gc_unroot(&root);
-        return mal_value_new_undefined();
-    }
-    if (path != nullptr && err != 0) node_fs_throw_errno(vm, err, recursive ? "rm" : "unlink", path);
-    free(path);
-    MalPromiseObject *promise = mal_value_to_promise_object(roots[NODE_FS_RM_PROMISE]);
-    if (vm->completion.kind == MAL_COMPLETION_THROW) {
-        roots[NODE_FS_RM_PATH] = vm->completion.value;
-        node_fs_clear_completion(vm);
-        mal_promise_reject(vm, promise, roots[NODE_FS_RM_PATH]);
-    } else mal_promise_fulfill(vm, promise, mal_value_new_undefined());
-    mal_gc_unroot(&root);
-    return mal_value_new_undefined();
-}
-
-static MalValue node_fs_rm_promise(MalVm *vm, MalValue self, const MalValue *args,
-    i32 argc, MalValue nt, MalValue callee) {
-    (void) self; (void) nt; (void) callee;
-    MalValue roots[NODE_FS_RM_SLOT_COUNT];
-    for (usize i = 0; i < countof(roots); i++) roots[i] = mal_value_new_undefined();
-    MalRootSpan root;
-    mal_gc_root(&root, roots, countof(roots));
-    roots[NODE_FS_RM_PROMISE] = mal_value_from_promise_object(mal_promise_object_new(&vm->heap,
-        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_PROMISE_PROTOTYPE])));
-    roots[NODE_FS_RM_PATH] = argc > 0 ? args[0] : mal_value_new_undefined();
-    NodeFsRmOptions options;
-    bool valid = node_fs_rm_options(vm, argc > 1 ? args[1] : mal_value_new_undefined(), &options);
-    char *path = valid ? node_fs_path_cstr(vm, roots[NODE_FS_RM_PATH]) : nullptr;
-    free(path);
-    if (vm->completion.kind == MAL_COMPLETION_THROW) {
-        roots[NODE_FS_RM_PATH] = vm->completion.value;
-        node_fs_clear_completion(vm);
-        mal_promise_reject(vm, mal_value_to_promise_object(roots[NODE_FS_RM_PROMISE]), roots[NODE_FS_RM_PATH]);
-    } else {
-        roots[NODE_FS_RM_RECURSIVE] = mal_value_new_boolean(options.recursive);
-        roots[NODE_FS_RM_FORCE] = mal_value_new_boolean(options.force);
-        roots[NODE_FS_RM_RETRIES] = mal_value_from_f64((f64) options.max_retries);
-        roots[NODE_FS_RM_DELAY] = mal_value_from_f64((f64) options.delay);
-        roots[NODE_FS_RM_ATTEMPT] = mal_value_from_i32(0);
-        MalValue task = mal_value_from_native_function_object(mal_native_function_object_new_with_slots_arity(&vm->heap,
-            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-            mal_intrinsic_ascii(vm, ""), 0, node_fs_rm_task, roots, countof(roots)));
-        mal_vm_enqueue_reaction_job(vm, task, false, mal_value_new_undefined(),
-            mal_value_new_undefined(), mal_value_new_undefined());
-    }
-    MalValue promise = roots[NODE_FS_RM_PROMISE];
-    mal_gc_unroot(&root);
-    return promise;
-}
-
 static MalValue node_fs_stream_get(MalVm *vm, MalValue state, const char *name);
 static void node_fs_stream_set(MalVm *vm, MalValue state, const char *name, MalValue value);
 
@@ -3584,6 +3511,7 @@ typedef struct NodeFsJob {
     bool force;
     bool buffer_result;
     bool bigint;
+    bool allow_missing;
     int error;
     const char *syscall;
     NodeFsCp *cp;
@@ -3592,8 +3520,14 @@ typedef struct NodeFsJob {
     bool with_types;
 } NodeFsJob;
 
-/* A blocking job's tag: its kind, plus whether it completes a callback or a promise. */
+/*
+ * A blocking job's tag: its kind, plus whether it completes a callback, a promise, or
+ * a FileHandle method's promise. A FileHandle job's values hold the handle where other
+ * jobs keep their extra value, and its options value doubles as that extra value: each
+ * kind reads only one of them.
+ */
 #define NODE_FS_JOB_CALLBACK (1u << 31)
+#define NODE_FS_JOB_HANDLE (1u << 30)
 
 enum { NODE_FS_JOB_COMPLETION, NODE_FS_JOB_OPTIONS, NODE_FS_JOB_EXTRA };
 
@@ -3721,6 +3655,8 @@ static void node_fs_job_run(void *data) {
             job->owns_open_fd = job->error == 0;
             return;
         case NODE_FS_JOB_CLOSE:
+            // A FileHandle's close job owns its descriptor until the worker closes it.
+            job->owns_open_fd = false;
             job->error = mal_posix_fs_close_fd(job->fd);
             return;
         case NODE_FS_JOB_STREAM_READ:
@@ -3909,6 +3845,11 @@ static void node_fs_job_throw(MalVm *vm, NodeFsJob *job) {
             : job->created != nullptr ? job->created : job->path, job->destination);
 }
 
+static MalValue node_fs_file_handle_new(MalVm *vm, MalValue prototype, int fd);
+static void node_fs_file_handle_unref(MalVm *vm, MalValue value);
+static MalValue node_fs_file_handle_record(
+    MalVm *vm, NodeFsJobKind kind, MalValue count, MalValue buffer);
+
 /* Materialize a successful job's callback values after the error argument; `out` must
  * be rooted. A thrown completion reports a conversion failure. */
 static i32 node_fs_job_results(
@@ -3948,8 +3889,10 @@ static i32 node_fs_job_results(
             out[0] = node_fs_string_from_cstr(vm, job->created);
             return 1;
         case NODE_FS_JOB_OPEN:
-            job->owns_open_fd = false;
-            out[0] = mal_value_from_f64((f64) job->fd);
+            // fs.promises.open passes the FileHandle prototype to wrap the descriptor in.
+            out[0] = mal_value_is_object(extra) ? node_fs_file_handle_new(vm, extra, job->fd)
+                : mal_value_from_f64((f64) job->fd);
+            if (vm->completion.kind != MAL_COMPLETION_THROW) job->owns_open_fd = false;
             return 1;
         case NODE_FS_JOB_STAT:
         case NODE_FS_JOB_LSTAT:
@@ -4008,26 +3951,49 @@ static void node_fs_job_settle(
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     bool callback = (tag & NODE_FS_JOB_CALLBACK) != 0;
-    NodeFsJobKind kind = (NodeFsJobKind) (tag & ~NODE_FS_JOB_CALLBACK);
+    bool handle = (tag & NODE_FS_JOB_HANDLE) != 0;
+    NodeFsJobKind kind = (NodeFsJobKind) (tag & ~(NODE_FS_JOB_CALLBACK | NODE_FS_JOB_HANDLE));
     MalValue completion = values[NODE_FS_JOB_COMPLETION];
     NodeFsJob *job = data;
+    bool missing = job != nullptr && job->allow_missing
+        && (job->error == ENOENT || job->error == ENOTDIR);
     if (cancelled) {
         roots[SETTLE_ERROR] = node_fs_errno_value(vm, ECANCELED, node_fs_job_syscall(kind), nullptr);
-    } else if (job->error != 0) {
+    } else if (job->error != 0 && !missing) {
         node_fs_job_throw(vm, job);
         roots[SETTLE_ERROR] = vm->completion.value;
         node_fs_clear_completion(vm);
+    } else if (!callback && kind == NODE_FS_JOB_READ_FILE
+        && mal_value_is_object(values[NODE_FS_JOB_OPTIONS])
+        && !mal_value_is_null(values[NODE_FS_JOB_OPTIONS])) {
+        MalValue encoding;
+        if (mal_vm_get_property(vm, values[NODE_FS_JOB_OPTIONS],
+                mal_intrinsic_string_key(vm, "encoding"), &encoding)) {
+            node_fs_encoding_option(vm, encoding, "readFile", &values[NODE_FS_JOB_OPTIONS]);
+        }
+        if (vm->completion.kind == MAL_COMPLETION_THROW) {
+            roots[SETTLE_ERROR] = vm->completion.value;
+            node_fs_clear_completion(vm);
+        }
     }
     i32 result_count = 0;
-    if (mal_value_is_null(roots[SETTLE_ERROR]) && job != nullptr) {
-        result_count = node_fs_job_results(vm, job, values[NODE_FS_JOB_OPTIONS],
-            values[NODE_FS_JOB_EXTRA], roots + SETTLE_RESULT);
+    if (mal_value_is_null(roots[SETTLE_ERROR]) && job != nullptr && !missing) {
+        MalValue options = values[NODE_FS_JOB_OPTIONS];
+        result_count = node_fs_job_results(vm, job, options,
+            handle ? options : values[NODE_FS_JOB_EXTRA], roots + SETTLE_RESULT);
+        if (handle && result_count == 2 && vm->completion.kind != MAL_COMPLETION_THROW) {
+            roots[SETTLE_RESULT] = node_fs_file_handle_record(vm, kind,
+                roots[SETTLE_RESULT], roots[SETTLE_RESULT + 1]);
+        }
         if (vm->completion.kind == MAL_COMPLETION_THROW) {
             roots[SETTLE_ERROR] = vm->completion.value;
             node_fs_clear_completion(vm);
             result_count = 0;
         }
     }
+    // Like Node's fsCall, the operation's reference goes before its promise settles,
+    // and the last one closes the descriptor.
+    if (handle) node_fs_file_handle_unref(vm, values[NODE_FS_JOB_EXTRA]);
     if (callback && kind == NODE_FS_JOB_EXISTS) {
         roots[SETTLE_ERROR] = mal_value_new_boolean(!cancelled && job->error == 0);
         mal_vm_call_value(vm, completion, mal_value_new_undefined(), roots + SETTLE_ERROR, 1);
@@ -4049,9 +4015,10 @@ static void node_fs_job_settle(
     mal_gc_unroot(&root);
 }
 
+/* `mode` is NODE_FS_JOB_CALLBACK, NODE_FS_JOB_HANDLE or zero for a promise. */
 static bool node_fs_start_job(
     MalVm *vm, NodeFsJob *job, MalBlockingWorkReservation *reservation,
-    MalValue completion, bool callback, MalValue encoding, MalValue extra
+    MalValue completion, u32 mode, MalValue encoding, MalValue extra
 ) {
     const char *syscall = node_fs_job_syscall(job->kind);
     MalBlockingJob blocking = {
@@ -4062,7 +4029,7 @@ static bool node_fs_start_job(
         .footprint = sizeof(*job) + job->length
             + (job->path == nullptr ? 0 : strlen(job->path) + 1)
             + (job->destination == nullptr ? 0 : strlen(job->destination) + 1),
-        .tag = (u32) job->kind | (callback ? NODE_FS_JOB_CALLBACK : 0),
+        .tag = (u32) job->kind | mode,
         .values = {
             [NODE_FS_JOB_COMPLETION] = completion,
             [NODE_FS_JOB_OPTIONS] = encoding,
@@ -4084,6 +4051,13 @@ static bool node_fs_start_job(
     return false;
 }
 
+static bool node_fs_is_file_handle(MalValue value);
+static MalNodeFsFileHandleObject *node_fs_file_handle(MalValue value);
+static MalValue node_fs_slot_function(MalVm *vm, const char *name, i32 arity,
+    MalNativeFunctionCallback callback, const MalValue *slots, usize count);
+
+/* Starts writeFile or appendFile. A FileHandle file writes at its descriptor's offset,
+ * holding a reference until the write finishes. */
 static bool node_fs_queue_write(
     MalVm *vm, MalValue completion, bool callback, const MalValue *args, i32 argc, u32 flags) {
     MalBlockingWorkReservation reservation = {0};
@@ -4093,8 +4067,13 @@ static bool node_fs_queue_write(
         return false;
     }
     MalValue file = argc > 0 ? args[0] : mal_value_new_undefined();
-    job->close_fd = !mal_ops_is_number(file);
-    if (job->close_fd) {
+    bool handle = node_fs_is_file_handle(file);
+    job->close_fd = !handle && !mal_ops_is_number(file);
+    if (handle) {
+        // Node validates a closed handle's -1 like any other descriptor.
+        job->fd = node_fs_file_handle(file)->fd;
+        if (job->fd < 0 && !node_fs_fd(vm, mal_value_from_i32(job->fd), &job->fd)) goto failed;
+    } else if (job->close_fd) {
         job->path = node_fs_path_cstr(vm, file);
         if (job->path == nullptr) goto failed;
     } else if (!node_fs_fd(vm, file, &job->fd)) goto failed;
@@ -4121,8 +4100,16 @@ static bool node_fs_queue_write(
         }
         memcpy(job->bytes, bytes, job->length);
     }
-    return node_fs_start_job(vm, job, &reservation, completion, callback,
-        mal_value_new_undefined(), mal_value_new_undefined());
+    if (!handle) {
+        return node_fs_start_job(vm, job, &reservation, completion,
+            callback ? NODE_FS_JOB_CALLBACK : 0, mal_value_new_undefined(), mal_value_new_undefined());
+    }
+    // Node ignores flush for a FileHandle, which it never closes here.
+    job->flush = false;
+    if (!node_fs_start_job(vm, job, &reservation, completion, NODE_FS_JOB_HANDLE,
+            mal_value_new_undefined(), file)) return false;
+    node_fs_file_handle(file)->refs++;
+    return true;
 failed:
     node_fs_job_free(job);
     mal_blocking_work_reservation_release(&reservation);
@@ -4146,8 +4133,8 @@ static bool node_fs_queue_job(
     job->destination = destination;
     job->mode = mode;
     MalBlockingWorkReservation reservation = {0};
-    return node_fs_start_job(vm, job, &reservation, completion, callback, encoding,
-        mal_value_new_undefined());
+    return node_fs_start_job(vm, job, &reservation, completion,
+        callback ? NODE_FS_JOB_CALLBACK : 0, encoding, mal_value_new_undefined());
 }
 
 static NodeFsJobKind node_fs_job_kind(MalValue callee) {
@@ -4696,8 +4683,9 @@ static bool node_fs_cp_start(MalVm *vm, const MalValue *args, i32 argc, MalValue
             job->cp = cp;
             job->path = strdup(cp->items[0].src);
             MalBlockingWorkReservation reservation = {0};
-            started = node_fs_start_job(vm, job, &reservation, completion, callback,
-                mal_value_new_undefined(), mal_value_new_undefined());
+            started = node_fs_start_job(vm, job, &reservation, completion,
+                callback ? NODE_FS_JOB_CALLBACK : 0, mal_value_new_undefined(),
+                mal_value_new_undefined());
         }
     }
     mal_gc_unroot(&root);
@@ -5119,23 +5107,30 @@ static MalValue node_fs_vector_sync(
 }
 
 /* Validate a job's JavaScript arguments into `job` and the rooted `values`. Callback
- * forms also locate the callback by Node's per-operation optional-argument rules. */
-static bool node_fs_job_arguments(
-    MalVm *vm, NodeFsJob *job, MalValue callee, const MalValue *args, i32 argc, MalValue *values) {
+ * forms also locate the callback by Node's per-operation optional-argument rules; a
+ * `promise` form has no callback, so a function is an ordinary argument there. */
+static bool node_fs_job_arguments(MalVm *vm, NodeFsJob *job, MalValue callee,
+    const MalValue *args, i32 argc, MalValue *values, bool promise) {
     job->kind = node_fs_job_kind(callee);
     values[NODE_FS_JOB_VALUE_EXTRA] = mal_native_function_object_get_slot(
         mal_value_to_native_function_object(callee), 1);
     MalValue a[4];
     for (i32 i = 0; i < 4; i++) a[i] = argc > i ? args[i] : mal_value_new_undefined();
     MalValue *callback = &values[NODE_FS_JOB_VALUE_CALLBACK];
-    bool optional = mal_value_is_callable(a[1]);
+    bool optional = !promise && mal_value_is_callable(a[1]);
     switch (job->kind) {
         case NODE_FS_JOB_READ_FILE: {
             bool descriptor = mal_ops_is_number(a[0]);
             *callback = optional ? a[1] : a[2];
-            return (descriptor ? node_fs_fd(vm, a[0], &job->fd) : node_fs_job_path(vm, job, a[0]))
-                && node_fs_read_file_options(vm, optional ? mal_value_new_undefined() : a[1],
-                    descriptor, &values[NODE_FS_JOB_VALUE_OPTIONS], &job->flags, &job->native_flags);
+            if (!(descriptor ? node_fs_fd(vm, a[0], &job->fd) : node_fs_job_path(vm, job, a[0]))
+                || !node_fs_read_file_options(vm, optional ? mal_value_new_undefined() : a[1],
+                    descriptor, &values[NODE_FS_JOB_VALUE_OPTIONS], &job->flags,
+                    &job->native_flags)) return false;
+            // The promise form reads options.encoding again once the bytes arrive.
+            if (promise && mal_value_is_object(a[1]) && !mal_value_is_null(a[1])) {
+                values[NODE_FS_JOB_VALUE_OPTIONS] = a[1];
+            }
+            return true;
         }
         case NODE_FS_JOB_READDIR: {
             *callback = optional ? a[1] : a[2];
@@ -5156,12 +5151,14 @@ static bool node_fs_job_arguments(
             values[NODE_FS_JOB_VALUE_OPTIONS] = optional ? mal_value_new_undefined() : a[1];
             return node_fs_job_path(vm, job, a[0]);
         case NODE_FS_JOB_LINK:
-        case NODE_FS_JOB_SYMLINK:
-            *callback = job->kind == NODE_FS_JOB_LINK || mal_value_is_callable(a[2]) ? a[2] : a[3];
+        case NODE_FS_JOB_SYMLINK: {
+            bool typed = job->kind == NODE_FS_JOB_SYMLINK
+                && (promise || !mal_value_is_callable(a[2]));
+            *callback = typed ? a[3] : a[2];
             if (!node_fs_job_path(vm, job, a[0])) return false;
             job->destination = node_fs_path_cstr(vm, a[1]);
-            return job->destination != nullptr && (job->kind == NODE_FS_JOB_LINK
-                || mal_value_is_callable(a[2]) || node_fs_symlink_type(vm, a[2]));
+            return job->destination != nullptr && (!typed || node_fs_symlink_type(vm, a[2]));
+        }
         case NODE_FS_JOB_READLINK:
             *callback = optional ? a[1] : a[2];
             return node_fs_job_path(vm, job, a[0])
@@ -5178,11 +5175,11 @@ static bool node_fs_job_arguments(
         case NODE_FS_JOB_OPEN: {
             MalValue flags = a[1];
             MalValue mode = a[2];
-            if (argc < 3) {
+            if (!promise && argc < 3) {
                 *callback = a[1];
                 flags = mal_value_new_undefined();
                 mode = mal_value_new_undefined();
-            } else if (mal_value_is_callable(a[2])) {
+            } else if (!promise && mal_value_is_callable(a[2])) {
                 *callback = a[2];
                 mode = mal_value_new_undefined();
             } else {
@@ -5214,8 +5211,16 @@ static bool node_fs_job_arguments(
         case NODE_FS_JOB_STAT:
         case NODE_FS_JOB_LSTAT:
             *callback = optional ? a[1] : a[2];
-            return (optional || node_fs_bigint_option(vm, a[1], &job->bigint))
-                && node_fs_job_path(vm, job, a[0]);
+            if (!optional && !node_fs_bigint_option(vm, a[1], &job->bigint)) return false;
+            // fsPromises.stat honours statSync's throwIfNoEntry; lstat and callbacks don't.
+            if (promise && job->kind == NODE_FS_JOB_STAT && mal_value_is_object(a[1])
+                && !mal_value_is_null(a[1])) {
+                MalValue option;
+                if (!mal_vm_get_property(vm, a[1],
+                        mal_intrinsic_string_key(vm, "throwIfNoEntry"), &option)) return false;
+                job->allow_missing = mal_value_is_boolean(option) && !mal_value_is_truthy(option);
+            }
+            return node_fs_job_path(vm, job, a[0]);
         case NODE_FS_JOB_FSTAT:
             *callback = optional ? a[1] : a[2];
             return (optional || node_fs_bigint_option(vm, a[1], &job->bigint))
@@ -5231,7 +5236,7 @@ static bool node_fs_job_arguments(
             return node_fs_job_mkdir_options(vm, job, optional ? mal_value_new_undefined() : a[1])
                 && node_fs_job_path(vm, job, a[0]);
         case NODE_FS_JOB_COPY_FILE: {
-            bool omitted = mal_value_is_callable(a[2]);
+            bool omitted = !promise && mal_value_is_callable(a[2]);
             *callback = omitted ? a[2] : a[3];
             if (!node_fs_job_path(vm, job, a[0])) return false;
             job->destination = node_fs_path_cstr(vm, a[1]);
@@ -5290,8 +5295,8 @@ static bool node_fs_job_arguments(
         case NODE_FS_JOB_WRITEV:
             *callback = mal_value_is_truthy(a[3]) ? a[3] : a[2];
             values[NODE_FS_JOB_VALUE_EXTRA] = a[1];
-            node_fs_vector_position(mal_value_is_callable(a[2]) ? mal_value_new_undefined() : a[2],
-                job);
+            node_fs_vector_position(!promise && mal_value_is_callable(a[2])
+                ? mal_value_new_undefined() : a[2], job);
             return node_fs_fd(vm, a[0], &job->fd) && node_fs_vector_job_bytes(vm, job, a[1]);
         case NODE_FS_JOB_STATFS:
             *callback = optional ? a[1] : a[2];
@@ -5339,7 +5344,7 @@ static MalValue node_fs_job_callback(
     NodeFsJob *job = ok ? calloc(1, sizeof(*job)) : nullptr;
     if (ok && job == nullptr) mal_vm_throw_allocation_error(vm);
     if (job == nullptr) goto failed;
-    if (!node_fs_job_arguments(vm, job, callee, args, argc, values)) {
+    if (!node_fs_job_arguments(vm, job, callee, args, argc, values, false)) {
         node_fs_job_free(job);
         goto failed;
     }
@@ -5360,7 +5365,7 @@ static MalValue node_fs_job_callback(
         node_fs_job_free(job);
     } else {
         MalBlockingWorkReservation reservation = {0};
-        if (!node_fs_start_job(vm, job, &reservation, callback, true,
+        if (!node_fs_start_job(vm, job, &reservation, callback, NODE_FS_JOB_CALLBACK,
                     values[NODE_FS_JOB_VALUE_OPTIONS], values[NODE_FS_JOB_VALUE_EXTRA])) goto failed;
     }
     MalValue result = values[NODE_FS_JOB_VALUE_COUNT];
@@ -5387,12 +5392,12 @@ static MalValue node_fs_job_promise(
     if (job == nullptr) {
         mal_vm_throw_allocation_error(vm);
     } else {
-        if (!node_fs_job_arguments(vm, job, callee, args, argc, values)) {
+        if (!node_fs_job_arguments(vm, job, callee, args, argc, values, true)) {
             node_fs_job_free(job);
         } else {
             MalBlockingWorkReservation reservation = {0};
             started = node_fs_start_job(vm, job, &reservation, values[NODE_FS_JOB_VALUE_COUNT],
-                false, values[NODE_FS_JOB_VALUE_OPTIONS], values[NODE_FS_JOB_VALUE_EXTRA]);
+                0, values[NODE_FS_JOB_VALUE_OPTIONS], values[NODE_FS_JOB_VALUE_EXTRA]);
         }
     }
     if (!started) {
@@ -5417,7 +5422,7 @@ static MalValue node_fs_job_sync(
     mal_gc_root(&root, values, countof(values));
     NodeFsJob job = {0};
     MalValue result = mal_value_new_undefined();
-    if (node_fs_job_arguments(vm, &job, callee, args, argc, values)) {
+    if (node_fs_job_arguments(vm, &job, callee, args, argc, values, false)) {
         node_fs_job_run(&job);
         if (job.error != 0) {
             node_fs_job_throw(vm, &job);
@@ -5458,98 +5463,6 @@ static MalValue node_fs_write_file_callback(
     return mal_value_new_undefined();
 }
 
-enum {
-    NODE_FS_PROMISE_TASK_PROMISE,
-    NODE_FS_PROMISE_TASK_OPERATION,
-    NODE_FS_PROMISE_TASK_ARG0,
-    NODE_FS_PROMISE_TASK_ARG1,
-    NODE_FS_PROMISE_TASK_ARG2,
-    NODE_FS_PROMISE_TASK_ARGC,
-    NODE_FS_PROMISE_TASK_SLOT_COUNT,
-};
-
-static MalValue node_fs_promise_task(
-    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
-    (void) self;
-    (void) args;
-    (void) argc;
-    (void) nt;
-    MalNativeFunctionObject *task = mal_value_to_native_function_object(callee);
-    MalValue roots[NODE_FS_PROMISE_TASK_SLOT_COUNT];
-    for (i32 i = 0; i < NODE_FS_PROMISE_TASK_SLOT_COUNT; i++) {
-        roots[i] = mal_native_function_object_get_slot(task, i);
-    }
-    MalRootSpan root;
-    mal_gc_root(&root, roots, countof(roots));
-    i32 operation_argc = (i32) mal_ops_number_as_f64(
-        roots[NODE_FS_PROMISE_TASK_ARGC]);
-    MalCompletion completion = mal_vm_call_value(
-        vm, roots[NODE_FS_PROMISE_TASK_OPERATION], mal_value_new_undefined(),
-        roots + NODE_FS_PROMISE_TASK_ARG0, operation_argc);
-    MalPromiseObject *promise = mal_value_to_promise_object(
-        roots[NODE_FS_PROMISE_TASK_PROMISE]);
-    if (completion.kind == MAL_COMPLETION_THROW) {
-        roots[NODE_FS_PROMISE_TASK_ARG0] = completion.value;
-        node_fs_clear_completion(vm);
-        mal_promise_reject(vm, promise, roots[NODE_FS_PROMISE_TASK_ARG0]);
-    } else {
-        roots[NODE_FS_PROMISE_TASK_ARG0] = completion.value;
-        mal_promise_fulfill(vm, promise, roots[NODE_FS_PROMISE_TASK_ARG0]);
-    }
-    mal_gc_unroot(&root);
-    return mal_value_new_undefined();
-}
-
-static MalValue node_fs_promises_operation(
-    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
-    (void) self;
-    (void) nt;
-    MalValue roots[NODE_FS_PROMISE_TASK_SLOT_COUNT] = {
-        mal_value_from_promise_object(mal_promise_object_new(
-            &vm->heap,
-            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_PROMISE_PROTOTYPE]))),
-        mal_native_function_object_get_slot(
-            mal_value_to_native_function_object(callee), 0),
-        argc >= 1 ? args[0] : mal_value_new_undefined(),
-        argc >= 2 ? args[1] : mal_value_new_undefined(),
-        argc >= 3 ? args[2] : mal_value_new_undefined(),
-        mal_value_from_i32(argc < 3 ? argc : 3),
-    };
-    MalRootSpan root;
-    mal_gc_root(&root, roots, countof(roots));
-    MalValue operation = roots[NODE_FS_PROMISE_TASK_OPERATION];
-    if (mal_value_is_native_function_object(operation)) {
-        MalNativeFunctionCallback callback = mal_native_function_object_callback(
-            mal_value_to_native_function_object(operation));
-        if (callback == node_fs_write_file_sync || callback == node_fs_append_file_sync) {
-            if (!node_fs_queue_write(vm, roots[NODE_FS_PROMISE_TASK_PROMISE], false,
-                    roots + NODE_FS_PROMISE_TASK_ARG0, argc < 3 ? argc : 3,
-                    callback == node_fs_append_file_sync
-                        ? MAL_POSIX_OPEN_WRITE | MAL_POSIX_OPEN_CREATE | MAL_POSIX_OPEN_APPEND
-                        : MAL_POSIX_OPEN_WRITE | MAL_POSIX_OPEN_CREATE | MAL_POSIX_OPEN_TRUNCATE)) {
-                roots[NODE_FS_PROMISE_TASK_ARG0] = vm->completion.value;
-                node_fs_clear_completion(vm);
-                mal_promise_reject(vm, mal_value_to_promise_object(
-                    roots[NODE_FS_PROMISE_TASK_PROMISE]), roots[NODE_FS_PROMISE_TASK_ARG0]);
-            }
-            MalValue promise = roots[NODE_FS_PROMISE_TASK_PROMISE];
-            mal_gc_unroot(&root);
-            return promise;
-        }
-    }
-    MalValue task = mal_value_from_native_function_object(
-        mal_native_function_object_new_with_slots(
-            &vm->heap,
-            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-            mal_intrinsic_ascii(vm, (const byte *) "readdir"),
-            node_fs_promise_task, roots, countof(roots)));
-    mal_vm_enqueue_reaction_job(vm, task, false, mal_value_new_undefined(),
-        mal_value_new_undefined(), mal_value_new_undefined());
-    MalValue promise = roots[NODE_FS_PROMISE_TASK_PROMISE];
-    mal_gc_unroot(&root);
-    return promise;
-}
-
 static MalValue node_fs_errno_value(
     MalVm *vm, int err, const char *syscall, const char *path) {
     node_fs_throw_errno(vm, err, syscall, path);
@@ -5583,38 +5496,14 @@ static MalCompletion node_fs_call_method(
  * node:fs/promises FileHandle.
  * --------------------------------------------------------------------------- */
 
-typedef enum NodeFsFileHandleOperation {
-    NODE_FS_FILE_HANDLE_APPEND_FILE,
-    NODE_FS_FILE_HANDLE_CLOSE,
-    NODE_FS_FILE_HANDLE_DATASYNC,
-    NODE_FS_FILE_HANDLE_READ,
-    NODE_FS_FILE_HANDLE_READ_FILE,
-    NODE_FS_FILE_HANDLE_STAT,
-    NODE_FS_FILE_HANDLE_SYNC,
-    NODE_FS_FILE_HANDLE_TRUNCATE,
-    NODE_FS_FILE_HANDLE_WRITE,
-    NODE_FS_FILE_HANDLE_WRITE_FILE,
-} NodeFsFileHandleOperation;
-
-enum {
-    NODE_FS_FILE_HANDLE_TASK_PROMISE,
-    NODE_FS_FILE_HANDLE_TASK_RECEIVER,
-    NODE_FS_FILE_HANDLE_TASK_FUNCTION,
-    NODE_FS_FILE_HANDLE_TASK_OPERATION,
-    NODE_FS_FILE_HANDLE_TASK_ARG0,
-    NODE_FS_FILE_HANDLE_TASK_ARG1,
-    NODE_FS_FILE_HANDLE_TASK_ARG2,
-    NODE_FS_FILE_HANDLE_TASK_ARG3,
-    NODE_FS_FILE_HANDLE_TASK_ARGC,
-    NODE_FS_FILE_HANDLE_TASK_SLOT_COUNT,
-};
-
-static bool node_fs_is_file_handle(MalValue value) {
-    return mal_value_is_heap_type(value, MAL_HEAP_NODE_FS_FILE_HANDLE_OBJECT);
-}
-
 static MalNodeFsFileHandleObject *node_fs_file_handle(MalValue value) {
     return (MalNodeFsFileHandleObject *) mal_value_to_heap(value);
+}
+
+// fs stream states and maligator:fs descriptors share the heap type without the flag.
+static bool node_fs_is_file_handle(MalValue value) {
+    return mal_value_is_heap_type(value, MAL_HEAP_NODE_FS_FILE_HANDLE_OBJECT)
+        && node_fs_file_handle(value)->file_handle;
 }
 
 static void node_fs_file_handle_finalize(MalHeapHeader *cell) {
@@ -5625,152 +5514,391 @@ static void node_fs_file_handle_finalize(MalHeapHeader *cell) {
     }
 }
 
-static const char *node_fs_file_handle_syscall(NodeFsFileHandleOperation operation) {
-    switch (operation) {
-        case NODE_FS_FILE_HANDLE_CLOSE: return "close";
-        case NODE_FS_FILE_HANDLE_DATASYNC: return "fdatasync";
-        case NODE_FS_FILE_HANDLE_STAT: return "fstat";
-        case NODE_FS_FILE_HANDLE_SYNC: return "fsync";
-        case NODE_FS_FILE_HANDLE_TRUNCATE: return "ftruncate";
-        case NODE_FS_FILE_HANDLE_READ:
-        case NODE_FS_FILE_HANDLE_READ_FILE:
-            return "read";
-        case NODE_FS_FILE_HANDLE_APPEND_FILE:
-        case NODE_FS_FILE_HANDLE_WRITE:
-        case NODE_FS_FILE_HANDLE_WRITE_FILE:
-            return "write";
-    }
-    return "filehandle";
+static void node_fs_file_handle_trace(MalHeapHeader *cell) {
+    mal_gc_mark_value(((MalNodeFsFileHandleObject *) cell)->close_promise);
 }
 
-static MalValue node_fs_file_handle_result(
-    MalVm *vm, NodeFsFileHandleOperation operation, MalValue count,
-    MalValue buffer) {
-    if (operation != NODE_FS_FILE_HANDLE_READ
-        && operation != NODE_FS_FILE_HANDLE_WRITE) {
-        return count;
+static void node_fs_file_handle_set_close_promise(
+    MalNodeFsFileHandleObject *handle, MalValue promise) {
+    mal_gc_write_barrier(handle->close_promise);
+    handle->close_promise = promise;
+    mal_gc_card(&handle->object.header, promise);
+}
+
+static MalValue node_fs_new_promise(MalVm *vm) {
+    return mal_value_from_promise_object(mal_promise_object_new(&vm->heap,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_PROMISE_PROTOTYPE])));
+}
+
+/* Closes the descriptor of a handle whose last reference is gone, settling `promise`
+ * when the worker has closed it. The handle reads as closed from here on. */
+static void node_fs_file_handle_close_fd(
+    MalVm *vm, MalNodeFsFileHandleObject *handle, MalValue promise) {
+    int fd = handle->fd;
+    handle->fd = -1;
+    MalRootSpan root;
+    mal_gc_root(&root, &promise, 1);
+    NodeFsJob *job = calloc(1, sizeof(*job));
+    bool started = false;
+    if (job == nullptr) {
+        (void) mal_posix_fs_close_fd(fd);
+    } else {
+        *job = (NodeFsJob) {.kind = NODE_FS_JOB_CLOSE, .fd = fd, .owns_open_fd = true};
+        MalBlockingWorkReservation reservation = {0};
+        started = node_fs_start_job(vm, job, &reservation, promise, 0,
+            mal_value_new_undefined(), mal_value_new_undefined());
+        // An unstarted job closed the descriptor on this thread when it was freed.
+        if (!started) node_fs_clear_completion(vm);
     }
-    MalValue result = mal_value_from_object(mal_object_new(&vm->heap, nullptr));
-    MalValue roots[] = {result, count, buffer};
+    if (!started) {
+        mal_promise_fulfill(vm, mal_value_to_promise_object(promise), mal_value_new_undefined());
+    }
+    mal_gc_unroot(&root);
+}
+
+static void node_fs_file_handle_unref(MalVm *vm, MalValue value) {
+    MalNodeFsFileHandleObject *handle = node_fs_file_handle(value);
+    if (--handle->refs > 0) return;
+    // The handle's own reference goes first, in close(), which left its promise here.
+    MalValue promise = handle->close_promise;
+    node_fs_file_handle_set_close_promise(handle, mal_value_new_undefined());
+    node_fs_file_handle_close_fd(vm, handle, promise);
+}
+
+/* FileHandle's own `close`, a class-field arrow function in Node: it closes once the
+ * operations and streams in flight let go of the descriptor. */
+static MalValue node_fs_file_handle_close(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
+    MalValue new_target, MalValue callee
+) {
+    (void) receiver; (void) args; (void) argc; (void) new_target;
+    MalValue roots[] = {
+        mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0),
+        mal_value_new_undefined(),
+    };
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    mal_intrinsic_define_data(vm, mal_value_to_object(roots[0]),
-        (const byte *) (operation == NODE_FS_FILE_HANDLE_READ
-            ? "bytesRead" : "bytesWritten"), roots[1], NODE_FS_VISIBLE);
-    mal_intrinsic_define_data(vm, mal_value_to_object(roots[0]),
-        (const byte *) "buffer", roots[2], NODE_FS_VISIBLE);
-    result = roots[0];
+    MalNodeFsFileHandleObject *handle = node_fs_file_handle(roots[0]);
+    MalValue result = mal_value_new_undefined();
+    if (handle->fd < 0) {
+        roots[1] = node_fs_new_promise(vm);
+        mal_promise_fulfill(vm, mal_value_to_promise_object(roots[1]), mal_value_new_undefined());
+    } else if (!mal_value_is_undefined(handle->close_promise)) {
+        roots[1] = handle->close_promise;
+    } else {
+        roots[1] = node_fs_new_promise(vm);
+        if (--handle->refs == 0) node_fs_file_handle_close_fd(vm, handle, roots[1]);
+        else node_fs_file_handle_set_close_promise(handle, roots[1]);
+        // A throwing 'close' listener makes close() throw, as Node's emit does.
+        if (mal_node_events_emit_named(vm, roots[0], "close", nullptr).kind
+            == MAL_COMPLETION_THROW) goto done;
+    }
+    result = roots[1];
+done:
     mal_gc_unroot(&root);
     return result;
 }
 
-static MalValue node_fs_file_handle_task(
-    MalVm *vm, MalValue self, const MalValue *args, i32 argc,
-    MalValue nt, MalValue callee) {
-    (void) self;
-    (void) args;
-    (void) argc;
-    (void) nt;
-    MalNativeFunctionObject *task = mal_value_to_native_function_object(callee);
-    MalValue roots[NODE_FS_FILE_HANDLE_TASK_SLOT_COUNT];
-    for (i32 i = 0; i < NODE_FS_FILE_HANDLE_TASK_SLOT_COUNT; i++) {
-        roots[i] = mal_native_function_object_get_slot(task, i);
-    }
+static MalValue node_fs_file_handle_new(MalVm *vm, MalValue prototype, int fd) {
+    MalNodeFsFileHandleObject *handle = mal_heap_alloc(
+        &vm->heap, sizeof(*handle), MAL_HEAP_NODE_FS_FILE_HANDLE_OBJECT);
+    mal_object_init(&vm->heap, &handle->object, MAL_HEAP_NODE_FS_FILE_HANDLE_OBJECT,
+        mal_value_to_object(prototype));
+    // The opening job keeps the descriptor until the handle is complete.
+    handle->fd = -1;
+    handle->file_handle = true;
+    handle->refs = 1;
+    handle->close_promise = mal_value_new_undefined();
+    MalValue roots[] = {mal_value_from_heap((MalHeapHeader *) handle), mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    MalPromiseObject *promise = mal_value_to_promise_object(
-        roots[NODE_FS_FILE_HANDLE_TASK_PROMISE]);
-    NodeFsFileHandleOperation operation = (NodeFsFileHandleOperation)
-        mal_ops_number_as_f64(roots[NODE_FS_FILE_HANDLE_TASK_OPERATION]);
-    MalCompletion completion = {
-        .kind = MAL_COMPLETION_NORMAL,
-        .value = mal_value_new_undefined(),
-    };
-    MalNodeFsFileHandleObject *handle = nullptr;
-    if (!node_fs_is_file_handle(roots[NODE_FS_FILE_HANDLE_TASK_RECEIVER])) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-            (const byte *) "FileHandle method called on incompatible receiver");
-        completion = vm->completion;
-    } else {
-        handle = node_fs_file_handle(roots[NODE_FS_FILE_HANDLE_TASK_RECEIVER]);
-        if (operation == NODE_FS_FILE_HANDLE_CLOSE && handle->fd < 0) {
-            completion.value = mal_value_new_undefined();
-        } else if (handle->fd < 0) {
-            node_fs_throw_errno_with_dest(vm, EBADF,
-                node_fs_file_handle_syscall(operation), nullptr, nullptr);
-            completion = vm->completion;
-        } else if (operation == NODE_FS_FILE_HANDLE_DATASYNC) {
-            int err = mal_posix_fs_datasync_fd(handle->fd);
-            if (err != 0) {
-                node_fs_throw_errno_with_dest(
-                    vm, err, "fdatasync", nullptr, nullptr);
-                completion = vm->completion;
-            }
-        } else {
-            MalValue operation_args[5] = {
-                mal_value_from_i32(handle->fd),
-                roots[NODE_FS_FILE_HANDLE_TASK_ARG0],
-                roots[NODE_FS_FILE_HANDLE_TASK_ARG1],
-                roots[NODE_FS_FILE_HANDLE_TASK_ARG2],
-                roots[NODE_FS_FILE_HANDLE_TASK_ARG3],
-            };
-            i32 operation_argc = 1 + (i32) mal_ops_number_as_f64(
-                roots[NODE_FS_FILE_HANDLE_TASK_ARGC]);
-            completion = mal_vm_call_value(vm,
-                roots[NODE_FS_FILE_HANDLE_TASK_FUNCTION],
-                mal_value_new_undefined(), operation_args, operation_argc);
-        }
-    }
-    if (completion.kind == MAL_COMPLETION_THROW) {
-        roots[NODE_FS_FILE_HANDLE_TASK_ARG0] = completion.value;
-        node_fs_clear_completion(vm);
-        mal_promise_reject(vm, promise, roots[NODE_FS_FILE_HANDLE_TASK_ARG0]);
-    } else {
-        if (operation == NODE_FS_FILE_HANDLE_CLOSE && handle != nullptr) {
-            handle->fd = -1;
-        }
-        roots[NODE_FS_FILE_HANDLE_TASK_ARG1] = node_fs_file_handle_result(
-            vm, operation, completion.value,
-            roots[NODE_FS_FILE_HANDLE_TASK_ARG0]);
-        mal_promise_fulfill(vm, promise, roots[NODE_FS_FILE_HANDLE_TASK_ARG1]);
-    }
+    roots[1] = node_fs_slot_function(vm, "close", 0, node_fs_file_handle_close, roots, 1);
+    mal_intrinsic_define_data(vm, &handle->object, "close", roots[1], NODE_FS_VISIBLE);
+    if (vm->completion.kind != MAL_COMPLETION_THROW) handle->fd = fd;
     mal_gc_unroot(&root);
-    return mal_value_new_undefined();
+    return roots[0];
 }
 
-static MalValue node_fs_file_handle_operation(
-    MalVm *vm, MalValue self, const MalValue *args, i32 argc,
-    MalValue nt, MalValue callee) {
-    (void) nt;
-    MalNativeFunctionObject *method = mal_value_to_native_function_object(callee);
-    MalValue bound = mal_native_function_object_get_slot(method, 2);
-    MalValue roots[NODE_FS_FILE_HANDLE_TASK_SLOT_COUNT] = {
-        mal_value_from_promise_object(mal_promise_object_new(
-            &vm->heap,
-            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_PROMISE_PROTOTYPE]))),
-        node_fs_is_file_handle(bound) ? bound : self,
-        mal_native_function_object_get_slot(method, 0),
-        mal_native_function_object_get_slot(method, 1),
-        argc > 0 ? args[0] : mal_value_new_undefined(),
-        argc > 1 ? args[1] : mal_value_new_undefined(),
-        argc > 2 ? args[2] : mal_value_new_undefined(),
-        argc > 3 ? args[3] : mal_value_new_undefined(),
-        mal_value_from_i32(argc < 4 ? argc : 4),
-    };
+static MalValue node_fs_file_handle_record(
+    MalVm *vm, NodeFsJobKind kind, MalValue count, MalValue buffer) {
+    bool read = kind == NODE_FS_JOB_READ || kind == NODE_FS_JOB_READV;
+    bool vector = kind == NODE_FS_JOB_READV || kind == NODE_FS_JOB_WRITEV;
+    MalValue roots[] = {mal_value_from_object(mal_object_new(&vm->heap, nullptr)), count, buffer};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    MalValue task_value = mal_value_from_native_function_object(
-        mal_native_function_object_new_with_slots(
-            &vm->heap,
-            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-            mal_intrinsic_ascii(vm, (const byte *) "fileHandleOperation"),
-            node_fs_file_handle_task, roots, countof(roots)));
-    mal_vm_enqueue_reaction_job(vm, task_value, false,
-        mal_value_new_undefined(), mal_value_new_undefined(),
-        mal_value_new_undefined());
-    MalValue promise_value = roots[NODE_FS_FILE_HANDLE_TASK_PROMISE];
+    MalObject *record = mal_value_to_object(roots[0]);
+    mal_intrinsic_define_data(vm, record, read ? "bytesRead" : "bytesWritten", roots[1],
+        NODE_FS_VISIBLE);
+    mal_intrinsic_define_data(vm, record, vector ? "buffers" : "buffer", roots[2],
+        NODE_FS_VISIBLE);
     mal_gc_unroot(&root);
-    return promise_value;
+    return roots[0];
+}
+
+// Node's fsCall rejects an operation on a closed handle before it reaches the binding.
+static void node_fs_file_handle_throw_closed(MalVm *vm, NodeFsJobKind kind) {
+    const char *name;
+    switch (kind) {
+        case NODE_FS_JOB_FCHMOD: name = "fchmod"; break;
+        case NODE_FS_JOB_FCHOWN: name = "fchown"; break;
+        case NODE_FS_JOB_FDATASYNC: name = "fdatasync"; break;
+        case NODE_FS_JOB_FSTAT: name = "fstat"; break;
+        case NODE_FS_JOB_FSYNC: name = "fsync"; break;
+        case NODE_FS_JOB_FTRUNCATE: name = "ftruncate"; break;
+        case NODE_FS_JOB_FUTIMES: name = "futimes"; break;
+        case NODE_FS_JOB_READ_FILE: name = "readFile"; break;
+        case NODE_FS_JOB_READV: name = "readv"; break;
+        case NODE_FS_JOB_WRITE: name = "writeFile"; break;
+        case NODE_FS_JOB_WRITEV: name = "writev"; break;
+        case NODE_FS_JOB_WRITE_FD: name = "write"; break;
+        default: name = "read"; break;
+    }
+    mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "file closed", "EBADF");
+    node_fs_define_str(vm, mal_value_to_object(vm->completion.value), "syscall", name);
+}
+
+/* read(buffer, offset, length, position), read(buffer, options) or read(options).
+ * Unlike fs.read, a missing buffer, offset or length defaults as in Node's promises
+ * API. */
+static bool node_fs_file_handle_read_arguments(
+    MalVm *vm, NodeFsJob *job, const MalValue *a, MalValue *values) {
+    MalValue *buffer = &values[NODE_FS_JOB_VALUE_EXTRA];
+    bool view = mal_value_is_typed_array_object(a[0]) || mal_value_is_data_view_object(a[0]);
+    MalValue options = view ? a[1] : a[0];
+    if (mal_value_is_null(options)) options = mal_value_new_undefined();
+    if (view) {
+        *buffer = a[0];
+    } else if (!mal_value_is_undefined(options) && (!mal_value_is_object(options)
+            || mal_value_is_array_object(options) || mal_value_is_callable(options))) {
+        mal_node_throw_invalid_arg_type(vm, "options", "of type object", options);
+        return false;
+    } else if (mal_value_is_object(options) && !mal_vm_get_property(vm, options,
+            mal_intrinsic_string_key(vm, "buffer"), buffer)) {
+        return false;
+    }
+    if (mal_value_is_undefined(*buffer)) {
+        byte *bytes = calloc(1, 16384);
+        if (bytes == nullptr) {
+            mal_vm_throw_allocation_error(vm);
+            return false;
+        }
+        *buffer = mal_node_buffer_from_owned_bytes(vm, bytes, 16384);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) return false;
+    }
+    MalBufferSourceSpan span;
+    if ((!mal_value_is_typed_array_object(*buffer) && !mal_value_is_data_view_object(*buffer))
+        || mal_buffer_source_span(*buffer, &span) != MAL_BUFFER_SOURCE_SPAN_OK) {
+        mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+            "The \"buffer\" argument must be an instance of Buffer, TypedArray, or DataView",
+            "ERR_INVALID_ARG_TYPE");
+        return false;
+    }
+    if (!view || mal_value_is_object(options)) {
+        if (!node_fs_read_options(vm, options, span.length,
+                &job->offset, &job->length, &job->has_position, &job->position)) return false;
+    } else {
+        job->offset = 0;
+        if (!mal_value_is_nil(a[1]) && !node_fs_non_negative_integer(vm, a[1],
+                "read offset is out of range", span.length, &job->offset)) return false;
+        job->length = span.length - job->offset;
+        if (!mal_value_is_nil(a[2]) && !node_fs_non_negative_integer(vm, a[2],
+                "read length is out of range", job->length, &job->length)) return false;
+        if (!node_fs_read_position(vm, a[3], &job->has_position, &job->position)) return false;
+    }
+    // Workers cannot retain borrowed pointers into detachable or resizable VM buffers.
+    if (job->length > 0) {
+        job->bytes = malloc(job->length);
+        if (job->bytes == nullptr) {
+            mal_vm_throw_allocation_error(vm);
+            return false;
+        }
+    }
+    return true;
+}
+
+enum {
+    NODE_FS_HANDLE_PROMISE = NODE_FS_JOB_VALUE_COUNT,
+    NODE_FS_HANDLE_RECEIVER,
+    NODE_FS_HANDLE_VALUE_COUNT,
+};
+
+static bool node_fs_file_handle_settle_early(
+    MalVm *vm, MalValue *values, NodeFsJobKind kind, MalValue buffer) {
+    values[NODE_FS_JOB_VALUE_RESULT] = node_fs_file_handle_record(
+        vm, kind, mal_value_from_i32(0), buffer);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return false;
+    mal_promise_fulfill(vm, mal_value_to_promise_object(values[NODE_FS_HANDLE_PROMISE]),
+        values[NODE_FS_JOB_VALUE_RESULT]);
+    return true;
+}
+
+/* Validates the method's arguments and runs it on the blocking pool under a handle
+ * reference, settling the rooted promise in `values`. Returns false with a pending
+ * throw. */
+static bool node_fs_file_handle_start(
+    MalVm *vm, MalValue *values, MalValue callee, const MalValue *args, i32 argc) {
+    MalValue receiver = values[NODE_FS_HANDLE_RECEIVER];
+    MalNodeFsFileHandleObject *handle = node_fs_file_handle(receiver);
+    NodeFsJobKind kind = node_fs_job_kind(callee);
+    MalValue a[4];
+    for (i32 i = 0; i < 4; i++) a[i] = argc > i ? args[i] : mal_value_new_undefined();
+    if (kind == NODE_FS_JOB_WRITE) {
+        MalValue write_args[] = {receiver, a[0], a[1]};
+        return node_fs_queue_write(vm, values[NODE_FS_HANDLE_PROMISE], false, write_args, 3,
+            (u32) mal_value_to_i32(mal_native_function_object_get_slot(
+                mal_value_to_native_function_object(callee), 2)));
+    }
+    if (kind == NODE_FS_JOB_WRITE_FD && mal_value_is_object(a[0])) {
+        MalValue length;
+        if (!mal_vm_get_property(vm, a[0], mal_intrinsic_string_key(vm, "byteLength"), &length)) {
+            return false;
+        }
+        if (mal_ops_is_number(length) && mal_ops_number_as_f64(length) == 0) {
+            return node_fs_file_handle_settle_early(vm, values, kind, a[0]);
+        }
+    }
+    NodeFsJob *job = calloc(1, sizeof(*job));
+    if (job == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        return false;
+    }
+    bool valid = true;
+    if (kind == NODE_FS_JOB_READ) {
+        *job = (NodeFsJob) {.kind = kind, .fd = handle->fd};
+        valid = node_fs_file_handle_read_arguments(vm, job, a, values);
+    } else if (kind == NODE_FS_JOB_FSYNC || kind == NODE_FS_JOB_FDATASYNC) {
+        *job = (NodeFsJob) {.kind = kind, .fd = handle->fd};
+    } else {
+        // The descriptor takes the place of fs's first argument. fs.write's parser drops
+        // a trailing callback, which the promise form never has.
+        MalValue forwarded[] = {mal_value_from_i32(handle->fd), a[0], a[1], a[2], a[3],
+            mal_value_new_undefined()};
+        i32 count = 1 + (argc < 4 ? argc : 4) + (kind == NODE_FS_JOB_WRITE_FD);
+        valid = node_fs_job_arguments(vm, job, callee, forwarded, count, values, true);
+    }
+    if (!valid) {
+        node_fs_job_free(job);
+        return false;
+    }
+    // Empty reads and vector writes settle without I/O, as in Node.
+    if ((kind == NODE_FS_JOB_READ && job->length == 0) || (kind == NODE_FS_JOB_WRITEV
+            && mal_array_object_length(mal_value_to_array_object(a[0])) == 0)) {
+        node_fs_job_free(job);
+        return node_fs_file_handle_settle_early(vm, values, kind, values[NODE_FS_JOB_VALUE_EXTRA]);
+    }
+    MalBlockingWorkReservation reservation = {0};
+    if (!node_fs_start_job(vm, job, &reservation, values[NODE_FS_HANDLE_PROMISE],
+            NODE_FS_JOB_HANDLE, values[kind == NODE_FS_JOB_READ_FILE
+                ? NODE_FS_JOB_VALUE_OPTIONS : NODE_FS_JOB_VALUE_EXTRA], receiver)) return false;
+    handle->refs++;
+    return true;
+}
+
+static MalValue node_fs_file_handle_promise(MalVm *vm, MalValue *values, bool started) {
+    if (!started) {
+        values[NODE_FS_JOB_VALUE_RESULT] = vm->completion.value;
+        node_fs_clear_completion(vm);
+        mal_promise_reject(vm, mal_value_to_promise_object(values[NODE_FS_HANDLE_PROMISE]),
+            values[NODE_FS_JOB_VALUE_RESULT]);
+    }
+    return values[NODE_FS_HANDLE_PROMISE];
+}
+
+static MalValue node_fs_file_handle_method(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
+    MalValue new_target, MalValue callee
+) {
+    (void) new_target;
+    MalValue values[NODE_FS_HANDLE_VALUE_COUNT];
+    for (usize i = 0; i < countof(values); i++) values[i] = mal_value_new_undefined();
+    MalRootSpan root;
+    mal_gc_root(&root, values, countof(values));
+    values[NODE_FS_HANDLE_PROMISE] = node_fs_new_promise(vm);
+    values[NODE_FS_HANDLE_RECEIVER] = receiver;
+    bool started = false;
+    if (!node_fs_is_file_handle(receiver)) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+            "FileHandle method called on incompatible receiver");
+    } else if (node_fs_file_handle(receiver)->fd < 0) {
+        node_fs_file_handle_throw_closed(vm, node_fs_job_kind(callee));
+    } else {
+        started = node_fs_file_handle_start(vm, values, callee, args, argc);
+    }
+    MalValue promise = node_fs_file_handle_promise(vm, values, started);
+    mal_gc_unroot(&root);
+    return promise;
+}
+
+/* fs.promises.readFile reads a FileHandle from its offset like its readFile method,
+ * but rejects a closed handle as an invalid descriptor. */
+static MalValue node_fs_promises_read_file(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
+    MalValue new_target, MalValue callee
+) {
+    if (argc == 0 || !node_fs_is_file_handle(args[0])) {
+        return node_fs_job_promise(vm, receiver, args, argc, new_target, callee);
+    }
+    MalValue values[NODE_FS_HANDLE_VALUE_COUNT];
+    for (usize i = 0; i < countof(values); i++) values[i] = mal_value_new_undefined();
+    MalRootSpan root;
+    mal_gc_root(&root, values, countof(values));
+    values[NODE_FS_HANDLE_PROMISE] = node_fs_new_promise(vm);
+    values[NODE_FS_HANDLE_RECEIVER] = args[0];
+    bool started = false;
+    if (node_fs_file_handle(args[0])->fd < 0) {
+        int fd;
+        (void) node_fs_fd(vm, mal_value_from_i32(-1), &fd);
+    } else {
+        started = node_fs_file_handle_start(vm, values, callee, args + 1, argc - 1);
+    }
+    MalValue promise = node_fs_file_handle_promise(vm, values, started);
+    mal_gc_unroot(&root);
+    return promise;
+}
+
+static MalValue node_fs_promises_write_file(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
+    MalValue new_target, MalValue callee
+) {
+    (void) receiver; (void) new_target;
+    MalValue promise = node_fs_new_promise(vm);
+    MalRootSpan root;
+    mal_gc_root(&root, &promise, 1);
+    u32 flags = (u32) mal_value_to_i32(mal_native_function_object_get_slot(
+        mal_value_to_native_function_object(callee), 2));
+    if (!node_fs_queue_write(vm, promise, false, args, argc < 3 ? argc : 3, flags)) {
+        MalValue error = vm->completion.value;
+        node_fs_clear_completion(vm);
+        mal_promise_reject(vm, mal_value_to_promise_object(promise), error);
+    }
+    mal_gc_unroot(&root);
+    return promise;
+}
+
+static MalValue node_fs_file_handle_async_dispose(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
+    MalValue new_target, MalValue callee
+) {
+    (void) args; (void) argc; (void) new_target; (void) callee;
+    enum { PROMISE, RESULT, CONSTRUCTOR, CLOSED, AWAITED };
+    MalValue roots[] = {mal_value_new_undefined(), mal_value_new_undefined(),
+        mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    mal_promise_new_direct_capability(vm, &roots[PROMISE], &roots[RESULT], &roots[CONSTRUCTOR]);
+    MalCompletion closed = node_fs_call_method(vm, receiver, "close", nullptr, 0);
+    roots[CLOSED] = closed.value;
+    if (closed.kind != MAL_COMPLETION_THROW
+        && mal_promise_resolve_value(vm, roots[CLOSED], &roots[AWAITED])) {
+        mal_promise_perform_async_dispose(vm, roots[AWAITED], roots[RESULT], roots[CONSTRUCTOR]);
+    } else {
+        roots[CLOSED] = vm->completion.value;
+        node_fs_clear_completion(vm);
+        mal_promise_settle_direct(vm, roots[PROMISE], roots[CONSTRUCTOR], true, roots[CLOSED]);
+    }
+    MalValue promise = roots[PROMISE];
+    mal_gc_unroot(&root);
+    return promise;
 }
 
 static MalValue node_fs_file_handle_fd_getter(
@@ -5788,120 +5916,398 @@ static MalValue node_fs_file_handle_fd_getter(
     return mal_value_from_i32(node_fs_file_handle(self)->fd);
 }
 
+/*
+ * FileHandle.readableWebStream() is a byte stream of 16 KiB chunks, like Node's. Node
+ * reads one chunk per pull; here a worker reads a batch of chunks per round trip, from
+ * one chunk up to a megabyte, and the next batch reads ahead while the reader drains
+ * this one. The `pull` function's slots hold the stream state; a pull stays pending
+ * until a batch delivers.
+ */
+#define NODE_FS_WEB_STREAM_CHUNK 16384
+#define NODE_FS_WEB_STREAM_BATCH 64
+
 enum {
-    NODE_FS_OPEN_TASK_PROMISE,
-    NODE_FS_OPEN_TASK_OPEN_SYNC,
-    NODE_FS_OPEN_TASK_PROTOTYPE,
-    NODE_FS_OPEN_TASK_CLOSE_SYNC,
-    NODE_FS_OPEN_TASK_PATH,
-    NODE_FS_OPEN_TASK_FLAGS,
-    NODE_FS_OPEN_TASK_MODE,
-    NODE_FS_OPEN_TASK_ARGC,
-    NODE_FS_OPEN_TASK_RESULT,
-    NODE_FS_OPEN_TASK_SLOT_COUNT,
+    NODE_FS_WEB_STREAM_HANDLE,
+    NODE_FS_WEB_STREAM_CONTROLLER,
+    NODE_FS_WEB_STREAM_STREAM,
+    NODE_FS_WEB_STREAM_FLAGS,
+    NODE_FS_WEB_STREAM_NEXT_BATCH,
+    NODE_FS_WEB_STREAM_SLOT_COUNT,
 };
 
-static MalValue node_fs_open_promise_task(
-    MalVm *vm, MalValue self, const MalValue *args, i32 argc,
-    MalValue nt, MalValue callee) {
-    (void) self;
-    (void) args;
-    (void) argc;
-    (void) nt;
-    MalNativeFunctionObject *task = mal_value_to_native_function_object(callee);
-    MalValue roots[NODE_FS_OPEN_TASK_SLOT_COUNT];
-    for (i32 i = 0; i < NODE_FS_OPEN_TASK_SLOT_COUNT; i++) {
-        roots[i] = mal_native_function_object_get_slot(task, i);
+enum {
+    NODE_FS_WEB_STREAM_READING = 1 << 0,
+    NODE_FS_WEB_STREAM_PULLING = 1 << 1,
+    // The stream's handle reference is gone: it ended, failed or was cancelled.
+    NODE_FS_WEB_STREAM_DONE = 1 << 2,
+    NODE_FS_WEB_STREAM_AUTO_CLOSE = 1 << 3,
+};
+
+typedef struct NodeFsWebStreamRead {
+    int fd;
+    int error;
+    u32 count;
+    usize total;
+    byte *chunks[NODE_FS_WEB_STREAM_BATCH];
+} NodeFsWebStreamRead;
+
+static MalValue node_fs_web_stream_slot(MalValue state, i32 index) {
+    return mal_native_function_object_get_slot(mal_value_to_native_function_object(state), index);
+}
+
+static u32 node_fs_web_stream_flags(MalValue state) {
+    return (u32) mal_value_to_i32(node_fs_web_stream_slot(state, NODE_FS_WEB_STREAM_FLAGS));
+}
+
+static void node_fs_web_stream_set_flags(MalValue state, u32 flags) {
+    mal_native_function_object_set_slot(mal_value_to_native_function_object(state),
+        NODE_FS_WEB_STREAM_FLAGS, mal_value_from_i32((i32) flags));
+}
+
+static void node_fs_web_stream_read_run(void *data) {
+    NodeFsWebStreamRead *read = data;
+    MalPosixIoVec vectors[NODE_FS_WEB_STREAM_BATCH];
+    for (u32 i = 0; i < read->count; i++) {
+        read->chunks[i] = malloc(NODE_FS_WEB_STREAM_CHUNK);
+        if (read->chunks[i] == nullptr) {
+            read->error = ENOMEM;
+            return;
+        }
+        vectors[i] = (MalPosixIoVec) {.data = read->chunks[i], .length = NODE_FS_WEB_STREAM_CHUNK};
     }
+    read->error = mal_posix_fs_readv_fd(read->fd, vectors, read->count, false, 0, &read->total);
+}
+
+static void node_fs_web_stream_read_free(void *data) {
+    NodeFsWebStreamRead *read = data;
+    for (u32 i = 0; i < read->count; i++) free(read->chunks[i]);
+    free(read);
+}
+
+/* Node's ondone: drop the stream's handle reference, closing the handle for autoClose.
+ * Returns the close promise, if any. */
+static MalValue node_fs_web_stream_finish(MalVm *vm, MalValue state) {
+    u32 flags = node_fs_web_stream_flags(state);
+    if ((flags & NODE_FS_WEB_STREAM_DONE) != 0) return mal_value_new_undefined();
+    node_fs_web_stream_set_flags(state, flags | NODE_FS_WEB_STREAM_DONE);
+    MalValue handle = node_fs_web_stream_slot(state, NODE_FS_WEB_STREAM_HANDLE);
     MalRootSpan root;
-    mal_gc_root(&root, roots, countof(roots));
-    MalValue open_args[] = {
-        roots[NODE_FS_OPEN_TASK_PATH],
-        roots[NODE_FS_OPEN_TASK_FLAGS],
-        roots[NODE_FS_OPEN_TASK_MODE],
+    mal_gc_root(&root, &handle, 1);
+    node_fs_file_handle_unref(vm, handle);
+    MalValue result = mal_value_new_undefined();
+    if ((flags & NODE_FS_WEB_STREAM_AUTO_CLOSE) != 0) {
+        MalCompletion closed = node_fs_call_method(vm, handle, "close", nullptr, 0);
+        if (closed.kind == MAL_COMPLETION_NORMAL) result = closed.value;
+    }
+    mal_gc_unroot(&root);
+    return result;
+}
+
+static void node_fs_web_stream_settle(
+    MalVm *vm, void *data, bool cancelled, u32 tag, MalValue values[MAL_BLOCKING_JOB_VALUES]);
+
+/* Reads the next batch under its own handle reference. Returns false with a pending
+ * throw. */
+static bool node_fs_web_stream_read(MalVm *vm, MalValue state) {
+    MalNodeFsFileHandleObject *handle =
+        node_fs_file_handle(node_fs_web_stream_slot(state, NODE_FS_WEB_STREAM_HANDLE));
+    NodeFsWebStreamRead *read = calloc(1, sizeof(*read));
+    if (read == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        return false;
+    }
+    read->fd = handle->fd;
+    read->count = (u32) mal_value_to_i32(node_fs_web_stream_slot(state, NODE_FS_WEB_STREAM_NEXT_BATCH));
+    MalBlockingJob job = {
+        .run = node_fs_web_stream_read_run,
+        .destroy = node_fs_web_stream_read_free,
+        .settle = node_fs_web_stream_settle,
+        .data = read,
+        .footprint = sizeof(*read) + (usize) read->count * NODE_FS_WEB_STREAM_CHUNK,
+        .values = {state},
     };
-    i32 open_argc = (i32) mal_ops_number_as_f64(
-        roots[NODE_FS_OPEN_TASK_ARGC]);
-    MalCompletion completion = mal_vm_call_value(vm,
-        roots[NODE_FS_OPEN_TASK_OPEN_SYNC], mal_value_new_undefined(),
-        open_args, open_argc);
-    MalPromiseObject *promise = mal_value_to_promise_object(
-        roots[NODE_FS_OPEN_TASK_PROMISE]);
-    if (completion.kind == MAL_COMPLETION_THROW) {
-        roots[NODE_FS_OPEN_TASK_RESULT] = completion.value;
-        node_fs_clear_completion(vm);
-        mal_promise_reject(vm, promise, roots[NODE_FS_OPEN_TASK_RESULT]);
-        mal_gc_unroot(&root);
+    MalBlockingWorkReservation reservation = {0};
+    MalBlockingJobStart started = mal_blocking_job_start(vm, &job, &reservation);
+    if (started != MAL_BLOCKING_JOB_STARTED) {
+        free(read);
+        mal_blocking_work_reservation_release(&reservation);
+        if (started == MAL_BLOCKING_JOB_NO_MEMORY) mal_vm_throw_allocation_error(vm);
+        else node_fs_throw_errno(vm, EAGAIN, "read", nullptr);
+        return false;
+    }
+    handle->refs++;
+    node_fs_web_stream_set_flags(state, node_fs_web_stream_flags(state) | NODE_FS_WEB_STREAM_READING);
+    return true;
+}
+
+static MalValue node_fs_web_stream_chunk(MalVm *vm, byte *bytes, usize length) {
+    MalArrayBufferObject *buffer = mal_array_buffer_object_adopt(&vm->heap,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_BUFFER_PROTOTYPE]),
+        bytes, NODE_FS_WEB_STREAM_CHUNK, false);
+    if (buffer == nullptr) {
+        mal_vm_throw_allocation_error(vm);
         return mal_value_new_undefined();
     }
+    MalValue value = mal_value_from_array_buffer_object(buffer);
+    MalRootSpan root;
+    mal_gc_root(&root, &value, 1);
+    MalTypedArrayObject *view = mal_typed_array_object_new(&vm->heap,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_TYPED_ARRAY_UINT8_PROTOTYPE]),
+        buffer, MAL_TA_UINT8, 0, (u32) length, false);
+    mal_gc_unroot(&root);
+    if (view == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        return mal_value_new_undefined();
+    }
+    return mal_value_from_typed_array_object(view);
+}
 
-    MalNodeFsFileHandleObject *handle = mal_heap_alloc(
-        &vm->heap, sizeof(MalNodeFsFileHandleObject),
-        MAL_HEAP_NODE_FS_FILE_HANDLE_OBJECT);
-    mal_object_init(&vm->heap, &handle->object,
-        MAL_HEAP_NODE_FS_FILE_HANDLE_OBJECT,
-        mal_value_to_object(roots[NODE_FS_OPEN_TASK_PROTOTYPE]));
-    handle->fd = (int) mal_ops_number_as_f64(completion.value);
-    roots[NODE_FS_OPEN_TASK_RESULT] =
-        mal_value_from_heap((MalHeapHeader *) handle);
+/* Hands a batch to the controller: its chunks, or the end of the file, or the error.
+ * Returns false once the stream has finished. */
+static bool node_fs_web_stream_deliver(MalVm *vm, MalValue *roots, NodeFsWebStreamRead *read) {
+    enum { STATE, CONTROLLER, VALUE };
+    if (read->error != 0) {
+        roots[VALUE] = node_fs_errno_value(vm, read->error, "read", nullptr);
+        (void) node_fs_call_method(vm, roots[CONTROLLER], "error", &roots[VALUE], 1);
+        node_fs_clear_completion(vm);
+        // Unlike Node, whose failed pull keeps the reference, a failed stream lets close finish.
+        (void) node_fs_web_stream_finish(vm, roots[STATE]);
+        node_fs_clear_completion(vm);
+        return false;
+    }
+    if (read->total == 0) {
+        (void) node_fs_call_method(vm, roots[CONTROLLER], "close", nullptr, 0);
+        node_fs_clear_completion(vm);
+        // A BYOB read waiting at the end completes with an empty view.
+        if (mal_vm_get_property(vm, roots[CONTROLLER], mal_intrinsic_string_key(vm, "byobRequest"),
+                &roots[VALUE]) && mal_value_is_object(roots[VALUE])) {
+            MalValue zero = mal_value_from_i32(0);
+            (void) node_fs_call_method(vm, roots[VALUE], "respond", &zero, 1);
+        }
+        node_fs_clear_completion(vm);
+        roots[VALUE] = node_fs_web_stream_finish(vm, roots[STATE]);
+        if (mal_value_is_promise_object(roots[VALUE])) {
+            mal_promise_mark_handled(vm, mal_value_to_promise_object(roots[VALUE]));
+        }
+        node_fs_clear_completion(vm);
+        return false;
+    }
+    usize remaining = read->total;
+    for (u32 i = 0; i < read->count && remaining > 0; i++) {
+        usize length = remaining < NODE_FS_WEB_STREAM_CHUNK ? remaining : NODE_FS_WEB_STREAM_CHUNK;
+        remaining -= length;
+        roots[VALUE] = node_fs_web_stream_chunk(vm, read->chunks[i], length);
+        read->chunks[i] = nullptr;
+        if (vm->completion.kind != MAL_COMPLETION_THROW) {
+            (void) node_fs_call_method(vm, roots[CONTROLLER], "enqueue", &roots[VALUE], 1);
+        }
+        if (vm->completion.kind == MAL_COMPLETION_THROW) {
+            roots[VALUE] = vm->completion.value;
+            node_fs_clear_completion(vm);
+            (void) node_fs_call_method(vm, roots[CONTROLLER], "error", &roots[VALUE], 1);
+            node_fs_clear_completion(vm);
+            (void) node_fs_web_stream_finish(vm, roots[STATE]);
+            node_fs_clear_completion(vm);
+            return false;
+        }
+    }
+    i32 next = mal_value_to_i32(node_fs_web_stream_slot(roots[STATE], NODE_FS_WEB_STREAM_NEXT_BATCH));
+    if (next < NODE_FS_WEB_STREAM_BATCH) {
+        mal_native_function_object_set_slot(mal_value_to_native_function_object(roots[STATE]),
+            NODE_FS_WEB_STREAM_NEXT_BATCH, mal_value_from_i32(next * 2));
+    }
+    return true;
+}
 
-    MalValue close_slots[] = {
-        roots[NODE_FS_OPEN_TASK_CLOSE_SYNC],
-        mal_value_from_i32(NODE_FS_FILE_HANDLE_CLOSE),
-        roots[NODE_FS_OPEN_TASK_RESULT],
-    };
-    MalValue close = mal_value_from_native_function_object(
-        mal_native_function_object_new_with_slots_arity(
-            &vm->heap,
-            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-            mal_intrinsic_ascii(vm, (const byte *) "close"), 0,
-            node_fs_file_handle_operation, close_slots, countof(close_slots)));
-    MalRootSpan close_root;
-    mal_gc_root(&close_root, &close, 1);
-    mal_intrinsic_define_data(vm, &handle->object,
-        (const byte *) "close", close, NODE_FS_VISIBLE);
-    mal_gc_unroot(&close_root);
-    mal_promise_fulfill(vm, promise, roots[NODE_FS_OPEN_TASK_RESULT]);
+static void node_fs_web_stream_settle(
+    MalVm *vm, void *data, bool cancelled, u32 tag, MalValue values[MAL_BLOCKING_JOB_VALUES]) {
+    (void) tag;
+    enum { STATE, CONTROLLER, VALUE };
+    MalValue roots[] = {values[0], node_fs_web_stream_slot(values[0], NODE_FS_WEB_STREAM_CONTROLLER),
+        mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    u32 flags = node_fs_web_stream_flags(roots[STATE]) & ~NODE_FS_WEB_STREAM_READING;
+    node_fs_web_stream_set_flags(roots[STATE], flags);
+    // As in Node's fsCall, the read's reference goes before the stream sees its result.
+    node_fs_file_handle_unref(vm, node_fs_web_stream_slot(roots[STATE], NODE_FS_WEB_STREAM_HANDLE));
+    bool open = !cancelled && data != nullptr && (flags & NODE_FS_WEB_STREAM_DONE) == 0
+        && node_fs_web_stream_deliver(vm, roots, data);
+    if (open) {
+        // Read ahead while less than a full batch is queued.
+        MalReadableStreamObject *controller = mal_value_to_readable_stream_object(roots[CONTROLLER]);
+        if (controller->as.controller.queue_total_size
+                < NODE_FS_WEB_STREAM_BATCH * NODE_FS_WEB_STREAM_CHUNK
+            && !node_fs_web_stream_read(vm, roots[STATE])) {
+            node_fs_clear_completion(vm);
+        }
+    }
+    flags = node_fs_web_stream_flags(roots[STATE]);
+    if ((flags & NODE_FS_WEB_STREAM_PULLING) != 0) {
+        node_fs_web_stream_set_flags(roots[STATE], flags & ~NODE_FS_WEB_STREAM_PULLING);
+        mal_readable_stream_default_controller_pull_completed(vm, roots[CONTROLLER]);
+    }
+    mal_gc_unroot(&root);
+}
+
+static MalValue node_fs_web_stream_pull(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
+    MalValue new_target, MalValue callee
+) {
+    (void) receiver; (void) new_target;
+    MalNativeFunctionObject *state = mal_value_to_native_function_object(callee);
+    if (mal_value_is_undefined(mal_native_function_object_get_slot(state, NODE_FS_WEB_STREAM_CONTROLLER))) {
+        mal_native_function_object_set_slot(state, NODE_FS_WEB_STREAM_CONTROLLER,
+            argc > 0 ? args[0] : mal_value_new_undefined());
+    }
+    u32 flags = node_fs_web_stream_flags(callee);
+    node_fs_web_stream_set_flags(callee, flags | NODE_FS_WEB_STREAM_PULLING);
+    if ((flags & NODE_FS_WEB_STREAM_READING) == 0 && !node_fs_web_stream_read(vm, callee)) {
+        node_fs_web_stream_set_flags(callee, flags);
+        // The thrown error rejects the pull, which errors the stream.
+        MalCompletion failure = vm->completion;
+        MalRootSpan root;
+        mal_gc_root(&root, &failure.value, 1);
+        node_fs_clear_completion(vm);
+        (void) node_fs_web_stream_finish(vm, callee);
+        vm->completion = failure;
+        mal_gc_unroot(&root);
+    }
+    return mal_value_new_undefined();
+}
+
+static MalValue node_fs_web_stream_cancel(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
+    MalValue new_target, MalValue callee
+) {
+    (void) receiver; (void) args; (void) argc; (void) new_target;
+    return node_fs_web_stream_finish(vm, mal_native_function_object_get_slot(
+        mal_value_to_native_function_object(callee), 0));
+}
+
+/* The handle's 'close' cancels the stream, as Node's readableStreamCancel does. */
+static MalValue node_fs_web_stream_on_close(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
+    MalValue new_target, MalValue callee
+) {
+    (void) receiver; (void) args; (void) argc; (void) new_target;
+    MalValue roots[] = {node_fs_web_stream_slot(mal_native_function_object_get_slot(
+        mal_value_to_native_function_object(callee), 0), NODE_FS_WEB_STREAM_STREAM),
+        mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    roots[1] = mal_value_to_readable_stream_object(roots[0])->as.stream.reader;
+    bool borrowed = mal_value_is_undefined(roots[1]);
+    if (borrowed) roots[1] = mal_readable_stream_acquire_default_reader(vm, roots[0]);
+    if (vm->completion.kind != MAL_COMPLETION_THROW) {
+        roots[2] = mal_readable_stream_default_reader_cancel(vm, roots[1], mal_value_new_undefined());
+        if (mal_value_is_promise_object(roots[2])) {
+            mal_promise_mark_handled(vm, mal_value_to_promise_object(roots[2]));
+        }
+        if (borrowed) mal_readable_stream_default_reader_release(vm, roots[1]);
+    }
     mal_gc_unroot(&root);
     return mal_value_new_undefined();
 }
 
-static MalValue node_fs_open_promise(
-    MalVm *vm, MalValue self, const MalValue *args, i32 argc,
-    MalValue nt, MalValue callee) {
-    (void) self;
-    (void) nt;
-    MalNativeFunctionObject *open = mal_value_to_native_function_object(callee);
-    MalValue flags = argc > 1 && !mal_value_is_undefined(args[1])
-        ? args[1]
-        : mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) "r"));
-    MalValue roots[NODE_FS_OPEN_TASK_SLOT_COUNT] = {
-        mal_value_from_promise_object(mal_promise_object_new(
-            &vm->heap,
-            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_PROMISE_PROTOTYPE]))),
-        mal_native_function_object_get_slot(open, 0),
-        mal_native_function_object_get_slot(open, 1),
-        mal_native_function_object_get_slot(open, 2),
-        argc > 0 ? args[0] : mal_value_new_undefined(),
-        flags,
-        argc > 2 ? args[2] : mal_value_new_undefined(),
-        mal_value_from_i32(argc > 2 ? 3 : 2),
-        mal_value_new_undefined(),
-    };
+static void node_fs_throw_invalid_state(MalVm *vm, const char *message) {
+    mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, "ERR_INVALID_STATE");
+}
+
+static MalValue node_fs_file_handle_readable_web_stream(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
+    MalValue new_target, MalValue callee
+) {
+    (void) new_target; (void) callee;
+    if (!node_fs_is_file_handle(receiver)) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+            "FileHandle method called on incompatible receiver");
+        return mal_value_new_undefined();
+    }
+    MalNodeFsFileHandleObject *handle = node_fs_file_handle(receiver);
+    if (handle->fd < 0) {
+        node_fs_throw_invalid_state(vm, "Invalid state: The FileHandle is closed");
+        return mal_value_new_undefined();
+    }
+    if (!mal_value_is_undefined(handle->close_promise)) {
+        node_fs_throw_invalid_state(vm, "Invalid state: The FileHandle is closing");
+        return mal_value_new_undefined();
+    }
+    if (handle->locked) {
+        node_fs_throw_invalid_state(vm, "Invalid state: The FileHandle is locked");
+        return mal_value_new_undefined();
+    }
+    // Node locks the handle before it validates the options.
+    handle->locked = true;
+    enum { RECEIVER, OPTIONS, TYPE, AUTO_CLOSE, STATE, SOURCE, VALUE, STREAM, ROOT_COUNT };
+    MalValue roots[ROOT_COUNT];
+    for (usize i = 0; i < countof(roots); i++) roots[i] = mal_value_new_undefined();
+    roots[RECEIVER] = receiver;
+    roots[OPTIONS] = argc > 0 ? args[0] : mal_value_new_undefined();
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    MalValue task_value = mal_value_from_native_function_object(
-        mal_native_function_object_new_with_slots(
-            &vm->heap,
-            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-            mal_intrinsic_ascii(vm, (const byte *) "open"),
-            node_fs_open_promise_task, roots, countof(roots)));
-    mal_vm_enqueue_reaction_job(vm, task_value, false,
-        mal_value_new_undefined(), mal_value_new_undefined(),
-        mal_value_new_undefined());
-    MalValue promise_value = roots[NODE_FS_OPEN_TASK_PROMISE];
+    MalValue result = mal_value_new_undefined();
+    if (!mal_value_is_undefined(roots[OPTIONS])) {
+        if (!mal_value_is_object(roots[OPTIONS]) || mal_value_is_null(roots[OPTIONS])) {
+            mal_node_throw_invalid_arg_type(vm, "options", "of type object", roots[OPTIONS]);
+            goto done;
+        }
+        if (!mal_vm_get_property(vm, roots[OPTIONS], mal_intrinsic_string_key(vm, "type"),
+                &roots[TYPE])
+            || !mal_vm_get_property(vm, roots[OPTIONS], mal_intrinsic_string_key(vm, "autoClose"),
+                &roots[AUTO_CLOSE])) goto done;
+    }
+    if (!mal_value_is_undefined(roots[AUTO_CLOSE]) && !mal_value_is_boolean(roots[AUTO_CLOSE])) {
+        mal_node_throw_invalid_arg_type(vm, "options.autoClose", "of type boolean",
+            roots[AUTO_CLOSE]);
+        goto done;
+    }
+    if (!mal_value_is_undefined(roots[TYPE]) && !(mal_value_is_string(roots[TYPE])
+            && mal_string_equals_ascii(mal_value_to_string(roots[TYPE]), "bytes"))) {
+        mal_node_queue_warning(vm, node_fs_string_from_cstr(vm,
+            "A non-\"bytes\" options.type has no effect. A byte-oriented steam is always created."),
+            node_fs_string_from_cstr(vm, "ExperimentalWarning"));
+        if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
+    }
+    MalObject *streams = mal_web_streams_ensure(vm);
+    if (streams == nullptr) goto done;
+
+    MalValue state_slots[NODE_FS_WEB_STREAM_SLOT_COUNT] = {
+        [NODE_FS_WEB_STREAM_HANDLE] = roots[RECEIVER],
+        [NODE_FS_WEB_STREAM_CONTROLLER] = mal_value_new_undefined(),
+        [NODE_FS_WEB_STREAM_STREAM] = mal_value_new_undefined(),
+        [NODE_FS_WEB_STREAM_FLAGS] = mal_value_from_i32(mal_value_is_truthy(roots[AUTO_CLOSE])
+            ? NODE_FS_WEB_STREAM_AUTO_CLOSE : 0),
+        [NODE_FS_WEB_STREAM_NEXT_BATCH] = mal_value_from_i32(1),
+    };
+    roots[STATE] = node_fs_slot_function(vm, "pull", 1, node_fs_web_stream_pull, state_slots,
+        countof(state_slots));
+    roots[SOURCE] = mal_value_from_object(mal_intrinsic_new_object(vm));
+    MalObject *source = mal_value_to_object(roots[SOURCE]);
+    node_fs_define_str(vm, source, "type", "bytes");
+    mal_intrinsic_define_data(vm, source, "pull", roots[STATE], NODE_FS_VISIBLE);
+    roots[VALUE] = node_fs_slot_function(vm, "cancel", 1, node_fs_web_stream_cancel, &roots[STATE], 1);
+    mal_intrinsic_define_data(vm, source, "cancel", roots[VALUE], NODE_FS_VISIBLE);
+    MalCompletion constructed = mal_vm_construct_value(
+        vm, mal_web_group_export(vm, streams, "ReadableStream"), &roots[SOURCE], 1);
+    if (constructed.kind == MAL_COMPLETION_THROW) goto done;
+    roots[STREAM] = constructed.value;
+    mal_native_function_object_set_slot(mal_value_to_native_function_object(roots[STATE]),
+        NODE_FS_WEB_STREAM_STREAM, roots[STREAM]);
+    // Pulls complete when their batch arrives, not when pull() returns.
+    mal_value_to_readable_stream_object(mal_value_to_readable_stream_object(roots[STREAM])
+        ->as.stream.controller)->as.controller.source_completes_pulls = true;
+    handle->refs++;
+    roots[VALUE] = node_fs_slot_function(vm, "", 0, node_fs_web_stream_on_close, &roots[STATE], 1);
+    MalValue listener_args[] = {node_fs_string_from_cstr(vm, "close"), roots[VALUE]};
+    MalRootSpan listener_root;
+    mal_gc_root(&listener_root, listener_args, countof(listener_args));
+    MalCompletion listened = node_fs_call_method(vm, roots[RECEIVER], "once", listener_args, 2);
+    mal_gc_unroot(&listener_root);
+    if (listened.kind != MAL_COMPLETION_THROW) result = roots[STREAM];
+done:
     mal_gc_unroot(&root);
-    return promise_value;
+    return result;
 }
 
 static MalValue node_fs_stats_constructor(
@@ -5985,7 +6391,7 @@ static bool node_fs_start_fd_job(MalVm *vm, NodeFsJobKind kind, int fd, MalValue
     job->kind = kind;
     job->fd = fd;
     MalBlockingWorkReservation reservation = {0};
-    return node_fs_start_job(vm, job, &reservation, completion, true,
+    return node_fs_start_job(vm, job, &reservation, completion, NODE_FS_JOB_CALLBACK,
         mal_value_new_undefined(), mal_value_new_undefined());
 }
 
@@ -6028,11 +6434,32 @@ static MalValue node_fs_stream_synced(
     return mal_value_new_undefined();
 }
 
+/* Node's FileHandleOperations.close: drop the stream's reference, then close the handle,
+ * which waits for its other users. `slots` hold the state, the stream, the callback, its
+ * error and the handle. */
+static void node_fs_stream_close_handle(MalVm *vm, MalValue *slots) {
+    node_fs_file_handle_unref(vm, slots[4]);
+    MalCompletion closed = node_fs_call_method(vm, slots[4], "close", nullptr, 0);
+    if (closed.kind == MAL_COMPLETION_THROW) {
+        slots[3] = closed.value;
+        node_fs_clear_completion(vm);
+    }
+    if (closed.kind == MAL_COMPLETION_THROW || !mal_value_is_promise_object(closed.value)) {
+        node_fs_call_callback(vm, slots[2], slots[3]);
+        return;
+    }
+    slots[0] = closed.value;
+    slots[1] = node_fs_slot_function(vm, "", 1, node_fs_stream_closed, slots + 2, 2);
+    mal_promise_perform_then(vm, slots[0], slots[1], slots[1],
+        mal_value_new_undefined(), mal_value_new_undefined());
+}
+
 /*
  * Node's fs stream close(), which _destroy runs: fsync first when `flush` is set (`sync`),
  * then close the descriptor whatever autoClose says, since autoClose only decides whether
  * the stream destroys itself. Like Node, an fd of 0 is left open, and `fd` reads null
- * once the close starts. The callback gets the close error, else `error`.
+ * once the close starts. The callback gets the close error, else `error`. A stream over
+ * a FileHandle closes the handle instead.
  *
  * Closing a descriptor that holds written data can block while the file system flushes
  * it, so write streams close on a worker. A read stream's close is cheap and runs
@@ -6054,6 +6481,12 @@ static void node_fs_stream_close(
         node_fs_file_handle(state)->fd = -1;
         node_fs_stream_set(vm, state, "fd", mal_value_new_null());
         node_fs_stream_set(vm, stream, "fd", mal_value_new_null());
+        slots[4] = node_fs_stream_get(vm, state, "handle");
+        if (node_fs_is_file_handle(slots[4])) {
+            node_fs_stream_close_handle(vm, slots);
+            mal_gc_unroot(&root);
+            return;
+        }
         if (!node_fs_truthy_property(vm, state, "writable")) {
             int err = mal_posix_fs_close_fd(mal_value_to_i32(fd));
             if (err != 0) slots[3] = node_fs_errno_value(vm, err, "close", nullptr);
@@ -6071,6 +6504,38 @@ static void node_fs_stream_close(
         node_fs_call_callback(vm, callback, slots[3]);
     }
     mal_gc_unroot(&root);
+}
+
+static MalValue node_fs_stream_on_handle_close(
+    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) self; (void) args; (void) argc; (void) nt;
+    MalValue stream = mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0);
+    MalRootSpan root;
+    mal_gc_root(&root, &stream, 1);
+    (void) node_fs_call_method(vm, stream, "destroy", nullptr, 0);
+    mal_gc_unroot(&root);
+    return mal_value_new_undefined();
+}
+
+/* Node's importFd for a FileHandle: the stream holds a handle reference until it closes,
+ * and the handle's 'close' destroys the stream. */
+static bool node_fs_stream_adopt_handle(MalVm *vm, MalValue state, MalValue stream, MalValue handle) {
+    node_fs_stream_set(vm, state, "handle", handle);
+    node_fs_file_handle(handle)->refs++;
+    MalValue roots[] = {stream, node_fs_string_from_cstr(vm, "close"), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    roots[2] = node_fs_slot_function(vm, "", 0, node_fs_stream_on_handle_close, roots, 1);
+    MalCompletion added = node_fs_call_method(vm, handle, "on", roots + 1, 2);
+    mal_gc_unroot(&root);
+    return added.kind != MAL_COMPLETION_THROW;
+}
+
+/* A FileHandle in `fd` lends its descriptor; `handle` receives it. */
+static void node_fs_stream_import_handle(MalValue *fd, MalValue *handle) {
+    if (!node_fs_is_file_handle(*fd)) return;
+    *handle = *fd;
+    *fd = mal_value_from_i32(node_fs_file_handle(*handle)->fd);
 }
 
 /* Node's aggregateTwoErrors: destroy(error) during a failed open reports both. */
@@ -6241,7 +6706,7 @@ static bool node_fs_read_stream_submit(MalVm *vm, MalValue state, MalValue strea
     MalValue slots[] = {state, stream, mal_value_new_boolean(open)};
     MalValue callback = node_fs_slot_function(vm, "", 2, node_fs_read_stream_completed, slots, countof(slots));
     MalBlockingWorkReservation reservation = {0};
-    if (!node_fs_start_job(vm, job, &reservation, callback, true,
+    if (!node_fs_start_job(vm, job, &reservation, callback, NODE_FS_JOB_CALLBACK,
             mal_value_new_undefined(), mal_value_new_undefined())) return false;
     node_fs_stream_set(vm, state, "pending", mal_value_new_boolean(true));
     return true;
@@ -6267,7 +6732,8 @@ static MalValue node_fs_read_stream_read(MalVm *vm, MalValue self,
 static MalValue node_fs_create_read_stream(MalVm *vm, MalValue self,
     const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
     (void) self; (void) nt;
-    enum { R_OPTIONS, R_PATH, R_START, R_END, R_STATE, R_READABLE, R_FD, R_VALUE, R_COUNT };
+    enum { R_OPTIONS, R_PATH, R_START, R_END, R_STATE, R_READABLE, R_FD, R_VALUE, R_HANDLE,
+        R_COUNT };
     MalValue roots[R_COUNT];
     for (usize i = 0; i < countof(roots); i++) roots[i] = mal_value_new_undefined();
     roots[R_OPTIONS] = argc > 1 ? args[1] : mal_value_new_undefined();
@@ -6279,6 +6745,7 @@ static MalValue node_fs_create_read_stream(MalVm *vm, MalValue self,
     if (mal_value_is_object(roots[R_OPTIONS])) {
         roots[R_FD] = node_fs_stream_get(vm, roots[R_OPTIONS], "fd");
         if (vm->completion.kind == MAL_COMPLETION_THROW) goto finished;
+        node_fs_stream_import_handle(&roots[R_FD], &roots[R_HANDLE]);
     }
     if (mal_value_is_nil(roots[R_FD])) {
         char *path = node_fs_path_cstr(vm, roots[R_PATH]);
@@ -6319,7 +6786,8 @@ static MalValue node_fs_create_read_stream(MalVm *vm, MalValue self,
         sizeof(MalNodeFsFileHandleObject), MAL_HEAP_NODE_FS_FILE_HANDLE_OBJECT);
     mal_object_init(&vm->heap, &state->object, MAL_HEAP_NODE_FS_FILE_HANDLE_OBJECT,
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]));
-    state->fd = mal_ops_is_number(roots[R_FD]) && closes ? mal_value_to_i32(roots[R_FD]) : -1;
+    state->fd = mal_ops_is_number(roots[R_FD]) && closes && mal_value_is_undefined(roots[R_HANDLE])
+        ? mal_value_to_i32(roots[R_FD]) : -1;
     mal_gc_register_finalizer(MAL_HEAP_NODE_FS_FILE_HANDLE_OBJECT, node_fs_file_handle_finalize);
     roots[R_STATE] = mal_value_from_heap((MalHeapHeader *) state);
     node_fs_stream_set(vm, roots[R_STATE], "path", roots[R_PATH]);
@@ -6365,6 +6833,8 @@ static MalValue node_fs_create_read_stream(MalVm *vm, MalValue self,
         mal_value_is_nil(roots[R_FD]) ? mal_value_new_null() : roots[R_FD]);
     if (mal_value_is_nil(roots[R_FD])
         && !node_fs_read_stream_submit(vm, roots[R_STATE], roots[R_VALUE], true)) goto finished;
+    if (!mal_value_is_undefined(roots[R_HANDLE]) && !node_fs_stream_adopt_handle(vm,
+            roots[R_STATE], roots[R_VALUE], roots[R_HANDLE])) goto finished;
     result = roots[R_VALUE];
 finished:
     if (vm->completion.kind == MAL_COMPLETION_THROW) result = mal_value_new_undefined();
@@ -6562,8 +7032,8 @@ static void node_fs_write_stream_submit(MalVm *vm, MalValue state, MalValue stre
     slots[6] = node_fs_slot_function(vm, "", 2, node_fs_write_stream_written, slots, 6);
     NodeFsJob *started = job;
     job = nullptr;
-    if (node_fs_start_job(vm, started, &reservation, slots[6], true, mal_value_new_undefined(),
-            mal_value_new_undefined())) {
+    if (node_fs_start_job(vm, started, &reservation, slots[6], NODE_FS_JOB_CALLBACK,
+            mal_value_new_undefined(), mal_value_new_undefined())) {
         node_fs_stream_set(vm, state, "writing", mal_value_new_boolean(true));
         mal_gc_unroot(&root);
         return;
@@ -6741,7 +7211,7 @@ static MalValue node_fs_create_write_stream(MalVm *vm, MalValue self,
     const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
     (void) self; (void) nt;
     enum { W_OPTIONS, W_PATH, W_STATE, W_WRITABLE, W_STREAM, W_VALUE, W_FD, W_FLAGS, W_MODE,
-        W_START, W_COUNT };
+        W_START, W_HANDLE, W_COUNT };
     MalValue roots[W_COUNT];
     for (usize i = 0; i < countof(roots); i++) roots[i] = mal_value_new_undefined();
     roots[W_OPTIONS] = argc > 1 ? args[1] : mal_value_new_undefined();
@@ -6769,6 +7239,7 @@ static MalValue node_fs_create_write_stream(MalVm *vm, MalValue self,
     bool native_flags = false;
     u32 mode = 0666;
     int fd = -1;
+    node_fs_stream_import_handle(&roots[W_FD], &roots[W_HANDLE]);
     if (!mal_value_is_nil(roots[W_FD])) {
         if (!node_fs_fd(vm, roots[W_FD], &fd)) goto finished;
     } else {
@@ -6783,7 +7254,7 @@ static MalValue node_fs_create_write_stream(MalVm *vm, MalValue self,
         MAL_HEAP_NODE_FS_FILE_HANDLE_OBJECT);
     mal_object_init(&vm->heap, &state->object, MAL_HEAP_NODE_FS_FILE_HANDLE_OBJECT,
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]));
-    state->fd = closes ? fd : -1;
+    state->fd = closes && mal_value_is_undefined(roots[W_HANDLE]) ? fd : -1;
     mal_gc_register_finalizer(MAL_HEAP_NODE_FS_FILE_HANDLE_OBJECT, node_fs_file_handle_finalize);
     roots[W_STATE] = mal_value_from_heap((MalHeapHeader *) state);
     node_fs_stream_set(vm, roots[W_STATE], "fd", fd < 0 ? mal_value_new_null() : mal_value_from_i32(fd));
@@ -6850,9 +7321,11 @@ static MalValue node_fs_create_write_stream(MalVm *vm, MalValue self,
         MalBlockingWorkReservation reservation = {0};
         NodeFsJob *started = job;
         job = nullptr;
-        if (!node_fs_start_job(vm, started, &reservation, roots[W_VALUE], true,
+        if (!node_fs_start_job(vm, started, &reservation, roots[W_VALUE], NODE_FS_JOB_CALLBACK,
                 mal_value_new_undefined(), mal_value_new_undefined())) goto finished;
     }
+    if (!mal_value_is_undefined(roots[W_HANDLE]) && !node_fs_stream_adopt_handle(vm,
+            roots[W_STATE], roots[W_STREAM], roots[W_HANDLE])) goto finished;
     result = roots[W_STREAM];
 finished:
     free(path);
@@ -8169,6 +8642,92 @@ static void node_fs_add_stream_export(MalVm *vm, const NodeFsStreamExport *strea
     mal_gc_unroot(&root);
 }
 
+/* The stream prototype behind the module's stream exports, read from whichever export
+ * still holds this file's function. */
+static MalValue node_fs_stream_export_prototype(MalVm *vm, const NodeFsStreamExport *stream) {
+    MalObject *module = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_NODE_FS_MODULE]);
+    const char *names[] = {stream->name, stream->alias, stream->factory};
+    for (usize i = 0; i < countof(names); i++) {
+        MalPropertyLookup found = mal_object_get_own(module, mal_intrinsic_string_key(vm, names[i]));
+        if (found.present && mal_value_is_native_function_object(found.desc.value)
+            && mal_native_function_object_callback(mal_value_to_native_function_object(
+                found.desc.value)) == stream->create) {
+            return mal_native_function_object_get_slot(
+                mal_value_to_native_function_object(found.desc.value), 0);
+        }
+    }
+    return mal_value_new_undefined();
+}
+
+/* FileHandle.createReadStream and createWriteStream open fs streams over
+ * `{...options, fd: this}`. Like Node's internal streams they ignore a patched fs module:
+ * slot 0 keeps the stream prototype, slot 1 says which stream. */
+static MalValue node_fs_file_handle_create_stream(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
+    MalValue new_target, MalValue callee
+) {
+    (void) new_target;
+    MalNativeFunctionObject *method = mal_value_to_native_function_object(callee);
+    const NodeFsStreamExport *stream = mal_value_to_boolean(
+        mal_native_function_object_get_slot(method, 1)) ? &node_fs_write_stream : &node_fs_read_stream;
+    MalValue roots[] = {mal_value_new_undefined(), mal_value_new_undefined(), receiver};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    MalValue result = mal_value_new_undefined();
+    if (mal_value_is_undefined(mal_native_function_object_get_slot(method, 0))) {
+        mal_host_install_node_stream(vm, nullptr, 0, nullptr);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
+        node_fs_add_stream_export(vm, stream);
+        roots[0] = node_fs_stream_export_prototype(vm, stream);
+        if (mal_value_is_undefined(roots[0])) {
+            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+                "The node:fs stream exports were replaced before FileHandle used them");
+            goto done;
+        }
+        mal_native_function_object_set_slot(method, 0, roots[0]);
+    }
+    roots[1] = mal_vm_op_clone_object(vm, argc > 0 ? args[0] : mal_value_new_undefined(), 1);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
+    node_fs_stream_set(vm, roots[1], "fd", roots[2]);
+    roots[0] = mal_value_new_undefined();
+    result = stream->create(vm, mal_value_new_undefined(), roots, 2, mal_value_new_undefined(), callee);
+done:
+    mal_gc_unroot(&root);
+    return result;
+}
+
+static MalValue node_fs_file_handle_read_lines(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
+    MalValue new_target, MalValue callee
+) {
+    (void) new_target; (void) callee;
+    enum { INPUT, OPTIONS, INTERFACE, ROOT_COUNT };
+    MalValue roots[ROOT_COUNT];
+    for (usize i = 0; i < countof(roots); i++) roots[i] = mal_value_new_undefined();
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    MalValue result = mal_value_new_undefined();
+    MalCompletion input = node_fs_call_method(vm, receiver, "createReadStream", args,
+        argc < 1 ? argc : 1);
+    if (input.kind == MAL_COMPLETION_THROW) goto done;
+    roots[INPUT] = input.value;
+    mal_host_install_node_readline(vm, nullptr, 0, nullptr);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
+    if (!mal_vm_get_property(vm, mal_node_module_get_cached(vm, "node:readline"),
+            mal_intrinsic_string_key(vm, "Interface"), &roots[INTERFACE])) goto done;
+    roots[OPTIONS] = mal_value_from_object(mal_intrinsic_new_object(vm));
+    mal_intrinsic_define_data(vm, mal_value_to_object(roots[OPTIONS]), "input", roots[INPUT],
+        NODE_FS_VISIBLE);
+    mal_intrinsic_define_data(vm, mal_value_to_object(roots[OPTIONS]), "crlfDelay",
+        mal_value_from_f64(INFINITY), NODE_FS_VISIBLE);
+    MalCompletion lines = mal_vm_construct_value(vm, roots[INTERFACE], &roots[OPTIONS], 1);
+    if (lines.kind == MAL_COMPLETION_THROW) vm->completion = lines;
+    else result = lines.value;
+done:
+    mal_gc_unroot(&root);
+    return result;
+}
+
 void mal_host_install_node_fs_read_stream(
     MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch) {
     if (!node_fs_ensure_operations(vm)) return;
@@ -8227,151 +8786,176 @@ void mal_host_install_node_fs(
     node_fs_install_promises_slots(vm, slots, count);
 }
 
-void mal_host_install_node_fs_promises(
-    MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch) {
-    (void) launch;
+// The stream methods reach node:stream, readline, web streams and through them Fetch,
+// so they are the only FileHandle members that need those components linked.
+static void node_fs_file_handle_define_streams(
+    MalVm *vm, MalObject *file_handle_proto, MalValue *scratch) {
+    static const struct {
+        const char *name;
+        MalNativeFunctionCallback callback;
+        bool write;
+    } stream_methods[] = {
+        {"readLines", node_fs_file_handle_read_lines, false},
+        {"readableWebStream", node_fs_file_handle_readable_web_stream, false},
+        {"createReadStream", node_fs_file_handle_create_stream, false},
+        {"createWriteStream", node_fs_file_handle_create_stream, true},
+    };
+    for (usize i = 0; i < countof(stream_methods); i++) {
+        MalValue method_slots[] = {
+            mal_value_new_undefined(), mal_value_new_boolean(stream_methods[i].write)};
+        *scratch = node_fs_slot_function(vm, stream_methods[i].name, 0,
+            stream_methods[i].callback, method_slots, countof(method_slots));
+        mal_intrinsic_define_data(vm, file_handle_proto, stream_methods[i].name, *scratch,
+            MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
+    }
+}
+
+typedef void NodeFsFileHandleStreams(MalVm *vm, MalObject *file_handle_proto, MalValue *scratch);
+
+static void node_fs_promises_install(MalVm *vm, const MalHostInstallSlot *slots, i32 count,
+    const MalHostLaunchContext *launch, NodeFsFileHandleStreams *define_streams) {
     if (mal_node_module_install_cached(vm, "node:fs/promises", slots, count)) return;
     if (!node_fs_ensure_operations(vm)) return;
+    mal_host_install_node_events(vm, nullptr, 0, launch);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return;
     mal_gc_register_finalizer(
         MAL_HEAP_NODE_FS_FILE_HANDLE_OBJECT, node_fs_file_handle_finalize);
+    mal_gc_register_tracer(MAL_HEAP_NODE_FS_FILE_HANDLE_OBJECT, node_fs_file_handle_trace);
 
-    MalValue roots[] = {
-        vm->intrinsics[MAL_INTRINSIC_NODE_FS_MODULE],
-        mal_value_new_undefined(),
-        mal_value_from_object(mal_intrinsic_new_object(vm)),
-        mal_value_new_undefined(),
-        mal_value_new_undefined(),
-        mal_value_new_undefined(),
-    };
+    enum { MODULE, VALUE, PROMISES, FILE_HANDLE, STATS, DIR, DIRENT, ROOT_COUNT };
+    MalValue roots[ROOT_COUNT];
+    for (usize i = 0; i < countof(roots); i++) roots[i] = mal_value_new_undefined();
+    roots[MODULE] = vm->intrinsics[MAL_INTRINSIC_NODE_FS_MODULE];
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    MalObject *obj_proto =
-        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]);
+    roots[PROMISES] = mal_value_from_object(mal_intrinsic_new_object(vm));
     MalObject *fn_proto = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]);
-    roots[3] = mal_value_from_object(mal_object_new(&vm->heap, obj_proto));
-    MalObject *file_handle_proto = mal_value_to_object(roots[3]);
+    MalObject *async_proto =
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ASYNC_FUNCTION_PROTOTYPE]);
+    // The callback functions carry the shared Stats, Dir and Dirent prototypes.
+    if (!mal_vm_get_property(vm, roots[MODULE], mal_intrinsic_string_key(vm, "stat"),
+            &roots[VALUE])) goto done;
+    roots[STATS] = mal_native_function_object_get_slot(
+        mal_value_to_native_function_object(roots[VALUE]), 1);
+    if (!mal_vm_get_property(vm, roots[MODULE], mal_intrinsic_string_key(vm, "opendir"),
+            &roots[VALUE])) goto done;
+    roots[DIR] = mal_native_function_object_get_slot(
+        mal_value_to_native_function_object(roots[VALUE]), 1);
+    roots[DIRENT] = mal_native_function_object_get_slot(
+        mal_value_to_native_function_object(roots[VALUE]), 2);
+
+    roots[FILE_HANDLE] = mal_value_from_object(mal_object_new(&vm->heap,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_NODE_EVENT_EMITTER_PROTOTYPE])));
+    MalObject *file_handle_proto = mal_value_to_object(roots[FILE_HANDLE]);
     mal_intrinsic_define_getter(vm, file_handle_proto,
         (const byte *) "fd", (const byte *) "get fd",
         node_fs_file_handle_fd_getter, MAL_PROPERTY_CONFIGURABLE);
-
+    static const u32 write_flags = MAL_POSIX_OPEN_WRITE | MAL_POSIX_OPEN_CREATE;
     static const struct {
         const char *name;
-        const char *sync_name;
         i32 arity;
-        NodeFsFileHandleOperation operation;
-    } file_handle_operations[] = {
-        {"appendFile", "appendFileSync", 2, NODE_FS_FILE_HANDLE_APPEND_FILE},
-        {"datasync", nullptr, 0, NODE_FS_FILE_HANDLE_DATASYNC},
-        {"read", "readSync", 4, NODE_FS_FILE_HANDLE_READ},
-        {"readFile", "readFileSync", 1, NODE_FS_FILE_HANDLE_READ_FILE},
-        {"stat", "fstatSync", 1, NODE_FS_FILE_HANDLE_STAT},
-        {"sync", "fsyncSync", 0, NODE_FS_FILE_HANDLE_SYNC},
-        {"truncate", "ftruncateSync", 0, NODE_FS_FILE_HANDLE_TRUNCATE},
-        {"write", "writeSync", 4, NODE_FS_FILE_HANDLE_WRITE},
-        {"writeFile", "writeFileSync", 2, NODE_FS_FILE_HANDLE_WRITE_FILE},
+        NodeFsJobKind kind;
+        u32 flags;
+    } methods[] = {
+        {"appendFile", 2, NODE_FS_JOB_WRITE, write_flags | MAL_POSIX_OPEN_APPEND},
+        {"chmod", 1, NODE_FS_JOB_FCHMOD, 0},
+        {"chown", 2, NODE_FS_JOB_FCHOWN, 0},
+        {"datasync", 0, NODE_FS_JOB_FDATASYNC, 0},
+        {"sync", 0, NODE_FS_JOB_FSYNC, 0},
+        {"read", 4, NODE_FS_JOB_READ, 0},
+        {"readv", 2, NODE_FS_JOB_READV, 0},
+        {"readFile", 1, NODE_FS_JOB_READ_FILE, 0},
+        {"stat", 1, NODE_FS_JOB_FSTAT, 0},
+        {"truncate", 0, NODE_FS_JOB_FTRUNCATE, 0},
+        {"utimes", 2, NODE_FS_JOB_FUTIMES, 0},
+        {"write", 4, NODE_FS_JOB_WRITE_FD, 0},
+        {"writev", 2, NODE_FS_JOB_WRITEV, 0},
+        {"writeFile", 2, NODE_FS_JOB_WRITE, write_flags | MAL_POSIX_OPEN_TRUNCATE},
     };
-    for (usize i = 0; i < countof(file_handle_operations); i++) {
-        roots[1] = mal_value_new_undefined();
-        if (file_handle_operations[i].sync_name != nullptr
-            && !mal_vm_get_property(vm, roots[0],
-                mal_intrinsic_string_key(vm,
-                    (const byte *) file_handle_operations[i].sync_name),
-                &roots[1])) {
-            mal_gc_unroot(&root);
-            return;
-        }
+    for (usize i = 0; i < countof(methods); i++) {
         MalValue method_slots[] = {
-            roots[1], mal_value_from_i32(file_handle_operations[i].operation),
+            mal_value_from_i32((i32) methods[i].kind),
+            methods[i].kind == NODE_FS_JOB_FSTAT ? roots[STATS] : mal_value_new_undefined(),
+            mal_value_from_i32((i32) methods[i].flags),
         };
-        MalValue method = mal_value_from_native_function_object(
-            mal_native_function_object_new_with_slots_arity(
-                &vm->heap, fn_proto,
-                mal_intrinsic_ascii(vm,
-                    (const byte *) file_handle_operations[i].name),
-                file_handle_operations[i].arity,
-                node_fs_file_handle_operation,
-                method_slots, countof(method_slots)));
-        MalRootSpan method_root;
-        mal_gc_root(&method_root, &method, 1);
-        mal_intrinsic_define_data(vm, file_handle_proto,
-            (const byte *) file_handle_operations[i].name, method,
+        roots[VALUE] = mal_value_from_native_function_object(
+            mal_native_function_object_new_with_slots_arity(&vm->heap, async_proto,
+                mal_intrinsic_ascii(vm, methods[i].name), methods[i].arity,
+                node_fs_file_handle_method, method_slots, countof(method_slots)));
+        mal_native_function_object_set_async(mal_value_to_native_function_object(roots[VALUE]));
+        mal_intrinsic_define_data(vm, file_handle_proto, methods[i].name, roots[VALUE],
             MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
-        mal_gc_unroot(&method_root);
     }
+    roots[VALUE] = node_fs_make_fn(vm, async_proto, "[Symbol.asyncDispose]", 0,
+        node_fs_file_handle_async_dispose);
+    mal_native_function_object_set_async(mal_value_to_native_function_object(roots[VALUE]));
+    {
+        MalPropertyDesc descriptor = mal_intrinsic_data_desc(roots[VALUE],
+            MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
+        mal_object_define_own(file_handle_proto,
+            mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_ASYNC_DISPOSE), &descriptor);
+    }
+    if (define_streams != nullptr) define_streams(vm, file_handle_proto, &roots[VALUE]);
 
+    // Promise functions settle when their blocking job completes, like the callbacks.
     static const struct {
         const char *name;
-        const char *sync_name;
         i32 arity;
-    } operations[] = {
-        {"appendFile", "appendFileSync", 2},
-        {"chmod", "chmodSync", 2},
-        {"link", "linkSync", 2},
-        {"lstat", "lstatSync", 1},
-        {"mkdir", "mkdirSync", 1},
-        {"opendir", "opendirSync", 2},
-        {"readFile", "readFileSync", 1},
-        {"readlink", "readlinkSync", 1},
-        {"readdir", "readdirSync", 1},
-        {"realpath", "realpathSync", 1},
-        {"rm", "rmSync", 1},
-        {"rmdir", "rmdirSync", 1},
-        {"stat", "statSync", 1},
-        {"symlink", "symlinkSync", 2},
-        {"utimes", "utimesSync", 3},
-        {"writeFile", "writeFileSync", 2},
+        NodeFsJobKind kind;
+        u32 flags;
+    } jobs[] = {
+        {"appendFile", 3, NODE_FS_JOB_WRITE, write_flags | MAL_POSIX_OPEN_APPEND},
+        {"chmod", 2, NODE_FS_JOB_CHMOD, 0},
+        {"link", 2, NODE_FS_JOB_LINK, 0},
+        {"lstat", 1, NODE_FS_JOB_LSTAT, 0},
+        {"mkdir", 2, NODE_FS_JOB_MKDIR, 0},
+        {"opendir", 3, NODE_FS_JOB_OPENDIR, 0},
+        {"readFile", 2, NODE_FS_JOB_READ_FILE, 0},
+        {"readlink", 2, NODE_FS_JOB_READLINK, 0},
+        {"readdir", 2, NODE_FS_JOB_READDIR, 0},
+        {"realpath", 2, NODE_FS_JOB_REALPATH_NATIVE, 0},
+        {"rm", 2, NODE_FS_JOB_RM, 0},
+        {"rmdir", 2, NODE_FS_JOB_RMDIR, 0},
+        {"stat", 1, NODE_FS_JOB_STAT, 0},
+        {"symlink", 3, NODE_FS_JOB_SYMLINK, 0},
+        {"utimes", 3, NODE_FS_JOB_UTIMES, 0},
+        {"writeFile", 3, NODE_FS_JOB_WRITE, write_flags | MAL_POSIX_OPEN_TRUNCATE},
+        {"open", 3, NODE_FS_JOB_OPEN, 0},
+        {"chown", 3, NODE_FS_JOB_CHOWN, 0},
+        {"copyFile", 3, NODE_FS_JOB_COPY_FILE, 0},
+        {"lchown", 3, NODE_FS_JOB_LCHOWN, 0},
+        {"lutimes", 3, NODE_FS_JOB_LUTIMES, 0},
+        {"statfs", 1, NODE_FS_JOB_STATFS, 0},
+        {"truncate", 1, NODE_FS_JOB_TRUNCATE, 0},
     };
-    for (usize i = 0; i < countof(operations); i++) {
-        if (!mal_vm_get_property(vm, roots[0],
-                mal_intrinsic_string_key(vm, (const byte *) operations[i].sync_name),
-                &roots[1])) {
-            mal_gc_unroot(&root);
-            return;
-        }
-        MalValue operation = node_fs_make_fn_slot(
-            vm, fn_proto, operations[i].name, operations[i].arity,
-            node_fs_promises_operation, roots[1]);
-        MalRootSpan operation_root;
-        mal_gc_root(&operation_root, &operation, 1);
-        mal_intrinsic_define_data(vm, mal_value_to_object(roots[2]),
-            (const byte *) operations[i].name, operation, NODE_FS_VISIBLE);
-        mal_gc_unroot(&operation_root);
+    for (usize index = 0; index < countof(jobs); index++) {
+        NodeFsJobKind kind = jobs[index].kind;
+        MalValue job_slots[] = {
+            mal_value_from_i32((i32) kind),
+            kind == NODE_FS_JOB_STAT || kind == NODE_FS_JOB_LSTAT ? roots[STATS]
+                : kind == NODE_FS_JOB_READDIR ? roots[DIRENT]
+                : kind == NODE_FS_JOB_OPENDIR ? roots[DIR]
+                : kind == NODE_FS_JOB_OPEN ? roots[FILE_HANDLE] : mal_value_new_undefined(),
+            kind == NODE_FS_JOB_OPENDIR ? roots[DIRENT] : mal_value_from_i32((i32) jobs[index].flags),
+        };
+        roots[VALUE] = mal_value_from_native_function_object(
+            mal_native_function_object_new_with_slots_arity(&vm->heap, async_proto,
+                mal_intrinsic_ascii(vm, jobs[index].name), jobs[index].arity,
+                kind == NODE_FS_JOB_READ_FILE ? node_fs_promises_read_file
+                    : kind == NODE_FS_JOB_WRITE ? node_fs_promises_write_file : node_fs_job_promise,
+                job_slots, countof(job_slots)));
+        mal_native_function_object_set_async(mal_value_to_native_function_object(roots[VALUE]));
+        mal_intrinsic_define_data(vm, mal_value_to_object(roots[PROMISES]), jobs[index].name,
+            roots[VALUE], NODE_FS_VISIBLE);
     }
 
-    if (!mal_vm_get_property(vm, roots[0],
-            mal_intrinsic_string_key(vm, (const byte *) "openSync"),
-            &roots[4])
-        || !mal_vm_get_property(vm, roots[0],
-            mal_intrinsic_string_key(vm, (const byte *) "closeSync"),
-            &roots[5])) {
-        mal_gc_unroot(&root);
-        return;
-    }
-    MalValue open_slots[] = {roots[4], roots[3], roots[5]};
-    MalValue open = mal_value_from_native_function_object(
-        mal_native_function_object_new_with_slots_arity(
-            &vm->heap, fn_proto,
-            mal_intrinsic_ascii(vm, (const byte *) "open"), 3,
-            node_fs_open_promise, open_slots, countof(open_slots)));
-    MalRootSpan open_root;
-    mal_gc_root(&open_root, &open, 1);
-    mal_intrinsic_define_data(vm, mal_value_to_object(roots[2]),
-        (const byte *) "open", open, NODE_FS_VISIBLE);
-    mal_gc_unroot(&open_root);
-
-    roots[1] = node_fs_make_fn(vm, fn_proto, "rm", 1, node_fs_rm_promise);
-    mal_intrinsic_define_data(vm, mal_value_to_object(roots[2]), "rm", roots[1], NODE_FS_VISIBLE);
-    roots[1] = node_fs_make_fn(vm, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ASYNC_FUNCTION_PROTOTYPE]),
-        "cp", 3, node_fs_cp_promise);
-    mal_native_function_object_set_async(mal_value_to_native_function_object(roots[1]));
-    mal_intrinsic_define_data(vm, mal_value_to_object(roots[2]), "cp", roots[1], NODE_FS_VISIBLE);
-    if (!mal_vm_get_property(vm, roots[0], mal_intrinsic_string_key(vm, "readdirSync"), &roots[1])) {
-        mal_gc_unroot(&root);
-        return;
-    }
-    MalValue dirent_proto = mal_native_function_object_get_slot(mal_value_to_native_function_object(roots[1]), 1);
-    roots[1] = node_fs_make_fn_slot(vm, fn_proto, "glob", 1, node_fs_glob, dirent_proto);
-    mal_intrinsic_define_data(vm, mal_value_to_object(roots[2]), "glob", roots[1], NODE_FS_VISIBLE);
+    roots[VALUE] = node_fs_make_fn(vm, async_proto, "cp", 3, node_fs_cp_promise);
+    mal_native_function_object_set_async(mal_value_to_native_function_object(roots[VALUE]));
+    mal_intrinsic_define_data(vm, mal_value_to_object(roots[PROMISES]), "cp", roots[VALUE],
+        NODE_FS_VISIBLE);
+    roots[VALUE] = node_fs_make_fn_slot(vm, fn_proto, "glob", 1, node_fs_glob, roots[DIRENT]);
+    mal_intrinsic_define_data(vm, mal_value_to_object(roots[PROMISES]), "glob", roots[VALUE],
+        NODE_FS_VISIBLE);
 
     static const struct {
         const char *name;
@@ -8384,62 +8968,47 @@ void mal_host_install_node_fs_promises(
     };
     for (usize index = 0; index < countof(paths); index++) {
         MalValue kind = mal_value_from_i32((i32) paths[index].kind);
-        roots[1] = mal_value_from_native_function_object(
-            mal_native_function_object_new_with_slots_arity(&vm->heap,
-                mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ASYNC_FUNCTION_PROTOTYPE]),
+        roots[VALUE] = mal_value_from_native_function_object(
+            mal_native_function_object_new_with_slots_arity(&vm->heap, async_proto,
                 mal_intrinsic_ascii(vm, paths[index].name), paths[index].arity,
                 node_fs_path_promise, &kind, 1));
-        mal_native_function_object_set_async(mal_value_to_native_function_object(roots[1]));
-        mal_intrinsic_define_data(vm, mal_value_to_object(roots[2]), paths[index].name,
-            roots[1], NODE_FS_VISIBLE);
+        mal_native_function_object_set_async(mal_value_to_native_function_object(roots[VALUE]));
+        mal_intrinsic_define_data(vm, mal_value_to_object(roots[PROMISES]), paths[index].name,
+            roots[VALUE], NODE_FS_VISIBLE);
     }
 
-    static const struct {
-        const char *name;
-        i32 arity;
-        NodeFsJobKind kind;
-    } jobs[] = {
-        {"chown", 3, NODE_FS_JOB_CHOWN},
-        {"copyFile", 3, NODE_FS_JOB_COPY_FILE},
-        {"lchown", 3, NODE_FS_JOB_LCHOWN},
-        {"lutimes", 3, NODE_FS_JOB_LUTIMES},
-        {"statfs", 1, NODE_FS_JOB_STATFS},
-        {"truncate", 1, NODE_FS_JOB_TRUNCATE},
-    };
-    for (usize index = 0; index < countof(jobs); index++) {
-        MalValue job_slots[] = {mal_value_from_i32((i32) jobs[index].kind), mal_value_new_undefined()};
-        roots[1] = mal_value_from_native_function_object(
-            mal_native_function_object_new_with_slots_arity(&vm->heap,
-                mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ASYNC_FUNCTION_PROTOTYPE]),
-                mal_intrinsic_ascii(vm, jobs[index].name), jobs[index].arity,
-                node_fs_job_promise, job_slots, countof(job_slots)));
-        mal_native_function_object_set_async(mal_value_to_native_function_object(roots[1]));
-        mal_intrinsic_define_data(vm, mal_value_to_object(roots[2]), jobs[index].name,
-            roots[1], NODE_FS_VISIBLE);
-    }
-
-    roots[1] = node_fs_make_fn(vm,
-        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ASYNC_FUNCTION_PROTOTYPE]),
-        "mkdtemp", 2, node_fs_mkdtemp_promise);
-    mal_native_function_object_set_async(mal_value_to_native_function_object(roots[1]));
-    mal_intrinsic_define_data(vm, mal_value_to_object(roots[2]), "mkdtemp", roots[1], NODE_FS_VISIBLE);
-    roots[1] = node_fs_make_fn(vm,
-        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ASYNC_FUNCTION_PROTOTYPE]),
-        "mkdtempDisposable", 2, node_fs_mkdtemp_disposable_promise);
-    mal_native_function_object_set_async(mal_value_to_native_function_object(roots[1]));
-    mal_intrinsic_define_data(vm, mal_value_to_object(roots[2]), "mkdtempDisposable", roots[1],
+    roots[VALUE] = node_fs_make_fn(vm, async_proto, "mkdtemp", 2, node_fs_mkdtemp_promise);
+    mal_native_function_object_set_async(mal_value_to_native_function_object(roots[VALUE]));
+    mal_intrinsic_define_data(vm, mal_value_to_object(roots[PROMISES]), "mkdtemp", roots[VALUE],
         NODE_FS_VISIBLE);
-    roots[1] = node_fs_make_fn(vm,
-        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]), "watch", 2, node_fs_watch_promise);
-    mal_intrinsic_define_data(vm, mal_value_to_object(roots[2]), "watch", roots[1], NODE_FS_VISIBLE);
+    roots[VALUE] = node_fs_make_fn(vm, async_proto, "mkdtempDisposable", 2,
+        node_fs_mkdtemp_disposable_promise);
+    mal_native_function_object_set_async(mal_value_to_native_function_object(roots[VALUE]));
+    mal_intrinsic_define_data(vm, mal_value_to_object(roots[PROMISES]), "mkdtempDisposable",
+        roots[VALUE], NODE_FS_VISIBLE);
+    roots[VALUE] = node_fs_make_fn(vm, fn_proto, "watch", 2, node_fs_watch_promise);
+    mal_intrinsic_define_data(vm, mal_value_to_object(roots[PROMISES]), "watch", roots[VALUE],
+        NODE_FS_VISIBLE);
+    if (!mal_vm_get_property(vm, roots[MODULE], mal_intrinsic_string_key(vm, "constants"),
+            &roots[VALUE])) goto done;
+    mal_intrinsic_define_data(vm, mal_value_to_object(roots[PROMISES]), "constants", roots[VALUE],
+        NODE_FS_VISIBLE);
 
-    if (!mal_vm_get_property(vm, roots[0], mal_intrinsic_string_key(vm, "constants"), &roots[1])) {
-        mal_gc_unroot(&root);
-        return;
-    }
-    mal_intrinsic_define_data(vm, mal_value_to_object(roots[2]), "constants", roots[1], NODE_FS_VISIBLE);
-
-    vm->intrinsics[MAL_INTRINSIC_NODE_FS_PROMISES_MODULE] = roots[2];
-    mal_node_module_publish(vm, "node:fs/promises", slots, count, roots[2]);
+    vm->intrinsics[MAL_INTRINSIC_NODE_FS_PROMISES_MODULE] = roots[PROMISES];
+    mal_node_module_publish(vm, "node:fs/promises", slots, count, roots[PROMISES]);
+done:
     mal_gc_unroot(&root);
+}
+
+void mal_host_install_node_fs_promises(
+    MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch) {
+    node_fs_promises_install(vm, slots, count, launch, node_fs_file_handle_define_streams);
+}
+
+// The compiler selects this installer only when no code in the image can name a
+// FileHandle stream method. A complete install that later finds the module cached
+// therefore cannot be observed missing them.
+void mal_host_install_node_fs_promises_core(
+    MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch) {
+    node_fs_promises_install(vm, slots, count, launch, nullptr);
 }

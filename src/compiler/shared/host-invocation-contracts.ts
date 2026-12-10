@@ -778,6 +778,7 @@ const modules = new Map<string, ReadonlyMap<string, HostInvocationContract>>([
 	["mal_host_install_node_fs_read_file", fs],
 	["mal_host_install_node_fs_read_stream", fs],
 	["mal_host_install_node_fs_promises", fsPromises],
+	["mal_host_install_node_fs_promises_core", fsPromises],
 	["mal_host_install_node_zlib", zlib],
 	["mal_host_install_node_zlib_decoders", zlib],
 	["mal_host_install_node_zlib_zstd_decoders", zlib],

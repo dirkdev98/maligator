@@ -4,7 +4,7 @@ import type { CompilerProgramFacts } from "../shared/compiler-facts.ts";
 import { BUILTIN_MEMBER_GROUPS } from "./builtin-member-data.ts";
 import { staticMemberKey } from "./builtin-module-loads.ts";
 import { ESTREE_STOP, traverseEstree } from "./estree-traversal.ts";
-import { REGEXP_INSTALLER } from "./host-modules.ts";
+import { FILE_HANDLE_STREAM_MEMBERS, REGEXP_INSTALLER } from "./host-modules.ts";
 import type { SemanticProgram } from "./semantic-analysis.ts";
 
 /*
@@ -130,7 +130,10 @@ const staticBuiltinNames = new Map(
 	}),
 );
 
-/** A closed source can ask for named builtin properties. Reflective reads keep the descriptor graph. */
+/**
+ * A closed source can ask only for the builtin properties and selectable host members it
+ * names. Reflective reads keep the descriptor graph.
+ */
 export function builtinMemberNames(
 	program: SemanticProgram,
 	facts: CompilerProgramFacts,
@@ -277,6 +280,7 @@ export function builtinMemberNames(
 		.filter((name) => {
 			if (
 				INSTALLED_MEMBER_NAMES.has(name) ||
+				FILE_HANDLE_STREAM_MEMBERS.includes(name) ||
 				name === OBSERVABLE_ITERATOR_MEMBERS ||
 				name === OBSERVABLE_FETCH_CONSTRUCTORS
 			)

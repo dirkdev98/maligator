@@ -1640,26 +1640,29 @@ it("accounts for methods and getters installed on Node FileHandle objects", () =
 		new URL("../runtime/src/runtime/node_fs.c", import.meta.url),
 		"utf8",
 	);
-	const operations = source.match(
-		/file_handle_operations\[\] = \{([\s\S]*?)\n {4}\};/,
-	)?.[1];
+	const table = (fn: string, name: string) =>
+		source
+			.match(new RegExp(`\\nstatic void ${fn}\\([\\s\\S]*?\\n\\}`))?.[0]
+			.match(new RegExp(`\\} ${name}\\[\\] = \\{([\\s\\S]*?)\\n {4}\\};`))?.[1];
+	const methodTable = table("node_fs_promises_install", "methods");
+	const streamTable = table("node_fs_file_handle_define_streams", "stream_methods");
+	const prototypeTables =
+		methodTable === undefined || streamTable === undefined
+			? undefined
+			: methodTable + streamTable;
 	const allocation = source.match(
-		/static MalValue node_fs_open_promise_task\([\s\S]*?\n\}/,
+		/static MalValue node_fs_file_handle_new\([^;{]*\) \{[\s\S]*?\n\}/,
 	)?.[0];
 	const getters = [
 		...source.matchAll(
 			/mal_intrinsic_define_getter\(vm, file_handle_proto,\s*\(const byte \*\) "([^"]+)"/g,
 		),
 	];
-	expect(operations).toBeDefined();
+	expect(prototypeTables).toBeDefined();
 	expect(allocation).toBeDefined();
 	const methods = [
-		...[...operations!.matchAll(/^\s*\{"([^"]+)"/gm)],
-		...[
-			...allocation!.matchAll(
-				/mal_intrinsic_define_data\(vm, &handle->object,\s*\(const byte \*\) "([^"]+)"/g,
-			),
-		],
+		...[...prototypeTables!.matchAll(/^\s*\{"([^"]+)"/gm)],
+		...[...allocation!.matchAll(/node_fs_slot_function\(vm, "([^"]+)"/g)],
 	].map((match) => match[1]!);
 	expect(new Set(methods)).toEqual(new Set(NODE_FILE_HANDLE_RESULTS.methods.keys()));
 	expect(new Set(getters.map((match) => match[1]!))).toEqual(

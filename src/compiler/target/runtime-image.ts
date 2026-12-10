@@ -24,9 +24,12 @@ import {
 	NODE_CONSOLE_HOOKS_INSTALLER,
 	NODE_ERROR_HOOKS_INSTALLER,
 	NODE_FETCH_BODY_BUFFER_INSTALLER,
+	FILE_HANDLE_STREAM_MEMBERS,
 	NODE_FS_FULL_EXPORTS,
 	NODE_FS_INSTALLER,
 	NODE_FS_NAMED_INSTALLER,
+	NODE_FS_PROMISES_CORE_INSTALLER,
+	NODE_FS_PROMISES_INSTALLER,
 	NODE_FS_READ_STREAM_INSTALLER,
 	NODE_PERSONALITY_INSTALLER,
 	PROCESS_ENV_INSTALLER,
@@ -4050,6 +4053,12 @@ function buildHostInstalls(
 		return install;
 	};
 	const retained = context.data.retainedHostInstallers;
+	const memberNames = context.data.builtinMemberNames;
+	// A closed source that never names a FileHandle stream method links none of the
+	// stream modules those methods reach.
+	const fileHandleStreams =
+		memberNames === undefined ||
+		FILE_HANDLE_STREAM_MEMBERS.some((name) => memberNames.includes(name));
 	for (const hostModule of context.data.hostInstallCandidates) {
 		const usedExports: RuntimeImage["hostInstalls"][number]["exports"] = [];
 		for (const entry of hostModule.exports) {
@@ -4067,6 +4076,8 @@ function buildHostInstalls(
 				usedExports.every(({ name }) => !NODE_FS_FULL_EXPORTS.has(name))
 			)
 				installer = NODE_FS_NAMED_INSTALLER;
+			else if (installer === NODE_FS_PROMISES_INSTALLER && !fileHandleStreams)
+				installer = NODE_FS_PROMISES_CORE_INSTALLER;
 		}
 		// The full fs installer initializes EventEmitter through node:stream.
 		if (
@@ -4177,7 +4188,8 @@ function buildHostInstalls(
 				NODE_FS_INSTALLER,
 				NODE_FS_NAMED_INSTALLER,
 				NODE_FS_READ_STREAM_INSTALLER,
-				hostInstallerSymbol("node:fs/promises"),
+				NODE_FS_PROMISES_INSTALLER,
+				NODE_FS_PROMISES_CORE_INSTALLER,
 				hostInstallerSymbol("node:crypto"),
 				hostInstallerSymbol("node:constants"),
 				hostInstallerSymbol("node:v8"),

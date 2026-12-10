@@ -24,7 +24,7 @@ function checkpoints(output: string) {
 		.map((line) => {
 			const [label, trace] = line.split("\t");
 			if (trace === undefined) return line;
-			const io = label !== "read empty" && label !== "promises.readFile";
+			const io = label !== "read empty";
 			const events = trace.split("|").filter((event) => {
 				if (event === "outer immediate" || event === "outer timer") return false;
 				return io || (event !== "inner immediate" && event !== "inner timer");

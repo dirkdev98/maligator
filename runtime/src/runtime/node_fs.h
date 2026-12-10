@@ -20,3 +20,7 @@ void mal_host_install_node_fs(
 void mal_host_install_node_fs_promises(
     MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch
 );
+/* Install node:fs/promises without the FileHandle stream methods. */
+void mal_host_install_node_fs_promises_core(
+    MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch
+);
