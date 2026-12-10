@@ -59189,6 +59189,21 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype\",\"writableNeedDrain\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype",
+				"MAL_INTRINSIC_NODE_DUPLEX_PROTOTYPE"
+			],
+			"key": "writableNeedDrain",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableNeedDrain<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype\",\"writableHighWaterMark\"]",
 			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype",
 			"ownerPaths": [
@@ -59379,6 +59394,30 @@
 			"ownerPaths": [
 				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableLength<get>",
 				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.writableLength<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableNeedDrain<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableNeedDrain<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableNeedDrain<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableNeedDrain<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableNeedDrain<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableNeedDrain<get>"
 			],
 			"key": "name",
 			"kind": "data",
@@ -59586,6 +59625,21 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable\",\"ReadableState\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype.constructor",
+				"MAL_INTRINSIC_NODE_READABLE_CONSTRUCTOR",
+				"mal_host_install_node_stream:Readable"
+			],
+			"key": "ReadableState",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable\",\"from\"]",
 			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable",
 			"ownerPaths": [
@@ -59643,6 +59697,1274 @@
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.fromWeb"],
 			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.constructor"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.constructor"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState\",\"prototype\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.constructor"
+			],
+			"key": "prototype",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype\",\"constructor\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype",
+				"MAL_INTRINSIC_NODE_READABLE_STATE_PROTOTYPE"
+			],
+			"key": "constructor",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState"],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype\",\"objectMode\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype",
+				"MAL_INTRINSIC_NODE_READABLE_STATE_PROTOTYPE"
+			],
+			"key": "objectMode",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype\",\"ended\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype",
+				"MAL_INTRINSIC_NODE_READABLE_STATE_PROTOTYPE"
+			],
+			"key": "ended",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype\",\"endEmitted\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype",
+				"MAL_INTRINSIC_NODE_READABLE_STATE_PROTOTYPE"
+			],
+			"key": "endEmitted",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype\",\"reading\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype",
+				"MAL_INTRINSIC_NODE_READABLE_STATE_PROTOTYPE"
+			],
+			"key": "reading",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype\",\"sync\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype",
+				"MAL_INTRINSIC_NODE_READABLE_STATE_PROTOTYPE"
+			],
+			"key": "sync",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype\",\"needReadable\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype",
+				"MAL_INTRINSIC_NODE_READABLE_STATE_PROTOTYPE"
+			],
+			"key": "needReadable",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype\",\"emittedReadable\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype",
+				"MAL_INTRINSIC_NODE_READABLE_STATE_PROTOTYPE"
+			],
+			"key": "emittedReadable",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype\",\"readableListening\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype",
+				"MAL_INTRINSIC_NODE_READABLE_STATE_PROTOTYPE"
+			],
+			"key": "readableListening",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype\",\"resumeScheduled\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype",
+				"MAL_INTRINSIC_NODE_READABLE_STATE_PROTOTYPE"
+			],
+			"key": "resumeScheduled",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype\",\"errorEmitted\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype",
+				"MAL_INTRINSIC_NODE_READABLE_STATE_PROTOTYPE"
+			],
+			"key": "errorEmitted",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype\",\"destroyed\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype",
+				"MAL_INTRINSIC_NODE_READABLE_STATE_PROTOTYPE"
+			],
+			"key": "destroyed",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype\",\"closeEmitted\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype",
+				"MAL_INTRINSIC_NODE_READABLE_STATE_PROTOTYPE"
+			],
+			"key": "closeEmitted",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype\",\"readingMore\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype",
+				"MAL_INTRINSIC_NODE_READABLE_STATE_PROTOTYPE"
+			],
+			"key": "readingMore",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype\",\"dataEmitted\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype",
+				"MAL_INTRINSIC_NODE_READABLE_STATE_PROTOTYPE"
+			],
+			"key": "dataEmitted",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype\",\"errored\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype",
+				"MAL_INTRINSIC_NODE_READABLE_STATE_PROTOTYPE"
+			],
+			"key": "errored",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype\",\"decoder\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype",
+				"MAL_INTRINSIC_NODE_READABLE_STATE_PROTOTYPE"
+			],
+			"key": "decoder",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype\",\"encoding\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype",
+				"MAL_INTRINSIC_NODE_READABLE_STATE_PROTOTYPE"
+			],
+			"key": "encoding",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype\",\"flowing\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype",
+				"MAL_INTRINSIC_NODE_READABLE_STATE_PROTOTYPE"
+			],
+			"key": "flowing",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype\",\"paused\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype",
+				"MAL_INTRINSIC_NODE_READABLE_STATE_PROTOTYPE"
+			],
+			"key": "paused",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.dataEmitted<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.dataEmitted<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.dataEmitted<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.dataEmitted<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.dataEmitted<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.dataEmitted<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.dataEmitted<set>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.dataEmitted<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.dataEmitted<set>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.dataEmitted<set>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.dataEmitted<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.dataEmitted<set>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.decoder<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.decoder<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.decoder<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.decoder<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.decoder<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.decoder<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.decoder<set>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.decoder<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.decoder<set>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.decoder<set>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.decoder<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.decoder<set>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.destroyed<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.destroyed<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.destroyed<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.destroyed<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.destroyed<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.destroyed<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.destroyed<set>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.destroyed<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.destroyed<set>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.destroyed<set>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.destroyed<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.destroyed<set>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.emittedReadable<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.emittedReadable<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.emittedReadable<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.emittedReadable<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.emittedReadable<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.emittedReadable<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.emittedReadable<set>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.emittedReadable<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.emittedReadable<set>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.emittedReadable<set>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.emittedReadable<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.emittedReadable<set>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.encoding<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.encoding<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.encoding<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.encoding<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.encoding<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.encoding<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.encoding<set>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.encoding<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.encoding<set>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.encoding<set>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.encoding<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.encoding<set>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.endEmitted<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.endEmitted<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.endEmitted<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.endEmitted<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.endEmitted<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.endEmitted<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.endEmitted<set>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.endEmitted<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.endEmitted<set>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.endEmitted<set>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.endEmitted<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.endEmitted<set>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.ended<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.ended<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.ended<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.ended<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.ended<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.ended<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.ended<set>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.ended<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.ended<set>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.ended<set>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.ended<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.ended<set>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errorEmitted<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errorEmitted<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errorEmitted<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errorEmitted<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errorEmitted<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errorEmitted<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errorEmitted<set>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errorEmitted<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errorEmitted<set>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errorEmitted<set>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errorEmitted<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errorEmitted<set>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errored<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errored<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errored<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errored<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errored<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errored<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errored<set>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errored<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errored<set>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errored<set>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errored<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errored<set>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.flowing<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.flowing<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.flowing<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.flowing<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.flowing<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.flowing<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.flowing<set>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.flowing<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.flowing<set>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.flowing<set>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.flowing<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.flowing<set>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.needReadable<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.needReadable<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.needReadable<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.needReadable<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.needReadable<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.needReadable<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.needReadable<set>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.needReadable<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.needReadable<set>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.needReadable<set>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.needReadable<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.needReadable<set>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.objectMode<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.objectMode<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.objectMode<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.objectMode<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.objectMode<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.objectMode<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.objectMode<set>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.objectMode<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.objectMode<set>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.objectMode<set>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.objectMode<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.objectMode<set>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.paused<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.paused<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.paused<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.paused<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.paused<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.paused<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.paused<set>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.paused<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.paused<set>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.paused<set>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.paused<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.paused<set>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readableListening<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readableListening<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readableListening<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readableListening<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readableListening<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readableListening<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readableListening<set>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readableListening<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readableListening<set>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readableListening<set>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readableListening<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readableListening<set>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.reading<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.reading<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.reading<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.reading<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.reading<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.reading<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.reading<set>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.reading<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.reading<set>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.reading<set>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.reading<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.reading<set>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readingMore<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readingMore<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readingMore<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readingMore<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readingMore<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readingMore<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readingMore<set>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readingMore<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readingMore<set>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readingMore<set>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readingMore<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readingMore<set>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.resumeScheduled<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.resumeScheduled<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.resumeScheduled<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.resumeScheduled<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.resumeScheduled<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.resumeScheduled<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.resumeScheduled<set>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.resumeScheduled<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.resumeScheduled<set>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.resumeScheduled<set>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.resumeScheduled<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.resumeScheduled<set>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.sync<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.sync<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.sync<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.sync<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.sync<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.sync<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.sync<set>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.sync<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.sync<set>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.sync<set>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.sync<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.sync<set>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
 			"decisions": []
 		},
 		{
@@ -60721,6 +62043,21 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable\",\"WritableState\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.constructor",
+				"MAL_INTRINSIC_NODE_WRITABLE_CONSTRUCTOR",
+				"mal_host_install_node_stream:Writable"
+			],
+			"key": "WritableState",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable\",\"toWeb\"]",
 			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable",
 			"ownerPaths": [
@@ -60748,6 +62085,826 @@
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.fromWeb"],
 			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.constructor"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.constructor"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState\",\"prototype\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.constructor"
+			],
+			"key": "prototype",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype\",\"constructor\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype",
+				"MAL_INTRINSIC_NODE_WRITABLE_STATE_PROTOTYPE"
+			],
+			"key": "constructor",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState"],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype\",\"objectMode\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype",
+				"MAL_INTRINSIC_NODE_WRITABLE_STATE_PROTOTYPE"
+			],
+			"key": "objectMode",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype\",\"needDrain\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype",
+				"MAL_INTRINSIC_NODE_WRITABLE_STATE_PROTOTYPE"
+			],
+			"key": "needDrain",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype\",\"ending\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype",
+				"MAL_INTRINSIC_NODE_WRITABLE_STATE_PROTOTYPE"
+			],
+			"key": "ending",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype\",\"ended\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype",
+				"MAL_INTRINSIC_NODE_WRITABLE_STATE_PROTOTYPE"
+			],
+			"key": "ended",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype\",\"finished\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype",
+				"MAL_INTRINSIC_NODE_WRITABLE_STATE_PROTOTYPE"
+			],
+			"key": "finished",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype\",\"destroyed\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype",
+				"MAL_INTRINSIC_NODE_WRITABLE_STATE_PROTOTYPE"
+			],
+			"key": "destroyed",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype\",\"decodeStrings\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype",
+				"MAL_INTRINSIC_NODE_WRITABLE_STATE_PROTOTYPE"
+			],
+			"key": "decodeStrings",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype\",\"writing\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype",
+				"MAL_INTRINSIC_NODE_WRITABLE_STATE_PROTOTYPE"
+			],
+			"key": "writing",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype\",\"bufferProcessing\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype",
+				"MAL_INTRINSIC_NODE_WRITABLE_STATE_PROTOTYPE"
+			],
+			"key": "bufferProcessing",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype\",\"closeEmitted\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype",
+				"MAL_INTRINSIC_NODE_WRITABLE_STATE_PROTOTYPE"
+			],
+			"key": "closeEmitted",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype\",\"errorEmitted\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype",
+				"MAL_INTRINSIC_NODE_WRITABLE_STATE_PROTOTYPE"
+			],
+			"key": "errorEmitted",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype\",\"errored\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype",
+				"MAL_INTRINSIC_NODE_WRITABLE_STATE_PROTOTYPE"
+			],
+			"key": "errored",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.bufferProcessing<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.bufferProcessing<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.bufferProcessing<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.bufferProcessing<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.bufferProcessing<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.bufferProcessing<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.bufferProcessing<set>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.bufferProcessing<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.bufferProcessing<set>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.bufferProcessing<set>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.bufferProcessing<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.bufferProcessing<set>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.closeEmitted<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.closeEmitted<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.closeEmitted<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.closeEmitted<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.closeEmitted<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.closeEmitted<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.closeEmitted<set>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.closeEmitted<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.closeEmitted<set>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.closeEmitted<set>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.closeEmitted<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.closeEmitted<set>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.decodeStrings<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.decodeStrings<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.decodeStrings<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.decodeStrings<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.decodeStrings<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.decodeStrings<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.decodeStrings<set>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.decodeStrings<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.decodeStrings<set>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.decodeStrings<set>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.decodeStrings<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.decodeStrings<set>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.destroyed<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.destroyed<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.destroyed<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.destroyed<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.destroyed<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.destroyed<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.destroyed<set>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.destroyed<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.destroyed<set>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.destroyed<set>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.destroyed<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.destroyed<set>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ended<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ended<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ended<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ended<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ended<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ended<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ended<set>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ended<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ended<set>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ended<set>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ended<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ended<set>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ending<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ending<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ending<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ending<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ending<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ending<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ending<set>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ending<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ending<set>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ending<set>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ending<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ending<set>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errorEmitted<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errorEmitted<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errorEmitted<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errorEmitted<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errorEmitted<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errorEmitted<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errorEmitted<set>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errorEmitted<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errorEmitted<set>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errorEmitted<set>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errorEmitted<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errorEmitted<set>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errored<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errored<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errored<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errored<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errored<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errored<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errored<set>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errored<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errored<set>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errored<set>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errored<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errored<set>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.finished<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.finished<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.finished<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.finished<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.finished<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.finished<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.finished<set>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.finished<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.finished<set>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.finished<set>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.finished<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.finished<set>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.needDrain<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.needDrain<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.needDrain<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.needDrain<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.needDrain<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.needDrain<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.needDrain<set>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.needDrain<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.needDrain<set>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.needDrain<set>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.needDrain<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.needDrain<set>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.objectMode<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.objectMode<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.objectMode<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.objectMode<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.objectMode<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.objectMode<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.objectMode<set>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.objectMode<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.objectMode<set>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.objectMode<set>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.objectMode<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.objectMode<set>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.writing<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.writing<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.writing<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.writing<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.writing<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.writing<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.writing<set>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.writing<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.writing<set>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.writing<set>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.writing<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.writing<set>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
 			"decisions": []
 		},
 		{
@@ -60832,6 +62989,21 @@
 			"key": "write",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.write"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype\",\"writableNeedDrain\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype",
+				"MAL_INTRINSIC_NODE_WRITABLE_PROTOTYPE"
+			],
+			"key": "writableNeedDrain",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableNeedDrain<get>"
+			],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -60949,6 +63121,30 @@
 			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.uncork\",\"name\"]",
 			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.uncork",
 			"ownerPaths": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.uncork"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.writableNeedDrain<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.writableNeedDrain<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.writableNeedDrain<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.writableNeedDrain<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.writableNeedDrain<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.writableNeedDrain<get>"
+			],
 			"key": "name",
 			"kind": "data",
 			"operations": [],
@@ -181750,6 +183946,34 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableNeedDrain<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableNeedDrain<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableNeedDrain<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableNeedDrain<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableNeedDrain<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableNeedDrain<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableNeedDrain<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableNeedDrain<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableObjectMode<get>\",\"<call>\"]",
 			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableObjectMode<get>",
 			"ownerPaths": [
@@ -181902,6 +184126,1096 @@
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.constructor"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.constructor"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.dataEmitted<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.dataEmitted<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.dataEmitted<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.dataEmitted<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.dataEmitted<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.dataEmitted<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.dataEmitted<set>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.dataEmitted<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.dataEmitted<set>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.dataEmitted<set>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.dataEmitted<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.dataEmitted<set>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.decoder<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.decoder<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.decoder<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.decoder<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.decoder<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.decoder<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.decoder<set>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.decoder<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.decoder<set>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.decoder<set>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.decoder<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.decoder<set>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.destroyed<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.destroyed<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.destroyed<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.destroyed<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.destroyed<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.destroyed<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.destroyed<set>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.destroyed<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.destroyed<set>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.destroyed<set>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.destroyed<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.destroyed<set>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.emittedReadable<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.emittedReadable<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.emittedReadable<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.emittedReadable<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.emittedReadable<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.emittedReadable<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.emittedReadable<set>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.emittedReadable<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.emittedReadable<set>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.emittedReadable<set>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.emittedReadable<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.emittedReadable<set>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.encoding<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.encoding<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.encoding<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.encoding<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.encoding<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.encoding<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.encoding<set>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.encoding<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.encoding<set>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.encoding<set>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.encoding<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.encoding<set>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.endEmitted<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.endEmitted<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.endEmitted<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.endEmitted<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.endEmitted<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.endEmitted<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.endEmitted<set>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.endEmitted<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.endEmitted<set>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.endEmitted<set>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.endEmitted<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.endEmitted<set>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.ended<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.ended<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.ended<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.ended<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.ended<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.ended<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.ended<set>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.ended<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.ended<set>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.ended<set>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.ended<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.ended<set>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errorEmitted<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errorEmitted<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errorEmitted<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errorEmitted<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errorEmitted<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errorEmitted<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errorEmitted<set>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errorEmitted<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errorEmitted<set>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errorEmitted<set>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errorEmitted<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errorEmitted<set>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errored<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errored<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errored<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errored<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errored<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errored<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errored<set>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errored<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errored<set>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errored<set>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errored<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errored<set>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.flowing<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.flowing<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.flowing<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.flowing<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.flowing<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.flowing<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.flowing<set>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.flowing<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.flowing<set>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.flowing<set>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.flowing<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.flowing<set>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.needReadable<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.needReadable<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.needReadable<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.needReadable<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.needReadable<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.needReadable<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.needReadable<set>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.needReadable<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.needReadable<set>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.needReadable<set>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.needReadable<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.needReadable<set>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.objectMode<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.objectMode<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.objectMode<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.objectMode<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.objectMode<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.objectMode<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.objectMode<set>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.objectMode<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.objectMode<set>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.objectMode<set>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.objectMode<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.objectMode<set>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.paused<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.paused<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.paused<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.paused<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.paused<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.paused<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.paused<set>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.paused<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.paused<set>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.paused<set>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.paused<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.paused<set>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readableListening<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readableListening<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readableListening<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readableListening<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readableListening<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readableListening<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readableListening<set>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readableListening<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readableListening<set>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readableListening<set>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readableListening<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readableListening<set>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.reading<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.reading<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.reading<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.reading<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.reading<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.reading<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.reading<set>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.reading<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.reading<set>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.reading<set>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.reading<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.reading<set>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readingMore<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readingMore<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readingMore<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readingMore<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readingMore<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readingMore<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readingMore<set>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readingMore<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readingMore<set>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readingMore<set>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readingMore<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readingMore<set>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.resumeScheduled<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.resumeScheduled<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.resumeScheduled<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.resumeScheduled<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.resumeScheduled<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.resumeScheduled<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.resumeScheduled<set>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.resumeScheduled<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.resumeScheduled<set>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.resumeScheduled<set>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.resumeScheduled<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.resumeScheduled<set>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.sync<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.sync<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.sync<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.sync<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.sync<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.sync<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.sync<set>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.sync<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.sync<set>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.sync<set>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.sync<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.sync<set>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -182626,6 +185940,704 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.constructor"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.constructor"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.bufferProcessing<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.bufferProcessing<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.bufferProcessing<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.bufferProcessing<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.bufferProcessing<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.bufferProcessing<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.bufferProcessing<set>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.bufferProcessing<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.bufferProcessing<set>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.bufferProcessing<set>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.bufferProcessing<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.bufferProcessing<set>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.closeEmitted<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.closeEmitted<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.closeEmitted<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.closeEmitted<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.closeEmitted<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.closeEmitted<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.closeEmitted<set>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.closeEmitted<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.closeEmitted<set>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.closeEmitted<set>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.closeEmitted<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.closeEmitted<set>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.decodeStrings<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.decodeStrings<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.decodeStrings<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.decodeStrings<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.decodeStrings<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.decodeStrings<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.decodeStrings<set>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.decodeStrings<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.decodeStrings<set>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.decodeStrings<set>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.decodeStrings<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.decodeStrings<set>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.destroyed<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.destroyed<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.destroyed<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.destroyed<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.destroyed<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.destroyed<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.destroyed<set>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.destroyed<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.destroyed<set>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.destroyed<set>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.destroyed<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.destroyed<set>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ended<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ended<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ended<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ended<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ended<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ended<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ended<set>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ended<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ended<set>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ended<set>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ended<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ended<set>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ending<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ending<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ending<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ending<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ending<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ending<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ending<set>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ending<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ending<set>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ending<set>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ending<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ending<set>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errorEmitted<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errorEmitted<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errorEmitted<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errorEmitted<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errorEmitted<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errorEmitted<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errorEmitted<set>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errorEmitted<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errorEmitted<set>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errorEmitted<set>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errorEmitted<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errorEmitted<set>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errored<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errored<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errored<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errored<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errored<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errored<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errored<set>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errored<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errored<set>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errored<set>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errored<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errored<set>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.finished<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.finished<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.finished<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.finished<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.finished<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.finished<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.finished<set>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.finished<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.finished<set>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.finished<set>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.finished<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.finished<set>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.needDrain<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.needDrain<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.needDrain<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.needDrain<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.needDrain<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.needDrain<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.needDrain<set>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.needDrain<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.needDrain<set>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.needDrain<set>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.needDrain<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.needDrain<set>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.objectMode<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.objectMode<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.objectMode<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.objectMode<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.objectMode<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.objectMode<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.objectMode<set>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.objectMode<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.objectMode<set>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.objectMode<set>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.objectMode<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.objectMode<set>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.writing<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.writing<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.writing<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.writing<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.writing<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.writing<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.writing<set>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.writing<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.writing<set>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.writing<set>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.writing<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.writing<set>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.fromWeb\",\"<call>\"]",
 			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.fromWeb",
 			"ownerPaths": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.fromWeb"],
@@ -182702,6 +186714,34 @@
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.uncork"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.writableNeedDrain<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.writableNeedDrain<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.writableNeedDrain<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableNeedDrain<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.writableNeedDrain<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.writableNeedDrain<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.writableNeedDrain<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableNeedDrain<get>"
+			],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -308217,6 +312257,16 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"[[roots]]\",\"MAL_INTRINSIC_NODE_READABLE_STATE_PROTOTYPE\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "MAL_INTRINSIC_NODE_READABLE_STATE_PROTOTYPE",
+			"kind": "binding",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"[[roots]]\",\"MAL_INTRINSIC_NODE_SQLITE_DATABASE_CONSTRUCTOR\"]",
 			"owner": "[[roots]]",
 			"ownerPaths": ["[[roots]]"],
@@ -308401,6 +312451,16 @@
 			"owner": "[[roots]]",
 			"ownerPaths": ["[[roots]]"],
 			"key": "MAL_INTRINSIC_NODE_WRITABLE_PROTOTYPE",
+			"kind": "binding",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"[[roots]]\",\"MAL_INTRINSIC_NODE_WRITABLE_STATE_PROTOTYPE\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "MAL_INTRINSIC_NODE_WRITABLE_STATE_PROTOTYPE",
 			"kind": "binding",
 			"operations": [],
 			"task": "N-06",
@@ -324549,6 +328609,13 @@
 			]
 		},
 		{
+			"id": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableNeedDrain<get>",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableNeedDrain<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.writableNeedDrain<get>"
+			]
+		},
+		{
 			"id": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.write",
 			"identities": [
 				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.write",
@@ -324572,6 +328639,82 @@
 		{
 			"id": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable",
 			"identities": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable"]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState",
+			"identities": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState"]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.dataEmitted<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.decoder<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.destroyed<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.emittedReadable<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.encoding<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.endEmitted<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.ended<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errorEmitted<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errored<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.flowing<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.needReadable<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.objectMode<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.paused<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readableListening<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.reading<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readingMore<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.resumeScheduled<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.sync<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.bufferProcessing<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.closeEmitted<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.decodeStrings<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.destroyed<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ended<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ending<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errorEmitted<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errored<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.finished<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.needDrain<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.objectMode<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.writing<get>"
+			]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.dataEmitted<set>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.decoder<set>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.destroyed<set>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.emittedReadable<set>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.encoding<set>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.endEmitted<set>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.ended<set>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errorEmitted<set>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.errored<set>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.flowing<set>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.needReadable<set>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.objectMode<set>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.paused<set>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readableListening<set>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.reading<set>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.readingMore<set>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.resumeScheduled<set>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.sync<set>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.bufferProcessing<set>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.closeEmitted<set>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.decodeStrings<set>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.destroyed<set>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ended<set>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.ending<set>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errorEmitted<set>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.errored<set>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.finished<set>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.needDrain<set>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.objectMode<set>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.writing<set>"
+			]
 		},
 		{
 			"id": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.from",
@@ -324670,6 +328813,10 @@
 		{
 			"id": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable",
 			"identities": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable"]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState",
+			"identities": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState"]
 		},
 		{
 			"id": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.fromWeb",
