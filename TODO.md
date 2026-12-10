@@ -1155,12 +1155,14 @@ completions.
       The first skips HPACK decoding and desyncs the peer's own dynamic table; the
       second reaches the application as trailers.
 
-- [ ] WebSocket client: fail the connection on a close frame with a one-byte payload,
-      a reserved or unassigned code, or a reason that is not UTF-8, as RFC 6455
-      section 7.4 and undici require. The client echoes whatever code it receives.
+- [ ] node:http: give OutgoingMessage `flushHeaders()`. It is missing, so a handler
+      that calls it throws; Node sends the head at once.
 
-- [ ] node:http: answer an expired `headersTimeout` or `requestTimeout` with Node's 408
-      instead of closing silently, and give ServerResponse a `writableLength`.
+- [ ] node:http: emit `clientError` for parse errors and expired deadlines and leave
+      the socket to a listener, as Node does. The transport always answers itself.
+
+- [ ] node:http: send Node's `Date` and `Keep-Alive: timeout=N` headers on
+      `res.end()` responses; they are missing today.
 
 # WinterTC web platform
 
