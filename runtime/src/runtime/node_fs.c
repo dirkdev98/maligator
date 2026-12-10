@@ -29,11 +29,13 @@
 #include "gc.h"
 #include "host.h"
 #include "heap.h"
+#include "heap_bigint.h"
 #include "heap_string.h"
 #include "intrinsics.h"
 #include "microtask.h"
 #include "node_buffer.h"
 #include "node_events.h"
+#include "node_inspect.h"
 #include "node_warning.h"
 #include "node_module.h"
 #include "node_path.h"
@@ -885,6 +887,174 @@ static bool node_fs_read_options(
     return node_fs_read_position(vm, value, has_position, position);
 }
 
+typedef enum NodeFsReadLengthDefault : u8 {
+    // Positional fs.read and readSync arguments: a missing length reads nothing.
+    NODE_FS_READ_LENGTH_GIVEN,
+    // fs.read and readSync options: destructuring defaults only an undefined length.
+    NODE_FS_READ_LENGTH_UNDEFINED_DEFAULTS,
+    // FileHandle.read: `length ??=` defaults null too.
+    NODE_FS_READ_LENGTH_NULLISH_DEFAULTS,
+} NodeFsReadLengthDefault;
+
+// Rooted as one span while getters run, so every member is a MalValue.
+typedef struct NodeFsReadArguments {
+    MalValue buffer;
+    MalValue offset;
+    MalValue length;
+    MalValue position;
+    // The options object being read, once nothing else holds it.
+    MalValue options;
+} NodeFsReadArguments;
+
+#define NODE_FS_READ_ARGUMENT_COUNT (sizeof(NodeFsReadArguments) / sizeof(MalValue))
+
+typedef struct NodeFsReadRange {
+    usize offset;
+    usize length;
+    i64 position;
+    bool has_position;
+} NodeFsReadRange;
+
+static bool node_fs_read_buffer_type(MalVm *vm, MalValue buffer) {
+    if (mal_value_is_typed_array_object(buffer) || mal_value_is_data_view_object(buffer)) return true;
+    mal_node_throw_invalid_arg_type(
+        vm, "buffer", "an instance of Buffer, TypedArray, or DataView", buffer);
+    return false;
+}
+
+// A detached or out-of-bounds view reads as empty, as its byteLength does.
+static usize node_fs_read_capacity(MalValue buffer) {
+    MalBufferSourceSpan span;
+    return mal_buffer_source_span(buffer, &span) == MAL_BUFFER_SOURCE_SPAN_OK ? span.length : 0;
+}
+
+// ERR_INVALID_ARG_VALUE cuts its util.inspect() of the buffer to 128 characters.
+static void node_fs_read_throw_empty_buffer(MalVm *vm, MalValue buffer) {
+    MalTextBuffer message = {.heap = &vm->heap};
+    mal_text_buffer_append_ascii(&message,
+        (const byte *) "The argument 'buffer' is empty and cannot be written. Received ");
+    usize prefix = message.length;
+    if (!mal_node_util_inspect_into(vm, &message, buffer, &(MalNodeInspectOptions) {
+            .options = mal_value_new_undefined()})) {
+        mal_text_buffer_dispose(&message);
+        return;
+    }
+    if (message.length - prefix > 128) {
+        mal_text_buffer_truncate(&message, prefix + 128);
+        mal_text_buffer_append_ascii(&message, (const byte *) "...");
+    }
+    mal_node_throw_code_string(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+        mal_text_buffer_finish(&vm->heap, &message), "ERR_INVALID_ARG_VALUE");
+}
+
+static bool node_fs_read_range_position(MalVm *vm, MalValue value, i32 length, NodeFsReadRange *range) {
+    range->has_position = false;
+    range->position = 0;
+    if (mal_value_is_nil(value)) return true;
+    if (mal_ops_is_number(value)) {
+        f64 number;
+        if (!mal_node_validate_integer(vm, value, "position", -1, 9007199254740991.0, &number)) {
+            return false;
+        }
+        range->has_position = number >= 0;
+        range->position = range->has_position ? (i64) number : 0;
+        return true;
+    }
+    if (!mal_value_is_bigint(value)) {
+        mal_node_throw_invalid_arg_type(vm, "position", "of type bigint or integer", value);
+        return false;
+    }
+    // Node leaves room for the whole read below 2^63; a negative length widens it.
+    i128 maximum = (i128) INT64_MAX - length;
+    i128 number;
+    if (!mal_bigint_try_i128(mal_value_to_bigint(value), &number) || number < -1 || number > maximum) {
+        char text[64];
+        snprintf(text, sizeof text, ">= -1 && <= %llu", (unsigned long long) maximum);
+        mal_node_throw_out_of_range(vm, "position", text, value);
+        return false;
+    }
+    range->has_position = number >= 0;
+    range->position = range->has_position ? (i64) number : 0;
+    return true;
+}
+
+/*
+ * Node's checks once a read has taken offset, length and position from its overload, in
+ * Node's order: offset, `length |= 0`, position, then the range within the buffer. A zero
+ * length passes without the range check, and callers settle it without I/O. readSync
+ * validates a null offset, which fs.read and FileHandle.read treat as zero.
+ */
+static bool node_fs_read_range(MalVm *vm, const NodeFsReadArguments *arguments,
+    bool null_offset_defaults, NodeFsReadLengthDefault length_default, NodeFsReadRange *range) {
+    f64 offset = 0;
+    if (!mal_value_is_undefined(arguments->offset)
+        && !(null_offset_defaults && mal_value_is_null(arguments->offset))
+        && !mal_node_validate_integer(vm, arguments->offset, "offset", 0, 9007199254740991.0, &offset)) {
+        return false;
+    }
+    bool defaults = length_default == NODE_FS_READ_LENGTH_NULLISH_DEFAULTS
+        ? mal_value_is_nil(arguments->length)
+        : length_default == NODE_FS_READ_LENGTH_UNDEFINED_DEFAULTS
+            && mal_value_is_undefined(arguments->length);
+    f64 requested;
+    if (defaults) requested = (f64) node_fs_read_capacity(arguments->buffer) - offset;
+    else if (!mal_vm_to_number(vm, arguments->length, &requested)) return false;
+    i32 length = mal_ops_number_to_i32(requested);
+    if (!node_fs_read_range_position(vm, arguments->position, length, range)) return false;
+    range->offset = (usize) offset;
+    range->length = 0;
+    if (length == 0) return true;
+    // Converting the length may have run JavaScript that detached the buffer.
+    usize capacity = node_fs_read_capacity(arguments->buffer);
+    if (capacity == 0) {
+        node_fs_read_throw_empty_buffer(vm, arguments->buffer);
+        return false;
+    }
+    if (length < 0) {
+        mal_node_throw_out_of_range(vm, "length", ">= 0", mal_value_from_i32(length));
+        return false;
+    }
+    if (offset + length > (f64) capacity) {
+        char text[48];
+        snprintf(text, sizeof text, "<= %.17g", (f64) capacity - offset);
+        mal_node_throw_out_of_range(vm, "length", text, mal_value_from_i32(length));
+        return false;
+    }
+    range->length = (usize) length;
+    return true;
+}
+
+// fs.read and FileHandle.read without a buffer read into a fresh zeroed 16 KiB Buffer.
+static bool node_fs_read_default_buffer(MalVm *vm, MalValue *buffer) {
+    byte *bytes = calloc(1, 16384);
+    if (bytes == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        return false;
+    }
+    *buffer = mal_node_buffer_from_owned_bytes(vm, bytes, 16384);
+    return vm->completion.kind != MAL_COMPLETION_THROW;
+}
+
+/* Read offset, length and position from an options object in destructuring order;
+ * `arguments` must be rooted. Null reads as an empty object. */
+static bool node_fs_read_option_values(MalVm *vm, MalValue options, NodeFsReadArguments *arguments) {
+    if (mal_value_is_nil(options)) return true;
+    return mal_vm_get_property(vm, options,
+            mal_intrinsic_string_key(vm, (const byte *) "offset"), &arguments->offset)
+        && mal_vm_get_property(vm, options,
+            mal_intrinsic_string_key(vm, (const byte *) "length"), &arguments->length)
+        && mal_vm_get_property(vm, options,
+            mal_intrinsic_string_key(vm, (const byte *) "position"), &arguments->position);
+}
+
+// Node's validateObject with nullable allowed: a plain object or null, not an array or function.
+static bool node_fs_read_options_object(MalVm *vm, MalValue options) {
+    if (mal_value_is_null(options) || (mal_value_is_object(options)
+            && !mal_value_is_array_object(options) && !mal_value_is_callable(options))) return true;
+    mal_node_throw_invalid_arg_type(vm, "options", "of type object", options);
+    return false;
+}
+
 static MalValue node_fs_read_sync(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc,
     MalValue nt, MalValue callee) {
@@ -895,54 +1065,46 @@ static MalValue node_fs_read_sync(
     if (!node_fs_fd(vm, argc > 0 ? args[0] : mal_value_new_undefined(), &fd)) {
         return mal_value_new_undefined();
     }
-    MalValue buffer = argc > 1 ? args[1] : mal_value_new_undefined();
-    if (!mal_value_is_typed_array_object(buffer) && !mal_value_is_data_view_object(buffer)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-            (const byte *) "read buffer must be a Buffer, TypedArray, or DataView");
-        return mal_value_new_undefined();
+    NodeFsReadArguments arguments = {
+        .buffer = argc > 1 ? args[1] : mal_value_new_undefined(),
+        .offset = argc > 2 ? args[2] : mal_value_new_undefined(),
+        .length = argc > 3 ? args[3] : mal_value_new_undefined(),
+        .position = argc > 4 ? args[4] : mal_value_new_undefined(),
+        .options = argc > 2 ? args[2] : mal_value_new_undefined(),
+    };
+    MalRootSpan root;
+    mal_gc_root(&root, &arguments.buffer, NODE_FS_READ_ARGUMENT_COUNT);
+    // Like Node, an object or null third argument is the options, whatever follows it.
+    bool with_options = argc <= 3 || mal_value_is_null(arguments.options)
+        || (mal_value_is_object(arguments.options) && !mal_value_is_callable(arguments.options));
+    bool valid = node_fs_read_buffer_type(vm, arguments.buffer);
+    if (valid && with_options) {
+        arguments.offset = arguments.length = arguments.position = mal_value_new_undefined();
+        valid = (mal_value_is_undefined(arguments.options)
+                || node_fs_read_options_object(vm, arguments.options))
+            && node_fs_read_option_values(vm, arguments.options, &arguments);
     }
+    NodeFsReadRange range;
+    valid = valid && node_fs_read_range(vm, &arguments, false, with_options
+        ? NODE_FS_READ_LENGTH_UNDEFINED_DEFAULTS : NODE_FS_READ_LENGTH_GIVEN, &range);
+    MalValue buffer = arguments.buffer;
+    mal_gc_unroot(&root);
+    if (!valid) return mal_value_new_undefined();
+    if (range.length == 0) return mal_value_from_i32(0);
+    // The range check found the buffer attached, and nothing has run since.
     MalBufferSourceSpan span;
-    if (mal_buffer_source_span(buffer, &span) != MAL_BUFFER_SOURCE_SPAN_OK) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-            (const byte *) "read buffer is detached or out of bounds");
-        return mal_value_new_undefined();
-    }
-    usize offset;
-    usize length;
-    bool has_position;
-    i64 position;
-    if (argc <= 2 || (argc == 3 && (mal_value_is_object(args[2])
-            || mal_value_is_undefined(args[2])))) {
-        if (!node_fs_read_options(vm,
-                argc == 3 ? args[2] : mal_value_new_undefined(), span.length,
-                &offset, &length, &has_position, &position)) {
-            return mal_value_new_undefined();
-        }
-    } else {
-        if (!node_fs_non_negative_integer(vm,
-                argc > 2 ? args[2] : mal_value_new_undefined(),
-                "read offset is out of range", span.length, &offset)
-            || !node_fs_non_negative_integer(vm,
-                argc > 3 ? args[3] : mal_value_new_undefined(),
-                "read length is out of range", span.length - offset, &length)
-            || !node_fs_read_position(vm,
-                argc > 4 ? args[4] : mal_value_new_undefined(),
-                &has_position, &position)) {
-            return mal_value_new_undefined();
-        }
-    }
+    if (mal_buffer_source_span(buffer, &span) != MAL_BUFFER_SOURCE_SPAN_OK) abort();
     usize read_count;
     // The kernel writes plain bytes; a shared destination receives them bytewise.
-    byte *staged = span.shared && length > 0 ? malloc(length) : nullptr;
-    if (span.shared && length > 0 && staged == nullptr) {
+    byte *staged = span.shared ? malloc(range.length) : nullptr;
+    if (span.shared && staged == nullptr) {
         mal_vm_throw_allocation_error(vm);
         return mal_value_new_undefined();
     }
-    int err = mal_posix_fs_read_fd(fd,
-        staged != nullptr ? staged : span.data == nullptr ? nullptr : span.data + offset,
-        length, has_position, position, &read_count);
+    int err = mal_posix_fs_read_fd(fd, staged != nullptr ? staged : span.data + range.offset,
+        range.length, range.has_position, range.position, &read_count);
     if (staged != nullptr) {
-        if (err == 0) mal_buffer_source_span_write(&span, offset, staged, read_count);
+        if (err == 0) mal_buffer_source_span_write(&span, range.offset, staged, read_count);
         free(staged);
     }
     if (err != 0) {
@@ -4942,58 +5104,62 @@ static bool node_fs_job_mkdir_options(MalVm *vm, NodeFsJob *job, MalValue option
 
 static bool node_fs_job_read_arguments(
     MalVm *vm, NodeFsJob *job, const MalValue *args, i32 argc, MalValue *values) {
-    MalValue params = mal_value_new_undefined();
-    bool positional = argc > 4;
-    if (argc <= 2) {
-        values[NODE_FS_JOB_VALUE_CALLBACK] = argc > 1 ? args[1] : mal_value_new_undefined();
-    } else if (argc == 3 && !mal_value_is_typed_array_object(args[1])
-        && !mal_value_is_data_view_object(args[1])) {
-        params = args[1];
-        values[NODE_FS_JOB_VALUE_CALLBACK] = args[2];
-        if (mal_value_is_object(params) && !mal_vm_get_property(vm, params,
-                mal_intrinsic_string_key(vm, "buffer"), &values[NODE_FS_JOB_VALUE_EXTRA])) {
-            return false;
+    MalValue *buffer = &values[NODE_FS_JOB_VALUE_EXTRA];
+    MalValue *callback = &values[NODE_FS_JOB_VALUE_CALLBACK];
+    NodeFsReadArguments arguments = {
+        .buffer = mal_value_new_undefined(), .offset = mal_value_new_undefined(),
+        .length = mal_value_new_undefined(), .position = mal_value_new_undefined(),
+        .options = mal_value_new_null(),
+    };
+    MalRootSpan root;
+    mal_gc_root(&root, &arguments.buffer, NODE_FS_READ_ARGUMENT_COUNT);
+    bool with_options = argc <= 4;
+    bool valid = true;
+    if (!with_options) {
+        *buffer = args[1];
+        arguments.offset = args[2];
+        arguments.length = args[3];
+        arguments.position = args[4];
+        *callback = argc > 5 ? args[5] : mal_value_new_undefined();
+    } else if (argc == 4) {
+        *buffer = args[1];
+        arguments.options = args[2];
+        *callback = args[3];
+        valid = node_fs_read_options_object(vm, arguments.options);
+    } else if (argc == 3) {
+        *buffer = args[1];
+        *callback = args[2];
+        if (!mal_value_is_typed_array_object(*buffer) && !mal_value_is_data_view_object(*buffer)) {
+            // fs.read(fd, options, callback) takes the buffer from the options.
+            arguments.options = *buffer;
+            *buffer = mal_value_new_undefined();
+            valid = (!mal_value_is_object(arguments.options) || mal_vm_get_property(vm,
+                    arguments.options, mal_intrinsic_string_key(vm, "buffer"), buffer))
+                && (!mal_value_is_undefined(*buffer) || node_fs_read_default_buffer(vm, buffer))
+                && (mal_value_is_undefined(arguments.options)
+                    || node_fs_read_options_object(vm, arguments.options));
         }
     } else {
-        values[NODE_FS_JOB_VALUE_EXTRA] = args[1];
-        if (argc == 3) values[NODE_FS_JOB_VALUE_CALLBACK] = args[2];
-        else if (argc == 4) {
-            params = args[2];
-            values[NODE_FS_JOB_VALUE_CALLBACK] = args[3];
-        }
-        if (positional) values[NODE_FS_JOB_VALUE_CALLBACK] = args[argc > 5 ? 5 : argc - 1];
+        *callback = argc > 1 ? args[1] : mal_value_new_undefined();
+        valid = node_fs_read_default_buffer(vm, buffer);
     }
-    if (mal_value_is_null(params)) params = mal_value_new_undefined();
-    if (mal_value_is_undefined(values[NODE_FS_JOB_VALUE_EXTRA])) {
-        byte *bytes = calloc(1, 16384);
-        if (bytes == nullptr) {
-            mal_vm_throw_allocation_error(vm);
-            return false;
-        }
-        values[NODE_FS_JOB_VALUE_EXTRA] = mal_node_buffer_from_owned_bytes(vm, bytes, 16384);
-        if (vm->completion.kind == MAL_COMPLETION_THROW) return false;
+    valid = valid && (!with_options || node_fs_read_option_values(vm, arguments.options, &arguments))
+        && node_fs_read_buffer_type(vm, *buffer);
+    if (valid && !mal_value_is_callable(*callback)) {
+        mal_node_throw_invalid_arg_type(vm, "cb", "of type function", *callback);
+        valid = false;
     }
-    MalValue buffer = values[NODE_FS_JOB_VALUE_EXTRA];
-    MalBufferSourceSpan span;
-    if ((!mal_value_is_typed_array_object(buffer) && !mal_value_is_data_view_object(buffer))
-        || mal_buffer_source_span(buffer, &span) != MAL_BUFFER_SOURCE_SPAN_OK) {
-        mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-            "The \"buffer\" argument must be an instance of Buffer, TypedArray, or DataView",
-            "ERR_INVALID_ARG_TYPE");
-        return false;
-    }
-    if (!positional) {
-        return node_fs_read_options(vm, params, span.length,
-            &job->offset, &job->length, &job->has_position, &job->position);
-    }
-    MalValue offset = args[2];
-    if (mal_value_is_undefined(offset) || mal_value_is_null(offset)) job->offset = 0;
-    else if (!node_fs_non_negative_integer(vm, offset,
-            "read offset is out of range", span.length, &job->offset)) return false;
-    return node_fs_non_negative_integer(vm, argc > 3 ? args[3] : mal_value_new_undefined(),
-            "read length is out of range", span.length - job->offset, &job->length)
-        && node_fs_read_position(vm, argc > 4 ? args[4] : mal_value_new_undefined(),
-            &job->has_position, &job->position);
+    arguments.buffer = *buffer;
+    NodeFsReadRange range;
+    valid = valid && node_fs_read_range(vm, &arguments, true, with_options
+        ? NODE_FS_READ_LENGTH_UNDEFINED_DEFAULTS : NODE_FS_READ_LENGTH_GIVEN, &range);
+    mal_gc_unroot(&root);
+    if (!valid) return false;
+    job->offset = range.offset;
+    job->length = range.length;
+    job->has_position = range.has_position;
+    job->position = range.position;
+    return true;
 }
 
 /*
@@ -5686,55 +5852,47 @@ static void node_fs_file_handle_throw_closed(MalVm *vm, NodeFsJobKind kind) {
     node_fs_define_str(vm, mal_value_to_object(vm->completion.value), "syscall", name);
 }
 
-/* read(buffer, offset, length, position), read(buffer, options) or read(options).
- * Unlike fs.read, a missing buffer, offset or length defaults as in Node's promises
- * API. */
+/* read(buffer, offset, length, position), read(buffer, options) or read(options), as
+ * Node's promises API parses them: unlike fs.read, a missing or null length reads to the
+ * end of the buffer. */
 static bool node_fs_file_handle_read_arguments(
     MalVm *vm, NodeFsJob *job, const MalValue *a, MalValue *values) {
-    MalValue *buffer = &values[NODE_FS_JOB_VALUE_EXTRA];
-    bool view = mal_value_is_typed_array_object(a[0]) || mal_value_is_data_view_object(a[0]);
-    MalValue options = view ? a[1] : a[0];
-    if (mal_value_is_null(options)) options = mal_value_new_undefined();
-    if (view) {
-        *buffer = a[0];
-    } else if (!mal_value_is_undefined(options) && (!mal_value_is_object(options)
-            || mal_value_is_array_object(options) || mal_value_is_callable(options))) {
-        mal_node_throw_invalid_arg_type(vm, "options", "of type object", options);
-        return false;
-    } else if (mal_value_is_object(options) && !mal_vm_get_property(vm, options,
-            mal_intrinsic_string_key(vm, "buffer"), buffer)) {
-        return false;
+    NodeFsReadArguments arguments = {
+        .buffer = a[0], .offset = a[1], .length = a[2], .position = a[3],
+        .options = mal_value_new_undefined(),
+    };
+    MalRootSpan root;
+    mal_gc_root(&root, &arguments.buffer, NODE_FS_READ_ARGUMENT_COUNT);
+    bool valid = true;
+    if (!mal_value_is_typed_array_object(a[0]) && !mal_value_is_data_view_object(a[0])) {
+        arguments.buffer = arguments.offset = arguments.length = arguments.position =
+            mal_value_new_undefined();
+        valid = (mal_value_is_undefined(a[0]) || node_fs_read_options_object(vm, a[0]))
+            && (mal_value_is_nil(a[0]) || mal_vm_get_property(vm, a[0],
+                mal_intrinsic_string_key(vm, "buffer"), &arguments.buffer))
+            && node_fs_read_option_values(vm, a[0], &arguments)
+            && (!mal_value_is_undefined(arguments.buffer)
+                || node_fs_read_default_buffer(vm, &arguments.buffer))
+            && node_fs_read_buffer_type(vm, arguments.buffer);
     }
-    if (mal_value_is_undefined(*buffer)) {
-        byte *bytes = calloc(1, 16384);
-        if (bytes == nullptr) {
-            mal_vm_throw_allocation_error(vm);
-            return false;
-        }
-        *buffer = mal_node_buffer_from_owned_bytes(vm, bytes, 16384);
-        if (vm->completion.kind == MAL_COMPLETION_THROW) return false;
+    // An object in the offset's place is read(buffer, options), whichever form supplied it.
+    if (valid && mal_value_is_object(arguments.offset) && !mal_value_is_null(arguments.offset)
+        && !mal_value_is_callable(arguments.offset)) {
+        arguments.options = arguments.offset;
+        arguments.offset = arguments.length = arguments.position = mal_value_new_undefined();
+        valid = node_fs_read_option_values(vm, arguments.options, &arguments);
     }
-    MalBufferSourceSpan span;
-    if ((!mal_value_is_typed_array_object(*buffer) && !mal_value_is_data_view_object(*buffer))
-        || mal_buffer_source_span(*buffer, &span) != MAL_BUFFER_SOURCE_SPAN_OK) {
-        mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-            "The \"buffer\" argument must be an instance of Buffer, TypedArray, or DataView",
-            "ERR_INVALID_ARG_TYPE");
-        return false;
-    }
-    if (!view || mal_value_is_object(options)) {
-        if (!node_fs_read_options(vm, options, span.length,
-                &job->offset, &job->length, &job->has_position, &job->position)) return false;
-    } else {
-        job->offset = 0;
-        if (!mal_value_is_nil(a[1]) && !node_fs_non_negative_integer(vm, a[1],
-                "read offset is out of range", span.length, &job->offset)) return false;
-        job->length = span.length - job->offset;
-        if (!mal_value_is_nil(a[2]) && !node_fs_non_negative_integer(vm, a[2],
-                "read length is out of range", job->length, &job->length)) return false;
-        if (!node_fs_read_position(vm, a[3], &job->has_position, &job->position)) return false;
-    }
-    return node_fs_read_destination(vm, job, *buffer);
+    NodeFsReadRange range;
+    valid = valid
+        && node_fs_read_range(vm, &arguments, true, NODE_FS_READ_LENGTH_NULLISH_DEFAULTS, &range);
+    values[NODE_FS_JOB_VALUE_EXTRA] = arguments.buffer;
+    mal_gc_unroot(&root);
+    if (!valid) return false;
+    job->offset = range.offset;
+    job->length = range.length;
+    job->has_position = range.has_position;
+    job->position = range.position;
+    return node_fs_read_destination(vm, job, values[NODE_FS_JOB_VALUE_EXTRA]);
 }
 
 enum {

@@ -1,5 +1,13 @@
 import { EventEmitter, once } from "node:events";
-import { mkdtempSync, read, readFileSync, rmSync, stat, writeFileSync } from "node:fs";
+import {
+	mkdtempSync,
+	read,
+	readFileSync,
+	readSync,
+	rmSync,
+	stat,
+	writeFileSync,
+} from "node:fs";
 import * as fsp from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -152,6 +160,64 @@ async function readsFillTransferredStores() {
 		await called,
 		text(callbackMoved),
 	]);
+	await handle.close();
+}
+
+async function readValidationMatchesNode() {
+	const handle = await fsp.open(file);
+	const cases = [
+		["offset string", (b) => [b, "1", 1, 0]],
+		["offset null", (b) => [b, null, 1, 0]],
+		["offset NaN", (b) => [b, NaN, 1, 0]],
+		["offset past 2^53", (b) => [b, 2 ** 53, 1, 0]],
+		["offset past the buffer", (b) => [b, 2 ** 33, 1, 0]],
+		["length string", (b) => [b, 0, "2", 0]],
+		["length fraction", (b) => [b, 0, 1.5, 0]],
+		["length undefined", (b) => [b, 0, undefined, 0]],
+		["length null", (b) => [b, 0, null, 0]],
+		["length negative", (b) => [b, 0, -1, 0]],
+		["length wraps", (b) => [b, 0, 2 ** 32 + 1, 0]],
+		["length too long", (b) => [b, 1, 4, 0]],
+		["empty buffer", () => [Buffer.alloc(0), 0, 1, 0]],
+		["position string", (b) => [b, 0, 1, "1"]],
+		["position fraction", (b) => [b, 0, 1, 1.5]],
+		["position below -1", (b) => [b, 0, 1, -2]],
+		["position bigint", (b) => [b, 0, 1, 3n]],
+		["position bigint below -1", (b) => [b, 0, 1, -2n]],
+		["position bigint past 2^63", (b) => [b, 0, 1, 2n ** 63n]],
+		["options offset at the end", (b) => [b, { offset: 4 }]],
+		["options offset string", (b) => [b, { offset: "1" }]],
+		["options bigint position", (b) => [b, { position: 2n, length: 2 }]],
+		["options array", (b) => [b, []]],
+	];
+	const outcome = (buffer, count) => `${count} ${text(buffer).replaceAll("\0", ".")}`;
+	const rejection = (error) => `${error.name} ${error.code} ${error.message}`;
+	const results = [];
+	for (const [label, make] of cases) {
+		const promised = Buffer.alloc(4);
+		const synced = Buffer.alloc(4);
+		const called = Buffer.alloc(4);
+		const row = [label];
+		row.push(
+			await handle
+				.read(...make(promised))
+				.then(({ bytesRead, buffer }) => outcome(buffer, bytesRead), rejection),
+		);
+		try {
+			row.push(outcome(synced, readSync(handle.fd, ...make(synced))));
+		} catch (error) {
+			row.push(rejection(error));
+		}
+		row.push(
+			await new Promise((resolve, reject) =>
+				read(handle.fd, ...make(called), (error, count) =>
+					error ? reject(error) : resolve(count),
+				),
+			).then((count) => outcome(called, count), rejection),
+		);
+		results.push(row);
+	}
+	print("read validation matches Node's codes and messages", results);
 	await handle.close();
 }
 
@@ -445,6 +511,7 @@ await closeWaitsForOperations();
 await closedHandleRejects();
 await readOverloads();
 await readsFillTransferredStores();
+await readValidationMatchesNode();
 await vectorsAndMetadata();
 await handleShape();
 await promisesMatchCallbackErrors();
