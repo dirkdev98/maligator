@@ -96,6 +96,10 @@ function parseFrames(buffer) {
 	return [frames, buffer.subarray(at)];
 }
 
+function describeFrame(received) {
+	return `frame op=${received.opcode} masked=${received.masked} ${received.opcode === 2 ? received.data.toString("hex") : JSON.stringify(received.data.toString())}`;
+}
+
 function startServer(script, create = (listener) => net.createServer(listener)) {
 	const log = [];
 	const server = create((socket) => {
@@ -129,9 +133,7 @@ function startServer(script, create = (listener) => net.createServer(listener)) 
 			const [frames, rest] = parseFrames(buffer);
 			buffer = rest;
 			for (const received of frames) {
-				log.push(
-					`frame op=${received.opcode} masked=${received.masked} ${received.opcode === 2 ? received.data.toString("hex") : JSON.stringify(received.data.toString())}`,
-				);
+				log.push((script.describeFrame ?? describeFrame)(received));
 				script.onFrame(socket, received);
 			}
 		});
@@ -184,6 +186,7 @@ async function session(label, script, open, create) {
 			resolve();
 		};
 	});
+	await script.settled;
 	server.close();
 	console.log(label, "client", JSON.stringify(events, null, 1));
 	console.log(label, "server", JSON.stringify(log, null, 1));
@@ -234,6 +237,53 @@ await session(
 	},
 	(port) => new WebSocket(`ws://127.0.0.1:${port}/chat?x=1`),
 );
+
+// A close frame that breaks RFC 6455 section 7.4 fails the connection instead of being
+// echoed. The peer's close frame carries undici's own reason text, so only its code is
+// compared, once the peer has seen the connection end.
+function closeWith(payload) {
+	let peerClosed;
+	return {
+		settled: new Promise((resolve) => {
+			peerClosed = resolve;
+		}),
+		describeFrame: (received) =>
+			`frame op=${received.opcode} code=${received.data.length < 2 ? "none" : received.data.readUInt16BE(0)}`,
+		onUpgrade(socket, headers, key) {
+			socket.on("close", peerClosed);
+			accept(socket, key);
+			socket.write(frame(8, payload));
+		},
+		onFrame(socket, received) {
+			if (received.opcode === 8) socket.end();
+		},
+	};
+}
+
+function closePayload(code, reason = []) {
+	const payload = Buffer.alloc(2);
+	payload.writeUInt16BE(code);
+	return Buffer.concat([payload, Buffer.from(reason)]);
+}
+
+for (const [label, payload] of [
+	["one-byte close", Buffer.from([3])],
+	["reserved close code", closePayload(1005)],
+	["unassigned close code", closePayload(2999)],
+	["close code past 4999", closePayload(5000)],
+	["close reason not UTF-8", closePayload(1000, [0x68, 0xc3, 0x28])],
+	["registered close code", closePayload(1014)],
+	[
+		"close reason with byte order mark",
+		closePayload(1000, [0xef, 0xbb, 0xbf, 0x68, 0x69]),
+	],
+]) {
+	await session(
+		label,
+		closeWith(payload),
+		(port) => new WebSocket(`ws://127.0.0.1:${port}/`),
+	);
+}
 
 await session(
 	"bad accept",

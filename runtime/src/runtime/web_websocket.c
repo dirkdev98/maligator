@@ -521,6 +521,18 @@ static u16 ws_inflate(MalWebSocket *ws, const byte *payload, usize size, bool fi
     return code;
 }
 
+/* The code a close frame fails the connection with, or zero for a valid one. RFC 6455
+ * section 7.4 leaves a peer the registered codes and 3000-4999; 1005 and 1006 only
+ * stand in for a missing or abnormal close, and 1004 is reserved. */
+static u16 ws_close_frame_failure(const u8 *payload, usize size) {
+    if (size == 0) return 0;
+    if (size == 1) return 1002;
+    u16 code = (u16) (payload[0] << 8 | payload[1]);
+    bool registered = code >= 1000 && code <= 1014 && code != 1004 && code != 1005 && code != 1006;
+    if (!registered && (code < 3000 || code > 4999)) return 1002;
+    return mal_utf8_is_valid((const byte *) payload + 2, size - 2) ? 0 : 1007;
+}
+
 /* Parses complete frames; false once the state is gone. */
 static bool ws_frames(MalVm *vm, MalWebSocket *ws) {
     while (ws->input_length >= 2) {
@@ -559,10 +571,17 @@ static bool ws_frames(MalVm *vm, MalWebSocket *ws) {
         usize size = (usize) length;
 
         if (opcode == 0x8) {
+            u16 failure = ws_close_frame_failure(bytes, size);
+            if (failure) {
+                ws_fail(vm, ws, failure);
+                return false;
+            }
             ws->close_received = true;
             ws->close_code = size >= 2 ? (u16) (bytes[0] << 8 | bytes[1]) : 1005;
-            ws->reason_length = size > 2 ? size - 2 : 0;
-            if (ws->reason_length) memcpy(ws->reason, payload + 2, ws->reason_length);
+            // CloseEvent.reason is the reason decoded without a byte order mark.
+            usize skip = size >= 5 && memcmp(payload + 2, "\xEF\xBB\xBF", 3) == 0 ? 5 : 2;
+            ws->reason_length = size > skip ? size - skip : 0;
+            if (ws->reason_length) memcpy(ws->reason, payload + skip, ws->reason_length);
             ws_set_slot(vm, ws->receiver, "readyState", mal_value_from_i32(WS_CLOSING));
             // Like undici, the echoed close carries the code but not the reason.
             if (!ws->close_sent && !ws_send_close(ws, size >= 2 ? ws->close_code : 0, nullptr, 0)) {
