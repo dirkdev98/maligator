@@ -2929,9 +2929,8 @@ static bool http_outgoing_merge_headers(
     return ok;
 }
 
-/* An application's Content-Length and Connection stay where it set them, as Node
- * writes them, and the head then carries no field of Node's own for them. The
- * transport frames the message, so Transfer-Encoding is left to it. */
+/* An application's fields stay where it set them, as Node writes them, framing and
+ * Connection included, and the head then carries no field of Node's own for them. */
 static bool http_outgoing_serialize_headers(
     MalVm *vm, MalArrayObject *record, MalNodeHttpHeaderBlock *block) {
     MalValue roots[] = {
@@ -2954,9 +2953,7 @@ static bool http_outgoing_serialize_headers(
             break;
         }
         http_response_name_copy(name, &view, false);
-        if (!http_header_name_equals(name, view.length, "transfer-encoding")) {
-            ok = http_serialize_header(vm, block, name, view.length, roots[2]);
-        }
+        ok = http_serialize_header(vm, block, name, view.length, roots[2]);
         if (name != inline_name) free(name);
         if (!ok) break;
     }
@@ -2982,6 +2979,22 @@ static bool http_outgoing_connection_close(MalVm *vm, MalArrayObject *record) {
         free(bytes);
     }
     return close;
+}
+
+/* Whether the application's Transfer-Encoding asks for chunks, matched as Node's
+ * RE_TE_CHUNKED does, anywhere in any of its values. */
+static bool http_outgoing_transfer_chunked(MalVm *vm, MalArrayObject *record) {
+    i64 index = http_outgoing_header_byte_index(record, "transfer-encoding", 17, HTTP_OUTGOING_ENTRIES);
+    bool chunked = false;
+    for (; index >= 0 && !chunked;
+         index = http_outgoing_header_byte_index(record, "transfer-encoding", 17, (u32) index + 2)) {
+        byte *bytes = nullptr;
+        usize length = 0;
+        if (!http_header_value_bytes(vm, http_outgoing_slot(record, (u32) index + 1), &bytes, &length)) return false;
+        chunked = mal_http_value_has_token(bytes, length, "chunked");
+        free(bytes);
+    }
+    return chunked;
 }
 
 static bool http_outgoing_content_length(MalVm *vm, MalArrayObject *record, i64 *out);
@@ -3442,20 +3455,9 @@ static bool http_client_start_request(
     i64 explicit_length;
     bool has_content_length = http_outgoing_content_length(vm, record, &explicit_length);
     if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
-    i64 transfer = http_outgoing_header_byte_index(record, "transfer-encoding", 17, HTTP_OUTGOING_ENTRIES);
-    if (transfer >= 0) {
-        byte *encoding = nullptr;
-        usize length;
-        if (!http_header_value_bytes(vm, http_outgoing_slot(record, (u32) transfer + 1), &encoding, &length)) goto done;
-        bool chunked = length == 7;
-        static const char expected[] = "chunked";
-        for (usize i = 0; chunked && i < length; i++) chunked = mal_ascii_to_lower(encoding[i]) == (u8) expected[i];
-        free(encoding);
-        if (!chunked || has_content_length) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Unsupported HTTP transfer encoding or conflicting content length");
-            goto done;
-        }
-    }
+    bool has_transfer_encoding = http_outgoing_header_byte_index(
+        record, "transfer-encoding", 17, HTTP_OUTGOING_ENTRIES) >= 0;
+    bool transfer_chunked = has_transfer_encoding && http_outgoing_transfer_chunked(vm, record);
     bool keep_alive = state->keep_alive && !http_outgoing_connection_close(vm, record);
     state->wire_keep_alive = keep_alive;
     bool has_connection = http_outgoing_header_byte_index(record, "connection", 10, HTTP_OUTGOING_ENTRIES) >= 0;
@@ -3465,9 +3467,9 @@ static bool http_client_start_request(
     bool chunked = false;
     char framing[64];
     int framing_length = 0;
-    if (transfer >= 0) {
-        chunked = true;
-        framing_length = snprintf(framing, sizeof framing, "Transfer-Encoding: chunked\r\n");
+    if (has_transfer_encoding) {
+        // Its own coding decides: chunks when it names chunked, raw bytes otherwise.
+        chunked = transfer_chunked;
     } else if (has_content_length) {
         content_length = explicit_length;
     } else if (http_client_method_unframed(state->method, state->method_len)) {
@@ -5006,26 +5008,37 @@ static bool http_response_start_commit(
         || status_number == 204 || status_number == 304;
     state->suppress_response_body = head || entity_forbidden;
 
-    i64 declared_content_length = automatic_length;
+    bool has_body = !state->suppress_response_body;
     i64 explicit_content_length;
     bool has_content_length = http_outgoing_content_length(
         vm, record, &explicit_content_length);
     if (vm->completion.kind == MAL_COMPLETION_THROW) return false;
-    if (has_content_length) declared_content_length = explicit_content_length;
-    if ((entity_forbidden || head) && !has_content_length) {
-        declared_content_length = -1;
-    }
-    bool chunked = streaming && !state->suppress_response_body
-        && !has_content_length && state->chunked_by_default;
+    bool has_transfer_encoding = http_outgoing_header_byte_index(
+        record, "transfer-encoding", 17, HTTP_OUTGOING_ENTRIES) >= 0;
+    bool transfer_chunked = has_transfer_encoding && http_outgoing_transfer_chunked(vm, record);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return false;
     bool has_connection = http_outgoing_header_byte_index(record, "connection", 10, HTTP_OUTGOING_ENTRIES) >= 0;
-    // Node's _storeHeader: without a length, a body the peer cannot take as chunks
-    // ends with the connection, and even a bodiless answer ends it unless the
-    // application named the connection's fate itself.
-    if (!has_content_length && !state->chunked_by_default
-        && (!state->suppress_response_body || !has_connection)) {
-        declared_content_length = -1;
-        mal_http_conn_close_after_response(state->conn);
+    // Node's _storeHeader. Node keeps the connection open only for a length or for
+    // chunks the peer can take, unless the application named its fate itself.
+    bool close = !has_connection && !has_content_length && !state->chunked_by_default;
+    bool chunked = false;
+    i64 declared_content_length = -1;
+    if (has_transfer_encoding) {
+        // The application's own coding frames the body. Node keeps the connection
+        // open after a body in any other coding too, yet only closing it can end
+        // such a body (RFC 9112 section 6.3), so that response ends it here.
+        chunked = has_body && transfer_chunked;
+        close = close || (has_body && !transfer_chunked);
+    } else if (has_content_length) {
+        declared_content_length = explicit_content_length;
+    } else if (has_body && !state->chunked_by_default) {
+        close = true;
+    } else if (has_body && !streaming) {
+        declared_content_length = automatic_length;
+    } else if (has_body) {
+        chunked = true;
     }
+    if (close) mal_http_conn_close_after_response(state->conn);
 
     MalValue status_message_value;
     if (!mal_vm_get_property(
@@ -5069,6 +5082,7 @@ static bool http_response_start_commit(
         .date = mal_value_is_truthy(send_date)
             && http_outgoing_header_byte_index(record, "date", 4, HTTP_OUTGOING_ENTRIES) < 0,
         .content_length = has_content_length,
+        .transfer_encoding = has_transfer_encoding,
         .connection = has_connection,
         .keep_alive_timeout_ms = state->keep_alive_timeout_ms,
     });

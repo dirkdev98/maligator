@@ -264,12 +264,14 @@ void mal_http_conn_close_after_response(MalHttpConn *conn);
 /* Node's ServerResponse fields for the next response head. After the caller's
  * headers come Date, Connection, Keep-Alive with the idle timeout in whole seconds
  * on a connection that stays open, and then the body framing. A field the caller's
- * headers already carry is not repeated: `content_length` and `connection` say so,
- * and a false `date` or a zero timeout leaves that field out. Other heads keep the
- * compact framing, with the Connection field last. */
+ * headers already carry is not repeated: `content_length`, `transfer_encoding` and
+ * `connection` say so, and a false `date` or a zero timeout leaves that field out.
+ * A chunked body is still framed as chunks under the caller's Transfer-Encoding.
+ * Other heads keep the compact framing, with the Connection field last. */
 typedef struct MalHttpNodeHead {
     bool date;
     bool content_length;
+    bool transfer_encoding;
     bool connection;
     u32 keep_alive_timeout_ms;
 } MalHttpNodeHead;

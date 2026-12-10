@@ -595,7 +595,8 @@ static bool conn_response_start(
     if (node_head != nullptr && !node_head->connection)
         conn_framing_connection(framing, &framing_length, keep_alive, node_head->keep_alive_timeout_ms);
     if (chunked) {
-        conn_framing_text(framing, &framing_length, "Transfer-Encoding: chunked\r\n");
+        if (node_head == nullptr || !node_head->transfer_encoding)
+            conn_framing_text(framing, &framing_length, "Transfer-Encoding: chunked\r\n");
     } else if (declared_content_length >= 0 && (node_head == nullptr || !node_head->content_length)) {
         conn_framing_text(framing, &framing_length, "Content-Length: ");
         framing_length += conn_u64_decimal(framing + framing_length, (u64) declared_content_length);
