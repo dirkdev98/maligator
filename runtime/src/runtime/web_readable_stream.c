@@ -263,24 +263,41 @@ static void rs_clear_algorithms(MalReadableStreamObject *controller) {
 }
 
 /*
- * A steady stream enqueues and dequeues one chunk at a time, so each controller keeps
- * one drained entry for the next enqueue instead of a malloc/free pair per chunk.
- * Readers and writable controllers keep their request nodes the same way.
+ * Drained entries go on a per-controller free list for later enqueues instead of a
+ * malloc/free pair per chunk. A source commonly enqueues a burst per pull, so the list
+ * holds up to a burst's worth; the bound keeps a stream that once queued deeply from
+ * pinning that memory. Readers and writable controllers keep one spare request node.
  */
+enum { RS_SPARE_ENTRY_LIMIT = 64 };
+
 static MalReadableStreamQueueEntry *rs_entry_new(MalReadableStreamObject *controller) {
-    MalReadableStreamQueueEntry *entry = controller->as.controller.spare_entry;
+    MalReadableStreamQueueEntry *entry = controller->as.controller.spare_entries;
     if (entry == nullptr) return malloc(sizeof *entry);
-    controller->as.controller.spare_entry = nullptr;
+    controller->as.controller.spare_entries = entry->next;
+    controller->as.controller.spare_entry_count--;
     return entry;
 }
 
 static void rs_entry_release(MalReadableStreamObject *controller, MalReadableStreamQueueEntry *entry) {
     mal_gc_write_barrier(entry->chunk);
-    if (controller->as.controller.spare_entry == nullptr) {
-        controller->as.controller.spare_entry = entry;
+    if (controller->as.controller.spare_entry_count < RS_SPARE_ENTRY_LIMIT) {
+        entry->next = controller->as.controller.spare_entries;
+        controller->as.controller.spare_entries = entry;
+        controller->as.controller.spare_entry_count++;
     } else {
         free(entry);
     }
+}
+
+static void rs_entry_pool_free(MalReadableStreamObject *controller) {
+    MalReadableStreamQueueEntry *entry = controller->as.controller.spare_entries;
+    while (entry != nullptr) {
+        MalReadableStreamQueueEntry *next = entry->next;
+        free(entry);
+        entry = next;
+    }
+    controller->as.controller.spare_entries = nullptr;
+    controller->as.controller.spare_entry_count = 0;
 }
 
 static void rs_queue_clear(MalReadableStreamObject *controller) {
@@ -435,6 +452,7 @@ static void rs_close_stream(MalVm *vm, MalReadableStreamObject *stream) {
         mal_value_is_typed_array_object(reader->as.reader.requests_head->view);
     stream->as.stream.state = MAL_READABLE_STREAM_CLOSED;
     rs_clear_algorithms_kind(controller, !preserve_byob_request);
+    rs_entry_pool_free(controller);
 
     if (reader == nullptr) {
         return;
@@ -499,7 +517,8 @@ MalValue mal_readable_stream_from_bytes(
     controller->as.controller.orphaned_buffer_byte_length = 0;
     controller->as.controller.queue_head = nullptr;
     controller->as.controller.queue_tail = nullptr;
-    controller->as.controller.spare_entry = nullptr;
+    controller->as.controller.spare_entries = nullptr;
+    controller->as.controller.spare_entry_count = 0;
     controller->as.controller.queue_total_size = length == 0 ? 0 : 1;
     controller->as.controller.high_water_mark = 1;
     controller->as.controller.auto_allocate_chunk_size = 0;
@@ -587,6 +606,7 @@ static void rs_error_stream(
     mal_gc_card(&stream->object.header, error);
     MalReadableStreamObject *controller = rs_controller_for(stream);
     rs_queue_clear(controller);
+    rs_entry_pool_free(controller);
     rs_clear_algorithms(controller);
 
     MalReadableStreamObject *reader = rs_reader_for(stream);
@@ -1125,7 +1145,8 @@ static MalValue rs_constructor(MalVm *vm, MalValue self, const MalValue *args,
     controller->as.controller.orphaned_buffer_byte_length = 0;
     controller->as.controller.queue_head = nullptr;
     controller->as.controller.queue_tail = nullptr;
-    controller->as.controller.spare_entry = nullptr;
+    controller->as.controller.spare_entries = nullptr;
+    controller->as.controller.spare_entry_count = 0;
     controller->as.controller.queue_total_size = 0;
     controller->as.controller.high_water_mark = high_water_mark;
     controller->as.controller.auto_allocate_chunk_size = auto_allocate_chunk_size;
@@ -5052,8 +5073,7 @@ static void rs_finalize(MalHeapHeader *cell) {
     if (object->kind == MAL_READABLE_STREAM_DEFAULT_CONTROLLER ||
         object->kind == MAL_READABLE_BYTE_STREAM_CONTROLLER) {
         rs_queue_clear(object);
-        free(object->as.controller.spare_entry);
-        object->as.controller.spare_entry = nullptr;
+        rs_entry_pool_free(object);
     } else if (object->kind == MAL_READABLE_STREAM_DEFAULT_READER ||
         object->kind == MAL_READABLE_STREAM_BYOB_READER) {
         MalReadableStreamReadRequest *request = object->as.reader.requests_head;

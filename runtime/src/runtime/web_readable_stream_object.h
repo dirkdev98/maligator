@@ -100,11 +100,12 @@ typedef struct MalReadableStreamObject {
             usize orphaned_buffer_byte_length;
             MalReadableStreamQueueEntry *queue_head;
             MalReadableStreamQueueEntry *queue_tail;
-            /** One drained entry kept for the next enqueue; see rs_entry_new. */
-            MalReadableStreamQueueEntry *spare_entry;
+            /** Drained entries kept for later enqueues; see rs_entry_new. */
+            MalReadableStreamQueueEntry *spare_entries;
             f64 queue_total_size;
             f64 high_water_mark;
             u32 auto_allocate_chunk_size;
+            u32 spare_entry_count;
             bool started;
             bool close_requested;
             bool pulling;
