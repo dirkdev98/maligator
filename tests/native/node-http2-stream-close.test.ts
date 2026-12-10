@@ -13,7 +13,7 @@ const fixture = "tests/local/node-http2-stream-close.mjs";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-http2-stream-close-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
-describe("Http2Stream#close and header list limits", () => {
+describe("Http2Stream#close, Http2Session#close and header list limits", () => {
 	let binaries: { compiled: string; interpreted: string };
 	beforeAll(() => {
 		binaries = buildBackendPairFromOneProgramImage({

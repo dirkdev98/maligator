@@ -757,6 +757,12 @@ function utcDate(): string {
 
 type IdleTimer = ReturnType<typeof setTimeout>;
 
+/**
+ * How long a gracefully closed session waits for its peer to end the connection: well
+ * past any round trip, short enough that a program waiting on the socket still exits.
+ */
+const LINGER_MS = 2000;
+
 /** An idle timer that `touch` restarts; `fire` runs once the target stays idle. */
 class Idle {
 	private timer: IdleTimer | undefined = undefined;
@@ -1167,6 +1173,7 @@ class SessionCore {
 
 	destroy(error?: Error, code?: number): void {
 		if (this.destroyed) return;
+		const graceful = this.closed && error === undefined;
 		this.destroyed = true;
 		this.closed = true;
 		this.destroyCode = code ?? (error === undefined ? NO_ERROR : INTERNAL_ERROR);
@@ -1201,7 +1208,15 @@ class SessionCore {
 		const socket = this.socket;
 		if (!socket.destroyed) {
 			if (error !== undefined || this.connecting) socket.destroy();
-			else socket.end(() => socket.destroy());
+			else if (graceful) {
+				// As in Node, a closed session ends its side and reads until the peer ends
+				// too. Closing with the peer's late frames unread makes the kernel reset the
+				// connection, which can discard output the peer has not read yet. Unlike
+				// Node, which waits for as long as it takes, a peer that never ends, such as
+				// a server that only sent GOAWAY, holds the socket for LINGER_MS at most.
+				socket.resume();
+				socket.end(() => setTimeout(() => socket.destroy(), LINGER_MS).unref());
+			} else socket.end(() => socket.destroy());
 		}
 		process.nextTick(() => {
 			if (error !== undefined) this.owner.emit("error", error);

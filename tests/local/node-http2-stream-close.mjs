@@ -1,7 +1,8 @@
-// node:http2 header list limits and Http2Stream#close as clients such as got and
-// undici observe them. Each peer logs separately, so the interleaving of the two
+// node:http2 header list limits, Http2Stream#close and Http2Session#close as clients
+// such as got and undici observe them. Each peer logs separately, so the interleaving of the two
 // cannot reorder output.
 import * as http2 from "node:http2";
+import * as net from "node:net";
 
 const { NGHTTP2_CANCEL, NGHTTP2_INTERNAL_ERROR } = http2.constants;
 
@@ -143,3 +144,38 @@ await streamClose("server close() after ending the response", (stream, state, lo
 	stream.close();
 	log.push(`server after close() ${state()}`);
 });
+
+// A closed session reads until its peer ends the connection. A raw peer answers the
+// client's GOAWAY with a PING: a session that released its socket at once would make
+// the kernel answer that PING with a reset, which can discard output the peer has not
+// read yet.
+{
+	const log = [];
+	const peer = net.createServer((socket) => {
+		socket.write(Buffer.from([0, 0, 0, 4, 0, 0, 0, 0, 0]));
+		let received = Buffer.alloc(0);
+		let pinged = false;
+		socket.on("data", (bytes) => {
+			received = Buffer.concat([received, bytes]);
+			for (let offset = 24; !pinged && received.length - offset >= 9;) {
+				const type = received[offset + 3];
+				offset += 9 + received.readUIntBE(offset, 3);
+				if (type === 7 && offset <= received.length) {
+					pinged = true;
+					socket.write(Buffer.from([0, 0, 8, 6, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8]));
+				}
+			}
+		});
+		socket.on("end", () => log.push("peer end"));
+		socket.on("error", (error) => log.push(`peer error ${error.code}`));
+		socket.on("close", () => {
+			log.push("peer close");
+			peer.close();
+		});
+	});
+	await new Promise((resolve) => peer.listen(0, "127.0.0.1", resolve));
+	const client = http2.connect(`http://127.0.0.1:${peer.address().port}`);
+	client.on("connect", () => client.close());
+	await new Promise((resolve) => peer.on("close", resolve));
+	console.log("session close() with a late peer frame:", log.join(", "));
+}
