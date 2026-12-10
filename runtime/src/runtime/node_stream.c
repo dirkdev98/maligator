@@ -115,15 +115,14 @@ static const char *const stream_field_names[STREAM_FIELD_COUNT] = {
 };
 
 enum {
-    STREAM_SLOT_UNRESOLVED = -1,
     // Not in the shape: the field is absent, or lives in the overflow table.
-    STREAM_SLOT_UNSHAPED = -2,
+    STREAM_SLOT_UNSHAPED = -1,
     // An accessor or read-only property, which only the named path handles.
-    STREAM_SLOT_GENERAL = -3,
+    STREAM_SLOT_GENERAL = -2,
 };
 
 /*
- * Where one shape keeps the hot fields, resolved one field at a time on first use.
+ * Where one shape keeps the hot fields, all resolved when the shape is first seen.
  * Shapes never change their properties and outlive every object of their heap, so
  * an entry stays exact for the shape it names.
  */
@@ -155,31 +154,43 @@ typedef struct StreamView {
     MalValue value;
     // Null unless `value` is an ordinary object, which the named path then serves.
     MalObject *object;
-    StreamLayout *layout;
+    const StreamLayout *layout;
 } StreamView;
 
 static usize stream_layout_hash(const MalShape *shape) {
     return (usize) ((((uptr) shape >> 4) * 0x9E3779B97F4A7C15ull) >> 58) & (STREAM_LAYOUT_CAPACITY - 1);
 }
 
-static __attribute__((noinline)) StreamLayout *stream_layout_insert(MalVm *vm, const MalShape *shape, usize index) {
+static i16 stream_layout_resolve(MalVm *vm, const MalShape *shape, StreamField field) {
+    i32 index = mal_shape_find(shape, stream_static_key(vm, stream_field_names[field]), MAL_SHAPE_FIND_GET_OWN);
+    if (index < 0) return STREAM_SLOT_UNSHAPED;
+    const MalShapeProp *prop = &shape->props[index];
+    return (prop->attrs & (MAL_PROPERTY_ACCESSOR | MAL_PROPERTY_WRITABLE)) == MAL_PROPERTY_WRITABLE
+            && prop->slot <= INT16_MAX
+        ? (i16) prop->slot : STREAM_SLOT_GENERAL;
+}
+
+static __attribute__((noinline)) const StreamLayout *stream_layout_insert(
+    MalVm *vm, const MalShape *shape, usize index) {
     if (stream_layouts.heap != vm->heap.identity || stream_layouts.count >= STREAM_LAYOUT_CAPACITY / 2) {
         memset(&stream_layouts, 0, sizeof(stream_layouts));
         stream_layouts.heap = vm->heap.identity;
         index = stream_layout_hash(shape);
     }
     StreamLayout *layout = &stream_layouts.entries[index];
+    for (u32 field = 0; field < STREAM_FIELD_COUNT; field++) {
+        layout->slots[field] = stream_layout_resolve(vm, shape, (StreamField) field);
+    }
     layout->shape = shape;
-    for (u32 field = 0; field < STREAM_FIELD_COUNT; field++) layout->slots[field] = STREAM_SLOT_UNRESOLVED;
     stream_layouts.count++;
     return layout;
 }
 
-static StreamLayout *stream_layout_for(MalVm *vm, const MalShape *shape) {
+static inline const StreamLayout *stream_layout_for(MalVm *vm, const MalShape *shape) {
     usize index = stream_layout_hash(shape);
     if (__builtin_expect(stream_layouts.heap == vm->heap.identity, 1)) {
         for (;;) {
-            StreamLayout *layout = &stream_layouts.entries[index];
+            const StreamLayout *layout = &stream_layouts.entries[index];
             if (layout->shape == shape) return layout;
             if (layout->shape == nullptr) break;
             index = (index + 1) & (STREAM_LAYOUT_CAPACITY - 1);
@@ -188,7 +199,7 @@ static StreamLayout *stream_layout_for(MalVm *vm, const MalShape *shape) {
     return stream_layout_insert(vm, shape, index);
 }
 
-static StreamView stream_view(MalVm *vm, MalValue value) {
+static inline StreamView stream_view(MalVm *vm, MalValue value) {
     if (!mal_value_is_object(value) || mal_value_to_object(value)->header.type != MAL_HEAP_OBJECT) {
         return (StreamView) {.value = value, .object = nullptr, .layout = nullptr};
     }
@@ -196,56 +207,77 @@ static StreamView stream_view(MalVm *vm, MalValue value) {
     return (StreamView) {.value = value, .object = object, .layout = stream_layout_for(vm, object->shape)};
 }
 
-static __attribute__((noinline)) i32 stream_layout_resolve(MalVm *vm, StreamLayout *layout, StreamField field) {
-    i32 index = mal_shape_find(layout->shape, stream_static_key(vm, stream_field_names[field]), MAL_SHAPE_FIND_GET_OWN);
-    i32 slot = STREAM_SLOT_UNSHAPED;
-    if (index >= 0) {
-        const MalShapeProp *prop = &layout->shape->props[index];
-        slot = (prop->attrs & (MAL_PROPERTY_ACCESSOR | MAL_PROPERTY_WRITABLE)) == MAL_PROPERTY_WRITABLE
-                && prop->slot <= INT16_MAX
-            ? (i32) prop->slot : STREAM_SLOT_GENERAL;
-    }
-    layout->slots[field] = (i16) slot;
-    return slot;
+// A store into a shaped slot is ordinary [[Set]] unless the object reports its stores.
+static inline __attribute__((always_inline)) bool stream_plain_store_target(const MalObject *object) {
+    return !object->is_prototype && !object->watched_method_proto && !object->primordial_locked
+        && !mal_object_is_process_environment(object);
 }
 
-static inline i32 stream_view_slot(MalVm *vm, StreamView *view, StreamField field) {
-    if (view->object == nullptr) return STREAM_SLOT_GENERAL;
-    if (__builtin_expect(view->layout->shape != view->object->shape, 0)) {
-        view->layout = stream_layout_for(vm, view->object->shape);
-    }
-    i32 slot = view->layout->slots[field];
-    return slot == STREAM_SLOT_UNRESOLVED ? stream_layout_resolve(vm, view->layout, field) : slot;
-}
-
-static inline MalValue stream_view_get(MalVm *vm, StreamView *view, StreamField field) {
-    i32 slot = stream_view_slot(vm, view, field);
-    if (slot >= 0) return mal_object_field_load_shaped(view->object, (u32) slot);
-    if (slot == STREAM_SLOT_UNSHAPED && !mal_object_has_public_overflow(view->object)) {
-        return mal_value_new_undefined();
+/*
+ * The fast paths below inline at every field access, so they only handle the
+ * shape the view already holds. A new shape, an absent field and every object
+ * the layout cannot describe take these out-of-line fallbacks.
+ */
+static __attribute__((noinline)) MalValue stream_view_get_named(MalVm *vm, StreamView *view, StreamField field) {
+    MalObject *object = view->object;
+    if (object != nullptr) {
+        if (view->layout->shape != object->shape) view->layout = stream_layout_for(vm, object->shape);
+        i32 slot = view->layout->slots[field];
+        if (slot >= 0) return mal_object_field_load_shaped(object, (u32) slot);
+        if (slot == STREAM_SLOT_UNSHAPED && !mal_object_has_public_overflow(object)) {
+            return mal_value_new_undefined();
+        }
     }
     return stream_own(vm, view->value, stream_field_names[field]);
 }
 
-static inline bool stream_view_true(MalVm *vm, StreamView *view, StreamField field) {
+static __attribute__((noinline)) void stream_view_set_named(
+    MalVm *vm, StreamView *view, StreamField field, MalValue value) {
+    MalObject *object = view->object;
+    if (object != nullptr) {
+        if (view->layout->shape != object->shape) view->layout = stream_layout_for(vm, object->shape);
+        i32 slot = view->layout->slots[field];
+        if (slot >= 0 && stream_plain_store_target(object)) {
+            mal_object_field_store_shaped(object, (u32) slot, value);
+            return;
+        }
+    }
+    stream_set(vm, view->value, stream_field_names[field], value);
+}
+
+static inline __attribute__((always_inline)) MalValue stream_view_get(
+    MalVm *vm, StreamView *view, StreamField field) {
+    MalObject *object = view->object;
+    if (__builtin_expect(object != nullptr && view->layout->shape == object->shape, 1)) {
+        i32 slot = view->layout->slots[field];
+        if (__builtin_expect(slot >= 0, 1)) return mal_object_field_load_shaped(object, (u32) slot);
+    }
+    return stream_view_get_named(vm, view, field);
+}
+
+static inline __attribute__((always_inline)) bool stream_view_true(
+    MalVm *vm, StreamView *view, StreamField field) {
     MalValue value = stream_view_get(vm, view, field);
     return mal_value_is_boolean(value) && mal_value_to_boolean(value);
 }
 
-static inline i32 stream_view_i32(MalVm *vm, StreamView *view, StreamField field, i32 fallback) {
+static inline __attribute__((always_inline)) i32 stream_view_i32(
+    MalVm *vm, StreamView *view, StreamField field, i32 fallback) {
     MalValue value = stream_view_get(vm, view, field);
     return mal_value_is_int32(value) ? mal_value_to_i32(value) : fallback;
 }
 
-static inline void stream_view_set(MalVm *vm, StreamView *view, StreamField field, MalValue value) {
-    i32 slot = stream_view_slot(vm, view, field);
+static inline __attribute__((always_inline)) void stream_view_set(
+    MalVm *vm, StreamView *view, StreamField field, MalValue value) {
     MalObject *object = view->object;
-    if (slot >= 0 && !object->is_prototype && !object->watched_method_proto && !object->primordial_locked
-        && !mal_object_is_process_environment(object)) {
-        mal_object_field_store_shaped(object, (u32) slot, value);
-        return;
+    if (__builtin_expect(object != nullptr && view->layout->shape == object->shape, 1)) {
+        i32 slot = view->layout->slots[field];
+        if (__builtin_expect(slot >= 0 && stream_plain_store_target(object), 1)) {
+            mal_object_field_store_shaped(object, (u32) slot, value);
+            return;
+        }
     }
-    stream_set(vm, view->value, stream_field_names[field], value);
+    stream_view_set_named(vm, view, field, value);
 }
 
 /*
