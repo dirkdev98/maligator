@@ -35,7 +35,7 @@ typedef struct MalBlockingJob {
 
 typedef enum MalBlockingJobStart : u8 {
     MAL_BLOCKING_JOB_STARTED,
-    /* The pool is stopping or holds its limit of retained work. */
+    /* The pool is stopping, or is full while no job of this VM runs to make room. */
     MAL_BLOCKING_JOB_BUSY,
     MAL_BLOCKING_JOB_NO_MEMORY,
 } MalBlockingJobStart;
@@ -44,7 +44,9 @@ typedef enum MalBlockingJobStart : u8 {
  * per VM before starting jobs; false means the teardown could not be registered. */
 bool mal_blocking_jobs_install(MalVm *vm);
 
-/* Start a job. On success the payload and the reservation belong to the pool. On any
- * failure nothing is thrown and the caller still owns both. */
+/* Start a job. On success the payload and the reservation belong to the pool. A job that
+ * finds the pool full waits, in call order, until this VM's running jobs make room, as
+ * libuv queues threadpool work without a limit. On any failure nothing is thrown and the
+ * caller still owns both. */
 MalBlockingJobStart mal_blocking_job_start(
     MalVm *vm, const MalBlockingJob *job, MalBlockingWorkReservation *reservation);
