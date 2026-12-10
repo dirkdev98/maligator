@@ -1,5 +1,5 @@
 import { EventEmitter, once } from "node:events";
-import { mkdtempSync, readFileSync, rmSync, stat, writeFileSync } from "node:fs";
+import { mkdtempSync, read, readFileSync, rmSync, stat, writeFileSync } from "node:fs";
 import * as fsp from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -115,6 +115,43 @@ async function readOverloads() {
 			.catch((error) => rejected.push(`${error.code}: ${error.message}`));
 	}
 	print("read rejects options that are not plain objects", rejected);
+	await handle.close();
+}
+
+// Like Node's, a read writes into the buffer's memory, which a transfer hands on.
+async function readsFillTransferredStores() {
+	const handle = await fsp.open(file);
+	const view = new Uint8Array(26);
+	const reading = handle.read(view, 0, 26, 0);
+	const moved = new Uint8Array(view.buffer.transfer());
+	const { bytesRead, buffer } = await reading;
+	const cloned = new Uint8Array(8);
+	const cloning = handle.read(cloned, 0, 8, 0);
+	const clone = new Uint8Array(
+		structuredClone(cloned.buffer, { transfer: [cloned.buffer] }),
+	);
+	await cloning;
+	const dropped = new Uint8Array(1024);
+	const dropping = handle.read(dropped, 0, 1024, 0);
+	dropped.buffer.transfer();
+	const droppedRead = await dropping;
+	const callback = new Uint8Array(4);
+	const called = new Promise((resolve) =>
+		read(handle.fd, callback, 0, 4, 2, (error, count, target) =>
+			resolve([error, count, target === callback, target.length]),
+		),
+	);
+	const callbackMoved = new Uint8Array(callback.buffer.transfer());
+	print("reads fill a buffer's store after it is transferred", [
+		bytesRead,
+		buffer === view,
+		view.length,
+		text(moved),
+		text(clone),
+		droppedRead.bytesRead,
+		await called,
+		text(callbackMoved),
+	]);
 	await handle.close();
 }
 
@@ -407,6 +444,7 @@ async function nodeStreams() {
 await closeWaitsForOperations();
 await closedHandleRejects();
 await readOverloads();
+await readsFillTransferredStores();
 await vectorsAndMetadata();
 await handleShape();
 await promisesMatchCallbackErrors();

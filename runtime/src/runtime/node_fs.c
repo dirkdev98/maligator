@@ -3488,6 +3488,10 @@ typedef struct NodeFsJob {
     char *destination;
     char *created;
     byte *bytes;
+    // A read's destination in the caller's buffer, kept alive by `lease`; null when
+    // the read lands in `bytes` and settle copies it over.
+    byte *target;
+    MalArrayBufferStoreLease *lease;
     usize length;
     usize offset;
     usize count;
@@ -3543,6 +3547,7 @@ static void node_fs_job_clear(NodeFsJob *job) {
     free(job->destination);
     free(job->created);
     free(job->bytes);
+    mal_array_buffer_store_release(job->lease);
 }
 
 static void node_fs_job_free(void *data) {
@@ -3661,7 +3666,8 @@ static void node_fs_job_run(void *data) {
             return;
         case NODE_FS_JOB_STREAM_READ:
         case NODE_FS_JOB_READ:
-            job->error = mal_posix_fs_read_fd(job->fd, job->bytes, job->length,
+            job->error = mal_posix_fs_read_fd(job->fd,
+                job->target != nullptr ? job->target : job->bytes, job->length,
                 job->has_position, job->position, &job->count);
             return;
         case NODE_FS_JOB_LSTAT:
@@ -3901,7 +3907,7 @@ static i32 node_fs_job_results(
             return 1;
         case NODE_FS_JOB_READ: {
             MalBufferSourceSpan span;
-            if (job->count > 0
+            if (job->count > 0 && job->target == nullptr
                 && mal_buffer_source_span(extra, &span) == MAL_BUFFER_SOURCE_SPAN_OK
                 && job->offset < span.length) {
                 usize available = span.length - job->offset;
@@ -4026,7 +4032,7 @@ static bool node_fs_start_job(
         .destroy = node_fs_job_free,
         .settle = node_fs_job_settle,
         .data = job,
-        .footprint = sizeof(*job) + job->length
+        .footprint = sizeof(*job) + (job->target != nullptr ? 0 : job->length)
             + (job->path == nullptr ? 0 : strlen(job->path) + 1)
             + (job->destination == nullptr ? 0 : strlen(job->destination) + 1),
         .tag = (u32) job->kind | mode,
@@ -4990,6 +4996,37 @@ static bool node_fs_job_read_arguments(
             &job->has_position, &job->position);
 }
 
+/*
+ * Point a read job at the caller's buffer, as Node passes the buffer's own memory to its
+ * worker. The store lease keeps those bytes allocated and in place until the job is
+ * freed: detaching the buffer meanwhile, or the GC sweeping it, only drops the wrapper's
+ * reference, and a transferred store still receives the bytes, as in Node. Shared stores
+ * take writes only through atomics, a resizable one zero-fills what it grows into, and an
+ * immutable one must not change, so those read into private bytes that settle copies.
+ */
+static bool node_fs_read_destination(MalVm *vm, NodeFsJob *job, MalValue buffer) {
+    if (job->length == 0) return true;
+    MalBufferSourceSpan span;
+    if (mal_buffer_source_span(buffer, &span) == MAL_BUFFER_SOURCE_SPAN_OK && !span.shared
+        && !span.resizable && !span.buffer->immutable) {
+        job->lease = mal_array_buffer_object_retain_store(&vm->heap, span.buffer);
+        // Retaining moves a store kept inside its cell to the native heap.
+        if (job->lease != nullptr && mal_buffer_source_span(buffer, &span) == MAL_BUFFER_SOURCE_SPAN_OK
+            && job->offset <= span.length && job->length <= span.length - job->offset) {
+            job->target = span.data + job->offset;
+            return true;
+        }
+        mal_array_buffer_store_release(job->lease);
+        job->lease = nullptr;
+    }
+    job->bytes = malloc(job->length);
+    if (job->bytes == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        return false;
+    }
+    return true;
+}
+
 /* Borrow each view of `buffers`; the spans are invalid once JavaScript can run again. */
 static bool node_fs_buffer_vectors(MalVm *vm, MalValue buffers, MalPosixIoVec **vectors,
     usize *count, usize *total, bool *shared) {
@@ -5197,17 +5234,9 @@ static bool node_fs_job_arguments(MalVm *vm, NodeFsJob *job, MalValue callee,
             *callback = a[1];
             return node_fs_fd(vm, a[0], &job->fd);
         case NODE_FS_JOB_READ:
-            if (!node_fs_fd(vm, a[0], &job->fd)
-                || !node_fs_job_read_arguments(vm, job, args, argc, values)) return false;
-            // Workers cannot retain borrowed pointers into detachable or resizable VM buffers.
-            if (job->length > 0) {
-                job->bytes = malloc(job->length);
-                if (job->bytes == nullptr) {
-                    mal_vm_throw_allocation_error(vm);
-                    return false;
-                }
-            }
-            return true;
+            return node_fs_fd(vm, a[0], &job->fd)
+                && node_fs_job_read_arguments(vm, job, args, argc, values)
+                && node_fs_read_destination(vm, job, values[NODE_FS_JOB_VALUE_EXTRA]);
         case NODE_FS_JOB_STAT:
         case NODE_FS_JOB_LSTAT:
             *callback = optional ? a[1] : a[2];
@@ -5705,15 +5734,7 @@ static bool node_fs_file_handle_read_arguments(
                 "read length is out of range", job->length, &job->length)) return false;
         if (!node_fs_read_position(vm, a[3], &job->has_position, &job->position)) return false;
     }
-    // Workers cannot retain borrowed pointers into detachable or resizable VM buffers.
-    if (job->length > 0) {
-        job->bytes = malloc(job->length);
-        if (job->bytes == nullptr) {
-            mal_vm_throw_allocation_error(vm);
-            return false;
-        }
-    }
-    return true;
+    return node_fs_read_destination(vm, job, *buffer);
 }
 
 enum {
