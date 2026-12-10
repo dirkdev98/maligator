@@ -1659,8 +1659,7 @@ static void http_incoming_message_dispatch_shapes(MalVm *vm) {
     // The source layout is what `new IncomingMessage()` builds, its own `socket` included.
     static const char *source_names[] = {
         "_events", "_eventsCount", "_maxListeners", "destroyed", "_malStreamKind",
-        "_readableState", "_malBlockedPipes", "_malPaused", "_malReading",
-        "_malReadScheduled", "readable", "readableEnded", "socket",
+        "_readableState", "readable", "readableEnded", "socket",
     };
     static const char *dispatch_names[] = {
         "method", "url", "headers", "rawHeaders", "httpVersion",
@@ -1856,11 +1855,7 @@ static MalValue http_new_incoming_message(MalVm *vm) {
     MalObject *prototype = mal_value_is_object(prototype_value)
         ? mal_value_to_object(prototype_value)
         : mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]);
-    MalValue roots[] = {
-        mal_value_new_undefined(), mal_value_new_undefined(),
-        mal_value_new_undefined(), mal_value_new_undefined(),
-        mal_value_new_undefined(), mal_value_new_undefined(),
-    };
+    MalValue roots[] = {mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     roots[0] = mal_value_from_object(
@@ -1868,20 +1863,16 @@ static MalValue http_new_incoming_message(MalVm *vm) {
     roots[1] = mal_value_from_object(
         mal_object_new_reserved(&vm->heap, nullptr, HTTP_EVENTS_SLOTS));
     roots[2] = mal_node_stream_new_readable_state(vm, 16384);
-    roots[4] = mal_value_from_array_object(mal_intrinsic_new_dense_array(vm, 0));
 
     http_incoming_message_dispatch_shapes(vm);
     static const char *request_names[] = {
         "_events", "_eventsCount", "_maxListeners", "destroyed", "_malStreamKind",
-        "_readableState", "_malBlockedPipes", "_malPaused", "_malReading",
-        "_malReadScheduled", "readable", "readableEnded", "socket",
+        "_readableState", "readable", "readableEnded", "socket",
     };
     MalValue request_values[] = {
         roots[1], mal_value_from_i32(0), mal_value_new_undefined(),
         mal_value_new_boolean(false), mal_value_from_i32(STREAM_READABLE),
-        roots[2], roots[4], mal_value_new_boolean(true), mal_value_new_boolean(false),
-        mal_value_new_boolean(false), mal_value_new_boolean(true),
-        mal_value_new_boolean(false), mal_value_new_undefined(),
+        roots[2], mal_value_new_boolean(true), mal_value_new_boolean(false), mal_value_new_undefined(),
     };
     http_initialize_shaped_object(
         vm, roots[0], &vm->node_http_incoming_message_source_append_plan,

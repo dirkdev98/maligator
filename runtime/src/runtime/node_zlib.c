@@ -1040,8 +1040,9 @@ static MalValue zlib_read(MalVm *vm, MalValue receiver, const MalValue *args,
     MalNodeZlibObject *state = zlib_state_from_callee(callee);
     if (!mal_value_is_callable(state->callback)) return mal_value_new_undefined();
     zlib_stream_pump(vm, zlib_slot(callee, 0), receiver);
-    zlib_set(vm, receiver, "_malReading", mal_value_new_boolean(false));
-    mal_node_stream_state_set(vm, zlib_get(vm, receiver, "_readableState"), "reading", mal_value_new_boolean(false));
+    MalValue readable_state = zlib_get(vm, receiver, "_readableState");
+    mal_node_stream_state_set(vm, readable_state, "_malReading", mal_value_new_boolean(false));
+    mal_node_stream_state_set(vm, readable_state, "reading", mal_value_new_boolean(false));
     return mal_value_new_undefined();
 }
 
