@@ -39,6 +39,7 @@ describe.each(["compiled", "interpreted"] as const)(
 			["uses the input as it was when the call started", "inputCopiedAtCall"],
 			["settles results after the caller's microtasks, like Node", "settleOrder"],
 			["calls node:crypto callbacks with Node's results", "callbacks"],
+			["keeps a key for its jobs after the program drops it", "keyOutlivesItsObject"],
 		])("%s", (_behaviour, selection) => {
 			const expected = nodeOutput(selection);
 			for (const stress of [{}, STRESS_ENV])

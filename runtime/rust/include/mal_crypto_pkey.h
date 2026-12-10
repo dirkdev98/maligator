@@ -5,8 +5,10 @@
  * `node-crypto`).
  *
  * Contract:
- *   * A MalPkey is heap-owned by Rust; every handle a call returns through `out`
- *     must be released with mal_pkey_free.
+ *   * A MalPkey is heap-owned by Rust and reference counted. Every handle a call
+ *     returns through `out`, and every mal_pkey_retain, is one owner that releases
+ *     it with mal_pkey_free. A handle is immutable once shared, so owners may use it
+ *     on different threads at once.
  *   * Pointers are borrowed for one call. Byte outputs use length-probe-then-fill:
  *     a null or too-small buffer returns MAL_PKEY_BUFFER_TOO_SMALL with the
  *     needed size in *written.
@@ -101,6 +103,8 @@ int32_t mal_pkey_import_jwk(uint32_t kind, const uint8_t *const *parts, const si
 int32_t mal_pkey_import_raw(uint32_t kind, const uint8_t *data, size_t len, bool private_key, MalPkey **out);
 int32_t mal_pkey_generate(uint32_t kind, uint32_t modulus_bits, uint32_t public_exponent, MalPkey **out);
 int32_t mal_pkey_public(const MalPkey *key, MalPkey **out);
+/* Adds an owner to `key` and returns it. */
+MalPkey *mal_pkey_retain(const MalPkey *key);
 void mal_pkey_free(MalPkey *key);
 
 uint32_t mal_pkey_kind(const MalPkey *key);
@@ -122,7 +126,7 @@ int32_t mal_pkey_export_encrypted(const MalPkey *key, uint32_t format, uint32_t 
     const uint8_t *password, size_t password_len, uint8_t *out, size_t cap, size_t *written);
 bool mal_pkey_equals(const MalPkey *a, const MalPkey *b);
 /* Restricts an rsa-pss key to one hash, MGF1 hash and minimum salt length, which its SPKI and
- * PKCS#8 encodings then carry. */
+ * PKCS#8 encodings then carry. MAL_PKEY_INVALID_ARGUMENT once the handle has another owner. */
 int32_t mal_pkey_restrict_pss(MalPkey *key, uint32_t hash, uint32_t mgf1_hash, uint32_t salt);
 bool mal_pkey_pss_restriction(const MalPkey *key, uint32_t *hash, uint32_t *mgf1_hash, uint32_t *salt);
 

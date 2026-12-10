@@ -3,6 +3,8 @@
 // compares them.
 import { AsyncLocalStorage } from "node:async_hooks";
 import * as nodeCrypto from "node:crypto";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 
 const subtle = globalThis.crypto.subtle;
 // One size runs on the calling thread and one on the blocking pool.
@@ -223,11 +225,80 @@ async function callbacks() {
 	}
 }
 
+/* A job keeps the key it started with after the program drops every reference to the key's
+ * object and the collector reclaims it. */
+async function keyOutlivesItsObject() {
+	setFlagsFromString("--expose-gc");
+	const collect = runInNewContext("gc");
+	const message = input(64, 12);
+	const ecdh = { name: "ECDH", namedCurve: "P-256" };
+	const own = await subtle.generateKey(ecdh, true, ["deriveBits"]);
+	const peer = await subtle.generateKey(ecdh, true, ["deriveBits"]);
+	const expected = await subtle.deriveBits(
+		{ name: "ECDH", public: own.publicKey },
+		peer.privateKey,
+		256,
+	);
+	const nodePair = nodeCrypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
+	const nodePublic = nodePair.publicKey;
+	const pending = await (async () => {
+		const signing = await subtle.generateKey(
+			{ name: "ECDSA", namedCurve: "P-256" },
+			false,
+			["sign", "verify"],
+		);
+		const jobs = [];
+		for (let i = 0; i < 16; i++) {
+			jobs.push({
+				kind: "subtle",
+				signature: subtle.sign(ecdsaParams, signing.privateKey, message),
+			});
+			jobs.push({
+				kind: "node",
+				signature: new Promise((resolve, reject) =>
+					nodeCrypto.sign("sha256", message, nodePair.privateKey, (error, value) =>
+						error ? reject(error) : resolve(value),
+					),
+				),
+			});
+			jobs.push({
+				kind: "ecdh",
+				bits: subtle.deriveBits(
+					{ name: "ECDH", public: peer.publicKey },
+					own.privateKey,
+					256,
+				),
+			});
+		}
+		return { jobs, verifyKey: signing.publicKey };
+	})();
+	delete nodePair.privateKey;
+	delete own.privateKey;
+	delete peer.publicKey;
+	collect();
+	collect();
+	let signatures = 0;
+	let secrets = 0;
+	for (const job of pending.jobs) {
+		if (job.kind === "subtle") {
+			if (
+				await subtle.verify(ecdsaParams, pending.verifyKey, await job.signature, message)
+			)
+				signatures++;
+		} else if (job.kind === "node") {
+			if (nodeCrypto.verify("sha256", message, nodePublic, await job.signature))
+				signatures++;
+		} else if (same(await job.bits, expected)) secrets++;
+	}
+	console.log(`valid signatures ${signatures}, matching secrets ${secrets}`);
+}
+
 const selected = process.env.MAL_TEST_CRYPTO_JOBS_CASE;
 for (const [name, run] of Object.entries({
 	inputCopiedAtCall,
 	settleOrder,
 	callbacks,
+	keyOutlivesItsObject,
 })) {
 	if (selected === undefined || selected === name) await run();
 }

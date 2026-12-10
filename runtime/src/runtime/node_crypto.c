@@ -1055,6 +1055,7 @@ static MAL_ISOLATE_LOCAL MalValue crypto_cipher_symbol;
 static MAL_ISOLATE_LOCAL MalValue crypto_cipheriv_prototype;
 static MAL_ISOLATE_LOCAL MalValue crypto_decipheriv_prototype;
 static MAL_ISOLATE_LOCAL MalValue crypto_pkey_symbol;
+static MAL_ISOLATE_LOCAL MalValue crypto_pkey_handle_symbol;
 static MAL_ISOLATE_LOCAL MalValue crypto_x509_symbol;
 static MAL_ISOLATE_LOCAL MalValue crypto_x509_info_symbol;
 static MAL_ISOLATE_LOCAL bool crypto_x509_ready;
@@ -1070,6 +1071,23 @@ static MAL_ISOLATE_LOCAL MalValue crypto_dh_prototype;
 static MAL_ISOLATE_LOCAL MalValue crypto_dh_group_prototype;
 static MAL_ISOLATE_LOCAL MalValue crypto_dh_symbol;
 static MAL_ISOLATE_LOCAL bool crypto_keys_ready;
+
+/* An asymmetric KeyObject or CryptoKey keeps its decoded key in this cell behind
+ * crypto_pkey_handle_symbol, next to its DER, so signing, verification and key agreement
+ * skip decoding the DER on every call; private-key decoding derives the public point, a
+ * scalar multiplication. The cell owns one reference: a pool job takes its own, so the
+ * key outlives an object the collector reclaims while the job still runs. */
+typedef struct CryptoPkeyCell {
+    MalObject object;
+    MalObjectStorage object_storage;
+    MalPkey *key;
+} CryptoPkeyCell;
+
+static void crypto_pkey_cell_finalize(MalHeapHeader *cell) {
+    CryptoPkeyCell *handle = (CryptoPkeyCell *) cell;
+    mal_pkey_free(handle->key);
+    handle->key = nullptr;
+}
 
 static bool crypto_secret_key_bytes(MalValue value, const byte **data, usize *length) {
     if (!crypto_keys_ready || !mal_value_is_object(value)) return false;
@@ -1621,6 +1639,7 @@ static void crypto_scan_roots(MalVm *vm, void *data) {
         mal_gc_mark_value(crypto_cipheriv_prototype);
         mal_gc_mark_value(crypto_decipheriv_prototype);
         mal_gc_mark_value(crypto_pkey_symbol);
+        mal_gc_mark_value(crypto_pkey_handle_symbol);
         mal_gc_mark_value(crypto_signer_meta_symbol);
         mal_gc_mark_value(crypto_asymmetric_key_prototype);
         mal_gc_mark_value(crypto_public_key_prototype);
@@ -3996,6 +4015,7 @@ static void crypto_install_key_objects(MalVm *vm, MalObject *module) {
     crypto_cipheriv_prototype = mal_value_new_undefined();
     crypto_decipheriv_prototype = mal_value_new_undefined();
     crypto_pkey_symbol = mal_value_new_undefined();
+    crypto_pkey_handle_symbol = mal_value_new_undefined();
     crypto_signer_meta_symbol = mal_value_new_undefined();
     crypto_asymmetric_key_prototype = mal_value_new_undefined();
     crypto_public_key_prototype = mal_value_new_undefined();
@@ -6249,15 +6269,29 @@ static bool crypto_pkey_der(MalValue value, const byte **data, usize *length) {
     return true;
 }
 
+/* The decoded key of a KeyObject or an asymmetric CryptoKey, with one more owner for the
+ * caller to free, or null for any other value. */
 static MalPkey *crypto_pkey_from_object(MalValue value) {
-    const byte *der;
-    usize length;
-    if (!crypto_pkey_der(value, &der, &length)) return nullptr;
-    bool private_key = crypto_is_private_pkey(value);
-    MalPkey *key = nullptr;
-    if (mal_pkey_import((const u8 *) der, length, MAL_PKEY_FORMAT_DER,
-            private_key ? MAL_PKEY_TYPE_PKCS8 : MAL_PKEY_TYPE_SPKI, private_key, nullptr, 0, &key) != MAL_PKEY_OK) return nullptr;
-    return key;
+    if (!mal_value_is_object(value) || !mal_value_is_symbol(crypto_pkey_handle_symbol)) return nullptr;
+    MalPropertyLookup lookup = mal_object_get_own(mal_value_to_object(value),
+        (MalKey) {.kind = MAL_KEY_SYMBOL, .value = crypto_pkey_handle_symbol});
+    if (!lookup.present || !mal_value_is_heap_type(lookup.desc.value, MAL_HEAP_NODE_CRYPTO_KEY_OBJECT)) return nullptr;
+    return mal_pkey_retain(((CryptoPkeyCell *) mal_value_to_heap(lookup.desc.value))->key);
+}
+
+/* Gives the rooted `object` the decoded key `key` (consumed), which every later operation on
+ * the object shares instead of decoding its DER again. */
+static void crypto_attach_pkey(MalVm *vm, MalValue object, MalPkey *key) {
+    MalValue cell_value = mal_value_new_undefined();
+    MalRootSpan root;
+    mal_gc_root(&root, &cell_value, 1);
+    CryptoPkeyCell *cell = mal_heap_alloc(&vm->heap, sizeof(*cell), MAL_HEAP_NODE_CRYPTO_KEY_OBJECT);
+    mal_object_init(&vm->heap, &cell->object, MAL_HEAP_NODE_CRYPTO_KEY_OBJECT, nullptr);
+    cell->key = key;
+    cell_value = mal_value_from_object(&cell->object);
+    mal_object_set(mal_value_to_object(object),
+        (MalKey) {.kind = MAL_KEY_SYMBOL, .value = crypto_pkey_handle_symbol}, cell_value);
+    mal_gc_unroot(&root);
 }
 
 static bool crypto_pkey_export_bytes(MalVm *vm, const MalPkey *key, u32 format, u32 type, bool private_key,
@@ -6291,10 +6325,11 @@ static MalValue crypto_new_pkey_object(MalVm *vm, MalPkey *key) {
     bool private_key = mal_pkey_is_private(key);
     byte *der;
     usize length;
-    bool exported = crypto_pkey_export_bytes(vm, key, MAL_PKEY_FORMAT_DER,
-        private_key ? MAL_PKEY_TYPE_PKCS8 : MAL_PKEY_TYPE_SPKI, private_key, &der, &length);
-    mal_pkey_free(key);
-    if (!exported) return mal_value_new_undefined();
+    if (!crypto_pkey_export_bytes(vm, key, MAL_PKEY_FORMAT_DER,
+            private_key ? MAL_PKEY_TYPE_PKCS8 : MAL_PKEY_TYPE_SPKI, private_key, &der, &length)) {
+        mal_pkey_free(key);
+        return mal_value_new_undefined();
+    }
     MalValue roots[] = {mal_value_from_object(mal_object_new(&vm->heap, mal_value_to_object(
         private_key ? crypto_private_key_prototype : crypto_public_key_prototype))), mal_value_new_undefined()};
     MalRootSpan root;
@@ -6303,6 +6338,7 @@ static MalValue crypto_new_pkey_object(MalVm *vm, MalPkey *key) {
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_BUFFER_PROTOTYPE]), der, (u32) length, true));
     mal_object_set(mal_value_to_object(roots[0]),
         (MalKey) {.kind = MAL_KEY_SYMBOL, .value = crypto_pkey_symbol}, roots[1]);
+    crypto_attach_pkey(vm, roots[0], key);
     mal_gc_unroot(&root);
     return roots[0];
 }
@@ -7420,12 +7456,18 @@ static MalValue crypto_web_asym_key(MalVm *vm, MalPkey *key, CryptoWebAsym algor
     if (kind == MAL_PKEY_RSA) (void) mal_pkey_jwk_field(key, 1, exponent, sizeof(exponent), &exponent_length);
     byte *der;
     usize length;
-    bool exported = crypto_pkey_export_bytes(vm, key, MAL_PKEY_FORMAT_DER,
-        private_key ? MAL_PKEY_TYPE_PKCS8 : MAL_PKEY_TYPE_SPKI, private_key, &der, &length);
-    mal_pkey_free(key);
-    if (!exported) return mal_value_new_undefined();
+    if (!crypto_pkey_export_bytes(vm, key, MAL_PKEY_FORMAT_DER,
+            private_key ? MAL_PKEY_TYPE_PKCS8 : MAL_PKEY_TYPE_SPKI, private_key, &der, &length)) {
+        mal_pkey_free(key);
+        return mal_value_new_undefined();
+    }
     byte *stored = malloc(length + CRYPTO_WEB_KEY_HEADER);
-    if (stored == nullptr) { crypto_scrub_free(der, length); mal_vm_throw_allocation_error(vm); return mal_value_new_undefined(); }
+    if (stored == nullptr) {
+        crypto_scrub_free(der, length);
+        mal_pkey_free(key);
+        mal_vm_throw_allocation_error(vm);
+        return mal_value_new_undefined();
+    }
     bool agreement = crypto_web_is_agreement(algorithm);
     bool encryption = algorithm == CRYPTO_WEB_RSA_OAEP;
     stored[0] = (byte) (private_key
@@ -7456,7 +7498,12 @@ static MalValue crypto_web_asym_key(MalVm *vm, MalPkey *key, CryptoWebAsym algor
             (const byte *) crypto_curve_of_kind(kind)->web)));
     }
     roots[3] = crypto_web_new_key(vm, stored, length + CRYPTO_WEB_KEY_HEADER, roots[0], extractable, roots[1]);
-    if (vm->completion.kind == MAL_COMPLETION_THROW) { mal_gc_unroot(&root); return mal_value_new_undefined(); }
+    if (vm->completion.kind == MAL_COMPLETION_THROW) {
+        mal_pkey_free(key);
+        mal_gc_unroot(&root);
+        return mal_value_new_undefined();
+    }
+    crypto_attach_pkey(vm, roots[3], key);
     crypto_set(vm, roots[3], "type", mal_value_from_string(mal_intrinsic_ascii(vm,
         (const byte *) (private_key ? "private" : "public"))));
     mal_gc_unroot(&root);
@@ -7491,13 +7538,7 @@ static bool crypto_web_is_agreement_key(MalValue key) {
 }
 
 static MalPkey *crypto_web_pkey(MalValue key) {
-    if (!crypto_web_is_asym_key(key)) return nullptr;
-    MalArrayBufferObject *stored = crypto_web_stored(key);
-    bool private_key = crypto_web_is_private_key(key);
-    MalPkey *handle = nullptr;
-    if (mal_pkey_import((const u8 *) stored->data + CRYPTO_WEB_KEY_HEADER, stored->byte_length - CRYPTO_WEB_KEY_HEADER, MAL_PKEY_FORMAT_DER,
-            private_key ? MAL_PKEY_TYPE_PKCS8 : MAL_PKEY_TYPE_SPKI, private_key, nullptr, 0, &handle) != MAL_PKEY_OK) return nullptr;
-    return handle;
+    return crypto_web_is_asym_key(key) ? crypto_pkey_from_object(key) : nullptr;
 }
 
 /* A WebCrypto namedCurve: the NIST curves only. */
@@ -9920,7 +9961,10 @@ static void crypto_install_asymmetric(MalVm *vm, MalObject *module) {
     crypto_ecdh_symbol = mal_value_new_undefined();
     crypto_signer_meta_symbol = mal_value_new_undefined();
     crypto_pkey_symbol = mal_value_new_undefined();
+    crypto_pkey_handle_symbol = mal_value_new_undefined();
     crypto_pkey_symbol = mal_value_from_symbol(mal_symbol_new_private(&vm->heap));
+    crypto_pkey_handle_symbol = mal_value_from_symbol(mal_symbol_new_private(&vm->heap));
+    mal_gc_register_finalizer(MAL_HEAP_NODE_CRYPTO_KEY_OBJECT, crypto_pkey_cell_finalize);
     crypto_signer_meta_symbol = mal_value_from_symbol(mal_symbol_new_private(&vm->heap));
     crypto_ecdh_symbol = mal_value_from_symbol(mal_symbol_new_private(&vm->heap));
     MalValue key_prototype = mal_value_new_undefined();

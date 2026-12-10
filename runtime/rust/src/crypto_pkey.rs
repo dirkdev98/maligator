@@ -7,10 +7,14 @@
 //! P-521 and secp256k1, ECDSA with any SHA-2 digest, ECDH, public points derived
 //! from scalars and point decompression; it also generates RSA and EC keys. The
 //! PKCS#1/PKCS#8/SPKI/SEC1 framing is read and written here because ring neither
-//! exports keys nor exposes RSA's CRT components. Handles are released with
-//! `mal_pkey_free`; no Rust panic or message string crosses the ABI.
+//! exports keys nor exposes RSA's CRT components. Handles are reference counted:
+//! `mal_pkey_retain` shares one with another owner, such as a worker-pool job
+//! signing with a key its JavaScript object may drop meanwhile, and each owner
+//! releases it with `mal_pkey_free`. No Rust panic or message string crosses the ABI.
 
-use alloc::{boxed::Box, format, vec, vec::Vec};
+use alloc::{boxed::Box, format, sync::Arc, vec, vec::Vec};
+use core::mem::{ManuallyDrop, MaybeUninit};
+use once_cell::race::OnceBox;
 use p256::ecdsa::signature::hazmat::{PrehashSigner, PrehashVerifier};
 use p256::elliptic_curve::sec1::ToSec1Point;
 use p256::elliptic_curve::Generate;
@@ -156,8 +160,52 @@ enum Material {
     },
 }
 
+/// A key and the signing state derived from it. A handle is shared between threads
+/// (the JavaScript thread and pool jobs), so everything here is immutable once the
+/// handle is shared and the caches fill at most once.
 pub struct MalPkey {
     material: Material,
+    /// ring validates a key pair with a scalar multiplication before its first
+    /// signature, as costly as the signature itself; a key that signs repeatedly
+    /// keeps the validated pair. ECDSA has one per signature encoding: DER, then
+    /// IEEE P1363.
+    ecdsa: [OnceBox<Scrubbed<EcdsaKeyPair>>; 2],
+    ed25519: OnceBox<Scrubbed<Ed25519KeyPair>>,
+}
+
+impl MalPkey {
+    fn new(material: Material) -> Self {
+        MalPkey {
+            material,
+            ecdsa: [OnceBox::new(), OnceBox::new()],
+            ed25519: OnceBox::new(),
+        }
+    }
+}
+
+/// A ring key pair whose bytes are zeroed when it is dropped, as `Material` zeroes its
+/// own private parts. ring's ECDSA and Ed25519 pairs hold their scalars inline and own
+/// no other allocation, so clearing the value's bytes clears every secret copy.
+struct Scrubbed<T>(ManuallyDrop<T>);
+
+impl<T> core::ops::Deref for Scrubbed<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T> Drop for Scrubbed<T> {
+    fn drop(&mut self) {
+        unsafe {
+            ManuallyDrop::drop(&mut self.0);
+            let bytes = core::slice::from_raw_parts_mut(
+                (&mut self.0 as *mut ManuallyDrop<T>).cast::<MaybeUninit<u8>>(),
+                core::mem::size_of::<T>(),
+            );
+            bytes.zeroize();
+        }
+    }
 }
 
 impl Material {
@@ -931,7 +979,7 @@ fn parse_pem(text: &[u8], private: bool, password: Option<&[u8]>) -> Result<Mate
 fn into_handle(material: Result<Material, i32>, out: *mut *mut MalPkey) -> i32 {
     match material {
         Ok(material) => {
-            unsafe { *out = Box::into_raw(Box::new(MalPkey { material })) };
+            unsafe { *out = Arc::into_raw(Arc::new(MalPkey::new(material))).cast_mut() };
             MAL_PKEY_OK
         }
         Err(status) => status,
@@ -1189,8 +1237,17 @@ pub unsafe extern "C" fn mal_pkey_generate(
 #[no_mangle]
 pub unsafe extern "C" fn mal_pkey_free(key: *mut MalPkey) {
     if !key.is_null() {
-        drop(unsafe { Box::from_raw(key) });
+        drop(unsafe { Arc::from_raw(key.cast_const()) });
     }
+}
+
+/// Shares `key` with one more owner and returns it; each owner frees it once.
+#[no_mangle]
+pub unsafe extern "C" fn mal_pkey_retain(key: *const MalPkey) -> *mut MalPkey {
+    if !key.is_null() {
+        unsafe { Arc::increment_strong_count(key) };
+    }
+    key.cast_mut()
 }
 
 #[no_mangle]
@@ -1687,7 +1744,13 @@ pub unsafe extern "C" fn mal_pkey_restrict_pss(
     mgf1_hash: u32,
     salt: u32,
 ) -> i32 {
-    let Some(key) = (unsafe { key.as_mut() }) else {
+    if key.is_null() {
+        return MAL_PKEY_INVALID_ARGUMENT;
+    }
+    // Only a handle nothing else shares yet may change: other owners rely on its
+    // immutability, and may be using it on another thread.
+    let mut shared = ManuallyDrop::new(unsafe { Arc::from_raw(key.cast_const()) });
+    let Some(key) = Arc::get_mut(&mut shared) else {
         return MAL_PKEY_INVALID_ARGUMENT;
     };
     if hash_len(hash) == 0 || hash_len(mgf1_hash) == 0 {
@@ -1876,8 +1939,11 @@ pub unsafe extern "C" fn mal_pkey_sign(
             scalar: Some(d),
         } => {
             if let Some(alg) = ring_ecdsa_signing(*kind, hash, p1363) {
-                let Ok(pair) = EcdsaKeyPair::from_private_key_and_public_key(alg, d, point, &rng)
-                else {
+                // A key has one ring algorithm per encoding: the curve fixes the digest.
+                let Ok(pair) = key.ecdsa[usize::from(p1363)].get_or_try_init(|| {
+                    EcdsaKeyPair::from_private_key_and_public_key(alg, d, point, &rng)
+                        .map(|pair| Box::new(Scrubbed(ManuallyDrop::new(pair))))
+                }) else {
                     return MAL_PKEY_INVALID_KEY;
                 };
                 match pair.sign(&rng, message) {
@@ -1902,7 +1968,10 @@ pub unsafe extern "C" fn mal_pkey_sign(
             if hash != HASH_NONE {
                 return MAL_PKEY_UNSUPPORTED;
             }
-            let Ok(pair) = Ed25519KeyPair::from_seed_and_public_key(s, public) else {
+            let Ok(pair) = key.ed25519.get_or_try_init(|| {
+                Ed25519KeyPair::from_seed_and_public_key(s, public)
+                    .map(|pair| Box::new(Scrubbed(ManuallyDrop::new(pair))))
+            }) else {
                 return MAL_PKEY_INVALID_KEY;
             };
             pair.sign(message).as_ref().to_vec()
