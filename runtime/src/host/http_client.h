@@ -13,9 +13,31 @@ typedef struct MalTlsClientOptions MalTlsClientOptions;
 
 typedef struct MalHost MalHost;
 
+/* The phases undici bounds with its connect, headers and body timeouts. */
+typedef enum MalHttpClientDeadline {
+    MAL_HTTP_CLIENT_DEADLINE_NONE = 0,
+    /* Resolving, connecting and the TLS handshake; progress does not restart it. */
+    MAL_HTTP_CLIENT_DEADLINE_CONNECT,
+    /* From the established connection to the final response head. Upload progress
+     * restarts it and the response bytes before the head do not. */
+    MAL_HTTP_CLIENT_DEADLINE_HEADERS,
+    /* Between response body chunks; it stops while the consumer withholds read credit
+     * and restarts in full when credit returns. */
+    MAL_HTTP_CLIENT_DEADLINE_BODY,
+} MalHttpClientDeadline;
+
+/* Windows for a standalone exchange's deadlines; zero leaves a phase unbounded. */
+typedef struct MalHttpClientDeadlines {
+    u32 connect_ms;
+    u32 headers_ms;
+    u32 body_ms;
+} MalHttpClientDeadlines;
+
 typedef enum MalHttpClientFailure {
     MAL_HTTP_CLIENT_FAILURE_OTHER = 0,
-    /* Standalone exchanges have a hard inactivity deadline. Agent sockets emit progress. */
+    /* A standalone exchange passed `deadline`. A connect deadline reports the addresses
+     * it attempted in `attempts`, or the host in `address` when it had one or none.
+     * Agent sockets report inactivity as progress instead. */
     MAL_HTTP_CLIENT_FAILURE_TIMEOUT,
     /* The peer closed the connection before the response completed. Before a head
      * arrives, a reused keep-alive connection meets this when the server closes it
@@ -54,6 +76,7 @@ typedef struct MalHttpClientResult {
     char address[MAL_NET_ADDRESS_MAX + IF_NAMESIZE];
     u16 port;
     char verify_code[48];
+    MalHttpClientDeadline deadline;
 } MalHttpClientResult;
 
 typedef enum MalHttpClientProgressKind {
@@ -96,12 +119,12 @@ typedef enum MalHttpClientWriteResult {
  * permits bounded reuse only after a clean complete exchange; uploads are never replayed.
  * `reused` reports whether the request took an idle keep-alive connection.
  *
- * timeout_ms bounds inactivity across connect, response headers, and every gap
- * between reads; zero disables the inactivity deadline.
+ * deadlines bound the connect, the wait for the response head and the gaps in its
+ * body; null leaves them unbounded.
  * max_header_size bounds response header bytes as Node's maxHeaderSize; zero
  * selects 16 KiB. When external_lookup is set, a cache miss for a hostname
  * awaits mal_http_client_resolved. Each address except the last gets its own
- * attempt_timeout_ms, independent of the inactivity deadline. */
+ * attempt_timeout_ms, independent of the connect deadline. */
 typedef bool MalHttpClientStart(
     MalHost *host,
     const char *host_name,
@@ -114,7 +137,7 @@ typedef bool MalHttpClientStart(
     usize request_head_len,
     i64 content_length,
     bool head_request,
-    u32 timeout_ms,
+    const MalHttpClientDeadlines *deadlines,
     usize max_header_size,
     u32 attempt_timeout_ms,
     bool external_lookup,
@@ -193,7 +216,7 @@ bool mal_http_client_awaiting_addresses(MalHost *host, MalHostHandle operation);
 /* Consumes sorted addresses, including after cancellation. A null list reports lookup failure. */
 void mal_http_client_resolved(MalHost *host, MalHostHandle operation, MalNetAddress *addresses, usize count);
 
-/* Retune the inactivity deadline of a running request (zero disables it).
+/* Retune the inactivity deadline of a running Agent request (zero disables it).
  * The new window starts now. False means the operation is no longer active. */
 bool mal_http_client_set_timeout(
     MalHost *host, MalHostHandle operation, u32 timeout_ms);

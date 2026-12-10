@@ -2,7 +2,8 @@ import { execFile } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
-import type { AddressInfo } from "node:net";
+import { createServer as createNetServer } from "node:net";
+import type { AddressInfo, Socket } from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
@@ -126,16 +127,28 @@ const selfSignedServer = createHttpsServer(
 	(_request, response) => response.end(),
 );
 
+// Accepts connections and never answers, not even a TLS handshake.
+const stalledSockets: Array<Socket> = [];
+const stalledServer = createNetServer((socket) => stalledSockets.push(socket));
+
 const program = (
 	base: string,
 	selfSigned: string,
+	stalled: string,
 ) => `const base = ${JSON.stringify(base)};
 const selfSigned = ${JSON.stringify(selfSigned)};
+const stalled = ${JSON.stringify(stalled)};
 const collectGarbage = globalThis.__mal_collect_garbage ?? globalThis.gc;
 switch (process.argv.at(-1)) {
 case "unread-exit":
 	console.log((await fetch(base + "/big")).status);
 	break;
+case "stalled-handshake": {
+	const error = await fetch(stalled).then(() => null, (error) => error);
+	const { name, code, message } = error.cause;
+	console.log(JSON.stringify({ error: error.message, name, code, message, keys: Object.keys(error.cause) }));
+	break;
+}
 case "delayed-read": {
 	const body = (await fetch(base + "/big")).body;
 	await new Promise((resolve) => setTimeout(resolve, 100));
@@ -235,6 +248,7 @@ let results: Record<string, unknown>;
 // signals alive while the socket works.
 let stressResults: Record<string, unknown>;
 let invocation: ReturnType<typeof resolveHarnessExecutionInvocation>;
+let stalledPort: number;
 
 beforeAll(async () => {
 	await new Promise<void>((resolve) => {
@@ -243,12 +257,20 @@ beforeAll(async () => {
 	await new Promise<void>((resolve) => {
 		selfSignedServer.listen(0, "127.0.0.1", resolve);
 	});
+	await new Promise<void>((resolve) => {
+		stalledServer.listen(0, "127.0.0.1", resolve);
+	});
 	const { port } = server.address() as AddressInfo;
 	const { port: securePort } = selfSignedServer.address() as AddressInfo;
+	stalledPort = (stalledServer.address() as AddressInfo).port;
 	const fixture = path.join(outDir, "fetch-client.mjs");
 	writeFileSync(
 		fixture,
-		program(`http://127.0.0.1:${port}`, `https://127.0.0.1:${securePort}/`),
+		program(
+			`http://127.0.0.1:${port}`,
+			`https://127.0.0.1:${securePort}/`,
+			`https://127.0.0.1:${stalledPort}/`,
+		),
 	);
 	const binary = buildNativeBinary({
 		fixture,
@@ -278,6 +300,8 @@ afterAll(() => {
 	server.closeAllConnections();
 	server.close();
 	selfSignedServer.close();
+	for (const socket of stalledSockets) socket.destroy();
+	stalledServer.close();
 	rmSync(outDir, { recursive: true, force: true });
 });
 
@@ -383,6 +407,24 @@ describe("fetch over the native HTTP client", () => {
 	it("behaves the same when the collector runs at every safepoint", () => {
 		expect(stressResults).toEqual(results);
 	});
+
+	it("fails a stalled TLS handshake with undici's connect timeout", async () => {
+		const { stdout } = await exec(
+			invocation.executable,
+			[...invocation.args, "stalled-handshake"],
+			{
+				encoding: "utf8",
+				timeout: scaledNativeRunTimeoutMs(30_000, process.env),
+			},
+		);
+		expect(JSON.parse(stdout)).toEqual({
+			error: "fetch failed",
+			name: "ConnectTimeoutError",
+			code: "UND_ERR_CONNECT_TIMEOUT",
+			message: `Connect Timeout Error (attempted address: 127.0.0.1:${stalledPort}, timeout: 10000ms)`,
+			keys: ["name", "code"],
+		});
+	}, 60_000);
 
 	it("inflates a compressed body only as fast as it is read", async () => {
 		const { stdout } = await exec(

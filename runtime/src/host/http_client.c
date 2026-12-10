@@ -81,8 +81,11 @@ typedef struct MalHttpClient {
     usize tls_ciphertext_offset;
     MalOp read_op;
     MalOp write_op;
+    // An Agent socket's inactivity deadline, or a standalone exchange's current phase deadline.
     MalTimer timeout;
     i64 timeout_ns;
+    MalHttpClientDeadlines deadlines;
+    MalHttpClientDeadline deadline;
 
     MalHttpCodec codec;
     byte *read_buffer;
@@ -642,8 +645,8 @@ void mal_http_client_resolved(MalHost *host, MalHostHandle operation, MalNetAddr
 }
 
 /*
- * A configured inactivity deadline covers the whole exchange: the connect handshake, the
- * wait for response headers, and every gap between response body reads. Socket
+ * An Agent socket's inactivity deadline covers the whole exchange: the connect handshake,
+ * the wait for response headers, and every gap between response body reads. Socket
  * progress in either direction re-arms it, so a transfer that is merely large stays
  * alive while a peer that accepts the connection and then goes silent does not.
  */
@@ -657,6 +660,67 @@ static void client_arm_timeout(MalHttpClient *client) {
     mal_reactor_rearm_timer(
         &client->host->reactor, &client->timeout,
         client->timeout_ns > INT64_MAX - now ? INT64_MAX : now + client->timeout_ns);
+}
+
+/*
+ * A standalone exchange follows undici's timeouts instead: one deadline per phase, as
+ * MalHttpClientDeadline describes. The body deadline stops while the consumer withholds
+ * read credit, because only the consumer can end that wait. Like undici's, the timer
+ * never holds the loop open; the exchange's own work reference does while it waits.
+ */
+static void client_arm_deadline(MalHttpClient *client) {
+    if (client->agent_managed || client->operation == 0) return;
+    u32 window = client->deadline == MAL_HTTP_CLIENT_DEADLINE_CONNECT ? client->deadlines.connect_ms
+        : client->deadline == MAL_HTTP_CLIENT_DEADLINE_HEADERS ? client->deadlines.headers_ms
+        : client->deadline == MAL_HTTP_CLIENT_DEADLINE_BODY && client->read_credit > 0 ? client->deadlines.body_ms
+        : 0;
+    if (window == 0) {
+        mal_reactor_cancel_timer(&client->host->reactor, &client->timeout);
+        return;
+    }
+    mal_reactor_rearm_timer(&client->host->reactor, &client->timeout,
+        mal_reactor_now_ns() + (i64) window * 1000000);
+}
+
+static void client_enter_deadline(MalHttpClient *client, MalHttpClientDeadline deadline) {
+    client->deadline = deadline;
+    client_arm_deadline(client);
+}
+
+/* The connection can carry the request: connected and past any TLS handshake. */
+static void client_established(MalHttpClient *client) {
+    free(client->connect_addresses);
+    client->connect_addresses = nullptr;
+    client_enter_deadline(client, MAL_HTTP_CLIENT_DEADLINE_HEADERS);
+}
+
+/* Socket progress. Response bytes before the head never extend undici's headers deadline,
+ * or a peer could trickle the head forever. */
+static void client_activity(MalHttpClient *client, bool upload) {
+    if (client->agent_managed) client_arm_timeout(client);
+    else if (upload && client->deadline == MAL_HTTP_CLIENT_DEADLINE_HEADERS) client_arm_deadline(client);
+}
+
+static void client_fail_deadline(MalHttpClient *client) {
+    static const char *messages[] = {
+        [MAL_HTTP_CLIENT_DEADLINE_CONNECT] = "HTTP connection timed out",
+        [MAL_HTTP_CLIENT_DEADLINE_HEADERS] = "HTTP response head timed out",
+        [MAL_HTTP_CLIENT_DEADLINE_BODY] = "HTTP response body timed out",
+    };
+    MalHttpClientResult *result = client_result(messages[client->deadline], MAL_HTTP_CLIENT_FAILURE_TIMEOUT);
+    if (result != nullptr) {
+        result->deadline = client->deadline;
+        result->port = client->port;
+        snprintf(result->address, sizeof result->address, "%s", client->host_name);
+        if (client->deadline == MAL_HTTP_CLIENT_DEADLINE_CONNECT && client->address_count > 1
+            && client->connect_addresses != nullptr && client->next_address > 0
+            && (result->attempts = calloc(client->next_address, sizeof(*result->attempts))) != nullptr) {
+            result->attempt_count = client->next_address;
+            for (usize i = 0; i < client->next_address; i++)
+                memcpy(result->attempts[i].address, client->connect_addresses[i].text, sizeof result->attempts[i].address);
+        }
+    }
+    client_complete(client, MAL_HOST_TERMINAL_ERROR, result);
 }
 
 static bool client_progress(
@@ -682,7 +746,12 @@ static void client_timeout_cb(void *data) {
         if (progress == nullptr || !client_progress(client, progress)) client_fail(client, "Failed to notify socket timeout");
         return;
     }
-    client_fail_as(client, "HTTP request timed out", MAL_HTTP_CLIENT_FAILURE_TIMEOUT);
+    if (client->deadline == MAL_HTTP_CLIENT_DEADLINE_NONE) return;
+    // undici lets a request body source take its time: the headers deadline fails only
+    // an upload the socket holds up, or one that has ended.
+    if (client->deadline == MAL_HTTP_CLIENT_DEADLINE_HEADERS && !client->request_complete && client->write_head == nullptr)
+        return;
+    client_fail_deadline(client);
 }
 
 static void client_maybe_complete(MalHttpClient *client) {
@@ -829,6 +898,7 @@ static bool client_publish_head(
              || head->status_code == 204 || head->status_code == 304);
     client->response_reusable = head->keep_alive && !head->upgrade
         && (!client->response_has_body || head->chunked || head->content_length >= 0);
+    client_enter_deadline(client, MAL_HTTP_CLIENT_DEADLINE_BODY);
     return true;
 }
 
@@ -855,6 +925,7 @@ static bool client_handle_response_event(MalHttpClient *client) {
             return false;
         }
         client->read_credit -= length;
+        client_arm_deadline(client);
         MalHttpClientProgress *progress = calloc(1, sizeof(*progress));
         if (progress == nullptr) {
             free(bytes);
@@ -873,6 +944,7 @@ static bool client_handle_response_event(MalHttpClient *client) {
         progress->kind = MAL_HTTP_CLIENT_PROGRESS_RESPONSE_COMPLETE;
         if (!client_progress(client, progress)) return false;
         client->response_complete = true;
+        client_enter_deadline(client, MAL_HTTP_CLIENT_DEADLINE_NONE);
         return true;
     }
     return true;
@@ -987,7 +1059,7 @@ static int client_flush_tls(MalHttpClient *client) {
         if (count > 0) {
             client->tls_ciphertext_offset += (usize)count;
             turn += (usize)count;
-            client_arm_timeout(client);
+            client_activity(client, true);
             if (client->tls_ciphertext_offset == client->tls_ciphertext_length) {
                 free(client->tls_ciphertext);
                 client->tls_ciphertext = nullptr;
@@ -1059,7 +1131,7 @@ static ssize_t client_read_tls(MalHttpClient *client, byte *bytes, usize length)
         }
         ssize_t count = read(client->fd, client->tls_input, 16384);
         if (count > 0) {
-            client_arm_timeout(client);
+            client_activity(client, false);
             client->tls_input_length = (usize)count;
             client->tls_input_offset = 0;
             turn += (usize)count;
@@ -1130,7 +1202,7 @@ static void client_read_ready(void *data) {
                 }
                 client->response_reusable = false;
                 turn += (usize) count;
-                client_arm_timeout(client);
+                client_activity(client, false);
                 continue;
             }
             if (count == 0) {
@@ -1187,7 +1259,7 @@ static void client_read_ready(void *data) {
             usize length = (usize) count;
             client->read_length += length;
             turn += length;
-            client_arm_timeout(client);
+            client_activity(client, false);
             continue;
         }
         if (count == 0) {
@@ -1358,8 +1430,11 @@ static void client_write_ready(void *data) {
         mal_reactor_cancel_timer(&client->host->reactor, &client->attempt_timer);
         free(client->attempts);
         client->attempts = nullptr;
-        free(client->connect_addresses);
-        client->connect_addresses = nullptr;
+        // A standalone exchange names its attempted addresses if the TLS handshake times out.
+        if (client->agent_managed) {
+            free(client->connect_addresses);
+            client->connect_addresses = nullptr;
+        }
         client->connecting = false;
         if (client->agent_managed) {
             MalHttpClientProgress *progress = calloc(1, sizeof(*progress));
@@ -1369,7 +1444,7 @@ static void client_write_ready(void *data) {
                 return;
             }
         }
-        client_arm_timeout(client);
+        client_activity(client, false);
         if (!client_arm_read(client)) {
             client_fail(client, "Failed to wait for HTTP response");
             return;
@@ -1398,6 +1473,7 @@ static void client_write_ready(void *data) {
             }
         }
         if (client->awaiting_identity) return;
+        if (client->deadline == MAL_HTTP_CLIENT_DEADLINE_CONNECT) client_established(client);
         if (client_negotiated_h2(client)) {
             h2_adopt(client);
             return;
@@ -1436,7 +1512,7 @@ static void client_write_ready(void *data) {
         if (count > 0) {
             usize length = (usize) count;
             turn += length;
-            client_arm_timeout(client);
+            client_activity(client, true);
             if (write->prefix_offset < write->prefix_length) {
                 write->prefix_offset += length;
             } else if (body) {
@@ -1587,6 +1663,7 @@ static void h2_attach(MalHttp2Connection *conn, MalHttpClient *client) {
     *link = client;
     client->h2 = conn;
     client->connecting = false;
+    client_established(client);
     conn->idle_since = 0;
     mal_reactor_cancel_timer(&conn->transport.host->reactor, &conn->idle_timer);
     // The stream opens on the next turn, after the caller has queued what it
@@ -1746,6 +1823,7 @@ static void h2_adopt(MalHttpClient *client) {
     conn->clients = client;
     client->h2 = conn;
     client->h2_next = nullptr;
+    if (client->deadline == MAL_HTTP_CLIENT_DEADLINE_CONNECT) client_established(client);
     h2_attach_followers(conn, client);
     // The server may have sent its SETTINGS in the flight that ended the handshake.
     // A protocol error surfaces as a connection error event.
@@ -1893,6 +1971,7 @@ static bool h2_pump(MalHttp2Connection *conn) {
             if (sent < 0) break;
             write->offset += (usize) sent;
             client->queued_plain_bytes -= (usize) sent;
+            if (sent > 0) client_activity(client, true);
             // An empty final write frames a bare END_STREAM.
             framed |= sent > 0 || remaining == 0;
             if ((usize) sent < remaining) break;
@@ -1933,6 +2012,7 @@ static void h2_deliver(MalHttpClient *client) {
         progress->bytes = bytes;
         progress->length = length;
         client->read_credit -= length;
+        client_arm_deadline(client);
         client->h2_body_offset += length;
         mal_h2_session_consume(session, client->h2_stream, length);
         if (client->h2_body_offset == chunk->length) {
@@ -1958,6 +2038,7 @@ static void h2_deliver(MalHttpClient *client) {
         return;
     }
     client->response_complete = true;
+    client_enter_deadline(client, MAL_HTTP_CLIENT_DEADLINE_NONE);
     client_maybe_complete(client);
 }
 
@@ -2026,7 +2107,7 @@ static MalHttpCodecHead *h2_response_head(const MalH2Event *event, int *status) 
 }
 
 static void h2_on_headers(MalHttpClient *client, const MalH2Event *event) {
-    client_arm_timeout(client);
+    client_activity(client, false);
     if (client->response_head_seen) {
         // Trailers: fetch does not expose them.
         client->h2_remote_ended |= event->end_stream;
@@ -2049,7 +2130,7 @@ static void h2_on_headers(MalHttpClient *client, const MalH2Event *event) {
 }
 
 static void h2_on_data(MalHttpClient *client, MalH2Event *event) {
-    client_arm_timeout(client);
+    client_activity(client, false);
     MalH2Session *session = client->h2->session;
     if (!client->response_head_seen) {
         mal_h2_session_consume(session, event->stream_id, event->length);
@@ -2339,8 +2420,8 @@ static bool client_start(
     const byte *ca_pem, usize ca_pem_length, const MalTlsClientOptions *tls_options,
     bool keep_alive, byte *request_head,
     usize request_head_len, i64 content_length, bool head_request,
-    u32 timeout_ms, usize max_header_size, u32 attempt_timeout_ms, bool external_lookup,
-    MalHostHandle *operation, bool *reused_out, const MalHttpAgentConnect *agent) {
+    u32 timeout_ms, const MalHttpClientDeadlines *deadlines, usize max_header_size, u32 attempt_timeout_ms,
+    bool external_lookup, MalHostHandle *operation, bool *reused_out, const MalHttpAgentConnect *agent) {
     if (host == nullptr || host_name == nullptr || (agent == nullptr && (request_head == nullptr || request_head_len == 0)) || content_length < -1 || operation == nullptr
         || reused_out == nullptr || !mal_host_operation_start(&host->tasks, operation)) {
         return false;
@@ -2369,7 +2450,9 @@ static bool client_start(
     client->host_name = client_copy(host_name, strlen(host_name));
     if (client->host_name == nullptr) goto fail_client;
     client->timeout.waker = (MalWaker) {.fn = client_timeout_cb, .data = client};
+    client->timeout.unreferenced = agent == nullptr;
     client->timeout_ns = (i64) timeout_ms * 1000000;
+    if (deadlines != nullptr) client->deadlines = *deadlines;
     client->head_request = head_request;
     client->tls_operations = tls;
     if (tls != nullptr) {
@@ -2422,7 +2505,8 @@ static bool client_start(
     host->http_clients = client;
     host->http_client_shutdown = client_shutdown;
     if (shared != nullptr) h2_attach(shared, client);
-    client_arm_timeout(client);
+    if (agent != nullptr) client_arm_timeout(client);
+    else client_enter_deadline(client, reused ? MAL_HTTP_CLIENT_DEADLINE_HEADERS : MAL_HTTP_CLIENT_DEADLINE_CONNECT);
     struct sockaddr_storage address;
     socklen_t address_length;
     if (client->supplied_stream) {
@@ -2495,29 +2579,29 @@ bool mal_http_client_start(
     MalHost *host, const char *host_name, u16 port,
     const byte *ca_pem, usize ca_pem_length, const MalTlsClientOptions *tls_options,
     bool keep_alive, byte *request_head, usize request_head_len, i64 content_length,
-    bool head_request, u32 timeout_ms, usize max_header_size, u32 attempt_timeout_ms, bool external_lookup,
-    MalHostHandle *operation, bool *reused_out) {
+    bool head_request, const MalHttpClientDeadlines *deadlines, usize max_header_size, u32 attempt_timeout_ms,
+    bool external_lookup, MalHostHandle *operation, bool *reused_out) {
     return client_start(host, host_name, port, nullptr, ca_pem, ca_pem_length, tls_options,
         keep_alive, request_head, request_head_len, content_length, head_request,
-        timeout_ms, max_header_size, attempt_timeout_ms, external_lookup, operation, reused_out, nullptr);
+        0, deadlines, max_header_size, attempt_timeout_ms, external_lookup, operation, reused_out, nullptr);
 }
 
 bool mal_http_client_start_tls(
     MalHost *host, const char *host_name, u16 port,
     const byte *ca_pem, usize ca_pem_length, const MalTlsClientOptions *tls_options,
     bool keep_alive, byte *request_head, usize request_head_len, i64 content_length,
-    bool head_request, u32 timeout_ms, usize max_header_size, u32 attempt_timeout_ms, bool external_lookup,
-    MalHostHandle *operation, bool *reused_out) {
+    bool head_request, const MalHttpClientDeadlines *deadlines, usize max_header_size, u32 attempt_timeout_ms,
+    bool external_lookup, MalHostHandle *operation, bool *reused_out) {
     return client_start(host, host_name, port, &client_tls_operations, ca_pem, ca_pem_length, tls_options,
         keep_alive, request_head, request_head_len, content_length, head_request,
-        timeout_ms, max_header_size, attempt_timeout_ms, external_lookup, operation, reused_out, nullptr);
+        0, deadlines, max_header_size, attempt_timeout_ms, external_lookup, operation, reused_out, nullptr);
 }
 
 static bool client_agent_connect(MalHost *host, const MalHttpAgentConnect *options, const MalHttpClientTls *tls,
     MalHostHandle *operation, bool *reused) {
     return client_start(host, options->host_name, options->port, tls, options->ca, options->ca_length,
         options->tls_options, options->keep_alive, nullptr, 0, 0, options->head_request, options->timeout_ms,
-        options->max_header_size, options->attempt_timeout_ms, true, operation, reused, options);
+        nullptr, options->max_header_size, options->attempt_timeout_ms, true, operation, reused, options);
 }
 
 bool mal_http_agent_connect(MalHost *host, const MalHttpAgentConnect *options, MalHostHandle *operation, bool *reused) {
@@ -2671,7 +2755,9 @@ bool mal_http_client_read_credit(
         client->retained_work = true;
     }
     client->response_waiting_for_credit = false;
+    bool resumed = client->read_credit == 0;
     client->read_credit += bytes;
+    if (resumed && client->deadline == MAL_HTTP_CLIENT_DEADLINE_BODY) client_arm_deadline(client);
     client_process_response(client);
     return true;
 }

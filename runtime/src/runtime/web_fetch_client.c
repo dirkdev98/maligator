@@ -54,6 +54,9 @@
 // HTTP/2 GOAWAY; each attempt opens or picks another connection.
 #define FETCH_MAX_REPLAYS 3
 
+// undici's Agent defaults for connect.timeout, headersTimeout and bodyTimeout.
+static const MalHttpClientDeadlines fetch_deadlines = {.connect_ms = 10000, .headers_ms = 300000, .body_ms = 300000};
+
 typedef enum FetchRedirect { FETCH_FOLLOW, FETCH_ERROR, FETCH_MANUAL } FetchRedirect;
 
 typedef struct FetchClient {
@@ -636,8 +639,8 @@ static bool fetch_start(MalVm *vm, FetchClient *client) {
     MalHttpClientStart *start = secure ? mal_http_client_start_tls : mal_http_client_start;
     client->timing.request_start_ns = mal_monotonic_now_ns();
     if (!start(mal_host(vm), hostname, port, nullptr, 0, nullptr, true,
-            head.data, head.length, content_length, strcmp(client->method, "HEAD") == 0, 0, 0, options.timeout_ms, vm->host_node,
-            &client->operation, &reused)) {
+            head.data, head.length, content_length, strcmp(client->method, "HEAD") == 0, &fetch_deadlines, 0,
+            options.timeout_ms, vm->host_node, &client->operation, &reused)) {
         client->operation = 0;
         fetch_fail(vm, client, fetch_failure(vm, "the request could not be started"));
         goto done;
@@ -1014,10 +1017,55 @@ static void fetch_progress(MalVm *vm, FetchClient *client, MalHttpClientProgress
     }
 }
 
+// undici names the addresses autoSelectFamily attempted, or the host when there was one.
+static char *fetch_connect_timeout_message(const MalHttpClientResult *result) {
+    usize count = result->attempts == nullptr ? 1 : result->attempt_count;
+    usize capacity = 96 + count * (sizeof result->address + 8);
+    char *message = malloc(capacity);
+    if (message == nullptr) return nullptr;
+    usize length = (usize) snprintf(message, capacity, "Connect Timeout Error (attempted address%s: ",
+        result->attempts == nullptr ? "" : "es");
+    for (usize i = 0; i < count; i++)
+        length += (usize) snprintf(message + length, capacity - length, "%s:%u, ",
+            result->attempts == nullptr ? result->address : result->attempts[i].address, (unsigned) result->port);
+    snprintf(message + length, capacity - length, "timeout: %ums)", (unsigned) fetch_deadlines.connect_ms);
+    return message;
+}
+
+// undici's timeout errors carry their class name and code as own properties.
+static MalValue fetch_timeout_error(MalVm *vm, const MalHttpClientResult *result) {
+    const char *name = "BodyTimeoutError", *code = "UND_ERR_BODY_TIMEOUT", *message = "Body Timeout Error";
+    char *connect_message = nullptr;
+    if (result->deadline == MAL_HTTP_CLIENT_DEADLINE_CONNECT) {
+        name = "ConnectTimeoutError";
+        code = "UND_ERR_CONNECT_TIMEOUT";
+        connect_message = fetch_connect_timeout_message(result);
+        message = connect_message != nullptr ? connect_message : "Connect Timeout Error";
+    } else if (result->deadline == MAL_HTTP_CLIENT_DEADLINE_HEADERS) {
+        name = "HeadersTimeoutError";
+        code = "UND_ERR_HEADERS_TIMEOUT";
+        message = "Headers Timeout Error";
+    }
+    MalValue roots[3] = {fetch_cause(vm, message), mal_value_new_undefined(), mal_value_new_undefined()};
+    free(connect_message);
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    if (mal_value_is_object(roots[0])) {
+        MalPropertyFlags flags = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE;
+        roots[1] = fetch_string(vm, name, strlen(name));
+        mal_intrinsic_define_data(vm, mal_value_to_object(roots[0]), (const byte *) "name", roots[1], flags);
+        roots[2] = fetch_string(vm, code, strlen(code));
+        mal_intrinsic_define_data(vm, mal_value_to_object(roots[0]), (const byte *) "code", roots[2], flags);
+    }
+    mal_gc_unroot(&root);
+    return roots[0];
+}
+
 static MalValue fetch_network_cause(MalVm *vm, const MalHttpClientResult *result, const char *reason) {
     MalHttpClientFailure failure = result == nullptr ? MAL_HTTP_CLIENT_FAILURE_OTHER : result->failure;
     if (failure == MAL_HTTP_CLIENT_FAILURE_CONNECT) return mal_node_http_connect_error(vm, result);
     if (failure == MAL_HTTP_CLIENT_FAILURE_TLS_VERIFY) return fetch_verify_error(vm, result, reason);
+    if (failure == MAL_HTTP_CLIENT_FAILURE_TIMEOUT) return fetch_timeout_error(vm, result);
     return fetch_cause(vm, reason);
 }
 
