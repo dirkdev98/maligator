@@ -230,6 +230,7 @@ static bool conn_arm_write(MalHttpConn *c);
 static void conn_process_stream(MalHttpConn *c);
 static void conn_stream_reset_request(MalHttpConn *c);
 static void conn_close(MalHttpConn *c);
+static void conn_fail_request(MalHttpConn *c, int status, const char *reason);
 static void conn_wire_write_free(MalHttpWireWrite *write);
 
 static i64 server_timeout_ns(u32 configured, u32 fallback) {
@@ -296,8 +297,18 @@ bool mal_http_conn_consume_inactivity_timeout(MalHttpConn *conn, u64 generation)
 
 static void conn_timeout_cb(void *data) {
     MalHttpConn *c = data;
+    MalHttpTimeoutPhase phase = c->timeout_phase;
     c->timeout_phase = MAL_HTTP_TIMEOUT_NONE;
-    conn_close(c);
+    // Like Node, a request still arriving at its deadline is answered 408. Node's
+    // requestTimeout ends once the request has arrived, so the transaction deadline
+    // past that point cuts off a slow application or a peer that stopped reading
+    // without a status line.
+    bool arriving = phase == MAL_HTTP_TIMEOUT_HEADERS
+        || (phase == MAL_HTTP_TIMEOUT_REQUEST && !c->request_message_complete);
+    // A TLS handshake that never finished has no channel to answer on.
+    bool answerable = (c->tls == nullptr && c->tls_acceptor == nullptr) || c->tls_secure;
+    if (arriving && answerable) conn_fail_request(c, 408, "Request Timeout");
+    else conn_close(c);
 }
 
 static void conn_arm_timeout(
@@ -837,14 +848,6 @@ void mal_http_conn_request_release(MalHttpConn *c) {
     conn_process_stream(c);
 }
 
-static void conn_send_error(MalHttpConn *c, int status, const char *reason) {
-    // The error response still has to reach a peer that may never read it. Like
-    // Node's, it carries no body.
-    conn_arm_request_timeout(c);
-    c->keep_alive = false;
-    mal_http_conn_respond(c, status, reason, nullptr, 0, "", 0);
-}
-
 static void conn_consume_read(MalHttpConn *c, usize consumed) {
     if (consumed == 0) return;
     usize remaining = c->rlen - consumed;
@@ -852,11 +855,12 @@ static void conn_consume_read(MalHttpConn *c, usize consumed) {
     c->rlen = remaining;
 }
 
-/* A framing error is diagnosable only while this transaction still owns the write
- * side: a bare FIN is indistinguishable from a crashed server, so answer 400 and
- * close after it flushes. Once any response byte has been queued or sent, a second
- * status line would desynchronize the peer, so the only safe move left is to close. */
-static void conn_stream_error(MalHttpConn *c) {
+/* A request the transport gives up on is diagnosable only while this transaction
+ * still owns the write side: a bare FIN is indistinguishable from a crashed server, so
+ * answer `status` and close after it flushes. Once any response byte has been queued or
+ * sent, a second status line would desynchronize the peer, so the only safe move left
+ * is to close. */
+static void conn_fail_request(MalHttpConn *c, int status, const char *reason) {
     if (!c->response_started && !c->response_ended && !c->response_finished) {
         MalHttpRequestEndCallback request_end_callback = c->request_end_callback;
         void *request_data = c->request_data;
@@ -885,13 +889,21 @@ static void conn_stream_error(MalHttpConn *c) {
             conn_close(c);
             return;
         }
-        if (c->codec.chunk_extensions_overflow) conn_send_error(c, 413, "Payload Too Large");
-        else if (c->codec.header_overflow)
-            conn_send_error(c, 431, "Request Header Fields Too Large");
-        else conn_send_error(c, 400, "Bad Request");
+        // The request deadline bounds the flush, as the peer may never read the
+        // answer. Like Node's, it is a bare status line that the connection's end
+        // delimits.
+        conn_arm_request_timeout(c);
+        c->keep_alive = false;
+        mal_http_conn_respond_framed(c, status, reason, "", 0, "", 0, -1);
     } else {
         conn_close(c);
     }
+}
+
+static void conn_stream_error(MalHttpConn *c) {
+    if (c->codec.chunk_extensions_overflow) conn_fail_request(c, 413, "Payload Too Large");
+    else if (c->codec.header_overflow) conn_fail_request(c, 431, "Request Header Fields Too Large");
+    else conn_fail_request(c, 400, "Bad Request");
 }
 
 static void conn_stream_reset_request(MalHttpConn *c) {
