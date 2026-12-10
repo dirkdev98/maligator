@@ -1591,10 +1591,11 @@ const gettersByBrand: ReadonlyArray<
 	],
 	[
 		["HttpIncomingMessage", "HttpOutgoingMessage"],
-		"Resolves the connection or reads mutable message state and errors.",
+		"Resolves the connection or reads mutable message state, errors and buffered bytes.",
 		"connection",
 		"errored",
 		"headersSent",
+		"writableLength",
 	],
 	[["NetBlockList"], "Allocates a list of the current native block-list rules.", "rules"],
 	[

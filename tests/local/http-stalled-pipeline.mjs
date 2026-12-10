@@ -10,7 +10,11 @@ const server = http.createServer((request, response) => {
 	handled.push(request.url);
 	if (request.url === "/big") {
 		response.setHeader("Content-Length", big.length);
+		const idle = response.writableLength;
 		response.end(big);
+		// What the stalled peer has not taken stays counted until it flushes.
+		log("buffered for the stalled peer", idle === 0, response.writableLength > 0);
+		response.on("finish", () => log("buffered once flushed", response.writableLength));
 		return;
 	}
 	if (request.url === "/upload") {

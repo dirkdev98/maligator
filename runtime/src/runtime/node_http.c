@@ -5443,6 +5443,12 @@ static void http_response_complete(void *data, bool success) {
     if (success || state->ready_kind != HTTP_REQUEST_READY_WRITE) {
         state->write_in_flight = false;
     }
+    // The final write retires without a write acknowledgement. A flushed response
+    // has nothing left buffered, which writableLength reports from 'finish' on.
+    if (success) {
+        state->queued_write_bytes = 0;
+        state->active_write_bytes = 0;
+    }
     state->response_succeeded = success;
     state->response_failed = !success;
     state->response_transport_complete = true;
@@ -5759,6 +5765,17 @@ static MalValue http_outgoing_body(
         mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "OutgoingMessage has no active transport");
     }
     return mal_value_new_undefined();
+}
+
+/* Node's count of written bytes that have not reached the socket yet, the measure an
+ * application holds back on. A message without a transport has nothing buffered. */
+static MalValue http_outgoing_writable_length(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) vm; (void) args; (void) argc; (void) nt; (void) callee;
+    MalNodeHttpRequestState *response = http_response_state(receiver);
+    if (response != nullptr) return mal_value_from_f64((f64) response->queued_write_bytes);
+    MalNodeHttpClientState *client = http_client_state(receiver);
+    return mal_value_from_f64(client != nullptr ? (f64) client->queued_write_bytes : 0);
 }
 
 static MalValue http_outgoing_write(
@@ -9267,6 +9284,10 @@ static void http_install(
         mal_intrinsic_static_string_key(vm, (const byte *) "errored"),
         (const byte *) "get errored", 0, http_outgoing_errored, nullptr, 0, nullptr,
         MAL_PROPERTY_CONFIGURABLE | MAL_PROPERTY_ENUMERABLE);
+    mal_intrinsic_define_accessor_n(vm, mal_value_to_object(roots[HTTP_OUTGOING_PROTOTYPE]),
+        mal_intrinsic_static_string_key(vm, (const byte *) "writableLength"),
+        (const byte *) "get writableLength", 0, http_outgoing_writable_length, nullptr, 0, nullptr,
+        0);
     http_outgoing_prototype_shape = mal_value_to_object(roots[HTTP_OUTGOING_PROTOTYPE])->shape;
     http_outgoing_prototype_properties = http_object_property_count(mal_value_to_object(roots[HTTP_OUTGOING_PROTOTYPE]));
     mal_intrinsic_define_method_n(

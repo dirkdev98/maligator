@@ -3420,6 +3420,7 @@ const clientSocketProperties = new Map([
 const outgoingProperties = exportsWithContracts(
 	[returned(BOOLEAN), "headersSent"],
 	[dynamic("Stores an arbitrary error supplied by the caller."), "errored"],
+	[numericResult("Counts buffered bytes of any size."), "writableLength"],
 );
 const httpAgentProperties = exportsWithContracts(
 	[returned(OBJECT), "options", "sockets", "freeSockets", "requests"],
