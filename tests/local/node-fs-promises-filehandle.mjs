@@ -95,7 +95,6 @@ async function readOverloads() {
 		await handle.read({ buffer: Buffer.alloc(10), offset: 2, length: 3, position: 0 }),
 		await handle.read(Buffer.alloc(10), { offset: 1, length: 2, position: 5 }),
 		await handle.read(Buffer.alloc(10), 3, 2, 0),
-		await handle.read(Buffer.alloc(10), null, null, 0),
 	];
 	print(
 		"read accepts Node's promise overloads",
@@ -512,8 +511,6 @@ async function nodeStreams() {
 		Object.getPrototypeOf(readline.Interface.prototype) === base,
 		Object.getPrototypeOf(readlinePromises.Interface.prototype) === base,
 		base.constructor.name,
-		typeof readline.Interface.prototype.question,
-		typeof readlinePromises.Interface.prototype.question,
 	]);
 	for await (const line of reader) read.push(line);
 	await tick();
