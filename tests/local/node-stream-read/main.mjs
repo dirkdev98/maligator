@@ -340,3 +340,71 @@ asyncPromiseSource.once("data", (chunk) =>
 	console.log("from async promise identity", chunk === promisedChunk),
 );
 await asyncPromiseEnd;
+
+// A flowing byte source whose _read pushes one chunk per call: each read runs before
+// the previous chunk is delivered, and every way out of that loop keeps Node's order.
+async function flowScenario(name, { onData, onRead, pipe } = {}) {
+	const log = [];
+	let reads = 0;
+	const source = new Readable({
+		read() {
+			reads += 1;
+			log.push(`read${reads}:${this.readableLength}`);
+			if (onRead?.(this, reads)) return;
+			this.push(reads <= 4 ? Buffer.alloc(4, 96 + reads) : null);
+		},
+	});
+	const done = new Promise((resolve) => source.on("close", resolve));
+	if (pipe) {
+		pipe(source, log);
+	} else {
+		source.on("data", (chunk) => {
+			log.push(`data:${chunk}:${source.readableLength}`);
+			onData?.(source, String(chunk), log);
+		});
+	}
+	source.on("end", () => log.push("end"));
+	await done;
+	console.log("flow", name, log.join(" "));
+}
+await flowScenario("plain");
+await flowScenario("nested read", {
+	onData: (source, chunk, log) => chunk === "bbbb" && log.push(`nested:${source.read()}`),
+});
+await flowScenario("set encoding", {
+	onData: (source, chunk) => chunk === "bbbb" && source.setEncoding("utf8"),
+});
+await flowScenario("read zero", {
+	onData: (source, chunk, log) => chunk === "bbbb" && log.push(`zero:${source.read(0)}`),
+});
+await flowScenario("async push", {
+	onRead: (source, n) =>
+		n === 3 && (setImmediate(() => source.push(Buffer.from("xxxx"))), true),
+});
+await flowScenario("two pushes", {
+	onRead: (source, n) =>
+		n === 2 && (source.push(Buffer.from("yy")), source.push(Buffer.from("zz")), true),
+});
+await flowScenario("string push", {
+	onRead: (source, n) => n === 2 && (source.push("strg"), true),
+});
+await flowScenario("push then end", {
+	onRead: (source, n) =>
+		n === 3 && (source.push(Buffer.from("wwww")), source.push(null), true),
+});
+await flowScenario("listener removed", {
+	onData: (source, chunk) => chunk === "bbbb" && source.removeAllListeners("data"),
+});
+await flowScenario("pipe through", {
+	pipe: (source, log) =>
+		source.pipe(new PassThrough()).pipe(
+			new Writable({
+				write(chunk, encoding, callback) {
+					log.push(
+						`write:${chunk}:${source.readableLength}:${source._readableState.buffer.length}`,
+					);
+					callback();
+				},
+			}),
+		),
+});

@@ -1641,7 +1641,7 @@ static void http_initialize_shaped_object(
 static const char *http_readable_state_names[] = {
     "highWaterMark", "buffer", "bufferIndex", "length", "pipes", "flowing",
     "errored", "encoding", "decoder", "ended", "endEmitted", "destroyed",
-    "closeEmitted", "objectMode", "reading", "sync",
+    "closeEmitted", "objectMode", "reading", "sync", "resumeScheduled",
 };
 
 static const MalShapeAppendPlan *http_readable_state_append_plan(MalVm *vm) {
@@ -1776,7 +1776,7 @@ static MalValue http_new_incoming_message(MalVm *vm) {
         mal_value_new_null(), mal_value_new_boolean(false), mal_value_new_boolean(false),
         mal_value_new_boolean(false), mal_value_new_boolean(false),
         mal_value_new_boolean(false), mal_value_new_boolean(false),
-        mal_value_new_boolean(true),
+        mal_value_new_boolean(true), mal_value_new_boolean(false),
     };
     static_assert(countof(state_values) == countof(http_readable_state_names));
     http_initialize_shaped_object(
