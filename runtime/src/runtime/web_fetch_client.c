@@ -71,6 +71,8 @@ typedef struct FetchClient {
     MalValue abort;
     MalValue lookup_callback;
     MalValue reader;
+    // The upload's native read steps, made on its first read.
+    MalValue upload_steps;
     MalValue controller;
     // The request URL, which names the resource timing entry even after redirects.
     MalValue timing_url;
@@ -130,6 +132,7 @@ static void fetch_scan_roots(MalVm *vm, void *data) {
         mal_gc_mark_value(client->abort);
         mal_gc_mark_value(client->lookup_callback);
         mal_gc_mark_value(client->reader);
+        mal_gc_mark_value(client->upload_steps);
         mal_gc_mark_value(client->timing_url);
         // A read promise can outlive its reader. Keep its controller until the read settles.
         if (mal_value_is_promise_object(client->promise)
@@ -490,10 +493,8 @@ static bool fetch_request_head(MalVm *vm, FetchClient *client, FetchBytes *head)
  * Upload.
  * --------------------------------------------------------------------------- */
 
-static bool fetch_write(MalVm *vm, FetchClient *client, const byte *bytes, usize length, bool end) {
-    byte *owned = malloc(length == 0 ? 1 : length);
-    if (owned == nullptr) return false;
-    if (length > 0) memcpy(owned, bytes, length);
+/* Hands `owned` to the transport, which frees it, or frees it on failure. */
+static bool fetch_write_owned(MalVm *vm, FetchClient *client, byte *owned, usize length, bool end) {
     MalHttpClientWriteResult result = mal_http_client_write_owned(
         mal_host(vm), client->operation, owned, length, ++client->next_token, end);
     if (result != MAL_HTTP_CLIENT_WRITE_ACCEPTED) {
@@ -505,7 +506,12 @@ static bool fetch_write(MalVm *vm, FetchClient *client, const byte *bytes, usize
     return true;
 }
 
-static void fetch_read_upload(MalVm *vm, FetchClient *client);
+static bool fetch_write(MalVm *vm, FetchClient *client, const byte *bytes, usize length, bool end) {
+    byte *owned = malloc(length == 0 ? 1 : length);
+    if (owned == nullptr) return false;
+    if (length > 0) memcpy(owned, bytes, length);
+    return fetch_write_owned(vm, client, owned, length, end);
+}
 
 static void fetch_pump_buffered(MalVm *vm, FetchClient *client) {
     if (client->write_in_flight || client->upload_complete) return;
@@ -523,50 +529,60 @@ static void fetch_pump_buffered(MalVm *vm, FetchClient *client) {
     client->body_offset += segment;
 }
 
-static MalValue fetch_upload_fulfilled(
-    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
-    (void) self; (void) nt;
+static FetchClient *fetch_upload_client(MalVm *vm, MalValue callee) {
     FetchClient *client = fetch_slot_client(vm, callee);
     if (client == nullptr || client->operation == 0 || client->aborted || !mal_value_is_object(client->reader))
-        return mal_value_new_undefined();
-    MalValue result = argc > 0 ? args[0] : mal_value_new_undefined();
-    MalValue roots[3] = {result, mal_value_new_undefined(), mal_value_new_undefined()};
+        return nullptr;
+    return client;
+}
+
+static void fetch_upload_failed(MalVm *vm, FetchClient *client, MalValue failure) {
+    if (vm->completion.kind == MAL_COMPLETION_THROW) failure = fetch_take_exception(vm);
+    if (mal_value_is_undefined(failure)) return;
     MalRootSpan root;
-    mal_gc_root(&root, roots, countof(roots));
-    // Undefined while the upload goes on; otherwise the error that ends the request.
-    MalValue *failure = &roots[2];
-    if (mal_vm_get_property(vm, result, mal_intrinsic_string_key(vm, (const byte *) "done"), &roots[1])
-        && mal_value_is_boolean(roots[1]) && mal_value_to_boolean(roots[1])) {
-        client->reader = mal_value_new_undefined();
-        if (!fetch_write(vm, client, nullptr, 0, true))
-            *failure = fetch_failure(vm, "the request body could not be sent");
-    } else if (mal_vm_get_property(vm, result, mal_intrinsic_string_key(vm, (const byte *) "value"), &roots[1])) {
-        MalBufferSourceSpan span;
-        byte *bytes = nullptr;
-        usize length = 0;
-        if (vm->host_node && mal_value_is_string(roots[1])) {
-            // Node's fetch sends a string chunk as its UTF-8 bytes.
-            bytes = mal_string_to_utf8(mal_value_to_string(roots[1]), &length);
-        } else if (mal_value_is_typed_array_object(roots[1])
-            && mal_buffer_source_span(roots[1], &span) == MAL_BUFFER_SOURCE_SPAN_OK) {
-            length = span.length;
-            bytes = malloc(length == 0 ? 1 : length);
-            if (bytes != nullptr) mal_buffer_source_span_read(&span, 0, bytes, length);
-        } else {
-            *failure = fetch_type_error(vm, "fetch request body chunks must be Uint8Array",
-                mal_value_new_undefined());
-        }
-        if (mal_value_is_undefined(*failure) && (bytes == nullptr || !fetch_write(vm, client, bytes, length, false)))
-            *failure = fetch_failure(vm, "the request body could not be sent");
-        free(bytes);
-    }
-    if (vm->completion.kind == MAL_COMPLETION_THROW) *failure = fetch_take_exception(vm);
-    if (!mal_value_is_undefined(*failure)) {
-        // The server is still reading the body, so the request must end too.
-        fetch_fail(vm, client, *failure);
-        fetch_abandon(vm, client);
-    }
+    mal_gc_root(&root, &failure, 1);
+    // The server is still reading the body, so the request must end too.
+    fetch_fail(vm, client, failure);
+    fetch_abandon(vm, client);
     mal_gc_unroot(&root);
+}
+
+static MalValue fetch_upload_chunk(
+    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) self; (void) nt;
+    FetchClient *client = fetch_upload_client(vm, callee);
+    if (client == nullptr) return mal_value_new_undefined();
+    MalValue chunk = argc > 0 ? args[0] : mal_value_new_undefined();
+    MalBufferSourceSpan span;
+    byte *bytes = nullptr;
+    usize length = 0;
+    if (vm->host_node && mal_value_is_string(chunk)) {
+        // Node's fetch sends a string chunk as its UTF-8 bytes.
+        bytes = mal_string_to_utf8(mal_value_to_string(chunk), &length);
+    } else if (mal_value_is_typed_array_object(chunk)
+        && mal_buffer_source_span(chunk, &span) == MAL_BUFFER_SOURCE_SPAN_OK) {
+        // The page may reuse the chunk once it is read, so the transport gets a copy.
+        length = span.length;
+        bytes = malloc(length == 0 ? 1 : length);
+        if (bytes != nullptr) mal_buffer_source_span_read(&span, 0, bytes, length);
+    } else {
+        fetch_upload_failed(vm, client,
+            fetch_type_error(vm, "fetch request body chunks must be Uint8Array", mal_value_new_undefined()));
+        return mal_value_new_undefined();
+    }
+    if (bytes == nullptr || !fetch_write_owned(vm, client, bytes, length, false))
+        fetch_upload_failed(vm, client, fetch_failure(vm, "the request body could not be sent"));
+    return mal_value_new_undefined();
+}
+
+static MalValue fetch_upload_closed(
+    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) self; (void) args; (void) argc; (void) nt;
+    FetchClient *client = fetch_upload_client(vm, callee);
+    if (client == nullptr) return mal_value_new_undefined();
+    client->reader = mal_value_new_undefined();
+    if (!fetch_write(vm, client, nullptr, 0, true))
+        fetch_upload_failed(vm, client, fetch_failure(vm, "the request body could not be sent"));
     return mal_value_new_undefined();
 }
 
@@ -584,17 +600,12 @@ static MalValue fetch_upload_rejected(
 
 static void fetch_read_upload(MalVm *vm, FetchClient *client) {
     if (!mal_value_is_object(client->reader) || client->write_in_flight) return;
-    MalValue roots[3] = {mal_readable_stream_default_reader_read(vm, client->reader),
-        mal_value_new_undefined(), mal_value_new_undefined()};
-    MalRootSpan root;
-    mal_gc_root(&root, roots, countof(roots));
-    if (vm->completion.kind != MAL_COMPLETION_THROW) {
-        roots[1] = fetch_native(vm, client, "", 1, fetch_upload_fulfilled);
-        roots[2] = fetch_native(vm, client, "", 1, fetch_upload_rejected);
-        fetch_call_method(vm, roots[0], "then", &roots[1], 2);
+    if (mal_value_is_undefined(client->upload_steps)) {
+        client->upload_steps = mal_readable_stream_read_steps_new(vm, mal_value_from_f64((f64) client->id),
+            fetch_upload_chunk, fetch_upload_closed, fetch_upload_rejected);
     }
+    mal_readable_stream_default_reader_read_steps(vm, client->reader, client->upload_steps);
     if (vm->completion.kind == MAL_COMPLETION_THROW) fetch_fail(vm, client, fetch_take_exception(vm));
-    mal_gc_unroot(&root);
 }
 
 static void fetch_upload_next(MalVm *vm, FetchClient *client) {
@@ -1524,6 +1535,7 @@ static MalValue fetch_function(
     client->abort = mal_value_new_undefined();
     client->controller = mal_value_new_undefined();
     client->reader = mal_value_new_undefined();
+    client->upload_steps = mal_value_new_undefined();
     client->timing_url = roots[2];
     client->timing.start_ns = mal_monotonic_now_ns();
     if (request->body != nullptr) {

@@ -373,12 +373,7 @@ static MalValue rs_read_steps_holder(MalVm *vm, MalValue self, const MalValue *a
     return mal_value_new_undefined();
 }
 
-/*
- * Steps for native read requests on behalf of `owner`, whose handlers each receive it
- * in slot 0: the chunk handler gets the chunk, the error handler the error, and the
- * close handler nothing.
- */
-static MalValue rs_read_steps_new(MalVm *vm, MalValue owner,
+MalValue mal_readable_stream_read_steps_new(MalVm *vm, MalValue owner,
     MalNativeFunctionCallback chunk, MalNativeFunctionCallback close,
     MalNativeFunctionCallback error) {
     MalNativeFunctionCallback callbacks[RS_READ_STEP_COUNT] = {chunk, close, error};
@@ -2553,9 +2548,9 @@ static MalValue rs_reader_get_closed(MalVm *vm, MalValue self, const MalValue *a
 
 /*
  * ReadableStreamDefaultReaderRead or ReadableStreamBYOBReaderRead, returning read()'s
- * promise. Given `steps` (see rs_read_steps_new), a default reader instead makes a
- * native read request, which returns undefined and resolves `promise` with the
- * steps' result if it is defined. The caller keeps `steps` and `promise` rooted.
+ * promise. Given `steps` (see mal_readable_stream_read_steps_new), a default reader
+ * instead makes a native read request, which returns undefined and resolves `promise`
+ * with the steps' result if it is defined. The caller keeps `steps` and `promise` rooted.
  */
 static MalValue rs_reader_read_request(MalVm *vm, MalValue self, const MalValue *args,
     i32 argc, MalValue steps, MalValue promise) {
@@ -2881,6 +2876,10 @@ MalValue mal_readable_stream_acquire_default_reader(MalVm *vm, MalValue value) {
 MalValue mal_readable_stream_default_reader_read(MalVm *vm, MalValue value) {
     return rs_reader_read(vm, value, nullptr, 0,
         mal_value_new_undefined(), mal_value_new_undefined());
+}
+
+void mal_readable_stream_default_reader_read_steps(MalVm *vm, MalValue value, MalValue steps) {
+    (void) rs_reader_read_request(vm, value, nullptr, 0, steps, mal_value_new_undefined());
 }
 
 MalValue mal_readable_stream_default_reader_closed(MalValue value) {
@@ -3464,7 +3463,7 @@ static MalValue rs_pipe_ready_fulfilled(MalVm *vm, MalValue self,
         state, RS_PIPE_READING, mal_value_new_boolean(true));
     MalValue steps = mal_native_function_object_get_slot(state, RS_PIPE_READ_STEPS);
     if (mal_value_is_undefined(steps)) {
-        steps = rs_read_steps_new(vm, mal_value_from_native_function_object(state),
+        steps = mal_readable_stream_read_steps_new(vm, mal_value_from_native_function_object(state),
             rs_pipe_read_chunk, rs_pipe_read_closed, rs_pipe_source_rejected);
         mal_native_function_object_set_slot(state, RS_PIPE_READ_STEPS, steps);
     }
@@ -4529,7 +4528,7 @@ static MalValue rs_iterator_next_steps(MalVm *vm, MalValue iterator_value) {
     MalRootSpan span;
     mal_gc_root(&span, roots, 2);
     if (mal_value_is_undefined(iterator->as.iterator.read_steps)) {
-        MalValue steps = rs_read_steps_new(vm, iterator_value,
+        MalValue steps = mal_readable_stream_read_steps_new(vm, iterator_value,
             rs_iterator_read_chunk, rs_iterator_read_closed, rs_iterator_read_rejected);
         iterator->as.iterator.read_steps = steps;
         mal_gc_card(&iterator->object.header, steps);

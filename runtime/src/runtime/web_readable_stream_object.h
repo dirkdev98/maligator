@@ -1,5 +1,6 @@
 #pragma once
 
+#include "function_object.h"
 #include "object.h"
 
 typedef struct MalVm MalVm;
@@ -270,6 +271,16 @@ MalValue mal_readable_stream_acquire_default_reader(MalVm *vm, MalValue value);
 MalValue mal_readable_stream_default_reader_closed(MalValue value);
 bool mal_readable_stream_default_reader_is_readable(MalValue value);
 MalValue mal_readable_stream_default_reader_read(MalVm *vm, MalValue value);
+/**
+ * Steps for native read requests on behalf of `owner`, whose handlers each receive it
+ * in slot 0: the chunk handler gets the chunk, the error handler the error, and the
+ * close handler nothing. They run as the jobs read()'s promise reactions would, in the
+ * async context the read was requested in, without a promise or a {value, done} result.
+ */
+MalValue mal_readable_stream_read_steps_new(MalVm *vm, MalValue owner,
+    MalNativeFunctionCallback chunk, MalNativeFunctionCallback close, MalNativeFunctionCallback error);
+/** ReadableStreamDefaultReaderRead with native `steps`, which the caller keeps rooted. */
+void mal_readable_stream_default_reader_read_steps(MalVm *vm, MalValue value, MalValue steps);
 MalValue mal_readable_stream_default_reader_cancel(
     MalVm *vm, MalValue value, MalValue reason);
 void mal_readable_stream_default_reader_release(MalVm *vm, MalValue value);
