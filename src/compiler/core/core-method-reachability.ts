@@ -44,6 +44,7 @@ export const IMPLICITLY_CALLED_METHOD_NAMES: ReadonlySet<string> = new Set([
 	"_destroy",
 	"_final",
 	"_flush",
+	"_implicitHeader",
 	"_read",
 	"_transform",
 	"_write",
