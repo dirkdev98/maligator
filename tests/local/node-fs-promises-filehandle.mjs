@@ -346,6 +346,17 @@ async function burstsWaitForThePool() {
 		"a burst beyond the pool's queue settles every operation",
 		settled.filter(({ status }) => status === "fulfilled").length,
 	);
+	const burst = path.join(root, "burst");
+	await fsp.mkdir(burst);
+	const written = await Promise.allSettled(
+		Array.from({ length: 1200 }, (_, i) =>
+			fsp.writeFile(path.join(burst, `${i}`), i % 2 ? "text" : Buffer.from("bytes")),
+		),
+	);
+	print(
+		"a burst of writes beyond the pool's queue waits instead of failing",
+		written.filter(({ status }) => status === "fulfilled").length,
+	);
 }
 
 async function webStreamChunks() {

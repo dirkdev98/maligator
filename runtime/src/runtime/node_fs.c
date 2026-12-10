@@ -524,8 +524,7 @@ static bool node_fs_open_flags(
 static bool node_fs_open_mode(MalVm *vm, MalValue value, u32 *mode);
 static bool node_fs_write_bytes(
     MalVm *vm, MalValue data, MalValue encoding,
-    const byte **bytes, usize *length, byte **owned,
-    MalBlockingWorkReservation *reservation);
+    const byte **bytes, usize *length, byte **owned);
 
 static bool node_fs_encoding_option(
     MalVm *vm, MalValue value, const char *operation, MalValue *encoding) {
@@ -729,7 +728,7 @@ static MalValue node_fs_write_file_impl(
     byte *owned;
     if (!node_fs_write_bytes(vm,
             argc >= 2 ? args[1] : mal_value_new_undefined(), encoding,
-            &bytes, &length, &owned, nullptr)) {
+            &bytes, &length, &owned)) {
         mal_gc_unroot(&encoding_root);
         free(path);
         return mal_value_new_undefined();
@@ -1114,10 +1113,11 @@ static MalValue node_fs_read_sync(
     return mal_value_from_f64((f64) read_count);
 }
 
+/* Stage `data` for a write: a view's own bytes, borrowed until JavaScript runs again, or
+ * an owned copy for a shared view or an encoded string. */
 static bool node_fs_write_bytes(
     MalVm *vm, MalValue data, MalValue encoding,
-    const byte **bytes, usize *length, byte **owned,
-    MalBlockingWorkReservation *reservation) {
+    const byte **bytes, usize *length, byte **owned) {
     *bytes = (const byte *) "";
     *length = 0;
     *owned = nullptr;
@@ -1129,11 +1129,6 @@ static bool node_fs_write_bytes(
             return false;
         }
         *length = span.length;
-        if (reservation != nullptr &&
-            !mal_blocking_work_reserve(mal_host(vm), span.length, reservation)) {
-            node_fs_throw_errno(vm, EAGAIN, "write", nullptr);
-            return false;
-        }
         const byte *data = mal_buffer_source_span_private(&span, owned);
         if (span.length > 0 && data == nullptr) {
             mal_vm_throw_allocation_error(vm);
@@ -1151,11 +1146,6 @@ static bool node_fs_write_bytes(
             return false;
         }
         MalBufferStringDecodePlan plan = mal_node_buffer_plan_string_decode(data, encoding);
-        if (reservation != nullptr &&
-            !mal_blocking_work_reserve(mal_host(vm), plan.byte_capacity == 0 ? 1 : plan.byte_capacity, reservation)) {
-            node_fs_throw_errno(vm, EAGAIN, "write", nullptr);
-            return false;
-        }
         *owned = mal_node_buffer_decode_planned_string(data, plan, length);
         if (*owned == nullptr) {
             mal_vm_throw_allocation_error(vm);
@@ -1359,18 +1349,21 @@ static MalValue node_fs_chmod_sync(
     return mal_value_new_undefined();
 }
 
+/* Stage fs.write's data like node_fs_write_bytes; for a view, `out_offset` is where the
+ * written range starts in it. */
 static bool node_fs_prepare_fd_write(MalVm *vm, const MalValue *args, i32 argc,
-    bool copy, const byte **out_bytes, usize *out_length, byte **out_owned,
+    const byte **out_bytes, usize *out_offset, usize *out_length, byte **out_owned,
     bool *out_has_position, i64 *out_position) {
     MalValue data = argc > 1 ? args[1] : mal_value_new_undefined();
     const byte *bytes;
+    usize offset = 0;
     usize length;
     byte *owned = nullptr;
     bool has_position;
     i64 position;
     if (mal_value_is_string(data)) {
         MalValue encoding = argc > 3 ? args[3] : mal_value_new_undefined();
-        if (!node_fs_write_bytes(vm, data, encoding, &bytes, &length, &owned, nullptr)
+        if (!node_fs_write_bytes(vm, data, encoding, &bytes, &length, &owned)
             || !node_fs_read_position(vm,
                 argc > 2 ? args[2] : mal_value_new_undefined(),
                 &has_position, &position)) {
@@ -1390,7 +1383,6 @@ static bool node_fs_prepare_fd_write(MalVm *vm, const MalValue *args, i32 argc,
                 (const byte *) "write buffer is detached or out of bounds");
             return false;
         }
-        usize offset = 0;
         length = span.length;
         has_position = false;
         position = 0;
@@ -1417,7 +1409,7 @@ static bool node_fs_prepare_fd_write(MalVm *vm, const MalValue *args, i32 argc,
             return false;
         }
         bytes = span.data == nullptr ? (const byte *) "" : span.data + offset;
-        if ((copy || span.shared) && length > 0) {
+        if (span.shared && length > 0) {
             owned = malloc(length);
             if (owned == nullptr) {
                 mal_vm_throw_allocation_error(vm);
@@ -1428,6 +1420,7 @@ static bool node_fs_prepare_fd_write(MalVm *vm, const MalValue *args, i32 argc,
         }
     }
     *out_bytes = bytes;
+    *out_offset = offset;
     *out_length = length;
     *out_owned = owned;
     *out_has_position = has_position;
@@ -1445,8 +1438,9 @@ static MalValue node_fs_write_sync(
     byte *owned;
     bool has_position;
     i64 position;
+    usize offset;
     if (!node_fs_fd(vm, argc > 0 ? args[0] : mal_value_new_undefined(), &fd)
-        || !node_fs_prepare_fd_write(vm, args, argc, false, &bytes, &length, &owned,
+        || !node_fs_prepare_fd_write(vm, args, argc, &bytes, &offset, &length, &owned,
             &has_position, &position)) return mal_value_new_undefined();
     usize written;
     int err = mal_posix_fs_write_at_fd(
@@ -3650,9 +3644,9 @@ typedef struct NodeFsJob {
     char *destination;
     char *created;
     byte *bytes;
-    // A read's destination in the caller's buffer, kept alive by `lease`; null when
-    // the read lands in `bytes` and settle copies it over.
-    byte *target;
+    // The caller's buffer bytes a read fills or a write sends, kept alive by `lease`;
+    // null when the job uses its own `bytes`, which settle copies over for a read.
+    byte *borrowed;
     MalArrayBufferStoreLease *lease;
     usize length;
     usize offset;
@@ -3829,7 +3823,7 @@ static void node_fs_job_run(void *data) {
         case NODE_FS_JOB_STREAM_READ:
         case NODE_FS_JOB_READ:
             job->error = mal_posix_fs_read_fd(job->fd,
-                job->target != nullptr ? job->target : job->bytes, job->length,
+                job->borrowed != nullptr ? job->borrowed : job->bytes, job->length,
                 job->has_position, job->position, &job->count);
             return;
         case NODE_FS_JOB_LSTAT:
@@ -3954,7 +3948,8 @@ static void node_fs_job_run(void *data) {
             return;
         case NODE_FS_JOB_WRITE_FD:
         case NODE_FS_JOB_WRITEV:
-            job->error = mal_posix_fs_write_at_fd(job->fd, job->bytes, job->length,
+            job->error = mal_posix_fs_write_at_fd(job->fd,
+                job->borrowed != nullptr ? job->borrowed : job->bytes, job->length,
                 job->has_position, job->position, &job->count);
             return;
         case NODE_FS_JOB_STATFS:
@@ -3971,7 +3966,8 @@ static void node_fs_job_run(void *data) {
     }
     job->syscall = "write";
     usize written;
-    job->error = mal_posix_fs_write_fd(job->fd, job->bytes, job->length, &written);
+    job->error = mal_posix_fs_write_fd(job->fd,
+        job->borrowed != nullptr ? job->borrowed : job->bytes, job->length, &written);
     if (job->error == 0 && job->flush) {
         job->syscall = "fsync";
         job->error = mal_posix_fs_sync_fd(job->fd);
@@ -4069,7 +4065,7 @@ static i32 node_fs_job_results(
             return 1;
         case NODE_FS_JOB_READ: {
             MalBufferSourceSpan span;
-            if (job->count > 0 && job->target == nullptr
+            if (job->count > 0 && job->borrowed == nullptr
                 && mal_buffer_source_span(extra, &span) == MAL_BUFFER_SOURCE_SPAN_OK
                 && job->offset < span.length) {
                 usize available = span.length - job->offset;
@@ -4185,16 +4181,18 @@ static void node_fs_job_settle(
 
 /* `mode` is NODE_FS_JOB_CALLBACK, NODE_FS_JOB_HANDLE or zero for a promise. */
 static bool node_fs_start_job(
-    MalVm *vm, NodeFsJob *job, MalBlockingWorkReservation *reservation,
-    MalValue completion, u32 mode, MalValue encoding, MalValue extra
+    MalVm *vm, NodeFsJob *job, MalValue completion, u32 mode, MalValue encoding, MalValue extra
 ) {
+    // The pool reserves the footprint when it starts the job; one that finds the pool full
+    // waits for this VM's running jobs, as libuv queues work and Node holds the buffers.
+    MalBlockingWorkReservation reservation = {0};
     const char *syscall = node_fs_job_syscall(job->kind);
     MalBlockingJob blocking = {
         .run = node_fs_job_run,
         .destroy = node_fs_job_free,
         .settle = node_fs_job_settle,
         .data = job,
-        .footprint = sizeof(*job) + (job->target != nullptr ? 0 : job->length)
+        .footprint = sizeof(*job) + (job->borrowed != nullptr ? 0 : job->length)
             + (job->path == nullptr ? 0 : strlen(job->path) + 1)
             + (job->destination == nullptr ? 0 : strlen(job->destination) + 1),
         .tag = (u32) job->kind | mode,
@@ -4204,7 +4202,7 @@ static bool node_fs_start_job(
             [NODE_FS_JOB_EXTRA] = extra,
         },
     };
-    switch (mal_blocking_job_start(vm, &blocking, reservation)) {
+    switch (mal_blocking_job_start(vm, &blocking, &reservation)) {
         case MAL_BLOCKING_JOB_STARTED:
             return true;
         case MAL_BLOCKING_JOB_NO_MEMORY:
@@ -4215,7 +4213,6 @@ static bool node_fs_start_job(
             break;
     }
     node_fs_job_free(job);
-    mal_blocking_work_reservation_release(reservation);
     return false;
 }
 
@@ -4223,12 +4220,12 @@ static bool node_fs_is_file_handle(MalValue value);
 static MalNodeFsFileHandleObject *node_fs_file_handle(MalValue value);
 static MalValue node_fs_slot_function(MalVm *vm, const char *name, i32 arity,
     MalNativeFunctionCallback callback, const MalValue *slots, usize count);
+static bool node_fs_write_source(MalVm *vm, NodeFsJob *job, MalValue view, usize offset);
 
 /* Starts writeFile or appendFile. A FileHandle file writes at its descriptor's offset,
  * holding a reference until the write finishes. */
 static bool node_fs_queue_write(
     MalVm *vm, MalValue completion, bool callback, const MalValue *args, i32 argc, u32 flags) {
-    MalBlockingWorkReservation reservation = {0};
     NodeFsJob *job = calloc(1, sizeof(*job));
     if (job == nullptr) {
         mal_vm_throw_allocation_error(vm);
@@ -4252,35 +4249,22 @@ static bool node_fs_queue_write(
         argc > 2 ? args[2] : mal_value_new_undefined(), !job->close_fd,
         flags, &job->flags, &job->native_flags, &job->mode, &encoding, &job->flush);
     const byte *bytes;
-    byte *owned = nullptr;
-    if (valid) valid = node_fs_write_bytes(vm,
-        argc > 1 ? args[1] : mal_value_new_undefined(), encoding,
-        &bytes, &job->length, &owned, &reservation);
+    MalValue data = argc > 1 ? args[1] : mal_value_new_undefined();
+    if (valid) valid = node_fs_write_bytes(vm, data, encoding, &bytes, &job->length, &job->bytes);
     mal_gc_unroot(&encoding_root);
-    if (!valid) goto failed;
-    job->bytes = owned;
-    if (owned == nullptr && job->length > 0) {
-        // Workers cannot retain borrowed pointers into detachable or resizable VM buffers.
-        job->bytes = malloc(job->length);
-        if (job->bytes == nullptr) {
-            mal_vm_throw_allocation_error(vm);
-            goto failed;
-        }
-        memcpy(job->bytes, bytes, job->length);
-    }
+    if (!valid || (job->bytes == nullptr && !node_fs_write_source(vm, job, data, 0))) goto failed;
     if (!handle) {
-        return node_fs_start_job(vm, job, &reservation, completion,
+        return node_fs_start_job(vm, job, completion,
             callback ? NODE_FS_JOB_CALLBACK : 0, mal_value_new_undefined(), mal_value_new_undefined());
     }
     // Node ignores flush for a FileHandle, which it never closes here.
     job->flush = false;
-    if (!node_fs_start_job(vm, job, &reservation, completion, NODE_FS_JOB_HANDLE,
+    if (!node_fs_start_job(vm, job, completion, NODE_FS_JOB_HANDLE,
             mal_value_new_undefined(), file)) return false;
     node_fs_file_handle(file)->refs++;
     return true;
 failed:
     node_fs_job_free(job);
-    mal_blocking_work_reservation_release(&reservation);
     return false;
 }
 
@@ -4300,8 +4284,7 @@ static bool node_fs_queue_job(
     job->path = path;
     job->destination = destination;
     job->mode = mode;
-    MalBlockingWorkReservation reservation = {0};
-    return node_fs_start_job(vm, job, &reservation, completion,
+    return node_fs_start_job(vm, job, completion,
         callback ? NODE_FS_JOB_CALLBACK : 0, encoding, mal_value_new_undefined());
 }
 
@@ -4850,8 +4833,7 @@ static bool node_fs_cp_start(MalVm *vm, const MalValue *args, i32 argc, MalValue
             job->kind = NODE_FS_JOB_CP;
             job->cp = cp;
             job->path = strdup(cp->items[0].src);
-            MalBlockingWorkReservation reservation = {0};
-            started = node_fs_start_job(vm, job, &reservation, completion,
+            started = node_fs_start_job(vm, job, completion,
                 callback ? NODE_FS_JOB_CALLBACK : 0, mal_value_new_undefined(),
                 mal_value_new_undefined());
         }
@@ -5163,33 +5145,59 @@ static bool node_fs_job_read_arguments(
 }
 
 /*
- * Point a read job at the caller's buffer, as Node passes the buffer's own memory to its
- * worker. The store lease keeps those bytes allocated and in place until the job is
- * freed: detaching the buffer meanwhile, or the GC sweeping it, only drops the wrapper's
- * reference, and a transferred store still receives the bytes, as in Node. Shared stores
- * take writes only through atomics, a resizable one zero-fills what it grows into, and an
- * immutable one must not change, so those read into private bytes that settle copies.
+ * Borrow `length` bytes at `offset` in `view` for the job's worker, as Node hands its
+ * worker the buffer's own memory. The store lease keeps them allocated and in place until
+ * the job is freed: detaching the buffer meanwhile, or the GC sweeping it, only drops the
+ * wrapper's reference, and a transferred store still holds them, as in Node. False leaves
+ * the job alone for stores a worker must not use in place: a shared one changes only
+ * through atomics, a resizable one zero-fills what it grows into, and a read must not
+ * change an immutable one.
  */
-static bool node_fs_read_destination(MalVm *vm, NodeFsJob *job, MalValue buffer) {
-    if (job->length == 0) return true;
+static bool node_fs_job_borrow(
+    MalVm *vm, NodeFsJob *job, MalValue view, usize offset, usize length, bool write) {
     MalBufferSourceSpan span;
-    if (mal_buffer_source_span(buffer, &span) == MAL_BUFFER_SOURCE_SPAN_OK && !span.shared
-        && !span.resizable && !span.buffer->immutable) {
-        job->lease = mal_array_buffer_object_retain_store(&vm->heap, span.buffer);
-        // Retaining moves a store kept inside its cell to the native heap.
-        if (job->lease != nullptr && mal_buffer_source_span(buffer, &span) == MAL_BUFFER_SOURCE_SPAN_OK
-            && job->offset <= span.length && job->length <= span.length - job->offset) {
-            job->target = span.data + job->offset;
-            return true;
-        }
-        mal_array_buffer_store_release(job->lease);
-        job->lease = nullptr;
+    if (mal_buffer_source_span(view, &span) != MAL_BUFFER_SOURCE_SPAN_OK || span.shared
+        || span.resizable || (!write && span.buffer->immutable)) return false;
+    job->lease = mal_array_buffer_object_retain_store(&vm->heap, span.buffer);
+    // Retaining moves a store kept inside its cell to the native heap.
+    if (job->lease != nullptr && mal_buffer_source_span(view, &span) == MAL_BUFFER_SOURCE_SPAN_OK
+        && offset <= span.length && length <= span.length - offset) {
+        job->borrowed = span.data + offset;
+        return true;
+    }
+    mal_array_buffer_store_release(job->lease);
+    job->lease = nullptr;
+    return false;
+}
+
+static bool node_fs_read_destination(MalVm *vm, NodeFsJob *job, MalValue buffer) {
+    if (job->length == 0 || node_fs_job_borrow(vm, job, buffer, job->offset, job->length, false)) {
+        return true;
     }
     job->bytes = malloc(job->length);
     if (job->bytes == nullptr) {
         mal_vm_throw_allocation_error(vm);
         return false;
     }
+    return true;
+}
+
+// A write job's bytes at `offset` in `view`: borrowed where it can, else a private copy.
+static bool node_fs_write_source(MalVm *vm, NodeFsJob *job, MalValue view, usize offset) {
+    if (job->length == 0 || node_fs_job_borrow(vm, job, view, offset, job->length, true)) return true;
+    MalBufferSourceSpan span;
+    if (mal_buffer_source_span(view, &span) != MAL_BUFFER_SOURCE_SPAN_OK
+        || offset > span.length || job->length > span.length - offset) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+            (const byte *) "write buffer is detached or out of bounds");
+        return false;
+    }
+    job->bytes = malloc(job->length);
+    if (job->bytes == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        return false;
+    }
+    mal_buffer_source_span_read(&span, offset, job->bytes, job->length);
     return true;
 }
 
@@ -5371,9 +5379,11 @@ static bool node_fs_job_arguments(MalVm *vm, NodeFsJob *job, MalValue callee,
             *callback = argc > 2 ? args[argc - 1] : mal_value_new_undefined();
             values[NODE_FS_JOB_VALUE_EXTRA] = a[1];
             const byte *bytes;
+            usize offset;
             return node_fs_fd(vm, a[0], &job->fd)
-                && node_fs_prepare_fd_write(vm, args, argc - 1, true, &bytes, &job->length,
-                    &job->bytes, &job->has_position, &job->position);
+                && node_fs_prepare_fd_write(vm, args, argc - 1, &bytes, &offset, &job->length,
+                    &job->bytes, &job->has_position, &job->position)
+                && (job->bytes != nullptr || node_fs_write_source(vm, job, a[1], offset));
         }
         case NODE_FS_JOB_OPEN: {
             MalValue flags = a[1];
@@ -5559,8 +5569,7 @@ static MalValue node_fs_job_callback(
         mal_vm_enqueue_next_tick(vm, bound);
         node_fs_job_free(job);
     } else {
-        MalBlockingWorkReservation reservation = {0};
-        if (!node_fs_start_job(vm, job, &reservation, callback, NODE_FS_JOB_CALLBACK,
+        if (!node_fs_start_job(vm, job, callback, NODE_FS_JOB_CALLBACK,
                     values[NODE_FS_JOB_VALUE_OPTIONS], values[NODE_FS_JOB_VALUE_EXTRA])) goto failed;
     }
     MalValue result = values[NODE_FS_JOB_VALUE_COUNT];
@@ -5590,8 +5599,7 @@ static MalValue node_fs_job_promise(
         if (!node_fs_job_arguments(vm, job, callee, args, argc, values, true)) {
             node_fs_job_free(job);
         } else {
-            MalBlockingWorkReservation reservation = {0};
-            started = node_fs_start_job(vm, job, &reservation, values[NODE_FS_JOB_VALUE_COUNT],
+            started = node_fs_start_job(vm, job, values[NODE_FS_JOB_VALUE_COUNT],
                 0, values[NODE_FS_JOB_VALUE_OPTIONS], values[NODE_FS_JOB_VALUE_EXTRA]);
         }
     }
@@ -5739,8 +5747,7 @@ static void node_fs_file_handle_close_fd(
         (void) mal_posix_fs_close_fd(fd);
     } else {
         *job = (NodeFsJob) {.kind = NODE_FS_JOB_CLOSE, .fd = fd, .owns_open_fd = true};
-        MalBlockingWorkReservation reservation = {0};
-        started = node_fs_start_job(vm, job, &reservation, promise, 0,
+        started = node_fs_start_job(vm, job, promise, 0,
             mal_value_new_undefined(), mal_value_new_undefined());
         // An unstarted job closed the descriptor on this thread when it was freed.
         if (!started) node_fs_clear_completion(vm);
@@ -5965,8 +5972,7 @@ static bool node_fs_file_handle_start(
         node_fs_job_free(job);
         return node_fs_file_handle_settle_early(vm, values, kind, values[NODE_FS_JOB_VALUE_EXTRA]);
     }
-    MalBlockingWorkReservation reservation = {0};
-    if (!node_fs_start_job(vm, job, &reservation, values[NODE_FS_HANDLE_PROMISE],
+    if (!node_fs_start_job(vm, job, values[NODE_FS_HANDLE_PROMISE],
             NODE_FS_JOB_HANDLE, values[kind == NODE_FS_JOB_READ_FILE
                 ? NODE_FS_JOB_VALUE_OPTIONS : NODE_FS_JOB_VALUE_EXTRA], receiver)) return false;
     handle->refs++;
@@ -6569,8 +6575,7 @@ static bool node_fs_start_fd_job(MalVm *vm, NodeFsJobKind kind, int fd, MalValue
     }
     job->kind = kind;
     job->fd = fd;
-    MalBlockingWorkReservation reservation = {0};
-    return node_fs_start_job(vm, job, &reservation, completion, NODE_FS_JOB_CALLBACK,
+    return node_fs_start_job(vm, job, completion, NODE_FS_JOB_CALLBACK,
         mal_value_new_undefined(), mal_value_new_undefined());
 }
 
@@ -6884,8 +6889,7 @@ static bool node_fs_read_stream_submit(MalVm *vm, MalValue state, MalValue strea
     }
     MalValue slots[] = {state, stream, mal_value_new_boolean(open)};
     MalValue callback = node_fs_slot_function(vm, "", 2, node_fs_read_stream_completed, slots, countof(slots));
-    MalBlockingWorkReservation reservation = {0};
-    if (!node_fs_start_job(vm, job, &reservation, callback, NODE_FS_JOB_CALLBACK,
+    if (!node_fs_start_job(vm, job, callback, NODE_FS_JOB_CALLBACK,
             mal_value_new_undefined(), mal_value_new_undefined())) return false;
     node_fs_stream_set(vm, state, "pending", mal_value_new_boolean(true));
     return true;
@@ -7107,8 +7111,7 @@ static bool node_fs_write_bound(MalVm *vm, MalValue data, MalValue encoding, usi
 
 /* Copies the { chunk, encoding } entries of a _writev batch from `*next` into one private
  * buffer, up to a portion, and advances `*next` past them. */
-static bool node_fs_write_stream_gather(MalVm *vm, MalValue entries, u32 *next, NodeFsJob *job,
-    MalBlockingWorkReservation *reservation) {
+static bool node_fs_write_stream_gather(MalVm *vm, MalValue entries, u32 *next, NodeFsJob *job) {
     if (!mal_value_is_array_object(entries)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
             (const byte *) "writev chunks must be an array");
@@ -7129,10 +7132,6 @@ static bool node_fs_write_stream_gather(MalVm *vm, MalValue entries, u32 *next, 
             break;
         }
     }
-    if (!mal_blocking_work_reserve(mal_host(vm), capacity == 0 ? 1 : capacity, reservation)) {
-        node_fs_throw_errno(vm, EAGAIN, "write", nullptr);
-        return false;
-    }
     if (capacity > 0) {
         job->bytes = malloc(capacity);
         if (job->bytes == nullptr) {
@@ -7148,7 +7147,7 @@ static bool node_fs_write_stream_gather(MalVm *vm, MalValue entries, u32 *next, 
         usize length;
         byte *owned;
         if (!node_fs_write_bytes(vm, node_fs_stream_get(vm, entry, "chunk"),
-                node_fs_stream_get(vm, entry, "encoding"), &bytes, &length, &owned, nullptr)) {
+                node_fs_stream_get(vm, entry, "encoding"), &bytes, &length, &owned)) {
             return false;
         }
         if (length > capacity - job->length) {
@@ -7173,7 +7172,6 @@ static void node_fs_write_stream_submit(MalVm *vm, MalValue state, MalValue stre
         mal_value_new_undefined(), mal_value_new_undefined(), data};
     MalRootSpan root;
     mal_gc_root(&root, slots, countof(slots));
-    MalBlockingWorkReservation reservation = {0};
     NodeFsJob *job = calloc(1, sizeof(*job));
     if (job == nullptr) {
         mal_vm_throw_allocation_error(vm);
@@ -7182,22 +7180,12 @@ static void node_fs_write_stream_submit(MalVm *vm, MalValue state, MalValue stre
     job->kind = NODE_FS_JOB_WRITEV;
     job->fd = mal_value_to_i32(node_fs_stream_get(vm, state, "fd"));
     if (vector) {
-        if (!node_fs_write_stream_gather(vm, data, &next, job, &reservation)) goto failed;
+        if (!node_fs_write_stream_gather(vm, data, &next, job)) goto failed;
     } else {
         const byte *bytes;
-        byte *owned = nullptr;
         if (!node_fs_write_bytes(vm, data, mal_value_is_string(data) ? encoding
-                : mal_value_new_undefined(), &bytes, &job->length, &owned, &reservation)) goto failed;
-        job->bytes = owned;
-        if (owned == nullptr && job->length > 0) {
-            // Workers cannot retain borrowed pointers into detachable or resizable VM buffers.
-            job->bytes = malloc(job->length);
-            if (job->bytes == nullptr) {
-                mal_vm_throw_allocation_error(vm);
-                goto failed;
-            }
-            memcpy(job->bytes, bytes, job->length);
-        }
+                : mal_value_new_undefined(), &bytes, &job->length, &job->bytes)
+            || (job->bytes == nullptr && !node_fs_write_source(vm, job, data, 0))) goto failed;
     }
     MalValue position = node_fs_stream_get(vm, state, "position");
     job->has_position = mal_ops_is_number(position);
@@ -7211,7 +7199,7 @@ static void node_fs_write_stream_submit(MalVm *vm, MalValue state, MalValue stre
     slots[6] = node_fs_slot_function(vm, "", 2, node_fs_write_stream_written, slots, 6);
     NodeFsJob *started = job;
     job = nullptr;
-    if (node_fs_start_job(vm, started, &reservation, slots[6], NODE_FS_JOB_CALLBACK,
+    if (node_fs_start_job(vm, started, slots[6], NODE_FS_JOB_CALLBACK,
             mal_value_new_undefined(), mal_value_new_undefined())) {
         node_fs_stream_set(vm, state, "writing", mal_value_new_boolean(true));
         mal_gc_unroot(&root);
@@ -7219,7 +7207,6 @@ static void node_fs_write_stream_submit(MalVm *vm, MalValue state, MalValue stre
     }
 failed:
     if (job != nullptr) node_fs_job_free(job);
-    mal_blocking_work_reservation_release(&reservation);
     slots[6] = vm->completion.value;
     node_fs_clear_completion(vm);
     node_fs_call_callback(vm, callback, slots[6]);
@@ -7497,10 +7484,9 @@ static MalValue node_fs_create_write_stream(MalVm *vm, MalValue self,
         MalValue opened_slots[] = {roots[W_STATE], roots[W_STREAM]};
         roots[W_VALUE] = node_fs_slot_function(vm, "", 2, node_fs_write_stream_opened,
             opened_slots, countof(opened_slots));
-        MalBlockingWorkReservation reservation = {0};
         NodeFsJob *started = job;
         job = nullptr;
-        if (!node_fs_start_job(vm, started, &reservation, roots[W_VALUE], NODE_FS_JOB_CALLBACK,
+        if (!node_fs_start_job(vm, started, roots[W_VALUE], NODE_FS_JOB_CALLBACK,
                 mal_value_new_undefined(), mal_value_new_undefined())) goto finished;
     }
     if (!mal_value_is_undefined(roots[W_HANDLE]) && !node_fs_stream_adopt_handle(vm,
