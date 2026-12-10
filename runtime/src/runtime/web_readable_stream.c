@@ -4918,6 +4918,7 @@ static void rs_trace(MalHeapHeader *cell) {
             mal_gc_mark_value(object->as.transform_controller.cancel_method);
             mal_gc_mark_value(object->as.transform_controller.finish_promise);
             mal_gc_mark_value(object->as.transform_controller.helper);
+            mal_gc_mark_value(object->as.transform_controller.perform_rejected);
             break;
         case MAL_TEXT_ENCODER_STREAM:
         case MAL_TEXT_DECODER_STREAM:
@@ -5192,6 +5193,16 @@ void mal_readable_stream_default_controller_enqueue(MalVm *vm, MalValue controll
     if (!rs_controller_can_close_or_enqueue(controller)) return;
     rs_controller_enqueue_kind(vm, controller, &chunk, 1, MAL_READABLE_STREAM_DEFAULT_CONTROLLER,
         (const byte *) "ReadableStreamDefaultController expected", false);
+}
+
+void mal_readable_stream_default_controller_enqueue_or_throw(MalVm *vm, MalValue controller, MalValue chunk) {
+    rs_controller_enqueue_kind(vm, controller, &chunk, 1, MAL_READABLE_STREAM_DEFAULT_CONTROLLER,
+        (const byte *) "ReadableStreamDefaultController expected", false);
+}
+
+f64 mal_readable_stream_default_controller_desired_size(MalValue controller) {
+    if (!rs_is_kind(controller, MAL_READABLE_STREAM_DEFAULT_CONTROLLER)) return NAN;
+    return rs_desired_size(mal_value_to_readable_stream_object(controller));
 }
 
 void mal_readable_stream_default_controller_close(MalVm *vm, MalValue controller) {

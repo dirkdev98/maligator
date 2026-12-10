@@ -162,6 +162,8 @@ typedef struct MalReadableStreamObject {
             MalValue finish_promise;
             /** TextEncoder or TextDecoder backing a text stream's transform. */
             MalValue helper;
+            /** Rejection reaction of every transform, created on the first one. */
+            MalValue perform_rejected;
             /** Native codec state (a MalZlibStream) released by codec_free when finalized. */
             void *codec;
             void (*codec_free)(void *codec);
@@ -240,6 +242,10 @@ bool mal_readable_stream_tee(
 MalValue mal_readable_stream_pipe_to(MalVm *vm, MalValue source, MalValue destination);
 /** Abstract-operation semantics: a stream that cannot take the call is left as is. */
 void mal_readable_stream_default_controller_enqueue(MalVm *vm, MalValue controller, MalValue chunk);
+/** The controller's enqueue() method without its lookup: a closed stream or failing size algorithm throws. */
+void mal_readable_stream_default_controller_enqueue_or_throw(MalVm *vm, MalValue controller, MalValue chunk);
+/** The desiredSize getter's value; NaN for an errored stream or a value that is not a default controller. */
+f64 mal_readable_stream_default_controller_desired_size(MalValue controller);
 void mal_readable_stream_default_controller_close(MalVm *vm, MalValue controller);
 void mal_readable_stream_default_controller_error(MalVm *vm, MalValue controller, MalValue error);
 void mal_writable_stream_default_controller_error_if_needed(MalVm *vm, MalValue controller, MalValue error);

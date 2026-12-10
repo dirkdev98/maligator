@@ -1,6 +1,7 @@
 #include "builtin_members.h"
 #include "web_transform_stream.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -80,6 +81,7 @@ static MalReadableStreamObject *ts_new_cell(MalVm *vm, MalReadableStreamKind kin
         object->as.transform_controller.cancel_method = undefined;
         object->as.transform_controller.finish_promise = undefined;
         object->as.transform_controller.helper = undefined;
+        object->as.transform_controller.perform_rejected = undefined;
     } else {
         object->as.transform_wrapper.transform = undefined;
         object->as.transform_wrapper.helper = undefined;
@@ -134,13 +136,27 @@ static MalValue ts_function(MalVm *vm, const char *name, i32 length, MalNativeFu
         &vm->heap, prototype, mal_intrinsic_ascii(vm, (const byte *) name), length, callback, slots, slot_count));
 }
 
+/* PerformPromiseThen into a new promise: the spec's "reacting to", which never looks up `then`. */
+static MalValue ts_react(MalVm *vm, MalValue promise, MalValue on_fulfilled, MalValue on_rejected) {
+    MalValue roots[4] = {promise, on_fulfilled, on_rejected, MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, 4);
+    roots[3] = ts_promise(vm);
+    mal_promise_perform_then(vm, roots[0], roots[1], roots[2], roots[3],
+        vm->intrinsics[MAL_INTRINSIC_PROMISE_CONSTRUCTOR]);
+    mal_gc_unroot(&root);
+    return roots[3];
+}
+
 static MalValue ts_slot(MalValue callee, i32 index) {
     return mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), index);
 }
 
+/* PromiseResolve(%Promise%, value), as WebIDL converts a transformer callback's result. */
 static MalValue ts_promise_resolve(MalVm *vm, MalValue value) {
-    if (mal_value_is_promise_object(value)) return value;
-    return ts_settled(vm, value, false);
+    MalValue promise;
+    if (mal_promise_resolve_value(vm, value, &promise)) return promise;
+    return ts_settled(vm, ts_take_throw(vm), true);
 }
 
 static MalValue ts_call_method(MalVm *vm, MalValue target, const char *name, const MalValue *args, i32 argc) {
@@ -207,23 +223,12 @@ static void ts_error(MalVm *vm, MalReadableStreamObject *stream, MalValue error)
     mal_gc_unroot(&root);
 }
 
-static f64 ts_desired_size(MalVm *vm, MalReadableStreamObject *stream, bool *present) {
-    MalValue size;
-    *present = false;
-    if (!mal_vm_get_property(vm, stream->as.transform.readable_controller, ts_key(vm, "desiredSize"), &size)) {
-        return 0;
-    }
-    if (!mal_ops_is_number(size)) return 0;
-    *present = true;
-    return mal_ops_number_as_f64(size);
-}
-
 // TransformStreamDefaultControllerEnqueue; false leaves the readable's stored error thrown.
 static bool ts_enqueue(MalVm *vm, MalReadableStreamObject *stream, MalValue chunk) {
     MalValue roots[2] = {mal_value_from_readable_stream_object(stream), chunk};
     MalRootSpan root;
     mal_gc_root(&root, roots, 2);
-    ts_call_method(vm, stream->as.transform.readable_controller, "enqueue", &roots[1], 1);
+    mal_readable_stream_default_controller_enqueue_or_throw(vm, stream->as.transform.readable_controller, roots[1]);
     bool ok = !ts_throwing(vm);
     if (!ok) {
         MalValue error = ts_take_throw(vm);
@@ -233,9 +238,8 @@ static bool ts_enqueue(MalVm *vm, MalReadableStreamObject *stream, MalValue chun
         vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_THROW,
             .value = mal_value_is_undefined(stored) ? error : stored};
     } else {
-        bool present;
-        f64 desired = ts_desired_size(vm, stream, &present);
-        bool backpressure = !present || desired <= 0;
+        f64 desired = mal_readable_stream_default_controller_desired_size(stream->as.transform.readable_controller);
+        bool backpressure = isnan(desired) || desired <= 0;
         if (backpressure && !stream->as.transform.backpressure) ts_set_backpressure(vm, stream, true);
     }
     mal_gc_unroot(&root);
@@ -299,17 +303,12 @@ static MalValue ts_perform_transform(MalVm *vm, MalReadableStreamObject *control
     MalRootSpan root;
     mal_gc_root(&root, roots, 2);
     roots[1] = ts_transform_algorithm(vm, controller, chunk);
-    MalValue result = mal_value_new_undefined();
-    MalValue then;
-    if (mal_vm_get_property(vm, roots[1], ts_key(vm, "then"), &then)) {
-        MalValue handlers[2] = {MAL_VALUE_UNDEFINED, ts_function(vm, "", 1, ts_perform_rejected,
-            &controller->as.transform_controller.stream, 1)};
-        MalRootSpan handler_root;
-        mal_gc_root(&handler_root, handlers, 2);
-        MalCompletion chained = mal_vm_call_value(vm, then, roots[1], handlers, 2);
-        if (chained.kind != MAL_COMPLETION_THROW) result = chained.value;
-        mal_gc_unroot(&handler_root);
+    // The handler is bound to the stream alone and never reaches user code, so one serves every chunk.
+    if (mal_value_is_undefined(controller->as.transform_controller.perform_rejected)) {
+        MalValue handler = ts_function(vm, "", 1, ts_perform_rejected, &controller->as.transform_controller.stream, 1);
+        ts_store(controller, &controller->as.transform_controller.perform_rejected, handler);
     }
+    MalValue result = ts_react(vm, roots[1], MAL_VALUE_UNDEFINED, controller->as.transform_controller.perform_rejected);
     mal_gc_unroot(&root);
     return result;
 }
@@ -317,11 +316,8 @@ static MalValue ts_perform_transform(MalVm *vm, MalReadableStreamObject *control
 static MalValue ts_sink_write_after_backpressure(MalVm *vm, MalValue self, const MalValue *args, i32 argc,
     MalValue nt, MalValue callee) {
     (void) self; (void) args; (void) argc; (void) nt;
-    MalValue pair = ts_slot(callee, 0);
-    MalValue stream_value = mal_value_new_undefined(), chunk = mal_value_new_undefined();
-    mal_array_object_dense_get(mal_value_to_array_object(pair), 0, &stream_value);
-    mal_array_object_dense_get(mal_value_to_array_object(pair), 1, &chunk);
-    MalReadableStreamObject *stream = mal_value_to_readable_stream_object(stream_value);
+    MalReadableStreamObject *stream = mal_value_to_readable_stream_object(ts_slot(callee, 0));
+    MalValue chunk = ts_slot(callee, 1);
     MalReadableStreamObject *writable = mal_value_to_readable_stream_object(stream->as.transform.writable);
     if (writable->as.writable_stream.state != MAL_READABLE_STREAM_READABLE) {
         vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_THROW, .value = writable->as.writable_stream.stored_error};
@@ -347,25 +343,9 @@ static MalValue ts_sink_write(MalVm *vm, MalValue self, const MalValue *args, i3
     if (!stream->as.transform.backpressure) {
         return ts_perform_transform(vm, mal_value_to_readable_stream_object(stream->as.transform.controller), chunk);
     }
-    MalValue roots[3] = {stream_value, chunk, mal_value_from_array_object(mal_intrinsic_new_dense_array(vm, 0))};
-    MalRootSpan root;
-    mal_gc_root(&root, roots, 3);
-    MalArrayObject *pair = mal_value_to_array_object(roots[2]);
-    mal_array_object_store(pair, mal_key_index(0), roots[0]);
-    mal_array_object_store(pair, mal_key_index(1), roots[1]);
-    MalValue handler = ts_function(vm, "", 0, ts_sink_write_after_backpressure, &roots[2], 1);
-    MalValue then;
-    MalValue result = mal_value_new_undefined();
-    MalValue handlers[2] = {handler, MAL_VALUE_UNDEFINED};
-    MalRootSpan handler_root;
-    mal_gc_root(&handler_root, handlers, 2);
-    if (mal_vm_get_property(vm, stream->as.transform.backpressure_promise, ts_key(vm, "then"), &then)) {
-        MalCompletion chained = mal_vm_call_value(vm, then, stream->as.transform.backpressure_promise, handlers, 2);
-        if (chained.kind != MAL_COMPLETION_THROW) result = chained.value;
-    }
-    mal_gc_unroot(&handler_root);
-    mal_gc_unroot(&root);
-    return result;
+    MalValue slots[2] = {stream_value, chunk};
+    MalValue handler = ts_function(vm, "", 0, ts_sink_write_after_backpressure, slots, 2);
+    return ts_react(vm, stream->as.transform.backpressure_promise, handler, MAL_VALUE_UNDEFINED);
 }
 
 // Shared reaction for flush/cancel completions. Slots: controller, mode (0 close, 1 abort, 2 cancel), reason.
@@ -449,10 +429,7 @@ static MalValue ts_finish(MalVm *vm, MalReadableStreamObject *controller, i32 mo
     handlers[1] = mal_value_new_undefined();
     mal_gc_root(&handler_root, handlers, 2);
     handlers[1] = ts_function(vm, "", 1, ts_finish_rejected, slots, 3);
-    MalValue then;
-    if (mal_vm_get_property(vm, roots[2], ts_key(vm, "then"), &then)) {
-        mal_vm_call_value(vm, then, roots[2], handlers, 2);
-    }
+    mal_promise_perform_then(vm, roots[2], handlers[0], handlers[1], MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED);
     mal_gc_unroot(&handler_root);
     MalValue finish = controller->as.transform_controller.finish_promise;
     mal_gc_unroot(&root);
