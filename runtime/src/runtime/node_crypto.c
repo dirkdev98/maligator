@@ -1927,6 +1927,8 @@ typedef enum : u8 {
     CRYPTO_JOB_RANDOM,
     // checkPrime tests `input` and settles a boolean; generatePrime searches for `prime`.
     CRYPTO_JOB_PRIME,
+    // ECDH and X25519 deriveBits and deriveKey.
+    CRYPTO_JOB_AGREE,
 } CryptoJobKind;
 
 // The settle tag: what the job's first value is.
@@ -1955,6 +1957,8 @@ static void crypto_prime_request_free(CryptoPrimeRequest *request) {
 static i32 crypto_prime_generate(const CryptoPrimeRequest *request, byte **out, usize *length);
 static void crypto_prime_throw_status(MalVm *vm, i32 status);
 static MalValue crypto_prime_value(MalVm *vm, byte *bytes, usize length, bool bigint);
+static MalValue crypto_web_secret_key(MalVm *vm, u8 tag, MalNodeCryptoStateKind hash, const byte *material,
+    usize length, bool extractable, MalValue usages);
 
 typedef struct {
     CryptoJobKind kind;
@@ -1973,8 +1977,10 @@ typedef struct {
     usize split;
     usize tag_length;
     byte *cipher_storage;
-    // Asymmetric work: the key handle, which the job owns, and its MAL_PKEY_* parameters.
+    // Asymmetric work: the key handles, which the job owns, and their MAL_PKEY_* parameters. `peer` is
+    // an agreement's public key.
     MalPkey *pkey;
+    MalPkey *peer;
     u32 pkey_hash;
     u32 padding;
     i32 salt;
@@ -1985,6 +1991,13 @@ typedef struct {
     i32 status;
     u32 key_kind;
     CryptoPrimeRequest prime;
+    // An agreement's requested length, which truncates the secret to whole bits, and deriveKey's
+    // secret-key tag, with `hash` as its hash.
+    bool has_bits;
+    u32 bits;
+    bool derive_key;
+    bool extractable;
+    u8 derived;
     // Where randomFill writes the output in its target.
     usize offset;
     // Owned copies, scrubbed when freed. `iv` is the IV, the AES-CTR counter or the OAEP label.
@@ -2011,6 +2024,9 @@ typedef struct {
  * a few microseconds, and the cost grows with the cube of the width. */
 #define CRYPTO_JOB_PRIME_INLINE_BYTES ((usize) 8)
 
+// The widest agreement secret: a P-521 x-coordinate.
+#define CRYPTO_JOB_AGREE_SECRET ((usize) 66)
+
 static void crypto_job_bytes_dispose(CryptoJobBytes *bytes) {
     if (bytes->data != nullptr) crypto_scrub_free(bytes->data, bytes->length);
     *bytes = (CryptoJobBytes) {0};
@@ -2035,6 +2051,7 @@ static void crypto_job_free(void *data) {
     if (job->cipher_storage != nullptr) crypto_scrub_free(job->cipher_storage, mal_cipher_state_size());
     if (job->output != nullptr) crypto_scrub_free(job->output, job->output_capacity);
     mal_pkey_free(job->pkey);
+    mal_pkey_free(job->peer);
     crypto_prime_request_free(&job->prime);
     free(job);
 }
@@ -2160,7 +2177,8 @@ static void crypto_job_run(void *data) {
         }
         case CRYPTO_JOB_AES_KW: {
             i32 status = job->encrypt
-                ? mal_aes_key_wrap((const u8 *) job->key.data, job->key.length, input, job->input.length, (u8 *) job->output)
+                ? mal_aes_key_wrap((const u8 *) job->key.data, job->key.length, input, job->input.length,
+                    (u8 *) job->output)
                 : mal_aes_key_unwrap((const u8 *) job->key.data, job->key.length, input, job->input.length,
                     (u8 *) job->output);
             if (status != MAL_CIPHER_OK) {
@@ -2193,6 +2211,17 @@ static void crypto_job_run(void *data) {
             job->output_capacity = job->output_length;
             if (job->status != MAL_DH_OK) crypto_job_fail(job, "Prime generation failed", "OperationError");
             break;
+        case CRYPTO_JOB_AGREE:
+            if (mal_pkey_derive(job->pkey, job->peer, (u8 *) job->output, job->output_capacity, &job->output_length)
+                != MAL_PKEY_OK) {
+                crypto_job_fail(job, "The operation failed for an operation-specific reason", "OperationError");
+            } else if (job->has_bits && job->bits > job->output_length * 8) {
+                crypto_job_fail(job, "derived bit length is too small", "OperationError");
+            } else if (job->has_bits) {
+                job->output_length = (job->bits + 7) / 8;
+                if (job->bits % 8 != 0) job->output[job->output_length - 1] &= (byte) (0xff << (8 - job->bits % 8));
+            }
+            break;
     }
     // Scrub the input copy, and the partial output of a failed job, here rather than on the
     // event loop, where the payload is freed.
@@ -2221,8 +2250,8 @@ static byte *crypto_job_take_output(MalVm *vm, CryptoJob *job) {
     return output;
 }
 
-/* `job` is null when the job was cancelled. */
-static void crypto_job_settle_promise(MalVm *vm, CryptoJob *job, MalValue promise) {
+/* `job` is null when the job was cancelled. `usages` is deriveKey's usage list. */
+static void crypto_job_settle_promise(MalVm *vm, CryptoJob *job, MalValue promise, MalValue usages) {
     if (job == nullptr) {
         crypto_throw(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Crypto operation cancelled");
         crypto_settle_with_completion(vm, promise);
@@ -2237,14 +2266,24 @@ static void crypto_job_settle_promise(MalVm *vm, CryptoJob *job, MalValue promis
         mal_promise_fulfill(vm, mal_value_to_promise_object(promise), mal_value_new_boolean(job->verified));
         return;
     }
-    byte *output = crypto_job_take_output(vm, job);
-    if (output == nullptr) {
-        crypto_settle_with_completion(vm, promise);
-        return;
+    MalValue result;
+    if (job->derive_key) {
+        result = crypto_web_secret_key(vm, job->derived, job->hash, job->output, job->output_length, job->extractable,
+            usages);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) {
+            crypto_settle_with_completion(vm, promise);
+            return;
+        }
+    } else {
+        byte *output = crypto_job_take_output(vm, job);
+        if (output == nullptr) {
+            crypto_settle_with_completion(vm, promise);
+            return;
+        }
+        result = mal_value_from_array_buffer_object(mal_array_buffer_object_adopt(&vm->heap,
+            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_BUFFER_PROTOTYPE]), output,
+            (u32) job->output_length, job->sensitive));
     }
-    MalValue result = mal_value_from_array_buffer_object(mal_array_buffer_object_adopt(&vm->heap,
-        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_BUFFER_PROTOTYPE]), output, (u32) job->output_length,
-        job->sensitive));
     MalRootSpan root;
     mal_gc_root(&root, &result, 1);
     mal_promise_fulfill(vm, mal_value_to_promise_object(promise), result);
@@ -2298,12 +2337,12 @@ static void crypto_job_settle_callback(MalVm *vm, CryptoJob *job, MalValue callb
 static void crypto_job_settle(MalVm *vm, void *data, bool cancelled, u32 tag, MalValue values[]) {
     CryptoJob *job = cancelled ? nullptr : data;
     if (tag == CRYPTO_JOB_CALLBACK) crypto_job_settle_callback(vm, job, values[0], values[1]);
-    else crypto_job_settle_promise(vm, job, values[0]);
+    else crypto_job_settle_promise(vm, job, values[0], values[1]);
 }
 
 /* Runs `job` and settles `completion`, a promise or a callback, with its result. `target` is
- * randomFill's buffer, else undefined. The job is consumed either way. A callback form that could
- * not start throws instead of calling back. */
+ * randomFill's buffer or deriveKey's usage list, else undefined. The job is consumed either way.
+ * A callback form that could not start throws instead of calling back. */
 static void crypto_job_dispatch(MalVm *vm, MalValue completion, MalValue target, CryptoJob *job) {
     MalValue values[MAL_BLOCKING_JOB_VALUES] = {completion, target, mal_value_new_undefined()};
     MalRootSpan root;
@@ -4611,17 +4650,17 @@ static bool crypto_web_kind_matches(u32 kind, CryptoWebAsym algorithm);
 
 /* ECDH or X25519 deriveBits/deriveKey. `bits` is the requested length; without one deriveBits
  * returns the whole secret. A length beyond the secret is an OperationError and other lengths
- * truncate to whole bits. Agreement is fast, so the promise settles synchronously. */
+ * truncate to whole bits. Like Node, the key checks reject at once and the agreement, with its
+ * length check, runs as a job. */
 static void crypto_web_agree(MalVm *vm, MalValue promise, CryptoWebAsym algorithm, MalValue base, MalValue peer,
     bool derive_key, bool has_bits, u32 bits, u8 derived, MalNodeCryptoStateKind derived_hash, bool extractable,
     MalValue usages) {
-    MalValue roots[] = {promise, base, peer, usages, mal_value_new_undefined()};
+    MalValue roots[] = {promise, base, peer, usages};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     MalPkey *private_key = crypto_web_pkey(roots[1]);
     MalPkey *public_key = crypto_web_pkey(roots[2]);
-    u8 secret[66];
-    usize length = 0;
+    CryptoJob *job;
     if (private_key == nullptr || !crypto_web_kind_matches(mal_pkey_kind(private_key), algorithm)
         || !crypto_web_is_agreement_key(roots[1])) {
         crypto_web_reject_dom(vm, promise, "Key algorithm mismatch", "InvalidAccessError");
@@ -4636,33 +4675,21 @@ static void crypto_web_agree(MalVm *vm, MalValue promise, CryptoWebAsym algorith
             : "baseKey does not have deriveBits usage", "InvalidAccessError");
     } else if (mal_pkey_kind(private_key) != mal_pkey_kind(public_key)) {
         crypto_web_reject_dom(vm, promise, "Named curve mismatch", "InvalidAccessError");
-    } else if (mal_pkey_derive(private_key, public_key, secret, sizeof(secret), &length) != MAL_PKEY_OK) {
-        crypto_web_reject_dom(vm, promise, "The operation failed for an operation-specific reason", "OperationError");
-    } else if (has_bits && bits > length * 8) {
-        crypto_web_reject_dom(vm, promise, "derived bit length is too small", "OperationError");
+    } else if ((job = crypto_job_new(vm, CRYPTO_JOB_AGREE, nullptr, CRYPTO_JOB_AGREE_SECRET)) == nullptr) {
+        crypto_settle_with_completion(vm, promise);
     } else {
-        if (has_bits) {
-            length = (bits + 7) / 8;
-            if (bits % 8 != 0) secret[length - 1] &= (u8) (0xff << (8 - bits % 8));
-        }
-        if (derive_key) {
-            roots[4] = crypto_web_secret_key(vm, derived, derived_hash, (const byte *) secret, length, extractable,
-                roots[3]);
-        } else {
-            byte *copy = malloc(length == 0 ? 1 : length);
-            if (copy == nullptr) {
-                mal_vm_throw_allocation_error(vm);
-            } else {
-                memcpy(copy, secret, length);
-                roots[4] = mal_value_from_array_buffer_object(mal_array_buffer_object_adopt(&vm->heap,
-                    mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_BUFFER_PROTOTYPE]), copy, (u32) length,
-                    true));
-            }
-        }
-        if (vm->completion.kind == MAL_COMPLETION_THROW) crypto_settle_with_completion(vm, promise);
-        else mal_promise_fulfill(vm, mal_value_to_promise_object(promise), roots[4]);
+        job->pkey = private_key;
+        job->peer = public_key;
+        private_key = public_key = nullptr;
+        job->sensitive = true;
+        job->has_bits = has_bits;
+        job->bits = bits;
+        job->derive_key = derive_key;
+        job->derived = derived;
+        job->hash = derived_hash;
+        job->extractable = extractable;
+        crypto_job_dispatch(vm, promise, derive_key ? roots[3] : mal_value_new_undefined(), job);
     }
-    mal_secure_scrub((byte *) secret, sizeof(secret));
     mal_pkey_free(private_key);
     mal_pkey_free(public_key);
     mal_gc_unroot(&root);
@@ -7705,7 +7732,8 @@ static void crypto_web_sign_asym(MalVm *vm, MalValue promise, CryptoWebAsym algo
     }
     bool verify = !mal_value_is_undefined(signature);
     MalBufferSourceSpan sig = {0};
-    if (verify && (!crypto_is_byte_source(signature) || mal_buffer_source_span(signature, &sig) != MAL_BUFFER_SOURCE_SPAN_OK)) {
+    if (verify
+        && (!crypto_is_byte_source(signature) || mal_buffer_source_span(signature, &sig) != MAL_BUFFER_SOURCE_SPAN_OK)) {
         mal_pkey_free(key);
         mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
             "The \"signature\" argument must be an instance of ArrayBuffer, Buffer, TypedArray, or DataView.",

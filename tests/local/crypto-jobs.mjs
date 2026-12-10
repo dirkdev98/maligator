@@ -50,6 +50,11 @@ const rsa = await subtle.generateKey(
 	false,
 	["sign", "verify"],
 );
+const ecdh = await subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, false, [
+	"deriveBits",
+	"deriveKey",
+]);
+const agreement = { name: "ECDH", public: ecdh.publicKey };
 
 /* Starts `operation` on `data`, overwrites `data` before awaiting, and returns the result. */
 async function afterOverwrite(data, operation) {
@@ -123,6 +128,19 @@ async function settleOrder() {
 		track("ed25519 sign small", subtle.sign("Ed25519", ed25519.privateKey, small)),
 		track("verify missing signature", subtle.verify("HMAC", hmacKey, undefined, small)),
 		track("digest large", subtle.digest("SHA-256", large)),
+		track("ecdh bits", subtle.deriveBits(agreement, ecdh.privateKey, 256)),
+		track("ecdh bits too long", subtle.deriveBits(agreement, ecdh.privateKey, 512)),
+		track("ecdh public as base", subtle.deriveBits(agreement, ecdh.publicKey, 256)),
+		track(
+			"ecdh key",
+			subtle.deriveKey(
+				agreement,
+				ecdh.privateKey,
+				{ name: "AES-GCM", length: 256 },
+				false,
+				["encrypt"],
+			),
+		),
 	];
 	for (let turn = 0; turn < 50; turn++) await null;
 	const checked = events.length;
