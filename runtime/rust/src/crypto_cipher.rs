@@ -1142,7 +1142,6 @@ impl MalCipher {
         Ok(input.len())
     }
 
-    /// Writes at most `input.len() + 16` bytes.
     /// `update` over `data` in place, for the counter modes (CTR and GCM), whose output is as
     /// long as their input.
     fn update_in_place(&mut self, data: &mut [u8]) -> Result<usize, i32> {
@@ -1165,6 +1164,7 @@ impl MalCipher {
         Ok(data.len())
     }
 
+    /// Writes at most `input.len() + 16` bytes.
     fn update(&mut self, input: &[u8], out: &mut [u8]) -> Result<usize, i32> {
         if self.finished {
             return Err(MAL_CIPHER_INVALID_STATE);
