@@ -1072,3 +1072,11 @@ void mal_writable_stream_install(MalVm *vm, MalObject *global_this) {
     mal_intrinsic_define_method_n(vm, writer_proto,
         (const byte *) "write", 1, ws_writer_write);
 }
+
+/* WritableStreamDefaultControllerErrorIfNeeded, for transferred streams. */
+void mal_writable_stream_default_controller_error_if_needed(MalVm *vm, MalValue controller, MalValue error) {
+    ws_error_stream(vm,
+        mal_value_to_readable_stream_object(
+            mal_value_to_readable_stream_object(controller)->as.writable_controller.stream),
+        error);
+}

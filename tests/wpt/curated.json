@@ -1021,6 +1021,14 @@
 			]
 		},
 		{
+			"path": "streams/transferable/transform-stream-members.any.js",
+			"sha256": "149feb8415e067a3619e9aa4ff51c052cd015b4f31d6714072c13d6f78e61ba7",
+			"target": "server-main",
+			"modes": ["normal", "gc-stress"],
+			"metadata": [{ "name": "global", "value": "window,dedicatedworker" }],
+			"includes": []
+		},
+		{
 			"path": "streams/writable-streams/bad-underlying-sinks.any.js",
 			"sha256": "1d644df1e1cdda4422512702f8680c83dfcf42f9d43a716468e209342b3ef8a4",
 			"target": "server-main",

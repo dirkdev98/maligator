@@ -565,8 +565,8 @@ const workerTypes: ReadonlyArray<PlatformTypeDefinition> = [
 	),
 	workerType(
 		"Transferable",
-		"ArrayBuffer | MessagePort",
-		"ArrayBuffer stores move at admission. MessagePort endpoints transfer ownership. SharedArrayBuffer is cloned by sharing its backing and cannot be transferred.",
+		"ArrayBuffer | MessagePort | ReadableStream | WritableStream | TransformStream",
+		"ArrayBuffer stores move at admission. MessagePort endpoints transfer ownership. A transferred stream stays locked in the sender and is read or written in the receiver, with chunks cloned as messages. SharedArrayBuffer is cloned by sharing its backing and cannot be transferred.",
 	),
 	workerType(
 		"TaskContext",

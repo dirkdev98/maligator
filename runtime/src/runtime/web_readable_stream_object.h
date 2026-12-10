@@ -225,3 +225,12 @@ MalValue mal_readable_stream_create_proxy(MalVm *vm, MalValue value);
 /** A callable clone algorithm copies default-stream chunks for the second branch. */
 bool mal_readable_stream_tee(
     MalVm *vm, MalValue value, MalValue clone_algorithm, MalValue *branch1_out, MalValue *branch2_out);
+
+/** Cross-realm transform entries for transferred streams (web_stream_transfer.c).
+ * Pipes with no options and marks the returned promise handled. */
+MalValue mal_readable_stream_pipe_to(MalVm *vm, MalValue source, MalValue destination);
+/** Abstract-operation semantics: a stream that cannot take the call is left as is. */
+void mal_readable_stream_default_controller_enqueue(MalVm *vm, MalValue controller, MalValue chunk);
+void mal_readable_stream_default_controller_close(MalVm *vm, MalValue controller);
+void mal_readable_stream_default_controller_error(MalVm *vm, MalValue controller, MalValue error);
+void mal_writable_stream_default_controller_error_if_needed(MalVm *vm, MalValue controller, MalValue error);

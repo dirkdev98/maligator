@@ -29,6 +29,7 @@
 #include "shared_memory.h"
 #include "typed_array_object.h"
 #include "value_ops.h"
+#include "runtime/web_surface.h"
 #include "vm.h"
 #include "vm_ops.h"
 
@@ -54,6 +55,7 @@ typedef enum {
     SER_REGEXP,
     SER_ERROR,
     SER_BOXED,
+    SER_DOM_EXCEPTION,
 } SerTag;
 
 // Error prototypes a clone may name; anything else deserializes as Error.
@@ -533,6 +535,31 @@ static bool enc_own_data(SerEncoder *enc, MalValue object, const char *name, boo
     return true;
 }
 
+// A DOMException keeps its [[name]] and [[message]] slots under private keys, so
+// it serializes as itself (HTML) rather than as an Error without a message.
+static bool ser_dom_exception_slots(MalVm *vm, MalValue value, MalValue *name, MalValue *message) {
+    MalValue name_key = vm->intrinsics[MAL_INTRINSIC_DOM_EXCEPTION_NAME_KEY];
+    if (!mal_value_is_symbol(name_key)) {
+        return false;
+    }
+    MalObject *object = mal_value_to_object(value);
+    MalPropertyLookup name_slot = mal_object_get_own(object, (MalKey) {.kind = MAL_KEY_SYMBOL, .value = name_key});
+    MalPropertyLookup message_slot = mal_object_get_own(object,
+        (MalKey) {.kind = MAL_KEY_SYMBOL, .value = vm->intrinsics[MAL_INTRINSIC_DOM_EXCEPTION_MESSAGE_KEY]});
+    if (!name_slot.present || !message_slot.present || !mal_value_is_string(name_slot.desc.value) ||
+        !mal_value_is_string(message_slot.desc.value)) {
+        return false;
+    }
+    *name = name_slot.desc.value;
+    *message = message_slot.desc.value;
+    return true;
+}
+
+static bool enc_dom_exception(SerEncoder *enc, MalValue value, MalValue name, MalValue message) {
+    return enc_memoize(enc, value) && enc_u8(enc, SER_DOM_EXCEPTION) &&
+        enc_string(enc, mal_value_to_string(name)) && enc_string(enc, mal_value_to_string(message));
+}
+
 // HTML StructuredSerialize for Error: Get(name) mapped to a standard name (else
 // "Error"; no ToString), the own data "message" ToString'd. As accompanying
 // data (HTML allows it; V8 does the same) a string Get(stack) and an own data
@@ -666,6 +693,10 @@ static bool enc_value(SerEncoder *enc, MalValue value) {
             enc_value(enc, wrapper->primitive_data);
     }
     if (mal_value_heap_type(value) == MAL_HEAP_OBJECT && mal_value_to_object(value)->has_error_data) {
+        MalValue name, message;
+        if (ser_dom_exception_slots(vm, value, &name, &message)) {
+            return enc_dom_exception(enc, value, name, message);
+        }
         return enc_error(enc, value);
     }
     if (enc->hooks != nullptr && enc->hooks->encode != nullptr) {
@@ -1360,6 +1391,32 @@ static bool dec_value(SerDecoder *dec, MalValue *out) {
                 mal_intrinsic_define_data(vm, error, fields[i], field,
                     MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
             }
+        }
+        mal_gc_unroot(&span);
+        return ok;
+    }
+    case SER_DOM_EXCEPTION: {
+        // The receiver may not have named DOMException; its slots are the intrinsic keys.
+        if (mal_web_events_ensure(vm) == nullptr) {
+            return false;
+        }
+        MalObject *exception = mal_object_new(
+            &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_DOM_EXCEPTION_PROTOTYPE]));
+        exception->has_error_data = true;
+        *out = mal_value_from_object(exception);
+        dec_record(dec, *out);
+        MalValue fields[2] = {mal_value_new_undefined(), mal_value_new_undefined()};
+        MalRootSpan span;
+        mal_gc_root(&span, fields, 2);
+        bool ok = dec_value(dec, &fields[0]) && mal_value_is_string(fields[0]) &&
+            dec_value(dec, &fields[1]) && mal_value_is_string(fields[1]);
+        if (ok) {
+            MalPropertyDesc desc = mal_intrinsic_data_desc(fields[0], MAL_PROPERTY_NONE);
+            mal_object_define_own(exception, (MalKey) {.kind = MAL_KEY_SYMBOL,
+                .value = vm->intrinsics[MAL_INTRINSIC_DOM_EXCEPTION_NAME_KEY]}, &desc);
+            desc.value = fields[1];
+            mal_object_define_own(exception, (MalKey) {.kind = MAL_KEY_SYMBOL,
+                .value = vm->intrinsics[MAL_INTRINSIC_DOM_EXCEPTION_MESSAGE_KEY]}, &desc);
         }
         mal_gc_unroot(&span);
         return ok;

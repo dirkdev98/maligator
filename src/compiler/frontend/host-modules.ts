@@ -141,6 +141,41 @@ export const WEB_FETCH_STREAMS_INSTALLER = "mal_host_install_web_fetch_streams";
 export const NODE_FETCH_BODY_BUFFER_INSTALLER = "mal_host_install_node_fetch_body_buffer";
 export const NODE_FETCH_BODY_BYTES_INSTALLER = "mal_host_install_node_fetch_body_bytes";
 
+/** Installers through which an image can hold a web stream. */
+export const WEB_STREAM_PROVIDERS: ReadonlySet<string> = new Set([
+	WEB_FETCH_STREAMS_INSTALLER,
+	"mal_host_install_web_streams",
+	"mal_host_install_web_compression",
+	"mal_host_install_maligator_internal_fs_stream",
+]);
+
+/** Installers whose messages cross into another image's realm. */
+export const WORKER_MESSAGING_INSTALLERS: ReadonlyArray<string> = [
+	WORKER_THREADS_INSTALLER_SYMBOL,
+	hostInstallerSymbol("node:cluster"),
+	hostInstallerSymbol("maligator:internal/workers"),
+];
+
+/**
+ * Links the cross-realm stream algorithms into the serializer. An image selects it
+ * when it can both hold a stream and serialize one.
+ */
+export const WEB_STREAM_TRANSFER_INSTALLER = "mal_host_install_web_stream_transfer";
+
+/**
+ * Whether a stream can arrive in another image of this link. Receiving images then
+ * need the stream members even when their own source never names a stream.
+ */
+export function linkTransfersStreams(
+	images: ReadonlyArray<ReadonlyArray<{ readonly installer: string }>>,
+): boolean {
+	return images.some(
+		(installs) =>
+			installs.some(({ installer }) => installer === WEB_STREAM_TRANSFER_INSTALLER) &&
+			installs.some(({ installer }) => WORKER_MESSAGING_INSTALLERS.includes(installer)),
+	);
+}
+
 /**
  * Installers that define free globals, retained at startup when a program names one
  * of them.

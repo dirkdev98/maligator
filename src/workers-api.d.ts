@@ -19,12 +19,19 @@ declare module "maligator:workers" {
 	};
 
 	/**
-	 * ArrayBuffer stores move at admission. MessagePort endpoints transfer ownership.
-	 * SharedArrayBuffer is cloned by sharing its backing and cannot be transferred.
+	 * ArrayBuffer stores move at admission. MessagePort endpoints transfer ownership. A
+	 * transferred stream stays locked in the sender and is read or written in the
+	 * receiver, with chunks cloned as messages. SharedArrayBuffer is cloned by sharing
+	 * its backing and cannot be transferred.
 	 *
 	 * @see https://maligator.ddv.tools/api/workers#Transferable
 	 */
-	export type Transferable = ArrayBuffer | MessagePort;
+	export type Transferable =
+		| ArrayBuffer
+		| MessagePort
+		| ReadableStream
+		| WritableStream
+		| TransformStream;
 
 	/**
 	 * Cancellation is cooperative while a pool task runs. The worker remains occupied

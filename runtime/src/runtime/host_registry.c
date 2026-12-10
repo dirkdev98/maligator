@@ -57,6 +57,7 @@
 #include "node_worker_threads.h"
 #include "node_zlib.h"
 #include "web_events_message.h"
+#include "web_stream_transfer.h"
 #include "personality.h"
 #include "web_transform_stream.h"
 
@@ -89,6 +90,7 @@ MalHostInstaller mal_host_resolve_installer(const char *name, usize length) {
     MATCH_INSTALLER(mal_host_install_web_streams);
     MATCH_INSTALLER(mal_host_install_web_fetch);
     MATCH_INSTALLER(mal_host_install_web_fetch_streams);
+    MATCH_INSTALLER(mal_host_install_web_stream_transfer);
     MATCH_INSTALLER(mal_host_install_web_basics);
     MATCH_INSTALLER(mal_host_install_web_fetch_client);
     MATCH_INSTALLER(mal_host_install_maligator_internal_fetch);

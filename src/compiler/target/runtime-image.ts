@@ -35,7 +35,9 @@ import {
 	UNICODE_NORMALIZATION_INSTALLER,
 	WEB_FETCH_INSTALLER,
 	WEB_FETCH_STREAMS_INSTALLER,
-	WORKER_THREADS_INSTALLER_SYMBOL,
+	WEB_STREAM_PROVIDERS,
+	WEB_STREAM_TRANSFER_INSTALLER,
+	WORKER_MESSAGING_INSTALLERS,
 } from "../frontend/host-modules.ts";
 import { directBuiltinOperationIds } from "../shared/builtin-registry.ts";
 import type { DirectBuiltinOperationId } from "../shared/builtin-registry.ts";
@@ -4129,11 +4131,14 @@ function buildHostInstalls(
 	const selected = new Set(manifest.map(({ installer }) => installer));
 	if ([...selected].some((installer) => FETCH_MEMBER_PROVIDERS.has(installer)))
 		installFor(WEB_FETCH_STREAMS_INSTALLER);
-	const usesWorkerImages = [
-		WORKER_THREADS_INSTALLER_SYMBOL,
-		hostInstallerSymbol("node:cluster"),
-		hostInstallerSymbol("maligator:internal/workers"),
-	].some((installer) => selected.has(installer));
+	const usesWorkerImages = WORKER_MESSAGING_INSTALLERS.some((installer) =>
+		selected.has(installer),
+	);
+	if (
+		(usesWorkerImages || selected.has("mal_host_install_web_basics")) &&
+		manifest.some(({ installer }) => WEB_STREAM_PROVIDERS.has(installer))
+	)
+		installFor(WEB_STREAM_TRANSFER_INSTALLER);
 	if (
 		world.ecmaFeatures.regexp &&
 		world.eval !== "runtime" &&

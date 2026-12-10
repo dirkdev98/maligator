@@ -81,7 +81,10 @@ import {
 	stripCompactTypes,
 } from "./compiler/frontend/compact-type-strip.ts";
 import type { EmbedDeclaration } from "./compiler/frontend/embed-declarations.ts";
-import { imageNeedsHostEventLoop } from "./compiler/frontend/host-modules.ts";
+import {
+	imageNeedsHostEventLoop,
+	linkTransfersStreams,
+} from "./compiler/frontend/host-modules.ts";
 import {
 	formatSyntaxDiagnostic,
 	SyntaxDiagnostic,
@@ -1276,6 +1279,8 @@ function prepareCommandState(
 						selectedFfiExports,
 					);
 		const warn = (warning: string) => reporter.warning(warning);
+		// Wire drivers link every stream component, so their worker images can take any.
+		const receivesStreams = resolvesInstallers || linkTransfersStreams(hostInstalls);
 		function* generatedUnits(onWarning = warn) {
 			if (developmentFragments) {
 				yield* developmentFragmentUnits(
@@ -1291,6 +1296,7 @@ function prepareCommandState(
 					partitionRoot: process.cwd(),
 					compiled: compiledNativeOutput,
 					assets,
+					receivesStreams,
 					onRendererBailout: ({ file, name }) =>
 						onWarning(
 							`${file}: ${name || "<anonymous>"} runs in the bytecode interpreter because native code generation declined it`,
@@ -1302,6 +1308,7 @@ function prepareCommandState(
 				partitionRoot: process.cwd(),
 				compiled: compiledNativeOutput,
 				assets,
+				receivesStreams,
 			});
 		}
 		if (command.kind === "build" && command.internal.emitC) {
@@ -2627,6 +2634,7 @@ async function executeProfiledTests(
 	const emitOptions = {
 		sourcePath: nativeSourcePath,
 		compiled: true,
+		receivesStreams: linkTransfersStreams(hostInstalls),
 	};
 	const source = reporter.phase("Generate native code", () => [
 		...emitProgramTranslationUnits(compiled.programImage, emitOptions),

@@ -5084,3 +5084,36 @@ void mal_readable_stream_install(MalVm *vm, MalObject *global_this) {
     mal_gc_register_tracer(MAL_HEAP_READABLE_STREAM_OBJECT, rs_trace);
     mal_gc_register_finalizer(MAL_HEAP_READABLE_STREAM_OBJECT, rs_finalize);
 }
+
+/* Cross-realm transform entries for transferred streams. The controller entries are
+ * the spec's abstract operations: unlike the controller methods, they skip a stream
+ * that can no longer close or enqueue instead of throwing. */
+MalValue mal_readable_stream_pipe_to(MalVm *vm, MalValue source, MalValue destination) {
+    MalValue promise = rs_pipe_start(vm, source, destination, 0, mal_value_new_undefined());
+    mal_promise_mark_handled(vm, mal_value_to_promise_object(promise));
+    return promise;
+}
+
+static bool rs_controller_can_close_or_enqueue(MalValue controller) {
+    MalReadableStreamObject *cell = mal_value_to_readable_stream_object(controller);
+    return !cell->as.controller.close_requested &&
+        mal_value_to_readable_stream_object(cell->as.controller.stream)->as.stream.state ==
+            MAL_READABLE_STREAM_READABLE;
+}
+
+void mal_readable_stream_default_controller_enqueue(MalVm *vm, MalValue controller, MalValue chunk) {
+    if (!rs_controller_can_close_or_enqueue(controller)) return;
+    rs_controller_enqueue_kind(vm, controller, &chunk, 1, MAL_READABLE_STREAM_DEFAULT_CONTROLLER,
+        (const byte *) "ReadableStreamDefaultController expected", false);
+}
+
+void mal_readable_stream_default_controller_close(MalVm *vm, MalValue controller) {
+    if (!rs_controller_can_close_or_enqueue(controller)) return;
+    rs_controller_close_kind(vm, controller, MAL_READABLE_STREAM_DEFAULT_CONTROLLER,
+        (const byte *) "ReadableStreamDefaultController expected");
+}
+
+void mal_readable_stream_default_controller_error(MalVm *vm, MalValue controller, MalValue error) {
+    rs_error_stream(vm, mal_value_to_readable_stream_object(
+        mal_value_to_readable_stream_object(controller)->as.controller.stream), error);
+}

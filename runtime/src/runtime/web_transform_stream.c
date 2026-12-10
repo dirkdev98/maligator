@@ -1208,3 +1208,21 @@ void mal_host_install_web_compression(MalVm *vm, const MalHostInstallSlot *slots
     }
     mal_gc_unroot(&root);
 }
+
+/* A deserialized TransformStream: the transferred ends, with no controller. */
+MalValue mal_transform_stream_from_transferred(MalVm *vm, MalValue readable, MalValue writable) {
+    MalValue roots[3] = {readable, writable, mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    MalObject *streams = mal_web_streams_ensure(vm);
+    MalValue result = mal_value_new_undefined();
+    if (streams != nullptr) {
+        roots[2] = mal_vm_function_prototype(vm, mal_web_group_export(vm, streams, "TransformStream"));
+        MalReadableStreamObject *stream = ts_new_cell(vm, MAL_TRANSFORM_STREAM, mal_value_to_object(roots[2]));
+        stream->as.transform.readable = roots[0];
+        stream->as.transform.writable = roots[1];
+        result = mal_value_from_readable_stream_object(stream);
+    }
+    mal_gc_unroot(&root);
+    return result;
+}

@@ -20,6 +20,7 @@ import {
 import {
 	imageNeedsHostEventLoop,
 	imageUsesHost,
+	linkTransfersStreams,
 } from "./compiler/frontend/host-modules.ts";
 import { buildModuleGraph } from "./compiler/frontend/module-graph.ts";
 import type { ModuleGoal } from "./compiler/frontend/module-graph.ts";
@@ -400,6 +401,9 @@ function linkProgramImage(
 	const customDriver =
 		options.mainFile !== undefined &&
 		path.resolve(options.mainFile) !== path.resolve(HOST_MAIN);
+	const hostInstalls = [image, ...workerImages.map((worker) => worker.image)].map(
+		({ runtime }) => runtime.hostInstalls,
+	);
 	const emitOptions = {
 		// Fixtures usually live in fresh temporary directories; naming files from there
 		// keeps the source-file table, and so its object, identical between runs.
@@ -408,6 +412,7 @@ function linkProgramImage(
 		partitionRoot: fixtureDirectory,
 		compiled,
 		fullBuiltinMembers: customDriver,
+		receivesStreams: linkTransfersStreams(hostInstalls),
 		// Internal fixtures exercise the production asset path, compressed copies included.
 		assets: collectEmbeddedAssets(
 			embedDeclarationsOf([
@@ -440,9 +445,6 @@ function linkProgramImage(
 		...(typeof mainSource === "string" ? [mainSource] : mainSource),
 		...workerUnits,
 	];
-	const hostInstalls = [image, ...workerImages.map((worker) => worker.image)].map(
-		({ runtime }) => runtime.hostInstalls,
-	);
 	const usesHost = hostInstalls.some(imageUsesHost);
 	let mainFile = options.mainFile;
 	if (

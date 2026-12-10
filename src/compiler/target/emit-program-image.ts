@@ -31,6 +31,9 @@ import {
 	UNICODE_NORMALIZATION_INSTALLER,
 	WEB_FETCH_INSTALLER,
 	WEB_FETCH_STREAMS_INSTALLER,
+	WEB_STREAM_PROVIDERS,
+	WEB_STREAM_TRANSFER_INSTALLER,
+	WORKER_MESSAGING_INSTALLERS,
 } from "../frontend/host-modules.ts";
 import { bigintLimbs } from "../shared/bigint-digits.ts";
 import { exactBuiltinCallDescriptor } from "../shared/builtin-registry.ts";
@@ -154,6 +157,12 @@ export interface EmitOptions {
 
 	/** A native driver can initialize builtins beyond the JavaScript image's manifest. */
 	fullBuiltinMembers?: boolean;
+
+	/**
+	 * Another image of this link can post a stream, so images that receive messages
+	 * define the stream members; `linkTransfersStreams` computes it.
+	 */
+	receivesStreams?: boolean;
 
 	/** Install the internal `mal` global that toolchain programs reach their host through. */
 	toolchainBridge?: boolean;
@@ -3342,7 +3351,7 @@ function malRuntimeImageStruct(
 	sharedLiteralTemplates?: string,
 	options: Pick<
 		EmitOptions,
-		"assets" | "fullBuiltinMembers" | "toolchainBridge" | "sourcePath"
+		"assets" | "fullBuiltinMembers" | "receivesStreams" | "toolchainBridge" | "sourcePath"
 	> = {},
 	profileSiteCount?: number,
 	classLayouts: ReadonlyArray<CoreTargetClassLayout> = [],
@@ -3495,6 +3504,17 @@ function malRuntimeImageStruct(
 		}
 		if (install.installer === WEB_FETCH_STREAMS_INSTALLER && fetchStreams === "none")
 			return [];
+		// The fetch streams were this image's only way to hold a stream.
+		if (
+			install.installer === WEB_STREAM_TRANSFER_INSTALLER &&
+			fetchStreams === "none" &&
+			!runtime.hostInstalls.some(
+				({ installer }) =>
+					installer !== WEB_FETCH_STREAMS_INSTALLER &&
+					WEB_STREAM_PROVIDERS.has(installer),
+			)
+		)
+			return [];
 		return [install];
 	});
 	if (
@@ -3510,6 +3530,7 @@ function malRuntimeImageStruct(
 		builtinMemberNames,
 		suffix,
 		options.fullBuiltinMembers === true,
+		options.receivesStreams === true,
 	);
 	lines.push(...members);
 	if (hasHostInstalls) {
@@ -3654,6 +3675,7 @@ const MEMBER_SELECTION_HOSTS = new Set([
 	"mal_host_install_web_streams",
 	"mal_host_install_web_url",
 	"mal_host_install_web_url_pattern",
+	WEB_STREAM_TRANSFER_INSTALLER,
 	"mal_host_install_maligator_assets",
 	"mal_host_install_maligator_internal_fetch",
 	"mal_host_install_maligator_internal_http",
@@ -3818,6 +3840,7 @@ function builtinMemberLists(
 	names: ReadonlyArray<string> | undefined,
 	suffix: string,
 	fullBuiltinMembers: boolean,
+	receivesStreams: boolean,
 ): Array<string> {
 	const kept =
 		fullBuiltinMembers ||
@@ -3887,10 +3910,9 @@ function builtinMemberLists(
 			families.add("fetch_request");
 	}
 	if (
-		installers.has(WEB_FETCH_STREAMS_INSTALLER) ||
-		installers.has("mal_host_install_web_streams") ||
-		installers.has("mal_host_install_web_compression") ||
-		installers.has("mal_host_install_maligator_internal_fs_stream")
+		[...installers].some((installer) => WEB_STREAM_PROVIDERS.has(installer)) ||
+		(receivesStreams &&
+			WORKER_MESSAGING_INSTALLERS.some((installer) => installers.has(installer)))
 	)
 		families.add("streams");
 	if (

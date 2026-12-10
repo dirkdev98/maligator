@@ -46,6 +46,7 @@
 #include "web_surface.h"
 #include "web_globals.h"
 #include "web_host_timer.h"
+#include "web_stream_transfer.h"
 #include "web_url_object.h"
 
 #define WORKERS_DEFAULT_MAX_MESSAGES 4096u
@@ -60,6 +61,8 @@ enum {
     DESCRIPTOR_PORT = 0x504f5254u,
     DESCRIPTOR_PORT_STALE = 0x5053544cu,
     DESCRIPTOR_URL = 0x55524c44u,
+    DESCRIPTOR_STREAM_PENDING = 0x53545250u,
+    DESCRIPTOR_STREAM = 0x5354524du,
 };
 
 typedef enum WorkerReason { REASON_COMPLETED, REASON_TERMINATED, REASON_ERROR } WorkerReason;
@@ -83,6 +86,8 @@ typedef struct Message {
     // Process-unique; only `sender` may discard the message while it is queued.
     u64 ticket;
     const struct Endpoint *sender;
+    // A transferred stream's protocol message, or 0 for a user message.
+    u8 stream_kind;
 } Message;
 
 typedef struct Endpoint {
@@ -922,6 +927,13 @@ typedef struct PortRecord {
     bool closed_emitted;
     // A BroadcastChannel receiver: never transferable and never dispatches 'close'.
     bool broadcast;
+    // Internal port of a transferred stream: messages go to the stream transfer ops,
+    // never to JS, and the wrapper is never exposed.
+    bool stream;
+    // The piping side stays a GC root while entangled: only the peer isolate still
+    // reaches the pipe, and collecting it would stall the peer's stream.
+    bool stream_pipe;
+    MalValue stream_slots[MAL_STREAM_PORT_SLOT_COUNT];
 } PortRecord;
 
 typedef struct WorkerRecord WorkerRecord;
@@ -964,6 +976,8 @@ typedef struct ApplicationHandle {
     ApplicationImage *image;
 } ApplicationHandle;
 
+typedef struct StreamTransfer StreamTransfer;
+
 typedef struct Isolate {
     MalVm *vm;
     Owner *owner;
@@ -998,6 +1012,8 @@ typedef struct Isolate {
     // Set on a worker isolate.
     WorkerThread *self;
     Endpoint *sending; // endpoint whose postMessage is serializing
+    // Streams encoded for transfer by a serialization that has not committed yet.
+    StreamTransfer *stream_pending;
 } Isolate;
 
 static MAL_ISOLATE_LOCAL Isolate *g_isolate;
@@ -1014,13 +1030,15 @@ static void listeners_mark(const Listeners *listeners) {
 // while JS reaches it; collecting it closes the channel.
 static bool port_pinned(const PortRecord *port) {
     if (port->endpoint == nullptr || !port->started) return false;
-    if (port->referenced || port->closing) return true;
+    if (port->referenced || port->closing || port->stream_pipe) return true;
     Channel *channel = port->endpoint->channel;
     pthread_mutex_lock(&channel->mutex);
     bool pending = port->endpoint->count > 0 || port->endpoint->close_pending;
     pthread_mutex_unlock(&channel->mutex);
     return pending;
 }
+
+static void workers_mark_stream_pending(const Isolate *iso);
 
 static void workers_scan_roots(MalVm *vm, void *data) {
     (void) vm;
@@ -1039,6 +1057,7 @@ static void workers_scan_roots(MalVm *vm, void *data) {
     for (PortRecord *port = iso->ports; port != nullptr; port = port->next) {
         if (port_pinned(port)) mal_gc_mark_value(port->wrapper);
     }
+    workers_mark_stream_pending(iso);
     for (WorkerRecord *worker = iso->workers; worker != nullptr; worker = worker->next) {
         mal_gc_mark_value(worker->wrapper);
         mal_gc_mark_value(worker->port);
@@ -1097,6 +1116,7 @@ static void port_trace(void *native) {
     mal_gc_mark_value(port->onmessageerror);
     mal_gc_mark_value(port->forward);
     mal_gc_mark_value(port->name);
+    for (u32 i = 0; i < MAL_STREAM_PORT_SLOT_COUNT; i++) mal_gc_mark_value(port->stream_slots[i]);
     listeners_mark(&port->listeners);
 }
 
@@ -1267,6 +1287,169 @@ typedef struct PortTransfer {
 static MalValue url_descriptor_for(MalVm *vm, MalWorkerDomain *domain, const MalWorkerEntry *entry);
 static MalValue port_wrapper_new(MalVm *vm, Endpoint *endpoint);
 static void port_record_release(PortRecord *port);
+static MalValue stream_port_new(MalVm *vm, Endpoint *endpoint, bool pipe);
+
+static const MalStreamTransferOps *_Atomic g_stream_transfer;
+
+void mal_workers_register_stream_transfer(const MalStreamTransferOps *ops) {
+    atomic_store_explicit(&g_stream_transfer, ops, memory_order_release);
+}
+
+static const MalStreamTransferOps *stream_transfer_ops(void) {
+    return atomic_load_explicit(&g_stream_transfer, memory_order_acquire);
+}
+
+// A transferred ReadableStream, WritableStream or TransformStream: one fresh channel
+// per side. While PENDING the sender stream sits in the isolate's pending list and
+// the descriptor owns both endpoints of every channel. Commit hands side[0] to the
+// sender's piping port; STREAM then owns side[1] until the receiver adopts it.
+struct StreamTransfer {
+    StreamTransfer *next;
+    MalValue stream;
+    MalStreamTransferKind kind;
+    Channel *channels[2];
+};
+
+static u32 stream_transfer_sides(const StreamTransfer *moving) {
+    return moving->kind == MAL_STREAM_TRANSFER_TRANSFORM ? 2 : 1;
+}
+
+static void workers_mark_stream_pending(const Isolate *iso) {
+    for (const StreamTransfer *moving = iso->stream_pending; moving != nullptr; moving = moving->next) {
+        mal_gc_mark_value(moving->stream);
+    }
+}
+
+static void stream_pending_unlink(StreamTransfer *moving) {
+    for (StreamTransfer **link = &g_isolate->stream_pending; *link != nullptr; link = &(*link)->next) {
+        if (*link == moving) {
+            *link = moving->next;
+            break;
+        }
+    }
+    moving->next = nullptr;
+    moving->stream = mal_value_new_undefined();
+}
+
+static void throw_data_clone_error(MalVm *vm, const char *message) {
+    mal_dom_exception_throw(vm, (const byte *) message, (const byte *) "DataCloneError");
+}
+
+// Streams move only by transfer; the transfer steps refuse a locked stream.
+static bool stream_encode(MalVm *vm, const MalStreamTransferOps *streams, MalStreamTransferKind kind,
+    MalValue value, bool transfer, MalSerializeHostDescriptor *out) {
+    if (!transfer) {
+        throw_data_clone_error(vm, "Object that needs transfer was found in message but not listed in transferList");
+        return false;
+    }
+    const char *refusal = streams->refusal(value);
+    if (refusal != nullptr) {
+        throw_data_clone_error(vm, refusal);
+        return false;
+    }
+    // structuredClone may transfer a stream before anything installed workers.
+    if (g_isolate == nullptr && !mal_workers_install(vm)) return false;
+    // The transfer steps of a TransformStream lock its own readable and writable, so
+    // the later of the two fails as Node's transfer list check does, before anything
+    // commits. The scan also sees an enclosing serialization that a getter
+    // interrupted; the spec would fail that outer one instead.
+    for (const StreamTransfer *other = g_isolate->stream_pending; other != nullptr; other = other->next) {
+        if (streams->shares(other->stream, value)) {
+            throw_data_clone_error(vm, "Cannot transfer a TransformStream together with its readable or writable");
+            return false;
+        }
+    }
+    StreamTransfer *moving = calloc(1, sizeof(StreamTransfer));
+    if (moving == nullptr) return false;
+    moving->kind = kind;
+    for (u32 i = 0; i < stream_transfer_sides(moving); i++) {
+        moving->channels[i] = channel_new(WORKERS_DEFAULT_MAX_MESSAGES, WORKERS_PROCESS_MAX_BYTES,
+            WORKERS_PROCESS_MAX_BYTES, POST_NODE);
+        if (moving->channels[i] == nullptr) {
+            for (u32 j = 0; j < i; j++) {
+                channel_release(moving->channels[j]);
+                channel_release(moving->channels[j]);
+            }
+            free(moving);
+            return false;
+        }
+    }
+    moving->stream = value;
+    moving->next = g_isolate->stream_pending;
+    g_isolate->stream_pending = moving;
+    out->kind = DESCRIPTOR_STREAM_PENDING;
+    out->resource = moving;
+    return true;
+}
+
+// Sender mutator, inside mal_serialize_commit. The ports and pipe are built from
+// native and stream-internal algorithms only, so no user code runs between
+// validation and the end of the commit.
+static void stream_commit(MalVm *vm, MalSerializeHostDescriptor *descriptor) {
+    StreamTransfer *moving = descriptor->resource;
+    MalValue roots[3] = {moving->stream, mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    stream_pending_unlink(moving);
+    descriptor->kind = DESCRIPTOR_STREAM;
+    bool ok = true;
+    for (u32 i = 0; i < stream_transfer_sides(moving); i++) {
+        roots[1 + i] = stream_port_new(vm, &moving->channels[i]->side[0], true);
+        ok = ok && !thrown(vm);
+    }
+    if (ok) stream_transfer_ops()->commit(vm, moving->kind, roots[0], &roots[1]);
+    if (thrown(vm)) {
+        // Allocation failure: commit cannot fail, so the receiver gets a stream whose
+        // peer is gone.
+        vm->completion.kind = MAL_COMPLETION_NORMAL;
+        for (u32 i = 0; i < stream_transfer_sides(moving); i++) channel_close(moving->channels[i]);
+    }
+    mal_gc_unroot(&root);
+}
+
+static bool stream_decode(MalVm *vm, MalSerializeHostDescriptor *descriptor, MalValue *out) {
+    StreamTransfer *moving = descriptor->resource;
+    if (moving->channels[0] == nullptr) {
+        throw_type(vm, "transferred stream was already received");
+        return false;
+    }
+    if (g_isolate == nullptr && !mal_workers_install(vm)) {
+        throw_type(vm, "transferred stream requires a host");
+        return false;
+    }
+    MalValue ports[2] = {mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, ports, countof(ports));
+    bool ok = true;
+    for (u32 i = 0; ok && i < stream_transfer_sides(moving); i++) {
+        ports[i] = stream_port_new(vm, &moving->channels[i]->side[1], false);
+        ok = !thrown(vm);
+        // The port wrapper adopted the descriptor's channel reference.
+        if (ok) moving->channels[i] = nullptr;
+    }
+    ok = ok && stream_transfer_ops()->receive(vm, moving->kind, ports, out);
+    mal_gc_unroot(&root);
+    return ok;
+}
+
+// PENDING runs on the sender mutator and frees channels nobody else saw; STREAM may
+// run on any thread and closes the receiver ends it still owns.
+static void stream_release(MalSerializeHostDescriptor *descriptor) {
+    StreamTransfer *moving = descriptor->resource;
+    bool pending = descriptor->kind == DESCRIPTOR_STREAM_PENDING;
+    if (pending) stream_pending_unlink(moving);
+    for (u32 i = 0; i < stream_transfer_sides(moving); i++) {
+        Channel *channel = moving->channels[i];
+        if (channel == nullptr) continue;
+        if (pending) {
+            channel_release(channel);
+        } else {
+            channel_close(channel);
+        }
+        channel_release(channel);
+    }
+    free(moving);
+}
 
 // close() and a committed transfer both end a port's transferability.
 static bool port_transferable(const PortRecord *port) {
@@ -1276,7 +1459,9 @@ static bool port_transferable(const PortRecord *port) {
 static bool hooks_encode(void *data, MalVm *vm, MalValue value, bool transfer,
     MalSerializeHostDescriptor *out) {
     (void) data;
-    (void) vm;
+    const MalStreamTransferOps *streams = stream_transfer_ops();
+    MalStreamTransferKind kind = streams != nullptr ? streams->kind(value) : MAL_STREAM_TRANSFER_NONE;
+    if (kind != MAL_STREAM_TRANSFER_NONE) return stream_encode(vm, streams, kind, value, transfer, out);
     PortRecord *port = port_record(value);
     if (port != nullptr) {
         // Ports clone only by transfer, and never into their own channel.
@@ -1312,6 +1497,10 @@ static bool hooks_encode(void *data, MalVm *vm, MalValue value, bool transfer,
 static bool hooks_validate(void *data, MalVm *vm, const MalSerializeHostDescriptor *descriptor) {
     (void) data;
     (void) vm;
+    if (descriptor->kind == DESCRIPTOR_STREAM_PENDING) {
+        const StreamTransfer *moving = descriptor->resource;
+        return stream_transfer_ops()->refusal(moving->stream) == nullptr;
+    }
     if (descriptor->kind != DESCRIPTOR_PORT_PENDING) return true;
     const PortTransfer *moving = descriptor->resource;
     return moving->record->endpoint == moving->endpoint && port_transferable(moving->record);
@@ -1368,6 +1557,10 @@ bool mal_workers_prepare_commit(MalVm *vm, MalSerializedValue *snapshot, const c
 static void hooks_commit(void *data, MalVm *vm, MalValue value, MalSerializeHostDescriptor *descriptor) {
     (void) data;
     (void) value;
+    if (descriptor->kind == DESCRIPTOR_STREAM_PENDING) {
+        stream_commit(vm, descriptor);
+        return;
+    }
     if (descriptor->kind != DESCRIPTOR_PORT_PENDING) return;
     PortTransfer *moving = descriptor->resource;
     PortRecord *port = moving->record;
@@ -1406,6 +1599,7 @@ static bool hooks_decode(void *data, MalVm *vm, MalSerializeHostDescriptor *desc
         *out = url_descriptor_for(vm, url->domain, url->entry);
         return !thrown(vm);
     }
+    if (descriptor->kind == DESCRIPTOR_STREAM) return stream_decode(vm, descriptor, out);
     throw_type(vm, "MessagePort in message is no longer transferable");
     return false;
 }
@@ -1414,7 +1608,9 @@ static bool hooks_decode(void *data, MalVm *vm, MalSerializeHostDescriptor *desc
 // mutator releases, so their record release stays mutator-local.
 static void hooks_release(MalSerializeHostDescriptor *descriptor) {
     if (descriptor->resource == nullptr) return;
-    if (descriptor->kind == DESCRIPTOR_URL) {
+    if (descriptor->kind == DESCRIPTOR_STREAM_PENDING || descriptor->kind == DESCRIPTOR_STREAM) {
+        stream_release(descriptor);
+    } else if (descriptor->kind == DESCRIPTOR_URL) {
         UrlDescriptor *url = descriptor->resource;
         mal_worker_domain_release(url->domain);
         free(url);
@@ -1443,8 +1639,10 @@ static const MalSerializeHooks g_hooks = {
     .untransferable = hooks_untransferable,
 };
 
+// Without an installed isolate no port or worker URL exists yet, but a transferable
+// stream may, and encoding one installs the isolate.
 const MalSerializeHooks *mal_workers_get_serialize_hooks(MalVm *vm) {
-    return g_isolate != nullptr && g_isolate->vm == vm ? &g_hooks : nullptr;
+    return g_isolate == nullptr || g_isolate->vm == vm ? &g_hooks : nullptr;
 }
 
 // event.ports: every transferred port in transfer-list order, right after
@@ -1762,6 +1960,7 @@ static MalValue port_wrapper_new(MalVm *vm, Endpoint *endpoint) {
     port->onmessageerror = mal_value_new_null();
     port->forward = mal_value_new_undefined();
     port->name = mal_value_new_undefined();
+    for (u32 i = 0; i < MAL_STREAM_PORT_SLOT_COUNT; i++) port->stream_slots[i] = mal_value_new_undefined();
     port->endpoint = endpoint;
     // The wrapper retains its policy after close or transfer removes the endpoint.
     port->posting_policy = endpoint->posting_policy;
@@ -1803,6 +2002,99 @@ static void throw_admission_error(MalVm *vm, AdmitResult admit) {
         : admit == ADMIT_PROCESS_FULL ? "process-wide queued message limit reached"
         : admit == ADMIT_PROCESS_BYTES ? "process-wide queued message byte limit reached"
         : "postMessage: out of memory");
+}
+
+// Bound and started at once; the wrapper owns `endpoint`'s channel handle.
+static MalValue stream_port_new(MalVm *vm, Endpoint *endpoint, bool pipe) {
+    MalValue wrapper = port_wrapper_new(vm, endpoint);
+    if (thrown(vm)) return mal_value_new_undefined();
+    PortRecord *port = port_record(wrapper);
+    port->stream = true;
+    port->stream_pipe = pipe;
+    port->referenced = false;
+    port_start(vm, port);
+    return wrapper;
+}
+
+static PortRecord *stream_port(MalValue wrapper) {
+    PortRecord *port = port_record(wrapper);
+    if (port == nullptr || !port->stream) abort();
+    return port;
+}
+
+bool mal_workers_stream_port_post(MalVm *vm, MalValue wrapper, MalStreamMessage kind, MalValue value) {
+    MalSerializedValue *snapshot = nullptr;
+    u64 bytes = 0;
+    if (kind == MAL_STREAM_MESSAGE_CHUNK || kind == MAL_STREAM_MESSAGE_ERROR) {
+        MalRootSpan root;
+        mal_gc_root(&root, &wrapper, 1);
+        const char *error = nullptr;
+        snapshot = mal_serialize(vm, value, mal_value_new_undefined(), nullptr, &g_hooks, &error);
+        mal_gc_unroot(&root);
+        if (snapshot == nullptr) {
+            if (!thrown(vm)) throw_clone_error(vm, error, "could not clone message");
+            return false;
+        }
+        bytes = mal_serialized_value_size(snapshot);
+    }
+    // A getter may have disentangled the port; the clone still ran, as when posting
+    // to a port without a peer.
+    PortRecord *port = stream_port(wrapper);
+    Endpoint *receiver = port->endpoint != nullptr && !port->closing ? endpoint_peer(port->endpoint) : nullptr;
+    AdmitResult admit = receiver != nullptr ? endpoint_reserve(receiver) : ADMIT_CLOSED;
+    if (admit == ADMIT_OK) admit = endpoint_admit_bytes(receiver, bytes);
+    Message *message = admit == ADMIT_OK ? malloc(sizeof(Message)) : nullptr;
+    if (message == nullptr) {
+        if (admit == ADMIT_OK) endpoint_cancel_admitted(receiver, bytes);
+        mal_serialized_value_release(snapshot);
+        if (admit == ADMIT_CLOSED) return true;
+        throw_admission_error(vm, admit);
+        return false;
+    }
+    *message = (Message) {
+        .value = snapshot, .bytes = bytes, .sender = port->endpoint, .stream_kind = kind,
+    };
+    endpoint_publish(receiver, message);
+    return true;
+}
+
+void mal_workers_stream_port_disentangle(MalVm *vm, MalValue wrapper) {
+    PortRecord *port = stream_port(wrapper);
+    port->referenced = false;
+    port_update_work(vm, port);
+    port_close_record(vm, port);
+}
+
+void mal_workers_stream_port_wait(MalVm *vm, MalValue wrapper, bool waiting) {
+    PortRecord *port = stream_port(wrapper);
+    if (port->stream_pipe || port->closing) return;
+    port->referenced = waiting;
+    port_update_work(vm, port);
+}
+
+MalValue mal_workers_stream_port_slot(MalValue wrapper, u32 slot) {
+    return stream_port(wrapper)->stream_slots[slot];
+}
+
+void mal_workers_stream_port_set_slot(MalValue wrapper, u32 slot, MalValue value) {
+    PortRecord *port = stream_port(wrapper);
+    port_edge_store(port, &port->stream_slots[slot], value);
+}
+
+// After disentangling, the protocol ignores what the peer had already sent.
+static void stream_port_deliver(MalVm *vm, PortRecord *port, Message *message) {
+    if (port->closing) return;
+    MalValue roots[] = {port->wrapper, mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    const MalStreamTransferOps *streams = stream_transfer_ops();
+    if (message->value == nullptr || mal_deserialize_take(vm, message->value, &g_hooks, &roots[1])) {
+        streams->message(vm, roots[0], message->stream_kind, roots[1]);
+    } else {
+        vm->completion.kind = MAL_COMPLETION_NORMAL;
+        streams->message_error(vm, roots[0]);
+    }
+    mal_gc_unroot(&root);
 }
 
 static void commit_dropped_snapshot(MalVm *vm, MalSerializedValue *snapshot) {
@@ -1899,6 +2191,7 @@ static u64 endpoint_post(MalVm *vm, PortRecord *from, MalValue value, MalValue t
             message->bytes = bytes;
             message->ticket = atomic_fetch_add_explicit(&g_next_ticket, 1, memory_order_relaxed);
             message->sender = sender;
+            message->stream_kind = 0;
             ticket = message->ticket;
             endpoint_publish(receiver, message);
         }
@@ -3153,6 +3446,12 @@ static bool workers_drain(MalVm *vm) {
         channel_release(channel);
         return true;
     }
+    if (message != nullptr && port->stream) {
+        stream_port_deliver(vm, port, message);
+        message_free(message);
+        channel_release(channel);
+        return true;
+    }
     if (message != nullptr) {
         MalValue values[] = {mal_value_new_undefined(), mal_value_new_undefined()};
         MalRootSpan root;
@@ -3188,7 +3487,7 @@ static bool workers_drain(MalVm *vm) {
         // The record stays linked and branded like a transferred-away port, so later
         // close/ref/start/listener calls are no-ops rather than brand failures;
         // port_finalize frees it with the wrapper.
-        if (!port->broadcast) {
+        if (!port->broadcast && !port->stream) {
             port_dispatch(vm, port, "close", mal_value_new_undefined(), mal_value_new_undefined());
         }
         mal_gc_unroot(&root);
