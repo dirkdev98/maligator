@@ -409,7 +409,10 @@ static bool client_idle_take(MalHttpClient *client) {
 static MalHttpClientIdle *client_detach_transport(MalHttpClient *client) {
     if (!client->keep_alive || !client->response_reusable || client->fd < 0
         || client->read_length != 0 || client->read_ended || client->read_failed
-        || (client->write_head != nullptr && client->write_head->raw_operation == 0) || !client_transport_clean(client)) return nullptr;
+        || (client->write_head != nullptr && client->write_head->raw_operation == 0)) return nullptr;
+    // Plain Fetch connections are checked before reuse. An Agent watches its idle socket
+    // immediately, and TLS must also check for buffered records before it is detached.
+    if ((client->agent_managed || client->tls != nullptr) && !client_transport_clean(client)) return nullptr;
     MalHttpClientIdle *idle = calloc(1, sizeof(*idle));
     if (idle == nullptr) return nullptr;
     idle->transport.host = client->host;
