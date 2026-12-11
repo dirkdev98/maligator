@@ -16,6 +16,11 @@
 #include "reactor.h"
 
 #define MAL_TCP_IO_TURN (64 * 1024)
+/* Rustls bounds the plaintext it accepts by its 64 KiB send buffer, then adds each record's header,
+ * tag and padding, so a full batch of ciphertext is a little over MAL_TCP_IO_TURN. A buffer of exactly
+ * that size split every full batch into one send and a tail of a few bytes, which waited for a write
+ * readiness turn and pushed the next socket write onto the queued, copying path. */
+#define MAL_TCP_TLS_CIPHERTEXT_BATCH (MAL_TCP_IO_TURN + 1024)
 #define MAL_TCP_WRITE_MAX (256 * 1024)
 
 typedef struct MalTcpWrite {
@@ -449,14 +454,14 @@ static bool tcp_tls_fill_ciphertext(MalTcpConnection *connection) {
         || mal_tls_client_wants_write(connection->tls) <= 0) {
         return true;
     }
-    byte *bytes = malloc(MAL_TCP_IO_TURN);
+    byte *bytes = malloc(MAL_TCP_TLS_CIPHERTEXT_BATCH);
     if (bytes == nullptr) {
         errno = ENOMEM;
         return false;
     }
     usize produced = 0;
     if (mal_tls_client_write_ciphertext(
-            connection->tls, bytes, MAL_TCP_IO_TURN, &produced)
+            connection->tls, bytes, MAL_TCP_TLS_CIPHERTEXT_BATCH, &produced)
         != MAL_TLS_STATUS_OK) {
         free(bytes);
         errno = EPROTO;
@@ -477,10 +482,9 @@ static bool tcp_flush_tls(MalTcpConnection *connection) {
     while (turn < MAL_TCP_IO_TURN) {
         if (!tcp_tls_fill_ciphertext(connection)) return false;
         if (connection->tls_ciphertext != nullptr) {
+            // A started batch goes out whole, so the turn bound never strands its tail.
             usize available = connection->tls_ciphertext_length
                 - connection->tls_ciphertext_offset;
-            usize allowed = MAL_TCP_IO_TURN - turn;
-            if (available > allowed) available = allowed;
             ssize_t count = mal_net_write(connection->fd,
                 connection->tls_ciphertext + connection->tls_ciphertext_offset,
                 available);
