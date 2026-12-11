@@ -3334,8 +3334,7 @@ bool mal_vm_builtin_chain_missing(const MalVm *vm, MalValue receiver, MalValue k
         row->watched_epoch == vm->semantic_epochs.watched_objects;
 }
 
-/** Record that a load of `key` from the receiver found nothing on its builtin chain. */
-static void mal_vm_builtin_chain_note_missing(MalVm *vm, MalValue receiver, MalValue key) {
+void mal_vm_builtin_chain_note_missing(MalVm *vm, MalValue receiver, MalValue key) {
     if (!mal_vm_epoch_row_fillable(vm->semantic_epochs.watched_objects) ||
         !mal_ic_key_is_stable_string(key)) {
         return;
@@ -9401,32 +9400,6 @@ static MalTable *mal_vm_dictionary_receiver_table(MalValue object_value, MalValu
         ? mal_object_overflow(object) : nullptr;
 }
 
-/*
- * The complete lookup behind a dynamic load. Native loads by name, such as a thenable
- * check on a Buffer, meet absent keys on builtin chains that no site row holds, so
- * the chain's missing rows remember them as compiled constant loads do.
- */
-static __attribute__((noinline)) MalValue mal_vm_op_load_property_ic_lookup(
-    MalVm *vm, MalValue object_value, MalValue key_value, MalInlineCache *ic
-    MAL_PROFILE_PROPERTY_LOAD_SITE
-) {
-    bool stable = mal_ic_key_is_stable_string(key_value);
-    if (stable && mal_vm_builtin_chain_missing(vm, object_value, key_value)) {
-        MAL_PERF_COUNT(ic_load_builtin_missing_hits);
-        return MAL_VALUE_UNDEFINED;
-    }
-    MalValue roots[] = {object_value, key_value};
-    MalRootSpan span;
-    mal_gc_root(&span, roots, countof(roots));
-    MalValue result = mal_vm_op_load_property_ic_impl(
-        vm, roots[0], roots[1], ic, false MAL_PROFILE_PROPERTY_LOAD_ARG(profile_site_id));
-    if (stable && mal_value_is_undefined(result) && vm->completion.kind != MAL_COMPLETION_THROW) {
-        mal_vm_builtin_chain_note_missing(vm, roots[0], roots[1]);
-    }
-    mal_gc_unroot(&span);
-    return result;
-}
-
 // Out of line with the rooted slow path, which would otherwise give the stub hits a frame.
 static __attribute__((noinline)) MalValue mal_vm_op_load_property_ic_uncached(
     MalVm *vm, MalValue object_value, MalValue key_value, MalInlineCache *ic
@@ -9471,8 +9444,8 @@ static __attribute__((noinline)) MalValue mal_vm_op_load_property_ic_uncached(
             return value;
         }
     }
-    return mal_vm_op_load_property_ic_lookup(
-        vm, object_value, key_value, ic MAL_PROFILE_PROPERTY_LOAD_ARG(profile_site_id));
+    return mal_vm_op_load_property_ic_impl(
+        vm, object_value, key_value, ic, false MAL_PROFILE_PROPERTY_LOAD_ARG(profile_site_id));
 }
 
 /**

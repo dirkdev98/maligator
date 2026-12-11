@@ -550,6 +550,13 @@ bool mal_vm_string_is_canonical_numeric_index(MalVm *vm, MalString *string);
 bool mal_vm_builtin_chain_missing(const MalVm *vm, MalValue receiver, MalValue key);
 
 /**
+ * Record, after a load of `key` from the receiver found undefined, whether the name is
+ * absent from its builtin chain, so `mal_vm_builtin_chain_missing` can answer later
+ * loads until a prototype on that chain changes.
+ */
+void mal_vm_builtin_chain_note_missing(MalVm *vm, MalValue receiver, MalValue key);
+
+/**
  * mal_vm_get_property with an explicit receiver passed to accessor getters,
  * implementing the spec [[Get]](P, Receiver). Used by Reflect.get.
  */

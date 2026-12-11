@@ -5740,12 +5740,13 @@ static bool stream_iter_read(MalVm *vm, MalValue stream, MalValue *chunk) {
 static bool stream_iter_then(MalVm *vm, MalValue chunk, MalValue *then) {
     *then = mal_value_new_undefined();
     if (mal_value_is_nil(chunk) || (!mal_value_is_object(chunk) && mal_vm_watched_objects_intact(vm))) return true;
-    // A Buffer chunk's chain lacks `then` once a load found so, which the property
-    // cache would answer only after probing every row it keeps for the name.
-    if (mal_vm_builtin_chain_missing(vm, chunk, stream_static_key(vm, stream_load_names[STREAM_LOAD_THEN]).value)) {
-        return true;
-    }
-    return stream_load(vm, chunk, STREAM_LOAD_THEN, then);
+    // A Buffer chunk's builtin chain lacks `then`, which the property cache answers
+    // only after probing every row it keeps for the name.
+    MalValue key = stream_static_key(vm, stream_load_names[STREAM_LOAD_THEN]).value;
+    if (mal_vm_builtin_chain_missing(vm, chunk, key)) return true;
+    if (!stream_load(vm, chunk, STREAM_LOAD_THEN, then)) return false;
+    if (mal_value_is_undefined(*then)) mal_vm_builtin_chain_note_missing(vm, chunk, key);
+    return true;
 }
 
 static MalValue stream_iter_chunk_settled(MalVm *vm, MalValue self, const MalValue *args, i32 argc,
