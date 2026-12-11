@@ -7,6 +7,7 @@
 
 #include "array_buffer_object.h"
 #include "ascii.h"
+#include "builtin_async_generator.h"
 #include "builtin_async_iterator.h"
 #include "builtin_data_view.h"
 #include "builtin_promise.h"
@@ -5027,14 +5028,15 @@ static MalValue rs_iterator_next(MalVm *vm, MalValue self,
  * promise outright, so only the ongoing promise could still observe it, and
  * rs_iterator_ongoing makes it if a later next() or return() needs it.
  */
-static MalValue rs_iterator_next_awaited(MalVm *vm, MalValue next_method,
+static MalAwaitedNext rs_iterator_next_awaited(MalVm *vm, MalValue next_method,
     MalValue iterator_value, MalHeapHeader *awaiter) {
+    MalAwaitedNext declined = {.kind = MAL_AWAITED_NEXT_DECLINED};
     if (!rs_is_kind(iterator_value, MAL_READABLE_STREAM_ASYNC_ITERATOR) ||
         vm->async_hook_flags != 0 || vm->async_context != nullptr) {
-        return mal_value_new_undefined();
+        return declined;
     }
 #if MAL_REALMS
-    if (mal_vm_callee_realm(vm, next_method) != vm->current_realm) return mal_value_new_undefined();
+    if (mal_vm_callee_realm(vm, next_method) != vm->current_realm) return declined;
 #else
     (void) next_method;
 #endif
@@ -5043,12 +5045,13 @@ static MalValue rs_iterator_next_awaited(MalVm *vm, MalValue next_method,
     if (!mal_value_is_undefined(iterator->as.iterator.ongoing_promise) ||
         !mal_value_is_undefined(iterator->as.iterator.bound) ||
         iterator->as.iterator.finished) {
-        return mal_value_new_undefined();
+        return declined;
     }
 
     MalValue roots[2] = {iterator_value, mal_value_from_heap(awaiter)};
     MalRootSpan span;
     mal_gc_root(&span, roots, 2);
+    MalValue awaitable;
     if (mal_value_is_undefined(iterator->as.iterator.bound_read_steps)) {
         MalValue steps = mal_readable_stream_read_steps_new(vm, iterator_value,
             rs_iterator_bound_chunk, rs_iterator_bound_closed, rs_iterator_bound_rejected);
@@ -5062,7 +5065,6 @@ static MalValue rs_iterator_next_awaited(MalVm *vm, MalValue next_method,
     (void) rs_reader_read_request(vm, iterator->as.iterator.reader,
         nullptr, 0, iterator->as.iterator.bound_read_steps, mal_value_new_undefined());
 
-    MalValue awaitable;
     if (vm->completion.kind == MAL_COMPLETION_THROW) {
         // Only a termination throws here; the abandoned read settles nothing.
         MalValue error = vm->completion.value;
@@ -5085,7 +5087,7 @@ static MalValue rs_iterator_next_awaited(MalVm *vm, MalValue next_method,
         awaitable = MAL_VALUE_EMPTY;
     }
     mal_gc_unroot(&span);
-    return awaitable;
+    return (MalAwaitedNext) {.kind = MAL_AWAITED_NEXT_PERFORMED, .awaitable = awaitable};
 }
 
 static MalValue rs_iterator_return(MalVm *vm, MalValue self,

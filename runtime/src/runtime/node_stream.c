@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "array_object.h"
+#include "builtin_async_generator.h"
 #include "builtin_iterator.h"
 #include "builtin_promise.h"
 #include "function_object.h"
@@ -6203,6 +6204,45 @@ static MalValue stream_iter_next(MalVm *vm, MalValue self, const MalValue *args,
     return result;
 }
 
+/*
+ * next() for a for-await that awaits its result at once (see
+ * mal_async_iterator_next_awaited). A buffered chunk settles the loop directly,
+ * without the promise next() would make only for the loop to await it; the loop
+ * awaits whatever any other request returns, as it would next()'s. Nothing else
+ * can see that promise: requests made while it is in flight queue with promises of
+ * their own.
+ */
+static MalAwaitedNext stream_iter_next_awaited(MalVm *vm, MalValue next_method, MalValue iterator,
+    MalHeapHeader *awaiter) {
+    (void) iterator;
+    if (vm->async_hook_flags != 0 || vm->async_context != nullptr) return (MalAwaitedNext) {.kind = MAL_AWAITED_NEXT_DECLINED};
+#if MAL_REALMS
+    if (mal_vm_callee_realm(vm, next_method) != vm->current_realm) return (MalAwaitedNext) {.kind = MAL_AWAITED_NEXT_DECLINED};
+#endif
+    MalValue roots[] = {mal_value_from_heap(awaiter), mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    bool taken = stream_iter_request(vm, stream_iter_of(next_method), true, &roots[1]);
+    MalAwaitedNext next = {.kind = MAL_AWAITED_NEXT_PERFORMED};
+    if (taken) {
+        roots[2] = stream_iter_result(vm, false, roots[1]);
+        // The read may have run code that makes Await's PromiseResolve observable.
+        if (mal_vm_watched_methods_intact(vm) && vm->async_hook_flags == 0 && vm->async_context == nullptr) {
+            mal_promise_settle_awaiter(vm, awaiter, vm->intrinsics[MAL_INTRINSIC_PROMISE_CONSTRUCTOR], false,
+                roots[2]);
+            roots[1] = MAL_VALUE_EMPTY;
+        } else {
+            roots[1] = stream_new_promise(vm);
+            stream_iter_settle(vm, roots[1], false, roots[2]);
+        }
+    } else if (vm->completion.kind == MAL_COMPLETION_THROW) {
+        next.kind = MAL_AWAITED_NEXT_THREW;
+    }
+    next.awaitable = roots[1];
+    mal_gc_unroot(&root);
+    return next;
+}
+
 // return(value) and throw(error): settled at once unless a request is in flight.
 static MalValue stream_iter_close(MalVm *vm, MalValue self, const MalValue *args, i32 argc,
     MalValue nt, MalValue callee) {
@@ -10160,6 +10200,8 @@ void mal_host_install_node_stream(
     mal_intrinsic_define_data(vm, mal_value_to_object(roots[10]), "toWeb", roots[12], STREAM_METHOD);
     roots[12] = stream_function(vm, "fromWeb", 2, stream_duplex_from_web);
     mal_intrinsic_define_data(vm, mal_value_to_object(roots[10]), "fromWeb", roots[12], STREAM_METHOD);
+    vm->node_stream_iterator_next = stream_iter_next;
+    vm->node_stream_iterator_next_awaited = stream_iter_next_awaited;
     roots[12] = stream_function(vm, "[Symbol.asyncIterator]", 0, stream_async_iterator);
     MalPropertyDesc async_iterator = mal_intrinsic_data_desc(roots[12], STREAM_METHOD);
     mal_object_define_own(mal_value_to_object(roots[3]), mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_ASYNC_ITERATOR), &async_iterator);

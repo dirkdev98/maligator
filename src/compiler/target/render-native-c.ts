@@ -20415,14 +20415,19 @@ class NativeInstructionEmission {
 				// so an intrinsic async iterator may leave EMPTY there and resume the
 				// loop itself. Before the first suspension an async function has no
 				// state to bind.
-				if (this.context.awaitedIteratorNext === true)
+				if (this.context.awaitedIteratorNext === true) {
+					const next = `next_${this.ip}`;
 					return [
-						`r${instruction.resultDst} = __coro != nullptr && mal_async_iterator_next_may_bind(vm, ${this.boxed(instruction.next)}) ? mal_async_iterator_next_awaited(vm, ${this.boxed(instruction.next)}, ${this.boxed(instruction.iterator)}, (MalHeapHeader *) __coro) : MAL_VALUE_UNDEFINED;`,
-						`if (mal_value_is_undefined(r${instruction.resultDst})) {`,
+						`MalAwaitedNext ${next};`,
+						`if (__coro != nullptr && mal_async_iterator_next_may_bind(vm, ${this.boxed(instruction.next)}) && (${next} = mal_async_iterator_next_awaited(vm, ${this.boxed(instruction.next)}, ${this.boxed(instruction.iterator)}, (MalHeapHeader *) __coro)).kind != MAL_AWAITED_NEXT_DECLINED) {`,
+						`  if (${next}.kind == MAL_AWAITED_NEXT_THREW) ${this.onThrow()}`,
+						`  r${instruction.resultDst} = ${next}.awaitable;`,
+						`} else {`,
 						...call.map((line) => `  ${line}`),
 						`}`,
 						this.poll(),
 					];
+				}
 				return [...call, this.poll()];
 			}
 			case "CREATE_TEMPLATE_OBJECT": {

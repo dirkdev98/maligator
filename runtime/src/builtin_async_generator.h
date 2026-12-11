@@ -59,20 +59,37 @@ static inline bool mal_async_iterator_next_may_bind(const MalVm *vm, MalValue ne
     if (!mal_value_is_native_function_object(next_method)) return false;
     MalNativeFunctionCallback callback =
         mal_native_function_object_callback(mal_value_to_native_function_object(next_method));
-    return callback == mal_agen_next || callback == vm->readable_stream_iterator_next;
+    return callback == mal_agen_next || callback == vm->readable_stream_iterator_next ||
+        callback == vm->node_stream_iterator_next;
 }
 
+/** What mal_async_iterator_next_awaited did with a for-await's next(). */
+typedef enum MalAwaitedNextKind : u8 {
+    /** Nothing: the loop calls next() itself. */
+    MAL_AWAITED_NEXT_DECLINED,
+    /** Performed next(); the loop awaits `awaitable`. */
+    MAL_AWAITED_NEXT_PERFORMED,
+    /** next() threw; the throw is in the completion. */
+    MAL_AWAITED_NEXT_THREW,
+} MalAwaitedNextKind;
+
+/** A struct rather than an out-parameter, so it comes back in registers. */
+typedef struct MalAwaitedNext {
+    MalAwaitedNextKind kind;
+    /** next()'s result, or EMPTY when the request was bound to the awaiter. */
+    MalValue awaitable;
+} MalAwaitedNext;
+
 /**
- * A for-await's IteratorNext followed by its Await of the result, for `awaiter`.
- * Returns undefined, doing nothing, unless `next_method` is the intrinsic next()
- * of an async generator or a ReadableStream async iterator, called on one.
- * Otherwise performs next() and returns its Promise for the loop to await, or
- * EMPTY when the request was bound to `awaiter`: the loop then suspends without
- * awaiting, and the request's settlement queues its resumption. Binding needs
- * the Promise to have no observer: no Promise hooks or async context, and an
- * Await whose PromiseResolve reads only intact intrinsics.
+ * A for-await's IteratorNext, for `awaiter` to Await the result at once. Declines
+ * unless `next_method` is the intrinsic next() of an async generator, a
+ * ReadableStream async iterator or a node:stream async iterator, called on one.
+ * Otherwise performs next(). A request bound to `awaiter` leaves EMPTY to await:
+ * the loop then suspends without awaiting, and the request's settlement queues its
+ * resumption. Binding needs the Promise to have no observer: no Promise hooks or
+ * async context, and an Await whose PromiseResolve reads only intact intrinsics.
  */
-MalValue mal_async_iterator_next_awaited(
+MalAwaitedNext mal_async_iterator_next_awaited(
     MalVm *vm,
     MalValue next_method,
     MalValue iterator,

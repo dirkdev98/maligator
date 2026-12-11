@@ -477,19 +477,20 @@ static MalValue mal_agen_return(MalVm *vm, MalValue this_value, const MalValue *
     return mal_agen_enqueue_and_drive(vm, this_value, args, arg_count, MAL_GENERATOR_RESUME_RETURN);
 }
 
-static MalValue mal_async_generator_next_awaited(
+static MalAwaitedNext mal_async_generator_next_awaited(
     MalVm *vm,
     MalValue next_method,
     MalValue iterator,
     MalHeapHeader *awaiter
 ) {
+    MalAwaitedNext declined = {.kind = MAL_AWAITED_NEXT_DECLINED};
     if (!mal_value_is_generator_object(iterator) ||
         !((MalGeneratorObject *) mal_value_to_heap(iterator))->activation.is_async_generator ||
         vm->async_hook_flags != 0 || vm->async_context != nullptr) {
-        return MAL_VALUE_UNDEFINED;
+        return declined;
     }
 #if MAL_REALMS
-    if (mal_vm_callee_realm(vm, next_method) != vm->current_realm) return MAL_VALUE_UNDEFINED;
+    if (mal_vm_callee_realm(vm, next_method) != vm->current_realm) return declined;
 #endif
     MAL_PERF_COUNT(promise_async_generator_direct_requests);
     MalGeneratorObject *agen = (MalGeneratorObject *) mal_value_to_heap(iterator);
@@ -528,20 +529,24 @@ static MalValue mal_async_generator_next_awaited(
         awaitable = MAL_VALUE_EMPTY;
     }
     mal_gc_unroot(&span);
-    return awaitable;
+    return (MalAwaitedNext) {.kind = MAL_AWAITED_NEXT_PERFORMED, .awaitable = awaitable};
 }
 
-MalValue mal_async_iterator_next_awaited(
+MalAwaitedNext mal_async_iterator_next_awaited(
     MalVm *vm,
     MalValue next_method,
     MalValue iterator,
     MalHeapHeader *awaiter
 ) {
-    if (mal_native_function_object_callback(mal_value_to_native_function_object(next_method)) ==
-        mal_agen_next) {
+    MalNativeFunctionCallback callback =
+        mal_native_function_object_callback(mal_value_to_native_function_object(next_method));
+    if (callback == mal_agen_next) {
         return mal_async_generator_next_awaited(vm, next_method, iterator, awaiter);
     }
-    return vm->readable_stream_iterator_next_awaited(vm, next_method, iterator, awaiter);
+    if (callback == vm->readable_stream_iterator_next) {
+        return vm->readable_stream_iterator_next_awaited(vm, next_method, iterator, awaiter);
+    }
+    return vm->node_stream_iterator_next_awaited(vm, next_method, iterator, awaiter);
 }
 
 static MalValue mal_agen_async_iterator(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
