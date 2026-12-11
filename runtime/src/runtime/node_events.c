@@ -495,10 +495,12 @@ done:
 /*
  * Every emit calls listeners through here, and nearly all of them return undefined,
  * so that answer returns before ee_listener_returned's roots and property loads.
+ * Listeners are usually compiled closures, which the cached dispatch enters through
+ * their compiled entry without mal_vm_call_value's out-of-line front.
  */
-static inline void ee_call_listener(MalVm *vm, MalValue listener, MalValue receiver, MalValue type,
-                                    const MalValue *args, i32 argc) {
-    MalCompletion result = mal_vm_call_value(vm, listener, receiver, args, argc);
+static inline __attribute__((always_inline)) void ee_call_listener(
+    MalVm *vm, MalValue listener, MalValue receiver, MalValue type, const MalValue *args, i32 argc) {
+    MalCompletion result = mal_vm_call_cached_checked(vm, listener, receiver, args, argc);
     if (result.kind == MAL_COMPLETION_THROW || mal_value_is_nil(result.value)) return;
     ee_listener_returned(vm, result.value, receiver, type, args, argc);
 }
@@ -924,8 +926,25 @@ static MalValue ee_emit(
     // The call seam roots receiver and arguments. The emit roots its key and listener snapshot.
     mal_gc_native_rooted_begin(vm);
     MalValue type = argc > 0 ? args[0] : mal_value_new_undefined();
-    bool emitted = ee_emit_key(vm, receiver, event, type, argc > 1 ? args + 1 : nullptr,
-                               argc > 1 ? argc - 1 : 0);
+    const MalValue *listener_args = argc > 1 ? args + 1 : nullptr;
+    i32 listener_argc = argc > 1 ? argc - 1 : 0;
+    MalObject *events = mal_value_is_object(receiver) ? ee_constructed_events(vm, mal_value_to_object(receiver)) : nullptr;
+    bool emitted;
+    if (events == nullptr) {
+        emitted = ee_emit_key(vm, receiver, event, type, listener_args, listener_argc);
+    } else {
+        MalValue listeners = ee_listener_value(events, event);
+        if (mal_value_is_function_object(listeners)) {
+            // A lone listener needs no snapshot, only a root: it can remove itself while it runs.
+            MalRootSpan root;
+            mal_gc_root(&root, &listeners, 1);
+            ee_call_listener(vm, listeners, receiver, type, listener_args, listener_argc);
+            mal_gc_unroot(&root);
+            emitted = true;
+        } else {
+            emitted = ee_emit_listeners(vm, receiver, event, type, listeners, listener_args, listener_argc);
+        }
+    }
     mal_gc_native_rooted_end(vm);
     return mal_value_new_boolean(emitted);
 }
