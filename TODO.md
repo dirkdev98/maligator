@@ -844,11 +844,16 @@ distinct when measuring text work.
       when they are created.
 
 - [ ] Close the rest of the node:stream per-chunk gap. The `node-stream-pipeline`,
-      `-passthrough` and `-transform` runtime-gap cases take about 78, 136 and 143 ns
-      and 2,210, 3,755 and 3,935 instructions per chunk, against Node's 25, 63 and
-      65 ns and Bun's 55, 108 and 113. A pipe chunk the destination refuses costs
-      about 8,500 instructions against 6,250. No single lookup dominates: the cost
-      spreads over `stream_write`, `stream_transform_done` and named event emits.
+      `-passthrough` and `-transform` runtime-gap cases take about 72, 130 and 137 ns
+      and 2,130, 3,600 and 3,750 instructions per chunk, against Node's 24, 60 and
+      61 ns and Bun's 53, 105 and 101. Passthrough and transform land in two modes
+      about 130 instructions apart from run to run, with matching IC hit counts.
+      A pipe chunk the destination refuses costs about 8,500 instructions against
+      6,250. Each sink write costs about 740 instructions over `stream_write_chunk`,
+      `stream_start_write` and `stream_transform_done`, and each method load about 55.
+      Node skips the 'data' emit when `pipeOnData` is the only listener; the same
+      eligibility checks cost more here than the emit they save. Fusing PassThrough's
+      write completion with its push saves 3.6% on passthrough for 2.8 KB of text.
       Own keys match Node for PassThrough; Readable, Writable and Duplex still add
       `_eventsCount` at construction, and Socket and IncomingMessage keep `pending`,
       the address fields, `headers` and `trailers` as own data where Node has getters.
