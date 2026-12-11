@@ -1068,16 +1068,18 @@ static MAL_ISOLATE_LOCAL MalValue crypto_sign_prototype;
 static MAL_ISOLATE_LOCAL MalValue crypto_verify_prototype;
 static MAL_ISOLATE_LOCAL MalValue crypto_ecdh_prototype;
 static MAL_ISOLATE_LOCAL MalValue crypto_ecdh_symbol;
+static MAL_ISOLATE_LOCAL MalValue crypto_ecdh_key_symbol;
 static MAL_ISOLATE_LOCAL MalValue crypto_dh_prototype;
 static MAL_ISOLATE_LOCAL MalValue crypto_dh_group_prototype;
 static MAL_ISOLATE_LOCAL MalValue crypto_dh_symbol;
 static MAL_ISOLATE_LOCAL bool crypto_keys_ready;
 
 /* An asymmetric KeyObject or CryptoKey keeps its decoded key in this cell behind
- * crypto_pkey_handle_symbol, next to its DER, so signing, verification and key agreement
- * skip decoding the DER on every call; private-key decoding derives the public point, a
- * scalar multiplication. The cell owns one reference: a pool job takes its own, so the
- * key outlives an object the collector reclaims while the job still runs. */
+ * crypto_pkey_handle_symbol, next to its DER, and an ECDH object its private key behind
+ * crypto_ecdh_key_symbol, so signing, verification and key agreement skip decoding the key
+ * on every call; private-key decoding derives the public point, a scalar multiplication.
+ * The cell owns one reference: a pool job takes its own, so the key outlives an object the
+ * collector reclaims while the job still runs. */
 typedef struct CryptoPkeyCell {
     MalObject object;
     MalObjectStorage object_storage;
@@ -1658,6 +1660,7 @@ static void crypto_scan_roots(MalVm *vm, void *data) {
         mal_gc_mark_value(crypto_sign_prototype);
         mal_gc_mark_value(crypto_verify_prototype);
         mal_gc_mark_value(crypto_ecdh_prototype);
+        mal_gc_mark_value(crypto_ecdh_key_symbol);
         mal_gc_mark_value(crypto_ecdh_symbol);
         mal_gc_mark_value(crypto_dh_prototype);
         mal_gc_mark_value(crypto_dh_group_prototype);
@@ -6301,19 +6304,25 @@ static bool crypto_pkey_der(MalValue value, const byte **data, usize *length) {
     return true;
 }
 
-/* The decoded key of a KeyObject or an asymmetric CryptoKey, with one more owner for the
- * caller to free, or null for any other value. */
-static MalPkey *crypto_pkey_from_object(MalValue value) {
-    if (!mal_value_is_object(value) || !mal_value_is_symbol(crypto_pkey_handle_symbol)) return nullptr;
+/* The decoded key in `value`'s cell behind `symbol`, with one more owner for the caller to
+ * free, or null when there is none. */
+static MalPkey *crypto_pkey_behind(MalValue value, MalValue symbol) {
+    if (!mal_value_is_object(value) || !mal_value_is_symbol(symbol)) return nullptr;
     MalPropertyLookup lookup = mal_object_get_own(mal_value_to_object(value),
-        (MalKey) {.kind = MAL_KEY_SYMBOL, .value = crypto_pkey_handle_symbol});
+        (MalKey) {.kind = MAL_KEY_SYMBOL, .value = symbol});
     if (!lookup.present || !mal_value_is_heap_type(lookup.desc.value, MAL_HEAP_NODE_CRYPTO_KEY_OBJECT)) return nullptr;
     return mal_pkey_retain(((CryptoPkeyCell *) mal_value_to_heap(lookup.desc.value))->key);
 }
 
-/* Gives the rooted `object` the decoded key `key` (consumed), which every later operation on
- * the object shares instead of decoding its DER again. */
-static void crypto_attach_pkey(MalVm *vm, MalValue object, MalPkey *key) {
+/* The decoded key of a KeyObject or an asymmetric CryptoKey, with one more owner for the
+ * caller to free, or null for any other value. */
+static MalPkey *crypto_pkey_from_object(MalValue value) {
+    return crypto_pkey_behind(value, crypto_pkey_handle_symbol);
+}
+
+/* Gives the rooted `object` the decoded key `key` (consumed) behind `symbol`, replacing any
+ * earlier one, which every later operation on the object shares instead of decoding again. */
+static void crypto_attach_pkey_behind(MalVm *vm, MalValue object, MalValue symbol, MalPkey *key) {
     MalValue cell_value = mal_value_new_undefined();
     MalRootSpan root;
     mal_gc_root(&root, &cell_value, 1);
@@ -6321,9 +6330,12 @@ static void crypto_attach_pkey(MalVm *vm, MalValue object, MalPkey *key) {
     mal_object_init(&vm->heap, &cell->object, MAL_HEAP_NODE_CRYPTO_KEY_OBJECT, nullptr);
     cell->key = key;
     cell_value = mal_value_from_object(&cell->object);
-    mal_object_set(mal_value_to_object(object),
-        (MalKey) {.kind = MAL_KEY_SYMBOL, .value = crypto_pkey_handle_symbol}, cell_value);
+    mal_object_set(mal_value_to_object(object), (MalKey) {.kind = MAL_KEY_SYMBOL, .value = symbol}, cell_value);
     mal_gc_unroot(&root);
+}
+
+static void crypto_attach_pkey(MalVm *vm, MalValue object, MalPkey *key) {
+    crypto_attach_pkey_behind(vm, object, crypto_pkey_handle_symbol, key);
 }
 
 static bool crypto_pkey_export_bytes(MalVm *vm, const MalPkey *key, u32 format, u32 type, bool private_key,
@@ -8780,7 +8792,8 @@ done:
 
 /* An ECDH object's state: the curve kind, which halves are set, then the private scalar and the
  * uncompressed public point, each as wide as the curve. setPublicKey can pair a private scalar
- * with another key's point, which Node lets stand until computeSecret checks the pair. */
+ * with another key's point, which Node lets stand until computeSecret checks the pair. The
+ * decoded private key lives behind crypto_ecdh_key_symbol. */
 enum { CRYPTO_ECDH_KIND, CRYPTO_ECDH_SET, CRYPTO_ECDH_SCALAR };
 enum { CRYPTO_ECDH_HAS_PRIVATE = 1, CRYPTO_ECDH_HAS_PUBLIC = 2 };
 
@@ -8845,8 +8858,9 @@ static MalValue crypto_ecdh_point(MalVm *vm, const u8 *point, usize size, MalVal
     return crypto_ecdh_encode(vm, encoded, length, encoding, false);
 }
 
-/* Stores `key` (consumed) as the object's key pair. */
-static void crypto_ecdh_store(MalArrayBufferObject *state, const CryptoCurve *curve, MalPkey *key) {
+/* Stores `key` (consumed) as the rooted `receiver`'s key pair. */
+static void crypto_ecdh_store(MalVm *vm, MalValue receiver, MalArrayBufferObject *state, const CryptoCurve *curve,
+    MalPkey *key) {
     u8 *scalar = (u8 *) state->data + CRYPTO_ECDH_SCALAR;
     u8 *point = scalar + curve->size;
     usize written = 0;
@@ -8855,7 +8869,7 @@ static void crypto_ecdh_store(MalArrayBufferObject *state, const CryptoCurve *cu
     (void) mal_pkey_jwk_field(key, 0, point + 1, curve->size, &written);
     (void) mal_pkey_jwk_field(key, 1, point + 1 + curve->size, curve->size, &written);
     state->data[CRYPTO_ECDH_SET] = CRYPTO_ECDH_HAS_PRIVATE | CRYPTO_ECDH_HAS_PUBLIC;
-    mal_pkey_free(key);
+    crypto_attach_pkey_behind(vm, receiver, crypto_ecdh_key_symbol, key);
 }
 
 static MalValue crypto_ecdh_new(MalVm *vm, MalValue name) {
@@ -8899,7 +8913,7 @@ static MalValue mal_node_crypto_ecdh_generate_keys(
             "ERR_CRYPTO_OPERATION_FAILED");
         return mal_value_new_undefined();
     }
-    crypto_ecdh_store(state, curve, key);
+    crypto_ecdh_store(vm, receiver, state, curve, key);
     return crypto_ecdh_point(vm, (const u8 *) state->data + CRYPTO_ECDH_SCALAR + curve->size, curve->size,
         argc > 0 ? args[0] : mal_value_new_undefined(), argc > 1 ? args[1] : mal_value_new_undefined());
 }
@@ -8961,7 +8975,7 @@ static MalValue mal_node_crypto_ecdh_set_private_key(
             "ERR_CRYPTO_INVALID_KEYTYPE");
         return mal_value_new_undefined();
     }
-    crypto_ecdh_store(state, curve, key);
+    crypto_ecdh_store(vm, receiver, state, curve, key);
     return receiver;
 }
 
@@ -9010,9 +9024,9 @@ static MalValue mal_node_crypto_ecdh_compute_secret(
     MalArrayBufferObject *state = crypto_ecdh_state(vm, receiver, &curve);
     if (state == nullptr) return mal_value_new_undefined();
     const u8 *scalar = (const u8 *) state->data + CRYPTO_ECDH_SCALAR;
-    MalPkey *own = nullptr;
-    if ((state->data[CRYPTO_ECDH_SET] & CRYPTO_ECDH_HAS_PRIVATE) != 0
-        && mal_pkey_import_raw(curve->kind, scalar, curve->size, true, &own) == MAL_PKEY_OK) {
+    MalPkey *own = (state->data[CRYPTO_ECDH_SET] & CRYPTO_ECDH_HAS_PRIVATE) != 0
+        ? crypto_pkey_behind(receiver, crypto_ecdh_key_symbol) : nullptr;
+    if (own != nullptr) {
         u8 point[133];
         usize written = 0;
         point[0] = 4;
@@ -9991,6 +10005,7 @@ static void crypto_install_asymmetric(MalVm *vm, MalObject *module) {
     crypto_verify_prototype = mal_value_new_undefined();
     crypto_ecdh_prototype = mal_value_new_undefined();
     crypto_ecdh_symbol = mal_value_new_undefined();
+    crypto_ecdh_key_symbol = mal_value_new_undefined();
     crypto_signer_meta_symbol = mal_value_new_undefined();
     crypto_pkey_symbol = mal_value_new_undefined();
     crypto_pkey_handle_symbol = mal_value_new_undefined();
@@ -9999,6 +10014,7 @@ static void crypto_install_asymmetric(MalVm *vm, MalObject *module) {
     mal_gc_register_finalizer(MAL_HEAP_NODE_CRYPTO_KEY_OBJECT, crypto_pkey_cell_finalize);
     crypto_signer_meta_symbol = mal_value_from_symbol(mal_symbol_new_private(&vm->heap));
     crypto_ecdh_symbol = mal_value_from_symbol(mal_symbol_new_private(&vm->heap));
+    crypto_ecdh_key_symbol = mal_value_from_symbol(mal_symbol_new_private(&vm->heap));
     MalValue key_prototype = mal_value_new_undefined();
     if (!crypto_option(vm, crypto_key_object_constructor, "prototype", &key_prototype)) return;
     crypto_asymmetric_key_prototype = crypto_key_subclass(vm, crypto_key_object_constructor, key_prototype,

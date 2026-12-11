@@ -362,6 +362,23 @@ if (scenario === "ecdh") {
 		ecdh.setPublicKey(fresh.getPublicKey());
 		return ecdh.computeSecret(Buffer.from([4, 1]));
 	});
+	show("replaced private key secret", () => {
+		const [a, b] = PAIRS["P-256"];
+		const bob = crypto.createECDH("prime256v1");
+		bob.setPrivateKey(b64(b.d));
+		const ecdh = crypto.createECDH("prime256v1");
+		ecdh.generateKeys();
+		ecdh.computeSecret(bob.getPublicKey());
+		ecdh.setPrivateKey(b64(a.d));
+		return ecdh.computeSecret(bob.getPublicKey());
+	});
+	show("restored key pair", () => {
+		const ecdh = crypto.createECDH("secp384r1");
+		const own = ecdh.generateKeys();
+		ecdh.setPublicKey(fresh.getPublicKey());
+		ecdh.setPublicKey(own);
+		return ecdh.computeSecret(fresh.getPublicKey()).equals(fresh.computeSecret(own));
+	});
 	show("set public key bad point", () =>
 		crypto.createECDH("secp384r1").setPublicKey(Buffer.from([4, 1])),
 	);
