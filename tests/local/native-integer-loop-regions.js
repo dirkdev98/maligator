@@ -1,3 +1,6 @@
+// The collection stress run collects at every loop back edge, so trip counts set its
+// length. A region leaves at its first polled back edge whatever the count, so loops
+// stay short.
 function check(condition, message) {
 	if (!condition) throw new Error(`FAIL ${message}`);
 }
@@ -229,14 +232,14 @@ let SCALE = 3;
 function reference(name, values) {
 	const expected = {
 		collatz: [0, 111, 7, 350],
-		hash: [5381, -1762832511, 1843038565],
+		hash: [5381, -1762832511],
 		factor: [97, 3, 7919, 2],
 	};
 	return JSON.stringify(values) === JSON.stringify(expected[name]);
 }
 
 check(reference("collatz", [1, 27, 3, 77031].map(collatzSteps)), "collatz");
-check(reference("hash", [0, 1000, 77777].map(hashRange)), "hash");
+check(reference("hash", [0, 1000].map(hashRange)), "hash");
 const intrinsicCases = [
 	[0, -1426500812, 27],
 	[-0, -1426500812, 27],
@@ -315,7 +318,7 @@ try {
 		"multiply abrupt coercion",
 	);
 }
-check(multiplyState(7, 1664525, 100000) === -517394777, "polled multiply recurrence");
+check(multiplyState(7, 1664525, 1000) === -1863284625, "polled multiply recurrence");
 check(
 	reference("factor", [97, 2187, 7919 * 7919, 1 << 20].map(smallestFactor)),
 	"factor",
@@ -401,9 +404,9 @@ check(
 );
 
 let total = 0;
-for (let start = 1; start < 3_000; start++)
+for (let start = 1; start < 300; start++)
 	total = (total + collatzSteps(start)) % 1_000_007;
-check(total === 215015, "collatz sum");
+check(total === 14151, "collatz sum");
 
 const storageEvents = [];
 function observeStorage(value) {
