@@ -44,11 +44,12 @@ themselves commit the project to optimizing every API.
       compilation, event delivery and teardown. Preserve watcher behavior and report an
       unreproduced or runner-only failure explicitly.
 
-- [ ] Refresh `tests/test-suite-durations.json` from the first passing `main` runs with
-      two macOS test processes, choosing runs that rebuilt the eval runtimes. The
-      darwin preparation weights (7-9 min) are 2-3x what CI now takes, and the planner
-      doubles them per process, so macOS native shard 3/3 projects longest. Then
-      compare macOS shard times with the one-process runs (43-63 min).
+- [ ] Shorten the macOS rebake of the realms-disabled and product-defaults eval
+      runtimes: 8m43s and 8m52s, built one after the other in one remainder shard's
+      native setup (17.6 of its 48.7 min). `owning-argument-forwarding` needs both, so
+      they stay on one shard. `tests/native/setup.ts` builds preparations one at a
+      time; measure how much of a rebake already uses every core before building them
+      in parallel.
 
 - [ ] Cut selfhost-cli-check's product CLI build: 22.5 of 48 min on a
       runtime-changing push, mostly a binary cache miss and about 16 min of ThinLTO
@@ -63,18 +64,6 @@ themselves commit the project to optimizing every API.
 - [ ] Give known operations stable slots if their shifts start to cost rebuilds. A
       node that gains or loses locked callable status (1 of the 68 refreshes since
       11-01) shifts later known-operation indices; only program-image data embeds them.
-
-- [ ] Confirm the native cache lines fit about 8.5 GB now that completed jobs keep only
-      what they read (expected 6.8-7.8 GB). Read each export's `ThinLTO this job read X,
-      wrote Y` line on the first two `main` runs; if selfhost-cli-check or the Linux
-      native remainder lines still keep over 1 GiB of ThinLTO, cap ThinLTO per line by
-      that reuse. macOS lines keep ThinLTO by write time, since APFS records no reads.
-
-- [ ] Clone link inputs on macOS. `linkLocalBinary` copies every object and archive
-      into its `work/link` scratch with `COPYFILE_FICLONE`, a byte copy on macOS (one
-      leftover inputs directory held 128 MiB), and `profiledUnitSource` copies the same
-      way. Clone files of 4 MiB and up as the artifact store does, or link straight from
-      the blobs if eviction cannot race the link.
 
 - [ ] Keep cold CI sanitizer shards under 20 min. Balanced, they still run about 20 min
       of tests plus 2-6 min of preparation when their cache line is gone. Cut the cold
