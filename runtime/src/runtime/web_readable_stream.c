@@ -3628,6 +3628,32 @@ static bool rs_pipe_options(MalVm *vm, MalValue options,
     return true;
 }
 
+/*
+ * The pipe's propagation conditions, in the spec's order, for streams that already meet
+ * one when piping starts. Waiting for the closed promises instead would let reactions
+ * queued before the pipe run first, such as an erroring destination finishing its start,
+ * which changes what the shutdown action sees.
+ */
+static void rs_pipe_propagate_initial_state(MalVm *vm, MalNativeFunctionObject *state,
+    MalValue source_value, MalValue destination_value) {
+    MalReadableStreamObject *source = mal_value_to_readable_stream_object(source_value);
+    MalReadableStreamObject *destination =
+        mal_value_to_readable_stream_object(destination_value);
+    if (source->as.stream.state == MAL_READABLE_STREAM_ERRORED) {
+        rs_pipe_shutdown_source_error(vm, state, source->as.stream.stored_error);
+    } else if (destination->as.writable_stream.state == MAL_READABLE_STREAM_ERRORED) {
+        rs_pipe_shutdown_destination_error(vm, state,
+            destination->as.writable_stream.stored_error);
+    } else if (source->as.stream.state == MAL_READABLE_STREAM_CLOSED) {
+        rs_pipe_shutdown_source_closed(vm, state);
+    } else if (destination->as.writable_stream.state == MAL_READABLE_STREAM_CLOSED ||
+        mal_writable_stream_close_queued_or_in_flight(destination_value)) {
+        rs_pipe_shutdown_destination_error(vm, state,
+            rs_take_type_error(vm,
+                (const byte *) "WritableStream closed before piping completed"));
+    }
+}
+
 static MalValue rs_pipe_start(MalVm *vm, MalValue source,
     MalValue destination, i32 flags, MalValue signal) {
     MalValue roots[6] = {
@@ -3669,6 +3695,8 @@ static MalValue rs_pipe_start(MalVm *vm, MalValue source,
     MalValue closed = mal_writable_stream_default_writer_closed(roots[3]);
     rs_pipe_attach(vm, closed, rs_pipe_destination_closed,
         rs_pipe_destination_rejected, roots[5]);
+    rs_pipe_propagate_initial_state(vm, mal_value_to_native_function_object(roots[5]),
+        roots[0], roots[1]);
     if (!rs_pipe_state_bool(mal_value_to_native_function_object(roots[5]),
             RS_PIPE_SHUTTING_DOWN)) {
         rs_pipe_pump(vm, mal_value_to_native_function_object(roots[5]));

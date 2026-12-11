@@ -1315,6 +1315,10 @@ bool mal_writable_stream_default_writer_is_writable(MalValue value) {
         !ws_close_queued_or_in_flight(stream);
 }
 
+bool mal_writable_stream_close_queued_or_in_flight(MalValue value) {
+    return ws_close_queued_or_in_flight(mal_value_to_readable_stream_object(value));
+}
+
 MalValue mal_writable_stream_default_writer_write(
     MalVm *vm, MalValue value, MalValue chunk) {
     return ws_writer_write(vm, value, &chunk, 1,

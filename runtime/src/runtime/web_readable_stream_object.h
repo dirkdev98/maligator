@@ -320,6 +320,7 @@ void mal_writable_stream_default_writer_react_to_ready(
     MalVm *vm, MalValue value, MalValue on_fulfilled, MalValue on_rejected);
 MalValue mal_writable_stream_default_writer_closed(MalValue value);
 bool mal_writable_stream_default_writer_is_writable(MalValue value);
+bool mal_writable_stream_close_queued_or_in_flight(MalValue value);
 MalValue mal_writable_stream_default_writer_write(
     MalVm *vm, MalValue value, MalValue chunk);
 /**
