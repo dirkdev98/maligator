@@ -768,7 +768,7 @@ static bool ee_remove_one(
             ee_store_event(events, event, lookup.field, mal_value_new_undefined());
         } else if (count == 0) {
             ee_reset_events(vm, receiver);
-        } else {
+        } else if (lookup.field < 0 || !mal_object_try_delete_shaped_field(events, event, (u32) lookup.field)) {
             mal_object_delete_own(events, event);
         }
     } else if (old_length == 2) {

@@ -1161,6 +1161,20 @@ static bool mal_object_remove_shaped(MalObject *object, u32 index) {
     return true;
 }
 
+bool mal_object_try_delete_shaped_field(MalObject *object, MalKey key, u32 field) {
+    const MalShape *shape = object->shape;
+    if (object->header.type != MAL_HEAP_OBJECT || object->is_prototype
+        || object->watched_method_proto || object->primordial_locked || field >= shape->inline_count) {
+        return false;
+    }
+    const MalShapeProp *prop = &shape->props[field];
+    if (prop->key != key.value || (prop->attrs & (MAL_PROPERTY_ACCESSOR | MAL_PROPERTY_CONFIGURABLE
+                                                  | MAL_PROPERTY_PRIMORDIAL)) != MAL_PROPERTY_CONFIGURABLE) {
+        return false;
+    }
+    return mal_object_remove_shaped(object, field);
+}
+
 bool mal_object_delete_own(MalObject *object, MalKey key) {
     if (mal_object_note_prototype_mutation(object)) {
         MAL_PERF_COUNT(prototype_epoch_delete_invalidations);

@@ -106,6 +106,32 @@
 			"controls": []
 		},
 		{
+			"id": "node-event-on-off",
+			"group": "runtime",
+			"suite": "runtime",
+			"owner": "node-stream-events",
+			"category": "api-builtins",
+			"mechanisms": ["listener-registration", "listener-removal"],
+			"inputShape": "Add and remove one listener while another event stays registered on a reused emitter.",
+			"unit": "pairs",
+			"sourceSeam": "runtime/src/runtime/node_events.c",
+			"fixture": "cases/node-event-on-off.mjs",
+			"controls": ["node-event-once-emit"]
+		},
+		{
+			"id": "node-http-incoming-listeners",
+			"group": "runtime",
+			"suite": "runtime",
+			"owner": "node-stream-events",
+			"category": "api-builtins",
+			"mechanisms": ["listener-registration", "listener-removal", "stream-resume"],
+			"inputShape": "Register and remove raw-body's five listeners on a reused IncomingMessage.",
+			"unit": "requests",
+			"sourceSeam": "runtime/src/runtime/node_stream.c",
+			"fixture": "cases/node-http-incoming-listeners.mjs",
+			"controls": ["node-event-on-off"]
+		},
+		{
 			"id": "node-stream-pipeline",
 			"group": "runtime",
 			"suite": "runtime",

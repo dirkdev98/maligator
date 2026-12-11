@@ -112,6 +112,9 @@ bool mal_object_try_append_shaped_values(
  */
 bool mal_object_delete_own(MalObject *object, MalKey key);
 
+/* Delete a known configurable data field without repeating the own-key lookup. */
+bool mal_object_try_delete_shaped_field(MalObject *object, MalKey key, u32 field);
+
 /**
  * Perform a pragmatic ordinary set operation.
  */
