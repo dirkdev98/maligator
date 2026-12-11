@@ -6,13 +6,15 @@
 declare module "maligator:internal/http2" {
 	/**
 	 * Create a session that advertises the packed settings, enforces the limits and
-	 * queues its preface.
+	 * queues its preface. Its DATA events view the received bytes only when node:net
+	 * reads `transport` from a connection it owns.
 	 */
 	export const open: (
 		server: boolean,
 		settings: Uint8Array,
 		connectionWindow: number,
 		limits: Uint32Array,
+		transport: object,
 	) => number;
 	/**
 	 * Free a session.

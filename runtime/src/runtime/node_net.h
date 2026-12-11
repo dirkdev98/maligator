@@ -26,6 +26,10 @@ usize mal_node_net_read_addresses(MalVm *vm, MalValue socket, MalValue host, u16
 MalValue mal_node_net_aggregate_error(MalVm *vm, MalValue errors);
 
 bool mal_node_net_drain(MalVm *vm);
+/* Whether node:net reads `socket` from a connection it owns, so every chunk the socket
+ * pushes is a fresh buffer that nothing writes again. False for a stream some script
+ * implements, and for a socket that is not connecting or connected yet. */
+bool mal_node_net_reads_transport(MalValue socket);
 void mal_node_net_tls_methods(MalVm *vm, MalObject *prototype);
 void mal_node_net_install_tls(MalVm *vm);
 typedef struct MalTlsClientOptions MalTlsClientOptions;

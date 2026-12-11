@@ -352,6 +352,10 @@ static MalNodeNetSocketState *net_state(MalValue receiver) {
     return net_index_find(NET_BY_RECEIVER, net_object_key(receiver));
 }
 
+bool mal_node_net_reads_transport(MalValue socket) {
+    return net_state(socket) != nullptr;
+}
+
 enum {
     NET_TIMEOUT_SOCKET,
     NET_TIMEOUT_DELAY,

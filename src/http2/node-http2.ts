@@ -916,6 +916,7 @@ class SessionCore {
 			packSettings(settingEntries(local)),
 			65535,
 			sessionLimits(server, options),
+			socket,
 		);
 		this.localSettings = unpackHandleSettings(this.handle, false);
 		this.remoteSettings = unpackHandleSettings(this.handle, true);

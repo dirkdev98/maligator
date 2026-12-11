@@ -9,6 +9,7 @@
 #include "http2.h"
 #include "intrinsics.h"
 #include "node_buffer.h"
+#include "node_net.h"
 #include "vm_ops.h"
 
 /*
@@ -60,7 +61,14 @@ enum {
     H2_LIMIT_COUNT,
 };
 
-static MAL_ISOLATE_LOCAL MalH2Session **h2_sessions;
+typedef struct H2Slot {
+    MalH2Session *session;
+    /* The transport's chunks are fresh buffers that nothing writes again, so DATA
+     * records may point into them instead of carrying copies. */
+    bool views_received;
+} H2Slot;
+
+static MAL_ISOLATE_LOCAL H2Slot *h2_sessions;
 static MAL_ISOLATE_LOCAL usize h2_session_capacity;
 
 static i64 h2_integer(MalValue value) {
@@ -76,9 +84,14 @@ static MalValue h2_argument(const MalValue *args, i32 argc, i32 index) {
     return index < argc ? args[index] : mal_value_new_undefined();
 }
 
-static MalH2Session *h2_session(const MalValue *args, i32 argc) {
+static H2Slot *h2_slot(const MalValue *args, i32 argc) {
     i64 id = h2_integer(h2_argument(args, argc, 0));
-    return id > 0 && (usize) id <= h2_session_capacity ? h2_sessions[id - 1] : nullptr;
+    return id > 0 && (usize) id <= h2_session_capacity ? &h2_sessions[id - 1] : nullptr;
+}
+
+static MalH2Session *h2_session(const MalValue *args, i32 argc) {
+    H2Slot *slot = h2_slot(args, argc);
+    return slot == nullptr ? nullptr : slot->session;
 }
 
 static bool h2_bytes(MalValue value, MalBufferSourceSpan *span) {
@@ -278,10 +291,10 @@ static MalValue h2_open(MalVm *vm, MalValue self, const MalValue *args, i32 argc
     }
     free(limits);
     usize slot = 0;
-    while (slot < h2_session_capacity && h2_sessions[slot] != nullptr) slot++;
+    while (slot < h2_session_capacity && h2_sessions[slot].session != nullptr) slot++;
     if (valid && slot == h2_session_capacity) {
         usize capacity = h2_session_capacity == 0 ? 8 : h2_session_capacity * 2;
-        MalH2Session **grown = realloc(h2_sessions, capacity * sizeof(*grown));
+        H2Slot *grown = realloc(h2_sessions, capacity * sizeof(*grown));
         if (grown == nullptr) {
             mal_vm_throw_allocation_error(vm);
             return mal_value_new_undefined();
@@ -295,16 +308,21 @@ static MalValue h2_open(MalVm *vm, MalValue self, const MalValue *args, i32 argc
         mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Failed to create an HTTP/2 session");
         return mal_value_new_undefined();
     }
-    h2_sessions[slot] = session;
+    // A Duplex that script implements may write a chunk again once it pushed it, as a
+    // pooled read buffer would; Node copies from such a stream too.
+    h2_sessions[slot] = (H2Slot) {
+        .session = session,
+        .views_received = mal_node_net_reads_transport(h2_argument(args, argc, 4)),
+    };
     return mal_value_from_u32((u32) slot + 1);
 }
 
 static MalValue h2_close(MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
     (void) vm, (void) self, (void) nt, (void) callee;
-    MalH2Session *session = h2_session(args, argc);
-    if (session != nullptr) {
-        h2_sessions[h2_integer(args[0]) - 1] = nullptr;
-        mal_h2_session_free(session);
+    H2Slot *slot = h2_slot(args, argc);
+    if (slot != nullptr && slot->session != nullptr) {
+        mal_h2_session_free(slot->session);
+        *slot = (H2Slot) {0};
     }
     return mal_value_new_undefined();
 }
@@ -312,17 +330,21 @@ static MalValue h2_close(MalVm *vm, MalValue self, const MalValue *args, i32 arg
 /* Feeds received bytes and returns the queued events, or undefined when there are none. */
 static MalValue h2_receive(MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
     (void) self, (void) nt, (void) callee;
-    MalH2Session *session = h2_session(args, argc);
+    H2Slot *slot = h2_slot(args, argc);
+    MalH2Session *session = slot == nullptr ? nullptr : slot->session;
     if (session == nullptr) return mal_value_new_undefined();
     MalBufferSourceSpan span;
     H2Writer writer = {0};
     // DATA events borrow the received bytes, which stay put until the loop below has
     // encoded them: no script runs meanwhile, so only a SharedArrayBuffer, which another
-    // agent may write, needs a copy. DATA records then point into the caller's bytes,
-    // unless those are shared: a view of them could change under the stream's reader.
+    // agent may write, needs a copy. DATA records then point into the caller's bytes
+    // only when those stay put after this returns too: they are not shared, and the
+    // transport never writes them again. Otherwise a view could change under the
+    // stream's reader, so the records carry copies.
     byte *shared = nullptr;
-    const byte *received = nullptr;
+    const byte *viewed = nullptr;
     if (h2_bytes(h2_argument(args, argc, 1), &span) && span.length > 0) {
+        const byte *bytes = span.data;
         if (span.shared) {
             shared = malloc(span.length);
             if (shared == nullptr) {
@@ -330,17 +352,17 @@ static MalValue h2_receive(MalVm *vm, MalValue self, const MalValue *args, i32 a
                 return mal_value_new_undefined();
             }
             mal_buffer_source_span_read(&span, 0, shared, span.length);
-            (void) mal_h2_session_receive(session, shared, span.length);
-            // Mostly DATA, whose payloads the event records repeat.
-            (void) h2_writer_reserve(&writer, span.length + 256);
-        } else {
-            received = span.data;
-            (void) mal_h2_session_receive(session, received, span.length);
+            bytes = shared;
+        } else if (slot->views_received) {
+            viewed = bytes;
         }
+        (void) mal_h2_session_receive(session, bytes, span.length);
+        // Mostly DATA, whose payloads copying records repeat.
+        if (viewed == nullptr) (void) h2_writer_reserve(&writer, span.length + 256);
     }
     MalH2Event *event;
     while ((event = mal_h2_session_next_event(session)) != nullptr) {
-        h2_encode_event(&writer, event, received, received == nullptr ? 0 : span.length);
+        h2_encode_event(&writer, event, viewed, viewed == nullptr ? 0 : span.length);
         mal_h2_event_free(event);
     }
     free(shared);
@@ -501,7 +523,7 @@ void mal_host_install_maligator_internal_http2(
         i32 arity;
         MalNativeFunctionCallback callback;
     } bindings[] = {
-        {"open", 4, h2_open}, {"close", 1, h2_close}, {"receive", 2, h2_receive}, {"output", 1, h2_output},
+        {"open", 5, h2_open}, {"close", 1, h2_close}, {"receive", 2, h2_receive}, {"output", 1, h2_output},
         {"submit", 5, h2_submit}, {"query", 3, h2_query}, {"settings", 2, h2_settings},
     };
     for (i32 i = 0; i < count; i++) {

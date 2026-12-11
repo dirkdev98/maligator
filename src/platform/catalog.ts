@@ -1306,8 +1306,8 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 		exports: [
 			workerExport(
 				"open",
-				"(server: boolean, settings: Uint8Array, connectionWindow: number, limits: Uint32Array) => number",
-				"Create a session that advertises the packed settings, enforces the limits and queues its preface.",
+				"(server: boolean, settings: Uint8Array, connectionWindow: number, limits: Uint32Array, transport: object) => number",
+				"Create a session that advertises the packed settings, enforces the limits and queues its preface. Its DATA events view the received bytes only when node:net reads `transport` from a connection it owns.",
 			),
 			workerExport("close", "(session: number) => void", "Free a session."),
 			workerExport(
