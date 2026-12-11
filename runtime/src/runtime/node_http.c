@@ -216,6 +216,12 @@ typedef struct MalNodeHttpSocketWrite {
     struct MalNodeHttpSocketWrite *next;
 } MalNodeHttpSocketWrite;
 
+typedef struct MalNodeHttpSocketInput {
+    struct MalNodeHttpSocketInput *next;
+    byte *bytes;
+    usize length;
+} MalNodeHttpSocketInput;
+
 typedef struct MalNodeHttpSocketState {
     MalVm *vm;
     /* Undefined until the facade is built, which a queued handshake defers to its dispatch. */
@@ -245,6 +251,9 @@ typedef struct MalNodeHttpSocketState {
     usize client_error_bytes_parsed;
     /* The peer ended mid-request: Node's parser.finish() error, without the input. */
     bool client_error_at_end;
+    /* Reads after the parse error, oldest first, which wait for JavaScript. */
+    struct MalNodeHttpSocketInput *input_head;
+    struct MalNodeHttpSocketInput *input_tail;
     /* socket.destroy() was given an error, which its 'close' reports. */
     bool close_had_error;
     /* The failed socket call's error already reached 'clientError' and 'error'. */
@@ -680,6 +689,8 @@ static bool http_call_method(
     MalVm *vm, MalValue receiver, const char *name, const MalValue *args, i32 argc);
 static void http_response_dispatch_terminal(MalVm *vm, struct MalNodeHttpRequestState *request);
 static MalNodeHttpSocketState *http_socket_for_receiver(MalValue receiver);
+static void http_socket_deliver_input(MalVm *vm, MalNodeHttpSocketState *state);
+static void http_socket_input_free(MalNodeHttpSocketState *state);
 static void http_server_inactivity_event(void *data, MalHttpConn *conn, u64 generation);
 static void http_server_client_error_event(void *data, MalHttpConn *conn, const MalHttpClientError *error);
 static void http_client_cancel(
@@ -1674,6 +1685,8 @@ static MalValue http_socket_destroy(
     // run its course, as Node's socket emits them.
     state->close_had_error = !mal_value_is_nil(roots[1]);
     bool had_error = state->close_had_error;
+    // Node's destroyed socket reads no further, so reads still waiting go nowhere.
+    http_socket_input_free(state);
     mal_http_conn_abort(state->conn);
     http_put(vm, roots[0], "readable", mal_value_new_boolean(false));
     http_put(vm, roots[0], "writable", mal_value_new_boolean(false));
@@ -1729,6 +1742,16 @@ static void http_socket_writes_free(MalNodeHttpSocketState *state) {
         state->writes = write->next;
         free(write);
     }
+}
+
+static void http_socket_input_free(MalNodeHttpSocketState *state) {
+    while (state->input_head != nullptr) {
+        MalNodeHttpSocketInput *input = state->input_head;
+        state->input_head = input->next;
+        free(input->bytes);
+        free(input);
+    }
+    state->input_tail = nullptr;
 }
 
 static void http_socket_writes_mark(const MalNodeHttpSocketState *state) {
@@ -1795,6 +1818,24 @@ static void http_socket_peer_end(void *data) {
     MalNodeHttpSocketState *state = data;
     state->peer_ended = true;
     http_socket_queue_events(state);
+}
+
+static bool http_socket_input(void *data, const byte *bytes, usize length) {
+    MalNodeHttpSocketState *state = data;
+    MalNodeHttpSocketInput *input = malloc(sizeof(*input));
+    byte *copy = malloc(length);
+    if (input == nullptr || copy == nullptr) {
+        free(input);
+        free(copy);
+        return false;
+    }
+    memcpy(copy, bytes, length);
+    *input = (MalNodeHttpSocketInput) {.bytes = copy, .length = length};
+    if (state->input_tail == nullptr) state->input_head = input;
+    else state->input_tail->next = input;
+    state->input_tail = input;
+    if (state->client_error_owned) http_socket_queue_events(state);
+    return true;
 }
 
 /* Queues bytes on the raw connection, as a net.Socket would write them; a nonzero
@@ -1951,10 +1992,8 @@ static void http_socket_release(void *data, MalHttpSocketFailure failure, bool e
     http_socket_unqueue_hello(state);
     http_socket_unqueue_timeout(state);
     http_socket_unqueue_client_error(state);
-    free(state->client_error_reason);
     free(state->client_error_packet);
     free(state->hello_name);
-    state->client_error_reason = nullptr;
     state->client_error_packet = nullptr;
     state->hello_name = nullptr;
     if (state->previous == nullptr) http_sockets = state->next;
@@ -1964,6 +2003,8 @@ static void http_socket_release(void *data, MalHttpSocketFailure failure, bool e
     if (mal_value_is_undefined(state->receiver)) {
         http_socket_unqueue_events(state);
         http_socket_writes_free(state);
+        http_socket_input_free(state);
+        free(state->client_error_reason);
         free(state);
         return;
     }
@@ -2043,6 +2084,7 @@ static bool http_server_drain_socket_close(MalVm *vm) {
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     http_socket_unqueue_events(state);
+    http_socket_deliver_input(vm, state);
     // Node's socket emits 'end' as it reads the peer's end of stream, ahead of anything
     // its close then reports.
     if (state->peer_ended && !state->peer_end_emitted) {
@@ -2063,6 +2105,8 @@ static bool http_server_drain_socket_close(MalVm *vm) {
     // Writes still queued when the connection closed call back without an error, where
     // Node's report the destroy.
     http_socket_writes_run(vm, state, UINT64_MAX, mal_value_new_undefined());
+    http_socket_input_free(state);
+    free(state->client_error_reason);
     free(state);
     http_put(vm, roots[0], "readable", mal_value_new_boolean(false));
     http_put(vm, roots[0], "writable", mal_value_new_boolean(false));
@@ -8271,6 +8315,7 @@ static bool http_server_drain_socket_events(MalVm *vm) {
         if (mal_value_is_callable(roots[1])) (void) mal_vm_call_value(vm, roots[1], mal_value_new_undefined(), &none, 1);
         if (vm->completion.kind != MAL_COMPLETION_THROW) http_emit(vm, roots[0], "finish");
     }
+    if (vm->completion.kind != MAL_COMPLETION_THROW) http_socket_deliver_input(vm, state);
     if (vm->completion.kind != MAL_COMPLETION_THROW && state->peer_ended && state->client_error_owned
         && !state->peer_end_emitted) {
         state->peer_end_emitted = true;
@@ -8815,6 +8860,7 @@ static void http_server_client_error_event(void *data, MalHttpConn *conn, const 
     state->client_error_server = server;
     mal_http_conn_on_response_write(conn, http_socket_write_flushed, state);
     mal_http_conn_on_peer_end(conn, http_socket_peer_end, state);
+    if (reason != nullptr) mal_http_conn_on_abandoned_input(conn, http_socket_input, state);
     if (server->client_error_tail == nullptr) server->client_error_head = state;
     else server->client_error_tail->client_error_next = state;
     server->client_error_tail = state;
@@ -8822,8 +8868,9 @@ static void http_server_client_error_event(void *data, MalHttpConn *conn, const 
 
 /* A parse error as Node's parser binding builds it, with the reason in the message
  * and the input it rejected, or Node's ERR_HTTP_REQUEST_TIMEOUT. Its parser.finish()
- * error, for a peer that ended mid-request, names neither. */
-static MalValue http_server_client_error_value(MalVm *vm, MalNodeHttpSocketState *socket) {
+ * error, for a peer that ended mid-request, names neither. `packet` is that input as a
+ * Buffer, or undefined for the transport's copy of the first rejected read. */
+static MalValue http_server_client_error_value(MalVm *vm, MalNodeHttpSocketState *socket, MalValue packet) {
     if (socket->client_error_reason == nullptr)
         return http_client_coded_error(vm, "Request timeout", socket->client_error_code);
     usize reason_length = strlen(socket->client_error_reason);
@@ -8835,25 +8882,60 @@ static MalValue http_server_client_error_value(MalVm *vm, MalNodeHttpSocketState
     memcpy(message, "Parse Error: ", sizeof("Parse Error: ") - 1);
     memcpy(message + sizeof("Parse Error: ") - 1, socket->client_error_reason, reason_length + 1);
     if (socket->client_error_at_end) message[sizeof("Parse Error") - 1] = '\0';
-    MalValue roots[] = {http_client_error(vm, message), mal_value_new_undefined()};
-    free(message);
+    MalValue roots[] = {packet, mal_value_new_undefined(), mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    http_define(vm, roots[0], "bytesParsed", mal_value_from_f64((f64) socket->client_error_bytes_parsed));
-    roots[1] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) socket->client_error_code));
-    http_define(vm, roots[0], "code", roots[1]);
-    roots[1] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) socket->client_error_reason));
-    http_define(vm, roots[0], "reason", roots[1]);
-    byte *packet = socket->client_error_packet;
-    socket->client_error_packet = nullptr;
-    if (socket->client_error_at_end) {
-        free(packet);
-    } else {
-        roots[1] = mal_node_buffer_from_owned_bytes(vm, packet, socket->client_error_packet_length);
-        if (vm->completion.kind != MAL_COMPLETION_THROW) http_define(vm, roots[0], "rawPacket", roots[1]);
+    roots[1] = http_client_error(vm, message);
+    free(message);
+    http_define(vm, roots[1], "bytesParsed", mal_value_from_f64((f64) socket->client_error_bytes_parsed));
+    roots[2] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) socket->client_error_code));
+    http_define(vm, roots[1], "code", roots[2]);
+    roots[2] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) socket->client_error_reason));
+    http_define(vm, roots[1], "reason", roots[2]);
+    if (mal_value_is_undefined(roots[0])) {
+        byte *stored = socket->client_error_packet;
+        socket->client_error_packet = nullptr;
+        if (socket->client_error_at_end) free(stored);
+        else roots[0] = mal_node_buffer_from_owned_bytes(vm, stored, socket->client_error_packet_length);
+    }
+    if (!mal_value_is_undefined(roots[0]) && vm->completion.kind != MAL_COMPLETION_THROW)
+        http_define(vm, roots[1], "rawPacket", roots[0]);
+    mal_gc_unroot(&root);
+    return vm->completion.kind == MAL_COMPLETION_THROW ? mal_value_new_undefined() : roots[1];
+}
+
+/*
+ * Node's socket gives what the peer sends after a parse error to its failed parser,
+ * which fails again: each read reaches 'clientError' as the error's rawPacket, then the
+ * socket's 'data' listeners as the same Buffer. bytesParsed is 0 here, where Node
+ * measures the old error position against the new read. Without a 'clientError'
+ * listener the socket is destroyed with the error, as socketOnError does.
+ */
+static void http_socket_deliver_input(MalVm *vm, MalNodeHttpSocketState *state) {
+    if (!state->client_error_owned || state->input_head == nullptr) return;
+    MalValue roots[] = {state->receiver, state->server, mal_value_new_undefined(), mal_value_new_undefined(),
+        mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) "clientError"))};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    while (state->input_head != nullptr && vm->completion.kind != MAL_COMPLETION_THROW) {
+        MalNodeHttpSocketInput *input = state->input_head;
+        state->input_head = input->next;
+        if (state->input_head == nullptr) state->input_tail = nullptr;
+        roots[2] = mal_node_buffer_from_owned_bytes(vm, input->bytes, input->length);
+        free(input);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) break;
+        state->client_error_bytes_parsed = 0;
+        roots[3] = http_server_client_error_value(vm, state, roots[2]);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) break;
+        if (mal_value_is_object(roots[1]) && mal_node_events_listener_count(vm, roots[1], "clientError") > 0) {
+            MalValue arguments[] = {roots[4], roots[3], roots[0]};
+            (void) http_call_method(vm, roots[1], "emit", arguments, 3);
+        } else {
+            (void) http_socket_destroy(vm, roots[0], &roots[3], 1, mal_value_new_undefined(), mal_value_new_undefined());
+        }
+        if (vm->completion.kind != MAL_COMPLETION_THROW) (void) mal_node_events_emit_named(vm, roots[0], "data", &roots[2]);
     }
     mal_gc_unroot(&root);
-    return vm->completion.kind == MAL_COMPLETION_THROW ? mal_value_new_undefined() : roots[0];
 }
 
 /* Node's socketOnError: a 'clientError' listener owns the socket, which the
@@ -8880,7 +8962,7 @@ static bool http_server_drain_client_error(MalVm *vm, MalNodeHttpServerState *se
     mal_gc_root(&root, roots, countof(roots));
     MalAsyncContextScope scope;
     mal_async_context_scope_enter(vm, &scope, server->async_context);
-    roots[1] = http_server_client_error_value(vm, socket);
+    roots[1] = http_server_client_error_value(vm, socket, mal_value_new_undefined());
     if (vm->completion.kind != MAL_COMPLETION_THROW)
         roots[2] = http_server_socket_facade(vm, conn, server->receiver);
     bool handled = false;
@@ -8896,9 +8978,14 @@ static bool http_server_drain_client_error(MalVm *vm, MalNodeHttpServerState *se
     if (!handled) {
         // The emit may have run code that closed the connection.
         MalNodeHttpSocketState *held = mal_value_is_object(roots[2]) ? http_socket_for_receiver(roots[2]) : socket;
-        if (held != nullptr && held->conn != nullptr) mal_http_conn_answer_client_error(held->conn);
-    } else if (socket->peer_ended) {
-        // The peer ended before the listener got the socket.
+        if (held != nullptr && held->conn != nullptr) {
+            // Node destroys a socket no listener took, so it reads no further.
+            mal_http_conn_on_abandoned_input(held->conn, nullptr, nullptr);
+            http_socket_input_free(held);
+            mal_http_conn_answer_client_error(held->conn);
+        }
+    } else if (socket->peer_ended || socket->input_head != nullptr) {
+        // The peer sent more, or ended, before the listener got the socket.
         http_socket_queue_events(socket);
     }
     mal_async_context_scope_exit(vm, &scope);

@@ -22,6 +22,7 @@ tests/native/node-http-bodyless-length.test.ts
 tests/native/node-http-client-auth.test.ts
 tests/native/node-http-client-cancellation.test.ts
 tests/native/node-http-client-error.test.ts
+tests/native/node-http-client-error-input.test.ts
 tests/native/node-http-client-error-socket.test.ts
 tests/native/node-http-client-information.test.ts
 tests/native/node-http-client-lifecycle.test.ts

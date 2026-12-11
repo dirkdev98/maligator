@@ -184,6 +184,8 @@ typedef struct MalHttpConn {
     bool read_ended;
     void (*peer_end)(void *);
     void *peer_end_data;
+    MalHttpConnInputCallback abandoned_input;
+    void *abandoned_input_data;
     bool in_handler;
     bool close_pending;
     MalHttpResponseCompleteCallback response_callback;
@@ -1009,6 +1011,11 @@ void mal_http_conn_on_peer_end(MalHttpConn *conn, void (*notify)(void *), void *
     conn->peer_end_data = data;
 }
 
+void mal_http_conn_on_abandoned_input(MalHttpConn *conn, MalHttpConnInputCallback input, void *data) {
+    conn->abandoned_input = input;
+    conn->abandoned_input_data = data;
+}
+
 void mal_http_conn_on_request_stream(
     MalHttpConn *c,
     MalHttpRequestDataCallback data_callback,
@@ -1161,6 +1168,8 @@ static void conn_give_up(
     c->in_handler = true;
     server->client_error(server->client_error_data, c, error);
     c->in_handler = false;
+    // The listener got the rejected read; Node's parser drops the rest of it.
+    c->rpos = c->rlen = c->read_start = 0;
     if (c->close_pending) {
         conn_close(c);
     } else if (c->read_ended) {
@@ -1176,11 +1185,17 @@ static void conn_give_up(
     }
 }
 
-/* Node's socket keeps reading after its parser failed. What the peer sends then goes
- * nowhere, and its end closes the connection once the listener's answer is out, as
- * socketOnEnd ends Node's socket. */
+/* Node's socket keeps reading after its parser failed. What the peer sends then goes to
+ * the application, and its end closes the connection once the listener's answer is out,
+ * as socketOnEnd ends Node's socket. */
 static void conn_read_abandoned(MalHttpConn *c) {
+    bool kept = c->rlen == 0 || c->abandoned_input == nullptr
+        || c->abandoned_input(c->abandoned_input_data, (const byte *) c->rbuf, c->rlen);
     c->rpos = c->rlen = c->read_start = 0;
+    if (!kept) {
+        conn_close(c);
+        return;
+    }
     if (!c->read_ended) {
         if (!c->read_op.active && !conn_arm_read(c)) conn_close(c);
         return;

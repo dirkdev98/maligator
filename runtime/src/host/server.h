@@ -260,6 +260,12 @@ void mal_http_conn_end(MalHttpConn *conn);
  * request drops the notification and the write callback registered for it. */
 void mal_http_conn_on_peer_end(MalHttpConn *conn, void (*notify)(void *), void *data);
 
+/* Bytes read after the application took over a connection with a parse error, which
+ * Node's socket gives its failed parser and its 'data' listeners. The callback copies
+ * them and must not enter JavaScript; false closes the connection. */
+typedef bool (*MalHttpConnInputCallback)(void *data, const byte *bytes, usize length);
+void mal_http_conn_on_abandoned_input(MalHttpConn *conn, MalHttpConnInputCallback input, void *data);
+
 void mal_http_conn_on_request_stream(
     MalHttpConn *conn,
     MalHttpRequestDataCallback data_callback,

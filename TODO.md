@@ -1185,10 +1185,8 @@ completions.
       request's 'error' follows clientError, where Node emits it first, or not at all
       when the body error arrived in the head's read.
 
-- [ ] node:http clientError socket: parse what the peer sends after a clientError, as
-      Node's socket keeps its parser, so a second bad request emits 'clientError' again
-      and the socket's 'data' listeners hear the bytes. Half-close TLS sockets too; they
-      close once `end()` flushed. A write still queued when the socket closes calls back
+- [ ] node:http clientError socket: half-close TLS sockets as plain ones do; they close
+      once `end()` flushed. A write still queued when the socket closes calls back
       without an error, where Node passes one.
 
 - [ ] WebSocket: cover the 300 s wait for the 101 response with a test, through a
