@@ -351,14 +351,16 @@ void mal_http_client_close_idle(MalHost *host) {
     }
 }
 
+/* Drops expired connections and those past the cap. Whether a connection is still clean is
+ * probed only when it is about to be taken: probing the whole pool here cost every request a
+ * read for each idle connection. */
 static void client_idle_prune(MalHost *host) {
     MalHttpClientIdle **link = &host->http_idle_clients;
     i64 now = mal_reactor_now_ns();
     usize count = 0;
     while (*link != nullptr) {
         MalHttpClientIdle *idle = *link;
-        if (idle->expires_ns <= now || count >= MAL_HTTP_CLIENT_IDLE_MAX
-            || !client_transport_clean(&idle->transport)) {
+        if (idle->expires_ns <= now || count >= MAL_HTTP_CLIENT_IDLE_MAX) {
             *link = idle->next;
             mal_http_agent_idle_free(idle);
         } else { count++; link = &idle->next; }
@@ -387,14 +389,19 @@ static bool client_idle_take(MalHttpClient *client) {
     MalHttpClientIdle **link = &client->host->http_idle_clients;
     while (*link != nullptr) {
         MalHttpClientIdle *idle = *link;
-        if (client_matches_idle(client, idle)) {
-            *link = idle->next;
-            client_take_transport(client, idle);
-            free(idle->transport.host_name);
-            free(idle);
-            return true;
+        if (!client_matches_idle(client, idle)) {
+            link = &idle->next;
+            continue;
         }
-        link = &idle->next;
+        *link = idle->next;
+        if (!client_transport_clean(&idle->transport)) {
+            mal_http_agent_idle_free(idle);
+            continue;
+        }
+        client_take_transport(client, idle);
+        free(idle->transport.host_name);
+        free(idle);
+        return true;
     }
     return false;
 }
