@@ -6,7 +6,7 @@ import {
 	compilerValueKindCannotBeHeldWeakly,
 } from "../shared/compiler-value-kinds.ts";
 import { knownOperationCallProves } from "../shared/known-operations.ts";
-import { getPrimordialCatalog } from "../shared/primordial-catalog-data.ts";
+import { primordialNodeAt } from "../shared/primordial-catalog.ts";
 import { CoreEditor } from "./core-editor.ts";
 import { removeUnsharedProof } from "./core-effect-proof-edits.ts";
 import { coreGuardableCall, splitGuardedCall } from "./core-function-prototype-call.ts";
@@ -65,8 +65,7 @@ export function knownObjectAssignOperands(
 		!(receiverOpcode === "loadIntrinsic" && receiverAttributes.intrinsic === "Object") &&
 		!(
 			receiverOpcode === "loadPrimordial" &&
-			getPrimordialCatalog().nodes[receiverAttributes.nodeIndex as number]?.[0] ===
-				"Object"
+			primordialNodeAt(receiverAttributes.nodeIndex as number)?.[0] === "Object"
 		)
 	)
 		return undefined;

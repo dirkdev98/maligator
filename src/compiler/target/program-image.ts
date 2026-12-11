@@ -52,7 +52,7 @@ import {
 import type { InstructionFacts } from "../shared/instruction-facts.ts";
 import type { CompilerIntegerRange } from "../shared/integer-range.ts";
 import { NATIVE_STRING_SWITCH_CASE_LIMIT } from "../shared/native-string-switch.ts";
-import { getPrimordialCatalog } from "../shared/primordial-catalog-data.ts";
+import { primordialNodeAt } from "../shared/primordial-catalog.ts";
 import {
 	targetRecordStorageFieldsAreValid,
 	targetRecordShapeIndicesFitInt32,
@@ -5126,7 +5126,7 @@ function lowerExecutionFunctionToNativePlan(
 						((intrinsic?.opcode === "LOAD_INTRINSIC" &&
 							intrinsic.intrinsic === "RegExp") ||
 							(intrinsic?.opcode === "LOAD_PRIMORDIAL" &&
-								getPrimordialCatalog().nodes[intrinsic.nodeIndex]?.[0] === "RegExp")) &&
+								primordialNodeAt(intrinsic.nodeIndex)?.[0] === "RegExp")) &&
 						(construct?.opcode === "CONSTRUCT"
 							? construct.callee === intrinsic.dst
 							: construct?.opcode === "CALL_KNOWN" &&

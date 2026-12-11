@@ -7,6 +7,7 @@ import {
 	primordialNode,
 	primordialNodeAvailable,
 	primordialConstantDescription,
+	primordialNodeAt,
 } from "../shared/primordial-catalog.ts";
 import type { PrimordialKey } from "../shared/primordial-catalog.ts";
 import type { StaticDescriptionId } from "../shared/static-values.ts";
@@ -221,7 +222,7 @@ export const resolveKnownOperations: CoreFunctionPass = {
 			description: StaticDescriptionId;
 		}> = [];
 		const loadPrimordial = (instruction: CoreInstructionId, nodeIndex: number) => {
-			const node = getPrimordialCatalog().nodes[nodeIndex]!;
+			const node = primordialNodeAt(nodeIndex)!;
 			plans.push({
 				instruction,
 				opcode: "loadPrimordial",
@@ -332,7 +333,7 @@ export const resolveKnownOperations: CoreFunctionPass = {
 				} else if (
 					primordialNodeAvailable(
 						compilationContext.facts.world,
-						getPrimordialCatalog().nodes[node[1]]![0],
+						primordialNodeAt(node[1])![0],
 					)
 				) {
 					loadPrimordial(instruction, node[1]);
@@ -477,8 +478,7 @@ export const resolveKnownOperations: CoreFunctionPass = {
 				);
 				if (fact.kind === "known" && fact.canonical !== undefined) {
 					const operation = primordialArgument(fact.canonical);
-					const node =
-						getPrimordialCatalog().nodes[operation.attributes?.nodeIndex as number];
+					const node = primordialNodeAt(operation.attributes?.nodeIndex as number);
 					if (node === undefined || (node[2] & 9) === 0) continue;
 					plans.push({
 						instruction,
@@ -543,7 +543,7 @@ export const resolveKnownOperations: CoreFunctionPass = {
 			} else if (resolution.value !== undefined && (resolution.value[2] & 9) !== 0) {
 				const nodeIndex =
 					typeof resolution.descriptor[2] === "number" ? resolution.descriptor[2] : -1;
-				if (getPrimordialCatalog().nodes[nodeIndex] !== resolution.value)
+				if (primordialNodeAt(nodeIndex) !== resolution.value)
 					throw new Error("Invalid primordial reference");
 				loadPrimordial(instruction, nodeIndex);
 			} else {
@@ -597,7 +597,7 @@ export const resolveKnownOperations: CoreFunctionPass = {
 
 function primordialArgument(operation: string): CoreStaticMemberOperation {
 	const nodeIndex = getPrimordialCatalog().nodes.findIndex(
-		(node) => node[0] === operation,
+		(node) => node?.[0] === operation,
 	);
 	return {
 		opcode: "loadPrimordial",

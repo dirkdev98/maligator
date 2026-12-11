@@ -17,7 +17,7 @@ import {
 } from "../shared/known-builtin-errors.ts";
 import { knownOperationFlags, knownArgumentModes } from "../shared/known-operations.ts";
 import { knownOperationIndex, knownOperations } from "../shared/known-operations.ts";
-import { getPrimordialCatalog } from "../shared/primordial-catalog-data.ts";
+import { primordialNodeAt } from "../shared/primordial-catalog.ts";
 import { staticDataQueryKinds, staticDataQueryTag } from "../shared/static-data-query.ts";
 import { BYTECODE_OPERATIONS } from "./bytecode-operation-spec.ts";
 import {
@@ -2257,7 +2257,7 @@ function readInstructionOperands(r: Reader): BytecodeInstruction {
 		case "LOAD_PRIMORDIAL": {
 			const dst = r.i32(),
 				nodeIndex = r.u32();
-			if (getPrimordialCatalog().nodes[nodeIndex] === undefined)
+			if (primordialNodeAt(nodeIndex) === undefined)
 				throw new RangeError("Invalid primordial identity");
 			return { opcode, dst, nodeIndex };
 		}

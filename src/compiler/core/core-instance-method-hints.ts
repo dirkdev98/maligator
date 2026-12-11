@@ -1,4 +1,4 @@
-import { getPrimordialCatalog } from "../shared/primordial-catalog-data.ts";
+import { primordialNodeAt } from "../shared/primordial-catalog.ts";
 import type { CoreCompilationContext } from "./core-compilation.ts";
 import { CORE_ACCESSOR_CANDIDATES_ATTRIBUTE } from "./core-internal-attributes.ts";
 import {
@@ -796,10 +796,7 @@ function isHasInstanceKey(
 	if (source === undefined) return false;
 	const attrs = fn.instructionAttributes(source);
 	if (fn.instructionCode(source) === Op.loadPrimordial)
-		return (
-			getPrimordialCatalog().nodes[attrs.nodeIndex as number]?.[0] ===
-			"%Symbol.hasInstance%"
-		);
+		return primordialNodeAt(attrs.nodeIndex as number)?.[0] === "%Symbol.hasInstance%";
 	if (
 		fn.instructionCode(source) !== Op.loadPropertyStatic ||
 		typeof attrs.stringIndex !== "number" ||

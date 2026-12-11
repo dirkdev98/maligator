@@ -4,12 +4,12 @@ import type { KnownBuiltinCall } from "../shared/compiler-facts.ts";
 import { MAX_STRING_CODE_UNITS } from "../shared/compiler-instruction.ts";
 import type { ConstantValue } from "../shared/constant-evaluator.ts";
 import { knownOperationCallProves } from "../shared/known-operations.ts";
-import { getPrimordialCatalog } from "../shared/primordial-catalog-data.ts";
 import type { PrimordialValue } from "../shared/primordial-catalog-types.ts";
 import {
 	primordialConstantDescription,
 	primordialNodeAvailable,
 	provePrimordialAccess,
+	primordialNodeAt,
 } from "../shared/primordial-catalog.ts";
 import type { PrimordialKey } from "../shared/primordial-catalog.ts";
 import { staticNumberDescription } from "../shared/static-values.ts";
@@ -774,7 +774,7 @@ export const foldStaticReflections: CoreFunctionPass = {
 					if (typeof value === "number") {
 						if (value < 0)
 							return { key, operation: { opcode: "createUndefined", inputs: [] } };
-						const node = getPrimordialCatalog().nodes[value];
+						const node = primordialNodeAt(value);
 						if (
 							node === undefined ||
 							(node[2] & 9) === 0 ||

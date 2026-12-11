@@ -12,12 +12,12 @@ import {
 import { evaluateConstantBuiltin } from "../shared/constant-builtins.ts";
 import { evaluateConstantOperation } from "../shared/constant-evaluator.ts";
 import type { ConstantValue } from "../shared/constant-evaluator.ts";
-import { getPrimordialCatalog } from "../shared/primordial-catalog-data.ts";
 import type { PrimordialKey } from "../shared/primordial-catalog.ts";
 import {
 	primordialNode,
 	primordialNodeAvailable,
 	provePrimordialAccess,
+	primordialNodeAt,
 } from "../shared/primordial-catalog.ts";
 import { staticNumberDescription } from "../shared/static-values.ts";
 import type {
@@ -2171,7 +2171,7 @@ export class CoreStaticValueAnalysis {
 					)?.resolution?.value?.[0];
 			}
 			if (opcode === "loadPrimordial")
-				canonical = getPrimordialCatalog().nodes[attributes.nodeIndex as number]?.[0];
+				canonical = primordialNodeAt(attributes.nodeIndex as number)?.[0];
 			if (opcode === "loadPropertyStatic" || opcode === "loadProperty") {
 				let key: PrimordialKey | undefined;
 				if (opcode === "loadPropertyStatic")
@@ -2250,7 +2250,7 @@ export class CoreStaticValueAnalysis {
 								: primordialNode(target.canonical);
 						const prototype: StaticPrototype =
 							node !== undefined && node[1] >= 0
-								? { kind: "intrinsic", id: getPrimordialCatalog().nodes[node[1]]![0] }
+								? { kind: "intrinsic", id: primordialNodeAt(node[1])![0] }
 								: target.prototype;
 						if (prototype.kind === "intrinsic")
 							return {

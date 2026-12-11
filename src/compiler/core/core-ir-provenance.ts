@@ -3,7 +3,7 @@ import {
 	COMPILER_VALUE_KIND_STRING,
 	compilerNumberFastPathInputKind,
 } from "../shared/compiler-value-kinds.ts";
-import { getPrimordialCatalog } from "../shared/primordial-catalog-data.ts";
+import { primordialNodeAt } from "../shared/primordial-catalog.ts";
 import { stringConstantEquals } from "../shared/string-constant.ts";
 import type { CoreAnalysisDefinition } from "./core-analysis-manager.ts";
 import { coreBigIntWrapFinish, coreBigIntWrapNode } from "./core-bigint-wrap.ts";
@@ -3535,7 +3535,7 @@ function constructedIntrinsicName(
 		fn.instructionOpcode(targetDefinition) === Op.loadIntrinsic
 			? targetAttrs.intrinsic
 			: fn.instructionOpcode(targetDefinition) === Op.loadPrimordial
-				? getPrimordialCatalog().nodes[targetAttrs.nodeIndex as number]?.[0]
+				? primordialNodeAt(targetAttrs.nodeIndex as number)?.[0]
 				: undefined;
 	return typeof intrinsic === "string" &&
 		(opcode === Op.construct || attrs.operation === intrinsic)
@@ -3589,8 +3589,7 @@ function iteratorCursorKind(
 			const calleeOpcode = fn.instructionOpcode(calleeDefinition) | 0;
 			const calleeAttributes = fn.instructionAttributes(calleeDefinition);
 			if (calleeOpcode === Op.loadPrimordial) {
-				const name =
-					getPrimordialCatalog().nodes[calleeAttributes.nodeIndex as number]?.[0];
+				const name = primordialNodeAt(calleeAttributes.nodeIndex as number)?.[0];
 				if (name === "Map.prototype.keys" || name === "Map.prototype.values")
 					return { kind: "map-iterator-cursor", protocol: "map" };
 			} else if (
@@ -4882,9 +4881,9 @@ export function coreRegExpExecProjectionCandidates(
 				((fn.instructionOpcode(constructorIntrinsic) === Op.loadIntrinsic &&
 					fn.instructionAttributes(constructorIntrinsic).intrinsic === "RegExp") ||
 					(fn.instructionOpcode(constructorIntrinsic) === Op.loadPrimordial &&
-						getPrimordialCatalog().nodes[
-							fn.instructionAttributes(constructorIntrinsic).nodeIndex as number
-						]?.[0] === "RegExp")) &&
+						primordialNodeAt(
+							fn.instructionAttributes(constructorIntrinsic).nodeIndex as number,
+						)?.[0] === "RegExp")) &&
 				specializationInstructionDominates(
 					control,
 					index,

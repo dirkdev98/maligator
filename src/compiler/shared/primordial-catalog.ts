@@ -58,7 +58,12 @@ function nodeIndex(id: string): number | undefined {
 
 export function primordialNode(id: string): PrimordialNode | undefined {
 	const index = nodeIndex(id);
-	return index === undefined ? undefined : getPrimordialCatalog().nodes[index];
+	return index === undefined ? undefined : primordialNodeAt(index);
+}
+
+/** The node an embedded index names. */
+export function primordialNodeAt(index: number): PrimordialNode | undefined {
+	return getPrimordialCatalog().nodes[index] ?? undefined;
 }
 
 export interface PrimordialResolution {
@@ -111,7 +116,7 @@ export function resolvePrimordialProperty(
 	let index = nodeIndex(id);
 	const chain: Array<string> = [];
 	while (index !== undefined && index >= 0) {
-		const owner = getPrimordialCatalog().nodes[index]!;
+		const owner = primordialNodeAt(index)!;
 		if (chain.includes(owner[0])) throw new Error("Cyclic primordial prototype chain");
 		chain.push(owner[0]);
 		const descriptor = indexedOwnProperty(index, key);
@@ -121,14 +126,10 @@ export function resolvePrimordialProperty(
 				descriptor,
 				chain,
 				...(typeof descriptor[2] === "number"
-					? { value: getPrimordialCatalog().nodes[descriptor[2]]! }
+					? { value: primordialNodeAt(descriptor[2])! }
 					: {}),
-				...(descriptor[3] >= 0
-					? { getter: getPrimordialCatalog().nodes[descriptor[3]]! }
-					: {}),
-				...(descriptor[4] >= 0
-					? { setter: getPrimordialCatalog().nodes[descriptor[4]]! }
-					: {}),
+				...(descriptor[3] >= 0 ? { getter: primordialNodeAt(descriptor[3])! } : {}),
+				...(descriptor[4] >= 0 ? { setter: primordialNodeAt(descriptor[4])! } : {}),
 			};
 		index = owner[1];
 	}
@@ -259,7 +260,7 @@ export function provePrimordialAccess(
 					`descriptor:${node[0]}:${typeof key === "string" ? key : key.symbol}`,
 				],
 			};
-		node = node[1] < 0 ? undefined : getPrimordialCatalog().nodes[node[1]];
+		node = primordialNodeAt(node[1]);
 	}
 	return { kind: "absent", dependencies };
 }

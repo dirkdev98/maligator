@@ -47,7 +47,7 @@ import { EMBED_INSTALLER, embeddedAsset } from "../shared/embedded-asset.ts";
 import type { EmbeddedAsset } from "../shared/embedded-asset.ts";
 import { knownOperationFlags } from "../shared/known-operations.ts";
 import { knownOperationIndex } from "../shared/known-operations.ts";
-import { getPrimordialCatalog } from "../shared/primordial-catalog-data.ts";
+import { primordialNodeAt } from "../shared/primordial-catalog.ts";
 import { staticDataQueryTag } from "../shared/static-data-query.ts";
 import type { CoreTargetClassLayout } from "./core-target-ir.ts";
 import {
@@ -3782,7 +3782,7 @@ function fetchStreamDemand(
 				) {
 					const path =
 						instruction.opcode === "LOAD_PRIMORDIAL"
-							? getPrimordialCatalog().nodes[instruction.nodeIndex]?.[0]
+							? primordialNodeAt(instruction.nodeIndex)?.[0]
 							: instruction.operation;
 					if (path === "%Symbol%") usesAsyncIterable = true;
 					else if (
@@ -3824,7 +3824,7 @@ function builtinNamesForNativeImage(
 			for (const instruction of instructions) {
 				if (instruction.opcode === "CALL_KNOWN") retainPath(instruction.operation);
 				else if (instruction.opcode === "LOAD_PRIMORDIAL") {
-					const node = getPrimordialCatalog().nodes[instruction.nodeIndex]!;
+					const node = primordialNodeAt(instruction.nodeIndex)!;
 					retainPath(node[0]);
 					for (const alias of node[5]) retainPath(alias);
 				}

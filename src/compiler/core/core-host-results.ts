@@ -40,10 +40,10 @@ import {
 	compilerIntegerRange,
 	compilerIntegerRangeIsValid,
 } from "../shared/integer-range.ts";
-import { getPrimordialCatalog } from "../shared/primordial-catalog-data.ts";
 import {
 	primordialNode,
 	resolvePrimordialProperty,
+	primordialNodeAt,
 } from "../shared/primordial-catalog.ts";
 import { instantiateCoreCallInputFacts } from "./core-call-input-facts.ts";
 import { coreDeferredHostSlots } from "./core-compilation.ts";
@@ -337,8 +337,7 @@ export function coreHostPropertyName(
 	);
 	if (key !== undefined && fn.instructionOpcode(key) === Op.loadPrimordial) {
 		const index = fn.instructionAttributes(key).nodeIndex;
-		const name =
-			typeof index === "number" ? getPrimordialCatalog().nodes[index]?.[0] : undefined;
+		const name = typeof index === "number" ? primordialNodeAt(index)?.[0] : undefined;
 		if (name?.startsWith("%Symbol.") && name.endsWith("%"))
 			return `[${name.slice(1, -1)}]`;
 	}

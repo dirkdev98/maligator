@@ -27,7 +27,7 @@ import type {
 	HostResultContract,
 	HostObjectKind,
 } from "../shared/host-result-contracts.ts";
-import { getPrimordialCatalog } from "../shared/primordial-catalog-data.ts";
+import { primordialNodeAt } from "../shared/primordial-catalog.ts";
 import type { CoreCompilationContext } from "./core-compilation.ts";
 import { coreNumericTypedArrayKind } from "./core-heap-brands.ts";
 import {
@@ -833,7 +833,7 @@ export function coreHostMemberIdentitiesAreStable(
 			)
 				return false;
 			if (opcode === Op.loadPrimordial && typeof attrs.nodeIndex === "number") {
-				const name = getPrimordialCatalog().nodes[attrs.nodeIndex]?.[0];
+				const name = primordialNodeAt(attrs.nodeIndex)?.[0];
 				if (
 					name !== undefined &&
 					(name.startsWith("Object.") || name.startsWith("Reflect.")) &&
@@ -993,9 +993,7 @@ export function coreHostMemberIdentitiesAreStable(
 				) {
 					const { nodeIndex } = fn.instructionAttributes(producer);
 					const name =
-						typeof nodeIndex === "number"
-							? getPrimordialCatalog().nodes[nodeIndex]?.[0]
-							: undefined;
+						typeof nodeIndex === "number" ? primordialNodeAt(nodeIndex)?.[0] : undefined;
 					if (coreNumericTypedArrayKind(name) !== undefined || name === "ArrayBuffer")
 						continue;
 				}

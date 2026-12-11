@@ -19,8 +19,10 @@ import { compilerIntegerRangeIsValid } from "../shared/integer-range.ts";
 import { isKnownBuiltinError } from "../shared/known-builtin-errors.ts";
 import { knownArgumentModes } from "../shared/known-operations.ts";
 import { knownOperationIndex } from "../shared/known-operations.ts";
-import { getPrimordialCatalog } from "../shared/primordial-catalog-data.ts";
-import { primordialNodeAvailable } from "../shared/primordial-catalog.ts";
+import {
+	primordialNodeAvailable,
+	primordialNodeAt,
+} from "../shared/primordial-catalog.ts";
 import { isStringCollationPlan } from "../shared/string-collation-plan.ts";
 import { CORE_CALL_INPUT_FACTS_ATTRIBUTE } from "./core-call-input-facts.ts";
 import type { CoreCompilationContext } from "./core-compilation.ts";
@@ -648,7 +650,7 @@ function verifyInstructionRows(
 				const index = attributes.nodeIndex;
 				const node =
 					typeof index === "number" && Number.isSafeInteger(index) && index >= 0
-						? getPrimordialCatalog().nodes[index]
+						? primordialNodeAt(index)
 						: undefined;
 				if (node === undefined || (node[2] & 9) === 0)
 					fail(

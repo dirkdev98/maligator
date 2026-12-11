@@ -10,7 +10,7 @@ import {
 	factDependencyEquals,
 	factObligationEquals,
 } from "../shared/fact-implication.ts";
-import { getPrimordialCatalog } from "../shared/primordial-catalog-data.ts";
+import { primordialNodeAt } from "../shared/primordial-catalog.ts";
 import type { CoreAnalysisManager } from "./core-analysis-manager.ts";
 import { CoreCallFrequencies } from "./core-call-frequency.ts";
 import type { CoreCompilationContext } from "./core-compilation.ts";
@@ -1652,10 +1652,9 @@ function directEntryOpportunities(
 			const load = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
 			if (fn.instructionOpcode(load) === Op.loadPrimordial) {
 				// Known-operation resolution replaces a method load by the primordial it reads.
-				const id =
-					getPrimordialCatalog().nodes[
-						fn.instructionAttributes(load).nodeIndex as number
-					]?.[0];
+				const id = primordialNodeAt(
+					fn.instructionAttributes(load).nodeIndex as number,
+				)?.[0];
 				return id?.slice(id.lastIndexOf(".") + 1);
 			}
 			if (fn.instructionOpcode(load) !== Op.loadPropertyStatic) return undefined;

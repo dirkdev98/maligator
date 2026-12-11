@@ -1,5 +1,5 @@
 import { exactBuiltinCallDescriptor } from "../shared/builtin-registry.ts";
-import { getPrimordialCatalog } from "../shared/primordial-catalog-data.ts";
+import { primordialNodeAt } from "../shared/primordial-catalog.ts";
 import { coreCapturedCellBrands } from "./core-captured-cell-brand-facts.ts";
 import { coreInitializedCapturedReadMembership } from "./core-compilation.ts";
 import type { CoreCompilationContext } from "./core-compilation.ts";
@@ -282,7 +282,7 @@ export function analyzeCoreValueClasses(
 					? definitionAttributes.intrinsic
 					: fn.instructionOpcode(definition) === Op.loadPrimordial &&
 						  typeof definitionAttributes.nodeIndex === "number"
-						? getPrimordialCatalog().nodes[definitionAttributes.nodeIndex]?.[0]
+						? primordialNodeAt(definitionAttributes.nodeIndex)?.[0]
 						: undefined;
 			if (
 				fn.instructionOpcode(instruction) === Op.callKnown &&

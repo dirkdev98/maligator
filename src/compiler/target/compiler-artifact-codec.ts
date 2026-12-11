@@ -38,7 +38,7 @@ import {
 	compilerIntegerRangesEqual,
 	compilerIntegerRangeIsValid,
 } from "../shared/integer-range.ts";
-import { getPrimordialCatalog } from "../shared/primordial-catalog-data.ts";
+import { primordialNodeAt } from "../shared/primordial-catalog.ts";
 import {
 	readCompilerProfiling,
 	writeCompilerProfiling,
@@ -4685,7 +4685,7 @@ function validateRegExpExecProjectionRegion(
 			!(
 				(intrinsic?.opcode === "LOAD_INTRINSIC" && intrinsic.intrinsic === "RegExp") ||
 				(intrinsic?.opcode === "LOAD_PRIMORDIAL" &&
-					getPrimordialCatalog().nodes[intrinsic.nodeIndex]?.[0] === "RegExp")
+					primordialNodeAt(intrinsic.nodeIndex)?.[0] === "RegExp")
 			) ||
 			!(construct?.opcode === "CONSTRUCT"
 				? construct.callee === intrinsic.dst

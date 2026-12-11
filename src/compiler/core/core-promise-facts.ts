@@ -2,7 +2,7 @@ import {
 	COMPILER_VALUE_KIND_OBJECT,
 	COMPILER_VALUE_KIND_TOP,
 } from "../shared/compiler-value-kinds.ts";
-import { getPrimordialCatalog } from "../shared/primordial-catalog-data.ts";
+import { primordialNodeAt } from "../shared/primordial-catalog.ts";
 import type { CoreControlFlow } from "./core-ir-control-flow.ts";
 import { coreInstructionId } from "./core-ir.ts";
 import type { CoreInstructionId, CoreValueId } from "./core-ir.ts";
@@ -25,7 +25,7 @@ function primordialName(fn: CoreFunctionStore, value: CoreValueId): unknown {
 		case Op.loadIntrinsic:
 			return attributes.intrinsic;
 		case Op.loadPrimordial:
-			return getPrimordialCatalog().nodes[attributes.nodeIndex as number]?.[0];
+			return primordialNodeAt(attributes.nodeIndex as number)?.[0];
 		default:
 			return undefined;
 	}

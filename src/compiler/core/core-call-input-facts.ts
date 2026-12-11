@@ -3,7 +3,7 @@ import type {
 	HostInputBrand,
 	HostInputContract,
 } from "../shared/host-result-contracts.ts";
-import { getPrimordialCatalog } from "../shared/primordial-catalog-data.ts";
+import { primordialNodeAt } from "../shared/primordial-catalog.ts";
 import { coreInstructionId } from "./core-ir.ts";
 import type { CoreInstructionId } from "./core-ir.ts";
 import * as Op from "./core-opcode-ids.ts";
@@ -90,9 +90,7 @@ export function coreCallInputFacts(
 		if (fn.instructionOpcode(load) === Op.loadPrimordial) {
 			const nodeIndex = loadAttributes.nodeIndex;
 			operation =
-				typeof nodeIndex === "number"
-					? getPrimordialCatalog().nodes[nodeIndex]?.[0]
-					: undefined;
+				typeof nodeIndex === "number" ? primordialNodeAt(nodeIndex)?.[0] : undefined;
 		} else if (fn.instructionOpcode(load) === Op.loadIntrinsic)
 			operation = loadAttributes.intrinsic;
 		else return undefined;

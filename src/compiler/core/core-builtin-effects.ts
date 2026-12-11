@@ -10,9 +10,8 @@ import {
 	joinEffectSummaries,
 } from "../shared/effect-summary.ts";
 import type { EffectSummary } from "../shared/effect-summary.ts";
-import { getPrimordialCatalog } from "../shared/primordial-catalog-data.ts";
 import type { PrimordialNode } from "../shared/primordial-catalog-types.ts";
-import { primordialNode } from "../shared/primordial-catalog.ts";
+import { primordialNode, primordialNodeAt } from "../shared/primordial-catalog.ts";
 import { coreBuiltinCallInput } from "./core-builtin-result-projections.ts";
 import { CoreEditor } from "./core-editor.ts";
 import { removeUnsharedProof } from "./core-effect-proof-edits.ts";
@@ -45,7 +44,7 @@ export function coreInstructionPrimordial(
 	const opcode = fn.instructionOpcode(instruction) | 0;
 	const attributes = fn.instructionAttributes(instruction);
 	if (opcode === Op.loadPrimordial && typeof attributes.nodeIndex === "number")
-		return getPrimordialCatalog().nodes[attributes.nodeIndex];
+		return primordialNodeAt(attributes.nodeIndex);
 	if (opcode === Op.loadIntrinsic && typeof attributes.intrinsic === "string")
 		return primordialNode(attributes.intrinsic);
 	return undefined;
