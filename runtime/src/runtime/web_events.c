@@ -957,6 +957,14 @@ static void mal_abort_signal_run(MalVm *vm, MalValue signal_val, MalValue reason
     mal_gc_unroot(&rs);
 }
 
+MalValue mal_abort_signal_create(MalVm *vm) {
+    return mal_abort_signal_new(vm);
+}
+
+void mal_abort_signal_abort(MalVm *vm, MalValue signal, MalValue reason) {
+    mal_abort_signal_run(vm, signal, reason);
+}
+
 MalValue mal_abort_signal_create_dependent(MalVm *vm, MalValue source) {
     if (!mal_value_is_nil(source) && abort_signal_this(source) == nullptr) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,

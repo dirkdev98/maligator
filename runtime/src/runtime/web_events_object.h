@@ -61,6 +61,11 @@ MalEventTargetObject *mal_event_target_object_new(MalHeap *heap, MalObject *prot
 bool mal_abort_signal_is_aborted(MalValue signal);
 MalValue mal_abort_signal_reason(MalValue signal);
 MalValue mal_abort_signal_create_dependent(MalVm *vm, MalValue source);
+/* A fresh AbortSignal that only runtime code can abort, as an AbortController's. */
+MalValue mal_abort_signal_create(MalVm *vm);
+/* The "signal abort" algorithm: runs the abort steps and listeners unless `signal`, which the
+ * caller roots, already aborted. An undefined reason becomes an "AbortError" DOMException. */
+void mal_abort_signal_abort(MalVm *vm, MalValue signal, MalValue reason);
 void mal_abort_signal_add_algorithm(MalValue signal, MalValue algorithm);
 void mal_abort_signal_remove_algorithm(MalValue signal, MalValue algorithm);
 
