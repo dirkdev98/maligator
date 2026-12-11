@@ -8737,7 +8737,8 @@ static void stream_compose_invalid(MalVm *vm, i32 index, MalValue value, const c
     } else if (mal_writable_stream_is_stream(value)) {
         MalReadableStreamState status = mal_value_to_readable_stream_object(value)->as.writable_stream.state;
         const char *state = status == MAL_READABLE_STREAM_CLOSED ? "closed"
-            : status == MAL_READABLE_STREAM_ERRORED ? "errored" : "writable";
+            : status == MAL_READABLE_STREAM_ERRORED ? "errored"
+            : status == MAL_WRITABLE_STREAM_ERRORING ? "erroring" : "writable";
         snprintf(received, sizeof received, "WritableStream { locked: %s, state: '%s' }",
             mal_writable_stream_is_locked(value) ? "true" : "false", state);
     } else if (!mal_node_describe_received(vm, value, received, sizeof received)) return;

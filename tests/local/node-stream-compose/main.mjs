@@ -184,8 +184,16 @@ const duplexOutput = collect(duplexWeb);
 duplexWeb.end("bytes");
 console.log("web transforms", await duplexOutput);
 
+// Aborted with a write in flight, so it stays erroring until that write settles.
+const erroring = new WritableStream({ write: () => new Promise(() => {}) });
+const erroringWriter = erroring.getWriter();
+erroringWriter.write("pending").catch(() => {});
+erroringWriter.abort(new Error("aborted")).catch(() => {});
+erroringWriter.releaseLock();
+
 for (const stages of [
 	[new WritableStream(), new PassThrough()],
+	[erroring, new PassThrough()],
 	[new PassThrough(), webSource("x")],
 	[webSource("x"), new WritableStream(), new PassThrough()],
 	[webSource("x"), new ReadableStream(), new WritableStream()],
