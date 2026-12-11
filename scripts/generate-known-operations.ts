@@ -62,13 +62,19 @@ for (const operation of knownOperations()) {
 	if (bindings[operation.node] === undefined)
 		throw new Error(`Unreachable known operation ${operation.id}`);
 }
+// Every generated unit's cache key includes the MalVm declaration, which sizes its
+// caches by these capacities. Rounding keeps a catalog refresh that appends nodes
+// from changing that declaration, and with it every compiled unit.
+const capacity = (count: number) => Math.ceil(count / 1024) * 1024;
 writeFileSync(
 	"runtime/src/generated/known_primordials.inc",
 	[
 		`#define MAL_KNOWN_PRIMORDIAL_COUNT ${catalog.nodes.length}`,
+		`#define MAL_KNOWN_PRIMORDIAL_CAPACITY ${capacity(catalog.nodes.length)}`,
 		`#define MAL_KNOWN_PRIMORDIAL_TARGET_BITS ${targetBits}`,
 		`#define MAL_KNOWN_PRIMORDIAL_KEY_BITS ${keyBits}`,
 		`#define MAL_KNOWN_OPERATION_COUNT ${knownOperations().length}`,
+		`#define MAL_KNOWN_OPERATION_CAPACITY ${capacity(knownOperations().length)}`,
 		"#ifdef MAL_KNOWN_PRIMORDIAL",
 		...rows,
 		"#endif",
