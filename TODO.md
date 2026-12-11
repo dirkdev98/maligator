@@ -844,14 +844,14 @@ distinct when measuring text work.
       when they are created.
 
 - [ ] Close the rest of the node:stream per-chunk gap. The `node-stream-pipeline`,
-      `-passthrough` and `-transform` runtime-gap cases retire about 2,240, 3,790
-      and 4,010 instructions per chunk, against Node's 1,720, 2,340 and 2,630. A
-      pipe chunk the destination refuses costs about 8,500 against 6,250. No single
-      lookup dominates: the cost spreads over `stream_write`, `stream_transform_done`
-      and named event emits. Own keys match Node for PassThrough; Readable, Writable
-      and Duplex still add `_eventsCount` at construction, and Socket and
-      IncomingMessage keep `pending`, the address fields, `headers` and `trailers`
-      as own data where Node has getters.
+      `-passthrough` and `-transform` runtime-gap cases take about 78, 136 and 143 ns
+      and 2,210, 3,755 and 3,935 instructions per chunk, against Node's 25, 63 and
+      65 ns and Bun's 55, 108 and 113. A pipe chunk the destination refuses costs
+      about 8,500 instructions against 6,250. No single lookup dominates: the cost
+      spreads over `stream_write`, `stream_transform_done` and named event emits.
+      Own keys match Node for PassThrough; Readable, Writable and Duplex still add
+      `_eventsCount` at construction, and Socket and IncomingMessage keep `pending`,
+      the address fields, `headers` and `trailers` as own data where Node has getters.
 
 - [ ] Reduce EventEmitter listener costs. Isolate the creation of a once wrapper
       and its own `listener` property from removal and dispatch. One persistent
@@ -1479,13 +1479,13 @@ The target is the complete ECMA-429 server surface except WebAssembly.
 - [ ] node:stream: give the pipeline iterator for non-iterable Readables Node's
       async-generator brand. `util.types.isGeneratorObject(source)` should return true.
 
-- [ ] node:stream: close the Readable async iteration gap. for await over a
-      read()-driven objectMode Readable takes 110 ns and 3,250 instructions per chunk
-      against Node's 55 and 1,890 and Bun's 65 and 2,080. Pushing into the buffer and
-      read()'s bookkeeping take about a third of the samples, promise and await
-      machinery another third, and the 'data' emit without listeners, which scans the
-      event table, about 7%. Readable.from takes 275 ns over an array and 277 over a
-      sync generator, against Node's 257 and 237 and Bun's 115 and 117.
+- [ ] node:stream: close the Readable async iteration gap. for await over the
+      `node-stream-async-iterator` case takes about 183 ns and 4,930 instructions
+      per 64 KiB Buffer chunk, against Bun's 137 ns and Node's 264. Over a
+      read()-driven objectMode Readable it retires about 4,490 instructions per
+      chunk, as Bun does. Readable.from over an array retires about 5,100 against
+      Node's 4,050 and Bun's 3,225. Read and push bookkeeping take about a quarter
+      of the samples, the promise protocol 15% and the emits 13%.
 
 - [ ] node:stream: match Node's Readable flow at the edges. A `push(Buffer.alloc(0))`
       stalls the next push, pausing inside `'data'` stops reading ahead to the
