@@ -1113,6 +1113,11 @@ completions.
 
 ## Active host work
 
+- [ ] Make `regexp: false` hold. A build with it accepts regex literals in user code,
+      and `node:http2` then fails at runtime with "Value is not a constructor". Reject
+      the literals at build time, and keep host modules that need RegExp working or
+      report them as needing the capability.
+
 - [ ] Stop linking Ada and libc++ into programs that only hash. The digest installer
       shares node:crypto's `crypto_install`, whose stream and fetch support reaches
       `mal_url_*`, so `CRYPTO_DIGESTS_INSTALLER` now selects the URL parser. Without it,
@@ -1220,6 +1225,9 @@ completions.
       alive after `server.close()` while a client response is unread or a paused
       request holds the connection. `writeHead` on a detached ServerResponse throws
       "not writable".
+
+- [ ] https: emit `'connection'` on an `https.Server` for each accepted TCP socket, as
+      Node does before the TLS handshake. It never fires today.
 
 - [ ] WebSocket: cover the 300 s wait for the 101 response with a test, through a
       dispatcher with a short `headersTimeout` once that exists; only the 10 s connect
