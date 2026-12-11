@@ -7,6 +7,7 @@ use rustls::crypto::{CryptoProvider, SupportedKxGroup};
 use rustls::sign::{CertifiedKey, Signer, SigningKey};
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::{SignatureAlgorithm, SignatureScheme, SupportedCipherSuite, SupportedProtocolVersion};
+use std::cell::RefCell;
 use std::sync::Arc;
 
 use super::{MAL_TLS_STATUS_BAD_CURVE, MAL_TLS_STATUS_BAD_SIGALGS, MAL_TLS_STATUS_NO_CIPHER_MATCH,
@@ -265,13 +266,45 @@ unsafe fn text<'a>(pointer: *const u8, length: usize) -> Result<&'a str, i32> {
 /// A non-null policy holds pointers valid for their stated lengths.
 pub unsafe fn resolve(policy: *const MalTlsPolicy) -> Result<Policy, i32> {
     let Some(policy) = (unsafe { policy.as_ref() }) else {
-        return resolve_parts(0, 0, "", "", None, None);
+        return resolve_memoized(0, 0, "", "", None, None);
     };
     let ciphers = unsafe { text(policy.ciphers, policy.ciphers_len) }?;
     let groups = unsafe { text(policy.groups, policy.groups_len) }?;
     let sigalgs = if policy.sigalgs.is_null() { None } else { Some(unsafe { text(policy.sigalgs, policy.sigalgs_len) }?) };
     let honor = match policy.honor_cipher_order { 0 => Some(false), 1 => Some(true), _ => None };
-    resolve_parts(policy.min_version, policy.max_version, ciphers, groups, sigalgs, honor)
+    resolve_memoized(policy.min_version, policy.max_version, ciphers, groups, sigalgs, honor)
+}
+
+type ResolveKey = (u16, u16, Box<str>, Box<str>, Option<Box<str>>, Option<bool>);
+
+const RESOLVED_CAPACITY: usize = 8;
+
+thread_local! {
+    // An https or tls client resolves the same options for every request, once to validate
+    // them and once for its configuration, and parsing Node's default cipher list dominated
+    // that work. A few recent results per thread cover the options a program actually uses.
+    static RESOLVED: RefCell<Vec<(ResolveKey, Result<Policy, i32>)>> = const { RefCell::new(Vec::new()) };
+}
+
+fn resolve_memoized(
+    min: u16, max: u16, ciphers: &str, groups: &str, sigalgs: Option<&str>, honor: Option<bool>,
+) -> Result<Policy, i32> {
+    RESOLVED.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        let hit = cache.iter().find(|((key_min, key_max, key_ciphers, key_groups, key_sigalgs, key_honor), _)| {
+            *key_min == min && *key_max == max && **key_ciphers == *ciphers && **key_groups == *groups
+                && key_sigalgs.as_deref() == sigalgs && *key_honor == honor
+        });
+        if let Some((_, result)) = hit {
+            return result.clone();
+        }
+        let result = resolve_parts(min, max, ciphers, groups, sigalgs, honor);
+        if cache.len() == RESOLVED_CAPACITY {
+            drop(cache.remove(0));
+        }
+        cache.push(((min, max, ciphers.into(), groups.into(), sigalgs.map(Into::into), honor), result.clone()));
+        result
+    })
 }
 
 fn resolve_parts(
