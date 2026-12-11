@@ -1608,6 +1608,11 @@ static bool http_timeout_duration(MalVm *vm, MalValue value, f64 *out) {
     return true;
 }
 
+static MalNodeHttpSocketState *http_closed_socket_for_receiver(MalVm *vm, MalValue receiver);
+static void http_socket_report_failure(MalVm *vm, MalNodeHttpSocketState *state, MalValue error);
+
+/* The error given to destroy() reaches the socket's 'error' listeners, the first of
+ * which is the server's socketOnError. */
 static MalValue http_socket_destroy_task(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee) {
@@ -1617,8 +1622,11 @@ static MalValue http_socket_destroy_task(
         mal_native_function_object_get_slot(task, 1)};
     MalRootSpan root;
     mal_gc_root(&root, values, countof(values));
+    MalNodeHttpSocketState *state = http_socket_for_receiver(values[0]);
+    if (state == nullptr) state = http_closed_socket_for_receiver(vm, values[0]);
+    if (state != nullptr && !state->failure_reported) http_socket_report_failure(vm, state, values[1]);
     // HTTP owns the socket error path; an absent user listener must not make response destruction uncaught.
-    if (mal_node_events_listener_count(vm, values[0], "error") > 0)
+    else if (mal_node_events_listener_count(vm, values[0], "error") > 0)
         http_emit_error(vm, values[0], values[1]);
     mal_gc_unroot(&root);
     return mal_value_new_undefined();
@@ -1639,6 +1647,8 @@ static MalValue http_socket_destroy(
     state->close_had_error = !mal_value_is_nil(roots[1]);
     bool had_error = state->close_had_error;
     mal_http_conn_abort(state->conn);
+    http_put(vm, roots[0], "readable", mal_value_new_boolean(false));
+    http_put(vm, roots[0], "writable", mal_value_new_boolean(false));
     if (had_error) {
         roots[2] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots(
             &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
