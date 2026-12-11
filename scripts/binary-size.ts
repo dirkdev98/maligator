@@ -107,6 +107,10 @@ const forbiddenComponents = {
 		/^_mal_host_install_node_(?!error_hooks$)/.test(symbol),
 	argon2: ({ crate, symbol }) =>
 		crate === "argon2" || symbol.startsWith("_mal_argon2_abi"),
+	// The node:crypto digests other than MD5, SHA-1 and SHA-2.
+	"extra digests": ({ crate, symbol }) =>
+		/^(?:sha3|keccak|shake|sponge_cursor|ripemd|blake2|sm3)$/.test(crate ?? "") ||
+		symbol.startsWith("_mal_digest_extra_"),
 } satisfies Record<string, (entry: LinkedSymbol) => boolean>;
 
 type ForbiddenComponent = keyof typeof forbiddenComponents;
@@ -181,7 +185,14 @@ const fixtures: Array<{
 		name: "fetch",
 		file: "bench/size/fetch.mjs",
 		bun: true,
-		forbidden: ["Node runtime", "sqlite3.o", "argon2", "Brotli encoder", "URL.canParse"],
+		forbidden: [
+			"Node runtime",
+			"sqlite3.o",
+			"argon2",
+			"Brotli encoder",
+			"URL.canParse",
+			"extra digests",
+		],
 	},
 	{
 		name: "node-hello",

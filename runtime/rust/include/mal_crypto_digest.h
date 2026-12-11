@@ -45,10 +45,18 @@ enum {
     MAL_DIGEST_MD5_SHA1 = 22,
 };
 
+/* SHA-1 and SHA-2 only; init returns false for any other algorithm. A program that calls
+ * only these links none of the other hashers. */
 bool mal_digest_init(uint32_t algorithm, void *state);
 void mal_digest_update(void *state, const uint8_t *data, size_t len);
-/* Writes the digest's first `len` bytes, or an XOF's first `len` output bytes. */
+/* Writes the digest's first `len` bytes. */
 void mal_digest_finish(void *state, uint8_t *out, size_t len);
+
+/* Every other algorithm, under the same slot contract. */
+bool mal_digest_extra_init(uint32_t algorithm, void *state);
+void mal_digest_extra_update(void *state, const uint8_t *data, size_t len);
+/* Writes the digest's first `len` bytes, or an XOF's first `len` output bytes. */
+void mal_digest_extra_finish(void *state, uint8_t *out, size_t len);
 
 #ifdef __cplusplus
 }

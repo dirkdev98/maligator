@@ -573,9 +573,23 @@ static bool crypto_digest_is_xof(MalNodeCryptoStateKind kind) {
     return kind == MAL_NODE_CRYPTO_SHAKE128 || kind == MAL_NODE_CRYPTO_SHAKE256;
 }
 
+/* SHA-1 and SHA-2 hash through mal_digest_*, every other Rust digest through
+ * mal_digest_extra_*, so programs that need only the former can link without the latter. */
+static bool crypto_digest_is_sha(MalNodeCryptoStateKind kind) {
+    switch (kind) {
+    case MAL_NODE_CRYPTO_SHA1: case MAL_NODE_CRYPTO_SHA224: case MAL_NODE_CRYPTO_SHA256:
+    case MAL_NODE_CRYPTO_SHA256_192: case MAL_NODE_CRYPTO_SHA384: case MAL_NODE_CRYPTO_SHA512:
+    case MAL_NODE_CRYPTO_SHA512_224: case MAL_NODE_CRYPTO_SHA512_256:
+        return true;
+    default:
+        return false;
+    }
+}
+
 static void crypto_digest_init(MalNodeCryptoStateKind kind, MalNodeCryptoDigest *digest) {
     if (kind == MAL_NODE_CRYPTO_MD5) mal_md5_init(&digest->md5);
-    else mal_digest_init(crypto_rust_digest(kind), digest->rust);
+    else if (crypto_digest_is_sha(kind)) mal_digest_init(crypto_rust_digest(kind), digest->rust);
+    else mal_digest_extra_init(crypto_rust_digest(kind), digest->rust);
 }
 
 /* An XOF's size is its default output length. */
@@ -614,13 +628,15 @@ static usize crypto_digest_block_size(MalNodeCryptoStateKind kind) {
 static void crypto_digest_absorb(
     MalNodeCryptoStateKind kind, MalNodeCryptoDigest *digest, const u8 *data, usize length) {
     if (kind == MAL_NODE_CRYPTO_MD5) mal_md5_update(&digest->md5, data, length);
-    else mal_digest_update(digest->rust, data, length);
+    else if (crypto_digest_is_sha(kind)) mal_digest_update(digest->rust, data, length);
+    else mal_digest_extra_update(digest->rust, data, length);
 }
 
 /* Writes crypto_digest_size(kind) bytes; an XOF's default length. */
 static void crypto_digest_emit(MalNodeCryptoStateKind kind, MalNodeCryptoDigest *digest, u8 *out) {
     if (kind == MAL_NODE_CRYPTO_MD5) mal_md5_final(&digest->md5, out);
-    else mal_digest_finish(digest->rust, out, crypto_digest_size(kind));
+    else if (crypto_digest_is_sha(kind)) mal_digest_finish(digest->rust, out, crypto_digest_size(kind));
+    else mal_digest_extra_finish(digest->rust, out, crypto_digest_size(kind));
 }
 
 static void crypto_digest_start(MalNodeCryptoState *state, MalNodeCryptoStateKind kind) {
@@ -633,7 +649,7 @@ static void crypto_digest_start(MalNodeCryptoState *state, MalNodeCryptoStateKin
 
 /* Finishes a plain digest into state->output_length bytes, which only an XOF may change. */
 static void crypto_digest_finish_plain(MalNodeCryptoState *state, u8 *out) {
-    if (crypto_digest_is_xof(state->kind)) mal_digest_finish(state->digest.rust, out, state->output_length);
+    if (crypto_digest_is_xof(state->kind)) mal_digest_extra_finish(state->digest.rust, out, state->output_length);
     else crypto_digest_emit(state->kind, &state->digest, out);
 }
 

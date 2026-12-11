@@ -6,6 +6,10 @@
 //! runtime. ring would match the SHA-256 kernel, but hash-only programs deliberately link
 //! without ring's native archive.
 //!
+//! SHA-1 and SHA-2 sit behind one dispatcher and the other digests behind a second, so a
+//! program that only names SHA digests, such as fetch's integrity check, links none of
+//! the other hashers.
+//!
 //! The C side keeps each hasher in a fixed, 16-byte-aligned slot of its digest state and
 //! duplicates that state bytewise (Hash.copy, HMAC pads, PBKDF2 iterations). Every hasher
 //! is therefore plain data: no heap pointers, and no Drop beyond optional zeroing.
@@ -42,6 +46,16 @@ pub const MAL_DIGEST_STATE_BYTES: usize = 224;
 
 #[derive(Clone)]
 enum Hasher {
+    Sha512_224(sha2::Sha512_224),
+    Sha512_256(sha2::Sha512_256),
+    Sha1(Sha1),
+    Sha256(Sha256),
+    Sha384(sha2::Sha384),
+    Sha512(sha2::Sha512),
+}
+
+#[derive(Clone)]
+enum ExtraHasher {
     Sha3_224(sha3::Sha3_224),
     Sha3_256(sha3::Sha3_256),
     Sha3_384(sha3::Sha3_384),
@@ -56,19 +70,15 @@ enum Hasher {
     Blake2b512(blake2::Blake2b512),
     Blake2s256(blake2::Blake2s256),
     Sm3(sm3::Sm3),
-    Sha512_224(sha2::Sha512_224),
-    Sha512_256(sha2::Sha512_256),
-    Sha1(Sha1),
-    Sha256(Sha256),
-    Sha384(sha2::Sha384),
-    Sha512(sha2::Sha512),
     /// The MD5 and SHA-1 digests concatenated, as TLS 1.0 signs; only short inputs.
     Md5Sha1(md5::Md5, Sha1),
 }
 
 const _: () = assert!(size_of::<Hasher>() <= MAL_DIGEST_STATE_BYTES);
+const _: () = assert!(size_of::<ExtraHasher>() <= MAL_DIGEST_STATE_BYTES);
 
 const _: () = assert!(align_of::<Hasher>() <= 16);
+const _: () = assert!(align_of::<ExtraHasher>() <= 16);
 
 const SHA1_INITIAL_STATE: [u32; 5] = [0x6745_2301, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476, 0xc3d2_e1f0];
 const SHA224_INITIAL_STATE: [u32; 8] = [
@@ -447,28 +457,14 @@ fn finish_xof<X: ExtendableOutput>(hasher: X, out: &mut [u8]) {
     hasher.finalize_xof().read(out);
 }
 
-/// Starts `algorithm` in `state`, a MAL_DIGEST_STATE_BYTES slot aligned to 16 bytes.
-/// Returns false for an unknown algorithm.
+/// Starts the SHA-1 or SHA-2 `algorithm` in `state`, a MAL_DIGEST_STATE_BYTES slot aligned
+/// to 16 bytes. Returns false for any other algorithm.
 ///
 /// # Safety
 /// `state` must be valid for MAL_DIGEST_STATE_BYTES writable bytes, aligned to 16.
 #[no_mangle]
 pub unsafe extern "C" fn mal_digest_init(algorithm: u32, state: *mut u8) -> bool {
     let hasher = match algorithm {
-        MAL_DIGEST_SHA3_224 => Hasher::Sha3_224(Default::default()),
-        MAL_DIGEST_SHA3_256 => Hasher::Sha3_256(Default::default()),
-        MAL_DIGEST_SHA3_384 => Hasher::Sha3_384(Default::default()),
-        MAL_DIGEST_SHA3_512 => Hasher::Sha3_512(Default::default()),
-        MAL_DIGEST_SHAKE128 => Hasher::Shake128(Default::default()),
-        MAL_DIGEST_SHAKE256 => Hasher::Shake256(Default::default()),
-        MAL_DIGEST_KECCAK_224 => Hasher::Keccak224(Default::default()),
-        MAL_DIGEST_KECCAK_256 => Hasher::Keccak256(Default::default()),
-        MAL_DIGEST_KECCAK_384 => Hasher::Keccak384(Default::default()),
-        MAL_DIGEST_KECCAK_512 => Hasher::Keccak512(Default::default()),
-        MAL_DIGEST_RIPEMD160 => Hasher::Ripemd160(Default::default()),
-        MAL_DIGEST_BLAKE2B512 => Hasher::Blake2b512(Default::default()),
-        MAL_DIGEST_BLAKE2S256 => Hasher::Blake2s256(Default::default()),
-        MAL_DIGEST_SM3 => Hasher::Sm3(Default::default()),
         MAL_DIGEST_SHA512_224 => Hasher::Sha512_224(Default::default()),
         MAL_DIGEST_SHA512_256 => Hasher::Sha512_256(Default::default()),
         MAL_DIGEST_SHA1 => Hasher::Sha1(Sha1::new(SHA1_INITIAL_STATE)),
@@ -476,7 +472,6 @@ pub unsafe extern "C" fn mal_digest_init(algorithm: u32, state: *mut u8) -> bool
         MAL_DIGEST_SHA256 => Hasher::Sha256(Sha256::new(SHA256_INITIAL_STATE)),
         MAL_DIGEST_SHA384 => Hasher::Sha384(Default::default()),
         MAL_DIGEST_SHA512 => Hasher::Sha512(Default::default()),
-        MAL_DIGEST_MD5_SHA1 => Hasher::Md5Sha1(Default::default(), Sha1::new(SHA1_INITIAL_STATE)),
         _ => return false,
     };
     if state.is_null() {
@@ -493,41 +488,19 @@ pub unsafe extern "C" fn mal_digest_update(state: *mut u8, data: *const u8, len:
     let Some(hasher) = (unsafe { state.cast::<Hasher>().as_mut() }) else {
         return;
     };
-    let data = if data.is_null() || len == 0 {
-        &[][..]
-    } else {
-        unsafe { core::slice::from_raw_parts(data, len) }
-    };
+    let data = unsafe { input(data, len) };
     match hasher {
-        Hasher::Sha3_224(h) => Digest::update(h, data),
-        Hasher::Sha3_256(h) => Digest::update(h, data),
-        Hasher::Sha3_384(h) => Digest::update(h, data),
-        Hasher::Sha3_512(h) => Digest::update(h, data),
-        Hasher::Shake128(h) => Update::update(h, data),
-        Hasher::Shake256(h) => Update::update(h, data),
-        Hasher::Keccak224(h) => Digest::update(h, data),
-        Hasher::Keccak256(h) => Digest::update(h, data),
-        Hasher::Keccak384(h) => Digest::update(h, data),
-        Hasher::Keccak512(h) => Digest::update(h, data),
-        Hasher::Ripemd160(h) => Digest::update(h, data),
-        Hasher::Blake2b512(h) => Digest::update(h, data),
-        Hasher::Blake2s256(h) => Digest::update(h, data),
-        Hasher::Sm3(h) => Digest::update(h, data),
         Hasher::Sha512_224(h) => Digest::update(h, data),
         Hasher::Sha512_256(h) => Digest::update(h, data),
         Hasher::Sha1(h) => h.update(data),
         Hasher::Sha256(h) => h.update(data),
         Hasher::Sha384(h) => Digest::update(h, data),
         Hasher::Sha512(h) => Digest::update(h, data),
-        Hasher::Md5Sha1(md5, sha1) => {
-            Digest::update(md5, data);
-            sha1.update(data);
-        }
     }
 }
 
-/// Consumes the hasher in `state`: writes the digest's first `len` bytes, or an XOF's
-/// first `len` output bytes. The slot holds no hasher afterwards until the next init.
+/// Consumes the hasher in `state` and writes the digest's first `len` bytes. The slot holds
+/// no hasher afterwards until the next init.
 ///
 /// # Safety
 /// `state` holds a hasher from `mal_digest_init`; `out` is valid for `len` bytes.
@@ -537,36 +510,131 @@ pub unsafe extern "C" fn mal_digest_finish(state: *mut u8, out: *mut u8, len: us
         return;
     }
     let hasher = unsafe { core::ptr::read(state.cast::<Hasher>()) };
-    let out = if len == 0 {
-        &mut [][..]
-    } else {
-        unsafe { core::slice::from_raw_parts_mut(out, len) }
-    };
+    let out = unsafe { output(out, len) };
     match hasher {
-        Hasher::Sha3_224(h) => finish_fixed(h, out),
-        Hasher::Sha3_256(h) => finish_fixed(h, out),
-        Hasher::Sha3_384(h) => finish_fixed(h, out),
-        Hasher::Sha3_512(h) => finish_fixed(h, out),
-        Hasher::Shake128(h) => finish_xof(h, out),
-        Hasher::Shake256(h) => finish_xof(h, out),
-        Hasher::Keccak224(h) => finish_fixed(h, out),
-        Hasher::Keccak256(h) => finish_fixed(h, out),
-        Hasher::Keccak384(h) => finish_fixed(h, out),
-        Hasher::Keccak512(h) => finish_fixed(h, out),
-        Hasher::Ripemd160(h) => finish_fixed(h, out),
-        Hasher::Blake2b512(h) => finish_fixed(h, out),
-        Hasher::Blake2s256(h) => finish_fixed(h, out),
-        Hasher::Sm3(h) => finish_fixed(h, out),
         Hasher::Sha512_224(h) => finish_fixed(h, out),
         Hasher::Sha512_256(h) => finish_fixed(h, out),
         Hasher::Sha1(h) => h.finish(out),
         Hasher::Sha256(h) => h.finish(out),
         Hasher::Sha384(h) => finish_fixed(h, out),
         Hasher::Sha512(h) => finish_fixed(h, out),
-        Hasher::Md5Sha1(md5, sha1) => {
+    }
+}
+
+/// `mal_digest_init` for every algorithm but SHA-1 and SHA-2.
+///
+/// # Safety
+/// As `mal_digest_init`.
+#[no_mangle]
+pub unsafe extern "C" fn mal_digest_extra_init(algorithm: u32, state: *mut u8) -> bool {
+    let hasher = match algorithm {
+        MAL_DIGEST_SHA3_224 => ExtraHasher::Sha3_224(Default::default()),
+        MAL_DIGEST_SHA3_256 => ExtraHasher::Sha3_256(Default::default()),
+        MAL_DIGEST_SHA3_384 => ExtraHasher::Sha3_384(Default::default()),
+        MAL_DIGEST_SHA3_512 => ExtraHasher::Sha3_512(Default::default()),
+        MAL_DIGEST_SHAKE128 => ExtraHasher::Shake128(Default::default()),
+        MAL_DIGEST_SHAKE256 => ExtraHasher::Shake256(Default::default()),
+        MAL_DIGEST_KECCAK_224 => ExtraHasher::Keccak224(Default::default()),
+        MAL_DIGEST_KECCAK_256 => ExtraHasher::Keccak256(Default::default()),
+        MAL_DIGEST_KECCAK_384 => ExtraHasher::Keccak384(Default::default()),
+        MAL_DIGEST_KECCAK_512 => ExtraHasher::Keccak512(Default::default()),
+        MAL_DIGEST_RIPEMD160 => ExtraHasher::Ripemd160(Default::default()),
+        MAL_DIGEST_BLAKE2B512 => ExtraHasher::Blake2b512(Default::default()),
+        MAL_DIGEST_BLAKE2S256 => ExtraHasher::Blake2s256(Default::default()),
+        MAL_DIGEST_SM3 => ExtraHasher::Sm3(Default::default()),
+        MAL_DIGEST_MD5_SHA1 => {
+            ExtraHasher::Md5Sha1(Default::default(), Sha1::new(SHA1_INITIAL_STATE))
+        }
+        _ => return false,
+    };
+    if state.is_null() {
+        return false;
+    }
+    unsafe { core::ptr::write(state.cast::<ExtraHasher>(), hasher) };
+    true
+}
+
+/// # Safety
+/// `state` holds a hasher from `mal_digest_extra_init`; `data` is valid for `len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn mal_digest_extra_update(state: *mut u8, data: *const u8, len: usize) {
+    let Some(hasher) = (unsafe { state.cast::<ExtraHasher>().as_mut() }) else {
+        return;
+    };
+    let data = unsafe { input(data, len) };
+    match hasher {
+        ExtraHasher::Sha3_224(h) => Digest::update(h, data),
+        ExtraHasher::Sha3_256(h) => Digest::update(h, data),
+        ExtraHasher::Sha3_384(h) => Digest::update(h, data),
+        ExtraHasher::Sha3_512(h) => Digest::update(h, data),
+        ExtraHasher::Shake128(h) => Update::update(h, data),
+        ExtraHasher::Shake256(h) => Update::update(h, data),
+        ExtraHasher::Keccak224(h) => Digest::update(h, data),
+        ExtraHasher::Keccak256(h) => Digest::update(h, data),
+        ExtraHasher::Keccak384(h) => Digest::update(h, data),
+        ExtraHasher::Keccak512(h) => Digest::update(h, data),
+        ExtraHasher::Ripemd160(h) => Digest::update(h, data),
+        ExtraHasher::Blake2b512(h) => Digest::update(h, data),
+        ExtraHasher::Blake2s256(h) => Digest::update(h, data),
+        ExtraHasher::Sm3(h) => Digest::update(h, data),
+        ExtraHasher::Md5Sha1(md5, sha1) => {
+            Digest::update(md5, data);
+            sha1.update(data);
+        }
+    }
+}
+
+/// `mal_digest_finish` for a hasher from `mal_digest_extra_init`; an XOF writes its first
+/// `len` output bytes.
+///
+/// # Safety
+/// `state` holds a hasher from `mal_digest_extra_init`; `out` is valid for `len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn mal_digest_extra_finish(state: *mut u8, out: *mut u8, len: usize) {
+    if state.is_null() || (out.is_null() && len != 0) {
+        return;
+    }
+    let hasher = unsafe { core::ptr::read(state.cast::<ExtraHasher>()) };
+    let out = unsafe { output(out, len) };
+    match hasher {
+        ExtraHasher::Sha3_224(h) => finish_fixed(h, out),
+        ExtraHasher::Sha3_256(h) => finish_fixed(h, out),
+        ExtraHasher::Sha3_384(h) => finish_fixed(h, out),
+        ExtraHasher::Sha3_512(h) => finish_fixed(h, out),
+        ExtraHasher::Shake128(h) => finish_xof(h, out),
+        ExtraHasher::Shake256(h) => finish_xof(h, out),
+        ExtraHasher::Keccak224(h) => finish_fixed(h, out),
+        ExtraHasher::Keccak256(h) => finish_fixed(h, out),
+        ExtraHasher::Keccak384(h) => finish_fixed(h, out),
+        ExtraHasher::Keccak512(h) => finish_fixed(h, out),
+        ExtraHasher::Ripemd160(h) => finish_fixed(h, out),
+        ExtraHasher::Blake2b512(h) => finish_fixed(h, out),
+        ExtraHasher::Blake2s256(h) => finish_fixed(h, out),
+        ExtraHasher::Sm3(h) => finish_fixed(h, out),
+        ExtraHasher::Md5Sha1(md5, sha1) => {
             let (head, tail) = out.split_at_mut(out.len().min(16));
             finish_fixed(md5, head);
             sha1.finish(tail);
         }
+    }
+}
+
+/// # Safety
+/// `data` is null or valid for `len` bytes.
+unsafe fn input<'a>(data: *const u8, len: usize) -> &'a [u8] {
+    if data.is_null() || len == 0 {
+        &[]
+    } else {
+        unsafe { core::slice::from_raw_parts(data, len) }
+    }
+}
+
+/// # Safety
+/// `out` is valid for `len` writable bytes when `len` is not zero.
+unsafe fn output<'a>(out: *mut u8, len: usize) -> &'a mut [u8] {
+    if len == 0 {
+        &mut []
+    } else {
+        unsafe { core::slice::from_raw_parts_mut(out, len) }
     }
 }
