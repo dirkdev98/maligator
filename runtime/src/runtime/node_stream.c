@@ -5616,7 +5616,8 @@ static void stream_from_pull(MalVm *vm, MalValue stream);
 
 static StreamFromStep stream_from_push(MalVm *vm, MalValue stream, MalValue value) {
     if (mal_value_is_null(value)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "May not yield null values to a Readable");
+        mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "May not write null values to stream",
+            "ERR_STREAM_NULL_VALUES");
         return STREAM_FROM_STOP;
     }
     MalValue pushed = stream_push(vm, stream, &value, 1, mal_value_new_undefined(), mal_value_new_undefined());
