@@ -47,9 +47,13 @@ themselves commit the project to optimizing every API.
 - [ ] Shorten the macOS rebake of the realms-disabled and product-defaults eval
       runtimes: 8m43s and 8m52s, built one after the other in one remainder shard's
       native setup (17.6 of its 48.7 min). `owning-argument-forwarding` needs both, so
-      they stay on one shard. `tests/native/setup.ts` builds preparations one at a
-      time; measure how much of a rebake already uses every core before building them
-      in parallel.
+      they stay on one shard. A rebake is the compile of the eval compiler's 464
+      overlay units, which already keeps 2.88 of 3 build jobs busy, so building the
+      two in parallel cannot pay. They share only 39 of 464 overlay objects: nearly
+      every unit inlines the `MAL_PRIMORDIALS_LOCKED && !MAL_REALMS` fast paths in
+      `vm_ops.h`. Leaving those out of overlay units (`!MAL_COMPILER_NATIVE`) shares
+      380, so the second rebake compiles 84 units instead of 425. Gate it on eval
+      compile throughput under product defaults.
 
 - [ ] Cut selfhost-cli-check's product CLI build: 22.5 of 48 min on a
       runtime-changing push, mostly a binary cache miss and about 16 min of ThinLTO
@@ -66,8 +70,13 @@ themselves commit the project to optimizing every API.
       11-01) shifts later known-operation indices; only program-image data embeds them.
 
 - [ ] Keep cold CI sanitizer shards under 20 min. Balanced, they still run about 20 min
-      of tests plus 2-6 min of preparation when their cache line is gone. Cut the cold
-      work or add a fourth shard.
+      of tests plus 2-6 min of preparation when their cache line is gone or the
+      runtime changed. Each eval flavour then recompiles most runtime units (218 of 244
+      with realms off) at about 85% of the build jobs, so parallel preparations
+      recover little. A cold first preparation uses about half of its jobs: the
+      eval-compiler bake (one core) and the Rust build (2.1 of 4 jobs) run after the
+      runtime C compile in `ensureNativeArtifacts`; overlapping them there could save
+      about 40% of it, for cold application builds too. Otherwise add a fourth shard.
 
 - [ ] Bound the C function the boxed fact contract of `tests/local/indexed-operand-facts.mjs`
       compiles to: one function of 4.0-4.7 MB, against 117-150 KB in the ordinary
