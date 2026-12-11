@@ -129,10 +129,16 @@ export function prebuiltCompilerBake(): CompilerBakeInput {
  * where verifying the whole heap at each of its safepoints costs minutes per eval;
  * it collects every 1000 safepoints instead, as in the Test262 GC dimension. The
  * dedicated compiler root-safety test owns that boundary.
+ *
+ * One GC helper still marks beside the collecting thread and the mutator, while the
+ * binary leaves the rest of a shared runner to the tests beside it. Races among several
+ * helpers stay with unstressed runs, including the GC suite's helper fixtures, which
+ * Extended CI also runs under ThreadSanitizer.
  */
 export const STRESS_ENV: NodeJS.ProcessEnv = {
 	MAL_GC_STRESS: "1",
 	MAL_GC_VERIFY: "1",
+	MAL_GC_HELPERS: "1",
 	MAL_EVAL_GC_STRESS_INTERVAL: "1000",
 };
 

@@ -714,6 +714,14 @@ cadence from the harness `STRESS_ENV`, and the dedicated native root-safety test
 uses it too. This avoids thousands of full heap verifications per eval without
 weakening stress once the generated entry starts executing.
 
+A process grants at most two GC helper threads at once, fewer on a host with fewer
+spare CPUs. `MAL_GC_HELPERS=N` lowers that bound, and `0` leaves all marking to the
+collecting thread. The harness `STRESS_ENV` sets `MAL_GC_HELPERS=1`: one helper still
+marks beside the collecting thread and the mutator, while a binary that collects at
+every safepoint leaves the rest of a shared runner to the tests beside it. Races among
+several helpers stay with unstressed runs, including the GC suite's helper fixtures,
+which Extended CI also runs under ThreadSanitizer.
+
 Test262 stores one integrity-checked, backend-neutral ProgramImage for each
 source, corpus revision, strictness, semantic configuration, and compiler identity.
 Compiled batches emit native C from that artifact; wire runs derive MALW from the

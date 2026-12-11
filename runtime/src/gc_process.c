@@ -30,6 +30,7 @@ static _Atomic usize g_next_pressure;
  * changes without the registry lock; helper grants read it as a snapshot. */
 static _Atomic usize g_busy;
 static usize g_helpers;
+static usize g_helper_limit;
 static usize g_cpus;
 #if !defined(__wasi__)
 static pthread_mutex_t g_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -50,6 +51,16 @@ static void configure(void) {
         if (*end == '\0' && value >= (1u << 20) && value <= SIZE_MAX) budget = (usize) value;
     }
     atomic_store_explicit(&g_next_pressure, budget, memory_order_relaxed);
+    // MAL_GC_HELPERS lowers the process's concurrent helper grants, so a collection-stress
+    // run, which collects at every safepoint, can leave the other cores of a shared host to
+    // other work. Zero leaves all marking to the collecting thread.
+    g_helper_limit = 2;
+    const char *helpers = getenv("MAL_GC_HELPERS");
+    if (helpers != nullptr && helpers[0] != '\0') {
+        char *end;
+        unsigned long long value = strtoull(helpers, &end, 10);
+        if (*end == '\0' && value < g_helper_limit) g_helper_limit = (usize) value;
+    }
     g_cpus = 1;
 #if !defined(__wasi__)
     long online = sysconf(_SC_NPROCESSORS_ONLN);
@@ -196,11 +207,19 @@ usize mal_gc_process_cpu_capacity(void) {
     return cpus;
 }
 
+usize mal_gc_process_helper_limit(void) {
+    LOCK();
+    configure();
+    usize limit = g_helper_limit;
+    UNLOCK();
+    return limit;
+}
+
 bool mal_gc_process_helper_acquire(void) {
     LOCK();
     configure();
     usize busy = atomic_load_explicit(&g_busy, memory_order_relaxed);
-    bool granted = g_helpers < 2 && busy < g_cpus && g_helpers < g_cpus - busy;
+    bool granted = g_helpers < g_helper_limit && busy < g_cpus && g_helpers < g_cpus - busy;
     if (granted) g_helpers++;
     UNLOCK();
     return granted;

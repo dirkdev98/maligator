@@ -285,7 +285,9 @@ static usize mal_gc_native_worker_limit(
     *quota_complete = quota.complete;
 #endif
     usize spare = cpus > 1 ? cpus - 1 : 0;
-    return spare < MAL_GC_WORKER_COUNT ? spare : MAL_GC_WORKER_COUNT;
+    usize limit = mal_gc_process_helper_limit();
+    if (limit > MAL_GC_WORKER_COUNT) limit = MAL_GC_WORKER_COUNT;
+    return spare < limit ? spare : limit;
 }
 
 /* One stride of a published batch. Each dispatch submits every slot as a bounded

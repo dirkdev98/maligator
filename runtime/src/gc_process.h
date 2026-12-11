@@ -17,6 +17,8 @@ void mal_gc_process_release(usize bytes);
 usize mal_gc_process_bytes(void);
 usize mal_gc_process_budget(void);
 usize mal_gc_process_cpu_capacity(void);
+// Helpers the process grants at once: two, or fewer when MAL_GC_HELPERS asks for it.
+usize mal_gc_process_helper_limit(void);
 // Grants are bounded quanta; a waking mutator does not wait for an already running helper.
 bool mal_gc_process_helper_acquire(void);
 void mal_gc_process_helper_release(void);
