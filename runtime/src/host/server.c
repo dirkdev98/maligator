@@ -425,6 +425,7 @@ static void conn_close(MalHttpConn *c) {
     free(c->tls_out);
     if (c->codec_initialized) mal_http_codec_free(&c->codec);
     bool ended = c->end_after_flush && c->write_head == nullptr && c->failure.syscall == nullptr;
+    bool peer_ended = c->read_ended;
     MalHttpWireWrite *write = c->write_head;
     while (write != nullptr) {
         MalHttpWireWrite *next = write->next;
@@ -445,7 +446,7 @@ static void conn_close(MalHttpConn *c) {
         request_end_callback(request_data, false);
     }
     if (response_callback != nullptr) response_callback(response_data, false, failure);
-    if (context_close != nullptr) context_close(context, failure, ended);
+    if (context_close != nullptr) context_close(context, failure, ended, peer_ended);
     if (finish_server) server_finish_close(server);
 }
 

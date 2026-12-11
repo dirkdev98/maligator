@@ -55,6 +55,7 @@ tests/native/node-http-request.test.ts
 tests/native/node-http-response-destroy.test.ts
 tests/native/node-http-response-head.test.ts
 tests/native/node-http-socket-close.test.ts
+tests/native/node-http-socket-end.test.ts
 tests/native/node-http-socket-error.test.ts
 tests/native/node-http-socket-identity.test.ts
 tests/native/node-http-split-response.test.ts

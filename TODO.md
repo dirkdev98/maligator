@@ -1191,9 +1191,6 @@ completions.
       close once `end()` flushed. A write still queued when the socket closes calls back
       without an error, where Node passes one.
 
-- [ ] node:http: emit the socket facade's 'end' when the peer ends inside a request
-      body that waits for read credit, as Node's parser error at EOF does.
-
 - [ ] node:fs: copy an async readv's bytes into the views given at call time. It
       re-reads the `buffers` array at completion, so a view swapped in meanwhile
       receives them, an immutable one included.

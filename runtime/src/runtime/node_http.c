@@ -265,8 +265,9 @@ typedef struct MalNodeHttpSocketState {
     u64 next_write_token;
     u64 written_token;
     u64 end_token;
-    /* The peer ended its side, which owes the socket its 'end' once a 'clientError'
-     * listener owns it. */
+    /* The peer ended its side, which owes the socket its 'end': once a 'clientError'
+     * listener owns it, or else by its 'close', as Node's socket hears every end of
+     * stream it reads. */
     bool peer_ended;
     bool peer_end_emitted;
     /* Transport notifications waiting for JavaScript, linked by `event_next`. */
@@ -1944,7 +1945,7 @@ static void http_socket_unqueue_hello(MalNodeHttpSocketState *state) {
     state->hello_next = nullptr;
 }
 
-static void http_socket_release(void *data, MalHttpSocketFailure failure, bool ended) {
+static void http_socket_release(void *data, MalHttpSocketFailure failure, bool ended, bool peer_ended) {
     MalNodeHttpSocketState *state = data;
     http_socket_unqueue_secure(state);
     http_socket_unqueue_hello(state);
@@ -1969,6 +1970,7 @@ static void http_socket_release(void *data, MalHttpSocketFailure failure, bool e
     // The facade's 'close' needs JavaScript, so the state waits for the drain.
     state->conn = nullptr;
     state->ended = ended;
+    if (peer_ended) state->peer_ended = true;
     if (failure.syscall != nullptr && failure.error > 0 && failure.error <= UINT16_MAX) {
         state->close_errno = (u16) failure.error;
         state->close_read = strcmp(failure.syscall, "read") == 0;
@@ -2041,6 +2043,13 @@ static bool http_server_drain_socket_close(MalVm *vm) {
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     http_socket_unqueue_events(state);
+    // Node's socket emits 'end' as it reads the peer's end of stream, ahead of anything
+    // its close then reports.
+    if (state->peer_ended && !state->peer_end_emitted) {
+        state->peer_end_emitted = true;
+        http_put(vm, roots[0], "readable", mal_value_new_boolean(false));
+        if (vm->completion.kind != MAL_COMPLETION_THROW) http_emit(vm, roots[0], "end");
+    }
     bool finished = state->end_requested && state->ended && !state->finish_emitted;
     if (state->close_errno != 0 && !state->failure_reported) {
         roots[1] = mal_node_socket_error(
@@ -6671,6 +6680,8 @@ static void http_request_deliver_read(
         mal_gc_root(&root, &socket, 1);
         MalValue half_open = http_agent_field(vm, state->server_receiver, "httpAllowHalfOpen");
         if (vm->completion.kind != MAL_COMPLETION_THROW) {
+            MalNodeHttpSocketState *socket_state = mal_http_conn_context(state->conn);
+            if (socket_state != nullptr) socket_state->peer_end_emitted = true;
             http_put(vm, socket, "readable", mal_value_new_boolean(false));
             if (!mal_value_is_truthy(half_open)) http_put(vm, socket, "writable", mal_value_new_boolean(false));
             if (!mal_value_is_truthy(half_open) && !state->ended) mal_http_conn_abort(state->conn);
