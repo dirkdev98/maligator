@@ -126,22 +126,30 @@ MalValue mal_node_events_new_table(MalVm *vm, MalNodeEventsTable kind) {
         [MAL_NODE_EVENTS_TABLE_DUPLEX] = {duplex, countof(duplex)},
         [MAL_NODE_EVENTS_TABLE_OUTGOING] = {outgoing, countof(outgoing)},
     };
-    static MAL_ISOLATE_LOCAL MalObjectFieldsCache fields[MAL_NODE_EVENTS_TABLE_COUNT];
-    MalValue table = mal_value_from_object(mal_object_new_reserved(
-        &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]),
-        EE_SHAPED_TABLE_SLOTS));
-    MalRootSpan root;
-    mal_gc_root(&root, &table, 1);
-    MalKey keys[EE_SHAPED_TABLE_SLOTS];
-    MalValue values[EE_SHAPED_TABLE_SLOTS];
-    for (u32 i = 0; i < tables[kind].count; i++) {
-        keys[i] = mal_intrinsic_static_string_key(vm, (const byte *) tables[kind].names[i]);
-        values[i] = mal_value_new_undefined();
+    /*
+     * Node builds the table with an object literal, which defines its keys whatever
+     * Object.prototype holds, so the literal's final shape stands for every table of a
+     * kind. Shapes live as long as their heap, which the identity check pins.
+     */
+    static MAL_ISOLATE_LOCAL struct {
+        u64 heap_identity;
+        MalShape *shape;
+    } shapes[MAL_NODE_EVENTS_TABLE_COUNT];
+    u32 count = tables[kind].count;
+    if (shapes[kind].shape == nullptr || shapes[kind].heap_identity != vm->heap.identity) {
+        MalString *keys[EE_SHAPED_TABLE_SLOTS];
+        for (u32 i = 0; i < count; i++) {
+            keys[i] = mal_value_to_string(
+                mal_intrinsic_static_string_key(vm, (const byte *) tables[kind].names[i]).value);
+        }
+        shapes[kind].shape = mal_shape_from_string_keys(&vm->heap, keys, count);
+        shapes[kind].heap_identity = vm->heap.identity;
     }
-    mal_object_set_fields(
-        &vm->heap, mal_value_to_object(table), &fields[kind], keys, values, tables[kind].count);
-    mal_gc_unroot(&root);
-    return table;
+    MalObject *table = mal_object_new_reserved(
+        &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]), EE_SHAPED_TABLE_SLOTS);
+    for (u32 i = 0; i < count; i++) mal_object_field_initialize(table, shapes[kind].shape, i, MAL_VALUE_UNDEFINED);
+    table->shape = shapes[kind].shape;
+    return mal_value_from_object(table);
 }
 
 static bool ee_table_keeps_keys(const MalObject *events) {
