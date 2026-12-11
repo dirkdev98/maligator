@@ -6115,8 +6115,7 @@ static void http_throw_invalid_arg_value(MalVm *vm, const char *reason, MalValue
                                mal_text_buffer_finish(&vm->heap, &text), "ERR_INVALID_ARG_VALUE");
 }
 
-/* The head of a response whose connection failed: status line and headers, without
- * the framing fields the transport would have added. */
+/* A response can commit its headers before it has a socket or after it loses one. */
 static bool http_response_record_head(
     MalVm *vm, MalNodeHttpRequestState *state, MalValue receiver,
     MalArrayObject *record, i32 status) {
@@ -6160,8 +6159,8 @@ static bool http_response_record_head(
     mal_gc_root(&head_root, &head_text, 1);
     http_response_head_text(&(MalNodeHttpHeadText) {vm, &head_text}, (const byte *) http_block_bytes(&head), head.length);
     free(head.overflow);
-    state->head_committed = true;
-    http_outgoing_flag(vm, state->response, HTTP_OUTGOING_COMMITTED, true);
+    if (state != nullptr) state->head_committed = true;
+    http_outgoing_flag(vm, receiver, HTTP_OUTGOING_COMMITTED, true);
     http_define(vm, receiver, "headersSent", mal_value_new_boolean(true));
     http_define(vm, receiver, "_header", head_text);
     mal_gc_unroot(&head_root);
@@ -6176,11 +6175,7 @@ static MalValue http_response_write_head(
     (void) new_target;
     (void) callee;
     MalNodeHttpRequestState *state = http_response_state(receiver);
-    if (state == nullptr) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "ServerResponse is not writable");
-        return mal_value_new_undefined();
-    }
-    if (!http_outgoing_headers_mutable(vm, state->response, "write")) {
+    if (!http_outgoing_headers_mutable(vm, receiver, "write")) {
         return mal_value_new_undefined();
     }
     MalValue roots[] = {
@@ -6224,8 +6219,7 @@ static MalValue http_response_write_head(
             && http_outgoing_headers_mutable(vm, roots[0], "write");
     }
     MalArrayObject *record = direct != nullptr ? direct : http_outgoing_headers(vm, roots[0]);
-    if (ok && state->response_failed) {
-        // With the exchange gone the head is only recorded, as Node stores it unsent.
+    if (ok && (state == nullptr || state->response_failed)) {
         ok = http_response_record_head(vm, state, roots[0], record, status);
     } else if (ok) {
         bool implicit = state->implicit_commit;
@@ -9819,6 +9813,7 @@ static MalValue http_server_response_constructor(
             http_define_own(vm, result, "writableFinished", values[6]);
         }
         http_outgoing_initialize(vm, result);
+        http_define_own(vm, result, "socket", mal_value_new_null());
     }
     return result;
 }
