@@ -732,6 +732,14 @@
 			]
 		},
 		{
+			"path": "streams/readable-byte-streams/crashtests/tee-locked-stream.any.js",
+			"sha256": "d0794bccbc28be6538723ae69eb3b9b50389aa9af2846111997d39a055ec8101",
+			"target": "server-main",
+			"modes": ["normal", "gc-stress"],
+			"metadata": [{ "name": "global", "value": "window,worker" }],
+			"includes": []
+		},
+		{
 			"path": "streams/readable-byte-streams/enqueue-with-detached-buffer.any.js",
 			"sha256": "b6e0b0fd3dbaf40aa373b00d5d69ed032022b0ef4944e2fe08afd31df80cf9b4",
 			"target": "server-main",
