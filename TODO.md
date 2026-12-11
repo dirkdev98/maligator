@@ -1191,10 +1191,6 @@ completions.
       close once `end()` flushed. A write still queued when the socket closes calls back
       without an error, where Node passes one.
 
-- [ ] node:fs: copy an async readv's bytes into the views given at call time. It
-      re-reads the `buffers` array at completion, so a view swapped in meanwhile
-      receives them, an immutable one included.
-
 - [ ] WebSocket: cover the 300 s wait for the 101 response with a test, through a
       dispatcher with a short `headersTimeout` once that exists; only the 10 s connect
       window has one.

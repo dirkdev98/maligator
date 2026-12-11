@@ -4086,18 +4086,22 @@ static i32 node_fs_job_results(
             return 2;
         }
         case NODE_FS_JOB_READV: {
+            // `extra` is node_fs_vector_job_bytes's capture: the call's buffers, then each
+            // view and its length at call time. A view that shrank since takes what fits.
             usize copied = 0;
-            u32 count = mal_array_object_length(mal_value_to_array_object(extra));
-            for (u32 i = 0; i < count && copied < job->count; i++) {
+            u32 entries = mal_array_object_length(mal_value_to_array_object(extra));
+            for (u32 i = 1; i + 1 < entries && copied < job->count; i += 2) {
+                usize length = (usize) mal_ops_number_as_f64(node_fs_array_get(extra, i + 1));
+                usize part = length < job->count - copied ? length : job->count - copied;
                 MalBufferSourceSpan span;
-                if (mal_buffer_source_span(node_fs_array_get(extra, i), &span)
-                    != MAL_BUFFER_SOURCE_SPAN_OK) continue;
-                usize part = span.length < job->count - copied ? span.length : job->count - copied;
-                mal_buffer_source_span_write(&span, 0, job->bytes + copied, part);
+                if (mal_buffer_source_span(node_fs_array_get(extra, i), &span) == MAL_BUFFER_SOURCE_SPAN_OK) {
+                    mal_buffer_source_span_write(&span, 0, job->bytes + copied,
+                        part < span.length ? part : span.length);
+                }
                 copied += part;
             }
             out[0] = mal_value_from_f64((f64) job->count);
-            out[1] = extra;
+            out[1] = node_fs_array_get(extra, 0);
             return 2;
         }
         case NODE_FS_JOB_WRITE_FD:
@@ -5258,12 +5262,17 @@ static bool node_fs_buffer_vectors(MalVm *vm, MalValue buffers, bool destination
     return true;
 }
 
-/* Give a vector job private contiguous bytes: workers cannot borrow VM buffers. */
-static bool node_fs_vector_job_bytes(MalVm *vm, NodeFsJob *job, MalValue buffers) {
+/*
+ * Give a vector job private contiguous bytes: workers cannot borrow VM buffers. Node reads
+ * into the views `buffers` holds at call time, so for a read `*buffers` becomes the call's
+ * array followed by each of those views and its byte length then, which settle copies
+ * into; the call's array is still what the read hands back.
+ */
+static bool node_fs_vector_job_bytes(MalVm *vm, NodeFsJob *job, MalValue *buffers) {
     MalPosixIoVec *vectors;
     usize count;
     bool shared;
-    if (!node_fs_buffer_vectors(vm, buffers, job->kind == NODE_FS_JOB_READV, &vectors, &count,
+    if (!node_fs_buffer_vectors(vm, *buffers, job->kind == NODE_FS_JOB_READV, &vectors, &count,
             &job->length, &shared)) {
         return false;
     }
@@ -5279,11 +5288,25 @@ static bool node_fs_vector_job_bytes(MalVm *vm, NodeFsJob *job, MalValue buffers
         usize offset = 0;
         for (usize i = 0; i < count; i++) {
             MalBufferSourceSpan span;
-            if (mal_buffer_source_span(node_fs_array_get(buffers, (u32) i), &span)
+            if (mal_buffer_source_span(node_fs_array_get(*buffers, (u32) i), &span)
                 != MAL_BUFFER_SOURCE_SPAN_OK) continue;
             mal_buffer_source_span_read(&span, 0, job->bytes + offset, span.length);
             offset += span.length;
         }
+    } else {
+        if (count > (UINT32_MAX - 1) / 2) {
+            free(vectors);
+            mal_vm_throw_allocation_error(vm);
+            return false;
+        }
+        MalArrayObject *captured = mal_intrinsic_new_dense_array(vm, 1 + 2 * (u32) count);
+        (void) mal_array_object_store(captured, mal_key_index(0), *buffers);
+        for (u32 i = 0; i < (u32) count; i++) {
+            (void) mal_array_object_store(captured, mal_key_index(1 + 2 * i), node_fs_array_get(*buffers, i));
+            (void) mal_array_object_store(captured, mal_key_index(2 + 2 * i),
+                mal_value_from_f64((f64) vectors[i].length));
+        }
+        *buffers = mal_value_from_array_object(captured);
     }
     free(vectors);
     return true;
@@ -5319,14 +5342,21 @@ static MalValue node_fs_vector_sync(
             : mal_posix_fs_readv_fd(job.fd, vectors, count, job.has_position, job.position,
                 &job.count);
         job.syscall = node_fs_job_syscall(job.kind);
-    } else if (node_fs_vector_job_bytes(vm, &job, buffers)) {
-        // Shared views may change concurrently, so they go through private copies.
-        node_fs_job_run(&job);
-        MalValue out[2];
-        if (job.error == 0) node_fs_job_results(vm, &job, mal_value_new_undefined(), buffers, out);
     } else {
-        free(vectors);
-        return result;
+        // Shared views may change concurrently, so they go through private copies.
+        MalRootSpan root;
+        mal_gc_root(&root, &buffers, 1);
+        bool copied = node_fs_vector_job_bytes(vm, &job, &buffers);
+        if (copied) {
+            node_fs_job_run(&job);
+            MalValue out[2];
+            if (job.error == 0) node_fs_job_results(vm, &job, mal_value_new_undefined(), buffers, out);
+        }
+        mal_gc_unroot(&root);
+        if (!copied) {
+            free(vectors);
+            return result;
+        }
     }
     free(vectors);
     if (job.error != 0) node_fs_job_throw(vm, &job);
@@ -5522,7 +5552,8 @@ static bool node_fs_job_arguments(MalVm *vm, NodeFsJob *job, MalValue callee,
             values[NODE_FS_JOB_VALUE_EXTRA] = a[1];
             node_fs_vector_position(!promise && mal_value_is_callable(a[2])
                 ? mal_value_new_undefined() : a[2], job);
-            return node_fs_fd(vm, a[0], &job->fd) && node_fs_vector_job_bytes(vm, job, a[1]);
+            return node_fs_fd(vm, a[0], &job->fd)
+                && node_fs_vector_job_bytes(vm, job, &values[NODE_FS_JOB_VALUE_EXTRA]);
         case NODE_FS_JOB_STATFS:
             *callback = optional ? a[1] : a[2];
             return node_fs_job_path(vm, job, a[0]);
