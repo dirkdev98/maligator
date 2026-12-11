@@ -161,30 +161,37 @@ static void mal_job_clear_context(MalJob *job) {
 }
 
 static void mal_job_clear(MalJob *job) {
+    // Each barrier rereads the isolate's marking flag, which the compiler cannot merge
+    // across these stores; no safepoint separates them, so one test covers the job.
+    bool marking = mal_gc_marking_active;
     if (job->kind == MAL_JOB_PROMISE_REACTION ||
         job->kind == MAL_JOB_PROMISE_COMBINATOR ||
         job->kind == MAL_JOB_ASYNC_AWAIT ||
         job->kind == MAL_JOB_ASYNC_GENERATOR_RETURN ||
         job->kind == MAL_JOB_ASYNC_FROM_SYNC ||
         job->kind == MAL_JOB_DISPOSE_RESOURCES) {
-        mal_gc_write_barrier(job->as.reaction.handler);
-        mal_gc_write_barrier(job->as.reaction.cap_resolve);
-        mal_gc_write_barrier(job->as.reaction.cap_reject);
-        mal_gc_write_barrier(job->as.reaction.argument);
+        if (marking) {
+            mal_gc_satb_record(job->as.reaction.handler);
+            mal_gc_satb_record(job->as.reaction.cap_resolve);
+            mal_gc_satb_record(job->as.reaction.cap_reject);
+            mal_gc_satb_record(job->as.reaction.argument);
+        }
         job->as.reaction.handler = mal_value_new_undefined();
         job->as.reaction.cap_resolve = mal_value_new_undefined();
         job->as.reaction.cap_reject = mal_value_new_undefined();
         job->as.reaction.argument = mal_value_new_undefined();
     } else if (job->kind == MAL_JOB_HOST_CALLBACK) {
-        mal_gc_write_barrier(job->as.host.argument);
+        if (marking) mal_gc_satb_record(job->as.host.argument);
         job->as.host.fn = nullptr;
         job->as.host.data = nullptr;
         job->as.host.argument = mal_value_new_undefined();
     } else {
-        mal_gc_write_barrier(job->as.thenable.then);
-        mal_gc_write_barrier(job->as.thenable.thenable);
-        mal_gc_write_barrier(job->as.thenable.resolve_fn);
-        mal_gc_write_barrier(job->as.thenable.reject_fn);
+        if (marking) {
+            mal_gc_satb_record(job->as.thenable.then);
+            mal_gc_satb_record(job->as.thenable.thenable);
+            mal_gc_satb_record(job->as.thenable.resolve_fn);
+            mal_gc_satb_record(job->as.thenable.reject_fn);
+        }
         job->as.thenable.then = mal_value_new_undefined();
         job->as.thenable.thenable = mal_value_new_undefined();
         job->as.thenable.resolve_fn = mal_value_new_undefined();

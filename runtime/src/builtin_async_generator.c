@@ -45,9 +45,12 @@ static MalAsyncGeneratorRequest *mal_agen_request_new(MalVm *vm) {
 }
 
 static void mal_agen_request_recycle(MalVm *vm, MalAsyncGeneratorRequest *request) {
-    mal_gc_write_barrier(request->promise);
-    mal_gc_write_barrier(request->promise_constructor);
-    mal_gc_write_barrier(request->value);
+    // One marking test covers the three cleared references; no safepoint separates them.
+    if (mal_gc_marking_active) {
+        mal_gc_satb_record(request->promise);
+        mal_gc_satb_record(request->promise_constructor);
+        mal_gc_satb_record(request->value);
+    }
     request->promise = mal_value_new_undefined();
     request->promise_constructor = mal_value_new_undefined();
     request->value = mal_value_new_undefined();
@@ -142,7 +145,10 @@ static void mal_agen_resolve_result(
     MalRootSpan span;
     mal_gc_root(&span, roots, 3);
     MalValue result = mal_vm_create_iter_result(vm, roots[2], done);
-    mal_agen_settle(vm, roots[0], roots[1], false, result);
+    // Settlement roots the fresh result before anything it does can collect.
+    vm->completion = mal_agen_normal();
+    mal_promise_settle_direct(vm, roots[0], roots[1], false, result);
+    vm->completion = mal_agen_normal();
     mal_gc_unroot(&span);
 }
 
