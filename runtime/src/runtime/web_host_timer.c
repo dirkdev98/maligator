@@ -116,12 +116,13 @@ static bool mal_host_run_shared_head(MalVm *vm) {
 }
 
 /*
- * Runs the host task that arrived first, from the shared queue or a private one. The
- * order is libuv's: a completion queued before a poll, such as a write the reactor
- * sent first, reaches JavaScript before what that poll found, such as the peer's
- * answer to the write; per-subsystem queues taken in rotation would let either go first.
+ * Runs the host task that arrived first, from the shared queue or a private one, if it
+ * arrived before `before`. The order is libuv's: a completion queued before a poll, such
+ * as a write the reactor sent first, reaches JavaScript before what that poll found, such
+ * as the peer's answer to the write; per-subsystem queues taken in rotation would let
+ * either go first.
  */
-static bool mal_host_run_runtime_macrotask(MalVm *vm) {
+static bool mal_host_run_runtime_macrotask(MalVm *vm, u64 before) {
     MalHostTasks *tasks = &mal_host(vm)->tasks;
     u32 tried = 0;
     bool shared_tried = false;
@@ -143,8 +144,8 @@ static bool mal_host_run_runtime_macrotask(MalVm *vm) {
                 chosen = i;
             }
         }
+        if (oldest >= before) return false;
         if (chosen < 0) {
-            if (oldest == MAL_HOST_ARRIVAL_NONE) return false;
             if (mal_host_run_shared_head(vm)) return true;
             // No drain owns the head; the private queues still go on.
             shared_tried = true;
@@ -326,6 +327,13 @@ static bool mal_host_drain_ready_timer(MalVm *vm) {
         mal_host_has_referenced_work(vm) && mal_host_run_one_ready(vm);
 }
 
+// Every task that arrives later than this poll returned belongs to a later poll phase.
+static void mal_host_mark_poll(MalHost *host, u64 *poll_bound, u64 *next_poll_bound) {
+    u64 now = mal_host_tasks_arrival(&host->tasks);
+    if (*poll_bound == 0) *poll_bound = now;
+    else *next_poll_bound = now;
+}
+
 /* A macrotask's throw goes to the uncaught handler once; true when the loop may continue. */
 static bool mal_host_recover_uncaught(MalVm *vm) {
     if (vm->uncaught_reported || vm->errors_forwarded) return false;
@@ -342,6 +350,12 @@ void mal_host_run_event_loop_until(MalVm *vm, bool (*stop)(MalVm *, void *), voi
     bool prefer_reactor = false;
     i64 immediate_cutoff = 0;
     i32 macrotasks_since_poll = MAL_HOST_REACTOR_POLL_INTERVAL;
+    /* The poll phase: the host tasks that arrived before a poll returned run ahead of
+     * the check phase, as libuv runs every callback one poll found before setImmediate's.
+     * A poll during the phase bounds the next one, so steady I/O cannot hold off the
+     * check phase. Zero when no phase is pending. */
+    u64 poll_bound = 0;
+    u64 next_poll_bound = 0;
     MalHost *host = mal_host(vm);
     for (;;) {
         if (mal_gc_native_stack_clear_due(vm)) mal_gc_clear_unused_native_stack();
@@ -365,8 +379,21 @@ void mal_host_run_event_loop_until(MalVm *vm, bool (*stop)(MalVm *, void *), voi
         if (macrotasks_since_poll >= MAL_HOST_REACTOR_POLL_INTERVAL || timer_due) {
             mal_reactor_poll(&host->reactor);
             macrotasks_since_poll = 0;
+            mal_host_mark_poll(host, &poll_bound, &next_poll_bound);
             // Server wakers can enter JS, so their jobs precede the next macrotask.
             continue;
+        }
+        // A check phase in progress finishes first.
+        if (poll_bound != 0 && immediate_cutoff == 0) {
+            if (mal_host_run_runtime_macrotask(vm, poll_bound)) {
+                progressed = true;
+                prefer_reactor = true;
+                macrotasks_since_poll++;
+                if (mal_gc_poll) mal_gc_safepoint(vm);
+                continue;
+            }
+            poll_bound = next_poll_bound;
+            next_poll_bound = 0;
         }
         if (mal_host_immediate_drain != nullptr && mal_host_immediate_drain(vm, &immediate_cutoff)) {
             progressed = true;
@@ -383,7 +410,7 @@ void mal_host_run_event_loop_until(MalVm *vm, bool (*stop)(MalVm *, void *), voi
             if (mal_gc_poll) mal_gc_safepoint(vm);
             continue;
         }
-        if (mal_host_run_runtime_macrotask(vm)) {
+        if (mal_host_run_runtime_macrotask(vm, MAL_HOST_ARRIVAL_NONE)) {
             progressed = true;
             prefer_reactor = true;
             macrotasks_since_poll++;
@@ -409,6 +436,9 @@ void mal_host_run_event_loop_until(MalVm *vm, bool (*stop)(MalVm *, void *), voi
             mal_gc_set_mutator_busy(vm, false);
 			mal_reactor_wait(&mal_host(vm)->reactor);
             macrotasks_since_poll = 0;
+            // Nothing was runnable, so no earlier poll phase is pending.
+            poll_bound = mal_host_tasks_arrival(&host->tasks);
+            next_poll_bound = 0;
             mal_gc_set_mutator_busy(vm, true);
 			if (mal_gc_poll) mal_gc_safepoint(vm);
 			continue;
