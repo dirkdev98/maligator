@@ -61,6 +61,11 @@
 // Replays of a request the server never processed, such as one caught by an
 // HTTP/2 GOAWAY; each attempt opens or picks another connection.
 #define FETCH_MAX_REPLAYS 3
+// undici's limit on a response's content codings; more reject the fetch.
+#define FETCH_MAX_CODINGS 5
+// RFC 9659 caps a zstd content coding's window at 8 MiB, as undici's decoder does.
+#define FETCH_ZSTD_WINDOW_LOG_MAX 23
+#define FETCH_ZSTD_D_WINDOW_LOG_MAX 100
 
 // undici's Agent defaults for connect.timeout, headersTimeout and bodyTimeout.
 static const MalHttpClientDeadlines fetch_deadlines = {.connect_ms = 10000, .headers_ms = 300000, .body_ms = 300000};
@@ -73,6 +78,23 @@ typedef struct FetchBytes {
     usize capacity;
     bool failed;
 } FetchBytes;
+
+// Bytes waiting for a decoder: the network's for the first, the previous decoder's after it.
+typedef struct FetchStaged {
+    byte *data;
+    usize length;
+    usize offset;
+} FetchStaged;
+
+typedef struct FetchDecoder {
+    MalZlibStream *stream;
+    /* The last pump left output that needs no further input. */
+    bool full;
+    /* The stream ended; later input is ignored, as browsers do. */
+    bool done;
+    /* It holds back a partial unit until more input than it has arrives. */
+    bool starved;
+} FetchDecoder;
 
 typedef struct FetchClient {
     MalVm *vm;
@@ -106,16 +128,14 @@ typedef struct FetchClient {
     u32 replays;
     bool drop_body_headers;
     bool drop_credentials;
-    MalZlibStream *decoder;
-    /* Compressed body bytes the decoder has not consumed. Inflating a whole network read
+    /* The response's content codings, last applied first. Inflating a whole network read
      * at once would let a few kilobytes expand into gigabytes before backpressure could
-     * apply, so they wait here until the body stream asks for more. */
-    byte *encoded;
-    usize encoded_length;
-    usize encoded_offset;
-    /* The last pump left output that needs no further input. */
-    bool decoder_full;
-    bool decoder_done;
+     * apply, so compressed bytes wait in `encoded`, and each later decoder's input in
+     * `staged`, until the body stream asks for more. */
+    FetchDecoder decoders[FETCH_MAX_CODINGS];
+    usize decoder_count;
+    FetchStaged encoded;
+    FetchStaged staged[FETCH_MAX_CODINGS - 1];
     u64 next_token;
     bool head_seen;
     bool response_complete;
@@ -282,6 +302,13 @@ static MalValue fetch_uint8_array(MalVm *vm, byte *bytes, usize length) {
     return array;
 }
 
+static void fetch_free_decoders(FetchClient *client) {
+    for (usize i = 0; i < client->decoder_count; i++) mal_zlib_free(&client->decoders[i].stream);
+    for (usize i = 0; i < countof(client->staged); i++) free(client->staged[i].data);
+    free(client->encoded.data);
+    client->decoder_count = 0;
+}
+
 static void fetch_unlink(FetchClient *client) {
     FetchClient **link = &fetch_clients;
     while (*link != nullptr && *link != client) link = &(*link)->next;
@@ -299,8 +326,7 @@ static void fetch_free(MalVm *vm, FetchClient *client) {
         (void) mal_http_client_cancel(mal_host(vm), orphan->operation);
     }
     mal_url_free(client->url);
-    mal_zlib_free(&client->decoder);
-    free(client->encoded);
+    fetch_free_decoders(client);
     free(client->method);
     free(client->body);
     free(client->upload_chunk);
@@ -896,7 +922,7 @@ static MalValue fetch_body_pull(
     if (client == nullptr) return mal_value_new_undefined();
     if (client->body_ended) {
         fetch_close_body(vm, client);
-    } else if (client->decoder == nullptr) {
+    } else if (client->decoder_count == 0) {
         fetch_grant(vm, client);
     } else if (!fetch_inflate(vm, client)) {
         fetch_decode_failed(vm, client);
@@ -944,32 +970,34 @@ static void fetch_enqueue(MalVm *vm, FetchClient *client, byte *bytes, usize len
     mal_gc_unroot(&root);
 }
 
-// Appends a malloc'd block of compressed bytes to the decoder's input, taking ownership of it.
+// Appends a malloc'd block of compressed bytes to the first decoder's input, taking ownership of it.
 static bool fetch_buffer_encoded(FetchClient *client, byte *bytes, usize length) {
-    usize kept = client->encoded_length - client->encoded_offset;
+    FetchStaged *input = &client->encoded;
+    client->decoders[0].starved = false;
+    usize kept = input->length - input->offset;
     if (kept == 0 && length > 0) {
-        free(client->encoded);
-        client->encoded = bytes;
-        client->encoded_offset = 0;
-        client->encoded_length = length;
+        free(input->data);
+        input->data = bytes;
+        input->offset = 0;
+        input->length = length;
         return true;
     }
-    if (client->encoded_offset > 0) memmove(client->encoded, client->encoded + client->encoded_offset, kept);
-    client->encoded_offset = 0;
-    client->encoded_length = kept;
+    if (input->offset > 0) memmove(input->data, input->data + input->offset, kept);
+    input->offset = 0;
+    input->length = kept;
     if (length == 0) {
         free(bytes);
         return true;
     }
-    byte *grown = realloc(client->encoded, kept + length);
+    byte *grown = realloc(input->data, kept + length);
     if (grown == nullptr) {
         free(bytes);
         return false;
     }
     memcpy(grown + kept, bytes, length);
     free(bytes);
-    client->encoded = grown;
-    client->encoded_length = kept + length;
+    input->data = grown;
+    input->length = kept + length;
     return true;
 }
 
@@ -1013,46 +1041,99 @@ static void fetch_end_body(MalVm *vm, FetchClient *client) {
     if (mal_readable_stream_controller_has_pending_reads(client->controller)) fetch_close_body(vm, client);
 }
 
-/* Inflates buffered input one segment per waiting read, so a read yields at most
+typedef enum FetchDecode {
+    FETCH_DECODE_OUTPUT,
+    // The first decoder needs more network bytes.
+    FETCH_DECODE_STARVED,
+    // The decoder's stream and all its input ended.
+    FETCH_DECODE_END,
+    FETCH_DECODE_FAILED,
+    FETCH_DECODE_NO_MEMORY,
+} FetchDecode;
+
+static FetchDecode fetch_decode(FetchClient *client, usize index, byte *output, usize capacity, usize *produced);
+
+// Adds output of decoder `index` to the next decoder's input.
+static FetchDecode fetch_refill(FetchClient *client, usize index) {
+    FetchStaged *staged = &client->staged[index];
+    usize kept = staged->length - staged->offset;
+    if (staged->offset > 0) memmove(staged->data, staged->data + staged->offset, kept);
+    staged->offset = 0;
+    staged->length = kept;
+    if (staged->data == nullptr && (staged->data = malloc(FETCH_SEGMENT)) == nullptr) return FETCH_DECODE_NO_MEMORY;
+    // A decoder that leaves a whole segment of input unread cannot make progress.
+    if (kept == FETCH_SEGMENT) return FETCH_DECODE_FAILED;
+    usize produced = 0;
+    FetchDecode result = fetch_decode(client, index, staged->data + kept, FETCH_SEGMENT - kept, &produced);
+    staged->length += produced;
+    return result;
+}
+
+/* Runs decoder `index` into `output`, refilling its input from the network or from the
+ * decoder before it. Output comes in at most `capacity` bytes per call, however much the
+ * input expands. */
+static FetchDecode fetch_decode(FetchClient *client, usize index, byte *output, usize capacity, usize *produced) {
+    FetchDecoder *decoder = &client->decoders[index];
+    FetchStaged *input = index == 0 ? &client->encoded : &client->staged[index - 1];
+    *produced = 0;
+    for (;;) {
+        if (decoder->done) input->offset = input->length;
+        usize available = input->length - input->offset;
+        if (decoder->done || ((available == 0 || decoder->starved) && !decoder->full)) {
+            FetchDecode refill = index > 0 ? fetch_refill(client, index - 1)
+                : client->response_complete ? FETCH_DECODE_END : FETCH_DECODE_STARVED;
+            if (refill == FETCH_DECODE_OUTPUT) {
+                decoder->starved = false;
+                continue;
+            }
+            if (refill != FETCH_DECODE_END) return refill;
+            if (!decoder->done && mal_zlib_finish(decoder->stream) != MAL_ZLIB_STATUS_STREAM_END)
+                return FETCH_DECODE_FAILED;
+            return FETCH_DECODE_END;
+        }
+        usize consumed = 0;
+        i32 status = mal_zlib_pump(
+            decoder->stream, input->data + input->offset, available, output, capacity, 0, &consumed, produced);
+        if (status < 0) return FETCH_DECODE_FAILED;
+        input->offset += consumed;
+        decoder->full = status == MAL_ZLIB_STATUS_NEED_OUTPUT;
+        decoder->done = status == MAL_ZLIB_STATUS_STREAM_END;
+        decoder->starved = consumed == 0 && *produced == 0;
+        if (*produced > 0) return FETCH_DECODE_OUTPUT;
+    }
+}
+
+/* Decodes buffered input one segment per waiting read, so a read yields at most
  * FETCH_SEGMENT bytes whatever the compression ratio, and asks the network for more only
  * once the input is used up. False when the body fails to decode. */
 static bool fetch_inflate(MalVm *vm, FetchClient *client) {
-    // Each segment inflates into its own block, which becomes the chunk's backing store.
+    // Each segment decodes into its own block, which becomes the chunk's backing store.
     byte *output = nullptr;
-    bool starved = false;
     bool decoded = true;
     while (!client->body_closed
         && (client->integrity != nullptr || mal_readable_stream_controller_has_pending_reads(client->controller))) {
-        // Bytes after a complete stream are ignored, as browsers do.
-        if (client->decoder_done) client->encoded_offset = client->encoded_length;
-        usize available = client->encoded_length - client->encoded_offset;
-        if (client->decoder_done || ((available == 0 || starved) && !client->decoder_full)) {
-            if (!client->response_complete) {
-                fetch_grant(vm, client);
-            } else if (!client->decoder_done && mal_zlib_finish(client->decoder) != MAL_ZLIB_STATUS_STREAM_END) {
-                decoded = false;
-            } else {
-                fetch_end_body(vm, client);
-            }
-            break;
-        }
         if (output == nullptr && (output = malloc(FETCH_SEGMENT)) == nullptr) {
             fetch_body_failed(vm, client, fetch_failure(vm, "out of memory"));
             break;
         }
-        usize consumed = 0, produced = 0;
-        i32 status = mal_zlib_pump(client->decoder, client->encoded + client->encoded_offset, available, output,
-            FETCH_SEGMENT, 0, &consumed, &produced);
-        if (status < 0) {
+        usize produced = 0;
+        FetchDecode result = fetch_decode(client, client->decoder_count - 1, output, FETCH_SEGMENT, &produced);
+        if (result == FETCH_DECODE_STARVED) {
+            fetch_grant(vm, client);
+            break;
+        }
+        if (result == FETCH_DECODE_END) {
+            fetch_end_body(vm, client);
+            break;
+        }
+        if (result == FETCH_DECODE_NO_MEMORY) {
+            fetch_body_failed(vm, client, fetch_failure(vm, "out of memory"));
+            break;
+        }
+        if (result == FETCH_DECODE_FAILED) {
             decoded = false;
             break;
         }
-        client->encoded_offset += consumed;
-        client->decoder_full = status == MAL_ZLIB_STATUS_NEED_OUTPUT;
-        client->decoder_done = status == MAL_ZLIB_STATUS_STREAM_END;
-        // A decoder holding back a partial unit waits for more input with the rest kept.
-        starved = consumed == 0 && produced == 0;
-        if (produced == 0) continue;
         if (produced < FETCH_SEGMENT) {
             byte *fitted = realloc(output, produced);
             if (fitted != nullptr) output = fitted;
@@ -1077,18 +1158,6 @@ static const MalHttpCodecField *head_field(const MalHttpCodecHead *head, const c
     for (usize i = 0; i < head->field_count; i++)
         if (field_named(head, &head->fields[i], name)) return &head->fields[i];
     return nullptr;
-}
-
-static bool value_is(const MalHttpCodecHead *head, const MalHttpCodecField *field, const char *value) {
-    usize length = strlen(value);
-    const byte *bytes = mal_http_codec_field_value(head, field);
-    usize start = 0, end = field->value_length;
-    while (start < end && (bytes[start] == ' ' || bytes[start] == '\t')) start++;
-    while (end > start && (bytes[end - 1] == ' ' || bytes[end - 1] == '\t')) end--;
-    if (end - start != length) return false;
-    for (usize i = 0; i < length; i++)
-        if (mal_ascii_to_lower(bytes[start + i]) != (byte) value[i]) return false;
-    return true;
 }
 
 static bool fetch_follow(MalVm *vm, FetchClient *client, const MalHttpCodecHead *head,
@@ -1171,6 +1240,73 @@ static bool fetch_follow(MalVm *vm, FetchClient *client, const MalHttpCodecHead 
     return true;
 }
 
+// The decoder format for one content coding, ignoring case and surrounding whitespace; 0 when unknown.
+static u32 coding_format(const byte *bytes, usize length) {
+    while (length > 0 && (bytes[0] == ' ' || bytes[0] == '\t')) bytes++, length--;
+    while (length > 0 && (bytes[length - 1] == ' ' || bytes[length - 1] == '\t')) length--;
+    static const struct { const char *name; u32 format; } codings[] = {
+        {"gzip", MAL_ZLIB_FORMAT_GZIP}, {"x-gzip", MAL_ZLIB_FORMAT_GZIP}, {"deflate", MAL_ZLIB_FORMAT_UNZIP},
+        {"br", MAL_ZLIB_FORMAT_BROTLI}, {"zstd", MAL_ZLIB_FORMAT_ZSTD},
+    };
+    for (usize i = 0; i < countof(codings); i++) {
+        if (strlen(codings[i].name) != length) continue;
+        usize j = 0;
+        while (j < length && mal_ascii_to_lower(bytes[j]) == (byte) codings[i].name[j]) j++;
+        if (j == length) return codings[i].format;
+    }
+    return 0;
+}
+
+/* Opens undici's decoders for the response's content codings: the codings of every
+ * content-encoding field, split on ',', decode in reverse order, and any unknown coding
+ * leaves the body as sent. False once the fetch failed, as it does for more than
+ * FETCH_MAX_CODINGS codings. */
+static bool fetch_open_decoders(MalVm *vm, FetchClient *client, const MalHttpCodecHead *head) {
+    u32 formats[FETCH_MAX_CODINGS];
+    usize count = 0;
+    bool known = true;
+    for (usize i = 0; i < head->field_count; i++) {
+        const MalHttpCodecField *field = &head->fields[i];
+        if (!field_named(head, field, "content-encoding")) continue;
+        const byte *value = mal_http_codec_field_value(head, field);
+        for (usize start = 0; start <= field->value_length; count++) {
+            usize end = start;
+            while (end < field->value_length && value[end] != ',') end++;
+            u32 format = coding_format(value + start, end - start);
+            if (format == 0) known = false;
+            if (count < FETCH_MAX_CODINGS) formats[count] = format;
+            start = end + 1;
+        }
+    }
+    if (count > FETCH_MAX_CODINGS) {
+        char message[96];
+        snprintf(message, sizeof message, "too many content-encodings in response: %zu, maximum allowed is %d", count,
+            FETCH_MAX_CODINGS);
+        fetch_fail(vm, client, fetch_failure(vm, message));
+        return false;
+    }
+    for (usize i = count; known && i-- > 0;) {
+        MalZlibStream **stream = &client->decoders[client->decoder_count].stream;
+        i32 status;
+        if (formats[i] == MAL_ZLIB_FORMAT_BROTLI) {
+            status = mal_zlib_create_brotli_decoder(formats[i], -1, 15, stream);
+        } else if (formats[i] == MAL_ZLIB_FORMAT_ZSTD) {
+            static const i32 params[] = {FETCH_ZSTD_D_WINDOW_LOG_MAX, FETCH_ZSTD_WINDOW_LOG_MAX};
+            const MalZlibZstdOptions options = {
+                .params = params, .param_count = countof(params) / 2, .pledged_src_size = MAL_ZLIB_ZSTD_UNKNOWN_SIZE};
+            status = mal_zlib_create_zstd_decoder(&options, stream);
+        } else {
+            status = mal_zlib_create_deflate_decoder(formats[i], -1, 15, stream);
+        }
+        if (status != MAL_ZLIB_STATUS_NEED_INPUT) {
+            fetch_fail(vm, client, fetch_failure(vm, "the response decoder could not be created"));
+            return false;
+        }
+        client->decoder_count++;
+    }
+    return true;
+}
+
 static void fetch_head(MalVm *vm, FetchClient *client, const MalHttpCodecHead *head) {
     int status = head->status_code;
     const MalHttpCodecField *location = head_field(head, "location");
@@ -1184,6 +1320,10 @@ static void fetch_head(MalVm *vm, FetchClient *client, const MalHttpCodecHead *h
     // There are no bytes to match, which fails as undici fails it, with an empty message.
     if (null_body && client->integrity != nullptr) {
         fetch_fail(vm, client, fetch_type_error(vm, "fetch failed", fetch_cause(vm, "")));
+        fetch_abandon(vm, client);
+        return;
+    }
+    if (!null_body && !fetch_open_decoders(vm, client, head)) {
         fetch_abandon(vm, client);
         return;
     }
@@ -1205,23 +1345,6 @@ static void fetch_head(MalVm *vm, FetchClient *client, const MalHttpCodecHead *h
         &vm->heap, mal_http_codec_head_status(head), head->status_length));
     roots[3] = url_response_value(vm, client->url);
     if (!null_body && vm->completion.kind != MAL_COMPLETION_THROW) {
-        const MalHttpCodecField *encoding = head_field(head, "content-encoding");
-        u32 format = 0;
-        if (encoding != nullptr) {
-            if (value_is(head, encoding, "gzip") || value_is(head, encoding, "x-gzip"))
-                format = MAL_ZLIB_FORMAT_GZIP;
-            else if (value_is(head, encoding, "deflate")) format = MAL_ZLIB_FORMAT_UNZIP;
-            else if (value_is(head, encoding, "br")) format = MAL_ZLIB_FORMAT_BROTLI;
-            else if (value_is(head, encoding, "zstd")) format = MAL_ZLIB_FORMAT_ZSTD;
-        }
-        if (format == MAL_ZLIB_FORMAT_BROTLI) {
-            (void) mal_zlib_create_brotli_decoder(format, -1, 15, &client->decoder);
-        } else if (format == MAL_ZLIB_FORMAT_ZSTD) {
-            const MalZlibZstdOptions defaults = {.pledged_src_size = MAL_ZLIB_ZSTD_UNKNOWN_SIZE};
-            (void) mal_zlib_create_zstd_decoder(&defaults, &client->decoder);
-        } else if (format != 0) {
-            (void) mal_zlib_create_deflate_decoder(format, -1, 15, &client->decoder);
-        }
         MalObject *streams = mal_web_streams_ensure(vm);
         if (streams != nullptr) {
             /* The body is a byte stream with a high-water mark of 0, as undici's is, so a BYOB
@@ -1288,7 +1411,7 @@ static void fetch_progress(MalVm *vm, FetchClient *client, MalHttpClientProgress
             client->timing.encoded_body_size += progress->length;
             byte *bytes = progress->bytes;
             progress->bytes = nullptr;
-            if (client->decoder == nullptr) {
+            if (client->decoder_count == 0) {
                 fetch_enqueue(vm, client, bytes, progress->length);
                 // Nothing reads a body that is collected; the client asks for all of it.
                 if (client->integrity != nullptr) fetch_grant(vm, client);
@@ -1303,7 +1426,7 @@ static void fetch_progress(MalVm *vm, FetchClient *client, MalHttpClientProgress
         }
         case MAL_HTTP_CLIENT_PROGRESS_RESPONSE_COMPLETE:
             client->response_complete = true;
-            if (client->decoder != nullptr) {
+            if (client->decoder_count > 0) {
                 if (!client->body_closed && !fetch_inflate(vm, client)) fetch_decode_failed(vm, client);
             } else if (!client->body_closed && mal_value_is_object(client->controller)) {
                 fetch_end_body(vm, client);
@@ -1920,8 +2043,7 @@ static void fetch_cleanup(MalVm *vm) {
         *link = client->next;
         if (client->operation != 0) (void) mal_http_client_cancel(mal_host(vm), client->operation);
         mal_url_free(client->url);
-        mal_zlib_free(&client->decoder);
-        free(client->encoded);
+        fetch_free_decoders(client);
         free(client->method);
         free(client->body);
         free(client->upload_chunk);
