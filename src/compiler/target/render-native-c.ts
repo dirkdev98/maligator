@@ -18132,19 +18132,32 @@ class NativeInstructionEmission {
 			];
 		}
 		if (vmCallProvesBuiltin(callPlan, "Array.prototype.push")) {
+			const callee = this.boxedOperand(instruction.callee);
+			const receiver = this.boxedOperand(instruction.thisValue);
 			const direct = [
-				`MalCompletion ${tmp} = mal_builtin_array_push_direct(vm, ${this.boxedOperand(instruction.callee)}, ${this.boxedOperand(instruction.thisValue)}, ${argsExpr}, ${args.length}, nullptr);`,
+				`MalCompletion ${tmp} = mal_builtin_array_push_direct(vm, ${callee}, ${receiver}, ${argsExpr}, ${args.length}, nullptr);`,
 				`if (${tmp}.kind == MAL_COMPLETION_THROW) ${this.onThrow()}`,
 				`r${instruction.dst} = ${tmp}.value;`,
 			];
-			if (args.length === 0) return [...direct, this.callPoll()];
+			// The site's guess comes from the method name alone, so another `push`, such
+			// as a Readable's, is common. It takes the ordinary call at once instead of the
+			// builtin's direct path, which would test the receiver again before calling it.
 			const pushed = `__pushed_${this.ip}`;
 			return [
-				`MalValue ${pushed};`,
-				`if (mal_vm_array_push_try(vm, ${this.boxedOperand(instruction.callee)}, ${this.boxedOperand(instruction.thisValue)}, ${argsExpr}, ${args.length}, &${pushed})) {`,
-				`  r${instruction.dst} = ${pushed};`,
-				"} else {",
+				...(args.length === 0
+					? [`if (${callee} == vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_PUSH]) {`]
+					: [
+							`MalValue ${pushed};`,
+							`if (mal_vm_array_push_try(vm, ${callee}, ${receiver}, ${argsExpr}, ${args.length}, &${pushed})) {`,
+							`  r${instruction.dst} = ${pushed};`,
+							`} else if (${callee} == vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_PUSH]) {`,
+						]),
 				...direct.map((line) => `  ${line}`),
+				"} else {",
+				...this.guardedCallFallbackRootPublication(),
+				`  MalCompletion ${tmp} = ${this.profileCall("call", `mal_vm_call_cached(vm, ${callee}, ${receiver}, ${argsExpr}, ${args.length})`)};`,
+				`  if (${tmp}.kind == MAL_COMPLETION_THROW) ${this.onThrow()}`,
+				`  r${instruction.dst} = ${tmp}.value;`,
 				"}",
 				this.callPoll(),
 			];
