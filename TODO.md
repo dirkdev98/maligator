@@ -1222,14 +1222,15 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       microtask failures, and exactly-once uncaught reporting. Choose the ECMA-429
       server-global mechanism explicitly.
 
-- [ ] Complete residual byte-stream BYOB, descriptor, error, and cancellation
-      semantics. Keep active Streams WPT slices green under normal and GC-stress
-      execution.
-
-- [ ] Read a byte stream tee's BYOB pulls with native read-into steps. A branch read
-      through a BYOB reader still makes the tee read its source with a promise read,
-      whose `{value, done}` result a patched `Object.prototype.then` sees; default
-      reads and the fetch body proxy already use read requests.
+- [ ] Move byte streams to the spec's pendingPullIntos list. Read requests double as
+      pull-into descriptors, plus one orphaned view per released reader, which covers
+      every curated case. Convert respond()'s count as WebIDL [EnforceRange]: TypeError,
+      with fractions truncated, where the runtime throws RangeError (Node 26 accepts -1
+      and never settles the read). The remaining Streams WPT needs host support:
+      `non-transferable-buffers.any.js` needs WebAssembly.Memory, the four
+      garbage-collection files need a `/common/gc.js` hook, and `idlharness.any.js`
+      needs the WebIDL harness. Keep active Streams WPT green under normal and
+      GC-stress execution.
 
 - [ ] Close the for-await gaps with Node and Bun. Per element over 1M elements,
       compiled: a ReadableStream takes 72 ns and 1,990 instructions against Node's
@@ -1511,11 +1512,6 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       object on %AsyncGeneratorPrototype%, because a generator object needs a compiled
       body. Compile the wrapper from a host-module helper, or let the VM run an async
       generator whose body is native.
-
-- [ ] crypto: rebuild a LazyTransform's stream state on each read of a missing state, as
-      Node does. Reading `_writableState` after deleting it while `_readableState` is
-      still own recurses without end in `mal_node_crypto_lazy_state_get`, because
-      `crypto_lazy_stream_init` returns early when the readable state exists.
 
 - [ ] node:stream: add the legacy `Stream.prototype.pipe`, report `closed` as false on
       an open Hash (undefined today), match a used Cipheriv's own keys (7 string keys

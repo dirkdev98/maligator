@@ -119,6 +119,7 @@ tests/native/node-fs-watch.test.ts
 tests/native/host-fairness.test.ts
 tests/native/promise-pool.test.ts
 tests/native/readable-stream.test.ts
+tests/native/web-byte-stream-edges.test.ts
 tests/native/rooted-collections.test.ts
 tests/native/runtime-mechanics.test.ts
 tests/native/static-property-root-mask.test.ts
