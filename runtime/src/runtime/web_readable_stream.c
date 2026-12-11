@@ -32,6 +32,18 @@ static MalReadableStreamObject *rs_acquire_reader_kind(MalVm *vm,
     MalReadableStreamObject *stream, MalObject *prototype,
     MalReadableStreamKind kind);
 static MalValue rs_transfer_typed_array_view(MalVm *vm, MalValue view);
+static void rs_byte_controller_respond(MalVm *vm, MalValue self, u32 requested);
+static bool rs_byte_controller_fill_pull_intos(MalVm *vm,
+    MalReadableStreamObject *controller, MalReadableStreamObject *reader, MalValue chunk);
+
+/* Drops the pull-into descriptor a released reader left, as clearing the pending
+ * pull-intos on error or cancel does. */
+static void rs_clear_orphaned_pull_into(MalReadableStreamObject *controller) {
+    mal_gc_write_barrier(controller->as.controller.orphaned_pull_into_view);
+    controller->as.controller.orphaned_pull_into_view = mal_value_new_undefined();
+    controller->as.controller.orphaned_bytes_filled = 0;
+    controller->as.controller.orphaned_buffer_byte_length = 0;
+}
 
 static MalCompletion rs_normal(void) {
     return (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
@@ -615,6 +627,8 @@ static void rs_error_stream(
     rs_queue_clear(controller);
     rs_entry_pool_free(controller);
     rs_clear_algorithms(controller);
+    rs_clear_orphaned_pull_into(controller);
+    rs_invalidate_byob_request(controller);
 
     MalReadableStreamObject *reader = rs_reader_for(stream);
     if (reader == nullptr) {
@@ -1586,6 +1600,7 @@ static MalValue rs_cancel_internal(
     mal_gc_root(&span, roots, 7);
     rs_queue_clear(controller);
     MalReadableStreamObject *reader = rs_reader_for(stream);
+    rs_clear_orphaned_pull_into(controller);
     rs_invalidate_byob_request(controller);
     while (reader != nullptr && reader->as.reader.requests_head != nullptr) {
         rs_request_settle(vm, reader, RS_READ_CLOSE, mal_value_new_undefined());
@@ -1687,19 +1702,24 @@ static MalValue rs_byte_controller_get_byob_request(MalVm *vm, MalValue self,
     MalReadableStreamObject *stream =
         mal_value_to_readable_stream_object(controller->as.controller.stream);
     MalReadableStreamObject *reader = rs_reader_for(stream);
-    if (reader == nullptr || reader->as.reader.requests_head == nullptr ||
-        !mal_value_is_typed_array_object(reader->as.reader.requests_head->view)) {
+    // A released reader's pending read leaves the first pull-into descriptor.
+    MalValue pending = controller->as.controller.orphaned_pull_into_view;
+    usize pending_filled = controller->as.controller.orphaned_bytes_filled;
+    if (mal_value_is_undefined(pending) && reader != nullptr &&
+        reader->as.reader.requests_head != nullptr) {
+        pending = reader->as.reader.requests_head->view;
+        pending_filled = reader->as.reader.requests_head->bytes_filled;
+    }
+    if (!mal_value_is_typed_array_object(pending)) {
         return mal_value_new_null();
     }
 
-    MalValue roots[3] = {
-        self, reader->as.reader.requests_head->view, mal_value_new_undefined(),
-    };
+    MalValue roots[3] = {self, pending, mal_value_new_undefined()};
     MalRootSpan span;
     mal_gc_root(&span, roots, 3);
     MalTypedArrayObject *source = mal_value_to_typed_array_object(roots[1]);
     u32 byte_length = mal_typed_array_object_byte_length(source);
-    u32 bytes_filled = (u32) reader->as.reader.requests_head->bytes_filled;
+    u32 bytes_filled = (u32) pending_filled;
     roots[2] = mal_value_from_typed_array_object(mal_typed_array_object_new(
         &vm->heap,
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_TYPED_ARRAY_UINT8_PROTOTYPE]),
@@ -1751,6 +1771,57 @@ static MalValue rs_byob_request_get_view(MalVm *vm, MalValue self,
                               : request->as.byob_request.view;
 }
 
+/*
+ * ReadableByteStreamControllerRespond for the descriptor a released reader left, whose
+ * reader type is "none": a closed stream drops it, and a readable one queues a copy of
+ * its filled bytes, which the next reader's pull-into requests then take.
+ */
+static void rs_respond_orphaned_pull_into(
+    MalVm *vm, MalReadableStreamObject *controller, u32 requested) {
+    MalValue roots[3] = {
+        mal_value_from_readable_stream_object(controller),
+        controller->as.controller.orphaned_pull_into_view, mal_value_new_undefined(),
+    };
+    MalRootSpan span;
+    mal_gc_root(&span, roots, 3);
+    roots[1] = rs_transfer_typed_array_view(vm, roots[1]);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) {
+        mal_gc_unroot(&span);
+        return;
+    }
+    usize filled = controller->as.controller.orphaned_bytes_filled + requested;
+    rs_clear_orphaned_pull_into(controller);
+    rs_invalidate_byob_request(controller);
+    MalReadableStreamObject *stream =
+        mal_value_to_readable_stream_object(controller->as.controller.stream);
+    MalReadableStreamObject *reader = rs_reader_for(stream);
+    if (stream->as.stream.state == MAL_READABLE_STREAM_CLOSED) {
+        while (reader != nullptr && reader->kind == MAL_READABLE_STREAM_BYOB_READER &&
+            reader->as.reader.requests_head != nullptr) {
+            MalReadableStreamReadRequest *next = reader->as.reader.requests_head;
+            rs_request_settle(vm, reader, RS_READ_CLOSE,
+                rs_byob_result_view(vm, mal_value_to_typed_array_object(next->view), 0,
+                    next->data_view));
+        }
+        mal_gc_unroot(&span);
+        return;
+    }
+    // Filling pull-into requests from the copy also pulls if needed.
+    bool pulled = false;
+    if (filled > 0) {
+        MalTypedArrayObject *source = mal_value_to_typed_array_object(roots[1]);
+        roots[2] = mal_value_from_typed_array_object(mal_typed_array_object_new(&vm->heap,
+            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_TYPED_ARRAY_UINT8_PROTOTYPE]),
+            source->buffer, MAL_TA_UINT8, source->byte_offset, (u32) filled, false));
+        if (rs_clone_byte_chunk(vm, roots[2], &roots[2])) {
+            pulled = rs_byte_controller_fill_pull_intos(vm, controller, reader, roots[2]);
+            if (!pulled) rs_queue_append(controller, roots[2], 0, (f64) filled);
+        }
+    }
+    if (!pulled && vm->completion.kind != MAL_COMPLETION_THROW) rs_call_pull_if_needed(vm, controller);
+    mal_gc_unroot(&span);
+}
+
 static MalValue rs_byob_request_respond(MalVm *vm, MalValue self,
     const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
     (void) nt;
@@ -1776,100 +1847,64 @@ static MalValue rs_byob_request_respond(MalVm *vm, MalValue self,
             "ReadableStreamBYOBRequest.respond requires a valid byte count");
         return mal_value_new_undefined();
     }
+    MalArrayBufferObject *request_buffer =
+        mal_value_to_typed_array_object(request->as.byob_request.view)->buffer;
+    if (request_buffer == nullptr || mal_array_buffer_object_is_detached(request_buffer)) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+            "ReadableStreamBYOBRequest.respond requires an attached view");
+        return mal_value_new_undefined();
+    }
+    rs_byte_controller_respond(vm, self, (u32) raw);
+    return mal_value_new_undefined();
+}
+
+/*
+ * ReadableByteStreamControllerRespond for an active BYOB request. respondWithNewView
+ * reaches it too, after the request's own view may have been detached by handing its
+ * buffer to another reader, so the attached-view check stays in respond().
+ */
+static void rs_byte_controller_respond(MalVm *vm, MalValue self, u32 requested) {
+    MalReadableStreamObject *request = mal_value_to_readable_stream_object(self);
     MalReadableStreamObject *controller = mal_value_to_readable_stream_object(
         request->as.byob_request.controller);
     MalReadableStreamObject *stream = mal_value_to_readable_stream_object(
         controller->as.controller.stream);
     MalReadableStreamObject *reader = rs_reader_for(stream);
-    if (reader == nullptr || reader->as.reader.requests_head == nullptr ||
-        !mal_value_is_typed_array_object(reader->as.reader.requests_head->view)) {
+    bool orphaned = !mal_value_is_undefined(controller->as.controller.orphaned_pull_into_view);
+    MalReadableStreamReadRequest *read_request = reader == nullptr ? nullptr
+        : reader->as.reader.requests_head;
+    if (read_request != nullptr && !mal_value_is_typed_array_object(read_request->view)) {
+        read_request = nullptr;
+    }
+    if (!orphaned && read_request == nullptr) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
             "ReadableStreamBYOBRequest has no pending read");
-        return mal_value_new_undefined();
+        return;
     }
-    MalReadableStreamReadRequest *read_request = reader->as.reader.requests_head;
-    if (!mal_value_is_undefined(
-            controller->as.controller.orphaned_pull_into_view)) {
-        MalValue roots[5] = {
-            self, controller->as.controller.orphaned_pull_into_view,
-            read_request->view, mal_value_new_undefined(),
-            mal_value_new_undefined(),
-        };
-        MalRootSpan span;
-        mal_gc_root(&span, roots, 5);
-        roots[1] = rs_transfer_typed_array_view(vm, roots[1]);
-        if (vm->completion.kind == MAL_COMPLETION_THROW) {
-            mal_gc_unroot(&span);
-            return mal_value_new_undefined();
-        }
-        mal_gc_write_barrier(
-            controller->as.controller.orphaned_pull_into_view);
-        controller->as.controller.orphaned_pull_into_view = roots[1];
-        mal_gc_card(&controller->object.header, roots[1]);
-
-        MalTypedArrayObject *source =
-            mal_value_to_typed_array_object(roots[1]);
-        u32 requested = (u32) raw;
-        u32 source_capacity = mal_typed_array_object_byte_length(source);
-        u32 source_filled =
-            (u32) controller->as.controller.orphaned_bytes_filled;
-        if (requested > source_capacity - source_filled) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
-                "ReadableStreamBYOBRequest.respond byte count exceeds the view");
-            mal_gc_unroot(&span);
-            return mal_value_new_undefined();
-        }
-        source_filled += requested;
-        u32 source_element_size =
-            mal_typed_array_element_size(source->kind);
-        u32 committed = source_filled -
-            (source_filled % source_element_size);
-        if (!mal_value_is_typed_array_object(roots[2])) {
+    // ReadableByteStreamControllerRespond checks the count against the stream's state
+    // before it transfers the descriptor's buffer, so a refused count leaves it attached.
+    MalTypedArrayObject *pending = mal_value_to_typed_array_object(orphaned
+        ? controller->as.controller.orphaned_pull_into_view : read_request->view);
+    usize pending_filled = orphaned
+        ? controller->as.controller.orphaned_bytes_filled : read_request->bytes_filled;
+    if (stream->as.stream.state == MAL_READABLE_STREAM_CLOSED) {
+        if (requested != 0) {
             mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                "A released pull-into descriptor requires a BYOB destination");
-            mal_gc_unroot(&span);
-            return mal_value_new_undefined();
+                "ReadableStreamBYOBRequest.respond byte count must be 0 after close");
+            return;
         }
-        MalBufferSourceSpan source_span;
-        MalBufferSourceSpan destination_span;
-        if (mal_buffer_source_span(roots[1], &source_span) !=
-                MAL_BUFFER_SOURCE_SPAN_OK ||
-            mal_buffer_source_span(roots[2], &destination_span) !=
-                MAL_BUFFER_SOURCE_SPAN_OK) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                "Released BYOB descriptor contains a detached view");
-            mal_gc_unroot(&span);
-            return mal_value_new_undefined();
-        }
-        usize copied = committed < destination_span.length
-            ? committed : destination_span.length;
-        if (copied > 0) {
-            memcpy(destination_span.data, source_span.data, copied);
-        }
-        if (committed > copied) {
-            roots[3] = mal_value_from_typed_array_object(
-                mal_typed_array_object_new(&vm->heap,
-                    mal_value_to_object(vm->intrinsics[
-                        MAL_INTRINSIC_TYPED_ARRAY_UINT8_PROTOTYPE]),
-                    source->buffer, MAL_TA_UINT8,
-                    source->byte_offset + (u32) copied,
-                    committed - (u32) copied, false));
-        }
-        mal_gc_write_barrier(
-            controller->as.controller.orphaned_pull_into_view);
-        controller->as.controller.orphaned_pull_into_view =
-            mal_value_new_undefined();
-        controller->as.controller.orphaned_bytes_filled = 0;
-        controller->as.controller.orphaned_buffer_byte_length = 0;
-        MalValue count = mal_value_from_f64_convert_nan((f64) copied);
-        (void) rs_byob_request_respond(vm, self, &count, 1,
-            mal_value_new_undefined(), mal_value_new_undefined());
-        if (!mal_value_is_undefined(roots[3])) {
-            rs_queue_append(controller, roots[3], 0,
-                (f64) (committed - copied));
-        }
-        mal_gc_unroot(&span);
-        return mal_value_new_undefined();
+    } else if (requested == 0) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+            "ReadableStreamBYOBRequest.respond byte count must be positive while readable");
+        return;
+    } else if (requested > mal_typed_array_object_byte_length(pending) - pending_filled) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
+            "ReadableStreamBYOBRequest.respond byte count exceeds the view");
+        return;
+    }
+    if (orphaned) {
+        rs_respond_orphaned_pull_into(vm, controller, requested);
+        return;
     }
     MalValue roots[3] = {self, read_request->view, mal_value_new_undefined()};
     MalRootSpan span;
@@ -1877,22 +1912,12 @@ static MalValue rs_byob_request_respond(MalVm *vm, MalValue self,
     roots[1] = rs_transfer_typed_array_view(vm, roots[1]);
     if (vm->completion.kind == MAL_COMPLETION_THROW) {
         mal_gc_unroot(&span);
-        return mal_value_new_undefined();
+        return;
     }
     mal_gc_write_barrier(read_request->view);
     read_request->view = roots[1];
     mal_gc_card(&reader->object.header, roots[1]);
     MalTypedArrayObject *destination = mal_value_to_typed_array_object(roots[1]);
-    u32 requested = (u32) raw;
-    u32 total_capacity = mal_typed_array_object_byte_length(destination);
-    u32 bytes_filled = (u32) read_request->bytes_filled;
-    u32 capacity = total_capacity - bytes_filled;
-    if (requested > capacity) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
-            "ReadableStreamBYOBRequest.respond byte count exceeds the view");
-        mal_gc_unroot(&span);
-        return mal_value_new_undefined();
-    }
     read_request->bytes_filled += requested;
     u32 element_size = mal_typed_array_element_size(destination->kind);
     u32 total_filled = (u32) read_request->bytes_filled;
@@ -1908,12 +1933,12 @@ static MalValue rs_byob_request_respond(MalVm *vm, MalValue self,
                     next->data_view));
         }
         mal_gc_unroot(&span);
-        return mal_value_new_undefined();
+        return;
     }
     if (committed < read_request->minimum_fill) {
         rs_call_pull_if_needed(vm, controller);
         mal_gc_unroot(&span);
-        return mal_value_new_undefined();
+        return;
     }
     u32 remainder = total_filled - committed;
     if (remainder > 0) {
@@ -1936,7 +1961,6 @@ static MalValue rs_byob_request_respond(MalVm *vm, MalValue self,
         rs_call_pull_if_needed(vm, controller);
     }
     mal_gc_unroot(&span);
-    return mal_value_new_undefined();
 }
 
 static MalValue rs_byob_request_respond_with_new_view(MalVm *vm, MalValue self,
@@ -2047,9 +2071,8 @@ static MalValue rs_byob_request_respond_with_new_view(MalVm *vm, MalValue self,
         }
         mal_gc_unroot(&span);
     }
-    MalValue count = mal_value_from_f64_convert_nan((f64) view_span.length);
-    return rs_byob_request_respond(vm, self, &count, 1,
-        mal_value_new_undefined(), mal_value_new_undefined());
+    rs_byte_controller_respond(vm, self, (u32) view_span.length);
+    return mal_value_new_undefined();
 }
 
 /*
@@ -2066,20 +2089,22 @@ static void rs_byte_controller_respond_closed(MalVm *vm, MalValue controller) {
     MalValue byob_request = rs_byte_controller_get_byob_request(vm, controller, nullptr, 0,
         mal_value_new_undefined(), mal_value_new_undefined());
     if (!rs_is_kind(byob_request, MAL_READABLE_STREAM_BYOB_REQUEST)) return;
-    MalValue zero = mal_value_from_i32(0);
-    (void) rs_byob_request_respond(vm, byob_request, &zero, 1,
-        mal_value_new_undefined(), mal_value_new_undefined());
+    rs_byte_controller_respond(vm, byob_request, 0);
 }
 
-static bool rs_byte_controller_fulfill_byob_requests(
+/*
+ * ReadableByteStreamControllerProcessPullIntoDescriptorsUsingQueue for a chunk: copies it
+ * into the reader's pending requests that own a view, BYOB reads and auto-allocated
+ * default reads alike, settles each one that reaches its minimum fill, and queues the
+ * rest. Returns false, consuming nothing, when the head request owns no view.
+ */
+static bool rs_byte_controller_fill_pull_intos(
     MalVm *vm,
     MalReadableStreamObject *controller,
     MalReadableStreamObject *reader,
     MalValue chunk
 ) {
-    if (reader == nullptr ||
-        reader->kind != MAL_READABLE_STREAM_BYOB_READER ||
-        reader->as.reader.requests_head == nullptr ||
+    if (reader == nullptr || reader->as.reader.requests_head == nullptr ||
         mal_value_is_undefined(reader->as.reader.requests_head->view)) {
         return false;
     }
@@ -2294,12 +2319,7 @@ static MalValue rs_controller_enqueue_kind(MalVm *vm, MalValue self,
             rs_request_settle(vm, reader, RS_READ_CHUNK, roots[2]);
             mal_gc_unroot(&span);
         }
-        mal_gc_write_barrier(
-            controller->as.controller.orphaned_pull_into_view);
-        controller->as.controller.orphaned_pull_into_view =
-            mal_value_new_undefined();
-        controller->as.controller.orphaned_bytes_filled = 0;
-        controller->as.controller.orphaned_buffer_byte_length = 0;
+        rs_clear_orphaned_pull_into(controller);
         rs_invalidate_byob_request(controller);
         reader = rs_reader_for(stream);
     }
@@ -2317,7 +2337,7 @@ static MalValue rs_controller_enqueue_kind(MalVm *vm, MalValue self,
         return mal_value_new_undefined();
     }
     if (kind == MAL_READABLE_BYTE_STREAM_CONTROLLER &&
-        rs_byte_controller_fulfill_byob_requests(
+        rs_byte_controller_fill_pull_intos(
             vm, controller, reader, chunk)) {
         return mal_value_new_undefined();
     }
