@@ -7276,6 +7276,45 @@ done:
     mal_gc_unroot(&root);
 }
 
+/* Node's parserOnIncomingClient for an interim head: 'continue' for a 100, then
+ * 'information' for each one. The request's body and the final response go on as if
+ * the head had not come; a client that waits for 'continue' writes the body itself. */
+static void http_client_dispatch_information(
+    MalVm *vm, MalNodeHttpClientState *state, const MalHttpCodecHead *head) {
+    if (head == nullptr || state->response_head_seen) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Invalid HTTP interim response");
+        return;
+    }
+    if (head->status_code == 100 && !http_emit(vm, state->request, "continue")) return;
+    char version[32];
+    int version_length = snprintf(version, sizeof(version), "%d.%d", head->major_version, head->minor_version);
+    if (version_length < 0 || (usize) version_length >= sizeof(version)) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Invalid HTTP response version");
+        return;
+    }
+    MalValue roots[] = {
+        mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) "information")),
+        mal_value_from_object(mal_intrinsic_new_object(vm)),
+        mal_value_new_undefined(), mal_value_new_undefined(),
+    };
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    if (!http_client_response_headers(vm, head, &roots[2], &roots[3])) {
+        mal_vm_throw_allocation_error(vm);
+    } else {
+        http_define_own(vm, roots[1], "statusCode", mal_value_from_i32(head->status_code));
+        http_define_own(vm, roots[1], "statusMessage",
+            http_ascii_value(vm, (const char *) mal_http_codec_head_status(head), head->status_length));
+        http_define_own(vm, roots[1], "httpVersion", http_ascii_value(vm, version, (usize) version_length));
+        http_define_own(vm, roots[1], "httpVersionMajor", mal_value_from_i32(head->major_version));
+        http_define_own(vm, roots[1], "httpVersionMinor", mal_value_from_i32(head->minor_version));
+        http_define_own(vm, roots[1], "headers", roots[2]);
+        http_define_own(vm, roots[1], "rawHeaders", roots[3]);
+        (void) http_call_method(vm, state->request, "emit", roots, 2);
+    }
+    mal_gc_unroot(&root);
+}
+
 static MalValue http_stream_written(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue nt, MalValue callee) {
     (void) receiver; (void) nt;
@@ -7387,6 +7426,10 @@ static void http_client_dispatch_progress(
     }
     if (progress->kind == MAL_HTTP_CLIENT_PROGRESS_RESPONSE_HEAD) {
         http_client_dispatch_head(vm, state, progress->head);
+        return;
+    }
+    if (progress->kind == MAL_HTTP_CLIENT_PROGRESS_INFORMATION) {
+        http_client_dispatch_information(vm, state, progress->head);
         return;
     }
     if (progress->kind == MAL_HTTP_CLIENT_PROGRESS_RESPONSE_BODY) {

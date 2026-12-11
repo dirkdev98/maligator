@@ -81,6 +81,9 @@ typedef struct MalHttpClientResult {
 
 typedef enum MalHttpClientProgressKind {
     MAL_HTTP_CLIENT_PROGRESS_RESPONSE_HEAD = 1,
+    /* An interim 1xx head other than 101 on an Agent exchange; the final head follows.
+     * Standalone exchanges serve fetch, which ignores interim responses, and never get one. */
+    MAL_HTTP_CLIENT_PROGRESS_INFORMATION,
     MAL_HTTP_CLIENT_PROGRESS_RESPONSE_BODY,
     MAL_HTTP_CLIENT_PROGRESS_RESPONSE_COMPLETE,
     MAL_HTTP_CLIENT_PROGRESS_WRITE_COMPLETE,

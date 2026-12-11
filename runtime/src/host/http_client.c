@@ -940,8 +940,20 @@ static bool client_handle_response_event(MalHttpClient *client) {
             return false;
         }
         if (head->status_code >= 100 && head->status_code < 200) {
-            mal_http_codec_head_free(head);
-            return true;
+            // Only the final head sets response_head_seen, so the COMPLETE event that ends
+            // this interim message is dropped below and the exchange waits for the next head.
+            if (!client->agent_managed) {
+                mal_http_codec_head_free(head);
+                return true;
+            }
+            MalHttpClientProgress *progress = calloc(1, sizeof(*progress));
+            if (progress == nullptr) {
+                mal_http_codec_head_free(head);
+                return false;
+            }
+            progress->kind = MAL_HTTP_CLIENT_PROGRESS_INFORMATION;
+            progress->head = head;
+            return client_progress(client, progress);
         }
         return client_publish_head(client, head);
     }
