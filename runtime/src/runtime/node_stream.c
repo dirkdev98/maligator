@@ -2934,13 +2934,67 @@ static __attribute__((noinline)) void stream_write_release(MalVm *vm, StreamView
     stream_view_set(vm, state, STREAM_FIELD_LENGTH, mal_value_from_i32(length < 0 ? 0 : length));
 }
 
-static MalValue stream_transform_done(
-    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
-    MalValue new_target, MalValue callee) {
-    (void) receiver; (void) new_target;
-    MalNativeFunctionObject *done = mal_value_to_native_function_object(callee);
-    if (mal_value_to_boolean(done->slots[STREAM_DONE_CALLED])) return MAL_VALUE_UNDEFINED;
-    stream_done_set(done, STREAM_DONE_CALLED, mal_value_new_boolean(true));
+static __attribute__((noinline)) bool stream_write_settled_push(
+    MalVm *vm, MalValue state, MalValue stream, MalValue callback, MalValue chunk) {
+    // Push runs JavaScript, which can drop the last reference to the done function holding these.
+    MalValue roots[] = {state, stream, callback, chunk};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    stream_push(vm, stream, &roots[3], 1, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED);
+    mal_gc_unroot(&root);
+    return vm->completion.kind != MAL_COMPLETION_THROW;
+}
+
+/*
+ * The completion below of a write whose _write or _transform called back before
+ * returning, without an error, on the native writable state `state`. Without data no
+ * JavaScript runs, so nothing needs roots; data goes through push, which can run
+ * JavaScript, and the completion then keeps the state it started with.
+ */
+static inline __attribute__((always_inline)) void stream_write_complete(
+    MalVm *vm, MalValue state, MalStreamStateObject *native, MalValue stream, MalValue callback, i32 chunk_size,
+    MalValue chunk) {
+    if (!mal_value_is_nil(chunk) && !stream_write_settled_push(vm, state, stream, callback, chunk)) return;
+    MalValue *data = stream_state_data(native);
+    if (data != nullptr) {
+        MalValue length = data[STREAM_WRITABLE_DATA_LENGTH];
+        i32 remaining = (mal_value_is_int32(length) ? mal_value_to_i32(length) : 0) - chunk_size;
+        stream_state_data_store(native, data, STREAM_WRITABLE_DATA_LENGTH, mal_value_from_i32(remaining < 0 ? 0 : remaining));
+    } else {
+        StreamView view = {.value = state, .object = nullptr, .layout = nullptr, .native = native};
+        stream_write_release(vm, &view, chunk_size);
+    }
+    stream_native_set_flag(native, STREAM_FLAG_WRITING, false);
+    // Only afterWrite waits for a tick.
+    if (mal_value_is_callable(callback) || stream_native_flag(native, STREAM_FLAG_NEED_DRAIN)) {
+        MalValue pending = native->pending_after_writes;
+        stream_state_store(
+            native, &native->pending_after_writes,
+            mal_value_from_i32((mal_value_is_int32(pending) ? mal_value_to_i32(pending) : 0) + 1));
+        stream_enqueue_task(vm, STREAM_TASK_WRITE_DONE, stream, callback, MAL_VALUE_UNDEFINED);
+    }
+}
+
+// PassThrough's completion, kept out of stream_write_ready's frame.
+static __attribute__((noinline)) void stream_write_pass_through(
+    MalVm *vm, MalValue state, MalStreamStateObject *native, MalValue stream, MalValue callback, i32 chunk_size,
+    MalValue chunk) {
+    stream_write_complete(vm, state, native, stream, callback, chunk_size, chunk);
+}
+
+// stream_write_complete for a done function's stream. False, having changed nothing, leaves it to the general completion.
+static bool stream_write_settled(MalVm *vm, MalValue stream, MalValue callback, i32 chunk_size, MalValue chunk) {
+    StreamView self = stream_view(vm, stream);
+    MalValue state = stream_view_get(vm, &self, STREAM_FIELD_WRITABLE_STATE);
+    MalStreamStateObject *native = stream_state_native(state);
+    if (native == nullptr || !native->writable || stream_state_data(native) == nullptr) return false;
+    stream_write_complete(vm, state, native, stream, callback, chunk_size, chunk);
+    return true;
+}
+
+// stream_transform_done once the done function is marked called.
+static __attribute__((noinline)) MalValue stream_transform_done_general(
+    MalVm *vm, MalNativeFunctionObject *done, const MalValue *args, i32 argc) {
     MalValue stream = done->slots[STREAM_DONE_STREAM];
     MalValue callback = done->slots[STREAM_DONE_CALLBACK];
     i32 mode = mal_value_to_i32(done->slots[STREAM_DONE_MODE]);
@@ -3002,6 +3056,23 @@ static MalValue stream_transform_done(
     return MAL_VALUE_UNDEFINED;
 }
 
+static MalValue stream_transform_done(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
+    MalValue new_target, MalValue callee) {
+    (void) receiver; (void) new_target;
+    MalNativeFunctionObject *done = mal_value_to_native_function_object(callee);
+    if (mal_value_to_boolean(done->slots[STREAM_DONE_CALLED])) return MAL_VALUE_UNDEFINED;
+    stream_done_set(done, STREAM_DONE_CALLED, mal_value_new_boolean(true));
+    if (mal_value_to_i32(done->slots[STREAM_DONE_MODE]) == 0 && mal_value_to_boolean(done->slots[STREAM_DONE_SYNC])
+        && (argc < 1 || mal_value_is_nil(args[0]))
+        && stream_write_settled(
+            vm, done->slots[STREAM_DONE_STREAM], done->slots[STREAM_DONE_CALLBACK],
+            mal_value_to_i32(done->slots[STREAM_DONE_SIZE]), argc > 1 ? args[1] : MAL_VALUE_UNDEFINED)) {
+        return MAL_VALUE_UNDEFINED;
+    }
+    return stream_transform_done_general(vm, done, args, argc);
+}
+
 static MalValue stream_new_done(
     MalVm *vm, MalValue receiver, MalValue callback, i32 mode, i32 chunk_size) {
     MalValue slots[] = {
@@ -3023,9 +3094,15 @@ static MalValue stream_new_done(
  * A function whose _write call is still running (sync) is not reused, because
  * start_write updates it once that call returns.
  */
-static MalValue stream_write_done(
+static __attribute__((noinline)) MalValue stream_write_done_new(
     MalVm *vm, StreamView *self, StreamView *state, MalValue callback, i32 chunk_size) {
-    MalValue receiver = self->value;
+    MalValue done = stream_new_done(vm, self->value, callback, 0, chunk_size);
+    if (state->native != nullptr) stream_state_store(state->native, &state->native->write_done, done);
+    return done;
+}
+
+static inline __attribute__((always_inline)) MalValue stream_write_done(
+    MalVm *vm, StreamView *self, StreamView *state, MalValue callback, i32 chunk_size) {
     MalValue previous = state->native != nullptr ? state->native->write_done : mal_value_new_undefined();
     if (mal_value_is_native_function_object(previous)) {
         MalNativeFunctionObject *done = mal_value_to_native_function_object(previous);
@@ -3037,9 +3114,7 @@ static MalValue stream_write_done(
             return previous;
         }
     }
-    MalValue done = stream_new_done(vm, receiver, callback, 0, chunk_size);
-    if (state->native != nullptr) stream_state_store(state->native, &state->native->write_done, done);
-    return done;
+    return stream_write_done_new(vm, self, state, callback, chunk_size);
 }
 
 // A write method that throws before calling `done` fails that write like done(error).
@@ -3298,6 +3373,97 @@ static bool stream_decode_write_chunk(
     return true;
 }
 
+/*
+ * stream_view_load's answer when reading it runs no code: an own data slot, or a hit in
+ * a way of the name's inline cache that already serves the receiver's shape.
+ */
+static bool stream_view_peek(MalVm *vm, StreamView *view, StreamField field, StreamLoad name, MalValue *out) {
+    MalObject *object = view->object;
+    if (object == nullptr) return false;
+    if (view->layout->shape == object->shape && view->layout->slots[field] >= 0) {
+        *out = mal_object_field_load_shaped(object, (u32) view->layout->slots[field]);
+        return true;
+    }
+    MalInlineCache *ways = vm->node_stream_caches->sites[name];
+    for (usize way = 0; way < STREAM_LOAD_WAYS; way++) {
+        if (ways[way].shape == object->shape) return mal_vm_property_try_load_static_method(vm, view->value, &ways[way], out);
+    }
+    return false;
+}
+
+// The flags that keep a byte chunk from going straight to _write.
+#define STREAM_WRITE_READY_BLOCKERS                                                                     \
+    ((1ull << STREAM_FLAG_OBJECT_MODE) | (1ull << STREAM_FLAG_ENDING) | (1ull << STREAM_FLAG_DESTROYED) \
+     | (1ull << STREAM_FLAG_WRITING) | (1ull << STREAM_FLAG_BUFFER_PROCESSING))
+
+/*
+ * Writable.prototype.write of a byte chunk that a native state starts at once, with
+ * nothing queued, in flight, corked, ended or destroyed, into a _write or _transform
+ * found without running code. It takes stream_write_chunk's and stream_start_write's
+ * steps in their order; the method is only read earlier, which nothing between can
+ * observe. False, having changed nothing, leaves the write to them.
+ */
+static bool stream_write_ready(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue *result) {
+    if (argc < 1 || !mal_value_is_typed_array_object(args[0])) return false;
+    StreamView self = stream_view(vm, receiver);
+    StreamView state = stream_view(vm, stream_view_get(vm, &self, STREAM_FIELD_WRITABLE_STATE));
+    MalStreamStateObject *native = state.native;
+    MalValue *data = native != nullptr ? stream_state_data(native) : nullptr;
+    if (data == nullptr || !native->writable || (native->flags & STREAM_WRITE_READY_BLOCKERS) != 0) return false;
+    MalValue chunk = args[0];
+    MalValue callback = mal_value_new_undefined();
+    if (argc > 1 && mal_value_is_callable(args[1])) callback = args[1];
+    else if (argc > 2 && mal_value_is_callable(args[2])) callback = args[2];
+    MalValue queue = native->write_queue;
+    if (!mal_value_is_undefined(queue)
+        && !(mal_value_is_array_object(queue) && mal_array_object_length(mal_value_to_array_object(queue)) == 0)) {
+        return false;
+    }
+    MalValue corked = data[STREAM_WRITABLE_DATA_CORKED];
+    MalTypedArraySpan span;
+    if ((mal_value_is_int32(corked) && mal_value_to_i32(corked) > 0)
+        || !stream_chunk_span(mal_value_to_typed_array_object(chunk), &span)) {
+        return false;
+    }
+    bool transform = stream_native_flag(native, STREAM_FLAG_MAL_TRANSFORM);
+    MalValue method;
+    if (!stream_view_peek(
+            vm, &self, transform ? STREAM_FIELD_TRANSFORM_IMPL : STREAM_FIELD_WRITE_IMPL,
+            transform ? STREAM_LOAD_TRANSFORM : STREAM_LOAD_WRITE_IMPL, &method)
+        || !mal_value_is_callable(method)) {
+        return false;
+    }
+    usize bytes = (usize) span.length * span.element_size;
+    i32 chunk_size = bytes > INT32_MAX ? INT32_MAX : (i32) bytes;
+    MalValue length = data[STREAM_WRITABLE_DATA_LENGTH];
+    i32 buffered = mal_value_is_int32(length) ? mal_value_to_i32(length) : 0;
+    stream_state_data_store(
+        native, data, STREAM_WRITABLE_DATA_LENGTH,
+        mal_value_from_i32(chunk_size > INT32_MAX - buffered ? INT32_MAX : buffered + chunk_size));
+    stream_native_set_flag(native, STREAM_FLAG_WRITING, true);
+    // The caller roots the stream, the chunk and the callback; the done function holds the callback.
+    MalValue roots[] = {state.value, method, mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    if (transform && stream_is_native(vm, roots[1], stream_pass_through_transform)) {
+        // PassThrough's _transform calls back at once with the chunk, and no code sees its done function.
+        stream_write_pass_through(vm, state.value, native, receiver, callback, chunk_size, chunk);
+    } else {
+        roots[2] = stream_write_done(vm, &self, &state, callback, chunk_size);
+        MalValue call_args[] = {chunk, mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) "buffer")), roots[2]};
+        mal_vm_call_cached_checked(vm, roots[1], receiver, call_args, countof(call_args));
+        stream_fail_pending_write(vm, roots[2]);
+        stream_done_set(mal_value_to_native_function_object(roots[2]), STREAM_DONE_SYNC, mal_value_new_boolean(false));
+    }
+    i32 high_water_mark = stream_view_i32(vm, &state, STREAM_FIELD_HIGH_WATER_MARK, 16384);
+    i32 remaining = stream_view_i32(vm, &state, STREAM_FIELD_LENGTH, 0);
+    bool below = remaining == 0 || remaining < high_water_mark;
+    if (!below) stream_native_set_flag(native, STREAM_FLAG_NEED_DRAIN, true);
+    mal_gc_unroot(&root);
+    *result = mal_value_new_boolean(below);
+    return true;
+}
+
 // Writable.prototype.write. *late_error receives the error a write after end() or destroy() reported.
 static MalValue stream_write_chunk(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue *late_error) {
@@ -3384,6 +3550,8 @@ static MalValue stream_write(
     MalValue new_target, MalValue callee) {
     (void) new_target;
     (void) callee;
+    MalValue ready;
+    if (stream_write_ready(vm, receiver, args, argc, &ready)) return ready;
     return stream_write_chunk(vm, receiver, args, argc, nullptr);
 }
 
