@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/uio.h>
 #include <time.h>
 #include <unistd.h>
@@ -164,8 +165,10 @@ typedef struct MalHttpConn {
     bool client_error_held;
     int client_error_status;
     const char *client_error_phrase;
-    /* Close once every queued write has reached the socket. */
+    /* Close once every queued write has reached the socket; after a client error, shut
+     * the write side down then and close once the peer ends. */
     bool end_after_flush;
+    bool write_shut;
     /* Set by mal_http_conn_set_node_head for the next response head only. */
     bool node_head_set;
     MalHttpNodeHead node_head;
@@ -325,6 +328,12 @@ static void conn_timeout_cb(void *data) {
     MalHttpConn *c = data;
     MalHttpTimeoutPhase phase = c->timeout_phase;
     c->timeout_phase = MAL_HTTP_TIMEOUT_NONE;
+    // The application ended a connection it took over after a client error, which only
+    // waits for its peer's end now.
+    if (c->end_after_flush && c->client_error_status != 0) {
+        conn_close(c);
+        return;
+    }
     // Like Node, a request still arriving at its deadline is answered 408. Node's
     // requestTimeout ends once the request has arrived, so the transaction deadline
     // past that point cuts off a slow application or a peer that stopped reading
@@ -464,6 +473,26 @@ static void conn_close_io_failed(MalHttpConn *c, const char *syscall) {
 
 static void conn_read_cb(void *data);
 static void conn_write_cb(void *data);
+static bool conn_arm_read(MalHttpConn *c);
+
+/* Every write queued before an end reached the socket. A connection the application
+ * took over after a client error half-closes then, as Node's socket.end() does, and
+ * closes once its peer ends too, which it may still announce with more bytes. TLS
+ * connections close at once. */
+static void conn_end_flushed(MalHttpConn *c) {
+    if (c->client_error_status == 0 || c->read_ended || c->tls != nullptr || c->tls_acceptor != nullptr) {
+        conn_close(c);
+        return;
+    }
+    if (!c->write_shut) {
+        c->write_shut = true;
+        if (shutdown(c->fd, SHUT_WR) != 0) {
+            conn_close_failed(c, "shutdown");
+            return;
+        }
+    }
+    if (!c->read_op.active && !conn_arm_read(c)) conn_close(c);
+}
 
 static bool conn_arm_read(MalHttpConn *c) {
     if (c->tls_selecting) return true;
@@ -922,15 +951,37 @@ bool mal_http_conn_answer_client_error(MalHttpConn *c) {
     return true;
 }
 
-bool mal_http_conn_write_raw(MalHttpConn *c, const byte *bytes, usize length) {
+static ssize_t conn_writev(MalHttpConn *c, const struct iovec *iov, int count);
+
+bool mal_http_conn_write_raw(MalHttpConn *c, const byte *bytes, usize length, u64 token) {
     if (c == nullptr || c->end_after_flush || length > SIZE_MAX - sizeof(MalHttpWireWrite)) return false;
-    if (length == 0) return true;
-    MalHttpWireWrite *write = calloc(1, sizeof(*write) + length);
+    if (length == 0 && token == 0) return true;
+    // An idle plain socket takes the bytes at once, as libuv tries a write before it
+    // queues one: what it takes is written by the time this returns.
+    usize sent = 0;
+    if (c->write_head == nullptr && !c->write_op.active && c->tls == nullptr && c->tls_acceptor == nullptr) {
+        while (sent < length) {
+            struct iovec part = {.iov_base = (void *) (bytes + sent), .iov_len = length - sent};
+            ssize_t n = conn_writev(c, &part, 1);
+            if (n > 0) sent += (usize) n;
+            else if (n < 0 && errno == EINTR) continue;
+            else break;
+        }
+        if (sent == length) {
+            if (token != 0 && c->write_callback != nullptr) c->write_callback(c->write_data, token);
+            return true;
+        }
+    }
+    // A failed attempt leaves its error to the queued write, which reports it.
+    usize remaining = length - sent;
+    MalHttpWireWrite *write = calloc(1, sizeof(*write) + remaining);
     if (write == nullptr) return false;
     write->bytes = (byte *) (write + 1);
     write->bytes_inline = true;
-    write->length = length;
-    memcpy(write->bytes, bytes, length);
+    write->length = remaining;
+    write->token = token;
+    write->notify = token != 0;
+    if (remaining > 0) memcpy(write->bytes, bytes + sent, remaining);
     if (!conn_queue_write(c, write)) {
         conn_wire_write_free(write);
         return false;
@@ -942,7 +993,7 @@ void mal_http_conn_end(MalHttpConn *c) {
     if (c == nullptr || c->end_after_flush) return;
     c->end_after_flush = true;
     c->keep_alive = false;
-    if (c->write_head == nullptr) conn_close(c);
+    if (c->write_head == nullptr) conn_end_flushed(c);
 }
 
 void mal_http_conn_on_peer_end(MalHttpConn *conn, void (*notify)(void *), void *data) {
@@ -1044,6 +1095,10 @@ static bool conn_abandon_request(MalHttpConn *c) {
     c->request_data = nullptr;
     c->response_callback = nullptr;
     c->response_data = nullptr;
+    c->write_callback = nullptr;
+    c->write_data = nullptr;
+    c->peer_end = nullptr;
+    c->peer_end_data = nullptr;
     c->in_handler = true;
     if (request_stream_open && request_end_callback != nullptr) {
         request_end_callback(request_data, false);
@@ -1090,8 +1145,19 @@ static void conn_give_up(
     c->in_handler = true;
     server->client_error(server->client_error_data, c, error);
     c->in_handler = false;
-    if (c->close_pending) conn_close(c);
-    else if (!c->read_ended && !c->read_op.active && !conn_arm_read(c)) conn_close(c);
+    if (c->close_pending) {
+        conn_close(c);
+    } else if (c->read_ended) {
+        // The peer ended with the input that failed: the application learns of it, and
+        // its end, before the connection ends after its answer.
+        if (c->peer_end != nullptr) {
+            void (*notify)(void *) = c->peer_end;
+            c->peer_end = nullptr;
+            notify(c->peer_end_data);
+        }
+    } else if (!c->read_op.active && !conn_arm_read(c)) {
+        conn_close(c);
+    }
 }
 
 /* Node's socket keeps reading after its parser failed. What the peer sends then goes
@@ -1102,6 +1168,11 @@ static void conn_read_abandoned(MalHttpConn *c) {
     if (!c->read_ended) {
         if (!c->read_op.active && !conn_arm_read(c)) conn_close(c);
         return;
+    }
+    if (c->peer_end != nullptr) {
+        void (*notify)(void *) = c->peer_end;
+        c->peer_end = nullptr;
+        notify(c->peer_end_data);
     }
     c->end_after_flush = true;
     if (c->write_head == nullptr) conn_close(c);
@@ -1738,7 +1809,7 @@ static void conn_write_cb(void *data) {
         return;
     }
     if (c->write_head == nullptr && c->end_after_flush) {
-        conn_close(c);
+        conn_end_flushed(c);
         return;
     }
     if (c->write_head != nullptr && c->write_head != c->held_head && !conn_defer_write(c)) conn_close(c);

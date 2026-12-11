@@ -242,13 +242,20 @@ void mal_http_server_set_client_error(
     MalHttpServer *server, MalHttpServerClientErrorCallback callback, void *data);
 /* Sends the built-in answer for a held request and closes after it. */
 bool mal_http_conn_answer_client_error(MalHttpConn *conn);
-/* Queues bytes for the socket after everything queued before them; the transport
- * frames nothing. False after mal_http_conn_end or when the queue refuses them. */
-bool mal_http_conn_write_raw(MalHttpConn *conn, const byte *bytes, usize length);
-/* Closes the connection once its queued writes reach the socket. */
+/* Writes bytes to the socket after everything queued before them; the transport
+ * frames nothing. An idle plain socket takes what it can at once. A nonzero token goes
+ * to the mal_http_conn_on_response_write callback once the bytes reached the socket,
+ * also for an empty write, before this returns when the socket took them all. False
+ * after mal_http_conn_end or when the queue refuses them. */
+bool mal_http_conn_write_raw(MalHttpConn *conn, const byte *bytes, usize length, u64 token);
+/* Ends the connection once its queued writes reach the socket. One the application
+ * took over after a client error then half-closes, as Node's socket.end() does, and
+ * closes when the peer ends; any other closes at once. */
 void mal_http_conn_end(MalHttpConn *conn);
 
-/* Notify an outstanding response when its peer sends FIN after request dispatch. */
+/* Notify an outstanding response when its peer sends FIN after request dispatch, or
+ * the application that took over a connection after a client error. Giving up on a
+ * request drops the notification and the write callback registered for it. */
 void mal_http_conn_on_peer_end(MalHttpConn *conn, void (*notify)(void *), void *data);
 
 void mal_http_conn_on_request_stream(
