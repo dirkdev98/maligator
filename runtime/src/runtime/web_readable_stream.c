@@ -3720,51 +3720,71 @@ static void rs_proxy_error_from_completion(
         mal_value_new_undefined(), mal_value_new_undefined());
 }
 
-static MalValue rs_proxy_read_fulfilled(MalVm *vm, MalValue self,
+static MalValue rs_proxy_read_chunk(MalVm *vm, MalValue self,
     const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
     (void) self;
     (void) nt;
     MalValue controller = mal_native_function_object_get_slot(
         mal_value_to_native_function_object(callee), 0);
-    MalValue result = argc >= 1 ? args[0] : mal_value_new_undefined();
-    MalValue done;
-    if (!mal_vm_get_property(vm, result,
-            mal_intrinsic_string_key(vm, (const byte *) "done"), &done)) {
-        rs_proxy_error_from_completion(vm, controller);
-        return mal_value_new_undefined();
-    }
-    if (mal_value_is_truthy(done)) {
-        return rs_controller_close(vm, controller, nullptr, 0,
-            mal_value_new_undefined(), mal_value_new_undefined());
-    }
-    MalValue chunk;
-    if (!mal_vm_get_property(vm, result,
-            mal_intrinsic_string_key(vm, (const byte *) "value"), &chunk)) {
-        rs_proxy_error_from_completion(vm, controller);
-        return mal_value_new_undefined();
-    }
-    MalValue enqueue_result = rs_controller_enqueue(vm, controller, &chunk, 1,
+    MalValue chunk = argc >= 1 ? args[0] : mal_value_new_undefined();
+    (void) rs_controller_enqueue(vm, controller, &chunk, 1,
         mal_value_new_undefined(), mal_value_new_undefined());
     if (vm->completion.kind == MAL_COMPLETION_THROW) {
         rs_proxy_error_from_completion(vm, controller);
     }
-    return enqueue_result;
+    return mal_value_new_undefined();
 }
 
+static MalValue rs_proxy_read_closed(MalVm *vm, MalValue self,
+    const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) self;
+    (void) args;
+    (void) argc;
+    (void) nt;
+    MalValue controller = mal_native_function_object_get_slot(
+        mal_value_to_native_function_object(callee), 0);
+    (void) rs_controller_close(vm, controller, nullptr, 0,
+        mal_value_new_undefined(), mal_value_new_undefined());
+    if (vm->completion.kind == MAL_COMPLETION_THROW) {
+        rs_proxy_error_from_completion(vm, controller);
+    }
+    return mal_value_new_undefined();
+}
+
+static MalValue rs_proxy_read_failed(MalVm *vm, MalValue self,
+    const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) self;
+    (void) nt;
+    MalValue controller = mal_native_function_object_get_slot(
+        mal_value_to_native_function_object(callee), 0);
+    MalValue error = argc >= 1 ? args[0] : mal_value_new_undefined();
+    rs_controller_error(vm, controller, &error, 1,
+        mal_value_new_undefined(), mal_value_new_undefined());
+    return mal_value_new_undefined();
+}
+
+/*
+ * Reads the source with a native read request, so no {value, done} result's resolution
+ * looks up `then`. The pull settles with the read, keeping one read outstanding.
+ */
 static MalValue rs_proxy_pull(MalVm *vm, MalValue self, const MalValue *args,
     i32 argc, MalValue nt, MalValue callee) {
     (void) self;
     (void) nt;
-    MalValue reader = mal_native_function_object_get_slot(
-        mal_value_to_native_function_object(callee), 0);
-    MalValue promise = rs_reader_read(vm, reader, nullptr, 0,
-        mal_value_new_undefined(), mal_value_new_undefined());
-    if (vm->completion.kind == MAL_COMPLETION_THROW || argc < 1) {
-        return promise;
+    if (argc < 1) return mal_value_new_undefined();
+    MalNativeFunctionObject *pull = mal_value_to_native_function_object(callee);
+    MalValue steps = mal_native_function_object_get_slot(pull, 1);
+    if (mal_value_is_undefined(steps)) {
+        steps = mal_readable_stream_read_steps_new(vm, args[0],
+            rs_proxy_read_chunk, rs_proxy_read_closed, rs_proxy_read_failed);
+        mal_native_function_object_set_slot(pull, 1, steps);
     }
-    MalValue callback = rs_callback(vm, rs_proxy_read_fulfilled, args[0]);
-    mal_promise_perform_then(vm, promise, callback, mal_value_new_undefined(),
-        mal_value_new_undefined(), mal_value_new_undefined());
+    MalValue promise = mal_value_from_promise_object(rs_new_promise(vm));
+    MalRootSpan span;
+    mal_gc_root(&span, &promise, 1);
+    (void) rs_reader_read_request(vm, mal_native_function_object_get_slot(pull, 0),
+        nullptr, 0, steps, promise);
+    mal_gc_unroot(&span);
     return promise;
 }
 
@@ -3803,10 +3823,12 @@ MalValue mal_readable_stream_create_proxy(MalVm *vm, MalValue value) {
     roots[1] = mal_value_from_readable_stream_object(reader);
     mal_promise_mark_handled(vm, mal_value_to_promise_object(reader->as.reader.closed_promise));
     roots[2] = mal_value_from_object(mal_intrinsic_new_object(vm));
+    // The pull keeps the source reader and, once it first reads, its read steps.
+    MalValue pull_slots[2] = {roots[1], mal_value_new_undefined()};
     roots[3] = mal_value_from_native_function_object(
         mal_native_function_object_new_with_slots(&vm->heap,
             mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-            nullptr, rs_proxy_pull, &roots[1], 1));
+            nullptr, rs_proxy_pull, pull_slots, 2));
     roots[4] = mal_value_from_native_function_object(
         mal_native_function_object_new_with_slots(&vm->heap,
             mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
@@ -3847,6 +3869,8 @@ enum {
     RS_TEE_CANCEL_REJECT_2,
     RS_TEE_CLOSED,
     RS_TEE_CLONE_ALGORITHM,
+    /** Native read request steps for the source reader, created on the first default read. */
+    RS_TEE_READ_STEPS,
     RS_TEE_SLOT_COUNT,
 };
 
@@ -3977,30 +4001,11 @@ static void rs_tee_watch_reader(MalVm *vm, MalValue state, MalValue reader) {
     mal_gc_unroot(&span);
 }
 
-static MalValue rs_tee_read_fulfilled(MalVm *vm, MalValue self,
-    const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
-    (void) self;
-    (void) nt;
-    MalNativeFunctionObject *callback = mal_value_to_native_function_object(callee);
-    MalValue state_value = mal_native_function_object_get_slot(callback, 0);
-    MalNativeFunctionObject *state =
-        mal_value_to_native_function_object(state_value);
+/* The tee's read request chunk and close steps: `done` closes the branches. */
+static void rs_tee_read_settled(MalVm *vm, MalNativeFunctionObject *state, bool done, MalValue chunk) {
     mal_native_function_object_set_slot(
         state, RS_TEE_READING, mal_value_new_boolean(false));
-    MalValue result = argc >= 1 ? args[0] : mal_value_new_undefined();
-    MalValue done;
-    if (!mal_vm_get_property(vm, result,
-            mal_intrinsic_string_key(vm, (const byte *) "done"), &done)) {
-        MalValue error = vm->completion.value;
-        vm->completion = rs_normal();
-        mal_native_function_object_set_slot(
-            state, RS_TEE_CLOSED, mal_value_new_boolean(true));
-        rs_tee_error_active_branches(vm, state, error);
-        rs_tee_settle_cancellations(
-            vm, state, false, mal_value_new_undefined());
-        return mal_value_new_undefined();
-    }
-    if (mal_value_is_truthy(done)) {
+    if (done) {
         mal_native_function_object_set_slot(
             state, RS_TEE_CLOSED, mal_value_new_boolean(true));
         for (i32 branch = 1; branch <= 2; branch++) {
@@ -4025,21 +4030,9 @@ static MalValue rs_tee_read_fulfilled(MalVm *vm, MalValue self,
             rs_tee_settle_cancellations(
                 vm, state, false, mal_value_new_undefined());
         }
-        return mal_value_new_undefined();
+        return;
     }
 
-    MalValue chunk;
-    if (!mal_vm_get_property(vm, result,
-            mal_intrinsic_string_key(vm, (const byte *) "value"), &chunk)) {
-        MalValue error = vm->completion.value;
-        vm->completion = rs_normal();
-        mal_native_function_object_set_slot(
-            state, RS_TEE_CLOSED, mal_value_new_boolean(true));
-        rs_tee_error_active_branches(vm, state, error);
-        rs_tee_settle_cancellations(
-            vm, state, false, mal_value_new_undefined());
-        return mal_value_new_undefined();
-    }
     MalValue second_chunk = chunk;
     MalRootSpan chunk_span;
     mal_gc_root(&chunk_span, &second_chunk, 1);
@@ -4071,7 +4064,7 @@ static MalValue rs_tee_read_fulfilled(MalVm *vm, MalValue self,
         }
         rs_tee_settle_cancellations(vm, state, false, second_chunk);
         mal_gc_unroot(&chunk_span);
-        return mal_value_new_undefined();
+        return;
     }
     for (i32 branch = 1; branch <= 2; branch++) {
         if (rs_tee_branch_canceled(state, branch)) continue;
@@ -4102,6 +4095,57 @@ static MalValue rs_tee_read_fulfilled(MalVm *vm, MalValue self,
         }
     }
     mal_gc_unroot(&chunk_span);
+}
+
+/* A BYOB read's promise reaction, which takes the {value, done} result apart. */
+static MalValue rs_tee_read_fulfilled(MalVm *vm, MalValue self,
+    const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) self;
+    (void) nt;
+    MalNativeFunctionObject *state = mal_value_to_native_function_object(
+        mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0));
+    MalValue result = argc >= 1 ? args[0] : mal_value_new_undefined();
+    MalValue done;
+    MalValue chunk = mal_value_new_undefined();
+    if (!mal_vm_get_property(vm, result,
+            mal_intrinsic_string_key(vm, (const byte *) "done"), &done) ||
+        (!mal_value_is_truthy(done) &&
+            !mal_vm_get_property(vm, result,
+                mal_intrinsic_string_key(vm, (const byte *) "value"), &chunk))) {
+        MalValue error = vm->completion.value;
+        vm->completion = rs_normal();
+        mal_native_function_object_set_slot(
+            state, RS_TEE_READING, mal_value_new_boolean(false));
+        mal_native_function_object_set_slot(
+            state, RS_TEE_CLOSED, mal_value_new_boolean(true));
+        rs_tee_error_active_branches(vm, state, error);
+        rs_tee_settle_cancellations(
+            vm, state, false, mal_value_new_undefined());
+        return mal_value_new_undefined();
+    }
+    rs_tee_read_settled(vm, state, mal_value_is_truthy(done), chunk);
+    return mal_value_new_undefined();
+}
+
+static MalValue rs_tee_read_chunk(MalVm *vm, MalValue self,
+    const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) self;
+    (void) nt;
+    rs_tee_read_settled(vm, mal_value_to_native_function_object(
+        mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0)),
+        false, argc >= 1 ? args[0] : mal_value_new_undefined());
+    return mal_value_new_undefined();
+}
+
+static MalValue rs_tee_read_closed(MalVm *vm, MalValue self,
+    const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) self;
+    (void) args;
+    (void) argc;
+    (void) nt;
+    rs_tee_read_settled(vm, mal_value_to_native_function_object(
+        mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0)),
+        true, mal_value_new_undefined());
     return mal_value_new_undefined();
 }
 
@@ -4237,8 +4281,25 @@ static MalValue rs_tee_pull(MalVm *vm, MalValue self, const MalValue *args,
             mal_value_new_undefined(), mal_value_new_undefined());
         mal_gc_unroot(&read_span);
     } else {
-        promise = rs_reader_read(vm, reader_value,
-            nullptr, 0, mal_value_new_undefined(), mal_value_new_undefined());
+        // A read request with chunk, close and error steps, as the spec's tee makes,
+        // never builds a {value, done} result whose resolution would look up `then`.
+        // The pull settles with the read, like the promise read it replaces.
+        MalValue steps = mal_native_function_object_get_slot(state, RS_TEE_READ_STEPS);
+        if (mal_value_is_undefined(steps)) {
+            steps = mal_readable_stream_read_steps_new(vm, state_value,
+                rs_tee_read_chunk, rs_tee_read_closed, rs_tee_read_rejected);
+            mal_native_function_object_set_slot(state, RS_TEE_READ_STEPS, steps);
+        }
+        MalValue pull_promise = mal_value_from_promise_object(rs_new_promise(vm));
+        MalRootSpan pull_span;
+        mal_gc_root(&pull_span, &pull_promise, 1);
+        (void) rs_reader_read_request(vm, reader_value, nullptr, 0, steps, pull_promise);
+        mal_gc_unroot(&pull_span);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) {
+            mal_native_function_object_set_slot(
+                state, RS_TEE_READING, mal_value_new_boolean(false));
+        }
+        return pull_promise;
     }
     if (vm->completion.kind == MAL_COMPLETION_THROW) {
         mal_native_function_object_set_slot(
