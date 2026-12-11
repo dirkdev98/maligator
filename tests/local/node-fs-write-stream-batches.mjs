@@ -188,8 +188,11 @@ async function writesBeforeOpen() {
 
 async function copiedFile() {
 	const source = at("source.bin");
-	const bytes = Buffer.alloc(3 * 65536 + 123);
-	for (let i = 0; i < bytes.length; i++) bytes[i] = (i * 7 + (i >> 9)) & 0xff;
+	// A repeating prime-length pattern still tells misplaced chunks apart, and filling it
+	// natively keeps the GC-stress run from spending half a minute in a byte loop.
+	const pattern = Buffer.alloc(251);
+	for (let i = 0; i < pattern.length; i++) pattern[i] = (i * 7 + (i >> 3)) & 0xff;
+	const bytes = Buffer.alloc(3 * 65536 + 123, pattern);
 	fs.writeFileSync(source, bytes);
 	const copy = at("copy.bin");
 	const reader = fs.createReadStream(source, {
