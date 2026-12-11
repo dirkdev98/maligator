@@ -421,6 +421,11 @@ static MalString *mal_vm_string_constant_atom(MalVm *vm, const MalString *string
 bool mal_vm_string_is_canonical_numeric_index(MalVm *vm, MalString *string) {
     // CanonicalNumericIndexString (7.1.21): "-0" is canonical by fiat; otherwise
     // a string is canonical iff ToString(ToNumber(string)) reproduces it exactly.
+    // That text starts with a digit, '-', "Infinity" or "NaN", so any other name,
+    // such as `then` on a typed array, skips the round trip and its allocation.
+    if (mal_string_length(string) == 0) return false;
+    c16 first = mal_string_code_unit_at(string, 0);
+    if ((first < '0' || first > '9') && first != '-' && first != 'I' && first != 'N') return false;
     if (mal_string_equals_ascii(string, "-0")) {
         return true;
     }
@@ -3282,7 +3287,8 @@ MalInlineCache *mal_vm_inherited_property_stub_cache(MalVm *vm) {
 /**
  * The intrinsic prototype a receiver's lookup starts at, when everything above its
  * own properties is a builtin chain and it has no own property the key could name.
- * Strings own only `length` and indices, which a recorded key never is.
+ * Strings own only `length` and indices, and typed arrays only their elements, which
+ * a recorded key never names: it is never a canonical numeric index string.
  */
 static i32 mal_vm_builtin_chain_slot(const MalVm *vm, MalValue receiver) {
     if (mal_value_is_string(receiver)) return MAL_INTRINSIC_STRING_PROTOTYPE;
@@ -3294,6 +3300,13 @@ static i32 mal_vm_builtin_chain_slot(const MalVm *vm, MalValue receiver) {
     } else if (mal_value_is_heap_type(receiver, MAL_HEAP_ITERATOR_OBJECT)) {
         const MalIteratorObject *iterator = (const MalIteratorObject *) mal_value_to_heap(receiver);
         slot = mal_vm_iterator_prototype_slot(iterator->kind);
+    } else if (mal_value_is_typed_array_object(receiver)) {
+        // A Buffer is a Uint8Array whose chain starts at Buffer.prototype.
+        const MalTypedArrayObject *array = mal_value_to_typed_array_object(receiver);
+        slot = mal_value_from_object(mal_object_prototype(&array->object))
+                == vm->intrinsics[MAL_INTRINSIC_NODE_BUFFER_PROTOTYPE]
+            ? MAL_INTRINSIC_NODE_BUFFER_PROTOTYPE
+            : (MalIntrinsic) (MAL_INTRINSIC_TYPED_ARRAY_KIND_PROTOTYPE_BASE + array->kind);
     } else {
         return -1;
     }
@@ -9389,6 +9402,32 @@ static MalTable *mal_vm_dictionary_receiver_table(MalValue object_value, MalValu
         ? mal_object_overflow(object) : nullptr;
 }
 
+/*
+ * The complete lookup behind a dynamic load. Native loads by name, such as a thenable
+ * check on a Buffer, meet absent keys on builtin chains that no site row holds, so
+ * the chain's missing rows remember them as compiled constant loads do.
+ */
+static __attribute__((noinline)) MalValue mal_vm_op_load_property_ic_lookup(
+    MalVm *vm, MalValue object_value, MalValue key_value, MalInlineCache *ic
+    MAL_PROFILE_PROPERTY_LOAD_SITE
+) {
+    bool stable = mal_ic_key_is_stable_string(key_value);
+    if (stable && mal_vm_builtin_chain_missing(vm, object_value, key_value)) {
+        MAL_PERF_COUNT(ic_load_builtin_missing_hits);
+        return MAL_VALUE_UNDEFINED;
+    }
+    MalValue roots[] = {object_value, key_value};
+    MalRootSpan span;
+    mal_gc_root(&span, roots, countof(roots));
+    MalValue result = mal_vm_op_load_property_ic_impl(
+        vm, roots[0], roots[1], ic, false MAL_PROFILE_PROPERTY_LOAD_ARG(profile_site_id));
+    if (stable && mal_value_is_undefined(result) && vm->completion.kind != MAL_COMPLETION_THROW) {
+        mal_vm_builtin_chain_note_missing(vm, roots[0], roots[1]);
+    }
+    mal_gc_unroot(&span);
+    return result;
+}
+
 // Out of line with the rooted slow path, which would otherwise give the stub hits a frame.
 static __attribute__((noinline)) MalValue mal_vm_op_load_property_ic_uncached(
     MalVm *vm, MalValue object_value, MalValue key_value, MalInlineCache *ic
@@ -9433,8 +9472,8 @@ static __attribute__((noinline)) MalValue mal_vm_op_load_property_ic_uncached(
             return value;
         }
     }
-    return mal_vm_op_load_property_ic_impl(
-        vm, object_value, key_value, ic, false MAL_PROFILE_PROPERTY_LOAD_ARG(profile_site_id));
+    return mal_vm_op_load_property_ic_lookup(
+        vm, object_value, key_value, ic MAL_PROFILE_PROPERTY_LOAD_ARG(profile_site_id));
 }
 
 /**

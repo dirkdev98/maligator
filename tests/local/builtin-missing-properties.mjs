@@ -62,4 +62,52 @@ for (let round = 0; round < 4; round++) {
 	if (round === 3) ancestor.label = "shared";
 	for (const record of records) log.push(record.label);
 }
+// Typed arrays own only their elements, so a name they lack is the chain's answer until
+// a prototype on it gains the name. Canonical numeric names stay element reads.
+function readTag(value) {
+	return value.tag;
+}
+function readNamed(value, name) {
+	return value[name];
+}
+const views = [new Uint8Array(2), Buffer.alloc(2), new Float64Array(1)];
+const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype);
+const viewTags = () =>
+	views.map((view) => `${readTag(view)}/${readNamed(view, "tag")}`).join(",");
+log.push(viewTags(), viewTags());
+Uint8Array.prototype.tag = "uint8";
+log.push(viewTags());
+Buffer.prototype.tag = "buffer";
+log.push(viewTags());
+delete Uint8Array.prototype.tag;
+typedArrayPrototype.tag = "typed";
+log.push(viewTags());
+delete Buffer.prototype.tag;
+const ownTag = new Float64Array(1);
+ownTag.tag = "own";
+log.push(viewTags(), readTag(ownTag));
+delete typedArrayPrototype.tag;
+log.push(viewTags());
+
+const numericNames = [
+	"-0",
+	"1.5",
+	"NaN",
+	"Infinity",
+	"-Infinity",
+	"1e+21",
+	"Infinityx",
+	"Nope",
+];
+const plainNames = ["+1", "01", ".5", " 1", ""];
+const readAll = () =>
+	[...numericNames, ...plainNames]
+		.map((name) => `${name}=${readNamed(views[0], name)}`)
+		.join(",");
+log.push(readAll(), readAll());
+for (const name of [...numericNames, ...plainNames])
+	Uint8Array.prototype[name] = `proto${name}`;
+log.push(readAll());
+for (const name of [...numericNames, ...plainNames]) delete Uint8Array.prototype[name];
+log.push(readAll());
 console.log(log.join("\n"));

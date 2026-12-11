@@ -344,3 +344,34 @@ show(
 	}
 	show("from next throws", [values, caught]);
 }
+
+{
+	// A Buffer chunk turns thenable once its prototype chain gains `then`, after reads
+	// that found none.
+	const readBytes = async () => {
+		let sent = 0;
+		const stream = new Readable({
+			read() {
+				this.push(sent < 2 ? Buffer.from([++sent]) : null);
+			},
+		});
+		const seen = [];
+		for await (const chunk of stream)
+			seen.push(Buffer.isBuffer(chunk) ? chunk[0] : chunk);
+		return seen;
+	};
+	const rounds = [await readBytes(), await readBytes()];
+	// next() returns what the chunk's then returns, as in Node.
+	Buffer.prototype.then = function (resolve) {
+		return Promise.resolve(resolve(`buffer ${this[0]}`));
+	};
+	rounds.push(await readBytes());
+	delete Buffer.prototype.then;
+	Uint8Array.prototype.then = function (resolve) {
+		return Promise.resolve(resolve(`uint8 ${this[0]}`));
+	};
+	rounds.push(await readBytes());
+	delete Uint8Array.prototype.then;
+	rounds.push(await readBytes());
+	show("buffer chunks with a then on their chain", rounds);
+}
