@@ -1106,24 +1106,41 @@ static inline const StreamOptionsLayout *stream_options_layout(MalVm *vm, const 
 }
 
 /*
- * One construction option. The layout is looked up again for every option, since a
- * decoder or a state setter can run JavaScript between two reads.
+ * A construction's options object and the layout its last read matched. Every read
+ * checks that layout still describes the object, since a decoder or a state setter can
+ * run JavaScript between two reads, and looks the layout up again when it does not.
+ * The caller keeps `value` rooted.
  */
-static __attribute__((noinline)) MalValue stream_option_load_object(MalVm *vm, MalValue options, StreamLoad name) {
-    const MalObject *object = mal_value_to_object(options);
+typedef struct StreamOptions {
+    MalValue value;
+    const StreamOptionsLayout *layout;
+} StreamOptions;
+
+static __attribute__((noinline)) MalValue stream_options_get_slow(MalVm *vm, StreamOptions *options, StreamLoad name) {
+    const MalObject *object = mal_value_to_object(options->value);
     const StreamOptionsLayout *layout = stream_options_layout(vm, object);
+    options->layout = layout;
     if (layout != nullptr) {
         i16 slot = layout->slots[name - STREAM_OPTION_FIRST];
         return slot >= 0 ? mal_object_field_load_shaped(object, (u32) slot) : MAL_VALUE_UNDEFINED;
     }
     MalValue value = mal_value_new_undefined();
-    stream_load(vm, options, name, &value);
+    stream_load(vm, options->value, name, &value);
     return value;
 }
 
-// Streams constructed without options read every option, so that case stays inline.
-static inline __attribute__((always_inline)) MalValue stream_option_load(MalVm *vm, MalValue options, StreamLoad name) {
-    return mal_value_is_object(options) ? stream_option_load_object(vm, options, name) : MAL_VALUE_UNDEFINED;
+static inline __attribute__((always_inline)) MalValue stream_options_get(
+    MalVm *vm, StreamOptions *options, StreamLoad name) {
+    if (!mal_value_is_object(options->value)) return MAL_VALUE_UNDEFINED;
+    const MalObject *object = mal_value_to_object(options->value);
+    const StreamOptionsLayout *layout = options->layout;
+    if (__builtin_expect(layout != nullptr && layout->shape == object->shape, 1)
+        && layout->prototype == mal_object_prototype(object) && layout->epoch == mal_prototype_chain_epoch
+        && !mal_object_has_public_overflow(object)) {
+        i16 slot = layout->slots[name - STREAM_OPTION_FIRST];
+        return slot >= 0 ? mal_object_field_load_shaped(object, (u32) slot) : MAL_VALUE_UNDEFINED;
+    }
+    return stream_options_get_slow(vm, options, name);
 }
 
 static f64 stream_default_high_water_mark(MalVm *vm, bool object_mode);
@@ -1163,9 +1180,9 @@ static MalValue stream_new_state(MalVm *vm, bool writable) {
  * Node's ReadableState(options, stream, isDuplex), without the stream: a Duplex also
  * takes readableObjectMode and readableHighWaterMark. Undefined if the decoder throws.
  */
-static MalValue stream_new_readable_state(MalVm *vm, MalValue options, bool duplex, bool sync) {
+static MalValue stream_new_readable_state(MalVm *vm, StreamOptions *options, bool duplex, bool sync) {
     MalValue roots[] = {
-        mal_value_new_undefined(), options, mal_value_new_undefined(), mal_value_new_undefined(),
+        mal_value_new_undefined(), options->value, mal_value_new_undefined(), mal_value_new_undefined(),
         mal_value_new_null(), mal_value_new_undefined(), mal_value_new_undefined(),
         mal_value_new_null(), mal_value_new_undefined(),
     };
@@ -1174,12 +1191,12 @@ static MalValue stream_new_readable_state(MalVm *vm, MalValue options, bool dupl
     roots[2] = stream_new_state(vm, false);
     roots[3] = stream_new_array(vm);
     roots[8] = stream_new_array(vm);
-    roots[6] = stream_option_load(vm, roots[1], STREAM_LOAD_OPT_ENCODING);
-    bool object_mode = mal_value_is_truthy(stream_option_load(vm, roots[1], STREAM_LOAD_OPT_OBJECT_MODE))
-        || (duplex && mal_value_is_truthy(stream_option_load(vm, roots[1], STREAM_LOAD_OPT_READABLE_OBJECT_MODE)));
+    roots[6] = stream_options_get(vm, options, STREAM_LOAD_OPT_ENCODING);
+    bool object_mode = mal_value_is_truthy(stream_options_get(vm, options, STREAM_LOAD_OPT_OBJECT_MODE))
+        || (duplex && mal_value_is_truthy(stream_options_get(vm, options, STREAM_LOAD_OPT_READABLE_OBJECT_MODE)));
     f64 high_water_mark = stream_default_high_water_mark(vm, object_mode);
-    MalValue option_hwm = stream_option_load(vm, roots[1], STREAM_LOAD_OPT_HIGH_WATER_MARK);
-    if (duplex && mal_value_is_nil(option_hwm)) option_hwm = stream_option_load(vm, roots[1], STREAM_LOAD_OPT_READABLE_HIGH_WATER_MARK);
+    MalValue option_hwm = stream_options_get(vm, options, STREAM_LOAD_OPT_HIGH_WATER_MARK);
+    if (duplex && mal_value_is_nil(option_hwm)) option_hwm = stream_options_get(vm, options, STREAM_LOAD_OPT_READABLE_HIGH_WATER_MARK);
     if (mal_ops_is_number(option_hwm)) {
         f64 number = mal_ops_number_as_f64(option_hwm);
         if (isfinite(number) && number >= 0) high_water_mark = floor(number);
@@ -1219,7 +1236,8 @@ static MalValue stream_new_readable_state(MalVm *vm, MalValue options, bool dupl
 }
 
 MalValue mal_node_stream_new_readable_state(MalVm *vm) {
-    return stream_new_readable_state(vm, mal_value_new_undefined(), false, true);
+    StreamOptions options = {.value = MAL_VALUE_UNDEFINED};
+    return stream_new_readable_state(vm, &options, false, true);
 }
 
 f64 mal_node_stream_default_high_water_mark(MalVm *vm) {
@@ -1227,19 +1245,19 @@ f64 mal_node_stream_default_high_water_mark(MalVm *vm) {
 }
 
 // Node's WritableState(options, stream, isDuplex), without the stream.
-static MalValue stream_new_writable_state(MalVm *vm, MalValue options, bool duplex) {
-    MalValue roots[] = {mal_value_new_undefined(), options, mal_value_new_undefined()};
+static MalValue stream_new_writable_state(MalVm *vm, StreamOptions *options, bool duplex) {
+    MalValue roots[] = {mal_value_new_undefined(), options->value, mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     roots[2] = stream_new_state(vm, true);
-    bool object_mode = mal_value_is_truthy(stream_option_load(vm, roots[1], STREAM_LOAD_OPT_OBJECT_MODE))
-        || (duplex && mal_value_is_truthy(stream_option_load(vm, roots[1], STREAM_LOAD_OPT_WRITABLE_OBJECT_MODE)));
-    MalValue decode_strings = stream_option_load(vm, roots[1], STREAM_LOAD_OPT_DECODE_STRINGS);
+    bool object_mode = mal_value_is_truthy(stream_options_get(vm, options, STREAM_LOAD_OPT_OBJECT_MODE))
+        || (duplex && mal_value_is_truthy(stream_options_get(vm, options, STREAM_LOAD_OPT_WRITABLE_OBJECT_MODE)));
+    MalValue decode_strings = stream_options_get(vm, options, STREAM_LOAD_OPT_DECODE_STRINGS);
     bool should_decode_strings = !mal_value_is_boolean(decode_strings)
         || mal_value_to_boolean(decode_strings);
     f64 high_water_mark = stream_default_high_water_mark(vm, object_mode);
-    MalValue option_hwm = stream_option_load(vm, roots[1], STREAM_LOAD_OPT_HIGH_WATER_MARK);
-    if (duplex && mal_value_is_nil(option_hwm)) option_hwm = stream_option_load(vm, roots[1], STREAM_LOAD_OPT_WRITABLE_HIGH_WATER_MARK);
+    MalValue option_hwm = stream_options_get(vm, options, STREAM_LOAD_OPT_HIGH_WATER_MARK);
+    if (duplex && mal_value_is_nil(option_hwm)) option_hwm = stream_options_get(vm, options, STREAM_LOAD_OPT_WRITABLE_HIGH_WATER_MARK);
     if (mal_ops_is_number(option_hwm)) {
         f64 number = mal_ops_number_as_f64(option_hwm);
         if (isfinite(number) && number >= 0) {
@@ -1345,8 +1363,8 @@ static const u8 stream_kind_hooks[STREAM_TRANSFORM + 1] = {
     [STREAM_TRANSFORM] = (1u << STREAM_HOOK_COUNT) - 1,
 };
 
-static void stream_install_hooks(MalVm *vm, MalValue receiver, MalValue options, i32 kind) {
-    if (!mal_value_is_object(options)) return;
+static void stream_install_hooks(MalVm *vm, MalValue receiver, StreamOptions *options, i32 kind) {
+    if (!mal_value_is_object(options->value)) return;
     MalValue roots[1 + STREAM_HOOK_COUNT] = {receiver};
     for (u32 index = 1; index < countof(roots); index++) roots[index] = mal_value_new_undefined();
     MalRootSpan root;
@@ -1356,7 +1374,7 @@ static void stream_install_hooks(MalVm *vm, MalValue receiver, MalValue options,
     u32 count = 0;
     for (u32 hook = 0; hook < STREAM_HOOK_COUNT; hook++) {
         if (!(stream_kind_hooks[kind] & (1u << hook))) continue;
-        MalValue value = stream_option_load(vm, options, stream_hook_options[hook]);
+        MalValue value = stream_options_get(vm, options, stream_hook_options[hook]);
         if (vm->completion.kind == MAL_COMPLETION_THROW) break;
         if (!mal_value_is_callable(value)) continue;
         hooks |= (u8) (1u << hook);
@@ -1391,14 +1409,15 @@ static void stream_install_hooks(MalVm *vm, MalValue receiver, MalValue options,
 }
 
 static void stream_init_kind(
-    MalVm *vm, MalValue receiver, MalValue options, i32 kind) {
+    MalVm *vm, MalValue receiver, MalValue options_value, i32 kind) {
+    StreamOptions options = {.value = options_value};
     if (kind == STREAM_LEGACY) {
         stream_init_legacy(vm, receiver);
     } else {
         bool readable = kind != STREAM_WRITABLE;
         bool writable = kind != STREAM_READABLE;
         // Receiver, options, then the installed values in stream_install_fields order.
-        MalValue roots[8] = {receiver, options};
+        MalValue roots[8] = {receiver, options_value};
         for (u32 index = 2; index < countof(roots); index++) roots[index] = mal_value_new_undefined();
         MalRootSpan root;
         mal_gc_root(&root, roots, countof(roots));
@@ -1408,7 +1427,7 @@ static void stream_init_kind(
             : kind == STREAM_WRITABLE                                        ? MAL_NODE_EVENTS_TABLE_WRITABLE
                                                                              : MAL_NODE_EVENTS_TABLE_DUPLEX);
         if (readable) {
-            values[next++] = stream_new_readable_state(vm, roots[1], kind != STREAM_READABLE, kind != STREAM_TRANSFORM);
+            values[next++] = stream_new_readable_state(vm, &options, kind != STREAM_READABLE, kind != STREAM_TRANSFORM);
             if (vm->completion.kind == MAL_COMPLETION_THROW) {
                 // An encoding StringDecoder rejects leaves Node's constructor after `_events`.
                 stream_set(vm, roots[0], "_events", values[0]);
@@ -1417,12 +1436,12 @@ static void stream_init_kind(
             }
         }
         if (writable) {
-            values[next] = stream_new_writable_state(vm, roots[1], kind != STREAM_WRITABLE);
+            values[next] = stream_new_writable_state(vm, &options, kind != STREAM_WRITABLE);
             // A Transform's writes run _transform and its end runs _flush; the state carries the kind.
             stream_native_set_flag(stream_state_native(values[next]), STREAM_FLAG_MAL_TRANSFORM, kind == STREAM_TRANSFORM);
             next++;
             if (readable) {
-                MalValue half_open = stream_option_load(vm, roots[1], STREAM_LOAD_OPT_ALLOW_HALF_OPEN);
+                MalValue half_open = stream_options_get(vm, &options, STREAM_LOAD_OPT_ALLOW_HALF_OPEN);
                 values[next++] = mal_value_new_boolean(!mal_value_is_boolean(half_open) || mal_value_to_boolean(half_open));
             }
         }
@@ -1433,22 +1452,22 @@ static void stream_init_kind(
     }
     if (vm->completion.kind == MAL_COMPLETION_THROW) return;
     // Node's autoDestroy and emitClose default to true; only an opt-out sets a flag.
-    MalValue auto_destroy = stream_option_load(vm, options, STREAM_LOAD_OPT_AUTO_DESTROY);
+    MalValue auto_destroy = stream_options_get(vm, &options, STREAM_LOAD_OPT_AUTO_DESTROY);
     if (mal_value_is_boolean(auto_destroy) && !mal_value_to_boolean(auto_destroy)) {
         stream_set_option_off(vm, receiver, STREAM_FLAG_MAL_NO_AUTO_DESTROY, true);
     }
-    MalValue emit_close = stream_option_load(vm, options, STREAM_LOAD_OPT_EMIT_CLOSE);
+    MalValue emit_close = stream_options_get(vm, &options, STREAM_LOAD_OPT_EMIT_CLOSE);
     if (mal_value_is_boolean(emit_close) && !mal_value_to_boolean(emit_close)) {
         stream_set_option_off(vm, receiver, STREAM_FLAG_MAL_NO_EMIT_CLOSE, true);
     }
     if (vm->completion.kind == MAL_COMPLETION_THROW) return;
-    stream_install_hooks(vm, receiver, options, kind);
+    stream_install_hooks(vm, receiver, &options, kind);
     // lib/internal/streams/duplex.js: readable/writable false start that side already done.
     if (kind == STREAM_DUPLEX && vm->completion.kind != MAL_COMPLETION_THROW) {
-        MalValue roots[] = {receiver, options, mal_value_new_undefined()};
+        MalValue roots[] = {receiver, options_value, mal_value_new_undefined()};
         MalRootSpan root;
         mal_gc_root(&root, roots, countof(roots));
-        roots[2] = stream_option_load(vm, roots[1], STREAM_LOAD_OPT_READABLE);
+        roots[2] = stream_options_get(vm, &options, STREAM_LOAD_OPT_READABLE);
         if (mal_value_is_boolean(roots[2]) && !mal_value_to_boolean(roots[2])) {
             MalValue state = stream_own(vm, roots[0], "_readableState");
             stream_state_put(vm, state, STREAM_FLAG_MAL_SIDE_CLOSED, true);
@@ -1457,7 +1476,7 @@ static void stream_init_kind(
                 stream_set(vm, state, "endEmitted", mal_value_new_boolean(true));
             }
         }
-        roots[2] = stream_option_load(vm, roots[1], STREAM_LOAD_OPT_WRITABLE);
+        roots[2] = stream_options_get(vm, &options, STREAM_LOAD_OPT_WRITABLE);
         if (mal_value_is_boolean(roots[2]) && !mal_value_to_boolean(roots[2])) {
             MalValue state = stream_own(vm, roots[0], "_writableState");
             stream_state_put(vm, state, STREAM_FLAG_MAL_SIDE_CLOSED, true);
@@ -8261,15 +8280,15 @@ static MalValue stream_state_accessor_set(MalVm *vm, MalValue self, const MalVal
 static MalValue stream_readable_state_constructor(MalVm *vm, MalValue self, const MalValue *args,
     i32 argc, MalValue nt, MalValue callee) {
     (void) self; (void) nt; (void) callee;
-    return stream_new_readable_state(vm, argc > 0 ? args[0] : mal_value_new_undefined(),
-        argc > 2 && mal_value_is_truthy(args[2]), true);
+    StreamOptions options = {.value = argc > 0 ? args[0] : MAL_VALUE_UNDEFINED};
+    return stream_new_readable_state(vm, &options, argc > 2 && mal_value_is_truthy(args[2]), true);
 }
 
 static MalValue stream_writable_state_constructor(MalVm *vm, MalValue self, const MalValue *args,
     i32 argc, MalValue nt, MalValue callee) {
     (void) self; (void) nt; (void) callee;
-    return stream_new_writable_state(vm, argc > 0 ? args[0] : mal_value_new_undefined(),
-        argc > 2 && mal_value_is_truthy(args[2]));
+    StreamOptions options = {.value = argc > 0 ? args[0] : MAL_VALUE_UNDEFINED};
+    return stream_new_writable_state(vm, &options, argc > 2 && mal_value_is_truthy(args[2]));
 }
 
 /*
