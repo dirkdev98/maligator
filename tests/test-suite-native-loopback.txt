@@ -17,6 +17,7 @@ tests/native/node-http-agent.test.ts
 tests/native/node-http-bodyless-length.test.ts
 tests/native/node-http-client-cancellation.test.ts
 tests/native/node-http-client-error.test.ts
+tests/native/node-http-client-information.test.ts
 tests/native/node-http-client-lifecycle.test.ts
 tests/native/node-http-client-url.test.ts
 tests/native/node-http-client.test.ts

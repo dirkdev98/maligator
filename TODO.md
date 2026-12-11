@@ -1345,10 +1345,9 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       per-address bind and policy errors. Add dgram source-specific membership and
       collection of sockets that are never closed.
 
-- [ ] node:http: emit `'continue'` and `'information'` on `http.request`. The HTTP/1
-      client transport drops every 1xx head, so a request sent with
-      `Expect: 100-continue` that waits for `'continue'` never sends its body, and 102
-      and 103 heads never reach `'information'`. node:http2 already emits `'continue'`.
+- [ ] node:http: render a ClientRequest's head in the constructor when `headers` is an
+      array, as Node does, so `headersSent` is true and a later `setHeader` throws
+      `ERR_HTTP_HEADERS_SENT`.
 
 - [ ] node:http2: send ALTSVC and ORIGIN frames from `altsvc()` and `origin()`, and
       emit the client session's 'altsvc' and 'origin' events, and add received ORIGIN
