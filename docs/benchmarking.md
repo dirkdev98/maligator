@@ -117,6 +117,15 @@ For a bounded local survey, use
 `TZ=UTC npm run bench:performance -- gap --owner primordial-methods --samples 5 --target-node-ms 20 --budget-seconds 3600 --plan=json`,
 then remove `--plan=json` to execute the inspected selection.
 
+Use `--owner protocols` for the streaming transport workloads: node:http, fetch,
+node:net, TLS, HTTPS, WebSocket, and HTTP/2. Each case runs its client and server in
+one process over loopback, so a kernel sample covers both ends of every exchange. Bulk
+cases report KiB as their unit to keep per-unit timing above the report's rounding.
+The TLS cases inline the `tests/fixtures/tls` localhost certificates. The HTTP/2 case
+enables the `regexp` feature because `node:http2` needs RegExp at startup. Compare
+against both hosts with
+`npm run bench:performance -- gap --owner protocols --bun /absolute/path/bun`.
+
 Use `bench:performance -- experiment new ID [--from CASE] [--control CASE]` for ignored
 scratch work. `experiment run ID` supports `smoke`, `verify`, and `confirm` presets;
 promotion refuses collisions and does not add the new case to a default suite unless
