@@ -10853,8 +10853,7 @@ static void stream_install_exports(
 void mal_host_install_node_stream(
     MalVm *vm, const MalHostInstallSlot *slots, i32 count,
     const MalHostLaunchContext *launch) {
-    if (mal_web_events_ensure(vm) == nullptr || mal_web_streams_ensure(vm) == nullptr
-        || mal_web_fetch_ensure(vm) == nullptr)
+    if (mal_web_events_ensure(vm) == nullptr || mal_web_streams_ensure(vm) == nullptr)
         return;
     if (!mal_value_is_undefined(
             vm->intrinsics[MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR])) {
