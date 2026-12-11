@@ -8171,12 +8171,21 @@ static void stream_install_state_prototype(
     mal_gc_unroot(&root);
 }
 
-static const char *const stream_state_getters[][2] = {
-    {"readableHighWaterMark", "highWaterMark"}, {"readableEncoding", "encoding"},
-    {"readableObjectMode", "objectMode"}, {"readableLength", "length"},
-    {"readableFlowing", "flowing"}, {"writableHighWaterMark", "highWaterMark"},
-    {"writableObjectMode", "objectMode"}, {"writableLength", "length"},
-    {"writableCorked", "corked"},
+static const struct {
+    const char *name;
+    // The state field it reads, by name and as a hot field, or STREAM_FIELD_COUNT where it has none.
+    const char *state_field;
+    StreamField field;
+} stream_state_getters[] = {
+    {"readableHighWaterMark", "highWaterMark", STREAM_FIELD_HIGH_WATER_MARK},
+    {"readableEncoding", "encoding", STREAM_FIELD_COUNT},
+    {"readableObjectMode", "objectMode", STREAM_FIELD_OBJECT_MODE},
+    {"readableLength", "length", STREAM_FIELD_LENGTH},
+    {"readableFlowing", "flowing", STREAM_FIELD_FLOWING},
+    {"writableHighWaterMark", "highWaterMark", STREAM_FIELD_HIGH_WATER_MARK},
+    {"writableObjectMode", "objectMode", STREAM_FIELD_OBJECT_MODE},
+    {"writableLength", "length", STREAM_FIELD_LENGTH},
+    {"writableCorked", "corked", STREAM_FIELD_CORKED},
 };
 
 /*
@@ -8270,9 +8279,21 @@ static MalValue stream_state_getter(MalVm *vm, MalValue self, const MalValue *ar
     i32 argc, MalValue nt, MalValue callee) {
     (void) args; (void) argc; (void) nt;
     i32 index = mal_value_to_i32(mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0));
-    const char *const *getter = stream_state_getters[index];
-    MalValue state = stream_own(vm, self, getter[0][0] == 'w' ? "_writableState" : "_readableState");
-    return mal_value_is_object(state) ? stream_own(vm, state, getter[1]) : mal_value_new_undefined();
+    StreamView stream = stream_view(vm, self);
+    MalValue state = stream_state_getters[index].name[0] == 'w'
+        ? stream_view_get(vm, &stream, STREAM_FIELD_WRITABLE_STATE)
+        : stream_view_get(vm, &stream, STREAM_FIELD_READABLE_STATE);
+    if (!mal_value_is_object(state)) return mal_value_new_undefined();
+    StreamView view = stream_view(vm, state);
+    // Each case passes its field as a constant, so the view's accessors fold to that field's storage.
+    switch (stream_state_getters[index].field) {
+        case STREAM_FIELD_HIGH_WATER_MARK: return stream_view_get(vm, &view, STREAM_FIELD_HIGH_WATER_MARK);
+        case STREAM_FIELD_OBJECT_MODE: return stream_view_get(vm, &view, STREAM_FIELD_OBJECT_MODE);
+        case STREAM_FIELD_LENGTH: return stream_view_get(vm, &view, STREAM_FIELD_LENGTH);
+        case STREAM_FIELD_FLOWING: return stream_view_get(vm, &view, STREAM_FIELD_FLOWING);
+        case STREAM_FIELD_CORKED: return stream_view_get(vm, &view, STREAM_FIELD_CORKED);
+        default: return stream_own(vm, state, stream_state_getters[index].state_field);
+    }
 }
 
 // duplexPair side hooks; slot 0 is a two-element array holding both sides, slot 1 this side's index.
@@ -10169,13 +10190,12 @@ void mal_host_install_node_stream(
         }
     }
 
-    const char *const (*state_getters)[2] = stream_state_getters;
     for (usize i = 0; i < countof(stream_state_getters); i++) {
-        bool writable = state_getters[i][0][0] == 'w';
+        bool writable = stream_state_getters[i].name[0] == 'w';
         MalValue slots[] = {mal_value_from_i32((i32) i)};
         roots[12] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots_arity(
             &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-            mal_intrinsic_ascii(vm, (const byte *) state_getters[i][0]), 0, stream_state_getter, slots, 1));
+            mal_intrinsic_ascii(vm, (const byte *) stream_state_getters[i].name), 0, stream_state_getter, slots, 1));
         MalPropertyDesc accessor = {
             .flags = MAL_PROPERTY_ACCESSOR | MAL_PROPERTY_CONFIGURABLE,
             .value = mal_value_new_undefined(),
@@ -10184,10 +10204,10 @@ void mal_host_install_node_stream(
         };
         // Writable getters live on Writable.prototype and Duplex.prototype (Node copies them).
         if (writable) {
-            mal_object_define_own(mal_value_to_object(roots[4]), stream_static_key(vm, state_getters[i][0]), &accessor);
-            mal_object_define_own(mal_value_to_object(roots[5]), stream_static_key(vm, state_getters[i][0]), &accessor);
+            mal_object_define_own(mal_value_to_object(roots[4]), stream_static_key(vm, stream_state_getters[i].name), &accessor);
+            mal_object_define_own(mal_value_to_object(roots[5]), stream_static_key(vm, stream_state_getters[i].name), &accessor);
         } else {
-            mal_object_define_own(mal_value_to_object(roots[3]), stream_static_key(vm, state_getters[i][0]), &accessor);
+            mal_object_define_own(mal_value_to_object(roots[3]), stream_static_key(vm, stream_state_getters[i].name), &accessor);
         }
     }
     roots[12] = stream_function(vm, "from", 2, stream_from);
