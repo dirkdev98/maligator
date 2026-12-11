@@ -8,6 +8,7 @@
 
 # Allocator, GC roots, suspended work, and re-entrant lifetime.
 tests/native/bigint-allocation.test.ts
+tests/native/node-stream-transform-backpressure.test.ts
 tests/native/ffi-caller-storage.test.ts
 tests/native/ffi-struct-pointers.test.ts
 tests/native/ffi-callback-records.test.ts

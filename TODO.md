@@ -884,18 +884,18 @@ distinct when measuring text work.
       still goes through the inline cache's static miss into a native getter.
 
 - [ ] Close the rest of the node:stream per-chunk gap. The `node-stream-pipeline`,
-      `-passthrough` and `-transform` runtime-gap cases take about 56, 103 and 114 ns
-      and 1,610, 2,720 and 3,000 instructions per chunk, against Node's 25, 62 and 61
-      ns and Bun's 55, 105 and 97. The native stream code left is spread over write,
-      push, pipe and the flow loop without a single hot spot. Much of the rest sits in
-      the VM: each chunk crosses two JavaScript-to-native calls at about 70
-      instructions each, most of it `mal_vm_call_cached_native` publishing the callee
-      roots and counting the native frame, and a compiled `chunk.length` on a Buffer
-      still takes about 50 through the typed-array leaf. Each stage's 'data' emit
-      without listeners costs about 125. A pipe chunk the destination refuses cost
-      about 8,500 instructions against 6,250 when last measured. Node skips the 'data'
-      emit when `pipeOnData` is the only listener; the same eligibility checks cost
-      more here than the emit they save. Own keys match Node for PassThrough;
+      `-passthrough` and `-transform` runtime-gap cases take about 60, 107 and 113 ns
+      per chunk, against Node's 25, 60 and 59 and Bun's 49, 99 and 96. The native
+      stream code left is spread over write, push, pipe and the flow loop without a
+      single hot spot. Holding a Transform's write while its readable side is full
+      costs about 90 instructions per chunk, and delivering to a pipe's own 'data'
+      listener added about 10 ns on passthrough and transform that profiles don't
+      explain. Much of the rest sits in the VM: each chunk crosses two
+      JavaScript-to-native calls at about 70 instructions each, most of it
+      `mal_vm_call_cached_native` publishing the callee roots and counting the native
+      frame, and a compiled `chunk.length` on a Buffer still takes about 50 through the
+      typed-array leaf. A pipe chunk the destination refuses cost about 8,500
+      instructions against 6,250 when last measured. Own keys match Node for PassThrough;
       Readable, Writable and Duplex still add `_eventsCount` at construction, and
       Socket and IncomingMessage keep `pending`, the address fields, `headers` and
       `trailers` as own data where Node has getters.
@@ -1545,15 +1545,14 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       body. Compile the wrapper from a host-module helper, or let the VM run an async
       generator whose body is native.
 
-- [ ] node:stream: match Node's Transform backpressure, pipe order and write chunks.
-      A Transform or PassThrough completes each write once its push returns, where Node
-      holds the write callback while the readable side holds its highWaterMark or
-      more, so a paused Transform buffers without bound and its write() never returns
-      false. The native pipe writes to its destinations before the stream's 'data'
-      listeners, where Node's pipe() adds an ordinary 'data' listener in registration
-      order: a listener added before pipe() runs after the destination's write, and
-      `listenerCount('data')` counts one fewer. `_write` also receives a written
-      Uint8Array or other byte view as is, where Node passes a Buffer over its memory.
+- [ ] node:stream: match Node's stream prototypes, pipe listeners and 'resume' timing.
+      Transform.prototype has no own `_write`, `_transform` or `_final`,
+      Readable.prototype no `_read` and Writable.prototype no `_write`, which Node
+      defines. pipe() adds only its 'data' listener, and 'drain' once a write is
+      refused, where Node also adds 'unpipe', 'error', 'close' and 'finish' listeners
+      to the destination and an 'end' listener to the source, so their
+      `listenerCount` reads one lower. resume() emits 'resume' at once, where Node
+      emits it on the next tick, together with the flow it starts.
 
 - [ ] node:stream: add the legacy `Stream.prototype.pipe`, report `closed` as false on
       an open Hash (undefined today), match a used Cipheriv's own keys (7 string keys

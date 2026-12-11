@@ -158,6 +158,7 @@ tests/native/module-evaluation.test.ts
 tests/native/module-evaluation-gc.test.ts
 tests/native/shared-memory-atomics.test.ts
 tests/native/atomics-main-wait.test.ts
+tests/native/node-stream-transform-backpressure.test.ts
 tests/native/worker-events.test.ts
 tests/native/worker-child-signals.test.ts
 tests/native/workers-runtime.test.ts
