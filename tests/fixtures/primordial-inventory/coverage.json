@@ -28293,21 +28293,6 @@
 			"decisions": []
 		},
 		{
-			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%\",\"getRandomValues\"]",
-			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:crypto\"]",
-				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%",
-				"MAL_INTRINSIC_NODE_CRYPTO_MODULE",
-				"mal_host_install_node_crypto:default"
-			],
-			"key": "getRandomValues",
-			"kind": "data",
-			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues"],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%\",\"randomUUIDv7\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%",
 			"ownerPaths": [
@@ -28953,6 +28938,21 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%\",\"getRandomValues\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:crypto\"]",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%",
+				"MAL_INTRINSIC_NODE_CRYPTO_MODULE",
+				"mal_host_install_node_crypto:default"
+			],
+			"key": "getRandomValues",
+			"kind": "accessor",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues<get>"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%\",\"webcrypto\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%",
 			"ownerPaths": [
@@ -28962,8 +28962,8 @@
 				"mal_host_install_node_crypto:default"
 			],
 			"key": "webcrypto",
-			"kind": "data",
-			"operations": [],
+			"kind": "accessor",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues<get>"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -28977,8 +28977,8 @@
 				"mal_host_install_node_crypto:default"
 			],
 			"key": "subtle",
-			"kind": "data",
-			"operations": [],
+			"kind": "accessor",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues<get>"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -40260,12 +40260,9 @@
 			"decisions": []
 		},
 		{
-			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues\",\"length\"]",
-			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues",
-				"mal_host_install_node_crypto:getRandomValues"
-			],
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues<get>",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues<get>"],
 			"key": "length",
 			"kind": "data",
 			"operations": [],
@@ -40273,12 +40270,9 @@
 			"decisions": []
 		},
 		{
-			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues\",\"name\"]",
-			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues",
-				"mal_host_install_node_crypto:getRandomValues"
-			],
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues<get>",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues<get>"],
 			"key": "name",
 			"kind": "data",
 			"operations": [],
@@ -40780,6 +40774,26 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.subtle<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.subtle<get>",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.subtle<get>"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.subtle<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.subtle<get>",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.subtle<get>"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.timingSafeEqual\",\"length\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.timingSafeEqual",
 			"ownerPaths": [
@@ -40825,6 +40839,26 @@
 				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.verify",
 				"mal_host_install_node_crypto:verify"
 			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.webcrypto<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.webcrypto<get>",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.webcrypto<get>"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.webcrypto<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.webcrypto<get>",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.webcrypto<get>"],
 			"key": "name",
 			"kind": "data",
 			"operations": [],
@@ -80590,6 +80624,32 @@
 			"kind": "data",
 			"operations": [],
 			"task": "N-05",
+			"decisions": []
+		},
+		{
+			"id": "[\"%mal_host_install_node_crypto:getRandomValues%\",\"length\"]",
+			"owner": "%mal_host_install_node_crypto:getRandomValues%",
+			"ownerPaths": [
+				"%mal_host_install_node_crypto:getRandomValues%",
+				"mal_host_install_node_crypto:getRandomValues"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%mal_host_install_node_crypto:getRandomValues%\",\"name\"]",
+			"owner": "%mal_host_install_node_crypto:getRandomValues%",
+			"ownerPaths": [
+				"%mal_host_install_node_crypto:getRandomValues%",
+				"mal_host_install_node_crypto:getRandomValues"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
 			"decisions": []
 		},
 		{
@@ -134646,6 +134706,21 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"globalThis\",\"crypto\"]",
+			"owner": "globalThis",
+			"ownerPaths": [
+				"MAL_INTRINSIC_GLOBAL_THIS",
+				"globalThis",
+				"globalThis.global",
+				"globalThis.globalThis"
+			],
+			"key": "crypto",
+			"kind": "accessor",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
 			"id": "[\"globalThis\",\"SubtleCrypto\"]",
 			"owner": "globalThis",
 			"ownerPaths": [
@@ -134672,21 +134747,6 @@
 			"key": "CryptoKey",
 			"kind": "data",
 			"operations": ["globalThis.Crypto"],
-			"task": "C-01",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis\",\"crypto\"]",
-			"owner": "globalThis",
-			"ownerPaths": [
-				"MAL_INTRINSIC_GLOBAL_THIS",
-				"globalThis",
-				"globalThis.global",
-				"globalThis.globalThis"
-			],
-			"key": "crypto",
-			"kind": "data",
-			"operations": [],
 			"task": "C-01",
 			"decisions": []
 		},
@@ -156718,6 +156778,26 @@
 			"id": "[\"globalThis.console.warn\",\"name\"]",
 			"owner": "globalThis.console.warn",
 			"ownerPaths": ["globalThis.console.warn", "mal_host_install_node_console:warn"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.crypto<get>\",\"length\"]",
+			"owner": "globalThis.crypto<get>",
+			"ownerPaths": ["globalThis.crypto<get>"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.crypto<get>\",\"name\"]",
+			"owner": "globalThis.crypto<get>",
+			"ownerPaths": ["globalThis.crypto<get>"],
 			"key": "name",
 			"kind": "data",
 			"operations": [],
@@ -180774,28 +180854,22 @@
 			"decisions": []
 		},
 		{
-			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues\",\"<call>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues",
-				"mal_host_install_node_crypto:getRandomValues"
-			],
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues<get>",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues<get>"],
 			"key": "<call>",
 			"kind": "call",
-			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues"],
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues<get>"],
 			"task": "N-06",
 			"decisions": []
 		},
 		{
-			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues\",\"<construct>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues",
-				"mal_host_install_node_crypto:getRandomValues"
-			],
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues<get>",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues<get>"],
 			"key": "<construct>",
 			"kind": "construct",
-			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues"],
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues<get>"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -181294,6 +181368,26 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.subtle<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.subtle<get>",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.subtle<get>"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues<get>"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.subtle<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.subtle<get>",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.subtle<get>"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues<get>"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.timingSafeEqual\",\"<call>\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.timingSafeEqual",
 			"ownerPaths": [
@@ -181342,6 +181436,26 @@
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.verify"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.webcrypto<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.webcrypto<get>",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.webcrypto<get>"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues<get>"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.webcrypto<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.webcrypto<get>",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.webcrypto<get>"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues<get>"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -200432,6 +200546,32 @@
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": ["%mal_host_install_maligator_internal_workers:createWorkerUrl%"],
+			"task": "N-05",
+			"decisions": []
+		},
+		{
+			"id": "[\"%mal_host_install_node_crypto:getRandomValues%\",\"<call>\"]",
+			"owner": "%mal_host_install_node_crypto:getRandomValues%",
+			"ownerPaths": [
+				"%mal_host_install_node_crypto:getRandomValues%",
+				"mal_host_install_node_crypto:getRandomValues"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%mal_host_install_node_crypto:getRandomValues%"],
+			"task": "N-05",
+			"decisions": []
+		},
+		{
+			"id": "[\"%mal_host_install_node_crypto:getRandomValues%\",\"<construct>\"]",
+			"owner": "%mal_host_install_node_crypto:getRandomValues%",
+			"ownerPaths": [
+				"%mal_host_install_node_crypto:getRandomValues%",
+				"mal_host_install_node_crypto:getRandomValues"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%mal_host_install_node_crypto:getRandomValues%"],
 			"task": "N-05",
 			"decisions": []
 		},
@@ -311966,6 +312106,26 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"globalThis.crypto<get>\",\"<call>\"]",
+			"owner": "globalThis.crypto<get>",
+			"ownerPaths": ["globalThis.crypto<get>"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.crypto<get>\",\"<construct>\"]",
+			"owner": "globalThis.crypto<get>",
+			"ownerPaths": ["globalThis.crypto<get>"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
 			"id": "[\"globalThis.escape\",\"<call>\"]",
 			"owner": "globalThis.escape",
 			"ownerPaths": ["globalThis.escape"],
@@ -323192,7 +323352,7 @@
 			"ownerPaths": ["[[roots]]"],
 			"key": "mal_host_install_node_crypto:getRandomValues",
 			"kind": "binding",
-			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues"],
+			"operations": ["%mal_host_install_node_crypto:getRandomValues%"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -334544,8 +334704,13 @@
 			"identities": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getHashes"]
 		},
 		{
-			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues",
-			"identities": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues"]
+			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues<get>",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues<get>",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.subtle<get>",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.webcrypto<get>",
+				"globalThis.crypto<get>"
+			]
 		},
 		{
 			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.hash",
@@ -337264,6 +337429,10 @@
 		{
 			"id": "%mal_host_install_maligator_internal_workers:createWorkerUrl%",
 			"identities": ["%mal_host_install_maligator_internal_workers:createWorkerUrl%"]
+		},
+		{
+			"id": "%mal_host_install_node_crypto:getRandomValues%",
+			"identities": ["%mal_host_install_node_crypto:getRandomValues%"]
 		},
 		{ "id": "AggregateError", "identities": ["AggregateError"] },
 		{ "id": "Array", "identities": ["Array"] },
