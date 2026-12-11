@@ -737,26 +737,36 @@ static inline __attribute__((always_inline)) void stream_view_set(
 }
 
 /*
- * Field runs every construction of one stream kind sets back to back. Each cache
+ * Field runs every construction of one stream kind sets back to back. Each site
  * serves one fixed name list, indexed by kind where the receiver's prototype differs.
+ * It keeps the names as this heap's atoms: the shared static atom cache is
+ * direct-mapped by name address, and construction names that collide there would
+ * hash again on every stream.
  */
-static MAL_ISOLATE_LOCAL MalObjectFieldsCache stream_head_fields[STREAM_TRANSFORM + 1];
-static MAL_ISOLATE_LOCAL MalObjectFieldsCache stream_readable_fields[STREAM_TRANSFORM + 1];
-static MAL_ISOLATE_LOCAL MalObjectFieldsCache stream_writable_fields[STREAM_TRANSFORM + 1];
-static MAL_ISOLATE_LOCAL MalObjectFieldsCache stream_tail_fields[STREAM_TRANSFORM + 1];
-static MAL_ISOLATE_LOCAL MalObjectFieldsCache stream_readable_state_fields;
-static MAL_ISOLATE_LOCAL MalObjectFieldsCache stream_writable_state_fields;
+typedef struct {
+    MalObjectFieldsCache cache;
+    u64 heap_identity;
+    const char *const *names;
+    MalKey keys[8];
+} StreamFieldsSite;
+
+static MAL_ISOLATE_LOCAL StreamFieldsSite stream_head_fields[STREAM_TRANSFORM + 1];
+static MAL_ISOLATE_LOCAL StreamFieldsSite stream_readable_fields[STREAM_TRANSFORM + 1];
+static MAL_ISOLATE_LOCAL StreamFieldsSite stream_writable_fields[STREAM_TRANSFORM + 1];
+static MAL_ISOLATE_LOCAL StreamFieldsSite stream_tail_fields[STREAM_TRANSFORM + 1];
+static MAL_ISOLATE_LOCAL StreamFieldsSite stream_readable_state_fields;
+static MAL_ISOLATE_LOCAL StreamFieldsSite stream_writable_state_fields;
 
 static void stream_set_fields(
-    MalVm *vm, MalValue object, MalObjectFieldsCache *cache, const char *const *names,
+    MalVm *vm, MalValue object, StreamFieldsSite *site, const char *const *names,
     const MalValue *values, u32 count) {
-    MalKey keys[32];
-    if (count > countof(keys)) {
-        for (u32 index = 0; index < count; index++) stream_set(vm, object, names[index], values[index]);
-        return;
+    assert(count <= countof(site->keys));
+    if (site->names != names || site->heap_identity != vm->heap.identity) {
+        for (u32 index = 0; index < count; index++) site->keys[index] = stream_static_key(vm, names[index]);
+        site->names = names;
+        site->heap_identity = vm->heap.identity;
     }
-    for (u32 index = 0; index < count; index++) keys[index] = stream_static_key(vm, names[index]);
-    mal_object_set_fields(&vm->heap, mal_value_to_object(object), cache, keys, values, count);
+    mal_object_set_fields(&vm->heap, mal_value_to_object(object), &site->cache, site->keys, values, count);
 }
 
 /*
@@ -766,10 +776,10 @@ static void stream_set_fields(
  * chain without one, so only a miss looks for it.
  */
 static void stream_assign_states(
-    MalVm *vm, MalValue stream, MalObjectFieldsCache *cache, const char *const *names,
+    MalVm *vm, MalValue stream, StreamFieldsSite *site, const char *const *names,
     const MalValue *values, u32 count) {
     MalObject *prototype = mal_object_get_prototype(mal_value_to_object(stream));
-    if (__builtin_expect(cache->prototype != prototype, 0) && prototype != nullptr) {
+    if (__builtin_expect(site->cache.prototype != prototype, 0) && prototype != nullptr) {
         for (u32 index = 0; index < count; index++) {
             MalPropertyResolution inherited = mal_object_resolve_property(prototype, stream_static_key(vm, names[index]));
             if (!inherited.found || !(inherited.desc.flags & MAL_PROPERTY_ACCESSOR)) continue;
@@ -778,7 +788,7 @@ static void stream_assign_states(
             return;
         }
     }
-    stream_set_fields(vm, stream, cache, names, values, count);
+    stream_set_fields(vm, stream, site, names, values, count);
 }
 
 static bool stream_truthy_own(MalVm *vm, MalValue object, const char *name) {
