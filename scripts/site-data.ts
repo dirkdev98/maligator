@@ -837,6 +837,37 @@ const WPT_DOMAINS: Array<WptDomain> = [
 				tests: ["streams/queuing-strategies.any.js"],
 			},
 			{
+				name: "TransformStream#constructor",
+				tests: [
+					"streams/transform-streams/general.any.js",
+					"streams/transform-streams/lipfuzz.any.js",
+					"streams/transform-streams/patched-global.any.js",
+					"streams/transform-streams/properties.any.js",
+					"streams/transform-streams/reentrant-strategies.any.js",
+					"streams/transform-streams/strategies.any.js",
+				],
+			},
+			{
+				name: "TransformStream backpressure",
+				tests: ["streams/transform-streams/backpressure.any.js"],
+			},
+			{
+				name: "TransformStream errors",
+				tests: ["streams/transform-streams/errors.any.js"],
+			},
+			{
+				name: "Transformer#cancel",
+				tests: ["streams/transform-streams/cancel.any.js"],
+			},
+			{
+				name: "Transformer#flush",
+				tests: ["streams/transform-streams/flush.any.js"],
+			},
+			{
+				name: "TransformStreamDefaultController#terminate",
+				tests: ["streams/transform-streams/terminate.any.js"],
+			},
+			{
 				name: "TransformStream transfer",
 				tests: ["streams/transferable/transform-stream-members.any.js"],
 			},
