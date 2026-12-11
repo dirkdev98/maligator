@@ -9,13 +9,14 @@ import {
 	artifactProducer,
 	publishArtifactAction,
 	readArtifactAction,
+	tryArtifactActionLock,
 	withArtifactActionLock,
 } from "./artifact-store.ts";
 import { platformLinkArgs, sanitizerMode, unwindTableCcFlags } from "./build-flags.ts";
 import { cargoCacheDirectory } from "./cache-root.ts";
 import { hashDirectoryTrees, hashDirectoryTreesCached } from "./file-tree.ts";
 import type { NativeBuildContext } from "./native-build-context.ts";
-import { runNativeCommand } from "./native-command.ts";
+import { runNativeCommand, startNativeCommand } from "./native-command.ts";
 import {
 	ADA_NO_EXCEPTIONS_OUTPUT,
 	importPrebuiltRuntimeAction,
@@ -33,6 +34,7 @@ import {
 	toolArguments,
 	zigLibraryDirectory,
 } from "./toolchain.ts";
+import type { ToolExecutable } from "./toolchain.ts";
 import { buildWorkerCount } from "./worker-budget.ts";
 
 export { resolvePathExecutable } from "./toolchain.ts";
@@ -601,12 +603,31 @@ function separateNativeComponents(
 	return trimmed;
 }
 
-/** Build the Rust FFI static library with reusable, serialized Cargo work products. */
-export function ensureRustArtifacts(
+/** Cargo's own build jobs. */
+export function cargoBuildJobs(environment: NodeJS.ProcessEnv): number {
+	return buildWorkerCount(environment, "CARGO_BUILD_JOBS", 8);
+}
+
+/** A Rust library build that may still run beside its caller's other work. */
+export interface RustArtifactsBuild {
+	/** Whether Cargo is building in the background, holding its build jobs. */
+	running(): boolean;
+	finish(): RustArtifacts;
+}
+
+interface RustLibraryBuild {
+	context: NativeBuildContext;
+	plan: RustBuildPlan;
+	cargo: ToolExecutable;
+	rustc: ToolExecutable;
+	startedAt: number;
+}
+
+/** The cached or packaged Rust artifacts, or the Cargo build that produces them. */
+function resolveRustLibraryBuild(
 	input: NativeBuildContext,
-	verbose = false,
-	bundle?: PrebuiltRuntime,
-): RustArtifacts {
+	bundle: PrebuiltRuntime | undefined,
+): RustArtifacts | RustLibraryBuild {
 	const startedAt = performance.now();
 	const selected = input.toolchain;
 	const packaged =
@@ -659,6 +680,104 @@ export function ensureRustArtifacts(
 			"building the Rust runtime requires Cargo, rustc, and a C++ compiler (run 'maligator doctor')",
 		);
 	context.onCacheEvent?.({ artifact: "rust", hit: false, path: plan.library });
+	return { context, plan, cargo, rustc, startedAt };
+}
+
+function cargoInvocation(build: RustLibraryBuild, jobs: number) {
+	const { context, plan, cargo, rustc } = build;
+	const currentPath = context.environment.PATH ?? "";
+	return {
+		args: toolArguments(cargo, plan.cargoArguments),
+		cwd: path.join(context.runtimeDirectory, "rust"),
+		env: {
+			...context.environment,
+			...plan.nativeToolEnvironment,
+			PATH: `${path.dirname(cargo.path)}${path.delimiter}${currentPath}`,
+			CARGO_HOME: cargoCacheDirectory(context.environment),
+			CARGO_TARGET_DIR: plan.targetDirectory,
+			CARGO_BUILD_JOBS: String(jobs),
+			RUSTC: rustc.path,
+		},
+	};
+}
+
+/** Publishes the library Cargo built, with the native components linked beside it. */
+function publishRustLibrary(
+	build: RustLibraryBuild,
+	invocation: ReturnType<typeof cargoInvocation>,
+	verbose: boolean,
+	buildStartedAt: number,
+): RustLibraryAction {
+	const { context, plan, cargo } = build;
+	const { cwd, env } = invocation;
+	let librarySize = 0;
+	try {
+		const stats = statSync(plan.library);
+		if (stats.isFile()) librarySize = stats.size;
+	} catch {
+		// Report the common failure below.
+	}
+	if (librarySize === 0) {
+		throw new Error(`cargo completed without producing ${plan.library}`);
+	}
+	const libraries = nativeComponentLibraries(
+		plan,
+		{ path: cargo.path, args: cargo.args ?? [] },
+		cwd,
+		env,
+	);
+	const adaNoExceptions = libraries.some(({ packageName }) => packageName === "ada-url")
+		? adaNoExceptionsArchive(
+				context,
+				path.join(plan.targetDirectory, "libcxx-noexceptions"),
+				env,
+				verbose,
+			)
+		: undefined;
+	const built = publishArtifactAction(
+		context.cacheDirectory,
+		"rust-library",
+		RUST_PRODUCER,
+		plan.cacheKey,
+		[
+			{
+				name: RUST_LIBRARY_OUTPUT,
+				file: separateNativeComponents(context, plan, libraries),
+			},
+			...libraries.map(({ packageName, archive }) => ({
+				name: `${NATIVE_OUTPUT_PREFIX}${packageName}.${path.basename(archive)}`,
+				file: archive,
+			})),
+			...(adaNoExceptions === undefined
+				? []
+				: [{ name: ADA_NO_EXCEPTIONS_OUTPUT, file: adaNoExceptions }]),
+		],
+	);
+	context.onBuildPhase?.({
+		phase: "rust local build",
+		durationMs: performance.now() - buildStartedAt,
+		cache: "miss",
+	});
+	return built;
+}
+
+function builtRustArtifacts(
+	build: RustLibraryBuild,
+	published: RustLibraryAction,
+): RustArtifacts {
+	const artifacts = resolvedRustArtifacts(build.context, published, false, build.plan);
+	build.context.onBuildPhase?.({
+		phase: "rust",
+		durationMs: performance.now() - build.startedAt,
+		cache: "miss",
+		path: artifacts.library,
+	});
+	return artifacts;
+}
+
+/** Builds in the foreground, waiting for a concurrent build of the same library. */
+function buildRustLibrary(build: RustLibraryBuild, verbose: boolean): RustArtifacts {
+	const { context, plan } = build;
 	const published = withArtifactActionLock(
 		context.cacheDirectory,
 		"rust-library",
@@ -678,91 +797,106 @@ export function ensureRustArtifacts(
 				RUST_TARGET_PRODUCER,
 				plan.targetKey,
 				() => {
-					const currentPath = context.environment.PATH ?? "";
-					const cwd = path.join(context.runtimeDirectory, "rust");
-					const env = {
-						...context.environment,
-						...plan.nativeToolEnvironment,
-						PATH: `${path.dirname(cargo.path)}${path.delimiter}${currentPath}`,
-						CARGO_HOME: cargoCacheDirectory(context.environment),
-						CARGO_TARGET_DIR: plan.targetDirectory,
-						CARGO_BUILD_JOBS: String(
-							buildWorkerCount(context.environment, "CARGO_BUILD_JOBS", 8),
-						),
-						RUSTC: rustc.path,
-					};
+					const invocation = cargoInvocation(build, cargoBuildJobs(context.environment));
 					const buildStartedAt = performance.now();
-					runNativeCommand(
-						context,
-						cargo.path,
-						toolArguments(cargo, plan.cargoArguments),
-						{
-							cwd,
-							env,
-							verbose,
-						},
-					);
-					let librarySize = 0;
-					try {
-						const stats = statSync(plan.library);
-						if (stats.isFile()) librarySize = stats.size;
-					} catch {
-						// Report the common failure below.
-					}
-					if (librarySize === 0) {
-						throw new Error(`cargo completed without producing ${plan.library}`);
-					}
-					const libraries = nativeComponentLibraries(
-						plan,
-						{ path: cargo.path, args: cargo.args ?? [] },
-						cwd,
-						env,
-					);
-					const adaNoExceptions = libraries.some(
-						({ packageName }) => packageName === "ada-url",
-					)
-						? adaNoExceptionsArchive(
-								context,
-								path.join(plan.targetDirectory, "libcxx-noexceptions"),
-								env,
-								verbose,
-							)
-						: undefined;
-					const built = publishArtifactAction(
-						context.cacheDirectory,
-						"rust-library",
-						RUST_PRODUCER,
-						plan.cacheKey,
-						[
-							{
-								name: RUST_LIBRARY_OUTPUT,
-								file: separateNativeComponents(context, plan, libraries),
-							},
-							...libraries.map(({ packageName, archive }) => ({
-								name: `${NATIVE_OUTPUT_PREFIX}${packageName}.${path.basename(archive)}`,
-								file: archive,
-							})),
-							...(adaNoExceptions === undefined
-								? []
-								: [{ name: ADA_NO_EXCEPTIONS_OUTPUT, file: adaNoExceptions }]),
-						],
-					);
-					context.onBuildPhase?.({
-						phase: "rust local build",
-						durationMs: performance.now() - buildStartedAt,
-						cache: "miss",
+					runNativeCommand(context, build.cargo.path, invocation.args, {
+						cwd: invocation.cwd,
+						env: invocation.env,
+						verbose,
 					});
-					return built;
+					return publishRustLibrary(build, invocation, verbose, buildStartedAt);
 				},
 			);
 		},
 	);
-	const artifacts = resolvedRustArtifacts(context, published, false, plan);
-	context.onBuildPhase?.({
-		phase: "rust",
-		durationMs: performance.now() - startedAt,
-		cache: "miss",
-		path: artifacts.library,
-	});
-	return artifacts;
+	return builtRustArtifacts(build, published);
+}
+
+/** Build the Rust FFI static library with reusable, serialized Cargo work products. */
+export function ensureRustArtifacts(
+	input: NativeBuildContext,
+	verbose = false,
+	bundle?: PrebuiltRuntime,
+): RustArtifacts {
+	const build = resolveRustLibraryBuild(input, bundle);
+	return "context" in build ? buildRustLibrary(build, verbose) : build;
+}
+
+/**
+ * Starts the Rust library build so that Cargo runs with `jobs` build jobs beside the
+ * caller's other work, holding the library and target-directory locks until
+ * `finish`. While another process holds either lock, nothing starts and `finish`
+ * builds as `ensureRustArtifacts` does, after that process.
+ */
+export function startRustArtifacts(
+	input: NativeBuildContext,
+	verbose: boolean,
+	bundle: PrebuiltRuntime | undefined,
+	jobs: number,
+): RustArtifactsBuild {
+	const build = resolveRustLibraryBuild(input, bundle);
+	if (!("context" in build)) return { running: () => false, finish: () => build };
+	const { context, plan } = build;
+	const deferred = {
+		running: () => false,
+		finish: () => buildRustLibrary(build, verbose),
+	};
+	const releaseLibrary = tryArtifactActionLock(
+		context.cacheDirectory,
+		"rust-library",
+		RUST_PRODUCER,
+		plan.cacheKey,
+	);
+	if (releaseLibrary === undefined) return deferred;
+	let releaseTarget: (() => void) | undefined;
+	try {
+		const raced = readArtifactAction(
+			context.cacheDirectory,
+			"rust-library",
+			RUST_PRODUCER,
+			plan.cacheKey,
+		);
+		if (raced !== undefined) {
+			releaseLibrary();
+			const artifacts = builtRustArtifacts(build, raced);
+			return { running: () => false, finish: () => artifacts };
+		}
+		releaseTarget = tryArtifactActionLock(
+			context.cacheDirectory,
+			"rust-target",
+			RUST_TARGET_PRODUCER,
+			plan.targetKey,
+		);
+		if (releaseTarget === undefined) {
+			releaseLibrary();
+			return deferred;
+		}
+		const releaseTargetLock = releaseTarget;
+		const invocation = cargoInvocation(build, jobs);
+		const buildStartedAt = performance.now();
+		const cargo = startNativeCommand(context, build.cargo.path, invocation.args, {
+			cwd: invocation.cwd,
+			env: invocation.env,
+			verbose,
+		});
+		return {
+			running: () => !cargo.exited(),
+			finish: () => {
+				try {
+					cargo.wait();
+					return builtRustArtifacts(
+						build,
+						publishRustLibrary(build, invocation, verbose, buildStartedAt),
+					);
+				} finally {
+					releaseTargetLock();
+					releaseLibrary();
+				}
+			},
+		};
+	} catch (error) {
+		releaseTarget?.();
+		releaseLibrary();
+		throw error;
+	}
 }

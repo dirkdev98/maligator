@@ -14,6 +14,7 @@ import {
 	runIndependentCommands,
 	runNativeCommand,
 	runNativeCommands,
+	startNativeCommand,
 } from "../src/native-command.ts";
 
 function shell(script: string) {
@@ -288,4 +289,37 @@ test("a batch runs on its own jobs while another process holds the shared slots"
 		expect(readdirSync(work)).toContain("serial");
 		expect(readdirSync(slots)).toEqual(["slot-0"]);
 	});
+});
+
+test("a background command runs while its caller works and reports when it ends", () => {
+	inDirectory((directory) => {
+		const context = { environment: emptyPath } as unknown as NativeBuildContext;
+		// The command finishes only once the caller has written the marker.
+		const command = startNativeCommand(
+			context,
+			"/bin/sh",
+			[
+				"-c",
+				`i=0; while [ ! -e marker ]; do i=$((i + 1)); [ "$i" -gt 1000 ] && exit 1; /bin/sleep 0.01; done; : > done`,
+			],
+			{ cwd: directory, verbose: false },
+		);
+		closeSync(openSync(path.join(directory, "marker"), "w"));
+
+		command.wait();
+
+		expect(readdirSync(directory)).toContain("done");
+	});
+});
+
+test("a failing background command reports its status and diagnostics", () => {
+	const context = { environment: emptyPath } as unknown as NativeBuildContext;
+	const command = startNativeCommand(
+		context,
+		"/bin/sh",
+		["-c", "printf 'broken input' >&2; exit 5"],
+		{ verbose: false },
+	);
+
+	expect(() => command.wait()).toThrow(/failed \(5\)[\s\S]*broken input/);
 });

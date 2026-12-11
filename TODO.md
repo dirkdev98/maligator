@@ -70,10 +70,11 @@ themselves commit the project to optimizing every API.
       of tests plus 2-6 min of preparation when their cache line is gone or the
       runtime changed. Each eval flavour then recompiles most runtime units (218 of 244
       with realms off) at about 85% of the build jobs, so parallel preparations
-      recover little. A cold first preparation uses about half of its jobs: the
-      eval-compiler bake (one core) and the Rust build (2.1 of 4 jobs) run after the
-      runtime C compile in `ensureNativeArtifacts`; overlapping them there could save
-      about 40% of it, for cold application builds too. Otherwise add a fourth shard.
+      recover little. A cold first preparation runs Cargo beside the runtime C compile
+      and the eval-compiler bake on half of the 4 jobs: 123 to 103 s locally for UBSan
+      default-eval. Cargo is then the long pole, 94-99 s on 2 jobs against 64-71 s on
+      4, while the C side's 2 jobs idle from about 70 s. Only a jobserver that Cargo
+      and the C lanes share could hand those jobs over. Otherwise add a fourth shard.
 
 - [ ] Bound the C function the boxed fact contract of `tests/local/indexed-operand-facts.mjs`
       compiles to: one function of 4.0-4.7 MB, against 117-150 KB in the ordinary

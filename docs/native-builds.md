@@ -58,6 +58,9 @@ Local runtime builds compile translation units with the selected C compiler and
 collect them into static archives with `ar`. A prebuilt Rust archive skips Rustup
 and Cargo discovery. A local Rust build uses the toolchain selected by
 `runtime/rust/rust-toolchain.toml` and compiles the Ada URL parser with C++.
+When the C runtime has to compile too, Cargo runs in the background beside it and the
+eval compiler bake. Cargo then takes half of `MAL_BUILD_JOBS`, rounded up and at most
+`CARGO_BUILD_JOBS`, and the C compile the rest.
 
 The C toolchain probe requires the C23 keywords, `#embed` and `__builtin_assume`
 used by the runtime.

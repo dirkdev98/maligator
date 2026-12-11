@@ -138,8 +138,10 @@ function compilerScript(
 	readinessFile?: string,
 	lldThinLtoCache = true,
 ): string {
+	// Parallel compile lanes share the log; echo appends each long line in one write,
+	// where printf can split it and let another lane's line land inside.
 	return `
-printf '%s\n' "$*" >> '${logPath}'
+/bin/echo "$*" >> '${logPath}'
 printf 'cc-env %s\n' "$MAL_TEST_BUILD_ENV" >> '${logPath}'
 if [ "$1" = "--version" ]; then printf '%s\n' '${version}'; exit 0; fi
 if [ "$1" = "-dumpmachine" ]; then printf '%s\n' 'fake-target'; exit 0; fi
@@ -2689,6 +2691,55 @@ ${compilerScript(`clang version ${major}.0.0`, fake.logPath)}`,
 		const rebuilt = ensureRustArtifacts(context);
 		expect(cargoBuildCount()).toBe(3);
 		expect(readFileSync(rebuilt.library, "utf-8")).toBe("!<arch>\n");
+	});
+
+	it("runs Cargo beside a cold runtime compile on half of the build jobs", () => {
+		const fake = createFakeToolchain();
+		const runtimeDirectory = createMinimalRuntime(fake);
+		const toolchain = inspectToolchain({
+			rootDir: fake.root,
+			rustDir: path.join(runtimeDirectory, "rust"),
+			env: fake.env,
+			needsCxx: false,
+			platform: "linux",
+		}).toolchain!;
+		// Cargo and the first object compile each wait for the other to have started,
+		// so either one fails unless both run at the same time.
+		const rendezvous = (started: string, other: string) =>
+			`: > '${path.join(fake.root, started)}'
+i=0
+while [ ! -e '${path.join(fake.root, other)}' ]; do
+	i=$((i + 1)); [ "$i" -gt 1000 ] && exit 1; /bin/sleep 0.01
+done
+`;
+		for (const [tool, pattern, started, other] of [
+			["cargo", '"build "*', "cargo", "compile"],
+			["fake-cc", '*" -c "*', "compile", "cargo"],
+		] as const) {
+			const real = path.join(fake.bin, `${tool}-real`);
+			renameSync(path.join(fake.bin, tool), real);
+			executable(
+				path.join(fake.bin, tool),
+				`case "$* " in *--message-format*) ;; ${pattern})
+printf '%s-jobs %s\\n' '${tool}' "$CARGO_BUILD_JOBS" >> '${fake.logPath}'
+${rendezvous(started, other)};;
+esac
+exec '${real}' "$@"
+`,
+			);
+		}
+		const context = resolveNativeBuildContext({
+			toolchain,
+			runtimeDirectory,
+			cacheDirectory: path.join(fake.root, "overlap-cache"),
+			environment: { ...fake.env, MAL_BUILD_JOBS: "4" },
+			features: { evalEnabled: false, usesHost: false },
+		});
+
+		const artifacts = ensureNativeArtifacts(context);
+
+		expect(existsSync(artifacts.rust.library)).toBe(true);
+		expect(readFileSync(fake.logPath, "utf-8")).toContain("cargo-jobs 2\n");
 	});
 
 	it("publishes concurrent runtime builds as one complete cache entry", async () => {

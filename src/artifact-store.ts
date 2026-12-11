@@ -348,14 +348,17 @@ interface ActionLockOwner {
 	pid: number;
 }
 
-export function withArtifactActionLock<T>(
+/**
+ * Takes the action's lock and returns its release, or undefined when another live
+ * process holds it and `waitMs` passes first. A lock whose owner died is taken over.
+ */
+function acquireArtifactActionLock(
 	root: string,
 	stage: string,
 	producer: string,
 	action: string,
-	build: () => T,
-	timeoutMs = 10 * 60 * 1000,
-): T {
+	waitMs: number,
+): (() => void) | undefined {
 	const manifest = actionManifestPath(root, stage, producer, action);
 	const lock = path.join(
 		root,
@@ -371,7 +374,13 @@ export function withArtifactActionLock<T>(
 				path.join(lock, "owner.json"),
 				`${JSON.stringify({ pid: process.pid } satisfies ActionLockOwner)}\n`,
 			);
-			break;
+			return () =>
+				rmSync(lock, {
+					recursive: true,
+					force: true,
+					maxRetries: 3,
+					retryDelay: 10,
+				});
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
 			try {
@@ -384,7 +393,9 @@ export function withArtifactActionLock<T>(
 				}
 			} catch {
 				try {
+					// A new owner has created the lock but not yet recorded itself.
 					if (Date.now() - statSync(lock).mtimeMs < 5_000) {
+						if (Date.now() - startedAt >= waitMs) return undefined;
 						Atomics.wait(waitBuffer, 0, 0, 50);
 						continue;
 					}
@@ -399,20 +410,37 @@ export function withArtifactActionLock<T>(
 				});
 				continue;
 			}
-			if (Date.now() - startedAt >= timeoutMs) {
-				throw new Error(`timed out waiting for artifact action ${stage}:${action}`);
-			}
+			if (Date.now() - startedAt >= waitMs) return undefined;
 			Atomics.wait(waitBuffer, 0, 0, 50);
 		}
+	}
+}
+
+/** Takes the action's lock only if no live process holds it, and returns its release. */
+export function tryArtifactActionLock(
+	root: string,
+	stage: string,
+	producer: string,
+	action: string,
+): (() => void) | undefined {
+	return acquireArtifactActionLock(root, stage, producer, action, 0);
+}
+
+export function withArtifactActionLock<T>(
+	root: string,
+	stage: string,
+	producer: string,
+	action: string,
+	build: () => T,
+	timeoutMs = 10 * 60 * 1000,
+): T {
+	const release = acquireArtifactActionLock(root, stage, producer, action, timeoutMs);
+	if (release === undefined) {
+		throw new Error(`timed out waiting for artifact action ${stage}:${action}`);
 	}
 	try {
 		return build();
 	} finally {
-		rmSync(lock, {
-			recursive: true,
-			force: true,
-			maxRetries: 3,
-			retryDelay: 10,
-		});
+		release();
 	}
 }

@@ -21,6 +21,7 @@ import {
 	materializeArtifact,
 	publishArtifactAction,
 	readArtifactAction,
+	tryArtifactActionLock,
 	withArtifactActionLock,
 } from "../src/artifact-store.ts";
 
@@ -209,6 +210,23 @@ describe("layered artifact store", () => {
 			expect(
 				withArtifactActionLock(root, "example", producer, action, () => 42, 2_000),
 			).toBe(42);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("leaves an action lock to the live process that holds it", () => {
+		const root = mkdtempSync(path.join(os.tmpdir(), "maligator-lock-"));
+		try {
+			const producer = artifactProducer("example", 1, "implementation");
+			const action = artifactActionKey(producer, "input");
+			const release = tryArtifactActionLock(root, "example", producer, action);
+			expect(release).toBeDefined();
+			expect(tryArtifactActionLock(root, "example", producer, action)).toBeUndefined();
+			release!();
+			const reacquired = tryArtifactActionLock(root, "example", producer, action);
+			expect(reacquired).toBeDefined();
+			reacquired!();
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}

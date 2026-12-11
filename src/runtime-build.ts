@@ -34,7 +34,11 @@ import { ensureCompilerArtifacts } from "./compiler-bake.ts";
 import { hashDirectoryTrees, hashDirectoryTreesCached } from "./file-tree.ts";
 import type { NativeBuildContext } from "./native-build-context.ts";
 import { normalizeRuntimeBuildArgument } from "./native-cache-identity.ts";
-import { runNativeCommand, runNativeCommands } from "./native-command.ts";
+import {
+	nativeBuildJobs,
+	runNativeCommand,
+	runNativeCommands,
+} from "./native-command.ts";
 import {
 	generatedProfileCompileArguments,
 	profileCompileArguments,
@@ -50,9 +54,11 @@ import {
 	RUNTIME_ARCHIVES,
 } from "./prebuilt-runtime.ts";
 import {
+	cargoBuildJobs,
 	ensureRustArtifacts,
 	portableRustSourceDigest,
 	RUST_PRODUCER,
+	startRustArtifacts,
 } from "./rust-build.ts";
 import type { RustArtifacts } from "./rust-build.ts";
 import { clangMajorVersion, toolArguments } from "./toolchain.ts";
@@ -529,6 +535,7 @@ function projectRuntimeSources(
 	sources: Array<RuntimeSource>,
 	directory: string,
 	verbose: boolean,
+	jobs: number | undefined,
 ): Array<ProjectedRuntimeSource> {
 	const startedAt = performance.now();
 	const preprocessedDirectory = path.join(directory, "preprocessed");
@@ -557,7 +564,7 @@ function projectRuntimeSources(
 				output,
 			]),
 		})),
-		{ verbose },
+		{ verbose, jobs },
 	);
 	// Overlay units are generated like program units, so they are keyed by the prelude
 	// declarations they reach; handwritten runtime sources keep their whole expansion.
@@ -585,11 +592,19 @@ function ensureRuntimeObjects(
 	sources: Array<RuntimeSource>,
 	directory: string,
 	verbose: boolean,
+	jobs?: number,
 ): Array<RuntimeObject> {
 	mkdirSync(directory, { recursive: true });
 	const compiler = context.runtimeObjectCompiler ?? context.toolchain.tools.cc;
 	const clangVersion = clangMajorVersion(compiler.version);
-	const projected = projectRuntimeSources(context, layout, sources, directory, verbose);
+	const projected = projectRuntimeSources(
+		context,
+		layout,
+		sources,
+		directory,
+		verbose,
+		jobs,
+	);
 	if (
 		runtimeSourceSnapshot(context.runtimeDirectory, context.cacheDirectory).version !==
 		layout.sourceVersion
@@ -653,7 +668,7 @@ function ensureRuntimeObjects(
 					output,
 				]),
 			})),
-		{ verbose },
+		{ verbose, jobs },
 	);
 	if (pending.length > 0) {
 		context.onBuildPhase?.({
@@ -693,6 +708,7 @@ function buildRuntimeArchives(
 	context: NativeBuildContext,
 	layout: RuntimeLayout,
 	verbose: boolean,
+	jobs: number | undefined,
 ): RuntimeArchives {
 	const workRoot = path.join(context.cacheDirectory, "work", "runtime");
 	mkdirSync(workRoot, { recursive: true });
@@ -704,6 +720,7 @@ function buildRuntimeArchives(
 			runtimeSources(context, layout),
 			path.join(temporaryDirectory, "compiled"),
 			verbose,
+			jobs,
 		);
 		const publications: Array<{ name: string; file: string }> = [];
 		for (const layer of ["engine", "host", "runtime"] as const) {
@@ -806,11 +823,9 @@ function buildEvalComponent(
  */
 function ensureEvalComponent(
 	context: NativeBuildContext,
-	runtime: RuntimeLayout,
+	layout: EvalComponentLayout,
 	verbose: boolean,
-): { archive: string; linkArgs: Array<string> } | undefined {
-	const layout = evalComponentLayout(context, runtime);
-	if (layout === undefined) return undefined;
+): { archive: string; linkArgs: Array<string> } {
 	const load = () => {
 		const cached = readArtifactAction(
 			context.cacheDirectory,
@@ -843,7 +858,59 @@ function ensureEvalComponent(
 	};
 }
 
-/** Ensure the C and Rust runtime artifacts selected by one resolved context. */
+/**
+ * The build jobs of a Cargo build and of the runtime C compile running beside it.
+ * Cargo's crate graph keeps about two jobs busy, so it takes half of the budget,
+ * rounded up, and never more than its own job limit.
+ */
+function overlappedBuildJobs(
+	environment: NodeJS.ProcessEnv,
+): { rust: number; c: number } | undefined {
+	const jobs = nativeBuildJobs(environment);
+	if (jobs < 2) return undefined;
+	const rust = Math.min(Math.ceil(jobs / 2), cargoBuildJobs(environment));
+	return { rust, c: jobs - rust };
+}
+
+/** Builds the runtime archives once; a concurrent build of the same key reuses them. */
+function publishRuntimeArchives(
+	context: NativeBuildContext,
+	layout: RuntimeLayout,
+	verbose: boolean,
+	jobs: number | undefined,
+): RuntimeArchives {
+	return withArtifactActionLock(
+		context.cacheDirectory,
+		"runtime-archive",
+		RUNTIME_ARCHIVE_PRODUCER,
+		layout.cacheKey,
+		() => {
+			const raced = readArtifactAction(
+				context.cacheDirectory,
+				"runtime-archive",
+				RUNTIME_ARCHIVE_PRODUCER,
+				layout.cacheKey,
+			);
+			if (raced !== undefined) return archivesFromAction(raced);
+			const buildStartedAt = performance.now();
+			const built = buildRuntimeArchives(context, layout, verbose, jobs);
+			context.onBuildPhase?.({
+				phase: "runtime local build",
+				durationMs: performance.now() - buildStartedAt,
+				cache: "miss",
+				path: built.runtime,
+			});
+			return built;
+		},
+	);
+}
+
+/**
+ * Ensure the C and Rust runtime artifacts selected by one resolved context. A cold
+ * runtime starts Cargo in the background first, so that it runs beside the runtime
+ * C compile and the compiler bake on its share of the build jobs. The eval component
+ * compiles once Cargo has finished, so a native compiler overlay gets every job.
+ */
 export function ensureNativeArtifacts(
 	context: NativeBuildContext,
 	verbose = false,
@@ -882,49 +949,52 @@ export function ensureNativeArtifacts(
 		hit: cacheHit,
 		path: cached?.outputs[0]?.path ?? layout.cacheKey,
 	});
-	const c =
-		cached === undefined
-			? withArtifactActionLock(
-					context.cacheDirectory,
-					"runtime-archive",
-					RUNTIME_ARCHIVE_PRODUCER,
-					layout.cacheKey,
-					() => {
-						const raced = readArtifactAction(
-							context.cacheDirectory,
-							"runtime-archive",
-							RUNTIME_ARCHIVE_PRODUCER,
-							layout.cacheKey,
-						);
-						if (raced !== undefined) return archivesFromAction(raced);
-						const buildStartedAt = performance.now();
-						const built = buildRuntimeArchives(context, layout, verbose);
-						context.onBuildPhase?.({
-							phase: "runtime local build",
-							durationMs: performance.now() - buildStartedAt,
-							cache: "miss",
-							path: built.runtime,
-						});
-						return built;
-					},
-				)
-			: archivesFromAction(cached);
-	if (prebuilt !== undefined) {
+	const split = cacheHit ? undefined : overlappedBuildJobs(context.environment);
+	const rustBuild =
+		split === undefined
+			? undefined
+			: startRustArtifacts(context, verbose, bundle, split.rust);
+	let c: RuntimeArchives;
+	let evalLayout: EvalComponentLayout | undefined;
+	try {
+		c =
+			cached === undefined
+				? publishRuntimeArchives(
+						context,
+						layout,
+						verbose,
+						rustBuild?.running() === true ? split?.c : undefined,
+					)
+				: archivesFromAction(cached);
+		if (prebuilt !== undefined) {
+			context.onBuildPhase?.({
+				phase: "runtime prebuilt",
+				durationMs: performance.now() - startedAt,
+				cache: "hit",
+				path: c.runtime,
+			});
+		}
 		context.onBuildPhase?.({
-			phase: "runtime prebuilt",
+			phase: "runtime",
 			durationMs: performance.now() - startedAt,
-			cache: "hit",
+			cache: cacheHit ? "hit" : "miss",
 			path: c.runtime,
 		});
+		evalLayout = evalComponentLayout(context, layout);
+	} catch (error) {
+		try {
+			rustBuild?.finish();
+		} catch {
+			// Cargo holds the Rust locks until it ends, so the failed build waits for it.
+			// A Cargo failure repeats on the next build; this error stopped this one.
+		}
+		throw error;
 	}
-	context.onBuildPhase?.({
-		phase: "runtime",
-		durationMs: performance.now() - startedAt,
-		cache: cacheHit ? "hit" : "miss",
-		path: c.runtime,
-	});
-	const evalComponent = ensureEvalComponent(context, layout, verbose);
-	const rust = ensureRustArtifacts(context, verbose, bundle);
+	const rust = rustBuild?.finish() ?? ensureRustArtifacts(context, verbose, bundle);
+	const evalComponent =
+		evalLayout === undefined
+			? undefined
+			: ensureEvalComponent(context, evalLayout, verbose);
 	return {
 		c,
 		...(evalComponent === undefined ? {} : { eval: evalComponent.archive }),

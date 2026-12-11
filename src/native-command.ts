@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
 	accessSync,
@@ -15,12 +15,15 @@ import type { NativeBuildContext } from "./native-build-context.ts";
 import { buildWorkerCount, workerCount } from "./worker-budget.ts";
 
 const DEFAULT_NATIVE_BUILD_JOBS = 8;
+const waitBuffer = new Int32Array(new SharedArrayBuffer(4));
 
 export interface NativeCommandOptions {
 	cwd?: string;
 	env?: NodeJS.ProcessEnv;
 	verbose: boolean;
 	measureResources?: boolean;
+	/** The batch's own build jobs, when it shares `MAL_BUILD_JOBS` with work beside it. */
+	jobs?: number;
 }
 
 export interface NativeCommand {
@@ -339,6 +342,105 @@ export function runNativeCommand(
 	return undefined;
 }
 
+/** A native tool that runs while its caller does other synchronous work. */
+export interface BackgroundNativeCommand {
+	/** Whether the tool has exited, so that `wait` returns without blocking. */
+	exited(): boolean;
+	/** Blocks until the tool exits, then reports it as `runNativeCommand` does. */
+	wait(): NativeCommandMeasurement | undefined;
+}
+
+/**
+ * Starts one native tool beside the caller's synchronous work. Node reaps children
+ * only from its event loop, which that work holds, so a wrapper shell records the
+ * tool's exit status in a file that `wait` polls. The wrapper stays in the caller's
+ * process group, so an interrupt stops the tool with the build.
+ */
+export function startNativeCommand(
+	context: NativeBuildContext,
+	tool: string,
+	args: ReadonlyArray<string>,
+	options: NativeCommandOptions,
+): BackgroundNativeCommand {
+	const command = { tool, args };
+	context.onCommand?.({ ...command, cwd: options.cwd });
+	const directory = mkdtempSync(path.join(os.tmpdir(), "maligator-background-"));
+	const statusPath = path.join(directory, "status");
+	const stdoutPath = path.join(directory, "stdout");
+	const stderrPath = path.join(directory, "stderr");
+	const reportPath = measuresResources(context, options)
+		? resourceReportPath(context)
+		: undefined;
+	const run =
+		reportPath === undefined
+			? command
+			: { tool: "/usr/bin/time", args: timeArguments(reportPath, command) };
+	const stderr = options.verbose ? "" : ` 2> ${shellQuote(stderrPath)}`;
+	const cleanup = () => {
+		rmSync(directory, { recursive: true, force: true });
+		if (reportPath !== undefined) rmSync(reportPath, { force: true });
+	};
+	const child = spawn(
+		"/bin/sh",
+		[
+			"-c",
+			`${shellCommand(run)} < /dev/null > ${shellQuote(stdoutPath)}${stderr}
+echo "$?" > ${shellQuote(statusPath)}`,
+		],
+		{
+			cwd: options.cwd,
+			env: options.env ?? context.environment,
+			stdio: ["ignore", "ignore", "inherit"],
+		},
+	);
+	// A child that failed to start has no pid, which the check below reports;
+	// the error event that Node emits later would otherwise end the process.
+	child.on("error", () => {});
+	if (child.pid === undefined) {
+		cleanup();
+		throw new Error(`failed to start ${tool}`);
+	}
+	// The newline completes the status, so a partly written file reads as running.
+	const exitStatus = (): string | undefined => {
+		try {
+			const text = readFileSync(statusPath, "utf8");
+			return text.endsWith("\n") ? text.trim() : undefined;
+		} catch {
+			return undefined;
+		}
+	};
+	let waited = false;
+	return {
+		exited: () => waited || exitStatus() !== undefined,
+		wait: () => {
+			if (waited) throw new Error(`${tool} was already waited for`);
+			waited = true;
+			try {
+				let status = exitStatus();
+				while (status === undefined) {
+					Atomics.wait(waitBuffer, 0, 0, 20);
+					status = exitStatus();
+				}
+				const measurement =
+					reportPath === undefined ? undefined : readResourceReport(reportPath, tool);
+				if (measurement !== undefined)
+					reportMeasurement(context, command, options, measurement);
+				const stdout = readFileSync(stdoutPath);
+				if (status !== "0") {
+					const diagnostics = options.verbose ? "" : readFileSync(stderrPath, "utf8");
+					throw new Error(
+						`${tool} failed (${status}):\n${stdout.toString()}\n${diagnostics}`,
+					);
+				}
+				if (options.verbose && stdout.length > 0) process.stderr.write(stdout);
+				return measurement;
+			} finally {
+				cleanup();
+			}
+		},
+	};
+}
+
 /**
  * Takes up to `wanted` free slots of the build pool that the processes of one test run
  * share: `MAL_SHARED_BUILD_JOBS` slot files in the `MAL_SHARED_BUILD_SLOTS` directory.
@@ -379,7 +481,7 @@ export function runNativeCommands(
 ): Array<NativeCommandMeasurement | undefined> {
 	if (commands.length === 0) return [];
 	const environment = options.env ?? context.environment;
-	const ownJobs = Math.min(commands.length, nativeBuildJobs(environment));
+	const ownJobs = Math.min(commands.length, options.jobs ?? nativeBuildJobs(environment));
 	const sharedSlots = takeSharedBuildSlots(environment, commands.length - ownJobs);
 	try {
 		return runNativeCommandBatch(
