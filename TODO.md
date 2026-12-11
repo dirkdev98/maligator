@@ -1201,11 +1201,16 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       as properties, so patching `TextEncoder.prototype` or `TextDecoder.prototype`
       changes them.
 
-- [ ] Close the for-await gap over a ReadableStream with Node and Bun: 81 ns and 2,230
-      instructions per chunk against Node's 64 and 1,780 and Bun's 60 and 1,710. The
-      stream side is native; the rest is the per-chunk await and job dispatch, a
-      promise per next(), and the inherited `controller.enqueue` load on a host
-      object, which misses the ordinary inline-cache row.
+- [ ] Close the for-await gaps with Node and Bun. Per element over 1M elements,
+      compiled: a ReadableStream takes 72 ns and 1,990 instructions against Node's
+      66 and 1,720 and Bun's 64 and 1,760; an async generator 72 and 2,010 against
+      Node's 85 and 2,000 and Bun's 40 and 1,140. Node delivers a queued stream
+      chunk in one tick where WebIDL and Bun take two. What remains is a promise
+      per next(), which a fused for-await next and await could skip for intrinsic
+      iterators; the compiled coroutine resume prologue and snapshot clear, about a
+      third of self time; and an async generator's `yield v`, which resumes the
+      body after Await(v) only to suspend it again, where the await job could
+      perform the yield itself when nothing runs between them.
 
 - [ ] Complete BodyInit validation, arbitrary stream bodies, asynchronous consumption,
       BYOB, tee, and remaining Request and Response properties, and curate
@@ -1482,6 +1487,13 @@ The target is the complete ECMA-429 server surface except WebAssembly.
 
 - [ ] node:stream: give the pipeline iterator for non-iterable Readables Node's
       async-generator brand. `util.types.isGeneratorObject(source)` should return true.
+
+- [ ] node:stream: read Readable state by slot instead of by name. for await over
+      an objectMode Readable spent over half its time in `stream_state_field_named`
+      (with strcmp), `stream_i32_own`, `stream_set`, `stream_own` and
+      `stream_truthy_own` before 75c6dd5c7 cached field ids: 309 ns and 7,490
+      instructions per chunk against Node's 60 and 1,770. `Readable.from` takes 440
+      ns against Node's 250 and Bun's 123.
 
 - [ ] node:stream: match Node's Readable flow at the edges. A `push(Buffer.alloc(0))`
       stalls the next push, pausing inside `'data'` stops reading ahead to the
