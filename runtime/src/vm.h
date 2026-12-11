@@ -2312,6 +2312,8 @@ typedef struct MalVm {
 
     struct MalShape *node_path_parse_shape;
     struct MalShape *node_url_instance_shape;
+    /** fs.Stats' own number fields and hidden type tag, in definition order. */
+    struct MalShape *node_fs_stats_shape;
 
     /** StringDecoder `{ encoding, pending }` state and branded decoder layouts. */
     struct MalShape *node_string_decoder_state_shape;

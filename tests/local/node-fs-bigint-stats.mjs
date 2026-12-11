@@ -50,6 +50,10 @@ for (const [name, call] of [
 const numbers = statSync(fixture);
 results.push(["default", `${typeof numbers.mtimeMs} ${numbers.mtimeNs}`]);
 results.push([
+	"default keys",
+	`${Object.keys(numbers).join(",")} file=${numbers.isFile()}`,
+]);
+results.push([
 	"exact",
 	String(statSync(fixture, { bigint: true }).ino === BigInt(statSync(fixture).ino)),
 ]);

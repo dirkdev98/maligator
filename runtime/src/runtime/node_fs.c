@@ -416,45 +416,40 @@ static MalValue node_fs_make_bigint_stats(
 /* A Stats object over `proto` carrying Node's numeric metadata, or a BigIntStats one
  * when `bigint` is set. Date properties are lazily materialized by the prototype
  * accessors from their *Ms fields. */
+static const char *const NODE_FS_STATS_FIELDS[] = {
+    "dev", "mode", "nlink", "uid", "gid", "rdev", "blksize", "ino", "size", "blocks",
+    "atimeMs", "mtimeMs", "ctimeMs", "birthtimeMs", NODE_FS_TYPE_KEY,
+};
+
+static MalShape *node_fs_stats_shape(MalVm *vm) {
+    if (vm->node_fs_stats_shape == nullptr) {
+        MalShape *shape = mal_shape_root(&vm->heap);
+        for (usize i = 0; i < countof(NODE_FS_STATS_FIELDS); i++) {
+            shape = mal_shape_add_property(shape,
+                mal_intrinsic_string_key(vm, (const byte *) NODE_FS_STATS_FIELDS[i]),
+                i + 1 < countof(NODE_FS_STATS_FIELDS) ? NODE_FS_VISIBLE : MAL_PROPERTY_NONE);
+        }
+        vm->node_fs_stats_shape = shape;
+    }
+    return vm->node_fs_stats_shape;
+}
+
 static MalValue node_fs_make_stats(
     MalVm *vm, MalObject *proto, const MalPosixStat *st, bool bigint) {
     if (bigint) return node_fs_make_bigint_stats(vm, proto, st);
-    MalObject *stats = mal_object_new(&vm->heap, proto);
-    MalValue v = mal_value_from_object(stats);
-    MalRootSpan rs;
-    mal_gc_root(&rs, &v, 1);
-    mal_intrinsic_define_data(
-        vm, stats, (const byte *) "dev", mal_value_from_f64(st->dev), NODE_FS_VISIBLE);
-    mal_intrinsic_define_data(
-        vm, stats, (const byte *) "mode", mal_value_from_f64((f64) st->mode), NODE_FS_VISIBLE);
-    mal_intrinsic_define_data(
-        vm, stats, (const byte *) "nlink", mal_value_from_f64(st->nlink), NODE_FS_VISIBLE);
-    mal_intrinsic_define_data(
-        vm, stats, (const byte *) "uid", mal_value_from_f64(st->uid), NODE_FS_VISIBLE);
-    mal_intrinsic_define_data(
-        vm, stats, (const byte *) "gid", mal_value_from_f64(st->gid), NODE_FS_VISIBLE);
-    mal_intrinsic_define_data(
-        vm, stats, (const byte *) "rdev", mal_value_from_f64(st->rdev), NODE_FS_VISIBLE);
-    mal_intrinsic_define_data(
-        vm, stats, (const byte *) "blksize", mal_value_from_f64(st->blksize), NODE_FS_VISIBLE);
-    mal_intrinsic_define_data(
-        vm, stats, (const byte *) "ino", mal_value_from_f64(st->ino), NODE_FS_VISIBLE);
-    mal_intrinsic_define_data(
-        vm, stats, (const byte *) "size", mal_value_from_f64(st->size), NODE_FS_VISIBLE);
-    mal_intrinsic_define_data(
-        vm, stats, (const byte *) "blocks", mal_value_from_f64(st->blocks), NODE_FS_VISIBLE);
-    mal_intrinsic_define_data(
-        vm, stats, (const byte *) "atimeMs", mal_value_from_f64(st->atime_ms), NODE_FS_VISIBLE);
-    mal_intrinsic_define_data(
-        vm, stats, (const byte *) "mtimeMs", mal_value_from_f64(st->mtime_ms), NODE_FS_VISIBLE);
-    mal_intrinsic_define_data(
-        vm, stats, (const byte *) "ctimeMs", mal_value_from_f64(st->ctime_ms), NODE_FS_VISIBLE);
-    mal_intrinsic_define_data(vm, stats, (const byte *) "birthtimeMs",
-        mal_value_from_f64(st->birthtime_ms), NODE_FS_VISIBLE);
-    mal_intrinsic_define_data(vm, stats, (const byte *) NODE_FS_TYPE_KEY,
-        mal_value_from_i32((i32) st->type), MAL_PROPERTY_NONE);
-    mal_gc_unroot(&rs);
-    return v;
+    const MalValue fields[] = {
+        mal_value_from_f64(st->dev), mal_value_from_f64((f64) st->mode),
+        mal_value_from_f64(st->nlink), mal_value_from_f64(st->uid),
+        mal_value_from_f64(st->gid), mal_value_from_f64(st->rdev),
+        mal_value_from_f64(st->blksize), mal_value_from_f64(st->ino),
+        mal_value_from_f64(st->size), mal_value_from_f64(st->blocks),
+        mal_value_from_f64(st->atime_ms), mal_value_from_f64(st->mtime_ms),
+        mal_value_from_f64(st->ctime_ms), mal_value_from_f64(st->birthtime_ms),
+        mal_value_from_i32((i32) st->type),
+    };
+    static_assert(countof(fields) == countof(NODE_FS_STATS_FIELDS));
+    return mal_value_from_object(mal_object_new_shaped(
+        &vm->heap, proto, node_fs_stats_shape(vm), fields, countof(fields)));
 }
 
 /* ---------------------------------------------------------------------------
