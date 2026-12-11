@@ -5065,7 +5065,6 @@ static void rs_trace(MalHeapHeader *cell) {
             mal_gc_mark_value(object->as.transform_controller.flush_method);
             mal_gc_mark_value(object->as.transform_controller.cancel_method);
             mal_gc_mark_value(object->as.transform_controller.finish_promise);
-            mal_gc_mark_value(object->as.transform_controller.helper);
             mal_gc_mark_value(object->as.transform_controller.perform_rejected);
             mal_gc_mark_value(object->as.transform_controller.write_fulfilled);
             mal_gc_mark_value(object->as.transform_controller.write_rejected);
@@ -5075,7 +5074,6 @@ static void rs_trace(MalHeapHeader *cell) {
         case MAL_COMPRESSION_STREAM:
         case MAL_DECOMPRESSION_STREAM:
             mal_gc_mark_value(object->as.transform_wrapper.transform);
-            mal_gc_mark_value(object->as.transform_wrapper.helper);
             break;
     }
 }

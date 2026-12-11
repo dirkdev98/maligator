@@ -25,6 +25,8 @@
 #include "vm.h"
 #include "vm_ops.h"
 #include "web_readable_stream_object.h"
+#include "utf8.h"
+#include "web_globals.h"
 #include "web_surface.h"
 #include "mal_zlib.h"
 
@@ -81,13 +83,11 @@ static MalReadableStreamObject *ts_new_cell(MalVm *vm, MalReadableStreamKind kin
         object->as.transform_controller.flush_method = undefined;
         object->as.transform_controller.cancel_method = undefined;
         object->as.transform_controller.finish_promise = undefined;
-        object->as.transform_controller.helper = undefined;
         object->as.transform_controller.perform_rejected = undefined;
         object->as.transform_controller.write_fulfilled = undefined;
         object->as.transform_controller.write_rejected = undefined;
     } else {
         object->as.transform_wrapper.transform = undefined;
-        object->as.transform_wrapper.helper = undefined;
     }
     return object;
 }
@@ -164,20 +164,6 @@ static MalValue ts_slot(MalValue callee, i32 index) {
  */
 static MalValue ts_promise_resolve(MalVm *vm, MalValue value) {
     return ts_settled(vm, value, false);
-}
-
-/*
- * Calls a text stream's TextEncoder or TextDecoder method by name. Unlike the streams'
- * controllers, these helpers have no internal entry point, so a page that patches their
- * prototypes sees the call.
- */
-static MalValue ts_call_text_helper(MalVm *vm, MalValue helper, const char *name, const MalValue *args, i32 argc) {
-    MalValue method;
-    if (!mal_vm_get_property(vm, helper, ts_key(vm, name), &method) || ts_throwing(vm)) {
-        return mal_value_new_undefined();
-    }
-    MalCompletion result = mal_vm_call_value(vm, method, helper, args, argc);
-    return result.kind == MAL_COMPLETION_THROW ? mal_value_new_undefined() : result.value;
 }
 
 static MalReadableStreamObject *ts_stream_of(MalReadableStreamObject *controller) {
@@ -932,10 +918,10 @@ static MalReadableStreamObject *ts_wrapper_controller(MalReadableStreamObject *w
 }
 
 static MalValue ts_wrapper_new(MalVm *vm, MalReadableStreamKind kind, MalValue new_target, MalValue callee,
-    u8 algorithm, MalValue helper, TsCodec *codec, void (*codec_free)(void *)) {
-    MalValue roots[3] = {helper, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    u8 algorithm, MalTextDecoderState decoder_state, TsCodec *codec, void (*codec_free)(void *)) {
+    MalValue roots[2] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
     MalRootSpan root;
-    mal_gc_root(&root, roots, 3);
+    mal_gc_root(&root, roots, 2);
     MalValue result = mal_value_new_undefined();
     MalObject *prototype = ts_prototype_of(vm, new_target, callee);
     if (prototype == nullptr) {
@@ -944,88 +930,90 @@ static MalValue ts_wrapper_new(MalVm *vm, MalReadableStreamKind kind, MalValue n
         return result;
     }
     MalReadableStreamObject *wrapper = ts_new_cell(vm, kind, prototype);
-    roots[1] = mal_value_from_readable_stream_object(wrapper);
-    ts_store(wrapper, &wrapper->as.transform_wrapper.helper, roots[0]);
+    roots[0] = mal_value_from_readable_stream_object(wrapper);
     MalValue undefined = mal_value_new_undefined();
     TsStrategy writable_strategy = {.high_water_mark = 1, .has_high_water_mark = true};
     TsStrategy readable_strategy = {.high_water_mark = 0, .has_high_water_mark = true};
-    roots[2] = ts_create(vm, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]),
+    roots[1] = ts_create(vm, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]),
         ts_slot(callee, 0), undefined, &writable_strategy, undefined, &readable_strategy, undefined,
         algorithm, undefined, undefined, undefined, undefined);
-    if (!ts_throwing(vm) && mal_value_is_readable_stream_object(roots[2])) {
-        ts_store(wrapper, &wrapper->as.transform_wrapper.transform, roots[2]);
+    if (!ts_throwing(vm) && mal_value_is_readable_stream_object(roots[1])) {
+        ts_store(wrapper, &wrapper->as.transform_wrapper.transform, roots[1]);
         MalReadableStreamObject *controller = ts_wrapper_controller(wrapper);
-        ts_store(controller, &controller->as.transform_controller.helper, roots[0]);
+        controller->as.transform_controller.decoder_state = decoder_state;
         controller->as.transform_controller.codec = codec;
         controller->as.transform_controller.codec_free = codec_free;
         codec = nullptr;
-        result = roots[1];
+        result = roots[0];
     }
     if (codec != nullptr) codec_free(codec);
     mal_gc_unroot(&root);
     return result;
 }
 
-// Encode one chunk, carrying a trailing high surrogate into the next chunk; undefined flushes.
+static bool ts_enqueue_bytes(MalVm *vm, MalReadableStreamObject *stream, const byte *data, usize length);
+
+/*
+ * Encodes one chunk, carrying a trailing high surrogate into the next chunk; undefined
+ * flushes. The stream's encoder is its own, so it never consults TextEncoder.prototype.
+ */
 static bool ts_encode_chunk(MalVm *vm, MalReadableStreamObject *controller, MalValue chunk) {
     MalReadableStreamObject *stream = ts_stream_of(controller);
-    MalTextBuffer text = {0};
     u32 pending = controller->as.transform_controller.pending_surrogate;
     controller->as.transform_controller.pending_surrogate = 0;
-    if (pending != 0) mal_text_buffer_push(&text, (c16) pending);
-    if (!mal_value_is_undefined(chunk) || pending == 0) {
-        if (!mal_value_is_undefined(chunk)) {
-            MalString *string;
-            if (!mal_vm_to_string(vm, chunk, &string)) {
-                mal_text_buffer_dispose(&text);
-                return false;
-            }
-            mal_text_buffer_append_string(&text, string);
-            if (text.length > 0) {
-                c16 last = mal_text_buffer_code_unit_at(&text, text.length - 1);
-                if (last >= 0xd800 && last <= 0xdbff) {
-                    controller->as.transform_controller.pending_surrogate = last;
-                    mal_text_buffer_truncate(&text, text.length - 1);
-                }
-            }
+    MalString *string = nullptr;
+    if (!mal_value_is_undefined(chunk) && !mal_vm_to_string(vm, chunk, &string)) return false;
+    usize length = string == nullptr ? 0 : mal_string_length(string);
+    bool carry = false;
+    if (length > 0) {
+        c16 last = mal_string_code_unit_at(string, length - 1);
+        carry = last >= 0xd800 && last <= 0xdbff;
+    }
+    if (pending == 0 && !carry) {
+        if (length == 0) return true;
+        usize byte_length;
+        byte *bytes = mal_string_to_utf8(string, &byte_length);
+        if (bytes == nullptr) {
+            mal_vm_throw_allocation_error(vm);
+            return false;
         }
+        bool ok = ts_enqueue_bytes(vm, stream, bytes, byte_length);
+        free(bytes);
+        return ok;
+    }
+    MalTextBuffer text = {0};
+    if (pending != 0) mal_text_buffer_push(&text, (c16) pending);
+    if (string != nullptr) mal_text_buffer_append_string(&text, string);
+    if (carry) {
+        controller->as.transform_controller.pending_surrogate =
+            mal_text_buffer_code_unit_at(&text, text.length - 1);
+        mal_text_buffer_truncate(&text, text.length - 1);
     }
     if (text.length == 0) {
         mal_text_buffer_dispose(&text);
         return true;
     }
-    MalValue roots[2] = {mal_value_from_string(mal_text_buffer_finish(&vm->heap, &text)), MAL_VALUE_UNDEFINED};
-    MalRootSpan root;
-    mal_gc_root(&root, roots, 2);
-    MalValue encoder = controller->as.transform_controller.helper;
-    roots[1] = ts_call_text_helper(vm, encoder, "encode", &roots[0], 1);
-    bool ok = !ts_throwing(vm) && ts_enqueue(vm, stream, roots[1]);
-    mal_gc_unroot(&root);
+    MalString *joined = mal_text_buffer_finish(&vm->heap, &text);
+    usize byte_length;
+    byte *bytes = mal_string_to_utf8(joined, &byte_length);
+    if (bytes == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        return false;
+    }
+    bool ok = ts_enqueue_bytes(vm, stream, bytes, byte_length);
+    free(bytes);
     return ok;
 }
 
 static bool ts_decode_chunk(MalVm *vm, MalReadableStreamObject *controller, MalValue chunk, bool flush) {
     MalReadableStreamObject *stream = ts_stream_of(controller);
-    MalValue roots[3] = {chunk, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
-    MalRootSpan root;
-    mal_gc_root(&root, roots, 3);
-    bool ok = true;
-    MalValue decoder = controller->as.transform_controller.helper;
-    if (flush) {
-        roots[1] = ts_call_text_helper(vm, decoder, "decode", nullptr, 0);
-    } else {
-        MalObject *options = mal_intrinsic_new_object(vm);
-        roots[2] = mal_value_from_object(options);
-        mal_intrinsic_define_data(vm, options, (const byte *) "stream", mal_value_new_boolean(true), TS_VISIBLE);
-        MalValue call_args[2] = {roots[0], roots[2]};
-        roots[1] = ts_call_text_helper(vm, decoder, "decode", call_args, 2);
+    MalValue decoded = mal_text_decoder_state_decode(
+        vm, &controller->as.transform_controller.decoder_state, chunk, !flush);
+    if (ts_throwing(vm)) return false;
+    if (mal_value_is_string(decoded) && mal_string_length(mal_value_to_string(decoded)) > 0) {
+        return ts_enqueue(vm, stream, decoded);
     }
-    if (ts_throwing(vm)) ok = false;
-    else if (mal_value_is_string(roots[1]) && mal_string_length(mal_value_to_string(roots[1])) > 0) {
-        ok = ts_enqueue(vm, stream, roots[1]);
-    }
-    mal_gc_unroot(&root);
-    return ok;
+    return true;
 }
 
 typedef struct TsZlibCodec {
@@ -1291,7 +1279,7 @@ static MalValue ts_zlib_constructor(MalVm *vm, const MalValue *args, i32 argc, M
         return mal_value_new_undefined();
     }
     return ts_wrapper_new(vm, encode ? MAL_COMPRESSION_STREAM : MAL_DECOMPRESSION_STREAM, new_target,
-        callee, TS_ALGORITHM_CODEC, mal_value_new_undefined(), &codec->base, ts_zlib_free);
+        callee, TS_ALGORITHM_CODEC, 0, &codec->base, ts_zlib_free);
 }
 
 static MalValue ts_compression_constructor(MalVm *vm, MalValue self, const MalValue *args, i32 argc,
@@ -1314,13 +1302,7 @@ static MalValue ts_text_encoder_stream_constructor(MalVm *vm, MalValue self, con
             (const byte *) "Class constructor TextEncoderStream cannot be invoked without 'new'");
         return mal_value_new_undefined();
     }
-    // The program's own TextEncoder global, possibly replaced or never named, is not the codec.
-    MalObject *encoding = mal_web_encoding_ensure(vm);
-    if (encoding == nullptr) return mal_value_new_undefined();
-    MalValue constructor = mal_web_group_export(vm, encoding, "TextEncoder");
-    MalCompletion encoder = mal_vm_construct_value(vm, constructor, nullptr, 0);
-    if (encoder.kind == MAL_COMPLETION_THROW) return mal_value_new_undefined();
-    return ts_wrapper_new(vm, MAL_TEXT_ENCODER_STREAM, new_target, callee, TS_ALGORITHM_ENCODE, encoder.value, nullptr, nullptr);
+    return ts_wrapper_new(vm, MAL_TEXT_ENCODER_STREAM, new_target, callee, TS_ALGORITHM_ENCODE, 0, nullptr, nullptr);
 }
 
 static MalValue ts_text_decoder_stream_constructor(MalVm *vm, MalValue self, const MalValue *args, i32 argc,
@@ -1331,38 +1313,53 @@ static MalValue ts_text_decoder_stream_constructor(MalVm *vm, MalValue self, con
             (const byte *) "Class constructor TextDecoderStream cannot be invoked without 'new'");
         return mal_value_new_undefined();
     }
-    // The program's own TextDecoder global, possibly replaced or never named, is not the codec.
-    MalObject *encoding = mal_web_encoding_ensure(vm);
-    if (encoding == nullptr) return mal_value_new_undefined();
-    MalValue constructor = mal_web_group_export(vm, encoding, "TextDecoder");
-    MalCompletion decoder = mal_vm_construct_value(vm, constructor, args, argc > 2 ? 2 : argc);
-    if (decoder.kind == MAL_COMPLETION_THROW) return mal_value_new_undefined();
-    return ts_wrapper_new(vm, MAL_TEXT_DECODER_STREAM, new_target, callee, TS_ALGORITHM_DECODE, decoder.value, nullptr, nullptr);
+    MalTextDecoderState decoder;
+    if (!mal_text_decoder_state_init(vm, argc >= 1 ? args[0] : mal_value_new_undefined(),
+            argc >= 2 ? args[1] : mal_value_new_undefined(), &decoder)) {
+        return mal_value_new_undefined();
+    }
+    return ts_wrapper_new(vm, MAL_TEXT_DECODER_STREAM, new_target, callee, TS_ALGORITHM_DECODE, decoder, nullptr, nullptr);
 }
 
-static MalValue ts_text_property(MalVm *vm, MalValue self, MalReadableStreamKind kind, const char *name) {
+static MalReadableStreamObject *ts_text_stream_controller(MalVm *vm, MalValue self, MalReadableStreamKind kind) {
     MalReadableStreamObject *wrapper = ts_cell(self, kind);
     if (wrapper == nullptr) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, (const byte *) "Illegal invocation");
-        return mal_value_new_undefined();
+        return nullptr;
     }
-    MalValue value;
-    if (!mal_vm_get_property(vm, wrapper->as.transform_wrapper.helper, ts_key(vm, name), &value)) {
-        return mal_value_new_undefined();
-    }
-    return value;
+    return ts_wrapper_controller(wrapper);
 }
 
-#define TS_TEXT_GETTER(fn, kind, name) \
-    static MalValue fn(MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) { \
-        (void) args; (void) argc; (void) nt; (void) callee; \
-        return ts_text_property(vm, self, kind, name); \
-    }
+static MalValue ts_encoder_stream_encoding(MalVm *vm, MalValue self, const MalValue *args, i32 argc,
+    MalValue nt, MalValue callee) {
+    (void) args; (void) argc; (void) nt; (void) callee;
+    if (ts_text_stream_controller(vm, self, MAL_TEXT_ENCODER_STREAM) == nullptr) return mal_value_new_undefined();
+    return mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) "utf-8"));
+}
 
-TS_TEXT_GETTER(ts_encoder_stream_encoding, MAL_TEXT_ENCODER_STREAM, "encoding")
-TS_TEXT_GETTER(ts_decoder_stream_encoding, MAL_TEXT_DECODER_STREAM, "encoding")
-TS_TEXT_GETTER(ts_decoder_stream_fatal, MAL_TEXT_DECODER_STREAM, "fatal")
-TS_TEXT_GETTER(ts_decoder_stream_ignore_bom, MAL_TEXT_DECODER_STREAM, "ignoreBOM")
+static MalValue ts_decoder_stream_encoding(MalVm *vm, MalValue self, const MalValue *args, i32 argc,
+    MalValue nt, MalValue callee) {
+    (void) args; (void) argc; (void) nt; (void) callee;
+    MalReadableStreamObject *controller = ts_text_stream_controller(vm, self, MAL_TEXT_DECODER_STREAM);
+    if (controller == nullptr) return mal_value_new_undefined();
+    return mal_text_decoder_state_encoding(vm, controller->as.transform_controller.decoder_state);
+}
+
+static MalValue ts_decoder_stream_fatal(MalVm *vm, MalValue self, const MalValue *args, i32 argc,
+    MalValue nt, MalValue callee) {
+    (void) args; (void) argc; (void) nt; (void) callee;
+    MalReadableStreamObject *controller = ts_text_stream_controller(vm, self, MAL_TEXT_DECODER_STREAM);
+    if (controller == nullptr) return mal_value_new_undefined();
+    return mal_value_new_boolean(mal_text_decoder_state_fatal(controller->as.transform_controller.decoder_state));
+}
+
+static MalValue ts_decoder_stream_ignore_bom(MalVm *vm, MalValue self, const MalValue *args, i32 argc,
+    MalValue nt, MalValue callee) {
+    (void) args; (void) argc; (void) nt; (void) callee;
+    MalReadableStreamObject *controller = ts_text_stream_controller(vm, self, MAL_TEXT_DECODER_STREAM);
+    if (controller == nullptr) return mal_value_new_undefined();
+    return mal_value_new_boolean(mal_text_decoder_state_ignore_bom(controller->as.transform_controller.decoder_state));
+}
 
 static void ts_define_getter(MalVm *vm, MalObject *prototype, const char *name, MalNativeFunctionCallback callback) {
     char display[64];

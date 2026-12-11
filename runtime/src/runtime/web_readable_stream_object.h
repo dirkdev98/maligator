@@ -236,8 +236,6 @@ typedef struct MalReadableStreamObject {
             MalValue flush_method;
             MalValue cancel_method;
             MalValue finish_promise;
-            /** TextEncoder or TextDecoder backing a text stream's transform. */
-            MalValue helper;
             /** Rejection reaction of a transform that waited for backpressure, created on the first one. */
             MalValue perform_rejected;
             /**
@@ -249,13 +247,15 @@ typedef struct MalReadableStreamObject {
             /** Native codec state (a MalZlibStream) released by codec_free when finalized. */
             void *codec;
             void (*codec_free)(void *codec);
+            /** TextEncoderStream's high surrogate that ended the last chunk. */
             u32 pending_surrogate;
+            /** TextDecoderStream's own decoder, which also answers its option getters. */
+            u32 decoder_state;
             u8 algorithm;
             bool cleared;
         } transform_controller;
         struct {
             MalValue transform;
-            MalValue helper;
         } transform_wrapper;
     } as;
 } MalReadableStreamObject;
