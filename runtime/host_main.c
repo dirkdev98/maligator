@@ -16,6 +16,7 @@
 #include <string.h>
 
 #include "atomics_async.h"
+#include "builtin_atomics.h"
 #include "web_events_object.h"
 #include "web_fetch.h"
 #include "host.h"
@@ -106,6 +107,7 @@ int main(int argc, char **argv) {
     }
 #endif
     mal_atomics_async_install(&vm, false);
+    mal_atomics_set_agent(true, nullptr);
 
     // Apply the image's host personality, then fill the reached host built-in /
     // `process` global slots before execution. After host attach so an installer

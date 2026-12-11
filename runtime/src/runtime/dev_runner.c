@@ -1,6 +1,7 @@
 #include "dev_runner.h"
 
 #include "atomics_async.h"
+#include "builtin_atomics.h"
 #include "builtin_error.h"
 #include "compiler_native.h"
 #include "vm.h"
@@ -145,6 +146,7 @@ static int run_images(
         goto free_images;
     }
     mal_atomics_async_install(&vm, false);
+    mal_atomics_set_agent(true, nullptr);
 
     MalHostLaunchContext launch = {
         .argc = argc,
