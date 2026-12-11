@@ -1345,11 +1345,14 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       functions report (`privateKey.key`, `KeyObject, CryptoKey, or URL`), and
       Node's code for certificate DER given as a public key.
 
-- [ ] crypto: P-256 ECDH runs 5.7k/s sequential and 22k/s concurrent against Node's
-      22.9k and 101k (Bun 23k and 216k). Keys no longer decode per call; what remains
-      is RustCrypto's `primeorder` variable-base scalar multiplication, about 170 us,
-      and ring exposes no static-key agreement. It needs a faster P-256
-      multiplication. P-384 trails less: 2.0k and 7.6k against 2.4k and 8.8k.
+- [ ] crypto: P-256 ECDH runs 5.7k/s sequential and 23k/s with 64 in flight against
+      Node's 22.9k and 101k (Bun 23k and 216k); `createECDH().computeSecret` runs 6.1k
+      against Node's 19.0k and Bun's 29.1k. What remains is RustCrypto's `primeorder`
+      variable-base scalar multiplication, about 130 us, and ring exposes no
+      static-key agreement. A fiat-crypto ladder with a signed 5-bit window measured
+      65 us in a scratch crate, half of Node; aws-lc-rs's static
+      `agreement::PrivateKey` with its assembly should reach Node at the cost of a C
+      build. P-384 trails less: 2.06k and 8.0k against 2.4k and 8.8k.
 
 - [ ] blocking pool: four threads bound concurrent work that keeps them busy. With 64
       in flight, P-256 sign runs 245k/s against Node's 153k and Bun's 324k at fewer
@@ -1357,16 +1360,16 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       455k and Bun's 778k while the workers sit in `stat` and the main thread waits.
       Bun finishes both faster on more CPU time. Measure a pool sized to the CPU count.
 
-- [ ] crypto: getentropy calls take 9% of P-256 sign time in the Rust signer. A
-      per-thread generator seeded once would remove the system call per signature.
+- [ ] crypto: ring's P-256 signer draws its nonce through getentropy, about 9% of sign
+      time. ring seals `SecureRandom` and getrandom 0.2 honours a custom backend only
+      on targets without an OS source, so the per-thread CTR_DRBG can't reach it
+      without patching ring. It needs a ring release with a pluggable generator or
+      another signer (see the P-256 ECDH item).
 
-- [ ] crypto: large random draws run at about 4 GiB/s, the arc4random_buf ceiling on
-      macOS: randomFillSync over 64 MiB 4.3 against Node's 11.0 GiB/s, getRandomValues
-      over 64 KiB 4.2 against 9.7. A per-isolate AES-CTR generator keyed from
-      arc4random_buf would lift it; keep the batch's fork refill rule.
-
-- [ ] crypto: `createECDH().computeSecret` decodes its raw private key on every call.
-      Keep a decoded handle with the ECDH object, as KeyObject and CryptoKey do.
+- [ ] crypto: P-256 key generation runs 4.6k to 5.9k/s against Node's 55k and Bun's
+      127k. `primeorder` multiplies the base point without p256's `precomputed-tables`,
+      which need primeorder's `std` or `critical-section` feature, absent from the
+      no_std archive.
 
 - [ ] crypto: keep the extra digests out of programs that hash with SHA-2 only.
       `createHash` takes the algorithm at run time, so SM3, BLAKE2, RIPEMD-160, SHA-3
