@@ -1194,9 +1194,6 @@ completions.
 - [ ] node:http: emit the socket facade's 'end' when the peer ends inside a request
       body that waits for read credit, as Node's parser error at EOF does.
 
-- [ ] node:http: send the `auth` option as a Basic Authorization header, as Node's
-      ClientRequest does, and set `req._header` once a normal `end()` renders the head.
-
 - [ ] node:http: header validation errors omit Node's `["name"]` suffix, as in
       `Header name must be a valid HTTP token ["bad name"]` and
       `Invalid character in header content ["x-bad"]`.

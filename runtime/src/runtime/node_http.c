@@ -9,7 +9,9 @@
 #include <string.h>
 
 #include "ascii.h"
+#include "base64.h"
 #include "builtin_json.h"
+#include "builtin_uri.h"
 #include "ecma_whitespace.h"
 #include "checked_size.h"
 #include "mal_url.h"
@@ -3897,14 +3899,17 @@ static char *http_url_component(
     return copy;
 }
 
+/* `auth_out` receives Node's urlToHttpOptions `auth`, the URL's decoded
+ * "username:password", when either part is present. */
 static bool http_client_parse_url(
     MalVm *vm, MalValue value, char **protocol_out, char **host_out,
-    u16 *port_out, char **path_out, usize *path_len_out) {
+    u16 *port_out, char **path_out, usize *path_len_out, MalValue *auth_out) {
     MalRootSpan root;
     mal_gc_root(&root, &value, 1);
     MalString *source;
     void *url = nullptr;
     char *protocol = nullptr, *host = nullptr, *pathname = nullptr, *search = nullptr, *path = nullptr;
+    char *credentials = nullptr;
     bool success = false;
     if (!mal_vm_to_string(vm, value, &source)) goto done;
     value = mal_value_from_string(source);
@@ -3913,10 +3918,24 @@ static bool http_client_parse_url(
         mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid URL", "ERR_INVALID_URL");
         goto done;
     }
-    if (mal_url_username(url, nullptr, 0) != 0 || mal_url_password(url, nullptr, 0) != 0) {
-        mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-            "HTTP URL credentials are not supported", "ERR_NOT_SUPPORTED");
+    i32 username_length = mal_url_username(url, nullptr, 0);
+    i32 password_length = mal_url_password(url, nullptr, 0);
+    if (username_length < 0 || password_length < 0) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "HTTP URL component is too large");
         goto done;
+    }
+    if (username_length != 0 || password_length != 0) {
+        // Both parts are percent-encoded ASCII, so decoding them joined by the literal
+        // ':' yields Node's `${decodeURIComponent(username)}:${decodeURIComponent(password)}`.
+        usize length = (usize) username_length + 1 + (usize) password_length;
+        credentials = malloc(length);
+        if (credentials == nullptr) { mal_vm_throw_allocation_error(vm); goto done; }
+        (void) mal_url_username(url, (uint8_t *) credentials, username_length);
+        credentials[username_length] = ':';
+        (void) mal_url_password(url, (uint8_t *) credentials + username_length + 1, password_length);
+        MalString *encoded = mal_string_new_ascii(&vm->heap, (const byte *) credentials, length);
+        *auth_out = mal_builtin_uri_decode_known(vm, encoded, false);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
     }
     usize host_length, pathname_length, search_length;
     protocol = http_url_component(vm, url, mal_url_protocol, nullptr);
@@ -3966,6 +3985,7 @@ done:
     free(pathname);
     free(search);
     free(path);
+    free(credentials);
     mal_url_free(url);
     mal_gc_unroot(&root);
     return success;
@@ -4218,6 +4238,10 @@ static bool http_client_start_request(
     request = nullptr;
     state->headers_committed = true;
     http_outgoing_flag(vm, owner, HTTP_OUTGOING_COMMITTED, true);
+    // Node's `_header`: the head as it goes on the wire. Validated header values hold
+    // no unit above 0xff, so the latin1 bytes give back the application's strings.
+    http_define(vm, owner, "_header", mal_value_from_string(
+        mal_string_new_latin1_copy(&vm->heap, (const u8 *) state->pending_head, state->pending_head_length)));
     ok = true;
  done:
     free(request);
@@ -4236,8 +4260,9 @@ static MalValue http_client_implicit_header(MalVm *vm, MalValue receiver, const 
         mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Cannot render headers after they are sent", "ERR_HTTP_HEADERS_SENT");
         return mal_value_new_undefined();
     }
-    http_define(vm, receiver, "_header",
-        http_ascii_value(vm, (const char *) state->pending_head, state->pending_head_length));
+    // An agent may clear `_header` and render again before the head goes out.
+    http_define(vm, receiver, "_header", mal_value_from_string(
+        mal_string_new_latin1_copy(&vm->heap, (const u8 *) state->pending_head, state->pending_head_length)));
     return mal_value_new_undefined();
 }
 
@@ -9535,6 +9560,7 @@ static MalValue http_client_request_constructor(
                                      MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR);
     if (mal_value_is_object(result)) {
         http_define_own(vm, result, "finished", mal_value_new_boolean(false));
+        http_define_own(vm, result, "_header", mal_value_new_null());
         http_outgoing_initialize(vm, result);
         http_define_own(vm, result, "writableEnded", mal_value_new_boolean(false));
         http_define_own(vm, result, "writableFinished", mal_value_new_boolean(false));
@@ -9807,6 +9833,39 @@ static bool http_client_tls_options(MalVm *vm, MalValue *roots, MalNodeHttpClien
     return ok;
 }
 
+/* Node's ClientRequest constructor: unless the application set a truthy Authorization,
+ * `auth` goes out as Basic credentials over `Buffer.from(auth)`'s bytes. */
+static bool http_client_basic_authorization(MalVm *vm, MalValue request, MalValue auth) {
+    MalArrayObject *record = http_outgoing_headers(vm, request);
+    i64 index = http_outgoing_header_byte_index(record, "authorization", 13, HTTP_OUTGOING_ENTRIES);
+    if (index >= 0 && mal_value_is_truthy(http_outgoing_slot(record, (u32) index + 1))) return true;
+    MalValue roots[] = {request, mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    bool ok = false;
+    char *text = nullptr;
+    roots[1] = mal_node_buffer_from_value(vm, auth, mal_value_new_undefined());
+    if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
+    MalTypedArraySpan bytes;
+    if (!mal_typed_array_object_span(mal_value_to_typed_array_object(roots[1]), &bytes)) bytes.length = 0;
+    static const char prefix[] = "Basic ";
+    usize encoded_length;
+    if (!mal_base64_encoded_length(bytes.length, true, SIZE_MAX - sizeof(prefix), &encoded_length)
+        || (text = malloc(sizeof(prefix) - 1 + encoded_length)) == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        goto done;
+    }
+    memcpy(text, prefix, sizeof(prefix) - 1);
+    mal_base64_encode(bytes.data, bytes.length, MAL_BASE64_ALPHABET_STANDARD, true, (byte *) text + sizeof(prefix) - 1);
+    roots[1] = http_ascii_value(vm, text, sizeof(prefix) - 1 + encoded_length);
+    MalValue name = mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) "Authorization"));
+    ok = http_outgoing_store_header(vm, roots[0], name, roots[1], false);
+done:
+    free(text);
+    mal_gc_unroot(&root);
+    return ok;
+}
+
 static const MalNodeHttpTlsRequest http_tls_request = {
     .validate = mal_node_https_validate_options,
     .configure = http_client_tls_options,
@@ -9843,7 +9902,7 @@ static MalValue http_request_common(
         mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined(),
         mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined(),
         mal_value_new_undefined(),
-        mal_value_new_undefined(), mal_value_new_undefined(),
+        mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined(),
     };
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
@@ -9889,7 +9948,7 @@ static MalValue http_request_common(
         }
     } else if (!http_client_parse_url(
                    vm, args[0], &protocol, &state->host, &state->port,
-                   &state->path, &state->path_len)) {
+                   &state->path, &state->path_len, &roots[17])) {
         goto fail_endpoint;
     } else {
         protocol_len = strlen(protocol);
@@ -10147,6 +10206,11 @@ static MalValue http_request_common(
         MalValue name = mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) "Host"));
         if (!http_outgoing_store_header(vm, roots[4], name, roots[6], false)) goto fail_state;
     }
+    // An `auth` option overrides the URL's credentials, as Node's merged options do.
+    if (!http_client_option(vm, roots[0], "auth", &roots[6])) goto fail_state;
+    if (!mal_value_is_undefined(roots[6])) roots[17] = roots[6];
+    if (raw_fields == nullptr && mal_value_is_truthy(roots[17])
+        && !http_client_basic_authorization(vm, roots[4], roots[17])) goto fail_state;
 
     if (secure && !direct_factory && !overridden) {
         if (!http_factory_servername(state)) goto fail_state;
@@ -10202,8 +10266,6 @@ static MalValue http_request_common(
     if (raw_fields != nullptr
         || (expect_index >= 0 && mal_value_is_truthy(http_outgoing_slot(final_headers, (u32) expect_index + 1)))) {
         if (!http_client_start_request(vm, state, raw_fields, -1, true)) goto fail_state;
-        http_define(vm, roots[4], "_header",
-            http_ascii_value(vm, (const char *) state->pending_head, state->pending_head_length));
     }
     state->next = http_clients;
     http_clients = state;

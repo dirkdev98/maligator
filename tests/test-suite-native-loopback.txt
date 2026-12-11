@@ -19,6 +19,7 @@ tests/native/node-fetch-upload.test.ts
 tests/native/node-http-1-0-response.test.ts
 tests/native/node-http-agent.test.ts
 tests/native/node-http-bodyless-length.test.ts
+tests/native/node-http-client-auth.test.ts
 tests/native/node-http-client-cancellation.test.ts
 tests/native/node-http-client-error.test.ts
 tests/native/node-http-client-error-socket.test.ts
