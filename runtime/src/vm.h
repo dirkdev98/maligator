@@ -2094,6 +2094,8 @@ typedef struct {
 typedef struct MalJobQueue {
     struct MalJob *head;
     struct MalJob *tail;
+    /** The last job the latest collection's root scan reached, until it leaves the queue. */
+    struct MalJob *rooted;
 } MalJobQueue;
 
 typedef struct MalVm {

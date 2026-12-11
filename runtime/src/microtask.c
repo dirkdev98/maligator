@@ -746,6 +746,7 @@ static void mal_vm_drain_queue(MalVm *vm, MalJobQueue *queue) {
         if (queue->head == nullptr) {
             queue->tail = nullptr;
         }
+        if (queue->rooted == job) queue->rooted = nullptr;
 
         // Keep the dequeued job's MalValues reachable: the handler can trigger a
         // collection, and its capabilities are settled afterwards.
@@ -825,6 +826,7 @@ static __attribute__((noinline)) void mal_vm_drain_next_ticks(MalVm *vm) {
     while (queue->head != nullptr && !mal_gc_terminating()) {
         MalJob *job = queue->head;
         queue->head = job->next;
+        if (queue->rooted == job) queue->rooted = nullptr;
         bool tick = job->as.host.tick_id != 0;
         if (tick) {
             roots[1] = job->as.host.argument;

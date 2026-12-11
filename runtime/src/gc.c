@@ -2605,6 +2605,27 @@ static void mal_gc_mark_job(MalJob *job) {
 }
 
 /*
+ * A queued job's values are fixed when it is queued, and every collection promotes the
+ * cells it marks, so the jobs an earlier collection's root scan reached hold only old
+ * cells, which a minor has nothing to do for. Skipping them keeps minors flat while
+ * jobs pile up, as a tick per chunk does while for await drains a synchronous stream.
+ */
+static void mal_gc_mark_queue(const MalJobQueue *queue) {
+    MalJob *job = queue->head;
+    if (!g_gc->major_collection && !g_gc_verifying && queue->rooted != nullptr) {
+        job = queue->rooted->next;
+    }
+    for (; job != nullptr; job = job->next) {
+        mal_gc_mark_job(job);
+    }
+}
+
+/* Called once a collection's root scan reached every queued job. */
+static void mal_gc_note_rooted_jobs(MalJobQueue *queue) {
+    queue->rooted = queue->head == nullptr ? nullptr : queue->tail;
+}
+
+/*
  * Scan one fiber's execution slice: its value stack, interpreter frames, current
  * completion, and its GC root chains (compiled-frame shadow stack + transient
  * root spans). For the *running* fiber these come from the live MalVm fields + the
@@ -2956,12 +2977,8 @@ static void mal_gc_scan_roots(MalVm *vm) {
     MAL_PERF_ADD(intern_stores[MAL_PERF_INTERN_NATIVE_SOURCE_CACHE].root_scan_slots, vm->native_source_cache.capacity);
     MAL_PERF_ADD(intern_stores[MAL_PERF_INTERN_NATIVE_SOURCE_CACHE].root_values, (u64) vm->native_source_cache.size * 2);
 
-    for (MalJob *job = vm->next_ticks.head; job != nullptr; job = job->next) {
-        mal_gc_mark_job(job);
-    }
-    for (MalJob *job = vm->microtasks.head; job != nullptr; job = job->next) {
-        mal_gc_mark_job(job);
-    }
+    mal_gc_mark_queue(&vm->next_ticks);
+    mal_gc_mark_queue(&vm->microtasks);
     if (vm->active_job != nullptr) {
         mal_gc_mark_job(vm->active_job);
     }
@@ -4500,6 +4517,8 @@ static void mal_gc_collect_sync(MalVm *vm, bool major) {
     u64 phase_ns = minor_mark_start;
     u64 census_ns = g_gc->minor_census_ns;
     mal_gc_scan_roots(vm);
+    mal_gc_note_rooted_jobs(&vm->next_ticks);
+    mal_gc_note_rooted_jobs(&vm->microtasks);
     if (minor_mark_start != 0) {
         phase_ns = mal_gc_minor_lap(&g_gc->minor_root_ns, phase_ns, &census_ns);
     }
