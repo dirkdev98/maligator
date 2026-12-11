@@ -343,10 +343,11 @@ await asyncPromiseEnd;
 
 // A flowing byte source whose _read pushes one chunk per call: each read runs before
 // the previous chunk is delivered, and every way out of that loop keeps Node's order.
-async function flowScenario(name, { onData, onRead, pipe } = {}) {
+async function flowScenario(name, { onData, onRead, pipe, highWaterMark } = {}) {
 	const log = [];
 	let reads = 0;
 	const source = new Readable({
+		highWaterMark,
 		read() {
 			reads += 1;
 			log.push(`read${reads}:${this.readableLength}`);
@@ -364,6 +365,7 @@ async function flowScenario(name, { onData, onRead, pipe } = {}) {
 		});
 	}
 	source.on("end", () => log.push("end"));
+	source.on("error", (error) => log.push(`error:${error.message}`));
 	await done;
 	console.log("flow", name, log.join(" "));
 }
@@ -408,3 +410,103 @@ await flowScenario("pipe through", {
 			}),
 		),
 });
+await flowScenario("empty push", {
+	onRead: (source, n) => n === 2 && (source.push(Buffer.alloc(0)), true),
+});
+await flowScenario("pause in data", {
+	highWaterMark: 12,
+	onData: (source, chunk, log) =>
+		chunk === "bbbb" &&
+		(source.pause(),
+		setTimeout(() => {
+			log.push(`resume:${source.readableLength}`);
+			source.resume();
+		}, 10)),
+});
+await flowScenario("destroy in data", {
+	onRead: (source, n) =>
+		n === 1 &&
+		(source.push(Buffer.from("aaaa")),
+		source.push(Buffer.from("bbbb")),
+		source.push(Buffer.from("cccc")),
+		true),
+	onData: (source, chunk) => chunk === "aaaa" && source.destroy(),
+});
+await flowScenario("read throws", {
+	onRead: (source, n) => {
+		if (n !== 2) return false;
+		source.push(Buffer.from("thrw"));
+		throw new Error("boom");
+	},
+});
+
+// Node's maybeReadMore fills the buffer to the high-water mark after any push, whether
+// or not the stream flows, and an empty push only ends the pending read.
+{
+	const log = [];
+	let reads = 0;
+	const source = new Readable({
+		read() {
+			reads += 1;
+			log.push(`read${reads}`);
+			this.push(reads === 1 ? Buffer.alloc(0) : reads === 2 ? Buffer.from("x") : null);
+		},
+	});
+	source.on("readable", () => {
+		let chunk;
+		while ((chunk = source.read()) !== null) log.push(`got:${chunk}`);
+	});
+	await new Promise((resolve) => source.on("end", resolve));
+	console.log("readable empty push", log.join(" "));
+}
+{
+	const log = [];
+	let reads = 0;
+	const source = new Readable({
+		highWaterMark: 8,
+		read() {
+			reads += 1;
+			log.push(`read${reads}:${this.readableLength}`);
+			if (reads <= 3) this.push("abc");
+		},
+	});
+	source.push("x");
+	await tick();
+	console.log(
+		"no consumer",
+		log.join(" "),
+		source.readableLength,
+		source.readableFlowing,
+	);
+}
+{
+	const log = [];
+	let reads = 0;
+	const source = new Readable({
+		read() {
+			reads += 1;
+			setImmediate(() =>
+				this.push(reads === 1 ? Buffer.alloc(0) : reads < 4 ? "ab" : null),
+			);
+		},
+	});
+	source.on("data", (chunk) => log.push(`data:${chunk.length}`));
+	await new Promise((resolve) => source.on("end", resolve));
+	console.log("async empty push", reads, log.join(" "));
+}
+{
+	const log = [];
+	let reads = 0;
+	const source = new Readable({
+		highWaterMark: 6,
+		read() {
+			reads += 1;
+			log.push(`read${reads}:${this.readableLength}`);
+			this.push(reads < 6 ? "ab" : null);
+		},
+	});
+	source.on("data", (chunk) => log.push(`data:${chunk}`));
+	source.pause();
+	await tick();
+	console.log("data then pause", log.join(" "), source.readableLength, source.isPaused());
+}

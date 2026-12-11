@@ -1359,13 +1359,13 @@ static MalValue stream_duplex_destroyed_get(MalVm *vm, MalValue self, const MalV
     MalValue nt, MalValue callee);
 static i32 stream_readable_bytes(MalVm *vm, MalValue receiver, MalValue chunk);
 static i32 stream_chunk_length(MalValue chunk);
-static i32 stream_readable_capacity(MalVm *vm, StreamView *state);
 static void stream_schedule_pull(MalVm *vm, MalValue receiver);
 static void stream_start_pull(MalVm *vm, MalValue receiver);
 static i32 stream_i32_own(MalVm *vm, MalValue receiver, const char *name, i32 fallback);
 static void stream_emit_readable(MalVm *vm, MalValue receiver);
 static void stream_emit_readable_now(MalVm *vm, MalValue receiver);
 static void stream_maybe_read_more(MalVm *vm, MalValue receiver);
+static void stream_read_more_now(MalVm *vm, MalValue stream);
 static void stream_finish_if_ready(MalVm *vm, MalValue receiver, bool final_callback);
 static void stream_process_writes(MalVm *vm, MalValue receiver);
 static bool stream_flag(MalVm *vm, MalValue object, const char *name);
@@ -1801,6 +1801,20 @@ static inline usize stream_chunk_bytes(const MalTypedArrayObject *array) {
     return stream_chunk_span(array, &span) ? (usize) span.length * span.element_size : 0;
 }
 
+// readableAddChunk's `!chunk || chunk.length <= 0` for a byte-mode chunk after encoding.
+static inline bool stream_byte_chunk_empty(MalValue chunk) {
+    if (mal_value_is_typed_array_object(chunk)) return stream_chunk_bytes(mal_value_to_typed_array_object(chunk)) == 0;
+    if (mal_value_is_string(chunk)) return mal_string_length(mal_value_to_string(chunk)) == 0;
+    return mal_value_is_undefined(chunk);
+}
+
+// Node's canPushMore, push()'s result.
+static bool stream_can_push_more(MalVm *vm, StreamView *state) {
+    i32 length = stream_view_i32(vm, state, STREAM_FIELD_LENGTH, 0);
+    return !stream_view_true(vm, state, STREAM_FIELD_ENDED)
+        && (length < stream_view_i32(vm, state, STREAM_FIELD_HIGH_WATER_MARK, 16384) || length == 0);
+}
+
 static MalValue stream_push(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee) {
@@ -1857,10 +1871,7 @@ static MalValue stream_push(
         } else if (mal_value_is_typed_array_object(roots[0])) {
             roots[0] = stream_decoder_call(vm, decoder, "write", roots[0]);
             if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
-            if (!mal_value_is_string(roots[0]) || mal_string_length(mal_value_to_string(roots[0])) == 0) {
-                result = mal_value_new_boolean(stream_readable_capacity(vm, &state_view) > 0);
-                goto done;
-            }
+            if (!mal_value_is_string(roots[0])) roots[0] = mal_value_new_undefined();
         }
     }
     if (mal_value_is_null(roots[0])) {
@@ -1882,15 +1893,26 @@ static MalValue stream_push(
         result = mal_value_new_boolean(false);
         goto done;
     }
+    if (!stream_view_true(vm, &state_view, STREAM_FIELD_OBJECT_MODE)) {
+        if (mal_value_is_string(roots[0]) && !mal_value_is_object(decoder)) {
+            roots[0] = mal_node_buffer_from_value(vm, roots[0], argc > 1 ? args[1] : mal_value_new_undefined());
+            if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
+        }
+        if (stream_byte_chunk_empty(roots[0])) {
+            // readableAddChunk: an empty chunk only ends the pending read, even after EOF.
+            // Reading on is maybeReadMore's job, or the pull's while the stream flows.
+            stream_maybe_read_more(vm, receiver);
+            if (vm->completion.kind != MAL_COMPLETION_THROW) stream_schedule_pull(vm, receiver);
+            result = mal_value_new_boolean(stream_can_push_more(vm, &state_view));
+            goto done;
+        }
+    }
     if (stream_view_true(vm, &state_view, STREAM_FIELD_ENDED) || stream_view_true(vm, &state_view, STREAM_FIELD_DESTROYED)) {
         result = mal_value_new_boolean(false);
         goto done;
     }
-    if (mal_value_is_string(roots[0]) && !mal_value_is_object(decoder)
-        && !stream_view_true(vm, &state_view, STREAM_FIELD_OBJECT_MODE))
-        roots[0] = mal_node_buffer_from_value(vm, roots[0], argc > 1 ? args[1] : mal_value_new_undefined());
-    if (vm->completion.kind != MAL_COMPLETION_THROW) stream_push_chunk(vm, &self, &state_view, roots[0]);
-    result = mal_value_new_boolean(stream_readable_capacity(vm, &state_view) > 0);
+    stream_push_chunk(vm, &self, &state_view, roots[0]);
+    result = mal_value_new_boolean(stream_can_push_more(vm, &state_view));
 done:
     mal_gc_unroot(&root);
     return result;
@@ -2390,19 +2412,21 @@ static void stream_flow_sync(MalVm *vm, MalValue receiver, MalValue state) {
         mal_vm_call_value(vm, read, receiver, &size, 1);
         frame.armed = false;
         stream_view_set(vm, &frame.state, STREAM_FIELD_SYNC, mal_value_new_boolean(false));
-        bool threw = vm->completion.kind == MAL_COMPLETION_THROW;
-        if (threw) {
-            // As in read(), the throw destroys the stream and the chunk already read still goes out.
+        if (vm->completion.kind == MAL_COMPLETION_THROW) {
+            // flowSync() drops the chunk it held and leaves what _read pushed to read().
             MalValue error = vm->completion.value;
+            MalRootSpan error_root;
+            mal_gc_root(&error_root, &error, 1);
             stream_clear_completion(vm);
-            stream_destroy(vm, receiver, &error, 1, mal_value_new_undefined(), mal_value_new_undefined());
-            if (vm->completion.kind == MAL_COMPLETION_THROW) break;
+            stream_error_or_destroy(vm, receiver, error);
+            mal_gc_unroot(&error_root);
+            break;
         }
         if (!stream_view_true(vm, &frame.state, STREAM_FIELD_DATA_EMITTED)) {
             stream_view_set(vm, &frame.state, STREAM_FIELD_DATA_EMITTED, mal_value_new_boolean(true));
         }
         stream_deliver_chunk(vm, receiver, &frame.state, frame.values[3]);
-        if (threw || vm->completion.kind == MAL_COMPLETION_THROW) break;
+        if (vm->completion.kind == MAL_COMPLETION_THROW) break;
         // A nested read() moved the parked chunk into the buffer and may have refilled it.
         if (mal_value_is_undefined(frame.values[1])
             && stream_view_i32(vm, &frame.state, STREAM_FIELD_LENGTH, 0) != 0) break;
@@ -2431,8 +2455,12 @@ static void stream_start_pull(MalVm *vm, MalValue receiver) {
     MalValue state = stream_view_get(vm, &self, STREAM_FIELD_READABLE_STATE);
     if (!mal_value_is_object(state)) return;
     StreamView state_view = stream_view(vm, state);
+    if (stream_view_true(vm, &state_view, STREAM_FIELD_DESTROYED)) return;
     bool flowing = stream_view_true(vm, &state_view, STREAM_FIELD_FLOWING);
-    if (!flowing || stream_view_true(vm, &state_view, STREAM_FIELD_DESTROYED)) {
+    if (!flowing) {
+        // The push that scheduled this pull owes maybeReadMore's read-ahead to a stream
+        // paused since, such as from a 'data' listener.
+        if (!stream_view_true(vm, &state_view, STREAM_FIELD_READING_MORE)) stream_read_more_now(vm, receiver);
         return;
     }
     MalValue roots[] = {receiver, state};
@@ -2454,9 +2482,10 @@ static void stream_start_pull(MalVm *vm, MalValue receiver) {
         // read(0) runs _read under its sync boundary before buffered data can flow.
         stream_read_core(vm, receiver, mal_value_from_i32(0));
         if (resumed && vm->completion.kind != MAL_COMPLETION_THROW) stream_flow_sync(vm, receiver, state);
+        // As in flow(), a destroy() from a 'data' listener still lets buffered chunks out
+        // until 'close'; read() stops delivering then.
         while (vm->completion.kind != MAL_COMPLETION_THROW
-               && stream_view_true(vm, &state_view, STREAM_FIELD_FLOWING)
-               && !stream_view_true(vm, &state_view, STREAM_FIELD_DESTROYED)) {
+               && stream_view_true(vm, &state_view, STREAM_FIELD_FLOWING)) {
             MalValue chunk = stream_read_core(vm, receiver, mal_value_new_undefined());
             if (mal_value_is_null(chunk)) break;
             stream_flow_safepoint(vm, state);
@@ -3446,15 +3475,42 @@ static void stream_emit_readable_now(MalVm *vm, MalValue receiver) {
     mal_gc_unroot(&root);
 }
 
+// Node's maybeReadMore. While a stream flows without a 'readable' listener the pull task
+// reads ahead instead, and runs this loop itself if the stream paused before it ran.
 static void stream_maybe_read_more(MalVm *vm, MalValue receiver) {
     StreamView self = stream_view(vm, receiver);
     StreamView state = stream_view(vm, stream_view_get(vm, &self, STREAM_FIELD_READABLE_STATE));
-    if (!stream_view_true(vm, &state, STREAM_FIELD_READABLE_LISTENING)
-        || stream_view_true(vm, &state, STREAM_FIELD_READING_MORE)) {
+    if (!mal_value_is_object(state.value) || stream_view_true(vm, &state, STREAM_FIELD_READING_MORE)
+        || (stream_view_true(vm, &state, STREAM_FIELD_FLOWING)
+            && !stream_view_true(vm, &state, STREAM_FIELD_READABLE_LISTENING))) {
         return;
     }
     stream_view_set(vm, &state, STREAM_FIELD_READING_MORE, mal_value_new_boolean(true));
     stream_enqueue_receiver_task(vm, STREAM_TASK_READ_MORE, receiver);
+}
+
+// Node's maybeReadMore_, on the state it started with: fill the buffer to the high-water
+// mark, flowing or not, until a read stays pending or adds nothing.
+static void stream_read_more_now(MalVm *vm, MalValue stream) {
+    StreamView self = stream_view(vm, stream);
+    MalValue state_value = stream_view_get(vm, &self, STREAM_FIELD_READABLE_STATE);
+    if (!mal_value_is_object(state_value)) return;
+    MalRootSpan root;
+    mal_gc_root(&root, &state_value, 1);
+    StreamView state = stream_view(vm, state_value);
+    stream_view_set(vm, &state, STREAM_FIELD_READING_MORE, mal_value_new_boolean(true));
+    while (vm->completion.kind != MAL_COMPLETION_THROW && !stream_view_true(vm, &state, STREAM_FIELD_MAL_READING)
+        && !stream_view_true(vm, &state, STREAM_FIELD_ENDED)) {
+        i32 before = stream_view_i32(vm, &state, STREAM_FIELD_LENGTH, 0);
+        if (before >= stream_view_i32(vm, &state, STREAM_FIELD_HIGH_WATER_MARK, 16384)
+            && (before != 0 || !stream_view_true(vm, &state, STREAM_FIELD_FLOWING))) {
+            break;
+        }
+        stream_read_core(vm, stream, mal_value_from_i32(0));
+        if (before == stream_view_i32(vm, &state, STREAM_FIELD_LENGTH, 0)) break;
+    }
+    stream_view_set(vm, &state, STREAM_FIELD_READING_MORE, mal_value_new_boolean(false));
+    mal_gc_unroot(&root);
 }
 
 static i32 stream_how_much_to_read(MalVm *vm, StreamView *state, f64 n) {
@@ -3623,7 +3679,7 @@ static MalValue stream_read_core(MalVm *vm, MalValue receiver, MalValue n_value)
             if (vm->completion.kind == MAL_COMPLETION_THROW) {
                 roots[3] = vm->completion.value;
                 stream_clear_completion(vm);
-                stream_destroy(vm, roots[0], &roots[3], 1, mal_value_new_undefined(), mal_value_new_undefined());
+                stream_error_or_destroy(vm, roots[0], roots[3]);
             }
         }
         stream_view_set(vm, &state, STREAM_FIELD_SYNC, mal_value_new_boolean(false));
@@ -3646,7 +3702,11 @@ static MalValue stream_read_core(MalVm *vm, MalValue receiver, MalValue n_value)
         }
         if (n_orig != amount && stream_view_true(vm, &state, STREAM_FIELD_ENDED)) stream_schedule_readable_end(vm, roots[0]);
     }
-    if (!mal_value_is_null(result)) {
+    // A destroyed or errored stream still hands out what it buffered until 'error' or 'close'.
+    if (!mal_value_is_null(result)
+        && !((stream_view_true(vm, &state, STREAM_FIELD_DESTROYED)
+                 || mal_value_is_object(stream_view_get(vm, &state, STREAM_FIELD_MAL_STREAM_ERROR)))
+            && (stream_truthy_own(vm, roots[1], "errorEmitted") || stream_truthy_own(vm, roots[1], "closeEmitted")))) {
         roots[3] = result;
         stream_view_set(vm, &state, STREAM_FIELD_DATA_EMITTED, mal_value_new_boolean(true));
         stream_pipe_chunk(vm, roots[0], &state, roots[3]);
@@ -3807,22 +3867,7 @@ static void stream_run_receiver_task(MalVm *vm, i32 action, MalValue stream) {
     } else if (action == STREAM_TASK_UPDATE_READABLE_LISTENING) {
         stream_update_readable_listening(vm, stream);
     } else if (action == STREAM_TASK_READ_MORE) {
-        // Node's maybeReadMore_, on the state it started with.
-        StreamView self = stream_view(vm, stream);
-        MalValue state_value = stream_view_get(vm, &self, STREAM_FIELD_READABLE_STATE);
-        MalRootSpan root;
-        mal_gc_root(&root, &state_value, 1);
-        StreamView state = stream_view(vm, state_value);
-        while (vm->completion.kind != MAL_COMPLETION_THROW && !stream_view_true(vm, &state, STREAM_FIELD_MAL_READING)
-            && !stream_view_true(vm, &state, STREAM_FIELD_ENDED)
-            && stream_view_i32(vm, &state, STREAM_FIELD_LENGTH, 0)
-                < stream_view_i32(vm, &state, STREAM_FIELD_HIGH_WATER_MARK, 16384)) {
-            i32 before = stream_view_i32(vm, &state, STREAM_FIELD_LENGTH, 0);
-            stream_read_core(vm, stream, mal_value_from_i32(0));
-            if (before == stream_view_i32(vm, &state, STREAM_FIELD_LENGTH, 0)) break;
-        }
-        stream_view_set(vm, &state, STREAM_FIELD_READING_MORE, mal_value_new_boolean(false));
-        mal_gc_unroot(&root);
+        stream_read_more_now(vm, stream);
     }
 }
 
