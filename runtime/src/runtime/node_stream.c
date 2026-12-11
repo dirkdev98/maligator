@@ -394,7 +394,8 @@ enum {
  */
 #define STREAM_LOADS(X) \
     X(READ, "_read") X(WRITE, "write") X(WRITE_IMPL, "_write") X(WRITEV_IMPL, "_writev") \
-    X(TRANSFORM, "_transform") X(READ_PUBLIC, "read") X(DESTROYED, "destroyed") X(THEN, "then")
+    X(TRANSFORM, "_transform") X(READ_PUBLIC, "read") X(DESTROYED, "destroyed") X(THEN, "then") \
+    X(NEXT, "next") X(DONE, "done") X(VALUE, "value")
 
 typedef enum StreamLoad : u8 {
 #define STREAM_LOAD_ENUM(id, name) STREAM_LOAD_##id,
@@ -6084,10 +6085,27 @@ static MalValue pl_from_readable(MalVm *vm, MalValue stream) {
     return roots[2];
 }
 
-static void stream_from_await(MalVm *vm, MalValue stream, MalValue value, i32 mode);
+/*
+ * Node's from(): the stream reads its source through `fromRead`, whose slots hold the
+ * source state, so the per-element path reads no named properties of the stream.
+ */
+enum {
+    FROM_ITERATOR, FROM_ASYNC, FROM_PULLING, FROM_DESTROY_DONE, FROM_ON_RESULT, FROM_ON_RESULT_ERROR, FROM_SLOTS
+};
 
 typedef enum StreamFromStep { STREAM_FROM_STOP, STREAM_FROM_MORE, STREAM_FROM_WAIT } StreamFromStep;
-static void stream_from_pull(MalVm *vm, MalValue stream);
+typedef enum StreamFromAwait { STREAM_FROM_AWAIT_RESULT, STREAM_FROM_AWAIT_VALUE, STREAM_FROM_AWAIT_CLOSE } StreamFromAwait;
+
+static void stream_from_await(MalVm *vm, MalValue stream, MalValue source, MalValue value, StreamFromAwait mode);
+static void stream_from_pull(MalVm *vm, MalValue stream, MalValue source);
+
+static MalValue stream_from_slot(MalValue source, i32 slot) {
+    return mal_native_function_object_get_slot(mal_value_to_native_function_object(source), slot);
+}
+
+static void stream_from_store(MalValue source, i32 slot, MalValue value) {
+    mal_native_function_object_set_slot(mal_value_to_native_function_object(source), slot, value);
+}
 
 static StreamFromStep stream_from_push(MalVm *vm, MalValue stream, MalValue value) {
     if (mal_value_is_null(value)) {
@@ -6100,39 +6118,41 @@ static StreamFromStep stream_from_push(MalVm *vm, MalValue stream, MalValue valu
         ? STREAM_FROM_MORE : STREAM_FROM_STOP;
 }
 
-static StreamFromStep stream_from_value(MalVm *vm, MalValue stream, MalValue value) {
-    MalValue roots[] = {stream, value, mal_value_new_undefined()};
+// `value && typeof value.then === 'function' ? await value : value`, then push.
+static StreamFromStep stream_from_value(MalVm *vm, MalValue stream, MalValue source, MalValue value) {
+    MalValue roots[] = {stream, source, value, mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     StreamFromStep step = STREAM_FROM_STOP;
-    bool await_value = mal_value_is_promise_object(roots[1]);
-    if (!await_value && mal_value_is_object(roots[1])) {
-        if (!stream_get(vm, roots[1], "then", &roots[2])) goto done;
-        await_value = mal_value_is_callable(roots[2]);
+    bool await_value = mal_value_is_promise_object(roots[2]);
+    if (!await_value && mal_value_is_object(roots[2])) {
+        if (!stream_load(vm, roots[2], STREAM_LOAD_THEN, &roots[3])) goto done;
+        await_value = mal_value_is_callable(roots[3]);
     }
     if (await_value) {
-        stream_from_await(vm, roots[0], roots[1], 1);
+        stream_from_await(vm, roots[0], roots[1], roots[2], STREAM_FROM_AWAIT_VALUE);
         if (vm->completion.kind != MAL_COMPLETION_THROW) step = STREAM_FROM_WAIT;
-    } else step = stream_from_push(vm, roots[0], roots[1]);
+    } else step = stream_from_push(vm, roots[0], roots[2]);
 done:
     mal_gc_unroot(&root);
     return step;
 }
 
-static StreamFromStep stream_from_result(MalVm *vm, MalValue stream, MalValue result) {
-    MalValue roots[] = {stream, result, mal_value_new_undefined()};
+// `const { value, done } = result`, read in that order.
+static StreamFromStep stream_from_result(MalVm *vm, MalValue stream, MalValue source, MalValue result) {
+    MalValue roots[] = {stream, source, result, mal_value_new_undefined(), mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     StreamFromStep step = STREAM_FROM_STOP;
-    if (!mal_value_is_object(roots[1])) {
+    if (!mal_value_is_object(roots[2])) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Iterator result must be an object");
-    } else if (stream_get(vm, roots[1], "done", &roots[2])) {
-        if (mal_value_is_truthy(roots[2])) {
-            roots[2] = mal_value_new_null();
-            stream_push(vm, roots[0], roots + 2, 1, mal_value_new_undefined(), mal_value_new_undefined());
-        } else if (stream_get(vm, roots[1], "value", &roots[2])) {
-            step = stream_truthy_own(vm, roots[0], "_malSourceAsync")
-                ? stream_from_push(vm, roots[0], roots[2]) : stream_from_value(vm, roots[0], roots[2]);
+    } else if (stream_load(vm, roots[2], STREAM_LOAD_VALUE, &roots[3])
+               && stream_load(vm, roots[2], STREAM_LOAD_DONE, &roots[4])) {
+        if (mal_value_is_truthy(roots[4])) {
+            roots[4] = mal_value_new_null();
+            stream_push(vm, roots[0], roots + 4, 1, mal_value_new_undefined(), mal_value_new_undefined());
+        } else {
+            step = stream_from_value(vm, roots[0], roots[1], roots[3]);
         }
     }
     mal_gc_unroot(&root);
@@ -6142,110 +6162,135 @@ static StreamFromStep stream_from_result(MalVm *vm, MalValue stream, MalValue re
 static MalValue stream_from_rejected(MalVm *vm, MalValue self, const MalValue *args,
     i32 argc, MalValue nt, MalValue callee) {
     (void) self; (void) nt;
-    MalValue receiver = mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0);
-    MalValue error = argc > 0 ? args[0] : mal_value_new_undefined();
-    i32 mode = mal_value_to_i32(mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 1));
-    if (mode == 2) {
-        MalValue done = stream_own(vm, receiver, "_malSourceDestroyDone");
-        stream_next_tick_callback(vm, done, error);
-    } else stream_destroy(vm, receiver, &error, 1, mal_value_new_undefined(), mal_value_new_undefined());
+    MalValue roots[] = {pl_slot(callee, 0), argc > 0 ? args[0] : mal_value_new_undefined(), pl_slot(callee, 2)};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    if (mal_value_to_i32(pl_slot(callee, 1)) == STREAM_FROM_AWAIT_CLOSE) {
+        stream_next_tick_callback(vm, stream_from_slot(roots[2], FROM_DESTROY_DONE), roots[1]);
+    } else stream_destroy(vm, roots[0], &roots[1], 1, mal_value_new_undefined(), mal_value_new_undefined());
+    mal_gc_unroot(&root);
     return mal_value_new_undefined();
 }
 
 static MalValue stream_from_fulfilled(MalVm *vm, MalValue self, const MalValue *args,
     i32 argc, MalValue nt, MalValue callee) {
     (void) self; (void) nt;
-    MalNativeFunctionObject *function = mal_value_to_native_function_object(callee);
-    MalValue roots[3] = {mal_native_function_object_get_slot(function, 0),
-        argc > 0 ? args[0] : mal_value_new_undefined(), mal_value_new_undefined()};
-    i32 mode = mal_value_to_i32(mal_native_function_object_get_slot(function, 1));
+    MalValue roots[] = {pl_slot(callee, 0), argc > 0 ? args[0] : mal_value_new_undefined(), pl_slot(callee, 2)};
+    StreamFromAwait mode = (StreamFromAwait) mal_value_to_i32(pl_slot(callee, 1));
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    if (mode == 2) {
-        roots[2] = stream_own(vm, roots[0], "_malSourceDestroyDone");
+    if (mode == STREAM_FROM_AWAIT_CLOSE) {
         roots[1] = stream_error_of(vm, roots[0]);
-        stream_next_tick_callback(vm, roots[2], roots[1]);
+        stream_next_tick_callback(vm, stream_from_slot(roots[2], FROM_DESTROY_DONE), roots[1]);
     } else if (!stream_is_destroyed(vm, roots[0])) {
-        StreamFromStep step = mode == 0 ? stream_from_result(vm, roots[0], roots[1])
+        StreamFromStep step = mode == STREAM_FROM_AWAIT_RESULT ? stream_from_result(vm, roots[0], roots[2], roots[1])
             : stream_from_push(vm, roots[0], roots[1]);
-        if (step == STREAM_FROM_MORE) stream_from_pull(vm, roots[0]);
-        else if (step == STREAM_FROM_STOP)
-            stream_set(vm, roots[0], "_malSourcePulling", mal_value_new_boolean(false));
+        if (step == STREAM_FROM_MORE) stream_from_pull(vm, roots[0], roots[2]);
+        else if (step == STREAM_FROM_STOP) stream_from_store(roots[2], FROM_PULLING, mal_value_new_boolean(false));
         if (vm->completion.kind == MAL_COMPLETION_THROW) {
-            roots[2] = vm->completion.value;
+            roots[1] = vm->completion.value;
             stream_clear_completion(vm);
-            stream_destroy(vm, roots[0], roots + 2, 1, mal_value_new_undefined(), mal_value_new_undefined());
+            stream_destroy(vm, roots[0], roots + 1, 1, mal_value_new_undefined(), mal_value_new_undefined());
         }
     }
     mal_gc_unroot(&root);
     return mal_value_new_undefined();
 }
 
-static void stream_from_await(MalVm *vm, MalValue stream, MalValue value, i32 mode) {
-    MalValue roots[5] = {stream, value, mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined()};
+/*
+ * `await value`, without a `then` lookup on a native promise. The reactions for
+ * iterator results are made once per stream; the other awaits are rare.
+ */
+static void stream_from_await(MalVm *vm, MalValue stream, MalValue source, MalValue value, StreamFromAwait mode) {
+    MalValue roots[] = {stream, source, value, mal_value_new_undefined(), mal_value_new_undefined(),
+        mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    if (mal_promise_resolve_value(vm, roots[1], &roots[2])) {
-        MalValue slots[] = {roots[0], mal_value_from_i32(mode)};
-        roots[3] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots_arity(
-            &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-            mal_intrinsic_static_ascii(vm, (const byte *) "sourceResolved"), 1, stream_from_fulfilled, slots, countof(slots)));
-        roots[4] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots_arity(
-            &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-            mal_intrinsic_static_ascii(vm, (const byte *) "sourceRejected"), 1, stream_from_rejected, slots, countof(slots)));
-        stream_call_method(vm, roots[2], "then", roots + 3, 2);
+    if (!mal_promise_resolve_value(vm, roots[2], &roots[3])) goto done;
+    bool cached = mode == STREAM_FROM_AWAIT_RESULT;
+    roots[4] = cached ? stream_from_slot(roots[1], FROM_ON_RESULT) : mal_value_new_undefined();
+    roots[5] = cached ? stream_from_slot(roots[1], FROM_ON_RESULT_ERROR) : mal_value_new_undefined();
+    if (mal_value_is_undefined(roots[4])) {
+        MalValue slots[] = {roots[0], mal_value_from_i32((i32) mode), roots[1]};
+        roots[4] = stream_slot_function(vm, "sourceResolved", 1, stream_from_fulfilled, slots, countof(slots));
+        roots[5] = stream_slot_function(vm, "sourceRejected", 1, stream_from_rejected, slots, countof(slots));
+        if (cached) {
+            stream_from_store(roots[1], FROM_ON_RESULT, roots[4]);
+            stream_from_store(roots[1], FROM_ON_RESULT_ERROR, roots[5]);
+        }
     }
+    mal_promise_perform_then(vm, roots[3], roots[4], roots[5], mal_value_new_undefined(), mal_value_new_undefined());
+done:
     mal_gc_unroot(&root);
 }
 
-static void stream_from_pull(MalVm *vm, MalValue stream) {
-    MalValue roots[] = {stream, stream_own(vm, stream, "_malSourceIterator"), mal_value_new_undefined()};
+static void stream_from_pull(MalVm *vm, MalValue stream, MalValue source) {
+    MalValue roots[] = {stream, source, stream_from_slot(source, FROM_ITERATOR), mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
+    bool async = mal_value_is_truthy(stream_from_slot(roots[1], FROM_ASYNC));
     while (!stream_is_destroyed(vm, roots[0])) {
-        MalCompletion completion = stream_call_method(vm, roots[1], "next", nullptr, 0);
-        if (completion.kind == MAL_COMPLETION_THROW) break;
-        roots[2] = completion.value;
-        if (stream_truthy_own(vm, roots[0], "_malSourceAsync")) {
-            stream_from_await(vm, roots[0], roots[2], 0);
+        if (!stream_load(vm, roots[2], STREAM_LOAD_NEXT, &roots[3])) break;
+        MalCompletion completion = mal_vm_call_value(vm, roots[3], roots[2], nullptr, 0);
+        if (completion.kind == MAL_COMPLETION_THROW) {
+            vm->completion = completion;
+            break;
+        }
+        roots[3] = completion.value;
+        if (async) {
+            stream_from_await(vm, roots[0], roots[1], roots[3], STREAM_FROM_AWAIT_RESULT);
             if (vm->completion.kind != MAL_COMPLETION_THROW) goto done;
             break;
         }
-        StreamFromStep step = stream_from_result(vm, roots[0], roots[2]);
+        StreamFromStep step = stream_from_result(vm, roots[0], roots[1], roots[3]);
         if (step == STREAM_FROM_WAIT) goto done;
         if (step != STREAM_FROM_MORE) break;
     }
-    stream_set(vm, roots[0], "_malSourcePulling", mal_value_new_boolean(false));
+    stream_from_store(roots[1], FROM_PULLING, mal_value_new_boolean(false));
 done:
     mal_gc_unroot(&root);
 }
 
 static MalValue stream_from_read(MalVm *vm, MalValue self, const MalValue *args,
     i32 argc, MalValue nt, MalValue callee) {
-    (void) args; (void) argc; (void) nt; (void) callee;
-    if (!stream_truthy_own(vm, self, "_malSourcePulling")) {
-        stream_set(vm, self, "_malSourcePulling", mal_value_new_boolean(true));
-        stream_from_pull(vm, self);
+    (void) args; (void) argc; (void) nt;
+    if (!mal_value_is_truthy(stream_from_slot(callee, FROM_PULLING))) {
+        stream_from_store(callee, FROM_PULLING, mal_value_new_boolean(true));
+        stream_from_pull(vm, self, callee);
     }
     return mal_value_new_undefined();
 }
 
 static MalValue stream_from_destroy(MalVm *vm, MalValue self, const MalValue *args,
     i32 argc, MalValue nt, MalValue callee) {
-    (void) nt; (void) callee;
-    MalValue roots[4] = {self, stream_own(vm, self, "_malSourceIterator"),
-        argc > 1 ? args[1] : mal_value_new_undefined(), mal_value_new_undefined()};
+    (void) nt;
+    MalValue roots[] = {self, pl_slot(callee, 0), mal_value_new_undefined(), mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    stream_set(vm, roots[0], "_malSourceDestroyDone", roots[2]);
-    if (stream_get(vm, roots[1], "return", &roots[3]) && mal_value_is_callable(roots[3])) {
-        MalCompletion completion = mal_vm_call_value(vm, roots[3], roots[1], nullptr, 0);
-        if (completion.kind != MAL_COMPLETION_THROW) stream_from_await(vm, roots[0], completion.value, 2);
+    roots[2] = stream_from_slot(roots[1], FROM_ITERATOR);
+    stream_from_store(roots[1], FROM_DESTROY_DONE, argc > 1 ? args[1] : mal_value_new_undefined());
+    if (stream_get(vm, roots[2], "return", &roots[3]) && mal_value_is_callable(roots[3])) {
+        MalCompletion completion = mal_vm_call_value(vm, roots[3], roots[2], nullptr, 0);
+        if (completion.kind != MAL_COMPLETION_THROW) {
+            stream_from_await(vm, roots[0], roots[1], completion.value, STREAM_FROM_AWAIT_CLOSE);
+        }
     } else if (vm->completion.kind != MAL_COMPLETION_THROW) {
-        stream_from_await(vm, self, mal_value_new_undefined(), 2);
+        stream_from_await(vm, roots[0], roots[1], mal_value_new_undefined(), STREAM_FROM_AWAIT_CLOSE);
     }
     mal_gc_unroot(&root);
     return mal_value_new_undefined();
+}
+
+// Sets the `read` and `destroy` options that drive a stream from `iterator`.
+static void stream_from_options(MalVm *vm, MalValue options, MalValue iterator, bool async) {
+    MalValue slots[FROM_SLOTS] = {iterator, mal_value_new_boolean(async), mal_value_new_boolean(false)};
+    for (i32 i = FROM_DESTROY_DONE; i < FROM_SLOTS; i++) slots[i] = mal_value_new_undefined();
+    MalValue roots[] = {options, stream_slot_function(vm, "fromRead", 1, stream_from_read, slots, FROM_SLOTS)};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    stream_set(vm, roots[0], "read", roots[1]);
+    stream_set(vm, roots[0], "destroy", stream_slot_function(vm, "fromDestroy", 2, stream_from_destroy, roots + 1, 1));
+    mal_gc_unroot(&root);
 }
 
 static MalValue stream_from(MalVm *vm, MalValue self, const MalValue *args,
@@ -6285,14 +6330,9 @@ static MalValue stream_from(MalVm *vm, MalValue self, const MalValue *args,
             if (!mal_value_is_undefined(option)) stream_set(vm, roots[3], names[i], option);
         }
     }
-    stream_set(vm, roots[3], "read", stream_function(vm, "fromRead", 1, stream_from_read));
-    stream_set(vm, roots[3], "destroy", stream_function(vm, "fromDestroy", 2, stream_from_destroy));
+    stream_from_options(vm, roots[3], roots[2], async);
     MalCompletion stream = mal_vm_construct_value(vm, vm->intrinsics[MAL_INTRINSIC_NODE_READABLE_CONSTRUCTOR], roots + 3, 1);
-    if (stream.kind != MAL_COMPLETION_THROW) {
-        roots[4] = stream.value;
-        stream_set(vm, roots[4], "_malSourceIterator", roots[2]);
-        stream_set(vm, roots[4], "_malSourceAsync", mal_value_new_boolean(async));
-    }
+    if (stream.kind != MAL_COMPLETION_THROW) roots[4] = stream.value;
 finished:
     MalValue result = roots[4];
     mal_gc_unroot(&root);
@@ -7766,15 +7806,10 @@ static MalValue df_from_iterable(MalVm *vm, MalValue iterable, MalValue extra) {
             if (!mal_value_is_undefined(option)) stream_set(vm, roots[3], names[i], option);
         }
     }
-    stream_set(vm, roots[3], "read", stream_function(vm, "fromRead", 1, stream_from_read));
     // from.js replaces any destroy option with its iterator-closing _destroy.
-    stream_set(vm, roots[3], "destroy", stream_function(vm, "fromDestroy", 2, stream_from_destroy));
+    stream_from_options(vm, roots[3], roots[2], async);
     roots[4] = df_construct(vm, roots[3]);
-    if (mal_value_is_object(roots[4])) {
-        stream_set(vm, roots[4], "_malSourceIterator", roots[2]);
-        stream_set(vm, roots[4], "_malSourceAsync", mal_value_new_boolean(async));
-        result = roots[4];
-    }
+    if (mal_value_is_object(roots[4])) result = roots[4];
 done:
     mal_gc_unroot(&root);
     return vm->completion.kind == MAL_COMPLETION_THROW ? mal_value_new_undefined() : result;

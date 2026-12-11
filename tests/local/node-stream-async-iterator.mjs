@@ -289,3 +289,58 @@ show("from promises", await collect(Readable.from([Promise.resolve("p"), "q"])))
 		chunks.push(Buffer.isBuffer(chunk) ? `buffer ${chunk}` : chunk);
 	show("from byte mode", chunks);
 }
+
+show(
+	"from own keys",
+	Object.keys(Readable.from([1])).filter(
+		(key) =>
+			key.startsWith("_mal") || key.startsWith("_read") || key.startsWith("_destroy"),
+	),
+);
+
+{
+	const order = [];
+	const result = {
+		get value() {
+			order.push("value");
+			return 1;
+		},
+		get done() {
+			order.push("done");
+			return order.length > 2;
+		},
+	};
+	const source = { [Symbol.iterator]: () => ({ next: () => result }) };
+	show("from result read order", [await collect(Readable.from(source)), order]);
+}
+
+{
+	let sent = 0;
+	const source = {
+		[Symbol.asyncIterator]: () => ({
+			next: async () =>
+				sent < 2 ? { value: Promise.resolve(`v${sent++}`), done: false } : { done: true },
+		}),
+	};
+	show("from async thenable values", await collect(Readable.from(source)));
+}
+
+{
+	let calls = 0;
+	const source = {
+		[Symbol.iterator]: () => ({
+			next: () => {
+				if (++calls === 2) throw new Error("next failed");
+				return { value: calls, done: false };
+			},
+		}),
+	};
+	const values = [];
+	let caught;
+	try {
+		for await (const value of Readable.from(source)) values.push(value);
+	} catch (error) {
+		caught = error.message;
+	}
+	show("from next throws", [values, caught]);
+}
