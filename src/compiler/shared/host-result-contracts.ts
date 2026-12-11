@@ -3256,7 +3256,13 @@ function nodeStreamMethods(kind: HostObjectKind, readable: boolean, writable: bo
 						},
 						"read",
 					],
-					[hostObject("NodeStreamIterator"), "[Symbol.asyncIterator]"],
+					[hostObject("NodeStreamIterator"), "[Symbol.asyncIterator]", "iterator"],
+					[hostObject("NodeReadable"), "drop", "filter", "flatMap", "map", "take"],
+					[hostObject("NodeDuplex"), "compose"],
+					[fulfilled(OBJECT, "Array"), "toArray"],
+					[fulfilled(BOOLEAN), "every", "some"],
+					[fulfilled(UNDEFINED), "forEach"],
+					[resolved(TOP), "find", "reduce"],
 				)
 			: []),
 		...(writable

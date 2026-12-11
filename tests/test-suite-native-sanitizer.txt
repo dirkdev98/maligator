@@ -405,6 +405,7 @@ tests/native/eval-local-references.test.ts
 tests/native/global-lexical-records.test.ts
 tests/native/eval-private-bootstrap.test.ts
 tests/native/node-stream-internal-state.test.ts
+tests/native/node-stream-operators.test.ts
 tests/native/node-crypto-diffie-hellman.test.ts
 tests/native/node-crypto-cipher-modes.test.ts
 tests/native/node-crypto-primes.test.ts

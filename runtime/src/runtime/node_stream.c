@@ -5900,14 +5900,17 @@ static void stream_iter_enqueue(MalVm *vm, MalNativeFunctionObject *iterator, St
     mal_gc_unroot(&root);
 }
 
-static MalValue stream_iter_next(MalVm *vm, MalValue self, const MalValue *args, i32 argc,
-    MalValue nt, MalValue callee) {
-    (void) self; (void) args; (void) argc; (void) nt;
-    MalNativeFunctionObject *iterator = stream_iter_of(callee);
+/*
+ * next(). With `raw`, a buffered chunk that is not a thenable comes back in *out as is,
+ * without a promise or result object, and the call returns true. Otherwise *out is
+ * next()'s promise.
+ */
+static bool stream_iter_request(MalVm *vm, MalNativeFunctionObject *iterator, bool raw, MalValue *out) {
     MalValue roots[] = {mal_value_from_native_function_object(iterator), stream_iter_slot(iterator, STREAM_ITER_STREAM),
         mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
+    bool taken = false;
     if (stream_iter_has(iterator, STREAM_ITER_IN_FLIGHT) || stream_iter_has(iterator, STREAM_ITER_COMPLETED)) {
         roots[4] = stream_new_promise(vm);
         if (stream_iter_has(iterator, STREAM_ITER_IN_FLIGHT)) {
@@ -5930,6 +5933,11 @@ static MalValue stream_iter_next(MalVm *vm, MalValue self, const MalValue *args,
             else roots[4] = completion.value;
             goto done;
         }
+        if (raw) {
+            roots[4] = roots[2];
+            taken = true;
+            goto done;
+        }
         roots[4] = stream_new_promise(vm);
         stream_iter_resolve(vm, roots[4], false, roots[2]);
         goto done;
@@ -5949,7 +5957,16 @@ static MalValue stream_iter_next(MalVm *vm, MalValue self, const MalValue *args,
     else stream_iter_resolve(vm, roots[4], true, mal_value_new_undefined());
 done:
     mal_gc_unroot(&root);
-    return vm->completion.kind == MAL_COMPLETION_THROW ? mal_value_new_undefined() : roots[4];
+    *out = vm->completion.kind == MAL_COMPLETION_THROW ? mal_value_new_undefined() : roots[4];
+    return taken;
+}
+
+static MalValue stream_iter_next(MalVm *vm, MalValue self, const MalValue *args, i32 argc,
+    MalValue nt, MalValue callee) {
+    (void) self; (void) args; (void) argc; (void) nt;
+    MalValue result;
+    stream_iter_request(vm, stream_iter_of(callee), false, &result);
+    return result;
 }
 
 // return(value) and throw(error): settled at once unless a request is in flight.
@@ -5981,8 +5998,11 @@ static MalValue stream_iter_close(MalVm *vm, MalValue self, const MalValue *args
 
 static MalValue stream_readable_wrap_static(MalVm *vm, MalValue src, MalValue options);
 
-// streamToAsyncIterator: the iterator, with the stream it reads as its `stream`.
-static MalValue stream_to_async_iterator(MalVm *vm, MalValue stream, MalValue options) {
+/*
+ * streamToAsyncIterator: the iterator, with the stream it reads as its `stream`. A
+ * native consumer gets the iterator's state in *state.
+ */
+static MalValue stream_to_async_iterator(MalVm *vm, MalValue stream, MalValue options, MalValue *state) {
     MalValue roots[] = {stream, options, mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
@@ -6015,6 +6035,7 @@ static MalValue stream_to_async_iterator(MalVm *vm, MalValue stream, MalValue op
     mal_intrinsic_define_data(vm, mal_value_to_object(roots[3]), (const byte *) "throw", roots[4], STREAM_VISIBLE);
     stream_set(vm, roots[3], "stream", roots[0]);
     result = roots[3];
+    if (state != nullptr) *state = roots[2];
 done:
     mal_gc_unroot(&root);
     return result;
@@ -6023,7 +6044,7 @@ done:
 static MalValue stream_async_iterator(MalVm *vm, MalValue self, const MalValue *args,
     i32 argc, MalValue nt, MalValue callee) {
     (void) args; (void) argc; (void) nt; (void) callee;
-    return stream_to_async_iterator(vm, self, mal_value_new_undefined());
+    return stream_to_async_iterator(vm, self, mal_value_new_undefined(), nullptr);
 }
 
 static MalValue stream_iterator_method(MalVm *vm, MalValue self, const MalValue *args,
@@ -6035,7 +6056,7 @@ static MalValue stream_iterator_method(MalVm *vm, MalValue self, const MalValue 
         mal_node_throw_invalid_arg_type(vm, "options", "of type object", options);
         return mal_value_new_undefined();
     }
-    return stream_to_async_iterator(vm, self, options);
+    return stream_to_async_iterator(vm, self, options, nullptr);
 }
 
 enum PlIteratorRequest { PL_ITER_NEXT, PL_ITER_RETURN, PL_ITER_THROW };
@@ -6391,6 +6412,1191 @@ finished:
     MalValue result = roots[4];
     mal_gc_unroot(&root);
     return result;
+}
+
+/*
+ * Node 26's Readable operators, lib/internal/streams/operators.js. Each call runs one
+ * state machine, kept in the slots of a native function, in place of the operator's
+ * async generator or async function. It pulls the source as `for await` does, runs the
+ * callback within map()'s concurrency and highWaterMark, and hands the results in order
+ * to the output: the Readable that Readable.from() makes of a generator, or the promise
+ * of toArray(), forEach(), reduce(), some(), every() or find(). Node builds forEach,
+ * filter, some, every and find on map()'s generator; here that stage is fused into the
+ * same machine. Callbacks, signals, errors and the source's destruction follow Node,
+ * while a step Node spreads over a few microtasks may take fewer here.
+ */
+enum {
+    // The output Readable, or the output promise.
+    OP_STREAM,
+    OP_RESULT,
+    // The iterable until the operator starts, then its iterator and that iterator's
+    // next(), read once as for await does. A native stream iterator's state lets
+    // buffered chunks through without a promise.
+    OP_SOURCE,
+    OP_SOURCE_NEXT,
+    OP_SOURCE_STATE,
+    // flatMap()'s iterator over the current mapped value.
+    OP_INNER,
+    OP_INNER_NEXT,
+    OP_FN,
+    // The signal the operator checks: map()'s own signal for the map stages, else
+    // options.signal.
+    OP_SIGNAL,
+    // `{ signal }`, the callback's second argument.
+    OP_CALLBACK_OPTIONS,
+    // reduce()'s AbortController, aborted once it settles.
+    OP_CONTROLLER,
+    // toArray()'s array or reduce()'s accumulator.
+    OP_ACC,
+    // Settled values, kEmpty, error boxes and pending promises, in source order from
+    // OP_QUEUE_HEAD on. OP_QUEUE_BASE numbers the array's first element, so a pending
+    // entry finds its place after the consumed prefix is dropped.
+    OP_QUEUE,
+    OP_QUEUE_HEAD,
+    OP_QUEUE_BASE,
+    // What ends the output once the queue drains, with OP_FAILED.
+    OP_ERROR,
+    OP_KIND,
+    OP_OUTPUT,
+    OP_FLAGS,
+    OP_CONCURRENCY,
+    OP_HIGH_WATER_MARK,
+    // Callback promises still pending, map()'s `cnt`.
+    OP_ACTIVE,
+    // drop() and take()'s remaining count.
+    OP_COUNT,
+    // Fulfilled and rejected reactions per OpAwait, made on first use.
+    OP_REACTIONS,
+    OP_SLOTS = OP_REACTIONS + 10,
+};
+
+enum {
+    OP_STARTED = 1 << 0,
+    // map()'s `done`: the source is read no further.
+    OP_DONE = 1 << 1,
+    OP_PULLING = 1 << 2,
+    // The output Readable's _read asked for data.
+    OP_WANTED = 1 << 3,
+    OP_RUNNING = 1 << 4,
+    OP_RERUN = 1 << 5,
+    OP_EOF = 1 << 6,
+    OP_FAILED = 1 << 7,
+    OP_FINISHED = 1 << 8,
+    OP_SOURCE_ASYNC = 1 << 9,
+    // The source ended, failed or was returned: closing it calls no return().
+    OP_SOURCE_CLOSED = 1 << 10,
+    OP_INNER_ASYNC = 1 << 11,
+    OP_INNER_PULLING = 1 << 12,
+    // reduce()'s reducer or a thenable flatMap() value is awaited.
+    OP_AWAITING = 1 << 13,
+    OP_HAS_ACC = 1 << 14,
+    // take() reached its count.
+    OP_EXHAUSTED = 1 << 15,
+};
+
+typedef enum OpKind {
+    OP_EACH, OP_MAP, OP_FILTER, OP_REJECT, OP_FOR_EACH, OP_FLAT_MAP, OP_DROP, OP_TAKE,
+} OpKind;
+
+typedef enum OpOutput {
+    OP_TO_STREAM, OP_TO_ARRAY, OP_TO_NOTHING, OP_TO_SOME, OP_TO_EVERY, OP_TO_FIND, OP_TO_REDUCE,
+} OpOutput;
+
+typedef enum OpAwait {
+    OP_AWAIT_SOURCE, OP_AWAIT_SOURCE_VALUE, OP_AWAIT_INNER, OP_AWAIT_INNER_VALUE, OP_AWAIT_REDUCE,
+} OpAwait;
+
+typedef enum OpOperator {
+    OP_DROP_METHOD, OP_FILTER_METHOD, OP_FLAT_MAP_METHOD, OP_MAP_METHOD, OP_TAKE_METHOD,
+    OP_EVERY_METHOD, OP_FOR_EACH_METHOD, OP_REDUCE_METHOD, OP_TO_ARRAY_METHOD, OP_SOME_METHOD, OP_FIND_METHOD,
+} OpOperator;
+
+static void op_run(MalVm *vm, MalNativeFunctionObject *op);
+
+static MalValue op_slot(MalNativeFunctionObject *op, i32 slot) {
+    return mal_native_function_object_get_slot(op, slot);
+}
+
+static void op_store(MalNativeFunctionObject *op, i32 slot, MalValue value) {
+    mal_native_function_object_set_slot(op, slot, value);
+}
+
+static bool op_has(MalNativeFunctionObject *op, i32 flag) {
+    return (mal_value_to_i32(op_slot(op, OP_FLAGS)) & flag) != 0;
+}
+
+static void op_flag(MalNativeFunctionObject *op, i32 flag, bool on) {
+    i32 flags = mal_value_to_i32(op_slot(op, OP_FLAGS));
+    op_store(op, OP_FLAGS, mal_value_from_i32(on ? flags | flag : flags & ~flag));
+}
+
+static i32 op_int(MalNativeFunctionObject *op, i32 slot) {
+    return mal_value_to_i32(op_slot(op, slot));
+}
+
+static f64 op_number(MalNativeFunctionObject *op, i32 slot) {
+    return mal_ops_number_as_f64(op_slot(op, slot));
+}
+
+// The stages that run a callback through map().
+static bool op_maps(MalNativeFunctionObject *op) {
+    OpKind kind = (OpKind) op_int(op, OP_KIND);
+    return kind != OP_EACH && kind != OP_DROP && kind != OP_TAKE;
+}
+
+// The state function stands for kEmpty, which no callback can return.
+static MalValue op_empty(MalNativeFunctionObject *op) {
+    return mal_value_from_native_function_object(op);
+}
+
+static MalValue op_noop(MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) vm; (void) self; (void) args; (void) argc; (void) nt; (void) callee;
+    return mal_value_new_undefined();
+}
+
+// Never called: the callback marks error boxes apart from the state function and values.
+static MalValue op_error_box_call(MalVm *vm, MalValue self, const MalValue *args, i32 argc,
+    MalValue nt, MalValue callee) {
+    (void) vm; (void) self; (void) args; (void) argc; (void) nt; (void) callee;
+    return mal_value_new_undefined();
+}
+
+// A queue entry for a rejected callback promise.
+static bool op_is_error_box(MalValue entry, MalValue *error) {
+    if (!mal_value_is_native_function_object(entry)
+        || mal_native_function_object_callback(mal_value_to_native_function_object(entry)) != op_error_box_call) {
+        return false;
+    }
+    *error = pl_slot(entry, 0);
+    return true;
+}
+
+// `signal.aborted`. map()'s own signal is always an AbortSignal.
+static bool op_aborted(MalVm *vm, MalNativeFunctionObject *op) {
+    MalValue signal = op_slot(op, OP_SIGNAL);
+    if (mal_value_is_nil(signal)) return false;
+    if (op_maps(op)) return mal_abort_signal_is_aborted(signal);
+    MalValue aborted;
+    return stream_get(vm, signal, "aborted", &aborted) && mal_value_is_truthy(aborted);
+}
+
+static MalValue op_take_error(MalVm *vm) {
+    MalValue error = vm->completion.value;
+    stream_clear_completion(vm);
+    return error;
+}
+
+// `iterator.return?.()`, as for await leaves a loop early. Its outcome is not awaited.
+static void op_return(MalVm *vm, MalValue iterator) {
+    MalValue roots[] = {iterator, mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    if (mal_value_is_object(roots[0]) && stream_get(vm, roots[0], "return", &roots[1])
+        && mal_value_is_callable(roots[1])) {
+        mal_vm_call_value(vm, roots[1], roots[0], nullptr, 0);
+    }
+    stream_clear_completion(vm);
+    mal_gc_unroot(&root);
+}
+
+static void op_close(MalVm *vm, MalNativeFunctionObject *op) {
+    op_flag(op, OP_FINISHED | OP_DONE, true);
+    MalValue inner = op_slot(op, OP_INNER);
+    if (!mal_value_is_undefined(inner)) {
+        op_store(op, OP_INNER, mal_value_new_undefined());
+        op_return(vm, inner);
+    }
+    if (op_has(op, OP_STARTED) && !op_has(op, OP_SOURCE_CLOSED)) {
+        op_flag(op, OP_SOURCE_CLOSED, true);
+        op_return(vm, op_slot(op, OP_SOURCE));
+    }
+}
+
+static void op_abort_controller(MalVm *vm, MalNativeFunctionObject *op) {
+    MalValue controller = op_slot(op, OP_CONTROLLER);
+    if (!mal_value_is_object(controller)) return;
+    stream_call_method(vm, controller, "abort", nullptr, 0);
+    stream_clear_completion(vm);
+}
+
+static void op_settle(MalVm *vm, MalNativeFunctionObject *op, bool reject, MalValue value) {
+    MalValue roots[] = {mal_value_from_native_function_object(op), value, mal_value_new_undefined(),
+        mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    op_abort_controller(vm, op);
+    if (!reject && mal_value_is_object(roots[1]) && op_int(op, OP_OUTPUT) == OP_TO_REDUCE) {
+        // Like reduce()'s `return initialValue`, the result adopts a thenable accumulator.
+        mal_promise_create_resolving(vm, op_slot(op, OP_RESULT), &roots[2], &roots[3]);
+        mal_vm_call_value(vm, roots[2], mal_value_new_undefined(), &roots[1], 1);
+    } else {
+        stream_iter_settle(vm, op_slot(op, OP_RESULT), reject, roots[1]);
+    }
+    mal_gc_unroot(&root);
+}
+
+static void op_finish_error(MalVm *vm, MalNativeFunctionObject *op, MalValue error) {
+    if (op_has(op, OP_FINISHED)) return;
+    MalValue roots[] = {mal_value_from_native_function_object(op), error};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    op_close(vm, op);
+    if (op_int(op, OP_OUTPUT) == OP_TO_STREAM) {
+        stream_destroy(vm, op_slot(op, OP_STREAM), &roots[1], 1, mal_value_new_undefined(), mal_value_new_undefined());
+    } else {
+        op_settle(vm, op, true, roots[1]);
+    }
+    mal_gc_unroot(&root);
+}
+
+// The source or a callback failed; the queued results still go first.
+static void op_fail(MalVm *vm, MalNativeFunctionObject *op, MalValue error) {
+    (void) vm;
+    if (op_has(op, OP_FAILED)) return;
+    op_flag(op, OP_FAILED | OP_DONE, true);
+    op_store(op, OP_ERROR, error);
+}
+
+static void op_source_failed(MalVm *vm, MalNativeFunctionObject *op, MalValue error) {
+    op_flag(op, OP_SOURCE_CLOSED, true);
+    op_fail(vm, op, error);
+}
+
+static void op_finish_end(MalVm *vm, MalNativeFunctionObject *op) {
+    MalValue roots[] = {mal_value_from_native_function_object(op), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    op_close(vm, op);
+    switch ((OpOutput) op_int(op, OP_OUTPUT)) {
+        case OP_TO_STREAM:
+            roots[1] = mal_value_new_null();
+            stream_push(vm, op_slot(op, OP_STREAM), &roots[1], 1, mal_value_new_undefined(), mal_value_new_undefined());
+            break;
+        case OP_TO_ARRAY: op_settle(vm, op, false, op_slot(op, OP_ACC)); break;
+        case OP_TO_NOTHING:
+        case OP_TO_FIND: op_settle(vm, op, false, mal_value_new_undefined()); break;
+        case OP_TO_SOME: op_settle(vm, op, false, mal_value_new_boolean(false)); break;
+        case OP_TO_EVERY: op_settle(vm, op, false, mal_value_new_boolean(true)); break;
+        case OP_TO_REDUCE:
+            if (op_has(op, OP_HAS_ACC)) {
+                op_settle(vm, op, false, op_slot(op, OP_ACC));
+            } else {
+                roots[1] = mal_node_code_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+                    "Reduce of an empty stream requires an initial value", "ERR_MISSING_ARGS");
+                op_settle(vm, op, true, roots[1]);
+            }
+            break;
+    }
+    mal_gc_unroot(&root);
+}
+
+static MalValue op_settled(MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee);
+
+// `await value`, resuming at `what`.
+static void op_await(MalVm *vm, MalNativeFunctionObject *op, MalValue value, OpAwait what) {
+    MalValue roots[] = {mal_value_from_native_function_object(op), value, mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    if (!mal_promise_resolve_value(vm, roots[1], &roots[2])) goto done;
+    i32 slot = OP_REACTIONS + 2 * (i32) what;
+    if (mal_value_is_undefined(op_slot(op, slot))) {
+        for (i32 rejected = 0; rejected < 2; rejected++) {
+            MalValue slots[] = {roots[0], mal_value_from_i32((i32) what), mal_value_new_boolean(rejected == 1)};
+            op_store(op, slot + rejected, stream_slot_function(vm, "", 1, op_settled, slots, countof(slots)));
+        }
+    }
+    mal_promise_perform_then(vm, roots[2], op_slot(op, slot), op_slot(op, slot + 1), mal_value_new_undefined(),
+        mal_value_new_undefined());
+done:
+    mal_gc_unroot(&root);
+}
+
+// A callable `then`, as await and Readable.from() look for it.
+static bool op_thenable(MalVm *vm, MalValue value, bool *thenable) {
+    *thenable = mal_value_is_promise_object(value);
+    if (*thenable || !mal_value_is_object(value)) return true;
+    MalValue then;
+    if (!stream_iter_then(vm, value, &then)) return false;
+    *thenable = mal_value_is_callable(then);
+    return true;
+}
+
+static bool op_wants(MalNativeFunctionObject *op) {
+    if (op_has(op, OP_FINISHED | OP_AWAITING)) return false;
+    return op_int(op, OP_OUTPUT) != OP_TO_STREAM || op_has(op, OP_WANTED);
+}
+
+static void op_push(MalVm *vm, MalNativeFunctionObject *op, MalValue value) {
+    if (stream_from_push(vm, op_slot(op, OP_STREAM), value) != STREAM_FROM_MORE) op_flag(op, OP_WANTED, false);
+}
+
+// yield* value: flatMap() iterates each mapped value, async iterable or not.
+static void op_open_inner(MalVm *vm, MalNativeFunctionObject *op, MalValue value) {
+    MalValue roots[] = {mal_value_from_native_function_object(op), value, mal_value_new_undefined(),
+        mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    bool async = true;
+    if (mal_value_is_nil(roots[1])) goto not_iterable;
+    if (!mal_vm_get_property(vm, roots[1], mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_ASYNC_ITERATOR), &roots[2])) {
+        goto done;
+    }
+    if (mal_value_is_nil(roots[2])) {
+        async = false;
+        if (!mal_vm_get_property(vm, roots[1], mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_ITERATOR), &roots[2])) {
+            goto done;
+        }
+    }
+    if (!mal_value_is_callable(roots[2])) goto not_iterable;
+    MalCompletion iterator = mal_vm_call_value(vm, roots[2], roots[1], nullptr, 0);
+    if (iterator.kind == MAL_COMPLETION_THROW) {
+        vm->completion = iterator;
+        goto done;
+    }
+    roots[2] = iterator.value;
+    if (!mal_value_is_object(roots[2])) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Result of the Symbol.asyncIterator method is not an object");
+        goto done;
+    }
+    if (!stream_load(vm, roots[2], STREAM_LOAD_NEXT, &roots[3])) goto done;
+    op_store(op, OP_INNER, roots[2]);
+    op_store(op, OP_INNER_NEXT, roots[3]);
+    op_flag(op, OP_INNER_ASYNC, async);
+    goto done;
+not_iterable:
+    mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "yield* operand is not iterable");
+done:
+    mal_gc_unroot(&root);
+}
+
+// A value for the output, after map()'s checks.
+static void op_deliver(MalVm *vm, MalNativeFunctionObject *op, MalValue value) {
+    MalValue roots[] = {mal_value_from_native_function_object(op), value, mal_value_new_undefined(),
+        mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    switch ((OpOutput) op_int(op, OP_OUTPUT)) {
+        case OP_TO_STREAM:
+            if (op_int(op, OP_KIND) == OP_FLAT_MAP) op_open_inner(vm, op, roots[1]);
+            else op_push(vm, op, roots[1]);
+            break;
+        case OP_TO_ARRAY:
+            if (op_aborted(vm, op)) {
+                if (!stream_get(vm, op_slot(op, OP_SIGNAL), "reason", &roots[3])) break;
+                op_finish_error(vm, op, mal_node_abort_error(vm, roots[3]));
+            } else {
+                stream_array_push_value(mal_value_to_array_object(op_slot(op, OP_ACC)), roots[1]);
+            }
+            break;
+        case OP_TO_NOTHING: break;
+        case OP_TO_SOME: op_close(vm, op); op_settle(vm, op, false, mal_value_new_boolean(true)); break;
+        case OP_TO_EVERY: op_close(vm, op); op_settle(vm, op, false, mal_value_new_boolean(false)); break;
+        case OP_TO_FIND: op_close(vm, op); op_settle(vm, op, false, roots[1]); break;
+        case OP_TO_REDUCE: {
+            if (op_aborted(vm, op)) {
+                op_finish_error(vm, op, mal_node_abort_error(vm, mal_value_new_undefined()));
+                break;
+            }
+            if (!op_has(op, OP_HAS_ACC)) {
+                op_store(op, OP_ACC, roots[1]);
+                op_flag(op, OP_HAS_ACC, true);
+                break;
+            }
+            MalValue args[] = {op_slot(op, OP_ACC), roots[1], op_slot(op, OP_CALLBACK_OPTIONS)};
+            MalCompletion result = mal_vm_call_value(vm, op_slot(op, OP_FN), mal_value_new_undefined(), args, 3);
+            if (result.kind == MAL_COMPLETION_THROW) {
+                vm->completion = result;
+                break;
+            }
+            roots[2] = result.value;
+            bool thenable;
+            if (!op_thenable(vm, roots[2], &thenable)) break;
+            if (thenable) {
+                op_flag(op, OP_AWAITING, true);
+                op_await(vm, op, roots[2], OP_AWAIT_REDUCE);
+            } else {
+                op_store(op, OP_ACC, roots[2]);
+            }
+            break;
+        }
+    }
+    mal_gc_unroot(&root);
+}
+
+// One settled entry, as map()'s consumer loop takes it.
+static void op_consume(MalVm *vm, MalNativeFunctionObject *op, MalValue entry) {
+    MalValue error;
+    if (op_is_error_box(entry, &error)) {
+        op_finish_error(vm, op, error);
+    } else if (op_maps(op) && op_aborted(vm, op)) {
+        op_finish_error(vm, op, mal_node_abort_error(vm, mal_value_new_undefined()));
+    } else if (entry != op_empty(op)) {
+        op_deliver(vm, op, entry);
+    }
+}
+
+static u32 op_queued(MalNativeFunctionObject *op) {
+    MalValue queue = op_slot(op, OP_QUEUE);
+    if (!mal_value_is_array_object(queue)) return 0;
+    return mal_array_object_length(mal_value_to_array_object(queue)) - (u32) op_int(op, OP_QUEUE_HEAD);
+}
+
+static void op_shift(MalNativeFunctionObject *op) {
+    MalArrayObject *queue = mal_value_to_array_object(op_slot(op, OP_QUEUE));
+    u32 head = (u32) op_int(op, OP_QUEUE_HEAD) + 1;
+    u32 length = mal_array_object_length(queue);
+    f64 base = op_number(op, OP_QUEUE_BASE);
+    if (head == length) {
+        mal_array_object_set_length(queue, 0);
+        base += head;
+        head = 0;
+    } else {
+        mal_array_object_store(queue, mal_key_index(head - 1), mal_value_new_undefined());
+        if (head > 1024 && mal_array_object_is_dense(queue) && mal_array_object_dense_splice(queue, 0, head, nullptr, 0)) {
+            base += head;
+            head = 0;
+        }
+    }
+    op_store(op, OP_QUEUE_HEAD, mal_value_from_i32((i32) head));
+    op_store(op, OP_QUEUE_BASE, mal_value_from_f64(base));
+}
+
+// A settled entry skips the queue when nothing waits ahead of it and the output takes it.
+static void op_enqueue(MalVm *vm, MalNativeFunctionObject *op, MalValue entry) {
+    if (!mal_value_is_promise_object(entry) && op_queued(op) == 0 && op_wants(op)
+        && mal_value_is_undefined(op_slot(op, OP_INNER))) {
+        op_consume(vm, op, entry);
+        return;
+    }
+    MalValue roots[] = {mal_value_from_native_function_object(op), entry};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    if (!mal_value_is_array_object(op_slot(op, OP_QUEUE))) op_store(op, OP_QUEUE, stream_new_array(vm));
+    stream_array_push_value(mal_value_to_array_object(op_slot(op, OP_QUEUE)), roots[1]);
+    mal_gc_unroot(&root);
+}
+
+// Slots: the state, the entry's number, the source value, and 1 for the rejection.
+static MalValue op_entry_settled(MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt,
+    MalValue callee) {
+    (void) self; (void) nt;
+    MalNativeFunctionObject *op = mal_value_to_native_function_object(pl_slot(callee, 0));
+    if (op_has(op, OP_FINISHED)) return mal_value_new_undefined();
+    MalValue roots[] = {pl_slot(callee, 0), argc > 0 ? args[0] : mal_value_new_undefined(), pl_slot(callee, 2)};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    op_store(op, OP_ACTIVE, mal_value_from_f64(op_number(op, OP_ACTIVE) - 1));
+    if (mal_value_to_i32(pl_slot(callee, 3)) == 1) {
+        // map()'s onCatch stops reading at once; the error waits its turn in the queue.
+        op_flag(op, OP_DONE, true);
+        roots[1] = stream_slot_function(vm, "", 0, op_error_box_call, &roots[1], 1);
+    } else {
+        switch ((OpKind) op_int(op, OP_KIND)) {
+            case OP_FILTER: roots[1] = mal_value_is_truthy(roots[1]) ? roots[2] : op_empty(op); break;
+            case OP_REJECT: roots[1] = mal_value_is_truthy(roots[1]) ? op_empty(op) : roots[2]; break;
+            case OP_FOR_EACH: roots[1] = op_empty(op); break;
+            default: break;
+        }
+    }
+    f64 index = mal_ops_number_as_f64(pl_slot(callee, 1)) - op_number(op, OP_QUEUE_BASE);
+    mal_array_object_store(mal_value_to_array_object(op_slot(op, OP_QUEUE)), mal_key_index((u32) index), roots[1]);
+    op_run(vm, op);
+    mal_gc_unroot(&root);
+    return mal_value_new_undefined();
+}
+
+// The loop body of map()'s pump, drop() or take() for one source value.
+static void op_process(MalVm *vm, MalNativeFunctionObject *op, MalValue value) {
+    MalValue roots[] = {mal_value_from_native_function_object(op), value, mal_value_new_undefined(),
+        mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    OpKind kind = (OpKind) op_int(op, OP_KIND);
+    if (kind == OP_EACH) {
+        op_enqueue(vm, op, roots[1]);
+        goto done;
+    }
+    if (op_aborted(vm, op)) {
+        op_fail(vm, op, mal_node_abort_error(vm, mal_value_new_undefined()));
+        goto done;
+    }
+    if (kind == OP_DROP || kind == OP_TAKE) {
+        f64 count = op_number(op, OP_COUNT);
+        op_store(op, OP_COUNT, mal_value_from_f64(count - 1));
+        if (kind == OP_DROP ? count <= 0 : count > 0) op_enqueue(vm, op, roots[1]);
+        if (kind == OP_TAKE && count - 1 <= 0) op_flag(op, OP_EXHAUSTED | OP_DONE, true);
+        goto done;
+    }
+    MalValue args[] = {roots[1], op_slot(op, OP_CALLBACK_OPTIONS)};
+    MalCompletion result = mal_vm_call_value(vm, op_slot(op, OP_FN), mal_value_new_undefined(), args, 2);
+    bool thenable = false;
+    if (result.kind != MAL_COMPLETION_THROW) {
+        roots[2] = result.value;
+        if (!op_thenable(vm, roots[2], &thenable)) result = (MalCompletion) {.kind = MAL_COMPLETION_THROW};
+    } else {
+        vm->completion = result;
+    }
+    if (vm->completion.kind == MAL_COMPLETION_THROW) {
+        op_fail(vm, op, op_take_error(vm));
+        goto done;
+    }
+    if (thenable) {
+        if (!mal_promise_resolve_value(vm, roots[2], &roots[3])) goto done;
+        op_store(op, OP_ACTIVE, mal_value_from_f64(op_number(op, OP_ACTIVE) + 1));
+        MalValue slots[] = {roots[0], mal_value_from_f64(op_number(op, OP_QUEUE_BASE) + op_int(op, OP_QUEUE_HEAD)
+            + op_queued(op)), roots[1], mal_value_from_i32(0)};
+        roots[1] = stream_slot_function(vm, "", 1, op_entry_settled, slots, countof(slots));
+        slots[3] = mal_value_from_i32(1);
+        roots[2] = stream_slot_function(vm, "", 1, op_entry_settled, slots, countof(slots));
+        mal_promise_perform_then(vm, roots[3], roots[1], roots[2], mal_value_new_undefined(), mal_value_new_undefined());
+        op_enqueue(vm, op, roots[3]);
+        goto done;
+    }
+    switch (kind) {
+        case OP_FILTER: roots[2] = mal_value_is_truthy(roots[2]) ? roots[1] : op_empty(op); break;
+        case OP_REJECT: roots[2] = mal_value_is_truthy(roots[2]) ? op_empty(op) : roots[1]; break;
+        case OP_FOR_EACH: roots[2] = op_empty(op); break;
+        default: break;
+    }
+    op_enqueue(vm, op, roots[2]);
+done:
+    mal_gc_unroot(&root);
+}
+
+/*
+ * One `{ done, value }` from the source. A sync iterator's values are awaited, as
+ * for await's async-from-sync wrapper does.
+ */
+static void op_source_result(MalVm *vm, MalNativeFunctionObject *op, MalValue result, bool async) {
+    MalValue roots[] = {mal_value_from_native_function_object(op), result, mal_value_new_undefined(),
+        mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    if (!mal_value_is_object(roots[1])) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Iterator result is not an object");
+    } else if (stream_load(vm, roots[1], STREAM_LOAD_DONE, &roots[2])) {
+        if (mal_value_is_truthy(roots[2])) {
+            op_flag(op, OP_EOF | OP_SOURCE_CLOSED, true);
+        } else if (stream_load(vm, roots[1], STREAM_LOAD_VALUE, &roots[3])) {
+            bool thenable = false;
+            if (!async && !op_thenable(vm, roots[3], &thenable)) goto done;
+            if (thenable) {
+                op_flag(op, OP_PULLING, true);
+                op_await(vm, op, roots[3], OP_AWAIT_SOURCE_VALUE);
+            } else {
+                op_process(vm, op, roots[3]);
+            }
+        }
+    }
+done:
+    if (vm->completion.kind == MAL_COMPLETION_THROW) op_source_failed(vm, op, op_take_error(vm));
+    mal_gc_unroot(&root);
+}
+
+static void op_pull(MalVm *vm, MalNativeFunctionObject *op) {
+    MalValue roots[] = {mal_value_from_native_function_object(op), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    MalValue state = op_slot(op, OP_SOURCE_STATE);
+    if (mal_value_is_native_function_object(state)) {
+        bool taken = stream_iter_request(vm, mal_value_to_native_function_object(state), true, &roots[1]);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) {
+            op_source_failed(vm, op, op_take_error(vm));
+        } else if (taken) {
+            op_process(vm, op, roots[1]);
+        } else {
+            op_flag(op, OP_PULLING, true);
+            op_await(vm, op, roots[1], OP_AWAIT_SOURCE);
+        }
+        goto done;
+    }
+    MalCompletion result = mal_vm_call_value(vm, op_slot(op, OP_SOURCE_NEXT), op_slot(op, OP_SOURCE), nullptr, 0);
+    if (result.kind == MAL_COMPLETION_THROW) {
+        vm->completion = result;
+        op_source_failed(vm, op, op_take_error(vm));
+    } else if (op_has(op, OP_SOURCE_ASYNC)) {
+        op_flag(op, OP_PULLING, true);
+        op_await(vm, op, result.value, OP_AWAIT_SOURCE);
+    } else {
+        op_source_result(vm, op, result.value, false);
+    }
+done:
+    mal_gc_unroot(&root);
+}
+
+// The next value of flatMap()'s inner iterator, or its end.
+static void op_inner_result(MalVm *vm, MalNativeFunctionObject *op, MalValue result) {
+    MalValue roots[] = {mal_value_from_native_function_object(op), result, mal_value_new_undefined(),
+        mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    if (!mal_value_is_object(roots[1])) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Iterator result is not an object");
+    } else if (stream_load(vm, roots[1], STREAM_LOAD_DONE, &roots[2])) {
+        if (mal_value_is_truthy(roots[2])) {
+            op_store(op, OP_INNER, mal_value_new_undefined());
+        } else if (stream_load(vm, roots[1], STREAM_LOAD_VALUE, &roots[3])) {
+            bool thenable;
+            if (op_thenable(vm, roots[3], &thenable)) {
+                if (thenable) {
+                    op_flag(op, OP_AWAITING, true);
+                    op_await(vm, op, roots[3], OP_AWAIT_INNER_VALUE);
+                } else {
+                    op_push(vm, op, roots[3]);
+                }
+            }
+        }
+    }
+    mal_gc_unroot(&root);
+}
+
+static void op_pull_inner(MalVm *vm, MalNativeFunctionObject *op) {
+    MalCompletion result = mal_vm_call_value(vm, op_slot(op, OP_INNER_NEXT), op_slot(op, OP_INNER), nullptr, 0);
+    if (result.kind == MAL_COMPLETION_THROW) {
+        vm->completion = result;
+        return;
+    }
+    if (op_has(op, OP_INNER_ASYNC)) {
+        op_flag(op, OP_INNER_PULLING, true);
+        op_await(vm, op, result.value, OP_AWAIT_INNER);
+    } else {
+        op_inner_result(vm, op, result.value);
+    }
+}
+
+static MalValue op_settled(MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) self; (void) nt;
+    MalNativeFunctionObject *op = mal_value_to_native_function_object(pl_slot(callee, 0));
+    OpAwait what = (OpAwait) mal_value_to_i32(pl_slot(callee, 1));
+    bool rejected = mal_value_is_truthy(pl_slot(callee, 2));
+    MalValue roots[] = {pl_slot(callee, 0), argc > 0 ? args[0] : mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    switch (what) {
+        case OP_AWAIT_SOURCE:
+        case OP_AWAIT_SOURCE_VALUE:
+            op_flag(op, OP_PULLING, false);
+            if (op_has(op, OP_FINISHED)) break;
+            if (rejected) op_source_failed(vm, op, roots[1]);
+            else if (what == OP_AWAIT_SOURCE) op_source_result(vm, op, roots[1], true);
+            else op_process(vm, op, roots[1]);
+            break;
+        case OP_AWAIT_INNER:
+            op_flag(op, OP_INNER_PULLING, false);
+            if (op_has(op, OP_FINISHED)) break;
+            if (rejected) {
+                op_store(op, OP_INNER, mal_value_new_undefined());
+                op_finish_error(vm, op, roots[1]);
+            } else {
+                op_inner_result(vm, op, roots[1]);
+            }
+            break;
+        case OP_AWAIT_INNER_VALUE:
+        case OP_AWAIT_REDUCE:
+            op_flag(op, OP_AWAITING, false);
+            if (op_has(op, OP_FINISHED)) break;
+            if (rejected) op_finish_error(vm, op, roots[1]);
+            else if (what == OP_AWAIT_REDUCE) op_store(op, OP_ACC, roots[1]);
+            else op_push(vm, op, roots[1]);
+            break;
+    }
+    op_run(vm, op);
+    mal_gc_unroot(&root);
+    return mal_value_new_undefined();
+}
+
+// for await's GetIterator(source, async), with a Readable's own iterator read natively.
+static void op_open_source(MalVm *vm, MalNativeFunctionObject *op) {
+    MalValue roots[] = {mal_value_from_native_function_object(op), op_slot(op, OP_SOURCE), mal_value_new_undefined(),
+        mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    bool async = true;
+    if (!mal_vm_get_property(vm, roots[1], mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_ASYNC_ITERATOR), &roots[2])) {
+        goto done;
+    }
+    if (mal_value_is_native_function_object(roots[2])
+        && mal_native_function_object_callback(mal_value_to_native_function_object(roots[2])) == stream_async_iterator
+        && mal_value_is_object(roots[1])) {
+        roots[3] = stream_to_async_iterator(vm, roots[1], mal_value_new_undefined(), &roots[4]);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
+        op_store(op, OP_SOURCE_STATE, roots[4]);
+        if (!stream_get(vm, roots[3], "next", &roots[4])) goto done;
+    } else {
+        if (mal_value_is_nil(roots[2])) {
+            async = false;
+            if (!mal_vm_get_property(vm, roots[1], mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_ITERATOR), &roots[2])) {
+                goto done;
+            }
+        }
+        if (!mal_value_is_callable(roots[2])) {
+            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "The stream is not async iterable");
+            goto done;
+        }
+        MalCompletion iterator = mal_vm_call_value(vm, roots[2], roots[1], nullptr, 0);
+        if (iterator.kind == MAL_COMPLETION_THROW) {
+            vm->completion = iterator;
+            goto done;
+        }
+        roots[3] = iterator.value;
+        if (!mal_value_is_object(roots[3])) {
+            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Result of the Symbol.asyncIterator method is not an object");
+            goto done;
+        }
+        if (!stream_load(vm, roots[3], STREAM_LOAD_NEXT, &roots[4])) goto done;
+    }
+    op_store(op, OP_SOURCE, roots[3]);
+    op_store(op, OP_SOURCE_NEXT, roots[4]);
+    op_flag(op, OP_SOURCE_ASYNC, async);
+done:
+    if (vm->completion.kind == MAL_COMPLETION_THROW) op_source_failed(vm, op, op_take_error(vm));
+    mal_gc_unroot(&root);
+}
+
+static void op_start(MalVm *vm, MalNativeFunctionObject *op) {
+    op_flag(op, OP_STARTED, true);
+    OpKind kind = (OpKind) op_int(op, OP_KIND);
+    // drop() and take() check the signal before they read.
+    if ((kind == OP_DROP || kind == OP_TAKE) && op_aborted(vm, op)) {
+        op_flag(op, OP_SOURCE_CLOSED, true);
+        op_fail(vm, op, mal_node_abort_error(vm, mal_value_new_undefined()));
+        return;
+    }
+    if (vm->completion.kind != MAL_COMPLETION_THROW) op_open_source(vm, op);
+}
+
+static bool op_can_pull(MalNativeFunctionObject *op) {
+    if (!op_has(op, OP_STARTED)
+        || op_has(op, OP_DONE | OP_PULLING | OP_EOF | OP_FAILED | OP_FINISHED | OP_EXHAUSTED)) {
+        return false;
+    }
+    return op_number(op, OP_ACTIVE) < op_number(op, OP_CONCURRENCY) && op_queued(op) < op_number(op, OP_HIGH_WATER_MARK);
+}
+
+// Takes one step and reports whether it made progress.
+static bool op_step(MalVm *vm, MalNativeFunctionObject *op) {
+    if (op_wants(op)) {
+        if (!mal_value_is_undefined(op_slot(op, OP_INNER))) {
+            if (!op_has(op, OP_INNER_PULLING)) {
+                op_pull_inner(vm, op);
+                return true;
+            }
+        } else if (op_queued(op) > 0) {
+            MalArrayObject *queue = mal_value_to_array_object(op_slot(op, OP_QUEUE));
+            MalValue entry = stream_array_at(queue, (u32) op_int(op, OP_QUEUE_HEAD));
+            if (!mal_value_is_promise_object(entry)) {
+                MalRootSpan root;
+                mal_gc_root(&root, &entry, 1);
+                op_shift(op);
+                op_consume(vm, op, entry);
+                mal_gc_unroot(&root);
+                return true;
+            }
+        } else if (op_has(op, OP_FAILED)) {
+            op_finish_error(vm, op, op_slot(op, OP_ERROR));
+            return true;
+        } else if (op_has(op, OP_EOF | OP_EXHAUSTED) && op_number(op, OP_ACTIVE) == 0) {
+            op_finish_end(vm, op);
+            return true;
+        }
+    }
+    if (!op_can_pull(op)) return false;
+    op_pull(vm, op);
+    return true;
+}
+
+/*
+ * Runs steps until none makes progress. Callbacks that settle while it runs only ask
+ * for another round. A throw that no stage turned into a failure ends the output.
+ */
+static void op_run(MalVm *vm, MalNativeFunctionObject *op) {
+    if (op_has(op, OP_RUNNING)) {
+        op_flag(op, OP_RERUN, true);
+        return;
+    }
+    MalValue self = mal_value_from_native_function_object(op);
+    MalRootSpan root;
+    mal_gc_root(&root, &self, 1);
+    op_flag(op, OP_RUNNING, true);
+    do {
+        op_flag(op, OP_RERUN, false);
+        for (;;) {
+            if (vm->completion.kind == MAL_COMPLETION_THROW) op_finish_error(vm, op, op_take_error(vm));
+            if (op_has(op, OP_FINISHED) || !op_step(vm, op)) break;
+        }
+        if (vm->completion.kind == MAL_COMPLETION_THROW) op_finish_error(vm, op, op_take_error(vm));
+    } while (op_has(op, OP_RERUN));
+    op_flag(op, OP_RUNNING, false);
+    mal_gc_unroot(&root);
+}
+
+// The output Readable's _read, as Readable.from() pulls its generator.
+static MalValue op_stream_read(MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) self; (void) args; (void) argc; (void) nt;
+    MalNativeFunctionObject *op = mal_value_to_native_function_object(pl_slot(callee, 0));
+    op_flag(op, OP_WANTED, true);
+    if (!op_has(op, OP_STARTED)) op_start(vm, op);
+    op_run(vm, op);
+    return mal_value_new_undefined();
+}
+
+// The output Readable's _destroy: the generator's finally, then the callback.
+static MalValue op_stream_destroy(MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt,
+    MalValue callee) {
+    (void) self; (void) nt;
+    MalNativeFunctionObject *op = mal_value_to_native_function_object(pl_slot(callee, 0));
+    MalValue roots[] = {pl_slot(callee, 0), argc > 0 ? args[0] : mal_value_new_undefined(),
+        argc > 1 ? args[1] : mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    if (!op_has(op, OP_FINISHED)) op_close(vm, op);
+    stream_next_tick_callback(vm, roots[2], roots[1]);
+    mal_gc_unroot(&root);
+    return mal_value_new_undefined();
+}
+
+static MalValue op_new(MalVm *vm, MalValue source, OpKind kind, OpOutput output) {
+    MalValue slots[OP_SLOTS];
+    for (usize i = 0; i < countof(slots); i++) slots[i] = mal_value_new_undefined();
+    slots[OP_SOURCE] = source;
+    slots[OP_KIND] = mal_value_from_i32((i32) kind);
+    slots[OP_OUTPUT] = mal_value_from_i32((i32) output);
+    slots[OP_FLAGS] = mal_value_from_i32(0);
+    slots[OP_CONCURRENCY] = mal_value_from_i32(1);
+    slots[OP_HIGH_WATER_MARK] = mal_value_from_i32(1);
+    slots[OP_ACTIVE] = mal_value_from_i32(0);
+    slots[OP_COUNT] = mal_value_from_i32(0);
+    slots[OP_QUEUE_HEAD] = mal_value_from_i32(0);
+    slots[OP_QUEUE_BASE] = mal_value_from_i32(0);
+    return stream_slot_function(vm, "", 0, op_noop, slots, OP_SLOTS);
+}
+
+// Readable.from(generator): an object-mode Readable with a high-water mark of 1.
+static MalValue op_new_stream(MalVm *vm, MalValue op_value) {
+    MalValue roots[] = {op_value, mal_value_from_object(mal_intrinsic_new_object(vm)), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    MalValue result = mal_value_new_undefined();
+    stream_set(vm, roots[1], "objectMode", mal_value_new_boolean(true));
+    stream_set(vm, roots[1], "highWaterMark", mal_value_from_i32(1));
+    roots[2] = stream_slot_function(vm, "read", 1, op_stream_read, roots, 1);
+    stream_set(vm, roots[1], "read", roots[2]);
+    roots[2] = stream_slot_function(vm, "destroy", 2, op_stream_destroy, roots, 1);
+    stream_set(vm, roots[1], "destroy", roots[2]);
+    MalCompletion stream = mal_vm_construct_value(vm, vm->intrinsics[MAL_INTRINSIC_NODE_READABLE_CONSTRUCTOR], roots + 1, 1);
+    if (stream.kind == MAL_COMPLETION_THROW) {
+        vm->completion = stream;
+    } else {
+        op_store(mal_value_to_native_function_object(roots[0]), OP_STREAM, stream.value);
+        result = stream.value;
+    }
+    mal_gc_unroot(&root);
+    return result;
+}
+
+static bool op_validate_function(MalVm *vm, MalValue fn, const char *name) {
+    if (mal_value_is_callable(fn)) return true;
+    mal_node_throw_invalid_arg_type(vm, name, "of type function", fn);
+    return false;
+}
+
+// validateObject(options) and validateAbortSignal(options.signal), when given.
+static bool op_validate_options(MalVm *vm, MalValue options, MalValue *signal) {
+    *signal = mal_value_new_undefined();
+    if (mal_value_is_nil(options)) return true;
+    if (!mal_value_is_object(options) || mal_value_is_callable(options) || mal_value_is_array_object(options)) {
+        mal_node_throw_invalid_arg_type(vm, "options", "of type object", options);
+        return false;
+    }
+    if (!stream_get(vm, options, "signal", signal)) return false;
+    if (mal_value_is_nil(*signal)) return true;
+    if (mal_value_is_object(*signal) && !mal_value_is_callable(*signal)
+        && mal_vm_has_property(vm, *signal, mal_intrinsic_static_string_key(vm, (const byte *) "aborted"))) {
+        return true;
+    }
+    if (vm->completion.kind != MAL_COMPLETION_THROW) {
+        mal_node_throw_invalid_arg_type(vm, "options.signal", "an instance of AbortSignal", *signal);
+    }
+    return false;
+}
+
+// `MathFloor(options[name])` when it is not nullish.
+static bool op_floor_option(MalVm *vm, MalValue options, const char *name, MalValue *out) {
+    MalValue value;
+    if (mal_value_is_nil(options) || !stream_get(vm, options, name, &value)) return vm->completion.kind != MAL_COMPLETION_THROW;
+    if (mal_value_is_nil(value)) return true;
+    f64 number;
+    if (!mal_vm_to_number(vm, value, &number)) return false;
+    *out = mal_value_from_f64(floor(number));
+    return true;
+}
+
+/*
+ * map()'s argument checks and options, for every stage built on it. The callback gets
+ * `{ signal }` with a signal of its own that follows options.signal.
+ */
+static bool op_setup_map(MalVm *vm, MalNativeFunctionObject *op, MalValue fn, const char *fn_name, MalValue options) {
+    MalValue roots[] = {mal_value_from_native_function_object(op), fn, options, mal_value_new_undefined(),
+        mal_value_from_i32(1), mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    bool ok = false;
+    if (!op_validate_function(vm, roots[1], fn_name) || !op_validate_options(vm, roots[2], &roots[3])) goto done;
+    if (!op_floor_option(vm, roots[2], "concurrency", &roots[4])) goto done;
+    if (mal_ops_is_number(roots[4])) roots[5] = mal_value_from_f64(mal_ops_number_as_f64(roots[4]) - 1);
+    if (!op_floor_option(vm, roots[2], "highWaterMark", &roots[5])) goto done;
+    f64 concurrency, high_water_mark;
+    if (!mal_node_validate_integer(vm, roots[4], "options.concurrency", 1, 9007199254740991.0, &concurrency)
+        || !mal_node_validate_integer(vm, roots[5], "options.highWaterMark", 0, 9007199254740991.0, &high_water_mark)) {
+        goto done;
+    }
+    op_store(op, OP_FN, roots[1]);
+    op_store(op, OP_CONCURRENCY, mal_value_from_f64(concurrency));
+    op_store(op, OP_HIGH_WATER_MARK, mal_value_from_f64(high_water_mark + concurrency));
+    roots[6] = mal_abort_signal_create_dependent(vm,
+        mal_value_is_nil(roots[3]) || !mal_value_is_object(roots[3]) ? mal_value_new_null() : roots[3]);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
+    op_store(op, OP_SIGNAL, roots[6]);
+    roots[5] = mal_value_from_object(mal_intrinsic_new_object(vm));
+    stream_set(vm, roots[5], "signal", roots[6]);
+    op_store(op, OP_CALLBACK_OPTIONS, roots[5]);
+    ok = true;
+done:
+    mal_gc_unroot(&root);
+    return ok;
+}
+
+// toIntegerOrInfinity: Number(value), NaN as 0, never negative.
+static bool op_count(MalVm *vm, MalValue value, f64 *out) {
+    if (!mal_vm_to_number(vm, value, out)) return false;
+    if (isnan(*out)) *out = 0;
+    if (*out < 0) {
+        mal_node_throw_out_of_range(vm, "number", ">= 0", mal_value_from_f64(*out));
+        return false;
+    }
+    return true;
+}
+
+static MalValue op_reject_slot(MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt,
+    MalValue callee) {
+    (void) self; (void) args; (void) argc; (void) nt;
+    stream_iter_settle(vm, pl_slot(callee, 0), true, pl_slot(callee, 1));
+    return mal_value_new_undefined();
+}
+
+static MalValue op_abort_slot(MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt,
+    MalValue callee) {
+    (void) self; (void) args; (void) argc; (void) nt;
+    stream_call_method(vm, pl_slot(callee, 0), "abort", nullptr, 0);
+    return mal_value_new_undefined();
+}
+
+/*
+ * reduce() with an aborted signal destroys the stream with an AbortError and rejects
+ * with it once the stream has finished.
+ */
+static void op_reduce_aborted(MalVm *vm, MalValue stream, MalValue signal, MalValue promise) {
+    MalValue roots[] = {stream, signal, promise, mal_value_new_undefined(), mal_value_new_undefined(),
+        mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    if (!stream_get(vm, roots[1], "reason", &roots[3])) goto done;
+    roots[3] = mal_node_abort_error(vm, roots[3]);
+    roots[4] = mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) "error"));
+    roots[5] = stream_function(vm, "", 0, op_noop);
+    MalValue listen[] = {roots[4], roots[5]};
+    MalCompletion completion = stream_call_method(vm, roots[0], "once", listen, 2);
+    if (completion.kind != MAL_COMPLETION_THROW) completion = stream_call_method(vm, roots[0], "destroy", &roots[3], 1);
+    if (completion.kind == MAL_COMPLETION_THROW) {
+        vm->completion = completion;
+        goto done;
+    }
+    roots[4] = completion.value;
+    MalValue slots[] = {roots[2], roots[3]};
+    roots[5] = stream_slot_function(vm, "", 1, op_reject_slot, slots, 2);
+    MalValue cleanup = mal_value_new_undefined();
+    stream_finished_common(vm, roots[4], mal_value_new_undefined(), roots[5], &cleanup);
+done:
+    mal_gc_unroot(&root);
+}
+
+// reduce(): an AbortController whose signal the reducer gets, aborted with options.signal.
+static bool op_setup_reduce(MalVm *vm, MalNativeFunctionObject *op, MalValue signal) {
+    MalValue roots[] = {mal_value_from_native_function_object(op), signal, mal_value_new_undefined(),
+        mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    bool ok = false;
+    MalCompletion controller = mal_vm_construct_value(vm, vm->intrinsics[MAL_INTRINSIC_ABORT_CONTROLLER_CONSTRUCTOR],
+        nullptr, 0);
+    if (controller.kind == MAL_COMPLETION_THROW) {
+        vm->completion = controller;
+        goto done;
+    }
+    roots[2] = controller.value;
+    op_store(op, OP_CONTROLLER, roots[2]);
+    if (!stream_get(vm, roots[2], "signal", &roots[3])) goto done;
+    roots[4] = mal_value_from_object(mal_intrinsic_new_object(vm));
+    stream_set(vm, roots[4], "signal", roots[3]);
+    op_store(op, OP_CALLBACK_OPTIONS, roots[4]);
+    if (mal_value_is_truthy(roots[1])) {
+        roots[4] = mal_value_from_object(mal_intrinsic_new_object(vm));
+        stream_set(vm, roots[4], "once", mal_value_new_boolean(true));
+        roots[5] = stream_slot_function(vm, "", 0, op_abort_slot, &roots[2], 1);
+        roots[3] = mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) "abort"));
+        MalValue args[] = {roots[3], roots[5], roots[4]};
+        MalValue listener;
+        if (!stream_get(vm, roots[1], "addEventListener", &listener)) goto done;
+        MalCompletion added = mal_vm_call_value(vm, listener, roots[1], args, 3);
+        if (added.kind == MAL_COMPLETION_THROW) {
+            vm->completion = added;
+            goto done;
+        }
+    }
+    ok = true;
+done:
+    mal_gc_unroot(&root);
+    return ok;
+}
+
+// The operators, as stream.js installs them on Readable.prototype.
+static MalValue op_method(MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    if (!mal_value_is_undefined(nt)) {
+        mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Illegal constructor", "ERR_ILLEGAL_CONSTRUCTOR");
+        return mal_value_new_undefined();
+    }
+    OpOperator id = (OpOperator) mal_value_to_i32(pl_slot(callee, 0));
+    MalValue arg0 = argc > 0 ? args[0] : mal_value_new_undefined();
+    MalValue arg1 = argc > 1 ? args[1] : mal_value_new_undefined();
+    MalValue arg2 = argc > 2 ? args[2] : mal_value_new_undefined();
+    static const struct {
+        OpKind kind;
+        OpOutput output;
+    } shapes[] = {
+        [OP_DROP_METHOD] = {OP_DROP, OP_TO_STREAM}, [OP_FILTER_METHOD] = {OP_FILTER, OP_TO_STREAM},
+        [OP_FLAT_MAP_METHOD] = {OP_FLAT_MAP, OP_TO_STREAM}, [OP_MAP_METHOD] = {OP_MAP, OP_TO_STREAM},
+        [OP_TAKE_METHOD] = {OP_TAKE, OP_TO_STREAM}, [OP_EVERY_METHOD] = {OP_REJECT, OP_TO_EVERY},
+        [OP_FOR_EACH_METHOD] = {OP_FOR_EACH, OP_TO_NOTHING}, [OP_REDUCE_METHOD] = {OP_EACH, OP_TO_REDUCE},
+        [OP_TO_ARRAY_METHOD] = {OP_EACH, OP_TO_ARRAY}, [OP_SOME_METHOD] = {OP_FILTER, OP_TO_SOME},
+        [OP_FIND_METHOD] = {OP_FILTER, OP_TO_FIND},
+    };
+    MalValue roots[] = {self, arg0, arg1, arg2, mal_value_new_undefined(), mal_value_new_undefined(),
+        mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    roots[4] = op_new(vm, roots[0], shapes[id].kind, shapes[id].output);
+    MalNativeFunctionObject *op = mal_value_to_native_function_object(roots[4]);
+    bool promise = shapes[id].output != OP_TO_STREAM;
+    MalValue result = mal_value_new_undefined();
+    if (promise) {
+        roots[5] = stream_new_promise(vm);
+        op_store(op, OP_RESULT, roots[5]);
+    }
+    switch (id) {
+        case OP_MAP_METHOD:
+        case OP_FLAT_MAP_METHOD:
+        case OP_FILTER_METHOD:
+        case OP_FOR_EACH_METHOD:
+        case OP_SOME_METHOD:
+        case OP_EVERY_METHOD:
+        case OP_FIND_METHOD:
+            op_setup_map(vm, op, roots[1], "fn", roots[2]);
+            break;
+        case OP_DROP_METHOD:
+        case OP_TAKE_METHOD: {
+            f64 count;
+            if (!op_validate_options(vm, roots[2], &roots[6]) || !op_count(vm, roots[1], &count)) break;
+            op_store(op, OP_SIGNAL, roots[6]);
+            op_store(op, OP_COUNT, mal_value_from_f64(count));
+            break;
+        }
+        case OP_TO_ARRAY_METHOD:
+            if (!op_validate_options(vm, roots[1], &roots[6])) break;
+            op_store(op, OP_SIGNAL, roots[6]);
+            op_store(op, OP_ACC, stream_new_array(vm));
+            break;
+        case OP_REDUCE_METHOD:
+            if (!op_validate_function(vm, roots[1], "reducer") || !op_validate_options(vm, roots[3], &roots[6])) break;
+            op_store(op, OP_FN, roots[1]);
+            op_store(op, OP_SIGNAL, roots[6]);
+            if (argc > 1) {
+                op_store(op, OP_ACC, roots[2]);
+                op_flag(op, OP_HAS_ACC, true);
+            }
+            if (op_aborted(vm, op)) {
+                op_flag(op, OP_FINISHED, true);
+                op_reduce_aborted(vm, roots[0], roots[6], roots[5]);
+                break;
+            }
+            op_setup_reduce(vm, op, roots[6]);
+            break;
+    }
+    if (vm->completion.kind == MAL_COMPLETION_THROW) {
+        if (!promise) goto done;
+        stream_iter_settle(vm, roots[5], true, op_take_error(vm));
+        result = roots[5];
+        goto done;
+    }
+    if (!promise) {
+        result = op_new_stream(vm, roots[4]);
+    } else {
+        result = roots[5];
+        if (!op_has(op, OP_FINISHED)) {
+            op_start(vm, op);
+            op_run(vm, op);
+        }
+    }
+done:
+    mal_gc_unroot(&root);
+    return result;
+}
+
+static MalValue stream_compose(MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee);
+static MalValue stream_add_abort_signal(MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt,
+    MalValue callee);
+
+// readable.compose(stream, options): compose(this, stream), aborted with options.signal.
+static MalValue stream_readable_compose(MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt,
+    MalValue callee) {
+    (void) nt;
+    MalValue roots[] = {self, argc > 0 ? args[0] : mal_value_new_undefined(),
+        argc > 1 ? args[1] : mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    if (!op_validate_options(vm, roots[2], &roots[3])) goto done;
+    roots[4] = stream_compose(vm, mal_value_new_undefined(), roots, 2, mal_value_new_undefined(), callee);
+    if (vm->completion.kind == MAL_COMPLETION_THROW || !mal_value_is_truthy(roots[3])) goto done;
+    MalValue signal_args[] = {roots[3], roots[4]};
+    stream_add_abort_signal(vm, mal_value_new_undefined(), signal_args, 2, mal_value_new_undefined(), callee);
+done:
+    mal_gc_unroot(&root);
+    return vm->completion.kind == MAL_COMPLETION_THROW ? mal_value_new_undefined() : roots[4];
+}
+
+static void stream_define_operators(MalVm *vm, MalObject *prototype, MalValue *scratch) {
+    static const struct {
+        const char *name;
+        i32 length;
+        OpOperator id;
+    } operators[] = {
+        {"drop", 1, OP_DROP_METHOD}, {"filter", 2, OP_FILTER_METHOD}, {"flatMap", 2, OP_FLAT_MAP_METHOD},
+        {"map", 2, OP_MAP_METHOD}, {"take", 1, OP_TAKE_METHOD}, {"every", 1, OP_EVERY_METHOD},
+        {"forEach", 2, OP_FOR_EACH_METHOD}, {"reduce", 3, OP_REDUCE_METHOD}, {"toArray", 1, OP_TO_ARRAY_METHOD},
+        {"some", 1, OP_SOME_METHOD}, {"find", 2, OP_FIND_METHOD},
+    };
+    for (usize i = 0; i < countof(operators); i++) {
+        MalValue slot = mal_value_from_i32((i32) operators[i].id);
+        MalNativeFunctionObject *function = mal_native_function_object_new_with_slots_arity(&vm->heap,
+            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+            mal_intrinsic_ascii(vm, (const byte *) operators[i].name), operators[i].length, op_method, &slot, 1);
+        // Constructible, so that `new` reaches ERR_ILLEGAL_CONSTRUCTOR as in Node.
+        mal_native_function_object_set_constructor(function);
+        *scratch = mal_value_from_native_function_object(function);
+        mal_intrinsic_define_data(vm, prototype, (const byte *) operators[i].name, *scratch, STREAM_METHOD);
+    }
+    // readable.js assigns compose, so unlike the operators it is enumerable.
+    *scratch = stream_function(vm, "compose", 2, stream_readable_compose);
+    mal_intrinsic_define_data(vm, prototype, (const byte *) "compose", *scratch, STREAM_VISIBLE);
 }
 
 static f64 stream_default_high_water_mark(MalVm *vm, bool object_mode) {
@@ -8706,6 +9912,7 @@ void mal_host_install_node_stream(
     mal_object_define_own(mal_value_to_object(roots[3]), mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_ASYNC_ITERATOR), &async_iterator);
     roots[12] = stream_function(vm, "iterator", 1, stream_iterator_method);
     mal_intrinsic_define_data(vm, mal_value_to_object(roots[3]), "iterator", roots[12], STREAM_METHOD);
+    stream_define_operators(vm, mal_value_to_object(roots[3]), &roots[12]);
 
     static const char *export_names[] = {
         "Stream", "Readable", "Writable", "Duplex", "Transform",
