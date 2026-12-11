@@ -1409,6 +1409,17 @@ pub unsafe extern "C" fn mal_tls_client_can_reuse(a: &MalTlsClient, b: &MalTlsCl
 
 #[no_mangle]
 /// # Safety
+/// `config` must point to a live client policy and `client` to a live TLS connection.
+pub unsafe extern "C" fn mal_tls_client_config_reuses(config: &MalTlsClientConfig, client: &MalTlsClient) -> i32 {
+    i32::from(
+        config.policy.id != 0
+            && config.policy.id == client.config_id
+            && client.client_name.as_ref() == Some(&config.server_name),
+    )
+}
+
+#[no_mangle]
+/// # Safety
 /// A non-null handle must remain valid for the duration of the call.
 pub unsafe extern "C" fn mal_tls_client_has_pending_input(handle: *const MalTlsClient) -> i32 {
     if handle.is_null() {

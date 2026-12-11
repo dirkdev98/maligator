@@ -89,6 +89,9 @@ typedef struct MalHttpClient {
     const char *tls_error;
     MalHttpClientFailure tls_failure;
     const struct MalHttpClientTls *tls_operations;
+    /* Set while the exchange starts: reuse matches by it, and only an exchange that needs a
+     * connection of its own creates `tls` from it. */
+    MalTlsClientConfig *tls_config;
     MalTlsClient *tls;
     byte *tls_input;
     usize tls_input_length;
@@ -170,9 +173,12 @@ typedef struct MalHttpClient {
 } MalHttpClient;
 
 typedef struct MalHttpClientTls {
-    typeof(mal_tcp_tls_create_client) *create;
+    typeof(mal_tcp_tls_create_client_config) *create_config;
+    typeof(mal_tls_client_from_config) *from_config;
+    typeof(mal_tls_client_config_free) *free_config;
     typeof(mal_tls_client_free) *free;
     typeof(mal_tls_client_can_reuse) *can_reuse;
+    typeof(mal_tls_client_config_reuses) *config_reuses;
     typeof(mal_tls_client_is_handshaking) *is_handshaking;
     typeof(mal_tls_session_info) *session_info;
     void (*pending_session)(MalHttpClient *, MalHttpClientProgress *);
@@ -259,10 +265,16 @@ static void client_release_tls(MalHttpClient *client) {
     if (client->tls != nullptr) client->tls_operations->free(&client->tls);
 }
 
+static bool client_tls_reuses(MalHttpClient *client, MalTlsClient *other) {
+    if (other == nullptr) return false;
+    if (client->tls != nullptr) return client->tls_operations->can_reuse(client->tls, other);
+    return client->tls_config != nullptr && client->tls_operations->config_reuses(client->tls_config, other);
+}
+
 static bool client_matches_idle(MalHttpClient *client, MalHttpClientIdle *idle) {
     return idle->transport.port == client->port && strcmp(idle->transport.host_name, client->host_name) == 0
-        && (client->tls == nullptr ? idle->transport.tls == nullptr :
-            idle->transport.tls != nullptr && client->tls_operations->can_reuse(client->tls, idle->transport.tls));
+        && (client->tls_operations == nullptr ? idle->transport.tls == nullptr
+                                              : client_tls_reuses(client, idle->transport.tls));
 }
 
 static void client_drop_writes(MalHttpClient *client) {
@@ -483,6 +495,7 @@ static void client_destroy(MalHttpClient *client) {
     if (client->fd >= 0) mal_net_close(client->fd);
     free(client->attempts);
     free(client->connect_addresses);
+    if (client->tls_config != nullptr) client->tls_operations->free_config(&client->tls_config);
     client_release_tls(client);
     free(client->tls_input);
     free(client->tls_ciphertext);
@@ -1757,7 +1770,7 @@ static MalHttp2Connection *h2_find(MalHttpClient *client) {
     for (MalHttp2Connection *conn = client->host->http2_connections; conn != nullptr; conn = conn->next) {
         if (!conn->closing && conn->transport.port == client->port
             && strcmp(conn->transport.host_name, client->host_name) == 0
-            && client->tls_operations->can_reuse(client->tls, conn->transport.tls))
+            && client_tls_reuses(client, conn->transport.tls))
             return conn;
     }
     return nullptr;
@@ -1799,7 +1812,7 @@ static bool h2_park(MalHttpClient *client) {
         if (leader == client || !leader->h2_offered || leader->h2_parked
             || (leader->fd < 0 && !leader->awaiting_addresses) || !leader->keep_alive
             || leader->port != client->port || strcmp(leader->host_name, client->host_name) != 0
-            || !client->tls_operations->can_reuse(client->tls, leader->tls))
+            || !client_tls_reuses(client, leader->tls))
             continue;
         MalHttpClient **link = &leader->h2_followers;
         while (*link != nullptr) link = &(*link)->h2_next;
@@ -2607,9 +2620,9 @@ static bool client_start(
         static const byte h1[] = "\x08http/1.1";
         static const byte h2_or_h1[] = "\x02h2\x08http/1.1";
         client->h2_offered = agent == nullptr && client_fetch_offers_h2();
-        int status = tls->create((const byte *)verify_name, strlen(verify_name), ca_pem, ca_pem_length,
+        int status = tls->create_config((const byte *)verify_name, strlen(verify_name), ca_pem, ca_pem_length,
                 client->h2_offered ? h2_or_h1 : h1, client->h2_offered ? sizeof(h2_or_h1) - 1 : sizeof(h1) - 1,
-                tls_options, agent != nullptr && agent->insecure, &client->tls);
+                tls_options, agent != nullptr && agent->insecure, &client->tls_config);
         if (status != MAL_TLS_STATUS_OK) {
             if (agent != nullptr && agent->tls_status != nullptr) *agent->tls_status = status;
             goto fail_client;
@@ -2639,6 +2652,14 @@ static bool client_start(
         && client_transport_clean(&agent->idle->transport)) {
         client_take_transport(client, agent->idle);
         reused = true;
+    }
+    if (tls != nullptr) {
+        int status = reused ? MAL_TLS_STATUS_OK : tls->from_config(client->tls_config, &client->tls);
+        tls->free_config(&client->tls_config);
+        if (status != MAL_TLS_STATUS_OK) {
+            if (agent != nullptr && agent->tls_status != nullptr) *agent->tls_status = status;
+            goto fail_client;
+        }
     }
     client->connecting = !reused && !client->supplied_stream;
     client->notify_secure = !reused && tls != nullptr && agent != nullptr;
@@ -2710,9 +2731,12 @@ fail:
 }
 
 static const MalHttpClientTls client_tls_operations = {
-    .create = mal_tcp_tls_create_client,
+    .create_config = mal_tcp_tls_create_client_config,
+    .from_config = mal_tls_client_from_config,
+    .free_config = mal_tls_client_config_free,
     .free = mal_tls_client_free,
     .can_reuse = mal_tls_client_can_reuse,
+    .config_reuses = mal_tls_client_config_reuses,
     .is_handshaking = mal_tls_client_is_handshaking,
     .session_info = mal_tls_session_info,
     .pending_session = client_tls_pending_session,

@@ -160,6 +160,9 @@ int32_t mal_tls_client_peer_closed(const MalTlsClient *handle);
 uint64_t mal_tls_client_config_id(const MalTlsClient *handle);
 /* An idle connection must match both the authenticated name and the handshake policy. */
 int32_t mal_tls_client_can_reuse(const MalTlsClient *a, const MalTlsClient *b);
+/* mal_tls_client_can_reuse for the session `config` would create. Matching before creating it spares
+ * an exchange that reuses an idle connection the key share of a ClientHello it never sends. */
+int32_t mal_tls_client_config_reuses(const MalTlsClientConfig *config, const MalTlsClient *client);
 int32_t mal_tls_client_has_pending_input(const MalTlsClient *handle);
 int32_t mal_tls_client_is_handshaking(const MalTlsClient *handle);
 int32_t mal_tls_client_wants_write(const MalTlsClient *handle);
