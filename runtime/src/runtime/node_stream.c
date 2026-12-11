@@ -388,16 +388,25 @@ enum {
 };
 
 /*
- * Methods a chunk loads from its streams. The VM's shared static sites hash every
- * name into a few sets, where these names evict each other, and one site serves
- * every stream class, so these loads kept missing. Each name here keeps its own
- * sites, one per bucket of receiver shapes. They are ordinary inline caches, so a
- * reassigned, shadowed or deleted method misses them like any other load.
+ * Methods a chunk loads from its streams, and the options every construction reads,
+ * most of them absent. The VM's shared static sites hash every name into a few sets,
+ * where these names evict each other, and one site serves every stream class, so
+ * these loads kept missing. Each name here keeps its own sites, one per bucket of
+ * receiver shapes. They are ordinary inline caches, so a reassigned, shadowed or
+ * deleted property misses them like any other load.
  */
 #define STREAM_LOADS(X) \
     X(READ, "_read") X(WRITE, "write") X(WRITE_IMPL, "_write") X(WRITEV_IMPL, "_writev") \
     X(TRANSFORM, "_transform") X(READ_PUBLIC, "read") X(DESTROYED, "destroyed") X(THEN, "then") \
-    X(NEXT, "next") X(DONE, "done") X(VALUE, "value")
+    X(NEXT, "next") X(DONE, "done") X(VALUE, "value") \
+    X(OPT_ENCODING, "encoding") X(OPT_OBJECT_MODE, "objectMode") \
+    X(OPT_READABLE_OBJECT_MODE, "readableObjectMode") X(OPT_WRITABLE_OBJECT_MODE, "writableObjectMode") \
+    X(OPT_HIGH_WATER_MARK, "highWaterMark") X(OPT_READABLE_HIGH_WATER_MARK, "readableHighWaterMark") \
+    X(OPT_WRITABLE_HIGH_WATER_MARK, "writableHighWaterMark") X(OPT_DECODE_STRINGS, "decodeStrings") \
+    X(OPT_ALLOW_HALF_OPEN, "allowHalfOpen") X(OPT_AUTO_DESTROY, "autoDestroy") X(OPT_EMIT_CLOSE, "emitClose") \
+    X(OPT_READABLE, "readable") X(OPT_WRITABLE, "writable") X(OPT_READ, "read") X(OPT_WRITE, "write") \
+    X(OPT_WRITEV, "writev") X(OPT_FINAL, "final") X(OPT_TRANSFORM, "transform") X(OPT_FLUSH, "flush") \
+    X(OPT_DESTROY, "destroy")
 
 typedef enum StreamLoad : u8 {
 #define STREAM_LOAD_ENUM(id, name) STREAM_LOAD_##id,
@@ -1026,6 +1035,12 @@ static MalValue stream_option(MalVm *vm, MalValue options, const char *name) {
     return value;
 }
 
+static MalValue stream_option_load(MalVm *vm, MalValue options, StreamLoad name) {
+    MalValue value = mal_value_new_undefined();
+    if (mal_value_is_object(options)) stream_load(vm, options, name, &value);
+    return value;
+}
+
 static f64 stream_default_high_water_mark(MalVm *vm, bool object_mode);
 
 static MalValue stream_new_state(MalVm *vm, bool writable) {
@@ -1069,12 +1084,12 @@ static MalValue stream_new_readable_state(MalVm *vm, MalValue options, bool dupl
     roots[2] = stream_new_state(vm, false);
     roots[3] = stream_new_array(vm);
     roots[8] = stream_new_array(vm);
-    roots[6] = stream_option(vm, roots[1], "encoding");
-    bool object_mode = mal_value_is_truthy(stream_option(vm, roots[1], "objectMode"))
-        || (duplex && mal_value_is_truthy(stream_option(vm, roots[1], "readableObjectMode")));
+    roots[6] = stream_option_load(vm, roots[1], STREAM_LOAD_OPT_ENCODING);
+    bool object_mode = mal_value_is_truthy(stream_option_load(vm, roots[1], STREAM_LOAD_OPT_OBJECT_MODE))
+        || (duplex && mal_value_is_truthy(stream_option_load(vm, roots[1], STREAM_LOAD_OPT_READABLE_OBJECT_MODE)));
     f64 high_water_mark = stream_default_high_water_mark(vm, object_mode);
-    MalValue option_hwm = stream_option(vm, roots[1], "highWaterMark");
-    if (duplex && mal_value_is_nil(option_hwm)) option_hwm = stream_option(vm, roots[1], "readableHighWaterMark");
+    MalValue option_hwm = stream_option_load(vm, roots[1], STREAM_LOAD_OPT_HIGH_WATER_MARK);
+    if (duplex && mal_value_is_nil(option_hwm)) option_hwm = stream_option_load(vm, roots[1], STREAM_LOAD_OPT_READABLE_HIGH_WATER_MARK);
     if (mal_ops_is_number(option_hwm)) {
         f64 number = mal_ops_number_as_f64(option_hwm);
         if (isfinite(number) && number >= 0) high_water_mark = floor(number);
@@ -1142,14 +1157,14 @@ static MalValue stream_new_writable_state(MalVm *vm, MalValue options, bool dupl
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     roots[2] = stream_new_state(vm, true);
-    bool object_mode = mal_value_is_truthy(stream_option(vm, roots[1], "objectMode"))
-        || (duplex && mal_value_is_truthy(stream_option(vm, roots[1], "writableObjectMode")));
-    MalValue decode_strings = stream_option(vm, roots[1], "decodeStrings");
+    bool object_mode = mal_value_is_truthy(stream_option_load(vm, roots[1], STREAM_LOAD_OPT_OBJECT_MODE))
+        || (duplex && mal_value_is_truthy(stream_option_load(vm, roots[1], STREAM_LOAD_OPT_WRITABLE_OBJECT_MODE)));
+    MalValue decode_strings = stream_option_load(vm, roots[1], STREAM_LOAD_OPT_DECODE_STRINGS);
     bool should_decode_strings = !mal_value_is_boolean(decode_strings)
         || mal_value_to_boolean(decode_strings);
     f64 high_water_mark = stream_default_high_water_mark(vm, object_mode);
-    MalValue option_hwm = stream_option(vm, roots[1], "highWaterMark");
-    if (duplex && mal_value_is_nil(option_hwm)) option_hwm = stream_option(vm, roots[1], "writableHighWaterMark");
+    MalValue option_hwm = stream_option_load(vm, roots[1], STREAM_LOAD_OPT_HIGH_WATER_MARK);
+    if (duplex && mal_value_is_nil(option_hwm)) option_hwm = stream_option_load(vm, roots[1], STREAM_LOAD_OPT_WRITABLE_HIGH_WATER_MARK);
     if (mal_ops_is_number(option_hwm)) {
         f64 number = mal_ops_number_as_f64(option_hwm);
         if (isfinite(number) && number >= 0) {
@@ -1189,7 +1204,7 @@ static void stream_init_writable(MalVm *vm, MalValue receiver, MalValue options,
     if (kind == STREAM_WRITABLE) {
         stream_assign_states(vm, roots[0], &stream_writable_fields[kind], writable_names, values, countof(writable_names));
     } else {
-        MalValue half_open = stream_option(vm, roots[1], "allowHalfOpen");
+        MalValue half_open = stream_option_load(vm, roots[1], STREAM_LOAD_OPT_ALLOW_HALF_OPEN);
         values[1] = mal_value_new_boolean(!mal_value_is_boolean(half_open) || mal_value_to_boolean(half_open));
         stream_assign_states(vm, roots[0], &stream_writable_fields[kind], duplex_names, values, countof(duplex_names));
     }
@@ -1197,13 +1212,12 @@ static void stream_init_writable(MalVm *vm, MalValue receiver, MalValue options,
 }
 
 static void stream_install_option_hook(
-    MalVm *vm, MalValue receiver, MalValue options,
-    const char *option_name, const char *method_name) {
+    MalVm *vm, MalValue receiver, MalValue options, StreamLoad option, const char *method_name) {
     if (vm->completion.kind == MAL_COMPLETION_THROW) return;
     MalValue roots[] = {receiver, options, mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    roots[2] = stream_option(vm, roots[1], option_name);
+    roots[2] = stream_option_load(vm, roots[1], option);
     if (vm->completion.kind != MAL_COMPLETION_THROW
         && mal_value_is_callable(roots[2])) {
         stream_set(vm, roots[0], method_name, roots[2]);
@@ -1223,40 +1237,40 @@ static void stream_init_kind(
     if (vm->completion.kind == MAL_COMPLETION_THROW) return;
     stream_init_emitter_tail(vm, receiver, kind);
     // Node's autoDestroy and emitClose default to true; only an opt-out sets a flag.
-    MalValue auto_destroy = mal_value_is_object(options) ? stream_option(vm, options, "autoDestroy") : mal_value_new_undefined();
+    MalValue auto_destroy = mal_value_is_object(options) ? stream_option_load(vm, options, STREAM_LOAD_OPT_AUTO_DESTROY) : mal_value_new_undefined();
     if (mal_value_is_boolean(auto_destroy) && !mal_value_to_boolean(auto_destroy)) {
         stream_set_option_off(vm, receiver, STREAM_FLAG_MAL_NO_AUTO_DESTROY, true);
     }
-    MalValue emit_close = stream_option(vm, options, "emitClose");
+    MalValue emit_close = stream_option_load(vm, options, STREAM_LOAD_OPT_EMIT_CLOSE);
     if (mal_value_is_boolean(emit_close) && !mal_value_to_boolean(emit_close)) {
         stream_set_option_off(vm, receiver, STREAM_FLAG_MAL_NO_EMIT_CLOSE, true);
     }
     if (vm->completion.kind == MAL_COMPLETION_THROW) return;
     if (kind == STREAM_READABLE || kind == STREAM_DUPLEX || kind == STREAM_TRANSFORM) {
-        stream_install_option_hook(vm, receiver, options, "read", "_read");
+        stream_install_option_hook(vm, receiver, options, STREAM_LOAD_OPT_READ, "_read");
     }
     if (kind == STREAM_WRITABLE || kind == STREAM_DUPLEX || kind == STREAM_TRANSFORM) {
-        stream_install_option_hook(vm, receiver, options, "write", "_write");
-        stream_install_option_hook(vm, receiver, options, "writev", "_writev");
+        stream_install_option_hook(vm, receiver, options, STREAM_LOAD_OPT_WRITE, "_write");
+        stream_install_option_hook(vm, receiver, options, STREAM_LOAD_OPT_WRITEV, "_writev");
         if (vm->completion.kind != MAL_COMPLETION_THROW) {
-            stream_install_option_hook(vm, receiver, options, "final", "_final");
+            stream_install_option_hook(vm, receiver, options, STREAM_LOAD_OPT_FINAL, "_final");
         }
     }
     if (kind == STREAM_TRANSFORM && vm->completion.kind != MAL_COMPLETION_THROW) {
-        stream_install_option_hook(vm, receiver, options, "transform", "_transform");
+        stream_install_option_hook(vm, receiver, options, STREAM_LOAD_OPT_TRANSFORM, "_transform");
         if (vm->completion.kind != MAL_COMPLETION_THROW) {
-            stream_install_option_hook(vm, receiver, options, "flush", "_flush");
+            stream_install_option_hook(vm, receiver, options, STREAM_LOAD_OPT_FLUSH, "_flush");
         }
     }
     if (vm->completion.kind != MAL_COMPLETION_THROW) {
-        stream_install_option_hook(vm, receiver, options, "destroy", "_destroy");
+        stream_install_option_hook(vm, receiver, options, STREAM_LOAD_OPT_DESTROY, "_destroy");
     }
     // lib/internal/streams/duplex.js: readable/writable false start that side already done.
     if (kind == STREAM_DUPLEX && vm->completion.kind != MAL_COMPLETION_THROW) {
         MalValue roots[] = {receiver, options, mal_value_new_undefined()};
         MalRootSpan root;
         mal_gc_root(&root, roots, countof(roots));
-        roots[2] = stream_option(vm, roots[1], "readable");
+        roots[2] = stream_option_load(vm, roots[1], STREAM_LOAD_OPT_READABLE);
         if (mal_value_is_boolean(roots[2]) && !mal_value_to_boolean(roots[2])) {
             MalValue state = stream_own(vm, roots[0], "_readableState");
             stream_state_put(vm, state, STREAM_FLAG_MAL_SIDE_CLOSED, true);
@@ -1265,7 +1279,7 @@ static void stream_init_kind(
                 stream_set(vm, state, "endEmitted", mal_value_new_boolean(true));
             }
         }
-        roots[2] = stream_option(vm, roots[1], "writable");
+        roots[2] = stream_option_load(vm, roots[1], STREAM_LOAD_OPT_WRITABLE);
         if (mal_value_is_boolean(roots[2]) && !mal_value_to_boolean(roots[2])) {
             MalValue state = stream_own(vm, roots[0], "_writableState");
             stream_state_put(vm, state, STREAM_FLAG_MAL_SIDE_CLOSED, true);
