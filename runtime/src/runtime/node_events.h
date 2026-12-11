@@ -33,6 +33,23 @@ u32 mal_node_events_listener_count(MalVm *vm, MalValue receiver, const char *eve
 bool mal_node_events_call_listener_method(
     MalVm *vm, MalValue method, MalValue receiver, const MalValue *args, i32 argc, MalValue *out);
 
+/*
+ * Node's Readable, Writable and Duplex constructors and OutgoingMessage install
+ * `_events` as an object literal naming the events they emit before EventEmitter
+ * init runs. That puts the emitter in shape mode: removing an event's last listener
+ * stores undefined and keeps the key, so adding and removing listeners reuses one
+ * table shape. A table with a prototype is in shape mode; a plain emitter's table has
+ * none.
+ */
+typedef enum {
+    MAL_NODE_EVENTS_TABLE_READABLE,
+    MAL_NODE_EVENTS_TABLE_WRITABLE,
+    MAL_NODE_EVENTS_TABLE_DUPLEX,
+    MAL_NODE_EVENTS_TABLE_OUTGOING,
+    MAL_NODE_EVENTS_TABLE_COUNT,
+} MalNodeEventsTable;
+MalValue mal_node_events_new_table(MalVm *vm, MalNodeEventsTable kind);
+
 /* Host emission still observes the live `emit` method. The event name has static storage. */
 MalCompletion mal_node_events_emit_named(
     MalVm *vm, MalValue receiver, const char *name, const MalValue *argument);

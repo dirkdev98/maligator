@@ -2109,7 +2109,7 @@ static MalValue http_server_socket_facade(MalVm *vm, MalHttpConn *conn, MalValue
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     roots[0] = mal_value_from_object(mal_object_new(&vm->heap, prototype));
-    roots[1] = mal_value_from_object(mal_object_new(&vm->heap, nullptr));
+    roots[1] = mal_node_events_new_table(vm, MAL_NODE_EVENTS_TABLE_DUPLEX);
     if (have_local) {
         roots[2] = http_ascii_value(vm, local_endpoint.address,
             strlen(local_endpoint.address));
@@ -2389,13 +2389,11 @@ static bool http_can_construct_canonical(
 }
 
 /* Requests and responses carry the runtime's stream and dispatch fields plus what
- * frameworks add per request (Express sets about fifteen on each request), and
- * an emitter's _events holds a handful of event names. Reserving that up front
- * replaces a chain of slot migrations per request with one allocation. */
+ * frameworks add per request (Express sets about fifteen on each request). Reserving
+ * that up front replaces a chain of slot migrations per request with one allocation. */
 enum {
     HTTP_INCOMING_MESSAGE_SLOTS = 48,
     HTTP_SERVER_RESPONSE_SLOTS = 32,
-    HTTP_EVENTS_SLOTS = 8,
 };
 
 static MalValue http_new_incoming_message(MalVm *vm) {
@@ -2417,8 +2415,7 @@ static MalValue http_new_incoming_message(MalVm *vm) {
     mal_gc_root(&root, roots, countof(roots));
     roots[0] = mal_value_from_object(
         mal_object_new_reserved(&vm->heap, prototype, HTTP_INCOMING_MESSAGE_SLOTS));
-    roots[1] = mal_value_from_object(
-        mal_object_new_reserved(&vm->heap, nullptr, HTTP_EVENTS_SLOTS));
+    roots[1] = mal_node_events_new_table(vm, MAL_NODE_EVENTS_TABLE_READABLE);
     roots[2] = mal_node_stream_new_readable_state(vm);
 
     http_incoming_message_dispatch_shapes(vm);
@@ -2565,8 +2562,7 @@ static MalValue http_new_server_response(MalVm *vm) {
     mal_gc_root(&root, roots, countof(roots));
     roots[0] = mal_value_from_object(
         mal_object_new_reserved(&vm->heap, prototype, HTTP_SERVER_RESPONSE_SLOTS));
-    roots[1] = mal_value_from_object(
-        mal_object_new_reserved(&vm->heap, nullptr, HTTP_EVENTS_SLOTS));
+    roots[1] = mal_node_events_new_table(vm, MAL_NODE_EVENTS_TABLE_OUTGOING);
     http_server_response_shapes(vm);
     static const char *names[] = {
         "_events", "_eventsCount", "_maxListeners", "destroyed",

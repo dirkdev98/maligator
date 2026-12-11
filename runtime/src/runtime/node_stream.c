@@ -1027,14 +1027,18 @@ static MalCompletion stream_call_method(
 }
 
 /*
- * Node's Readable, Writable and Duplex constructors add `_events` first and the
- * emitter's `_maxListeners` after the states. `_eventsCount` follows at once rather
- * than with the first listener, so a stream keeps one shape once constructed. A
- * legacy Stream is a bare EventEmitter plus the own `destroyed` that outgoing HTTP
- * messages, which build on it, carry in Node.
+ * Node's Readable, Writable and Duplex constructors add `_events` first, holding the
+ * events each emits, and the emitter's `_maxListeners` after the states.
+ * `_eventsCount` follows at once rather than with the first listener, so a stream
+ * keeps one shape once constructed. A legacy Stream is a bare EventEmitter plus the
+ * own `destroyed` that outgoing HTTP messages, which build on it, carry in Node.
  */
 static void stream_init_events(MalVm *vm, MalValue receiver, i32 kind) {
-    MalValue events = mal_value_from_object(mal_object_new_reserved(&vm->heap, nullptr, 4));
+    MalValue events = kind == STREAM_LEGACY
+        ? mal_value_from_object(mal_object_new_reserved(&vm->heap, nullptr, 4))
+        : mal_node_events_new_table(vm, kind == STREAM_READABLE ? MAL_NODE_EVENTS_TABLE_READABLE
+            : kind == STREAM_WRITABLE                         ? MAL_NODE_EVENTS_TABLE_WRITABLE
+                                                              : MAL_NODE_EVENTS_TABLE_DUPLEX);
     MalRootSpan root;
     mal_gc_root(&root, &events, 1);
     static const char *const names[] = {"_events"};

@@ -1,4 +1,6 @@
 import Events, { EventEmitter } from "node:events";
+import { IncomingMessage } from "node:http";
+import { Duplex, Readable, Writable } from "node:stream";
 
 let passed = 0;
 let total = 0;
@@ -254,6 +256,66 @@ const derived = new DerivedEmitter();
 check(
 	derived instanceof DerivedEmitter && derived instanceof EventEmitter,
 	"class inheritance",
+);
+
+function tableKeys(emitter) {
+	return Reflect.ownKeys(emitter._events).map(String).join(",");
+}
+function lone() {}
+const plain = new EventEmitter();
+plain.on("left", lone);
+const plainTable = plain._events;
+plain.on("right", lone);
+plain.removeListener("left", lone);
+check(
+	plain._events === plainTable && tableKeys(plain) === "right",
+	"plain emitter deletes a key while others remain",
+);
+plain.removeListener("right", lone);
+check(
+	plain._events !== plainTable &&
+		tableKeys(plain) === "" &&
+		Object.getPrototypeOf(plain._events) === null,
+	"plain emitter gets a fresh table when its last listener goes",
+);
+
+check(
+	tableKeys(new Readable()) === "close,error,data,end,readable",
+	"Readable names its events",
+);
+check(
+	tableKeys(new Writable()) === "close,error,prefinish,finish,drain",
+	"Writable names its events",
+);
+check(
+	tableKeys(new Duplex()) === "close,error,prefinish,finish,drain,data,end,readable",
+	"Duplex names its events",
+);
+const shaped = new IncomingMessage(null);
+const shapedTable = shaped._events;
+check(
+	tableKeys(shaped) === "close,error,data,end,readable",
+	"IncomingMessage names its events",
+);
+shaped.on("aborted", lone);
+shaped.on("close", lone);
+shaped.removeListener("aborted", lone);
+shaped.removeListener("close", lone);
+check(
+	shaped._events === shapedTable &&
+		tableKeys(shaped) === "close,error,data,end,readable,aborted" &&
+		shaped._events.aborted === undefined &&
+		shaped.listenerCount("close") === 0 &&
+		shaped.eventNames().length === 0,
+	"a stream keeps removed event keys as undefined",
+);
+shaped.on("close", lone);
+shaped.on("aborted", lone);
+shaped.removeAllListeners("aborted");
+check(
+	tableKeys(shaped) === "close,error,data,end,readable" &&
+		shaped.eventNames().join() === "close",
+	"removeAllListeners(type) deletes a stream's key",
 );
 
 let bareCallError = false;

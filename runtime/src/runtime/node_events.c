@@ -107,6 +107,56 @@ static MalObject *ee_new_event_table(MalVm *vm) {
     return mal_object_new_reserved(&vm->heap, nullptr, EE_EVENT_TABLE_SLOTS);
 }
 
+/* The named events, plus room for the few more a stream's users usually add. */
+#define EE_SHAPED_TABLE_SLOTS 12
+
+MalValue mal_node_events_new_table(MalVm *vm, MalNodeEventsTable kind) {
+    static const char *const readable[] = {"close", "error", "data", "end", "readable"};
+    static const char *const writable[] = {"close", "error", "prefinish", "finish", "drain"};
+    static const char *const duplex[] = {
+        "close", "error", "prefinish", "finish", "drain", "data", "end", "readable",
+    };
+    static const char *const outgoing[] = {"close", "error", "finish", "prefinish", "drain"};
+    static const struct {
+        const char *const *names;
+        u32 count;
+    } tables[MAL_NODE_EVENTS_TABLE_COUNT] = {
+        [MAL_NODE_EVENTS_TABLE_READABLE] = {readable, countof(readable)},
+        [MAL_NODE_EVENTS_TABLE_WRITABLE] = {writable, countof(writable)},
+        [MAL_NODE_EVENTS_TABLE_DUPLEX] = {duplex, countof(duplex)},
+        [MAL_NODE_EVENTS_TABLE_OUTGOING] = {outgoing, countof(outgoing)},
+    };
+    static MAL_ISOLATE_LOCAL MalObjectFieldsCache fields[MAL_NODE_EVENTS_TABLE_COUNT];
+    MalValue table = mal_value_from_object(mal_object_new_reserved(
+        &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]),
+        EE_SHAPED_TABLE_SLOTS));
+    MalRootSpan root;
+    mal_gc_root(&root, &table, 1);
+    MalKey keys[EE_SHAPED_TABLE_SLOTS];
+    MalValue values[EE_SHAPED_TABLE_SLOTS];
+    for (u32 i = 0; i < tables[kind].count; i++) {
+        keys[i] = mal_intrinsic_static_string_key(vm, (const byte *) tables[kind].names[i]);
+        values[i] = mal_value_new_undefined();
+    }
+    mal_object_set_fields(
+        &vm->heap, mal_value_to_object(table), &fields[kind], keys, values, tables[kind].count);
+    mal_gc_unroot(&root);
+    return table;
+}
+
+static bool ee_table_keeps_keys(const MalObject *events) {
+    return mal_object_prototype(events) != nullptr;
+}
+
+// Node gives an emitter that loses its last listener a fresh table rather than delete.
+static void ee_reset_events(MalVm *vm, MalValue receiver) {
+    MalValue fresh = mal_value_from_object(ee_new_event_table(vm));
+    MalRootSpan root;
+    mal_gc_root(&root, &fresh, 1);
+    mal_object_set(mal_value_to_object(receiver), ee_hot_key(vm, MAL_HOT_KEY_EVENTS), fresh);
+    mal_gc_unroot(&root);
+}
+
 /* EventEmitter intentionally uses Node's ordinary, visible state properties. This
  * makes EventEmitter.call(obj) and prototype mixins work without a new heap type;
  * the null-prototype event table and its listener arrays are traced normally. */
@@ -534,11 +584,66 @@ static bool ee_has_listeners(MalVm *vm, MalObject *events, MalHotIntrinsicKey na
     return events != nullptr && ee_listener_length(ee_listener_value(events, ee_hot_key(vm, name))) > 0;
 }
 
+/* An event's listeners in a table, the inline field an ordinary [[Set]] of the event
+ * would store to (-1 for the named path), and whether the table's newListener or
+ * removeListener entry holds a listener. */
+typedef struct EeLookup {
+    MalValue listeners;
+    i32 field;
+    bool meta;
+} EeLookup;
+
+/*
+ * Every add and remove reads the event and a meta event, then stores the event. A
+ * small table whose keys are symbols and atoms answers all three in one pass by
+ * identity; anything else takes the named lookups.
+ */
+static EeLookup ee_lookup(MalVm *vm, MalObject *events, MalKey event, MalHotIntrinsicKey meta_name) {
+    MalValue meta_key = mal_value_from_string(mal_intrinsic_hot_ascii(vm, meta_name));
+    const MalShape *shape = events->shape;
+    bool identity = event.kind == MAL_KEY_SYMBOL
+        || (event.kind == MAL_KEY_STRING && mal_value_to_string(event.value)->property_atom);
+    if (identity && shape->inline_count <= EE_EVENT_SCAN_SLOTS && mal_object_overflow(events) == nullptr) {
+        bool plain = !events->is_prototype && !events->watched_method_proto && !events->primordial_locked;
+        EeLookup found = {.listeners = mal_value_new_undefined(), .field = -1, .meta = false};
+        u32 i = 0;
+        for (; i < shape->inline_count; i++) {
+            const MalShapeProp *prop = &shape->props[i];
+            bool is_event = prop->key == event.value;
+            if (is_event || prop->key == meta_key) {
+                if (prop->attrs & MAL_PROPERTY_ACCESSOR) break;
+                MalValue value = mal_object_field_load_shaped(events, prop->slot);
+                if (prop->key == meta_key) found.meta = ee_listener_length(value) > 0;
+                if (is_event) {
+                    found.listeners = value;
+                    if (plain && (prop->attrs & MAL_PROPERTY_WRITABLE)) found.field = (i32) prop->slot;
+                }
+            } else if (mal_value_is_string(prop->key) && !mal_value_to_string(prop->key)->property_atom) {
+                break;
+            }
+        }
+        if (i == shape->inline_count) return found;
+    }
+    return (EeLookup) {
+        .listeners = ee_listener_value(events, event),
+        .field = -1,
+        .meta = ee_has_listeners(vm, events, meta_name),
+    };
+}
+
+static void ee_store_event(MalObject *events, MalKey event, i32 field, MalValue listeners) {
+    if (field >= 0) {
+        mal_object_field_store_shaped(events, (u32) field, listeners);
+    } else {
+        mal_object_set(events, event, listeners);
+    }
+}
+
 static void ee_store_listener(MalVm *vm, MalValue receiver, MalObject *events,
-                              MalKey event, MalValue listeners, bool was_absent) {
+                              MalKey event, i32 field, MalValue listeners, bool was_absent) {
     MalRootSpan root;
     mal_gc_root(&root, &listeners, 1);
-    mal_object_set(events, event, listeners);
+    ee_store_event(events, event, field, listeners);
     if (was_absent) {
         ee_set_event_count(vm, receiver, ee_event_count(vm, receiver) + 1);
     }
@@ -567,7 +672,8 @@ static MalValue ee_add(
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     MalObject *events = ee_events(vm, roots[0], true);
-    if (ee_has_listeners(vm, events, MAL_HOT_KEY_NEW_LISTENER)) {
+    EeLookup found = ee_lookup(vm, events, event, MAL_HOT_KEY_NEW_LISTENER);
+    if (found.meta) {
         MalValue meta_args[] = {ee_key_value(vm, event), roots[2]};
         MalRootSpan meta_root;
         mal_gc_root(&meta_root, meta_args, countof(meta_args));
@@ -580,9 +686,10 @@ static MalValue ee_add(
         }
         // The meta event may replace the receiver's listener table.
         events = ee_events(vm, roots[0], true);
+        found = ee_lookup(vm, events, event, MAL_HOT_KEY_NEW_LISTENER);
     }
 
-    MalValue old = ee_listener_value(events, event);
+    MalValue old = found.listeners;
     u32 old_length = ee_listener_length(old);
     bool absent = old_length == 0;
     if (once) {
@@ -601,13 +708,13 @@ static MalValue ee_add(
     }
     if (absent) {
         MAL_PERF_COUNT(node_event_singleton_inserts);
-        ee_store_listener(vm, roots[0], events, event, roots[3], true);
+        ee_store_listener(vm, roots[0], events, event, found.field, roots[3], true);
     } else {
         if (mal_value_is_callable(old)) {
             MAL_PERF_COUNT(node_event_listener_promotions);
         }
         MalValue next = ee_copy_listener_array(vm, old, -1, roots[3], prepend);
-        ee_store_listener(vm, roots[0], events, event, next, false);
+        ee_store_listener(vm, roots[0], events, event, found.field, next, false);
     }
     ee_notify_changed(vm, roots[0]);
     mal_gc_unroot(&root);
@@ -620,7 +727,8 @@ static bool ee_remove_one(
     if (events == nullptr) {
         return false;
     }
-    MalValue old = ee_listener_value(events, event);
+    EeLookup lookup = ee_lookup(vm, events, event, MAL_HOT_KEY_REMOVE_LISTENER);
+    MalValue old = lookup.listeners;
     u32 old_length = ee_listener_length(old);
     if (old_length == 0) {
         return false;
@@ -644,23 +752,36 @@ static bool ee_remove_one(
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     if (old_length == 1) {
-        mal_object_delete_own(events, event);
-        ee_set_event_count(vm, receiver, ee_event_count(vm, receiver) - 1);
+        i32 count = ee_event_count(vm, receiver) - 1;
+        ee_set_event_count(vm, receiver, count);
+        if (ee_table_keeps_keys(events)) {
+            ee_store_event(events, event, lookup.field, mal_value_new_undefined());
+        } else if (count == 0) {
+            ee_reset_events(vm, receiver);
+        } else {
+            mal_object_delete_own(events, event);
+        }
     } else if (old_length == 2) {
         MalValue remaining = ee_listener_at(old, found == 0 ? 1u : 0u);
         MAL_PERF_COUNT(node_event_listener_demotions);
-        ee_store_listener(vm, receiver, events, event, remaining, false);
+        ee_store_listener(vm, receiver, events, event, lookup.field, remaining, false);
     } else {
         MalValue next =
             ee_copy_listener_array(vm, old, found, mal_value_new_empty(), false);
-        ee_store_listener(vm, receiver, events, event, next, false);
+        ee_store_listener(vm, receiver, events, event, lookup.field, next, false);
     }
     // Before the meta event: a `removeListener` handler must observe the state
     // the removal already produced, including any host registration it drives.
     ee_notify_changed(vm, receiver);
 
-    // Node checks the table it removed from.
-    if (emit_meta && ee_has_listeners(vm, events, MAL_HOT_KEY_REMOVE_LISTENER)) {
+    // Node checks the table it removed from, after the removal, which only changed
+    // the meta entry when removing a removeListener listener.
+    bool meta = event.kind == MAL_KEY_STRING
+            && mal_string_equals(mal_value_to_string(event.value),
+                                 mal_intrinsic_hot_ascii(vm, MAL_HOT_KEY_REMOVE_LISTENER))
+        ? ee_has_listeners(vm, events, MAL_HOT_KEY_REMOVE_LISTENER)
+        : lookup.meta;
+    if (emit_meta && meta) {
         MalValue meta_args[] = {ee_key_value(vm, event), roots[1]};
         MalRootSpan meta_root;
         mal_gc_root(&meta_root, meta_args, countof(meta_args));
@@ -1051,6 +1172,18 @@ static void ee_remove_all_key(MalVm *vm, MalValue receiver, MalKey event) {
         : ee_listener_value(events, event);
     u32 length = ee_listener_length(listeners);
     if (length == 0) {
+        return;
+    }
+    // Without removeListener listeners Node drops the key at once, in shape mode too.
+    if (!ee_has_listeners(vm, events, MAL_HOT_KEY_REMOVE_LISTENER)) {
+        i32 count = ee_event_count(vm, receiver) - 1;
+        ee_set_event_count(vm, receiver, count);
+        if (count == 0) {
+            ee_reset_events(vm, receiver);
+        } else {
+            mal_object_delete_own(events, event);
+        }
+        ee_notify_changed(vm, receiver);
         return;
     }
     MalValue snapshot = listeners;
