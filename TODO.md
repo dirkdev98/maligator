@@ -1433,12 +1433,6 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       archive would need the `critical-section` crate. The same tables would speed up
       secp256k1 key generation.
 
-- [ ] crypto: the free `crypto` global and node:crypto's random exports install the
-      complete module: a production build of `console.log(crypto.randomUUID().length)`
-      is 5,353,792 B against 2,688,544 B for one `createHash('sha256')`. Select a
-      random-only installer for programs that only use `randomUUID`, `getRandomValues`,
-      `randomBytes`, `randomInt` and `randomFill*`.
-
 - [ ] crypto: AES-GCM on aarch64 runs 6,758-7,066 MiB/s over 1 MiB updates against
       Node's 7,589-7,611 and Bun's 7,399-7,510. The fused CTR kernel hands GHASH
       256-byte chunks; interleaving PMULL GHASH with the AES rounds, as OpenSSL's

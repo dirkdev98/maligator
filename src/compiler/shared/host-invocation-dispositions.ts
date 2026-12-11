@@ -162,6 +162,11 @@ const moduleGroups: ReadonlyArray<readonly [string, string, ...Array<string>]> =
 		"sign",
 		"verify",
 	],
+	[
+		"crypto",
+		"Forwards through the Crypto singleton's mutable method.",
+		"getRandomValues",
+	],
 	["dgram", requestOptions, "Socket", "createSocket"],
 	[
 		"diagnostics_channel",
@@ -523,6 +528,9 @@ const moduleGroups: ReadonlyArray<readonly [string, string, ...Array<string>]> =
 const aliases = new Map([
 	["assert_strict", "assert"],
 	["crypto_common_digests", "crypto"],
+	["crypto_random", "crypto"],
+	["crypto_digests_random", "crypto"],
+	["crypto_common_digests_random", "crypto"],
 	["crypto_digests", "crypto"],
 	["fs_named", "fs"],
 	["fs_read_stream", "fs"],

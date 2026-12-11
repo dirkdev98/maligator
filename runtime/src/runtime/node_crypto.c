@@ -1627,7 +1627,6 @@ static bool crypto_key_pair_result(
 typedef enum {
     CRYPTO_ASYNC_ARGON2,
     CRYPTO_ASYNC_RANDOM_BYTES,
-    CRYPTO_ASYNC_RANDOM_INT,
     CRYPTO_ASYNC_RANDOM_FILL,
     CRYPTO_ASYNC_KEY_PAIR,
     /* pbkdf2/scrypt/hkdf on the blocking-work pool; the payload stays host-owned. */
@@ -1645,7 +1644,6 @@ typedef enum {
 typedef struct {
     byte *bytes;
     usize length;
-    f64 number;
     bool failed;
     /* Fixed literal only — never a parameter value, a key, or a derived tag.
      * Null falls back to the entropy message the randomness paths use. */
@@ -1819,13 +1817,10 @@ static const char *crypto_argon2_status_message(i32 status) {
         : "Argon2 derivation failed";
 }
 
-/* Build the (error, value) callback arguments for one completed operation.
- * `args[0]` is `null` for randomBytes/argon2 and `undefined` for randomInt —
- * an asymmetry Node really has. */
 static bool crypto_async_arguments(
     MalVm *vm, MalNodeCryptoAsync *state, const MalHostTask *task, void *data,
     MalValue *args) {
-    args[0] = state->kind == CRYPTO_ASYNC_RANDOM_INT ? mal_value_new_undefined() : mal_value_new_null();
+    args[0] = mal_value_new_null();
     args[1] = mal_value_new_undefined();
     args[2] = mal_value_new_undefined();
     if (task->kind != MAL_HOST_TASK_TERMINAL || task->result == MAL_HOST_TERMINAL_CANCELLED) {
@@ -1885,10 +1880,6 @@ static bool crypto_async_arguments(
         }
         crypto_throw(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message);
         return false;
-    }
-    if (state->kind == CRYPTO_ASYNC_RANDOM_INT) {
-        args[1] = mal_ops_number_value(result->number);
-        return true;
     }
     if (state->kind == CRYPTO_ASYNC_RANDOM_FILL) {
         args[1] = state->value;
@@ -1998,7 +1989,6 @@ typedef enum : u8 {
     CRYPTO_JOB_AES_KW,
     CRYPTO_JOB_RSA_OAEP,
     CRYPTO_JOB_SIGNATURE,
-    CRYPTO_JOB_RANDOM,
     // checkPrime tests `input` and settles a boolean; generatePrime searches for `prime`.
     CRYPTO_JOB_PRIME,
     // ECDH and X25519 deriveBits and deriveKey.
@@ -2077,7 +2067,6 @@ typedef struct {
     bool extractable;
     u8 derived;
     // Where randomFill writes the output in its target.
-    usize offset;
     // Owned copies, scrubbed when freed. `iv` is the IV, the AES-CTR counter or the OAEP label.
     CryptoJobBytes input;
     CryptoJobBytes key;
@@ -2281,12 +2270,6 @@ static void crypto_job_run(void *data) {
             }
             break;
         case CRYPTO_JOB_SIGNATURE: crypto_job_signature(job); break;
-        case CRYPTO_JOB_RANDOM:
-            if (job->output_capacity > 0 && crypto_random_fill(job->output, job->output_capacity) != 0) {
-                crypto_job_fail(job, CRYPTO_ENTROPY_UNAVAILABLE, "OperationError");
-            }
-            job->output_length = job->output_capacity;
-            break;
         case CRYPTO_JOB_PRIME:
             if (job->verify) {
                 job->verified = mal_prime_check(input, job->input.length) != 0;
@@ -2377,15 +2360,13 @@ static void crypto_job_settle_promise(MalVm *vm, CryptoJob *job, MalValue promis
 
 static void crypto_throw_signature_status(MalVm *vm, u32 kind, i32 status);
 
-/* Calls Node's (error, value) callback; `job` is null when the job was cancelled. randomFill's
- * `target` receives the output now, as long as it still holds the window it was called with. */
-static void crypto_job_settle_callback(MalVm *vm, CryptoJob *job, MalValue callback, MalValue target) {
+/* `job` is null when the job was cancelled. */
+static void crypto_job_settle_callback(MalVm *vm, CryptoJob *job, MalValue callback) {
     // The prime functions pass `undefined` rather than `null` for no error, as Node's do.
     bool prime = job != nullptr && job->kind == CRYPTO_JOB_PRIME;
     MalValue args[] = {prime ? mal_value_new_undefined() : mal_value_new_null(), mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, args, countof(args));
-    MalBufferSourceSpan span;
     if (job == nullptr) {
         crypto_throw(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Crypto operation cancelled");
     } else if (job->kind == CRYPTO_JOB_SIGNATURE && job->error != nullptr) {
@@ -2400,15 +2381,9 @@ static void crypto_job_settle_callback(MalVm *vm, CryptoJob *job, MalValue callb
         byte *output = job->output;
         job->output = nullptr;
         args[1] = crypto_prime_value(vm, output, job->output_length, job->prime.bigint);
-    } else if (mal_value_is_undefined(target)) {
+    } else {
         byte *output = crypto_job_take_output(vm, job);
         if (output != nullptr) args[1] = mal_node_buffer_from_owned_secret_bytes(vm, output, job->output_length);
-    } else {
-        if (job->output_length > 0 && mal_buffer_source_span(target, &span) == MAL_BUFFER_SOURCE_SPAN_OK
-            && job->offset <= span.length && job->output_length <= span.length - job->offset) {
-            mal_buffer_source_span_write(&span, job->offset, job->output, job->output_length);
-        }
-        args[1] = target;
     }
     if (vm->completion.kind == MAL_COMPLETION_THROW) {
         args[0] = vm->completion.value;
@@ -2421,12 +2396,12 @@ static void crypto_job_settle_callback(MalVm *vm, CryptoJob *job, MalValue callb
 
 static void crypto_job_settle(MalVm *vm, void *data, bool cancelled, u32 tag, MalValue values[]) {
     CryptoJob *job = cancelled ? nullptr : data;
-    if (tag == CRYPTO_JOB_CALLBACK) crypto_job_settle_callback(vm, job, values[0], values[1]);
+    if (tag == CRYPTO_JOB_CALLBACK) crypto_job_settle_callback(vm, job, values[0]);
     else crypto_job_settle_promise(vm, job, values[0], values[1]);
 }
 
 /* Runs `job` and settles `completion`, a promise or a callback, with its result. `target` is
- * randomFill's buffer or deriveKey's usage list, else undefined. The job is consumed either way.
+ * deriveKey's usage list, else undefined. The job is consumed either way.
  * A callback form that could not start throws instead of calling back. */
 static void crypto_job_dispatch(MalVm *vm, MalValue completion, MalValue target, CryptoJob *job) {
     MalValue values[MAL_BLOCKING_JOB_VALUES] = {completion, target, mal_value_new_undefined()};
@@ -2500,8 +2475,13 @@ static int crypto_sync_random_bytes(byte *out, usize length) {
     return 0;
 }
 
-static void mal_node_crypto_free(MalVm *vm) {
+static void crypto_random_batch_free(MalVm *vm) {
+    (void) vm;
     mal_secure_scrub(&crypto_random_batch, sizeof(crypto_random_batch));
+}
+
+static void mal_node_crypto_free(MalVm *vm) {
+    crypto_random_batch_free(vm);
     MalNodeCryptoAsync **link = &crypto_async_states;
     while (*link != nullptr) {
         MalNodeCryptoAsync *state = *link;
@@ -2526,6 +2506,111 @@ static bool crypto_check_callback(MalVm *vm, MalValue callback) {
     return false;
 }
 
+typedef struct {
+    byte *bytes;
+    usize length;
+    usize offset;
+    f64 number;
+    bool failed;
+} CryptoRandomJob;
+
+typedef enum {
+    CRYPTO_RANDOM_BYTES,
+    CRYPTO_RANDOM_FILL,
+    CRYPTO_RANDOM_INT,
+} CryptoRandomResult;
+
+static void crypto_random_job_destroy(void *data) {
+    CryptoRandomJob *job = data;
+    crypto_scrub_free(job->bytes, job->length);
+    free(job);
+}
+
+static void crypto_random_job_run(void *data) {
+    CryptoRandomJob *job = data;
+    if (job->length > 0 && crypto_random_fill(job->bytes, job->length) != 0) {
+        crypto_scrub_free(job->bytes, job->length);
+        job->bytes = nullptr;
+        job->failed = true;
+    }
+}
+
+static void crypto_random_job_settle(MalVm *vm, void *data, bool cancelled, u32 tag, MalValue values[]) {
+    CryptoRandomJob *job = data;
+    MalValue args[] = {
+        tag == CRYPTO_RANDOM_INT ? mal_value_new_undefined() : mal_value_new_null(),
+        mal_value_new_undefined(),
+    };
+    MalRootSpan root;
+    mal_gc_root(&root, args, countof(args));
+    if (cancelled) {
+        crypto_throw(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Crypto operation cancelled");
+    } else if (job->failed) {
+        crypto_throw(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, CRYPTO_ENTROPY_UNAVAILABLE);
+    } else if (tag == CRYPTO_RANDOM_INT) {
+        args[1] = mal_ops_number_value(job->number);
+    } else if (tag == CRYPTO_RANDOM_BYTES) {
+        byte *bytes = job->bytes;
+        job->bytes = nullptr;
+        args[1] = mal_node_buffer_from_owned_secret_bytes(vm, bytes, job->length);
+    } else {
+        MalValue target = values[1];
+        MalBufferSourceSpan span;
+        // The target may have been resized or detached while the job was in flight.
+        if (job->length > 0 && mal_buffer_source_span(target, &span) == MAL_BUFFER_SOURCE_SPAN_OK
+            && job->offset <= span.length && job->length <= span.length - job->offset) {
+            mal_buffer_source_span_write(&span, job->offset, job->bytes, job->length);
+        }
+        args[1] = target;
+    }
+    if (vm->completion.kind == MAL_COMPLETION_THROW) {
+        args[0] = vm->completion.value;
+        args[1] = mal_value_new_undefined();
+        vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
+    }
+    mal_vm_call_value(vm, values[0], mal_value_new_undefined(), args, countof(args));
+    mal_gc_unroot(&root);
+}
+
+static void crypto_random_job_dispatch(MalVm *vm, MalValue callback, MalValue target,
+    CryptoRandomResult result, CryptoRandomJob input) {
+    CryptoRandomJob *job = malloc(sizeof(*job));
+    if (job == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        return;
+    }
+    *job = input;
+    if (job->length > 0) {
+        job->bytes = malloc(job->length);
+        if (job->bytes == nullptr) {
+            free(job);
+            mal_vm_throw_allocation_error(vm);
+            return;
+        }
+    }
+    MalBlockingJob blocking = {
+        .run = crypto_random_job_run, .destroy = crypto_random_job_destroy,
+        .settle = crypto_random_job_settle, .data = job, .tag = (u32) result,
+        .footprint = sizeof(*job) + job->length,
+        .values = {callback, target, mal_value_new_undefined()},
+    };
+    MalRootSpan root;
+    mal_gc_root(&root, blocking.values, countof(blocking.values));
+    MalBlockingJobStart started = MAL_BLOCKING_JOB_BUSY;
+    if (job->length > CRYPTO_JOB_INLINE_LIMIT) {
+        MalBlockingWorkReservation reservation = {0};
+        started = mal_blocking_job_start(vm, &blocking, &reservation);
+        if (started != MAL_BLOCKING_JOB_STARTED) mal_blocking_work_reservation_release(&reservation);
+    }
+    if (started != MAL_BLOCKING_JOB_STARTED) started = mal_blocking_job_complete(vm, &blocking);
+    if (started != MAL_BLOCKING_JOB_STARTED) {
+        crypto_random_job_destroy(job);
+        if (started == MAL_BLOCKING_JOB_NO_MEMORY) mal_vm_throw_allocation_error(vm);
+        else crypto_throw(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Crypto operation could not be scheduled");
+    }
+    mal_gc_unroot(&root);
+}
+
 static MalValue mal_node_crypto_random_bytes(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target,
     MalValue callee) {
@@ -2543,10 +2628,8 @@ static MalValue mal_node_crypto_random_bytes(
     if (!mal_value_is_undefined(callback)) {
         // A platform failure reaches the callback rather than escaping as a synchronous throw.
         if (!crypto_require_host(vm)) return mal_value_new_undefined();
-        CryptoJob *job = crypto_job_new(vm, CRYPTO_JOB_RANDOM, nullptr, length);
-        if (job == nullptr) return mal_value_new_undefined();
-        job->callback = true;
-        crypto_job_dispatch(vm, callback, mal_value_new_undefined(), job);
+        crypto_random_job_dispatch(vm, callback, mal_value_new_undefined(), CRYPTO_RANDOM_BYTES,
+            (CryptoRandomJob) {.length = length});
         return mal_value_new_undefined();
     }
     byte *bytes = length == 0 ? nullptr : malloc(length);
@@ -2589,22 +2672,8 @@ static MalValue mal_node_crypto_random_int(
         }
         return mal_ops_number_value(value);
     }
-    CryptoImmediateResult *result = calloc(1, sizeof(CryptoImmediateResult));
-    MalNodeCryptoAsync *state = crypto_async_new(
-        vm, CRYPTO_ASYNC_RANDOM_INT, shape.callback);
-    if (result == nullptr || state == nullptr) {
-        free(result);
-        free(state);
-        mal_vm_throw_allocation_error(vm);
-        return mal_value_new_undefined();
-    }
-    result->failed = !ok;
-    result->number = value;
-    if (!crypto_complete_immediately(vm, state, result)) {
-        crypto_immediate_destroy(result);
-        free(state);
-        crypto_throw(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Crypto operation failed");
-    }
+    crypto_random_job_dispatch(vm, shape.callback, mal_value_new_undefined(), CRYPTO_RANDOM_INT,
+        (CryptoRandomJob) {.number = value, .failed = !ok});
     return mal_value_new_undefined();
 }
 
@@ -3648,24 +3717,27 @@ static MalValue mal_node_crypto_random_fill(
     MalValue requested = argc > 3 ? args[2] : undefined;
     if (!crypto_fill_window(vm, offset, requested, length, element, &start, &count)) return undefined;
     if (!crypto_require_host(vm)) return undefined;
-    CryptoJob *job = crypto_job_new(vm, CRYPTO_JOB_RANDOM, nullptr, count);
-    if (job == nullptr) return undefined;
-    job->callback = true;
-    job->offset = start;
-    crypto_job_dispatch(vm, callback, buffer, job);
+    crypto_random_job_dispatch(vm, callback, buffer, CRYPTO_RANDOM_FILL,
+        (CryptoRandomJob) {.length = count, .offset = start});
     return undefined;
 }
 
 static MalValue mal_node_crypto_get_random_values(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
     (void) receiver; (void) new_target; (void) callee;
-    // WebIDL rejects a missing required argument with a TypeError before type checks.
     if (argc < 1) {
-        crypto_throw(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-            "Failed to execute 'getRandomValues' on 'Crypto': 1 argument required, but only 0 present.");
+        mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+            "Failed to execute 'getRandomValues' on 'Crypto': 1 argument required, but only 0 present.",
+            "ERR_MISSING_ARGS");
         return mal_value_new_undefined();
     }
     MalValue array = args[0];
+    if (!mal_value_is_typed_array_object(array) && !mal_value_is_data_view_object(array)) {
+        mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+            "Failed to execute 'getRandomValues' on 'Crypto': 1st argument is not an ArrayBufferView.",
+            "ERR_INVALID_ARG_TYPE");
+        return mal_value_new_undefined();
+    }
     bool integer = false;
     if (mal_value_is_typed_array_object(array)) {
         MalTypedArrayKind kind = mal_value_to_typed_array_object(array)->kind;
@@ -8631,7 +8703,13 @@ static MalValue crypto_web_subtle(MalVm *vm, MalValue self, const MalValue *args
 }
 
 static MalValue crypto_web_random(MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
-    if (mal_value_is_undefined(crypto_web_subtle(vm, self, args, argc, nt, callee))) return MAL_VALUE_UNDEFINED;
+    MalValue brand;
+    if (!crypto_web_slot(self, callee, &brand) ||
+        (!mal_value_is_object(brand) && !mal_value_is_null(brand))) {
+        mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+            "Value of \"this\" must be of type Crypto", "ERR_INVALID_THIS");
+        return MAL_VALUE_UNDEFINED;
+    }
     bool uuid = mal_value_is_truthy(mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 1));
     if (uuid) return mal_node_crypto_random_uuid(vm, self, nullptr, 0, nt, callee);
     return mal_node_crypto_get_random_values(vm, self, args, argc, nt, callee);
@@ -8645,42 +8723,87 @@ static void crypto_web_method(MalVm *vm, MalObject *proto, const char *name, i32
         MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
 }
 
-static void crypto_install_webcrypto(MalVm *vm, MalObject *module) {
-    enum { CRYPTO_PROTO, SUBTLE_PROTO, CRYPTO_OBJECT, SUBTLE_OBJECT, KEY_PROTO, MARKER, GETTER, ROOT_COUNT };
+static MalValue crypto_native_slot(MalValue fn) {
+    return mal_native_function_object_get_slot(mal_value_to_native_function_object(fn), 0);
+}
+
+static MalValue crypto_export_getter(MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) vm; (void) self; (void) args; (void) argc; (void) nt;
+    return crypto_native_slot(callee);
+}
+
+static void crypto_define_export_getter(MalVm *vm, MalObject *object, const char *name,
+    const char *getter, MalValue value, MalPropertyFlags flags) {
+    MalValue fn = mal_value_from_native_function_object(mal_node_crypto_function_with_slots(
+        vm, getter, 0, crypto_export_getter, &value, 1));
+    MalRootSpan root;
+    mal_gc_root(&root, &fn, 1);
+    MalPropertyDesc desc = mal_intrinsic_accessor_desc(fn, MAL_VALUE_UNDEFINED, flags);
+    mal_object_define_own(object, mal_intrinsic_string_key(vm, name), &desc);
+    mal_gc_unroot(&root);
+}
+
+static MalValue crypto_node_get_random_values(MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) self; (void) nt;
+    // Node's module wrapper forwards to the method on its own Crypto singleton.
+    MalValue crypto = crypto_native_slot(callee);
+    MalValue method;
+    if (!mal_vm_get_static(vm, crypto, (const byte *) "getRandomValues", &method)) return MAL_VALUE_UNDEFINED;
+    MalValue array = argc > 0 ? args[0] : mal_value_new_undefined();
+    return mal_vm_call_value(vm, method, crypto, &array, 1).value;
+}
+
+static MalValue crypto_install_web_random(MalVm *vm, MalObject *module, MalValue marker, MalValue subtle) {
+    enum { PROTO, CRYPTO_OBJECT, GETTER, WRAPPER, ROOT_COUNT };
     MalValue roots[ROOT_COUNT];
     for (usize i = 0; i < ROOT_COUNT; i++) roots[i] = MAL_VALUE_UNDEFINED;
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    roots[CRYPTO_PROTO] = mal_value_from_object(mal_intrinsic_new_object(vm));
+    MalObject *proto = mal_intrinsic_new_object(vm);
+    roots[PROTO] = mal_value_from_object(proto);
+    roots[CRYPTO_OBJECT] = mal_value_from_object(mal_object_new(&vm->heap, proto));
+    mal_object_add_private(mal_value_to_object(roots[CRYPTO_OBJECT]), mal_key_from_value(marker), subtle);
+    if (!mal_value_is_null(subtle)) {
+        roots[GETTER] = mal_value_from_native_function_object(mal_node_crypto_function_with_slots(
+            vm, "get subtle", 0, crypto_web_subtle, &marker, 1));
+        MalPropertyDesc desc = mal_intrinsic_accessor_desc(roots[GETTER], MAL_VALUE_UNDEFINED,
+            MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
+        mal_object_define_own(proto, mal_intrinsic_string_key(vm, "subtle"), &desc);
+    }
+    crypto_web_method(vm, proto, "getRandomValues", 1, crypto_web_random, marker, mal_value_new_boolean(false));
+    crypto_web_method(vm, proto, "randomUUID", 0, crypto_web_random, marker, mal_value_new_boolean(true));
+    crypto_web_interface(vm, "Crypto", roots[PROTO]);
+    crypto_define_export_getter(vm, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS]),
+        "crypto", "get crypto", roots[CRYPTO_OBJECT], MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
+    roots[WRAPPER] = mal_value_from_native_function_object(mal_node_crypto_function_with_slots(
+        vm, "getRandomValues", 1, crypto_node_get_random_values, &roots[CRYPTO_OBJECT], 1));
+    crypto_define_export_getter(vm, module, "getRandomValues", "get", roots[WRAPPER], MAL_PROPERTY_ENUMERABLE);
+    mal_gc_unroot(&root);
+    return roots[CRYPTO_OBJECT];
+}
+
+static void crypto_install_webcrypto(MalVm *vm, MalObject *module) {
+    enum { SUBTLE_PROTO, CRYPTO_OBJECT, SUBTLE_OBJECT, KEY_PROTO, MARKER, ROOT_COUNT };
+    MalValue roots[ROOT_COUNT];
+    for (usize i = 0; i < ROOT_COUNT; i++) roots[i] = MAL_VALUE_UNDEFINED;
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
     roots[SUBTLE_PROTO] = mal_value_from_object(mal_intrinsic_new_object(vm));
-    roots[CRYPTO_OBJECT] = mal_value_from_object(mal_object_new(&vm->heap, mal_value_to_object(roots[CRYPTO_PROTO])));
     roots[SUBTLE_OBJECT] = mal_value_from_object(mal_object_new(&vm->heap, mal_value_to_object(roots[SUBTLE_PROTO])));
     roots[KEY_PROTO] = crypto_crypto_key_prototype = mal_value_from_object(mal_intrinsic_new_object(vm));
     crypto_crypto_key_symbol = mal_value_from_symbol(mal_symbol_new_private(&vm->heap));
     roots[MARKER] = mal_value_from_symbol(mal_symbol_new_private(&vm->heap));
     MalKey marker = mal_key_from_value(roots[MARKER]);
-    mal_object_add_private(mal_value_to_object(roots[CRYPTO_OBJECT]), marker, roots[SUBTLE_OBJECT]);
     mal_object_add_private(mal_value_to_object(roots[SUBTLE_OBJECT]), marker, mal_value_new_boolean(true));
-
-    MalObject *crypto = mal_value_to_object(roots[CRYPTO_PROTO]);
-    roots[GETTER] = mal_value_from_native_function_object(mal_node_crypto_function_with_slots(
-        vm, "get subtle", 0, crypto_web_subtle, &roots[MARKER], 1));
-    MalPropertyDesc subtle = mal_intrinsic_accessor_desc(roots[GETTER], MAL_VALUE_UNDEFINED,
-        MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
-    mal_object_define_own(crypto, mal_intrinsic_string_key(vm, "subtle"), &subtle);
-    crypto_web_method(vm, crypto, "getRandomValues", 1, crypto_web_random, roots[MARKER], mal_value_new_boolean(false));
-    crypto_web_method(vm, crypto, "randomUUID", 0, crypto_web_random, roots[MARKER], mal_value_new_boolean(true));
+    roots[CRYPTO_OBJECT] = crypto_install_web_random(vm, module, roots[MARKER], roots[SUBTLE_OBJECT]);
     for (usize i = 0; i < countof(SUBTLE_OPERATIONS); i++) {
         const CryptoWebMethod *op = &SUBTLE_OPERATIONS[i];
         crypto_web_method(vm, mal_value_to_object(roots[SUBTLE_PROTO]), op->name, op->arity, crypto_subtle_operation, roots[MARKER], mal_value_from_i32((i32) i));
     }
-    crypto_web_interface(vm, "Crypto", roots[CRYPTO_PROTO]);
     crypto_web_interface(vm, "SubtleCrypto", roots[SUBTLE_PROTO]);
     crypto_web_interface(vm, "CryptoKey", roots[KEY_PROTO]);
-    const MalPropertyFlags flags = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE;
-    mal_intrinsic_define_data(vm, module, "webcrypto", roots[CRYPTO_OBJECT], flags);
-    mal_intrinsic_define_data(vm, module, "subtle", roots[SUBTLE_OBJECT], flags);
-    mal_intrinsic_define_data(vm, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS]), "crypto", roots[CRYPTO_OBJECT], flags);
+    crypto_define_export_getter(vm, module, "webcrypto", "get", roots[CRYPTO_OBJECT], MAL_PROPERTY_ENUMERABLE);
+    crypto_define_export_getter(vm, module, "subtle", "get", roots[SUBTLE_OBJECT], MAL_PROPERTY_ENUMERABLE);
     mal_gc_unroot(&root);
 }
 
@@ -11196,8 +11319,14 @@ static void crypto_lazy_transform_prototype(
     mal_gc_unroot(&root);
 }
 
-/* The flat exports (everything that needs no private-symbol slot). Lengths match
- * Node's, which the fixture pins. */
+static const CryptoExport CRYPTO_RANDOM_EXPORTS[] = {
+    {"randomBytes", 2, mal_node_crypto_random_bytes},
+    {"randomFill", 4, mal_node_crypto_random_fill},
+    {"randomFillSync", 1, mal_node_crypto_random_fill_sync},
+    {"randomInt", 3, mal_node_crypto_random_int},
+    {"randomUUID", 1, mal_node_crypto_random_uuid},
+};
+
 static const CryptoExport CRYPTO_EXPORTS[] = {
     {"argon2", 3, mal_node_crypto_argon2},
     {"argon2Sync", 2, mal_node_crypto_argon2_sync},
@@ -11209,8 +11338,7 @@ static const CryptoExport CRYPTO_EXPORTS[] = {
     {"hkdf", 6, mal_node_crypto_hkdf},
     {"hkdfSync", 5, mal_node_crypto_hkdf_sync},
     {"randomFill", 4, mal_node_crypto_random_fill},
-    {"randomFillSync", 3, mal_node_crypto_random_fill_sync},
-    {"getRandomValues", 1, mal_node_crypto_get_random_values},
+    {"randomFillSync", 1, mal_node_crypto_random_fill_sync},
     {"randomUUIDv7", 0, mal_node_crypto_random_uuid_v7},
     {"createSecretKey", 2, mal_node_crypto_create_secret_key},
     {"createCipheriv", 4, mal_node_crypto_create_cipheriv},
@@ -11254,17 +11382,60 @@ static void crypto_define_flat_export(MalVm *vm, MalObject *module, const Crypto
         mal_intrinsic_ascii(vm, (const byte *) export_entry->name),
         export_entry->length, export_entry->callback);
     MalValue function = mal_value_from_native_function_object(native);
-            MalRootSpan function_root;
-            mal_gc_root(&function_root, &function, 1);
-            mal_intrinsic_define_data(
-                vm, module, (const byte *) export_entry->name, function,
+    MalRootSpan root;
+    mal_gc_root(&root, &function, 1);
+    mal_intrinsic_define_data(vm, module, (const byte *) export_entry->name, function,
         MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
-            mal_gc_unroot(&function_root);
+    mal_gc_unroot(&root);
+}
+
+static void crypto_install_random_flat(MalVm *vm, MalObject *module) {
+    for (usize i = 0; i < countof(CRYPTO_RANDOM_EXPORTS); i++)
+        crypto_define_flat_export(vm, module, &CRYPTO_RANDOM_EXPORTS[i]);
 }
 
 static void crypto_install_flat_exports(MalVm *vm, MalObject *module) {
     for (usize i = 0; i < countof(CRYPTO_EXPORTS); i++)
         crypto_define_flat_export(vm, module, &CRYPTO_EXPORTS[i]);
+}
+
+static void crypto_install_digest_flat(MalVm *vm, MalObject *module) {
+    const CryptoExport timing = {"timingSafeEqual", 0, mal_node_crypto_timing_safe_equal};
+    const CryptoExport hash = {"hash", 3, mal_node_crypto_hash};
+    crypto_define_flat_export(vm, module, &timing);
+    crypto_define_flat_export(vm, module, &hash);
+}
+
+static void crypto_install_random_exports(MalVm *vm, MalObject *module) {
+    if (!mal_vm_register_runtime_cleanup(vm, crypto_random_batch_free) || !mal_blocking_jobs_install(vm)) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+                           "Could not register node:crypto runtime cleanup");
+        return;
+    }
+    crypto_install_random_flat(vm, module);
+    MalValue marker = mal_value_from_symbol(mal_symbol_new_private(&vm->heap));
+    MalRootSpan root;
+    mal_gc_root(&root, &marker, 1);
+    crypto_install_web_random(vm, module, marker, mal_value_new_null());
+    mal_gc_unroot(&root);
+}
+
+static void crypto_install_digest_random_flat(MalVm *vm, MalObject *module) {
+    crypto_install_digest_flat(vm, module);
+    crypto_install_random_exports(vm, module);
+}
+
+/* The module's Node-compatible own accessors expose fixed values, so bind the
+ * ESM slots without executing a JS accessor during host-module installation. */
+static void crypto_export_accessors(MalVm *vm, const MalHostInstallSlot *slots, i32 count, MalValue module) {
+    for (i32 i = 0; i < count; i++) {
+        const char *name = slots[i].name;
+        if (strcmp(name, "getRandomValues") != 0 && strcmp(name, "webcrypto") != 0 && strcmp(name, "subtle") != 0)
+            continue;
+        MalPropertyLookup found = mal_object_get_own(mal_value_to_object(module), mal_intrinsic_string_key(vm, name));
+        if (found.present && (found.desc.flags & MAL_PROPERTY_ACCESSOR) != 0)
+            vm->globals[slots[i].slot] = crypto_native_slot(found.desc.getter);
+    }
 }
 
 static void crypto_install_advanced_objects(MalVm *vm, MalObject *module) {
@@ -11315,10 +11486,11 @@ typedef struct CryptoModuleExtras {
 static void crypto_install(
     MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch,
     const CryptoModuleExtras *extras) {
-    if (mal_node_module_install_cached(vm, "node:crypto", slots, count)) return;
-    MalValue cached = vm->intrinsics[MAL_INTRINSIC_NODE_CRYPTO_MODULE];
+    MalValue cached = mal_node_module_get_cached(vm, "node:crypto");
+    if (mal_value_is_undefined(cached)) cached = vm->intrinsics[MAL_INTRINSIC_NODE_CRYPTO_MODULE];
     if (!mal_value_is_undefined(cached)) {
         mal_node_module_publish(vm, "node:crypto", slots, count, cached);
+        crypto_export_accessors(vm, slots, count, cached);
         return;
     }
 
@@ -11373,23 +11545,22 @@ static void crypto_install(
     mal_intrinsic_define_data(vm, module, (const byte *) "createHmac", roots[5], method_flags);
     roots[8] = crypto_digest_class(vm, module, "Hash", 2, mal_node_crypto_hash_constructor, factory_slots);
     roots[8] = crypto_digest_class(vm, module, "Hmac", 3, mal_node_crypto_hmac_constructor, hmac_slots);
-    if (extras == nullptr) {
-        const CryptoExport timing = {"timingSafeEqual", 0, mal_node_crypto_timing_safe_equal};
-        crypto_define_flat_export(vm, module, &timing);
-    } else extras->flat(vm, module);
+    extras->flat(vm, module);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) { mal_gc_unroot(&root); return; }
 
     crypto_install_key_objects(vm, module);
     mal_host_install_node_stream(vm, nullptr, 0, launch);
     if (vm->completion.kind == MAL_COMPLETION_THROW) { mal_gc_unroot(&root); return; }
     mal_node_key_object_brand = crypto_key_object_brand;
-    if (extras != nullptr) extras->objects(vm, module);
+    if (extras->objects != nullptr) extras->objects(vm, module);
     crypto_lazy_transform_prototype(vm, roots[1], "update", "digest",
         mal_node_crypto_digest_transform, mal_node_crypto_digest_flush);
     crypto_lazy_transform_prototype(vm, roots[7], "update", "digest",
         mal_node_crypto_digest_transform, mal_node_crypto_digest_flush);
-    if (extras == nullptr) {
+    if (extras->finish == nullptr) {
         mal_builtin_math_set_seed_source(mal_host_entropy);
         mal_node_module_export(vm, slots, count, roots[6]);
+        crypto_export_accessors(vm, slots, count, roots[6]);
         mal_gc_unroot(&root);
         return;
     }
@@ -11399,6 +11570,7 @@ static void crypto_install(
     }
     vm->intrinsics[MAL_INTRINSIC_NODE_CRYPTO_MODULE] = roots[6];
     mal_node_module_publish(vm, "node:crypto", slots, count, roots[6]);
+    crypto_export_accessors(vm, slots, count, roots[6]);
     mal_gc_unroot(&root);
 }
 
@@ -11414,13 +11586,48 @@ void mal_host_install_node_crypto(
     crypto_install(vm, slots, count, launch, &extras);
 }
 
+static const CryptoModuleExtras CRYPTO_DIGEST_EXTRAS = {.flat = crypto_install_digest_flat};
+static const CryptoModuleExtras CRYPTO_DIGEST_RANDOM_EXTRAS = {.flat = crypto_install_digest_random_flat};
+
 void mal_host_install_node_crypto_digests(
     MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch) {
     crypto_enable_extra_digests();
-    crypto_install(vm, slots, count, launch, nullptr);
+    crypto_install(vm, slots, count, launch, &CRYPTO_DIGEST_EXTRAS);
 }
 
 void mal_host_install_node_crypto_common_digests(
     MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch) {
-    crypto_install(vm, slots, count, launch, nullptr);
+    crypto_install(vm, slots, count, launch, &CRYPTO_DIGEST_EXTRAS);
+}
+
+void mal_host_install_node_crypto_digests_random(
+    MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch) {
+    crypto_enable_extra_digests();
+    crypto_install(vm, slots, count, launch, &CRYPTO_DIGEST_RANDOM_EXTRAS);
+}
+
+void mal_host_install_node_crypto_common_digests_random(
+    MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch) {
+    crypto_install(vm, slots, count, launch, &CRYPTO_DIGEST_RANDOM_EXTRAS);
+}
+
+void mal_host_install_node_crypto_random(
+    MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch) {
+    (void) launch;
+    MalValue module = mal_node_module_get_cached(vm, "node:crypto");
+    if (mal_value_is_undefined(module)) {
+        module = mal_value_from_object(mal_intrinsic_new_object(vm));
+        MalRootSpan root;
+        mal_gc_root(&root, &module, 1);
+        crypto_install_random_exports(vm, mal_value_to_object(module));
+        if (vm->completion.kind != MAL_COMPLETION_THROW) {
+            mal_builtin_math_set_seed_source(mal_host_entropy);
+            mal_node_module_export(vm, slots, count, module);
+            crypto_export_accessors(vm, slots, count, module);
+        }
+        mal_gc_unroot(&root);
+    } else {
+        mal_node_module_export(vm, slots, count, module);
+        crypto_export_accessors(vm, slots, count, module);
+    }
 }

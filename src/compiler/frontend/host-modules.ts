@@ -116,6 +116,19 @@ export const CRYPTO_DIGESTS_INSTALLER = "mal_host_install_node_crypto_digests";
 /** The digest exports hashing only with MD5, SHA-1 and SHA-2, which leaves the other hashers unlinked. */
 export const CRYPTO_COMMON_DIGESTS_INSTALLER =
 	"mal_host_install_node_crypto_common_digests";
+export const CRYPTO_RANDOM_INSTALLER = "mal_host_install_node_crypto_random";
+export const CRYPTO_DIGESTS_RANDOM_INSTALLER =
+	"mal_host_install_node_crypto_digests_random";
+export const CRYPTO_COMMON_DIGESTS_RANDOM_INSTALLER =
+	"mal_host_install_node_crypto_common_digests_random";
+export const CRYPTO_RANDOM_EXPORTS: ReadonlySet<string> = new Set([
+	"getRandomValues",
+	"randomBytes",
+	"randomFill",
+	"randomFillSync",
+	"randomInt",
+	"randomUUID",
+]);
 
 /** Free messaging globals that node:worker_threads defines. */
 export const WORKER_GLOBALS: ReadonlyArray<string> = [

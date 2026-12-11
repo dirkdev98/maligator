@@ -11,7 +11,10 @@ import {
 } from "../src/compiler/frontend/engine-components.ts";
 import {
 	CRYPTO_COMMON_DIGESTS_INSTALLER,
+	CRYPTO_COMMON_DIGESTS_RANDOM_INSTALLER,
 	CRYPTO_DIGESTS_INSTALLER,
+	CRYPTO_INSTALLER_SYMBOL,
+	CRYPTO_RANDOM_INSTALLER,
 	HOST_PERSONALITY_INSTALLER,
 	HOST_PERSONALITY_INSTALLERS,
 	hostInstallerSymbol,
@@ -148,6 +151,74 @@ describe("selective host exports", () => {
 		);
 		expect(installs.has(CRYPTO_DIGESTS_INSTALLER)).toBe(true);
 	});
+
+	it.each([
+		["the free Crypto global", `console.log(crypto.randomUUID().length);`],
+		[
+			"the named global property",
+			`console.log(globalThis.crypto.getRandomValues(new Uint8Array(4)).length);`,
+		],
+		[
+			"a CommonJS projection",
+			`import "./random.cjs";`,
+			`console.log(require("crypto").randomUUID().length);`,
+		],
+	])("links only random support through %s", (_name, source, commonjs = "") => {
+		const installs = manifest(source, defaultConfig, {
+			files: { "random.cjs": commonjs },
+		});
+		expect(
+			[...installs.keys()].filter((name) => name.startsWith(CRYPTO_INSTALLER_SYMBOL)),
+		).toEqual([CRYPTO_RANDOM_INSTALLER]);
+	});
+
+	it("shares one installer for a constant digest and a global random method", () => {
+		const installs = manifest(
+			`import { createHash } from "node:crypto";
+			console.log(createHash("sha256").digest("hex"), crypto.randomUUID().length);`,
+			defaultConfig,
+		);
+		expect(
+			[...installs.keys()].filter((name) => name.startsWith(CRYPTO_INSTALLER_SYMBOL)),
+		).toEqual([CRYPTO_COMMON_DIGESTS_RANDOM_INSTALLER]);
+	});
+
+	it.each([
+		[
+			"SubtleCrypto on globalThis",
+			`console.log(typeof globalThis.crypto.subtle.digest);`,
+		],
+		["enumeration", `console.log(Object.keys(crypto));`],
+		["a computed global member", `console.log(crypto[process.argv[2]]);`],
+		["a global alias", `const root = globalThis; console.log(root.crypto.subtle);`],
+		[
+			"the KeyObject conversion API",
+			`import { KeyObject } from "node:crypto"; console.log(typeof KeyObject.from);`,
+		],
+		[
+			"runtime builtin lookup",
+			`console.log(process.getBuiltinModule("crypto").createCipheriv);`,
+		],
+		[
+			"a computed require member",
+			`import "./random.cjs";`,
+			`console.log(require("crypto")[process.argv[2]]);`,
+		],
+	])(
+		"links complete crypto after a random read for %s",
+		(_name, source, commonjs = "") => {
+			const installs = manifest(
+				`console.log(crypto.randomUUID().length); ${source}`,
+				defaultConfig,
+				{
+					files: { "random.cjs": commonjs },
+				},
+			);
+			expect(
+				[...installs.keys()].filter((name) => name.startsWith(CRYPTO_INSTALLER_SYMBOL)),
+			).toEqual([CRYPTO_INSTALLER_SYMBOL]);
+		},
+	);
 });
 
 /** The install manifest of a whole-program build, as a production executable links it. */

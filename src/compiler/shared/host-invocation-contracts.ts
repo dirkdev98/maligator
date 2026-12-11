@@ -592,19 +592,6 @@ const crypto = calls(
 	],
 	[
 		{
-			body: body(
-				["array-element", "host"],
-				["array-element", "host"],
-				false,
-				true,
-				0,
-				[0],
-			),
-		},
-		"getRandomValues",
-	],
-	[
-		{
 			body: body(["host"], ["host", "global-property"], true, true, "fresh"),
 			requires: [NUMBER, UNDEFINED],
 			otherwise: "The callback overload posts a completion and retains the callback.",
@@ -674,6 +661,9 @@ const modules = new Map<string, ReadonlyMap<string, HostInvocationContract>>([
 	["mal_host_install_node_crypto", crypto],
 	["mal_host_install_node_crypto_digests", crypto],
 	["mal_host_install_node_crypto_common_digests", crypto],
+	["mal_host_install_node_crypto_random", crypto],
+	["mal_host_install_node_crypto_digests_random", crypto],
+	["mal_host_install_node_crypto_common_digests_random", crypto],
 	[
 		"mal_host_install_node_stream",
 		calls(

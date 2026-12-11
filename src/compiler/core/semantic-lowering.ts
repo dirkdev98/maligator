@@ -45,13 +45,21 @@ import {
 	traverseEstree,
 } from "../frontend/estree-traversal.ts";
 import { importsForeignCallbacks } from "../frontend/foreign-callbacks.ts";
-import { hostExportUses } from "../frontend/host-export-uses.ts";
-import type { HostExportSelection } from "../frontend/host-export-uses.ts";
+import { cryptoGlobalUses, hostExportUses } from "../frontend/host-export-uses.ts";
+import type {
+	HostExportReads,
+	HostExportSelection,
+} from "../frontend/host-export-uses.ts";
 import {
 	BUFFER_INSTALLER_SYMBOL,
 	canonicalNodeHostModuleId,
 	CRYPTO_COMMON_DIGESTS_INSTALLER,
+	CRYPTO_COMMON_DIGESTS_RANDOM_INSTALLER,
 	CRYPTO_DIGESTS_INSTALLER,
+	CRYPTO_DIGESTS_RANDOM_INSTALLER,
+	CRYPTO_INSTALLER_SYMBOL,
+	CRYPTO_RANDOM_EXPORTS,
+	CRYPTO_RANDOM_INSTALLER,
 	HOST_GLOBAL_INSTALLERS,
 	HOST_MODULES,
 	HTTP_SERVER_INSTALLER,
@@ -1338,7 +1346,10 @@ function finishCoreProgram(program: CoreFrontendContext): ConstructedCoreCompila
 	const reachedHostInstallers = inheritsHostComponents
 		? []
 		: [
-				...slotFreeHostInstallers(program),
+				...slotFreeHostInstallers(
+					program,
+					selectiveInstallers.get(CRYPTO_INSTALLER_SYMBOL),
+				),
 				...(program.bigintConstants.length > 0 ? [BIGINT_INSTALLER] : []),
 				...(runtimeEvalLoader ? [NODE_BUILTIN_LOADER_INSTALLER] : []),
 				...[...linkedBuiltinIds].sort().flatMap((id) => {
@@ -1500,13 +1511,19 @@ const ZLIB_ZSTD_EXPORTS = new Set([
 const CRYPTO_DIGEST_EXPORTS = new Set([
 	"createHash",
 	"createHmac",
+	"hash",
 	"Hash",
 	"Hmac",
-	"KeyObject",
 	"timingSafeEqual",
 ]);
 /** The exports whose first argument names a digest. */
-const CRYPTO_DIGEST_FACTORIES = new Set(["createHash", "createHmac", "Hash", "Hmac"]);
+const CRYPTO_DIGEST_FACTORIES = new Set([
+	"createHash",
+	"createHmac",
+	"hash",
+	"Hash",
+	"Hmac",
+]);
 /** Digest names, compared case-insensitively, that hash without the Rust extra hashers. */
 const CRYPTO_COMMON_DIGESTS = new Set([
 	"md5",
@@ -1530,6 +1547,39 @@ const FS_OTHER_EXPORTS = new Set([
 	"promises",
 ]);
 
+function selectCryptoInstaller(
+	program: CoreFrontendContext,
+	names: HostExportReads | null | undefined,
+	globalRetained: boolean,
+): string | undefined {
+	if (names === null || program.linkedBuiltinIds.has("node:crypto")) return undefined;
+	const exports = [...(names?.keys() ?? [])];
+	if (
+		exports.some(
+			(name) => !CRYPTO_RANDOM_EXPORTS.has(name) && !CRYPTO_DIGEST_EXPORTS.has(name),
+		)
+	)
+		return undefined;
+	const moduleRandom = exports.some((name) => CRYPTO_RANDOM_EXPORTS.has(name));
+	const global =
+		globalRetained || moduleRandom ? cryptoGlobalUses(program.semantic) : "none";
+	if (global === "complete") return undefined;
+	const random = global === "random" || moduleRandom;
+	if (!exports.some((name) => CRYPTO_DIGEST_EXPORTS.has(name)))
+		return random ? CRYPTO_RANDOM_INSTALLER : undefined;
+	const common = [...names!].every(
+		([name, digests]) =>
+			!CRYPTO_DIGEST_FACTORIES.has(name) ||
+			(digests !== null &&
+				[...digests].every((digest) => CRYPTO_COMMON_DIGESTS.has(digest.toLowerCase()))),
+	);
+	if (common)
+		return random
+			? CRYPTO_COMMON_DIGESTS_RANDOM_INSTALLER
+			: CRYPTO_COMMON_DIGESTS_INSTALLER;
+	return random ? CRYPTO_DIGESTS_RANDOM_INSTALLER : CRYPTO_DIGESTS_INSTALLER;
+}
+
 function selectHostExportInstallers(
 	program: CoreFrontendContext,
 	opaque: boolean,
@@ -1552,7 +1602,7 @@ function selectHostExportInstallers(
 		world.primordialPolicy !== "locked"
 	)
 		return { installers, selections };
-	for (const [id, names] of hostExportUses(
+	const exportUses = hostExportUses(
 		program.semantic,
 		new Set([
 			"node:http",
@@ -1561,7 +1611,19 @@ function selectHostExportInstallers(
 			"node:fs",
 			...NODE_EXPORT_GROUPS.keys(),
 		]),
-	)) {
+	);
+	const cryptoGlobalRetained = program.hostGlobals.some(
+		({ installer, retained }) => installer === CRYPTO_INSTALLER_SYMBOL && retained,
+	);
+	if (exportUses.has("node:crypto") || cryptoGlobalRetained) {
+		const installer = selectCryptoInstaller(
+			program,
+			exportUses.get("node:crypto"),
+			cryptoGlobalRetained,
+		);
+		if (installer !== undefined) installers.set(CRYPTO_INSTALLER_SYMBOL, installer);
+	}
+	for (const [id, names] of exportUses) {
 		if (names === null || names.size === 0) continue;
 		const exports = [...names.keys()];
 		const members = NODE_EXPORT_GROUPS.get(id);
@@ -1603,23 +1665,6 @@ function selectHostExportInstallers(
 			)
 		)
 			installers.set(hostInstallerSymbol(id), ZLIB_WITHOUT_ZSTD_INSTALLER);
-		else if (
-			id === "node:crypto" &&
-			exports.every((name) => CRYPTO_DIGEST_EXPORTS.has(name))
-		)
-			installers.set(
-				hostInstallerSymbol(id),
-				[...names].every(
-					([name, digests]) =>
-						!CRYPTO_DIGEST_FACTORIES.has(name) ||
-						(digests !== null &&
-							[...digests].every((digest) =>
-								CRYPTO_COMMON_DIGESTS.has(digest.toLowerCase()),
-							)),
-				)
-					? CRYPTO_COMMON_DIGESTS_INSTALLER
-					: CRYPTO_DIGESTS_INSTALLER,
-			);
 		else if (id === "node:fs" && exports.every((name) => name === "readFileSync"))
 			installers.set(hostInstallerSymbol(id), NODE_FS_READ_FILE_INSTALLER);
 		else if (
@@ -1635,9 +1680,19 @@ function selectHostExportInstallers(
 	return { installers, selections };
 }
 
-function slotFreeHostInstallers(program: CoreFrontendContext): Array<string> {
+function slotFreeHostInstallers(
+	program: CoreFrontendContext,
+	cryptoInstaller: string | undefined,
+): Array<string> {
 	return [program.hostProcess, program.hostBuffer, ...program.hostGlobals]
-		.flatMap((host) => (host?.retained === true ? [host.installer] : []))
+		.flatMap((host) =>
+			host?.retained === true
+				? [
+						(host.installer === CRYPTO_INSTALLER_SYMBOL ? cryptoInstaller : undefined) ??
+							host.installer,
+					]
+				: [],
+		)
 		.concat(program.nodeModuleInstaller ?? []);
 }
 

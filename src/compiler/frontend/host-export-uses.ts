@@ -1,6 +1,7 @@
 import type { ESTree } from "meriyah";
 import { staticMemberKey } from "./builtin-module-loads.ts";
-import { traverseEstree } from "./estree-traversal.ts";
+import { ESTREE_STOP, traverseEstree } from "./estree-traversal.ts";
+import { CRYPTO_GLOBALS } from "./host-modules.ts";
 import type { SemanticFile, SemanticProgram } from "./semantic-analysis.ts";
 
 /**
@@ -94,6 +95,50 @@ function readMember(
 		break;
 	}
 	return staticMemberKey(member);
+}
+
+/** Whether the source can observe the Crypto object beyond its two random methods. */
+export function cryptoGlobalUses(
+	program: SemanticProgram,
+): "none" | "random" | "complete" {
+	let random = false;
+	for (const file of program.files) {
+		const parents = new Map<ESTree.Node, ESTree.Node>();
+		const reads: Array<ESTree.Node> = [];
+		const result = traverseEstree(file.ast, (node, { parent }) => {
+			if (parent) parents.set(node, parent);
+			// A sloppy receiver can expose the global object through a bare function call.
+			if (
+				node.type === "WithStatement" ||
+				(node.type === "ThisExpression" &&
+					!(file.nodeToScope.get(node)?.strict ?? file.strict))
+			)
+				return ESTREE_STOP;
+			if (node.type !== "Identifier" || !file.nodeToBinding.get(node)?.undeclared) return;
+			if (node.name === "globalThis" || node.name === "global") {
+				const name =
+					parent?.type === "MemberExpression" && parent.object === node
+						? staticMemberKey(parent)
+						: undefined;
+				if (name === undefined || name === "globalThis" || name === "global")
+					return ESTREE_STOP;
+				if (CRYPTO_GLOBALS.includes(name)) {
+					if (name === "crypto") reads.push(parent!);
+					else return ESTREE_STOP;
+				}
+			} else if (CRYPTO_GLOBALS.includes(node.name)) {
+				if (node.name === "crypto") reads.push(node);
+				else return ESTREE_STOP;
+			}
+		});
+		if (result === ESTREE_STOP) return "complete";
+		for (const read of reads) {
+			const name = readMember(read, parents);
+			if (name !== "randomUUID" && name !== "getRandomValues") return "complete";
+			random = true;
+		}
+	}
+	return random ? "random" : "none";
 }
 
 function bindingReads(

@@ -246,6 +246,8 @@ const SCANNED_HOST_INSTALLERS = new Set([
 	"mal_host_install_node_crypto",
 	"mal_host_install_node_crypto_digests",
 	"mal_host_install_node_crypto_common_digests",
+	"mal_host_install_node_crypto_digests_random",
+	"mal_host_install_node_crypto_common_digests_random",
 	"mal_host_install_node_url",
 	"mal_host_install_node_util",
 	"mal_host_install_node_util_types",
