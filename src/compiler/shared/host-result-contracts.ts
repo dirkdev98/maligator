@@ -3278,12 +3278,14 @@ const readableStateFields = exportsWithContracts(
 		"readableEncoding",
 		"readableObjectMode",
 		"readableFlowing",
+		"errored",
 	],
 );
 const writableStateFields = exportsWithContracts(
 	[returned(BOOLEAN), "writableNeedDrain", "writableEnded", "writableFinished"],
 	[
 		dynamic("Returns a public _writableState field without converting it."),
+		"errored",
 		"writableLength",
 		"writableHighWaterMark",
 		"writableObjectMode",

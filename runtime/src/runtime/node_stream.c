@@ -3636,6 +3636,26 @@ static MalValue stream_readable_aborted(MalVm *vm, MalValue receiver, const MalV
         && !stream_truthy_own(vm, state, "endEmitted"));
 }
 
+// readable.errored and writable.errored: the error the side's state recorded.
+static MalValue stream_side_errored(MalVm *vm, MalValue receiver, const char *side) {
+    MalValue state = stream_own(vm, receiver, side);
+    MalValue errored = mal_value_new_null();
+    if (mal_value_is_truthy(state)) stream_get(vm, state, "errored", &errored);
+    return errored;
+}
+
+static MalValue stream_readable_errored(MalVm *vm, MalValue receiver, const MalValue *args,
+    i32 argc, MalValue nt, MalValue callee) {
+    (void) args; (void) argc; (void) nt; (void) callee;
+    return stream_side_errored(vm, receiver, "_readableState");
+}
+
+static MalValue stream_writable_errored(MalVm *vm, MalValue receiver, const MalValue *args,
+    i32 argc, MalValue nt, MalValue callee) {
+    (void) args; (void) argc; (void) nt; (void) callee;
+    return stream_side_errored(vm, receiver, "_writableState");
+}
+
 /* Node's writableNeedDrain: a write returned false and no drain has followed, on a stream
  * still open for writing. Sockets mark only the stream itself destroyed. */
 static MalValue stream_writable_need_drain(MalVm *vm, MalValue receiver, const MalValue *args,
@@ -8554,6 +8574,12 @@ void mal_host_install_node_stream(
     mal_intrinsic_define_accessor_n(vm, mal_value_to_object(roots[3]),
         mal_intrinsic_static_string_key(vm, (const byte *) "readableEnded"),
         (const byte *) "get readableEnded", 0, stream_readable_ended, nullptr, 0, nullptr, 0);
+    mal_intrinsic_define_accessor_n(vm, mal_value_to_object(roots[3]),
+        mal_intrinsic_static_string_key(vm, (const byte *) "errored"),
+        (const byte *) "get errored", 0, stream_readable_errored, nullptr, 0, nullptr, 0);
+    mal_intrinsic_define_accessor_n(vm, mal_value_to_object(roots[4]),
+        mal_intrinsic_static_string_key(vm, (const byte *) "errored"),
+        (const byte *) "get errored", 0, stream_writable_errored, nullptr, 0, nullptr, 0);
     stream_define_side_accessor(vm, roots[3], "readable", stream_readable_open_get, stream_readable_open_set);
     stream_define_side_accessor(vm, roots[3], "destroyed", stream_readable_destroyed_get, stream_readable_destroyed_set);
     stream_define_side_accessor(vm, roots[4], "writable", stream_writable_open_get, stream_writable_open_set);

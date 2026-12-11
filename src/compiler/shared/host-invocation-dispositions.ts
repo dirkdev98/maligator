@@ -1656,6 +1656,7 @@ const gettersByBrand: ReadonlyArray<
 			"Hmac",
 		],
 		"Reads the current stream state, which can be replaced with an application object.",
+		"errored",
 		"readableAborted",
 		"readableDidRead",
 		"readableEncoding",
