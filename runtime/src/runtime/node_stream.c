@@ -61,11 +61,11 @@ static MalKey stream_static_key(MalVm *vm, const char *name) {
     X(READING, "reading") X(SYNC, "sync") X(NEED_READABLE, "needReadable")                \
     X(EMITTED_READABLE, "emittedReadable") X(READABLE_LISTENING, "readableListening")    \
     X(RESUME_SCHEDULED, "resumeScheduled") X(DATA_EMITTED, "dataEmitted")                \
-    X(READING_MORE, "readingMore") X(PAUSED, "paused") X(RESUME_PENDING, "resumePending") \
+    X(READING_MORE, "readingMore") X(PAUSED, "paused")                                 \
     X(READABLE_ONCE, "readableOnce") X(MAL_END_SCHEDULED, "_malEndScheduled")            \
     X(MAL_FINAL_BUSY, "_malFinalBusy") X(MAL_FINAL_STARTED, "_malFinalStarted")          \
-    X(MAL_FLUSH_STARTED, "_malFlushStarted") X(MAL_FINISH_SCHEDULED, "_malFinishScheduled") \
-    X(MAL_PREFINISHED, "_malPrefinished") X(MAL_PAUSED, "_malPaused")                     \
+    X(MAL_FINISH_SCHEDULED, "_malFinishScheduled") \
+    X(MAL_PREFINISHED, "_malPrefinished")                                               \
     X(MAL_READING, "_malReading") X(MAL_READ_SCHEDULED, "_malReadScheduled")                \
     X(MAL_TRANSFORM, "_malTransform") X(MAL_SIDE_CLOSED, "_malSideClosed")                 \
     X(MAL_NO_AUTO_DESTROY, "_malNoAutoDestroy") X(MAL_NO_EMIT_CLOSE, "_malNoEmitClose")
@@ -139,18 +139,8 @@ typedef struct MalStreamStateObject {
     MalValue write_index;
     MalValue end_callbacks;
     MalValue pending_after_writes;
-    /*
-     * A readable side's pipe bookkeeping: the destinations it waits on for 'drain'
-     * (Node's awaitDrainWriters), created on the first refused write, and per pipe()
-     * call the destination, its 'data' listener and the 'drain' listener installed on
-     * its first refusal, or undefined, as flat triples. Like Node's pipe(), a
-     * destination keeps its one 'drain' listener until it is unpiped, so backpressure
-     * allocates nothing per chunk.
-     */
+    // A readable side's destinations awaiting drain, and a writable side's sources.
     MalValue blocked_pipes;
-    MalValue pipe_listeners;
-    // A readable side's destinations piped with `{ end: false }`; a writable side's sources.
-    MalValue pipes_no_end;
     MalValue pipe_sources;
     // The error destroy() recorded first, which Node's errored can outlive or precede.
     MalValue stream_error;
@@ -213,8 +203,6 @@ static void stream_state_trace(MalHeapHeader *cell) {
     mal_gc_mark_value(state->end_callbacks);
     mal_gc_mark_value(state->pending_after_writes);
     mal_gc_mark_value(state->blocked_pipes);
-    mal_gc_mark_value(state->pipe_listeners);
-    mal_gc_mark_value(state->pipes_no_end);
     mal_gc_mark_value(state->pipe_sources);
     mal_gc_mark_value(state->stream_error);
     mal_gc_mark_value(state->held_write);
@@ -381,7 +369,7 @@ general:
     X(READING, "reading") X(SYNC, "sync") X(DATA_EMITTED, "dataEmitted")                  \
     X(NEED_READABLE, "needReadable") X(READABLE_LISTENING, "readableListening")           \
     X(EMITTED_READABLE, "emittedReadable") X(RESUME_SCHEDULED, "resumeScheduled")         \
-    X(READING_MORE, "readingMore") X(READABLE_ONCE, "readableOnce")                       \
+    X(READING_MORE, "readingMore") X(READABLE_ONCE, "readableOnce") X(PAUSED, "paused")                       \
     X(CORKED, "corked") X(NEED_DRAIN, "needDrain") X(WRITING, "writing")                  \
     X(READ_IMPL, "_read") X(WRITE_IMPL, "_write") X(TRANSFORM_IMPL, "_transform")
 
@@ -415,7 +403,7 @@ enum {
  */
 #define STREAM_LOADS(X) \
     X(READ, "_read") X(WRITE, "write") X(WRITE_IMPL, "_write") X(WRITEV_IMPL, "_writev") \
-    X(TRANSFORM, "_transform") X(READ_PUBLIC, "read") X(DESTROYED, "destroyed") X(THEN, "then") \
+    X(TRANSFORM, "_transform") X(PUSH, "push") X(READ_PUBLIC, "read") X(RESUME, "resume") X(DESTROYED, "destroyed") X(THEN, "then") \
     X(NEXT, "next") X(DONE, "done") X(VALUE, "value") \
     X(OPT_ENCODING, "encoding") X(OPT_OBJECT_MODE, "objectMode") \
     X(OPT_READABLE_OBJECT_MODE, "readableObjectMode") X(OPT_WRITABLE_OBJECT_MODE, "writableObjectMode") \
@@ -654,6 +642,7 @@ static inline __attribute__((always_inline)) i32 stream_field_flag(StreamField f
         case STREAM_FIELD_RESUME_SCHEDULED: return STREAM_FLAG_RESUME_SCHEDULED;
         case STREAM_FIELD_READING_MORE: return STREAM_FLAG_READING_MORE;
         case STREAM_FIELD_READABLE_ONCE: return STREAM_FLAG_READABLE_ONCE;
+        case STREAM_FIELD_PAUSED: return STREAM_FLAG_PAUSED;
         case STREAM_FIELD_MAL_READING: return STREAM_FLAG_MAL_READING;
         case STREAM_FIELD_MAL_READ_SCHEDULED: return STREAM_FLAG_MAL_READ_SCHEDULED;
         case STREAM_FIELD_MAL_TRANSFORM: return STREAM_FLAG_MAL_TRANSFORM;
@@ -1173,8 +1162,6 @@ static MalValue stream_new_state(MalVm *vm, bool writable) {
     state->end_callbacks = mal_value_new_undefined();
     state->pending_after_writes = mal_value_from_i32(0);
     state->blocked_pipes = mal_value_new_undefined();
-    state->pipe_listeners = mal_value_new_undefined();
-    state->pipes_no_end = mal_value_new_undefined();
     state->pipe_sources = mal_value_new_undefined();
     state->stream_error = mal_value_new_undefined();
     state->held_write = mal_value_new_undefined();
@@ -1239,7 +1226,6 @@ static MalValue stream_new_readable_state(MalVm *vm, StreamOptions *options, boo
     state->data_shape = state->object.shape;
     stream_native_set_flag(state, STREAM_FLAG_OBJECT_MODE, object_mode);
     stream_native_set_flag(state, STREAM_FLAG_SYNC, sync);
-    stream_native_set_flag(state, STREAM_FLAG_MAL_PAUSED, true);
     stream_state_store(state, &state->decoder, roots[4]);
     stream_state_store(state, &state->encoding, roots[7]);
     mal_gc_unroot(&root);
@@ -1442,6 +1428,11 @@ static void stream_transform_writable_mark(MalVm *vm, StreamOptions *options, Ma
     mal_gc_unroot(&root);
 }
 
+static MalValue stream_function(
+    MalVm *vm, const char *name, i32 length, MalNativeFunctionCallback callback);
+static MalValue stream_transform_prefinish(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue nt, MalValue callee);
+
 static void stream_init_kind(
     MalVm *vm, MalValue receiver, MalValue options_value, i32 kind) {
     StreamOptions options = {.value = options_value};
@@ -1471,7 +1462,6 @@ static void stream_init_kind(
         }
         if (writable) {
             values[next] = stream_new_writable_state(vm, &options, kind != STREAM_WRITABLE);
-            // A Transform's writes run _transform and its end runs _flush; the state carries the kind.
             stream_native_set_flag(stream_state_native(values[next]), STREAM_FLAG_MAL_TRANSFORM, kind == STREAM_TRANSFORM);
             if (kind == STREAM_TRANSFORM && vm->completion.kind != MAL_COMPLETION_THROW) {
                 stream_transform_writable_mark(vm, &options, values[1], values[next]);
@@ -1499,6 +1489,13 @@ static void stream_init_kind(
     }
     if (vm->completion.kind == MAL_COMPLETION_THROW) return;
     stream_install_hooks(vm, receiver, &options, kind);
+    if (kind == STREAM_TRANSFORM && vm->completion.kind != MAL_COMPLETION_THROW) {
+        MalValue args[] = {
+            mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) "prefinish")),
+            stream_function(vm, "prefinish", 0, stream_transform_prefinish),
+        };
+        stream_call_method(vm, receiver, "on", args, countof(args));
+    }
     // lib/internal/streams/duplex.js: readable/writable false start that side already done.
     if (kind == STREAM_DUPLEX && vm->completion.kind != MAL_COMPLETION_THROW) {
         MalValue roots[] = {receiver, options_value, mal_value_new_undefined()};
@@ -1578,6 +1575,26 @@ STREAM_CONSTRUCTOR(stream_duplex_constructor, STREAM_DUPLEX)
 STREAM_CONSTRUCTOR(stream_transform_constructor, STREAM_TRANSFORM)
 STREAM_CONSTRUCTOR(stream_pass_through_constructor, STREAM_TRANSFORM)
 
+static MalValue stream_unimplemented(MalVm *vm, const char *message) {
+    vm->completion = (MalCompletion) {
+        .kind = MAL_COMPLETION_THROW,
+        .value = mal_node_code_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, "ERR_METHOD_NOT_IMPLEMENTED"),
+    };
+    return MAL_VALUE_UNDEFINED;
+}
+
+static MalValue stream_default_read(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) receiver; (void) args; (void) argc; (void) nt; (void) callee;
+    return stream_unimplemented(vm, "The _read() method is not implemented");
+}
+
+static MalValue stream_default_transform(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) receiver; (void) args; (void) argc; (void) nt; (void) callee;
+    return stream_unimplemented(vm, "The _transform() method is not implemented");
+}
+
 static MalValue stream_pass_through_transform(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee) {
@@ -1645,7 +1662,7 @@ static MalValue stream_duplex_destroyed_get(MalVm *vm, MalValue self, const MalV
 static i32 stream_readable_bytes(MalVm *vm, MalValue receiver, MalValue chunk);
 static i32 stream_chunk_length(MalValue chunk);
 static void stream_schedule_pull(MalVm *vm, MalValue receiver);
-static void stream_start_pull(MalVm *vm, MalValue receiver);
+static void stream_start_pull(MalVm *vm, MalValue receiver, bool resumed);
 static i32 stream_i32_own(MalVm *vm, MalValue receiver, const char *name, i32 fallback);
 static void stream_emit_readable(MalVm *vm, MalValue receiver);
 static void stream_emit_readable_now(MalVm *vm, MalValue receiver);
@@ -1653,6 +1670,7 @@ static void stream_maybe_read_more(MalVm *vm, MalValue receiver);
 static void stream_read_more_now(MalVm *vm, MalValue stream);
 static void stream_finish_if_ready(MalVm *vm, MalValue receiver, bool final_callback);
 static void stream_process_writes(MalVm *vm, MalValue receiver);
+static void stream_error_or_destroy(MalVm *vm, MalValue stream, MalValue error);
 static bool stream_flag(MalVm *vm, MalValue object, const char *name);
 static void stream_next_tick_callback(MalVm *vm, MalValue finish, MalValue error);
 static MalValue stream_write(
@@ -1664,11 +1682,13 @@ static MalValue stream_run_task(
 
 enum {
     STREAM_TASK_WRITE_DONE,
+    STREAM_TASK_TRANSFORM_END_WRITE,
     STREAM_TASK_FINISH,
     STREAM_TASK_FINISH_AFTER_FINAL,
     STREAM_TASK_END_READABLE,
     STREAM_TASK_END_WRITABLE,
     STREAM_TASK_PULL,
+    STREAM_TASK_RESUME,
     STREAM_TASK_EMIT_READABLE,
     STREAM_TASK_READ_MORE,
     STREAM_TASK_READ_ZERO,
@@ -1745,27 +1765,29 @@ static void stream_schedule_pull(MalVm *vm, MalValue receiver) {
     stream_schedule_pull_from(vm, &self, &state);
 }
 
-static void stream_resume_core(MalVm *vm, MalValue receiver) {
-    if (!stream_is_readable(vm, receiver) || stream_is_destroyed(vm, receiver)) {
-        return;
+static void stream_resume_core(MalVm *vm, MalValue receiver, StreamView *state) {
+    if (stream_view_true(vm, state, STREAM_FIELD_DESTROYED)) return;
+    if (!stream_view_true(vm, state, STREAM_FIELD_FLOWING)) {
+        stream_view_set(vm, state, STREAM_FIELD_FLOWING,
+            mal_value_new_boolean(!stream_view_true(vm, state, STREAM_FIELD_READABLE_LISTENING)));
+        if (!stream_view_true(vm, state, STREAM_FIELD_RESUME_SCHEDULED)) {
+            stream_view_set(vm, state, STREAM_FIELD_RESUME_SCHEDULED, mal_value_new_boolean(true));
+            stream_enqueue_receiver_task(vm, STREAM_TASK_RESUME, receiver);
+        }
     }
-    MalValue readable_state = stream_own(vm, receiver, "_readableState");
-    bool was_paused = stream_truthy_own(vm, readable_state, "_malPaused");
-    stream_set(vm, readable_state, "paused", mal_value_new_boolean(false));
-    stream_set(vm, readable_state, "_malPaused", mal_value_new_boolean(false));
-    if (stream_truthy_own(vm, readable_state, "readableListening")) {
-        stream_set(vm, readable_state, "resumePending", mal_value_new_boolean(true));
-        if (was_paused) mal_node_events_emit_named(vm, receiver, "resume", nullptr);
-        return;
-    }
-    stream_set(vm, readable_state, "flowing", mal_value_new_boolean(true));
-    if (was_paused) {
-        mal_node_events_emit_named(vm, receiver, "resume", nullptr);
-    }
-    if (vm->completion.kind != MAL_COMPLETION_THROW) {
-        // Node's resume_() runs flow(); pulls for reading more take read(0) only.
-        stream_set(vm, readable_state, "resumeScheduled", mal_value_new_boolean(true));
-        stream_schedule_pull(vm, receiver);
+    stream_view_set(vm, state, STREAM_FIELD_PAUSED, mal_value_new_boolean(false));
+}
+
+static MalValue stream_resume(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee);
+
+static void stream_resume_current(MalVm *vm, MalValue receiver) {
+    MalValue resume;
+    if (!stream_load(vm, receiver, STREAM_LOAD_RESUME, &resume)) return;
+    if (stream_is_native(vm, resume, stream_resume)) {
+        stream_resume(vm, receiver, nullptr, 0, MAL_VALUE_UNDEFINED, resume);
+    } else {
+        mal_vm_call_value(vm, resume, receiver, nullptr, 0);
     }
 }
 
@@ -1774,10 +1796,10 @@ static void stream_update_readable_listening(MalVm *vm, MalValue receiver) {
     if (!stream_truthy_own(vm, state, "readableListening")
         || mal_node_events_listener_count(vm, receiver, "readable") > 0) return;
     stream_set(vm, state, "readableListening", mal_value_new_boolean(false));
-    bool resume = stream_truthy_own(vm, state, "resumePending");
-    stream_set(vm, state, "resumePending", mal_value_new_boolean(false));
-    if (resume || mal_node_events_listener_count(vm, receiver, "data") > 0) {
-        stream_resume_core(vm, receiver);
+    if (stream_truthy_own(vm, state, "resumeScheduled") && !stream_truthy_own(vm, state, "paused")) {
+        stream_set(vm, state, "flowing", mal_value_new_boolean(true));
+    } else if (mal_node_events_listener_count(vm, receiver, "data") > 0) {
+        stream_resume_current(vm, receiver);
     } else {
         stream_set(vm, state, "flowing", mal_value_new_null());
     }
@@ -1795,10 +1817,6 @@ static void stream_mark_paused(MalVm *vm, MalValue receiver) {
     MalValue readable_state = stream_own(vm, receiver, "_readableState");
     stream_set(vm, readable_state, "flowing", mal_value_new_boolean(false));
     stream_set(vm, readable_state, "paused", mal_value_new_boolean(true));
-    if (stream_truthy_own(vm, readable_state, "resumePending")) {
-        stream_set(vm, readable_state, "resumePending", mal_value_new_boolean(false));
-    }
-    stream_set(vm, readable_state, "_malPaused", mal_value_new_boolean(true));
 }
 
 static bool stream_array_contains(MalValue array, MalValue value) {
@@ -1811,8 +1829,6 @@ static bool stream_array_contains(MalValue array, MalValue value) {
     return false;
 }
 
-/* The readable state's `pipes` lists destinations as Node's does. Destinations piped
- * with `{ end: false }` are also listed in its native `pipes_no_end`. */
 static MalValue stream_pipes(MalVm *vm, MalValue source) {
     return stream_own(vm, stream_own(vm, source, "_readableState"), "pipes");
 }
@@ -1866,79 +1882,158 @@ static bool stream_unblock_pipe(MalStreamStateObject *state, MalValue destinatio
     return true;
 }
 
-enum { STREAM_PIPE_DESTINATION, STREAM_PIPE_ON_DATA, STREAM_PIPE_ON_DRAIN, STREAM_PIPE_STRIDE };
+enum {
+    STREAM_PIPE_SOURCE,
+    STREAM_PIPE_DESTINATION,
+    STREAM_PIPE_CLEANED_UP,
+    STREAM_PIPE_DRAIN,
+    STREAM_PIPE_END,
+    STREAM_PIPE_UNPIPE,
+    STREAM_PIPE_ERROR,
+    STREAM_PIPE_CLOSE,
+    STREAM_PIPE_FINISH,
+    STREAM_PIPE_SLOTS,
+};
 
-// Node's pipe cleanup: the destination's 'drain' listener and the source's 'data' listener go.
-static void stream_detach_pipe(MalVm *vm, MalValue source, MalValue destination) {
+static void stream_pipe_listener(
+    MalVm *vm, MalValue emitter, const char *method, const char *event, MalValue listener) {
+    MalValue args[] = {mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) event)), listener};
+    stream_call_method(vm, emitter, method, args, countof(args));
+}
+
+static void stream_pipe_unblock(MalVm *vm, MalValue source, MalValue destination) {
     MalStreamStateObject *state = stream_readable_native(vm, source);
-    if (state == nullptr) return;
-    stream_unblock_pipe(state, destination);
-    i32 index = stream_array_index(state->pipe_listeners, destination, STREAM_PIPE_STRIDE);
-    if (index < 0) return;
-    MalArrayObject *entries = mal_value_to_array_object(state->pipe_listeners);
-    MalValue roots[] = {
-        source, destination, stream_array_at(entries, (u32) index + STREAM_PIPE_ON_DATA),
-        stream_array_at(entries, (u32) index + STREAM_PIPE_ON_DRAIN),
-    };
-    MalRootSpan root;
-    mal_gc_root(&root, roots, countof(roots));
-    stream_array_remove(state->pipe_listeners, (u32) index, STREAM_PIPE_STRIDE);
-    if (mal_value_is_callable(roots[3])) {
-        MalValue remove_args[] = {mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) "drain")), roots[3]};
-        stream_call_method(vm, roots[1], "removeListener", remove_args, 2);
+    if (state != nullptr && stream_unblock_pipe(state, destination) && stream_blocked_count(state) == 0
+        && mal_node_events_listener_count(vm, source, "data") > 0) {
+        stream_resume_current(vm, source);
     }
-    if (vm->completion.kind != MAL_COMPLETION_THROW) {
-        MalValue remove_args[] = {mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) "data")), roots[2]};
-        stream_call_method(vm, roots[0], "removeListener", remove_args, 2);
-    }
-    mal_gc_unroot(&root);
 }
 
 static MalValue stream_drain_resume(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee) {
-    (void) receiver;
-    (void) args;
-    (void) argc;
-    (void) new_target;
+    (void) receiver; (void) args; (void) argc; (void) new_target;
     MalNativeFunctionObject *function = mal_value_to_native_function_object(callee);
-    MalValue source = mal_native_function_object_get_slot(function, 0);
-    MalValue destination = mal_native_function_object_get_slot(function, 1);
-    MalStreamStateObject *state = stream_readable_native(vm, source);
-    if (state != nullptr && stream_unblock_pipe(state, destination) && stream_blocked_count(state) == 0
-        && stream_pipe_contains(vm, source, destination)) {
-        stream_resume_core(vm, source);
-    }
-    return mal_value_new_undefined();
+    stream_pipe_unblock(vm, function->slots[0], function->slots[1]);
+    return MAL_VALUE_UNDEFINED;
 }
 
-/*
- * Node's pipe pause() after `destination` refused a write: while still piped, the
- * source waits for it and pauses through its pause() method, and the destination
- * gets its 'drain' listener on its first refusal.
- */
-static void stream_pipe_pause(MalVm *vm, MalValue source, MalValue destination) {
-    MalStreamStateObject *state = stream_readable_native(vm, source);
-    i32 index = state != nullptr ? stream_array_index(state->pipe_listeners, destination, STREAM_PIPE_STRIDE) : -1;
-    if (index < 0) return;
-    MalValue roots[] = {source, destination, mal_value_from_object(&state->object), mal_value_new_undefined()};
-    MalRootSpan root;
-    mal_gc_root(&root, roots, countof(roots));
-    if (!mal_value_is_array_object(state->blocked_pipes)) stream_state_store(state, &state->blocked_pipes, stream_new_array(vm));
-    if (stream_array_index(state->blocked_pipes, roots[1], 1) < 0) stream_array_push(state->blocked_pipes, roots[1]);
-    stream_call_method(vm, roots[0], "pause", nullptr, 0);
-    // pause() runs JavaScript, which can unpipe.
-    index = stream_array_index(state->pipe_listeners, roots[1], STREAM_PIPE_STRIDE);
-    MalArrayObject *entries = index >= 0 ? mal_value_to_array_object(state->pipe_listeners) : nullptr;
-    if (vm->completion.kind != MAL_COMPLETION_THROW && entries != nullptr
-        && !mal_value_is_callable(stream_array_at(entries, (u32) index + STREAM_PIPE_ON_DRAIN))) {
-        MalValue slots[] = {roots[0], roots[1]};
-        roots[3] = stream_slot_function(vm, "pipeOnDrainFunctionResult", 0, stream_drain_resume, slots, countof(slots));
-        mal_array_object_store(entries, mal_key_index((u32) index + STREAM_PIPE_ON_DRAIN), roots[3]);
-        MalValue drain_args[] = {mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) "drain")), roots[3]};
-        stream_call_method(vm, roots[1], "on", drain_args, 2);
+static void stream_pipe_pause(MalVm *vm, MalNativeFunctionObject *pipe) {
+    MalValue source = pipe->slots[STREAM_PIPE_SOURCE];
+    MalValue destination = pipe->slots[STREAM_PIPE_DESTINATION];
+    if (!mal_value_is_truthy(pipe->slots[STREAM_PIPE_CLEANED_UP])) {
+        MalStreamStateObject *state = stream_readable_native(vm, source);
+        if (state != nullptr && stream_pipe_contains(vm, source, destination)) {
+            if (!mal_value_is_array_object(state->blocked_pipes)) {
+                stream_state_store(state, &state->blocked_pipes, stream_new_array(vm));
+            }
+            if (stream_array_index(state->blocked_pipes, destination, 1) < 0) {
+                stream_array_push(state->blocked_pipes, destination);
+            }
+        }
+        stream_call_method(vm, source, "pause", nullptr, 0);
     }
-    mal_gc_unroot(&root);
+    if (vm->completion.kind == MAL_COMPLETION_THROW || mal_value_is_truthy(pipe->slots[STREAM_PIPE_CLEANED_UP])
+        || mal_value_is_callable(pipe->slots[STREAM_PIPE_DRAIN])) return;
+    MalValue slots[] = {source, destination};
+    MalValue drain = stream_slot_function(vm, "pipeOnDrainFunctionResult", 0, stream_drain_resume, slots, countof(slots));
+    mal_native_function_object_set_slot(pipe, STREAM_PIPE_DRAIN, drain);
+    stream_pipe_listener(vm, destination, "on", "drain", drain);
+}
+
+static MalValue stream_pipe_on_end(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) receiver; (void) args; (void) argc; (void) new_target;
+    MalNativeFunctionObject *pipe = mal_value_to_native_function_object(
+        mal_value_to_native_function_object(callee)->slots[0]);
+    stream_call_method(vm, pipe->slots[STREAM_PIPE_DESTINATION], "end", nullptr, 0);
+    return MAL_VALUE_UNDEFINED;
+}
+
+static MalValue stream_pipe_unpipe(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) receiver; (void) args; (void) argc; (void) new_target;
+    MalNativeFunctionObject *pipe = mal_value_to_native_function_object(
+        mal_value_to_native_function_object(callee)->slots[0]);
+    stream_call_method(vm, pipe->slots[STREAM_PIPE_SOURCE], "unpipe", &pipe->slots[STREAM_PIPE_DESTINATION], 1);
+    return MAL_VALUE_UNDEFINED;
+}
+
+static MalValue stream_pipe_on_unpipe(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) receiver; (void) new_target;
+    MalValue data_listener = mal_value_to_native_function_object(callee)->slots[0];
+    MalNativeFunctionObject *pipe = mal_value_to_native_function_object(data_listener);
+    MalValue source = pipe->slots[STREAM_PIPE_SOURCE];
+    MalValue destination = pipe->slots[STREAM_PIPE_DESTINATION];
+    MalValue handled;
+    if (argc < 2 || args[0] != source || !mal_value_is_object(args[1])
+        || !stream_get(vm, args[1], "hasUnpiped", &handled) || handled != mal_value_new_boolean(false)) {
+        return MAL_VALUE_UNDEFINED;
+    }
+    // A destination can be piped more than once. Only one listener claims this event.
+    stream_set(vm, args[1], "hasUnpiped", mal_value_new_boolean(true));
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    static const struct { const char *event; i32 slot; } listeners[] = {
+        {"close", STREAM_PIPE_CLOSE}, {"finish", STREAM_PIPE_FINISH}, {"drain", STREAM_PIPE_DRAIN},
+        {"error", STREAM_PIPE_ERROR}, {"unpipe", STREAM_PIPE_UNPIPE},
+    };
+    for (usize i = 0; i < countof(listeners); i++) {
+        MalValue listener = pipe->slots[listeners[i].slot];
+        if (!mal_value_is_undefined(listener)) {
+            stream_pipe_listener(vm, destination, "removeListener", listeners[i].event, listener);
+            if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+        }
+    }
+    stream_pipe_listener(vm, source, "removeListener", "end", pipe->slots[STREAM_PIPE_END]);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    stream_pipe_listener(vm, source, "removeListener", "data", data_listener);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    mal_native_function_object_set_slot(pipe, STREAM_PIPE_CLEANED_UP, mal_value_new_boolean(true));
+    MalValue sources = stream_pipe_sources(vm, destination);
+    i32 index = stream_array_index(sources, source, 1);
+    if (index >= 0) stream_array_remove(sources, (u32) index, 1);
+    stream_pipe_unblock(vm, source, destination);
+    return MAL_VALUE_UNDEFINED;
+}
+
+static MalValue stream_pipe_on_error(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) receiver; (void) new_target;
+    MalNativeFunctionObject *pipe = mal_value_to_native_function_object(
+        mal_value_to_native_function_object(callee)->slots[0]);
+    MalValue destination = pipe->slots[STREAM_PIPE_DESTINATION];
+    stream_call_method(vm, pipe->slots[STREAM_PIPE_SOURCE], "unpipe", &destination, 1);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    stream_pipe_listener(vm, destination, "removeListener", "error", callee);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    MalValue event = mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) "error"));
+    MalCompletion count = stream_call_method(vm, destination, "listenerCount", &event, 1);
+    if (count.kind == MAL_COMPLETION_THROW || count.value != mal_value_from_i32(0)) return MAL_VALUE_UNDEFINED;
+    MalValue error = argc > 0 ? args[0] : MAL_VALUE_UNDEFINED;
+    MalValue state = stream_own(vm, destination, "_writableState");
+    if (!mal_value_is_object(state)) state = stream_own(vm, destination, "_readableState");
+    if (mal_value_is_object(state) && !stream_truthy_own(vm, state, "errorEmitted")) {
+        stream_error_or_destroy(vm, destination, error);
+    } else {
+        mal_node_events_emit_named(vm, destination, "error", &error);
+    }
+    return MAL_VALUE_UNDEFINED;
+}
+
+static MalValue stream_pipe_on_close_or_finish(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) receiver; (void) args; (void) argc; (void) new_target;
+    MalNativeFunctionObject *listener = mal_value_to_native_function_object(callee);
+    MalNativeFunctionObject *pipe = mal_value_to_native_function_object(listener->slots[0]);
+    MalValue destination = pipe->slots[STREAM_PIPE_DESTINATION];
+    bool closed = mal_value_to_boolean(listener->slots[1]);
+    stream_pipe_listener(vm, destination, "removeListener", closed ? "finish" : "close",
+        pipe->slots[closed ? STREAM_PIPE_FINISH : STREAM_PIPE_CLOSE]);
+    if (vm->completion.kind != MAL_COMPLETION_THROW) {
+        stream_call_method(vm, pipe->slots[STREAM_PIPE_SOURCE], "unpipe", &destination, 1);
+    }
+    return MAL_VALUE_UNDEFINED;
 }
 
 /*
@@ -1949,8 +2044,8 @@ static void stream_pipe_pause(MalVm *vm, MalValue source, MalValue destination) 
 static void stream_pipe_write(MalVm *vm, MalValue on_data, MalValue chunk) {
     MalNativeFunctionObject *function = mal_value_to_native_function_object(on_data);
     MalValue roots[] = {
-        mal_native_function_object_get_slot(function, 0), mal_native_function_object_get_slot(function, 1), chunk,
-        mal_value_new_undefined(),
+        function->slots[STREAM_PIPE_SOURCE], function->slots[STREAM_PIPE_DESTINATION], chunk,
+        mal_value_new_undefined(), on_data,
     };
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
@@ -1967,7 +2062,7 @@ static void stream_pipe_write(MalVm *vm, MalValue on_data, MalValue chunk) {
         stream_clear_completion(vm);
         stream_call_method(vm, roots[1], "destroy", &roots[3], 1);
     } else if (mal_value_is_boolean(written) && !mal_value_to_boolean(written)) {
-        stream_pipe_pause(vm, roots[0], roots[1]);
+        stream_pipe_pause(vm, function);
     }
     mal_gc_unroot(&root);
 }
@@ -1995,35 +2090,6 @@ static void stream_deliver_chunk(MalVm *vm, MalValue receiver, MalValue chunk) {
     mal_node_events_emit_named(vm, receiver, "data", &chunk);
 }
 
-static void stream_end_pipes(MalVm *vm, MalValue receiver) {
-    MalStreamStateObject *native = stream_readable_native(vm, receiver);
-    MalValue roots[] = {
-        receiver, stream_pipes(vm, receiver), native != nullptr ? native->pipes_no_end : mal_value_new_undefined(),
-        mal_value_new_undefined(),
-    };
-    if (!mal_value_is_array_object(roots[1])
-        || mal_array_object_length(mal_value_to_array_object(roots[1])) == 0) {
-        return;
-    }
-    MalRootSpan root;
-    mal_gc_root(&root, roots, countof(roots));
-    MalArrayObject *pipes = mal_value_to_array_object(roots[1]);
-    u32 length = mal_array_object_length(pipes);
-    for (u32 i = 0; i < length && vm->completion.kind != MAL_COMPLETION_THROW; i++) {
-        roots[3] = stream_array_at(pipes, i);
-        if (mal_value_is_object(roots[3]) && !stream_array_contains(roots[2], roots[3])) {
-            stream_call_method(vm, roots[3], "end", nullptr, 0);
-        }
-    }
-    for (u32 i = 0; i < length && vm->completion.kind != MAL_COMPLETION_THROW; i++) {
-        stream_detach_pipe(vm, roots[0], stream_array_at(pipes, i));
-    }
-    stream_set(vm, stream_own(vm, roots[0], "_readableState"), "pipes", stream_new_array(vm));
-    native = stream_readable_native(vm, roots[0]);
-    if (native != nullptr) stream_state_store(native, &native->pipes_no_end, mal_value_new_undefined());
-    mal_gc_unroot(&root);
-}
-
 static void stream_end_readable(MalVm *vm, MalValue receiver) {
     MalValue state = stream_own(vm, receiver, "_readableState");
     if (stream_truthy_own(vm, state, "endEmitted")) {
@@ -2031,9 +2097,6 @@ static void stream_end_readable(MalVm *vm, MalValue receiver) {
     }
     stream_set(vm, state, "endEmitted", mal_value_new_boolean(true));
     mal_node_events_emit_named(vm, receiver, "end", nullptr);
-    if (vm->completion.kind != MAL_COMPLETION_THROW) {
-        stream_end_pipes(vm, receiver);
-    }
 }
 
 /*
@@ -2253,7 +2316,7 @@ static __attribute__((noinline)) MalValue stream_push_general(
         stream_set(vm, state, "ended", mal_value_new_boolean(true));
         if (stream_truthy_own(vm, state, "flowing")) {
             if (stream_truthy_own(vm, state, "sync")) stream_schedule_pull(vm, receiver);
-            else stream_start_pull(vm, receiver);
+            else stream_start_pull(vm, receiver, false);
         } else if (!was_ended && stream_truthy_own(vm, state, "readableListening")) {
             // onEofChunk: inside a synchronous _read the 'readable' event waits a tick.
             if (stream_truthy_own(vm, state, "sync")) {
@@ -2313,15 +2376,14 @@ static MalValue stream_pause(
 static MalValue stream_resume(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee) {
-    (void) args;
-    (void) argc;
-    (void) new_target;
-    (void) callee;
-    stream_require_readable(vm, receiver);
-    if (vm->completion.kind == MAL_COMPLETION_THROW) {
-        return mal_value_new_undefined();
+    (void) args; (void) argc; (void) new_target; (void) callee;
+    StreamView self = stream_view(vm, receiver);
+    StreamView state = stream_view(vm, stream_view_get(vm, &self, STREAM_FIELD_READABLE_STATE));
+    if (!mal_value_is_object(state.value)) {
+        stream_require_readable(vm, receiver);
+        return MAL_VALUE_UNDEFINED;
     }
-    stream_resume_core(vm, receiver);
+    stream_resume_core(vm, receiver, &state);
     return receiver;
 }
 
@@ -2425,7 +2487,7 @@ static MalValue stream_on(
     }
     MalValue state = stream_own(vm, receiver, "_readableState");
     if (data) {
-        if (!stream_flowing_false(vm, state)) stream_resume_core(vm, receiver);
+        if (!stream_flowing_false(vm, state)) stream_resume_current(vm, receiver);
         return added;
     }
     if (stream_truthy_own(vm, state, "endEmitted")) return added;
@@ -2469,74 +2531,136 @@ static MalValue stream_remove_listener(
     return removed;
 }
 
+static void stream_pipe_prepend_error(MalVm *vm, MalValue destination, MalValue listener) {
+    MalValue event = mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) "error"));
+    MalValue roots[] = {destination, listener, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    if (!stream_get(vm, destination, "prependListener", &roots[2])) goto done;
+    if (mal_value_is_callable(roots[2])) {
+        MalValue args[] = {event, listener};
+        mal_vm_call_value(vm, roots[2], destination, args, countof(args));
+        goto done;
+    }
+    // Older stream-like destinations expose on() but no prependListener().
+    if (!stream_get(vm, destination, "_events", &roots[2])) goto done;
+    if (mal_value_is_object(roots[2]) && !stream_get(vm, roots[2], "error", &roots[3])) goto done;
+    if (!mal_value_is_truthy(roots[3])) {
+        stream_pipe_listener(vm, destination, "on", "error", listener);
+    } else if (mal_value_is_array_object(roots[3])) {
+        stream_call_method(vm, roots[3], "unshift", &roots[1], 1);
+    } else {
+        roots[4] = stream_new_array(vm);
+        stream_array_push(roots[4], listener);
+        stream_array_push(roots[4], roots[3]);
+        stream_set(vm, roots[2], "error", roots[4]);
+    }
+done:
+    mal_gc_unroot(&root);
+}
+
 static MalValue stream_pipe(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee) {
     (void) new_target;
     (void) callee;
     stream_require_readable(vm, receiver);
-    MalValue destination = argc > 0 ? args[0] : mal_value_new_undefined();
+    MalValue destination = argc > 0 ? args[0] : MAL_VALUE_UNDEFINED;
     if (vm->completion.kind == MAL_COMPLETION_THROW || !mal_value_is_object(destination)) {
         if (vm->completion.kind != MAL_COMPLETION_THROW) {
             mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
                                "The pipe destination must be an object");
         }
-        return mal_value_new_undefined();
+        return MAL_VALUE_UNDEFINED;
     }
     MalValue roots[] = {
-        receiver, destination, mal_value_new_undefined(),
-        mal_value_new_undefined(), argc > 1 ? args[1] : mal_value_new_undefined(),
+        receiver, destination, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED,
+        argc > 1 ? args[1] : MAL_VALUE_UNDEFINED,
     };
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     MalValue end_option = stream_option(vm, roots[4], "end");
-    if (vm->completion.kind == MAL_COMPLETION_THROW) {
-        mal_gc_unroot(&root);
-        return mal_value_new_undefined();
-    }
-    roots[2] = stream_pipes(vm, roots[0]);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
+    roots[2] = stream_pipes(vm, receiver);
     if (!mal_value_is_array_object(roots[2])) {
         roots[2] = stream_new_array(vm);
-        stream_set(vm, stream_own(vm, roots[0], "_readableState"), "pipes", roots[2]);
+        stream_set(vm, stream_own(vm, receiver, "_readableState"), "pipes", roots[2]);
     }
-    MalArrayObject *pipes = mal_value_to_array_object(roots[2]);
-    mal_array_object_store(pipes, mal_key_index(mal_array_object_length(pipes)), roots[1]);
-    MalStreamStateObject *source_state = stream_readable_native(vm, roots[0]);
-    if (mal_value_is_boolean(end_option) && !mal_value_to_boolean(end_option) && source_state != nullptr) {
-        if (!mal_value_is_array_object(source_state->pipes_no_end)) {
-            stream_state_store(source_state, &source_state->pipes_no_end, stream_new_array(vm));
-        }
-        stream_array_push(source_state->pipes_no_end, roots[1]);
-    }
-    roots[2] = stream_pipe_sources(vm, roots[1]);
+    stream_array_push(roots[2], destination);
+    roots[2] = stream_pipe_sources(vm, destination);
     if (!mal_value_is_array_object(roots[2])) {
         roots[2] = stream_new_array(vm);
-        MalStreamStateObject *destination_state = stream_state_native(stream_own(vm, roots[1], "_writableState"));
+        MalStreamStateObject *destination_state = stream_state_native(stream_own(vm, destination, "_writableState"));
         if (destination_state != nullptr) stream_state_store(destination_state, &destination_state->pipe_sources, roots[2]);
-        else stream_set(vm, roots[1], "_malPipeSources", roots[2]);
+        else stream_set(vm, destination, "_malPipeSources", roots[2]);
     }
-    mal_array_object_store(mal_value_to_array_object(roots[2]),
-        mal_key_index(mal_array_object_length(mal_value_to_array_object(roots[2]))), roots[0]);
-    // Node's src.on('data', ondata), an ordinary listener in registration order.
-    MalValue slots[] = {roots[0], roots[1]};
-    roots[2] = stream_slot_function(vm, "ondata", 1, stream_pipe_on_data, slots, countof(slots));
-    source_state = stream_readable_native(vm, roots[0]);
-    if (source_state != nullptr) {
-        if (!mal_value_is_array_object(source_state->pipe_listeners)) {
-            stream_state_store(source_state, &source_state->pipe_listeners, stream_new_array(vm));
+    stream_array_push(roots[2], receiver);
+    MalValue slots[STREAM_PIPE_SLOTS] = {receiver, destination, mal_value_new_boolean(false)};
+    for (i32 i = STREAM_PIPE_DRAIN; i < STREAM_PIPE_SLOTS; i++) slots[i] = MAL_VALUE_UNDEFINED;
+    roots[3] = stream_slot_function(vm, "ondata", 1, stream_pipe_on_data, slots, countof(slots));
+    MalNativeFunctionObject *pipe = mal_value_to_native_function_object(roots[3]);
+    MalValue process = vm->intrinsics[MAL_INTRINSIC_NODE_PROCESS_MODULE];
+    bool end = end_option != mal_value_new_boolean(false)
+        && destination != stream_own(vm, process, "stdout") && destination != stream_own(vm, process, "stderr");
+    MalValue end_listener = stream_slot_function(vm, end ? "onend" : "unpipe", 0,
+        end ? stream_pipe_on_end : stream_pipe_unpipe, roots + 3, 1);
+    mal_native_function_object_set_slot(pipe, STREAM_PIPE_END, end_listener);
+    if (stream_truthy_own(vm, stream_own(vm, receiver, "_readableState"), "endEmitted")) {
+        mal_vm_enqueue_next_tick(vm, end_listener);
+    } else {
+        stream_pipe_listener(vm, receiver, "once", "end", end_listener);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
+    }
+
+    MalValue unpipe = stream_slot_function(vm, "onunpipe", 2, stream_pipe_on_unpipe, roots + 3, 1);
+    mal_native_function_object_set_slot(pipe, STREAM_PIPE_UNPIPE, unpipe);
+    stream_pipe_listener(vm, destination, "on", "unpipe", unpipe);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
+    stream_pipe_listener(vm, receiver, "on", "data", roots[3]);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
+    MalValue error = stream_slot_function(vm, "onerror", 1, stream_pipe_on_error, roots + 3, 1);
+    mal_native_function_object_set_slot(pipe, STREAM_PIPE_ERROR, error);
+    stream_pipe_prepend_error(vm, destination, error);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
+
+    MalValue close_slots[] = {roots[3], mal_value_new_boolean(true)};
+    MalValue close = stream_slot_function(vm, "onclose", 0, stream_pipe_on_close_or_finish, close_slots, countof(close_slots));
+    mal_native_function_object_set_slot(pipe, STREAM_PIPE_CLOSE, close);
+    stream_pipe_listener(vm, destination, "once", "close", close);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
+    close_slots[1] = mal_value_new_boolean(false);
+    MalValue finish = stream_slot_function(vm, "onfinish", 0, stream_pipe_on_close_or_finish, close_slots, countof(close_slots));
+    mal_native_function_object_set_slot(pipe, STREAM_PIPE_FINISH, finish);
+    stream_pipe_listener(vm, destination, "once", "finish", finish);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
+    mal_node_events_emit_named(vm, destination, "pipe", roots);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
+
+    MalValue need_drain;
+    if (stream_get(vm, destination, "writableNeedDrain", &need_drain)) {
+        if (need_drain == mal_value_new_boolean(true)) stream_pipe_pause(vm, pipe);
+        else if (!stream_truthy_own(vm, stream_own(vm, receiver, "_readableState"), "flowing")) {
+            stream_resume_current(vm, receiver);
         }
-        stream_array_push(source_state->pipe_listeners, roots[1]);
-        stream_array_push(source_state->pipe_listeners, roots[2]);
-        stream_array_push(source_state->pipe_listeners, mal_value_new_undefined());
     }
-    MalValue on_args[] = {mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) "data")), roots[2]};
-    stream_call_method(vm, roots[0], "on", on_args, 2);
-    if (vm->completion.kind != MAL_COMPLETION_THROW) mal_node_events_emit_named(vm, roots[1], "pipe", roots);
-    if (vm->completion.kind != MAL_COMPLETION_THROW) {
-        stream_resume_core(vm, roots[0]);
-    }
+done:
     mal_gc_unroot(&root);
     return destination;
+}
+
+static void stream_emit_unpipe(MalVm *vm, MalValue destination, MalValue source) {
+    MalValue roots[] = {
+        mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) "unpipe")),
+        source, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, destination,
+    };
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    roots[2] = mal_value_from_object(mal_intrinsic_new_object(vm));
+    stream_set(vm, roots[2], "hasUnpiped", mal_value_new_boolean(false));
+    if (stream_get(vm, destination, "emit", &roots[3])) {
+        mal_vm_call_value(vm, roots[3], destination, roots, 3);
+    }
+    mal_gc_unroot(&root);
 }
 
 static MalValue stream_unpipe(
@@ -2545,50 +2669,29 @@ static MalValue stream_unpipe(
     (void) new_target;
     (void) callee;
     stream_require_readable(vm, receiver);
-    if (vm->completion.kind == MAL_COMPLETION_THROW) {
-        return mal_value_new_undefined();
-    }
-    MalValue destination = argc > 0 ? args[0] : mal_value_new_undefined();
-    MalValue roots[] = {
-        receiver, destination, stream_pipes(vm, receiver),
-        stream_new_array(vm), stream_own(vm, receiver, "_readableState"), mal_value_new_undefined(),
-    };
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+
+    MalValue pipes = stream_pipes(vm, receiver);
+    if (!mal_value_is_array_object(pipes)) return receiver;
+    MalArrayObject *array = mal_value_to_array_object(pipes);
+    u32 count = mal_array_object_length(array);
+    if (count == 0) return receiver;
+    MalValue destination = argc > 0 ? args[0] : MAL_VALUE_UNDEFINED;
+    MalValue roots[] = {receiver, pipes, destination};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    if (mal_value_is_array_object(roots[2]) && mal_array_object_length(mal_value_to_array_object(roots[2])) > 0) {
-        MalArrayObject *old = mal_value_to_array_object(roots[2]);
-        MalArrayObject *next = mal_value_to_array_object(roots[3]);
-        u32 length = mal_array_object_length(old);
-        for (u32 i = 0; i < length; i++) {
-            MalValue piped = stream_array_at(old, i);
-            if (!mal_value_is_undefined(roots[1]) && !mal_ops_same_value(roots[1], piped)) {
-                mal_array_object_store(next, mal_key_index(mal_array_object_length(next)), piped);
-            }
+    if (!mal_value_is_truthy(destination)) {
+        stream_set(vm, stream_own(vm, receiver, "_readableState"), "pipes", stream_new_array(vm));
+        stream_call_method(vm, receiver, "pause", nullptr, 0);
+        for (u32 i = 0; i < count && vm->completion.kind != MAL_COMPLETION_THROW; i++) {
+            stream_emit_unpipe(vm, stream_array_at(array, i), receiver);
         }
-        u32 pipe_count = mal_array_object_length(next);
-        // As in Node, the state's array is replaced and an emptied source paused before 'unpipe' listeners run.
-        stream_set(vm, roots[4], "pipes", roots[3]);
-        if (pipe_count == 0 && pipe_count != length) stream_call_method(vm, roots[0], "pause", nullptr, 0);
-        for (u32 i = 0; i < length && vm->completion.kind != MAL_COMPLETION_THROW; i++) {
-            roots[5] = stream_array_at(old, i);
-            if (!mal_value_is_undefined(roots[1]) && !mal_ops_same_value(roots[1], roots[5])) continue;
-            MalStreamStateObject *native = stream_readable_native(vm, roots[0]);
-            MalValue no_end = native != nullptr ? native->pipes_no_end : mal_value_new_undefined();
-            if (stream_array_contains(no_end, roots[5])) {
-                MalArrayObject *items = mal_value_to_array_object(no_end);
-                u32 count = mal_array_object_length(items), kept = 0;
-                for (u32 j = 0; j < count; j++) {
-                    MalValue item = stream_array_at(items, j);
-                    if (!mal_ops_same_value(item, roots[5])) mal_array_object_store(items, mal_key_index(kept++), item);
-                }
-                mal_array_object_set_length(items, kept);
-            }
-            stream_detach_pipe(vm, roots[0], roots[5]);
-            if (vm->completion.kind != MAL_COMPLETION_THROW) mal_node_events_emit_named(vm, roots[5], "unpipe", roots);
-        }
-        if (pipe_count > 0 && pipe_count != length && vm->completion.kind != MAL_COMPLETION_THROW
-            && stream_blocked_count(stream_readable_native(vm, roots[0])) == 0) {
-            stream_resume_core(vm, roots[0]);
+    } else {
+        i32 index = stream_array_index(pipes, destination, 1);
+        if (index >= 0) {
+            stream_array_remove(pipes, (u32) index, 1);
+            if (count == 1) stream_call_method(vm, receiver, "pause", nullptr, 0);
+            if (vm->completion.kind != MAL_COMPLETION_THROW) stream_emit_unpipe(vm, destination, receiver);
         }
     }
     mal_gc_unroot(&root);
@@ -2849,14 +2952,25 @@ static void stream_flow_sync(MalVm *vm, MalValue receiver, MalValue state) {
     mal_gc_unroot(&root);
 }
 
-static void stream_start_pull(MalVm *vm, MalValue receiver) {
+static MalValue stream_read_method(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee);
+
+static MalValue stream_resume_read(MalVm *vm, MalValue stream, const MalValue *size) {
+    MalValue read;
+    if (!stream_load(vm, stream, STREAM_LOAD_READ_PUBLIC, &read)) return MAL_VALUE_UNDEFINED;
+    if (stream_is_native(vm, read, stream_read_method)) {
+        return stream_read_method(vm, stream, size, size != nullptr, MAL_VALUE_UNDEFINED, read);
+    }
+    return mal_vm_call_value(vm, read, stream, size, size != nullptr).value;
+}
+
+static void stream_start_pull(MalVm *vm, MalValue receiver, bool resumed) {
     StreamView self = stream_view(vm, receiver);
     MalValue state = stream_view_get(vm, &self, STREAM_FIELD_READABLE_STATE);
     if (!mal_value_is_object(state)) return;
     StreamView state_view = stream_view(vm, state);
-    if (stream_view_true(vm, &state_view, STREAM_FIELD_DESTROYED)) return;
-    bool flowing = stream_view_true(vm, &state_view, STREAM_FIELD_FLOWING);
-    if (!flowing) {
+    if (!resumed && stream_view_true(vm, &state_view, STREAM_FIELD_DESTROYED)) return;
+    if (!resumed && !stream_view_true(vm, &state_view, STREAM_FIELD_FLOWING)) {
         // The push that scheduled this pull owes maybeReadMore's read-ahead to a stream
         // paused since, such as from a 'data' listener.
         if (!stream_view_true(vm, &state_view, STREAM_FIELD_READING_MORE)) stream_read_more_now(vm, receiver);
@@ -2865,30 +2979,43 @@ static void stream_start_pull(MalVm *vm, MalValue receiver) {
     MalValue roots[] = {receiver, state};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    if (stream_view_true(vm, &state_view, STREAM_FIELD_ENDED)
+    MalValue zero = mal_value_from_i32(0);
+    if (resumed) {
+        if (!stream_view_true(vm, &state_view, STREAM_FIELD_READING)) {
+            stream_resume_read(vm, receiver, &zero);
+        }
+        if (vm->completion.kind != MAL_COMPLETION_THROW) {
+            stream_view_set(vm, &state_view, STREAM_FIELD_RESUME_SCHEDULED, mal_value_new_boolean(false));
+            mal_node_events_emit_named(vm, receiver, "resume", nullptr);
+        }
+        if (vm->completion.kind != MAL_COMPLETION_THROW) stream_flow_sync(vm, receiver, state);
+    } else if (stream_view_true(vm, &state_view, STREAM_FIELD_ENDED)
         && stream_view_i32(vm, &state_view, STREAM_FIELD_LENGTH, 0) == 0
         && stream_view_i32(vm, &state_view, STREAM_FIELD_HIGH_WATER_MARK, 16384) >= 0) {
         // Neither read can call the producer or deliver data after EOF with an
         // empty buffer, but read() still resets the readable notification flag.
         stream_schedule_readable_end(vm, receiver);
-        if (vm->completion.kind != MAL_COMPLETION_THROW && flowing) {
+        if (vm->completion.kind != MAL_COMPLETION_THROW && stream_view_true(vm, &state_view, STREAM_FIELD_FLOWING)) {
             stream_view_set(vm, &state_view, STREAM_FIELD_EMITTED_READABLE, mal_value_new_boolean(false));
             stream_schedule_readable_end(vm, receiver);
         }
+        mal_gc_unroot(&root);
+        return;
     } else {
-        bool resumed = stream_view_true(vm, &state_view, STREAM_FIELD_RESUME_SCHEDULED);
-        if (resumed) stream_view_set(vm, &state_view, STREAM_FIELD_RESUME_SCHEDULED, mal_value_new_boolean(false));
-        // read(0) runs _read under its sync boundary before buffered data can flow.
-        stream_read_core(vm, receiver, mal_value_from_i32(0));
-        if (resumed && vm->completion.kind != MAL_COMPLETION_THROW) stream_flow_sync(vm, receiver, state);
-        // As in flow(), a destroy() from a 'data' listener still lets buffered chunks out
-        // until 'close'; read() stops delivering then.
-        while (vm->completion.kind != MAL_COMPLETION_THROW
-               && stream_view_true(vm, &state_view, STREAM_FIELD_FLOWING)) {
-            MalValue chunk = stream_read_core(vm, receiver, mal_value_new_undefined());
-            if (mal_value_is_null(chunk)) break;
-            stream_flow_safepoint(vm, state);
-        }
+        stream_read_core(vm, receiver, zero);
+    }
+    // A destroy() from a 'data' listener still lets buffered chunks out up to 'close'.
+    while (vm->completion.kind != MAL_COMPLETION_THROW
+           && stream_view_true(vm, &state_view, STREAM_FIELD_FLOWING)) {
+        MalValue chunk = resumed ? stream_resume_read(vm, receiver, nullptr)
+                                : stream_read_core(vm, receiver, mal_value_new_undefined());
+        if (mal_value_is_null(chunk)) break;
+        stream_flow_safepoint(vm, state);
+    }
+    if (resumed && vm->completion.kind != MAL_COMPLETION_THROW
+        && stream_view_true(vm, &state_view, STREAM_FIELD_FLOWING)
+        && !stream_view_true(vm, &state_view, STREAM_FIELD_READING)) {
+        stream_resume_read(vm, receiver, &zero);
     }
     mal_gc_unroot(&root);
 }
@@ -3041,6 +3168,7 @@ static void stream_after_write(MalVm *vm, MalValue stream, MalValue callback, Ma
  * are read and written in place rather than through the out-of-line slot API.
  */
 enum { STREAM_DONE_STREAM, STREAM_DONE_CALLBACK, STREAM_DONE_MODE, STREAM_DONE_CALLED, STREAM_DONE_SIZE, STREAM_DONE_SYNC };
+enum { STREAM_DONE_WRITE, STREAM_DONE_TRANSFORM, STREAM_DONE_FINAL };
 
 static inline void stream_done_set(MalNativeFunctionObject *done, u32 index, MalValue value) {
     MalValue *slot = &done->slots[index];
@@ -3060,15 +3188,22 @@ static __attribute__((noinline)) void stream_write_release(MalVm *vm, StreamView
 }
 
 // Push's result, Node's canPushMore, or undefined after a throw.
+static MalValue stream_transform_push(MalVm *vm, MalValue stream, const MalValue *chunk) {
+    MalValue push;
+    if (!stream_load(vm, stream, STREAM_LOAD_PUSH, &push)) return MAL_VALUE_UNDEFINED;
+    if (stream_is_native(vm, push, stream_push)) return stream_push(vm, stream, chunk, 1, MAL_VALUE_UNDEFINED, push);
+    mal_vm_call_value(vm, push, stream, chunk, 1);
+    return MAL_VALUE_UNDEFINED;
+}
+
 static __attribute__((noinline)) MalValue stream_write_settled_push(
     MalVm *vm, MalValue state, MalValue stream, MalValue callback, MalValue chunk) {
-    // Push runs JavaScript, which can drop the last reference to the done function holding these.
     MalValue roots[] = {state, stream, callback, chunk};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    MalValue more = stream_push(vm, stream, &roots[3], 1, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED);
+    MalValue more = stream_transform_push(vm, stream, roots + 3);
     mal_gc_unroot(&root);
-    return vm->completion.kind == MAL_COMPLETION_THROW ? MAL_VALUE_UNDEFINED : more;
+    return more;
 }
 
 static MalValue stream_new_done(MalVm *vm, MalValue receiver, MalValue callback, i32 mode, i32 chunk_size);
@@ -3093,33 +3228,38 @@ static inline __attribute__((always_inline)) void stream_transform_begin(
 }
 
 /*
- * Node's Transform._write keeps a write's callback (kCallback) once its transform
- * pushed data that leaves the readable side at its highWaterMark or above, unless
- * either side has ended, and Transform._read calls it. The write stays in flight
- * meanwhile, so later writes queue, writableLength counts them and write() returns
- * false at the writable highWaterMark. `done` is the write's done function, or
- * undefined for the native PassThrough's completion, which then gets one.
+ * The writable side stays in flight until _read frees space or an EOF tick lets the
+ * completed transform propagate its readable end. PassThrough makes a completion
+ * record only when it needs to defer a write.
  */
-static __attribute__((noinline)) bool stream_transform_hold(
+static __attribute__((noinline)) bool stream_transform_defer(
     MalVm *vm, MalValue stream, MalStreamStateObject *writable, MalValue done, MalValue callback, i32 chunk_size) {
     i32 before = writable->transform_length;
-    if (before < 0 || stream_native_flag(writable, STREAM_FLAG_ENDED)) return false;
+    if (before < 0) return false;
     StreamView self = stream_view(vm, stream);
     StreamView readable = stream_view(vm, stream_view_get(vm, &self, STREAM_FIELD_READABLE_STATE));
-    if (!mal_value_is_object(readable.value) || stream_view_true(vm, &readable, STREAM_FIELD_ENDED)) return false;
-    i32 length = stream_view_i32(vm, &readable, STREAM_FIELD_LENGTH, 0);
-    if (length == before || length < stream_view_i32(vm, &readable, STREAM_FIELD_HIGH_WATER_MARK, 16384)) return false;
+    if (!mal_value_is_object(readable.value)) return false;
+    bool ended = stream_view_true(vm, &readable, STREAM_FIELD_ENDED);
+    if (!ended) {
+        i32 length = stream_view_i32(vm, &readable, STREAM_FIELD_LENGTH, 0);
+        if (stream_native_flag(writable, STREAM_FLAG_ENDED) || length == before
+            || length < stream_view_i32(vm, &readable, STREAM_FIELD_HIGH_WATER_MARK, 16384)) return false;
+    }
     if (mal_value_is_undefined(done)) {
         MalValue roots[] = {stream, callback, mal_value_from_object(&writable->object)};
         MalRootSpan root;
         mal_gc_root(&root, roots, countof(roots));
-        done = stream_new_done(vm, roots[0], roots[1], 0, chunk_size);
+        done = stream_new_done(vm, roots[0], roots[1], STREAM_DONE_TRANSFORM, chunk_size);
         MalNativeFunctionObject *record = mal_value_to_native_function_object(done);
         stream_done_set(record, STREAM_DONE_CALLED, mal_value_new_boolean(true));
         stream_done_set(record, STREAM_DONE_SYNC, mal_value_new_boolean(false));
         mal_gc_unroot(&root);
     }
-    stream_state_store(writable, &writable->held_write, done);
+    if (ended) {
+        stream_enqueue_task(vm, STREAM_TASK_TRANSFORM_END_WRITE, stream, done, mal_value_from_object(&writable->object));
+    } else {
+        stream_state_store(writable, &writable->held_write, done);
+    }
     return true;
 }
 
@@ -3128,21 +3268,21 @@ static __attribute__((noinline)) bool stream_transform_hold(
  * returning, without an error, on the native writable state `state`. Without data no
  * JavaScript runs, so nothing needs roots; data goes through push, which can run
  * JavaScript, and the completion then keeps the state it started with. A Transform's
- * write can stay in flight instead; see stream_transform_hold. Push returning true
+ * write can stay in flight instead; see stream_transform_defer. Push returning true
  * leaves the readable side below its highWaterMark or empty, so a write that found
  * it empty cannot wait, which spares flowing pipes the check.
  */
 static inline __attribute__((always_inline)) void stream_write_complete(
     MalVm *vm, MalValue state, MalStreamStateObject *native, MalValue stream, MalValue done, MalValue callback,
-    i32 chunk_size, MalValue chunk) {
+    i32 chunk_size, MalValue chunk, bool transform) {
     bool room = false;
     if (!mal_value_is_nil(chunk)) {
         MalValue more = stream_write_settled_push(vm, state, stream, callback, chunk);
         if (vm->completion.kind == MAL_COMPLETION_THROW) return;
         room = mal_value_is_boolean(more) && mal_value_to_boolean(more);
     }
-    if (stream_native_flag(native, STREAM_FLAG_MAL_TRANSFORM) && !(room && native->transform_length <= 0)
-        && stream_transform_hold(vm, stream, native, done, callback, chunk_size)) {
+    if (transform && !(room && native->transform_length <= 0)
+        && stream_transform_defer(vm, stream, native, done, callback, chunk_size)) {
         return;
     }
     MalValue *data = stream_state_data(native);
@@ -3169,17 +3309,17 @@ static inline __attribute__((always_inline)) void stream_write_complete(
 static __attribute__((noinline)) void stream_write_pass_through(
     MalVm *vm, MalValue state, MalStreamStateObject *native, MalValue stream, MalValue callback, i32 chunk_size,
     MalValue chunk) {
-    stream_write_complete(vm, state, native, stream, MAL_VALUE_UNDEFINED, callback, chunk_size, chunk);
+    stream_write_complete(vm, state, native, stream, MAL_VALUE_UNDEFINED, callback, chunk_size, chunk, true);
 }
 
 // stream_write_complete for a done function's stream. False, having changed nothing, leaves it to the general completion.
 static bool stream_write_settled(
-    MalVm *vm, MalValue stream, MalValue done, MalValue callback, i32 chunk_size, MalValue chunk) {
+    MalVm *vm, MalValue stream, MalValue done, MalValue callback, i32 chunk_size, MalValue chunk, bool transform) {
     StreamView self = stream_view(vm, stream);
     MalValue state = stream_view_get(vm, &self, STREAM_FIELD_WRITABLE_STATE);
     MalStreamStateObject *native = stream_state_native(state);
     if (native == nullptr || !native->writable || stream_state_data(native) == nullptr) return false;
-    stream_write_complete(vm, state, native, stream, done, callback, chunk_size, chunk);
+    stream_write_complete(vm, state, native, stream, done, callback, chunk_size, chunk, transform);
     return true;
 }
 
@@ -3215,47 +3355,43 @@ static __attribute__((noinline)) MalValue stream_transform_done_general(
     MalValue callback = done->slots[STREAM_DONE_CALLBACK];
     i32 mode = mal_value_to_i32(done->slots[STREAM_DONE_MODE]);
     MalValue error = argc > 0 ? args[0] : MAL_VALUE_UNDEFINED;
-    bool sync = mal_value_to_boolean(done->slots[STREAM_DONE_SYNC]);
-    // Like Node's onwrite, the completion keeps the state it started with.
-    StreamView state = {.value = MAL_VALUE_UNDEFINED};
-    if (mode == 0) {
-        StreamView self = stream_view(vm, stream);
-        state = stream_view(vm, stream_view_get(vm, &self, STREAM_FIELD_WRITABLE_STATE));
+    if (mode == STREAM_DONE_FINAL) {
+        if (!mal_value_is_truthy(error)) {
+            mal_node_stream_state_set(vm, stream_own(vm, stream, "_writableState"), "_malFinalBusy",
+                mal_value_new_boolean(false));
+            stream_finish_if_ready(vm, stream, true);
+        } else {
+            stream_fail_writes(vm, stream, callback, error);
+        }
+        return MAL_VALUE_UNDEFINED;
     }
-    bool has_state = mal_value_is_object(state.value);
+
+    bool sync = mal_value_to_boolean(done->slots[STREAM_DONE_SYNC]);
+    StreamView self = stream_view(vm, stream);
+    StreamView state = stream_view(vm, stream_view_get(vm, &self, STREAM_FIELD_WRITABLE_STATE));
     i32 chunk_size = mal_value_to_i32(done->slots[STREAM_DONE_SIZE]);
-    if (!mal_value_is_nil(error)) {
-        if (mode == 0 && has_state) stream_write_release(vm, &state, chunk_size);
-        if (mode == 0 && sync) stream_enqueue_task(vm, STREAM_TASK_WRITE_DONE, stream, callback, error);
+    if (mal_value_is_truthy(error)) {
+        if (mal_value_is_object(state.value)) stream_write_release(vm, &state, chunk_size);
+        if (sync) stream_enqueue_task(vm, STREAM_TASK_WRITE_DONE, stream, callback, error);
         else stream_fail_writes(vm, stream, callback, error);
         return MAL_VALUE_UNDEFINED;
     }
     MalRootSpan state_root;
     mal_gc_root(&state_root, &state.value, 1);
-    if (argc > 1 && !mal_value_is_nil(args[1])) {
-        stream_push(vm, stream, args + 1, 1, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED);
+    if (mode == STREAM_DONE_TRANSFORM && argc > 1 && !mal_value_is_nil(args[1])) {
+        stream_transform_push(vm, stream, args + 1);
     }
-    if (mode == 1 && vm->completion.kind != MAL_COMPLETION_THROW) {
-        MalValue end = mal_value_new_null();
-        stream_push(vm, stream, &end, 1, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED);
-    }
-    if (vm->completion.kind == MAL_COMPLETION_THROW) {
-        mal_gc_unroot(&state_root);
-        return MAL_VALUE_UNDEFINED;
-    }
-    if (mode != 0) {
-        mal_gc_unroot(&state_root);
-        mal_node_stream_state_set(vm, stream_own(vm, stream, "_writableState"), "_malFinalBusy", mal_value_new_boolean(false));
-        stream_finish_if_ready(vm, stream, true);
-        return MAL_VALUE_UNDEFINED;
-    }
-    if (state.native == nullptr || !stream_native_flag(state.native, STREAM_FLAG_MAL_TRANSFORM)
-        || !stream_transform_hold(vm, stream, state.native, mal_value_from_native_function_object(done), callback, chunk_size)) {
+    if (vm->completion.kind != MAL_COMPLETION_THROW
+        && (mode != STREAM_DONE_TRANSFORM || state.native == nullptr
+            || !stream_transform_defer(vm, stream, state.native, mal_value_from_native_function_object(done), callback, chunk_size))) {
         stream_write_finish(vm, stream, &state, callback, chunk_size, sync);
     }
     mal_gc_unroot(&state_root);
     return MAL_VALUE_UNDEFINED;
 }
+
+static MalValue stream_transform_done(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue nt, MalValue callee);
 
 // Transform.prototype._read: the readable side wants more, so a held write completes.
 static MalValue stream_transform_read(
@@ -3264,15 +3400,20 @@ static MalValue stream_transform_read(
     StreamView self = stream_view(vm, receiver);
     StreamView state = stream_view(vm, stream_view_get(vm, &self, STREAM_FIELD_WRITABLE_STATE));
     MalStreamStateObject *native = state.native;
-    if (native == nullptr || !mal_value_is_native_function_object(native->held_write)) return MAL_VALUE_UNDEFINED;
+    if (native == nullptr || !mal_value_is_callable(native->held_write)) return MAL_VALUE_UNDEFINED;
     MalValue roots[] = {receiver, native->held_write, state.value};
     stream_state_store(native, &native->held_write, MAL_VALUE_UNDEFINED);
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    MalNativeFunctionObject *done = mal_value_to_native_function_object(roots[1]);
-    stream_write_finish(
-        vm, roots[0], &state, done->slots[STREAM_DONE_CALLBACK], mal_value_to_i32(done->slots[STREAM_DONE_SIZE]),
-        mal_value_to_boolean(done->slots[STREAM_DONE_SYNC]));
+    if (stream_is_native(vm, roots[1], stream_transform_done)
+        && mal_value_is_truthy(mal_value_to_native_function_object(roots[1])->slots[STREAM_DONE_CALLED])) {
+        MalNativeFunctionObject *done = mal_value_to_native_function_object(roots[1]);
+        stream_write_finish(
+            vm, roots[0], &state, done->slots[STREAM_DONE_CALLBACK], mal_value_to_i32(done->slots[STREAM_DONE_SIZE]),
+            mal_value_to_boolean(done->slots[STREAM_DONE_SYNC]));
+    } else {
+        stream_call_callback(vm, roots[1], MAL_VALUE_UNDEFINED, false);
+    }
     mal_gc_unroot(&root);
     return MAL_VALUE_UNDEFINED;
 }
@@ -3284,11 +3425,13 @@ static MalValue stream_transform_done(
     MalNativeFunctionObject *done = mal_value_to_native_function_object(callee);
     if (mal_value_to_boolean(done->slots[STREAM_DONE_CALLED])) return MAL_VALUE_UNDEFINED;
     stream_done_set(done, STREAM_DONE_CALLED, mal_value_new_boolean(true));
-    if (mal_value_to_i32(done->slots[STREAM_DONE_MODE]) == 0 && mal_value_to_boolean(done->slots[STREAM_DONE_SYNC])
+    i32 mode = mal_value_to_i32(done->slots[STREAM_DONE_MODE]);
+    bool transform = mode == STREAM_DONE_TRANSFORM;
+    if (mode != STREAM_DONE_FINAL && mal_value_to_boolean(done->slots[STREAM_DONE_SYNC])
         && (argc < 1 || mal_value_is_nil(args[0]))
         && stream_write_settled(
             vm, done->slots[STREAM_DONE_STREAM], callee, done->slots[STREAM_DONE_CALLBACK],
-            mal_value_to_i32(done->slots[STREAM_DONE_SIZE]), argc > 1 ? args[1] : MAL_VALUE_UNDEFINED)) {
+            mal_value_to_i32(done->slots[STREAM_DONE_SIZE]), transform && argc > 1 ? args[1] : MAL_VALUE_UNDEFINED, transform)) {
         return MAL_VALUE_UNDEFINED;
     }
     return stream_transform_done_general(vm, done, args, argc);
@@ -3316,26 +3459,27 @@ static MalValue stream_new_done(
  * start_write updates it once that call returns.
  */
 static __attribute__((noinline)) MalValue stream_write_done_new(
-    MalVm *vm, StreamView *self, StreamView *state, MalValue callback, i32 chunk_size) {
-    MalValue done = stream_new_done(vm, self->value, callback, 0, chunk_size);
+    MalVm *vm, StreamView *self, StreamView *state, MalValue callback, i32 chunk_size, i32 mode) {
+    MalValue done = stream_new_done(vm, self->value, callback, mode, chunk_size);
     if (state->native != nullptr) stream_state_store(state->native, &state->native->write_done, done);
     return done;
 }
 
 static inline __attribute__((always_inline)) MalValue stream_write_done(
-    MalVm *vm, StreamView *self, StreamView *state, MalValue callback, i32 chunk_size) {
+    MalVm *vm, StreamView *self, StreamView *state, MalValue callback, i32 chunk_size, i32 mode) {
     MalValue previous = state->native != nullptr ? state->native->write_done : mal_value_new_undefined();
     if (mal_value_is_native_function_object(previous)) {
         MalNativeFunctionObject *done = mal_value_to_native_function_object(previous);
         if (mal_value_to_boolean(done->slots[STREAM_DONE_CALLED]) && !mal_value_to_boolean(done->slots[STREAM_DONE_SYNC])) {
             stream_done_set(done, STREAM_DONE_CALLBACK, callback);
+            stream_done_set(done, STREAM_DONE_MODE, mal_value_from_i32(mode));
             stream_done_set(done, STREAM_DONE_CALLED, mal_value_new_boolean(false));
             stream_done_set(done, STREAM_DONE_SIZE, mal_value_from_i32(chunk_size));
             stream_done_set(done, STREAM_DONE_SYNC, mal_value_new_boolean(true));
             return previous;
         }
     }
-    return stream_write_done_new(vm, self, state, callback, chunk_size);
+    return stream_write_done_new(vm, self, state, callback, chunk_size, mode);
 }
 
 // A write method that throws before calling `done` fails that write like done(error).
@@ -3407,68 +3551,114 @@ static void stream_start_writev(
     mal_gc_unroot(&root);
 }
 
+static MalValue stream_default_write(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) nt; (void) callee;
+    MalValue roots[] = {
+        receiver, argc > 0 ? args[0] : MAL_VALUE_UNDEFINED, argc > 1 ? args[1] : MAL_VALUE_UNDEFINED,
+        argc > 2 ? args[2] : MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED,
+    };
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    if (stream_load(vm, receiver, STREAM_LOAD_WRITEV_IMPL, &roots[4])) {
+        if (mal_value_is_truthy(roots[4])) {
+            roots[5] = mal_value_from_object(mal_intrinsic_new_object(vm));
+            stream_set(vm, roots[5], "chunk", roots[1]);
+            stream_set(vm, roots[5], "encoding", roots[2]);
+            roots[6] = stream_new_array(vm);
+            stream_array_push(roots[6], roots[5]);
+            MalValue call_args[] = {roots[6], roots[3]};
+            mal_vm_call_value(vm, roots[4], receiver, call_args, countof(call_args));
+        } else {
+            stream_unimplemented(vm, "The _write() method is not implemented");
+        }
+    }
+    mal_gc_unroot(&root);
+    return MAL_VALUE_UNDEFINED;
+}
+
+// The public _write can be called with a callback other than Writable's internal onwrite.
+static MalValue stream_transform_write_callback(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) receiver; (void) nt;
+    MalNativeFunctionObject *closure = mal_value_to_native_function_object(callee);
+    MalValue stream = closure->slots[0];
+    MalValue callback = closure->slots[1];
+    if (argc > 0 && mal_value_is_truthy(args[0])) {
+        mal_vm_call_value(vm, callback, MAL_VALUE_UNDEFINED, args, 1);
+        return MAL_VALUE_UNDEFINED;
+    }
+    if (argc > 1 && !mal_value_is_nil(args[1])) stream_transform_push(vm, stream, args + 1);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    StreamView readable = stream_view(vm, closure->slots[2]);
+    StreamView writable = stream_view(vm, closure->slots[3]);
+    i32 before = mal_value_to_i32(closure->slots[4]);
+    i32 length = stream_view_i32(vm, &readable, STREAM_FIELD_LENGTH, 0);
+    if (stream_view_true(vm, &readable, STREAM_FIELD_ENDED)) {
+        if (mal_value_is_callable(callback)) mal_vm_enqueue_next_tick(vm, callback);
+    } else if (writable.native != nullptr && !stream_view_true(vm, &writable, STREAM_FIELD_ENDED)
+        && length != before && length >= stream_view_i32(vm, &readable, STREAM_FIELD_HIGH_WATER_MARK, 16384)) {
+        stream_state_store(writable.native, &writable.native->held_write, callback);
+    } else {
+        mal_vm_call_value(vm, callback, MAL_VALUE_UNDEFINED, nullptr, 0);
+    }
+    return MAL_VALUE_UNDEFINED;
+}
+
+static MalValue stream_transform_write(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) nt; (void) callee;
+    StreamView self = stream_view(vm, receiver);
+    StreamView readable = stream_view(vm, stream_view_get(vm, &self, STREAM_FIELD_READABLE_STATE));
+    MalValue slots[] = {
+        receiver, argc > 2 ? args[2] : MAL_VALUE_UNDEFINED, readable.value,
+        stream_view_get(vm, &self, STREAM_FIELD_WRITABLE_STATE),
+        mal_value_from_i32(stream_view_i32(vm, &readable, STREAM_FIELD_LENGTH, 0)),
+    };
+    if (!mal_value_is_object(slots[2]) || !mal_value_is_object(slots[3])) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Transform._write called on incompatible receiver");
+        return MAL_VALUE_UNDEFINED;
+    }
+    MalValue call_args[] = {
+        argc > 0 ? args[0] : MAL_VALUE_UNDEFINED, argc > 1 ? args[1] : MAL_VALUE_UNDEFINED,
+        stream_slot_function(vm, "", 2, stream_transform_write_callback, slots, countof(slots)),
+    };
+    MalValue method = MAL_VALUE_UNDEFINED;
+    MalRootSpan root;
+    mal_gc_root(&root, call_args, countof(call_args));
+    if (stream_view_load(vm, &self, STREAM_FIELD_TRANSFORM_IMPL, STREAM_LOAD_TRANSFORM, &method)) {
+        mal_vm_call_value(vm, method, receiver, call_args, countof(call_args));
+    }
+    mal_gc_unroot(&root);
+    return MAL_VALUE_UNDEFINED;
+}
+
 static void stream_start_write(
     MalVm *vm, StreamView *self, StreamView *state, MalValue chunk,
     MalValue encoding, MalValue callback, i32 chunk_size) {
-    MalValue roots[] = {
-        self->value, chunk, encoding, callback, mal_value_new_undefined(),
-        mal_value_new_undefined(), mal_value_new_undefined(),
-    };
+    MalValue roots[] = {self->value, chunk, encoding, callback, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     if (mal_value_is_object(state->value)) {
         stream_view_set(vm, state, STREAM_FIELD_WRITING, mal_value_new_boolean(true));
     }
-    roots[4] = stream_write_done(vm, self, state, roots[3], chunk_size);
-    bool transform = mal_value_is_object(state->value) && stream_view_true(vm, state, STREAM_FIELD_MAL_TRANSFORM);
+    bool loaded = stream_view_load(vm, self, STREAM_FIELD_WRITE_IMPL, STREAM_LOAD_WRITE_IMPL, &roots[5]);
+    bool transform = loaded && state->native != nullptr && stream_is_native(vm, roots[5], stream_transform_write);
     if (transform) {
-        if (state->native != nullptr) stream_transform_begin(vm, self, state->native);
-        if (stream_view_load(vm, self, STREAM_FIELD_TRANSFORM_IMPL, STREAM_LOAD_TRANSFORM, &roots[5])
-            && stream_is_native(vm, roots[5], stream_pass_through_transform)) {
-            // PassThrough's _transform only completes with its chunk, so the
-            // completion runs without either call.
-            MalValue done_args[] = {mal_value_new_null(), roots[1]};
-            stream_transform_done(vm, mal_value_new_undefined(), done_args, 2, mal_value_new_undefined(), roots[4]);
-            stream_done_set(mal_value_to_native_function_object(roots[4]), STREAM_DONE_SYNC, mal_value_new_boolean(false));
+        stream_transform_begin(vm, self, state->native);
+        loaded = stream_view_load(vm, self, STREAM_FIELD_TRANSFORM_IMPL, STREAM_LOAD_TRANSFORM, &roots[5]);
+        if (loaded && stream_is_native(vm, roots[5], stream_pass_through_transform)) {
+            stream_write_pass_through(vm, state->value, state->native, roots[0], roots[3], chunk_size, roots[1]);
             mal_gc_unroot(&root);
             return;
         }
-    } else if (stream_view_load(vm, self, STREAM_FIELD_WRITE_IMPL, STREAM_LOAD_WRITE_IMPL, &roots[5])
-               && !mal_value_is_callable(roots[5])
-               && stream_load(vm, roots[0], STREAM_LOAD_WRITEV_IMPL, &roots[6]) && mal_value_is_callable(roots[6])) {
-        // Node's default _write hands a lone chunk to _writev.
-        MalValue entry = mal_value_from_object(mal_intrinsic_new_object(vm));
-        MalRootSpan entry_root;
-        mal_gc_root(&entry_root, &entry, 1);
-        stream_set(vm, entry, "chunk", roots[1]);
-        stream_set(vm, entry, "encoding", roots[2]);
-        roots[1] = stream_new_array(vm);
-        mal_array_object_store(mal_value_to_array_object(roots[1]), mal_key_index(0), entry);
-        mal_gc_unroot(&entry_root);
-        MalValue call_args[] = {roots[1], roots[4]};
-        mal_vm_call_value(vm, roots[6], roots[0], call_args, 2);
-        stream_fail_pending_write(vm, roots[4]);
-        stream_done_set(mal_value_to_native_function_object(roots[4]), STREAM_DONE_SYNC, mal_value_new_boolean(false));
-        mal_gc_unroot(&root);
-        return;
     }
-    if (vm->completion.kind == MAL_COMPLETION_THROW) {
-        stream_fail_pending_write(vm, roots[4]);
-        mal_gc_unroot(&root);
-        return;
+    roots[4] = stream_write_done(vm, self, state, roots[3], chunk_size,
+        transform ? STREAM_DONE_TRANSFORM : STREAM_DONE_WRITE);
+    if (loaded) {
+        MalValue call_args[] = {roots[1], roots[2], roots[4]};
+        mal_vm_call_value(vm, roots[5], roots[0], call_args, countof(call_args));
     }
-    if (!mal_value_is_callable(roots[5])) {
-        mal_vm_throw_error(
-            vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
-            transform
-                ? "The _transform() method is not implemented"
-                : "The _write() method is not implemented");
-        stream_fail_pending_write(vm, roots[4]);
-        mal_gc_unroot(&root);
-        return;
-    }
-    MalValue call_args[] = {roots[1], roots[2], roots[4]};
-    mal_vm_call_value(vm, roots[5], roots[0], call_args, 3);
     stream_fail_pending_write(vm, roots[4]);
     stream_done_set(mal_value_to_native_function_object(roots[4]), STREAM_DONE_SYNC, mal_value_new_boolean(false));
     mal_gc_unroot(&root);
@@ -3652,12 +3842,15 @@ static bool stream_write_ready(MalVm *vm, MalValue receiver, const MalValue *arg
         || !stream_chunk_span(mal_value_to_typed_array_object(chunk), &span)) {
         return false;
     }
-    bool transform = stream_native_flag(native, STREAM_FLAG_MAL_TRANSFORM);
     MalValue method;
-    if (!stream_view_peek(
-            vm, &self, transform ? STREAM_FIELD_TRANSFORM_IMPL : STREAM_FIELD_WRITE_IMPL,
-            transform ? STREAM_LOAD_TRANSFORM : STREAM_LOAD_WRITE_IMPL, &method)
-        || !mal_value_is_callable(method)) {
+    if (!stream_view_peek(vm, &self, STREAM_FIELD_WRITE_IMPL, STREAM_LOAD_WRITE_IMPL, &method)
+        || !mal_value_is_callable(method)) return false;
+    bool transform = stream_native_flag(native, STREAM_FLAG_MAL_TRANSFORM);
+    if (transform) {
+        if (!stream_is_native(vm, method, stream_transform_write)
+            || !stream_view_peek(vm, &self, STREAM_FIELD_TRANSFORM_IMPL, STREAM_LOAD_TRANSFORM, &method)
+            || !mal_value_is_callable(method)) return false;
+    } else if (stream_is_native(vm, method, stream_default_write)) {
         return false;
     }
     usize bytes = (usize) span.length * span.element_size;
@@ -3677,7 +3870,8 @@ static bool stream_write_ready(MalVm *vm, MalValue receiver, const MalValue *arg
         // PassThrough's _transform calls back at once with the chunk, and no code sees its done function.
         stream_write_pass_through(vm, state.value, native, receiver, callback, chunk_size, chunk);
     } else {
-        roots[2] = stream_write_done(vm, &self, &state, callback, chunk_size);
+        roots[2] = stream_write_done(vm, &self, &state, callback, chunk_size,
+            transform ? STREAM_DONE_TRANSFORM : STREAM_DONE_WRITE);
         MalValue call_args[] = {chunk, mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) "buffer")), roots[2]};
         mal_vm_call_cached_checked(vm, roots[1], receiver, call_args, countof(call_args));
         stream_fail_pending_write(vm, roots[2]);
@@ -3836,6 +4030,59 @@ void mal_node_stream_schedule_finish(MalVm *vm, MalValue receiver) {
     stream_schedule_finish(vm, receiver, STREAM_TASK_FINISH);
 }
 
+static MalValue stream_transform_flush_done(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) receiver; (void) nt;
+    MalNativeFunctionObject *closure = mal_value_to_native_function_object(callee);
+    MalValue stream = closure->slots[0];
+    MalValue callback = closure->slots[1];
+    if (argc > 0 && mal_value_is_truthy(args[0])) {
+        if (mal_value_is_truthy(callback)) mal_vm_call_value(vm, callback, MAL_VALUE_UNDEFINED, args, 1);
+        else stream_call_method(vm, stream, "destroy", args, 1);
+        return MAL_VALUE_UNDEFINED;
+    }
+    if (argc > 1 && !mal_value_is_nil(args[1])) stream_transform_push(vm, stream, args + 1);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    MalValue end = mal_value_new_null();
+    stream_transform_push(vm, stream, &end);
+    if (vm->completion.kind != MAL_COMPLETION_THROW && mal_value_is_truthy(callback)) {
+        mal_vm_call_value(vm, callback, MAL_VALUE_UNDEFINED, nullptr, 0);
+    }
+    return MAL_VALUE_UNDEFINED;
+}
+
+static MalValue stream_transform_final(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) nt; (void) callee;
+    MalValue roots[] = {receiver, argc > 0 ? args[0] : MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    if (stream_get(vm, receiver, "_flush", &roots[2])) {
+        if (mal_value_is_callable(roots[2]) && !stream_is_destroyed(vm, receiver)) {
+            roots[3] = stream_slot_function(vm, "", 2, stream_transform_flush_done, roots, 2);
+            mal_vm_call_value(vm, roots[2], receiver, roots + 3, 1);
+        } else {
+            MalValue end = mal_value_new_null();
+            stream_transform_push(vm, receiver, &end);
+            if (vm->completion.kind != MAL_COMPLETION_THROW && mal_value_is_truthy(roots[1])) {
+                mal_vm_call_value(vm, roots[1], MAL_VALUE_UNDEFINED, nullptr, 0);
+            }
+        }
+    }
+    mal_gc_unroot(&root);
+    return MAL_VALUE_UNDEFINED;
+}
+
+static MalValue stream_transform_prefinish(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) args; (void) argc; (void) nt; (void) callee;
+    MalValue final;
+    if (stream_get(vm, receiver, "_final", &final) && !stream_is_native(vm, final, stream_transform_final)) {
+        stream_transform_final(vm, receiver, nullptr, 0, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED);
+    }
+    return MAL_VALUE_UNDEFINED;
+}
+
 static void stream_finish_if_ready(MalVm *vm, MalValue receiver, bool final_callback) {
     MalValue state = stream_own(vm, receiver, "_writableState");
     if (!stream_truthy_own(vm, state, "ending") || stream_truthy_own(vm, state, "writing")
@@ -3851,49 +4098,13 @@ static void stream_finish_if_ready(MalVm *vm, MalValue receiver, bool final_call
         stream_process_writes(vm, receiver);
         return;
     }
-    bool transform = stream_truthy_own(vm, state, "_malTransform");
-    if (transform && !stream_truthy_own(vm, state, "_malFlushStarted")) {
-        stream_set(vm, state, "_malFlushStarted", mal_value_new_boolean(true));
-        MalValue roots[] = {receiver, mal_value_new_undefined(), mal_value_new_undefined(), state};
-        MalRootSpan root;
-        mal_gc_root(&root, roots, countof(roots));
-        roots[2] = stream_new_done(
-            vm, roots[0], mal_value_new_undefined(), 1, 0);
-        stream_get(vm, roots[0], "_flush", &roots[1]);
-        if (vm->completion.kind == MAL_COMPLETION_THROW) {
-            MalValue error = vm->completion.value;
-            stream_clear_completion(vm);
-            stream_transform_done(
-                vm, mal_value_new_undefined(), &error, 1,
-                mal_value_new_undefined(), roots[2]);
-            mal_gc_unroot(&root);
-            return;
-        }
-        if (mal_value_is_callable(roots[1])) {
-            stream_set(vm, roots[3], "_malFinalBusy", mal_value_new_boolean(true));
-            mal_vm_call_value(vm, roots[1], roots[0], roots + 2, 1);
-            if (vm->completion.kind == MAL_COMPLETION_THROW && !mal_value_to_boolean(
-                    mal_native_function_object_get_slot(mal_value_to_native_function_object(roots[2]), 3))) {
-                MalValue error = vm->completion.value;
-                stream_clear_completion(vm);
-                stream_transform_done(
-                    vm, mal_value_new_undefined(), &error, 1,
-                    mal_value_new_undefined(), roots[2]);
-            }
-        } else {
-            stream_transform_done(vm, mal_value_new_undefined(), nullptr, 0,
-                                  mal_value_new_undefined(), roots[2]);
-        }
-        mal_gc_unroot(&root);
-        return;
-    }
-    if (!transform && !stream_truthy_own(vm, state, "_malFinalStarted")) {
+    if (!stream_truthy_own(vm, state, "_malFinalStarted")) {
         stream_set(vm, state, "_malFinalStarted", mal_value_new_boolean(true));
         MalValue roots[] = {receiver, mal_value_new_undefined(), mal_value_new_undefined(), state};
         MalRootSpan root;
         mal_gc_root(&root, roots, countof(roots));
         roots[2] = stream_new_done(
-            vm, roots[0], mal_value_new_undefined(), 2, 0);
+            vm, roots[0], mal_value_new_undefined(), STREAM_DONE_FINAL, 0);
         stream_get(vm, roots[0], "_final", &roots[1]);
         if (vm->completion.kind == MAL_COMPLETION_THROW) {
             MalValue error = vm->completion.value;
@@ -4538,6 +4749,11 @@ static MalValue stream_run_task(
             }
         }
         stream_after_write(vm, stream, mal_native_function_object_get_slot(task, 2), error);
+    } else if (action == STREAM_TASK_TRANSFORM_END_WRITE) {
+        MalNativeFunctionObject *done = mal_value_to_native_function_object(task->slots[2]);
+        StreamView state = stream_view(vm, task->slots[3]);
+        stream_write_finish(vm, stream, &state, done->slots[STREAM_DONE_CALLBACK],
+            mal_value_to_i32(done->slots[STREAM_DONE_SIZE]), false);
     } else if (action == STREAM_TASK_DESTROY_EVENTS) {
         stream_emit_destroy_events(vm, stream, mal_native_function_object_get_slot(task, 3));
     } else if (action == STREAM_TASK_EMIT_ERROR) {
@@ -4580,7 +4796,11 @@ static void stream_run_receiver_task(MalVm *vm, i32 action, MalValue stream) {
         if (mal_value_is_object(state.value)) {
             stream_view_set(vm, &state, STREAM_FIELD_MAL_READ_SCHEDULED, mal_value_new_boolean(false));
         }
-        stream_start_pull(vm, stream);
+        // The resume tick owns flow while a resume is pending. A synchronous
+        // push(null) still takes the EOF path and can queue 'end' before 'finish'.
+        if (!stream_view_true(vm, &state, STREAM_FIELD_RESUME_SCHEDULED)) stream_start_pull(vm, stream, false);
+    } else if (action == STREAM_TASK_RESUME) {
+        stream_start_pull(vm, stream, true);
     } else if (action == STREAM_TASK_EMIT_READABLE) {
         stream_emit_readable_now(vm, stream);
     } else if (action == STREAM_TASK_READ_ZERO) {
@@ -6152,6 +6372,21 @@ static void stream_define_methods(
         mal_intrinsic_define_data(vm, prototype, (const byte *) methods[i].name,
                                   *scratch, STREAM_METHOD);
     }
+}
+
+static MalValue stream_define_hook(
+    MalVm *vm, MalValue proto, const char *key, const char *name, i32 length, MalNativeFunctionCallback callback) {
+    MalValue roots[] = {proto, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    roots[1] = stream_function(vm, name, length, callback);
+    mal_native_function_object_set_constructor(mal_value_to_native_function_object(roots[1]));
+    roots[2] = mal_value_from_object(mal_intrinsic_new_object(vm));
+    mal_intrinsic_define_data(vm, mal_value_to_object(roots[1]), "prototype", roots[2], MAL_PROPERTY_WRITABLE);
+    mal_intrinsic_define_data(vm, mal_value_to_object(roots[2]), "constructor", roots[1], STREAM_METHOD);
+    mal_intrinsic_define_data(vm, mal_value_to_object(proto), key, roots[1], STREAM_VISIBLE);
+    mal_gc_unroot(&root);
+    return roots[1];
 }
 
 static MalValue stream_constructor_value(
@@ -10702,17 +10937,16 @@ void mal_host_install_node_stream(
             mal_intrinsic_static_string_key(vm, (const byte *) "writableFinished"),
             (const byte *) "get writableFinished", 0, stream_writable_finished, nullptr, 0, nullptr, 0);
     }
-    static const StreamMethod transform_methods[] = {
-        {"_read", 0, stream_transform_read},
-    };
-    stream_define_methods(
-        vm, mal_value_to_object(roots[6]), transform_methods, countof(transform_methods), &roots[15]);
-    static const StreamMethod pass_through_methods[] = {
-        {"_transform", 3, stream_pass_through_transform},
-    };
-    stream_define_methods(
-        vm, mal_value_to_object(roots[13]), pass_through_methods,
-        countof(pass_through_methods), &roots[15]);
+    stream_define_hook(vm, roots[3], "_read", "", 1, stream_default_read);
+    roots[15] = stream_define_hook(vm, roots[4], "_write", "", 3, stream_default_write);
+    mal_intrinsic_define_data(vm, mal_value_to_object(roots[5]), "_write", roots[15], STREAM_VISIBLE);
+    mal_intrinsic_define_data(vm, mal_value_to_object(roots[4]), "_writev", mal_value_new_null(), STREAM_VISIBLE);
+    mal_intrinsic_define_data(vm, mal_value_to_object(roots[5]), "_writev", mal_value_new_null(), STREAM_VISIBLE);
+    stream_define_hook(vm, roots[6], "_read", "", 0, stream_transform_read);
+    stream_define_hook(vm, roots[6], "_write", "", 3, stream_transform_write);
+    stream_define_hook(vm, roots[6], "_transform", "", 3, stream_default_transform);
+    stream_define_hook(vm, roots[6], "_final", "final", 1, stream_transform_final);
+    stream_define_hook(vm, roots[13], "_transform", "", 3, stream_pass_through_transform);
 
     MalValue base_on;
     if (stream_get(vm, roots[1], "on", &base_on)) {

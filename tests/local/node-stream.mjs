@@ -140,7 +140,7 @@ async function main() {
 	);
 	check(lateEnd === false, "end emitted once while flowing");
 
-	const reentrant = new Readable();
+	const reentrant = new Readable({ read() {} });
 	const reentrantChunks = [];
 	reentrant.on("data", (chunk) => {
 		reentrantChunks.push(chunk);
@@ -159,7 +159,7 @@ async function main() {
 		"reentrant push survives queue drain",
 	);
 
-	const source = new Readable();
+	const source = new Readable({ read() {} });
 	const destination = new Writable();
 	const piped = [];
 	let pipeEvents = 0;
@@ -187,7 +187,7 @@ async function main() {
 	destination.emit("drain");
 	check(source.isPaused(), "stale drain does not resume unpiped source");
 
-	const endingSource = new Readable();
+	const endingSource = new Readable({ read() {} });
 	const endingDestination = new Writable();
 	let pipeFinished = false;
 	endingDestination._write = (chunk, encoding, done) => done();
@@ -331,7 +331,7 @@ async function main() {
 		"constructor transform and flush options",
 	);
 
-	const duplex = new Duplex();
+	const duplex = new Duplex({ read() {} });
 	const duplexData = [];
 	duplex.on("data", (chunk) => duplexData.push(chunk));
 	const duplexFinish = onEvent(duplex, "finish");
@@ -448,7 +448,7 @@ async function main() {
 	await finalFinish;
 	check(finalFinished, "writable final callback completes finish");
 
-	const multiSource = new Readable();
+	const multiSource = new Readable({ read() {} });
 	const firstDestination = new Writable();
 	const secondDestination = new Writable();
 	const firstChunks = [];
@@ -709,7 +709,7 @@ async function main() {
 		"finished detects premature close",
 	);
 
-	const pipelineSource = new Readable();
+	const pipelineSource = new Readable({ read() {} });
 	const pipelineTransform = new Transform({
 		transform(chunk, encoding, done) {
 			done(null, chunk.toString().toUpperCase());
@@ -755,7 +755,7 @@ async function main() {
 		"pipeline composes streams and completes once",
 	);
 
-	const promiseSource = new Readable();
+	const promiseSource = new Readable({ read() {} });
 	const promiseChunks = [];
 	const promiseDestination = new Writable({
 		write(chunk, encoding, done) {
@@ -783,7 +783,7 @@ async function main() {
 		"promise finished resolves on completion",
 	);
 
-	const failureSource = new Readable();
+	const failureSource = new Readable({ read() {} });
 	const failureTransform = new Transform({
 		transform(chunk, encoding, done) {
 			done(pipelineFailure);

@@ -1547,15 +1547,6 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       body. Compile the wrapper from a host-module helper, or let the VM run an async
       generator whose body is native.
 
-- [ ] node:stream: match Node's stream prototypes, pipe listeners and 'resume' timing.
-      Transform.prototype has no own `_write`, `_transform` or `_final`,
-      Readable.prototype no `_read` and Writable.prototype no `_write`, which Node
-      defines. pipe() adds only its 'data' listener, and 'drain' once a write is
-      refused, where Node also adds 'unpipe', 'error', 'close' and 'finish' listeners
-      to the destination and an 'end' listener to the source, so their
-      `listenerCount` reads one lower. resume() emits 'resume' at once, where Node
-      emits it on the next tick, together with the flow it starts.
-
 - [ ] node:stream: add the legacy `Stream.prototype.pipe`, report `closed` as false on
       an open Hash (undefined today), match a used Cipheriv's own keys (7 string keys
       against Node's 8, and different symbols), and print the Readable async iterator
