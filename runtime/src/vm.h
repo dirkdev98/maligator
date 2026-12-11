@@ -2152,13 +2152,18 @@ typedef struct MalVm {
     u64 frame_seq;
 
 #if !MAL_REALMS
-    MalValue known_primordial_values[MAL_KNOWN_PRIMORDIAL_COUNT];
+    /**
+     * Sized by the rounded catalog capacity, not the node count: every generated
+     * unit's cache key includes this declaration, so a catalog refresh that appends
+     * nodes must leave it unchanged.
+     */
+    MalValue known_primordial_values[MAL_KNOWN_PRIMORDIAL_CAPACITY];
     /**
      * Per known operation, the Math kernel its loaded primordial runs, resolved by an
      * interpreted CALL_KNOWN: a unary operation, `MAL_VM_KNOWN_MATH_BINARY` plus a
      * binary one, -1 for none, or 0 while unresolved.
      */
-    i8 known_math_operations[MAL_KNOWN_OPERATION_COUNT];
+    i8 known_math_operations[MAL_KNOWN_OPERATION_CAPACITY];
 #endif
     /**
      * The DataView accessor an interpreted call matched last, tested before scanning
