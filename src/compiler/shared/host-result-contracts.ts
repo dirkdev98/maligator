@@ -3259,10 +3259,32 @@ function nodeStreamMethods(kind: HostObjectKind, readable: boolean, writable: bo
 					[hostObject("NodeStreamIterator"), "[Symbol.asyncIterator]", "iterator"],
 					[hostObject("NodeReadable"), "drop", "filter", "flatMap", "map", "take"],
 					[hostObject("NodeDuplex"), "compose"],
-					[fulfilled(OBJECT, "Array"), "toArray"],
+					[
+						{
+							kind: "fulfill",
+							value: {
+								mask: OBJECT,
+								brand: "Array",
+								contentsUnavailable:
+									"Holds the stream's chunks, which object mode leaves arbitrary.",
+							},
+						},
+						"toArray",
+					],
 					[fulfilled(BOOLEAN), "every", "some"],
 					[fulfilled(UNDEFINED), "forEach"],
-					[resolved(TOP), "find", "reduce"],
+					[
+						{
+							kind: "resolve",
+							value: {
+								mask: TOP,
+								numericRangeUnavailable:
+									"Resolves with a chunk or the reducer's result, which can be any Number.",
+							},
+						},
+						"find",
+						"reduce",
+					],
 				)
 			: []),
 		...(writable
