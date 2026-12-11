@@ -38,6 +38,8 @@ describe.each(["compiled", "interpreted"] as const)(
 			["files", "encrypts, decrypts and hashes files through pipe and pipeline"],
 			["manual", "takes write, end, read, data events and encodings"],
 			["sign", "signs and verifies piped input"],
+			["lazy", "builds the stream state on first property access"],
+			["writable", "answers instanceof Writable and refuses pipe from a Writable"],
 		])("%s: %s like Node", (scenario) => {
 			expect(run(backend, scenario)).toBe(nodeOutput(scenario));
 		});

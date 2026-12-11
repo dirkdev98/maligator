@@ -10913,6 +10913,94 @@ static MalValue mal_node_crypto_lazy_stream_get(
     return mal_vm_call_value(vm, getter, receiver, nullptr, 0).value;
 }
 
+static MalValue mal_node_crypto_lazy_stream_set(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) new_target;
+    MalValue roots[] = {receiver, mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0),
+        argc > 0 ? args[0] : mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    if (crypto_lazy_stream_init(vm, roots[0])) (void) mal_vm_call_value(vm, roots[1], roots[0], &roots[2], 1);
+    mal_gc_unroot(&root);
+    return mal_value_new_undefined();
+}
+
+/* LazyTransform's `_readableState` and `_writableState`: reading either builds the Transform
+ * state, whose own data properties then shadow these accessors. Assigning one first defines
+ * it as own data. Slot 0 holds the name. */
+static MalValue mal_node_crypto_lazy_state_get(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) args; (void) argc; (void) new_target;
+    MalValue name = mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0);
+    MalValue roots[] = {receiver, name, mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    if (crypto_lazy_stream_init(vm, roots[0])) (void) mal_vm_get_property(vm, roots[0], mal_key_from_value(roots[1]), &roots[2]);
+    mal_gc_unroot(&root);
+    return roots[2];
+}
+
+static MalValue mal_node_crypto_lazy_state_set(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) new_target;
+    if (!mal_value_is_object(receiver)) return mal_value_new_undefined();
+    MalValue name = mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0);
+    MalPropertyDesc desc = mal_intrinsic_data_desc(argc > 0 ? args[0] : mal_value_new_undefined(),
+        MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
+    mal_object_define_own(mal_value_to_object(receiver), mal_key_from_value(name), &desc);
+    return mal_value_new_undefined();
+}
+
+static MalValue crypto_lazy_function(
+    MalVm *vm, MalValue name, i32 length, MalNativeFunctionCallback callback, MalValue slot) {
+    return mal_value_from_native_function_object(mal_native_function_object_new_with_slots_arity(
+        &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+        mal_value_to_string(name), length, callback, &slot, 1));
+}
+
+/* Every stream accessor the Transform prototype chain defines reads the stream state, so each
+ * gets a wrapper on `object` that builds the state first, keeping the base's attributes. */
+static void crypto_lazy_wrap_accessors(MalVm *vm, MalObject *object) {
+    MalValue roots[] = {mal_value_from_object(object), vm->intrinsics[MAL_INTRINSIC_NODE_TRANSFORM_PROTOTYPE],
+        mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    MalObject *stop = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]);
+    while (mal_value_is_object(roots[1]) && mal_value_to_object(roots[1]) != stop
+           && vm->completion.kind != MAL_COMPLETION_THROW) {
+        if (!mal_vm_own_property_keys(vm, roots[1], &roots[2])) break;
+        MalArrayObject *keys = mal_value_to_array_object(roots[2]);
+        for (u32 i = 0; i < mal_array_object_length(keys); i++) {
+            roots[3] = mal_value_new_undefined();
+            mal_array_object_dense_get(keys, i, &roots[3]);
+            MalKey key = mal_key_from_value(roots[3]);
+            if (!mal_value_is_string(roots[3]) || mal_object_get_own(object, key).present) continue;
+            MalPropertyLookup base = mal_object_get_own(mal_value_to_object(roots[1]), key);
+            if (!base.present || !(base.desc.flags & MAL_PROPERTY_ACCESSOR)) continue;
+            roots[4] = base.desc.getter;
+            roots[5] = base.desc.setter;
+            if (mal_value_is_callable(roots[4]))
+                roots[4] = crypto_lazy_function(vm, roots[3], 0, mal_node_crypto_lazy_stream_get, roots[4]);
+            if (mal_value_is_callable(roots[5]))
+                roots[5] = crypto_lazy_function(vm, roots[3], 1, mal_node_crypto_lazy_stream_set, roots[5]);
+            MalPropertyDesc desc = mal_intrinsic_accessor_desc(roots[4], roots[5],
+                base.desc.flags & (MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE));
+            mal_object_define_own(object, mal_key_from_value(roots[3]), &desc);
+        }
+        roots[1] = mal_value_from_object(mal_object_get_prototype(mal_value_to_object(roots[1])));
+    }
+    static const char *const states[] = {"_readableState", "_writableState"};
+    for (usize i = 0; i < countof(states); i++) {
+        roots[3] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) states[i]));
+        roots[4] = crypto_lazy_function(vm, roots[3], 0, mal_node_crypto_lazy_state_get, roots[3]);
+        roots[5] = crypto_lazy_function(vm, roots[3], 1, mal_node_crypto_lazy_state_set, roots[3]);
+        MalPropertyDesc desc = mal_intrinsic_accessor_desc(roots[4], roots[5],
+            MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
+        mal_object_define_own(object, mal_key_from_value(roots[3]), &desc);
+    }
+    mal_gc_unroot(&root);
+}
+
 static void crypto_lazy_call_back(MalVm *vm, MalValue callback, MalValue error) {
     if (!mal_value_is_callable(callback)) return;
     (void) mal_vm_call_value(vm, callback, mal_value_new_undefined(), &error, mal_value_is_undefined(error) ? 0 : 1);
@@ -11039,19 +11127,8 @@ static void crypto_lazy_transform_prototype(
             mal_node_crypto_lazy_stream_method, &roots[1], 1));
         mal_intrinsic_define_data(vm, object, (const byte *) CRYPTO_LAZY_STREAM_METHODS[i], roots[3], hidden);
     }
-    // The native stream getters read own state directly. A property read can be the first stream use.
-    static const char *const getters[] = {"readableHighWaterMark", "readableEncoding", "readableObjectMode",
-        "readableLength", "writableHighWaterMark", "writableObjectMode", "writableLength"};
-    for (usize i = 0; i < countof(getters); i++) {
-        MalKey key = mal_intrinsic_static_string_key(vm, (const byte *) getters[i]);
-        MalPropertyResolution base = mal_object_resolve_property(mal_object_get_prototype(object), key);
-        if (!base.found || !mal_value_is_callable(base.desc.getter)) continue;
-        roots[1] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots_arity(
-            &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-            mal_value_to_string(key.value), 0, mal_node_crypto_lazy_stream_get, &base.desc.getter, 1));
-        MalPropertyDesc desc = mal_intrinsic_accessor_desc(roots[1], mal_value_new_undefined(), MAL_PROPERTY_CONFIGURABLE);
-        mal_object_define_own(object, key, &desc);
-    }
+    // The native stream accessors read own state directly. A property read can be the first stream use.
+    crypto_lazy_wrap_accessors(vm, object);
     MalValue methods[2];
     MalPropertyLookup update = mal_object_get_own(object, mal_intrinsic_string_key(vm, (const byte *) update_name));
     MalPropertyLookup finish = mal_object_get_own(object, mal_intrinsic_string_key(vm, (const byte *) finish_name));

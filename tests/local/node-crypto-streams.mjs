@@ -9,7 +9,14 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Readable, Transform, Writable, pipeline } from "node:stream";
+import {
+	Duplex,
+	PassThrough,
+	Readable,
+	Transform,
+	Writable,
+	pipeline,
+} from "node:stream";
 import { pipeline as pipelineAsync } from "node:stream/promises";
 const scenario = process.env.NODE_CRYPTO_STREAMS_CASE;
 const KEY = Buffer.alloc(32, 7);
@@ -262,4 +269,58 @@ if (scenario === "files") {
 	written.end("message");
 	await new Promise((resolve) => written.on("finish", resolve));
 	console.log("write/end sign", hex(written.sign(RSA_PKCS8)) === hex(signature));
+} else if (scenario === "lazy") {
+	// LazyTransform builds the stream state on first access, so these read it like any Transform.
+	const create = {
+		Hash: () => crypto.createHash("sha256"),
+		Cipheriv: () => crypto.createCipheriv("aes-256-cbc", KEY, IV),
+	};
+	for (const [name, make] of Object.entries(create)) {
+		const fresh = make();
+		console.log(
+			name,
+			fresh.readable,
+			fresh.writable,
+			fresh.destroyed,
+			fresh.readableFlowing,
+			fresh.writableFinished,
+		);
+		console.log(name, typeof make()._readableState, typeof make()._writableState);
+		console.log(name, make() instanceof Writable);
+	}
+	const assigned = crypto.createHash("sha1");
+	assigned._readableState = "replaced";
+	console.log("assigned state", assigned._readableState, Object.keys(assigned).join(","));
+	console.log(
+		"own keys",
+		Object.keys(crypto.createHash("md5").setEncoding("hex")).join(","),
+	);
+} else if (scenario === "writable") {
+	for (const [name, value] of [
+		["Transform", new Transform()],
+		["Readable", new Readable()],
+		["plain", {}],
+	])
+		console.log(name, value instanceof Writable);
+	class Sink extends Writable {}
+	console.log(
+		"subclass",
+		new Duplex() instanceof Sink,
+		{ _writableState: new Writable()._writableState } instanceof Writable,
+		{ _writableState: {} } instanceof Writable,
+	);
+	for (const stream of [new Writable(), crypto.createSign("sha256")]) {
+		stream.on("error", (error) =>
+			console.log(
+				stream.constructor.name,
+				"pipe error",
+				error.name,
+				error.code,
+				error.message,
+			),
+		);
+		console.log(stream.constructor.name, "pipe returns", stream.pipe(new PassThrough()));
+		await new Promise((resolve) => stream.on("close", resolve));
+		console.log(stream.constructor.name, "destroyed", stream.destroyed);
+	}
 } else throw new Error(`Unknown case: ${scenario}`);

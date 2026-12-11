@@ -748,6 +748,28 @@ static void stream_set_fields(
     mal_object_set_fields(&vm->heap, mal_value_to_object(object), cache, keys, values, count);
 }
 
+/*
+ * A stream's `_readableState` and `_writableState` assignments. Node makes them with
+ * [[Set]], which calls an inherited setter such as crypto's LazyTransform state setters,
+ * where the engine's field store skips it. The fields cache only ever holds a prototype
+ * chain without one, so only a miss looks for it.
+ */
+static void stream_assign_states(
+    MalVm *vm, MalValue stream, MalObjectFieldsCache *cache, const char *const *names,
+    const MalValue *values, u32 count) {
+    MalObject *prototype = mal_object_get_prototype(mal_value_to_object(stream));
+    if (__builtin_expect(cache->prototype != prototype, 0) && prototype != nullptr) {
+        for (u32 index = 0; index < count; index++) {
+            MalPropertyResolution inherited = mal_object_resolve_property(prototype, stream_static_key(vm, names[index]));
+            if (!inherited.found || !(inherited.desc.flags & MAL_PROPERTY_ACCESSOR)) continue;
+            for (u32 set = 0; set < count && vm->completion.kind != MAL_COMPLETION_THROW; set++)
+                mal_vm_set_property(vm, stream, stream_static_key(vm, names[set]), values[set], stream);
+            return;
+        }
+    }
+    stream_set_fields(vm, stream, cache, names, values, count);
+}
+
 static bool stream_truthy_own(MalVm *vm, MalValue object, const char *name) {
     MalValue value = stream_own(vm, object, name);
     return mal_value_is_boolean(value) && mal_value_to_boolean(value);
@@ -1082,8 +1104,7 @@ static void stream_init_readable(MalVm *vm, MalValue receiver, MalValue options,
     }
     static const char *const names[] = {"_readableState"};
     MalValue values[] = {roots[2]};
-    stream_set_fields(vm, roots[0], &stream_readable_fields[kind], names, values,
-                      countof(names));
+    stream_assign_states(vm, roots[0], &stream_readable_fields[kind], names, values, countof(names));
     mal_gc_unroot(&root);
 }
 
@@ -1150,11 +1171,11 @@ static void stream_init_writable(MalVm *vm, MalValue receiver, MalValue options,
     static const char *const duplex_names[] = {"_writableState", "allowHalfOpen"};
     MalValue values[] = {roots[2], mal_value_new_boolean(true)};
     if (kind == STREAM_WRITABLE) {
-        stream_set_fields(vm, roots[0], &stream_writable_fields[kind], writable_names, values, countof(writable_names));
+        stream_assign_states(vm, roots[0], &stream_writable_fields[kind], writable_names, values, countof(writable_names));
     } else {
         MalValue half_open = stream_option(vm, roots[1], "allowHalfOpen");
         values[1] = mal_value_new_boolean(!mal_value_is_boolean(half_open) || mal_value_to_boolean(half_open));
-        stream_set_fields(vm, roots[0], &stream_writable_fields[kind], duplex_names, values, countof(duplex_names));
+        stream_assign_states(vm, roots[0], &stream_writable_fields[kind], duplex_names, values, countof(duplex_names));
     }
     mal_gc_unroot(&root);
 }
@@ -3784,6 +3805,42 @@ static MalValue stream_writable_finished(MalVm *vm, MalValue receiver, const Mal
     i32 argc, MalValue nt, MalValue callee) {
     (void) args; (void) argc; (void) nt; (void) callee;
     return mal_value_new_boolean(stream_side_flag(vm, receiver, "_writableState", "finished"));
+}
+
+// Writable.prototype.pipe: a stream that is only writable cannot be a pipe source.
+static MalValue stream_writable_pipe(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) args; (void) argc; (void) nt; (void) callee;
+    MalValue error = mal_node_code_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Cannot pipe, not readable",
+        "ERR_STREAM_CANNOT_PIPE");
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return mal_value_new_undefined();
+    MalRootSpan root;
+    mal_gc_root(&root, &error, 1);
+    stream_error_or_destroy(vm, receiver, error);
+    mal_gc_unroot(&root);
+    return mal_value_new_undefined();
+}
+
+/*
+ * Writable[Symbol.hasInstance]: besides its own subclasses, Writable claims any object
+ * whose `_writableState` is a WritableState, so a Duplex or Transform is a Writable.
+ * Subclasses inherit this function but keep the ordinary answer. Slots hold Writable
+ * and WritableState.
+ */
+static MalValue stream_writable_has_instance(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) nt;
+    MalValue instance = argc > 0 ? args[0] : mal_value_new_undefined();
+    if (mal_vm_ordinary_has_instance(vm, receiver, instance)) return mal_value_new_boolean(true);
+    MalNativeFunctionObject *self = mal_value_to_native_function_object(callee);
+    if (vm->completion.kind == MAL_COMPLETION_THROW || receiver != mal_native_function_object_get_slot(self, 0)
+        || !mal_value_is_truthy(instance)) {
+        return mal_value_new_boolean(false);
+    }
+    MalValue state = mal_value_new_undefined();
+    if (!mal_vm_get_property(vm, instance, mal_intrinsic_static_string_key(vm, (const byte *) "_writableState"), &state))
+        return mal_value_new_boolean(false);
+    return mal_value_new_boolean(mal_vm_ordinary_has_instance(vm, mal_native_function_object_get_slot(self, 1), state));
 }
 
 static MalValue stream_read_method(
@@ -9853,6 +9910,10 @@ void mal_host_install_node_stream(
         {"uncork", 0, stream_uncork},
         {"write", 1, stream_write},
     };
+    // Duplex.prototype keeps Readable's pipe, as Node copies only the methods it lacks.
+    static const StreamMethod writable_only_methods[] = {
+        {"pipe", 0, stream_writable_pipe},
+    };
     stream_define_methods(vm, mal_value_to_object(roots[2]), stream_methods,
                           countof(stream_methods), &roots[12]);
     mal_intrinsic_define_accessor_n(vm, mal_value_to_object(roots[3]),
@@ -9885,6 +9946,20 @@ void mal_host_install_node_stream(
                           countof(writable_methods), &roots[12]);
     stream_define_methods(vm, mal_value_to_object(roots[5]), writable_methods,
                           countof(writable_methods), &roots[12]);
+    stream_define_methods(vm, mal_value_to_object(roots[4]), writable_only_methods,
+                          countof(writable_only_methods), &roots[12]);
+    {
+        MalPropertyLookup writable_state =
+            mal_object_get_own_static(vm, mal_value_to_object(roots[9]), (const byte *) "WritableState");
+        MalValue slots[] = {roots[9], writable_state.present ? writable_state.desc.value : mal_value_new_undefined()};
+        roots[12] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots_arity(
+            &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+            mal_intrinsic_static_ascii(vm, (const byte *) "[Symbol.hasInstance]"), 1, stream_writable_has_instance,
+            slots, countof(slots)));
+        MalPropertyDesc has_instance = mal_intrinsic_data_desc(roots[12], 0);
+        mal_object_define_own(mal_value_to_object(roots[9]),
+            mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_HAS_INSTANCE), &has_instance);
+    }
     for (usize i = 4; i <= 5; i++) {
         mal_intrinsic_define_accessor_n(vm, mal_value_to_object(roots[i]),
             mal_intrinsic_static_string_key(vm, (const byte *) "writableNeedDrain"),
