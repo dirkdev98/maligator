@@ -247,6 +247,20 @@ static i32 ee_event_count(MalVm *vm, MalValue receiver) {
     return mal_value_is_int32(value) ? mal_value_to_i32(value) : 0;
 }
 
+static i32 ee_adjust_event_count(MalVm *vm, MalValue receiver, i32 adjustment) {
+    MalObject *object = mal_value_to_object(receiver);
+    i32 field = ee_constructed_count_field(vm, object);
+    if (field >= 0) {
+        MalValue value = mal_object_field_load_shaped(object, (u32) field);
+        i32 count = (mal_value_is_int32(value) ? mal_value_to_i32(value) : 0) + adjustment;
+        mal_object_field_store_shaped(object, (u32) field, mal_value_from_i32(count));
+        return count;
+    }
+    i32 count = ee_event_count(vm, receiver) + adjustment;
+    ee_set_event_count(vm, receiver, count);
+    return count;
+}
+
 /*
  * Tables up to this width are scanned by identity. Streams register several
  * lifecycle events, and an emit for an event nobody listens to, such as 'data'
@@ -655,7 +669,7 @@ static void ee_store_listener(MalVm *vm, MalValue receiver, MalObject *events,
     mal_gc_root(&root, &listeners, 1);
     ee_store_event(events, event, field, listeners);
     if (was_absent) {
-        ee_set_event_count(vm, receiver, ee_event_count(vm, receiver) + 1);
+        ee_adjust_event_count(vm, receiver, 1);
     }
     mal_gc_unroot(&root);
 }
@@ -762,8 +776,7 @@ static bool ee_remove_one(
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     if (old_length == 1) {
-        i32 count = ee_event_count(vm, receiver) - 1;
-        ee_set_event_count(vm, receiver, count);
+        i32 count = ee_adjust_event_count(vm, receiver, -1);
         if (ee_table_keeps_keys(events)) {
             ee_store_event(events, event, lookup.field, mal_value_new_undefined());
         } else if (count == 0) {
@@ -1226,8 +1239,7 @@ static void ee_remove_all_key(MalVm *vm, MalValue receiver, MalKey event) {
     }
     // Without removeListener listeners Node drops the key at once, in shape mode too.
     if (!ee_has_listeners(vm, events, MAL_HOT_KEY_REMOVE_LISTENER)) {
-        i32 count = ee_event_count(vm, receiver) - 1;
-        ee_set_event_count(vm, receiver, count);
+        i32 count = ee_adjust_event_count(vm, receiver, -1);
         if (count == 0) {
             ee_reset_events(vm, receiver);
         } else {
