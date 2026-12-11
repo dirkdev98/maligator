@@ -7,6 +7,29 @@ typedef struct MalVm MalVm;
 /* Install the UTF-8 TextEncoder/TextDecoder globals shared by web and Node hosts. */
 void mal_text_encoding_globals_install(MalVm *vm, MalObject *global_this);
 
+/*
+ * A TextDecoder's encoding, options and streaming state in one word. Runtime decoders
+ * such as TextDecoderStream run on their own state instead of a TextDecoder object, so
+ * patching TextDecoder.prototype cannot change them.
+ */
+typedef u32 MalTextDecoderState;
+
+/* The TextDecoder constructor's label and options steps. False with a pending throw. */
+bool mal_text_decoder_state_init(
+    MalVm *vm, MalValue label, MalValue options, MalTextDecoderState *out);
+
+/*
+ * TextDecoder's decode steps: decodes the BufferSource `input`, or nothing when it is
+ * undefined, keeping an incomplete trailing sequence for the next call while `stream`
+ * holds. Returns the string, or undefined with a pending throw.
+ */
+MalValue mal_text_decoder_state_decode(
+    MalVm *vm, MalTextDecoderState *state, MalValue input, bool stream);
+
+MalValue mal_text_decoder_state_encoding(MalVm *vm, MalTextDecoderState state);
+bool mal_text_decoder_state_fatal(MalTextDecoderState state);
+bool mal_text_decoder_state_ignore_bom(MalTextDecoderState state);
+
 /* Install structuredClone, which is global in both web and Node hosts. */
 void mal_structured_clone_global_install(MalVm *vm, MalObject *global_this);
 MalValue mal_web_structured_clone(

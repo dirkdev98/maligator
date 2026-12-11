@@ -362,51 +362,79 @@ static usize mal_web_utf16_stream_prefix(
     return len - pending;
 }
 
-static MalValue mal_web_text_decoder_ctor(
-    MalVm *vm, MalValue this_value, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
-    (void) this_value;
+bool mal_text_decoder_state_init(
+    MalVm *vm, MalValue label, MalValue options, MalTextDecoderState *out) {
     MalTextEncoding encoding = MAL_TEXT_ENCODING_UTF8;
-    if (argc >= 1 && !mal_value_is_undefined(args[0])) {
-        MalString *label;
-        if (!mal_vm_to_string(vm, args[0], &label)) {
-            return mal_value_new_undefined();
+    if (!mal_value_is_undefined(label)) {
+        MalString *label_string;
+        if (!mal_vm_to_string(vm, label, &label_string)) {
+            return false;
         }
-        encoding = mal_web_text_encoding(label);
+        encoding = mal_web_text_encoding(label_string);
         if (encoding == MAL_TEXT_ENCODING_INVALID) {
             mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
                 "TextDecoder: unsupported encoding label");
-            return mal_value_new_undefined();
+            return false;
         }
     }
+    u32 state = (u32) encoding << MAL_TEXT_DECODER_ENCODING_SHIFT;
+    if (mal_value_is_object(options)) {
+        MalValue value;
+        if (!mal_vm_get_property(vm, options,
+                mal_intrinsic_string_key(vm, (const byte *) "fatal"), &value)) {
+            return false;
+        }
+        if (mal_value_is_truthy(value)) {
+            state |= MAL_TEXT_DECODER_FATAL;
+        }
+        if (!mal_vm_get_property(vm, options,
+                mal_intrinsic_string_key(vm, (const byte *) "ignoreBOM"), &value)) {
+            return false;
+        }
+        if (mal_value_is_truthy(value)) {
+            state |= MAL_TEXT_DECODER_IGNORE_BOM;
+        }
+    }
+    *out = state;
+    return true;
+}
+
+static MalValue mal_web_text_decoder_ctor(
+    MalVm *vm, MalValue this_value, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) this_value;
     // Read fatal/ignoreBOM from the options dictionary before allocating so a
     // throwing getter aborts construction cleanly.
-    i32 flags = (i32) encoding << MAL_TEXT_DECODER_ENCODING_SHIFT;
-    if (argc >= 2 && mal_value_is_object(args[1])) {
-        MalValue value;
-        if (!mal_vm_get_property(vm, args[1],
-                mal_intrinsic_string_key(vm, (const byte *) "fatal"), &value)) {
-            return mal_value_new_undefined();
-        }
-        if (mal_value_is_truthy(value)) {
-            flags |= MAL_TEXT_DECODER_FATAL;
-        }
-        if (!mal_vm_get_property(vm, args[1],
-                mal_intrinsic_string_key(vm, (const byte *) "ignoreBOM"), &value)) {
-            return mal_value_new_undefined();
-        }
-        if (mal_value_is_truthy(value)) {
-            flags |= MAL_TEXT_DECODER_IGNORE_BOM;
-        }
+    MalTextDecoderState state;
+    if (!mal_text_decoder_state_init(vm, argc >= 1 ? args[0] : mal_value_new_undefined(),
+            argc >= 2 ? args[1] : mal_value_new_undefined(), &state)) {
+        return mal_value_new_undefined();
     }
     MalValue instance = mal_value_from_object(mal_web_ordinary_instance(vm, nt));
     MalRootSpan rs;
     mal_gc_root(&rs, &instance, 1);
     MalPropertyDesc desc =
-        mal_intrinsic_data_desc(mal_value_from_i32(flags), MAL_PROPERTY_WRITABLE);
+        mal_intrinsic_data_desc(mal_value_from_i32((i32) state), MAL_PROPERTY_WRITABLE);
     mal_object_define_own(
         mal_value_to_object(instance), mal_web_text_decoder_brand_key(callee), &desc);
     mal_gc_unroot(&rs);
     return instance;
+}
+
+MalValue mal_text_decoder_state_encoding(MalVm *vm, MalTextDecoderState state) {
+    MalTextEncoding encoding =
+        (MalTextEncoding) ((state & MAL_TEXT_DECODER_ENCODING_MASK) >> MAL_TEXT_DECODER_ENCODING_SHIFT);
+    const byte *name = encoding == MAL_TEXT_ENCODING_UTF16LE ? (const byte *) "utf-16le"
+        : encoding == MAL_TEXT_ENCODING_UTF16BE                  ? (const byte *) "utf-16be"
+                                                                 : (const byte *) "utf-8";
+    return mal_value_from_string(mal_intrinsic_ascii(vm, name));
+}
+
+bool mal_text_decoder_state_fatal(MalTextDecoderState state) {
+    return (state & MAL_TEXT_DECODER_FATAL) != 0;
+}
+
+bool mal_text_decoder_state_ignore_bom(MalTextDecoderState state) {
+    return (state & MAL_TEXT_DECODER_IGNORE_BOM) != 0;
 }
 
 static MalValue mal_web_text_decoder_get_encoding(
@@ -418,12 +446,7 @@ static MalValue mal_web_text_decoder_get_encoding(
     if (!mal_web_text_decoder_flags(vm, self, callee, &flags)) {
         return mal_value_new_undefined();
     }
-    MalTextEncoding encoding =
-        (MalTextEncoding) ((flags & MAL_TEXT_DECODER_ENCODING_MASK) >> MAL_TEXT_DECODER_ENCODING_SHIFT);
-    const byte *name = encoding == MAL_TEXT_ENCODING_UTF16LE ? (const byte *) "utf-16le"
-        : encoding == MAL_TEXT_ENCODING_UTF16BE                  ? (const byte *) "utf-16be"
-                                                                 : (const byte *) "utf-8";
-    return mal_value_from_string(mal_intrinsic_ascii(vm, name));
+    return mal_text_decoder_state_encoding(vm, (MalTextDecoderState) flags);
 }
 
 static MalValue mal_web_text_decoder_get_fatal(
@@ -435,7 +458,7 @@ static MalValue mal_web_text_decoder_get_fatal(
     if (!mal_web_text_decoder_flags(vm, self, callee, &flags)) {
         return mal_value_new_undefined();
     }
-    return mal_value_new_boolean((flags & MAL_TEXT_DECODER_FATAL) != 0);
+    return mal_value_new_boolean(mal_text_decoder_state_fatal((MalTextDecoderState) flags));
 }
 
 static MalValue mal_web_text_decoder_get_ignore_bom(
@@ -447,46 +470,20 @@ static MalValue mal_web_text_decoder_get_ignore_bom(
     if (!mal_web_text_decoder_flags(vm, self, callee, &flags)) {
         return mal_value_new_undefined();
     }
-    return mal_value_new_boolean((flags & MAL_TEXT_DECODER_IGNORE_BOM) != 0);
+    return mal_value_new_boolean(mal_text_decoder_state_ignore_bom((MalTextDecoderState) flags));
 }
 
-static MalValue mal_web_text_decoder_decode(
-    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
-    (void) nt;
-    i32 flags;
-    if (!mal_web_text_decoder_flags(vm, self, callee, &flags)) {
-        return mal_value_new_undefined();
-    }
-    MalValue input = argc >= 1 ? args[0] : mal_value_new_undefined();
+MalValue mal_text_decoder_state_decode(
+    MalVm *vm, MalTextDecoderState *decoder, MalValue input, bool stream) {
     MalBufferSourceSpan span = {0};
     if (!mal_value_is_undefined(input) && !mal_web_buffer_source(vm, input, &span)) {
         return mal_value_new_undefined();
     }
-
-    bool stream = false;
-    MalValue options = argc >= 2 ? args[1] : mal_value_new_undefined();
-    if (!mal_value_is_undefined(options) && !mal_value_is_null(options)) {
-        if (!mal_value_is_object(options)) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                "TextDecoder.decode options must be an object");
-            return mal_value_new_undefined();
-        }
-        MalValue value;
-        if (!mal_vm_get_property(vm, options,
-                mal_intrinsic_string_key(vm, (const byte *) "stream"), &value)) {
-            return mal_value_new_undefined();
-        }
-        stream = mal_value_is_truthy(value);
-    }
-
-    // Dictionary conversion can detach or resize the input backing store.
-    if (!mal_value_is_undefined(input) && !mal_web_buffer_source(vm, input, &span)) {
-        return mal_value_new_undefined();
-    }
+    u32 flags = *decoder;
     const byte *bytes = span.data;
     usize len = span.length;
 
-    u32 state = (u32) flags;
+    u32 state = flags;
     if ((state & MAL_TEXT_DECODER_ACTIVE) == 0) {
         state &= MAL_TEXT_DECODER_BASE_MASK;
     }
@@ -557,7 +554,7 @@ static MalValue mal_web_text_decoder_decode(
             }
             return mal_value_new_undefined();
         }
-        mal_web_text_decoder_set_flags(self, callee, (i32) state);
+        *decoder = state;
         if ((flags & MAL_TEXT_DECODER_FATAL) != 0 && had_error) {
             mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
                 "TextDecoder.decode: input is not valid for the selected encoding");
@@ -583,7 +580,7 @@ static MalValue mal_web_text_decoder_decode(
             start = 1;
         }
     }
-    mal_web_text_decoder_set_flags(self, callee, (i32) state);
+    *decoder = state;
     if ((flags & MAL_TEXT_DECODER_FATAL) != 0 && had_error) {
         free(units);
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
@@ -594,6 +591,45 @@ static MalValue mal_web_text_decoder_decode(
         mal_value_from_string(mal_string_new_copy(&vm->heap, units + start, count - start));
     free(units);
     return s;
+}
+
+static MalValue mal_web_text_decoder_decode(
+    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) nt;
+    i32 flags;
+    if (!mal_web_text_decoder_flags(vm, self, callee, &flags)) {
+        return mal_value_new_undefined();
+    }
+    MalValue input = argc >= 1 ? args[0] : mal_value_new_undefined();
+    MalBufferSourceSpan span = {0};
+    if (!mal_value_is_undefined(input) && !mal_web_buffer_source(vm, input, &span)) {
+        return mal_value_new_undefined();
+    }
+
+    bool stream = false;
+    MalValue options = argc >= 2 ? args[1] : mal_value_new_undefined();
+    if (!mal_value_is_undefined(options) && !mal_value_is_null(options)) {
+        if (!mal_value_is_object(options)) {
+            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+                "TextDecoder.decode options must be an object");
+            return mal_value_new_undefined();
+        }
+        MalValue value;
+        if (!mal_vm_get_property(vm, options,
+                mal_intrinsic_string_key(vm, (const byte *) "stream"), &value)) {
+            return mal_value_new_undefined();
+        }
+        stream = mal_value_is_truthy(value);
+    }
+
+    // Dictionary conversion can detach or resize the input backing store, so the
+    // decode steps convert the input again.
+    MalTextDecoderState state = (MalTextDecoderState) flags;
+    MalValue result = mal_text_decoder_state_decode(vm, &state, input, stream);
+    if (state != (MalTextDecoderState) flags) {
+        mal_web_text_decoder_set_flags(self, callee, (i32) state);
+    }
+    return result;
 }
 
 /* Install a class: constructor (writable+configurable on global), prototype with
