@@ -41,6 +41,32 @@
 			"controls": []
 		},
 		{
+			"id": "node-duplex-construct",
+			"group": "runtime",
+			"suite": "runtime",
+			"owner": "node-stream-events",
+			"category": "api-builtins",
+			"mechanisms": ["stream-construction", "option-reads"],
+			"inputShape": "Construct a Duplex with a shared options object and read both high-water marks.",
+			"unit": "streams",
+			"sourceSeam": "runtime/src/runtime/node_stream.c",
+			"fixture": "cases/node-duplex-construct.mjs",
+			"controls": ["node-readable-construct", "node-writable-construct"]
+		},
+		{
+			"id": "node-passthrough-construct",
+			"group": "runtime",
+			"suite": "runtime",
+			"owner": "node-stream-events",
+			"category": "api-builtins",
+			"mechanisms": ["stream-construction"],
+			"inputShape": "Construct a PassThrough without options and read both high-water marks.",
+			"unit": "streams",
+			"sourceSeam": "runtime/src/runtime/node_stream.c",
+			"fixture": "cases/node-passthrough-construct.mjs",
+			"controls": ["node-duplex-construct"]
+		},
+		{
 			"id": "node-event-emit",
 			"group": "runtime",
 			"suite": "runtime",
