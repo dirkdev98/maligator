@@ -83,7 +83,7 @@ A declaration with a [watcher](/guides/assets#produce-files-with-a-build-step) s
 
 ## Make requests
 
-You can call the global `fetch` or import it from `maligator:http`. It streams request and response bodies, follows redirects, decodes gzip, deflate and Brotli bodies, and stops when its `AbortSignal` fires. Run the listener above before trying this client.
+You can call the global `fetch` or import it from `maligator:http`. It streams request and response bodies, follows redirects, decodes gzip, deflate, Brotli and Zstandard bodies, including stacked codings such as `gzip, zstd`, and stops when its `AbortSignal` fires. Run the listener above before trying this client.
 
 ```typescript
 const response = await fetch("http://127.0.0.1:3000/", {
@@ -92,9 +92,9 @@ const response = await fetch("http://127.0.0.1:3000/", {
 console.log(response.status, await response.text());
 ```
 
-As in Deno and Node, a server has no browser context: `fetch` enforces no CORS, keeps no cookies or HTTP cache, sends no referrer, and resolves `redirect: "manual"` with the 3xx response itself. A network failure rejects with a `TypeError` whose `cause` says what failed. HTTPS requests offer HTTP/2 and share one connection per origin when the server accepts it, and fall back to HTTP/1.1 otherwise; plain `http:` requests use HTTP/1.1. A request the server refused or never processed is sent again when its body is not a stream. `integrity` metadata is not verified yet, so a request that sets it rejects.
+As in Deno and Node, a server has no browser context: `fetch` enforces no CORS, keeps no cookies or HTTP cache, sends no referrer, and resolves `redirect: "manual"` with the 3xx response itself. A network failure rejects with a `TypeError` whose `cause` says what failed. HTTPS requests offer HTTP/2 and share one connection per origin when the server accepts it, and fall back to HTTP/1.1 otherwise; plain `http:` requests use HTTP/1.1. A request the server refused or never processed is sent again when its body is not a stream. A request with `integrity` metadata resolves only once the whole body arrived and its SHA-256, SHA-384 or SHA-512 digest matched, and rejects with a `TypeError` otherwise; only such a request buffers its body.
 
-Concurrent requests to a new origin wait for the first one's handshake and then share its connection. Requests above the server's stream limit queue in order until a stream frees up. An idle HTTP/2 connection stays open until the server closes it, as services such as Apple Push Notifications expect, and doesn't keep the process alive. Set `MAL_FETCH_HTTP2=0` in the environment to keep `fetch` on HTTP/1.1, for example when a server's HTTP/2 support misbehaves; `node:http2` is unaffected.
+Concurrent requests to a new origin wait for the first one's handshake and then share its connection. Requests above the server's stream limit queue in order until a stream frees up. An idle HTTP/2 connection stays open until the server closes it, as services such as Apple Push Notifications expect, and doesn't keep the process alive. A request on a connection that has been silent for 10 seconds waits for a PING to come back first, and moves to a new connection when none does within 10 seconds. Set `MAL_FETCH_HTTP2=0` in the environment to keep `fetch` on HTTP/1.1, for example when a server's HTTP/2 support misbehaves; `node:http2` is unaffected.
 
 ## Use node:http
 
