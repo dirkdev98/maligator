@@ -50,6 +50,7 @@ void mal_node_stream_destroy_complete(MalVm *vm, MalValue stream, MalValue error
 /*
  * Writes a _readableState or _writableState field by Node's name. State flags live in
  * native fields behind prototype accessors, which a plain [[Set]] or define would shadow.
+ * `name` must be a string with static storage: field ids are cached by its address.
  */
 void mal_node_stream_state_set(MalVm *vm, MalValue state, const char *name, MalValue value);
 
