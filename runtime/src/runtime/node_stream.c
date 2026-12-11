@@ -229,12 +229,7 @@ static inline void stream_native_set(MalStreamStateObject *state, i32 id, MalVal
     }
 }
 
-/*
- * Every named access to a native state passes through here, including the many for
- * its data fields, which match nothing; the first byte rejects almost every name
- * before strcmp runs.
- */
-static i32 stream_state_field_named(const char *name) {
+static i32 stream_state_field_scan(const char *name) {
     for (i32 flag = 0; flag < STREAM_FLAG_COUNT; flag++) {
         if (stream_flag_names[flag][0] == name[0] && strcmp(stream_flag_names[flag], name) == 0) return flag;
     }
@@ -244,6 +239,29 @@ static i32 stream_state_field_named(const char *name) {
         }
     }
     return -1;
+}
+
+/*
+ * Every named access to a native state passes through here, including the many for
+ * its data fields, which match nothing. Names are static strings, the same contract
+ * as the VM's static slot cache, so a name's id is cached by its address instead of
+ * comparing it against every field name. The cache is process-wide and an entry packs
+ * the address with id + 1 in its top byte, so a worker thread reads a whole entry.
+ */
+#define STREAM_NAMED_CACHE_SIZE 256
+static u64 stream_named_cache[STREAM_NAMED_CACHE_SIZE];
+static_assert(STREAM_VALUE_PENDING_AFTER_WRITES + 1 < 256);
+
+static inline i32 stream_state_field_named(const char *name) {
+    u64 address = (u64) (uptr) name;
+    usize index = (usize) ((address * 0x9E3779B97F4A7C15ull) >> 56);
+    u64 entry = __atomic_load_n(&stream_named_cache[index], __ATOMIC_RELAXED);
+    if (entry != 0 && (entry & 0x00FFFFFFFFFFFFFFull) == address) return (i32) (entry >> 56) - 1;
+    i32 id = stream_state_field_scan(name);
+    if ((address >> 56) == 0) {
+        __atomic_store_n(&stream_named_cache[index], address | ((u64) (id + 1) << 56), __ATOMIC_RELAXED);
+    }
+    return id;
 }
 
 /*
