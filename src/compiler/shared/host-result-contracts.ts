@@ -4148,6 +4148,7 @@ export const HOST_OBJECT_RESULTS: {
 		ReadlineCursor: exportsWithContracts(),
 		ReadlineIterator: exportsWithContracts(
 			[iteratorResult, "next", "return"],
+			[returned(UNDEFINED), "throw"],
 			[hostObject("ReadlineIterator"), "[Symbol.asyncIterator]"],
 		),
 		CompressionInfo: exportsWithContracts(),

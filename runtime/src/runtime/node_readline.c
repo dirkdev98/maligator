@@ -9,7 +9,6 @@
 
 #include "array_object.h"
 #include "builtin_data_view.h"
-#include "builtin_iterator.h"
 #include "builtin_promise.h"
 #include "function_object.h"
 #include "gc.h"
@@ -48,10 +47,25 @@ enum {
     RL_QUEUE,
     RL_QUEUE_HEAD,
     RL_WAITING,
-    RL_ITERATING,
+    // The async iterator, made once per interface, and its RL_ITER_* flags.
+    RL_ITERATOR,
+    RL_ITER_FLAGS,
+    // An 'error' the iterator saw while no next() waited, for the next one to reject with.
+    RL_ITER_ERROR,
+    RL_ITER_ERROR_LISTENER,
     RL_DATA_LISTENER,
     RL_END_LISTENER,
+    RL_ERROR_LISTENER,
     RL_SLOTS,
+};
+
+/* The iterator is Node's events.on(rl, 'line', { close: ['close'], highWaterMark: 1024 }). */
+enum {
+    // Between [Symbol.asyncIterator]() and the end of the iteration.
+    RL_ITER_LISTENING = 1,
+    RL_ITER_FINISHED = 2,
+    // The iterator paused the interface for a queue past the high-water mark.
+    RL_ITER_PAUSED = 4,
 };
 
 static f64 rl_now_ms(void) {
@@ -185,11 +199,81 @@ static MalValue rl_resume(MalVm *vm, MalValue self, MalNativeFunctionObject *sta
     return self;
 }
 
+/*
+ * events.on's `{ done, value }` literal, which orders its keys unlike
+ * CreateIterResultObject. It shares the Web Streams read result's shape, which promise
+ * resolution knows has no `then` of its own.
+ */
+static MalValue rl_iter_result(MalVm *vm, MalValue value, bool done) {
+    if (vm->read_result_shape == nullptr) {
+        MalRootSpan root;
+        mal_gc_root(&root, &value, 1);
+        MalString *keys[2] = {
+            mal_intrinsic_hot_ascii(vm, MAL_HOT_KEY_DONE),
+            mal_intrinsic_hot_ascii(vm, MAL_HOT_KEY_VALUE),
+        };
+        vm->read_result_shape = mal_shape_from_string_keys(&vm->heap, keys, 2);
+        mal_gc_unroot(&root);
+    }
+    MalValue values[2] = {mal_value_new_boolean(done), value};
+    MalObject *prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]);
+    // Allocation cannot collect before the local value pair is copied into the cell.
+    return mal_value_from_object(mal_object_new_shaped(&vm->heap, prototype, vm->read_result_shape, values, 2));
+}
+
 static void rl_iterator_settle(MalVm *vm, MalValue promise, MalValue value, bool done) {
-    MalValue roots[] = {promise, mal_vm_create_iter_result(vm, value, done)};
+    MalValue roots[] = {promise, value};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
+    roots[1] = rl_iter_result(vm, roots[1], done);
     mal_promise_settle_direct(vm, roots[0], vm->intrinsics[MAL_INTRINSIC_PROMISE_CONSTRUCTOR], false, roots[1]);
+    mal_gc_unroot(&root);
+}
+
+static bool rl_iter_has(MalNativeFunctionObject *state, i32 flag) {
+    return (mal_value_to_i32(rl_slot(state, RL_ITER_FLAGS)) & flag) != 0;
+}
+
+static void rl_iter_flag(MalNativeFunctionObject *state, i32 flag, bool on) {
+    i32 flags = mal_value_to_i32(rl_slot(state, RL_ITER_FLAGS));
+    rl_store(state, RL_ITER_FLAGS, mal_value_from_i32(on ? flags | flag : flags & ~flag));
+}
+
+/* eventHandler: a waiting next() takes the line, else it queues, and past the
+ * high-water mark the iterator pauses the interface until its queue drains. */
+static void rl_iterator_push(MalVm *vm, MalNativeFunctionObject *state, MalValue line) {
+    MalValue waiting = rl_slot(state, RL_WAITING);
+    if (mal_value_is_promise_object(waiting)) {
+        rl_store(state, RL_WAITING, mal_value_new_undefined());
+        rl_iterator_settle(vm, waiting, line, false);
+        return;
+    }
+    rl_enqueue(state, line);
+    if (!rl_iter_has(state, RL_ITER_PAUSED) && rl_queued(state) > RL_ITERATOR_HIGH_WATER) {
+        rl_iter_flag(state, RL_ITER_PAUSED, true);
+        rl_call_method(vm, rl_slot(state, RL_SELF), "pause", nullptr, 0);
+    }
+}
+
+/* closeHandler, for 'close', an 'error' or return(): the iterator stops listening and a
+ * waiting next() sees the end. Queued lines stay readable, and the interface stays
+ * open and as paused as it is. */
+static void rl_iterator_finish(MalVm *vm, MalNativeFunctionObject *state) {
+    MalValue roots[] = {rl_slot(state, RL_SELF), rl_slot(state, RL_WAITING), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    if (rl_iter_has(state, RL_ITER_LISTENING)) {
+        rl_iter_flag(state, RL_ITER_LISTENING, false);
+        MalValue args[] = {rl_ascii(vm, "error"), rl_slot(state, RL_ITER_ERROR_LISTENER)};
+        roots[2] = args[0];
+        rl_call_method(vm, roots[0], "removeListener", args, 2);
+    }
+    rl_iter_flag(state, RL_ITER_FINISHED, true);
+    rl_iter_flag(state, RL_ITER_PAUSED, false);
+    if (mal_value_is_promise_object(roots[1])) {
+        rl_store(state, RL_WAITING, mal_value_new_undefined());
+        rl_iterator_settle(vm, roots[1], mal_value_new_undefined(), true);
+    }
     mal_gc_unroot(&root);
 }
 
@@ -217,18 +301,8 @@ static void rl_on_line(MalVm *vm, MalNativeFunctionObject *state, MalValue line)
 static void rl_deliver(MalVm *vm, MalNativeFunctionObject *state, MalValue line) {
     bool question = !mal_value_is_undefined(rl_slot(state, RL_QUESTION));
     rl_on_line(vm, state, line);
-    if (question || vm->completion.kind == MAL_COMPLETION_THROW
-        || !mal_value_is_truthy(rl_slot(state, RL_ITERATING))) {
-        return;
-    }
-    MalValue waiting = rl_slot(state, RL_WAITING);
-    if (mal_value_is_promise_object(waiting)) {
-        rl_store(state, RL_WAITING, mal_value_new_undefined());
-        rl_iterator_settle(vm, waiting, line, false);
-        return;
-    }
-    rl_enqueue(state, line);
-    if (rl_queued(state) >= RL_ITERATOR_HIGH_WATER) rl_pause(vm, rl_slot(state, RL_SELF), state);
+    if (question || vm->completion.kind == MAL_COMPLETION_THROW || !rl_iter_has(state, RL_ITER_LISTENING)) return;
+    rl_iterator_push(vm, state, line);
 }
 
 /*
@@ -409,23 +483,24 @@ static void rl_close(MalVm *vm, MalValue self, MalNativeFunctionObject *state) {
     if (rl_flag(vm, self, "closed")) return;
     rl_pause(vm, self, state);
     if (vm->completion.kind == MAL_COMPLETION_THROW) return;
-    MalValue roots[] = {self, rl_slot(state, RL_INPUT), rl_slot(state, RL_DATA_LISTENER),
-        rl_slot(state, RL_END_LISTENER), rl_slot(state, RL_WAITING), mal_value_new_undefined()};
+    MalValue roots[] = {self, rl_slot(state, RL_INPUT), mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     rl_set(vm, self, "closed", mal_value_new_boolean(true));
     rl_emit(vm, self, "close", nullptr);
     if (!mal_value_is_nil(roots[1])) {
-        roots[5] = rl_ascii(vm, "data");
-        MalValue data_args[] = {roots[5], roots[2]};
-        rl_call_method(vm, roots[1], "removeListener", data_args, 2);
-        roots[5] = rl_ascii(vm, "end");
-        MalValue end_args[] = {roots[5], roots[3]};
-        rl_call_method(vm, roots[1], "removeListener", end_args, 2);
+        static const struct {
+            const char *event;
+            i32 slot;
+        } listeners[] = {{"data", RL_DATA_LISTENER}, {"error", RL_ERROR_LISTENER}, {"end", RL_END_LISTENER}};
+        for (usize i = 0; i < countof(listeners) && vm->completion.kind != MAL_COMPLETION_THROW; i++) {
+            roots[2] = rl_ascii(vm, listeners[i].event);
+            MalValue args[] = {roots[2], rl_slot(state, listeners[i].slot)};
+            rl_call_method(vm, roots[1], "removeListener", args, 2);
+        }
     }
-    if (mal_value_is_promise_object(roots[4]) && rl_queued(state) == 0) {
-        rl_store(state, RL_WAITING, mal_value_new_undefined());
-        rl_iterator_settle(vm, roots[4], mal_value_new_undefined(), true);
+    if (vm->completion.kind != MAL_COMPLETION_THROW && rl_iter_has(state, RL_ITER_LISTENING)) {
+        rl_iterator_finish(vm, state);
     }
     mal_gc_unroot(&root);
 }
@@ -454,18 +529,23 @@ static MalValue rl_on_end(
     if (mal_value_is_string(roots[1]) && mal_string_length(mal_value_to_string(roots[1])) > 0) {
         rl_store(state, RL_LINE_BUFFER, mal_value_new_undefined());
         rl_emit(vm, roots[0], "line", &roots[1]);
-        if (mal_value_is_truthy(rl_slot(state, RL_ITERATING)) && vm->completion.kind != MAL_COMPLETION_THROW) {
-            MalValue waiting = rl_slot(state, RL_WAITING);
-            if (mal_value_is_promise_object(waiting)) {
-                rl_store(state, RL_WAITING, mal_value_new_undefined());
-                rl_iterator_settle(vm, waiting, roots[1], false);
-            } else {
-                rl_enqueue(state, roots[1]);
-            }
+        if (rl_iter_has(state, RL_ITER_LISTENING) && vm->completion.kind != MAL_COMPLETION_THROW) {
+            rl_iterator_push(vm, state, roots[1]);
         }
     }
     if (vm->completion.kind != MAL_COMPLETION_THROW) rl_close(vm, roots[0], state);
     mal_gc_unroot(&root);
+    return mal_value_new_undefined();
+}
+
+// The input's 'error' becomes the interface's.
+static MalValue rl_on_input_error(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) receiver, (void) new_target;
+    MalNativeFunctionObject *state = mal_value_to_native_function_object(
+        mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0));
+    MalValue error = argc > 0 ? args[0] : mal_value_new_undefined();
+    rl_emit(vm, rl_slot(state, RL_SELF), "error", &error);
     return mal_value_new_undefined();
 }
 
@@ -529,7 +609,7 @@ static MalValue rl_construct(MalVm *vm, MalValue prototype, const MalValue *args
     slots[RL_QUEUE_HEAD] = mal_value_from_i32(0);
     slots[RL_PROMPT] = roots[PROMPT];
     slots[RL_CRLF_DELAY] = mal_value_from_f64(crlf_delay);
-    slots[RL_ITERATING] = mal_value_new_boolean(false);
+    slots[RL_ITER_FLAGS] = mal_value_from_i32(0);
     roots[STATE] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots_arity(
         &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
         mal_intrinsic_ascii(vm, (const byte *) ""), 0, rl_on_data, slots, RL_SLOTS));
@@ -548,8 +628,11 @@ static MalValue rl_construct(MalVm *vm, MalValue prototype, const MalValue *args
     rl_set(vm, roots[SELF], "input", roots[INPUT]);
     rl_set(vm, roots[SELF], "output", roots[OUTPUT]);
     rl_set(vm, roots[SELF], "paused", mal_value_new_boolean(false));
-    rl_set(vm, roots[SELF], "closed", mal_value_new_boolean(false));
     if (!mal_value_is_nil(roots[INPUT])) {
+        roots[TEMP] = rl_new_listener(vm, roots[STATE], rl_on_input_error);
+        rl_store(state, RL_ERROR_LISTENER, roots[TEMP]);
+        MalValue error_args[] = {rl_ascii(vm, "error"), roots[TEMP]};
+        rl_call_method(vm, roots[INPUT], "on", error_args, 2);
         roots[TEMP] = rl_new_listener(vm, roots[STATE], rl_on_data);
         rl_store(state, RL_DATA_LISTENER, roots[TEMP]);
         MalValue data_args[] = {rl_ascii(vm, "data"), roots[TEMP]};
@@ -719,64 +802,116 @@ static MalValue rl_iterator_next(
     mal_gc_root(&root, roots, countof(roots));
     MalValue resolve, reject;
     mal_promise_new_direct_capability(vm, &roots[0], &resolve, &reject);
-    MalValue interface = rl_slot(state, RL_SELF);
     if (rl_queued(state) > 0) {
         roots[1] = rl_dequeue(state);
-        if (rl_queued(state) == 0 && !rl_flag(vm, interface, "closed")) rl_resume(vm, interface, state);
-        rl_iterator_settle(vm, roots[0], roots[1], false);
-    } else if (rl_flag(vm, interface, "closed")) {
+        if (rl_iter_has(state, RL_ITER_PAUSED) && rl_queued(state) == 0) {
+            rl_iter_flag(state, RL_ITER_PAUSED, false);
+            rl_call_method(vm, rl_slot(state, RL_SELF), "resume", nullptr, 0);
+        }
+        if (vm->completion.kind != MAL_COMPLETION_THROW) rl_iterator_settle(vm, roots[0], roots[1], false);
+    } else if (mal_value_is_truthy(roots[1] = rl_slot(state, RL_ITER_ERROR))) {
+        // Only the first next() after an 'error' rejects.
+        rl_store(state, RL_ITER_ERROR, mal_value_new_undefined());
+        mal_promise_settle_direct(vm, roots[0], vm->intrinsics[MAL_INTRINSIC_PROMISE_CONSTRUCTOR], true, roots[1]);
+    } else if (rl_iter_has(state, RL_ITER_FINISHED)) {
         rl_iterator_settle(vm, roots[0], mal_value_new_undefined(), true);
     } else {
         rl_store(state, RL_WAITING, roots[0]);
     }
     mal_gc_unroot(&root);
-    return roots[0];
+    return vm->completion.kind == MAL_COMPLETION_THROW ? mal_value_new_undefined() : roots[0];
 }
 
+// return() ends the iteration without closing the interface.
 static MalValue rl_iterator_return(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
-    (void) self, (void) nt;
+    (void) self, (void) args, (void) argc, (void) nt;
     MalNativeFunctionObject *state = rl_iterator_state(callee);
-    MalValue roots[] = {rl_slot(state, RL_SELF), mal_value_new_undefined(), rl_slot(state, RL_WAITING)};
+    MalValue result = mal_value_new_undefined();
+    MalRootSpan root;
+    mal_gc_root(&root, &result, 1);
+    rl_iterator_finish(vm, state);
+    if (vm->completion.kind != MAL_COMPLETION_THROW) {
+        MalValue resolve, reject;
+        mal_promise_new_direct_capability(vm, &result, &resolve, &reject);
+        rl_iterator_settle(vm, result, mal_value_new_undefined(), true);
+    }
+    mal_gc_unroot(&root);
+    return result;
+}
+
+/* errorHandler: a waiting next() rejects, else the next one does, and the iteration ends.
+ * Also the iterator's 'error' listener on the interface. */
+static void rl_iterator_error(MalVm *vm, MalNativeFunctionObject *state, MalValue error) {
+    MalValue roots[] = {error, rl_slot(state, RL_WAITING)};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    rl_close(vm, roots[0], state);
-    MalValue resolve, reject;
-    mal_promise_new_direct_capability(vm, &roots[1], &resolve, &reject);
-    rl_iterator_settle(vm, roots[1], argc > 0 ? args[0] : mal_value_new_undefined(), true);
+    if (mal_value_is_promise_object(roots[1])) {
+        rl_store(state, RL_WAITING, mal_value_new_undefined());
+        mal_promise_settle_direct(vm, roots[1], vm->intrinsics[MAL_INTRINSIC_PROMISE_CONSTRUCTOR], true, roots[0]);
+    } else {
+        rl_store(state, RL_ITER_ERROR, roots[0]);
+    }
+    rl_iterator_finish(vm, state);
     mal_gc_unroot(&root);
-    return roots[1];
 }
 
-static MalValue rl_iterator_self(
+static MalValue rl_iterator_on_error(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
-    (void) vm, (void) args, (void) argc, (void) nt, (void) callee;
-    return self;
+    (void) self, (void) nt;
+    rl_iterator_error(vm, rl_iterator_state(callee), argc > 0 ? args[0] : mal_value_new_undefined());
+    return mal_value_new_undefined();
 }
 
+// throw(error) takes only an Error, and returns nothing, as events.on's does.
+static MalValue rl_iterator_throw(
+    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) self, (void) nt;
+    MalValue error = argc > 0 ? args[0] : mal_value_new_undefined();
+    if (!mal_value_is_truthy(error)
+        || !mal_vm_ordinary_has_instance(vm, vm->intrinsics[MAL_INTRINSIC_ERROR_CONSTRUCTOR], error)) {
+        if (vm->completion.kind != MAL_COMPLETION_THROW) {
+            mal_node_throw_invalid_arg_type(vm, "EventEmitter.AsyncIterator", "an instance of Error", error);
+        }
+        return mal_value_new_undefined();
+    }
+    rl_iterator_error(vm, rl_iterator_state(callee), error);
+    return mal_value_new_undefined();
+}
+
+// Every call returns the one iterator, which hears lines from its first call on.
 static MalValue rl_method_async_iterator(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
     (void) args, (void) argc, (void) nt, (void) callee;
     MalNativeFunctionObject *state = rl_receiver_state(vm, self);
     if (state == nullptr) return mal_value_new_undefined();
-    rl_store(state, RL_ITERATING, mal_value_new_boolean(true));
+    if (!mal_value_is_undefined(rl_slot(state, RL_ITERATOR))) return rl_slot(state, RL_ITERATOR);
     MalValue roots[] = {mal_value_from_native_function_object(state), mal_value_from_object(mal_object_new(&vm->heap,
-        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ASYNC_ITERATOR_PROTOTYPE]))), mal_value_new_undefined()};
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ASYNC_ITERATOR_PROTOTYPE]))), mal_value_new_undefined(),
+        mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     static const struct {
         const char *name;
         MalNativeFunctionCallback callback;
-    } methods[] = {{"next", rl_iterator_next}, {"return", rl_iterator_return}};
+    } methods[] = {{"next", rl_iterator_next}, {"return", rl_iterator_return}, {"throw", rl_iterator_throw}};
     for (usize i = 0; i < countof(methods); i++) {
         roots[2] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots_arity(
             &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-            mal_intrinsic_ascii(vm, (const byte *) methods[i].name), 0, methods[i].callback, &roots[0], 1));
+            mal_intrinsic_ascii(vm, (const byte *) methods[i].name), i == 2 ? 1 : 0, methods[i].callback,
+            &roots[0], 1));
         mal_intrinsic_define_data(vm, mal_value_to_object(roots[1]), (const byte *) methods[i].name, roots[2],
-            MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
+            MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
     }
+    roots[2] = rl_new_listener(vm, roots[0], rl_iterator_on_error);
+    rl_store(state, RL_ITER_ERROR_LISTENER, roots[2]);
+    rl_store(state, RL_ITERATOR, roots[1]);
+    rl_iter_flag(state, RL_ITER_LISTENING, true);
+    roots[3] = rl_ascii(vm, "error");
+    MalValue listen[] = {roots[3], roots[2]};
+    rl_call_method(vm, self, "on", listen, 2);
     mal_gc_unroot(&root);
-    return roots[1];
+    return vm->completion.kind == MAL_COMPLETION_THROW ? mal_value_new_undefined() : roots[1];
 }
 
 static MalValue rl_method_get_cursor_pos(
