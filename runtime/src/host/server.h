@@ -88,6 +88,10 @@ bool mal_http_server_configure_limits(
  * The default is latched by future accepts; expiry callbacks only queue host work.
  * Activity and timeout changes invalidate a queued generation before JS dispatch. */
 typedef void (*MalHttpConnectionTimeoutCallback)(void *data, MalHttpConn *conn, u64 generation);
+/* Reports each accepted connection before it reads, so ahead of a TLS server's handshake.
+ * Runs on the reactor path and must not call into JavaScript or close the connection. */
+typedef void (*MalHttpServerAcceptCallback)(void *data, MalHttpConn *conn);
+void mal_http_server_set_accept(MalHttpServer *server, MalHttpServerAcceptCallback callback, void *data);
 void mal_http_server_set_inactivity_timeout(
     MalHttpServer *server, f64 milliseconds, MalHttpConnectionTimeoutCallback callback, void *data);
 void mal_http_conn_set_inactivity_timeout(MalHttpConn *conn, f64 milliseconds);

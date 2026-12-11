@@ -179,6 +179,9 @@ typedef struct MalNodeHttpServerState {
 #if MAL_REALMS
     MalRealm *realm;
 #endif
+    /* Accepted connections, in order, awaiting their 'connection' turn. */
+    struct MalNodeHttpSocketState *connection_head;
+    struct MalNodeHttpSocketState *connection_tail;
     /* Handshakes the reactor finished, in order, awaiting their 'secureConnection' turn. */
     struct MalNodeHttpSocketState *secure_head;
     struct MalNodeHttpSocketState *secure_tail;
@@ -229,6 +232,8 @@ typedef struct MalNodeHttpSocketState {
     /* Node's socket.server, set with the facade. */
     MalValue server;
     MalHttpConn *conn;
+    MalNodeHttpServerState *connection_server;
+    struct MalNodeHttpSocketState *connection_next;
     MalNodeHttpServerState *secure_server;
     struct MalNodeHttpSocketState *secure_next;
     MalNodeHttpServerState *hello_server;
@@ -1951,6 +1956,23 @@ static void http_socket_unqueue_client_error(MalNodeHttpSocketState *state) {
     state->client_error_next = nullptr;
 }
 
+static void http_socket_unqueue_connection(MalNodeHttpSocketState *state) {
+    MalNodeHttpServerState *server = state->connection_server;
+    if (server == nullptr) return;
+    MalNodeHttpSocketState *previous = nullptr;
+    for (MalNodeHttpSocketState *at = server->connection_head; at != nullptr; at = at->connection_next) {
+        if (at == state) {
+            if (previous == nullptr) server->connection_head = at->connection_next;
+            else previous->connection_next = at->connection_next;
+            if (server->connection_tail == at) server->connection_tail = previous;
+            break;
+        }
+        previous = at;
+    }
+    state->connection_server = nullptr;
+    state->connection_next = nullptr;
+}
+
 static void http_socket_unqueue_secure(MalNodeHttpSocketState *state) {
     MalNodeHttpServerState *server = state->secure_server;
     if (server == nullptr) return;
@@ -1988,6 +2010,7 @@ static void http_socket_unqueue_hello(MalNodeHttpSocketState *state) {
 
 static void http_socket_release(void *data, MalHttpSocketFailure failure, bool ended, bool peer_ended) {
     MalNodeHttpSocketState *state = data;
+    http_socket_unqueue_connection(state);
     http_socket_unqueue_secure(state);
     http_socket_unqueue_hello(state);
     http_socket_unqueue_timeout(state);
@@ -8283,12 +8306,13 @@ static bool http_client_drain_shared(MalVm *vm) {
     return true;
 }
 
+static bool http_server_drain_connection(MalVm *vm, MalNodeHttpServerState *server);
 static bool http_server_drain_timeout(MalVm *vm, MalNodeHttpServerState *state);
 static bool http_server_drain_client_error(MalVm *vm, MalNodeHttpServerState *server);
 static void http_server_free_tls_errors(MalNodeHttpServerState *server);
 
-/* Server-wide events: listening, TLS handshake outcomes, timeouts, client errors,
- * the server's close and its sockets' close. */
+/* Server-wide events: listening, accepted connections, TLS handshake outcomes, timeouts,
+ * client errors, the server's close and its sockets' close. */
 /*
  * What the transport reported for a socket a 'clientError' listener writes to: the
  * callbacks of writes that reached the socket, then end()'s callback and 'finish' once
@@ -8346,6 +8370,7 @@ static bool http_server_drain_events(MalVm *vm) {
             mal_async_context_scope_exit(vm, &scope);
             return true;
         }
+        if (http_server_drain_connection(vm, state)) return true;
         if (state->tls_operations != nullptr && state->tls_operations->drain(vm, state)) return true;
         if (http_server_drain_timeout(vm, state)) return true;
         if (http_server_drain_client_error(vm, state)) return true;
@@ -8746,6 +8771,48 @@ static bool http_server_collect_limits(
 static MalNodeHttpSocketState *http_socket_state_for(MalNodeHttpServerState *server, MalHttpConn *conn) {
     MalNodeHttpSocketState *state = mal_http_conn_context(conn);
     return state != nullptr ? state : http_socket_state_attach(server->vm, conn);
+}
+
+static void http_server_accept_event(void *data, MalHttpConn *conn) {
+    MalNodeHttpServerState *server = data;
+    MalNodeHttpSocketState *state = http_socket_state_for(server, conn);
+    if (state == nullptr || state->connection_server != nullptr) return;
+    state->connection_server = server;
+    if (server->connection_tail == nullptr) server->connection_head = state;
+    else server->connection_tail->connection_next = state;
+    server->connection_tail = state;
+}
+
+/*
+ * Node's server emits 'connection' as it accepts, before the socket reads, and an
+ * https.Server does so before the TLS handshake. Without a listener the facade waits
+ * for the connection's first request instead.
+ */
+static bool http_server_drain_connection(MalVm *vm, MalNodeHttpServerState *server) {
+    MalNodeHttpSocketState *socket;
+    while ((socket = server->connection_head) != nullptr) {
+        http_socket_unqueue_connection(socket);
+        if (mal_node_events_listener_count(vm, server->receiver, "connection") == 0) continue;
+#if MAL_REALMS
+        MalRealm *saved_realm = vm->current_realm;
+        mal_realm_switch(vm, server->realm);
+#endif
+        MalValue roots[] = {mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) "connection")),
+            mal_value_new_undefined()};
+        MalRootSpan root;
+        mal_gc_root(&root, roots, countof(roots));
+        MalAsyncContextScope scope;
+        mal_async_context_scope_enter(vm, &scope, server->async_context);
+        roots[1] = http_server_socket_facade(vm, socket->conn, server->receiver);
+        if (vm->completion.kind != MAL_COMPLETION_THROW) (void) http_call_method(vm, server->receiver, "emit", roots, 2);
+        mal_async_context_scope_exit(vm, &scope);
+        mal_gc_unroot(&root);
+#if MAL_REALMS
+        mal_realm_switch(vm, saved_realm);
+#endif
+        return true;
+    }
+    return false;
 }
 
 static void http_server_inactivity_event(void *data, MalHttpConn *conn, u64 generation) {
@@ -9325,6 +9392,7 @@ static void http_server_bind(MalVm *vm, const MalNodeNetListen *listen, const Ma
     }
     mal_http_server_set_inactivity_timeout(state->native, milliseconds, http_server_inactivity_event, state);
     mal_http_server_set_client_error(state->native, http_server_client_error_event, state);
+    mal_http_server_set_accept(state->native, http_server_accept_event, state);
     MalNetEndpoint endpoint;
     if (mal_http_server_local_endpoint(state->native, &endpoint)) {
         state->port = endpoint.port;

@@ -73,6 +73,8 @@ struct MalHttpServer {
     f64 inactivity_timeout_ms;
     MalHttpConnectionTimeoutCallback inactivity_callback;
     void *inactivity_data;
+    MalHttpServerAcceptCallback accept_callback;
+    void *accept_data;
     usize max_connections;
     usize max_header_size;
     usize max_header_fields;
@@ -952,6 +954,11 @@ void mal_http_server_set_client_error(
     MalHttpServer *server, MalHttpServerClientErrorCallback callback, void *data) {
     server->client_error = callback;
     server->client_error_data = data;
+}
+
+void mal_http_server_set_accept(MalHttpServer *server, MalHttpServerAcceptCallback callback, void *data) {
+    server->accept_callback = callback;
+    server->accept_data = data;
 }
 
 bool mal_http_conn_answer_client_error(MalHttpConn *c) {
@@ -1933,6 +1940,7 @@ static void server_accept_cb(void *data) {
         c->next = server->connections;
         server->connections = c;
         server->connection_count++;
+        if (server->accept_callback != nullptr) server->accept_callback(server->accept_data, c);
         conn_arm_headers_timeout(c);
         conn_refresh_inactivity_timeout(c);
         if (!conn_arm_read(c)) {
