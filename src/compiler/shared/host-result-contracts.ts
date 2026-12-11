@@ -3387,7 +3387,7 @@ function outgoingMethods(
 			[hostObject(kind, undefined, OBJECT | UNDEFINED), "end"],
 			[returned(BOOLEAN | UNDEFINED), "write"],
 			[returned(BOOLEAN), "hasHeader"],
-			[returned(UNDEFINED), "removeHeader", "flushHeaders"],
+			[returned(UNDEFINED), "removeHeader", "flushHeaders", "cork", "uncork"],
 			[
 				dynamicRecordContents(
 					"Header names and values come from caller mutations on the outgoing message.",
@@ -3462,6 +3462,7 @@ const outgoingProperties = exportsWithContracts(
 		numericResult("stream.setDefaultHighWaterMark accepts any safe integer."),
 		"writableHighWaterMark",
 	],
+	[int32, "writableCorked"],
 );
 const httpAgentProperties = exportsWithContracts(
 	[returned(OBJECT), "options", "sockets", "freeSockets", "requests"],

@@ -354,6 +354,9 @@ typedef struct MalNodeHttpRequestState {
     bool response_in_flight;
     bool response_chunked;
     // Node's kNeedDrain: a write returned false and no 'drain' has followed.
+    // Node's kCorked: cork() calls not yet matched by uncork(). Negative after an
+    // unmatched uncork(), which Node allows.
+    i32 corked;
     bool need_drain;
     bool final_submitted;
     bool suppress_response_body;
@@ -522,6 +525,8 @@ typedef struct MalNodeHttpClientState {
     bool final_submitted;
     bool upload_complete;
     // Node's kNeedDrain: a write returned false and no 'drain' has followed.
+    // Node's kCorked, as for a response.
+    i32 corked;
     bool need_drain;
     bool response_head_seen;
     bool response_complete;
@@ -547,6 +552,7 @@ typedef struct {
     MalValue (*write_request)(MalVm *, MalNodeHttpClientState *, const MalValue *, i32);
     MalValue (*end_request)(MalVm *, MalNodeHttpClientState *, const MalValue *, i32);
     void (*flush_request)(MalVm *, MalNodeHttpClientState *);
+    void (*uncork_request)(MalVm *, MalNodeHttpClientState *);
 } MalNodeHttpClientHooks;
 
 // Value-holding lists belong to, and are traced on, their isolate's mutator.
@@ -2745,7 +2751,8 @@ static void http_response_uncork(MalNodeHttpRequestState *state) {
 static void http_response_uncork_job(MalVm *vm, void *data, MalValue response, bool rejected) {
     (void) data; (void) rejected;
     MalNodeHttpRequestState *state = http_response_state(response);
-    if (state == nullptr || state->cork_start == nullptr) return;
+    // An explicit cork() holds the writes until its uncork().
+    if (state == nullptr || state->cork_start == nullptr || state->corked > 0) return;
     http_response_uncork(state);
     if (http_response_pump(state)) http_response_maybe_drain(vm, state);
 }
@@ -3895,7 +3902,15 @@ static void http_client_uncork(MalNodeHttpClientState *state) {
 static void http_client_uncork_job(MalVm *vm, void *data, MalValue request, bool rejected) {
     (void) data; (void) rejected;
     MalNodeHttpClientState *state = http_client_state(request);
-    if (state == nullptr || state->cork_start == nullptr) return;
+    // An explicit cork() holds the writes until its uncork().
+    if (state == nullptr || state->cork_start == nullptr || state->corked > 0) return;
+    http_client_uncork(state);
+    if (http_client_pump(vm, state)) http_client_maybe_drain(vm, state);
+}
+
+/* The last uncork() sends what the corks held. */
+static void http_client_release_corked(MalVm *vm, MalNodeHttpClientState *state) {
+    if (state->cancelled || state->cork_start == nullptr) return;
     http_client_uncork(state);
     if (http_client_pump(vm, state)) http_client_maybe_drain(vm, state);
 }
@@ -3927,7 +3942,7 @@ static MalValue http_client_write(
     // Node corks a published socket until end or the next tick, so the tick's writes go
     // out together and count against the high-water mark until then. A chunked request
     // holds them as one chunk, which raw socket writes made meanwhile precede.
-    if (state->socket_published && state->cork_start == nullptr && length > 0) {
+    if ((state->socket_published || state->corked > 0) && state->cork_start == nullptr && length > 0) {
         state->cork_start = state->write_tail;
         mal_vm_enqueue_next_tick_job(vm, http_client_uncork_job, nullptr, state->request);
     }
@@ -5173,6 +5188,8 @@ static MalValue http_client_end(
         state->ending = false;
         return mal_value_new_undefined();
     }
+    // end() uncorks fully, as Node's does.
+    state->corked = 0;
     http_client_uncork(state);
     if (!http_client_pump(vm, state)) {
         state->ending = false;
@@ -6208,6 +6225,8 @@ static MalValue http_response_end(
         state->ending = false;
         return mal_value_new_undefined();
     }
+    // end() uncorks fully, as Node's does.
+    state->corked = 0;
     http_response_uncork(state);
     if (!http_response_pump(state)) {
         state->ending = false;
@@ -6320,6 +6339,48 @@ static MalValue http_outgoing_write(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
     (void) nt; (void) callee;
     return http_outgoing_body(vm, receiver, args, argc, false);
+}
+
+/* Node's kCorked of a response or client request; null for any other receiver. */
+static i32 *http_outgoing_corked(MalValue receiver) {
+    MalNodeHttpRequestState *response = http_response_state(receiver);
+    if (response != nullptr) return &response->corked;
+    MalNodeHttpClientState *client = http_client_hooks != nullptr ? http_client_state(receiver) : nullptr;
+    return client != nullptr ? &client->corked : nullptr;
+}
+
+/* Node's OutgoingMessage.prototype.cork: the writes that follow stay held, as one
+ * chunk, until the matching uncork() instead of the end of the tick. */
+static MalValue http_outgoing_cork(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) vm; (void) args; (void) argc; (void) nt; (void) callee;
+    i32 *corked = http_outgoing_corked(receiver);
+    if (corked != nullptr) ++*corked;
+    return mal_value_new_undefined();
+}
+
+static MalValue http_outgoing_uncork(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) args; (void) argc; (void) nt; (void) callee;
+    i32 *corked = http_outgoing_corked(receiver);
+    // Like Node's, only the uncork() that brings the count back to zero sends.
+    if (corked == nullptr || --*corked != 0) return mal_value_new_undefined();
+    MalNodeHttpRequestState *response = http_response_state(receiver);
+    if (response != nullptr) {
+        if (response->cork_start == nullptr) return mal_value_new_undefined();
+        http_response_uncork(response);
+        if (http_response_pump(response)) http_response_maybe_drain(vm, response);
+        return mal_value_new_undefined();
+    }
+    http_client_hooks->uncork_request(vm, http_client_state(receiver));
+    return mal_value_new_undefined();
+}
+
+static MalValue http_outgoing_writable_corked(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) vm; (void) args; (void) argc; (void) nt; (void) callee;
+    i32 *corked = http_outgoing_corked(receiver);
+    return mal_value_from_i32(corked != nullptr ? *corked : 0);
 }
 
 static MalValue http_outgoing_end(
@@ -9860,6 +9921,7 @@ static const MalNodeHttpClientHooks http_client_operations = {
     .write_request = http_client_write,
     .end_request = http_client_end,
     .flush_request = http_client_flush_headers,
+    .uncork_request = http_client_release_corked,
 };
 
 static void http_install_drain(const MalNodeHttpClientHooks *client) {
@@ -9959,6 +10021,8 @@ static void http_install(
         {"write", 3, http_outgoing_write},
         {"end", 3, http_outgoing_end},
         {"flushHeaders", 0, http_outgoing_flush_headers},
+        {"cork", 0, http_outgoing_cork},
+        {"uncork", 0, http_outgoing_uncork},
     };
     for (usize i = 0; i < countof(outgoing_methods); i++) {
         roots[HTTP_EXPORT_METHOD] = mal_value_from_native_function_object(
@@ -9985,6 +10049,9 @@ static void http_install(
         mal_intrinsic_static_string_key(vm, (const byte *) "writableHighWaterMark"),
         (const byte *) "get writableHighWaterMark", 0, http_outgoing_writable_high_water_mark, nullptr, 0,
         nullptr, 0);
+    mal_intrinsic_define_accessor_n(vm, mal_value_to_object(roots[HTTP_OUTGOING_PROTOTYPE]),
+        mal_intrinsic_static_string_key(vm, (const byte *) "writableCorked"),
+        (const byte *) "get writableCorked", 0, http_outgoing_writable_corked, nullptr, 0, nullptr, 0);
     mal_intrinsic_define_accessor_n(vm, mal_value_to_object(roots[HTTP_OUTGOING_PROTOTYPE]),
         mal_intrinsic_static_string_key(vm, (const byte *) "writableNeedDrain"),
         (const byte *) "get writableNeedDrain", 0, http_outgoing_writable_need_drain, nullptr, 0, nullptr,
