@@ -2101,6 +2101,38 @@ static MalValue stream_push(
     return stream_push_general(vm, receiver, args, argc);
 }
 
+// The flags with which a pushed byte chunk goes straight to the consumers, and their values.
+#define STREAM_PUSH_FLOW_MASK                                                                                  \
+    ((1ull << STREAM_FLAG_OBJECT_MODE) | (1ull << STREAM_FLAG_ENDED) | (1ull << STREAM_FLAG_DESTROYED)         \
+     | (1ull << STREAM_FLAG_SYNC) | (1ull << STREAM_FLAG_HAS_FLOWING) | (1ull << STREAM_FLAG_FLOWING))
+#define STREAM_PUSH_FLOW_FLAGS ((1ull << STREAM_FLAG_HAS_FLOWING) | (1ull << STREAM_FLAG_FLOWING))
+
+/*
+ * The general push below for a non-empty byte chunk that a flowing native state with
+ * an empty buffer and no decoder hands to its consumers at once: the same steps,
+ * without the decoder, string and end-of-stream branches. False changes nothing.
+ */
+static bool stream_push_flowing(
+    MalVm *vm, StreamView *self, StreamView *state, MalValue chunk, MalValue *result) {
+    MalStreamStateObject *native = state->native;
+    MalValue *data = stream_state_data(native);
+    if (data == nullptr || native->writable || (native->flags & STREAM_PUSH_FLOW_MASK) != STREAM_PUSH_FLOW_FLAGS
+        || mal_value_is_object(native->decoder) || data[STREAM_READABLE_DATA_LENGTH] != mal_value_from_i32(0)
+        || !mal_value_is_typed_array_object(chunk) || stream_chunk_bytes(mal_value_to_typed_array_object(chunk)) == 0) {
+        return false;
+    }
+    stream_native_set_flag(native, STREAM_FLAG_MAL_READING, false);
+    stream_native_set_flag(native, STREAM_FLAG_READING, false);
+    // Delivery runs JavaScript, which can replace the stream's state; the result reads this one.
+    MalRootSpan root;
+    mal_gc_root(&root, &state->value, 1);
+    stream_deliver_chunk(vm, self->value, state, chunk);
+    if (vm->completion.kind != MAL_COMPLETION_THROW) stream_schedule_pull_from(vm, self, state);
+    *result = mal_value_new_boolean(stream_can_push_more(vm, state));
+    mal_gc_unroot(&root);
+    return true;
+}
+
 static __attribute__((noinline)) MalValue stream_push_general(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc) {
     StreamView self = stream_view(vm, receiver);
@@ -2110,6 +2142,10 @@ static __attribute__((noinline)) MalValue stream_push_general(
         return mal_value_new_undefined();
     }
     StreamView state_view = stream_view(vm, state);
+    MalValue flowed;
+    if (state_view.native != nullptr && argc > 0 && stream_push_flowing(vm, &self, &state_view, args[0], &flowed)) {
+        return flowed;
+    }
     // The decoder runs JavaScript; the state it started with stays the one pushed to.
     MalValue roots[] = {argc > 0 ? args[0] : mal_value_new_undefined(), state, mal_value_new_undefined()};
     MalRootSpan root;
@@ -2683,7 +2719,7 @@ static void stream_flow_sync(MalVm *vm, MalValue receiver, MalValue state) {
         stream_view_set(vm, &frame.state, STREAM_FIELD_SYNC, mal_value_new_boolean(true));
         frame.armed = true;
         MalValue size = mal_value_from_i32(high_water_mark);
-        mal_vm_call_value(vm, read, receiver, &size, 1);
+        mal_vm_call_cached_checked(vm, read, receiver, &size, 1);
         frame.armed = false;
         stream_view_set(vm, &frame.state, STREAM_FIELD_SYNC, mal_value_new_boolean(false));
         if (vm->completion.kind == MAL_COMPLETION_THROW) {
