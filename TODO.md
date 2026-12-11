@@ -1236,20 +1236,20 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       needs the WebIDL harness. Keep active Streams WPT green under normal and
       GC-stress execution.
 
-- [ ] Close the for-await gaps with Node and Bun. Per element over 1M elements,
-      compiled: an async generator takes 56 ns and 1,630 instructions against Node's
-      86 and about 1,665 and Bun's 51 and about 1,306; a ReadableStream takes 89 ns
-      and 2,495 instructions against Node's 82 and about 1,775 and Bun's 103 and about
-      2,635. Native async iterators (ReadableStream, node:stream) still make a Promise
-      per next(); for ReadableStream the read steps' reaction job would have to settle
-      the loop directly, and the iterator's ongoing promise would only be made when a
-      second next() or return() arrives while a read is in flight. Also left: the
-      iterator result object per element, the compiled coroutine resume prologue and
-      snapshot clear, and the check of the loop's next method each iteration. That
-      check costs other for-await loops about 19 instructions per iteration (+0.8% on
-      fetch-body) and could move to GetAsyncIterator; a conditional or shared helper
-      inside the await op instead lost LTO inlining and cost 650 instructions per
-      fetch-body round.
+- [ ] Close the for-await gaps with Bun. Per element over 1M elements, compiled: an
+      async generator takes 55 ns and 1,628 instructions against Node's 79 and about
+      1,665 and Bun's 36 and about 1,306; a node:stream Readable takes 163 ns and
+      4,479 instructions against Node's 241 and 6,595 and Bun's 133 and 2,744.
+      Compiled for-await binds the intrinsic next() of async generators,
+      ReadableStreams and node:stream Readables to the loop, so none makes a Promise
+      per element. Left: the iterator result object per element, the compiled
+      coroutine resume prologue and snapshot clear, node:stream's per-chunk Readable
+      work (read(), push, 'readable' emission, nextTick jobs), and the check of the
+      loop's next method each iteration, which costs other for-await loops about 8
+      more instructions. Moving that check to GetAsyncIterator needs an IR register
+      that survives the loop's suspensions; a conditional or shared helper inside the
+      await op instead lost LTO inlining and cost 650 instructions per fetch-body
+      round.
 
 - [ ] Complete BodyInit validation, arbitrary stream bodies, asynchronous consumption,
       BYOB, tee, and remaining Request and Response properties, and curate

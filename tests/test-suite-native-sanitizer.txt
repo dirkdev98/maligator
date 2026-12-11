@@ -57,6 +57,8 @@ tests/native/array-spread-iterable.test.ts
 tests/native/async-generator-direct-promise.test.ts
 tests/native/async-generator-yield-await.test.ts
 tests/native/for-await-async-generator.test.ts
+tests/native/for-await-readable-stream.test.ts
+tests/native/for-await-node-stream.test.ts
 tests/native/async-activation.test.ts
 tests/native/async-iterator-close.test.ts
 tests/native/bound-call-dispatch.test.ts
