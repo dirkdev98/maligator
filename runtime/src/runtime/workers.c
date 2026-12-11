@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 
 #include "array_object.h"
 #include "map_object.h"
@@ -60,6 +61,11 @@
 // process quota; bounded cross-thread flow is a transferred stream's job.
 #define WORKERS_NODE_MAX_MESSAGES UINT32_MAX
 #define WORKERS_NODE_MAX_BYTES UINT64_MAX
+// Sample in batches so an active receiver and its poster don't exchange two
+// additional cache lines for each message.
+#define WORKERS_POST_SAMPLE 64u
+#define WORKERS_POST_WATERMARK 2048u
+#define WORKERS_POST_PAUSE_NS (50 * 1000)
 #define WORKERS_STACK_BYTES (16u << 20)
 // Inbox deliveries between two looks at the owner mailbox, so worker events and newly
 // ready ports wait for at most this many messages of a long batch.
@@ -120,6 +126,8 @@ typedef struct Message {
     bool charged;
     // Lives in `value`'s user data, so releasing the snapshot frees it.
     bool embedded;
+    // Accounted in the posting side's outstanding-message estimate.
+    bool paced;
 } Message;
 
 static_assert(sizeof(Message) <= MAL_SERIALIZE_USER_DATA_BYTES, "a port message fits in its snapshot");
@@ -145,6 +153,12 @@ typedef struct Endpoint {
     bool ready_queued;
     bool close_pending;
     struct Endpoint *ready_next;
+    // The port's mutator owns these counters, including when polling an unstarted
+    // port. Transfer carries them to the new mutator with the endpoint.
+    u64 posted;
+    u64 retired;
+    u64 last_peer_progress;
+    _Atomic(u64) progress;
 } Endpoint;
 
 // Both endpoints share one mutex; a port pair is one ownership unit.
@@ -324,6 +338,7 @@ static Channel *channel_new(u32 max_count, u64 max_bytes, u64 max_message_bytes,
     for (int i = 0; i < 2; i++) {
         Endpoint *endpoint = &channel->side[i];
         atomic_init(&endpoint->incoming, nullptr);
+        atomic_init(&endpoint->progress, 0);
         endpoint->channel = channel;
         endpoint->posting_policy = posting_policy;
         endpoint->max_count = max_count;
@@ -492,6 +507,31 @@ static void endpoint_publish_unbounded(Endpoint *receiver, Message *message) {
     pthread_mutex_unlock(&channel->mutex);
 }
 
+static void endpoint_retire_post(Endpoint *endpoint, Message *message) {
+    if (!message->paced) return;
+    message->paced = false;
+    if (++endpoint->retired % WORKERS_POST_SAMPLE == 0) {
+        atomic_store_explicit(&endpoint->progress, endpoint->retired, memory_order_relaxed);
+    }
+}
+
+static void endpoint_pace_posts(Endpoint *sender, Endpoint *receiver, Owner *local_owner) {
+    u64 posted = ++sender->posted;
+    if (posted % WORKERS_POST_SAMPLE != 0) return;
+    u64 progress = atomic_load_explicit(&receiver->progress, memory_order_relaxed);
+    u64 previous = sender->last_peer_progress;
+    sender->last_peer_progress = progress;
+    if (progress == previous || posted - progress < WORKERS_POST_WATERMARK) return;
+    Channel *channel = receiver->channel;
+    short_lock(&channel->mutex);
+    bool different_isolate = receiver->owner != nullptr && receiver->owner != local_owner;
+    pthread_mutex_unlock(&channel->mutex);
+    if (!different_isolate) return;
+    // A briefly runnable receiver can catch up. Waiting until it drains could
+    // deadlock if both sides post in a loop or if a peer waits on the sender.
+    nanosleep(&(const struct timespec) {.tv_nsec = WORKERS_POST_PAUSE_NS}, nullptr);
+}
+
 // Publish an admitted, committed message, which takes over the admission's
 // reservations. A channel closed since admission drops it; its transfers are already
 // committed, so the payload is lost with the channel.
@@ -523,7 +563,7 @@ static _Atomic(u64) g_next_ticket = 1;
 
 // Remove a still-queued message `sender` posted to `receiver`. A popped (delivered
 // or received) message is no longer discardable.
-static bool endpoint_discard(Endpoint *receiver, const Endpoint *sender, u64 ticket) {
+static bool endpoint_discard(Endpoint *receiver, Endpoint *sender, u64 ticket) {
     Channel *channel = receiver->channel;
     Message *found = nullptr;
     short_lock(&channel->mutex);
@@ -536,6 +576,7 @@ static bool endpoint_discard(Endpoint *receiver, const Endpoint *sender, u64 tic
         if (receiver->tail == message) receiver->tail = previous;
         receiver->count--;
         receiver->bytes -= message->bytes;
+        if (message->paced) sender->posted--;
         found = message;
         break;
     }
@@ -554,6 +595,7 @@ static Message *endpoint_pop_locked(Endpoint *endpoint) {
         if (endpoint->head == nullptr) endpoint->tail = nullptr;
         endpoint->count--;
         endpoint->bytes -= message->bytes;
+        endpoint_retire_post(endpoint, message);
     }
     return message;
 }
@@ -1297,6 +1339,7 @@ static Message *port_inbox_pop(PortRecord *port) {
     if (port->inbox_head == nullptr) port->inbox_tail = nullptr;
     port->inbox_count--;
     port->inbox_bytes -= message->bytes;
+    endpoint_retire_post(port->endpoint, message);
     return message;
 }
 
@@ -2383,9 +2426,11 @@ static u64 endpoint_post(MalVm *vm, PortRecord *from, MalValue value, MalValue t
                 .ticket = atomic_fetch_add_explicit(&g_next_ticket, 1, memory_order_relaxed),
                 .sender = sender,
                 .embedded = true,
+                .paced = !endpoint_bounded(receiver),
             };
             ticket = message->ticket;
             endpoint_publish(receiver, message);
+            if (!endpoint_bounded(receiver)) endpoint_pace_posts(sender, receiver, iso->owner);
         }
     }
     port_record_release(from);
