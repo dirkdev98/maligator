@@ -1464,6 +1464,7 @@ bool mal_vm_iterator_step(MalVm *vm, const MalIteratorRecord *record, MalValue *
             return mal_vm_iterator_read_result(vm, result, value_out, done_out);
         }
         if (generator_step != 0) {
+            if (*done_out) *value_out = mal_value_new_undefined();
             return generator_step > 0;
         }
     } else if (mal_value_is_heap_type(record->iterator, MAL_HEAP_ITERATOR_HELPER_OBJECT)) {

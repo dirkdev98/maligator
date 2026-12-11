@@ -1,5 +1,6 @@
 #include "builtin_async_iterator.h"
 
+#include "builtin_generator.h"
 #include "builtin_promise.h"
 #include "function_object.h"
 #include "gc.h"
@@ -161,6 +162,23 @@ static MalValue mal_async_from_sync_next(MalVm *vm, MalValue this_value, const M
             ? mal_afs_await_value(vm, value, done, sync_iterator, true, capability.promise, capability.reject)
             : mal_afs_reject_pending(vm, capability.promise, capability.reject);
         return mal_afs_finish(&capability, result);
+    }
+
+    // for await calls next() without a value. An intrinsic generator then resumes in
+    // place, and its yielded or returned value needs no result object to be read back.
+    if (arg_count == 0) {
+        MalValue value;
+        bool done;
+        int generator_step = mal_generator_try_iterator_resume(
+            vm, sync_iterator, sync_next, false, &value, &done);
+        if (generator_step != 0) {
+            MalValue result = generator_step == 1
+                ? mal_afs_await_value(vm, value, done, sync_iterator, true, capability.promise, capability.reject)
+                : generator_step == 2
+                ? mal_async_from_sync_continuation(vm, value, sync_iterator, true, capability.promise, capability.reject)
+                : mal_afs_reject_pending(vm, capability.promise, capability.reject);
+            return mal_afs_finish(&capability, result);
+        }
     }
 
     MalCompletion step = arg_count >= 1

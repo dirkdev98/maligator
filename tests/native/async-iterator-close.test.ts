@@ -75,4 +75,32 @@ it("adapts intrinsic synchronous steps without allocating an intermediate result
 	expect(allocations("forwarded") - allocations("intrinsic")).toBeGreaterThanOrEqual(
 		count,
 	);
+	expect(
+		allocations("forwarded-generator") - allocations("generator"),
+	).toBeGreaterThanOrEqual(count);
+});
+
+describe("async-from-sync iteration of intrinsic generators", () => {
+	const fixture = "tests/local/async-from-sync-generator.mjs";
+	let binaries: { compiled: string; interpreted: string };
+	let expected: string;
+
+	beforeAll(() => {
+		expected = execFileSync(process.execPath, [fixture], {
+			encoding: "utf8",
+			timeout: 20000,
+		});
+		binaries = buildBackendPairFromOneProgramImage({
+			fixture,
+			name: "async-from-sync-generator",
+			outDir,
+		});
+	});
+
+	it.each(["compiled", "interpreted"] as const)(
+		"matches Node's step order and awaited completion values through %s iteration",
+		(backend) => {
+			expect(runToStdout(binaries[backend])).toBe(expected);
+		},
+	);
 });

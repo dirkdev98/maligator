@@ -188,11 +188,7 @@ int mal_generator_try_iterator_resume(
     vm->profile_current_site_id = saved_profile_site;
 #endif
     if (!ok) return -1;
-    if (result) return 2;
-    if (*done_out) {
-        *value_out = mal_value_new_undefined();
-    }
-    return 1;
+    return result ? 2 : 1;
 }
 
 /**

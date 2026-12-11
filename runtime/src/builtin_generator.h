@@ -12,7 +12,8 @@ typedef struct MalVm MalVm;
 void mal_builtin_generator_install(MalVm *vm);
 
 /**
- * Returns 1 after an intrinsic next or return, 0 for generic fallback, and -1 on exception. 2 means
+ * Returns 1 after an intrinsic next or return, 0 for generic fallback, and -1 on exception. After 1,
+ * `value_out` holds the yielded value or, once `done_out` is set, the completion's value. 2 means
  * the step produced a sync yield*'s inner result object in `value_out`, whose `done`
  * and `value` the caller still reads as for any iterator result.
  */
