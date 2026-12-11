@@ -7,10 +7,11 @@ const usage = `usage: node scripts/test-suite-durations.ts RUN_LOG...
 Rebuilds tests/test-suite-durations.json from GitHub Actions logs, either
 \`gh run view RUN_ID --log\` output or per-job logs prefixed with "JOB<TAB>STEP<TAB>".
 Jobs named "Linux ..." record the linux table and "macOS ..." the darwin table;
-sanitizer jobs record a separate "-sanitizer" table for that platform. Each file,
-stage and native preparation keeps the median of its observations. The tables only
-balance CI shards; stage entries weight stages that run without test files, and
-preparation entries weight the runtimes native global setup builds before any test.`;
+sanitizer jobs record a separate "-sanitizer" table for that platform. Each file and
+stage keeps the median of its observations, and each native preparation its longest.
+The tables only balance CI shards; stage entries weight stages that run without test
+files, and preparation entries weight the runtimes native global setup builds before
+any test.`;
 
 const logs = process.argv.slice(2);
 if (logs.length === 0 || logs.includes("-h") || logs.includes("--help")) {
@@ -102,20 +103,31 @@ for (const log of logs) {
 if (tables.size === 0)
 	throw new Error("no Linux or macOS test durations found in the given logs");
 
-function medians(observations: Observations): Record<string, number> {
+function summarize(
+	observations: Observations,
+	summary: (sorted: Array<number>) => number,
+): Record<string, number> {
 	return Object.fromEntries(
 		[...observations]
 			.sort(([left], [right]) => (left < right ? -1 : 1))
 			.map(([name, values]) => {
 				const sorted = [...values].sort((left, right) => left - right);
-				const middle = Math.floor(sorted.length / 2);
-				const median =
-					sorted.length % 2 === 1
-						? sorted[middle]!
-						: (sorted[middle - 1]! + sorted[middle]!) / 2;
-				return [name, Math.round(median * 10) / 10];
+				return [name, Math.round(summary(sorted) * 10) / 10];
 			}),
 	);
+}
+function median(sorted: Array<number>): number {
+	const middle = Math.floor(sorted.length / 2);
+	return sorted.length % 2 === 1
+		? sorted[middle]!
+		: (sorted[middle - 1]! + sorted[middle]!) / 2;
+}
+// A preparation costs seconds when its objects come from the cache and minutes when a
+// compiler or catalog change rebakes it. A shard plan cannot tell which push it serves,
+// and stacking rebaked runtimes on one shard costs more than spreading cheap relinks,
+// so a preparation weighs what it took when it was rebuilt.
+function longest(sorted: Array<number>): number {
+	return sorted.at(-1)!;
 }
 
 const output = path.resolve(import.meta.dirname, "../tests/test-suite-durations.json");
@@ -127,9 +139,9 @@ const document = {
 			.map(([platform, table]) => [
 				platform,
 				{
-					files: medians(table.files),
-					stages: medians(table.stages),
-					preparations: medians(table.preparations),
+					files: summarize(table.files, median),
+					stages: summarize(table.stages, median),
+					preparations: summarize(table.preparations, longest),
 				},
 			]),
 	),
