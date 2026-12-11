@@ -421,40 +421,45 @@ static void ee_throw_unhandled_error(MalVm *vm, MalValue reason) {
     }
 }
 
-static bool ee_emit_key(
-    MalVm *vm, MalValue receiver, MalKey event, MalValue type, const MalValue *args, i32 argc) {
-    // The listener snapshot can replace the converted key once lookup has finished.
-    MalValue snapshot = event.value;
+// Calls `listeners`, the receiver's table entry for the event, which the caller looked up.
+static bool ee_emit_listeners(
+    MalVm *vm, MalValue receiver, MalKey event, MalValue type, MalValue listeners, const MalValue *args,
+    i32 argc) {
     MalRootSpan root;
-    mal_gc_root(&root, &snapshot, 1);
-    MalObject *events = ee_events(vm, receiver, false);
-    bool emitted = false;
-    if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
-    MalValue listeners = events == nullptr ? MAL_VALUE_UNDEFINED : ee_listener_value(events, event);
     if (mal_value_is_callable(listeners)) {
-        snapshot = listeners;
-        ee_call_listener(vm, snapshot, receiver, type, args, argc);
-        emitted = true;
-        goto done;
+        mal_gc_root(&root, &listeners, 1);
+        ee_call_listener(vm, listeners, receiver, type, args, argc);
+        mal_gc_unroot(&root);
+        return true;
     }
     u32 length = mal_value_is_array_object(listeners)
         ? mal_array_object_length(mal_value_to_array_object(listeners)) : 0;
     if (length == 0) {
+        MalValue key = event.value;
+        mal_gc_root(&root, &key, 1);
         if (ee_event_is(vm, event, "error")) {
             ee_throw_unhandled_error(vm, argc > 0 ? args[0] : MAL_VALUE_UNDEFINED);
         }
-        goto done;
+        mal_gc_unroot(&root);
+        return false;
     }
-    snapshot = listeners;
-    emitted = true;
+    // The snapshot keeps calling the listeners registered when the emit began.
+    mal_gc_root(&root, &listeners, 1);
     for (u32 i = 0; i < length; i++) {
-        MalValue listener = ee_array_value(mal_value_to_array_object(snapshot), i);
+        MalValue listener = ee_array_value(mal_value_to_array_object(listeners), i);
         ee_call_listener(vm, listener, receiver, type, args, argc);
         if (vm->completion.kind == MAL_COMPLETION_THROW) break;
     }
-done:
     mal_gc_unroot(&root);
-    return emitted;
+    return true;
+}
+
+static bool ee_emit_key(
+    MalVm *vm, MalValue receiver, MalKey event, MalValue type, const MalValue *args, i32 argc) {
+    MalObject *events = ee_events(vm, receiver, false);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return false;
+    MalValue listeners = events == nullptr ? MAL_VALUE_UNDEFINED : ee_listener_value(events, event);
+    return ee_emit_listeners(vm, receiver, event, type, listeners, args, argc);
 }
 
 static bool ee_has_listeners(MalVm *vm, MalObject *events, const char *name) {
@@ -769,21 +774,23 @@ static __attribute__((noinline)) struct MalNodeEmitLoads *ee_emit_loads_create(M
     return loads;
 }
 
+static usize ee_emit_set(const MalShape *shape) {
+    return shape == nullptr ? 0 : (usize) (((uptr) shape >> 4) * 0x9E3779B97F4A7C15ull >> 62);
+}
+
+static MalInlineCache *ee_emit_row(MalInlineCache *rows, const MalShape *shape) {
+    return rows[0].shape == shape ? &rows[0] : rows[1].shape == shape ? &rows[1] : nullptr;
+}
+
 static bool ee_load_emit(MalVm *vm, MalValue receiver, MalValue *out) {
     struct MalNodeEmitLoads *loads = vm->node_emit_loads;
     if (__builtin_expect(loads == nullptr, 0) && (loads = ee_emit_loads_create(vm)) == nullptr) {
         return mal_vm_get_static(vm, receiver, (const byte *) "emit", out);
     }
-    const MalShape *shape = nullptr;
-    usize set = 0;
-    if (mal_value_is_object(receiver)) {
-        shape = mal_value_to_object(receiver)->shape;
-        set = (usize) (((uptr) shape >> 4) * 0x9E3779B97F4A7C15ull >> 62);
-    }
+    const MalShape *shape = mal_value_is_object(receiver) ? mal_value_to_object(receiver)->shape : nullptr;
+    usize set = ee_emit_set(shape);
     MalInlineCache *rows = loads->sites[set];
-    MalInlineCache *site = rows[0].shape == shape ? &rows[0]
-        : rows[1].shape == shape ? &rows[1]
-        : nullptr;
+    MalInlineCache *site = ee_emit_row(rows, shape);
     if (site != nullptr && mal_vm_property_try_load_static_method(vm, receiver, site, out)) return true;
     if (site == nullptr) {
         // A row the miss path cannot replace would keep its old shape and never match,
@@ -798,9 +805,52 @@ static bool ee_load_emit(MalVm *vm, MalValue receiver, MalValue *out) {
     return vm->completion.kind != MAL_COMPLETION_THROW;
 }
 
+static bool ee_is_native_emit(MalVm *vm, MalValue emit) {
+    (void) vm;
+    return mal_value_is_native_function_object(emit)
+        && mal_native_function_object_callback(mal_value_to_native_function_object(emit)) == ee_emit
+#if MAL_REALMS
+        && mal_vm_callee_realm(vm, emit) == vm->current_realm
+#endif
+        ;
+}
+
+// `emit` from a row of the emit sites, only when the row answers without running code.
+static bool ee_emit_cached(MalVm *vm, MalValue receiver, MalValue *out) {
+    struct MalNodeEmitLoads *loads = vm->node_emit_loads;
+    if (loads == nullptr || !mal_value_is_object(receiver)) return false;
+    const MalShape *shape = mal_value_to_object(receiver)->shape;
+    MalInlineCache *site = ee_emit_row(loads->sites[ee_emit_set(shape)], shape);
+    return site != nullptr && mal_vm_property_try_load_static_method(vm, receiver, site, out);
+}
+
 MalCompletion mal_node_events_emit_named(
     MalVm *vm, MalValue receiver, const char *name, const MalValue *argument
 ) {
+    MalKey event = mal_intrinsic_static_string_key(vm, (const byte *) name);
+    MalValue emit;
+    /*
+     * With EventEmitter's own `emit`, the emit runs in place. Streams emit 'data' on
+     * every chunk a native pipe or iterator consumes, usually with nobody listening,
+     * and that answer needs no roots: the cached load and the table lookup run no code.
+     */
+    if (ee_emit_cached(vm, receiver, &emit) && ee_is_native_emit(vm, emit)) {
+        MalObject *events = ee_events(vm, receiver, false);
+        MalValue listeners = events == nullptr ? MAL_VALUE_UNDEFINED : ee_listener_value(events, event);
+        // An unheard 'error' still throws.
+        if (mal_value_is_undefined(listeners) && (name[0] != 'e' || strcmp(name, "error") != 0)) {
+            return (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_boolean(false)};
+        }
+        MalValue roots[] = {receiver, argument == nullptr ? mal_value_new_undefined() : *argument, event.value};
+        MalRootSpan root;
+        mal_gc_root(&root, roots, countof(roots));
+        bool emitted = ee_emit_listeners(
+            vm, roots[0], event, roots[2], listeners, roots + 1, argument == nullptr ? 0 : 1);
+        mal_gc_unroot(&root);
+        return vm->completion.kind == MAL_COMPLETION_THROW
+            ? vm->completion
+            : (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_boolean(emitted)};
+    }
     MalValue roots[] = {
         receiver,
         argument == nullptr ? mal_value_new_undefined() : *argument,
@@ -809,19 +859,13 @@ MalCompletion mal_node_events_emit_named(
     };
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    MalKey event = mal_intrinsic_static_string_key(vm, (const byte *) name);
     roots[2] = event.value;
     if (!ee_load_emit(vm, roots[0], &roots[3]) || vm->completion.kind == MAL_COMPLETION_THROW) {
         mal_gc_unroot(&root);
         return vm->completion;
     }
     MalCompletion completion;
-    if (mal_value_is_native_function_object(roots[3])
-        && mal_native_function_object_callback(mal_value_to_native_function_object(roots[3])) == ee_emit
-#if MAL_REALMS
-        && mal_vm_callee_realm(vm, roots[3]) == vm->current_realm
-#endif
-    ) {
+    if (ee_is_native_emit(vm, roots[3])) {
         bool emitted = ee_emit_key(vm, roots[0], event, roots[2], roots + 1, argument == nullptr ? 0 : 1);
         completion = vm->completion.kind == MAL_COMPLETION_THROW
             ? vm->completion
