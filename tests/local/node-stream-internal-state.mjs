@@ -1,6 +1,6 @@
 // Node's own ReadableState/WritableState fields that libraries such as undici and
 // readable-stream read directly, checked while data moves through the stream.
-import { Duplex, PassThrough, Readable, Writable } from "node:stream";
+import { Duplex, PassThrough, Readable, Transform, Writable } from "node:stream";
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 const shape = (value) =>
@@ -232,4 +232,30 @@ const shape = (value) =>
 	body.resume();
 	while (body.read() !== null);
 	await tick();
+}
+
+{
+	// A Transform's push reaches the destination before the write that carried it completes.
+	const log = [];
+	const identity = () =>
+		new Transform({ transform: (chunk, encoding, callback) => callback(null, chunk) });
+	for (const mid of [new PassThrough(), identity()]) {
+		const sink = new Writable({
+			write(chunk, encoding, callback) {
+				log.push(
+					`sink ${chunk.length}: length=${mid.writableLength} writing=${mid._writableState.writing}`,
+				);
+				callback();
+			},
+		});
+		mid.pipe(sink);
+		mid.on("data", (chunk) =>
+			log.push(`data ${chunk.length}: length=${mid.writableLength}`),
+		);
+		mid.write(Buffer.alloc(3), () => log.push("cb 3"));
+		mid.write(Buffer.alloc(5));
+		log.push(`after writes: length=${mid.writableLength}`);
+		await tick();
+	}
+	console.log(`transform write completion: ${log.join(" | ")}`);
 }

@@ -2928,6 +2928,12 @@ static inline void stream_done_set(MalNativeFunctionObject *done, u32 index, Mal
     mal_gc_card(&done->object.header, value);
 }
 
+// Node's onwrite takes the write's bytes off the state's length after a Transform's push.
+static __attribute__((noinline)) void stream_write_release(MalVm *vm, StreamView *state, i32 chunk_size) {
+    i32 length = stream_view_i32(vm, state, STREAM_FIELD_LENGTH, 0) - chunk_size;
+    stream_view_set(vm, state, STREAM_FIELD_LENGTH, mal_value_from_i32(length < 0 ? 0 : length));
+}
+
 static MalValue stream_transform_done(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee) {
@@ -2947,12 +2953,9 @@ static MalValue stream_transform_done(
         state = stream_view(vm, stream_view_get(vm, &self, STREAM_FIELD_WRITABLE_STATE));
     }
     bool has_state = mal_value_is_object(state.value);
-    if (mode == 0 && has_state) {
-        i32 chunk_size = mal_value_to_i32(done->slots[STREAM_DONE_SIZE]);
-        i32 length = stream_view_i32(vm, &state, STREAM_FIELD_LENGTH, 0) - chunk_size;
-        stream_view_set(vm, &state, STREAM_FIELD_LENGTH, mal_value_from_i32(length < 0 ? 0 : length));
-    }
+    i32 chunk_size = mal_value_to_i32(done->slots[STREAM_DONE_SIZE]);
     if (!mal_value_is_nil(error)) {
+        if (mode == 0 && has_state) stream_write_release(vm, &state, chunk_size);
         if (mode == 0 && sync) stream_enqueue_task(vm, STREAM_TASK_WRITE_DONE, stream, callback, error);
         else stream_fail_writes(vm, stream, callback, error);
         return MAL_VALUE_UNDEFINED;
@@ -2971,7 +2974,10 @@ static MalValue stream_transform_done(
         return MAL_VALUE_UNDEFINED;
     }
     if (mode == 0) {
-        if (has_state) stream_view_set(vm, &state, STREAM_FIELD_WRITING, mal_value_new_boolean(false));
+        if (has_state) {
+            stream_write_release(vm, &state, chunk_size);
+            stream_view_set(vm, &state, STREAM_FIELD_WRITING, mal_value_new_boolean(false));
+        }
     } else {
         mal_node_stream_state_set(vm, stream_own(vm, stream, "_writableState"), "_malFinalBusy", mal_value_new_boolean(false));
     }
