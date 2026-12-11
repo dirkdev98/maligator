@@ -6151,6 +6151,9 @@ static StreamFromStep stream_from_result(MalVm *vm, MalValue stream, MalValue so
         if (mal_value_is_truthy(roots[4])) {
             roots[4] = mal_value_new_null();
             stream_push(vm, roots[0], roots + 4, 1, mal_value_new_undefined(), mal_value_new_undefined());
+        } else if (mal_value_is_truthy(stream_from_slot(roots[1], FROM_ASYNC))) {
+            // Node awaits only a sync iterator's thenables; an async iterator's value is the chunk.
+            step = stream_from_push(vm, roots[0], roots[3]);
         } else {
             step = stream_from_value(vm, roots[0], roots[1], roots[3]);
         }
