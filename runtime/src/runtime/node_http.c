@@ -56,9 +56,11 @@
  * transport holds as Node sees its kernel's socket buffer: written, so neither counted in
  * writableLength nor held against the high-water mark. */
 #define HTTP_RESPONSE_TRANSPORT_BUDGET (256 * 1024)
-/* Segments a response keeps in flight; a writer that waits for 'drain' after each 16 KiB
- * write still fills the budget. */
-#define HTTP_RESPONSE_SEGMENTS 16
+/* Segments a response tracks one by one in flight. Once the ring is full, new segments
+ * fold into the newest entry, which then retires with the last of them, so only the byte
+ * budget holds writes back: writes spread over ticks that see no acknowledgement still
+ * reach the socket, as Node's would. */
+#define HTTP_RESPONSE_SEGMENTS 8
 /* The smallest part of a large response write sent beside other segments in flight. */
 #define HTTP_RESPONSE_WRITE_SPLIT (64 * 1024)
 /* Upload body bytes a ClientRequest keeps with the transport, its write limit. Several
@@ -70,6 +72,8 @@
  * costs about as much as copying this many bytes, so larger writes go out on their own,
  * still inside the group's chunk frame. */
 #define HTTP_CLIENT_UPLOAD_COALESCE (16 * 1024)
+/* The last chunk that ends a chunked body without trailers. */
+#define HTTP_LAST_CHUNK_BYTES (sizeof "0\r\n\r\n" - 1)
 
 typedef struct MalNodeHttpStatus {
     int code;
@@ -279,11 +283,12 @@ typedef struct MalNodeHttpRequestBody {
     struct MalNodeHttpRequestBody *next;
 } MalNodeHttpRequestBody;
 
-// A response segment the transport has not acknowledged: its body bytes and the queued
-// writes it completes.
+// Response segments the transport has not acknowledged: their body bytes, the queued
+// writes they complete, and the write token of the last one.
 typedef struct MalNodeHttpResponseSegment {
     u32 bytes;
     u32 entries;
+    u64 token;
 } MalNodeHttpResponseSegment;
 
 // An end() callback, which Node calls before 'finish' or with the error that failed the
@@ -338,7 +343,7 @@ typedef struct MalNodeHttpRequestState {
     // Node's writableHighWaterMark: the server's highWaterMark, or the stream default read
     // on first use; negative until then.
     f64 write_high_water;
-    // Each acknowledged segment's token; the acknowledgement names the latest.
+    // Each segment's write token; an acknowledgement names the latest one written.
     u64 next_write_token;
     u64 ready_write_token;
     // The framing an implicit commit asked for, read by a writeHead that a wrapper reaches.
@@ -519,6 +524,11 @@ typedef struct MalNodeHttpClientState {
     MalNodeHttpResponseWrite *written;
     // Queued bytes, including the segments in flight; the rest is Node's writableLength.
     usize queued_write_bytes;
+    // The chunk framing Node counts for queued writes the transport has not been given: the
+    // frame of each write sent uncorked and of each released cork group, and the last chunk
+    // once the request ends. A held cork group's frame follows from its bytes.
+    usize unsent_frame_bytes;
+    usize corked_write_bytes;
     // Segments in flight, oldest first, as a ring; completions arrive in this order.
     MalNodeHttpUploadSegment *segments;
     usize segment_first;
@@ -540,9 +550,9 @@ typedef struct MalNodeHttpClientState {
     bool headers_committed;
     bool final_submitted;
     bool upload_complete;
-    // Node's kNeedDrain: a write returned false and no 'drain' has followed.
     // Node's kCorked, as for a response.
     i32 corked;
+    // Node's kNeedDrain: a write returned false and no 'drain' has followed.
     bool need_drain;
     bool response_head_seen;
     bool response_complete;
@@ -2824,15 +2834,22 @@ static void http_incoming_set_high_water(MalVm *vm, MalValue message, f64 mark) 
             mal_value_from_i32(mark >= INT32_MAX ? INT32_MAX : (i32) mark));
 }
 
+/* The size line and CRLFs Node frames `length` body bytes with; an empty write sends no
+ * chunk. */
+static usize http_chunk_frame_bytes(usize length) {
+    if (length == 0) return 0;
+    usize digits = 0;
+    for (usize size = length; size != 0; size >>= 4) digits++;
+    return digits + 4;
+}
+
 /* Node's writableLength: the bytes the transport has not been given, with the size line
  * and CRLFs of the chunk Node holds for the rest of the tick. */
 static usize http_response_writable_length(const MalNodeHttpRequestState *state) {
     usize length = state->unsent_write_bytes;
     if (state->cork_start != nullptr) length += state->held_head_bytes;
-    if (state->response_chunked && state->cork_start != nullptr && state->corked_write_bytes > 0) {
-        for (usize size = state->corked_write_bytes; size != 0; size >>= 4) length++;
-        length += 4;
-    }
+    if (state->response_chunked && state->cork_start != nullptr)
+        length += http_chunk_frame_bytes(state->corked_write_bytes);
     return length;
 }
 
@@ -3618,12 +3635,13 @@ done:
     return success;
 }
 
-/* Node's writableLength for a ClientRequest: what the transport has not been given. */
-/* Node's writableLength: the bytes the transport has not been given, the head among
- * them until it goes out, as Node's outputData and socket buffer hold it. */
+/* Node's writableLength for a ClientRequest: the bytes the transport has not been given,
+ * with their chunk framing and the head until it goes out, as Node's outputData, chunk
+ * buffer and socket buffer hold them. */
 static usize http_client_unsent_bytes(const MalNodeHttpClientState *state) {
     usize head = state->pending_head != nullptr ? state->pending_head_length : 0;
-    return state->queued_write_bytes - state->segment_bytes + head;
+    usize corked_frame = state->request_chunked ? http_chunk_frame_bytes(state->corked_write_bytes) : 0;
+    return state->queued_write_bytes - state->segment_bytes + head + state->unsent_frame_bytes + corked_frame;
 }
 
 /* Node's request emits 'drain' when its socket's buffer empties after a write returned
@@ -4022,6 +4040,9 @@ static bool http_client_pump(MalVm *vm, MalNodeHttpClientState *state) {
         }
         state->next_write_token++;
         if (transfer) write->bytes = nullptr;
+        if (state->request_chunked && write->offset == 0)
+            state->unsent_frame_bytes -= http_chunk_frame_bytes(write->grouped ? write->frame_length : write->length);
+        if (state->request_chunked && end_stream) state->unsent_frame_bytes -= HTTP_LAST_CHUNK_BYTES;
         state->segments[(state->segment_first + state->segment_count) % state->segment_capacity] =
             (MalNodeHttpUploadSegment) {.bytes = selected, .entries = entries};
         state->segment_count++;
@@ -4054,6 +4075,8 @@ static void http_client_uncork(MalNodeHttpClientState *state) {
     }
     first->frame_length = length;
     state->write_tail->group_end = length != 0;
+    state->unsent_frame_bytes += http_chunk_frame_bytes(length);
+    state->corked_write_bytes = 0;
 }
 
 static void http_client_uncork_job(MalVm *vm, void *data, MalValue request, bool rejected) {
@@ -4100,6 +4123,10 @@ static MalValue http_client_write(
     if ((state->socket_published || state->corked > 0) && state->cork_start == nullptr && length > 0) {
         state->cork_start = state->write_tail;
         mal_vm_enqueue_next_tick_job(vm, http_client_uncork_job, nullptr, state->request);
+    }
+    if (state->request_chunked) {
+        if (state->cork_start != nullptr) state->corked_write_bytes += length;
+        else state->unsent_frame_bytes += http_chunk_frame_bytes(length);
     }
     if (!http_client_pump(vm, state)) {
         return mal_value_new_boolean(false);
@@ -5339,6 +5366,11 @@ static MalValue http_client_end(
         state->ending = false;
         return mal_value_new_undefined();
     }
+    // A cork group takes the final chunk into its frame.
+    if (state->request_chunked) {
+        state->unsent_frame_bytes += HTTP_LAST_CHUNK_BYTES;
+        if (state->cork_start == nullptr) state->unsent_frame_bytes += http_chunk_frame_bytes(length);
+    }
     // end() uncorks fully, as Node's does.
     state->corked = 0;
     http_client_uncork(state);
@@ -5964,7 +5996,7 @@ static bool http_response_start_implicit(
  * larger than the room left goes out in parts. */
 static bool http_response_pump(MalNodeHttpRequestState *state) {
     if (!state->response_in_flight) return true;
-    while (!state->final_submitted && state->segment_count < HTTP_RESPONSE_SEGMENTS) {
+    while (!state->final_submitted) {
         MalNodeHttpResponseWrite *write = state->unsent;
         if (write != nullptr && write == state->cork_start) return true;
         if (write == nullptr) {
@@ -6059,10 +6091,18 @@ static bool http_response_pump(MalNodeHttpRequestState *state) {
         if (end_stream) {
             state->final_submitted = true;
         } else {
-            state->next_write_token++;
-            state->segments[(state->segment_first + state->segment_count) % HTTP_RESPONSE_SEGMENTS] =
-                (MalNodeHttpResponseSegment) {.bytes = (u32) selected, .entries = (u32) entries};
-            state->segment_count++;
+            u64 token = state->next_write_token++;
+            if (state->segment_count < HTTP_RESPONSE_SEGMENTS) {
+                state->segments[(state->segment_first + state->segment_count) % HTTP_RESPONSE_SEGMENTS] =
+                    (MalNodeHttpResponseSegment) {.bytes = (u32) selected, .entries = (u32) entries, .token = token};
+                state->segment_count++;
+            } else {
+                MalNodeHttpResponseSegment *newest =
+                    &state->segments[(state->segment_first + state->segment_count - 1) % HTTP_RESPONSE_SEGMENTS];
+                newest->bytes += (u32) selected;
+                newest->entries += (u32) entries;
+                newest->token = token;
+            }
             state->segment_bytes += selected;
         }
     }
@@ -6144,8 +6184,7 @@ static void http_response_dispatch_write(
     MalVm *vm, MalNodeHttpRequestState *state) {
     usize completed = 0;
     bool retired = false;
-    while (state->segment_count > 0
-           && state->next_write_token - state->segment_count <= state->ready_write_token) {
+    while (state->segment_count > 0 && state->segments[state->segment_first].token <= state->ready_write_token) {
         MalNodeHttpResponseSegment *segment = &state->segments[state->segment_first];
         state->segment_bytes -= segment->bytes;
         completed += segment->entries;

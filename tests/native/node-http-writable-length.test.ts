@@ -27,7 +27,7 @@ beforeAll(() => {
 	});
 });
 it.each(["compiled", "interpreted"] as const)(
-	"counts the unsent head in writableLength as Node does with %s execution",
+	"counts unsent bytes, heads and chunk framing in writableLength as Node does with %s execution",
 	(backend) => {
 		expect(runToStdout(pair[backend], { timeoutMs: 30000 })).toBe(expected);
 	},
