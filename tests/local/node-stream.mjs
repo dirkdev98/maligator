@@ -816,6 +816,59 @@ async function main() {
 		"promise pipeline forwards errors and destroys unfinished stages",
 	);
 
+	const writes = [];
+	class PrototypeWritable extends Writable {
+		_write(chunk, encoding, done) {
+			writes.push("prototype:" + chunk);
+			done();
+		}
+	}
+	const swappedWritable = new PrototypeWritable({
+		decodeStrings: false,
+		write(chunk, encoding, done) {
+			writes.push("option:" + chunk);
+			done();
+		},
+	});
+	swappedWritable.write("a");
+	swappedWritable._write = (chunk, encoding, done) => {
+		writes.push("replaced:" + chunk);
+		done();
+	};
+	swappedWritable.write("b");
+	delete swappedWritable._write;
+	swappedWritable.write("c");
+	check(
+		writes.join() === "option:a,replaced:b,prototype:c",
+		"each write calls the stream's current _write",
+	);
+
+	const reads = [];
+	class PrototypeReadable extends Readable {
+		_read() {
+			reads.push("prototype");
+			this.push(null);
+		}
+	}
+	const swappedReadable = new PrototypeReadable({
+		read() {
+			reads.push("option");
+			this._read = function () {
+				reads.push("replaced");
+				delete this._read;
+				this.push("b");
+			};
+			this.push("a");
+		},
+	});
+	const readChunks = [];
+	swappedReadable.on("data", (chunk) => readChunks.push(String(chunk)));
+	await onEvent(swappedReadable, "end");
+	check(
+		reads.join() === "option,replaced,prototype" && readChunks.join() === "a,b",
+		"each read calls the stream's current _read",
+	);
+
 	console.log("RESULT " + passed + "/" + total);
 }
 

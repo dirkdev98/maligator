@@ -363,7 +363,8 @@ general:
     X(NEED_READABLE, "needReadable") X(READABLE_LISTENING, "readableListening")           \
     X(EMITTED_READABLE, "emittedReadable") X(RESUME_SCHEDULED, "resumeScheduled")         \
     X(READING_MORE, "readingMore") X(READABLE_ONCE, "readableOnce")                       \
-    X(CORKED, "corked") X(NEED_DRAIN, "needDrain") X(WRITING, "writing")
+    X(CORKED, "corked") X(NEED_DRAIN, "needDrain") X(WRITING, "writing")                  \
+    X(READ_IMPL, "_read") X(WRITE_IMPL, "_write") X(TRANSFORM_IMPL, "_transform")
 
 typedef enum StreamField : u8 {
 #define STREAM_FIELD_ENUM(id, name) STREAM_FIELD_##id,
@@ -917,6 +918,24 @@ static bool stream_load(MalVm *vm, MalValue receiver, StreamLoad name, MalValue 
     if (mal_vm_property_try_load_static_method(vm, receiver, site, out)) return true;
     *out = mal_vm_op_load_property_ic(vm, receiver, stream_static_key(vm, stream_load_names[name]).value, site);
     return vm->completion.kind != MAL_COMPLETION_THROW;
+}
+
+/*
+ * A per-chunk method such as `_write`. Construction options install it as an own
+ * data property, which the view's layout already locates for the receiver's shape,
+ * so that case skips the inline cache; an inherited method still takes it.
+ */
+static inline bool stream_view_load(
+    MalVm *vm, StreamView *view, StreamField field, StreamLoad name, MalValue *out) {
+    MalObject *object = view->object;
+    if (object != nullptr && view->layout->shape == object->shape) {
+        i32 slot = view->layout->slots[field];
+        if (slot >= 0) {
+            *out = mal_object_field_load_shaped(object, (u32) slot);
+            return true;
+        }
+    }
+    return stream_load(vm, view->value, name, out);
 }
 
 // Readable decoding goes through a real node:string_decoder StringDecoder, as in Node.
@@ -2433,7 +2452,8 @@ static void stream_flow_sync(MalVm *vm, MalValue receiver, MalValue state) {
     stream_flow_frames = &frame;
     MalValue read = mal_value_new_undefined();
     while (!mal_value_is_undefined(frame.values[1]) && !stream_flow_blocked(vm, &frame.self, &frame.state)
-           && stream_load(vm, receiver, STREAM_LOAD_READ, &read) && mal_value_is_callable(read)) {
+           && stream_view_load(vm, &frame.self, STREAM_FIELD_READ_IMPL, STREAM_LOAD_READ, &read)
+           && mal_value_is_callable(read)) {
         frame.values[3] = frame.values[1];
         frame.values[1] = mal_value_new_undefined();
         stream_view_set(vm, &frame.state, STREAM_FIELD_LENGTH, mal_value_from_i32(0));
@@ -2877,7 +2897,7 @@ static void stream_start_write(
     roots[4] = stream_write_done(vm, self, state, roots[3], chunk_size);
     bool transform = mal_value_is_object(state->value) && stream_view_true(vm, state, STREAM_FIELD_MAL_TRANSFORM);
     if (transform) {
-        if (stream_load(vm, roots[0], STREAM_LOAD_TRANSFORM, &roots[5])
+        if (stream_view_load(vm, self, STREAM_FIELD_TRANSFORM_IMPL, STREAM_LOAD_TRANSFORM, &roots[5])
             && stream_is_native(vm, roots[5], stream_pass_through_transform)) {
             // PassThrough's _transform only completes with its chunk, so the
             // completion runs without either call.
@@ -2887,7 +2907,8 @@ static void stream_start_write(
             mal_gc_unroot(&root);
             return;
         }
-    } else if (stream_load(vm, roots[0], STREAM_LOAD_WRITE_IMPL, &roots[5]) && !mal_value_is_callable(roots[5])
+    } else if (stream_view_load(vm, self, STREAM_FIELD_WRITE_IMPL, STREAM_LOAD_WRITE_IMPL, &roots[5])
+               && !mal_value_is_callable(roots[5])
                && stream_load(vm, roots[0], STREAM_LOAD_WRITEV_IMPL, &roots[6]) && mal_value_is_callable(roots[6])) {
         // Node's default _write hands a lone chunk to _writev.
         MalValue entry = mal_value_from_object(mal_intrinsic_new_object(vm));
@@ -3703,7 +3724,8 @@ static MalValue stream_read_core(MalVm *vm, MalValue receiver, MalValue n_value)
         do_read = false;
     } else if (do_read) {
         stream_view_set(vm, &state, STREAM_FIELD_SYNC, mal_value_new_boolean(true));
-        if (stream_load(vm, roots[0], STREAM_LOAD_READ, &roots[2]) && mal_value_is_callable(roots[2])) {
+        if (stream_view_load(vm, &self, STREAM_FIELD_READ_IMPL, STREAM_LOAD_READ, &roots[2])
+            && mal_value_is_callable(roots[2])) {
             stream_view_set(vm, &state, STREAM_FIELD_MAL_READING, mal_value_new_boolean(true));
             stream_view_set(vm, &state, STREAM_FIELD_READING, mal_value_new_boolean(true));
             if (length == 0) stream_view_set(vm, &state, STREAM_FIELD_NEED_READABLE, mal_value_new_boolean(true));
