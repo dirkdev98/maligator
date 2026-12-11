@@ -155,11 +155,15 @@ static MalValue ts_slot(MalValue callee, i32 index) {
     return mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), index);
 }
 
-/* PromiseResolve(%Promise%, value), as WebIDL converts a transformer callback's result. */
+/*
+ * Converts a transformer callback's result to a promise the way the Streams reference
+ * implementation's WebIDL bindings do: a new promise resolved with it. A promise result
+ * is adopted through the thenable job, two ticks later than PromiseResolve would return
+ * it. Those ticks are observable: a cancel() that errors the stream must let the
+ * writable side finish erroring before readable.cancel() settles.
+ */
 static MalValue ts_promise_resolve(MalVm *vm, MalValue value) {
-    MalValue promise;
-    if (mal_promise_resolve_value(vm, value, &promise)) return promise;
-    return ts_settled(vm, ts_take_throw(vm), true);
+    return ts_settled(vm, value, false);
 }
 
 /*

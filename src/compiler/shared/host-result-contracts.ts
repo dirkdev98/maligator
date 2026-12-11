@@ -4909,7 +4909,7 @@ export const HOST_OBJECT_RESULTS: {
 		),
 		ReadableStreamBYOBRequest: exportsWithContracts([returned(OBJECT | NULL), "view"]),
 		WritableStreamDefaultController: exportsWithContracts([
-			returned(UNDEFINED),
+			hostObject("AbortSignal"),
 			"signal",
 		]),
 		TransformStreamDefaultController: exportsWithContracts([

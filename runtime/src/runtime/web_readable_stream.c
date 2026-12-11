@@ -3158,18 +3158,26 @@ static void rs_pipe_attach(MalVm *vm, MalValue promise,
 }
 
 /*
- * Reacts to the pipe's latest write settling, as a reaction to that write's promise
- * would. False when the pipe has not written.
+ * Shutdown waits for the pipe's writes to finish while the destination is writable,
+ * reacting to the latest write's promise as the spec's reference implementation does.
+ * That wait is a reaction even when the pipe has not written, so the shutdown action
+ * runs after the destination's start reaction queued before it. False when the
+ * destination is no longer writable and the caller continues synchronously.
  */
 static bool rs_pipe_after_write(MalVm *vm, MalNativeFunctionObject *state,
     MalNativeFunctionCallback fulfilled_callback, MalNativeFunctionCallback rejected_callback) {
-    if (!rs_pipe_state_bool(state, RS_PIPE_WROTE)) return false;
-    MalValue state_value = mal_value_from_native_function_object(state);
+    MalValue writer = mal_native_function_object_get_slot(state, RS_PIPE_WRITER);
+    if (!mal_writable_stream_default_writer_is_writable(writer)) return false;
+    MalValue roots[2] = {mal_value_from_native_function_object(state), mal_value_new_undefined()};
     MalRootSpan span;
-    mal_gc_root(&span, &state_value, 1);
-    MalValue promise = mal_writable_stream_default_writer_pipe_write_promise(vm,
-        mal_native_function_object_get_slot(state, RS_PIPE_WRITER));
-    rs_pipe_attach(vm, promise, fulfilled_callback, rejected_callback, state_value);
+    mal_gc_root(&span, roots, 2);
+    if (rs_pipe_state_bool(state, RS_PIPE_WROTE)) {
+        roots[1] = mal_writable_stream_default_writer_pipe_write_promise(vm, writer);
+    } else if (!mal_promise_resolve_value(vm, mal_value_new_undefined(), &roots[1])) {
+        mal_gc_unroot(&span);
+        return false;
+    }
+    rs_pipe_attach(vm, roots[1], fulfilled_callback, rejected_callback, roots[0]);
     mal_gc_unroot(&span);
     return true;
 }
@@ -3346,10 +3354,8 @@ static void rs_pipe_shutdown_source_error(
     mal_native_function_object_set_slot(
         state, RS_PIPE_SHUTTING_DOWN, mal_value_new_boolean(true));
     mal_native_function_object_set_slot(state, RS_PIPE_REASON, reason);
-    MalValue writer = mal_native_function_object_get_slot(state, RS_PIPE_WRITER);
     // Writes are FIFO, and shutting down prevents the pipe from enqueueing more.
-    if (!mal_writable_stream_default_writer_is_writable(writer) ||
-        !rs_pipe_after_write(vm, state, rs_pipe_source_error_write_settled,
+    if (!rs_pipe_after_write(vm, state, rs_pipe_source_error_write_settled,
             rs_pipe_source_error_write_settled)) {
         rs_pipe_source_error_run_action(vm, state);
     }
@@ -3414,7 +3420,7 @@ static void rs_pipe_shutdown_source_closed(
         }
         return;
     }
-    MalValue action = mal_writable_stream_default_writer_close(vm,
+    MalValue action = mal_writable_stream_default_writer_close_with_error_propagation(vm,
         mal_native_function_object_get_slot(state, RS_PIPE_WRITER));
     rs_pipe_attach(vm, action, rs_pipe_close_fulfilled,
         rs_pipe_close_rejected, mal_value_from_native_function_object(state));
@@ -3506,16 +3512,18 @@ static MalValue rs_pipe_ready_fulfilled(MalVm *vm, MalValue self,
     return mal_value_new_undefined();
 }
 
+/*
+ * Waits for the destination's ready promise. That rejects as soon as the destination
+ * starts erroring, but errors propagate backward only once it has errored, which
+ * the closed promise's rejection reports.
+ */
 static void rs_pipe_pump(MalVm *vm, MalNativeFunctionObject *state) {
-    MalValue roots[3] = {
-        mal_value_from_native_function_object(state), mal_value_new_undefined(), mal_value_new_undefined(),
-    };
+    MalValue roots[2] = {mal_value_from_native_function_object(state), mal_value_new_undefined()};
     MalRootSpan span;
-    mal_gc_root(&span, roots, 3);
+    mal_gc_root(&span, roots, 2);
     roots[1] = rs_pipe_handler(vm, roots[0], rs_pipe_ready_fulfilled);
-    roots[2] = rs_pipe_handler(vm, roots[0], rs_pipe_destination_rejected);
     mal_writable_stream_default_writer_react_to_ready(vm,
-        mal_native_function_object_get_slot(state, RS_PIPE_WRITER), roots[1], roots[2]);
+        mal_native_function_object_get_slot(state, RS_PIPE_WRITER), roots[1], mal_value_new_undefined());
     mal_gc_unroot(&span);
 }
 
@@ -5011,6 +5019,8 @@ static void rs_trace(MalHeapHeader *cell) {
             mal_gc_mark_value(object->as.writable_stream.controller);
             mal_gc_mark_value(object->as.writable_stream.writer);
             mal_gc_mark_value(object->as.writable_stream.stored_error);
+            mal_gc_mark_value(object->as.writable_stream.pending_abort_promise);
+            mal_gc_mark_value(object->as.writable_stream.pending_abort_reason);
             break;
         case MAL_WRITABLE_STREAM_DEFAULT_CONTROLLER:
             mal_gc_mark_value(object->as.writable_controller.stream);
@@ -5021,6 +5031,8 @@ static void rs_trace(MalHeapHeader *cell) {
             mal_gc_mark_value(object->as.writable_controller.size_algorithm);
             mal_gc_mark_value(object->as.writable_controller.operation_fulfilled);
             mal_gc_mark_value(object->as.writable_controller.operation_rejected);
+            mal_gc_mark_value(object->as.writable_controller.signal);
+            mal_gc_mark_value(object->as.writable_controller.abort_reason);
             mal_gc_mark_value(object->as.writable_controller.pipe_write_error);
             for (MalWritableStreamWriteRequest *request =
                      object->as.writable_controller.queue_head;

@@ -90,9 +90,11 @@ streams/transform-streams/properties.any.js
 streams/transform-streams/reentrant-strategies.any.js
 streams/transform-streams/strategies.any.js
 streams/transform-streams/terminate.any.js
+streams/writable-streams/aborting.any.js
 streams/writable-streams/bad-strategies.any.js
 streams/writable-streams/bad-underlying-sinks.any.js
 streams/writable-streams/byte-length-queuing-strategy.any.js
+streams/writable-streams/close.any.js
 streams/writable-streams/constructor.any.js
 streams/writable-streams/count-queuing-strategy.any.js
 streams/writable-streams/error.any.js
@@ -101,6 +103,7 @@ streams/writable-streams/general.any.js
 streams/writable-streams/properties.any.js
 streams/writable-streams/reentrant-strategy.any.js
 streams/writable-streams/start.any.js
+streams/writable-streams/write.any.js
 url/url-searchparams.any.js
 url/url-statics-canparse.any.js
 url/url-statics-parse.any.js

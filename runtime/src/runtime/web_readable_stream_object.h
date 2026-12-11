@@ -26,10 +26,13 @@ typedef enum MalReadableStreamKind : u8 {
     MAL_DECOMPRESSION_STREAM,
 } MalReadableStreamKind;
 
+/** A writable stream's "writable" state is MAL_READABLE_STREAM_READABLE. */
 typedef enum MalReadableStreamState : u8 {
     MAL_READABLE_STREAM_READABLE,
     MAL_READABLE_STREAM_CLOSED,
     MAL_READABLE_STREAM_ERRORED,
+    /** A writable stream's "erroring": it errors once its in-flight write or close settles. */
+    MAL_WRITABLE_STREAM_ERRORING,
 } MalReadableStreamState;
 
 typedef struct MalReadableStreamQueueEntry {
@@ -61,6 +64,11 @@ typedef struct MalReadableStreamReadRequest {
     bool data_view;
 } MalReadableStreamReadRequest;
 
+/**
+ * A write request with its chunk, or the close request with the close sentinel: the
+ * spec's [[writeRequests]] and [[closeRequest]] share the controller's [[queue]], in
+ * the order they were made.
+ */
 typedef struct MalWritableStreamWriteRequest {
     struct MalWritableStreamWriteRequest *next;
     MalValue chunk;
@@ -145,6 +153,11 @@ typedef struct MalReadableStreamObject {
             MalValue controller;
             MalValue writer;
             MalValue stored_error;
+            /** [[pendingAbortRequest]]'s promise, undefined while no abort is pending. */
+            MalValue pending_abort_promise;
+            MalValue pending_abort_reason;
+            bool pending_abort_was_erroring;
+            bool backpressure;
         } writable_stream;
         struct {
             MalValue stream;
@@ -156,6 +169,13 @@ typedef struct MalReadableStreamObject {
             /** Sink operation reactions, created on the first write or close and reused afterwards. */
             MalValue operation_fulfilled;
             MalValue operation_rejected;
+            /**
+             * [[abortController]]'s signal, created when first read. Until then an abort
+             * that nothing can observe only records its reason in `abort_reason`.
+             */
+            MalValue signal;
+            MalValue abort_reason;
+            /** The queue's head is in flight: [[inFlightWriteRequest]] or [[inFlightCloseRequest]]. */
             MalWritableStreamWriteRequest *queue_head;
             MalWritableStreamWriteRequest *queue_tail;
             /** One completed request kept for the next write; see rs_entry_new. */
@@ -170,8 +190,10 @@ typedef struct MalReadableStreamObject {
             f64 queue_total_size;
             f64 high_water_mark;
             bool started;
-            bool writing;
+            bool in_flight;
+            /** WritableStreamCloseQueuedOrInFlight. */
             bool close_requested;
+            bool aborted;
             bool pipe_write_rejected;
             /**
              * The sink is the host's, and a write() that returns undefined settles
@@ -310,7 +332,7 @@ void mal_writable_stream_default_writer_pipe_write(MalVm *vm, MalValue value, Ma
  * settles or already did. Call it only after such a write.
  */
 MalValue mal_writable_stream_default_writer_pipe_write_promise(MalVm *vm, MalValue value);
-MalValue mal_writable_stream_default_writer_close(MalVm *vm, MalValue value);
+MalValue mal_writable_stream_default_writer_close_with_error_propagation(MalVm *vm, MalValue value);
 MalValue mal_writable_stream_default_writer_abort(
     MalVm *vm, MalValue value, MalValue reason);
 void mal_writable_stream_default_writer_release(MalVm *vm, MalValue value);

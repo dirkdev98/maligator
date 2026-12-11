@@ -40,7 +40,9 @@ async function transformJobOrder() {
 			log.push(`transform:${chunk}`);
 			if (chunk === "bad") throw new Error("bad");
 			controller.enqueue(chunk);
-			if (chunk === "later") return Promise.resolve();
+			// Node returns a native promise result as is, two jobs earlier than the
+			// reference implementation's bindings adopt it. Both adopt a thenable alike.
+			if (chunk === "later") return { then: (resolve) => resolve() };
 		},
 	});
 	const writer = stream.writable.getWriter();

@@ -825,8 +825,20 @@ const WPT_DOMAINS: Array<WptDomain> = [
 				],
 			},
 			{
+				name: "WritableStream#abort",
+				tests: ["streams/writable-streams/aborting.any.js"],
+			},
+			{
+				name: "WritableStream#close",
+				tests: ["streams/writable-streams/close.any.js"],
+			},
+			{
 				name: "WritableStream#error",
 				tests: ["streams/writable-streams/error.any.js"],
+			},
+			{
+				name: "WritableStream#write",
+				tests: ["streams/writable-streams/write.any.js"],
 			},
 			{
 				name: "WritableStream#writer",
