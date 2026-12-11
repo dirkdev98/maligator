@@ -119,7 +119,8 @@ typedef struct MalStreamStateObject {
     /*
      * A writable side's queued write records, consumed from `write_index` on, the
      * end() callbacks still waiting for 'finish', and the count of synchronous writes
-     * whose afterWrite tick has not run.
+     * whose afterWrite tick has not run. Both lists start undefined, which readers
+     * treat as empty, since most writables never queue a write or wait on end().
      */
     MalValue write_queue;
     MalValue write_index;
@@ -1170,10 +1171,6 @@ static MalValue stream_new_writable_state(MalVm *vm, MalValue options, bool dupl
     state->data_shape = state->object.shape;
     stream_native_set_flag(state, STREAM_FLAG_OBJECT_MODE, object_mode);
     stream_native_set_flag(state, STREAM_FLAG_DECODE_STRINGS, should_decode_strings);
-    MalValue write_queue = stream_new_array(vm);
-    stream_state_store(state, &state->write_queue, write_queue);
-    MalValue end_callbacks = stream_new_array(vm);
-    stream_state_store(state, &state->end_callbacks, end_callbacks);
     mal_gc_unroot(&root);
     return roots[2];
 }
@@ -2620,7 +2617,7 @@ static void stream_clear_end_callbacks(
     mal_gc_root(&root, roots, countof(roots));
     roots[1] = stream_own(vm, roots[0], "_malEndCallbacks");
     stream_call_callbacks(vm, roots[1], error, has_error);
-    if (mal_value_is_object(roots[0])) mal_node_stream_state_set(vm, roots[0], "_malEndCallbacks", stream_new_array(vm));
+    if (mal_value_is_object(roots[0])) mal_node_stream_state_set(vm, roots[0], "_malEndCallbacks", mal_value_new_undefined());
     mal_gc_unroot(&root);
 }
 
@@ -2656,9 +2653,8 @@ static void stream_fail_writes(
             }
         }
     }
-    roots[3] = stream_new_array(vm);
     roots[5] = stream_own(vm, roots[0], "_writableState");
-    mal_node_stream_state_set(vm, roots[5], "_malWriteQueue", roots[3]);
+    mal_node_stream_state_set(vm, roots[5], "_malWriteQueue", mal_value_new_undefined());
     mal_node_stream_state_set(vm, roots[5], "_malWriteIndex", mal_value_from_i32(0));
     stream_set_buffered_length(vm, roots[5], 0);
     stream_clear_end_callbacks(vm, roots[0], roots[2], true);
@@ -3003,8 +2999,8 @@ static void stream_process_writes(MalVm *vm, MalValue receiver) {
  * empty queue so that write would be the one just requested. */
 static bool stream_write_can_start(MalVm *vm, StreamView *self, StreamView *state) {
     MalValue queue = stream_view_get(vm, state, STREAM_FIELD_MAL_WRITE_QUEUE);
-    return mal_value_is_array_object(queue)
-        && mal_array_object_length(mal_value_to_array_object(queue)) == 0
+    return (mal_value_is_undefined(queue)
+            || (mal_value_is_array_object(queue) && mal_array_object_length(mal_value_to_array_object(queue)) == 0))
         && !stream_view_true(vm, state, STREAM_FIELD_BUFFER_PROCESSING)
         && !stream_view_true(vm, state, STREAM_FIELD_WRITING) && stream_view_i32(vm, state, STREAM_FIELD_CORKED, 0) <= 0
         && !stream_view_true(vm, state, STREAM_FIELD_DESTROYED);
