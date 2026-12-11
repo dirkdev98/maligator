@@ -1,0 +1,149 @@
+// A Transform holds each write's callback while its readable side holds its
+// highWaterMark or more, so a paused Transform pushes back on its writer instead of
+// buffering without bound.
+import { PassThrough, pipeline, Readable, Transform, Writable } from "node:stream";
+
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+const chunk = (fill) => Buffer.alloc(4096, fill);
+
+async function writeUntilRead(label, stream, writes = 6) {
+	const log = [];
+	let completed = 0;
+	stream.on("drain", () =>
+		log.push(`drain w=${stream.writableLength} r=${stream.readableLength}`),
+	);
+	for (let i = 0; i < writes; i++) {
+		const accepted = stream.write(chunk(i), () => completed++);
+		log.push(
+			`write ${i}: ${accepted} w=${stream.writableLength} r=${stream.readableLength}`,
+		);
+	}
+	await tick();
+	log.push(
+		`paused: callbacks=${completed} w=${stream.writableLength} r=${stream.readableLength} needDrain=${stream.writableNeedDrain}`,
+	);
+	let reads = 0;
+	while (stream.read() !== null) reads++;
+	log.push(`read ${reads}: w=${stream.writableLength} r=${stream.readableLength}`);
+	await tick();
+	while (stream.read() !== null) reads++;
+	await tick();
+	log.push(
+		`drained: callbacks=${completed} reads=${reads} w=${stream.writableLength} r=${stream.readableLength}`,
+	);
+	console.log(`${label}\n  ${log.join("\n  ")}`);
+}
+
+await writeUntilRead("PassThrough", new PassThrough({ highWaterMark: 8192 }));
+await writeUntilRead(
+	"Transform calling back with data",
+	new Transform({
+		highWaterMark: 8192,
+		transform(data, encoding, callback) {
+			callback(null, data);
+		},
+	}),
+);
+await writeUntilRead(
+	"Transform pushing before its callback",
+	new Transform({
+		highWaterMark: 8192,
+		transform(data, encoding, callback) {
+			this.push(data);
+			callback();
+		},
+	}),
+);
+await writeUntilRead(
+	"Transform calling back later",
+	new Transform({
+		highWaterMark: 8192,
+		transform(data, encoding, callback) {
+			setImmediate(() => callback(null, data));
+		},
+	}),
+);
+await writeUntilRead(
+	"readableHighWaterMark 0",
+	new PassThrough({ readableHighWaterMark: 0 }),
+);
+await writeUntilRead(
+	"objectMode",
+	new PassThrough({ objectMode: true, highWaterMark: 2 }),
+);
+
+{
+	// A transform that pushes nothing completes its writes even while the readable side is full.
+	const filter = new Transform({
+		highWaterMark: 4096,
+		transform(data, encoding, callback) {
+			callback();
+		},
+	});
+	filter.push(chunk(0));
+	const accepted = [];
+	for (let i = 0; i < 3; i++) accepted.push(filter.write(chunk(i)));
+	console.log(
+		`filter: ${accepted.join(",")} w=${filter.writableLength} r=${filter.readableLength}`,
+	);
+}
+
+{
+	// end() lets later writes through, but 'finish' waits for the held write.
+	const stream = new PassThrough({ highWaterMark: 4096 });
+	const log = [];
+	stream.on("finish", () => log.push("finish"));
+	stream.write(chunk(1));
+	stream.end(chunk(2));
+	await tick();
+	log.push(
+		`ended: w=${stream.writableLength} r=${stream.readableLength} finished=${stream.writableFinished}`,
+	);
+	stream.read();
+	await tick();
+	log.push(
+		`read: w=${stream.writableLength} r=${stream.readableLength} finished=${stream.writableFinished}`,
+	);
+	console.log(`end while held: ${log.join(", ")}`);
+}
+
+async function slowConsumer(usePipeline) {
+	const total = 4 * 1024 * 1024;
+	let produced = 0;
+	let written = 0;
+	let peak = 0;
+	const source = new Readable({
+		read() {
+			if (produced >= total) {
+				this.push(null);
+				return;
+			}
+			produced += 16384;
+			this.push(Buffer.alloc(16384));
+		},
+	});
+	const sink = new Writable({
+		highWaterMark: 16384,
+		write(data, encoding, callback) {
+			written += data.length;
+			peak = Math.max(peak, produced - written);
+			setImmediate(callback);
+		},
+	});
+	const transform = new PassThrough();
+	await new Promise((resolve, reject) => {
+		if (usePipeline) {
+			pipeline(source, transform, sink, (error) => (error ? reject(error) : resolve()));
+		} else {
+			source.pipe(transform).pipe(sink);
+			sink.on("finish", resolve);
+		}
+	});
+	const limit = 512 * 1024;
+	console.log(
+		`slow ${usePipeline ? "pipeline" : "pipe"}: written=${written} bounded=${peak <= limit}`,
+	);
+}
+
+await slowConsumer(false);
+await slowConsumer(true);

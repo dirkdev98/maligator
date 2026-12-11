@@ -155,6 +155,13 @@ typedef struct MalStreamStateObject {
     // The error destroy() recorded first, which Node's errored can outlive or precede.
     MalValue stream_error;
     /*
+     * A Transform's writable side: the done function of a write whose completion waits
+     * for _read (Node's kCallback), or undefined, and the readable length when the write
+     * in flight entered _transform, or -1 for a write that cannot wait, such as _writev.
+     */
+    MalValue held_write;
+    i32 transform_length;
+    /*
      * Slot storage for Node's own data fields, which the embedded sidecar points at, so
      * a state needs no separate buffer or finalizer. Properties added past these move
      * the fields to an owned buffer, as for any object that outgrows its slots.
@@ -210,6 +217,7 @@ static void stream_state_trace(MalHeapHeader *cell) {
     mal_gc_mark_value(state->pipes_no_end);
     mal_gc_mark_value(state->pipe_sources);
     mal_gc_mark_value(state->stream_error);
+    mal_gc_mark_value(state->held_write);
 }
 
 static MalValue stream_native_flowing(const MalStreamStateObject *state) {
@@ -1169,6 +1177,8 @@ static MalValue stream_new_state(MalVm *vm, bool writable) {
     state->pipes_no_end = mal_value_new_undefined();
     state->pipe_sources = mal_value_new_undefined();
     state->stream_error = mal_value_new_undefined();
+    state->held_write = mal_value_new_undefined();
+    state->transform_length = -1;
     for (u32 index = 0; index < countof(state->data_slots); index++) {
         state->data_slots[index] = mal_value_new_undefined();
     }
@@ -1409,6 +1419,29 @@ static void stream_install_hooks(MalVm *vm, MalValue receiver, StreamOptions *op
     mal_gc_unroot(&root);
 }
 
+/*
+ * Node's Transform constructor: a readable highWaterMark of 0 also makes the writable
+ * one `writableHighWaterMark || 0`, so the stream buffers on its readable side only.
+ */
+static void stream_transform_writable_mark(MalVm *vm, StreamOptions *options, MalValue readable, MalValue writable) {
+    StreamView readable_view = stream_view(vm, readable);
+    if (stream_view_i32(vm, &readable_view, STREAM_FIELD_HIGH_WATER_MARK, -1) != 0) return;
+    MalValue roots[] = {writable};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    MalValue option = stream_options_get(vm, options, STREAM_LOAD_OPT_WRITABLE_HIGH_WATER_MARK);
+    f64 mark = 0;
+    if (mal_ops_is_number(option)) {
+        f64 number = mal_ops_number_as_f64(option);
+        if (isfinite(number) && number > 0) mark = number > INT32_MAX ? INT32_MAX : floor(number);
+    }
+    StreamView writable_view = stream_view(vm, roots[0]);
+    if (vm->completion.kind != MAL_COMPLETION_THROW) {
+        stream_view_set(vm, &writable_view, STREAM_FIELD_HIGH_WATER_MARK, mal_value_from_i32((i32) mark));
+    }
+    mal_gc_unroot(&root);
+}
+
 static void stream_init_kind(
     MalVm *vm, MalValue receiver, MalValue options_value, i32 kind) {
     StreamOptions options = {.value = options_value};
@@ -1440,6 +1473,9 @@ static void stream_init_kind(
             values[next] = stream_new_writable_state(vm, &options, kind != STREAM_WRITABLE);
             // A Transform's writes run _transform and its end runs _flush; the state carries the kind.
             stream_native_set_flag(stream_state_native(values[next]), STREAM_FLAG_MAL_TRANSFORM, kind == STREAM_TRANSFORM);
+            if (kind == STREAM_TRANSFORM && vm->completion.kind != MAL_COMPLETION_THROW) {
+                stream_transform_writable_mark(vm, &options, values[1], values[next]);
+            }
             next++;
             if (readable) {
                 MalValue half_open = stream_options_get(vm, &options, STREAM_LOAD_OPT_ALLOW_HALF_OPEN);
@@ -3023,27 +3059,92 @@ static __attribute__((noinline)) void stream_write_release(MalVm *vm, StreamView
     stream_view_set(vm, state, STREAM_FIELD_LENGTH, mal_value_from_i32(length < 0 ? 0 : length));
 }
 
-static __attribute__((noinline)) bool stream_write_settled_push(
+// Push's result, Node's canPushMore, or undefined after a throw.
+static __attribute__((noinline)) MalValue stream_write_settled_push(
     MalVm *vm, MalValue state, MalValue stream, MalValue callback, MalValue chunk) {
     // Push runs JavaScript, which can drop the last reference to the done function holding these.
     MalValue roots[] = {state, stream, callback, chunk};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    stream_push(vm, stream, &roots[3], 1, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED);
+    MalValue more = stream_push(vm, stream, &roots[3], 1, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED);
     mal_gc_unroot(&root);
-    return vm->completion.kind != MAL_COMPLETION_THROW;
+    return vm->completion.kind == MAL_COMPLETION_THROW ? MAL_VALUE_UNDEFINED : more;
+}
+
+static MalValue stream_new_done(MalVm *vm, MalValue receiver, MalValue callback, i32 mode, i32 chunk_size);
+
+static __attribute__((noinline)) void stream_transform_begin_named(
+    MalVm *vm, MalStreamStateObject *writable, MalValue readable) {
+    StreamView view = stream_view(vm, readable);
+    writable->transform_length = mal_value_is_object(readable) ? stream_view_i32(vm, &view, STREAM_FIELD_LENGTH, 0) : -1;
+}
+
+// Node's Transform._write reads the readable length before it calls _transform.
+static inline __attribute__((always_inline)) void stream_transform_begin(
+    MalVm *vm, StreamView *self, MalStreamStateObject *writable) {
+    MalValue readable = stream_view_get(vm, self, STREAM_FIELD_READABLE_STATE);
+    MalStreamStateObject *native = stream_state_native(readable);
+    MalValue *data = native != nullptr && !native->writable ? stream_state_data(native) : nullptr;
+    if (data != nullptr && mal_value_is_int32(data[STREAM_READABLE_DATA_LENGTH])) {
+        writable->transform_length = mal_value_to_i32(data[STREAM_READABLE_DATA_LENGTH]);
+        return;
+    }
+    stream_transform_begin_named(vm, writable, readable);
+}
+
+/*
+ * Node's Transform._write keeps a write's callback (kCallback) once its transform
+ * pushed data that leaves the readable side at its highWaterMark or above, unless
+ * either side has ended, and Transform._read calls it. The write stays in flight
+ * meanwhile, so later writes queue, writableLength counts them and write() returns
+ * false at the writable highWaterMark. `done` is the write's done function, or
+ * undefined for the native PassThrough's completion, which then gets one.
+ */
+static __attribute__((noinline)) bool stream_transform_hold(
+    MalVm *vm, MalValue stream, MalStreamStateObject *writable, MalValue done, MalValue callback, i32 chunk_size) {
+    i32 before = writable->transform_length;
+    if (before < 0 || stream_native_flag(writable, STREAM_FLAG_ENDED)) return false;
+    StreamView self = stream_view(vm, stream);
+    StreamView readable = stream_view(vm, stream_view_get(vm, &self, STREAM_FIELD_READABLE_STATE));
+    if (!mal_value_is_object(readable.value) || stream_view_true(vm, &readable, STREAM_FIELD_ENDED)) return false;
+    i32 length = stream_view_i32(vm, &readable, STREAM_FIELD_LENGTH, 0);
+    if (length == before || length < stream_view_i32(vm, &readable, STREAM_FIELD_HIGH_WATER_MARK, 16384)) return false;
+    if (mal_value_is_undefined(done)) {
+        MalValue roots[] = {stream, callback, mal_value_from_object(&writable->object)};
+        MalRootSpan root;
+        mal_gc_root(&root, roots, countof(roots));
+        done = stream_new_done(vm, roots[0], roots[1], 0, chunk_size);
+        MalNativeFunctionObject *record = mal_value_to_native_function_object(done);
+        stream_done_set(record, STREAM_DONE_CALLED, mal_value_new_boolean(true));
+        stream_done_set(record, STREAM_DONE_SYNC, mal_value_new_boolean(false));
+        mal_gc_unroot(&root);
+    }
+    stream_state_store(writable, &writable->held_write, done);
+    return true;
 }
 
 /*
  * The completion below of a write whose _write or _transform called back before
  * returning, without an error, on the native writable state `state`. Without data no
  * JavaScript runs, so nothing needs roots; data goes through push, which can run
- * JavaScript, and the completion then keeps the state it started with.
+ * JavaScript, and the completion then keeps the state it started with. A Transform's
+ * write can stay in flight instead; see stream_transform_hold. Push returning true
+ * leaves the readable side below its highWaterMark or empty, so a write that found
+ * it empty cannot wait, which spares flowing pipes the check.
  */
 static inline __attribute__((always_inline)) void stream_write_complete(
-    MalVm *vm, MalValue state, MalStreamStateObject *native, MalValue stream, MalValue callback, i32 chunk_size,
-    MalValue chunk) {
-    if (!mal_value_is_nil(chunk) && !stream_write_settled_push(vm, state, stream, callback, chunk)) return;
+    MalVm *vm, MalValue state, MalStreamStateObject *native, MalValue stream, MalValue done, MalValue callback,
+    i32 chunk_size, MalValue chunk) {
+    bool room = false;
+    if (!mal_value_is_nil(chunk)) {
+        MalValue more = stream_write_settled_push(vm, state, stream, callback, chunk);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) return;
+        room = mal_value_is_boolean(more) && mal_value_to_boolean(more);
+    }
+    if (stream_native_flag(native, STREAM_FLAG_MAL_TRANSFORM) && !(room && native->transform_length <= 0)
+        && stream_transform_hold(vm, stream, native, done, callback, chunk_size)) {
+        return;
+    }
     MalValue *data = stream_state_data(native);
     if (data != nullptr) {
         MalValue length = data[STREAM_WRITABLE_DATA_LENGTH];
@@ -3068,17 +3169,43 @@ static inline __attribute__((always_inline)) void stream_write_complete(
 static __attribute__((noinline)) void stream_write_pass_through(
     MalVm *vm, MalValue state, MalStreamStateObject *native, MalValue stream, MalValue callback, i32 chunk_size,
     MalValue chunk) {
-    stream_write_complete(vm, state, native, stream, callback, chunk_size, chunk);
+    stream_write_complete(vm, state, native, stream, MAL_VALUE_UNDEFINED, callback, chunk_size, chunk);
 }
 
 // stream_write_complete for a done function's stream. False, having changed nothing, leaves it to the general completion.
-static bool stream_write_settled(MalVm *vm, MalValue stream, MalValue callback, i32 chunk_size, MalValue chunk) {
+static bool stream_write_settled(
+    MalVm *vm, MalValue stream, MalValue done, MalValue callback, i32 chunk_size, MalValue chunk) {
     StreamView self = stream_view(vm, stream);
     MalValue state = stream_view_get(vm, &self, STREAM_FIELD_WRITABLE_STATE);
     MalStreamStateObject *native = stream_state_native(state);
     if (native == nullptr || !native->writable || stream_state_data(native) == nullptr) return false;
-    stream_write_complete(vm, state, native, stream, callback, chunk_size, chunk);
+    stream_write_complete(vm, state, native, stream, done, callback, chunk_size, chunk);
     return true;
+}
+
+/*
+ * Node's onwrite without an error, after a Transform's push: the write's bytes leave
+ * the writable state, then the queue continues and afterWrite runs, which waits for a
+ * tick while the write's _write or _transform call is still running.
+ */
+static void stream_write_finish(
+    MalVm *vm, MalValue stream, StreamView *state, MalValue callback, i32 chunk_size, bool sync) {
+    bool has_state = mal_value_is_object(state->value);
+    if (has_state) {
+        stream_write_release(vm, state, chunk_size);
+        stream_view_set(vm, state, STREAM_FIELD_WRITING, mal_value_new_boolean(false));
+    }
+    if (!sync) {
+        stream_process_writes(vm, stream);
+        if (vm->completion.kind != MAL_COMPLETION_THROW) stream_after_write(vm, stream, callback, MAL_VALUE_UNDEFINED);
+        return;
+    }
+    if (!mal_value_is_callable(callback) && !(has_state && stream_view_true(vm, state, STREAM_FIELD_NEED_DRAIN))) return;
+    if (has_state) {
+        i32 pending = stream_view_i32(vm, state, STREAM_FIELD_MAL_PENDING_AFTER_WRITES, 0);
+        stream_view_set(vm, state, STREAM_FIELD_MAL_PENDING_AFTER_WRITES, mal_value_from_i32(pending + 1));
+    }
+    stream_enqueue_task(vm, STREAM_TASK_WRITE_DONE, stream, callback, MAL_VALUE_UNDEFINED);
 }
 
 // stream_transform_done once the done function is marked called.
@@ -3116,32 +3243,37 @@ static __attribute__((noinline)) MalValue stream_transform_done_general(
         mal_gc_unroot(&state_root);
         return MAL_VALUE_UNDEFINED;
     }
-    if (mode == 0) {
-        if (has_state) {
-            stream_write_release(vm, &state, chunk_size);
-            stream_view_set(vm, &state, STREAM_FIELD_WRITING, mal_value_new_boolean(false));
-        }
-    } else {
-        mal_node_stream_state_set(vm, stream_own(vm, stream, "_writableState"), "_malFinalBusy", mal_value_new_boolean(false));
-    }
-    bool after_write = mode == 0 && sync
-        && (mal_value_is_callable(callback) || (has_state && stream_view_true(vm, &state, STREAM_FIELD_NEED_DRAIN)));
-    mal_gc_unroot(&state_root);
     if (mode != 0) {
+        mal_gc_unroot(&state_root);
+        mal_node_stream_state_set(vm, stream_own(vm, stream, "_writableState"), "_malFinalBusy", mal_value_new_boolean(false));
         stream_finish_if_ready(vm, stream, true);
-    } else if (sync) {
-        // The write is complete before _write returns. Only afterWrite waits for a tick.
-        if (after_write) {
-            if (has_state) {
-                i32 pending = stream_view_i32(vm, &state, STREAM_FIELD_MAL_PENDING_AFTER_WRITES, 0);
-                stream_view_set(vm, &state, STREAM_FIELD_MAL_PENDING_AFTER_WRITES, mal_value_from_i32(pending + 1));
-            }
-            stream_enqueue_task(vm, STREAM_TASK_WRITE_DONE, stream, callback, MAL_VALUE_UNDEFINED);
-        }
-    } else {
-        stream_process_writes(vm, stream);
-        if (vm->completion.kind != MAL_COMPLETION_THROW) stream_after_write(vm, stream, callback, MAL_VALUE_UNDEFINED);
+        return MAL_VALUE_UNDEFINED;
     }
+    if (state.native == nullptr || !stream_native_flag(state.native, STREAM_FLAG_MAL_TRANSFORM)
+        || !stream_transform_hold(vm, stream, state.native, mal_value_from_native_function_object(done), callback, chunk_size)) {
+        stream_write_finish(vm, stream, &state, callback, chunk_size, sync);
+    }
+    mal_gc_unroot(&state_root);
+    return MAL_VALUE_UNDEFINED;
+}
+
+// Transform.prototype._read: the readable side wants more, so a held write completes.
+static MalValue stream_transform_read(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) args; (void) argc; (void) new_target; (void) callee;
+    StreamView self = stream_view(vm, receiver);
+    StreamView state = stream_view(vm, stream_view_get(vm, &self, STREAM_FIELD_WRITABLE_STATE));
+    MalStreamStateObject *native = state.native;
+    if (native == nullptr || !mal_value_is_native_function_object(native->held_write)) return MAL_VALUE_UNDEFINED;
+    MalValue roots[] = {receiver, native->held_write, state.value};
+    stream_state_store(native, &native->held_write, MAL_VALUE_UNDEFINED);
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    MalNativeFunctionObject *done = mal_value_to_native_function_object(roots[1]);
+    stream_write_finish(
+        vm, roots[0], &state, done->slots[STREAM_DONE_CALLBACK], mal_value_to_i32(done->slots[STREAM_DONE_SIZE]),
+        mal_value_to_boolean(done->slots[STREAM_DONE_SYNC]));
+    mal_gc_unroot(&root);
     return MAL_VALUE_UNDEFINED;
 }
 
@@ -3155,7 +3287,7 @@ static MalValue stream_transform_done(
     if (mal_value_to_i32(done->slots[STREAM_DONE_MODE]) == 0 && mal_value_to_boolean(done->slots[STREAM_DONE_SYNC])
         && (argc < 1 || mal_value_is_nil(args[0]))
         && stream_write_settled(
-            vm, done->slots[STREAM_DONE_STREAM], done->slots[STREAM_DONE_CALLBACK],
+            vm, done->slots[STREAM_DONE_STREAM], callee, done->slots[STREAM_DONE_CALLBACK],
             mal_value_to_i32(done->slots[STREAM_DONE_SIZE]), argc > 1 ? args[1] : MAL_VALUE_UNDEFINED)) {
         return MAL_VALUE_UNDEFINED;
     }
@@ -3263,7 +3395,10 @@ static void stream_start_writev(
     roots[4] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots(
         &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
         mal_intrinsic_static_ascii(vm, (const byte *) "callback"), stream_writev_callback, &roots[3], 1));
-    stream_set_writing(vm, stream_own(vm, roots[0], "_writableState"), true);
+    MalValue writable_state = stream_own(vm, roots[0], "_writableState");
+    stream_set_writing(vm, writable_state, true);
+    MalStreamStateObject *writable_native = stream_state_native(writable_state);
+    if (writable_native != nullptr) writable_native->transform_length = -1;
     roots[5] = stream_new_done(vm, roots[0], roots[4], 0, size > INT32_MAX ? INT32_MAX : (i32) size);
     MalValue call_args[] = {roots[3], roots[5]};
     mal_vm_call_value(vm, roots[1], roots[0], call_args, 2);
@@ -3287,6 +3422,7 @@ static void stream_start_write(
     roots[4] = stream_write_done(vm, self, state, roots[3], chunk_size);
     bool transform = mal_value_is_object(state->value) && stream_view_true(vm, state, STREAM_FIELD_MAL_TRANSFORM);
     if (transform) {
+        if (state->native != nullptr) stream_transform_begin(vm, self, state->native);
         if (stream_view_load(vm, self, STREAM_FIELD_TRANSFORM_IMPL, STREAM_LOAD_TRANSFORM, &roots[5])
             && stream_is_native(vm, roots[5], stream_pass_through_transform)) {
             // PassThrough's _transform only completes with its chunk, so the
@@ -3532,6 +3668,7 @@ static bool stream_write_ready(MalVm *vm, MalValue receiver, const MalValue *arg
         native, data, STREAM_WRITABLE_DATA_LENGTH,
         mal_value_from_i32(chunk_size > INT32_MAX - buffered ? INT32_MAX : buffered + chunk_size));
     stream_native_set_flag(native, STREAM_FLAG_WRITING, true);
+    if (transform) stream_transform_begin(vm, &self, native);
     // The caller roots the stream, the chunk and the callback; the done function holds the callback.
     MalValue roots[] = {state.value, method, mal_value_new_undefined()};
     MalRootSpan root;
@@ -10565,6 +10702,11 @@ void mal_host_install_node_stream(
             mal_intrinsic_static_string_key(vm, (const byte *) "writableFinished"),
             (const byte *) "get writableFinished", 0, stream_writable_finished, nullptr, 0, nullptr, 0);
     }
+    static const StreamMethod transform_methods[] = {
+        {"_read", 0, stream_transform_read},
+    };
+    stream_define_methods(
+        vm, mal_value_to_object(roots[6]), transform_methods, countof(transform_methods), &roots[15]);
     static const StreamMethod pass_through_methods[] = {
         {"_transform", 3, stream_pass_through_transform},
     };
