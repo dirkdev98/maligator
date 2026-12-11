@@ -3966,8 +3966,11 @@ static bool http_client_method_unframed(const char *method, usize length) {
     return false;
 }
 
+/* `fields` is a head given as a raw list, which Node's constructor renders as it is,
+ * leaving the request's own header store empty; without it the store is rendered. */
 static bool http_client_start_request(
-    MalVm *vm, MalNodeHttpClientState *state, i64 automatic_length, bool streaming) {
+    MalVm *vm, MalNodeHttpClientState *state, MalArrayObject *fields, i64 automatic_length,
+    bool streaming) {
     if (state->headers_committed) return true;
     if (!http_outgoing_headers_mutable(vm, state->request, "write")) return false;
     http_outgoing_flag(vm, state->request, HTTP_OUTGOING_SERIALIZING, true);
@@ -3975,7 +3978,8 @@ static bool http_client_start_request(
     MalValue owner = roots[0];
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    MalArrayObject *record = http_outgoing_headers(vm, owner);
+    MalArrayObject *stored = http_outgoing_headers(vm, owner);
+    MalArrayObject *record = fields != nullptr ? fields : stored;
     roots[1] = mal_value_from_array_object(record);
     MalNodeHttpHeaderBlock headers = {0};
     byte *request = nullptr;
@@ -4012,7 +4016,7 @@ static bool http_client_start_request(
     const char *connection = has_connection ? "" : keep_alive ? "Connection: keep-alive\r\n" : "Connection: close\r\n";
     if (vm->completion.kind == MAL_COMPLETION_THROW
         || !http_outgoing_serialize_headers(vm, record, &headers)) goto done;
-    if (state->cancelled || state->terminal_pending || record != http_outgoing_headers(vm, owner)) {
+    if (state->cancelled || state->terminal_pending || stored != http_outgoing_headers(vm, owner)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "ClientRequest is not writable");
         goto done;
     }
@@ -4062,7 +4066,7 @@ static MalValue http_client_implicit_header(MalVm *vm, MalValue receiver, const 
     MalValue nt, MalValue callee) {
     (void) args; (void) argc; (void) nt; (void) callee;
     MalNodeHttpClientState *state = http_client_state(receiver);
-    if (state == nullptr || !http_client_start_request(vm, state, -1, true)) return mal_value_new_undefined();
+    if (state == nullptr || !http_client_start_request(vm, state, nullptr, -1, true)) return mal_value_new_undefined();
     if (state->pending_head == nullptr) {
         mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Cannot render headers after they are sent", "ERR_HTTP_HEADERS_SENT");
         return mal_value_new_undefined();
@@ -4284,7 +4288,7 @@ static MalValue http_client_write(
     if (!http_client_enqueue(vm, state, bytes, length, callback, false)) {
         return mal_value_new_boolean(false);
     }
-    if (!http_client_start_request(vm, state, -1, true)) {
+    if (!http_client_start_request(vm, state, nullptr, -1, true)) {
         http_client_rollback_enqueue(state, previous_tail);
         return mal_value_new_boolean(false);
     }
@@ -4309,7 +4313,7 @@ static MalValue http_client_write(
 
 static void http_client_flush_headers(MalVm *vm, MalNodeHttpClientState *state) {
     if (state->cancelled || state->headers_committed) return;
-    if (http_client_start_request(vm, state, -1, true)) (void) http_client_pump(vm, state);
+    if (http_client_start_request(vm, state, nullptr, -1, true)) (void) http_client_pump(vm, state);
 }
 
 static void http_client_cancel(
@@ -5526,7 +5530,7 @@ static MalValue http_client_end(
         return mal_value_new_undefined();
     }
     if (!http_client_start_request(
-            vm, state, fresh ? (i64) length : -1, !fresh)) {
+            vm, state, nullptr, fresh ? (i64) length : -1, !fresh)) {
         http_client_rollback_enqueue(state, previous_tail);
         state->ending = false;
         return mal_value_new_undefined();
@@ -9625,7 +9629,7 @@ static MalValue http_request_common(
         mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined(),
         mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined(),
         mal_value_new_undefined(),
-        mal_value_new_undefined(),
+        mal_value_new_undefined(), mal_value_new_undefined(),
     };
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
@@ -9894,7 +9898,14 @@ static MalValue http_request_common(
     http_define_own(vm, state->request, "agent", roots[11]);
     if (state->has_timeout && !state->agent_timeout)
         http_define_own(vm, state->request, "timeout", mal_value_from_f64(state->timeout_ms));
-    if (!http_outgoing_merge_headers(vm, roots[4], roots[3], nullptr)) goto fail_state;
+    // Node renders a head given as a raw list in the constructor, exactly as listed: no
+    // Host of its own, nothing in the request's header store, and no later changes.
+    MalArrayObject *raw_fields = nullptr;
+    if (mal_value_is_array_object(roots[3])) {
+        raw_fields = mal_intrinsic_new_dense_array(vm, HTTP_OUTGOING_ENTRIES);
+        roots[16] = mal_value_from_array_object(raw_fields);
+    }
+    if (!http_outgoing_merge_headers(vm, roots[4], roots[3], raw_fields)) goto fail_state;
     if (!http_client_option(vm, roots[0], "setHost", &roots[6])) goto fail_state;
     bool set_host = true;
     if (!mal_value_is_undefined(roots[6])) set_host = mal_value_is_truthy(roots[6]);
@@ -9902,6 +9913,7 @@ static MalValue http_request_common(
         if (!http_client_option(vm, roots[0], "setDefaultHeaders", &roots[6])) goto fail_state;
         set_host = roots[6] != mal_value_new_boolean(false);
     }
+    set_host = set_host && raw_fields == nullptr;
     MalArrayObject *header_record = http_outgoing_headers(vm, roots[4]);
     i64 host_index = http_outgoing_header_byte_index(header_record, "host", 4, HTTP_OUTGOING_ENTRIES);
     if (set_host && (host_index < 0 || !mal_value_is_truthy(http_outgoing_slot(header_record, (u32) host_index + 1)))) {
@@ -9973,8 +9985,12 @@ static MalValue http_request_common(
     // Continue before the client writes any body.
     MalArrayObject *final_headers = http_outgoing_headers(vm, roots[4]);
     i64 expect_index = http_outgoing_header_byte_index(final_headers, "expect", 6, HTTP_OUTGOING_ENTRIES);
-    if (expect_index >= 0 && mal_value_is_truthy(http_outgoing_slot(final_headers, (u32) expect_index + 1))
-        && !http_client_start_request(vm, state, -1, true)) goto fail_state;
+    if (raw_fields != nullptr
+        || (expect_index >= 0 && mal_value_is_truthy(http_outgoing_slot(final_headers, (u32) expect_index + 1)))) {
+        if (!http_client_start_request(vm, state, raw_fields, -1, true)) goto fail_state;
+        http_define(vm, roots[4], "_header",
+            http_ascii_value(vm, (const char *) state->pending_head, state->pending_head_length));
+    }
     state->next = http_clients;
     http_clients = state;
     if (!mal_value_is_undefined(roots[1])
