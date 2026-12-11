@@ -1911,7 +1911,7 @@ static __attribute__((noinline)) MalValue regexp_exec_call_rooted(
     MalVm *vm, MalValue callee, MalValue receiver, MalValue argument
 ) {
     MalCalleeRoots roots;
-    mal_gc_callee_roots_begin(&roots, receiver, mal_value_new_undefined(), callee, &argument, 1);
+    mal_gc_callee_roots_begin(vm, &roots, receiver, mal_value_new_undefined(), callee, &argument, 1);
     vm->gc_native_frames++;
     MalValue result = mal_value_new_undefined();
     MalString *subject;
@@ -1922,7 +1922,7 @@ static __attribute__((noinline)) MalValue regexp_exec_call_rooted(
             REGEXP_BUILTIN_EXEC_RESULT, false, nullptr);
     }
     vm->gc_native_frames--;
-    mal_gc_callee_roots_end(&roots);
+    mal_gc_callee_roots_end(vm, &roots);
     return result;
 }
 
@@ -3749,13 +3749,13 @@ int mal_regexp_try_exact_iterator_step(
 #endif
 
     MalCalleeRoots roots;
-    mal_gc_callee_roots_begin(
+    mal_gc_callee_roots_begin(vm,
         &roots, iterator, mal_value_new_undefined(), next_method, nullptr, 0);
     vm->gc_native_frames++;
     bool ok = regexp_string_iterator_advance(
         vm, mal_value_to_regexp_string_iterator_object(iterator), value_out, done_out);
     vm->gc_native_frames--;
-    mal_gc_callee_roots_end(&roots);
+    mal_gc_callee_roots_end(vm, &roots);
     return ok ? 1 : -1;
 }
 
@@ -3871,14 +3871,14 @@ bool mal_regexp_try_exact_string_dispatch(
     i32 arg_count = extra_count + 1;
 
     MalCalleeRoots roots;
-    mal_gc_callee_roots_begin(
+    mal_gc_callee_roots_begin(vm,
         &roots, regexp, mal_value_new_undefined(), method, args, arg_count);
     MAL_PROFILE_NATIVE_CALL(vm, mal_value_to_native_function_object(method));
     vm->gc_native_frames++;
     MalValue result = callback(
         vm, regexp, args, arg_count, mal_value_new_undefined(), method);
     vm->gc_native_frames--;
-    mal_gc_callee_roots_end(&roots);
+    mal_gc_callee_roots_end(vm, &roots);
     *out = vm->completion.kind == MAL_COMPLETION_THROW
         ? mal_value_new_undefined()
         : result;
@@ -4209,7 +4209,7 @@ static __attribute__((noinline)) MalValue regexp_exec_capture_projection_rooted(
     MalValue *subject, RegexpCaptureProjection *projection
 ) {
     MalCalleeRoots call_roots;
-    mal_gc_callee_roots_begin(&call_roots, regexp, mal_value_new_undefined(), callee, subject, 1);
+    mal_gc_callee_roots_begin(vm, &call_roots, regexp, mal_value_new_undefined(), callee, subject, 1);
     MalValue result = mal_value_new_undefined();
     MalString *subject_string;
     if (mal_vm_to_string(vm, *subject, &subject_string)) {
@@ -4223,7 +4223,7 @@ static __attribute__((noinline)) MalValue regexp_exec_capture_projection_rooted(
         vm->gc_native_frames--;
         mal_gc_unroot(&root_span);
     }
-    mal_gc_callee_roots_end(&call_roots);
+    mal_gc_callee_roots_end(vm, &call_roots);
     return result;
 }
 
@@ -4427,7 +4427,7 @@ int mal_regexp_try_exact_iterator_capture_projection(
     }
 
     MalCalleeRoots call_roots;
-    mal_gc_callee_roots_begin(
+    mal_gc_callee_roots_begin(vm,
         &call_roots, iterator_value, mal_value_new_undefined(),
         next_method, nullptr, 0);
     MalValue roots[8];
@@ -4481,7 +4481,7 @@ int mal_regexp_try_exact_iterator_capture_projection(
     vm->gc_native_frames--;
 
     mal_gc_unroot(&root_span);
-    mal_gc_callee_roots_end(&call_roots);
+    mal_gc_callee_roots_end(vm, &call_roots);
     return ok ? 1 : -1;
 }
 
@@ -4511,7 +4511,7 @@ MalValue mal_regexp_exec_result_projection(
             REGEXP_BUILTIN_EXEC_MATCH_ONLY, last_index, nullptr);
     } else {
         MalCalleeRoots roots;
-        mal_gc_callee_roots_begin(
+        mal_gc_callee_roots_begin(vm,
             &roots, regexp, mal_value_new_undefined(), callee, args, 1);
         vm->gc_native_frames++;
         MalString *subject;
@@ -4522,7 +4522,7 @@ MalValue mal_regexp_exec_result_projection(
                 REGEXP_BUILTIN_EXEC_MATCH_ONLY, false, nullptr);
         }
         vm->gc_native_frames--;
-        mal_gc_callee_roots_end(&roots);
+        mal_gc_callee_roots_end(vm, &roots);
     }
     if (!regexp_threw(vm) && mal_value_is_boolean(result)) {
         MAL_PERF_COUNT(regexp_exec_result_elisions);

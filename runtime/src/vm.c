@@ -5788,12 +5788,12 @@ static __attribute__((noinline)) MalCompletion mal_vm_call_value_general(
         // its scratch lifts that suppression itself; the receiver/args/new.target
         // are rooted here so they survive such a collection.
         MalCalleeRoots ncr;
-        mal_gc_callee_roots_begin(&ncr, resolution.this_value, mal_value_new_undefined(),
+        mal_gc_callee_roots_begin(vm, &ncr, resolution.this_value, mal_value_new_undefined(),
                                   resolution.callee, resolution.args, resolution.arg_count);
         vm->gc_native_frames++;
         MalValue value = callback(vm, resolution.this_value, resolution.args, resolution.arg_count, mal_value_new_undefined(), resolution.callee);
         vm->gc_native_frames--;
-        mal_gc_callee_roots_end(&ncr);
+        mal_gc_callee_roots_end(vm, &ncr);
         completion = vm->completion.kind == MAL_COMPLETION_THROW
             ? vm->completion
             : (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = value};
@@ -5881,9 +5881,9 @@ static inline __attribute__((always_inline)) MalValue mal_vm_call_native_value(
     MalNativeFunctionCallback callback = mal_native_function_object_callback(
         mal_value_to_native_function_object(callee));
     MalCalleeRoots roots;
-    mal_gc_callee_roots_begin(&roots, this_value, MAL_VALUE_UNDEFINED, callee, args, arg_count);
+    mal_gc_callee_roots_begin(vm, &roots, this_value, MAL_VALUE_UNDEFINED, callee, args, arg_count);
     MalValue value = mal_vm_invoke_native(vm, callee, this_value, args, arg_count, callback);
-    mal_gc_callee_roots_end(&roots);
+    mal_gc_callee_roots_end(vm, &roots);
     return value;
 }
 
@@ -6303,13 +6303,13 @@ MalCompletion mal_vm_call_exact_native(
         }
     }
     MalCalleeRoots roots;
-    mal_gc_callee_roots_begin(
+    mal_gc_callee_roots_begin(vm,
         &roots, this_value, mal_value_new_undefined(), callee, args, arg_count);
     vm->gc_native_frames++;
     MalValue value = callback(
         vm, this_value, args, arg_count, mal_value_new_undefined(), callee);
     vm->gc_native_frames--;
-    mal_gc_callee_roots_end(&roots);
+    mal_gc_callee_roots_end(vm, &roots);
 
 #if MAL_REALMS
     mal_vm_realm_switch_to(vm, saved_realm);
@@ -6450,11 +6450,11 @@ MalCompletion mal_vm_construct_direct_with_target(
     if (function->compiled != nullptr) {
         {
             MalCalleeRoots ncr;
-            mal_gc_callee_roots_begin(
+            mal_gc_callee_roots_begin(vm,
                 &ncr, this_value, new_target, callee, args, arg_count);
             MalValue value = function->compiled(
                 vm, this_value, args, arg_count, new_target, env, callee, nullptr);
-            mal_gc_callee_roots_end(&ncr);
+            mal_gc_callee_roots_end(vm, &ncr);
             // Direct eval may splice a program and reallocate the function table
             // while the compiled constructor runs. The stable index survives; the
             // pre-call pointer does not.
@@ -6557,11 +6557,11 @@ static __attribute__((noinline)) MalCompletion mal_vm_construct_general(
 
     if (mal_value_is_proxy_object(resolution.callee)) {
         MalCalleeRoots roots;
-        mal_gc_callee_roots_begin(&roots, MAL_VALUE_UNDEFINED, effective_new_target,
+        mal_gc_callee_roots_begin(vm, &roots, MAL_VALUE_UNDEFINED, effective_new_target,
             resolution.callee, resolution.args, resolution.arg_count);
         completion = mal_proxy_traps.construct(vm, mal_value_to_proxy_object(resolution.callee),
             resolution.args, resolution.arg_count, effective_new_target);
-        mal_gc_callee_roots_end(&roots);
+        mal_gc_callee_roots_end(vm, &roots);
         free(resolution.owned_args);
 #if MAL_PROFILE && MAL_PERF_STATS
         vm->profile_current_site_id = saved_profile_site;
@@ -6599,12 +6599,12 @@ static __attribute__((noinline)) MalCompletion mal_vm_construct_general(
         MalNativeFunctionCallback callback = exact_callback != nullptr
             ? exact_callback : mal_native_function_object_callback(native_function);
         MalCalleeRoots ncr;
-        mal_gc_callee_roots_begin(&ncr, mal_value_new_undefined(), effective_new_target,
+        mal_gc_callee_roots_begin(vm, &ncr, mal_value_new_undefined(), effective_new_target,
                                   resolution.callee, resolution.args, resolution.arg_count);
         vm->gc_native_frames++;
         MalValue value = callback(vm, mal_value_new_undefined(), resolution.args, resolution.arg_count, effective_new_target, resolution.callee);
         vm->gc_native_frames--;
-        mal_gc_callee_roots_end(&ncr);
+        mal_gc_callee_roots_end(vm, &ncr);
         MalValue native_roots[] = {value, effective_new_target, resolution.callee};
         MalRootSpan native_root;
         mal_gc_root(&native_root, native_roots, countof(native_roots));
@@ -6714,11 +6714,11 @@ static __attribute__((noinline)) MalCompletion mal_vm_construct_general(
                     // it, so root it (plus new.target/args) for the call: a
                     // collection inside the constructor would otherwise sweep it.
                     MalCalleeRoots ncr;
-                    mal_gc_callee_roots_begin(&ncr, this_value, effective_new_target,
+                    mal_gc_callee_roots_begin(vm, &ncr, this_value, effective_new_target,
                                               resolution.callee, resolution.args,
                                               resolution.arg_count);
                     MalValue value = function->compiled(vm, this_value, resolution.args, resolution.arg_count, effective_new_target, env, resolution.callee, nullptr);
-                    mal_gc_callee_roots_end(&ncr);
+                    mal_gc_callee_roots_end(vm, &ncr);
                     // Direct eval may splice a program and reallocate the function table
                     // while the compiled constructor runs. The stable index survives; the
                     // pre-call pointer does not.
@@ -6811,11 +6811,11 @@ static __attribute__((noinline)) MalCompletion mal_vm_construct_native_self(
     MalNativeFunctionCallback callback = exact_callback != nullptr
         ? exact_callback : mal_native_function_object_callback(native_function);
     MalCalleeRoots ncr;
-    mal_gc_callee_roots_begin(&ncr, mal_value_new_undefined(), new_target, callee, args, arg_count);
+    mal_gc_callee_roots_begin(vm, &ncr, mal_value_new_undefined(), new_target, callee, args, arg_count);
     vm->gc_native_frames++;
     MalValue value = callback(vm, mal_value_new_undefined(), args, arg_count, new_target, callee);
     vm->gc_native_frames--;
-    mal_gc_callee_roots_end(&ncr);
+    mal_gc_callee_roots_end(vm, &ncr);
 #if MAL_REALMS
     mal_vm_realm_switch_to(vm, saved_realm);
 #endif

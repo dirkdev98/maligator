@@ -3013,13 +3013,13 @@ typedef struct MalCalleeRoots {
 } MalCalleeRoots;
 
 static inline void mal_gc_callee_roots_begin(
-    MalCalleeRoots *roots, MalValue this_value, MalValue new_target, MalValue callee,
-    const MalValue *args, i32 arg_count
+    MalVm *vm, MalCalleeRoots *roots, MalValue this_value, MalValue new_target,
+    MalValue callee, const MalValue *args, i32 arg_count
 ) {
     roots->receiver_slots[0] = this_value;
     roots->receiver_slots[1] = new_target;
     roots->receiver_slots[2] = callee;
-    MalIsolateLocals *isolate = mal_isolate_locals();
+    MalIsolateLocals *isolate = vm->isolate;
     roots->receiver_span = (MalRootSpan) {
         .slots = roots->receiver_slots, .count = 3, .prev = isolate->root_span_head};
     // Cast away const: the collector only reads (shades) these slots.
@@ -3028,8 +3028,8 @@ static inline void mal_gc_callee_roots_begin(
     isolate->root_span_head = &roots->args_span;
 }
 
-static inline void mal_gc_callee_roots_end(MalCalleeRoots *roots) {
-    mal_isolate_locals()->root_span_head = roots->receiver_span.prev;
+static inline void mal_gc_callee_roots_end(MalVm *vm, MalCalleeRoots *roots) {
+    vm->isolate->root_span_head = roots->receiver_span.prev;
 }
 
 /**

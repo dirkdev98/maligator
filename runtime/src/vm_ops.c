@@ -4199,7 +4199,7 @@ static void mal_vm_call_native_into(
     // The receiver/args/new.target are rooted so a builtin that lifts that
     // suppression itself cannot lose them to a collection.
     MalCalleeRoots ncr;
-    mal_gc_callee_roots_begin(&ncr, this_value, mal_value_new_undefined(), callee, args, arg_count);
+    mal_gc_callee_roots_begin(vm, &ncr, this_value, mal_value_new_undefined(), callee, args, arg_count);
 #if MAL_REALMS
     MalRealm *saved_realm = vm->current_realm;
     mal_vm_realm_switch_to(vm, mal_vm_callee_realm(vm, callee));
@@ -4210,7 +4210,7 @@ static void mal_vm_call_native_into(
 #if MAL_REALMS
     mal_vm_realm_switch_to(vm, saved_realm);
 #endif
-    mal_gc_callee_roots_end(&ncr);
+    mal_gc_callee_roots_end(vm, &ncr);
     vm->frames[caller_frame_index].registers[dst] = result;
     vm->value_stack_size = base;
 }
@@ -4336,12 +4336,12 @@ static void mal_vm_construct_dispatch(MalVm *vm, MalValue callee, i32 base, i32 
     if (mal_value_is_proxy_object(resolution.callee)) {
         i32 caller_frame_index = vm->frame_count - 1;
         MalCalleeRoots roots;
-        mal_gc_callee_roots_begin(&roots, MAL_VALUE_UNDEFINED, resolution.callee,
+        mal_gc_callee_roots_begin(vm, &roots, MAL_VALUE_UNDEFINED, resolution.callee,
             resolution.callee, resolution.args, resolution.arg_count);
         MalCompletion completion = mal_proxy_traps.construct(vm,
             mal_value_to_proxy_object(resolution.callee), resolution.args,
             resolution.arg_count, resolution.callee);
-        mal_gc_callee_roots_end(&roots);
+        mal_gc_callee_roots_end(vm, &roots);
         if (completion.kind != MAL_COMPLETION_NORMAL) {
             vm->completion = completion;
         } else {
@@ -4410,10 +4410,10 @@ static void mal_vm_construct_dispatch(MalVm *vm, MalValue callee, i32 base, i32 
             // so root it (plus new.target/args) for the call: a collection
             // inside the constructor would otherwise sweep it.
             MalCalleeRoots ncr;
-            mal_gc_callee_roots_begin(&ncr, this_value, resolution.callee,
+            mal_gc_callee_roots_begin(vm, &ncr, this_value, resolution.callee,
                                       resolution.callee, &vm->value_stack[base], resolution.arg_count);
             MalValue result = function->compiled(vm, this_value, &vm->value_stack[base], resolution.arg_count, resolution.callee, env, resolution.callee, nullptr);
-            mal_gc_callee_roots_end(&ncr);
+            mal_gc_callee_roots_end(vm, &ncr);
 #if MAL_REALMS
             mal_vm_realm_switch_to(vm, saved_realm);
 #endif
@@ -4462,7 +4462,7 @@ static void mal_vm_construct_dispatch(MalVm *vm, MalValue callee, i32 base, i32 
             mal_native_function_object_callback(native_function);
         i32 caller_frame_index = vm->frame_count - 1;
         MalCalleeRoots ncr;
-        mal_gc_callee_roots_begin(&ncr, mal_value_new_undefined(), resolution.callee,
+        mal_gc_callee_roots_begin(vm, &ncr, mal_value_new_undefined(), resolution.callee,
                                   resolution.callee, resolution.args, resolution.arg_count);
 #if MAL_REALMS
         // Native constructors allocate their own instance; enter their realm so those
@@ -4476,7 +4476,7 @@ static void mal_vm_construct_dispatch(MalVm *vm, MalValue callee, i32 base, i32 
 #if MAL_REALMS
         mal_vm_realm_switch_to(vm, saved_realm);
 #endif
-        mal_gc_callee_roots_end(&ncr);
+        mal_gc_callee_roots_end(vm, &ncr);
         vm->frames[caller_frame_index].registers[dst] = result;
         vm->value_stack_size = base;
     } else {
@@ -5187,7 +5187,7 @@ static __attribute__((noinline)) MalValue mal_vm_call_known_native_general(
         return MAL_VALUE_UNDEFINED;
     }
     MalCalleeRoots roots;
-    mal_gc_callee_roots_begin(&roots, receiver, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, args, count);
+    mal_gc_callee_roots_begin(vm, &roots, receiver, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, args, count);
     i32 base = vm->value_stack_size;
     MalValue result = MAL_VALUE_UNDEFINED;
     MalValue callee = mal_vm_load_primordial(vm, node);
@@ -5238,7 +5238,7 @@ static __attribute__((noinline)) MalValue mal_vm_call_known_native_general(
     result = completion.value;
 done:
     vm->value_stack_size = base;
-    mal_gc_callee_roots_end(&roots);
+    mal_gc_callee_roots_end(vm, &roots);
     return result;
 }
 
@@ -5380,7 +5380,7 @@ MalCompletion mal_vm_op_call_spread_iterable(
         return vm->completion;
     }
     MalCalleeRoots roots;
-    mal_gc_callee_roots_begin(&roots, this_value, callee, iterable, prefix, prefix_count);
+    mal_gc_callee_roots_begin(vm, &roots, this_value, callee, iterable, prefix, prefix_count);
     for (i32 i = 0; i < prefix_count; i++) vm->value_stack[base + i] = prefix[i];
     vm->value_stack_size = base + prefix_count;
     i32 argument_count =
@@ -5388,7 +5388,7 @@ MalCompletion mal_vm_op_call_spread_iterable(
     MalCompletion completion = argument_count < 0 ? vm->completion : mal_vm_call_cached_checked(
         vm, callee, this_value, &vm->value_stack[base], prefix_count + argument_count);
     vm->value_stack_size = base;
-    mal_gc_callee_roots_end(&roots);
+    mal_gc_callee_roots_end(vm, &roots);
     return completion;
 }
 
@@ -5402,14 +5402,14 @@ MalCompletion mal_vm_op_construct_spread_iterable(
         return vm->completion;
     }
     MalCalleeRoots roots;
-    mal_gc_callee_roots_begin(&roots, MAL_VALUE_UNDEFINED, callee, iterable, prefix, prefix_count);
+    mal_gc_callee_roots_begin(vm, &roots, MAL_VALUE_UNDEFINED, callee, iterable, prefix, prefix_count);
     for (i32 i = 0; i < prefix_count; i++) vm->value_stack[base + i] = prefix[i];
     vm->value_stack_size = base + prefix_count;
     i32 argument_count = mal_vm_marshal_spread_iterable(vm, iterable);
     MalCompletion completion = argument_count < 0 ? vm->completion : mal_vm_construct_value(
         vm, callee, &vm->value_stack[base], prefix_count + argument_count);
     vm->value_stack_size = base;
-    mal_gc_callee_roots_end(&roots);
+    mal_gc_callee_roots_end(vm, &roots);
     return completion;
 }
 
