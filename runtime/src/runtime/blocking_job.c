@@ -8,7 +8,10 @@
 #include "web_host_timer.h"
 
 typedef struct BlockingJobPending {
+    // Links in the pending list, or `next` alone in the waiting queue.
     struct BlockingJobPending *next;
+    struct BlockingJobPending *previous;
+    struct BlockingJobPending *bucket_next;
     MalVm *vm;
     MalHostHandle operation;
     MalBlockingJobSettle settle;
@@ -30,6 +33,11 @@ typedef struct BlockingJobPending {
 
 // Pending jobs and their root registration belong to this mutator's isolate.
 static MAL_ISOLATE_LOCAL BlockingJobPending *blocking_job_pending;
+static MAL_ISOLATE_LOCAL usize blocking_job_pending_count;
+/* Pending jobs by operation, so the drain finds the job of the task at the queue's head
+ * without walking every job in flight. Operation handles are unique across hosts. */
+static MAL_ISOLATE_LOCAL BlockingJobPending **blocking_job_buckets;
+static MAL_ISOLATE_LOCAL usize blocking_job_bucket_count;
 // Jobs waiting for pool capacity, oldest first, like libuv's unbounded work queue.
 static MAL_ISOLATE_LOCAL BlockingJobPending *blocking_job_waiting;
 static MAL_ISOLATE_LOCAL BlockingJobPending *blocking_job_waiting_tail;
@@ -49,6 +57,70 @@ static void blocking_job_scan_roots(MalVm *vm, void *data) {
     blocking_job_mark(vm, blocking_job_waiting);
 }
 
+#define BLOCKING_JOB_INITIAL_BUCKETS 64
+
+static BlockingJobPending **blocking_job_bucket(
+    BlockingJobPending **buckets, usize count, MalHostHandle operation) {
+    u64 hash = operation * UINT64_C(0x9e3779b97f4a7c15);
+    return &buckets[(usize) (hash >> 32) & (count - 1)];
+}
+
+static bool blocking_job_buckets_resize(usize count) {
+    BlockingJobPending **buckets = calloc(count, sizeof(*buckets));
+    if (buckets == nullptr) return false;
+    for (BlockingJobPending *state = blocking_job_pending; state != nullptr; state = state->next) {
+        BlockingJobPending **bucket = blocking_job_bucket(buckets, count, state->operation);
+        state->bucket_next = *bucket;
+        *bucket = state;
+    }
+    free(blocking_job_buckets);
+    blocking_job_buckets = buckets;
+    blocking_job_bucket_count = count;
+    return true;
+}
+
+// Linking cannot fail once work has started, so a job's buckets exist before it does.
+static bool blocking_job_buckets_reserve(void) {
+    return blocking_job_bucket_count != 0 || blocking_job_buckets_resize(BLOCKING_JOB_INITIAL_BUCKETS);
+}
+
+static void blocking_job_link_pending(BlockingJobPending *state) {
+    // Growth is best effort: a failed resize leaves longer chains.
+    if (blocking_job_pending_count >= blocking_job_bucket_count && blocking_job_bucket_count <= SIZE_MAX / 4) {
+        (void) blocking_job_buckets_resize(blocking_job_bucket_count * 2);
+    }
+    state->previous = nullptr;
+    state->next = blocking_job_pending;
+    if (blocking_job_pending != nullptr) blocking_job_pending->previous = state;
+    blocking_job_pending = state;
+    blocking_job_pending_count++;
+    BlockingJobPending **bucket =
+        blocking_job_bucket(blocking_job_buckets, blocking_job_bucket_count, state->operation);
+    state->bucket_next = *bucket;
+    *bucket = state;
+}
+
+static void blocking_job_unlink_pending(BlockingJobPending *state) {
+    if (state->previous == nullptr) blocking_job_pending = state->next;
+    else state->previous->next = state->next;
+    if (state->next != nullptr) state->next->previous = state->previous;
+    BlockingJobPending **link =
+        blocking_job_bucket(blocking_job_buckets, blocking_job_bucket_count, state->operation);
+    while (*link != state) link = &(*link)->bucket_next;
+    *link = state->bucket_next;
+    blocking_job_pending_count--;
+}
+
+static BlockingJobPending *blocking_job_find(MalVm *vm, MalHostHandle operation) {
+    if (blocking_job_bucket_count == 0) return nullptr;
+    BlockingJobPending *state =
+        *blocking_job_bucket(blocking_job_buckets, blocking_job_bucket_count, operation);
+    while (state != nullptr && (state->operation != operation || state->vm != vm)) {
+        state = state->bucket_next;
+    }
+    return state;
+}
+
 static BlockingJobPending *blocking_job_unlink_waiting(
     BlockingJobPending **link, BlockingJobPending *previous) {
     BlockingJobPending *state = *link;
@@ -58,28 +130,32 @@ static BlockingJobPending *blocking_job_unlink_waiting(
 }
 
 static void blocking_job_free(MalVm *vm) {
-    BlockingJobPending **link = &blocking_job_pending;
-    while (*link != nullptr) {
-        BlockingJobPending *state = *link;
-        if (state->vm != vm) {
-            link = &state->next;
-            continue;
+    BlockingJobPending *state = blocking_job_pending;
+    while (state != nullptr) {
+        BlockingJobPending *next = state->next;
+        if (state->vm == vm) {
+            blocking_job_unlink_pending(state);
+            free(state);
         }
-        *link = state->next;
-        free(state);
+        state = next;
     }
     BlockingJobPending *previous = nullptr;
-    link = &blocking_job_waiting;
+    BlockingJobPending **link = &blocking_job_waiting;
     while (*link != nullptr) {
         if ((*link)->vm != vm) {
             previous = *link;
             link = &previous->next;
             continue;
         }
-        BlockingJobPending *state = blocking_job_unlink_waiting(link, previous);
-        mal_blocking_work_reservation_release(&state->reservation);
-        state->destroy(state->data);
-        free(state);
+        BlockingJobPending *waiting = blocking_job_unlink_waiting(link, previous);
+        mal_blocking_work_reservation_release(&waiting->reservation);
+        waiting->destroy(waiting->data);
+        free(waiting);
+    }
+    if (blocking_job_pending == nullptr && blocking_job_waiting == nullptr) {
+        free(blocking_job_buckets);
+        blocking_job_buckets = nullptr;
+        blocking_job_bucket_count = 0;
     }
 }
 
@@ -89,8 +165,7 @@ static bool blocking_job_submit(MalVm *vm, BlockingJobPending *state,
         || mal_blocking_work_reserve(mal_host(vm), state->footprint, reservation);
     if (!reserved || !mal_blocking_work_start(mal_host(vm), state->run, state->data,
             state->destroy, reservation, &state->operation, false)) return false;
-    state->next = blocking_job_pending;
-    blocking_job_pending = state;
+    blocking_job_link_pending(state);
     return true;
 }
 
@@ -170,13 +245,9 @@ static bool blocking_job_drain(MalVm *vm) {
     MalHost *host = mal_host(vm);
     MalHostTask task;
     if (host == nullptr || !mal_host_peek_task(&host->tasks, &task)) return false;
-    BlockingJobPending **link = &blocking_job_pending;
-    while (*link != nullptr && ((*link)->vm != vm || (*link)->operation != task.operation)) {
-        link = &(*link)->next;
-    }
-    BlockingJobPending *state = *link;
+    BlockingJobPending *state = blocking_job_find(vm, task.operation);
     if (state == nullptr || !mal_host_next_task(&host->tasks, &task)) return false;
-    *link = state->next;
+    blocking_job_unlink_pending(state);
     blocking_job_settle(vm, state, state->ran_inline ? task.data : mal_blocking_work_result_data(task.data),
         task.result == MAL_HOST_TERMINAL_CANCELLED);
     // Releasing the task returns its capacity to the pool.
@@ -195,6 +266,7 @@ bool mal_blocking_jobs_install(MalVm *vm) {
 }
 
 static BlockingJobPending *blocking_job_pending_new(MalVm *vm, const MalBlockingJob *job) {
+    if (!blocking_job_buckets_reserve()) return nullptr;
     BlockingJobPending *state = calloc(1, sizeof(*state));
     if (state == nullptr) return nullptr;
     *state = (BlockingJobPending) {
@@ -250,8 +322,7 @@ MalBlockingJobStart mal_blocking_job_complete(MalVm *vm, const MalBlockingJob *j
     state->ran_inline = true;
     job->run(job->data);
     // Linked before the terminal is published, so the drain always finds the task's owner.
-    state->next = blocking_job_pending;
-    blocking_job_pending = state;
+    blocking_job_link_pending(state);
     if (!mal_host_operation_complete(&host->tasks, operation, MAL_HOST_TERMINAL_OK, job->data, job->destroy)) {
         // The task did not take the payload; the cancellation settles the job without it.
         job->destroy(job->data);
