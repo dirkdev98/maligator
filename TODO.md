@@ -1105,27 +1105,32 @@ completions.
 
 ## HTTP serving
 
-- [ ] node:http: accept the `highWaterMark` option of `http.createServer()` and
-      `http.request()`; OutgoingMessage always uses the default byte mark.
+- [ ] node:http: drop the corked framing from `writableLength` once `end()` flushes it.
+      After 'drain', `end("tail")` with a full transport budget leaves `writableLength`
+      at 4 where Node reports 0. A chunked ClientRequest also leaves out Node's
+      per-write chunk framing.
 
-- [ ] node:http: count the unsent head in `writableLength` as Node does, and drop the
-      corked framing once `end()` flushes it. After 'drain', `end("tail")` with a full
-      transport budget leaves `writableLength` at 4 where Node reports 0.
+- [ ] node:http: give writes and `end()` callbacks that fail in flight Node's errors,
+      `write EPIPE` or `write ECONNRESET` with their code. The transport frees the
+      connection and reports only `success = false`, so server.c and the client
+      transport need to pass on the errno that ended it.
 
-- [ ] node:http: give failed writes and `end()` callbacks Node's error codes, such as
-      EPIPE, and run a late `end()` callback after a failure before 'close'.
+- [ ] node:http: hold a corked response's head until `uncork()`. The transport
+      writes the head at commit, so `res.cork(); res.writeHead(200);
+      res.write("a")` sends the head before the matching `uncork()`.
+
+- [ ] `maligator:http`: give status codes without a reason phrase in
+      `mal_fetch_reason` their RFC 9110 phrase. A 413 response goes out as
+      `413 OK`.
+
+- [ ] node:http: emit 'close' on the server socket facade when its connection closes,
+      and give it Node's `readableHighWaterMark` and `writableHighWaterMark`.
+      `req.socket.once("close")` never fires after the client resets, and both marks
+      read undefined where Node reports 65536.
 
 - [ ] node:http: allocate the Node-shaped ReadableState lazily. An IncomingMessage
       allocates 146 B more per request since ReadableState took Node's fields and an
       eager `pipes` array; Express routes lost about 1.6% requests per second.
-
-- [ ] `maligator:http`: abort `request.signal` when the client disconnects. Streamed
-      request and response bodies already learn of it from a job; the signal needs an
-      abort entry point exported from the events runtime.
-
-- [ ] `maligator:http`: send `100 Continue` when the handler first reads a streamed
-      body instead of at the head, so a handler that refuses an upload spares the
-      client from sending it.
 
 - [ ] `maligator:http`: report a response stream that errors after the head went out.
       The connection aborts so the client sees a truncated body, but the error itself
@@ -1148,10 +1153,6 @@ completions.
 
 - [ ] fetch: accept undici's `dispatcher` init with an `Agent` carrying `connect.timeout`,
       `headersTimeout` and `bodyTimeout`, so callers (and tests) can shorten the defaults.
-
-- [ ] node:http: give OutgoingMessage `cork()` and `uncork()`; `res.cork()` throws
-      today. The response already holds a tick's writes for one chunk, so an
-      explicit cork extends that hold until the matching `uncork()`.
 
 - [ ] node:http clientError: emit HPE_INVALID_EOF_STATE when the peer ends
       mid-request, and emit clientError once a response has started. Report
@@ -1190,10 +1191,6 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       through a BYOB reader still makes the tee read its source with a promise read,
       whose `{value, done}` result a patched `Object.prototype.then` sees; default
       reads and the fetch body proxy already use read requests.
-
-- [ ] node:stream: `compose()`'s ERR_INVALID_ARG_VALUE message describes an erroring
-      WritableStream with `state: 'writable'` where Node prints `'erroring'`; the
-      description in node_stream.c has no MAL_WRITABLE_STREAM_ERRORING case.
 
 - [ ] Close the for-await gaps with Node and Bun. Per element over 1M elements,
       compiled: a ReadableStream takes 72 ns and 1,990 instructions against Node's
