@@ -909,35 +909,24 @@ static bool ee_emit_cached(MalVm *vm, struct MalNodeEmitLoads *loads, MalValue r
     return site != nullptr && mal_vm_property_try_load_static_method(vm, receiver, site, out);
 }
 
-MalCompletion mal_node_events_emit_named(
-    MalVm *vm, MalValue receiver, const char *name, const MalValue *argument
-) {
-    struct MalNodeEmitLoads *loads = vm->node_emit_loads;
-    MalValue emit;
-    /*
-     * With EventEmitter's own `emit`, the emit runs in place. Streams emit 'data' on
-     * every chunk a native pipe or iterator consumes, usually with nobody listening,
-     * and that answer needs no roots: the cached load and the table lookup run no code.
-     */
-    if (ee_emit_cached(vm, loads, receiver, &emit) && ee_is_native_emit(vm, emit)) {
-        MalObject *events = ee_constructed_events(vm, mal_value_to_object(receiver));
-        if (events == nullptr) events = ee_events(vm, receiver, false);
-        MalValue listeners = events == nullptr ? MAL_VALUE_UNDEFINED : ee_listener_value_named(vm, loads, events, name);
-        // An unheard 'error' still throws.
-        if (mal_value_is_undefined(listeners) && (name[0] != 'e' || strcmp(name, "error") != 0)) {
-            return (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_boolean(false)};
-        }
-        MalKey event = mal_intrinsic_static_string_key(vm, (const byte *) name);
-        MalValue roots[] = {receiver, argument == nullptr ? mal_value_new_undefined() : *argument, event.value};
-        MalRootSpan root;
-        mal_gc_root(&root, roots, countof(roots));
-        bool emitted = ee_emit_listeners(
-            vm, roots[0], event, roots[2], listeners, roots + 1, argument == nullptr ? 0 : 1);
-        mal_gc_unroot(&root);
-        return vm->completion.kind == MAL_COMPLETION_THROW
-            ? vm->completion
-            : (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_boolean(emitted)};
-    }
+// Calls the listeners an emit_named found, which need roots and may run JavaScript.
+static __attribute__((noinline)) MalCompletion ee_emit_named_listeners(
+    MalVm *vm, MalValue receiver, const char *name, const MalValue *argument, MalValue listeners) {
+    MalKey event = mal_intrinsic_static_string_key(vm, (const byte *) name);
+    MalValue roots[] = {receiver, argument == nullptr ? mal_value_new_undefined() : *argument, event.value};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    bool emitted = ee_emit_listeners(
+        vm, roots[0], event, roots[2], listeners, roots + 1, argument == nullptr ? 0 : 1);
+    mal_gc_unroot(&root);
+    return vm->completion.kind == MAL_COMPLETION_THROW
+        ? vm->completion
+        : (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_boolean(emitted)};
+}
+
+// An emit whose `emit` the cached rows could not prove native: load it and call it.
+static __attribute__((noinline)) MalCompletion ee_emit_named_loaded(
+    MalVm *vm, MalValue receiver, const char *name, const MalValue *argument) {
     MalKey event = mal_intrinsic_static_string_key(vm, (const byte *) name);
     MalValue roots[] = {
         receiver,
@@ -963,6 +952,30 @@ MalCompletion mal_node_events_emit_named(
     }
     mal_gc_unroot(&root);
     return completion;
+}
+
+/*
+ * With EventEmitter's own `emit`, the emit runs in place. Streams emit 'data' on every
+ * chunk a native pipe or iterator consumes, usually with nobody listening, and that
+ * answer needs no roots: the cached load and the table lookup run no code. Everything
+ * else lives in the helpers above, so this check keeps a small frame.
+ */
+MalCompletion mal_node_events_emit_named(
+    MalVm *vm, MalValue receiver, const char *name, const MalValue *argument
+) {
+    struct MalNodeEmitLoads *loads = vm->node_emit_loads;
+    MalValue emit;
+    if (!ee_emit_cached(vm, loads, receiver, &emit) || !ee_is_native_emit(vm, emit)) {
+        return ee_emit_named_loaded(vm, receiver, name, argument);
+    }
+    MalObject *events = ee_constructed_events(vm, mal_value_to_object(receiver));
+    if (events == nullptr) events = ee_events(vm, receiver, false);
+    MalValue listeners = events == nullptr ? MAL_VALUE_UNDEFINED : ee_listener_value_named(vm, loads, events, name);
+    // An unheard 'error' still throws.
+    if (mal_value_is_undefined(listeners) && (name[0] != 'e' || strcmp(name, "error") != 0)) {
+        return (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_boolean(false)};
+    }
+    return ee_emit_named_listeners(vm, receiver, name, argument, listeners);
 }
 
 static MalValue ee_remove_listener(

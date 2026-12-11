@@ -1836,6 +1836,13 @@ static bool stream_can_push_more(MalVm *vm, StreamView *state) {
         && (length < stream_view_i32(vm, state, STREAM_FIELD_HIGH_WATER_MARK, 16384) || length == 0);
 }
 
+static MalValue stream_push_general(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc);
+
+/*
+ * Readable.prototype.push. Inside a flow loop's _read, the stream's chunk parks without
+ * touching the buffer; that check runs on every chunk, so the general push, with its
+ * roots and decoder calls, keeps its own frame.
+ */
 static MalValue stream_push(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee) {
@@ -1860,10 +1867,15 @@ static MalValue stream_push(
             MalValue first = flow->values[1];
             flow->values[1] = mal_value_new_undefined();
             stream_view_set(vm, &flow->state, STREAM_FIELD_LENGTH, mal_value_from_i32(0));
-            stream_push(vm, receiver, &first, 1, new_target, callee);
+            stream_push_general(vm, receiver, &first, 1);
             if (vm->completion.kind == MAL_COMPLETION_THROW) return mal_value_new_undefined();
         }
     }
+    return stream_push_general(vm, receiver, args, argc);
+}
+
+static __attribute__((noinline)) MalValue stream_push_general(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc) {
     StreamView self = stream_view(vm, receiver);
     MalValue state = stream_view_get(vm, &self, STREAM_FIELD_READABLE_STATE);
     if (!mal_value_is_object(state)) {
