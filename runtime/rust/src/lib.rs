@@ -78,6 +78,8 @@ pub mod crypto_digest;
 mod crypto_key_encryption;
 #[cfg(feature = "node-crypto")]
 pub mod crypto_pkey;
+#[cfg(feature = "node-crypto")]
+pub mod crypto_random;
 
 /// Identifies the flat transport contract shared with `mal_i18n.h`.
 pub const MAL_I18N_ABI_VERSION: u32 = 18;

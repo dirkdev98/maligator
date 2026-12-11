@@ -56,6 +56,7 @@
 #include "mal_crypto_dh.h"
 #include "mal_crypto_digest.h"
 #include "mal_crypto_pkey.h"
+#include "mal_crypto_random.h"
 
 #define MAL_ROTL(x, n) (((x) << (n)) | ((x) >> (32 - (n))))
 
@@ -1244,6 +1245,16 @@ static bool crypto_random_size(MalVm *vm, MalValue value, usize *out) {
     return true;
 }
 
+/* Large draws come from the calling thread's CTR_DRBG (mal_crypto_random.h), which runs at
+ * AES speed where arc4random_buf, behind a lock, tops out near 4 GiB/s on macOS. Below
+ * this size the host's fixed cost per call is lower than a request's rekeying. */
+#define CRYPTO_RANDOM_DRBG_MIN 1024
+
+static int crypto_random_fill(byte *out, usize length) {
+    if (length >= CRYPTO_RANDOM_DRBG_MIN) return mal_crypto_random_fill((uint8_t *) out, length);
+    return mal_host_entropy(out, length);
+}
+
 /* Rejection sampling over whole bytes: draw the smallest byte count that covers
  * `range`, discard the values above the largest exact multiple, retry. Never a
  * bare modulo, which would bias the low end of the range — for a range of 200,
@@ -2227,7 +2238,7 @@ static void crypto_job_run(void *data) {
             break;
         case CRYPTO_JOB_SIGNATURE: crypto_job_signature(job); break;
         case CRYPTO_JOB_RANDOM:
-            if (job->output_capacity > 0 && mal_host_entropy(job->output, job->output_capacity) != 0) {
+            if (job->output_capacity > 0 && crypto_random_fill(job->output, job->output_capacity) != 0) {
                 crypto_job_fail(job, CRYPTO_ENTROPY_UNAVAILABLE, "OperationError");
             }
             job->output_length = job->output_capacity;
@@ -2425,7 +2436,7 @@ static MAL_ISOLATE_LOCAL struct {
 
 static int crypto_sync_random_bytes(byte *out, usize length) {
     if (length == 0 || length > sizeof(crypto_random_batch.bytes) / 2) {
-        return mal_host_entropy(out, length);
+        return crypto_random_fill(out, length);
     }
     pid_t pid = getpid();
     if (pid != crypto_random_batch.pid || length > crypto_random_batch.available) {
@@ -3568,7 +3579,7 @@ static MalValue mal_node_crypto_random_fill_sync(
             length, element, &start, &count)) {
         return undefined;
     }
-    if (count > 0 && mal_host_entropy(data + start, count) != 0) {
+    if (count > 0 && crypto_random_fill(data + start, count) != 0) {
         crypto_throw(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, CRYPTO_ENTROPY_UNAVAILABLE);
         return undefined;
     }
@@ -3631,7 +3642,7 @@ static MalValue mal_node_crypto_get_random_values(
             (const byte *) "QuotaExceededError");
         return mal_value_new_undefined();
     }
-    if (span.length > 0 && mal_host_entropy((byte *) span.data, span.length) != 0) {
+    if (span.length > 0 && crypto_random_fill((byte *) span.data, span.length) != 0) {
         crypto_throw(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, CRYPTO_ENTROPY_UNAVAILABLE);
         return mal_value_new_undefined();
     }

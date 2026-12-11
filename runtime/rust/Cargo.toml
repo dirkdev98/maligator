@@ -209,6 +209,7 @@ tls = ["std", "dep:rustls", "dep:ring", "dep:aes", "dep:des", "dep:cbc"]
 node-argon2 = ["std", "dep:rust-argon2"]
 node-crypto = [
 	"dep:aes",
+	"aes/zeroize",
 	"dep:ghash",
 	"dep:chacha20",
 	"dep:poly1305",
