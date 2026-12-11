@@ -105,8 +105,29 @@ function original() {
 }
 onceEmitter.once("tick", original);
 const raw = onceEmitter.rawListeners("tick")[0];
-check(raw !== original && raw.listener === original, "raw once wrapper");
-check(Object.keys(raw).join() === "listener", "once wrapper own keys");
+check(raw !== original, "rawListeners returns the wrapper");
+check(
+	raw.name === "wrapper" &&
+		Reflect.ownKeys(raw).join() === "length,name,prototype,listener",
+	"once wrapper name and own-key order",
+);
+const listenerDescriptor = Object.getOwnPropertyDescriptor(raw, "listener");
+check(
+	listenerDescriptor.value === original &&
+		listenerDescriptor.writable &&
+		listenerDescriptor.enumerable &&
+		listenerDescriptor.configurable,
+	"once wrapper listener descriptor",
+);
+const prototypeDescriptor = Object.getOwnPropertyDescriptor(raw, "prototype");
+check(
+	prototypeDescriptor.value === raw.prototype &&
+		prototypeDescriptor.writable &&
+		!prototypeDescriptor.enumerable &&
+		!prototypeDescriptor.configurable &&
+		raw.prototype.constructor === raw,
+	"once wrapper prototype descriptor",
+);
 check(onceEmitter._events.tick === raw, "once wrapper singleton representation");
 check(onceEmitter.listeners("tick")[0] === original, "listeners unwrap once");
 raw();
@@ -119,6 +140,40 @@ onceEmitter.once("removed", original);
 onceEmitter.removeListener("removed", original);
 onceEmitter.emit("removed");
 check(onceCalls === 1, "remove once by original listener");
+
+function newOnceWrapper(listener) {
+	const target = new EventEmitter();
+	target.once("construct", listener);
+	return target.rawListeners("construct")[0];
+}
+const constructible = newOnceWrapper(() => 42);
+const instance = Reflect.construct(constructible, []);
+check(instance instanceof constructible, "constructing a raw wrapper uses its prototype");
+const inheritedPrototype = newOnceWrapper(original);
+const inheritor = Object.create(inheritedPrototype);
+check(
+	inheritor.prototype === inheritedPrototype.prototype,
+	"raw wrapper prototype is inherited",
+);
+const reshaped = newOnceWrapper(original);
+Object.defineProperty(reshaped, "name", { value: "renamed", enumerable: true });
+check(
+	reshaped.prototype.constructor === reshaped,
+	"prototype survives wrapper descriptor changes",
+);
+const replaceable = newOnceWrapper(original);
+const replacement = {};
+check(
+	Reflect.defineProperty(replaceable, "prototype", { value: replacement }) &&
+		!Reflect.deleteProperty(replaceable, "prototype") &&
+		Object.getPrototypeOf(Reflect.construct(replaceable, [])) === replacement,
+	"a raw wrapper's prototype can be replaced and cannot be deleted",
+);
+const frozen = Object.freeze(newOnceWrapper(original));
+check(
+	Object.isFrozen(frozen) && frozen.prototype.constructor === frozen,
+	"freezing a raw wrapper preserves its prototype",
+);
 
 const removals = [];
 const removing = new EventEmitter();

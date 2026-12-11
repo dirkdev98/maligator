@@ -291,6 +291,21 @@ MalNativeFunctionObject *mal_native_function_object_new_with_slots_arity_keys(
     MalKey name_key
 );
 
+/* Allocate with a shape extending the usual metadata by the supplied data fields. */
+MalNativeFunctionObject *mal_native_function_object_new_shaped(
+    MalHeap *heap, MalObject *prototype, MalString *name, i32 length,
+    MalNativeFunctionCallback callback, const MalValue *slots, i32 slot_count,
+    MalShape *shape, const MalValue *extra_fields
+);
+
+/* A native constructor can reserve `prototype` as an accessor-shaped empty field.
+ * It keeps its insertion order, and data-slot inline caches defer to the VM's
+ * property operations until the ordinary non-configurable descriptor is installed. */
+static inline bool mal_native_function_lazy_prototype(const MalObject *object, MalPropertyDesc desc) {
+    return (desc.flags & MAL_PROPERTY_ACCESSOR) && mal_value_is_empty(desc.getter)
+        && object->header.type == MAL_HEAP_NATIVE_FUNCTION_OBJECT;
+}
+
 /**
  * Return the display name attached to a native function object.
  */

@@ -343,18 +343,19 @@ static MalValue ee_once_wrapper(
     MalVm *vm, MalValue this_value, const MalValue *args, i32 argc, MalValue new_target,
     MalValue callee);
 
+enum { EE_ONCE_TARGET, EE_ONCE_EVENT, EE_ONCE_LISTENER, EE_ONCE_SLOTS };
+
 static bool ee_is_once_wrapper(MalValue value) {
     if (!mal_value_is_native_function_object(value)) {
         return false;
     }
     MalNativeFunctionObject *function = mal_value_to_native_function_object(value);
-    return function->slot_count == 4
-        && mal_native_function_object_callback(function) == ee_once_wrapper;
+    return mal_native_function_object_callback(function) == ee_once_wrapper;
 }
 
 static MalValue ee_original_listener(MalValue raw) {
     return ee_is_once_wrapper(raw)
-        ? mal_native_function_object_get_slot(mal_value_to_native_function_object(raw), 2)
+        ? mal_native_function_object_get_slot(mal_value_to_native_function_object(raw), EE_ONCE_LISTENER)
         : raw;
 }
 
@@ -674,6 +675,32 @@ static void ee_store_listener(MalVm *vm, MalValue receiver, MalObject *events,
     mal_gc_unroot(&root);
 }
 
+static MalValue ee_new_once_wrapper(MalVm *vm, MalValue receiver, MalKey event, MalValue listener) {
+    static MAL_ISOLATE_LOCAL struct {
+        u64 heap_identity;
+        MalShape *wrapper;
+    } shapes;
+    if (shapes.heap_identity != vm->heap.identity) {
+        MalKey length = ee_hot_key(vm, MAL_HOT_KEY_LENGTH);
+        MalKey name = mal_intrinsic_static_string_key(vm, (const byte *) "name");
+        MalShape *metadata = mal_function_object_metadata_shape(&vm->heap, length, name, true);
+        MalShape *constructor = mal_shape_add_property(metadata, ee_hot_key(vm, MAL_HOT_KEY_PROTOTYPE),
+                                                      MAL_PROPERTY_ACCESSOR);
+        shapes.wrapper = mal_shape_add_property(constructor,
+            mal_key_from_value(ee_constructor_slot(vm, EE_CTOR_LISTENER_KEY)), EE_WEC);
+        shapes.heap_identity = vm->heap.identity;
+    }
+    MalValue slots[EE_ONCE_SLOTS] = {receiver, event.value, listener};
+    MalValue fields[] = {MAL_VALUE_EMPTY, listener};
+    MalNativeFunctionObject *wrapper = mal_native_function_object_new_shaped(
+        &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+        mal_value_to_string(ee_constructor_slot(vm, EE_CTOR_ONCE_NAME)), 0, ee_once_wrapper,
+        slots, countof(slots), shapes.wrapper, fields);
+    mal_native_function_object_set_constructor(wrapper);
+    mal_native_function_object_set_handles_new_target_prototype(wrapper);
+    return mal_value_from_native_function_object(wrapper);
+}
+
 static MalValue ee_add(
     MalVm *vm, MalValue receiver, MalValue event_value, MalValue listener, bool prepend,
     bool once) {
@@ -717,16 +744,7 @@ static MalValue ee_add(
     u32 old_length = ee_listener_length(old);
     bool absent = old_length == 0;
     if (once) {
-        MalValue slots[] = {roots[0], event.value, roots[2], mal_value_new_boolean(false)};
-        MalNativeFunctionObject *wrapper = mal_native_function_object_new_with_slots(
-            &vm->heap,
-            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-            mal_value_to_string(ee_constructor_slot(vm, EE_CTOR_ONCE_NAME)), ee_once_wrapper,
-            slots, countof(slots));
-        roots[3] = mal_value_from_native_function_object(wrapper);
-        MalPropertyDesc listener = mal_intrinsic_data_desc(roots[2], EE_WEC);
-        mal_object_define_own((MalObject *) wrapper,
-                              mal_key_from_value(ee_constructor_slot(vm, EE_CTOR_LISTENER_KEY)), &listener);
+        roots[3] = ee_new_once_wrapper(vm, roots[0], event, roots[2]);
     } else {
         roots[3] = roots[2];
     }
@@ -816,24 +834,42 @@ static bool ee_remove_one(
     return true;
 }
 
+static MalValue ee_invoke_once_wrapper(MalVm *vm, const MalValue *args, i32 argc, MalValue callee) {
+    MalNativeFunctionObject *function = mal_value_to_native_function_object(callee);
+    MalValue saved_event = mal_native_function_object_get_slot(function, EE_ONCE_EVENT);
+    if (mal_value_is_empty(saved_event)) {
+        return mal_value_new_undefined();
+    }
+    mal_native_function_object_set_slot(function, EE_ONCE_EVENT, mal_value_new_empty());
+    MalValue receiver = mal_native_function_object_get_slot(function, EE_ONCE_TARGET);
+    MalKey event = mal_key_from_value(saved_event);
+    MalValue listener = mal_native_function_object_get_slot(function, EE_ONCE_LISTENER);
+    MalRootSpan root;
+    mal_gc_root(&root, &saved_event, 1);
+    ee_remove_one(vm, receiver, event, callee, true);
+    mal_gc_unroot(&root);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) {
+        return mal_value_new_undefined();
+    }
+    return mal_vm_call_cached_checked(vm, listener, receiver, args, argc).value;
+}
+
 static MalValue ee_once_wrapper(
     MalVm *vm, MalValue this_value, const MalValue *args, i32 argc, MalValue new_target,
     MalValue callee) {
     (void) this_value;
-    (void) new_target;
-    MalNativeFunctionObject *function = mal_value_to_native_function_object(callee);
-    if (mal_value_to_boolean(mal_native_function_object_get_slot(function, 3))) {
-        return mal_value_new_undefined();
+    if (mal_value_is_undefined(new_target)) return ee_invoke_once_wrapper(vm, args, argc, callee);
+
+    MalObject *prototype;
+    if (!mal_vm_get_prototype_from_constructor(vm, new_target, MAL_INTRINSIC_OBJECT_PROTOTYPE, &prototype)) {
+        return MAL_VALUE_UNDEFINED;
     }
-    mal_native_function_object_set_slot(function, 3, mal_value_new_boolean(true));
-    MalValue receiver = mal_native_function_object_get_slot(function, 0);
-    MalKey event = mal_key_from_value(mal_native_function_object_get_slot(function, 1));
-    MalValue listener = mal_native_function_object_get_slot(function, 2);
-    ee_remove_one(vm, receiver, event, callee, true);
-    if (vm->completion.kind == MAL_COMPLETION_THROW) {
-        return mal_value_new_undefined();
-    }
-    return mal_vm_call_value(vm, listener, receiver, args, argc).value;
+    MalValue instance = mal_value_from_object(mal_object_new(&vm->heap, prototype));
+    MalRootSpan root;
+    mal_gc_root(&root, &instance, 1);
+    MalValue value = ee_invoke_once_wrapper(vm, args, argc, callee);
+    mal_gc_unroot(&root);
+    return mal_value_is_object(value) ? value : instance;
 }
 
 static void ee_init_capture(MalVm *vm, MalValue receiver, MalValue options) {
@@ -2286,7 +2322,7 @@ void mal_host_install_node_events(
     roots[2] = mal_value_from_symbol(mal_symbol_new(&vm->heap, mal_intrinsic_ascii(vm, "kCapture")));
     MalPropertyDesc capture = mal_intrinsic_data_desc(mal_value_new_boolean(false), MAL_PROPERTY_WRITABLE);
     mal_object_define_own(prototype, mal_key_from_value(roots[2]), &capture);
-    roots[3] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) "bound onceWrapper"));
+    roots[3] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) "wrapper"));
     roots[4] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) "listener"));
     static_assert(EE_CTOR_SLOTS == 3);
     MalNativeFunctionObject *constructor = mal_native_function_object_new_with_slots_arity(

@@ -1032,7 +1032,9 @@ bool mal_vm_get_own_property(
     MalPropertyLookup lookup = mal_object_get_own(object, key);
     if (lookup.present) {
         if (mal_object_storage_is_borrowed(object)) mal_object_materialize_borrowed_storage(object);
-        *desc_out = lookup.desc;
+        *desc_out = mal_native_function_lazy_prototype(object, lookup.desc)
+            ? mal_intrinsic_data_desc(mal_vm_function_prototype(vm, object_value), MAL_PROPERTY_WRITABLE)
+            : lookup.desc;
         *present_out = true;
     }
     return true;
@@ -1085,6 +1087,13 @@ bool mal_vm_prevent_extensions(MalVm *vm, MalValue object_value, bool *prevented
         // Lazy own properties must exist before the ordinary extensibility gate closes.
         if (mal_vm_script_function_has_prototype(vm, object_value)) {
             mal_vm_function_prototype(vm, object_value);
+        } else if (mal_value_is_native_function_object(object_value)) {
+            MalObject *function = mal_value_to_object(object_value);
+            MalPropertyLookup prototype = mal_object_get_own(function,
+                mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_PROTOTYPE));
+            if (prototype.present && mal_native_function_lazy_prototype(function, prototype.desc)) {
+                mal_vm_function_prototype(vm, object_value);
+            }
         }
         ok = vm->completion.kind != MAL_COMPLETION_THROW;
         if (ok) {
@@ -6491,7 +6500,8 @@ MalValue mal_vm_function_prototype(MalVm *vm, MalValue function_value) {
     MalKey key = mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_PROTOTYPE);
 
     MalPropertyLookup lookup = mal_object_get_own(function, key);
-    if (lookup.present) {
+    bool lazy_native = lookup.present && mal_native_function_lazy_prototype(function, lookup.desc);
+    if (lookup.present && !lazy_native) {
         return lookup.desc.value;
     }
 
@@ -6526,14 +6536,18 @@ MalValue mal_vm_function_prototype(MalVm *vm, MalValue function_value) {
         : kind == MAL_FUNCTION_KIND_GENERATOR                            ? MAL_INTRINSIC_GENERATOR_PROTOTYPE
                                                                          : MAL_INTRINSIC_OBJECT_PROTOTYPE;
 #if MAL_REALMS
-    MalValue parent_value = function_object != nullptr && function_object->realm != nullptr
-        ? function_object->realm->intrinsics[parent_slot]
-        : vm->intrinsics[parent_slot];
+    MalRealm *realm = lazy_native ? mal_vm_callee_realm(vm, function_value)
+        : function_object != nullptr ? function_object->realm : nullptr;
+    MalValue parent_value = realm != nullptr ? realm->intrinsics[parent_slot] : vm->intrinsics[parent_slot];
 #else
     MalValue parent_value = vm->intrinsics[parent_slot];
 #endif
     MalObject *parent = mal_value_to_object(parent_value);
+    MalValue roots[] = {function_value, MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
     MalObject *prototype = mal_object_new(&vm->heap, parent);
+    roots[1] = mal_value_from_object(prototype);
     if (!is_generator_kind) {
         mal_intrinsic_define_data(vm, prototype, "constructor", function_value, MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
     }
@@ -6542,9 +6556,12 @@ MalValue mal_vm_function_prototype(MalVm *vm, MalValue function_value) {
     // non-configurable, non-enumerable); an ordinary function's is writable.
     MalPropertyDesc desc = mal_intrinsic_data_desc(
         mal_value_from_object(prototype), is_class_constructor ? 0 : MAL_PROPERTY_WRITABLE);
-    if (mal_object_define_own(function, key, &desc) == MAL_DEFINE_OWN_APPLIED && lazy_keys != 0) {
+    if (lazy_native) {
+        mal_object_materialize_native_prototype(function, key, desc.value);
+    } else if (mal_object_define_own(function, key, &desc) == MAL_DEFINE_OWN_APPLIED && lazy_keys != 0) {
         function_object->initial_own_keys |= lazy_keys;
     }
+    mal_gc_unroot(&root);
     return desc.value;
 }
 
@@ -6645,6 +6662,10 @@ static bool mal_vm_get_from_prototype_slot(MalVm *vm, MalIntrinsic prototype_slo
         return true;
     }
 
+    if (mal_native_function_lazy_prototype(resolution.holder, resolution.desc)) {
+        *out = mal_vm_function_prototype(vm, mal_value_from_object(resolution.holder));
+        return true;
+    }
     return mal_vm_desc_read(vm, resolution.desc, receiver, out);
 }
 
@@ -6863,6 +6884,10 @@ static bool mal_vm_ordinary_get(MalVm *vm, MalObject *start, MalKey key, MalValu
             desc = lookup.desc;
         }
         if (present) {
+            if (mal_native_function_lazy_prototype(cursor, desc)) {
+                *out = mal_vm_function_prototype(vm, mal_value_from_object(cursor));
+                return true;
+            }
             return mal_vm_desc_read(vm, desc, receiver, out);
         }
         MalObject *parent = mal_object_get_prototype(cursor);
@@ -9256,6 +9281,9 @@ static MalValue mal_vm_op_load_property_ic_keyed(
             mal_ic_key_is_stable_string(key_value)) {
             MalPropertyLookup own = mal_property_lookup(mal_object_overflow(object), key);
             if (own.present) {
+                if (mal_native_function_lazy_prototype(object, own.desc)) {
+                    return mal_vm_function_prototype(vm, object_value);
+                }
                 mal_ic_record_own_entry(
                     ic, mal_ic_own_entry_mode(own.desc.flags), key_value, own.entry);
                 MalValue result = MAL_VALUE_UNDEFINED;

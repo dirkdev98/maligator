@@ -40,37 +40,41 @@ static MalShape *mal_function_metadata_shape(
     return shape;
 }
 
-static MalNativeFunctionObject *mal_native_function_alloc(
+static inline __attribute__((always_inline)) MalNativeFunctionObject *mal_native_function_alloc(
     MalHeap *heap,
     MalObject *prototype,
     MalString *name,
     i32 length,
     MalNativeFunctionCallback callback,
-    MalKey length_key,
-    MalKey name_key,
+    MalShape *shape,
+    u32 count,
     u32 inline_slots
 ) {
-    assert(length_key.kind == MAL_KEY_STRING);
-    assert(name == nullptr || name_key.kind == MAL_KEY_STRING);
-    MalShape *shape = mal_function_object_metadata_shape(
-        heap, length_key, name_key, name != nullptr);
+    u32 tail_fields = count > countof(((MalNativeFunctionObject *) nullptr)->metadata) ? count : 0;
     MalNativeFunctionObject *function = mal_heap_alloc_uninitialized(
-        heap, sizeof(MalNativeFunctionObject) + inline_slots * sizeof(MalValue),
+        heap, sizeof(MalNativeFunctionObject) + (inline_slots + tail_fields) * sizeof(MalValue),
         MAL_HEAP_NATIVE_FUNCTION_OBJECT);
     mal_heap_copy_payload(&function->object, &(MalObject) {
         .extensible = true,
-        .storage_kind = MAL_OBJECT_COMPACT,
-        .slot_capacity = name == nullptr ? 1 : 2,
+        .storage_kind = tail_fields == 0 ? MAL_OBJECT_COMPACT : MAL_OBJECT_EMBEDDED,
+        .slot_capacity = (u8) count,
         // Property growth past the in-cell metadata must preserve the callable state.
         .inline_payload_eights = countof(function->metadata),
         .shape = shape,
     }, sizeof(MalObject));
-    function->property_storage = prototype;
+    if (tail_fields == 0) {
+        function->property_storage = prototype;
+    } else {
+        *mal_object_storage(&function->object) = (MalObjectStorage) {
+            .prototype = prototype, .fields = function->trailing + inline_slots,
+        };
+    }
     mal_object_mark_as_prototype(prototype);
-    function->metadata[0] = mal_value_from_i32(length);
+    MalValue *fields = mal_object_fields_nonempty(&function->object);
+    fields[0] = mal_value_from_i32(length);
     if (name != nullptr) {
-        function->metadata[1] = mal_value_from_string(name);
-        mal_gc_card(&function->object.header, function->metadata[1]);
+        fields[1] = mal_value_from_string(name);
+        mal_gc_card(&function->object.header, fields[1]);
     }
     function->name = name;
     function->callback = callback;
@@ -91,6 +95,25 @@ static MalNativeFunctionObject *mal_native_function_alloc(
 
 // Larger slot sets keep the cell in the small size classes and use a RAW vector.
 #define MAL_NATIVE_FUNCTION_INLINE_SLOTS_MAX 16
+
+static inline void mal_native_function_init_slots(
+    MalHeap *heap, MalNativeFunctionObject *function, const MalValue *slots,
+    i32 slot_count, u32 inline_slots
+) {
+    if (slot_count <= 0) return;
+    if (inline_slots != 0) {
+        function->slots = function->trailing;
+        function->slots_inline = true;
+    } else {
+        function->slots = mal_heap_alloc_raw_profiled(
+            heap, sizeof(MalValue) * slot_count, MAL_PROFILE_ALLOCATION_FAMILY_FUNCTION);
+        mal_heap_cell_needs_finalizer(&function->object.header);
+    }
+    function->slot_count = slot_count;
+    for (i32 i = 0; i < slot_count; i++) {
+        function->slots[i] = slots[i];
+    }
+}
 
 static void mal_native_function_metadata_keys(
     MalHeap *heap,
@@ -114,6 +137,8 @@ static void mal_native_function_metadata_keys(
 MalShape *mal_function_object_metadata_shape(
     MalHeap *heap, MalKey length_key, MalKey name_key, bool named
 ) {
+    assert(length_key.kind == MAL_KEY_STRING);
+    assert(!named || name_key.kind == MAL_KEY_STRING);
     return mal_function_metadata_shape(heap, mal_shape_root(heap), length_key, name_key, named);
 }
 
@@ -136,7 +161,9 @@ MalNativeFunctionObject *mal_native_function_object_new_arity(
     MalKey length_key;
     MalKey name_key;
     mal_native_function_metadata_keys(heap, name != nullptr, &length_key, &name_key);
-    return mal_native_function_alloc(heap, prototype, name, length, callback, length_key, name_key, 0);
+    MalShape *shape = mal_function_object_metadata_shape(heap, length_key, name_key, name != nullptr);
+    return mal_native_function_alloc(heap, prototype, name, length, callback, shape,
+                                     name == nullptr ? 1 : 2, 0);
 }
 
 MalNativeFunctionObject *mal_native_function_object_new_with_slots(
@@ -178,23 +205,29 @@ MalNativeFunctionObject *mal_native_function_object_new_with_slots_arity_keys(
     MalKey length_key,
     MalKey name_key
 ) {
+    MalShape *shape = mal_function_object_metadata_shape(heap, length_key, name_key, name != nullptr);
     u32 inline_slots = slot_count > 0 && slot_count <= MAL_NATIVE_FUNCTION_INLINE_SLOTS_MAX
         ? (u32) slot_count : 0;
     MalNativeFunctionObject *function = mal_native_function_alloc(
-        heap, prototype, name, length, callback, length_key, name_key, inline_slots);
-    if (slot_count <= 0) return function;
-    if (inline_slots != 0) {
-        function->slots = function->trailing;
-        function->slots_inline = true;
-    } else {
-        function->slots = mal_heap_alloc_raw_profiled(
-            heap, sizeof(MalValue) * slot_count, MAL_PROFILE_ALLOCATION_FAMILY_FUNCTION);
-        mal_heap_cell_needs_finalizer(&function->object.header);
+        heap, prototype, name, length, callback, shape, name == nullptr ? 1 : 2, inline_slots);
+    mal_native_function_init_slots(heap, function, slots, slot_count, inline_slots);
+    return function;
+}
+
+MalNativeFunctionObject *mal_native_function_object_new_shaped(
+    MalHeap *heap, MalObject *prototype, MalString *name, i32 length,
+    MalNativeFunctionCallback callback, const MalValue *slots, i32 slot_count,
+    MalShape *shape, const MalValue *extra_fields
+) {
+    u32 inline_slots = slot_count > 0 && slot_count <= MAL_NATIVE_FUNCTION_INLINE_SLOTS_MAX
+        ? (u32) slot_count : 0;
+    MalNativeFunctionObject *function = mal_native_function_alloc(
+        heap, prototype, name, length, callback, shape, shape->inline_count, inline_slots);
+    u32 metadata_count = name == nullptr ? 1 : 2;
+    for (u32 i = metadata_count; i < shape->inline_count; i++) {
+        mal_object_field_initialize(&function->object, shape, i, extra_fields[i - metadata_count]);
     }
-    function->slot_count = slot_count;
-    for (i32 i = 0; i < slot_count; i++) {
-        function->slots[i] = slots[i];
-    }
+    mal_native_function_init_slots(heap, function, slots, slot_count, inline_slots);
     return function;
 }
 

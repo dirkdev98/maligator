@@ -894,23 +894,17 @@ distinct when measuring text work.
       keep `pending`, the address fields, `headers` and `trailers` as own data where Node
       has getters.
 
-- [ ] Reduce EventEmitter listener costs. One persistent string listener with one argument
-      takes about 390 instructions and 12 ns per emit, against Node's 8 ns and Bun's 3;
-      the rest is the compiled call into the native `emit`, the event key and `_events`
-      lookups, the collector's native-frame bookkeeping and the call into the listener. A
-      once() plus emit on a plain emitter takes about 2,310 instructions (Node 1,830, Bun
-      1,210). About a fifth of it allocates the wrapper as a native function and adds its
-      own `listener` through a slot growth and a generic define. Node 26's wrapper is
-      named `wrapper`, owns a non-enumerable `prototype` before `listener` and is
-      constructible; matching it without an allocation per once() needs a lazy `prototype`
-      on native functions. raw-body's five adds and removes on an IncomingMessage take
-      about 8.9k instructions (Node 4.3k, Bun 3.1k), mostly in `ee_add` and
-      `ee_remove_one`, the generic call into the stream's `on` and `removeListener`, and
-      resuming the stream for 'data'. Each add and remove also walks the isolate-local
-      change hooks, about 3%. Node emitters own `Symbol(shapeMode)` and
-      `Symbol(kCapture)`; ours keep kCapture on the prototype and tell shape mode by the
-      table's prototype. Check changes against the raw-body POST and in-process Express
-      workloads.
+- [ ] Reduce EventEmitter listener costs. A persistent listener takes about 370 retired
+      instructions to emit. Once plus emit takes about 2,050 instructions (Node 1,680,
+      Bun 510), including the constructible wrapper and a fresh table when the last
+      listener goes. The wrapper reserves its `prototype` key and creates the object
+      on demand. An on/off pair with another listener present takes about 1,150
+      instructions. Raw-body's five adds and removes on an IncomingMessage take about
+      6,740 instructions (Node 3,930, Bun 1,690). The remaining costs include compiled
+      calls into the native listener methods, listener table mutation and change hooks.
+      Node emitters own `Symbol(shapeMode)` and `Symbol(kCapture)`. Maligator keeps
+      kCapture on the prototype and reads shape mode from the table's prototype.
+      Check further changes against raw-body POST and in-process Express.
 
 - [ ] Bound a later-preheader array-initialization experiment to existing
       constant/dominance facts and initialization-region fixtures. Reproduce the original

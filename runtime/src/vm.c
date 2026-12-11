@@ -2332,6 +2332,7 @@ bool mal_vm_constructor_prototype_data(MalVm *vm, const MalObject *constructor, 
     MalKey key = {.kind = MAL_KEY_STRING, .value = mal_value_from_string(atom)};
     i32 index = mal_shape_find(shape, key, MAL_SHAPE_FIND_GET_OWN);
     if (index >= 0) {
+        if (shape->props[index].attrs & MAL_PROPERTY_ACCESSOR) return false;
         u32 slot = shape->props[index].slot;
         usize next = heap->constructor_prototype_shape_next++ %
             countof(heap->constructor_prototype_shapes);

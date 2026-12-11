@@ -115,6 +115,9 @@ bool mal_object_delete_own(MalObject *object, MalKey key);
 /* Delete a known configurable data field without repeating the own-key lookup. */
 bool mal_object_try_delete_shaped_field(MalObject *object, MalKey key, u32 field);
 
+/* Publish the ordinary data descriptor of a native function's reserved prototype. */
+void mal_object_materialize_native_prototype(MalObject *object, MalKey key, MalValue prototype);
+
 /**
  * Perform a pragmatic ordinary set operation.
  */

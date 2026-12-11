@@ -432,6 +432,14 @@ static void mal_object_dictionarize(MalObject *object) {
     mal_object_release_slots(object);
 }
 
+void mal_object_materialize_native_prototype(MalObject *object, MalKey key, MalValue prototype) {
+    if (object->shape->inline_count == 0) mal_object_note_prototype_mutation(object);
+    mal_object_dictionarize(object);
+    MalPropertyDesc desc = mal_object_data_desc(prototype, MAL_PROPERTY_WRITABLE);
+    mal_property_define(mal_object_overflow(object), key, &desc);
+    mal_gc_card(&object->header, prototype);
+}
+
 /**
  * Move a full shape's private elements into a private-only table and rebuild the
  * shape from its public properties, so a class with many private fields keeps its

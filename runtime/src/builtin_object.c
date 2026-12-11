@@ -380,6 +380,10 @@ MalDefineOwnStatus mal_builtin_object_try_define_parsed(
             ? MAL_DEFINE_OWN_APPLIED : MAL_DEFINE_OWN_REJECTED;
     }
     MalPropertyLookup before = mal_object_get_own(target, key);
+    if (before.present && mal_native_function_lazy_prototype(target, before.desc)) {
+        mal_vm_function_prototype(vm, mal_value_from_object(target));
+        before = mal_object_get_own(target, key);
+    }
     MalDefineOwnStatus status =
         mal_builtin_object_try_define_parsed_impl(vm, target, key, parsed, before);
     if (status == MAL_DEFINE_OWN_REJECTED &&
