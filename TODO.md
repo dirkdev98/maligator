@@ -1127,20 +1127,9 @@ completions.
       instead of re-enabling a fired filter at the next wait; the reset attribution in
       `conn_close_io_failed` and the HTTP client's Darwin write path could then go.
 
-- [ ] Run the I/O callbacks one poll found before the check phase, as libuv does.
-      Maligator runs setImmediate callbacks after each host task, so two sockets
-      readable in one poll print `data a, immediate a, data b, immediate b` where Node
-      prints both data events first. Bounding the task phase at the arrival clock when
-      the poll returns does it, but a test can't pin the order until two writes made in
-      one callback reliably reach JavaScript from one poll. A prototype once timed out
-      node-http-listen's "keeps active servers rooted under GC stress".
-
 - [ ] Let a single fs write over 512 MiB that needs a copy, an encoded string or a
       shared view, start when the blocking pool is idle. It can never reserve its
       footprint and fails with EAGAIN, where Node writes it.
-
-- [ ] Reject fs reads into an immutable ArrayBuffer. readSync, fs.read and
-      FileHandle.read copy into one today.
 
 - [ ] Print process warnings in Node's format, `(node:PID) Name: message` plus the
       `--trace-warnings` hint.
@@ -1166,13 +1155,6 @@ completions.
       that declares them.
 
 ## HTTP serving
-
-- [ ] node:http: parse a small unread request body up to the IncomingMessage
-      highWaterMark as Node does, so `complete` is true and a peer's FIN while the body
-      waits for read credit is acted on.
-
-- [ ] node:http: route an error given to a server socket's `destroy()` to
-      'clientError', as Node's socketOnError hears it.
 
 - [ ] node:http: an unread, fully received request with no listeners keeps
       `readableEnded`, `destroyed` and `closed` false after its response finishes.
@@ -1201,13 +1183,31 @@ completions.
 
 - [ ] node:http clientError: emit clientError once a response has started, which
       needs the transport to fail the request side without abandoning the response in
-      flight. Report `bytesParsed` and `rawPacket` against the whole read rather than
-      the input after the head, which differs for body and pipelined errors.
+      flight. Node parses a pipelined request while the response before it is pending,
+      so a bad request behind a good one reaches clientError before that response is
+      written; Maligator answers the first request, then reports the second. The
+      request's 'error' follows clientError, where Node emits it first, or not at all
+      when the body error arrived in the head's read.
 
-- [ ] node:http clientError socket: run write callbacks after the flush instead of on
-      the next tick, so a large answer doesn't call back before it reached the peer,
-      and emit 'end' when the peer ends. The transport closes the socket once `end()`
-      flushed instead of half-closing it.
+- [ ] node:http clientError socket: parse what the peer sends after a clientError, as
+      Node's socket keeps its parser, so a second bad request emits 'clientError' again
+      and the socket's 'data' listeners hear the bytes. Half-close TLS sockets too; they
+      close once `end()` flushed. A write still queued when the socket closes calls back
+      without an error, where Node passes one.
+
+- [ ] node:http: emit the socket facade's 'end' when the peer ends inside a request
+      body that waits for read credit, as Node's parser error at EOF does.
+
+- [ ] node:http: send the `auth` option as a Basic Authorization header, as Node's
+      ClientRequest does, and set `req._header` once a normal `end()` renders the head.
+
+- [ ] node:http: header validation errors omit Node's `["name"]` suffix, as in
+      `Header name must be a valid HTTP token ["bad name"]` and
+      `Invalid character in header content ["x-bad"]`.
+
+- [ ] node:fs: copy an async readv's bytes into the views given at call time. It
+      re-reads the `buffers` array at completion, so a view swapped in meanwhile
+      receives them, an immutable one included.
 
 - [ ] WebSocket: cover the 300 s wait for the 101 response with a test, through a
       dispatcher with a short `headersTimeout` once that exists; only the 10 s connect
@@ -1351,10 +1351,6 @@ The target is the complete ECMA-429 server surface except WebAssembly.
 - [ ] Apply local bind and BlockList options to outbound sockets, including
       per-address bind and policy errors. Add dgram source-specific membership and
       collection of sockets that are never closed.
-
-- [ ] node:http: render a ClientRequest's head in the constructor when `headers` is an
-      array, as Node does, so `headersSent` is true and a later `setHeader` throws
-      `ERR_HTTP_HEADERS_SENT`.
 
 - [ ] node:http2: send ALTSVC and ORIGIN frames from `altsvc()` and `origin()`, and
       emit the client session's 'altsvc' and 'origin' events, and add received ORIGIN
