@@ -49,6 +49,7 @@ tests/native/node-http-raw-socket.test.ts
 tests/native/node-http-supplied-socket.test.ts
 tests/native/node-http-transfer-encoding.test.ts
 tests/native/node-http-transport-socket.test.ts
+tests/native/node-http-writable-length.test.ts
 tests/native/node-http.test.ts
 tests/native/node-http2.test.ts
 tests/native/node-https-servername.test.ts

@@ -320,6 +320,9 @@ typedef struct MalNodeHttpRequestState {
     // Body bytes of writes the transport has not been given, and of those this tick's.
     usize unsent_write_bytes;
     usize corked_write_bytes;
+    // The committed head, which Node's socket holds with the first held writes and
+    // counts in writableLength until they go out.
+    usize held_head_bytes;
     // Segments in flight, oldest first, as a ring; acknowledgements arrive in this order.
     MalNodeHttpResponseSegment segments[HTTP_RESPONSE_SEGMENTS];
     u8 segment_first;
@@ -2718,6 +2721,7 @@ static void http_incoming_set_high_water(MalVm *vm, MalValue message, f64 mark) 
  * and CRLFs of the chunk Node holds for the rest of the tick. */
 static usize http_response_writable_length(const MalNodeHttpRequestState *state) {
     usize length = state->unsent_write_bytes;
+    if (state->cork_start != nullptr) length += state->held_head_bytes;
     if (state->response_chunked && state->cork_start != nullptr && state->corked_write_bytes > 0) {
         for (usize size = state->corked_write_bytes; size != 0; size >>= 4) length++;
         length += 4;
@@ -2735,6 +2739,7 @@ static void http_response_maybe_drain(MalVm *vm, MalNodeHttpRequestState *state)
 
 // The held writes become one group, framed as a single chunk.
 static void http_response_uncork(MalNodeHttpRequestState *state) {
+    state->held_head_bytes = 0;
     MalNodeHttpResponseWrite *first = state->cork_start;
     if (first == nullptr) return;
     state->cork_start = nullptr;
@@ -3465,8 +3470,11 @@ done:
 }
 
 /* Node's writableLength for a ClientRequest: what the transport has not been given. */
+/* Node's writableLength: the bytes the transport has not been given, the head among
+ * them until it goes out, as Node's outputData and socket buffer hold it. */
 static usize http_client_unsent_bytes(const MalNodeHttpClientState *state) {
-    return state->queued_write_bytes - state->segment_bytes;
+    usize head = state->pending_head != nullptr ? state->pending_head_length : 0;
+    return state->queued_write_bytes - state->segment_bytes + head;
 }
 
 /* Node's request emits 'drain' when its socket's buffer empties after a write returned
@@ -5386,6 +5394,7 @@ static bool http_response_start_commit(
     }
     state->response_in_flight = true;
     state->head_committed = true;
+    state->held_head_bytes = mal_value_is_string(head_text) ? mal_string_length(mal_value_to_string(head_text)) : 0;
     http_outgoing_flag(vm, state->response, HTTP_OUTGOING_COMMITTED, true);
     http_define(vm, receiver, "headersSent", mal_value_new_boolean(true));
     http_define(vm, receiver, "_header", head_text);
@@ -6326,6 +6335,7 @@ static MalValue http_outgoing_flush_headers(
         if (response->head_committed) return mal_value_new_undefined();
         if (response->response_failed) (void) http_call_method(vm, receiver, "_implicitHeader", nullptr, 0);
         else (void) http_response_start_implicit(vm, response, receiver, -1, true);
+        response->held_head_bytes = 0;
         return mal_value_new_undefined();
     }
     if (http_client_hooks != nullptr) {
