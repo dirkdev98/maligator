@@ -1186,20 +1186,14 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       semantics. Keep active Streams WPT slices green under normal and GC-stress
       execution.
 
-- [ ] Give WritableStream the spec's erroring state. Abort runs the sink's abort()
-      only after an in-flight write or close settles, through a pending abort
-      request, and controller.error() after readable.cancel() or terminate() leaves
-      the writable erroring until then. The W2 streams/transform-streams WPT
-      expectations name the subtests it fixes.
+- [ ] Read a byte stream tee's BYOB pulls with native read-into steps. A branch read
+      through a BYOB reader still makes the tee read its source with a promise read,
+      whose `{value, done}` result a patched `Object.prototype.then` sees; default
+      reads and the fetch body proxy already use read requests.
 
-- [ ] Read a tee's branches and a fetch body proxy's source with native read steps.
-      Their promise-based reads resolve with the read result, whose `then` lookup a
-      page sees when it patches `Object.prototype.then`; the spec uses read requests.
-
-- [ ] Give TextEncoderStream and TextDecoderStream an internal codec entry point.
-      They call `encode` and `decode` and read `encoding`, `fatal` and `ignoreBOM`
-      as properties, so patching `TextEncoder.prototype` or `TextDecoder.prototype`
-      changes them.
+- [ ] node:stream: `compose()`'s ERR_INVALID_ARG_VALUE message describes an erroring
+      WritableStream with `state: 'writable'` where Node prints `'erroring'`; the
+      description in node_stream.c has no MAL_WRITABLE_STREAM_ERRORING case.
 
 - [ ] Close the for-await gaps with Node and Bun. Per element over 1M elements,
       compiled: a ReadableStream takes 72 ns and 1,990 instructions against Node's
