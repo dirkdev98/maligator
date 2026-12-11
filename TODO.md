@@ -774,15 +774,14 @@ distinct when measuring text work.
 
 ## Focused performance work
 
-- [ ] Pull 64-byte transfers across a worker port clearly ahead of Bun. Compiled,
-      one million take 0.49 s worker to main and 0.53 s main to worker, against
-      Bun's 0.52 s both ways and Node's 0.80 s. The receiver keeps up and spends its
-      slack in the reactor's spin before parking. Profiles put the remaining cost in
-      per-message serialization, the shared channel refcount line and the
-      allocator's cross-thread free of the moved buffer. One million numbers take
-      0.20 s (Bun 0.30 s) at 6 MB peak RSS. Darwin's adaptive unfair lock cut four
-      million numbers from 0.86 to 0.64 s, but the poster then outran its receiver
-      to 138 MB, so a cheaper announce needs backpressure on cheap messages first.
+- [ ] Reduce memory retained by Node-policy ports with a paused receiver. A poster
+      paces briefly when its peer is draining, and a paused peer must still accept
+      posts until it can drain, including when it waits for the poster to notify it.
+      Measure held backlogs separately from a running receiver before changing the
+      queue representation. With both isolates running, one million 64-byte transfers
+      take 0.39 s worker to main and 0.40 s main to worker against Bun's 0.50 s both
+      ways and Node's 0.79 s and 0.78 s. Four million numbers take 0.39 s and 0.42 s
+      at about 6.3 MiB peak RSS. Local timings are indicative.
 
 - [ ] Profile the remaining gap on public semver parsing. Strict x-ranges,
       comparators and hyphen ranges have complete plans. Loose forms use the

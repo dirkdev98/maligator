@@ -166,6 +166,7 @@ tests/native/workers-runtime.test.ts
 tests/native/workers-closed-port.test.ts
 tests/native/node-worker-post-policy.test.ts
 tests/native/worker-message-batches.test.ts
+tests/native/worker-post-progress.test.ts
 tests/native/worker-transfer-failures.test.ts
 tests/native/web-stream-transfer.test.ts
 tests/native/workers.test.ts
