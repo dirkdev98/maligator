@@ -949,6 +949,28 @@ distinct when measuring text work.
       encoding/surrogate controls, rejecting work that merely shifts cost between
       construction and traversal.
 
+- [ ] Close the HTTP/2 download gap. `http2-stream-download` takes about 680 ns and
+      6.06k instructions per KiB, against Node's 643 ns and 5.77k and Bun's 697 ns and
+      5.54k; the runtime-gap harness puts it at 1.14x Node. Each 64 KiB chunk costs 5.0
+      sends and 4.3 receives across both ends, against Node's 4.6 and 3.6 and Bun's 3.75
+      and 3.2, so compare the client's WINDOW_UPDATE cadence and initial windows with
+      Node's first. Sends took 35% of samples and copies 10%, mostly receive framing in
+      `mal_h2_session_receive` and `h2_receive`.
+
+- [ ] Decide whether fetch() should run its client off the main thread.
+      `fetch-keepalive-small` takes about 17.1 µs and 205k instructions per request,
+      against Bun's 12.2 µs and 229k and Node's 50 µs. Bun's lead is parallelism: it
+      uses 0.52 s of CPU for 0.22 s of wall time, where Maligator uses 0.27 s for 0.28 s.
+      Per request, a reused connection still costs two probe reads, when it is pooled
+      and when it is taken; the pooling one only closes a dirty connection early.
+
+- [ ] Remove copies from the TLS bulk path. `tls-bulk-transfer` takes about 538 ns and
+      9.57k instructions per KiB, against Bun's 496 ns and 8.14k and Node's 790 ns and
+      10.2k. AES-GCM takes 41% of samples, and copies 9.5%, through rustls's deframer
+      buffer, `take_received_plaintext`, and the ciphertext and plaintext hand-offs in
+      `mal_tls_client_write_ciphertext` and `mal_tls_client_read_plaintext`. Rustls's
+      unbuffered API could decrypt and encrypt in place.
+
 # ECMAScript correctness
 
 ## Modules and agents
