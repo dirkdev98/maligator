@@ -97,7 +97,9 @@ export const IMPLICITLY_CALLED_METHOD_NAMES: ReadonlySet<string> = new Set([
 	"setMaxListeners",
 	"setTimeout",
 	"slice",
+	"unpipe",
 	"unref",
+	"unshift",
 	"write",
 	"writeHead",
 ]);
