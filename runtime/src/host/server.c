@@ -54,6 +54,7 @@ typedef struct MalHttpServerTls {
     ssize_t (*read)(MalHttpConn *c, char *out, usize length);
     ssize_t (*writev)(MalHttpConn *c, const struct iovec *iov, int count);
     bool (*drain)(MalHttpConn *c);
+    typeof(mal_tls_client_send_close_notify) *send_close_notify;
 } MalHttpServerTls;
 
 struct MalHttpServer {
@@ -111,6 +112,7 @@ typedef struct MalHttpWireWrite {
     bool notify;
     bool final;
     bool bytes_inline;
+    bool raw;
     struct MalHttpWireWrite *next;
 } MalHttpWireWrite;
 
@@ -176,6 +178,8 @@ typedef struct MalHttpConn {
      * the write side down then and close once the peer ends. */
     bool end_after_flush;
     bool write_shut;
+    bool tls_close_queued;
+    u64 end_token;
     /* Set by mal_http_conn_set_node_head for the next response head only. */
     bool node_head_set;
     MalHttpNodeHead node_head;
@@ -196,6 +200,8 @@ typedef struct MalHttpConn {
     MalHttpSocketFailure failure;
     MalHttpResponseWriteCallback write_callback;
     void *write_data;
+    MalHttpResponseWriteCallback raw_write_callback;
+    void *raw_write_data;
     MalHttpServer *server;
     void *context;
     MalHttpConnectionCloseCallback context_close;
@@ -487,20 +493,30 @@ static bool conn_arm_read(MalHttpConn *c);
 
 /* Every write queued before an end reached the socket. A connection the application
  * took over after a client error half-closes then, as Node's socket.end() does, and
- * closes once its peer ends too, which it may still announce with more bytes. TLS
- * connections close at once. */
+ * closes once its peer ends too, which it may still announce with more bytes. */
 static void conn_end_flushed(MalHttpConn *c) {
-    if (c->client_error_status == 0 || c->read_ended || c->tls != nullptr || c->tls_acceptor != nullptr) {
+    if (c->write_shut) {
+        if (c->read_ended) conn_close(c);
+        return;
+    }
+    if (c->tls != nullptr) {
+        if (!c->tls_close_queued) {
+            c->server->tls->send_close_notify(c->tls);
+            c->tls_close_queued = true;
+        }
+        if (!c->server->tls->drain(c)) return;
+    }
+    if (c->client_error_status == 0 || c->read_ended) {
         conn_close(c);
         return;
     }
-    if (!c->write_shut) {
-        c->write_shut = true;
-        if (shutdown(c->fd, SHUT_WR) != 0) {
-            conn_close_failed(c, "shutdown");
-            return;
-        }
+    if (shutdown(c->fd, SHUT_WR) != 0) {
+        conn_close_failed(c, "shutdown");
+        return;
     }
+    c->write_shut = true;
+    if (c->end_token != 0 && c->raw_write_callback != nullptr)
+        c->raw_write_callback(c->raw_write_data, c->end_token);
     if (!c->read_op.active && !conn_arm_read(c)) conn_close(c);
 }
 
@@ -946,6 +962,12 @@ void mal_http_conn_on_response_write(
     c->write_data = data;
 }
 
+void mal_http_conn_on_raw_write(
+    MalHttpConn *c, MalHttpResponseWriteCallback callback, void *data) {
+    c->raw_write_callback = callback;
+    c->raw_write_data = data;
+}
+
 void mal_http_conn_abort(MalHttpConn *c) {
     if (c != nullptr) conn_close(c);
 }
@@ -985,7 +1007,8 @@ bool mal_http_conn_write_raw(MalHttpConn *c, const byte *bytes, usize length, u6
             else break;
         }
         if (sent == length) {
-            if (token != 0 && c->write_callback != nullptr) c->write_callback(c->write_data, token);
+            if (token != 0 && c->raw_write_callback != nullptr)
+                c->raw_write_callback(c->raw_write_data, token);
             return true;
         }
     }
@@ -998,6 +1021,7 @@ bool mal_http_conn_write_raw(MalHttpConn *c, const byte *bytes, usize length, u6
     write->length = remaining;
     write->token = token;
     write->notify = token != 0;
+    write->raw = true;
     if (remaining > 0) memcpy(write->bytes, bytes + sent, remaining);
     if (!conn_queue_write(c, write)) {
         conn_wire_write_free(write);
@@ -1006,9 +1030,10 @@ bool mal_http_conn_write_raw(MalHttpConn *c, const byte *bytes, usize length, u6
     return true;
 }
 
-void mal_http_conn_end(MalHttpConn *c) {
+void mal_http_conn_end(MalHttpConn *c, u64 token) {
     if (c == nullptr || c->end_after_flush) return;
     c->end_after_flush = true;
+    c->end_token = token;
     c->keep_alive = false;
     if (c->write_head == nullptr) conn_end_flushed(c);
 }
@@ -1213,7 +1238,7 @@ static void conn_read_abandoned(MalHttpConn *c) {
         notify(c->peer_end_data);
     }
     c->end_after_flush = true;
-    if (c->write_head == nullptr) conn_close(c);
+    if (c->write_head == nullptr) conn_end_flushed(c);
 }
 
 static void conn_stream_error(MalHttpConn *c) {
@@ -1648,6 +1673,7 @@ static const MalHttpServerTls server_tls = {
     .read = conn_tls_read,
     .writev = conn_tls_writev,
     .drain = conn_tls_drain,
+    .send_close_notify = mal_tls_client_send_close_notify,
 };
 
 static ssize_t conn_read(MalHttpConn *c, char *out, usize length) {
@@ -1736,9 +1762,12 @@ static void conn_write_cb(void *data) {
             if (c->write_head == nullptr) c->write_tail = nullptr;
             bool final = write->final;
             bool notify = write->notify;
+            bool raw = write->raw;
             u64 token = write->token;
             conn_wire_write_free(write);
-            if (notify && c->write_callback != nullptr) {
+            if (notify && raw && c->raw_write_callback != nullptr) {
+                c->raw_write_callback(c->raw_write_data, token);
+            } else if (notify && !raw && c->write_callback != nullptr) {
                 c->write_callback(c->write_data, token);
             }
             if (!final) continue;

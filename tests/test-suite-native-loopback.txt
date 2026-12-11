@@ -24,6 +24,7 @@ tests/native/node-http-client-cancellation.test.ts
 tests/native/node-http-client-error.test.ts
 tests/native/node-http-client-error-input.test.ts
 tests/native/node-http-client-error-socket.test.ts
+tests/native/node-http-client-error-transport.test.ts
 tests/native/node-http-client-information.test.ts
 tests/native/node-http-client-lifecycle.test.ts
 tests/native/node-http-client-raw-headers.test.ts

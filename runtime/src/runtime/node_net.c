@@ -115,6 +115,7 @@ typedef struct MalNodeNetSocketState {
     /* The transport is paused because push() found the readable buffer full; _read resumes it. */
     bool read_backpressured;
     bool ending;
+    bool shutdown_pending;
     bool finish_scheduled;
     bool destroyed;
     bool tls_server;
@@ -1237,11 +1238,12 @@ static bool net_pump_writes(MalNodeNetSocketState *state) {
 
 static void net_maybe_shutdown_write(MalNodeNetSocketState *state) {
     if (state->tls_first_write != 0 || !state->ending || !state->connected || state->destroyed || state->finish_scheduled
-        || state->write_in_flight || state->write_head != nullptr) return;
-    if (mal_tcp_shutdown_write(mal_host(state->vm), state->operation)) {
+        || state->shutdown_pending || state->write_in_flight || state->write_head != nullptr) return;
+    MalTcpWriteShutdown result = mal_tcp_shutdown_write(mal_host(state->vm), state->operation);
+    if (result == MAL_TCP_SHUTDOWN_COMPLETE) {
         state->finish_scheduled = true;
         mal_node_stream_schedule_finish(state->vm, state->receiver);
-    }
+    } else if (result == MAL_TCP_SHUTDOWN_PENDING) state->shutdown_pending = true;
 }
 
 /* Slots: [socket, callback, error]. */
@@ -2421,6 +2423,14 @@ static void net_dispatch_progress_in_context(
     }
     if (progress->kind == MAL_TCP_WRITE_COMPLETE) {
         net_write_complete(vm, state, progress->write_token);
+        return;
+    }
+    if (progress->kind == MAL_TCP_WRITE_SHUTDOWN) {
+        state->shutdown_pending = false;
+        if (!state->destroyed) {
+            state->finish_scheduled = true;
+            mal_node_stream_schedule_finish(vm, state->receiver);
+        }
         return;
     }
     if (progress->kind == MAL_TCP_DATA) {

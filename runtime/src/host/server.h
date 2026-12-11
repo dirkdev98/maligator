@@ -219,6 +219,8 @@ bool mal_http_conn_response_write_frame_owned(
     bool frame_end);
 void mal_http_conn_on_response_write(
     MalHttpConn *conn, MalHttpResponseWriteCallback callback, void *data);
+void mal_http_conn_on_raw_write(
+    MalHttpConn *conn, MalHttpResponseWriteCallback callback, void *data);
 void mal_http_conn_abort(MalHttpConn *conn);
 
 /* Why the transport gave up on a request, in the terms of Node's clientError. A
@@ -250,14 +252,15 @@ void mal_http_server_set_client_error(
 bool mal_http_conn_answer_client_error(MalHttpConn *conn);
 /* Writes bytes to the socket after everything queued before them; the transport
  * frames nothing. An idle plain socket takes what it can at once. A nonzero token goes
- * to the mal_http_conn_on_response_write callback once the bytes reached the socket,
+ * to the mal_http_conn_on_raw_write callback once the bytes reached the socket,
  * also for an empty write, before this returns when the socket took them all. False
  * after mal_http_conn_end or when the queue refuses them. */
 bool mal_http_conn_write_raw(MalHttpConn *conn, const byte *bytes, usize length, u64 token);
 /* Ends the connection once its queued writes reach the socket. One the application
  * took over after a client error then half-closes, as Node's socket.end() does, and
- * closes when the peer ends; any other closes at once. */
-void mal_http_conn_end(MalHttpConn *conn);
+ * closes when the peer ends; any other closes at once. The raw write callback gets a
+ * nonzero token when the write half closes and the read half remains open. */
+void mal_http_conn_end(MalHttpConn *conn, u64 token);
 
 /* Notify an outstanding response when its peer sends FIN after request dispatch, or
  * the application that took over a connection after a client error. Giving up on a

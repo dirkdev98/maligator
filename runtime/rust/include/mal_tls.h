@@ -163,6 +163,8 @@ typedef intptr_t (*MalTlsSink)(void *context, const struct iovec *slices, int32_
  * MAL_TLS_STATUS_ERROR when the sink fails, whose context then holds the reason. */
 int32_t mal_tls_client_send_ciphertext(
     MalTlsClient *handle, MalTlsSink sink, void *context, size_t *sent);
+/* Queues a close_notify after the last plaintext write. Flush it before shutting down TCP writes. */
+void mal_tls_client_send_close_notify(MalTlsClient *handle);
 int32_t mal_tls_client_peer_closed(const MalTlsClient *handle);
 /* Equal nonzero identities denote the same verified trust and ALPN policy. */
 uint64_t mal_tls_client_config_id(const MalTlsClient *handle);

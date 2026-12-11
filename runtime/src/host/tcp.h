@@ -21,6 +21,7 @@ typedef enum MalTcpProgressKind {
     MAL_TCP_ACCEPTED,
     /* A ClientHello awaits mal_tcp_tls_select; `bytes` holds its server name, null when absent. */
     MAL_TCP_TLS_CLIENT_HELLO,
+    MAL_TCP_WRITE_SHUTDOWN,
 } MalTcpProgressKind;
 
 typedef struct MalTcpProgress {
@@ -67,7 +68,13 @@ bool mal_tcp_write_owned(
 /* Writes what the kernel takes right now on a plain connection with no write queued, and returns the
  * count. The caller queues the rest with `mal_tcp_write_owned`, which also reports a failed socket. */
 usize mal_tcp_try_write(MalHost *host, MalHostHandle operation, const byte *bytes, usize length);
-bool mal_tcp_shutdown_write(MalHost *host, MalHostHandle operation);
+typedef enum MalTcpWriteShutdown {
+    MAL_TCP_SHUTDOWN_FAILED,
+    MAL_TCP_SHUTDOWN_COMPLETE,
+    MAL_TCP_SHUTDOWN_PENDING,
+} MalTcpWriteShutdown;
+/* A pending shutdown publishes MAL_TCP_WRITE_SHUTDOWN after its last record flushes. */
+MalTcpWriteShutdown mal_tcp_shutdown_write(MalHost *host, MalHostHandle operation);
 /* A stream consumer handles peer FIN and owns the final close after both halves end. */
 void mal_tcp_report_read_end(MalHost *host, MalHostHandle operation);
 bool mal_tcp_read_pause(MalHost *host, MalHostHandle operation);

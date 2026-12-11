@@ -50,6 +50,9 @@ typedef struct MalTcpConnection {
     bool report_read_end;
     bool read_ended;
     bool shutdown_requested;
+    bool shutdown_complete;
+    bool shutdown_notify;
+    bool tls_close_queued;
     struct MalTcpConnection *previous;
     struct MalTcpConnection *next;
 } MalTcpConnection;
@@ -229,6 +232,20 @@ static int tcp_tls_publish_plaintext(MalTcpConnection *connection) {
     return 0;
 }
 
+static void tcp_peer_end(MalTcpConnection *connection) {
+    if (!connection->report_read_end) {
+        tcp_complete(connection, MAL_HOST_TERMINAL_OK, 0);
+        return;
+    }
+    connection->read_ended = true;
+    MalTcpProgress *end = calloc(1, sizeof(*end));
+    if (end != nullptr) {
+        end->kind = MAL_TCP_READ_END;
+        if (tcp_progress(connection, end)) return;
+    }
+    tcp_complete(connection, MAL_HOST_TERMINAL_ERROR, ENOMEM);
+}
+
 static void tcp_read_tls(MalTcpConnection *connection, byte *bytes, usize count) {
     if (connection->tls_acceptor != nullptr) {
         int status = mal_tls_acceptor_read(connection->tls_acceptor, bytes, count);
@@ -287,7 +304,11 @@ static void tcp_read_tls(MalTcpConnection *connection, byte *bytes, usize count)
         tcp_complete(connection, MAL_HOST_TERMINAL_ERROR, error);
         return;
     }
-    if (!tcp_flush(connection) || !tcp_arm_read(connection)) {
+    if (!tcp_flush(connection)) {
+        tcp_complete(connection, MAL_HOST_TERMINAL_ERROR, errno == 0 ? EPROTO : errno);
+    } else if (mal_tls_client_peer_closed(connection->tls) != 0) {
+        tcp_peer_end(connection);
+    } else if (!tcp_arm_read(connection)) {
         tcp_complete(connection, MAL_HOST_TERMINAL_ERROR,
             errno == 0 ? EPROTO : errno);
     }
@@ -331,17 +352,7 @@ static void tcp_read_ready(void *data) {
             tcp_complete(connection, MAL_HOST_TERMINAL_ERROR, ECONNRESET);
             return;
         }
-        if (connection->report_read_end) {
-            connection->read_ended = true;
-            MalTcpProgress *end = calloc(1, sizeof(*end));
-            if (end != nullptr) {
-                end->kind = MAL_TCP_READ_END;
-                if (tcp_progress(connection, end)) return;
-            }
-            tcp_complete(connection, MAL_HOST_TERMINAL_ERROR, ENOMEM);
-        } else {
-            tcp_complete(connection, MAL_HOST_TERMINAL_OK, 0);
-        }
+        tcp_peer_end(connection);
         return;
     }
     if (errno == EAGAIN || errno == EWOULDBLOCK) {
@@ -430,6 +441,22 @@ static bool tcp_finish_write(
     return true;
 }
 
+static bool tcp_finish_shutdown(MalTcpConnection *connection) {
+    if (!connection->shutdown_requested || connection->shutdown_complete) return true;
+    if (shutdown(connection->fd, SHUT_WR) != 0 && errno != ENOTCONN) return false;
+    connection->shutdown_complete = true;
+    if (!connection->shutdown_notify) return true;
+    MalTcpProgress *progress = calloc(1, sizeof(*progress));
+    if (progress == nullptr) {
+        errno = ENOMEM;
+        return false;
+    }
+    progress->kind = MAL_TCP_WRITE_SHUTDOWN;
+    if (tcp_progress(connection, progress)) return true;
+    errno = ENOMEM;
+    return false;
+}
+
 static bool tcp_flush_raw(MalTcpConnection *connection) {
     usize turn = 0;
     while (connection->write_head != nullptr && turn < MAL_TCP_IO_TURN) {
@@ -454,11 +481,7 @@ static bool tcp_flush_raw(MalTcpConnection *connection) {
         return false;
     }
     if (connection->write_head != nullptr) return tcp_arm_write(connection);
-    if (connection->shutdown_requested && shutdown(connection->fd, SHUT_WR) != 0
-        && errno != ENOTCONN) {
-        return false;
-    }
-    return true;
+    return tcp_finish_shutdown(connection);
 }
 
 static bool tcp_flush_tls(MalTcpConnection *connection) {
@@ -477,7 +500,13 @@ static bool tcp_flush_tls(MalTcpConnection *connection) {
         }
         if (connection->awaiting_identity || mal_tls_client_is_handshaking(connection->tls) != 0) return true;
         MalTcpWrite *write = connection->write_head;
-        if (write == nullptr) break;
+        if (write == nullptr) {
+            if (!connection->shutdown_requested || connection->tls_close_queued)
+                return tcp_finish_shutdown(connection);
+            mal_tls_client_send_close_notify(connection->tls);
+            connection->tls_close_queued = true;
+            continue;
+        }
         if (write->offset == write->length) {
             if (!tcp_finish_write(connection, write)) return false;
             continue;
@@ -492,16 +521,7 @@ static bool tcp_flush_tls(MalTcpConnection *connection) {
         write->offset += consumed;
         connection->queued_write_bytes -= consumed;
     }
-    if (mal_tls_client_wants_write(connection->tls) > 0
-        || (connection->write_head != nullptr
-            && mal_tls_client_is_handshaking(connection->tls) == 0)) {
-        return connection->write_op.active || tcp_arm_write(connection);
-    }
-    if (connection->shutdown_requested && shutdown(connection->fd, SHUT_WR) != 0
-        && errno != ENOTCONN) {
-        return false;
-    }
-    return true;
+    return connection->write_op.active || tcp_arm_write(connection);
 }
 
 static bool tcp_flush(MalTcpConnection *connection) {
@@ -685,14 +705,16 @@ usize mal_tcp_try_write(MalHost *host, MalHostHandle operation, const byte *byte
     return written;
 }
 
-bool mal_tcp_shutdown_write(MalHost *host, MalHostHandle operation) {
+MalTcpWriteShutdown mal_tcp_shutdown_write(MalHost *host, MalHostHandle operation) {
     MalTcpConnection *connection = host == nullptr ? nullptr : tcp_find(host, operation);
-    if (connection == nullptr) return false;
+    if (connection == nullptr) return MAL_TCP_SHUTDOWN_FAILED;
+    if (connection->shutdown_complete) return MAL_TCP_SHUTDOWN_COMPLETE;
     connection->shutdown_requested = true;
-    bool handshaking = connection->tls != nullptr
-        && connection->tls_operations->is_handshaking(connection->tls) != 0;
-    return connection->connecting || connection->write_head != nullptr || handshaking
-        || shutdown(connection->fd, SHUT_WR) == 0 || errno == ENOTCONN;
+    if (!connection->connecting && connection->write_head == nullptr && !tcp_flush(connection))
+        return MAL_TCP_SHUTDOWN_FAILED;
+    if (connection->shutdown_complete) return MAL_TCP_SHUTDOWN_COMPLETE;
+    connection->shutdown_notify = true;
+    return MAL_TCP_SHUTDOWN_PENDING;
 }
 
 void mal_tcp_report_read_end(MalHost *host, MalHostHandle operation) {

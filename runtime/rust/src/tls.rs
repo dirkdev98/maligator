@@ -1652,6 +1652,13 @@ pub unsafe extern "C" fn mal_tls_client_send_ciphertext(
 
 #[no_mangle]
 /// # Safety
+/// `handle` points to a live TLS client handle exclusively borrowed for this call.
+pub unsafe extern "C" fn mal_tls_client_send_close_notify(handle: *mut MalTlsClient) {
+    unsafe { &mut *handle }.connection.send_close_notify();
+}
+
+#[no_mangle]
+/// # Safety
 /// `handle` is null or a live TLS client handle borrowed for this call.
 pub unsafe extern "C" fn mal_tls_client_peer_closed(handle: *const MalTlsClient) -> i32 {
     if handle.is_null() {
