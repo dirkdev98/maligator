@@ -67,3 +67,45 @@ for (const [name, payload, end] of cases) {
 	console.log("client got", JSON.stringify(await exchange(payload, end)));
 }
 server.close();
+
+// Node's rawPacket is the whole read its parser failed on, head and earlier requests
+// included, and bytesParsed counts from its start.
+const packetServer = createServer((request, response) => {
+	request.on("error", () => {});
+	request.resume();
+	request.on("end", () => response.end("ok"));
+});
+packetServer.on("clientError", (error, socket) => {
+	console.log(
+		error.code,
+		JSON.stringify(error.rawPacket.toString("latin1")),
+		error.bytesParsed,
+	);
+	socket.end("HTTP/1.1 400 Custom\r\nConnection: close\r\n\r\n");
+});
+await new Promise((resolve) => packetServer.listen(0, "127.0.0.1", resolve));
+const sendInReads = (reads) =>
+	new Promise((resolve) => {
+		const socket = connect(packetServer.address().port, "127.0.0.1", async () => {
+			for (const read of reads) {
+				socket.write(read);
+				await new Promise((settle) => setTimeout(settle, 50));
+			}
+		});
+		socket.resume();
+		socket.on("close", resolve);
+	});
+const chunkedHead = "POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n";
+const packetCases = [
+	["bad chunk size in the head's read", [`${chunkedHead}3\r\nabc\r\nzz\r\n`]],
+	["bad chunk size in a later read", [`${chunkedHead}3\r\nabc\r\n`, "zz\r\n"]],
+	[
+		"bad request after a length body",
+		["POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\nokXX / HTTP/1.1\r\n\r\n"],
+	],
+];
+for (const [name, reads] of packetCases) {
+	console.log(name);
+	await sendInReads(reads);
+}
+packetServer.close();

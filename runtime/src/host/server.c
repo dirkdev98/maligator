@@ -125,12 +125,17 @@ typedef struct MalHttpConn {
     bool inactivity_pending;
     bool inactivity_keep_alive_override;
 
-    /* Transport staging only: bytes are handed to the codec and compacted out
-     * every turn, so this never has to hold a whole message. Capped at
-     * MAL_HTTP_READ_TURN — message-size limits belong to the codec. */
+    /* Transport staging only: the codec has taken bytes [0, rpos) and the rest waits
+     * for it, so this never has to hold a whole message. Capped at
+     * MAL_HTTP_READ_TURN — message-size limits belong to the codec. Taken bytes stay
+     * until the codec has taken everything or a read needs their room, so a client
+     * error can report the whole read that failed, as Node's rawPacket does; the
+     * latest read starts at read_start. */
     char *rbuf;
     usize rcap;
     usize rlen;
+    usize rpos;
+    usize read_start;
 
     MalHttpCodec codec;
     usize request_read_credit;
@@ -516,7 +521,9 @@ static void conn_wait_response(MalHttpConn *c) {
         return;
     }
     // Keep disconnects observable without buffering an unbounded pipelined request.
-    if (c->rlen < MAL_HTTP_READ_TURN && !c->read_op.active && !conn_arm_read(c)) conn_close(c);
+    if (c->rlen - c->rpos < MAL_HTTP_READ_TURN && !c->read_op.active && !conn_arm_read(c)) {
+        conn_close(c);
+    }
 }
 
 
@@ -1060,10 +1067,18 @@ void mal_http_conn_request_release(MalHttpConn *c) {
 }
 
 static void conn_consume_read(MalHttpConn *c, usize consumed) {
-    if (consumed == 0) return;
-    usize remaining = c->rlen - consumed;
-    memmove(c->rbuf, c->rbuf + consumed, remaining);
-    c->rlen = remaining;
+    c->rpos += consumed;
+    // A failure can no longer point into a read the codec took whole.
+    if (c->rpos == c->rlen) c->rpos = c->rlen = c->read_start = 0;
+}
+
+// Drop the bytes the codec took to make room for a read.
+static void conn_compact_read(MalHttpConn *c) {
+    if (c->rpos == 0) return;
+    c->rlen -= c->rpos;
+    memmove(c->rbuf, c->rbuf + c->rpos, c->rlen);
+    c->read_start = c->read_start > c->rpos ? c->read_start - c->rpos : 0;
+    c->rpos = 0;
 }
 
 /* A request the transport gives up on is diagnosable only while this transaction
@@ -1164,7 +1179,7 @@ static void conn_give_up(
  * nowhere, and its end closes the connection once the listener's answer is out, as
  * socketOnEnd ends Node's socket. */
 static void conn_read_abandoned(MalHttpConn *c) {
-    c->rlen = 0;
+    c->rpos = c->rlen = c->read_start = 0;
     if (!c->read_ended) {
         if (!c->read_op.active && !conn_arm_read(c)) conn_close(c);
         return;
@@ -1184,17 +1199,20 @@ static void conn_stream_error(MalHttpConn *c) {
     else conn_fail_request(c, 400, "Bad Request");
 }
 
-/* The parser rejected the staged input, which starts where its last execute did. */
-static void conn_parse_error(MalHttpConn *c) {
+/* The parser rejected staged input. Node reports the read its parser was given, so the
+ * packet is the latest read, or the staged input when an older read's bytes failed. */
+static void conn_parse_error(MalHttpConn *c, usize executed) {
     MalHttpCodecError parse = mal_http_codec_error(&c->codec);
-    const byte *packet = (const byte *) c->rbuf;
+    const byte *packet = (const byte *) c->rbuf
+        + (executed < c->read_start ? executed : c->read_start);
+    const byte *end = (const byte *) c->rbuf + c->rlen;
     // After a body event the error belongs to input released since.
-    bool within = parse.position >= packet && parse.position <= packet + c->rlen;
+    bool within = parse.position >= packet && parse.position <= end;
     MalHttpClientError error = {
         .code = parse.code,
         .reason = parse.reason,
         .packet = packet,
-        .packet_length = c->rlen,
+        .packet_length = (usize) (end - packet),
         .bytes_parsed = within ? (usize) (parse.position - packet) : 0,
     };
     if (c->codec.chunk_extensions_overflow) conn_give_up(c, 413, "Payload Too Large", &error);
@@ -1373,14 +1391,15 @@ static void conn_process_stream(MalHttpConn *c) {
         // the application holds back still stages up to a read turn, so a peer's reset
         // closes the connection then rather than at its next write.
         if (body_blocked && !c->codec.complete_pending) {
-            if (!c->read_ended && c->rlen < MAL_HTTP_READ_TURN && !c->read_op.active
+            if (!c->read_ended && c->rlen - c->rpos < MAL_HTTP_READ_TURN && !c->read_op.active
                 && !conn_arm_read(c)) {
                 conn_close(c);
             }
             return;
         }
 
-        usize supplied = c->rlen;
+        usize executed = c->rpos;
+        usize supplied = c->rlen - executed;
         if (supplied > MAL_HTTP_CODEC_BODY_MAX) supplied = MAL_HTTP_CODEC_BODY_MAX;
         if (supplied > MAL_HTTP_READ_TURN - turn) {
             supplied = MAL_HTTP_READ_TURN - turn;
@@ -1391,7 +1410,7 @@ static void conn_process_stream(MalHttpConn *c) {
         }
         usize consumed = 0;
         MalHttpCodecResult result = mal_http_codec_execute(
-            &c->codec, (const byte *) c->rbuf, supplied, &consumed);
+            &c->codec, (const byte *) c->rbuf + executed, supplied, &consumed);
         if (consumed > supplied) {
             conn_stream_error(c);
             return;
@@ -1399,7 +1418,7 @@ static void conn_process_stream(MalHttpConn *c) {
         conn_consume_read(c, consumed);
         turn += consumed;
         if (result == MAL_HTTP_CODEC_ERROR) {
-            conn_parse_error(c);
+            conn_parse_error(c, executed);
             return;
         }
         if (result == MAL_HTTP_CODEC_EVENT) continue;
@@ -1420,7 +1439,7 @@ static void conn_process_stream(MalHttpConn *c) {
     // The turn budget ran out. Buffered bytes and a completion the codec still holds
     // continue next turn instead of on readiness, which a peer that has sent
     // everything never signals again.
-    if (c->rlen > 0 || c->codec.complete_pending) {
+    if (c->rlen > c->rpos || c->codec.complete_pending) {
         if (!conn_defer_read(c)) conn_close(c);
     } else if (!c->read_ended && !c->read_op.active && !conn_arm_read(c)) {
         conn_close(c);
@@ -1628,7 +1647,9 @@ static void conn_read_cb(void *data) {
 
     // A short read can yield to the codec: level-triggered re-arming still
     // reports unread bytes. Full staging buffers wait for codec read credit.
+    bool first_read = true;
     while (turn < MAL_HTTP_READ_TURN) {
+        if (c->rlen == c->rcap) conn_compact_read(c);
         if (c->rlen == c->rcap && c->rcap < MAL_HTTP_READ_TURN) {
             usize ncap = c->rcap * 2;
             if (ncap > MAL_HTTP_READ_TURN) ncap = MAL_HTTP_READ_TURN;
@@ -1648,6 +1669,8 @@ static void conn_read_cb(void *data) {
         ssize_t n = conn_read(c, c->rbuf + c->rlen, available);
         if (n > 0) {
             usize count = (usize) n;
+            if (first_read) c->read_start = c->rlen;
+            first_read = false;
             if (c->timeout_phase == MAL_HTTP_TIMEOUT_KEEP_ALIVE) {
                 conn_arm_headers_timeout(c);
                 conn_refresh_inactivity_timeout(c);
