@@ -43,7 +43,7 @@ describe("primordial reference availability", () => {
 			attributes: {
 				nodeIndex:
 					index ??
-					getPrimordialCatalog().nodes.findIndex((node) => node[0] === operation),
+					getPrimordialCatalog().nodes.findIndex((node) => node?.[0] === operation),
 				worldAssumptions: {
 					...builtinWorldAssumptions(operation, "exact-builtin-proof", true),
 				},

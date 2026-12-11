@@ -1,6 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
+import { parseArgs } from "node:util";
+import { getPrimordialCatalog } from "../src/compiler/shared/primordial-catalog-data.ts";
+import type { PrimordialNode } from "../src/compiler/shared/primordial-catalog-types.ts";
 import {
 	packPrimordialCatalog,
 	mergePrimordialInventories,
@@ -15,14 +18,17 @@ import {
 import { primordialInventoryModes } from "./primordial-inventory-config.ts";
 import { captureVerificationSource } from "./verification-source.ts";
 
-const directory = path.resolve(process.argv[2] ?? ".cache/primordial-inventory");
-const selection = process.argv[3];
-if (selection !== undefined && !selection.startsWith("--modes="))
-	throw new Error("Expected --modes=full,node or omit it to capture every mode");
-const modes =
-	selection === undefined
-		? primordialInventoryModes
-		: selection.slice("--modes=".length).split(",");
+const { values: options, positionals } = parseArgs({
+	allowPositionals: true,
+	options: {
+		modes: { type: "string" },
+		// Numbers every node in id order, dropping removed-node rows; changes every
+		// node index embedded in generated code.
+		renumber: { type: "boolean", default: false },
+	},
+});
+const directory = path.resolve(positionals[0] ?? ".cache/primordial-inventory");
+const modes = options.modes?.split(",") ?? primordialInventoryModes;
 if (
 	!modes.includes("full") ||
 	new Set(modes).size !== modes.length ||
@@ -41,11 +47,16 @@ const installed = phases.find((phase) => phase.phase === "host-installed");
 if (language === undefined || installed === undefined)
 	throw new Error("Both installation phases are required");
 JSON.parse(readFileSync(path.join(directory, "native-bindings.json"), "utf8"));
+// The checkout's committed catalog is the numbering this refresh extends.
 const catalog = packPrimordialCatalog(
 	mergePrimordialInventories(
 		matrix.map(({ phases }) => phases.find((phase) => phase.phase === "host-installed")!),
 	),
+	options.renumber ? undefined : getPrimordialCatalog(),
 );
+const catalogNodes = catalog.nodes
+	.filter((node): node is PrimordialNode => node !== null)
+	.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
 const receivers = ["object", "array", "string", "number", "boolean", "bigint"];
 const literalMethods = receivers.flatMap((receiver) => {
 	const prototype = `MAL_INTRINSIC_${receiver.toUpperCase()}_PROTOTYPE`;
@@ -152,7 +163,9 @@ writeFileSync(
 	`${fixtureDirectory}/language.json`,
 	`${JSON.stringify(packPrimordialCatalog(language))}\n`,
 );
-console.log(output);
+console.log(
+	`${output}: ${catalog.nodes.length - catalogNodes.length} removed-node rows of ${catalog.nodes.length}`,
+);
 
 writeFileSync(
 	`${fixtureDirectory}/configurations.json`,
@@ -161,7 +174,7 @@ writeFileSync(
 		catalogTarget: { platform: audit.platform, arch: audit.arch },
 		pendingModes,
 		pendingAvailability: pendingModes.length > 0 ? "last-captured" : undefined,
-		availability: catalog.nodes.flatMap((node) =>
+		availability: catalogNodes.flatMap((node) =>
 			node[4].map((property) => {
 				const key =
 					typeof property[0] === "string"

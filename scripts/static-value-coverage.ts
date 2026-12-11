@@ -1,5 +1,6 @@
 import type {
 	PrimordialCatalog,
+	PrimordialNode,
 	PrimordialProperty,
 } from "../src/compiler/shared/primordial-catalog-types.ts";
 
@@ -131,8 +132,9 @@ export function validateStaticValueCoverage(
 		options.tasks?.some((task) => !coverage.rows.some((row) => row.task === task))
 	)
 		throw new Error("Unknown coverage closure task");
+	const nodes = catalog.nodes.filter((node): node is PrimordialNode => node !== null);
 	const expected = new Set(
-		catalog.nodes.flatMap((node) => [
+		nodes.flatMap((node) => [
 			...node[4].map((property) =>
 				catalogExposureId(node[0], catalogPropertyKey(catalog, property)),
 			),
@@ -155,7 +157,7 @@ export function validateStaticValueCoverage(
 		)
 			throw new Error(`Unassigned coverage exposure ${row.id}`);
 		actual.add(row.id);
-		const node = catalog.nodes.find((node) => node[0] === row.owner);
+		const node = nodes.find((node) => node[0] === row.owner);
 		const expectedPaths =
 			row.kind === "binding"
 				? ["[[roots]]"]

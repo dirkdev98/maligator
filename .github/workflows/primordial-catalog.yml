@@ -220,7 +220,8 @@ jobs:
           path: .cache/primordial-catalog/darwin
           merge-multiple: true
 
-      # Generation checks the captures against the untouched checkout, so it runs first.
+      # Generation checks the captures against the untouched checkout and keeps the node
+      # numbering of its committed catalog, so it runs first.
       - name: Regenerate the catalog from the macOS captures
         run: node scripts/generate-primordial-catalog.ts .cache/primordial-catalog/darwin
 

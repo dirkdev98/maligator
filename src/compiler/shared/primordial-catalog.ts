@@ -45,11 +45,12 @@ export type PrimordialKey = string | { readonly symbol: string };
 let indices: Map<string, number> | undefined;
 function nodeIndex(id: string): number | undefined {
 	if (indices === undefined) {
-		indices = new Map(
-			getPrimordialCatalog().nodes.map((node, index) => [node[0], index]),
-		);
-		for (const [index, node] of getPrimordialCatalog().nodes.entries())
-			for (const alias of node[5]) indices.set(alias, index);
+		const nodes = getPrimordialCatalog().nodes;
+		indices = new Map();
+		for (const [index, node] of nodes.entries())
+			if (node !== null) indices.set(node[0], index);
+		for (const [index, node] of nodes.entries())
+			if (node !== null) for (const alias of node[5]) indices.set(alias, index);
 		for (const [root, value] of getPrimordialCatalog().roots)
 			if (typeof value === "number") indices.set(root, value);
 	}
@@ -61,7 +62,7 @@ export function primordialNode(id: string): PrimordialNode | undefined {
 	return index === undefined ? undefined : primordialNodeAt(index);
 }
 
-/** The node an embedded index names. */
+/** The node an embedded index names; a removed node's row names none. */
 export function primordialNodeAt(index: number): PrimordialNode | undefined {
 	return getPrimordialCatalog().nodes[index] ?? undefined;
 }

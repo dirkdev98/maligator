@@ -8,11 +8,30 @@ import type {
 import { primordialInventoryContract } from "./primordial-inventory-data.ts";
 import type { PrimordialInventoryPhase } from "./primordial-inventory-data.ts";
 
+/**
+ * Packs one installation phase into the compiler catalog. Generated C and program
+ * images embed node indices, so a refresh numbers nodes after `previous`, the
+ * committed catalog: a surviving node keeps its index, a removed node leaves a null
+ * row, and new nodes follow in id order. Omitting `previous` renumbers every node
+ * in id order without gaps, which changes every embedded index.
+ */
 export function packPrimordialCatalog(
 	phase: PrimordialInventoryPhase,
+	previous?: PrimordialCatalog,
 ): PrimordialCatalog {
 	const normalized = primordialInventoryContract([phase])[0]!;
-	const indices = new Map(normalized.nodes.map((node, index) => [node.id, index]));
+	const present = new Map(normalized.nodes.map((node) => [node.id, node]));
+	const order = (previous?.nodes ?? []).map((node) =>
+		node !== null && present.has(node[0]) ? node[0] : null,
+	);
+	const indices = new Map(
+		order.flatMap((id, index) => (id === null ? [] : [[id, index]])),
+	);
+	for (const node of normalized.nodes) {
+		if (indices.has(node.id)) continue;
+		indices.set(node.id, order.length);
+		order.push(node.id);
+	}
 	function index(id: string): number {
 		const result = indices.get(id);
 		if (result === undefined) throw new Error(`Missing catalog reference ${id}`);
@@ -32,7 +51,7 @@ export function packPrimordialCatalog(
 		if ("bigint" in raw) return ["bigint", raw.bigint];
 		return ["runtime", raw.runtimeKind];
 	}
-	const nodes: Array<PrimordialNode> = normalized.nodes.map((node) => [
+	const pack = (node: (typeof normalized.nodes)[number]): PrimordialNode => [
 		node.id,
 		node.prototype !== undefined && "ref" in node.prototype
 			? index(node.prototype.ref)
@@ -54,8 +73,11 @@ export function packPrimordialCatalog(
 				: -1,
 		]),
 		node.aliases,
-	]);
-	return { nodes, roots: normalized.roots.map((root) => [root.name, value(root.value)]) };
+	];
+	return {
+		nodes: order.map((id) => (id === null ? null : pack(present.get(id)!))),
+		roots: normalized.roots.map((root) => [root.name, value(root.value)]),
+	};
 }
 
 export function mergePrimordialInventories(

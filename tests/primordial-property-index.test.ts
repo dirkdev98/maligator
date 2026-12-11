@@ -35,7 +35,7 @@ function linearResolution(
 				...(descriptor[4] >= 0 ? { setter: nodes[descriptor[4]]! } : {}),
 			};
 		}
-		owner = owner[1] < 0 ? undefined : nodes[owner[1]];
+		owner = owner[1] < 0 ? undefined : nodes[owner[1]]!;
 	}
 	return undefined;
 }
@@ -44,6 +44,7 @@ describe("Primordial descriptor indexes", () => {
 	it("matches linear resolution for catalog properties, aliases and misses", () => {
 		const nodes = getPrimordialCatalog().nodes;
 		for (const node of nodes) {
+			if (node === null) continue;
 			const keys: Array<PrimordialKey> = [
 				"__proto__",
 				"constructor",
@@ -63,7 +64,9 @@ describe("Primordial descriptor indexes", () => {
 
 	it("keeps string and symbol key namespaces separate", () => {
 		const nodes = getPrimordialCatalog().nodes;
-		const owner = nodes.find((node) => node[4].some(([key]) => typeof key !== "string"));
+		const owner = nodes.find((node) =>
+			node?.[4].some(([key]) => typeof key !== "string"),
+		);
 		ok(owner);
 		const property = owner[4].find(([key]) => typeof key !== "string");
 		ok(property && typeof property[0] !== "string");

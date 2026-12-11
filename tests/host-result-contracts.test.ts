@@ -1526,7 +1526,9 @@ function installedResultContractAudited(
 }
 
 it("accounts for numeric completions of installed ECMAScript operations", () => {
-	const missing = getPrimordialCatalog().nodes.flatMap(([identity, , flags]) => {
+	const missing = getPrimordialCatalog().nodes.flatMap((node) => {
+		if (node === null) return [];
+		const [identity, , flags] = node;
 		if (
 			(flags & 2) === 0 ||
 			((builtinNormalResultKinds(identity) ?? 0) & COMPILER_VALUE_KIND_NUMBER) === 0
@@ -1928,7 +1930,7 @@ it("accounts for the installed host constructors, methods, and accessors", () =>
 	}
 
 	function check(
-		node: (typeof nodes)[number],
+		node: NonNullable<(typeof nodes)[number]>,
 		methods: ReadonlyMap<string, HostResultContract> | undefined,
 		properties: ReadonlyMap<string, HostResultContract> | undefined,
 		brand?: HostObjectKind,

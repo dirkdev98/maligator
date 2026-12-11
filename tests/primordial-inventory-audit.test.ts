@@ -3,7 +3,10 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
-import { primordialInventoryDigest } from "../scripts/primordial-catalog-data.ts";
+import {
+	packPrimordialCatalog,
+	primordialInventoryDigest,
+} from "../scripts/primordial-catalog-data.ts";
 import {
 	importPrimordialInventoryAudit,
 	readPrimordialInventoryConfigurations,
@@ -150,6 +153,52 @@ function hostCertificatePhase(count: number): PrimordialInventoryPhase {
 		],
 	} as unknown as PrimordialInventoryPhase;
 }
+
+function installedGraph(ids: ReadonlyArray<string>): PrimordialInventoryPhase {
+	return {
+		phase: "host-installed",
+		repeatedOwnKeys: [],
+		roots: [{ name: "globalThis", value: { ref: "globalThis" } }],
+		nodes: ["globalThis", ...ids].sort().map((id) => ({
+			id,
+			kind: "object",
+			aliases: [],
+			locked: true,
+			...(id === "globalThis" ? {} : { prototype: { ref: "globalThis" } }),
+			descriptors:
+				id === "globalThis"
+					? ids.map((member) => ({
+							key: { string: member },
+							flags: 2,
+							value: { ref: member },
+						}))
+					: [],
+		})),
+	} as unknown as PrimordialInventoryPhase;
+}
+
+describe("primordial catalog numbering", () => {
+	it("keeps every surviving node's index when a refresh adds and removes nodes", () => {
+		const committed = packPrimordialCatalog(installedGraph(["Boolean", "Map", "Number"]));
+		const refreshed = packPrimordialCatalog(
+			installedGraph(["Array", "Map", "Number", "Set"]),
+			committed,
+		);
+		const ids = (catalog: typeof committed) =>
+			catalog.nodes.map((node) => node?.[0] ?? null);
+		expect(ids(refreshed)).toEqual([
+			...ids(committed).map((id) => (id === "Boolean" ? null : id)),
+			"Array",
+			"Set",
+		]);
+		const globalThis = refreshed.nodes[ids(refreshed).indexOf("globalThis")]!;
+		for (const [member, , value] of globalThis[4])
+			expect(refreshed.nodes[value as number]?.[0]).toBe(member);
+		for (const node of refreshed.nodes)
+			if (node !== null && node[0] !== "globalThis")
+				expect(refreshed.nodes[node[1]]).toBe(globalThis);
+	});
+});
 
 describe("primordial inventory contract", () => {
 	it("leaves the elements of host-installed values out of the digest", () => {

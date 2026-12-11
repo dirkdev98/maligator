@@ -1,6 +1,8 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { HOST_MODULES } from "../src/compiler/frontend/host-modules.ts";
 import { getPrimordialCatalog } from "../src/compiler/shared/primordial-catalog-data.ts";
+import type { PrimordialNode } from "../src/compiler/shared/primordial-catalog-types.ts";
+import { primordialNodeAt } from "../src/compiler/shared/primordial-catalog.ts";
 const primordialCatalog = getPrimordialCatalog();
 import {
 	catalogExposureId,
@@ -15,6 +17,11 @@ import type {
 } from "./static-value-coverage.ts";
 
 type CoverageSeed = StaticValueCoverage["seeds"][number];
+
+// Coverage follows node ids, so the ledger does not depend on the catalog's numbering.
+const catalogNodes = primordialCatalog.nodes
+	.filter((node): node is PrimordialNode => node !== null)
+	.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
 
 const output = "tests/fixtures/primordial-inventory/coverage.json";
 const previous = JSON.parse(readFileSync(output, "utf8")) as StaticValueCoverage;
@@ -42,7 +49,7 @@ const seedKey = (owner: string, key: string) =>
 const exact = new Map(seeds.map((seed) => [seedKey(seed.owner, seed.key), seed.task]));
 
 const invocationTasks = new Map<string, { task: string; canonical: boolean }>();
-for (const node of primordialCatalog.nodes) {
+for (const node of catalogNodes) {
 	for (const property of node[4]) {
 		const key = catalogPropertyKey(primordialCatalog, property);
 		const task = exact.get(seedKey(node[0], key));
@@ -52,7 +59,7 @@ for (const node of primordialCatalog.nodes) {
 			property[3],
 			property[4],
 		]) {
-			const target = primordialCatalog.nodes[index];
+			const target = primordialNodeAt(index);
 			if (target === undefined || (target[2] & 2) === 0) continue;
 			const path = key.startsWith("symbol:")
 				? `${node[0]}[${key.slice(7)}]`
@@ -110,7 +117,7 @@ const priorRows = new Map(previous.rows.map((row) => [row.id, row]));
 const priorSeeds = new Map(
 	previous.seeds.map((seed) => [catalogExposureId(seed.owner, seed.key), seed]),
 );
-const rows: Array<StaticValueCoverageRow> = primordialCatalog.nodes.flatMap((node) =>
+const rows: Array<StaticValueCoverageRow> = catalogNodes.flatMap((node) =>
 	node[4].map((property) => {
 		const key = catalogPropertyKey(primordialCatalog, property);
 		const values = [
@@ -128,11 +135,7 @@ const rows: Array<StaticValueCoverageRow> = primordialCatalog.nodes.flatMap((nod
 				...new Set(
 					values
 						.filter((index) => index >= 0)
-						.flatMap((index) =>
-							primordialCatalog.nodes[index]![3] === null
-								? []
-								: [primordialCatalog.nodes[index]![3]],
-						),
+						.flatMap((index) => primordialNodeAt(index)![3] ?? []),
 				),
 			],
 			task: ownerTask(node[0], key),
@@ -140,7 +143,7 @@ const rows: Array<StaticValueCoverageRow> = primordialCatalog.nodes.flatMap((nod
 		};
 	}),
 );
-for (const node of primordialCatalog.nodes) {
+for (const node of catalogNodes) {
 	if ((node[2] & 2) === 0) continue;
 	for (const mode of ["call", "construct"] as const) {
 		const key = `<${mode}>`;
@@ -160,7 +163,7 @@ for (const [root, value] of primordialCatalog.roots) {
 	const separator = root.indexOf(":");
 	const owner = hostInstallers.get(root.slice(0, separator)) ?? root;
 	const key = separator < 0 ? "<binding>" : root.slice(separator + 1);
-	const node = typeof value === "number" ? primordialCatalog.nodes[value] : undefined;
+	const node = typeof value === "number" ? primordialNodeAt(value) : undefined;
 	const id = catalogExposureId("[[roots]]", root);
 	rows.push({
 		id,
@@ -174,7 +177,7 @@ for (const [root, value] of primordialCatalog.roots) {
 	});
 }
 const implementations = new Map<string, Array<string>>();
-for (const node of primordialCatalog.nodes) {
+for (const node of catalogNodes) {
 	if (node[3] === null) continue;
 	let identities = implementations.get(node[3]);
 	if (identities === undefined) {
@@ -192,8 +195,8 @@ for (const row of rows)
 		exposureIndex.set(key, entries);
 	}
 const ownerNodes = new Map(
-	primordialCatalog.nodes.flatMap((node, index) =>
-		[node[0], ...node[5]].map((owner) => [reconciledOwner(owner), index] as const),
+	catalogNodes.flatMap((node) =>
+		[node[0], ...node[5]].map((owner) => [reconciledOwner(owner), node] as const),
 	),
 );
 function seedExposures(seed: CoverageSeed): ReadonlyArray<string> {
@@ -209,14 +212,13 @@ function seedExposures(seed: CoverageSeed): ReadonlyArray<string> {
 	}
 	const direct = exposureIndex.get(seedKey(seed.owner, seed.key));
 	if (direct !== undefined) return direct;
-	let index = ownerNodes.get(seed.owner);
-	const seen = new Set<number>();
-	while (index !== undefined && index >= 0 && !seen.has(index)) {
-		seen.add(index);
-		const node = primordialCatalog.nodes[index]!;
+	let node = ownerNodes.get(seed.owner);
+	const seen = new Set<PrimordialNode>();
+	while (node !== undefined && !seen.has(node)) {
+		seen.add(node);
 		const matches = exposureIndex.get(seedKey(node[0], seed.key));
 		if (matches !== undefined) return matches;
-		index = node[1];
+		node = primordialNodeAt(node[1]);
 	}
 	return [];
 }

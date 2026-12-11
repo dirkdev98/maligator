@@ -20,6 +20,10 @@ export type PrimordialNode = readonly [
 ];
 
 export interface PrimordialCatalog {
-	readonly nodes: ReadonlyArray<PrimordialNode>;
+	/**
+	 * Indexed by the node numbers generated code embeds. A catalog refresh never
+	 * renumbers a surviving node, so a removed node leaves a null row behind.
+	 */
+	readonly nodes: ReadonlyArray<PrimordialNode | null>;
 	readonly roots: ReadonlyArray<readonly [string, PrimordialValue]>;
 }

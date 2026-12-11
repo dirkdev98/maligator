@@ -19,7 +19,7 @@ let indices: ReadonlyMap<string, number> | undefined;
 export function knownOperations(): ReadonlyArray<KnownOperation> {
 	if (operations === undefined) {
 		operations = getPrimordialCatalog().nodes.flatMap((node, index) => {
-			if ((node[2] & 3) !== 3) return [];
+			if (node === null || (node[2] & 3) !== 3) return [];
 			const split = node[0].lastIndexOf(".");
 			return [
 				{
@@ -146,6 +146,7 @@ export function primordialBindings(): ReadonlyArray<PrimordialBinding | undefine
 	const intrinsic = (node: PrimordialNode) =>
 		node[5].find((alias) => alias.startsWith("MAL_INTRINSIC_"));
 	for (const [index, node] of catalog.nodes.entries()) {
+		if (node === null) continue;
 		const key = intrinsic(node);
 		if (key !== undefined) bind(index, { parent: -1, kind: "intrinsic", key });
 	}
