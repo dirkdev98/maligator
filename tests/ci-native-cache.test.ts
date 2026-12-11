@@ -33,6 +33,12 @@ afterEach(() => {
 	rmSync(directory, { recursive: true, force: true });
 });
 
+/** Whether reading `file` moved its access time past the modification time it shares. */
+function readsAdvanceAccessTime(file: string): boolean {
+	const stats = statSync(file);
+	return stats.atimeMs > stats.mtimeMs;
+}
+
 function blobPath(root: string, digest: string): string {
 	return path.join(root, "blobs", "sha256", digest.slice(0, 2), digest.slice(2));
 }
@@ -176,6 +182,76 @@ describe("CI native cache snapshots", () => {
 
 		expect(snapshotContents(snapshot)).toEqual(new Set([read, readBefore]));
 		expect(existsSync(path.join(snapshot, stale))).toBe(false);
+	});
+
+	it("drops the previous job's reads from the line of a job that completed", () => {
+		const root = path.join(directory, "cache");
+		const now = Date.now();
+		const previousImportedAt = now - DAY_MS;
+		const importedAt = now - 10_000;
+		const read = publishAction(root, "generated-object", "read", 10, now);
+		publishAction(
+			root,
+			"generated-object",
+			"read-before",
+			10,
+			previousImportedAt + 1_000,
+		);
+
+		const snapshot = path.join(directory, "snapshot");
+		exportSnapshot(snapshot, root, {
+			usedSinceMs: importedAt,
+			previousUsedSinceMs: previousImportedAt,
+			complete: true,
+		});
+
+		expect(snapshotContents(snapshot)).toEqual(new Set([read]));
+	});
+
+	it("drops bakes and libraries a completed owner left unread from its shared snapshot", () => {
+		const root = path.join(directory, "cache");
+		const now = Date.now();
+		const importedAt = now - 10_000;
+		const usedBake = publishBake(root, "a", now);
+		publishBake(root, "b", importedAt - DAY_MS);
+		const archive = publishAction(root, "runtime-archive", "current", 10, now);
+		publishAction(root, "runtime-archive", "earlier", 10, importedAt - DAY_MS);
+
+		const shared = path.join(directory, "shared");
+		exportSnapshot(shared, root, {
+			part: "shared",
+			usedSinceMs: importedAt,
+			complete: true,
+		});
+
+		expect(snapshotContents(shared)).toEqual(new Set([usedBake, archive]));
+	});
+
+	it("keeps the ThinLTO entries a completed job wrote or read", () => {
+		const root = path.join(directory, "cache");
+		const now = Date.now();
+		const importedAt = now - 10_000;
+		const entry = (name: string, writtenMs: number) => {
+			const file = path.join(root, "thinlto", "0123abcd", `llvmcache-${name}`);
+			mkdirSync(path.dirname(file), { recursive: true });
+			writeFileSync(file, Buffer.alloc(10, name));
+			utimesSync(file, new Date(writtenMs), new Date(writtenMs));
+			return path.join("thinlto", "0123abcd", `llvmcache-${name}`);
+		};
+		const written = entry("written", now);
+		const read = entry("read", importedAt - DAY_MS);
+		const unread = entry("unread", importedAt - DAY_MS);
+		readFileSync(path.join(root, read));
+
+		const snapshot = path.join(directory, "snapshot");
+		exportSnapshot(snapshot, root, { usedSinceMs: importedAt, complete: true });
+
+		expect(existsSync(path.join(snapshot, written))).toBe(true);
+		expect(existsSync(path.join(snapshot, read))).toBe(true);
+		// Where reads leave no trace, a ThinLTO hit cannot be told from an unused entry.
+		expect(existsSync(path.join(snapshot, unread))).toBe(
+			!readsAdvanceAccessTime(path.join(root, read)),
+		);
 	});
 
 	it("hands the saving job's import time to the next job that restores its line", () => {

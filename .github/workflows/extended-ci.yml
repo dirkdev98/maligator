@@ -57,6 +57,8 @@ jobs:
       - name: Retain native libraries for later runs
         if: always()
         uses: ./.github/actions/save-native-cache
+        with:
+          job-status: ${{ job.status }}
 
       - name: Retain compiler evidence
         if: always()
@@ -149,6 +151,8 @@ jobs:
       - name: Retain native libraries for later runs
         if: always()
         uses: ./.github/actions/save-native-cache
+        with:
+          job-status: ${{ job.status }}
 
       - name: Retain check evidence
         if: always()
@@ -203,6 +207,8 @@ jobs:
       - name: Retain native libraries for later runs
         if: always()
         uses: ./.github/actions/save-native-cache
+        with:
+          job-status: ${{ job.status }}
 
   wasm:
     name: Wasm parity
@@ -238,6 +244,8 @@ jobs:
       - name: Retain native libraries for later runs
         if: always()
         uses: ./.github/actions/save-native-cache
+        with:
+          job-status: ${{ job.status }}
 
       - name: Retain Wasm parity evidence
         if: always()
@@ -277,6 +285,8 @@ jobs:
       - name: Retain native libraries for later runs
         if: always()
         uses: ./.github/actions/save-native-cache
+        with:
+          job-status: ${{ job.status }}
 
       - name: Retain WPT reports
         if: always()

@@ -458,15 +458,20 @@ job line. On `main`, a job saves its line when the set changed, within 3 GiB. Ba
 and actions the job read come first, followed by the member objects of the runtime
 and eval archives it used. An archive hit skips those object lookups, but a later C
 edit can reuse the unchanged members. Next come ThinLTO entries in a line or other
-recent bakes in a shared snapshot, then older actions. The export log reports the
-bytes in each group. A shared snapshot carries bakes of earlier compiler revisions
-only in the room its job's libraries leave. The newest compressed snapshot of every
-line and lane has to fit the repository's cache allowance: when
-it does not, GitHub evicts whole lines and their jobs start cold.
-After saving, a job deletes the snapshot it restored: GitHub evicts the least recently
-used entries, and that superseded snapshot counts as just used, so keeping it would
-evict the newest snapshot of a line that runs less often. The job checks that the
-replacement exists before removing the restored snapshot. Cancelled runs save nothing.
+recent bakes in a shared snapshot, then older actions. A job that succeeded read
+everything its next run needs, so its snapshots keep only what it read or built:
+the previous job's reads, bakes of earlier compiler revisions and, where the file
+system records reads as on Linux, ThinLTO entries no link read are dropped. A failed
+job keeps them, so the run after it starts warm. The export log reports the bytes in
+each group and stage, and how much of the ThinLTO cache the job read and wrote. The
+newest compressed snapshot of every line and lane has to fit the repository's cache
+allowance: when it does not, GitHub evicts whole lines and their jobs start cold.
+After saving, a job deletes every older snapshot of its line: GitHub evicts the least
+recently used entries, and a superseded snapshot counts as used when it was saved or
+restored, so keeping it would evict the newest snapshot of a line that runs less
+often. Overlapping runs of one line each save one, so the job removes them all, not
+only the one it restored, once it has confirmed its replacement exists. Cancelled
+runs save nothing.
 A restored action that no longer matches is simply never read; the weekly
 native-remainder run stays cold so cache identity defects still surface. Native linked binaries, frontend artifacts, Zig outputs, and
 the managed cache are not stored: a test binary is tens of megabytes, and a developer

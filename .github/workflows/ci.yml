@@ -96,6 +96,8 @@ jobs:
       - name: Retain native libraries for later runs
         if: always()
         uses: ./.github/actions/save-native-cache
+        with:
+          job-status: ${{ job.status }}
 
       # One artifact per lane for the whole run: rerunning failed jobs replaces only those
       # lanes' reports, so Linux check still finds the passing lanes' earlier reports.
@@ -192,6 +194,8 @@ jobs:
       - name: Retain native libraries for later runs
         if: always()
         uses: ./.github/actions/save-native-cache
+        with:
+          job-status: ${{ job.status }}
 
       - name: Retain verification reports
         if: "!cancelled()"

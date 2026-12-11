@@ -83,6 +83,8 @@ jobs:
       - name: Retain native libraries for later runs
         if: always()
         uses: ./.github/actions/save-native-cache
+        with:
+          job-status: ${{ job.status }}
 
   refresh:
     name: Refresh the profile

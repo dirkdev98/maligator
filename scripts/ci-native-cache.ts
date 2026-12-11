@@ -32,7 +32,9 @@ first the bakes and actions this job read, then the objects in those archives.
 ThinLTO entries in a job line or other recent bakes in a shared snapshot come next.
 Older actions follow in stage order, newest first. A job line keeps older actions
 used by its previous job. The shared snapshot keeps actions within 14 days of its
-most recent use. The digest lets CI skip publishing an unchanged snapshot.
+most recent use. When MALIGATOR_NATIVE_CACHE_JOB_STATUS is success, the job read
+everything its next run needs, so export keeps only what it read or built. The
+digest lets CI skip publishing an unchanged snapshot.
 
 The lane owner publishes Rust libraries, runtime objects and archives, eval
 components, compiler overlay objects and bakes in one shared snapshot.
@@ -55,7 +57,8 @@ const STAGES = [
 	"wasm-link",
 	"test262-input-index",
 ];
-// Linkers write these and never touch them on a hit, so recency is their write time.
+// Linkers write these and never touch them on a hit. A read advances only the access
+// time, and only on file systems that record it, so recency is otherwise their write time.
 const THINLTO = "thinlto";
 const THINLTO_MANIFEST = "thinlto.json";
 // Bake directories are named by their compiler source key and validated on every read;
@@ -242,10 +245,14 @@ function readBakesManifest(directory: string): Array<Bake> {
 	}
 }
 
-/** ThinLTO cache files as `<cache key directory>/<entry>`, newest first. */
+/**
+ * ThinLTO cache files as `<cache key directory>/<entry>`, most recently used first.
+ * `mtimeMs` is the write time, or the last read when `readsTracked`.
+ */
 function readThinLtoFiles(
 	root: string,
-): Array<{ file: string; size: number; mtimeMs: number }> {
+	readsTracked: boolean,
+): Array<{ file: string; size: number; mtimeMs: number; writtenMs: number }> {
 	let directories: Array<string>;
 	try {
 		directories = readdirSync(path.join(root, THINLTO));
@@ -268,11 +275,40 @@ function readThinLtoFiles(
 						throwIfNoEntry: false,
 					});
 					return stats?.isFile() === true
-						? [{ file, size: stats.size, mtimeMs: stats.mtimeMs }]
+						? [
+								{
+									file,
+									size: stats.size,
+									mtimeMs: readsTracked
+										? Math.max(stats.mtimeMs, stats.atimeMs)
+										: stats.mtimeMs,
+									writtenMs: stats.mtimeMs,
+								},
+							]
 						: [];
 				});
 		})
 		.sort((left, right) => right.mtimeMs - left.mtimeMs);
+}
+
+/**
+ * Whether a read advances a file's access time in `directory`. Linux relatime does when
+ * the access time is not after the modification time, which import leaves equal; macOS
+ * APFS does not, so there a ThinLTO hit leaves no trace.
+ */
+function readsAdvanceAccessTime(directory: string): boolean {
+	const probe = path.join(directory, `.access-probe-${process.pid}-${randomUUID()}`);
+	try {
+		writeFileSync(probe, "probe");
+		const past = new Date(Date.now() - 60 * 60 * 1000);
+		utimesSync(probe, past, past);
+		readFileSync(probe);
+		return statSync(probe).atimeMs > past.getTime();
+	} catch {
+		return false;
+	} finally {
+		rmSync(probe, { force: true });
+	}
 }
 
 function readThinLtoManifest(directory: string): Array<ThinLtoEntry> {
@@ -451,6 +487,14 @@ export interface ExportOptions {
 	part?: "shared" | "line";
 	/** Entries in the shared snapshot this job restored or exported. */
 	withoutShared?: ReadonlySet<string>;
+	/**
+	 * The job ran to completion, so it read every entry its next run will. A snapshot
+	 * then drops what the job left unread: older actions and bakes, which belong to
+	 * earlier compiler, runtime and fixture revisions, and ThinLTO entries no link read
+	 * where the file system records reads. A failed or cancelled job read only part of
+	 * its work, so its snapshot keeps them for the next run.
+	 */
+	complete?: boolean;
 }
 
 /**
@@ -467,7 +511,7 @@ export function exportSnapshot(
 	const part = options.part ?? "line";
 	const maxBytes =
 		options.maxBytes ?? (part === "shared" ? SHARED_MAX_BYTES : LINE_MAX_BYTES);
-	const { usedSinceMs, previousUsedSinceMs, withoutShared } = options;
+	const { usedSinceMs, previousUsedSinceMs, withoutShared, complete = false } = options;
 	rmSync(directory, { recursive: true, force: true });
 	const leftToShared = (key: string) =>
 		part === "line" && withoutShared?.has(key) === true;
@@ -502,6 +546,7 @@ export function exportSnapshot(
 		RETENTION_MS;
 	const exported: Array<Entry> = [];
 	const breakdown = { used: 0, members: 0, older: 0, bakes: 0, thinLto: 0 };
+	const stageBytes = new Map<string, number>();
 	let bytes = 0;
 	const exportActions = (
 		selected: typeof entries,
@@ -529,6 +574,10 @@ export function exportSnapshot(
 			exported.push(entry);
 			bytes += entry.bytes;
 			breakdown[category] += entry.bytes;
+			stageBytes.set(
+				entry.stageName,
+				(stageBytes.get(entry.stageName) ?? 0) + entry.bytes,
+			);
 		}
 	};
 	const allBakes = readBakes(root);
@@ -571,10 +620,11 @@ export function exportSnapshot(
 		entries.filter((entry) => !used(entry.mtimeMs) && used(entry.lastUseMs)),
 		"members",
 	);
-	// The shared snapshot also keeps bakes other jobs of its lane read, which this job
-	// cannot tell from bakes of earlier compiler revisions. They come after this job's
-	// actions, or they would crowd out the libraries the job just rebuilt.
-	if (part === "shared")
+	// Only this job ever saves the shared snapshot, so a bake in it that this job did not
+	// read belongs to an earlier compiler revision, unless the job stopped before reading
+	// it. Such bakes come after this job's actions, or they would crowd out the libraries
+	// the job just rebuilt.
+	if (part === "shared" && !complete)
 		exportBakes(
 			carriedBakes.filter((bake) => !used(bake.mtimeMs) && bake.mtimeMs >= bakeCutoff),
 		);
@@ -583,17 +633,31 @@ export function exportSnapshot(
 		writeFileSync(path.join(directory, BAKES_MANIFEST), JSON.stringify(bakes));
 	}
 	const thinLto: Array<ThinLtoEntry> = [];
+	const thinLtoReuse = { read: 0, written: 0 };
 	if (part === "line") {
-		const thinLtoFiles = readThinLtoFiles(root);
-		const thinLtoCutoff = (thinLtoFiles[0]?.mtimeMs ?? 0) - RETENTION_MS;
+		const thinLtoDirectory = path.join(root, THINLTO);
+		const readsTracked =
+			existsSync(thinLtoDirectory) && readsAdvanceAccessTime(thinLtoDirectory);
+		const thinLtoFiles = readThinLtoFiles(root, readsTracked);
+		const thinLtoCutoff =
+			complete && readsTracked && usedSinceMs !== undefined
+				? usedSinceMs
+				: (thinLtoFiles[0]?.mtimeMs ?? 0) - RETENTION_MS;
 		for (const file of thinLtoFiles) {
+			if (usedSinceMs !== undefined && file.mtimeMs >= usedSinceMs)
+				thinLtoReuse[file.writtenMs >= usedSinceMs ? "written" : "read"] += file.size;
 			if (file.mtimeMs < thinLtoCutoff || bytes + file.size > maxBytes) continue;
 			const source = path.join(root, THINLTO, file.file);
 			const destination = path.join(directory, THINLTO, file.file);
 			copyAtomically(source, destination);
 			const lastUse = new Date(file.mtimeMs);
 			utimesSync(destination, lastUse, lastUse);
-			thinLto.push({ ...file, digest: hash("sha256", readFileSync(destination), "hex") });
+			thinLto.push({
+				file: file.file,
+				size: file.size,
+				mtimeMs: file.mtimeMs,
+				digest: hash("sha256", readFileSync(destination), "hex"),
+			});
 			bytes += file.size;
 			breakdown.thinLto += file.size;
 		}
@@ -602,8 +666,11 @@ export function exportSnapshot(
 			writeFileSync(path.join(directory, THINLTO_MANIFEST), JSON.stringify(thinLto));
 		}
 	}
-	const olderSince =
-		part === "shared" ? cutoff : (previousUsedSinceMs ?? Number.POSITIVE_INFINITY);
+	const olderSince = complete
+		? Number.POSITIVE_INFINITY
+		: part === "shared"
+			? cutoff
+			: (previousUsedSinceMs ?? Number.POSITIVE_INFINITY);
 	exportActions(
 		entries.filter((entry) => !used(entry.lastUseMs) && entry.lastUseMs >= olderSince),
 		"older",
@@ -618,7 +685,14 @@ export function exportSnapshot(
 		`[ci-native-cache] exported ${exported.length} actions, ${bakes.length} compiler bakes and ${thinLto.length} ThinLTO entries (${mebibytes(bytes)} of ${mebibytes(maxBytes)}) to the ${part === "shared" ? "shared" : "job"} snapshot ${directory}${digest === "" ? "" : ` · ${digest}`}`,
 	);
 	console.log(
-		`[ci-native-cache] actions this job read ${mebibytes(breakdown.used)}, archive members ${mebibytes(breakdown.members)}, older actions ${mebibytes(breakdown.older)}, bakes ${mebibytes(breakdown.bakes)}, ThinLTO ${mebibytes(breakdown.thinLto)}${part === "line" ? `, left to the shared snapshot ${mebibytes(leftBytes)}` : ""}`,
+		`[ci-native-cache] actions this job read ${mebibytes(breakdown.used)}, archive members ${mebibytes(breakdown.members)}, older actions ${mebibytes(breakdown.older)}, bakes ${mebibytes(breakdown.bakes)}, ThinLTO ${mebibytes(breakdown.thinLto)}${part === "line" ? `, left to the shared snapshot ${mebibytes(leftBytes)}` : ""}${complete ? "" : " (the job did not complete, so older entries stay)"}`,
+	);
+	console.log(
+		`[ci-native-cache] actions by stage: ${
+			STAGES.filter((stage) => stageBytes.has(stage))
+				.map((stage) => `${stage} ${mebibytes(stageBytes.get(stage)!)}`)
+				.join(", ") || "none"
+		}${part === "line" ? `; ThinLTO this job read ${mebibytes(thinLtoReuse.read)}, wrote ${mebibytes(thinLtoReuse.written)}` : ""}`,
 	);
 	appendGitHubFile(process.env.GITHUB_OUTPUT, `digest=${digest}`);
 }
@@ -645,16 +719,18 @@ function main(): void {
 		};
 		const usedSinceMs = time("MALIGATOR_NATIVE_CACHE_IMPORTED_AT");
 		const previousUsedSinceMs = time("MALIGATOR_NATIVE_CACHE_PREVIOUS_USED_SINCE");
+		const complete = process.env.MALIGATOR_NATIVE_CACHE_JOB_STATUS === "success";
 		if (flags.join(" ") === "--shared")
-			exportSnapshot(snapshot, root, { part: "shared", usedSinceMs });
+			exportSnapshot(snapshot, root, { part: "shared", usedSinceMs, complete });
 		else if (flags.length === 2 && flags[0] === "--without")
 			exportSnapshot(snapshot, root, {
 				usedSinceMs,
 				previousUsedSinceMs,
 				withoutShared: snapshotContents(path.resolve(flags[1]!)),
+				complete,
 			});
 		else if (flags.length === 0)
-			exportSnapshot(snapshot, root, { usedSinceMs, previousUsedSinceMs });
+			exportSnapshot(snapshot, root, { usedSinceMs, previousUsedSinceMs, complete });
 		else {
 			console.error(usage);
 			process.exit(1);
