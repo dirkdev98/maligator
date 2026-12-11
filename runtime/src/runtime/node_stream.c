@@ -2979,11 +2979,9 @@ static bool stream_decode_write_chunk(
     return true;
 }
 
-static MalValue stream_write(
-    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
-    MalValue new_target, MalValue callee) {
-    (void) new_target;
-    (void) callee;
+// Writable.prototype.write. *late_error receives the error a write after end() or destroy() reported.
+static MalValue stream_write_chunk(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue *late_error) {
     StreamView self = stream_view(vm, receiver);
     StreamView state = stream_view(vm, stream_view_get(vm, &self, STREAM_FIELD_WRITABLE_STATE));
     if (!mal_value_is_object(state.value)) {
@@ -3032,6 +3030,7 @@ static MalValue stream_write(
         mal_gc_root(&root, roots, countof(roots));
         if (mal_value_is_callable(roots[1])) stream_next_tick_callback(vm, roots[1], roots[2]);
         stream_error_or_destroy(vm, roots[0], roots[2]);
+        if (late_error != nullptr) *late_error = roots[2];
         mal_gc_unroot(&root);
         return mal_value_new_boolean(false);
     }
@@ -3059,6 +3058,14 @@ static MalValue stream_write(
     if (!below) stream_view_set(vm, &state, STREAM_FIELD_NEED_DRAIN, mal_value_new_boolean(true));
     mal_gc_unroot(&state_root);
     return mal_value_new_boolean(below);
+}
+
+static MalValue stream_write(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
+    MalValue new_target, MalValue callee) {
+    (void) new_target;
+    (void) callee;
+    return stream_write_chunk(vm, receiver, args, argc, nullptr);
 }
 
 /* finish()/endReadableNT autoDestroy: the other side must be done or absent. An explicit
@@ -3252,32 +3259,50 @@ static MalValue stream_end(
     }
     bool has_chunk = argc > 0 && !mal_value_is_callable(args[0])
         && !mal_value_is_null(args[0]) && !mal_value_is_undefined(args[0]);
-    if (has_chunk && vm->completion.kind != MAL_COMPLETION_THROW) {
+    MalValue roots[] = {receiver, callback, mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    if (has_chunk) {
         MalValue encoding = argc > 1 ? args[1] : mal_value_new_undefined();
         MalValue write_args[] = {args[0], mal_value_is_callable(encoding) ? mal_value_new_null() : encoding};
-        stream_write(vm, receiver, write_args, countof(write_args),
-                     mal_value_new_undefined(), mal_value_new_undefined());
-        if (vm->completion.kind == MAL_COMPLETION_THROW) {
-            return mal_value_new_undefined();
-        }
+        stream_write_chunk(vm, roots[0], write_args, countof(write_args), &roots[2]);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
     }
     // end() fully uncorks, so writes buffered under cork() reach _write before _final.
-    MalValue writable_state = stream_own(vm, receiver, "_writableState");
-    if (stream_i32_own(vm, writable_state, "corked", 0) > 0) {
-        stream_set(vm, writable_state, "corked", mal_value_from_i32(0));
-        stream_process_writes(vm, receiver);
-        if (vm->completion.kind == MAL_COMPLETION_THROW) return mal_value_new_undefined();
+    roots[3] = stream_own(vm, roots[0], "_writableState");
+    if (stream_i32_own(vm, roots[3], "corked", 0) > 0) {
+        stream_set(vm, roots[3], "corked", mal_value_from_i32(0));
+        stream_process_writes(vm, roots[0]);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
     }
-    mal_node_stream_append_end_callback(vm, receiver, callback);
-    MalValue state = stream_own(vm, receiver, "_writableState");
-    if (mal_value_is_object(state)) {
-        stream_set(vm, state, "ending", mal_value_new_boolean(true));
-        stream_set(vm, state, "ended", mal_value_new_boolean(true));
+    roots[3] = stream_own(vm, roots[0], "_writableState");
+    // Node's end(): only the first end() of a stream without an error ends it. A late
+    // chunk, a finished stream or a destroyed one fails the callback instead.
+    if (mal_value_is_undefined(roots[2]) && mal_value_is_object(roots[3])
+        && (stream_truthy_own(vm, roots[3], "ending") || mal_value_is_truthy(stream_own(vm, roots[3], "errored")))) {
+        if (stream_truthy_own(vm, roots[3], "finished")) {
+            roots[2] = mal_node_code_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+                "Cannot call end after a stream was finished", "ERR_STREAM_ALREADY_FINISHED");
+        } else if (stream_is_destroyed(vm, roots[0])) {
+            roots[2] = mal_node_code_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+                "Cannot call end after a stream was destroyed", "ERR_STREAM_DESTROYED");
+        } else {
+            mal_node_stream_append_end_callback(vm, roots[0], roots[1]);
+        }
+    } else if (mal_value_is_undefined(roots[2])) {
+        mal_node_stream_append_end_callback(vm, roots[0], roots[1]);
+        if (mal_value_is_object(roots[3])) {
+            stream_set(vm, roots[3], "ending", mal_value_new_boolean(true));
+            stream_set(vm, roots[3], "ended", mal_value_new_boolean(true));
+        }
+        if (vm->completion.kind != MAL_COMPLETION_THROW) stream_finish_if_ready(vm, roots[0], false);
     }
-    if (vm->completion.kind != MAL_COMPLETION_THROW) {
-        stream_finish_if_ready(vm, receiver, false);
+    if (!mal_value_is_undefined(roots[2]) && mal_value_is_callable(roots[1])) {
+        stream_next_tick_callback(vm, roots[1], roots[2]);
     }
-    return receiver;
+done:
+    mal_gc_unroot(&root);
+    return vm->completion.kind == MAL_COMPLETION_THROW ? mal_value_new_undefined() : roots[0];
 }
 
 static MalValue stream_cork(

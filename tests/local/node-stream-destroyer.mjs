@@ -115,8 +115,37 @@ async function lateWrites() {
 	for (const entry of log) console.log(JSON.stringify(entry));
 }
 
+async function lateEnds() {
+	const log = [];
+	const finished = sink();
+	finished.on("error", (error) => log.push(["finished error", error.code]));
+	finished.end();
+	await tick();
+	finished.end((error) =>
+		log.push(["finished end callback", error?.code, error?.message]),
+	);
+
+	const destroyed = sink();
+	destroyed.on("error", (error) => log.push(["destroyed error", error.code]));
+	destroyed.destroy();
+	destroyed.end((error) => log.push(["destroyed end callback", error?.code]));
+
+	const ending = sink();
+	ending.on("error", (error) => log.push(["chunk error", error.code]));
+	ending.end();
+	ending.end("x", (error) => log.push(["chunk end callback", error?.code]));
+
+	const twice = sink();
+	twice.end(() => log.push(["first end callback"]));
+	twice.end(() => log.push(["second end callback"]));
+	await tick();
+	await tick();
+	for (const entry of log) console.log(JSON.stringify(entry));
+}
+
 await iterateHalfOpenDuplex();
 await iterateFinishedDuplex();
 await breakReadable();
 await pipelineHalfOpen();
 await lateWrites();
+await lateEnds();
