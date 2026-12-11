@@ -9703,6 +9703,13 @@ static MalValue http_request_common(
                 http_ascii_value(vm, state->method, state->method_len));
     http_define_own(vm, roots[4], "path",
                 http_ascii_value(vm, state->path, state->path_len));
+    // Node's constructor renders the head of a request with an Expect header, which
+    // then goes out as soon as the socket connects, so the server can answer with 100
+    // Continue before the client writes any body.
+    MalArrayObject *final_headers = http_outgoing_headers(vm, roots[4]);
+    i64 expect_index = http_outgoing_header_byte_index(final_headers, "expect", 6, HTTP_OUTGOING_ENTRIES);
+    if (expect_index >= 0 && mal_value_is_truthy(http_outgoing_slot(final_headers, (u32) expect_index + 1))
+        && !http_client_start_request(vm, state, -1, true)) goto fail_state;
     state->next = http_clients;
     http_clients = state;
     if (!mal_value_is_undefined(roots[1])
