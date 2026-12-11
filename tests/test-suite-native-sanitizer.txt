@@ -391,6 +391,8 @@ tests/native/node-crypto-streams.test.ts
 tests/native/node-crypto-digests.test.ts
 tests/native/node-crypto-bulk.test.ts
 tests/native/primordial-binding-guards.test.ts
+tests/native/primordial-binding-guard-writers.test.ts
+tests/native/primordial-binding-guard-realm-writers.test.ts
 tests/native/rest-forwarding.test.ts
 tests/native/captured-date-parse.test.ts
 tests/native/known-reentry.test.ts

@@ -190,6 +190,8 @@ tests/native/ffi-handle-sweep.test.ts
 tests/native/iterator-exhaustion.test.ts
 tests/native/gc-nursery-budget.test.ts
 tests/native/primordial-binding-guards.test.ts
+tests/native/primordial-binding-guard-writers.test.ts
+tests/native/primordial-binding-guard-realm-writers.test.ts
 tests/native/rest-forwarding.test.ts
 tests/native/known-reentry.test.ts
 tests/native/open-const-captures.test.ts
