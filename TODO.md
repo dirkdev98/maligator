@@ -872,12 +872,16 @@ distinct when measuring text work.
       `const` block another 6.7%. Take this up with a workload where environment
       allocation dominates.
 
-- [ ] Reduce stream construction cost. `node-readable-construct` and
-      `node-writable-construct` take about 3,710 and 3,870 instructions and 640 and 512
-      bytes (196 and 166 ns in an earlier indicative run), against Node's 22 to 24 ns
-      and Bun's 16 to 53. A Readable's `buffer` and `pipes` are own data properties Node
-      also allocates; making them lazy needs VM support for own data that materializes
-      on first access.
+- [ ] Reduce stream construction cost. Constructing a Readable, Writable, Duplex or
+      PassThrough and reading its high-water marks takes about 3,030, 2,980, 4,920 and
+      3,830 instructions and 704, 576, 1,056 and 1,056 bytes (121, 117, 203 and 163 ns
+      in an indicative run), against Node's 24, 21, 39 and 39 ns and Bun's 17, 42, 38
+      and 48. Most of the rest fills fresh cells: a Readable allocates the instance, its
+      listener table, its ReadableState and the state's `buffer` and `pipes` arrays, and
+      `mal_object_set_fields` writing the state's and the stream's own data takes about
+      a sixth of the time. Making `buffer` and `pipes` lazy needs VM support for own
+      data that materializes on first access. The compiled `readableHighWaterMark` read
+      still goes through the inline cache's static miss into a native getter.
 
 - [ ] Close the rest of the node:stream per-chunk gap. The `node-stream-pipeline`,
       `-passthrough` and `-transform` runtime-gap cases take about 72, 128 and 133 ns
