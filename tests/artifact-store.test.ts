@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import type * as childProcess from "node:child_process";
 import {
 	chmodSync,
 	existsSync,
@@ -12,7 +13,7 @@ import {
 import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
 	artifactActionKey,
 	artifactOutput,
@@ -23,28 +24,104 @@ import {
 	withArtifactActionLock,
 } from "../src/artifact-store.ts";
 
-describe("layered artifact store", () => {
-	it("publishes immutable blobs and materializes independent outputs", () => {
-		const root = mkdtempSync(path.join(os.tmpdir(), "maligator-artifacts-"));
-		const source = path.join(root, "source");
-		writeFileSync(source, "cached bytes");
-		chmodSync(source, 0o755);
-		const producer = artifactProducer("example", 1, "implementation");
-		const action = artifactActionKey(producer, { input: "same" });
-		const published = publishArtifactAction(root, "example", producer, action, [
-			{ name: "binary", file: source },
-		]);
-		const destination = path.join(root, "output", "binary");
-		materializeArtifact(artifactOutput(published, "binary"), destination);
-		expect(statSync(destination).mode & 0o777).toBe(0o755);
-		writeFileSync(source, "mutated source");
-		writeFileSync(destination, "mutated output");
+const cloneFailure = vi.hoisted(() => ({ active: false }));
 
-		const restored = readArtifactAction(root, "example", producer, action);
-		expect(restored).toBeDefined();
-		expect(readFileSync(artifactOutput(restored!, "binary").path, "utf8")).toBe(
-			"cached bytes",
-		);
+// A clone that fails after writing part of its destination, as an interrupted `cp -c` can.
+vi.mock("node:child_process", async (importOriginal) => {
+	const actual = await importOriginal<typeof childProcess>();
+	const spawnSync = ((command: string, args: ReadonlyArray<string>, options: object) => {
+		if (!cloneFailure.active || command !== "/bin/cp")
+			return actual.spawnSync(command, args, options);
+		writeFileSync(args.at(-1)!, "partial");
+		return { pid: 0, output: [], stdout: "", stderr: "", status: 1, signal: null };
+	}) as typeof actual.spawnSync;
+	return { ...actual, spawnSync };
+});
+
+// Large enough that macOS publishes and restores the bytes as APFS clones.
+const CLONED_BYTES = 8 * 1024 ** 2;
+
+function cachedBytes(size: number): Buffer {
+	return Buffer.alloc(size, "cached bytes ");
+}
+
+describe("layered artifact store", () => {
+	it.each([
+		{ name: "small", size: 12 },
+		{ name: "clone-sized", size: CLONED_BYTES },
+	])(
+		"publishes immutable blobs and materializes independent $name outputs",
+		({ size }) => {
+			const root = mkdtempSync(path.join(os.tmpdir(), "maligator-artifacts-"));
+			try {
+				const source = path.join(root, "source");
+				writeFileSync(source, cachedBytes(size));
+				chmodSync(source, 0o755);
+				const producer = artifactProducer("example", 1, "implementation");
+				const action = artifactActionKey(producer, { input: "same" });
+				const published = publishArtifactAction(root, "example", producer, action, [
+					{ name: "binary", file: source },
+				]);
+				const destination = path.join(root, "output", "binary");
+				materializeArtifact(artifactOutput(published, "binary"), destination);
+				expect(statSync(destination).mode & 0o777).toBe(0o755);
+				writeFileSync(source, "mutated source");
+				writeFileSync(destination, "mutated output");
+
+				const restored = readArtifactAction(root, "example", producer, action);
+				expect(restored).toBeDefined();
+				expect(readFileSync(artifactOutput(restored!, "binary").path)).toEqual(
+					cachedBytes(size),
+				);
+			} finally {
+				rmSync(root, { recursive: true, force: true });
+			}
+		},
+	);
+
+	it("gives an output materialized from an old blob a fresh modification time", () => {
+		const root = mkdtempSync(path.join(os.tmpdir(), "maligator-artifact-times-"));
+		try {
+			const source = path.join(root, "source");
+			writeFileSync(source, cachedBytes(CLONED_BYTES));
+			const producer = artifactProducer("example", 1, "implementation");
+			const action = artifactActionKey(producer, { input: "times" });
+			const published = publishArtifactAction(root, "example", producer, action, [
+				{ name: "binary", file: source },
+			]);
+			const longAgo = new Date("2020-01-01T00:00:00Z");
+			utimesSync(artifactOutput(published, "binary").path, longAgo, longAgo);
+			const startedAt = Date.now();
+			const destination = path.join(root, "output", "binary");
+			materializeArtifact(artifactOutput(published, "binary"), destination);
+
+			expect(statSync(destination).mtimeMs).toBeGreaterThanOrEqual(startedAt - 1_000);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it.runIf(process.platform === "darwin")("copies the bytes when cloning fails", () => {
+		const root = mkdtempSync(path.join(os.tmpdir(), "maligator-artifact-clone-"));
+		cloneFailure.active = true;
+		try {
+			const source = path.join(root, "source");
+			writeFileSync(source, cachedBytes(CLONED_BYTES));
+			const producer = artifactProducer("example", 1, "implementation");
+			const action = artifactActionKey(producer, { input: "clone failure" });
+			const published = publishArtifactAction(root, "example", producer, action, [
+				{ name: "binary", file: source, mode: 0o755 },
+			]);
+			const destination = path.join(root, "output", "binary");
+			materializeArtifact(artifactOutput(published, "binary"), destination);
+
+			expect(readArtifactAction(root, "example", producer, action)).toBeDefined();
+			expect(readFileSync(destination)).toEqual(cachedBytes(CLONED_BYTES));
+			expect(statSync(destination).mode & 0o777).toBe(0o755);
+		} finally {
+			cloneFailure.active = false;
+			rmSync(root, { recursive: true, force: true });
+		}
 	});
 
 	it.each(["changed modification time", "restored modification time"])(

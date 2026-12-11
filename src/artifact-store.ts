@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { createHash, hash, randomUUID } from "node:crypto";
 import {
 	chmodSync,
@@ -183,12 +184,38 @@ function validBlob(file: string, digest: string, size: number): boolean {
 	}
 }
 
-function publishFileAtomically(source: string, destination: string): void {
+// Spawning `cp` costs about as much as copying 3 MB, so smaller files are copied.
+const CLONE_MIN_BYTES = 4 * 1024 ** 2;
+
+/**
+ * Writes a private copy of `source` to the new file `destination`, so a later write to
+ * either never reaches the other. On macOS, large files become APFS clones that share
+ * their blocks: libuv implements COPYFILE_FICLONE only through Linux's FICLONE ioctl and
+ * copies every byte elsewhere, so the clone goes through `cp -c`, which itself copies
+ * across file systems that cannot clone. A clone keeps the source's timestamps; the
+ * copy gets fresh ones, as a byte copy does, so tools that compare them see new output.
+ */
+function copyPrivately(source: string, destination: string, size: number): void {
+	if (process.platform === "darwin" && size >= CLONE_MIN_BYTES) {
+		const clone = spawnSync("/bin/cp", ["-c", "--", source, destination], {
+			stdio: "ignore",
+		});
+		if (clone.status === 0) {
+			const now = new Date();
+			utimesSync(destination, now, now);
+			return;
+		}
+		rmSync(destination, { force: true });
+	}
+	copyFileSync(source, destination, constants.COPYFILE_FICLONE);
+}
+
+function publishFileAtomically(source: string, destination: string, size: number): void {
 	const directory = path.dirname(destination);
 	mkdirSync(directory, { recursive: true });
 	const temporary = path.join(directory, `.publish-${process.pid}-${randomUUID()}`);
 	try {
-		copyFileSync(source, temporary, constants.COPYFILE_FICLONE);
+		copyPrivately(source, temporary, size);
 		renameSync(temporary, destination);
 	} finally {
 		rmSync(temporary, { force: true });
@@ -268,7 +295,7 @@ export function publishArtifactAction(
 		// Every read validates its blobs, so publication trusts the copy it just hashed.
 		if (!validBlob(blob, digest, stats.size)) {
 			rmSync(blob, { force: true });
-			publishFileAtomically(publication.file, blob);
+			publishFileAtomically(publication.file, blob, stats.size);
 			recordCacheGrowth(root, stats.size);
 		}
 		return {
@@ -309,7 +336,7 @@ export function materializeArtifact(output: ArtifactOutput, destination: string)
 		`.materialize-${process.pid}-${randomUUID()}`,
 	);
 	try {
-		copyFileSync(output.path, temporary, constants.COPYFILE_FICLONE);
+		copyPrivately(output.path, temporary, output.size);
 		chmodSync(temporary, output.mode);
 		renameSync(temporary, destination);
 	} finally {
