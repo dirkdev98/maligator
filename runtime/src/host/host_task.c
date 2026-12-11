@@ -5,6 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "spin_mutex.h"
+
 typedef struct MalHostTaskNode {
     struct MalHostTaskNode *queue_next;
     struct MalHostTaskNode *owned_next;
@@ -50,6 +52,8 @@ typedef struct MalHostPostedState {
     MalHostPostWake wake;
     void *wake_data;
     usize pending;
+    // Counts drains, so a producer can tell whether its node is still queued.
+    u64 transfers;
     // Written under the mutex; owners poll it before starting work without taking the lock
     // that every completing producer contends for.
     _Atomic(bool) accepting;
@@ -486,37 +490,46 @@ static bool mal_host_posted_push(
     };
 
     MalHostPostedState *state = posted->state;
-    pthread_mutex_lock(&state->mutex);
+    mal_mutex_lock_spinning(&state->mutex);
     if (!atomic_load_explicit(&state->accepting, memory_order_relaxed)) {
         pthread_mutex_unlock(&state->mutex);
         free(node);
         return false;
     }
-    MalHostPostedNode *previous_tail = state->tail;
-    if (previous_tail == nullptr) {
+    if (state->tail == nullptr) {
         state->head = node;
     } else {
-        previous_tail->next = node;
+        state->tail->next = node;
     }
     state->tail = node;
     state->pending++;
-
-    /* Signal while serialized with draining. On a hard wake failure the enqueue
-     * can still be rolled back without racing the main reactor consumer. */
-    if (!state->wake(state->wake_data)) {
-        if (previous_tail == nullptr) {
-            state->head = nullptr;
-        } else {
-            previous_tail->next = nullptr;
-        }
-        state->tail = previous_tail;
-        state->pending--;
-        pthread_mutex_unlock(&state->mutex);
-        free(node);
-        return false;
-    }
+    u64 transfers = state->transfers;
     pthread_mutex_unlock(&state->mutex);
-    return true;
+
+    /* The wake runs unlocked: it may enter the kernel, and every other producer and the
+     * drain would wait on it. When it fails hard, the post is withdrawn unless a drain
+     * has taken it since; a taken node belongs to the consumer, and its address may
+     * already hold another producer's node. */
+    if (state->wake(state->wake_data)) return true;
+    mal_mutex_lock_spinning(&state->mutex);
+    if (state->transfers != transfers) {
+        pthread_mutex_unlock(&state->mutex);
+        return true;
+    }
+    MalHostPostedNode *previous = nullptr;
+    for (MalHostPostedNode *queued = state->head; queued != node; queued = queued->next) {
+        previous = queued;
+    }
+    if (previous == nullptr) {
+        state->head = node->next;
+    } else {
+        previous->next = node->next;
+    }
+    if (state->tail == node) state->tail = previous;
+    state->pending--;
+    pthread_mutex_unlock(&state->mutex);
+    free(node);
+    return false;
 }
 
 bool mal_host_posted_progress(
@@ -552,7 +565,7 @@ static usize mal_host_posted_transfer(
         return 0;
     }
     MalHostPostedState *state = posted->state;
-    pthread_mutex_lock(&state->mutex);
+    mal_mutex_lock_spinning(&state->mutex);
     if (shutdown) {
         atomic_store_explicit(&state->accepting, false, memory_order_release);
     }
@@ -561,6 +574,7 @@ static usize mal_host_posted_transfer(
     state->head = nullptr;
     state->tail = nullptr;
     state->pending = 0;
+    state->transfers++;
     pthread_mutex_unlock(&state->mutex);
 
     while (node != nullptr) {
