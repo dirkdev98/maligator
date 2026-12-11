@@ -40,16 +40,21 @@ const settle = (promise) =>
 async function closeWaitsForOperations() {
 	const handle = await fsp.open(file);
 	const events = [];
+	// The read and the stat run concurrently on the threadpool, so either may settle
+	// first, in Node too; only their settling before the close is ordered.
+	const settled = [];
 	handle.on("close", () => events.push("close event"));
 	const read = handle.read(Buffer.alloc(4), 0, 4, 0).then(({ bytesRead }) => {
-		events.push(`read ${bytesRead}`);
+		settled.push(`read ${bytesRead}`);
 	});
-	const closed = handle.close().then(() => events.push("closed"));
+	const closed = handle
+		.close()
+		.then(() => events.push(`closed after ${settled.sort().join(", ")}`));
 	events.push(`descriptor open during close: ${handle.fd >= 0}`);
 	events.push(`close is shared: ${handle.close() === handle.close()}`);
 	const stat = handle
 		.stat()
-		.then((stats) => events.push(`stat during close ${stats.size}`));
+		.then((stats) => settled.push(`stat during close ${stats.size}`));
 	await Promise.all([read, closed, stat]);
 	events.push(`descriptor after close: ${handle.fd}`);
 	print("close waits for operations in flight", events);
