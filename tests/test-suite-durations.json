@@ -2094,7 +2094,7 @@
 				"tests/native/gc-weak-cleanup.test.ts": 2.4,
 				"tests/native/gc-worker-capacity.test.ts": 1.8,
 				"tests/native/gc.test.ts": 45.9,
-				"tests/native/generator-fusion.test.ts": 310,
+				"tests/native/generator-fusion.test.ts": 194,
 				"tests/native/global-lexical-records.test.ts": 5.8,
 				"tests/native/global-var-batch.test.ts": 8.1,
 				"tests/native/grouped-hash-index.test.ts": 1.3,

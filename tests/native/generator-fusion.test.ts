@@ -123,6 +123,11 @@ describe("private iteration in CommonJS modules", () => {
  * loops, a generator in a `const` binding that a call reads in its dead zone, a
  * generator one of the unrelated functions publishes, and one published after the
  * loops ran.
+ *
+ * The scale lies in the function count. The stress runs collect at every safepoint,
+ * so their time grows with the loop rounds instead: 300 rounds already take every
+ * `continue` and `break` (the break above 200 needs round 122) and wrap the byte
+ * sequences, which only more rounds would repeat.
  */
 function scaleFixture(fillers: number): string {
 	const escapeAt = fillers >> 1;
@@ -207,10 +212,10 @@ const fillers = [${Array.from({ length: fillers }, (_, index) => `filler${index}
 let mixed = 0;
 for (let index = 0; index < fillers.length; index++) mixed = fillers[index](mixed);
 const results = {
-	threeLoops: threeLoops(2_000),
-	fourLoops: fourLoops(2_000),
+	threeLoops: threeLoops(300),
+	fourLoops: fourLoops(300),
 	deadZone,
-	deadZoneLoops: deadZoneLoops(2_000),
+	deadZoneLoops: deadZoneLoops(300),
 	leakedLoops: leakedLoops(400),
 	leakedOutside: [...globalThis.leak(2)],
 	publishedLoops: publishedLoops(400),
