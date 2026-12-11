@@ -834,12 +834,11 @@ distinct when measuring text work.
       and lost 4.3% over four timed pairs.
 
 - [ ] Reduce the cost of reading a small request body on a real IncomingMessage.
-      With eight POSTs in flight, raw-body takes about 32.8k instructions above
-      an empty handler that also drains the body (Node 13.3k, Bun 10.6k).
-      Measure iconv-lite decoder construction, the AsyncResource callback and
-      `res.end` separately. The event-delivery count includes the listener bodies.
-      Keep the sequential POST control, where the lookup change was inconclusive.
-      Keep gross and control-subtracted counts. Profile the work for other
+      With eight POSTs in flight, raw-body takes about 19.5k instructions above an
+      empty handler that also drains the body (Node 24.9k, Bun 25.8k; sequential
+      19.4k, Node 22.4k, Bun 52.6k). By part, AsyncResource's bound callback takes
+      about 3.9k (Node 2.2k, Bun 1.1k), iconv-lite's decoder 6.3k (Node 9.2k, Bun
+      3.4k), and raw-body's listeners about 1.6k (Node 4.2k). Profile the work for other
       sockets between a form's socket read and its response becoming ready.
       Even with dispatch and the first body push in one turn, the slowest 1%
       waited a median 3.99 ms to start parsing while 33 other responses became
@@ -902,15 +901,20 @@ distinct when measuring text work.
 - [ ] Reduce EventEmitter listener costs. One persistent string listener with one
       argument takes about 440 instructions and 15 ns per emit, against Node's 8 to 11
       ns and Bun's 3 to 4; the rest is the call chain from the compiled call through
-      `ee_emit` and `ee_emit_listeners` into `mal_vm_call_value`. A once() plus emit
-      takes about 2,290 instructions and 87 to 94 ns, against 67 to 75 on Node and 27
-      to 43 on Bun: about a fifth of it allocates the wrapper as a native function and
-      adds its own `listener` through a slot growth and a generic define, and about a
-      sixth adds and deletes the event's key on the table (Node 26 replaces a plain
-      emitter's `_events` with a fresh table when its last listener goes, and every
-      emitter has own `Symbol(shapeMode)` and `Symbol(kCapture)`). Each add and remove
-      also walks the isolate-local change hooks, about 3%. Check changes against the
-      raw-body POST and in-process Express workloads.
+      `ee_emit` and `ee_emit_listeners` into `mal_vm_call_value`. A once() plus emit on
+      a plain emitter takes about 2,310 instructions (Node 1,830, Bun 1,210). About a
+      fifth of it allocates the wrapper as a native function and adds its own
+      `listener` through a slot growth and a generic define. Node 26's wrapper is named
+      `wrapper`, owns a non-enumerable `prototype` before `listener` and is
+      constructible; matching it without an allocation per once() needs a lazy
+      `prototype` on native functions. raw-body's five adds and removes on an
+      IncomingMessage take about 8.9k instructions (Node 4.3k, Bun 3.1k), mostly in
+      `ee_add` and `ee_remove_one`, the generic call into the stream's `on` and
+      `removeListener`, and resuming the stream for 'data'. Each add and remove also
+      walks the isolate-local change hooks, about 3%. Node emitters own
+      `Symbol(shapeMode)` and `Symbol(kCapture)`; ours keep kCapture on the prototype
+      and tell shape mode by the table's prototype. Check changes against the raw-body
+      POST and in-process Express workloads.
 
 - [ ] Bound a later-preheader array-initialization experiment to existing
       constant/dominance facts and initialization-region fixtures. Reproduce the original
