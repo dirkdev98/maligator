@@ -9,6 +9,7 @@
 #include <sys/stat.h>
 #include <time.h>
 
+#include "array_buffer_object.h"
 #include "array_object.h"
 #include "map_object.h"
 #include "ascii.h"
@@ -116,6 +117,7 @@ typedef enum CompactMessageKind : u8 {
     COMPACT_NONE,
     COMPACT_IMMEDIATE,
     COMPACT_STRING,
+    COMPACT_BUFFER,
 } CompactMessageKind;
 
 typedef struct Message {
@@ -2358,30 +2360,60 @@ static void commit_dropped_snapshot(MalVm *vm, MalSerializedValue *snapshot) {
     throw_clone_error(vm, error, "could not clone message");
 }
 
-static CompactMessage *compact_message_new(MalValue value, MalValue transfer) {
-    if (!mal_value_is_undefined(transfer)) return nullptr;
-    bool immediate = value < MAL_VALUE_STATIC || mal_value_is_nil(value) || mal_value_is_boolean(value);
-    MalString *string = nullptr;
-    usize units = 0;
-    if (!immediate) {
-        if (!mal_value_is_string(value)) return nullptr;
-        string = mal_value_to_string(value);
-        units = mal_string_length(string);
-        if (units > 32) return nullptr;
+static MalArrayBufferObject *compact_transfer_source(MalVm *vm, MalValue value, MalValue transfer) {
+    if (!mal_value_is_array_buffer_object(value) || !mal_value_is_array_object(transfer)) return nullptr;
+    MalArrayObject *list = mal_value_to_array_object(transfer);
+    MalValue item;
+    if (mal_array_object_length(list) != 1 || !mal_array_object_dense_get(list, 0, &item) || item != value) {
+        return nullptr;
     }
-    usize allocation_bytes = sizeof(CompactMessage) + units * sizeof(c16);
+    MalArrayBufferObject *buffer = mal_value_to_array_buffer_object(value);
+    // An ordinary inline store can be copied and detached without allocating or
+    // invoking user code. The serializer handles all other transfer-list cases.
+    if (buffer->detached || buffer->immutable || mal_array_buffer_object_is_pinned(buffer) ||
+        !mal_array_buffer_object_store_is_inline(buffer) ||
+        hooks_reject(nullptr, vm, value) || hooks_untransferable(nullptr, vm, value)) {
+        return nullptr;
+    }
+    return buffer;
+}
+
+static CompactMessage *compact_message_new(MalVm *vm, MalValue value, MalValue transfer) {
+    CompactMessageKind kind = COMPACT_IMMEDIATE;
+    MalArrayBufferObject *buffer = nullptr;
+    MalString *string = nullptr;
+    usize payload_bytes = 0;
+    if (!mal_value_is_undefined(transfer)) {
+        buffer = compact_transfer_source(vm, value, transfer);
+        if (buffer == nullptr) return nullptr;
+        kind = COMPACT_BUFFER;
+        payload_bytes = buffer->byte_length;
+    } else if (mal_value_is_string(value)) {
+        string = mal_value_to_string(value);
+        usize length = mal_string_length(string);
+        if (length > 32) return nullptr;
+        kind = COMPACT_STRING;
+        payload_bytes = length * sizeof(c16);
+    } else if (value >= MAL_VALUE_STATIC && !mal_value_is_nil(value) && !mal_value_is_boolean(value)) {
+        return nullptr;
+    }
+    usize allocation_bytes = sizeof(CompactMessage) + payload_bytes;
     CompactMessage *compact = malloc(allocation_bytes);
     if (compact == nullptr) return nullptr;
     compact->message = (Message) {
         .bytes = allocation_bytes,
         .paced = true,
-        .compact = immediate ? COMPACT_IMMEDIATE : COMPACT_STRING,
+        .compact = kind,
     };
-    if (immediate) {
+    if (kind == COMPACT_IMMEDIATE) {
         compact->immediate = value;
+    } else if (kind == COMPACT_STRING) {
+        compact->length = (u32) (payload_bytes / sizeof(c16));
+        mal_string_copy_range_to(string, 0, compact->length, compact->units);
     } else {
-        compact->length = (u32) units;
-        mal_string_copy_range_to(string, 0, units, compact->units);
+        compact->length = (u32) payload_bytes;
+        if (payload_bytes > 0) memcpy(compact->units, buffer->data, payload_bytes);
+        mal_array_buffer_object_detach(&vm->heap, buffer);
     }
     mal_gc_process_charge(allocation_bytes);
     return compact;
@@ -2390,7 +2422,15 @@ static CompactMessage *compact_message_new(MalValue value, MalValue transfer) {
 static MalValue compact_message_decode(MalVm *vm, const Message *message) {
     const CompactMessage *compact = (const CompactMessage *) message;
     if (message->compact == COMPACT_IMMEDIATE) return compact->immediate;
-    return mal_value_from_string(mal_string_new_copy(&vm->heap, compact->units, compact->length));
+    if (message->compact == COMPACT_STRING) {
+        return mal_value_from_string(mal_string_new_copy(&vm->heap, compact->units, compact->length));
+    }
+    MalObject *prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_BUFFER_PROTOTYPE]);
+    u32 length = compact->length;
+    MalArrayBufferObject *buffer = mal_array_buffer_object_new_uninitialized(
+        &vm->heap, prototype, length, length, false, false, false);
+    if (length > 0) memcpy(buffer->data, compact->units, length);
+    return mal_value_from_array_buffer_object(buffer);
 }
 
 // A port without a live peer (closed, peer closed or transferred away) still
@@ -2428,7 +2468,7 @@ static u64 endpoint_post(MalVm *vm, PortRecord *from, MalValue value, MalValue t
     Channel *channel = sender->channel;
     Isolate *iso = g_isolate;
     if (!endpoint_bounded(receiver)) {
-        CompactMessage *compact = compact_message_new(value, transfer);
+        CompactMessage *compact = compact_message_new(vm, value, transfer);
         if (compact != nullptr) {
             // This path runs no user code, so the wrapper's endpoint reference
             // keeps the channel alive through publication.

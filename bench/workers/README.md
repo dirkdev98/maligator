@@ -40,3 +40,21 @@ RSS is process-wide and cannot attribute memory to individual workers. These
 benchmarks do not count native threads or measure idle CPU. Node's Tinypool
 workload supplies the source-pool checksum oracle, without implying identical
 admission, cancellation or scheduling contracts.
+
+## Worker port bursts
+
+Use `worker-burst.mjs` to measure a producer posting continuously while a
+second isolate drains the transferred port. Choose `up` for worker to main or
+`down` for main to worker, then `number`, `string`, `object`, or `transfer`
+and a message count. Transfers detach a 64-byte ArrayBuffer per post.
+
+```sh
+node src/index.ts build bench/workers/worker-burst.mjs --production --artifact .cache/worker-burst
+nice -n 15 .cache/worker-burst/bin/maligator up transfer 1000000
+nice -n 15 node bench/workers/worker-burst.mjs up transfer 1000000
+nice -n 15 bun bench/workers/worker-burst.mjs up transfer 1000000
+```
+
+Rotate runtime order across repeated rounds and compare matching checksums.
+The reported interval includes posting and receiving after the worker signals
+readiness. Use a process resource probe for CPU time and peak RSS.
