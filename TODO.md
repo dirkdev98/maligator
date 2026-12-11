@@ -69,6 +69,12 @@ themselves commit the project to optimizing every API.
       native remainder lines still keep over 1 GiB of ThinLTO, cap ThinLTO per line by
       that reuse. macOS lines keep ThinLTO by write time, since APFS records no reads.
 
+- [ ] Clone link inputs on macOS. `linkLocalBinary` copies every object and archive
+      into its `work/link` scratch with `COPYFILE_FICLONE`, a byte copy on macOS (one
+      leftover inputs directory held 128 MiB), and `profiledUnitSource` copies the same
+      way. Clone files of 4 MiB and up as the artifact store does, or link straight from
+      the blobs if eviction cannot race the link.
+
 - [ ] `native-integer-loop-regions`' collection-stress case reached 155 s of its 180 s
       budget in a cold CI run (60-65 s warm). Its time is the program's own thread, not
       GC helpers; reduce the stress work it needs.
