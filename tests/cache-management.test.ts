@@ -411,6 +411,27 @@ describe("Maligator cache management", () => {
 		expect(startCacheMaintenanceIfDue(root, plenty)).toBe(true);
 	});
 
+	it("starts maintenance while a process publishes, before any command ends", async () => {
+		const { root, environment } = defaultCacheRoot();
+		const ran = path.join(root, "maintenance-ran");
+		setCacheMaintenanceCommand([
+			process.execPath,
+			"-e",
+			`require("node:fs").writeFileSync(${JSON.stringify(ran)}, "")`,
+		]);
+		const unset = { CI: "", MALIGATOR_CACHE_MAINTENANCE: "", MALIGATOR_CACHE_MAX_GB: "" };
+		for (const [name, value] of Object.entries({ ...unset, ...environment }))
+			vi.stubEnv(name, value);
+		try {
+			maintainMaligatorCache({ cacheRoot: root, freeBytes: 500 * GIB, environment });
+			recordCacheGrowth(root, 101 * GIB);
+
+			await vi.waitFor(() => expect(existsSync(ran)).toBe(true), { timeout: 10_000 });
+		} finally {
+			vi.unstubAllEnvs();
+		}
+	});
+
 	it("starts maintenance at once on a nearly full volume", () => {
 		setCacheMaintenanceCommand([process.execPath, "-e", ""]);
 		const { root, environment } = defaultCacheRoot();

@@ -828,7 +828,9 @@ the last measured size plus the bytes it published since against the budget, whi
 costs a free-space query and two small reads, never a scan. When the cache is over
 budget, was last measured a day ago, or its volume has less than 10 GiB free, the
 command starts `maligator cache maintain` detached and at low priority, so nobody waits
-for the scan. A volume short of space also starts maintenance when a command begins.
+for the scan. A process checks the same way each time it has published another 64 MiB,
+so test workers, which hold no lease, start maintenance while they link. A volume short
+of space also starts maintenance when a command begins.
 The budget is 20 GiB, pruned back to 15 GiB. With at least 200 GiB available to the
 cache (free space plus its own size) it is 100 GiB, pruned back to 40 GiB.
 `MALIGATOR_CACHE_MAX_GB` fixes the limit and prunes back to three quarters of it;

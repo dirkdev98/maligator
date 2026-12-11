@@ -56,7 +56,13 @@ const LINKED_BINARY_PROTECTION_MS = 2 * MINUTE;
 const DISK_RESERVE_BYTES = 10 * GIB;
 const LOW_DISK_PROTECTION_MS = 10 * MINUTE;
 const MAINTENANCE_INTERVAL_MS = DAY;
-const MAINTENANCE_RETRY_MS = 10 * MINUTE;
+/** Each run scans the whole cache; while builds keep it over budget, it reruns this often. */
+const MAINTENANCE_RETRY_MS = 2 * MINUTE;
+/**
+ * Test workers hold no lease and can add gigabytes before any command ends, so a process
+ * that has published this much checks whether maintenance is due.
+ */
+const GROWTH_CHECK_BYTES = 64 * 1024 ** 2;
 const ROOMY_VOLUME_BYTES = 200 * GIB;
 
 interface CacheFamilyPolicy {
@@ -881,13 +887,20 @@ export function readCacheUsage(root: string): CacheUsage | undefined {
 	}
 }
 
+let uncheckedGrowthBytes = 0;
+
 /** Notes bytes a command added, so the size estimate stays current without a scan. */
 export function recordCacheGrowth(root: string, bytes: number): void {
 	try {
 		appendFileSync(path.join(root, USAGE_JOURNAL), `${bytes}\n`);
 	} catch {
 		// The next scheduled measurement corrects a missed record.
+		return;
 	}
+	uncheckedGrowthBytes += bytes;
+	if (uncheckedGrowthBytes < GROWTH_CHECK_BYTES) return;
+	uncheckedGrowthBytes = 0;
+	startCacheMaintenanceIfDue(root);
 }
 
 /** The last measurement plus recorded growth, or nothing before the first measurement. */
