@@ -3852,10 +3852,12 @@ export const HOST_OBJECT_RESULTS: {
 		NodeReadable: exportsWithContracts(
 			[hostObject("NodeReadable"), "from", "fromWeb", "wrap"],
 			[hostObject("ReadableStream"), "toWeb"],
+			[returned(OBJECT), "ReadableState"],
 		),
 		NodeWritable: exportsWithContracts(
 			[hostObject("NodeWritable"), "fromWeb"],
 			[hostObject("WritableStream"), "toWeb"],
+			[returned(OBJECT), "WritableState"],
 		),
 		NodeDuplex: exportsWithContracts(
 			[hostObject("NodeDuplex"), "fromWeb"],

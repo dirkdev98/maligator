@@ -1491,6 +1491,16 @@ const staticsByBrand: ReadonlyArray<
 		"toWeb",
 	],
 	[
+		["NodeReadable"],
+		"Allocates a fresh state from the caller's options.",
+		"ReadableState",
+	],
+	[
+		["NodeWritable"],
+		"Allocates a fresh state from the caller's options.",
+		"WritableState",
+	],
+	[
 		["AsyncLocalStorage", "AsyncResource"],
 		"The returned callable can capture the supplied function and current async scope.",
 		"bind",
