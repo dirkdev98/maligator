@@ -3270,7 +3270,7 @@ function nodeStreamMethods(kind: HostObjectKind, readable: boolean, writable: bo
 }
 
 const readableStateFields = exportsWithContracts(
-	[returned(BOOLEAN), "readableDidRead", "readableAborted"],
+	[returned(BOOLEAN), "readableDidRead", "readableAborted", "readableEnded"],
 	[
 		dynamic("Returns a public _readableState field without converting it."),
 		"readableLength",
@@ -3281,7 +3281,7 @@ const readableStateFields = exportsWithContracts(
 	],
 );
 const writableStateFields = exportsWithContracts(
-	[returned(BOOLEAN), "writableNeedDrain"],
+	[returned(BOOLEAN), "writableNeedDrain", "writableEnded", "writableFinished"],
 	[
 		dynamic("Returns a public _writableState field without converting it."),
 		"writableLength",
