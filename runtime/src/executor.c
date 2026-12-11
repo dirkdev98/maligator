@@ -12,6 +12,7 @@
 #define MAL_EXECUTOR_MAX_QUEUED 1024
 #define MAL_EXECUTOR_QUEUE_BYTES ((usize) 64 * 1024 * 1024)
 #define MAL_EXECUTOR_WORKING_BYTES ((usize) 512 * 1024 * 1024)
+#define MAL_EXECUTOR_SPARE_JOBS 64
 
 typedef struct MalExecutorJob {
     struct MalExecutorJob *next;
@@ -55,11 +56,34 @@ struct MalExecutorPool {
     // finished jobs signal only when someone waits.
     usize idle;
     usize settle_waiters;
+    // Finished job records kept for reuse, so a submit does not allocate on its owner's
+    // thread for a worker to free on another.
+    MalExecutorJob *spare;
+    usize spare_count;
     bool stopping;
 };
 
 static pthread_mutex_t mal_executor_registry_mutex = PTHREAD_MUTEX_INITIALIZER;
 static MalExecutorPool *mal_executor_pools[MAL_EXECUTOR_CLASS_COUNT];
+
+// Takes a record from the spares, or allocates one; the caller holds the pool mutex.
+static MalExecutorJob *mal_executor_job_new(MalExecutorPool *pool) {
+    MalExecutorJob *job = pool->spare;
+    if (job == nullptr) return malloc(sizeof(*job));
+    pool->spare = job->next;
+    pool->spare_count--;
+    return job;
+}
+
+static void mal_executor_job_recycle(MalExecutorPool *pool, MalExecutorJob *job) {
+    if (pool->spare_count >= MAL_EXECUTOR_SPARE_JOBS) {
+        free(job);
+        return;
+    }
+    job->next = pool->spare;
+    pool->spare = job;
+    pool->spare_count++;
+}
 
 static void mal_executor_ready_remove(MalExecutorPool *pool, MalExecutorClientState *client) {
     MalExecutorClientState *previous = nullptr;
@@ -113,11 +137,10 @@ static void *mal_executor_worker(void *data) {
         mal_executor_ready_add(pool, client);
         pthread_mutex_unlock(&pool->mutex);
         job->run(job->data);
-        usize working_bytes = job->working_bytes;
-        free(job);
         mal_mutex_lock_spinning(&pool->mutex);
-        pool->working_bytes -= working_bytes;
+        pool->working_bytes -= job->working_bytes;
         client->running--;
+        mal_executor_job_recycle(pool, job);
         // This worker takes the next eligible job itself; another one is woken only for
         // further queued work, which a freed concurrency or memory limit may release.
         if (pool->queued > 1 && pool->idle > 0) pthread_cond_signal(&pool->work);
@@ -203,23 +226,22 @@ bool mal_executor_submit(MalExecutorClient *client, MalExecutorRun run,
         MalExecutorDiscard discard, void *data, usize queued_bytes, usize working_bytes, bool must_run) {
     if (client == nullptr || client->state == nullptr || run == nullptr || discard == nullptr ||
             working_bytes > MAL_EXECUTOR_WORKING_BYTES) return false;
-    MalExecutorJob *job = malloc(sizeof(*job));
-    if (job == nullptr) return false;
+    MalExecutorClientState *state = client->state;
+    MalExecutorPool *pool = state->pool;
+    mal_mutex_lock_spinning(&pool->mutex);
+    MalExecutorJob *job = nullptr;
+    if (!state->accepting || state->queued >= state->queue_capacity ||
+            pool->queued >= MAL_EXECUTOR_MAX_QUEUED ||
+            queued_bytes > MAL_EXECUTOR_QUEUE_BYTES - pool->queued_bytes ||
+            (job = mal_executor_job_new(pool)) == nullptr) {
+        pthread_mutex_unlock(&pool->mutex);
+        return false;
+    }
     *job = (MalExecutorJob) {
         .run = run, .discard = discard, .data = data,
         .queued_bytes = queued_bytes, .working_bytes = working_bytes,
         .must_run = must_run,
     };
-    MalExecutorClientState *state = client->state;
-    MalExecutorPool *pool = state->pool;
-    mal_mutex_lock_spinning(&pool->mutex);
-    if (!state->accepting || state->queued >= state->queue_capacity ||
-            pool->queued >= MAL_EXECUTOR_MAX_QUEUED ||
-            queued_bytes > MAL_EXECUTOR_QUEUE_BYTES - pool->queued_bytes) {
-        pthread_mutex_unlock(&pool->mutex);
-        free(job);
-        return false;
-    }
     if (state->tail == nullptr) state->head = job;
     else state->tail->next = job;
     state->tail = job;
@@ -250,7 +272,7 @@ bool mal_executor_cancel(MalExecutorClient *client, void *data) {
         pool->queued--;
         pool->queued_bytes -= job->queued_bytes;
         if (state->head == nullptr) mal_executor_ready_remove(pool, state);
-        free(job);
+        mal_executor_job_recycle(pool, job);
         if (pool->settle_waiters > 0) pthread_cond_broadcast(&pool->settled);
         pthread_mutex_unlock(&pool->mutex);
         return true;
@@ -320,6 +342,11 @@ void mal_executor_client_free(MalExecutorClient *client) {
         pthread_cond_broadcast(&pool->work);
         pthread_mutex_unlock(&pool->mutex);
         for (usize i = 0; i < pool->thread_count; i++) pthread_join(pool->threads[i], nullptr);
+        while (pool->spare != nullptr) {
+            MalExecutorJob *next = pool->spare->next;
+            free(pool->spare);
+            pool->spare = next;
+        }
         pthread_cond_destroy(&pool->settled);
         pthread_cond_destroy(&pool->work);
         pthread_mutex_destroy(&pool->mutex);

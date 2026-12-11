@@ -45,10 +45,20 @@ typedef struct MalHostPostedNode {
     MalHostTaskDestroy destroy;
 } MalHostPostedNode;
 
+#define MAL_HOST_POSTED_SPARE_LIMIT 256
+
 typedef struct MalHostPostedState {
     pthread_mutex_t mutex;
     MalHostPostedNode *head;
     MalHostPostedNode *tail;
+    /* Drained nodes kept for reuse, so a post does not allocate on its producer's thread
+     * for the consumer to free on another. The consumer collects a drain's nodes in
+     * `returned` and hands them back under the lock of its next drain. */
+    MalHostPostedNode *spare;
+    usize spare_count;
+    MalHostPostedNode *returned;
+    MalHostPostedNode *returned_tail;
+    usize returned_count;
     MalHostPostWake wake;
     void *wake_data;
     usize pending;
@@ -477,8 +487,18 @@ static bool mal_host_posted_push(
     if (posted == nullptr || posted->state == nullptr || operation == 0) {
         return false;
     }
-    MalHostPostedNode *node = malloc(sizeof(MalHostPostedNode));
-    if (node == nullptr) {
+    MalHostPostedState *state = posted->state;
+    mal_mutex_lock_spinning(&state->mutex);
+    MalHostPostedNode *node = state->spare;
+    if (node != nullptr) {
+        state->spare = node->next;
+        state->spare_count--;
+    } else {
+        node = malloc(sizeof(MalHostPostedNode));
+    }
+    if (node == nullptr || !atomic_load_explicit(&state->accepting, memory_order_relaxed)) {
+        pthread_mutex_unlock(&state->mutex);
+        free(node);
         return false;
     }
     *node = (MalHostPostedNode) {
@@ -488,14 +508,6 @@ static bool mal_host_posted_push(
         .data = data,
         .destroy = destroy,
     };
-
-    MalHostPostedState *state = posted->state;
-    mal_mutex_lock_spinning(&state->mutex);
-    if (!atomic_load_explicit(&state->accepting, memory_order_relaxed)) {
-        pthread_mutex_unlock(&state->mutex);
-        free(node);
-        return false;
-    }
     if (state->tail == nullptr) {
         state->head = node;
     } else {
@@ -559,6 +571,14 @@ bool mal_host_posted_complete(
         posted, MAL_HOST_TASK_TERMINAL, operation, result, data, destroy);
 }
 
+static void mal_host_posted_free_nodes(MalHostPostedNode *node) {
+    while (node != nullptr) {
+        MalHostPostedNode *next = node->next;
+        free(node);
+        node = next;
+    }
+}
+
 static usize mal_host_posted_transfer(
     MalHostPostedTasks *posted, MalHostTasks *tasks, bool shutdown) {
     if (posted == nullptr || posted->state == nullptr || tasks == nullptr) {
@@ -575,7 +595,18 @@ static usize mal_host_posted_transfer(
     state->tail = nullptr;
     state->pending = 0;
     state->transfers++;
+    MalHostPostedNode *surplus = state->returned;
+    if (surplus != nullptr && state->spare_count < MAL_HOST_POSTED_SPARE_LIMIT) {
+        state->returned_tail->next = state->spare;
+        state->spare = surplus;
+        state->spare_count += state->returned_count;
+        surplus = nullptr;
+    }
     pthread_mutex_unlock(&state->mutex);
+    state->returned = nullptr;
+    state->returned_tail = nullptr;
+    state->returned_count = 0;
+    mal_host_posted_free_nodes(surplus);
 
     while (node != nullptr) {
         MalHostPostedNode *next = node->next;
@@ -587,7 +618,14 @@ static usize mal_host_posted_transfer(
         if (!transferred && node->destroy != nullptr) {
             node->destroy(node->data);
         }
-        free(node);
+        if (state->returned_count < MAL_HOST_POSTED_SPARE_LIMIT) {
+            node->next = state->returned;
+            if (state->returned == nullptr) state->returned_tail = node;
+            state->returned = node;
+            state->returned_count++;
+        } else {
+            free(node);
+        }
         node = next;
     }
     return count;
@@ -621,6 +659,8 @@ void mal_host_posted_tasks_free(MalHostPostedTasks *posted) {
         free(node);
         node = next;
     }
+    mal_host_posted_free_nodes(state->spare);
+    mal_host_posted_free_nodes(state->returned);
     pthread_mutex_destroy(&state->mutex);
     free(state);
     posted->state = nullptr;
