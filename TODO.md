@@ -1517,6 +1517,11 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       body. Compile the wrapper from a host-module helper, or let the VM run an async
       generator whose body is native.
 
+- [ ] crypto: rebuild a LazyTransform's stream state on each read of a missing state, as
+      Node does. Reading `_writableState` after deleting it while `_readableState` is
+      still own recurses without end in `mal_node_crypto_lazy_state_get`, because
+      `crypto_lazy_stream_init` returns early when the readable state exists.
+
 - [ ] node:stream: add the legacy `Stream.prototype.pipe`, report `closed` as false on
       an open Hash (undefined today), match a used Cipheriv's own keys (7 string keys
       against Node's 8, and different symbols), and print the Readable async iterator
