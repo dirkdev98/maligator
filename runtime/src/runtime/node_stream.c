@@ -455,6 +455,9 @@ struct MalNodeStreamCaches {
     StreamLayout layouts[STREAM_LAYOUT_CAPACITY];
     MalInlineCache sites[STREAM_LOAD_COUNT][STREAM_LOAD_WAYS];
     u8 load_victims[STREAM_LOAD_COUNT];
+    // setDefaultHighWaterMark's byte and object-mode values; bit `object_mode` of the mask marks one as set.
+    u8 default_high_water_mark_set;
+    f64 default_high_water_marks[2];
 };
 
 static void stream_caches_free(MalVm *vm) {
@@ -7874,9 +7877,11 @@ static void stream_define_operators(MalVm *vm, MalObject *prototype, MalValue *s
 }
 
 static f64 stream_default_high_water_mark(MalVm *vm, bool object_mode) {
-    MalValue value = stream_own(vm, vm->intrinsics[MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR],
-        object_mode ? "_malDefaultObjectHighWaterMark" : "_malDefaultHighWaterMark");
-    return mal_ops_is_number(value) ? mal_ops_number_as_f64(value) : object_mode ? 16 : 65536;
+    const struct MalNodeStreamCaches *caches = vm->node_stream_caches;
+    if (caches != nullptr && (caches->default_high_water_mark_set & (1u << object_mode)) != 0) {
+        return caches->default_high_water_marks[object_mode];
+    }
+    return object_mode ? 16 : 65536;
 }
 
 static MalValue stream_get_default_hwm(MalVm *vm, MalValue self, const MalValue *args,
@@ -7893,10 +7898,14 @@ static MalValue stream_set_default_hwm(MalVm *vm, MalValue self, const MalValue 
             9007199254740991.0, &value)) {
         return mal_value_new_undefined();
     }
-    mal_intrinsic_define_data(vm, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR]),
-        (const byte *) (argc > 0 && mal_value_is_truthy(args[0])
-            ? "_malDefaultObjectHighWaterMark" : "_malDefaultHighWaterMark"),
-        mal_value_from_f64(value), MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
+    struct MalNodeStreamCaches *caches = stream_caches(vm);
+    if (caches == nullptr) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Out of memory");
+        return mal_value_new_undefined();
+    }
+    bool object_mode = argc > 0 && mal_value_is_truthy(args[0]);
+    caches->default_high_water_marks[object_mode] = value;
+    caches->default_high_water_mark_set |= (u8) (1u << object_mode);
     return mal_value_new_undefined();
 }
 
