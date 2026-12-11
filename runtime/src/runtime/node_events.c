@@ -394,11 +394,10 @@ static MalValue ee_schedule_rejection(
     return mal_value_new_undefined();
 }
 
-static void ee_call_listener(MalVm *vm, MalValue listener, MalValue receiver, MalValue type,
-                             const MalValue *args, i32 argc) {
-    MalCompletion result = mal_vm_call_value(vm, listener, receiver, args, argc);
-    if (result.kind == MAL_COMPLETION_THROW || mal_value_is_nil(result.value)) return;
-    MalValue roots[] = {result.value, mal_value_new_undefined(), mal_value_new_undefined(),
+// captureRejections for a listener that returned a value: a thenable's rejection becomes 'error'.
+static __attribute__((noinline)) void ee_listener_returned(
+    MalVm *vm, MalValue result, MalValue receiver, MalValue type, const MalValue *args, i32 argc) {
+    MalValue roots[] = {result, mal_value_new_undefined(), mal_value_new_undefined(),
         mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
@@ -432,6 +431,17 @@ done:
     mal_gc_unroot(&root);
 }
 
+/*
+ * Every emit calls listeners through here, and nearly all of them return undefined,
+ * so that answer returns before ee_listener_returned's roots and property loads.
+ */
+static inline void ee_call_listener(MalVm *vm, MalValue listener, MalValue receiver, MalValue type,
+                                    const MalValue *args, i32 argc) {
+    MalCompletion result = mal_vm_call_value(vm, listener, receiver, args, argc);
+    if (result.kind == MAL_COMPLETION_THROW || mal_value_is_nil(result.value)) return;
+    ee_listener_returned(vm, result.value, receiver, type, args, argc);
+}
+
 static void ee_throw_unhandled_error(MalVm *vm, MalValue reason) {
     if (mal_vm_instanceof(vm, reason, vm->intrinsics[MAL_INTRINSIC_ERROR_CONSTRUCTOR])) {
         vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_THROW, .value = reason};
@@ -463,17 +473,29 @@ static void ee_throw_unhandled_error(MalVm *vm, MalValue reason) {
     }
 }
 
+static bool ee_emit_listener_array(
+    MalVm *vm, MalValue receiver, MalKey event, MalValue type, MalValue listeners, const MalValue *args,
+    i32 argc);
+
 // Calls `listeners`, the receiver's table entry for the event, which the caller looked up.
 static bool ee_emit_listeners(
     MalVm *vm, MalValue receiver, MalKey event, MalValue type, MalValue listeners, const MalValue *args,
     i32 argc) {
-    MalRootSpan root;
-    if (mal_value_is_callable(listeners)) {
-        mal_gc_root(&root, &listeners, 1);
-        ee_call_listener(vm, listeners, receiver, type, args, argc);
-        mal_gc_unroot(&root);
-        return true;
+    if (!mal_value_is_callable(listeners)) {
+        return ee_emit_listener_array(vm, receiver, event, type, listeners, args, argc);
     }
+    MalRootSpan root;
+    mal_gc_root(&root, &listeners, 1);
+    ee_call_listener(vm, listeners, receiver, type, args, argc);
+    mal_gc_unroot(&root);
+    return true;
+}
+
+// The snapshot of several listeners, or none, where an unheard 'error' throws.
+static __attribute__((noinline)) bool ee_emit_listener_array(
+    MalVm *vm, MalValue receiver, MalKey event, MalValue type, MalValue listeners, const MalValue *args,
+    i32 argc) {
+    MalRootSpan root;
     u32 length = mal_value_is_array_object(listeners)
         ? mal_array_object_length(mal_value_to_array_object(listeners)) : 0;
     if (length == 0) {
