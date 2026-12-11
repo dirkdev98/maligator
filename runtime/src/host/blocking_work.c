@@ -25,6 +25,9 @@ typedef struct MalBlockingWorkJob {
 static _Atomic usize g_blocking_work_retained_bytes;
 static _Atomic usize g_blocking_work_retained_jobs;
 
+/* The owner thread starts, reaps and stops work, so only the failed list, which workers
+ * push to, needs the mutex. A job may finish before its start returns: the owner activates
+ * the operation before it next drains posted completions, so the drain always finds it. */
 struct MalBlockingWorkState {
     MalHost *host;
     pthread_mutex_t mutex;
@@ -93,9 +96,6 @@ void *mal_blocking_work_result_data(void *result) {
 static void mal_blocking_work_run(void *data) {
     MalBlockingWorkJob *job = data;
     MalBlockingWorkState *state = job->state;
-    // Admission holds this lock until the owner has activated the reserved operation.
-    pthread_mutex_lock(&state->mutex);
-    pthread_mutex_unlock(&state->mutex);
     job->run(job->data);
     if (!mal_host_post_complete(state->host, job->operation,
             MAL_HOST_TERMINAL_OK, job, mal_blocking_work_job_destroy)) {
@@ -145,16 +145,13 @@ bool mal_blocking_work_start(
     MalBlockingWorkState *state = host->blocking_work.state;
     MalBlockingWorkJob *job = malloc(sizeof(*job));
     if (job == nullptr) return false;
-    pthread_mutex_lock(&state->mutex);
     if (state->stopping || !mal_host_operation_start(&host->tasks, operation)) {
-        pthread_mutex_unlock(&state->mutex);
         free(job);
         return false;
     }
     if (!mal_reactor_retain_work(&host->reactor)) {
         mal_host_operation_abort_start(&host->tasks, *operation);
         *operation = 0;
-        pthread_mutex_unlock(&state->mutex);
         free(job);
         return false;
     }
@@ -167,13 +164,11 @@ bool mal_blocking_work_start(
         (void) mal_reactor_release_work(&host->reactor);
         mal_host_operation_abort_start(&host->tasks, *operation);
         *operation = 0;
-        pthread_mutex_unlock(&state->mutex);
         free(job);
         return false;
     }
     if (!mal_host_operation_activate(&host->tasks, *operation)) abort();
     *reservation = (MalBlockingWorkReservation) {0};
-    pthread_mutex_unlock(&state->mutex);
     return true;
 }
 
@@ -195,9 +190,7 @@ void mal_blocking_work_reap(MalBlockingWork *work) {
 void mal_blocking_work_shutdown(MalBlockingWork *work) {
     MalBlockingWorkState *state = work->state;
     if (state == nullptr) return;
-    pthread_mutex_lock(&state->mutex);
     state->stopping = true;
-    pthread_mutex_unlock(&state->mutex);
     mal_executor_client_shutdown(&state->executor);
     mal_blocking_work_reap(work);
 }

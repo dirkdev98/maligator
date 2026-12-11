@@ -50,7 +50,9 @@ typedef struct MalHostPostedState {
     MalHostPostWake wake;
     void *wake_data;
     usize pending;
-    bool accepting;
+    // Written under the mutex; owners poll it before starting work without taking the lock
+    // that every completing producer contends for.
+    _Atomic(bool) accepting;
 } MalHostPostedState;
 
 static _Atomic(u64) mal_host_next_operation_generation = 1;
@@ -456,7 +458,7 @@ bool mal_host_posted_tasks_init(
     }
     state->wake = wake;
     state->wake_data = wake_data;
-    state->accepting = true;
+    atomic_init(&state->accepting, true);
     posted->state = state;
     return true;
 }
@@ -485,7 +487,7 @@ static bool mal_host_posted_push(
 
     MalHostPostedState *state = posted->state;
     pthread_mutex_lock(&state->mutex);
-    if (!state->accepting) {
+    if (!atomic_load_explicit(&state->accepting, memory_order_relaxed)) {
         pthread_mutex_unlock(&state->mutex);
         free(node);
         return false;
@@ -552,7 +554,7 @@ static usize mal_host_posted_transfer(
     MalHostPostedState *state = posted->state;
     pthread_mutex_lock(&state->mutex);
     if (shutdown) {
-        state->accepting = false;
+        atomic_store_explicit(&state->accepting, false, memory_order_release);
     }
     MalHostPostedNode *node = state->head;
     usize count = state->pending;
@@ -591,7 +593,7 @@ void mal_host_posted_tasks_free(MalHostPostedTasks *posted) {
     }
     MalHostPostedState *state = posted->state;
     pthread_mutex_lock(&state->mutex);
-    state->accepting = false;
+    atomic_store_explicit(&state->accepting, false, memory_order_release);
     MalHostPostedNode *node = state->head;
     state->head = nullptr;
     state->tail = nullptr;
@@ -625,9 +627,5 @@ bool mal_host_posted_accepting(MalHostPostedTasks *posted) {
     if (posted == nullptr || posted->state == nullptr) {
         return false;
     }
-    MalHostPostedState *state = posted->state;
-    pthread_mutex_lock(&state->mutex);
-    bool accepting = state->accepting;
-    pthread_mutex_unlock(&state->mutex);
-    return accepting;
+    return atomic_load_explicit(&posted->state->accepting, memory_order_acquire);
 }
