@@ -6,14 +6,16 @@ import os from "node:os";
 // gets null, and a write on a destroyed message calls back with ERR_STREAM_DESTROYED
 // on the next tick instead of emitting 'error'. When a response fails while ending,
 // end() callbacks share one error, also those of end() calls made later. Writes that
-// fail in flight get the socket's system error, on either side of the exchange.
+// fail in flight get the failed write's system error, or ECANCELED once a failed read
+// has destroyed the socket, on either side of the exchange.
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const describe = (error) => (error ? `${error.code}: ${error.message}` : String(error));
 let uploadEnd = "pending";
 
-/** A failed write's system error. Timing decides whether the read or the write sees the
- * peer's reset first, and whether the kernel reports EPIPE or ECONNRESET. */
+/** A failed socket call's system error. The platform's readiness order decides whether
+ * the read or the write sees the peer's reset first, and the kernel whether a failed call
+ * reports EPIPE or ECONNRESET. */
 function describeSystem(error) {
 	if (!(error instanceof Error)) return String(error);
 	const syscall = ["read", "write"].includes(error.syscall)

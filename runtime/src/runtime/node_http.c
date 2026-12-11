@@ -377,10 +377,9 @@ typedef struct MalNodeHttpRequestState {
     bool suppress_response_body;
     bool response_succeeded;
     bool response_failed;
-    /* The socket call whose failure ended the response, as its errno and whether it was
-     * a read; zero when nothing failed on the socket. */
-    u16 response_socket_errno;
-    bool response_socket_read;
+    /* The errno of the 'write' error that the response's waiting write and end callbacks
+     * get after a socket failure ended it; zero when nothing failed on the socket. */
+    u16 response_write_errno;
     bool committing_headers;
     bool head_committed;
     // flushHeaders() ran under cork(): the head goes out at the matching uncork().
@@ -6114,8 +6113,10 @@ static void http_response_complete(void *data, bool success, MalHttpSocketFailur
     if (state->response_transport_complete) return;
     state->response_in_flight = false;
     if (failure.syscall != nullptr && failure.error > 0 && failure.error <= UINT16_MAX) {
-        state->response_socket_errno = (u16) failure.error;
-        state->response_socket_read = strcmp(failure.syscall, "read") == 0;
+        // A failed write passes its own error on. A failed read destroys Node's socket,
+        // and libuv then cancels the write the closed handle still queued.
+        state->response_write_errno =
+            strcmp(failure.syscall, "read") == 0 ? ECANCELED : (u16) failure.error;
     }
     // The final write retires without a write acknowledgement, and the segments before it
     // with the response. A flushed response has nothing left buffered.
@@ -6320,11 +6321,8 @@ static void http_response_dispatch_terminal(
             HTTP_OUTGOING_ERRORED), mal_value_new_undefined()};
         MalRootSpan root;
         mal_gc_root(&root, roots, countof(roots));
-        // Node's socket passes the error of the read or write that destroyed it to the
-        // write and end callbacks still waiting on it.
-        if (mal_value_is_nil(roots[0]) && request->response_socket_errno != 0) {
-            roots[0] = mal_node_socket_error(vm, request->response_socket_errno,
-                request->response_socket_read ? "read" : "write", nullptr, 0);
+        if (mal_value_is_nil(roots[0]) && request->response_write_errno != 0) {
+            roots[0] = mal_node_socket_error(vm, request->response_write_errno, "write", nullptr, 0);
         }
         if (mal_value_is_nil(roots[0])) roots[0] = http_client_error(vm, "HTTP response closed before completion");
         MalArrayObject *record = http_outgoing_headers(vm, request->response);
@@ -7491,8 +7489,11 @@ static void http_client_dispatch_terminal(
     bool response_cut = !success && state->response_head_seen && !state->response_complete;
     bool before_connection = failure == MAL_HTTP_CLIENT_FAILURE_CONNECT
         || failure == MAL_HTTP_CLIENT_FAILURE_RESOLUTION;
-    // [0] is the request's error and [1] the response's.
-    MalValue errors[] = {state->destroy_error, mal_value_new_undefined()};
+    bool read_failed = failure == MAL_HTTP_CLIENT_FAILURE_SOCKET && result->syscall != nullptr
+        && strcmp(result->syscall, "read") == 0;
+    // [0] is the request's error, [1] the response's and [2] the pending writes'.
+    MalValue errors[] = {
+        state->destroy_error, mal_value_new_undefined(), mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, errors, countof(errors));
     if (state->response_destroyed) {
@@ -7510,14 +7511,26 @@ static void http_client_dispatch_terminal(
                     errors[0], MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
         }
     }
+    bool error_emitted = state->destroy_error_queued;
     if (!success && !before_connection) {
-        MalValue error = mal_value_is_nil(errors[0]) ? errors[1] : errors[0];
-        http_client_fail_writes(vm, state, error);
+        errors[2] = mal_value_is_nil(errors[0]) ? errors[1] : errors[0];
+        // A failed write calls the pending writes back with its error before the socket
+        // emits it. A failed read destroys Node's socket, which emits its error first;
+        // libuv then cancels the write the closed handle still queued.
+        if (read_failed && !mal_value_is_nil(errors[2])) {
+            if (!error_emitted && !mal_value_is_nil(errors[0])) {
+                http_emit_error(vm, state->request, errors[0]);
+                error_emitted = true;
+            }
+            if (vm->completion.kind != MAL_COMPLETION_THROW)
+                errors[2] = mal_node_socket_error(vm, ECANCELED, "write", nullptr, 0);
+        }
+        http_client_fail_writes(vm, state, errors[2]);
         // The unfinished upload's last write fails, and Node's onFinish passes its error on.
-        if (!mal_value_is_nil(error) && vm->completion.kind != MAL_COMPLETION_THROW)
-            http_end_callbacks_run(vm, &state->end_callbacks, error);
+        if (!mal_value_is_nil(errors[2]) && vm->completion.kind != MAL_COMPLETION_THROW)
+            http_end_callbacks_run(vm, &state->end_callbacks, errors[2]);
     }
-    if (!state->destroy_error_queued && !mal_value_is_nil(errors[0])
+    if (!error_emitted && !mal_value_is_nil(errors[0])
         && vm->completion.kind != MAL_COMPLETION_THROW) {
         http_emit_error(vm, state->request, errors[0]);
     }

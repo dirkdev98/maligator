@@ -438,6 +438,26 @@ static void conn_close_failed(MalHttpConn *c, const char *syscall) {
     conn_close(c);
 }
 
+/*
+ * Closes after a socket read or write failed with errno, reporting a peer's reset from the
+ * call that Node reports it from. A reset makes both directions of a socket ready, and
+ * libuv keeps a socket's write interest registered while writes are queued. With epoll
+ * the single event reaches the read first; kqueue on Darwin wakes a socket's writers
+ * before its readers. Here either call can consume the reset first, because writes go out
+ * optimistically outside the poll and the reactor re-enables a fired filter only with its
+ * next wait.
+ */
+static void conn_close_io_failed(MalHttpConn *c, const char *syscall) {
+    if (errno == ECONNRESET) {
+#if defined(__linux__)
+        if (c->read_op.active) syscall = "read";
+#elif defined(__APPLE__)
+        if (c->write_head != nullptr && c->write_op.active) syscall = "write";
+#endif
+    }
+    conn_close_failed(c, syscall);
+}
+
 static void conn_read_cb(void *data);
 static void conn_write_cb(void *data);
 
@@ -1341,7 +1361,7 @@ static bool conn_tls_drain(MalHttpConn *c) {
         if (!c->write_op.active && !conn_arm_write(c)) conn_close(c);
         return false;
     }
-    conn_close_failed(c, "write");
+    conn_close_io_failed(c, "write");
     return false;
 }
 
@@ -1535,7 +1555,7 @@ static void conn_read_cb(void *data) {
         if (errno == EAGAIN || errno == EWOULDBLOCK) {
             break;
         }
-        conn_close_failed(c, "read");
+        conn_close_io_failed(c, "read");
         return;
     }
 
@@ -1672,7 +1692,7 @@ static void conn_write_cb(void *data) {
             return;
         }
         if (n == 0) errno = EIO;
-        conn_close_failed(c, "write");
+        conn_close_io_failed(c, "write");
         return;
     }
     if (c->write_head == nullptr && c->end_after_flush) {
