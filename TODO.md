@@ -1500,18 +1500,6 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       event table, about 7%. Readable.from takes 275 ns over an array and 277 over a
       sync generator, against Node's 257 and 237 and Bun's 115 and 117.
 
-- [ ] readline: breaking out of `for await (const line of rl)` closes the interface.
-      Node 26's iterator is built on events.on, whose return() only removes its
-      listeners and leaves the interface open.
-
-- [ ] node:stream: add the Readable operators (map, filter, forEach, toArray, take,
-      reduce and the rest) and the `errored` accessors on Readable and Writable.
-
-- [ ] node:stream: destroyer() counts a stream as finished once its readable side
-      emitted 'end' or its writable side finished, where Node's isFinished requires
-      both sides to be done, so a Duplex with an open writable side is destroyed
-      without an AbortError.
-
 - [ ] node:stream: match Node's Readable flow at the edges. A `push(Buffer.alloc(0))`
       stalls the next push, pausing inside `'data'` stops reading ahead to the
       high-water mark, `destroy()` inside `'data'` drops chunks already buffered, and a
