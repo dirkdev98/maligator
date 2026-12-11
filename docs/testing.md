@@ -1120,6 +1120,12 @@ node scripts/generate-static-value-coverage.ts
 npm run test:unit -- --run tests/primordial-catalog.test.ts
 ```
 
+Generated C and program images embed catalog node indices, so generation keeps the
+numbering of the checkout's committed catalog: new nodes take the next indices and a
+removed node leaves an unavailable row, which generation counts. A refresh then
+recompiles only the generated units that use what changed. `--renumber` numbers the
+nodes without unavailable rows, which recompiles every generated unit once.
+
 `configurations.json` keeps a separate audit per platform and architecture. Importing
 a target's captures records its audit without regenerating the catalog, and keeps the
 audits of other targets:
