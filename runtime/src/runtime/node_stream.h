@@ -33,6 +33,17 @@ void mal_host_install_node_stream_web(
 void mal_node_stream_schedule_finish(MalVm *vm, MalValue receiver);
 void mal_node_stream_append_end_callback(MalVm *vm, MalValue receiver, MalValue callback);
 
+/* Node's autoDestroy and emitClose options, for host streams that override them as
+ * net.Socket forces autoDestroy. */
+void mal_node_stream_set_auto_destroy(MalVm *vm, MalValue stream, bool auto_destroy);
+void mal_node_stream_set_emit_close(MalVm *vm, MalValue stream, bool emit_close);
+
+/* The error destroy() reports, for host streams that destroy outside stream.destroy(). */
+void mal_node_stream_set_error(MalVm *vm, MalValue stream, MalValue error);
+
+/* The readables piped into `destination`, or undefined. */
+MalValue mal_node_stream_pipe_sources(MalVm *vm, MalValue destination);
+
 /* Finish destruction and queue its events after the current callback returns. */
 void mal_node_stream_destroy_complete(MalVm *vm, MalValue stream, MalValue error);
 

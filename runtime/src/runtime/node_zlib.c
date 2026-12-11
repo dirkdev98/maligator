@@ -1062,7 +1062,7 @@ static MalValue zlib_destroy(MalVm *vm, MalValue receiver, const MalValue *args,
     i32 argc, MalValue nt, MalValue callee) {
     (void) nt;
     MalValue roots[] = {receiver, zlib_slot(callee, 0),
-        zlib_get(vm, receiver, "_malPipeSources"), mal_value_new_undefined(),
+        mal_node_stream_pipe_sources(vm, receiver), mal_value_new_undefined(),
         mal_value_new_undefined(), argc > 1 ? args[1] : mal_value_new_undefined(),
         argc > 0 ? args[0] : mal_value_new_undefined()};
     MalRootSpan root;

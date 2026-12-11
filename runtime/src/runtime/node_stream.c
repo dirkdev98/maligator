@@ -65,7 +65,8 @@ static MalKey stream_static_key(MalVm *vm, const char *name) {
     X(MAL_FLUSH_STARTED, "_malFlushStarted") X(MAL_FINISH_SCHEDULED, "_malFinishScheduled") \
     X(MAL_PREFINISHED, "_malPrefinished") X(MAL_PAUSED, "_malPaused")                     \
     X(MAL_READING, "_malReading") X(MAL_READ_SCHEDULED, "_malReadScheduled")                \
-    X(MAL_TRANSFORM, "_malTransform")
+    X(MAL_TRANSFORM, "_malTransform") X(MAL_SIDE_CLOSED, "_malSideClosed")                 \
+    X(MAL_NO_AUTO_DESTROY, "_malNoAutoDestroy") X(MAL_NO_EMIT_CLOSE, "_malNoEmitClose")
 
 typedef enum StreamFlag : u8 {
 #define STREAM_FLAG_ENUM(id, name) STREAM_FLAG_##id,
@@ -82,6 +83,7 @@ static_assert(STREAM_FLAG_FLOWING < 64);
 enum {
     STREAM_VALUE_ERRORED = STREAM_FLAG_FLOWING + 1, STREAM_VALUE_FLOWING, STREAM_VALUE_DECODER, STREAM_VALUE_ENCODING,
     STREAM_VALUE_WRITE_QUEUE, STREAM_VALUE_WRITE_INDEX, STREAM_VALUE_END_CALLBACKS, STREAM_VALUE_PENDING_AFTER_WRITES,
+    STREAM_VALUE_STREAM_ERROR,
 };
 
 static const char *const stream_flag_names[STREAM_FLAG_COUNT] = {
@@ -92,9 +94,9 @@ static const char *const stream_flag_names[STREAM_FLAG_COUNT] = {
 
 static const char *const stream_value_names[] = {
     "errored", "flowing", "decoder", "encoding",
-    "_malWriteQueue", "_malWriteIndex", "_malEndCallbacks", "_malPendingAfterWrites",
+    "_malWriteQueue", "_malWriteIndex", "_malEndCallbacks", "_malPendingAfterWrites", "_malStreamError",
 };
-static_assert(countof(stream_value_names) == STREAM_VALUE_PENDING_AFTER_WRITES - STREAM_VALUE_ERRORED + 1);
+static_assert(countof(stream_value_names) == STREAM_VALUE_STREAM_ERROR - STREAM_VALUE_ERRORED + 1);
 
 typedef struct MalStreamStateObject {
     MalObject object;
@@ -131,6 +133,11 @@ typedef struct MalStreamStateObject {
      */
     MalValue blocked_pipes;
     MalValue pipe_drains;
+    // A readable side's destinations piped with `{ end: false }`; a writable side's sources.
+    MalValue pipes_no_end;
+    MalValue pipe_sources;
+    // The error destroy() recorded first, which Node's errored can outlive or precede.
+    MalValue stream_error;
 } MalStreamStateObject;
 
 static inline MalStreamStateObject *stream_state_native(MalValue value) {
@@ -188,6 +195,9 @@ static void stream_state_trace(MalHeapHeader *cell) {
     mal_gc_mark_value(state->pending_after_writes);
     mal_gc_mark_value(state->blocked_pipes);
     mal_gc_mark_value(state->pipe_drains);
+    mal_gc_mark_value(state->pipes_no_end);
+    mal_gc_mark_value(state->pipe_sources);
+    mal_gc_mark_value(state->stream_error);
 }
 
 static MalValue stream_native_flowing(const MalStreamStateObject *state) {
@@ -211,6 +221,7 @@ static inline MalValue stream_native_get(const MalStreamStateObject *state, i32 
         case STREAM_VALUE_WRITE_INDEX: return state->write_index;
         case STREAM_VALUE_END_CALLBACKS: return state->end_callbacks;
         case STREAM_VALUE_PENDING_AFTER_WRITES: return state->pending_after_writes;
+        case STREAM_VALUE_STREAM_ERROR: return state->stream_error;
         default: return mal_value_new_boolean(stream_native_flag(state, (StreamFlag) id));
     }
 }
@@ -225,6 +236,7 @@ static inline void stream_native_set(MalStreamStateObject *state, i32 id, MalVal
         case STREAM_VALUE_WRITE_INDEX: stream_state_store(state, &state->write_index, value); return;
         case STREAM_VALUE_END_CALLBACKS: stream_state_store(state, &state->end_callbacks, value); return;
         case STREAM_VALUE_PENDING_AFTER_WRITES: stream_state_store(state, &state->pending_after_writes, value); return;
+        case STREAM_VALUE_STREAM_ERROR: stream_state_store(state, &state->stream_error, value); return;
         default: stream_native_set_flag(state, (StreamFlag) id, mal_value_is_truthy(value));
     }
 }
@@ -250,7 +262,7 @@ static i32 stream_state_field_scan(const char *name) {
  */
 #define STREAM_NAMED_CACHE_SIZE 256
 static u64 stream_named_cache[STREAM_NAMED_CACHE_SIZE];
-static_assert(STREAM_VALUE_PENDING_AFTER_WRITES + 1 < 256);
+static_assert(STREAM_VALUE_STREAM_ERROR + 1 < 256);
 
 static inline i32 stream_state_field_named(const char *name) {
     u64 address = (u64) (uptr) name;
@@ -587,6 +599,7 @@ static inline __attribute__((always_inline)) i32 stream_field_value(StreamField 
         case STREAM_FIELD_MAL_WRITE_QUEUE: return STREAM_VALUE_WRITE_QUEUE;
         case STREAM_FIELD_MAL_WRITE_INDEX: return STREAM_VALUE_WRITE_INDEX;
         case STREAM_FIELD_MAL_PENDING_AFTER_WRITES: return STREAM_VALUE_PENDING_AFTER_WRITES;
+        case STREAM_FIELD_MAL_STREAM_ERROR: return STREAM_VALUE_STREAM_ERROR;
         default: return -1;
     }
 }
@@ -717,6 +730,7 @@ static inline __attribute__((always_inline)) void stream_view_set(
 static MAL_ISOLATE_LOCAL MalObjectFieldsCache stream_head_fields[STREAM_TRANSFORM + 1];
 static MAL_ISOLATE_LOCAL MalObjectFieldsCache stream_readable_fields[STREAM_TRANSFORM + 1];
 static MAL_ISOLATE_LOCAL MalObjectFieldsCache stream_writable_fields[STREAM_TRANSFORM + 1];
+static MAL_ISOLATE_LOCAL MalObjectFieldsCache stream_tail_fields[STREAM_TRANSFORM + 1];
 static MAL_ISOLATE_LOCAL MalObjectFieldsCache stream_readable_state_fields;
 static MAL_ISOLATE_LOCAL MalObjectFieldsCache stream_writable_state_fields;
 
@@ -735,6 +749,113 @@ static void stream_set_fields(
 static bool stream_truthy_own(MalVm *vm, MalValue object, const char *name) {
     MalValue value = stream_own(vm, object, name);
     return mal_value_is_boolean(value) && mal_value_to_boolean(value);
+}
+
+/*
+ * As in Node, a stream's `destroyed`, `readable` and `writable` are prototype
+ * accessors over its states; `readable: false` and the deprecated setters close a
+ * side through the `_malSideClosed` flag, Node's `state.readable === false`. Objects
+ * without a state, such as legacy streams and ServerResponse, keep own properties,
+ * which these helpers read instead. A plain object standing in for a state keeps
+ * each field as an own property.
+ */
+static bool stream_state_has(MalVm *vm, MalValue state, StreamFlag flag) {
+    MalStreamStateObject *native = stream_state_native(state);
+    if (native != nullptr) return stream_native_flag(native, flag);
+    return mal_value_is_object(state) && mal_value_is_truthy(stream_own(vm, state, stream_flag_names[flag]));
+}
+
+static bool stream_is_destroyed(MalVm *vm, MalValue stream) {
+    if (!mal_value_is_object(stream)) return false;
+    MalValue readable = stream_own(vm, stream, "_readableState");
+    MalValue writable = stream_own(vm, stream, "_writableState");
+    if (!mal_value_is_object(readable) && !mal_value_is_object(writable)) return stream_truthy_own(vm, stream, "destroyed");
+    return stream_state_has(vm, readable, STREAM_FLAG_DESTROYED) || stream_state_has(vm, writable, STREAM_FLAG_DESTROYED);
+}
+
+// Node's Readable `readable` and Writable `writable` getters.
+static bool stream_side_open(MalVm *vm, MalValue stream, bool writable) {
+    if (!mal_value_is_object(stream)) return false;
+    MalValue state = stream_own(vm, stream, writable ? "_writableState" : "_readableState");
+    if (!mal_value_is_object(state)) return stream_truthy_own(vm, stream, writable ? "writable" : "readable");
+    if (stream_state_has(vm, state, STREAM_FLAG_MAL_SIDE_CLOSED) || stream_state_has(vm, state, STREAM_FLAG_DESTROYED)) {
+        return false;
+    }
+    if (!writable) {
+        return !stream_state_has(vm, state, STREAM_FLAG_ERROR_EMITTED) && !stream_state_has(vm, state, STREAM_FLAG_END_EMITTED);
+    }
+    MalStreamStateObject *native = stream_state_native(state);
+    MalValue errored = native != nullptr ? native->errored : stream_own(vm, state, "errored");
+    return !mal_value_is_truthy(errored) && !stream_state_has(vm, state, STREAM_FLAG_ENDING)
+        && !stream_state_has(vm, state, STREAM_FLAG_ENDED);
+}
+
+static void stream_state_put(MalVm *vm, MalValue state, StreamFlag flag, bool value) {
+    MalStreamStateObject *native = stream_state_native(state);
+    if (native != nullptr) {
+        stream_native_set_flag(native, flag, value);
+    } else if (mal_value_is_object(state)) {
+        stream_set(vm, state, stream_flag_names[flag], mal_value_new_boolean(value));
+    }
+}
+
+// Node's autoDestroy and emitClose live in each state; a stream answers for either side.
+static bool stream_option_off(MalVm *vm, MalValue stream, StreamFlag flag) {
+    return stream_state_has(vm, stream_own(vm, stream, "_readableState"), flag)
+        || stream_state_has(vm, stream_own(vm, stream, "_writableState"), flag);
+}
+
+static void stream_set_option_off(MalVm *vm, MalValue stream, StreamFlag flag, bool off) {
+    stream_state_put(vm, stream_own(vm, stream, "_readableState"), flag, off);
+    stream_state_put(vm, stream_own(vm, stream, "_writableState"), flag, off);
+}
+
+/*
+ * The error destroy() recorded and whether 'close' went out live in the states too,
+ * readable side first; a stream without states keeps them as own properties.
+ */
+static MalValue stream_error_of(MalVm *vm, MalValue stream) {
+    MalStreamStateObject *readable = stream_state_native(stream_own(vm, stream, "_readableState"));
+    if (readable != nullptr) return readable->stream_error;
+    MalStreamStateObject *writable = stream_state_native(stream_own(vm, stream, "_writableState"));
+    return writable != nullptr ? writable->stream_error : stream_own(vm, stream, "_malStreamError");
+}
+
+static void stream_set_error(MalVm *vm, MalValue stream, MalValue error) {
+    MalStreamStateObject *readable = stream_state_native(stream_own(vm, stream, "_readableState"));
+    MalStreamStateObject *writable = stream_state_native(stream_own(vm, stream, "_writableState"));
+    if (readable != nullptr) stream_state_store(readable, &readable->stream_error, error);
+    if (writable != nullptr) stream_state_store(writable, &writable->stream_error, error);
+    if (readable == nullptr && writable == nullptr) stream_set(vm, stream, "_malStreamError", error);
+}
+
+void mal_node_stream_set_error(MalVm *vm, MalValue stream, MalValue error) {
+    stream_set_error(vm, stream, error);
+}
+
+static bool stream_close_emitted(MalVm *vm, MalValue stream) {
+    MalValue readable = stream_own(vm, stream, "_readableState");
+    MalValue writable = stream_own(vm, stream, "_writableState");
+    if (!mal_value_is_object(readable) && !mal_value_is_object(writable)) return stream_truthy_own(vm, stream, "_malCloseEmitted");
+    return stream_state_has(vm, readable, STREAM_FLAG_CLOSE_EMITTED) || stream_state_has(vm, writable, STREAM_FLAG_CLOSE_EMITTED);
+}
+
+// A destination's pipe sources live in its writable state, or as an own property without one.
+static MalValue stream_pipe_sources(MalVm *vm, MalValue destination) {
+    MalStreamStateObject *state = stream_state_native(stream_own(vm, destination, "_writableState"));
+    return state != nullptr ? state->pipe_sources : stream_own(vm, destination, "_malPipeSources");
+}
+
+MalValue mal_node_stream_pipe_sources(MalVm *vm, MalValue destination) {
+    return mal_value_is_object(destination) ? stream_pipe_sources(vm, destination) : mal_value_new_undefined();
+}
+
+void mal_node_stream_set_auto_destroy(MalVm *vm, MalValue stream, bool auto_destroy) {
+    stream_set_option_off(vm, stream, STREAM_FLAG_MAL_NO_AUTO_DESTROY, !auto_destroy);
+}
+
+void mal_node_stream_set_emit_close(MalVm *vm, MalValue stream, bool emit_close) {
+    stream_set_option_off(vm, stream, STREAM_FLAG_MAL_NO_EMIT_CLOSE, !emit_close);
 }
 
 // Node's paused mode: `flowing` is false, as opposed to true (flowing) or null (undecided).
@@ -822,16 +943,31 @@ static MalCompletion stream_call_method(
     return completion;
 }
 
+/*
+ * Node's Readable, Writable and Duplex constructors add `_events` first and the
+ * emitter's `_maxListeners` after the states. `_eventsCount` follows at once rather
+ * than with the first listener, so a stream keeps one shape once constructed. A
+ * legacy Stream is a bare EventEmitter plus the own `destroyed` that outgoing HTTP
+ * messages, which build on it, carry in Node.
+ */
 static void stream_init_events(MalVm *vm, MalValue receiver, i32 kind) {
     MalValue events = mal_value_from_object(mal_object_new_reserved(&vm->heap, nullptr, 4));
     MalRootSpan root;
     mal_gc_root(&root, &events, 1);
-    static const char *const names[] = {"_events", "_eventsCount", "_maxListeners", "destroyed"};
-    MalValue values[] = {
-        events, mal_value_from_i32(0), mal_value_new_undefined(), mal_value_new_boolean(false),
-    };
-    stream_set_fields(vm, receiver, &stream_head_fields[kind], names, values, countof(names));
+    static const char *const names[] = {"_events"};
+    static const char *const legacy_names[] = {"_events", "_eventsCount", "_maxListeners", "destroyed"};
+    MalValue values[] = {events, mal_value_from_i32(0), mal_value_new_undefined(), mal_value_new_boolean(false)};
+    bool legacy = kind == STREAM_LEGACY;
+    stream_set_fields(vm, receiver, &stream_head_fields[kind], legacy ? legacy_names : names, values,
+                      legacy ? countof(legacy_names) : countof(names));
     mal_gc_unroot(&root);
+}
+
+static void stream_init_emitter_tail(MalVm *vm, MalValue receiver, i32 kind) {
+    if (kind == STREAM_LEGACY) return;
+    static const char *const names[] = {"_maxListeners", "_eventsCount"};
+    MalValue values[] = {mal_value_new_undefined(), mal_value_from_i32(0)};
+    stream_set_fields(vm, receiver, &stream_tail_fields[kind], names, values, countof(names));
 }
 
 static MalValue stream_option(MalVm *vm, MalValue options, const char *name) {
@@ -864,6 +1000,9 @@ static MalValue stream_new_state(MalVm *vm, bool writable) {
     state->pending_after_writes = mal_value_from_i32(0);
     state->blocked_pipes = mal_value_new_undefined();
     state->pipe_drains = mal_value_new_undefined();
+    state->pipes_no_end = mal_value_new_undefined();
+    state->pipe_sources = mal_value_new_undefined();
+    state->stream_error = mal_value_new_undefined();
     return mal_value_from_object(&state->object);
 }
 
@@ -935,8 +1074,8 @@ static void stream_init_readable(MalVm *vm, MalValue receiver, MalValue options,
         mal_gc_unroot(&root);
         return;
     }
-    static const char *const names[] = {"_readableState", "readable"};
-    MalValue values[] = {roots[2], mal_value_new_boolean(true)};
+    static const char *const names[] = {"_readableState"};
+    MalValue values[] = {roots[2]};
     stream_set_fields(vm, roots[0], &stream_readable_fields[kind], names, values,
                       countof(names));
     mal_gc_unroot(&root);
@@ -1000,10 +1139,17 @@ static void stream_init_writable(MalVm *vm, MalValue receiver, MalValue options,
     roots[2] = stream_new_writable_state(vm, roots[1], kind != STREAM_WRITABLE);
     // A Transform's writes run _transform and its end runs _flush; the state carries the kind.
     stream_native_set_flag(stream_state_native(roots[2]), STREAM_FLAG_MAL_TRANSFORM, kind == STREAM_TRANSFORM);
-    static const char *const names[] = {"_writableState", "writable"};
+    // Node's Duplex adds allowHalfOpen after both states.
+    static const char *const writable_names[] = {"_writableState"};
+    static const char *const duplex_names[] = {"_writableState", "allowHalfOpen"};
     MalValue values[] = {roots[2], mal_value_new_boolean(true)};
-    stream_set_fields(vm, roots[0], &stream_writable_fields[kind], names, values,
-                      countof(names));
+    if (kind == STREAM_WRITABLE) {
+        stream_set_fields(vm, roots[0], &stream_writable_fields[kind], writable_names, values, countof(writable_names));
+    } else {
+        MalValue half_open = stream_option(vm, roots[1], "allowHalfOpen");
+        values[1] = mal_value_new_boolean(!mal_value_is_boolean(half_open) || mal_value_to_boolean(half_open));
+        stream_set_fields(vm, roots[0], &stream_writable_fields[kind], duplex_names, values, countof(duplex_names));
+    }
     mal_gc_unroot(&root);
 }
 
@@ -1025,20 +1171,22 @@ static void stream_install_option_hook(
 static void stream_init_kind(
     MalVm *vm, MalValue receiver, MalValue options, i32 kind) {
     stream_init_events(vm, receiver, kind);
-    // Node's autoDestroy defaults to true; only the opt-out is recorded.
-    MalValue auto_destroy = mal_value_is_object(options) ? stream_option(vm, options, "autoDestroy") : mal_value_new_undefined();
-    if (mal_value_is_boolean(auto_destroy) && !mal_value_to_boolean(auto_destroy)) {
-        stream_set(vm, receiver, "_malNoAutoDestroy", mal_value_new_boolean(true));
-    }
-    MalValue emit_close = stream_option(vm, options, "emitClose");
-    if (mal_value_is_boolean(emit_close) && !mal_value_to_boolean(emit_close)) {
-        stream_set(vm, receiver, "_malNoEmitClose", mal_value_new_boolean(true));
-    }
     if (kind == STREAM_READABLE || kind == STREAM_DUPLEX || kind == STREAM_TRANSFORM) {
         stream_init_readable(vm, receiver, options, kind);
     }
     if (kind == STREAM_WRITABLE || kind == STREAM_DUPLEX || kind == STREAM_TRANSFORM) {
         stream_init_writable(vm, receiver, options, kind);
+    }
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return;
+    stream_init_emitter_tail(vm, receiver, kind);
+    // Node's autoDestroy and emitClose default to true; only an opt-out sets a flag.
+    MalValue auto_destroy = mal_value_is_object(options) ? stream_option(vm, options, "autoDestroy") : mal_value_new_undefined();
+    if (mal_value_is_boolean(auto_destroy) && !mal_value_to_boolean(auto_destroy)) {
+        stream_set_option_off(vm, receiver, STREAM_FLAG_MAL_NO_AUTO_DESTROY, true);
+    }
+    MalValue emit_close = stream_option(vm, options, "emitClose");
+    if (mal_value_is_boolean(emit_close) && !mal_value_to_boolean(emit_close)) {
+        stream_set_option_off(vm, receiver, STREAM_FLAG_MAL_NO_EMIT_CLOSE, true);
     }
     if (vm->completion.kind == MAL_COMPLETION_THROW) return;
     if (kind == STREAM_READABLE || kind == STREAM_DUPLEX || kind == STREAM_TRANSFORM) {
@@ -1068,7 +1216,7 @@ static void stream_init_kind(
         roots[2] = stream_option(vm, roots[1], "readable");
         if (mal_value_is_boolean(roots[2]) && !mal_value_to_boolean(roots[2])) {
             MalValue state = stream_own(vm, roots[0], "_readableState");
-            stream_set(vm, roots[0], "readable", mal_value_new_boolean(false));
+            stream_state_put(vm, state, STREAM_FLAG_MAL_SIDE_CLOSED, true);
             if (mal_value_is_object(state)) {
                 stream_set(vm, state, "ended", mal_value_new_boolean(true));
                 stream_set(vm, state, "endEmitted", mal_value_new_boolean(true));
@@ -1077,7 +1225,7 @@ static void stream_init_kind(
         roots[2] = stream_option(vm, roots[1], "writable");
         if (mal_value_is_boolean(roots[2]) && !mal_value_to_boolean(roots[2])) {
             MalValue state = stream_own(vm, roots[0], "_writableState");
-            stream_set(vm, roots[0], "writable", mal_value_new_boolean(false));
+            stream_state_put(vm, state, STREAM_FLAG_MAL_SIDE_CLOSED, true);
             if (mal_value_is_object(state)) {
                 stream_set(vm, state, "ending", mal_value_new_boolean(true));
                 stream_set(vm, state, "ended", mal_value_new_boolean(true));
@@ -1089,8 +1237,8 @@ static void stream_init_kind(
 }
 
 /*
- * Slots stream_init_kind fills on a fresh receiver: the emitter fields, `destroyed`
- * and the kind, each side's fields, and room for option hooks and the handful of
+ * Slots stream_init_kind fills on a fresh receiver: the emitter fields, each side's
+ * state and a Duplex's allowHalfOpen, and room for option hooks and the handful of
  * properties callers such as HTTP requests add. Reserving them up front keeps the
  * fields in the object's cell instead of growing malloc'd slot storage per add.
  */
@@ -1283,7 +1431,7 @@ static void stream_schedule_pull_from(MalVm *vm, StreamView *self, StreamView *s
     if (!mal_value_is_object(state->value)) return;
     // An outstanding producer read must not block delivery of already-buffered data.
     if (stream_view_true(vm, state, STREAM_FIELD_MAL_READ_SCHEDULED)
-        || stream_view_true(vm, self, STREAM_FIELD_DESTROYED)
+        || stream_view_true(vm, state, STREAM_FIELD_DESTROYED)
         || stream_view_true(vm, state, STREAM_FIELD_END_EMITTED)
         || (!stream_view_true(vm, state, STREAM_FIELD_FLOWING) && !stream_iterator_demand(vm, self->value))
         || (stream_view_true(vm, state, STREAM_FIELD_MAL_READING)
@@ -1301,7 +1449,7 @@ static void stream_schedule_pull(MalVm *vm, MalValue receiver) {
 }
 
 static void stream_resume_core(MalVm *vm, MalValue receiver) {
-    if (!stream_is_readable(vm, receiver) || stream_truthy_own(vm, receiver, "destroyed")) {
+    if (!stream_is_readable(vm, receiver) || stream_is_destroyed(vm, receiver)) {
         return;
     }
     MalValue readable_state = stream_own(vm, receiver, "_readableState");
@@ -1367,7 +1515,7 @@ static bool stream_array_contains(MalValue array, MalValue value) {
 }
 
 /* The readable state's `pipes` lists destinations as Node's does. Destinations piped
- * with `{ end: false }` are also listed in _malPipesNoEnd. */
+ * with `{ end: false }` are also listed in its native `pipes_no_end`. */
 static MalValue stream_pipes(MalVm *vm, MalValue source) {
     return stream_own(vm, stream_own(vm, source, "_readableState"), "pipes");
 }
@@ -1526,8 +1674,9 @@ static void stream_deliver_chunk(MalVm *vm, MalValue receiver, StreamView *state
 }
 
 static void stream_end_pipes(MalVm *vm, MalValue receiver) {
+    MalStreamStateObject *native = stream_readable_native(vm, receiver);
     MalValue roots[] = {
-        receiver, stream_pipes(vm, receiver), stream_own(vm, receiver, "_malPipesNoEnd"),
+        receiver, stream_pipes(vm, receiver), native != nullptr ? native->pipes_no_end : mal_value_new_undefined(),
         mal_value_new_undefined(),
     };
     if (!mal_value_is_array_object(roots[1])
@@ -1548,9 +1697,8 @@ static void stream_end_pipes(MalVm *vm, MalValue receiver) {
         stream_detach_pipe_drain(vm, roots[0], stream_array_at(pipes, i));
     }
     stream_set(vm, stream_own(vm, roots[0], "_readableState"), "pipes", stream_new_array(vm));
-    if (mal_value_is_array_object(roots[2])) {
-        stream_set(vm, roots[0], "_malPipesNoEnd", mal_value_new_undefined());
-    }
+    native = stream_readable_native(vm, roots[0]);
+    if (native != nullptr) stream_state_store(native, &native->pipes_no_end, mal_value_new_undefined());
     mal_gc_unroot(&root);
 }
 
@@ -1559,7 +1707,6 @@ static void stream_end_readable(MalVm *vm, MalValue receiver) {
     if (stream_truthy_own(vm, state, "endEmitted")) {
         return;
     }
-    stream_set(vm, receiver, "readable", mal_value_new_boolean(false));
     stream_set(vm, state, "endEmitted", mal_value_new_boolean(true));
     mal_node_events_emit_named(vm, receiver, "end", nullptr);
     if (vm->completion.kind != MAL_COMPLETION_THROW) {
@@ -1678,7 +1825,7 @@ static MalValue stream_push(
     MalValue decoder = stream_view_get(vm, &state_view, STREAM_FIELD_DECODER);
     if (mal_value_is_object(decoder) && !stream_view_true(vm, &state_view, STREAM_FIELD_OBJECT_MODE)
         && !stream_view_true(vm, &state_view, STREAM_FIELD_ENDED)
-        && !stream_view_true(vm, &self, STREAM_FIELD_DESTROYED)) {
+        && !stream_view_true(vm, &state_view, STREAM_FIELD_DESTROYED)) {
         if (mal_value_is_null(roots[0])) {
             roots[2] = stream_decoder_call(vm, decoder, "end", mal_value_new_undefined());
             if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
@@ -1715,7 +1862,7 @@ static MalValue stream_push(
         result = mal_value_new_boolean(false);
         goto done;
     }
-    if (stream_view_true(vm, &state_view, STREAM_FIELD_ENDED) || stream_view_true(vm, &self, STREAM_FIELD_DESTROYED)) {
+    if (stream_view_true(vm, &state_view, STREAM_FIELD_ENDED) || stream_view_true(vm, &state_view, STREAM_FIELD_DESTROYED)) {
         result = mal_value_new_boolean(false);
         goto done;
     }
@@ -1923,19 +2070,19 @@ static MalValue stream_pipe(
     }
     MalArrayObject *pipes = mal_value_to_array_object(roots[2]);
     mal_array_object_store(pipes, mal_key_index(mal_array_object_length(pipes)), roots[1]);
-    if (mal_value_is_boolean(end_option) && !mal_value_to_boolean(end_option)) {
-        roots[3] = stream_own(vm, roots[0], "_malPipesNoEnd");
-        if (!mal_value_is_array_object(roots[3])) {
-            roots[3] = stream_new_array(vm);
-            stream_set(vm, roots[0], "_malPipesNoEnd", roots[3]);
+    MalStreamStateObject *source_state = stream_readable_native(vm, roots[0]);
+    if (mal_value_is_boolean(end_option) && !mal_value_to_boolean(end_option) && source_state != nullptr) {
+        if (!mal_value_is_array_object(source_state->pipes_no_end)) {
+            stream_state_store(source_state, &source_state->pipes_no_end, stream_new_array(vm));
         }
-        MalArrayObject *no_end = mal_value_to_array_object(roots[3]);
-        mal_array_object_store(no_end, mal_key_index(mal_array_object_length(no_end)), roots[1]);
+        stream_array_push(source_state->pipes_no_end, roots[1]);
     }
-    roots[2] = stream_own(vm, roots[1], "_malPipeSources");
+    roots[2] = stream_pipe_sources(vm, roots[1]);
     if (!mal_value_is_array_object(roots[2])) {
         roots[2] = stream_new_array(vm);
-        stream_set(vm, roots[1], "_malPipeSources", roots[2]);
+        MalStreamStateObject *destination_state = stream_state_native(stream_own(vm, roots[1], "_writableState"));
+        if (destination_state != nullptr) stream_state_store(destination_state, &destination_state->pipe_sources, roots[2]);
+        else stream_set(vm, roots[1], "_malPipeSources", roots[2]);
     }
     mal_array_object_store(mal_value_to_array_object(roots[2]),
         mal_key_index(mal_array_object_length(mal_value_to_array_object(roots[2]))), roots[0]);
@@ -1974,7 +2121,8 @@ static MalValue stream_unpipe(
             bool remove = mal_value_is_undefined(roots[1])
                 || mal_ops_same_value(roots[1], roots[5]);
             if (remove) {
-                MalValue no_end = stream_own(vm, roots[0], "_malPipesNoEnd");
+                MalStreamStateObject *native = stream_readable_native(vm, roots[0]);
+                MalValue no_end = native != nullptr ? native->pipes_no_end : mal_value_new_undefined();
                 if (stream_array_contains(no_end, roots[5])) {
                     MalArrayObject *items = mal_value_to_array_object(no_end);
                     u32 count = mal_array_object_length(items), kept = 0;
@@ -2008,8 +2156,8 @@ static MalValue stream_unpipe(
 }
 
 static void stream_record_destroy_error(MalVm *vm, MalValue stream, MalValue error) {
-    if (!mal_value_is_truthy(error) || mal_value_is_truthy(stream_own(vm, stream, "_malStreamError"))) return;
-    stream_set(vm, stream, "_malStreamError", error);
+    if (!mal_value_is_truthy(error) || mal_value_is_truthy(stream_error_of(vm, stream))) return;
+    stream_set_error(vm, stream, error);
     MalValue readable = stream_own(vm, stream, "_readableState");
     MalValue writable = stream_own(vm, stream, "_writableState");
     if (mal_value_is_object(readable)) stream_set(vm, readable, "errored", error);
@@ -2037,11 +2185,13 @@ static void stream_emit_destroy_events(MalVm *vm, MalValue stream, MalValue erro
         if (mal_value_is_object(writable)) stream_set(vm, writable, "errorEmitted", mal_value_new_boolean(true));
         mal_node_events_emit_named(vm, stream, "error", &error);
     }
-    if (vm->completion.kind == MAL_COMPLETION_THROW || stream_truthy_own(vm, stream, "_malCloseEmitted")) return;
-    stream_set(vm, stream, "_malCloseEmitted", mal_value_new_boolean(true));
+    if (vm->completion.kind == MAL_COMPLETION_THROW || stream_close_emitted(vm, stream)) return;
+    if (!mal_value_is_object(readable) && !mal_value_is_object(writable)) {
+        stream_set(vm, stream, "_malCloseEmitted", mal_value_new_boolean(true));
+    }
     if (mal_value_is_object(readable)) stream_set(vm, readable, "closeEmitted", mal_value_new_boolean(true));
     if (mal_value_is_object(writable)) stream_set(vm, writable, "closeEmitted", mal_value_new_boolean(true));
-    if (!stream_truthy_own(vm, stream, "_malNoEmitClose")) mal_node_events_emit_named(vm, stream, "close", nullptr);
+    if (!stream_option_off(vm, stream, STREAM_FLAG_MAL_NO_EMIT_CLOSE)) mal_node_events_emit_named(vm, stream, "close", nullptr);
     stream_iterator_drain(vm, stream);
 }
 
@@ -2064,17 +2214,19 @@ static MalValue stream_destroy(
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Stream.destroy called on incompatible receiver");
         return mal_value_new_undefined();
     }
-    if (stream_truthy_own(vm, receiver, "destroyed")) return receiver;
+    if (stream_is_destroyed(vm, receiver)) return receiver;
     MalValue roots[4] = {receiver, argc > 0 ? args[0] : mal_value_new_undefined(),
         mal_value_new_undefined(), mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    stream_set(vm, receiver, "destroyed", mal_value_new_boolean(true));
-    stream_set(vm, receiver, "readable", mal_value_new_boolean(false));
-    stream_set(vm, receiver, "writable", mal_value_new_boolean(false));
-    stream_record_destroy_error(vm, receiver, roots[1]);
     MalValue readable_state = stream_own(vm, receiver, "_readableState");
     MalValue writable_state = stream_own(vm, receiver, "_writableState");
+    if (!mal_value_is_object(readable_state) && !mal_value_is_object(writable_state)) {
+        stream_set(vm, receiver, "destroyed", mal_value_new_boolean(true));
+        stream_set(vm, receiver, "readable", mal_value_new_boolean(false));
+        stream_set(vm, receiver, "writable", mal_value_new_boolean(false));
+    }
+    stream_record_destroy_error(vm, receiver, roots[1]);
     if (mal_value_is_object(readable_state)) stream_set(vm, readable_state, "destroyed", mal_value_new_boolean(true));
     if (mal_value_is_object(writable_state)) stream_set(vm, writable_state, "destroyed", mal_value_new_boolean(true));
     stream_iterator_drain(vm, receiver);
@@ -2126,8 +2278,8 @@ static bool stream_flow_blocked(MalVm *vm, StreamView *self, StreamView *state) 
     return !stream_view_true(vm, state, STREAM_FIELD_FLOWING) || stream_view_true(vm, state, STREAM_FIELD_OBJECT_MODE)
         || mal_value_is_object(stream_view_get(vm, state, STREAM_FIELD_DECODER))
         || stream_view_true(vm, state, STREAM_FIELD_ENDED) || stream_view_true(vm, state, STREAM_FIELD_SYNC)
-        || stream_view_true(vm, self, STREAM_FIELD_DESTROYED) || stream_view_true(vm, state, STREAM_FIELD_MAL_READING)
-        || mal_value_is_object(stream_view_get(vm, self, STREAM_FIELD_MAL_STREAM_ERROR));
+        || stream_view_true(vm, state, STREAM_FIELD_DESTROYED) || stream_view_true(vm, state, STREAM_FIELD_MAL_READING)
+        || mal_value_is_object(stream_view_get(vm, state, STREAM_FIELD_MAL_STREAM_ERROR));
 }
 
 /*
@@ -2246,7 +2398,7 @@ static void stream_start_pull(MalVm *vm, MalValue receiver) {
     if (!mal_value_is_object(state)) return;
     StreamView state_view = stream_view(vm, state);
     bool flowing = stream_view_true(vm, &state_view, STREAM_FIELD_FLOWING);
-    if ((!flowing && !stream_iterator_demand(vm, receiver)) || stream_view_true(vm, &self, STREAM_FIELD_DESTROYED)) {
+    if ((!flowing && !stream_iterator_demand(vm, receiver)) || stream_view_true(vm, &state_view, STREAM_FIELD_DESTROYED)) {
         return;
     }
     MalValue roots[] = {receiver, state};
@@ -2270,7 +2422,7 @@ static void stream_start_pull(MalVm *vm, MalValue receiver) {
         if (resumed && vm->completion.kind != MAL_COMPLETION_THROW) stream_flow_sync(vm, receiver, state);
         while (vm->completion.kind != MAL_COMPLETION_THROW
                && stream_view_true(vm, &state_view, STREAM_FIELD_FLOWING)
-               && !stream_view_true(vm, &self, STREAM_FIELD_DESTROYED)) {
+               && !stream_view_true(vm, &state_view, STREAM_FIELD_DESTROYED)) {
             MalValue chunk = stream_read_core(vm, receiver, mal_value_new_undefined());
             if (mal_value_is_null(chunk)) break;
             stream_flow_safepoint(vm, state);
@@ -2395,7 +2547,7 @@ static void stream_fail_writes(
     mal_node_stream_state_set(vm, roots[5], "_malWriteIndex", mal_value_from_i32(0));
     stream_set_buffered_length(vm, roots[5], 0);
     stream_clear_end_callbacks(vm, roots[0], roots[2], true);
-    if (!stream_truthy_own(vm, roots[0], "destroyed")) {
+    if (!stream_is_destroyed(vm, roots[0])) {
         stream_destroy(vm, roots[0], roots + 2, 1,
                        mal_value_new_undefined(), mal_value_new_undefined());
     }
@@ -2405,7 +2557,7 @@ static void stream_fail_writes(
 static void stream_maybe_emit_drain(MalVm *vm, MalValue receiver) {
     MalValue state = stream_own(vm, receiver, "_writableState");
     if (!mal_value_is_object(state) || stream_buffered_length(vm, state) != 0
-        || !stream_truthy_own(vm, state, "needDrain") || stream_truthy_own(vm, receiver, "destroyed")) {
+        || !stream_truthy_own(vm, state, "needDrain") || stream_is_destroyed(vm, receiver)) {
         return;
     }
     stream_set(vm, state, "needDrain", mal_value_new_boolean(false));
@@ -2687,7 +2839,7 @@ static void stream_process_writes(MalVm *vm, MalValue receiver) {
     StreamView state = stream_view(vm, state_value);
     if (!mal_value_is_object(state_value) || stream_view_true(vm, &state, STREAM_FIELD_BUFFER_PROCESSING)
         || stream_view_true(vm, &state, STREAM_FIELD_WRITING) || stream_view_i32(vm, &state, STREAM_FIELD_CORKED, 0) > 0
-        || stream_view_true(vm, &self, STREAM_FIELD_DESTROYED)) {
+        || stream_view_true(vm, &state, STREAM_FIELD_DESTROYED)) {
         return;
     }
     MalValue roots[] = {
@@ -2721,7 +2873,7 @@ static void stream_process_writes(MalVm *vm, MalValue receiver) {
         i32 chunk_size = stream_i32_own(vm, roots[2], "size", 1);
         stream_start_write(vm, &self, &state, roots[3], roots[4], callback, chunk_size);
         if (vm->completion.kind == MAL_COMPLETION_THROW || stream_view_true(vm, &state, STREAM_FIELD_WRITING)
-            || stream_view_true(vm, &self, STREAM_FIELD_DESTROYED)) break;
+            || stream_view_true(vm, &state, STREAM_FIELD_DESTROYED)) break;
     }
     if (index >= mal_array_object_length(queue) && index != 0) {
         mal_array_object_set_length(queue, 0);
@@ -2739,7 +2891,7 @@ static bool stream_write_can_start(MalVm *vm, StreamView *self, StreamView *stat
         && mal_array_object_length(mal_value_to_array_object(queue)) == 0
         && !stream_view_true(vm, state, STREAM_FIELD_BUFFER_PROCESSING)
         && !stream_view_true(vm, state, STREAM_FIELD_WRITING) && stream_view_i32(vm, state, STREAM_FIELD_CORKED, 0) <= 0
-        && !stream_view_true(vm, self, STREAM_FIELD_DESTROYED);
+        && !stream_view_true(vm, state, STREAM_FIELD_DESTROYED);
 }
 
 static void stream_enqueue_write(
@@ -2846,7 +2998,7 @@ static MalValue stream_write(
         && !stream_decode_write_chunk(vm, state.value, &chunk, &encoding)) {
         return mal_value_new_undefined();
     }
-    if (stream_view_true(vm, &state, STREAM_FIELD_ENDING) || stream_view_true(vm, &self, STREAM_FIELD_DESTROYED)) {
+    if (stream_view_true(vm, &state, STREAM_FIELD_ENDING) || stream_view_true(vm, &state, STREAM_FIELD_DESTROYED)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "write after end");
         return mal_value_new_boolean(false);
     }
@@ -2881,11 +3033,11 @@ static MalValue stream_write(
 static bool stream_auto_destroy_after(MalVm *vm, MalValue receiver, bool after_finish) {
     MalValue explicit_flag = stream_own(vm, receiver, after_finish ? "_malAutoDestroyAfterFinish" : "_malAutoDestroyAfterEnd");
     if (mal_value_is_boolean(explicit_flag)) return mal_value_to_boolean(explicit_flag);
-    if (stream_truthy_own(vm, receiver, "_malNoAutoDestroy")) return false;
+    if (stream_option_off(vm, receiver, STREAM_FLAG_MAL_NO_AUTO_DESTROY)) return false;
     if (after_finish) {
         MalValue state = stream_own(vm, receiver, "_readableState");
         return !mal_value_is_object(state) || stream_truthy_own(vm, state, "endEmitted")
-            || !stream_truthy_own(vm, receiver, "readable");
+            || !stream_side_open(vm, receiver, false);
     }
     MalValue state = stream_own(vm, receiver, "_writableState");
     return !mal_value_is_object(state) || stream_truthy_own(vm, state, "finished");
@@ -2903,7 +3055,7 @@ static void stream_emit_finish(MalVm *vm, MalValue receiver) {
     if (vm->completion.kind != MAL_COMPLETION_THROW) {
         mal_node_events_emit_named(vm, receiver, "finish", nullptr);
     }
-    if (vm->completion.kind != MAL_COMPLETION_THROW && !stream_truthy_own(vm, receiver, "destroyed")
+    if (vm->completion.kind != MAL_COMPLETION_THROW && !stream_is_destroyed(vm, receiver)
         && stream_auto_destroy_after(vm, receiver, true)) {
         stream_call_method(vm, receiver, "destroy", nullptr, 0);
     }
@@ -2924,7 +3076,7 @@ static void stream_finish_if_ready(MalVm *vm, MalValue receiver, bool final_call
     MalValue state = stream_own(vm, receiver, "_writableState");
     if (!stream_truthy_own(vm, state, "ending") || stream_truthy_own(vm, state, "writing")
         || stream_truthy_own(vm, state, "_malFinalBusy") || stream_truthy_own(vm, state, "finished")
-        || stream_truthy_own(vm, receiver, "destroyed")) {
+        || stream_is_destroyed(vm, receiver)) {
         return;
     }
     MalValue queue = stream_own(vm, state, "_malWriteQueue");
@@ -3194,8 +3346,8 @@ static void stream_emit_readable_now(MalVm *vm, MalValue receiver) {
     StreamView state = stream_view(vm, roots[1]);
     i32 length = stream_view_i32(vm, &state, STREAM_FIELD_LENGTH, 0);
     bool ended = stream_view_true(vm, &state, STREAM_FIELD_ENDED);
-    if (!stream_view_true(vm, &self, STREAM_FIELD_DESTROYED)
-        && !mal_value_is_object(stream_view_get(vm, &self, STREAM_FIELD_MAL_STREAM_ERROR)) && (length > 0 || ended)) {
+    if (!stream_view_true(vm, &state, STREAM_FIELD_DESTROYED)
+        && !mal_value_is_object(stream_view_get(vm, &state, STREAM_FIELD_MAL_STREAM_ERROR)) && (length > 0 || ended)) {
         // The emitter removes once listeners before invoking their callbacks.
         if (stream_view_true(vm, &state, STREAM_FIELD_READABLE_ONCE)) {
             stream_view_set(vm, &state, STREAM_FIELD_READABLE_ONCE, mal_value_new_boolean(false));
@@ -3375,8 +3527,8 @@ static MalValue stream_read_core(MalVm *vm, MalValue receiver, MalValue n_value)
     }
     bool do_read = stream_view_true(vm, &state, STREAM_FIELD_NEED_READABLE);
     if (length == 0 || length - amount < hwm) do_read = true;
-    if (ended || stream_view_true(vm, &state, STREAM_FIELD_MAL_READING) || stream_view_true(vm, &self, STREAM_FIELD_DESTROYED)
-        || mal_value_is_object(stream_view_get(vm, &self, STREAM_FIELD_MAL_STREAM_ERROR))) {
+    if (ended || stream_view_true(vm, &state, STREAM_FIELD_MAL_READING) || stream_view_true(vm, &state, STREAM_FIELD_DESTROYED)
+        || mal_value_is_object(stream_view_get(vm, &state, STREAM_FIELD_MAL_STREAM_ERROR))) {
         do_read = false;
     } else if (do_read) {
         stream_view_set(vm, &state, STREAM_FIELD_SYNC, mal_value_new_boolean(true));
@@ -3444,7 +3596,7 @@ static MalValue stream_writable_need_drain(MalVm *vm, MalValue receiver, const M
     (void) args; (void) argc; (void) nt; (void) callee;
     MalValue state = stream_own(vm, receiver, "_writableState");
     return mal_value_new_boolean(mal_value_is_object(state) && stream_truthy_own(vm, state, "needDrain")
-        && !stream_truthy_own(vm, state, "destroyed") && !stream_truthy_own(vm, receiver, "destroyed")
+        && !stream_truthy_own(vm, state, "destroyed") && !stream_is_destroyed(vm, receiver)
         && !stream_truthy_own(vm, state, "ending"));
 }
 
@@ -3515,7 +3667,7 @@ static void stream_run_receiver_task(MalVm *vm, i32 action, MalValue stream) {
     if (action == STREAM_TASK_FINISH || action == STREAM_TASK_FINISH_AFTER_FINAL) {
         mal_node_stream_state_set(vm, stream_own(vm, stream, "_writableState"), "_malFinishScheduled",
             mal_value_new_boolean(false));
-        if (action == STREAM_TASK_FINISH_AFTER_FINAL || !stream_truthy_own(vm, stream, "destroyed")) {
+        if (action == STREAM_TASK_FINISH_AFTER_FINAL || !stream_is_destroyed(vm, stream)) {
             stream_emit_finish(vm, stream);
         }
     } else if (action == STREAM_TASK_END_READABLE) {
@@ -3523,11 +3675,10 @@ static void stream_run_receiver_task(MalVm *vm, i32 action, MalValue stream) {
             mal_value_new_boolean(false));
         // Like endReadableNT, a destroy() before this tick still emits 'end' unless the
         // stream errored or already emitted 'close'.
-        if (!mal_value_is_truthy(stream_own(vm, stream, "_malStreamError"))
-            && !stream_truthy_own(vm, stream, "_malCloseEmitted")) {
+        if (!mal_value_is_truthy(stream_error_of(vm, stream)) && !stream_close_emitted(vm, stream)) {
             stream_end_readable(vm, stream);
-            if (vm->completion.kind == MAL_COMPLETION_THROW || stream_truthy_own(vm, stream, "destroyed")) return;
-            if (stream_truthy_own(vm, stream, "writable")
+            if (vm->completion.kind == MAL_COMPLETION_THROW || stream_is_destroyed(vm, stream)) return;
+            if (stream_side_open(vm, stream, true)
                 && stream_own(vm, stream, "allowHalfOpen") == mal_value_new_boolean(false)) {
                 // end listeners can still queue writes on this tick.
                 stream_enqueue_receiver_task(vm, STREAM_TASK_END_WRITABLE, stream);
@@ -3536,7 +3687,7 @@ static void stream_run_receiver_task(MalVm *vm, i32 action, MalValue stream) {
             }
         }
     } else if (action == STREAM_TASK_END_WRITABLE) {
-        if (stream_truthy_own(vm, stream, "writable") && !stream_truthy_own(vm, stream, "destroyed"))
+        if (stream_side_open(vm, stream, true) && !stream_is_destroyed(vm, stream))
             stream_call_method(vm, stream, "end", nullptr, 0);
     } else if (action == STREAM_TASK_PULL) {
         StreamView self = stream_view(vm, stream);
@@ -3795,7 +3946,7 @@ static bool stream_finished_side_done(
 }
 
 static MalValue stream_finished_close_error(MalVm *vm, MalValue stream, bool done) {
-    MalValue error = stream_own(vm, stream, "_malStreamError");
+    MalValue error = stream_error_of(vm, stream);
     if (!done && mal_value_is_nil(error)) {
         error = mal_node_code_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
             "Premature close", "ERR_STREAM_PREMATURE_CLOSE");
@@ -3891,7 +4042,7 @@ static bool stream_finished_common(
         bool done = stream_truthy_own(vm, roots[3], "readableDone")
             && stream_truthy_own(vm, roots[3], "writableDone");
         bool closed = stream_truthy_own(vm, roots[0], "closed")
-            || ((legacy_readable || legacy_writable) && stream_truthy_own(vm, roots[0], "destroyed"));
+            || ((legacy_readable || legacy_writable) && stream_is_destroyed(vm, roots[0]));
         if (closed) {
             roots[6] = stream_finished_close_error(vm, roots[0], done);
             stream_schedule_completion(vm, roots[3], roots[6], !mal_value_is_nil(roots[6]));
@@ -3947,7 +4098,7 @@ static void stream_pipeline_fail(
         for (u32 i = 0; i < length; i++) {
             roots[3] = stream_array_at(streams, i);
             if (mal_value_is_object(roots[3])
-                && !stream_truthy_own(vm, roots[3], "destroyed")) {
+                && !stream_is_destroyed(vm, roots[3])) {
                 stream_destroy(
                     vm, roots[3], roots + 1, 1,
                     mal_value_new_undefined(), mal_value_new_undefined());
@@ -4294,7 +4445,7 @@ static void pl_finish_impl(MalVm *vm, MalValue state, MalValue error, bool final
         stream_set(vm, roots[0], "destroyed", mal_value_new_boolean(mal_value_is_truthy(roots[2])));
         for (u32 i = 0; i < mal_array_object_length(mal_value_to_array_object(roots[3])); i++) {
             MalValue target = stream_array_at(mal_value_to_array_object(roots[3]), i);
-            if (mal_value_is_undefined(target) || stream_truthy_own(vm, target, "destroyed")) continue;
+            if (mal_value_is_undefined(target) || stream_is_destroyed(vm, target)) continue;
             MalValue reason = mal_value_is_truthy(roots[2]) ? roots[2]
                 : mal_node_code_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
                     "Cannot call pipe after a stream was destroyed", "ERR_STREAM_DESTROYED");
@@ -5201,16 +5352,16 @@ static void stream_iterator_drain(MalVm *vm, MalValue receiver) {
     if (!mal_value_is_array_object(reads)) return;
     if (stream_flow_frames != nullptr) stream_flow_materialize(vm, receiver);
     // Iterator rejection follows the error event, whose listeners may destroy other pipeline stages.
-    if (stream_truthy_own(vm, receiver, "destroyed") && !stream_truthy_own(vm, receiver, "_malCloseEmitted")) return;
+    if (stream_is_destroyed(vm, receiver) && !stream_close_emitted(vm, receiver)) return;
     MalValue state = stream_own(vm, receiver, "_readableState");
     MalValue roots[7] = {receiver, reads, stream_own(vm, state, "buffer"),
-        stream_own(vm, receiver, "_malStreamError"), mal_value_new_undefined(), mal_value_new_undefined(),
+        stream_error_of(vm, receiver), mal_value_new_undefined(), mal_value_new_undefined(),
         state};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     MalArrayObject *pending = mal_value_to_array_object(roots[1]);
     i32 pending_index = stream_i32_own(vm, receiver, "_malAsyncReadIndex", 0);
-    bool destroyed = stream_truthy_own(vm, receiver, "destroyed");
+    bool destroyed = stream_is_destroyed(vm, receiver);
     if (destroyed) {
         mal_array_object_set_length(mal_value_to_array_object(roots[2]), 0);
         stream_set(vm, roots[6], "bufferIndex", mal_value_from_i32(0));
@@ -5536,9 +5687,9 @@ static MalValue stream_from_fulfilled(MalVm *vm, MalValue self, const MalValue *
     mal_gc_root(&root, roots, countof(roots));
     if (mode == 2) {
         roots[2] = stream_own(vm, roots[0], "_malSourceDestroyDone");
-        roots[1] = stream_own(vm, roots[0], "_malStreamError");
+        roots[1] = stream_error_of(vm, roots[0]);
         stream_next_tick_callback(vm, roots[2], roots[1]);
-    } else if (!stream_truthy_own(vm, roots[0], "destroyed")) {
+    } else if (!stream_is_destroyed(vm, roots[0])) {
         StreamFromStep step = mode == 0 ? stream_from_result(vm, roots[0], roots[1])
             : stream_from_push(vm, roots[0], roots[1]);
         if (step == STREAM_FROM_MORE) stream_from_pull(vm, roots[0]);
@@ -5575,7 +5726,7 @@ static void stream_from_pull(MalVm *vm, MalValue stream) {
     MalValue roots[] = {stream, stream_own(vm, stream, "_malSourceIterator"), mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    while (!stream_truthy_own(vm, roots[0], "destroyed")) {
+    while (!stream_is_destroyed(vm, roots[0])) {
         MalCompletion completion = stream_call_method(vm, roots[1], "next", nullptr, 0);
         if (completion.kind == MAL_COMPLETION_THROW) break;
         roots[2] = completion.value;
@@ -5967,6 +6118,90 @@ static const char *const stream_state_getters[][2] = {
     {"writableObjectMode", "objectMode"}, {"writableLength", "length"},
     {"writableCorked", "corked"},
 };
+
+/*
+ * Node's `destroyed`, `readable` and `writable` accessors: Readable's and Writable's
+ * read their own state, Duplex's `destroyed` needs both. The setters are Node's
+ * deprecated compatibility writes into the states.
+ */
+enum { STREAM_SIDE_READABLE = 1, STREAM_SIDE_WRITABLE = 2, STREAM_SIDE_BOTH = 3 };
+
+static MalValue stream_state_destroyed_value(MalVm *vm, MalValue state) {
+    MalStreamStateObject *native = stream_state_native(state);
+    return native != nullptr ? mal_value_new_boolean(stream_native_flag(native, STREAM_FLAG_DESTROYED))
+        : stream_own(vm, state, "destroyed");
+}
+
+static MalValue stream_destroyed_get(MalVm *vm, MalValue self, i32 sides) {
+    MalValue readable = (sides & STREAM_SIDE_READABLE) != 0 ? stream_own(vm, self, "_readableState") : MAL_VALUE_UNDEFINED;
+    MalValue writable = (sides & STREAM_SIDE_WRITABLE) != 0 ? stream_own(vm, self, "_writableState") : MAL_VALUE_UNDEFINED;
+    if (sides == STREAM_SIDE_BOTH) {
+        if (!mal_value_is_truthy(readable) || !mal_value_is_truthy(writable)) return mal_value_new_boolean(false);
+        MalValue value = stream_state_destroyed_value(vm, readable);
+        return mal_value_is_truthy(value) ? stream_state_destroyed_value(vm, writable) : value;
+    }
+    MalValue state = sides == STREAM_SIDE_READABLE ? readable : writable;
+    return mal_value_is_truthy(state) ? stream_state_destroyed_value(vm, state) : mal_value_new_boolean(false);
+}
+
+static void stream_destroyed_set(MalVm *vm, MalValue self, i32 sides, MalValue value) {
+    MalValue readable = (sides & STREAM_SIDE_READABLE) != 0 ? stream_own(vm, self, "_readableState") : MAL_VALUE_UNDEFINED;
+    MalValue writable = (sides & STREAM_SIDE_WRITABLE) != 0 ? stream_own(vm, self, "_writableState") : MAL_VALUE_UNDEFINED;
+    if (sides == STREAM_SIDE_BOTH && (!mal_value_is_truthy(readable) || !mal_value_is_truthy(writable))) return;
+    if (mal_value_is_truthy(readable)) stream_set(vm, readable, "destroyed", value);
+    if (mal_value_is_truthy(writable)) stream_set(vm, writable, "destroyed", value);
+}
+
+#define STREAM_DESTROYED_ACCESSORS(name, sides)                                                              \
+    static MalValue name##_get(MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt,        \
+        MalValue callee) {                                                                                   \
+        (void) args; (void) argc; (void) nt; (void) callee;                                                  \
+        return stream_destroyed_get(vm, self, sides);                                                        \
+    }                                                                                                        \
+    static MalValue name##_set(MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt,        \
+        MalValue callee) {                                                                                   \
+        (void) nt; (void) callee;                                                                            \
+        stream_destroyed_set(vm, self, sides, argc > 0 ? args[0] : mal_value_new_undefined());               \
+        return mal_value_new_undefined();                                                                    \
+    }
+STREAM_DESTROYED_ACCESSORS(stream_readable_destroyed, STREAM_SIDE_READABLE)
+STREAM_DESTROYED_ACCESSORS(stream_writable_destroyed, STREAM_SIDE_WRITABLE)
+STREAM_DESTROYED_ACCESSORS(stream_duplex_destroyed, STREAM_SIDE_BOTH)
+#undef STREAM_DESTROYED_ACCESSORS
+
+static void stream_side_open_set(MalVm *vm, MalValue self, bool writable, MalValue value) {
+    MalValue state = stream_own(vm, self, writable ? "_writableState" : "_readableState");
+    if (mal_value_is_truthy(state)) stream_state_put(vm, state, STREAM_FLAG_MAL_SIDE_CLOSED, !mal_value_is_truthy(value));
+}
+
+#define STREAM_SIDE_ACCESSORS(name, writable)                                                                \
+    static MalValue name##_get(MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt,        \
+        MalValue callee) {                                                                                   \
+        (void) args; (void) argc; (void) nt; (void) callee;                                                  \
+        return mal_value_new_boolean(                                                                        \
+            mal_value_is_object(stream_own(vm, self, writable ? "_writableState" : "_readableState"))        \
+            && stream_side_open(vm, self, writable));                                                        \
+    }                                                                                                        \
+    static MalValue name##_set(MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt,        \
+        MalValue callee) {                                                                                   \
+        (void) nt; (void) callee;                                                                            \
+        stream_side_open_set(vm, self, writable, argc > 0 ? args[0] : mal_value_new_undefined());           \
+        return mal_value_new_undefined();                                                                    \
+    }
+STREAM_SIDE_ACCESSORS(stream_readable_open, false)
+STREAM_SIDE_ACCESSORS(stream_writable_open, true)
+#undef STREAM_SIDE_ACCESSORS
+
+static void stream_define_side_accessor(MalVm *vm, MalValue prototype, const char *name,
+    MalNativeFunctionCallback getter, MalNativeFunctionCallback setter) {
+    char getter_name[32];
+    char setter_name[32];
+    snprintf(getter_name, sizeof(getter_name), "get %s", name);
+    snprintf(setter_name, sizeof(setter_name), "set %s", name);
+    // Node defines these with bare accessors: neither enumerable nor configurable.
+    mal_intrinsic_define_accessor_n(vm, mal_value_to_object(prototype), stream_static_key(vm, name),
+        (const byte *) getter_name, 0, getter, (const byte *) setter_name, 1, setter, 0);
+}
 
 /* Slot 0 indexes stream_state_getters, whose prefix picks the state. */
 static MalValue stream_state_getter(MalVm *vm, MalValue self, const MalValue *args,
@@ -6856,7 +7091,7 @@ static MalValue wrap_on_destroying(MalVm *vm, MalValue self, const MalValue *arg
     MalValue roots[] = {pl_slot(callee, 0), argc > 0 && mal_value_is_truthy(pl_slot(callee, 3)) ? args[0] : mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    if (!stream_truthy_own(vm, roots[0], "destroyed")) {
+    if (!stream_is_destroyed(vm, roots[0])) {
         stream_call_method(vm, roots[0], "destroy", &roots[1], mal_value_is_undefined(roots[1]) ? 0 : 1);
     }
     mal_gc_unroot(&root);
@@ -7225,7 +7460,7 @@ static MalValue df_body_fulfilled(MalVm *vm, MalValue self, const MalValue *args
     }
     if (!stream_truthy_own(vm, state, "finalized")) {
         MalValue d = stream_own(vm, state, "d");
-        if (mal_value_is_object(d) && !stream_truthy_own(vm, d, "destroyed")) stream_call_method(vm, d, "destroy", nullptr, 0);
+        if (mal_value_is_object(d) && !stream_is_destroyed(vm, d)) stream_call_method(vm, d, "destroy", nullptr, 0);
     }
     return mal_value_new_undefined();
 }
@@ -7235,7 +7470,7 @@ static MalValue df_body_rejected(MalVm *vm, MalValue self, const MalValue *args,
     MalValue state = pl_slot(callee, 0);
     MalValue error = argc > 0 ? args[0] : mal_value_new_undefined();
     MalValue d = stream_own(vm, state, "d");
-    if (mal_value_is_object(d) && !stream_truthy_own(vm, d, "destroyed")) stream_call_method(vm, d, "destroy", &error, 1);
+    if (mal_value_is_object(d) && !stream_is_destroyed(vm, d)) stream_call_method(vm, d, "destroy", &error, 1);
     stream_clear_completion(vm);
     return mal_value_new_undefined();
 }
@@ -7351,7 +7586,7 @@ static MalValue df_take(MalVm *vm, MalValue state, const char *name) {
 }
 
 static void df_destroyer(MalVm *vm, MalValue stream, MalValue error) {
-    if (!mal_value_is_object(stream) || stream_truthy_own(vm, stream, "destroyed")) return;
+    if (!mal_value_is_object(stream) || stream_is_destroyed(vm, stream)) return;
     MalValue roots[] = {stream, error};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
@@ -7772,6 +8007,12 @@ void mal_host_install_node_stream(
     mal_intrinsic_define_accessor_n(vm, mal_value_to_object(roots[3]),
         mal_intrinsic_static_string_key(vm, (const byte *) "readableEnded"),
         (const byte *) "get readableEnded", 0, stream_readable_ended, nullptr, 0, nullptr, 0);
+    stream_define_side_accessor(vm, roots[3], "readable", stream_readable_open_get, stream_readable_open_set);
+    stream_define_side_accessor(vm, roots[3], "destroyed", stream_readable_destroyed_get, stream_readable_destroyed_set);
+    stream_define_side_accessor(vm, roots[4], "writable", stream_writable_open_get, stream_writable_open_set);
+    stream_define_side_accessor(vm, roots[4], "destroyed", stream_writable_destroyed_get, stream_writable_destroyed_set);
+    stream_define_side_accessor(vm, roots[5], "writable", stream_writable_open_get, stream_writable_open_set);
+    stream_define_side_accessor(vm, roots[5], "destroyed", stream_duplex_destroyed_get, stream_duplex_destroyed_set);
     stream_define_methods(vm, mal_value_to_object(roots[3]), readable_methods,
                           countof(readable_methods), &roots[12]);
     stream_define_methods(vm, mal_value_to_object(roots[4]), writable_methods,

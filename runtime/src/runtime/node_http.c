@@ -576,6 +576,7 @@ static MalValue http_client_error(MalVm *vm, const char *message);
 static MalValue http_client_coded_error(MalVm *vm, const char *message, const char *code);
 static bool http_response_chunk_owned(MalVm *vm, MalValue chunk, byte **out, usize *out_length);
 static void http_define(MalVm *vm, MalValue receiver, const char *name, MalValue value);
+static void http_put(MalVm *vm, MalValue receiver, const char *name, MalValue value);
 static bool http_emit(MalVm *vm, MalValue receiver, const char *event);
 static bool http_emit_error(MalVm *vm, MalValue receiver, MalValue error);
 static MalNodeHttpSocketState *http_socket_for_receiver(MalValue receiver);
@@ -1002,9 +1003,9 @@ static MalValue http_incoming_detached_close(
 }
 
 static void http_incoming_mark_destroyed(MalVm *vm, MalValue message, MalValue error) {
-    http_define(vm, message, "destroyed", mal_value_new_boolean(true));
-    http_define(vm, message, "readable", mal_value_new_boolean(false));
-    http_define(vm, message, "_malStreamError", error);
+    http_put(vm, message, "destroyed", mal_value_new_boolean(true));
+    http_put(vm, message, "readable", mal_value_new_boolean(false));
+    mal_node_stream_set_error(vm, message, error);
     MalPropertyLookup readable = mal_object_get_own(mal_value_to_object(message),
         mal_intrinsic_static_string_key(vm, (const byte *) "_readableState"));
     if (readable.present && mal_value_is_object(readable.desc.value)) {
@@ -1248,6 +1249,14 @@ static void http_define(
     mal_object_set(
         mal_value_to_object(receiver),
         mal_intrinsic_static_string_key(vm, (const byte *) name), value);
+}
+
+/*
+ * [[Set]], for `destroyed`, `readable` and `writable`: an IncomingMessage reaches the
+ * stream accessors over its state, an outgoing message its own fields.
+ */
+static void http_put(MalVm *vm, MalValue receiver, const char *name, MalValue value) {
+    mal_vm_set_property(vm, receiver, mal_intrinsic_static_string_key(vm, (const byte *) name), value, receiver);
 }
 
 static void http_define_own(
@@ -1521,7 +1530,7 @@ static MalValue http_server_socket_end(
         && !http_server_socket_write_bytes(vm, state, args, argc)
         && vm->completion.kind == MAL_COMPLETION_THROW)
         return mal_value_new_undefined();
-    http_define(vm, receiver, "writable", mal_value_new_boolean(false));
+    http_put(vm, receiver, "writable", mal_value_new_boolean(false));
     http_server_socket_queue_callback(vm, args, argc);
     mal_http_conn_end(state->conn);
     return receiver;
@@ -1751,9 +1760,7 @@ static void http_incoming_message_dispatch_shapes(MalVm *vm) {
     if (vm->node_http_incoming_message_dispatch_append_plan.source != nullptr) return;
 
     // The source layout is what `new IncomingMessage()` builds, its own `socket` included.
-    static const char *source_names[] = {
-        "_events", "_eventsCount", "_maxListeners", "destroyed", "_readableState", "readable", "socket",
-    };
+    static const char *source_names[] = {"_events", "_readableState", "_maxListeners", "_eventsCount", "socket"};
     static const char *dispatch_names[] = {
         "method", "url", "headers", "rawHeaders", "httpVersion",
         "httpVersionMajor", "httpVersionMinor", "complete", "aborted", "upgrade",
@@ -1956,12 +1963,9 @@ static MalValue http_new_incoming_message(MalVm *vm) {
     roots[2] = mal_node_stream_new_readable_state(vm);
 
     http_incoming_message_dispatch_shapes(vm);
-    static const char *request_names[] = {
-        "_events", "_eventsCount", "_maxListeners", "destroyed", "_readableState", "readable", "socket",
-    };
+    static const char *request_names[] = {"_events", "_readableState", "_maxListeners", "_eventsCount", "socket"};
     MalValue request_values[] = {
-        roots[1], mal_value_from_i32(0), mal_value_new_undefined(), mal_value_new_boolean(false),
-        roots[2], mal_value_new_boolean(true), mal_value_new_undefined(),
+        roots[1], roots[2], mal_value_new_undefined(), mal_value_from_i32(0), mal_value_new_undefined(),
     };
     http_initialize_shaped_object(
         vm, roots[0], &vm->node_http_incoming_message_source_append_plan,
@@ -2062,7 +2066,7 @@ static MalValue http_outgoing_destroy(
     if (!mal_vm_get_property(vm, roots[0], mal_intrinsic_static_string_key(vm, (const byte *) "destroyed"), &roots[2]))
         goto done;
     if (mal_value_is_truthy(roots[2])) goto done;
-    http_define(vm, roots[0], "destroyed", mal_value_new_boolean(true));
+    http_put(vm, roots[0], "destroyed", mal_value_new_boolean(true));
     if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
     record = http_outgoing_headers(vm, roots[0]);
     if (record == nullptr) goto done;
@@ -3931,10 +3935,10 @@ static void http_client_cancel(
     state->cancelled = true;
     state->destroy_error = error;
     if (!state->response_destroyed)
-        http_define(vm, state->request, "destroyed", mal_value_new_boolean(true));
+        http_put(vm, state->request, "destroyed", mal_value_new_boolean(true));
     if (state->socket_published && state->assigned != nullptr && !state->assigned->supplied)
-        http_define(vm, state->assigned->socket, "destroyed", mal_value_new_boolean(true));
-    http_define(vm, state->request, "writable", mal_value_new_boolean(false));
+        http_put(vm, state->assigned->socket, "destroyed", mal_value_new_boolean(true));
+    http_put(vm, state->request, "writable", mal_value_new_boolean(false));
     if (state->operation == 0) {
         state->terminal_pending = !state->queued;
     } else if (!mal_http_client_cancel(mal_host(vm), state->operation)) {
@@ -3963,7 +3967,7 @@ static MalValue http_client_destroy(
     MalNodeHttpClientState *state = http_client_state(receiver);
     if (state == nullptr || state->cancelled || state->released) return receiver;
     if (state->upload_complete && state->response_complete) {
-        http_define(vm, receiver, "destroyed", mal_value_new_boolean(true));
+        http_put(vm, receiver, "destroyed", mal_value_new_boolean(true));
         http_call_method(vm, state->response, "resume", nullptr, 0);
         return receiver;
     }
@@ -4114,10 +4118,10 @@ static void http_agent_forget(MalNodeHttpAgentSocket *s) {
             mal_value_from_f64((f64) s->transport.bytes_read), MAL_PROPERTY_CONFIGURABLE);
         mal_intrinsic_define_data(vm, mal_value_to_object(s->socket), "bytesWritten",
             mal_value_from_f64((f64) s->transport.bytes_written), MAL_PROPERTY_CONFIGURABLE);
-        http_define(vm, s->socket, "destroyed", mal_value_new_boolean(true));
+        http_put(vm, s->socket, "destroyed", mal_value_new_boolean(true));
         http_define(vm, s->socket, "connecting", mal_value_new_boolean(false));
-        http_define(vm, s->socket, "readable", mal_value_new_boolean(false));
-        http_define(vm, s->socket, "writable", mal_value_new_boolean(false));
+        http_put(vm, s->socket, "readable", mal_value_new_boolean(false));
+        http_put(vm, s->socket, "writable", mal_value_new_boolean(false));
         http_define(vm, s->socket, "readyState", http_ascii_value(vm, "closed", 6));
         MalValue slots[] = {s->socket, mal_value_new_boolean(s->had_error)};
         http_enqueue_destroy_task(vm, "socketClose", http_agent_socket_closed, slots, countof(slots));
@@ -4160,9 +4164,9 @@ static MalValue http_agent_socket_destroy(MalVm *vm, MalValue receiver, const Ma
     (void) new_target; (void) callee;
     MalNodeHttpAgentSocket *s = http_agent_socket(vm, receiver);
     if (s == nullptr) return receiver;
-    http_define(vm, receiver, "destroyed", mal_value_new_boolean(true));
-    http_define(vm, receiver, "readable", mal_value_new_boolean(false));
-    http_define(vm, receiver, "writable", mal_value_new_boolean(false));
+    http_put(vm, receiver, "destroyed", mal_value_new_boolean(true));
+    http_put(vm, receiver, "readable", mal_value_new_boolean(false));
+    http_put(vm, receiver, "writable", mal_value_new_boolean(false));
     if (s->idle != nullptr) {
         mal_http_agent_idle_destroy(s->idle);
     } else {
@@ -4512,7 +4516,7 @@ static MalValue http_stream_event(MalVm *vm, MalValue receiver, const MalValue *
                 http_incoming_mark_destroyed(vm, state->response, state->response_destroy_error);
                 http_incoming_abort(vm, state->response);
             }
-            http_define(vm, state->request, "destroyed", mal_value_new_boolean(true));
+            http_put(vm, state->request, "destroyed", mal_value_new_boolean(true));
             http_outgoing_emit_close(vm, state->request);
         }
     } else if (!state->cancelled && event == HTTP_STREAM_DATA && argc) {
@@ -4967,7 +4971,7 @@ static void http_agent_release(MalNodeHttpClientState *state) {
     MalNodeHttpAgentSocket *s = state->assigned;
     MalValue agent = s->agent, name = s->name;
     state->released = true;
-    http_define(vm, state->request, "destroyed", mal_value_new_boolean(true));
+    http_put(vm, state->request, "destroyed", mal_value_new_boolean(true));
     http_outgoing_emit_close(vm, state->request);
     MalNodeHttpClientState *waiting = http_agent_waiter(vm, agent, name, true);
     bool retain = waiting || (mal_value_is_truthy(http_agent_data(vm, agent, "keepAlive"))
@@ -6022,8 +6026,8 @@ static void http_request_deliver_read(
         mal_gc_root(&root, &socket, 1);
         MalValue half_open = http_agent_field(vm, state->server_receiver, "httpAllowHalfOpen");
         if (vm->completion.kind != MAL_COMPLETION_THROW) {
-            http_define(vm, socket, "readable", mal_value_new_boolean(false));
-            if (!mal_value_is_truthy(half_open)) http_define(vm, socket, "writable", mal_value_new_boolean(false));
+            http_put(vm, socket, "readable", mal_value_new_boolean(false));
+            if (!mal_value_is_truthy(half_open)) http_put(vm, socket, "writable", mal_value_new_boolean(false));
             if (!mal_value_is_truthy(half_open) && !state->ended) mal_http_conn_abort(state->conn);
             http_emit(vm, socket, "end");
         }
@@ -6075,13 +6079,13 @@ static void http_response_dispatch_terminal(
         http_end_callbacks_run(vm, &request->end_callbacks, mal_value_new_null());
         if (vm->completion.kind != MAL_COMPLETION_THROW) http_emit(vm, request->response, "finish");
         if (vm->completion.kind != MAL_COMPLETION_THROW) {
-            http_define(
+            http_put(
                 vm, request->response, "destroyed", mal_value_new_boolean(true));
             http_outgoing_flag(vm, request->response, HTTP_OUTGOING_CLOSED, true);
             http_emit(vm, request->response, "close");
         }
     } else if (!mal_value_is_undefined(request->response)) {
-        http_define(
+        http_put(
             vm, request->response, "destroyed",
             mal_value_new_boolean(true));
         MalValue roots[] = {http_outgoing_slot(http_outgoing_headers(vm, request->response),
@@ -6872,7 +6876,7 @@ static void http_client_dispatch_write(
         state->upload_complete = true;
         http_define(
             vm, state->request, "writableFinished", mal_value_new_boolean(true));
-        http_define(vm, state->request, "writable", mal_value_new_boolean(false));
+        http_put(vm, state->request, "writable", mal_value_new_boolean(false));
         // Node 26's onFinish calls the end() callbacks before the 'finish' listeners.
         http_end_callbacks_run(vm, &state->end_callbacks, mal_value_new_null());
         if (vm->completion.kind != MAL_COMPLETION_THROW) http_emit(vm, state->request, "finish");
@@ -7157,7 +7161,7 @@ static void http_client_fail_writes(
 static MalValue http_client_response_request_close(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue nt, MalValue callee) {
     MalValue request = mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0);
-    http_define(vm, request, "destroyed", mal_value_new_boolean(true));
+    http_put(vm, request, "destroyed", mal_value_new_boolean(true));
     return http_outgoing_close_task(vm, receiver, args, argc, nt, callee);
 }
 
@@ -7208,7 +7212,7 @@ static void http_client_dispatch_terminal(
         && vm->completion.kind != MAL_COMPLETION_THROW) {
         http_emit_error(vm, state->request, errors[0]);
     }
-    if (!state->response_destroyed) http_define(vm, state->request, "destroyed", mal_value_new_boolean(true));
+    if (!state->response_destroyed) http_put(vm, state->request, "destroyed", mal_value_new_boolean(true));
     if (response_cut && !state->response_destroyed && mal_value_is_nil(state->response_destroy_error)
         && vm->completion.kind != MAL_COMPLETION_THROW) {
         http_incoming_mark_destroyed(vm, state->response, errors[1]);
@@ -7216,7 +7220,7 @@ static void http_client_dispatch_terminal(
     }
     // res.destroy() closes the response before the request; a response the connection
     // cut short closes after it, as Node's socket close handler orders them.
-    http_define(vm, state->request, "writable", mal_value_new_boolean(false));
+    http_put(vm, state->request, "writable", mal_value_new_boolean(false));
     if (vm->completion.kind != MAL_COMPLETION_THROW) {
         if (state->response_destroyed) {
             http_incoming_destroy_complete(vm, state->response, errors[1]);

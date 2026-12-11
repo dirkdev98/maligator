@@ -169,3 +169,114 @@ const accessor = (prototype, key) => {
 		Object.keys(disabled).filter((key) => /Ended|Finished/.test(key)).length,
 	);
 }
+
+// `destroyed`, `readable` and `writable` are prototype accessors over the states too,
+// so a stream's own keys are Node's, apart from where `_eventsCount` appears.
+{
+	const { PassThrough, Transform } = await import("node:stream");
+	const { Socket } = await import("node:net");
+	console.log(
+		"side accessors:",
+		[
+			[Readable.prototype, "readable"],
+			[Readable.prototype, "destroyed"],
+			[Writable.prototype, "writable"],
+			[Writable.prototype, "destroyed"],
+			[Duplex.prototype, "writable"],
+			[Duplex.prototype, "destroyed"],
+		]
+			.map(([prototype, key]) => accessor(prototype, key))
+			.join(" "),
+	);
+	const ownKeys = (stream) =>
+		Object.keys(stream)
+			.filter((key) => key !== "_eventsCount")
+			.sort()
+			.join(",");
+	console.log("PassThrough keys:", Object.keys(new PassThrough()).join(","));
+	console.log("Readable keys:", ownKeys(new Readable({ read() {} })));
+	console.log(
+		"Writable keys:",
+		ownKeys(
+			new Writable({
+				write(chunk, encoding, done) {
+					done();
+				},
+			}),
+		),
+	);
+	console.log("Duplex keys:", ownKeys(new Duplex()));
+	console.log(
+		"Transform keys:",
+		ownKeys(
+			new Transform({
+				transform(chunk, encoding, done) {
+					done();
+				},
+			}),
+		),
+	);
+	const socket = new Socket();
+	console.log(
+		"Socket stream keys:",
+		ownKeys(socket)
+			.split(",")
+			.filter((key) =>
+				/^_(events|readableState|writableState|maxListeners)$|^allowHalfOpen$|^destroyed$|^readable$|^writable$/.test(
+					key,
+				),
+			)
+			.join(","),
+	);
+	console.log(
+		"Socket allowHalfOpen:",
+		socket.allowHalfOpen,
+		new Socket({ allowHalfOpen: true }).allowHalfOpen,
+	);
+	console.log(
+		"Duplex allowHalfOpen:",
+		new Duplex().allowHalfOpen,
+		new Duplex({ allowHalfOpen: false }).allowHalfOpen,
+	);
+}
+
+{
+	const halfReadable = new Duplex({
+		readable: false,
+		write(chunk, encoding, done) {
+			done();
+		},
+	});
+	console.log(
+		"readable: false:",
+		halfReadable.readable,
+		halfReadable.writable,
+		halfReadable.destroyed,
+	);
+	const stream = new Duplex({
+		read() {},
+		write(chunk, encoding, done) {
+			done();
+		},
+	});
+	stream.readable = false;
+	console.log("readable setter:", stream.readable, stream.writable);
+	stream.readable = true;
+	stream.end();
+	console.log("after end():", stream.readable, stream.writable, stream.writableEnded);
+	stream.destroy();
+	console.log(
+		"after destroy():",
+		stream.readable,
+		stream.writable,
+		stream.destroyed,
+		stream._readableState.destroyed,
+		stream._writableState.destroyed,
+	);
+	const source = new Readable({ read() {} });
+	source.on("data", () => {});
+	source.on("end", () => console.log("on end:", source.readable, source.destroyed));
+	source.push(null);
+	const legacy = Object.create(Readable.prototype);
+	console.log("stateless:", legacy.readable, legacy.destroyed);
+}

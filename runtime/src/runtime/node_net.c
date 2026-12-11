@@ -187,6 +187,14 @@ static void net_set(MalVm *vm, MalValue object, const char *name, MalValue value
     mal_gc_unroot(&root);
 }
 
+/*
+ * [[Set]], for a socket's `destroyed`, `readable` and `writable`, which are stream
+ * accessors over its states rather than own fields.
+ */
+static void net_put(MalVm *vm, MalValue object, const char *name, MalValue value) {
+    mal_vm_set_property(vm, object, mal_intrinsic_string_key(vm, (const byte *) name), value, object);
+}
+
 static bool net_get(
     MalVm *vm, MalValue object, const char *name, MalValue *out) {
     return mal_vm_get_property(
@@ -718,7 +726,8 @@ static MalValue net_socket_constructor(
         MalValue half_open = mal_value_new_undefined();
         if (mal_value_is_object(options) && !net_get(vm, options, "allowHalfOpen", &half_open))
             return mal_value_new_undefined();
-        net_set(vm, receiver, "_malNoAutoDestroy", mal_value_new_boolean(false));
+        // Node's Socket forces autoDestroy whatever the options say.
+        mal_node_stream_set_auto_destroy(vm, receiver, true);
         net_set(vm, receiver, "allowHalfOpen", mal_value_new_boolean(mal_value_is_truthy(half_open)));
         net_set(vm, receiver, "connecting", mal_value_new_boolean(false));
         net_set(vm, receiver, "pending", mal_value_new_boolean(true));
@@ -1098,7 +1107,7 @@ static MalValue net_socket_connect_config(
     net_state_link(state);
     net_set(vm, receiver, "connecting", mal_value_new_boolean(true));
     net_set(vm, receiver, "pending", mal_value_new_boolean(true));
-    net_set(vm, receiver, "destroyed", mal_value_new_boolean(false));
+    net_put(vm, receiver, "destroyed", mal_value_new_boolean(false));
 
     if (argc > 1 && mal_value_is_callable(args[argc - 1])) {
         MalValue once_args[] = {
@@ -1463,7 +1472,7 @@ static MalValue net_socket_end(
     }
     state->ending = true;
     net_mark_write_ending(vm, receiver);
-    net_set(vm, receiver, "writable", mal_value_new_boolean(false));
+    net_put(vm, receiver, "writable", mal_value_new_boolean(false));
     net_maybe_shutdown_write(state);
     return receiver;
 }
@@ -1540,7 +1549,7 @@ static MalValue net_socket_destroy(
     if (state == nullptr) {
         // Even without a handle, the default socket hook owns 'close'.
         if (mal_value_is_object(receiver)) {
-            net_set(vm, receiver, "_malNoEmitClose", mal_value_new_boolean(true));
+            mal_node_stream_set_emit_close(vm, receiver, false);
         }
         MalValue method;
         MalValue prototype = vm->intrinsics[MAL_INTRINSIC_NODE_DUPLEX_PROTOTYPE];
@@ -1551,10 +1560,10 @@ static MalValue net_socket_destroy(
     }
     if (state->destroyed) return receiver;
     state->destroyed = true;
-    net_set(vm, receiver, "readable", mal_value_new_boolean(false));
-    net_set(vm, receiver, "writable", mal_value_new_boolean(false));
+    net_put(vm, receiver, "readable", mal_value_new_boolean(false));
+    net_put(vm, receiver, "writable", mal_value_new_boolean(false));
     state->destroy_error = argc > 0 ? args[0] : mal_value_new_undefined();
-    net_set(vm, receiver, "destroyed", mal_value_new_boolean(true));
+    net_put(vm, receiver, "destroyed", mal_value_new_boolean(true));
     net_set(vm, receiver, "connecting", mal_value_new_boolean(false));
     // The error follows _destroy's callback. The close still comes from the transport.
     if (!mal_value_is_nil(state->destroy_error)) {
@@ -1571,10 +1580,10 @@ static MalValue net_socket_destroy(
 static void net_socket_reset(MalVm *vm, MalValue receiver, MalNodeNetSocketState *state) {
     net_clear_idle_timeout(vm, receiver, state);
     state->destroyed = true;
-    net_set(vm, receiver, "readable", mal_value_new_boolean(false));
-    net_set(vm, receiver, "writable", mal_value_new_boolean(false));
+    net_put(vm, receiver, "readable", mal_value_new_boolean(false));
+    net_put(vm, receiver, "writable", mal_value_new_boolean(false));
     state->destroy_error = mal_value_new_undefined();
-    net_set(vm, receiver, "destroyed", mal_value_new_boolean(true));
+    net_put(vm, receiver, "destroyed", mal_value_new_boolean(true));
     mal_tcp_reset(mal_host(vm), state->operation);
 }
 
@@ -2552,9 +2561,9 @@ static void net_dispatch_terminal(
         net_emit(vm, state->receiver, "error", &error, 1);
     net_set(vm, state->receiver, "connecting", mal_value_new_boolean(false));
     net_set(vm, state->receiver, "pending", mal_value_new_boolean(false));
-    net_set(vm, state->receiver, "destroyed", mal_value_new_boolean(true));
-    net_set(vm, state->receiver, "readable", mal_value_new_boolean(false));
-    net_set(vm, state->receiver, "writable", mal_value_new_boolean(false));
+    net_put(vm, state->receiver, "destroyed", mal_value_new_boolean(true));
+    net_put(vm, state->receiver, "readable", mal_value_new_boolean(false));
+    net_put(vm, state->receiver, "writable", mal_value_new_boolean(false));
     mal_intrinsic_define_data(vm, mal_value_to_object(state->receiver), "bytesRead",
         mal_value_from_f64((f64) state->bytes_read), MAL_PROPERTY_CONFIGURABLE);
     mal_intrinsic_define_data(vm, mal_value_to_object(state->receiver), "bytesWritten",
@@ -2564,9 +2573,9 @@ static void net_dispatch_terminal(
         net_emit(vm, state->receiver, "close", &close_arg, 1);
     }
     if (mal_value_is_object(owners[1])) {
-        net_set(vm, owners[1], "destroyed", mal_value_new_boolean(true));
-        net_set(vm, owners[1], "readable", mal_value_new_boolean(false));
-        net_set(vm, owners[1], "writable", mal_value_new_boolean(false));
+        net_put(vm, owners[1], "destroyed", mal_value_new_boolean(true));
+        net_put(vm, owners[1], "readable", mal_value_new_boolean(false));
+        net_put(vm, owners[1], "writable", mal_value_new_boolean(false));
         if (vm->completion.kind != MAL_COMPLETION_THROW) net_emit(vm, owners[1], "close", &close_arg, 1);
     }
     mal_gc_unroot(&root);
@@ -2789,7 +2798,7 @@ static void net_server_accept(MalVm *vm, MalNodeNetServerState *server, MalHostH
     net_set(vm, roots[0], "_connections", mal_value_from_i32((i32) server->connections));
     net_set(vm, roots[1], "connecting", mal_value_new_boolean(false));
     net_set(vm, roots[1], "pending", mal_value_new_boolean(false));
-    net_set(vm, roots[1], "destroyed", mal_value_new_boolean(false));
+    net_put(vm, roots[1], "destroyed", mal_value_new_boolean(false));
     if (net_get(vm, roots[0], "allowHalfOpen", &roots[2])) net_set(vm, roots[1], "allowHalfOpen", roots[2]);
     net_set(vm, roots[1], "server", roots[0]);
     net_set_endpoints(vm, roots[1], accepted);
