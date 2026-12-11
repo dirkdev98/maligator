@@ -2748,9 +2748,12 @@ static inline __attribute__((always_inline)) bool mal_vm_typed_array_length_try_
              vm->intrinsics[MAL_INTRINSIC_TYPED_ARRAY_KIND_PROTOTYPE_BASE + array->kind])) ||
         array->object.shape->inline_count != 0 ||
         mal_object_has_public_overflow(&array->object) ||
-        // A fixed view over a fixed buffer keeps its validated extent until detached.
-        array->length_tracking || buffer == nullptr || buffer->detached ||
-        buffer->resizable || buffer->shared) {
+        // A fixed view over a fixed buffer keeps its validated extent until detached. A
+        // view made in bounds over writable, unshared fixed storage records that in one
+        // byte, which also proves it has a buffer.
+        (array->fixed_element_kind == MAL_TA_KIND_COUNT &&
+         (array->length_tracking || buffer == nullptr || buffer->resizable || buffer->shared)) ||
+        buffer->detached) {
         return false;
     }
     *out = mal_value_from_u32(array->length);
