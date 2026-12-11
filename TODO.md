@@ -1183,11 +1183,19 @@ completions.
       so a bad request behind a good one reaches clientError before that response is
       written; Maligator answers the first request, then reports the second. The
       request's 'error' follows clientError, where Node emits it first, or not at all
-      when the body error arrived in the head's read.
+      when the body error arrived in the head's read. When the peer ends inside a
+      body after the response, Node also writes a 400 and emits 'clientError'.
 
 - [ ] node:http clientError socket: half-close TLS sockets as plain ones do; they close
       once `end()` flushed. A write still queued when the socket closes calls back
-      without an error, where Node passes one.
+      without an error, where Node passes one. A socket 'data' listener added before
+      the first parse error also hears the rejected read in Node; check it here.
+
+- [ ] node:http teardown: compare with Node and match. Without a clientError listener
+      the socket's 'close' follows the request's 'error' and 'close'. The process stays
+      alive after `server.close()` while a client response is unread or a paused
+      request holds the connection. `writeHead` on a detached ServerResponse throws
+      "not writable".
 
 - [ ] WebSocket: cover the 300 s wait for the 101 response with a test, through a
       dispatcher with a short `headersTimeout` once that exists; only the 10 s connect
