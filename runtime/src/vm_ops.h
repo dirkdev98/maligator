@@ -543,6 +543,13 @@ bool mal_vm_get_property(MalVm *vm, MalValue object_value, MalKey key, MalValue 
 bool mal_vm_string_is_canonical_numeric_index(MalVm *vm, MalString *string);
 
 /**
+ * Whether a load of `key`, a stable string, is known to find nothing on the receiver:
+ * it owns no named property and an earlier load found its builtin prototype chain
+ * without the name. False only means unknown.
+ */
+bool mal_vm_builtin_chain_missing(const MalVm *vm, MalValue receiver, MalValue key);
+
+/**
  * mal_vm_get_property with an explicit receiver passed to accessor getters,
  * implementing the spec [[Get]](P, Receiver). Used by Reflect.get.
  */

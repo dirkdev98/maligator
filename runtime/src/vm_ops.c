@@ -3324,8 +3324,7 @@ static inline u32 mal_vm_builtin_missing_hash(i32 slot, MalValue key) {
     return (u32) ((bits ^ (bits >> 29)) >> 4) & (MAL_BUILTIN_MISSING_ROW_COUNT - 1);
 }
 
-/** Whether `key` is known to be absent from the receiver's builtin chain. */
-static bool mal_vm_builtin_chain_missing(const MalVm *vm, MalValue receiver, MalValue key) {
+bool mal_vm_builtin_chain_missing(const MalVm *vm, MalValue receiver, MalValue key) {
     if (vm->builtin_missing_rows == nullptr) return false;
     i32 slot = mal_vm_builtin_chain_slot(vm, receiver);
     if (slot < 0) return false;
