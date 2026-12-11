@@ -28,7 +28,7 @@ typedef struct MalHttpSocketFailure {
     int error;
     const char *syscall;
 } MalHttpSocketFailure;
-typedef void (*MalHttpConnectionCloseCallback)(void *data, MalHttpSocketFailure failure);
+typedef void (*MalHttpConnectionCloseCallback)(void *data, MalHttpSocketFailure failure, bool ended);
 /* `failure` says why an unsuccessful response ended and is empty after a flush. */
 typedef void (*MalHttpResponseCompleteCallback)(
     void *data, bool success, MalHttpSocketFailure failure);
@@ -234,9 +234,10 @@ typedef void (*MalHttpServerClientErrorCallback)(
  * started goes to the application instead of the built-in 400, 408, 413 or 431
  * answer. The connection then reads nothing and writes nothing of its own until
  * the application answers through mal_http_conn_answer_client_error, writes raw
- * bytes, ends or aborts it; the request deadline closes it otherwise. The reason
- * and packet live only for the call, which runs on the reactor path and must not
- * enter JavaScript. */
+ * bytes, ends or aborts it. A request still held when the deadline that was running
+ * expires is reported once more, as ERR_HTTP_REQUEST_TIMEOUT, and then stays held.
+ * The reason and packet live only for the call, which runs on the reactor path and
+ * must not enter JavaScript. */
 void mal_http_server_set_client_error(
     MalHttpServer *server, MalHttpServerClientErrorCallback callback, void *data);
 /* Sends the built-in answer for a held request and closes after it. */
@@ -270,7 +271,8 @@ void mal_http_conn_request_release(MalHttpConn *conn);
 
 /* One handler-owned context per live connection; its close callback runs once
  * after request/response transport callbacks, learns the socket failure that closed
- * the connection, and must not enter JavaScript. */
+ * the connection or whether mal_http_conn_end flushed everything queued first, and
+ * must not enter JavaScript. */
 void *mal_http_conn_context(const MalHttpConn *conn);
 bool mal_http_conn_attach_context(
     MalHttpConn *conn, void *context, MalHttpConnectionCloseCallback close);

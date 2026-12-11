@@ -160,7 +160,7 @@ typedef struct MalHttpConn {
     bool keep_alive;
     /* The application holds a request the transport gave up on. Nothing is read or
      * answered for it until mal_http_conn_answer_client_error, a raw write, an end or
-     * a close; the request deadline still bounds the wait. */
+     * a close. */
     bool client_error_held;
     int client_error_status;
     const char *client_error_phrase;
@@ -331,6 +331,9 @@ static void conn_timeout_cb(void *data) {
     // without a status line.
     bool arriving = phase == MAL_HTTP_TIMEOUT_HEADERS
         || (phase == MAL_HTTP_TIMEOUT_REQUEST && !c->request_message_complete);
+    // Node's connection check still counts a request its 'clientError' listener left
+    // unanswered, and reports it once more at the deadline.
+    arriving = arriving || c->client_error_held;
     // A TLS handshake that never finished has no channel to answer on.
     bool answerable = (c->tls == nullptr && c->tls_acceptor == nullptr) || c->tls_secure;
     if (arriving && answerable) {
@@ -407,6 +410,7 @@ static void conn_close(MalHttpConn *c) {
     if (server->tls != nullptr) server->tls->conn_free(c);
     free(c->tls_out);
     if (c->codec_initialized) mal_http_codec_free(&c->codec);
+    bool ended = c->end_after_flush && c->write_head == nullptr && c->failure.syscall == nullptr;
     MalHttpWireWrite *write = c->write_head;
     while (write != nullptr) {
         MalHttpWireWrite *next = write->next;
@@ -427,7 +431,7 @@ static void conn_close(MalHttpConn *c) {
         request_end_callback(request_data, false);
     }
     if (response_callback != nullptr) response_callback(response_data, false, failure);
-    if (context_close != nullptr) context_close(context, failure);
+    if (context_close != nullptr) context_close(context, failure, ended);
     if (finish_server) server_finish_close(server);
 }
 
@@ -1077,7 +1081,8 @@ static void conn_give_up(
         return;
     }
     if (!conn_abandon_request(c)) return;
-    conn_arm_request_timeout(c);
+    // The deadline that was running keeps running, and once it reported the request
+    // the listener keeps the socket for as long as it likes.
     c->keep_alive = false;
     c->client_error_held = true;
     c->client_error_status = status;
@@ -1086,6 +1091,20 @@ static void conn_give_up(
     server->client_error(server->client_error_data, c, error);
     c->in_handler = false;
     if (c->close_pending) conn_close(c);
+    else if (!c->read_ended && !c->read_op.active && !conn_arm_read(c)) conn_close(c);
+}
+
+/* Node's socket keeps reading after its parser failed. What the peer sends then goes
+ * nowhere, and its end closes the connection once the listener's answer is out, as
+ * socketOnEnd ends Node's socket. */
+static void conn_read_abandoned(MalHttpConn *c) {
+    c->rlen = 0;
+    if (!c->read_ended) {
+        if (!c->read_op.active && !conn_arm_read(c)) conn_close(c);
+        return;
+    }
+    c->end_after_flush = true;
+    if (c->write_head == nullptr) conn_close(c);
 }
 
 static void conn_stream_error(MalHttpConn *c) {
@@ -1580,7 +1599,9 @@ static void conn_read_cb(void *data) {
         return;
     }
 
-    conn_process_stream(c);
+    // The application got this connection with its failed request.
+    if (c->client_error_status != 0) conn_read_abandoned(c);
+    else conn_process_stream(c);
 }
 
 static void conn_write_cb(void *data) {
