@@ -22,6 +22,41 @@ function source(chunks, { bytes = false, error } = {}) {
 	});
 }
 
+// A byte source that answers each pull a turn later, through its BYOB request when one
+// is pending, so a tee's read-into request waits for the source.
+function pulled(chunks) {
+	let index = 0;
+	return new ReadableStream({
+		type: "bytes",
+		async pull(controller) {
+			await null;
+			const request = controller.byobRequest;
+			if (index === chunks.length) {
+				controller.close();
+				request?.respond(0);
+				return;
+			}
+			const chunk = chunks[index++];
+			if (request === null) {
+				controller.enqueue(chunk);
+				return;
+			}
+			request.view.set(chunk);
+			request.respond(chunk.byteLength);
+		},
+	});
+}
+
+async function drainInto(stream, size) {
+	const reader = stream.getReader({ mode: "byob" });
+	const out = [];
+	for (;;) {
+		const { done, value } = await reader.read(new Uint8Array(size));
+		if (done) return out;
+		out.push([...value]);
+	}
+}
+
 async function drain(stream) {
 	const reader = stream.getReader();
 	const out = [];
@@ -54,6 +89,23 @@ await observe("byte tee", async () => {
 		bytes: true,
 	}).tee();
 	return [await drain(first), await drain(second)];
+});
+await observe("byte tee BYOB branch", async () => {
+	const [first, second] = source([new Uint8Array([1, 2, 3]), new Uint8Array([4])], {
+		bytes: true,
+	}).tee();
+	return [await drainInto(first, 2), await drain(second)];
+});
+await observe("byte tee BYOB branch of a pulled source", async () => {
+	const [first, second] = pulled([new Uint8Array([5, 6]), new Uint8Array([7])]).tee();
+	return Promise.all([drainInto(first, 4), drainInto(second, 1)]);
+});
+await observe("byte tee BYOB branch after the other is canceled", async () => {
+	const [first, second] = pulled([new Uint8Array([8, 9])]).tee();
+	const canceled = second.cancel("not needed");
+	const result = await drainInto(first, 4);
+	await canceled;
+	return result;
 });
 await observe("errored tee", async () => {
 	const [first, second] = source(["x"], { error: new Error("source failed") }).tee();

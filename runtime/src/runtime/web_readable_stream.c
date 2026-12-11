@@ -406,13 +406,15 @@ MalValue mal_readable_stream_read_steps_new(MalVm *vm, MalValue owner,
 
 /*
  * Queues one of a native read request's steps where read()'s promise reaction would
- * run, with `promise` as the capability its result resolves, if defined.
+ * run, with `promise` as the capability its result resolves, if defined. A read-into
+ * request's close steps take the empty view of a closed stream, or undefined after a
+ * cancel; a read request's close steps take undefined.
  */
 static void rs_read_steps_run(MalVm *vm, MalValue steps, MalValue promise, i32 step, MalValue argument) {
     MalValue handler = mal_native_function_object_get_slot(mal_value_to_native_function_object(steps), step);
     mal_vm_enqueue_reaction_job(vm, handler, step == RS_READ_ERROR, promise,
         mal_value_is_undefined(promise) ? promise : vm->intrinsics[MAL_INTRINSIC_PROMISE_CONSTRUCTOR],
-        step == RS_READ_CLOSE ? mal_value_new_undefined() : argument);
+        argument);
 }
 
 /*
@@ -429,6 +431,11 @@ static void rs_request_settle(MalVm *vm, MalReadableStreamObject *reader, i32 st
         MalAsyncContextScope scope;
         mal_async_context_scope_enter(vm, &scope,
             mal_value_is_undefined(roots[2]) ? nullptr : (MalAsyncContext *) mal_value_to_heap(roots[2]));
+        // An auto-allocated default read closes with its empty view, which only read()'s
+        // {value, done} result reports.
+        if (step == RS_READ_CLOSE && reader->kind != MAL_READABLE_STREAM_BYOB_READER) {
+            roots[3] = mal_value_new_undefined();
+        }
         rs_read_steps_run(vm, roots[1], roots[0], step, roots[3]);
         mal_async_context_scope_exit(vm, &scope);
     } else if (step == RS_READ_ERROR) {
@@ -2080,14 +2087,15 @@ static bool rs_byte_controller_fulfill_byob_requests(
     i32 request_count = 0;
     for (MalReadableStreamReadRequest *request = reader->as.reader.requests_head;
          request != nullptr; request = request->next) {
-        if (request_count == (INT32_MAX - 1) / 2) {
+        if (request_count == (INT32_MAX - 1) / 4) {
             mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
                 "Readable byte stream has too many pending reads");
             return true;
         }
         request_count++;
     }
-    i32 root_count = 1 + request_count * 2;
+    // Each settlement keeps its request's promise, result view, steps and async context.
+    i32 root_count = 1 + request_count * 4;
     MalValue *roots = malloc((usize) root_count * sizeof(MalValue));
     if (roots == nullptr) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
@@ -2119,9 +2127,11 @@ static bool rs_byte_controller_fulfill_byob_requests(
         if (mal_value_is_undefined(request->view)) {
             break;
         }
-        usize promise_slot = 1 + settlement_count * 2;
+        usize promise_slot = 1 + settlement_count * 4;
         usize result_slot = promise_slot + 1;
         roots[promise_slot] = request->promise;
+        roots[promise_slot + 2] = request->steps;
+        roots[promise_slot + 3] = request->context;
         roots[result_slot] = rs_transfer_typed_array_view(vm, request->view);
         if (vm->completion.kind == MAL_COMPLETION_THROW) {
             break;
@@ -2165,9 +2175,8 @@ static bool rs_byte_controller_fulfill_byob_requests(
                     (u32) remainder, false));
             rs_queue_append(controller, remainder_view, 0, (f64) remainder);
         }
-        roots[result_slot] = rs_read_result(vm,
-            rs_byob_result_view(vm, destination, (u32) committed,
-                request->data_view), false);
+        roots[result_slot] = rs_byob_result_view(vm, destination, (u32) committed,
+            request->data_view);
         rs_invalidate_byob_request(controller);
         rs_request_remove(reader, request);
         settlement_count++;
@@ -2182,7 +2191,17 @@ static bool rs_byte_controller_fulfill_byob_requests(
             (f64) (source_span.length - source_offset));
     }
     for (usize i = 0; i < settlement_count; i++) {
-        rs_resolve_promise(vm, roots[1 + i * 2], roots[2 + i * 2]);
+        MalValue *settlement = &roots[1 + i * 4];
+        if (mal_value_is_undefined(settlement[2])) {
+            settlement[1] = rs_read_result(vm, settlement[1], false);
+            rs_resolve_promise(vm, settlement[0], settlement[1]);
+            continue;
+        }
+        MalAsyncContextScope scope;
+        mal_async_context_scope_enter(vm, &scope, mal_value_is_undefined(settlement[3])
+            ? nullptr : (MalAsyncContext *) mal_value_to_heap(settlement[3]));
+        rs_read_steps_run(vm, settlement[2], settlement[0], RS_READ_CHUNK, settlement[1]);
+        mal_async_context_scope_exit(vm, &scope);
     }
 
     mal_gc_unroot(&span);
@@ -2580,11 +2599,19 @@ static MalValue rs_reader_get_closed(MalVm *vm, MalValue self, const MalValue *a
     return reader == nullptr ? mal_value_new_undefined() : reader->as.reader.closed_promise;
 }
 
+/* A read that fails before it makes a request: read() rejects, a native request errors. */
+static MalValue rs_read_failed(MalVm *vm, MalValue steps, MalValue promise, MalValue error) {
+    if (mal_value_is_undefined(steps)) return rs_rejected_promise(vm, error);
+    rs_read_steps_run(vm, steps, promise, RS_READ_ERROR, error);
+    return mal_value_new_undefined();
+}
+
 /*
  * ReadableStreamDefaultReaderRead or ReadableStreamBYOBReaderRead, returning read()'s
- * promise. Given `steps` (see mal_readable_stream_read_steps_new), a default reader
- * instead makes a native read request, which returns undefined and resolves `promise`
- * with the steps' result if it is defined. The caller keeps `steps` and `promise` rooted.
+ * promise. Given `steps` (see mal_readable_stream_read_steps_new), the reader instead
+ * makes a native read or read-into request, which returns undefined and resolves
+ * `promise` with the steps' result if it is defined. The caller keeps `steps` and
+ * `promise` rooted.
  */
 static MalValue rs_reader_read_request(MalVm *vm, MalValue self, const MalValue *args,
     i32 argc, MalValue steps, MalValue promise) {
@@ -2615,7 +2642,7 @@ static MalValue rs_reader_read_request(MalVm *vm, MalValue self, const MalValue 
         if (!rs_byob_view_is_valid(vm, view, &destination, &destination_span)) {
             MalValue error = vm->completion.value;
             vm->completion = rs_normal();
-            return rs_rejected_promise(vm, error);
+            return rs_read_failed(vm, steps, promise, error);
         }
         data_view = mal_value_is_data_view_object(view);
         usize minimum_elements = 1;
@@ -2627,27 +2654,27 @@ static MalValue rs_reader_read_request(MalVm *vm, MalValue self, const MalValue 
                     &minimum_value)) {
                 MalValue error = vm->completion.value;
                 vm->completion = rs_normal();
-                return rs_rejected_promise(vm, error);
+                return rs_read_failed(vm, steps, promise, error);
             }
             if (!mal_value_is_undefined(minimum_value)) {
                 f64 raw_minimum;
                 if (!mal_vm_to_number(vm, minimum_value, &raw_minimum)) {
                     MalValue error = vm->completion.value;
                     vm->completion = rs_normal();
-                    return rs_rejected_promise(vm, error);
+                    return rs_read_failed(vm, steps, promise, error);
                 }
                 f64 integer_minimum = trunc(raw_minimum);
                 if (!isfinite(raw_minimum) || integer_minimum <= 0) {
                     MalValue error = rs_take_type_error(vm,
                         (const byte *) "ReadableStreamBYOBReader.read min must be positive");
-                    return rs_rejected_promise(vm, error);
+                    return rs_read_failed(vm, steps, promise, error);
                 }
                 usize view_elements = data_view
                     ? destination_span.length : destination->length;
                 if (integer_minimum > (f64) view_elements) {
                     MalValue error = rs_take_range_error(vm,
                         (const byte *) "ReadableStreamBYOBReader.read min exceeds the view length");
-                    return rs_rejected_promise(vm, error);
+                    return rs_read_failed(vm, steps, promise, error);
                 }
                 minimum_elements = (usize) integer_minimum;
             }
@@ -2664,7 +2691,7 @@ static MalValue rs_reader_read_request(MalVm *vm, MalValue self, const MalValue 
         if (vm->completion.kind == MAL_COMPLETION_THROW) {
             MalValue error = vm->completion.value;
             vm->completion = rs_normal();
-            return rs_rejected_promise(vm, error);
+            return rs_read_failed(vm, steps, promise, error);
         }
         destination = mal_value_to_typed_array_object(view);
         (void) mal_buffer_source_span(view, &destination_span);
@@ -2673,13 +2700,13 @@ static MalValue rs_reader_read_request(MalVm *vm, MalValue self, const MalValue 
         mal_value_to_readable_stream_object(reader->as.reader.stream);
     stream->as.stream.disturbed = true;
     if (stream->as.stream.state == MAL_READABLE_STREAM_CLOSED) {
-        if (native) {
-            rs_read_steps_run(vm, steps, promise, RS_READ_CLOSE, mal_value_new_undefined());
-            return mal_value_new_undefined();
-        }
         MalValue value = byob
             ? rs_byob_result_view(vm, destination, 0, data_view)
             : mal_value_new_undefined();
+        if (native) {
+            rs_read_steps_run(vm, steps, promise, RS_READ_CLOSE, value);
+            return mal_value_new_undefined();
+        }
         MalValue result = rs_read_result(vm, value, true);
         return rs_resolved_promise(vm, result);
     }
@@ -2748,11 +2775,11 @@ static MalValue rs_reader_read_request(MalVm *vm, MalValue self, const MalValue 
                         destination->byte_offset + (u32) committed,
                         (u32) remainder, false));
             }
-            roots[1] = rs_read_result(vm,
-                rs_byob_result_view(vm, destination, (u32) committed,
-                    data_view),
-                false);
-            roots[2] = rs_resolved_promise(vm, roots[1]);
+            roots[1] = rs_byob_result_view(vm, destination, (u32) committed, data_view);
+            if (!native) {
+                roots[1] = rs_read_result(vm, roots[1], false);
+                roots[2] = rs_resolved_promise(vm, roots[1]);
+            }
             if (remainder > 0) {
                 rs_queue_append(controller, roots[3], 0, (f64) remainder);
             } else if (controller->as.controller.close_requested &&
@@ -2761,6 +2788,7 @@ static MalValue rs_reader_read_request(MalVm *vm, MalValue self, const MalValue 
             } else {
                 rs_call_pull_if_needed(vm, controller);
             }
+            if (native) rs_read_steps_run(vm, steps, promise, RS_READ_CHUNK, roots[1]);
             MalValue result = roots[2];
             mal_gc_unroot(&span);
             return result;
@@ -2770,7 +2798,7 @@ static MalValue rs_reader_read_request(MalVm *vm, MalValue self, const MalValue 
             MalValue error = rs_take_type_error(vm,
                 (const byte *) "A byte stream closed with an incomplete element");
             rs_error_stream(vm, stream, error);
-            MalValue rejected = rs_rejected_promise(vm, error);
+            MalValue rejected = rs_read_failed(vm, steps, promise, error);
             mal_gc_unroot(&span);
             return rejected;
         }
@@ -3871,6 +3899,13 @@ enum {
     RS_TEE_CLONE_ALGORITHM,
     /** Native read request steps for the source reader, created on the first default read. */
     RS_TEE_READ_STEPS,
+    /** Native read-into request steps, created on the first BYOB read of a byte tee. */
+    RS_TEE_READ_INTO_STEPS,
+    /** The branch whose BYOB request the pending read-into request fills. */
+    RS_TEE_BYOB_BRANCH,
+    /** readAgainForBranch1 and 2: a branch pulled while the source read was pending. */
+    RS_TEE_READ_AGAIN_1,
+    RS_TEE_READ_AGAIN_2,
     RS_TEE_SLOT_COUNT,
 };
 
@@ -4001,11 +4036,31 @@ static void rs_tee_watch_reader(MalVm *vm, MalValue state, MalValue reader) {
     mal_gc_unroot(&span);
 }
 
+static void rs_tee_pull_branch(MalVm *vm, MalValue state_value, i32 branch);
+
+/* A chunk's steps begin. Pulls that its enqueues start while the read still counts as
+ * pending mark their branch to read again. */
+static void rs_tee_chunk_begin(MalNativeFunctionObject *state) {
+    mal_native_function_object_set_slot(state, RS_TEE_READ_AGAIN_1, mal_value_new_boolean(false));
+    mal_native_function_object_set_slot(state, RS_TEE_READ_AGAIN_2, mal_value_new_boolean(false));
+}
+
+/* A chunk's steps end: the source read is over, and a branch that pulled meanwhile reads. */
+static void rs_tee_chunk_end(MalVm *vm, MalNativeFunctionObject *state) {
+    mal_native_function_object_set_slot(state, RS_TEE_READING, mal_value_new_boolean(false));
+    MalValue state_value = mal_value_from_native_function_object(state);
+    if (mal_value_is_truthy(mal_native_function_object_get_slot(state, RS_TEE_READ_AGAIN_1))) {
+        rs_tee_pull_branch(vm, state_value, 1);
+    } else if (mal_value_is_truthy(mal_native_function_object_get_slot(state, RS_TEE_READ_AGAIN_2))) {
+        rs_tee_pull_branch(vm, state_value, 2);
+    }
+}
+
 /* The tee's read request chunk and close steps: `done` closes the branches. */
 static void rs_tee_read_settled(MalVm *vm, MalNativeFunctionObject *state, bool done, MalValue chunk) {
-    mal_native_function_object_set_slot(
-        state, RS_TEE_READING, mal_value_new_boolean(false));
     if (done) {
+        mal_native_function_object_set_slot(
+            state, RS_TEE_READING, mal_value_new_boolean(false));
         mal_native_function_object_set_slot(
             state, RS_TEE_CLOSED, mal_value_new_boolean(true));
         for (i32 branch = 1; branch <= 2; branch++) {
@@ -4033,6 +4088,7 @@ static void rs_tee_read_settled(MalVm *vm, MalNativeFunctionObject *state, bool 
         return;
     }
 
+    rs_tee_chunk_begin(state);
     MalValue second_chunk = chunk;
     MalRootSpan chunk_span;
     mal_gc_root(&chunk_span, &second_chunk, 1);
@@ -4095,35 +4151,128 @@ static void rs_tee_read_settled(MalVm *vm, MalNativeFunctionObject *state, bool 
         }
     }
     mal_gc_unroot(&chunk_span);
+    rs_tee_chunk_end(vm, state);
 }
 
-/* A BYOB read's promise reaction, which takes the {value, done} result apart. */
-static MalValue rs_tee_read_fulfilled(MalVm *vm, MalValue self,
+/* ReadableByteStreamControllerRespondWithNewView, through the branch's BYOB request. */
+static void rs_tee_respond_with_new_view(MalVm *vm, MalValue controller, MalValue view) {
+    MalValue roots[2] = {view, mal_value_new_undefined()};
+    MalRootSpan span;
+    mal_gc_root(&span, roots, 2);
+    roots[1] = rs_byte_controller_get_byob_request(vm, controller, nullptr, 0,
+        mal_value_new_undefined(), mal_value_new_undefined());
+    if (rs_is_kind(roots[1], MAL_READABLE_STREAM_BYOB_REQUEST)) {
+        (void) rs_byob_request_respond_with_new_view(vm, roots[1], &roots[0], 1,
+            mal_value_new_undefined(), mal_value_new_undefined());
+    }
+    mal_gc_unroot(&span);
+}
+
+/*
+ * The chunk steps of pullWithBYOBReader in ReadableByteStreamTee: the chunk fills the
+ * BYOB branch's request in the buffer its read transferred, and a copy goes to the other
+ * branch.
+ */
+static MalValue rs_tee_read_into_chunk(MalVm *vm, MalValue self,
     const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
     (void) self;
     (void) nt;
-    MalNativeFunctionObject *state = mal_value_to_native_function_object(
-        mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0));
-    MalValue result = argc >= 1 ? args[0] : mal_value_new_undefined();
-    MalValue done;
-    MalValue chunk = mal_value_new_undefined();
-    if (!mal_vm_get_property(vm, result,
-            mal_intrinsic_string_key(vm, (const byte *) "done"), &done) ||
-        (!mal_value_is_truthy(done) &&
-            !mal_vm_get_property(vm, result,
-                mal_intrinsic_string_key(vm, (const byte *) "value"), &chunk))) {
+    MalValue roots[2] = {
+        mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0),
+        argc >= 1 ? args[0] : mal_value_new_undefined(),
+    };
+    MalRootSpan span;
+    mal_gc_root(&span, roots, 2);
+    MalNativeFunctionObject *state = mal_value_to_native_function_object(roots[0]);
+    rs_tee_chunk_begin(state);
+    i32 byob_branch = mal_value_to_i32(mal_native_function_object_get_slot(state, RS_TEE_BYOB_BRANCH));
+    i32 other_branch = 3 - byob_branch;
+    bool byob_canceled = rs_tee_branch_canceled(state, byob_branch);
+    bool other_canceled = rs_tee_branch_canceled(state, other_branch);
+    MalValue clone = mal_value_new_undefined();
+    MalRootSpan clone_span;
+    mal_gc_root(&clone_span, &clone, 1);
+    if (!other_canceled && !rs_clone_byte_chunk(vm, roots[1], &clone)) {
         MalValue error = vm->completion.value;
         vm->completion = rs_normal();
-        mal_native_function_object_set_slot(
-            state, RS_TEE_READING, mal_value_new_boolean(false));
-        mal_native_function_object_set_slot(
-            state, RS_TEE_CLOSED, mal_value_new_boolean(true));
+        mal_native_function_object_set_slot(state, RS_TEE_CLOSED, mal_value_new_boolean(true));
         rs_tee_error_active_branches(vm, state, error);
-        rs_tee_settle_cancellations(
-            vm, state, false, mal_value_new_undefined());
+        clone = rs_reader_cancel(vm, mal_native_function_object_get_slot(state, RS_TEE_READER),
+            &error, 1, mal_value_new_undefined(), mal_value_new_undefined());
+        if (mal_value_is_promise_object(clone)) {
+            mal_promise_mark_handled(vm, mal_value_to_promise_object(clone));
+        }
+        rs_tee_settle_cancellations(vm, state, false, clone);
+        mal_gc_unroot(&clone_span);
+        mal_gc_unroot(&span);
         return mal_value_new_undefined();
     }
-    rs_tee_read_settled(vm, state, mal_value_is_truthy(done), chunk);
+    if (!byob_canceled) {
+        rs_tee_respond_with_new_view(vm, rs_tee_branch_controller(state, byob_branch), roots[1]);
+    }
+    if (!other_canceled && vm->completion.kind != MAL_COMPLETION_THROW) {
+        (void) rs_controller_enqueue_kind(vm, rs_tee_branch_controller(state, other_branch),
+            &clone, 1, MAL_READABLE_BYTE_STREAM_CONTROLLER,
+            (const byte *) "ReadableByteStreamController.enqueue called on incompatible receiver",
+            true);
+    }
+    if (vm->completion.kind == MAL_COMPLETION_THROW) {
+        MalValue error = vm->completion.value;
+        vm->completion = rs_normal();
+        mal_native_function_object_set_slot(state, RS_TEE_CLOSED, mal_value_new_boolean(true));
+        rs_tee_error_active_branches(vm, state, error);
+        rs_tee_settle_cancellations(vm, state, false, mal_value_new_undefined());
+    }
+    mal_gc_unroot(&clone_span);
+    mal_gc_unroot(&span);
+    rs_tee_chunk_end(vm, state);
+    return mal_value_new_undefined();
+}
+
+/*
+ * The close steps of pullWithBYOBReader: a closed source returns the BYOB branch's buffer
+ * in an empty view, and a canceled one returns nothing.
+ */
+static MalValue rs_tee_read_into_closed(MalVm *vm, MalValue self,
+    const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) self;
+    (void) nt;
+    MalValue roots[2] = {
+        mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0),
+        argc >= 1 ? args[0] : mal_value_new_undefined(),
+    };
+    MalRootSpan span;
+    mal_gc_root(&span, roots, 2);
+    MalNativeFunctionObject *state = mal_value_to_native_function_object(roots[0]);
+    mal_native_function_object_set_slot(state, RS_TEE_READING, mal_value_new_boolean(false));
+    mal_native_function_object_set_slot(state, RS_TEE_CLOSED, mal_value_new_boolean(true));
+    i32 byob_branch = mal_value_to_i32(mal_native_function_object_get_slot(state, RS_TEE_BYOB_BRANCH));
+    i32 other_branch = 3 - byob_branch;
+    bool byob_canceled = rs_tee_branch_canceled(state, byob_branch);
+    bool other_canceled = rs_tee_branch_canceled(state, other_branch);
+    MalValue byob_controller = rs_tee_branch_controller(state, byob_branch);
+    MalValue other_controller = rs_tee_branch_controller(state, other_branch);
+    const byte *invalid = (const byte *) "ReadableStream tee branch controller is invalid";
+    // Closing a branch whose BYOB read holds a partial element errors that branch, and
+    // the throw that reports it has no other observer.
+    if (!byob_canceled) {
+        (void) rs_controller_close_kind(vm, byob_controller, MAL_READABLE_BYTE_STREAM_CONTROLLER, invalid);
+        vm->completion = rs_normal();
+    }
+    if (!other_canceled) {
+        (void) rs_controller_close_kind(vm, other_controller, MAL_READABLE_BYTE_STREAM_CONTROLLER, invalid);
+        vm->completion = rs_normal();
+    }
+    if (!mal_value_is_undefined(roots[1])) {
+        if (!byob_canceled) rs_tee_respond_with_new_view(vm, byob_controller, roots[1]);
+        vm->completion = rs_normal();
+        if (!other_canceled) rs_byte_controller_respond_closed(vm, other_controller);
+        vm->completion = rs_normal();
+    }
+    if (!byob_canceled || !other_canceled) {
+        rs_tee_settle_cancellations(vm, state, false, mal_value_new_undefined());
+    }
+    mal_gc_unroot(&span);
     return mal_value_new_undefined();
 }
 
@@ -4187,26 +4336,23 @@ static MalValue rs_tee_cancel_rejected(MalVm *vm, MalValue self,
     return mal_value_new_undefined();
 }
 
-static MalValue rs_tee_pull(MalVm *vm, MalValue self, const MalValue *args,
-    i32 argc, MalValue nt, MalValue callee) {
-    (void) self;
-    (void) nt;
-    MalNativeFunctionObject *pull = mal_value_to_native_function_object(callee);
-    MalValue state_value = mal_native_function_object_get_slot(pull, 0);
+/*
+ * pull1Algorithm and pull2Algorithm: a branch reads the source with its BYOB request's
+ * view, or with a read request when it has none. A pull while a read is pending makes
+ * that read's chunk steps pull for the branch again once they finish.
+ */
+static void rs_tee_pull_branch(MalVm *vm, MalValue state_value, i32 branch) {
     MalNativeFunctionObject *state =
         mal_value_to_native_function_object(state_value);
-    i32 branch = mal_value_to_i32(
-        mal_native_function_object_get_slot(pull, 1));
-    if (argc >= 1) {
-        mal_native_function_object_set_slot(state,
-            branch == 1 ? RS_TEE_CONTROLLER_1 : RS_TEE_CONTROLLER_2,
-            args[0]);
+    if (mal_value_is_truthy(mal_native_function_object_get_slot(
+            state, RS_TEE_CLOSED))) {
+        return;
     }
     if (mal_value_is_truthy(mal_native_function_object_get_slot(
-            state, RS_TEE_CLOSED)) ||
-        mal_value_is_truthy(mal_native_function_object_get_slot(
             state, RS_TEE_READING))) {
-        return mal_value_new_undefined();
+        mal_native_function_object_set_slot(state,
+            branch == 1 ? RS_TEE_READ_AGAIN_1 : RS_TEE_READ_AGAIN_2, mal_value_new_boolean(true));
+        return;
     }
     mal_native_function_object_set_slot(
         state, RS_TEE_READING, mal_value_new_boolean(true));
@@ -4214,8 +4360,9 @@ static MalValue rs_tee_pull(MalVm *vm, MalValue self, const MalValue *args,
         mal_native_function_object_get_slot(state, RS_TEE_READER);
     MalReadableStreamObject *source_reader =
         mal_value_to_readable_stream_object(reader_value);
-    MalReadableStreamObject *branch_controller = argc >= 1
-        ? mal_value_to_readable_stream_object(args[0]) : nullptr;
+    MalValue controller_value = rs_tee_branch_controller(state, branch);
+    MalReadableStreamObject *branch_controller = mal_value_is_undefined(controller_value)
+        ? nullptr : mal_value_to_readable_stream_object(controller_value);
     MalReadableStreamObject *branch_stream = branch_controller == nullptr
         ? nullptr : mal_value_to_readable_stream_object(
               branch_controller->as.controller.stream);
@@ -4250,7 +4397,7 @@ static MalValue rs_tee_pull(MalVm *vm, MalValue self, const MalValue *args,
             mal_native_function_object_set_slot(
                 state, RS_TEE_READING, mal_value_new_boolean(false));
             mal_gc_unroot(&switch_span);
-            return mal_value_new_undefined();
+            return;
         }
         reader_value = mal_value_from_readable_stream_object(source_reader);
         mal_native_function_object_set_slot(
@@ -4258,59 +4405,55 @@ static MalValue rs_tee_pull(MalVm *vm, MalValue self, const MalValue *args,
         rs_tee_watch_reader(vm, state_value, reader_value);
         mal_gc_unroot(&switch_span);
     }
-    MalValue promise;
-    if (byob_pull) {
-        MalTypedArrayObject *destination =
-            mal_value_to_typed_array_object(branch_request->view);
-        u32 capacity = mal_typed_array_object_byte_length(destination) -
-            (u32) branch_request->bytes_filled;
-        MalValue read_args[1] = {rs_auto_allocate_view(vm, capacity)};
-        MalRootSpan read_span;
-        mal_gc_root(&read_span, read_args, 1);
-        MalBufferSourceSpan source_span;
-        MalBufferSourceSpan read_span_bytes;
-        if (mal_buffer_source_span(branch_request->view, &source_span) ==
-                MAL_BUFFER_SOURCE_SPAN_OK &&
-            mal_buffer_source_span(read_args[0], &read_span_bytes) ==
-                MAL_BUFFER_SOURCE_SPAN_OK &&
-            capacity > 0) {
-            memcpy(read_span_bytes.data,
-                source_span.data + branch_request->bytes_filled, capacity);
-        }
-        promise = rs_reader_read(vm, reader_value, read_args, 1,
-            mal_value_new_undefined(), mal_value_new_undefined());
-        mal_gc_unroot(&read_span);
-    } else {
-        // A read request with chunk, close and error steps, as the spec's tee makes,
-        // never builds a {value, done} result whose resolution would look up `then`.
-        // The pull settles with the read, like the promise read it replaces.
-        MalValue steps = mal_native_function_object_get_slot(state, RS_TEE_READ_STEPS);
-        if (mal_value_is_undefined(steps)) {
-            steps = mal_readable_stream_read_steps_new(vm, state_value,
+    // A read or read-into request with chunk, close and error steps, as the spec's tee
+    // makes, never builds a {value, done} result whose resolution would look up `then`.
+    i32 steps_slot = byob_pull ? RS_TEE_READ_INTO_STEPS : RS_TEE_READ_STEPS;
+    MalValue steps = mal_native_function_object_get_slot(state, steps_slot);
+    if (mal_value_is_undefined(steps)) {
+        steps = byob_pull
+            ? mal_readable_stream_read_steps_new(vm, state_value,
+                rs_tee_read_into_chunk, rs_tee_read_into_closed, rs_tee_read_rejected)
+            : mal_readable_stream_read_steps_new(vm, state_value,
                 rs_tee_read_chunk, rs_tee_read_closed, rs_tee_read_rejected);
-            mal_native_function_object_set_slot(state, RS_TEE_READ_STEPS, steps);
-        }
-        MalValue pull_promise = mal_value_from_promise_object(rs_new_promise(vm));
-        MalRootSpan pull_span;
-        mal_gc_root(&pull_span, &pull_promise, 1);
-        (void) rs_reader_read_request(vm, reader_value, nullptr, 0, steps, pull_promise);
-        mal_gc_unroot(&pull_span);
-        if (vm->completion.kind == MAL_COMPLETION_THROW) {
-            mal_native_function_object_set_slot(
-                state, RS_TEE_READING, mal_value_new_boolean(false));
-        }
-        return pull_promise;
+        mal_native_function_object_set_slot(state, steps_slot, steps);
     }
+    MalValue view = mal_value_new_undefined();
+    MalRootSpan view_span;
+    mal_gc_root(&view_span, &view, 1);
+    if (byob_pull) {
+        // pullWithBYOBReader reads into the branch's BYOB request view. The read transfers
+        // that view's buffer, and the chunk steps hand it back through respondWithNewView.
+        mal_native_function_object_set_slot(state, RS_TEE_BYOB_BRANCH, mal_value_from_i32(branch));
+        MalValue byob_request = rs_byte_controller_get_byob_request(vm, controller_value, nullptr, 0,
+            mal_value_new_undefined(), mal_value_new_undefined());
+        if (rs_is_kind(byob_request, MAL_READABLE_STREAM_BYOB_REQUEST)) {
+            view = mal_value_to_readable_stream_object(byob_request)->as.byob_request.view;
+        }
+        (void) rs_reader_read_request(vm, reader_value, &view, 1, steps, mal_value_new_undefined());
+    } else {
+        (void) rs_reader_read_request(vm, reader_value, nullptr, 0, steps, mal_value_new_undefined());
+    }
+    mal_gc_unroot(&view_span);
     if (vm->completion.kind == MAL_COMPLETION_THROW) {
         mal_native_function_object_set_slot(
             state, RS_TEE_READING, mal_value_new_boolean(false));
-        return promise;
     }
-    MalValue fulfilled = rs_callback(vm, rs_tee_read_fulfilled, state_value);
-    MalValue rejected = rs_callback(vm, rs_tee_read_rejected, state_value);
-    mal_promise_perform_then(vm, promise, fulfilled, rejected,
-        mal_value_new_undefined(), mal_value_new_undefined());
-    return promise;
+}
+
+static MalValue rs_tee_pull(MalVm *vm, MalValue self, const MalValue *args,
+    i32 argc, MalValue nt, MalValue callee) {
+    (void) self;
+    (void) nt;
+    MalNativeFunctionObject *pull = mal_value_to_native_function_object(callee);
+    MalValue state_value = mal_native_function_object_get_slot(pull, 0);
+    i32 branch = mal_value_to_i32(mal_native_function_object_get_slot(pull, 1));
+    if (argc >= 1) {
+        mal_native_function_object_set_slot(mal_value_to_native_function_object(state_value),
+            branch == 1 ? RS_TEE_CONTROLLER_1 : RS_TEE_CONTROLLER_2, args[0]);
+    }
+    rs_tee_pull_branch(vm, state_value, branch);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return mal_value_new_undefined();
+    return rs_resolved_promise(vm, mal_value_new_undefined());
 }
 
 static MalValue rs_tee_cancel(MalVm *vm, MalValue self, const MalValue *args,
@@ -4476,6 +4619,8 @@ bool mal_readable_stream_tee(
     slots[RS_TEE_READER] = roots[1];
     slots[RS_TEE_CLONE_ALGORITHM] = roots[5];
     slots[RS_TEE_READING] = mal_value_new_boolean(false);
+    slots[RS_TEE_READ_AGAIN_1] = mal_value_new_boolean(false);
+    slots[RS_TEE_READ_AGAIN_2] = mal_value_new_boolean(false);
     slots[RS_TEE_CANCELED_1] = mal_value_new_boolean(false);
     slots[RS_TEE_CANCELED_2] = mal_value_new_boolean(false);
     slots[RS_TEE_CLOSED] = mal_value_new_boolean(false);
