@@ -4098,6 +4098,7 @@ static void mal_fetch_respond_after_body(MalFetchRequest *req, MalValue response
 #define MAL_FETCH_PUMP_WINDOW ((u64) 256 * 1024)
 
 static MalValue mal_fetch_error_value(MalVm *vm, const char *message);
+static void mal_fetch_invoke(MalVm *vm, MalValue receiver, const char *name, MalValue *args, i32 argc);
 
 /* The pump's own reference goes last: callers hold one of their own. */
 static void mal_fetch_pump_finish(MalFetchRequest *req) {
@@ -4140,6 +4141,26 @@ static void mal_fetch_cancel_body(MalVm *vm, MalValue response, const char *mess
     } else {
         mal_fetch_cancel_reader(vm, roots[1], message);
     }
+    mal_gc_unroot(&root);
+}
+
+/*
+ * A response body that fails after its head went out can no longer change the answer:
+ * the client gets a truncated body, and the error goes to the server's log, as a failed
+ * handler's does without an `error` option. That option is not called, since the
+ * Response it returns has nowhere to go, and the process does not fail for one broken
+ * response. A client that leaves cancels the body instead, which is no failure.
+ */
+static void mal_fetch_report_body_error(MalVm *vm, MalValue error) {
+    MalValue roots[2] = {error, mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    if (mal_vm_get_property(vm, vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS],
+            mal_intrinsic_string_key(vm, (const byte *) "console"), &roots[1])
+        && mal_value_is_object(roots[1])) {
+        mal_fetch_invoke(vm, roots[1], "error", roots, 1);
+    }
+    vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
     mal_gc_unroot(&root);
 }
 
@@ -4240,7 +4261,9 @@ static MalValue mal_fetch_pump_on_read(
         } else if (!mal_value_is_typed_array_object(roots[1])
             || mal_value_to_typed_array_object(roots[1])->kind != MAL_TA_UINT8
             || mal_buffer_source_span(roots[1], &span) != MAL_BUFFER_SOURCE_SPAN_OK) {
-            mal_fetch_pump_abort(vm, req, "a response body chunk must be a Uint8Array");
+            static const char message[] = "a response body chunk must be a Uint8Array";
+            mal_fetch_report_body_error(vm, mal_fetch_error_value(vm, message));
+            mal_fetch_pump_abort(vm, req, message);
         } else if (span.length == 0) {
             mal_fetch_pump(vm, req);
         } else {
@@ -4264,10 +4287,11 @@ static MalValue mal_fetch_pump_on_read(
 
 static MalValue mal_fetch_pump_on_error(
     MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue nt, MalValue callee) {
-    (void) this_value; (void) args; (void) arg_count; (void) nt;
+    (void) this_value; (void) nt;
     MalFetchRequest *req = mal_fetch_unbox_request(
         mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0));
     req->pump_reading = false;
+    if (!req->pump_finished) mal_fetch_report_body_error(vm, arg_count > 0 ? args[0] : mal_value_new_undefined());
     // The stream errored, so there is nothing to cancel.
     mal_fetch_pump_abort(vm, req, nullptr);
     mal_fetch_request_release(req);

@@ -38,6 +38,8 @@ serve({
 });
 ```
 
+A response body stream that fails after the response started can no longer change the answer: the client receives a truncated body, and the error goes to the server's log through `console.error`. The `error` handler is not called for it, because the `Response` it returns could not be sent. A client that disconnects cancels the body stream instead, which is not logged.
+
 `server.close()` stops accepting connections and fulfills once in-flight requests have finished. `await using` closes the server at the end of its scope, and a `signal` option closes it when an `AbortSignal` aborts.
 
 ## Serve files
