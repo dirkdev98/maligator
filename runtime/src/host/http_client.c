@@ -37,6 +37,11 @@
 #define MAL_HTTP2_KEEP_ALIVE_DELAY_S 60
 #define MAL_HTTP2_KEEP_ALIVE_INTERVAL_S 15
 #define MAL_HTTP2_KEEP_ALIVE_COUNT 4
+/* A pooled connection silent this long may have lost its peer, so the next exchange
+ * waits for a PING to come back before its stream opens, and moves to a new connection
+ * when nothing arrives in time. Chromium's session health check uses both intervals. */
+#define MAL_HTTP2_PING_IDLE_NS 10000000000LL
+#define MAL_HTTP2_PING_TIMEOUT_NS 10000000000LL
 // Receive windows sized for throughput on high-latency links; each stream still
 // buffers at most its window while its consumer withholds read credit.
 #define MAL_HTTP2_STREAM_WINDOW (1024 * 1024)
@@ -196,8 +201,14 @@ typedef struct MalHttp2Connection {
     MalTimer service_timer;
     // Retires the connection when the pool holds too many idle ones.
     MalTimer idle_timer;
+    // Gives up on a peer that has not answered the PING sent on reuse.
+    MalTimer ping_timer;
     // When the last exchange left, or 0 while exchanges use the connection.
     i64 idle_since;
+    // When the peer last sent anything.
+    i64 received_at;
+    // Exchanges hold their streams until the peer answers the PING sent on reuse.
+    bool ping_pending;
     // No new streams: a GOAWAY went either way, or the session or transport failed.
     bool closing;
     const char *error;
@@ -1657,6 +1668,7 @@ static bool client_negotiated_h2(MalHttpClient *client) {
 static void h2_read_ready(void *data);
 static void h2_write_ready(void *data);
 static void h2_service(MalHttp2Connection *conn);
+static void h2_fail_all(MalHttp2Connection *conn, const char *message, MalHttpClientFailure failure);
 
 static void h2_kick(MalHttp2Connection *conn) {
     mal_reactor_rearm_timer(&conn->transport.host->reactor, &conn->service_timer, mal_reactor_now_ns());
@@ -1679,6 +1691,7 @@ static void h2_close(MalHttp2Connection *conn) {
     }
     mal_reactor_cancel_timer(reactor, &conn->service_timer);
     mal_reactor_cancel_timer(reactor, &conn->idle_timer);
+    mal_reactor_cancel_timer(reactor, &conn->ping_timer);
     (void) mal_reactor_cancel_op(reactor, &transport->read_op);
     (void) mal_reactor_cancel_op(reactor, &transport->write_op);
     if (transport->fd >= 0) mal_net_close(transport->fd);
@@ -1696,6 +1709,29 @@ static void h2_idle_due(void *data) {
     conn->closing = true;
     (void) mal_h2_session_submit_goaway(conn->session, MAL_H2_NO_ERROR, nullptr, 0);
     h2_service(conn);
+}
+
+// No frame answered the PING: the requests it held were never sent, so they replay elsewhere.
+static void h2_ping_due(void *data) {
+    MalHttp2Connection *conn = data;
+    if (!conn->ping_pending) return;
+    conn->ping_pending = false;
+    h2_fail_all(conn, "HTTP/2 connection did not answer a PING", MAL_HTTP_CLIENT_FAILURE_UNPROCESSED);
+    h2_close(conn);
+}
+
+/* Reusing a connection that has been silent for a while first checks that its peer
+ * is still there; a peer that vanished without closing is otherwise only noticed by
+ * TCP keep-alive, minutes later. */
+static void h2_check_peer(MalHttp2Connection *conn) {
+    i64 now = mal_reactor_now_ns();
+    if (conn->ping_pending || conn->clients != nullptr || now - conn->received_at < MAL_HTTP2_PING_IDLE_NS) return;
+    byte payload[8];
+    u64 sequence = atomic_fetch_add_explicit(&client_sequence, 1, memory_order_relaxed);
+    memcpy(payload, &sequence, sizeof payload);
+    if (!mal_h2_session_submit_ping(conn->session, payload)) return;
+    conn->ping_pending = true;
+    mal_reactor_rearm_timer(&conn->transport.host->reactor, &conn->ping_timer, now + MAL_HTTP2_PING_TIMEOUT_NS);
 }
 
 /*
@@ -1740,6 +1776,7 @@ static void h2_attach(MalHttp2Connection *conn, MalHttpClient *client) {
         if (!client->retained_work && !client->read_op.unreferenced)
             client->retained_work = mal_reactor_retain_work(&client->host->reactor);
     }
+    h2_check_peer(conn);
     // An exchange whose lookup finished late still queues behind earlier ones.
     MalHttpClient **link = &conn->clients;
     while (*link != nullptr && (*link)->sequence < client->sequence) link = &(*link)->h2_next;
@@ -1902,6 +1939,8 @@ static void h2_adopt(MalHttpClient *client) {
     client->read_ended = client->read_failed = false;
     conn->service_timer = (MalTimer) {.heap_index = -1, .unreferenced = true, .waker = {.fn = h2_service_due, .data = conn}};
     conn->idle_timer = (MalTimer) {.heap_index = -1, .unreferenced = true, .waker = {.fn = h2_idle_due, .data = conn}};
+    conn->ping_timer = (MalTimer) {.heap_index = -1, .unreferenced = true, .waker = {.fn = h2_ping_due, .data = conn}};
+    conn->received_at = mal_reactor_now_ns();
     conn->next = host->http2_connections;
     host->http2_connections = conn;
     conn->clients = client;
@@ -2033,7 +2072,7 @@ static void h2_dispatch(MalHttp2Connection *conn) {
                 MAL_HTTP_CLIENT_FAILURE_UNPROCESSED);
             continue;
         }
-        if (!mal_h2_session_can_open_stream(conn->session)) return;
+        if (conn->ping_pending || !mal_h2_session_can_open_stream(conn->session)) return;
         h2_open(client);
     }
 }
@@ -2278,6 +2317,11 @@ static MalHttpClient *h2_client(MalHttp2Connection *conn, u32 stream_id) {
 static void h2_events(MalHttp2Connection *conn) {
     MalH2Event *event;
     while ((event = mal_h2_session_next_event(conn->session)) != nullptr) {
+        // Any frame shows the peer is alive, the PING's acknowledgement included.
+        if (conn->ping_pending) {
+            conn->ping_pending = false;
+            mal_reactor_cancel_timer(&conn->transport.host->reactor, &conn->ping_timer);
+        }
         MalHttpClient *client = event->stream_id == 0 ? nullptr : h2_client(conn, event->stream_id);
         switch (event->kind) {
             case MAL_H2_EVENT_HEADERS:
@@ -2410,6 +2454,7 @@ static void h2_read_ready(void *data) {
         ssize_t count = client_transport_read(transport, buffer, sizeof(buffer));
         if (count > 0) {
             turn += (usize) count;
+            conn->received_at = mal_reactor_now_ns();
             if (!mal_h2_session_receive(conn->session, buffer, (usize) count)) break;
             continue;
         }
