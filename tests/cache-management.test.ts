@@ -4,12 +4,18 @@ import {
 	mkdirSync,
 	mkdtempSync,
 	rmSync,
+	statSync,
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import {
+	artifactActionKey,
+	artifactProducer,
+	publishArtifactAction,
+} from "../src/artifact-store.ts";
 import {
 	cacheBudget,
 	clearAllMaligatorCaches,
@@ -26,7 +32,8 @@ import {
 import { maligatorCacheDirectory } from "../src/cache-root.ts";
 import { CommandProgress } from "../src/command-progress.ts";
 
-const DAY = 24 * 60 * 60 * 1000;
+const MINUTE = 60 * 1000;
+const DAY = 24 * 60 * MINUTE;
 const GIB = 1024 ** 3;
 // Fixture ages must follow the real creation time, which utimes cannot backdate on Linux.
 const pruneNowMs = Date.now() + 30 * DAY;
@@ -60,6 +67,22 @@ function artifact(
 	const usedAt = new Date(pruneNowMs - ageDays * DAY);
 	utimesSync(directory, usedAt, usedAt);
 	return directory;
+}
+
+/** Publishes a one-output action, last used `idleMs` before the prune, and its paths. */
+function publishedAction(root: string, stage: string, index: number, idleMs: number) {
+	const producer = artifactProducer(stage, 1, "test");
+	const action = artifactActionKey(producer, index);
+	const output = path.join(root, `${stage}-${index}`);
+	writeFileSync(output, `${stage} ${index} `.repeat(100));
+	const blob = publishArtifactAction(root, stage, producer, action, [
+		{ name: "output", file: output },
+	]).outputs[0]!.path;
+	rmSync(output);
+	const manifest = path.join(root, "actions", stage, producer, `${action}.json`);
+	const usedAt = new Date(pruneNowMs - idleMs);
+	for (const target of [manifest, blob]) utimesSync(target, usedAt, usedAt);
+	return { manifest, blob };
 }
 
 describe("Maligator cache management", () => {
@@ -287,6 +310,51 @@ describe("Maligator cache management", () => {
 		expect(result?.pruned?.removed.map((entry) => entry.path)).toEqual([old]);
 		expect(existsSync(recent)).toBe(true);
 		expect(readCacheUsage(root)).toMatchObject({ bytes: 1000, removedBytes: 1000 });
+	});
+
+	it("evicts linked binaries unused for minutes from an over-budget cache", () => {
+		const root = cacheRoot();
+		const newest = Array.from({ length: 8 }, (_, index) =>
+			publishedAction(root, "linked-binary", index, 10_000),
+		);
+		const recent = publishedAction(root, "linked-binary", 8, MINUTE);
+		const idle = publishedAction(root, "linked-binary", 9, 5 * MINUTE);
+		const archive = publishedAction(root, "runtime-archive", 0, 5 * MINUTE);
+
+		maintainMaligatorCache({
+			cacheRoot: root,
+			nowMs: pruneNowMs,
+			freeBytes: 500 * GIB,
+			environment: { MALIGATOR_CACHE_MAX_GB: String(1 / GIB) },
+		});
+
+		expect(existsSync(idle.manifest)).toBe(false);
+		expect(existsSync(idle.blob)).toBe(false);
+		for (const kept of [...newest, recent, archive]) {
+			expect(existsSync(kept.manifest)).toBe(true);
+			expect(existsSync(kept.blob)).toBe(true);
+		}
+	});
+
+	it("evicts linked binaries before older entries of other action families", () => {
+		const root = cacheRoot();
+		const family = (stage: string, oldestIdleMs: number) =>
+			Array.from({ length: 9 }, (_, index) =>
+				publishedAction(root, stage, index, index === 0 ? oldestIdleMs : 10_000),
+			)[0]!;
+		const binary = family("linked-binary", 2 * DAY);
+		const object = family("compiler-overlay-object", 3 * DAY);
+		const binaryBytes = statSync(binary.blob).size + statSync(binary.manifest).size;
+
+		pruneMaligatorCache({
+			cacheRoot: root,
+			maxBytes: inspectMaligatorCache(root).totalBytes - binaryBytes,
+			minAgeMs: 0,
+			nowMs: pruneNowMs,
+		});
+
+		expect(existsSync(binary.blob)).toBe(false);
+		expect(existsSync(object.blob)).toBe(true);
 	});
 
 	it("leaves a cache within budget untouched", () => {

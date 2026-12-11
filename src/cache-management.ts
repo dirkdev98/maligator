@@ -43,6 +43,15 @@ const USAGE_JOURNAL = ".usage-journal";
 const MAINTENANCE_MARKER = ".maintenance-started";
 /** Entries used this recently may belong to a command that is still running. */
 const PROTECTION_MS = HOUR;
+const LINKED_BINARY_FAMILY = "actions/linked-binary";
+/**
+ * Linked binaries are most of the cache's growth: each native test links its own, about
+ * 100 MB, and every source change makes a tree's earlier ones unreachable. A command runs
+ * a copy it materialized from the cache, never the cached file, and relinking costs about
+ * half a second, so maintenance evicts them by recency once they sit unused this long,
+ * instead of letting an hour of test runs pile up beyond the budget.
+ */
+const LINKED_BINARY_PROTECTION_MS = 2 * MINUTE;
 /** Below this much free space maintenance starts at once and protects less. */
 const DISK_RESERVE_BYTES = 10 * GIB;
 const LOW_DISK_PROTECTION_MS = 10 * MINUTE;
@@ -115,7 +124,10 @@ export interface CachePruneOptions {
 	/** Size to prune back to; defaults to the budget's target. */
 	maxBytes?: number;
 	minAgeMs?: number;
-	/** Entries used within this window are never removed, even in an emergency. */
+	/**
+	 * Entries used within this window are never removed, even in an emergency. Linked
+	 * binaries use a shorter one.
+	 */
 	protectMs?: number;
 	dryRun?: boolean;
 	nowMs?: number;
@@ -513,6 +525,17 @@ function pruneLocked(
 	const emergency = before.totalBytes > maxBytes * 2;
 	const removed: Array<CacheEntry> = [];
 	const removedPaths = new Set<string>();
+	const linkedBinaryDigests = new Set(
+		before.entries
+			.filter((candidate) => candidate.family === LINKED_BINARY_FAMILY)
+			.flatMap((candidate) => actionBlobDigests(candidate.path)),
+	);
+	const protectionMs = (candidate: CacheEntry): number =>
+		candidate.family === LINKED_BINARY_FAMILY ||
+		(candidate.family === "blobs" &&
+			linkedBinaryDigests.has(blobDigest(root, candidate.path) ?? ""))
+			? Math.min(protectMs, LINKED_BINARY_PROTECTION_MS)
+			: protectMs;
 	const recordRemoval = (candidate: CacheEntry): void => {
 		removedPaths.add(candidate.path);
 		removed.push(candidate);
@@ -522,7 +545,8 @@ function pruneLocked(
 	// after the scan stays; any read that still races a removal sees an ordinary miss.
 	const remove = (candidate: CacheEntry): boolean => {
 		if (removedPaths.has(candidate.path)) return false;
-		if (!dryRun && nowMs - lastUsedMs(candidate.path) < protectMs) return false;
+		if (!dryRun && nowMs - lastUsedMs(candidate.path) < protectionMs(candidate))
+			return false;
 		if (!dryRun) rmSync(candidate.path, { recursive: true, force: true });
 		recordRemoval(candidate);
 		return true;
@@ -531,7 +555,7 @@ function pruneLocked(
 		const owner = scratchOwner(candidate);
 		if (owner !== undefined && processIsAlive(owner)) return false;
 		const age = nowMs - candidate.lastUsedMs;
-		return age >= protectMs && (emergency || age >= minAgeMs);
+		return age >= protectionMs(candidate) && (emergency || age >= minAgeMs);
 	};
 
 	// A crashed command leaves its scratch behind; it is garbage regardless of budget.
@@ -645,7 +669,11 @@ function pruneLocked(
 		}
 	}
 
-	const actionFamilies = new Set(actions.map((candidate) => candidate.family));
+	// Linked binaries are the cheapest entries to rebuild per byte, so they go first.
+	const actionFamilies = [...new Set(actions.map((candidate) => candidate.family))].sort(
+		(left, right) =>
+			Number(right === LINKED_BINARY_FAMILY) - Number(left === LINKED_BINARY_FAMILY),
+	);
 	const pruneActionFamily = (familyName: string) => {
 		const family = actions.filter((candidate) => candidate.family === familyName);
 		const retained = retainedPerFamily(family, 8);

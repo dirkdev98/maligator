@@ -1129,10 +1129,13 @@ export function buildSharedDevelopmentRunner(
 			LINKED_BINARY_PRODUCER,
 			key,
 		);
-		if (action !== undefined) {
-			const binary = artifactOutput(action, "binary");
-			const executable = sharedRunnerExecutable(context, key, artifactName);
-			if (!existsSync(executable)) materializeArtifact(binary, executable);
+		const binary = action === undefined ? undefined : artifactOutput(action, "binary");
+		const executable = sharedRunnerExecutable(context, key, artifactName);
+		if (
+			binary !== undefined &&
+			(existsSync(executable) ||
+				restoredFromCache(() => materializeArtifact(binary, executable)))
+		) {
 			context.onCacheEvent?.({ artifact: "binary", hit: true, path: binary.path });
 			context.onBuildPhase?.({
 				phase: "link",
@@ -1154,6 +1157,17 @@ export function buildSharedDevelopmentRunner(
 		}).binaryPath;
 	} finally {
 		rmSync(work, { recursive: true, force: true });
+	}
+}
+
+/** Maintenance can evict a cached binary between its read and its copy: a miss. */
+function restoredFromCache(restore: () => void): boolean {
+	try {
+		restore();
+		return true;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+		throw error;
 	}
 }
 
@@ -1417,10 +1431,9 @@ function linkLocalBinary(
 		linkKey,
 	);
 	phaseStartedAt = performance.now();
-	if (cached !== undefined) {
-		const binary = artifactOutput(cached, "binary");
+	const binary = cached === undefined ? undefined : artifactOutput(cached, "binary");
+	if (binary !== undefined && restoredFromCache(() => restoreBinary(binary))) {
 		context.onCacheEvent?.({ artifact: "binary", hit: true, path: binary.path });
-		restoreBinary(binary);
 		const linkDurationMs = performance.now() - phaseStartedAt;
 		context.onBuildPhase?.({
 			phase: "link",
