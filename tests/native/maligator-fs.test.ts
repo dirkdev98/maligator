@@ -143,10 +143,10 @@ it("releases descriptors after cancelling a reader, including while it opens", (
 	}
 });
 
-function memoryRun(binary: string, input: Buffer): { peak: number; output: unknown } {
+/** Peak RSS of one size-scenario run in `cwd`, which holds its input. */
+function memoryRun(binary: string, cwd: string): { peak: number; output: unknown } {
 	const { executable, args } = resolveHarnessExecutionInvocation(binary);
 	const darwin = process.platform === "darwin";
-	const cwd = incrementalDirectory("size", input);
 	const report = path.join(cwd, "rss.txt");
 	const result = spawnSync(
 		"/usr/bin/time",
@@ -166,11 +166,16 @@ function memoryRun(binary: string, input: Buffer): { peak: number; output: unkno
 	return { peak, output: JSON.parse(result.stdout) };
 }
 
-it("bounds peak resident memory for 16 MiB of additional streamed data", () => {
-	const additionalLength = 16 * 1024 * 1024;
+it("bounds peak resident memory for 64 MiB of additional streamed data", () => {
+	const additionalLength = 64 * 1024 * 1024;
 	const input = Buffer.alloc(2 * additionalLength, 7);
-	// A streamed control includes allocator and collector warm-up in both peaks.
+	// The control streams long enough for the collector to reach its steady cycle, in
+	// which a major reclaims the chunks minors promote from the stream's read-ahead
+	// queue. A shorter control ends during warm-up, so its lower peak made the
+	// difference measure warm-up rather than retention.
 	const controlInput = input.subarray(0, additionalLength);
+	const streamedDirectory = incrementalDirectory("size", input);
+	const controlDirectory = incrementalDirectory("size", controlInput);
 	const expected = { length: input.length, checksum: 7 * input.length };
 	const expectedControl = {
 		length: controlInput.length,
@@ -179,14 +184,15 @@ it("bounds peak resident memory for 16 MiB of additional streamed data", () => {
 	for (const binary of backends(pair)) {
 		if (process.env.MAL_ASAN === "1" || process.env.MAL_TSAN === "1") {
 			// Instrumented allocators retain freed stores and change the RSS baseline.
-			const stdout = runToStdout(binary, { cwd: incrementalDirectory("size", input) });
+			const stdout = runToStdout(binary, { cwd: streamedDirectory });
 			expect(JSON.parse(stdout)).toEqual(expected);
 			continue;
 		}
-		// Process residency varies between runs, so use the median of paired measurements.
+		// Steady-state peaks still vary by a few MiB with collection timing, so use the
+		// median of paired measurements.
 		const growth = Array.from({ length: 3 }, () => {
-			const control = memoryRun(binary, controlInput);
-			const streamed = memoryRun(binary, input);
+			const control = memoryRun(binary, controlDirectory);
+			const streamed = memoryRun(binary, streamedDirectory);
 			expect(control.output).toEqual(expectedControl);
 			expect(streamed.output).toEqual(expected);
 			return streamed.peak - control.peak;
