@@ -1275,10 +1275,6 @@ The target is the complete ECMA-429 server surface except WebAssembly.
 
 ## W3: fetch and crypto
 
-- [ ] fetch integrity: hash through a SHA-2 entry on ring, which TLS already links,
-      instead of `mal_digest_*`, whose dispatcher links every node:crypto digest
-      (+49,968 B on the fetch size fixture).
-
 - [ ] Curate the WPT `fetch/api` tests that need a server, with a local stand-in for
       wptserve's handlers, and run them on the native fetch.
 
@@ -1393,11 +1389,13 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       `agreement::PrivateKey` with its assembly should reach Node at the cost of a C
       build. P-384 trails less: 2.06k and 8.0k against 2.4k and 8.8k.
 
-- [ ] blocking pool: four threads bound concurrent work that keeps them busy. With 64
-      in flight, P-256 sign runs 245k/s against Node's 153k and Bun's 324k at fewer
-      instructions per op than either, and `fs.promises.stat` 667k/s against Node's
-      455k and Bun's 778k while the workers sit in `stat` and the main thread waits.
-      Bun finishes both faster on more CPU time. Measure a pool sized to the CPU count.
+- [ ] blocking pool: the main thread, not the four workers, bounds a server. A
+      CPU-sized compute pool takes subtle P-256 sign at 64 in flight from 257k to
+      430k/s (Node 195k, Bun 354k), but an HTTP server that stats and signs per request
+      drops from 91-102k to 76-83k rps (Node 60-66k, Bun 77-80k), and a mixed in-process
+      load from 103k to 90-96k at every size from 4 to 11: each idle worker costs the
+      submitting thread a wakeup. A larger pool pays only once submissions stop waking
+      idle workers, for example by batching wakeups per event-loop turn.
 
 - [ ] crypto: ring's P-256 signer draws its nonce through getentropy, about 9% of sign
       time. ring seals `SecureRandom` and getrandom 0.2 honours a custom backend only
@@ -1405,27 +1403,28 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       without patching ring. It needs a ring release with a pluggable generator or
       another signer (see the P-256 ECDH item).
 
-- [ ] crypto: P-256 key generation runs 4.6k to 5.9k/s against Node's 55k and Bun's
-      127k. `primeorder` multiplies the base point without p256's `precomputed-tables`,
-      which need primeorder's `std` or `critical-section` feature, absent from the
-      no_std archive.
+- [ ] crypto: P-256 paths that derive a public point from a scalar alone still
+      multiply the base point without precomputed tables: `createECDH().setPrivateKey`
+      runs 4.2k to 5.5k/s against Node's 85k and Bun's 115k, and `sign` with a digest
+      other than SHA-256 on a P-256 key 2.6k to 2.8k against Node's 51k and Bun's 69k.
+      ring derives a point only next to a given public key and signs only with its
+      fixed digest. p256's `precomputed-tables` needs primeorder's `critical-section`
+      or `std` feature for its lazily built table (about 25 KB of .bss); the no_std
+      archive would need the `critical-section` crate. The same tables would speed up
+      secp256k1 key generation.
 
-- [ ] crypto: keep the extra digests out of programs that hash with SHA-2 only.
-      `createHash` takes the algorithm at run time, so SM3, BLAKE2, RIPEMD-160, SHA-3
-      and their dispatch add 49,696 bytes (+1.9%) to a program that only calls
-      `createHash('sha256')`. Compile the rarely used hasher crates for size, or
-      let the compiler select the hasher when the algorithm name is a constant.
+- [ ] crypto: the free `crypto` global and node:crypto's random exports install the
+      complete module: a production build of `console.log(crypto.randomUUID().length)`
+      is 5,353,792 B against 2,688,544 B for one `createHash('sha256')`. Select a
+      random-only installer for programs that only use `randomUUID`, `getRandomValues`,
+      `randomBytes`, `randomInt` and `randomFill*`.
 
-- [ ] crypto: AES-CTR on aarch64 measured about 9% behind Node's best run (8,157
-      against 8,918 MiB/s over 256 MiB on a loaded laptop), but ahead of its other
-      runs (7,464 and 6,876). Confirm the gap with interleaved pairs on an idle
-      machine first. `CounterMode` hands 16 blocks at a time to the `aes` crate, whose
-      ARMv8 backend works in batches of 8; a kernel that keeps the round keys in
-      registers across the whole input and interleaves the counter increments, as
-      OpenSSL's `aes_v8_ctr32_encrypt_blocks` does, is the next step.
-      AES-GCM shows the same kernel gap: node:crypto over 64 MiB runs 6.0 GiB/s
-      against Node's 7.0 and Bun's 8.3, subtle encrypt 5.2 against Node's 6.1. A fused
-      kernel would also interleave GHASH with the counter blocks.
+- [ ] crypto: AES-GCM on aarch64 runs 6,758-7,066 MiB/s over 1 MiB updates against
+      Node's 7,589-7,611 and Bun's 7,399-7,510. The fused CTR kernel hands GHASH
+      256-byte chunks; interleaving PMULL GHASH with the AES rounds, as OpenSSL's
+      aes-gcm-armv8 does, is the next step. One 256 MiB CTR update runs 8,060-8,964
+      against Bun's 10,136-10,611 while 1 MiB updates beat Bun, so the large-buffer gap
+      is most likely the fresh output buffer's page faults, not the cipher.
 
 - [ ] crypto: X509Certificate: OpenSSL-exact checkIssued (key identifiers and
       keyUsage), checkHost options, RSA-PSS verify, toLegacyObject's public-key
