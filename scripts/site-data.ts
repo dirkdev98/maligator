@@ -779,13 +779,21 @@ const WPT_DOMAINS: Array<WptDomain> = [
 					"streams/piping/general-addition.any.js",
 					"streams/piping/close-propagation-backward.any.js",
 					"streams/piping/close-propagation-forward.any.js",
+					"streams/piping/error-propagation-backward.any.js",
+					"streams/piping/error-propagation-forward.any.js",
 					"streams/piping/flow-control.any.js",
 					"streams/piping/general.any.js",
+					"streams/piping/multiple-propagation.any.js",
+					"streams/piping/then-interception.any.js",
+					"streams/piping/throwing-options.any.js",
 				],
 			},
 			{
 				name: "ReadableStream#pipeThrough",
-				tests: ["streams/piping/pipe-through.any.js"],
+				tests: [
+					"streams/piping/pipe-through.any.js",
+					"streams/piping/transform-streams.any.js",
+				],
 			},
 			{
 				name: "ReadableStream#cancel",
@@ -798,6 +806,7 @@ const WPT_DOMAINS: Array<WptDomain> = [
 			{
 				name: "ReadableStream#tee",
 				tests: [
+					"streams/readable-byte-streams/crashtests/tee-locked-stream.any.js",
 					"streams/readable-byte-streams/tee.any.js",
 					"streams/readable-streams/tee.any.js",
 				],
