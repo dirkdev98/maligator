@@ -114,8 +114,9 @@ fn half(block: &mut [u8; 16]) -> &mut [u8; 8] {
     (&mut block[..8]).try_into().unwrap()
 }
 
-/// AES blocks counter mode encrypts per step. Sixteen keeps the AES pipeline full while
-/// GCM's ciphertext stays in L1 for GHASH; 64 ran 20% slower.
+/// AES blocks counter mode encrypts per step while GHASH reads the ciphertext: sixteen keep
+/// the AES pipeline full while the chunk stays in L1; 64 ran 20% slower. Plain CTR takes
+/// an update's whole blocks in one step.
 const CTR_CHUNK_BLOCKS: usize = 16;
 
 /// AES in counter mode: CTR's 128-bit big-endian counter, or GCM's 32-bit one after the
@@ -123,6 +124,8 @@ const CTR_CHUNK_BLOCKS: usize = 16;
 /// buffering ran 15% slower at GCM's 256-byte steps; whole-update CTR runs alike either way.
 struct CounterMode {
     block: Block,
+    #[cfg(target_arch = "aarch64")]
+    fused: Option<aes_ctr_armv8::Keys>,
     counter: u128,
     /// The counter bits that increment; the rest stay fixed.
     increment: u128,
@@ -132,8 +135,13 @@ struct CounterMode {
 }
 
 impl CounterMode {
-    fn new(block: Block, counter: [u8; 16], increment: u128) -> CounterMode {
+    /// `key` is the AES key `block` was made from.
+    fn new(block: Block, key: &[u8], counter: [u8; 16], increment: u128) -> CounterMode {
+        #[cfg(not(target_arch = "aarch64"))]
+        let _ = key;
         CounterMode {
+            #[cfg(target_arch = "aarch64")]
+            fused: aes_ctr_armv8::Keys::new(key),
             block,
             counter: u128::from_be_bytes(counter),
             increment,
@@ -143,14 +151,46 @@ impl CounterMode {
     }
 
     fn next_counter(&mut self) -> [u8; 16] {
-        let block = self.counter.to_be_bytes();
-        self.counter = (self.counter & !self.increment) | (self.counter.wrapping_add(1) & self.increment);
-        block
+        step_counter(&mut self.counter, self.increment)
+    }
+
+    /// XORs `count` whole keystream blocks from the counter into `out`. `input` and `out` may
+    /// be the same block range, but no other overlap.
+    ///
+    /// # Safety
+    /// Both pointers address `count * 16` bytes.
+    unsafe fn xor_blocks(&mut self, input: *const u8, out: *mut u8, count: usize) {
+        #[cfg(target_arch = "aarch64")]
+        if let Some(keys) = &self.fused {
+            // SAFETY: the caller's ranges; `keys` exists only on a CPU with the AES instructions.
+            return unsafe { keys.xor_keystream(&mut self.counter, self.increment, input, out, count) };
+        }
+        let mut blocks = [aes::Block::default(); CTR_CHUNK_BLOCKS];
+        let mut done = 0;
+        while done < count {
+            let batch = (count - done).min(CTR_CHUNK_BLOCKS);
+            for block in &mut blocks[..batch] {
+                *block = self.next_counter().into();
+            }
+            self.block.encrypt_blocks(&mut blocks[..batch]);
+            for (index, keystream) in blocks[..batch].iter().enumerate() {
+                let at = (done + index) * 16;
+                // SAFETY: block `done + index` lies inside both of the caller's ranges.
+                unsafe {
+                    let value = core::ptr::read_unaligned(input.add(at) as *const u128);
+                    let keystream = u128::from_ne_bytes(keystream.0);
+                    core::ptr::write_unaligned(out.add(at) as *mut u128, value ^ keystream);
+                }
+            }
+            done += batch;
+        }
+        blocks.zeroize();
     }
 
     /// Writes `input` XOR the keystream to `out` and hands each chunk's ciphertext to `mac`
     /// while it is still in L1.
     fn apply(&mut self, encrypt: bool, input: &[u8], out: &mut [u8], mut mac: Option<&mut Mac<GHash>>) {
+        let step = if mac.is_some() { CTR_CHUNK_BLOCKS } else { usize::MAX };
         let mut absorb = |data: &[u8]| {
             if let Some(mac) = mac.as_deref_mut() {
                 mac.absorb(data);
@@ -164,29 +204,19 @@ impl CounterMode {
             absorb(if encrypt { &out[..take] } else { &input[..take] });
             done = take;
         }
-        let mut blocks = [aes::Block::default(); CTR_CHUNK_BLOCKS];
         while input.len() - done >= 16 {
-            let count = ((input.len() - done) / 16).min(CTR_CHUNK_BLOCKS);
-            for block in &mut blocks[..count] {
-                *block = self.next_counter().into();
-            }
-            self.block.encrypt_blocks(&mut blocks[..count]);
+            let count = ((input.len() - done) / 16).min(step);
             let end = done + count * 16;
             if !encrypt {
                 absorb(&input[done..end]);
             }
-            let source = input[done..end].chunks_exact(16);
-            for ((out, input), keystream) in out[done..end].chunks_exact_mut(16).zip(source).zip(&blocks) {
-                let input = u128::from_ne_bytes(input.try_into().unwrap());
-                let keystream = u128::from_ne_bytes(keystream.0);
-                out.copy_from_slice(&(input ^ keystream).to_ne_bytes());
-            }
+            // SAFETY: both slices hold the `count` blocks from `done`.
+            unsafe { self.xor_blocks(input[done..end].as_ptr(), out[done..end].as_mut_ptr(), count) };
             if encrypt {
                 absorb(&out[done..end]);
             }
             done = end;
         }
-        blocks.zeroize();
         if done < input.len() {
             self.keystream = self.next_counter();
             self.block.encrypt(&mut self.keystream);
@@ -200,6 +230,7 @@ impl CounterMode {
     /// `apply` over `data` in place: `mac` takes each chunk's ciphertext before a decrypting
     /// XOR and after an encrypting one.
     fn apply_in_place(&mut self, encrypt: bool, data: &mut [u8], mut mac: Option<&mut Mac<GHash>>) {
+        let step = if mac.is_some() { CTR_CHUNK_BLOCKS } else { usize::MAX };
         let mut absorb = |data: &[u8]| {
             if let Some(mac) = mac.as_deref_mut() {
                 mac.absorb(data);
@@ -218,28 +249,20 @@ impl CounterMode {
             self.used += take;
             done = take;
         }
-        let mut blocks = [aes::Block::default(); CTR_CHUNK_BLOCKS];
         while data.len() - done >= 16 {
-            let count = ((data.len() - done) / 16).min(CTR_CHUNK_BLOCKS);
-            for block in &mut blocks[..count] {
-                *block = self.next_counter().into();
-            }
-            self.block.encrypt_blocks(&mut blocks[..count]);
+            let count = ((data.len() - done) / 16).min(step);
             let end = done + count * 16;
             if !encrypt {
                 absorb(&data[done..end]);
             }
-            for (chunk, keystream) in data[done..end].chunks_exact_mut(16).zip(&blocks) {
-                let value = u128::from_ne_bytes((&*chunk).try_into().unwrap());
-                let keystream = u128::from_ne_bytes(keystream.0);
-                chunk.copy_from_slice(&(value ^ keystream).to_ne_bytes());
-            }
+            let blocks = data[done..end].as_mut_ptr();
+            // SAFETY: the slice holds the `count` blocks from `done`, read and written in place.
+            unsafe { self.xor_blocks(blocks, blocks, count) };
             if encrypt {
                 absorb(&data[done..end]);
             }
             done = end;
         }
-        blocks.zeroize();
         if done < data.len() {
             self.keystream = self.next_counter();
             self.block.encrypt(&mut self.keystream);
@@ -252,6 +275,172 @@ impl CounterMode {
                 absorb(&data[done..]);
             }
             self.used = rest;
+        }
+    }
+}
+
+/// Returns the counter block and advances the bits of `counter` that `increment` selects.
+fn step_counter(counter: &mut u128, increment: u128) -> [u8; 16] {
+    let block = counter.to_be_bytes();
+    *counter = (*counter & !increment) | (counter.wrapping_add(1) & increment);
+    block
+}
+
+#[cfg(target_arch = "aarch64")]
+cpufeatures::new!(aes_instructions, "aes");
+
+/// AES counter mode on the ARMv8 AES instructions, with the counter, the cipher and the XOR
+/// fused per batch of eight blocks and the round keys held in registers, as OpenSSL's
+/// `aes_v8_ctr32_encrypt_blocks` does. The aes crate keeps its key schedule private and
+/// encrypts blocks the caller stores and reloads; that glue took as long as the AES rounds.
+#[cfg(target_arch = "aarch64")]
+mod aes_ctr_armv8 {
+    use super::step_counter;
+    use core::arch::aarch64::*;
+    use zeroize::Zeroize;
+
+    /// The encryption key schedule; exists only on a CPU with the AES instructions.
+    pub(super) struct Keys {
+        round_keys: [[u8; 16]; 15],
+        rounds: usize,
+    }
+
+    impl Drop for Keys {
+        fn drop(&mut self) {
+            self.round_keys.zeroize();
+        }
+    }
+
+    impl Keys {
+        pub(super) fn new(key: &[u8]) -> Option<Keys> {
+            if !matches!(key.len(), 16 | 24 | 32) || !super::aes_instructions::get() {
+                return None;
+            }
+            // SAFETY: the CPU has the AES instructions.
+            Some(unsafe { expand(key) })
+        }
+
+        /// # Safety
+        /// `input` and `out` address `count * 16` bytes and are equal or disjoint.
+        pub(super) unsafe fn xor_keystream(
+            &self,
+            counter: &mut u128,
+            increment: u128,
+            input: *const u8,
+            out: *mut u8,
+            count: usize,
+        ) {
+            // SAFETY: `self` exists only on a CPU with the AES instructions; the caller's ranges.
+            unsafe {
+                match self.rounds {
+                    10 => xor_keystream::<10>(self, counter, increment, input, out, count),
+                    12 => xor_keystream::<12>(self, counter, increment, input, out, count),
+                    _ => xor_keystream::<14>(self, counter, increment, input, out, count),
+                }
+            }
+        }
+    }
+
+    /// SubWord: AESE with a zero round key applies SubBytes after ShiftRows, which only
+    /// moves bytes between columns, and every column holds `word`.
+    #[target_feature(enable = "aes")]
+    unsafe fn sub_word(word: u32) -> u32 {
+        let state = vaeseq_u8(vreinterpretq_u8_u32(vdupq_n_u32(word)), vdupq_n_u8(0));
+        vgetq_lane_u32::<0>(vreinterpretq_u32_u8(state))
+    }
+
+    /// FIPS 197 KeyExpansion, with words in little-endian byte order.
+    #[target_feature(enable = "aes")]
+    unsafe fn expand(key: &[u8]) -> Keys {
+        let length = key.len() / 4;
+        let rounds = length + 6;
+        let mut words = [0u32; 60];
+        for (word, bytes) in words.iter_mut().zip(key.chunks_exact(4)) {
+            *word = u32::from_le_bytes(bytes.try_into().unwrap());
+        }
+        let mut rcon = 1u32;
+        for i in length..4 * (rounds + 1) {
+            let mut word = words[i - 1];
+            if i % length == 0 {
+                word = unsafe { sub_word(word.rotate_right(8)) } ^ rcon;
+                rcon = (rcon << 1) ^ ((rcon >> 7) * 0x11b);
+            } else if length == 8 && i % length == 4 {
+                word = unsafe { sub_word(word) };
+            }
+            words[i] = words[i - length] ^ word;
+        }
+        let mut round_keys = [[0u8; 16]; 15];
+        for (round_key, words) in round_keys.iter_mut().zip(words.chunks_exact(4)) {
+            for (bytes, word) in round_key.chunks_exact_mut(4).zip(words) {
+                bytes.copy_from_slice(&word.to_le_bytes());
+            }
+        }
+        words.zeroize();
+        Keys { round_keys, rounds }
+    }
+
+    #[inline(always)]
+    unsafe fn encrypt<const ROUNDS: usize, const N: usize>(
+        keys: &[uint8x16_t; 15],
+        states: &mut [uint8x16_t; N],
+    ) {
+        // SAFETY: inlined only into the kernel, which requires the AES instructions.
+        unsafe {
+            for key in &keys[..ROUNDS - 1] {
+                for state in states.iter_mut() {
+                    *state = vaesmcq_u8(vaeseq_u8(*state, *key));
+                }
+            }
+            for state in states.iter_mut() {
+                *state = veorq_u8(vaeseq_u8(*state, keys[ROUNDS - 1]), keys[ROUNDS]);
+            }
+        }
+    }
+
+    #[target_feature(enable = "aes")]
+    unsafe fn xor_keystream<const ROUNDS: usize>(
+        schedule: &Keys,
+        counter: &mut u128,
+        increment: u128,
+        input: *const u8,
+        out: *mut u8,
+        count: usize,
+    ) {
+        let mut keys = [vdupq_n_u8(0); 15];
+        for (key, bytes) in keys.iter_mut().zip(&schedule.round_keys[..=ROUNDS]) {
+            *key = unsafe { vld1q_u8(bytes.as_ptr()) };
+        }
+        let mut done = 0;
+        while count - done >= 8 {
+            let mut states = [vdupq_n_u8(0); 8];
+            let low = *counter as u32;
+            // Without a carry out of the low 32 bits, which both CTR's and GCM's counters
+            // increment alike, the eight counter blocks differ only in their last word.
+            if low <= u32::MAX - 8 {
+                let prefix = vreinterpretq_u32_u8(unsafe { vld1q_u8(counter.to_be_bytes().as_ptr()) });
+                for (index, state) in states.iter_mut().enumerate() {
+                    let word = (low + index as u32).swap_bytes();
+                    *state = vreinterpretq_u8_u32(vsetq_lane_u32::<3>(word, prefix));
+                }
+                *counter += 8;
+            } else {
+                for state in &mut states {
+                    *state = unsafe { vld1q_u8(step_counter(counter, increment).as_ptr()) };
+                }
+            }
+            unsafe { encrypt::<ROUNDS, 8>(&keys, &mut states) };
+            for (index, state) in states.iter().enumerate() {
+                let at = (done + index) * 16;
+                unsafe { vst1q_u8(out.add(at), veorq_u8(*state, vld1q_u8(input.add(at)))) };
+            }
+            done += 8;
+        }
+        while done < count {
+            let mut state = [unsafe { vld1q_u8(step_counter(counter, increment).as_ptr()) }];
+            unsafe { encrypt::<ROUNDS, 1>(&keys, &mut state) };
+            let at = done * 16;
+            unsafe { vst1q_u8(out.add(at), veorq_u8(state[0], vld1q_u8(input.add(at)))) };
+            done += 1;
         }
     }
 }
@@ -1023,7 +1212,7 @@ impl MalCipher {
             4..=6 => {
                 let block = Block::new(key).ok_or(MAL_CIPHER_INVALID_KEY)?;
                 let counter: [u8; 16] = iv.try_into().map_err(|_| MAL_CIPHER_INVALID_IV)?;
-                Mode::Ctr(CounterMode::new(block, counter, u128::MAX))
+                Mode::Ctr(CounterMode::new(block, key, counter, u128::MAX))
             }
             7..=9 => {
                 let block = Block::new(key).ok_or(MAL_CIPHER_INVALID_KEY)?;
@@ -1035,7 +1224,7 @@ impl MalCipher {
                 let j0 = gcm_j0(iv, &h);
                 let mut mask = j0;
                 block.encrypt(&mut mask);
-                let mut ctr = CounterMode::new(block, j0, 0xffff_ffff);
+                let mut ctr = CounterMode::new(block, key, j0, 0xffff_ffff);
                 ctr.next_counter();
                 Mode::Gcm {
                     ctr,
@@ -1739,6 +1928,51 @@ pub unsafe extern "C" fn mal_aes_key_unwrap(
         return MAL_CIPHER_AUTH_FAILED;
     }
     MAL_CIPHER_OK
+}
+
+#[cfg(all(test, target_arch = "aarch64"))]
+mod armv8_ctr_tests {
+    use super::*;
+
+    /// The aes crate's keystream, one counter block at a time.
+    fn reference_keystream(key: &[u8], mut counter: u128, increment: u128, blocks: usize) -> Vec<u8> {
+        let block = Block::new(key).unwrap();
+        let mut out = Vec::new();
+        for _ in 0..blocks {
+            let mut keystream = step_counter(&mut counter, increment);
+            block.encrypt(&mut keystream);
+            out.extend_from_slice(&keystream);
+        }
+        out
+    }
+
+    #[test]
+    fn fused_keystream_matches_the_block_cipher_across_counter_carries() {
+        let starts = [
+            (0, u128::MAX),
+            (0x0102_0304_ffff_fffa, u128::MAX),
+            (u128::MAX - 5, u128::MAX),
+            (0xaaaa_ffff_fffb, 0xffff_ffff),
+        ];
+        for length in [16u8, 24, 32] {
+            let key: Vec<u8> = (0..length).map(|i| i.wrapping_mul(29) ^ 0x5a).collect();
+            let keys = aes_ctr_armv8::Keys::new(&key).expect("an ARMv8 CPU with the AES instructions");
+            for (start, increment) in starts {
+                let blocks = 37;
+                let mut counter = start;
+                let mut out = vec![0u8; blocks * 16];
+                let data = out.as_mut_ptr();
+                unsafe { keys.xor_keystream(&mut counter, increment, data, data, blocks) };
+                let expected = reference_keystream(&key, start, increment, blocks);
+                assert_eq!(out, expected, "key {length} counter {start:x}");
+                let mut next = start;
+                for _ in 0..blocks {
+                    step_counter(&mut next, increment);
+                }
+                assert_eq!(counter, next, "key {length} counter {start:x}");
+            }
+        }
+    }
 }
 
 #[cfg(test)]
