@@ -146,17 +146,44 @@ static MalObject *ee_events(MalVm *vm, MalValue receiver, bool create) {
     return mal_value_to_object(events_value);
 }
 
+/*
+ * A constructed emitter or stream installs `_eventsCount` right after `_events`, so
+ * every listener addition and removal can update it in place. Returns its inline
+ * field while that slot still holds a writable data `_eventsCount` and a store there
+ * is an ordinary [[Set]], or -1 for the named path.
+ */
+static inline i32 ee_constructed_count_field(MalVm *vm, const MalObject *object) {
+    const MalShape *shape = object->shape;
+    if (!mal_shape_slot_holds_data_key(
+            shape, 1, mal_value_from_string(vm->hot_intrinsic_keys[MAL_HOT_KEY_EVENTS_COUNT]))
+        || !(shape->props[1].attrs & MAL_PROPERTY_WRITABLE) || object->is_prototype
+        || object->watched_method_proto || object->primordial_locked) {
+        return -1;
+    }
+    return (i32) shape->props[1].slot;
+}
+
 static void ee_set_event_count(MalVm *vm, MalValue receiver, i32 count) {
-    mal_object_set(mal_value_to_object(receiver), ee_hot_key(vm, MAL_HOT_KEY_EVENTS_COUNT),
-                   mal_value_from_i32(count));
+    MalObject *object = mal_value_to_object(receiver);
+    i32 field = ee_constructed_count_field(vm, object);
+    if (field >= 0) {
+        mal_object_field_store_shaped(object, (u32) field, mal_value_from_i32(count));
+        return;
+    }
+    mal_object_set(object, ee_hot_key(vm, MAL_HOT_KEY_EVENTS_COUNT), mal_value_from_i32(count));
 }
 
 static i32 ee_event_count(MalVm *vm, MalValue receiver) {
-    MalPropertyLookup lookup =
-        mal_object_get_own_static(vm, mal_value_to_object(receiver), (const byte *) "_eventsCount");
-    return lookup.present && mal_value_is_int32(lookup.desc.value)
-        ? mal_value_to_i32(lookup.desc.value)
-        : 0;
+    MalObject *object = mal_value_to_object(receiver);
+    i32 field = ee_constructed_count_field(vm, object);
+    MalValue value;
+    if (field >= 0) {
+        value = mal_object_field_load_shaped(object, (u32) field);
+    } else {
+        MalPropertyLookup lookup = mal_object_get_own_static(vm, object, (const byte *) "_eventsCount");
+        value = lookup.present ? lookup.desc.value : MAL_VALUE_UNDEFINED;
+    }
+    return mal_value_is_int32(value) ? mal_value_to_i32(value) : 0;
 }
 
 /*
@@ -293,10 +320,20 @@ static bool ee_event_is(MalVm *vm, MalKey key, const char *name) {
                              mal_intrinsic_static_ascii(vm, (const byte *) name));
 }
 
-static MalKey ee_capture_key(MalVm *vm) {
+/*
+ * The EventEmitter constructor's slots keep the kCapture symbol and the strings every
+ * once() needs, so registering one interns nothing.
+ */
+enum { EE_CTOR_CAPTURE, EE_CTOR_ONCE_NAME, EE_CTOR_LISTENER_KEY, EE_CTOR_SLOTS };
+
+static MalValue ee_constructor_slot(MalVm *vm, i32 slot) {
     MalNativeFunctionObject *ctor = mal_value_to_native_function_object(
         vm->intrinsics[MAL_INTRINSIC_NODE_EVENT_EMITTER_CONSTRUCTOR]);
-    return mal_key_from_value(mal_native_function_object_get_slot(ctor, 0));
+    return mal_native_function_object_get_slot(ctor, slot);
+}
+
+static MalKey ee_capture_key(MalVm *vm) {
+    return mal_key_from_value(ee_constructor_slot(vm, EE_CTOR_CAPTURE));
 }
 
 static MalValue ee_get_capture_default(
@@ -467,12 +504,9 @@ static bool ee_emit_key(
     return ee_emit_listeners(vm, receiver, event, type, listeners, args, argc);
 }
 
-static bool ee_has_listeners(MalVm *vm, MalObject *events, const char *name) {
-    if (events == nullptr) {
-        return false;
-    }
-    MalPropertyLookup listeners = mal_object_get_own_static(vm, events, (const byte *) name);
-    return listeners.present && ee_listener_length(listeners.desc.value) > 0;
+// Whether the table holds listeners for 'newListener' or 'removeListener'.
+static bool ee_has_listeners(MalVm *vm, MalObject *events, MalHotIntrinsicKey name) {
+    return events != nullptr && ee_listener_length(ee_listener_value(events, ee_hot_key(vm, name))) > 0;
 }
 
 static void ee_store_listener(MalVm *vm, MalValue receiver, MalObject *events,
@@ -508,7 +542,7 @@ static MalValue ee_add(
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     MalObject *events = ee_events(vm, roots[0], true);
-    if (ee_has_listeners(vm, events, "newListener")) {
+    if (ee_has_listeners(vm, events, MAL_HOT_KEY_NEW_LISTENER)) {
         MalValue meta_args[] = {ee_key_value(vm, event), roots[2]};
         MalRootSpan meta_root;
         mal_gc_root(&meta_root, meta_args, countof(meta_args));
@@ -531,11 +565,12 @@ static MalValue ee_add(
         MalNativeFunctionObject *wrapper = mal_native_function_object_new_with_slots(
             &vm->heap,
             mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-            mal_intrinsic_static_ascii(vm, (const byte *) "bound onceWrapper"), ee_once_wrapper,
+            mal_value_to_string(ee_constructor_slot(vm, EE_CTOR_ONCE_NAME)), ee_once_wrapper,
             slots, countof(slots));
         roots[3] = mal_value_from_native_function_object(wrapper);
-        mal_intrinsic_define_data(vm, (MalObject *) wrapper, (const byte *) "listener",
-                                  roots[2], EE_WEC);
+        MalPropertyDesc listener = mal_intrinsic_data_desc(roots[2], EE_WEC);
+        mal_object_define_own((MalObject *) wrapper,
+                              mal_key_from_value(ee_constructor_slot(vm, EE_CTOR_LISTENER_KEY)), &listener);
     } else {
         roots[3] = roots[2];
     }
@@ -580,7 +615,7 @@ static bool ee_remove_one(
         return false;
     }
 
-    MalValue roots[] = {old, original, event.value};
+    MalValue roots[] = {old, original, event.value, mal_value_from_object(events)};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     if (old_length == 1) {
@@ -599,7 +634,8 @@ static bool ee_remove_one(
     // the removal already produced, including any host registration it drives.
     ee_notify_changed(vm, receiver);
 
-    if (emit_meta && ee_has_listeners(vm, ee_events(vm, receiver, false), "removeListener")) {
+    // Node checks the table it removed from.
+    if (emit_meta && ee_has_listeners(vm, events, MAL_HOT_KEY_REMOVE_LISTENER)) {
         MalValue meta_args[] = {ee_key_value(vm, event), roots[1]};
         MalRootSpan meta_root;
         mal_gc_root(&meta_root, meta_args, countof(meta_args));
@@ -1025,7 +1061,7 @@ static MalValue ee_remove_all_listeners(
         return receiver;
     }
 
-    if (!ee_has_listeners(vm, ee_events(vm, receiver, false), "removeListener")) {
+    if (!ee_has_listeners(vm, ee_events(vm, receiver, false), MAL_HOT_KEY_REMOVE_LISTENER)) {
         MalValue fresh = mal_value_from_object(mal_object_new(&vm->heap, nullptr));
         MalRootSpan root;
         mal_gc_root(&root, &fresh, 1);
@@ -2004,9 +2040,13 @@ void mal_host_install_node_events(
     roots[2] = mal_value_from_symbol(mal_symbol_new(&vm->heap, mal_intrinsic_ascii(vm, "kCapture")));
     MalPropertyDesc capture = mal_intrinsic_data_desc(mal_value_new_boolean(false), MAL_PROPERTY_WRITABLE);
     mal_object_define_own(prototype, mal_key_from_value(roots[2]), &capture);
+    roots[3] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) "bound onceWrapper"));
+    roots[4] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) "listener"));
+    static_assert(EE_CTOR_SLOTS == 3);
     MalNativeFunctionObject *constructor = mal_native_function_object_new_with_slots_arity(
         &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-        mal_intrinsic_static_ascii(vm, (const byte *) "EventEmitter"), 1, ee_constructor, &roots[2], 1);
+        mal_intrinsic_static_ascii(vm, (const byte *) "EventEmitter"), 1, ee_constructor, &roots[2],
+        EE_CTOR_SLOTS);
     mal_native_function_object_set_constructor(constructor);
     roots[1] = mal_value_from_native_function_object(constructor);
     vm->intrinsics[MAL_INTRINSIC_NODE_EVENT_EMITTER_CONSTRUCTOR] = roots[1];

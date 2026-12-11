@@ -104,6 +104,7 @@ function original() {
 onceEmitter.once("tick", original);
 const raw = onceEmitter.rawListeners("tick")[0];
 check(raw !== original && raw.listener === original, "raw once wrapper");
+check(Object.keys(raw).join() === "listener", "once wrapper own keys");
 check(onceEmitter._events.tick === raw, "once wrapper singleton representation");
 check(onceEmitter.listeners("tick")[0] === original, "listeners unwrap once");
 raw();
@@ -234,6 +235,19 @@ legacy.on("legacy", () => {
 });
 legacy.emit("legacy");
 check(legacyCalled && legacy instanceof EventEmitter, "EventEmitter.call inheritance");
+
+const mixin = Object.create(EventEmitter.prototype);
+mixin.name = "mixin";
+EventEmitter.call(mixin);
+const mixinListener = () => {};
+mixin.on("first", mixinListener);
+mixin.once("second", mixinListener);
+const mixinCounts = [mixin._eventsCount];
+mixin.removeListener("first", mixinListener);
+mixinCounts.push(mixin._eventsCount);
+mixin.emit("second");
+mixinCounts.push(mixin._eventsCount);
+check(mixinCounts.join() === "2,1,0", "mixin emitter event counts");
 
 class DerivedEmitter extends EventEmitter {}
 const derived = new DerivedEmitter();
