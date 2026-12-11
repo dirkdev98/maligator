@@ -151,6 +151,9 @@ typedef struct MalHttpConn {
 
     MalHttpWireWrite *write_head;
     MalHttpWireWrite *write_tail;
+    /* A Node response head that waits in the queue for the next write or an explicit
+     * flush; the writes queued before it still go out. */
+    MalHttpWireWrite *held_head;
     usize queued_plain_bytes;
     i64 response_remaining;
 
@@ -497,17 +500,38 @@ static usize conn_u64_decimal(byte *out, u64 value) {
     return length;
 }
 
+/* Queues `write` and schedules the queue, which releases a held head ahead of it. */
 static bool conn_queue_write(MalHttpConn *c, MalHttpWireWrite *write) {
-    bool was_empty = c->write_tail == nullptr;
-    if (was_empty) c->write_head = write;
-    else c->write_tail->next = write;
+    MalHttpWireWrite *previous = c->write_tail;
+    MalHttpWireWrite *held = c->held_head;
+    bool idle = previous == nullptr || held != nullptr;
+    if (previous == nullptr) c->write_head = write;
+    else previous->next = write;
     c->write_tail = write;
-    if (was_empty && !c->write_op.active && !conn_defer_write(c)) {
-        c->write_head = nullptr;
-        c->write_tail = nullptr;
+    c->held_head = nullptr;
+    if (idle && !c->write_op.active && !conn_defer_write(c)) {
+        if (previous == nullptr) c->write_head = nullptr;
+        else previous->next = nullptr;
+        c->write_tail = previous;
+        c->held_head = held;
         return false;
     }
     return true;
+}
+
+/* Queues a response head that waits for mal_http_conn_response_flush_head or the next
+ * queued write. Writes already queued, such as a 100 Continue, are sent meanwhile. */
+static void conn_hold_head(MalHttpConn *c, MalHttpWireWrite *write) {
+    if (c->write_tail == nullptr) c->write_head = write;
+    else c->write_tail->next = write;
+    c->write_tail = write;
+    c->held_head = write;
+}
+
+bool mal_http_conn_response_flush_head(MalHttpConn *c) {
+    if (c == nullptr || c->held_head == nullptr) return true;
+    c->held_head = nullptr;
+    return c->write_op.active || conn_defer_write(c);
 }
 
 static void conn_wire_write_free(MalHttpWireWrite *write) {
@@ -578,6 +602,7 @@ static bool conn_response_start(
     if (c == nullptr) return false;
     const MalHttpNodeHead *node_head = c->node_head_set ? &c->node_head : nullptr;
     c->node_head_set = false;
+    bool hold = node_head != nullptr && body == nullptr;
     if (reason == nullptr || status < 100 || status > 999
         || c->response_started || c->response_ended
         || (chunked && (declared_content_length >= 0 || expected_body_length >= 0))
@@ -657,7 +682,9 @@ static bool conn_response_start(
     c->response_remaining = body != nullptr ? 0 : expected_body_length;
     c->response_ended = body != nullptr;
     c->awaiting_response = false;
-    if (!conn_queue_write(c, write)) {
+    if (hold) {
+        conn_hold_head(c, write);
+    } else if (!conn_queue_write(c, write)) {
         c->response_started = false;
         c->response_chunked = false;
         c->response_remaining = 0;
@@ -1519,7 +1546,7 @@ static void conn_write_cb(void *data) {
     MalHttpConn *c = data;
     usize turn = 0;
     if (c->tls != nullptr && !c->server->tls->drain(c)) return;
-    while (c->write_head != nullptr) {
+    while (c->write_head != nullptr && c->write_head != c->held_head) {
         MalHttpWireWrite *write = c->write_head;
         if (write->prefix_offset == write->prefix_length
             && write->offset == write->length
@@ -1588,7 +1615,8 @@ static void conn_write_cb(void *data) {
         usize available = turn == 0 && c->tls == nullptr
             ? MAL_HTTP_WRITE_MAX : MAL_HTTP_WRITE_TURN - turn;
         for (MalHttpWireWrite *cursor = write;
-             cursor != nullptr && available > 0 && iov_count < MAL_HTTP_WRITE_IOV;
+             cursor != nullptr && cursor != c->held_head && available > 0
+             && iov_count < MAL_HTTP_WRITE_IOV;
              cursor = cursor->next) {
             byte *parts[] = {
                 cursor->prefix + cursor->prefix_offset,
@@ -1651,7 +1679,7 @@ static void conn_write_cb(void *data) {
         conn_close(c);
         return;
     }
-    if (c->write_head != nullptr && !conn_defer_write(c)) conn_close(c);
+    if (c->write_head != nullptr && c->write_head != c->held_head && !conn_defer_write(c)) conn_close(c);
 }
 
 static void server_accept_cb(void *data);

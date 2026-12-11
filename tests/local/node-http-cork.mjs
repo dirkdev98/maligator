@@ -2,7 +2,8 @@ import http from "node:http";
 import net from "node:net";
 
 // Fixture for tests/native/node-http-cork.test.ts: cork() holds a message's writes until
-// the matching uncork(), and end() uncorks fully.
+// the matching uncork(), and end() uncorks fully. A response head waits for the first
+// write, or under cork() for the matching uncork(), also after flushHeaders().
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let received = "";
@@ -23,7 +24,55 @@ function body(text) {
 	}
 }
 
+/** What a raw client has received so far, without the fields that vary per run. */
+function wire(text) {
+	return JSON.stringify(
+		text.replace(/\r\nDate: [^\r]*/, "").replace(/\r\nKeep-Alive: [^\r]*/, ""),
+	);
+}
+
+const heads = {
+	async "/write-head"(res, seen) {
+		res.writeHead(200, { "content-type": "text/plain" });
+		await delay(50);
+		console.log("after writeHead", seen());
+		res.cork();
+		res.write("a");
+		await delay(50);
+		console.log("corked write after writeHead", seen());
+		res.uncork();
+		await delay(50);
+		console.log("after uncork", seen());
+		res.end();
+	},
+	async "/corked-head"(res, seen) {
+		res.cork();
+		res.writeHead(201, { "content-type": "text/plain" });
+		res.write("a");
+		console.log("headersSent under cork", res.headersSent);
+		await delay(50);
+		console.log("corked head", seen());
+		res.uncork();
+		await delay(50);
+		console.log("after uncork", seen());
+		res.cork();
+		res.end("b");
+	},
+	async "/flush-corked"(res, seen) {
+		res.cork();
+		res.flushHeaders();
+		await delay(50);
+		console.log("flushHeaders under cork", seen());
+		res.uncork();
+		await delay(50);
+		console.log("after uncork", seen());
+		res.end("c");
+	},
+};
+const headWire = new Map();
+
 const server = http.createServer(async (req, res) => {
+	if (req.url in heads) return heads[req.url](res, () => wire(headWire.get(req.url)));
 	if (req.url === "/upload") {
 		let upload = "";
 		req.setEncoding("latin1");
@@ -81,8 +130,9 @@ function upload() {
 			res.on("data", (chunk) => {
 				echoed += chunk;
 			});
-			res.on("end", () => {
+			res.on("end", async () => {
 				console.log("upload echoed", JSON.stringify(echoed));
+				for (const path of Object.keys(heads)) await rawGet(path);
 				server.close();
 			});
 		},
@@ -96,4 +146,22 @@ function upload() {
 		console.log("request uncorked", req.writableCorked);
 		req.end("z");
 	}, 20);
+}
+
+/** Requests `path` over a raw socket, recording the bytes for its handler to print. */
+function rawGet(path) {
+	headWire.set(path, "");
+	return new Promise((resolve) => {
+		const socket = net.connect(server.address().port, "127.0.0.1", () => {
+			socket.write(`GET ${path} HTTP/1.1\r\nHost: x\r\n\r\n`);
+		});
+		socket.setEncoding("latin1");
+		socket.on("data", (data) => {
+			headWire.set(path, headWire.get(path) + data);
+			if (!headWire.get(path).endsWith("0\r\n\r\n")) return;
+			console.log(path, "final", wire(headWire.get(path)));
+			socket.destroy();
+			resolve();
+		});
+	});
 }

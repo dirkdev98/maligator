@@ -371,6 +371,8 @@ typedef struct MalNodeHttpRequestState {
     bool response_socket_read;
     bool committing_headers;
     bool head_committed;
+    // flushHeaders() ran under cork(): the head goes out at the matching uncork().
+    bool head_flush_pending;
     bool implicit_commit;
     bool implicit_streaming;
     bool ending;
@@ -6287,8 +6289,9 @@ static MalValue http_response_end(
         state->ending = false;
         return mal_value_new_undefined();
     }
-    // end() uncorks fully, as Node's does.
+    // end() uncorks fully, as Node's does, and its final write sends a held head.
     state->corked = 0;
+    state->head_flush_pending = false;
     http_response_uncork(state);
     if (!http_response_pump(state)) {
         state->ending = false;
@@ -6411,6 +6414,10 @@ static MalValue http_outgoing_flush_headers(
         if (response->response_failed) (void) http_call_method(vm, receiver, "_implicitHeader", nullptr, 0);
         else (void) http_response_start_implicit(vm, response, receiver, -1, true);
         response->held_head_bytes = 0;
+        // The transport holds a committed head for the first write; a cork() holds it
+        // longer, as Node's corked socket keeps the head flushHeaders() wrote.
+        if (response->corked > 0) response->head_flush_pending = true;
+        else if (response->conn != nullptr) (void) mal_http_conn_response_flush_head(response->conn);
         return mal_value_new_undefined();
     }
     if (http_client_hooks != nullptr) {
@@ -6452,6 +6459,9 @@ static MalValue http_outgoing_uncork(
     if (corked == nullptr || --*corked != 0) return mal_value_new_undefined();
     MalNodeHttpRequestState *response = http_response_state(receiver);
     if (response != nullptr) {
+        if (response->head_flush_pending && response->conn != nullptr)
+            (void) mal_http_conn_response_flush_head(response->conn);
+        response->head_flush_pending = false;
         if (response->cork_start == nullptr) return mal_value_new_undefined();
         http_response_uncork(response);
         if (http_response_pump(response)) http_response_maybe_drain(vm, response);
