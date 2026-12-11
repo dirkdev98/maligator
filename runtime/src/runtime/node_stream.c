@@ -972,10 +972,10 @@ static bool stream_load(MalVm *vm, MalValue receiver, StreamLoad name, MalValue 
 }
 
 // Speculation ends at the cache: loading an accessor must wait for actual delivery.
-static inline MalValue stream_peek_write(MalVm *vm, MalValue receiver) {
+static inline MalValue stream_peek_method(MalVm *vm, MalValue receiver, StreamLoad name) {
     struct MalNodeStreamCaches *caches = vm->node_stream_caches;
     if (caches == nullptr) return MAL_VALUE_UNDEFINED;
-    MalInlineCache *site = stream_load_site(caches, receiver, STREAM_LOAD_WRITE);
+    MalInlineCache *site = stream_load_site(caches, receiver, name);
     MalValue out;
     return mal_vm_property_try_load_static_method(vm, receiver, site, &out) ? out : MAL_VALUE_UNDEFINED;
 }
@@ -1793,7 +1793,15 @@ static void stream_resume_core(MalVm *vm, MalValue receiver, StreamView *state) 
 static MalValue stream_resume(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee);
 
-static void stream_resume_current(MalVm *vm, MalValue receiver) {
+static void stream_resume_current(MalVm *vm, MalValue receiver, StreamView *state) {
+    if (state != nullptr) {
+        // A data-property cache hit cannot run a getter that replaces the read state.
+        MalValue resume = stream_peek_method(vm, receiver, STREAM_LOAD_RESUME);
+        if (stream_is_native(vm, resume, stream_resume)) {
+            stream_resume_core(vm, receiver, state);
+            return;
+        }
+    }
     MalValue resume;
     if (!stream_load(vm, receiver, STREAM_LOAD_RESUME, &resume)) return;
     if (stream_is_native(vm, resume, stream_resume)) {
@@ -1811,7 +1819,7 @@ static void stream_update_readable_listening(MalVm *vm, MalValue receiver) {
     if (stream_truthy_own(vm, state, "resumeScheduled") && !stream_truthy_own(vm, state, "paused")) {
         stream_set(vm, state, "flowing", mal_value_new_boolean(true));
     } else if (mal_node_events_listener_count(vm, receiver, "data") > 0) {
-        stream_resume_current(vm, receiver);
+        stream_resume_current(vm, receiver, nullptr);
     } else {
         stream_set(vm, state, "flowing", mal_value_new_null());
     }
@@ -1917,7 +1925,7 @@ static void stream_pipe_unblock(MalVm *vm, MalValue source, MalValue destination
     MalStreamStateObject *state = stream_readable_native(vm, source);
     if (state != nullptr && stream_unblock_pipe(state, destination) && stream_blocked_count(state) == 0
         && mal_node_events_listener_count(vm, source, "data") > 0) {
-        stream_resume_current(vm, source);
+        stream_resume_current(vm, source, nullptr);
     }
 }
 
@@ -2097,7 +2105,7 @@ static void stream_deliver_chunk(MalVm *vm, MalValue receiver, MalStreamStateObj
         return;
     }
     MalValue destination = mal_value_to_native_function_object(pipe)->slots[STREAM_PIPE_DESTINATION];
-    MalValue write = stream_peek_write(vm, destination);
+    MalValue write = stream_peek_method(vm, destination, STREAM_LOAD_WRITE);
     if (mal_node_events_emit_data(vm, receiver, chunk, pipe)) stream_pipe_write(vm, pipe, destination, chunk, write);
 }
 
@@ -2511,14 +2519,18 @@ static MalValue stream_on(
     // Only 'data' and 'readable' listeners touch the read state, so every other event
     // returns before looking the state up.
     MalString *event = mal_value_to_string(args[0]);
-    bool data = mal_string_equals(event, mal_intrinsic_static_ascii(vm, (const byte *) "data"));
-    if ((!data && !mal_string_equals(event, mal_intrinsic_static_ascii(vm, (const byte *) "readable")))
-        || !stream_is_readable(vm, receiver)) {
+    bool data = mal_string_equals(event, vm->hot_intrinsic_keys[MAL_HOT_KEY_DATA]);
+    if (!data && !mal_string_equals(event, vm->hot_intrinsic_keys[MAL_HOT_KEY_READABLE])) {
         return added;
     }
-    MalValue state = stream_own(vm, receiver, "_readableState");
+    StreamView self = stream_view(vm, receiver);
+    MalValue state = stream_view_get(vm, &self, STREAM_FIELD_READABLE_STATE);
+    if (!mal_value_is_object(state)) return added;
     if (data) {
-        if (!stream_flowing_false(vm, state)) stream_resume_current(vm, receiver);
+        StreamView view = stream_view(vm, state);
+        if (stream_view_get(vm, &view, STREAM_FIELD_FLOWING) != mal_value_new_boolean(false)) {
+            stream_resume_current(vm, receiver, &view);
+        }
         return added;
     }
     if (stream_truthy_own(vm, state, "endEmitted")) return added;
@@ -2554,8 +2566,7 @@ static MalValue stream_remove_listener(
     if (vm->completion.kind != MAL_COMPLETION_THROW
         && ((all && mal_value_is_undefined(event))
             || (mal_value_is_string(event)
-                && mal_string_equals(mal_value_to_string(event),
-                                     mal_intrinsic_static_ascii(vm, (const byte *) "readable"))))
+                && mal_string_equals(mal_value_to_string(event), vm->hot_intrinsic_keys[MAL_HOT_KEY_READABLE])))
         && stream_is_readable(vm, receiver)) {
         stream_schedule_readable_listening_update(vm, receiver);
     }
@@ -2676,7 +2687,7 @@ static MalValue stream_pipe(
     if (stream_get(vm, destination, "writableNeedDrain", &need_drain)) {
         if (need_drain == mal_value_new_boolean(true)) stream_pipe_pause(vm, pipe);
         else if (!stream_truthy_own(vm, stream_own(vm, receiver, "_readableState"), "flowing")) {
-            stream_resume_current(vm, receiver);
+            stream_resume_current(vm, receiver, nullptr);
         }
     }
 done:
