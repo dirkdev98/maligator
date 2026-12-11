@@ -48,8 +48,9 @@ beforeAll(async () => {
 	])
 		writeFileSync(path.join(TEST262_METADATA.path, "test", name!), source!);
 
+	// Importing the runner's module graph can exceed vitest's 10 s hook default on a loaded CI runner.
 	runner = await import("../src/test262/runtime.ts");
-});
+}, 60_000);
 
 afterAll(() => {
 	vi.unstubAllEnvs();
