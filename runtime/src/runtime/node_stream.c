@@ -444,6 +444,28 @@ typedef struct StreamLayout {
 #define STREAM_LOAD_WAYS 4
 
 /*
+ * Where one options object's shape keeps every construction option, resolved when the
+ * shape is first met with its prototype: an own data slot, or -1 when neither the
+ * object nor its prototype chain has the option. A construction reads 8 to 14 options,
+ * most of them absent, and this answers each with the shape check instead of an inline
+ * cache probe. Every structural change to a prototype bumps the chain epoch, which keeps
+ * the absences exact. A layout with an accessor or inherited option, or an exotic object
+ * on the chain, records that and leaves every read to the inline caches, so getters still
+ * run in the order the constructors read them.
+ */
+#define STREAM_OPTION_FIRST STREAM_LOAD_OPT_ENCODING
+#define STREAM_OPTION_COUNT (STREAM_LOAD_COUNT - STREAM_OPTION_FIRST)
+#define STREAM_OPTION_LAYOUTS 4
+
+typedef struct StreamOptionsLayout {
+    const MalShape *shape;
+    const MalObject *prototype;
+    u64 epoch;
+    bool plain;
+    i16 slots[STREAM_OPTION_COUNT];
+} StreamOptionsLayout;
+
+/*
  * The VM's node:stream tables, reached through the VM so a chunk pays no thread-local
  * lookups. Layouts use open addressing, so shapes that hash alike share the table
  * instead of evicting each other on every chunk; it empties once half full, which only
@@ -455,6 +477,8 @@ struct MalNodeStreamCaches {
     StreamLayout layouts[STREAM_LAYOUT_CAPACITY];
     MalInlineCache sites[STREAM_LOAD_COUNT][STREAM_LOAD_WAYS];
     u8 load_victims[STREAM_LOAD_COUNT];
+    StreamOptionsLayout option_layouts[STREAM_OPTION_LAYOUTS];
+    u8 option_victim;
     // setDefaultHighWaterMark's byte and object-mode values; bit `object_mode` of the mask marks one as set.
     u8 default_high_water_mark_set;
     f64 default_high_water_marks[2];
@@ -1069,10 +1093,67 @@ static MalValue stream_option(MalVm *vm, MalValue options, const char *name) {
     return value;
 }
 
-static MalValue stream_option_load(MalVm *vm, MalValue options, StreamLoad name) {
+static __attribute__((noinline)) const StreamOptionsLayout *stream_options_layout_insert(
+    MalVm *vm, struct MalNodeStreamCaches *caches, const MalObject *object, const MalObject *prototype,
+    u64 epoch) {
+    StreamOptionsLayout *layout = &caches->option_layouts[caches->option_victim++ % STREAM_OPTION_LAYOUTS];
+    *layout = (StreamOptionsLayout) {.shape = object->shape, .prototype = prototype, .epoch = epoch, .plain = true};
+    for (const MalObject *cursor = prototype; cursor != nullptr; cursor = mal_object_prototype(cursor)) {
+        if (cursor->header.type != MAL_HEAP_OBJECT && mal_tag_for_heap_type(cursor->header.type) != MAL_VALUE_CALLABLE) {
+            layout->plain = false;
+            return nullptr;
+        }
+    }
+    for (u32 option = 0; option < STREAM_OPTION_COUNT && layout->plain; option++) {
+        MalKey key = stream_static_key(vm, stream_load_names[STREAM_OPTION_FIRST + option]);
+        i32 index = mal_shape_find(object->shape, key, MAL_SHAPE_FIND_GET_OWN);
+        if (index >= 0) {
+            const MalShapeProp *prop = &object->shape->props[index];
+            layout->plain = !(prop->attrs & MAL_PROPERTY_ACCESSOR) && prop->slot <= INT16_MAX;
+            layout->slots[option] = (i16) prop->slot;
+        } else {
+            layout->plain = prototype == nullptr || !mal_object_resolve_property(prototype, key).found;
+            layout->slots[option] = -1;
+        }
+    }
+    return layout->plain ? layout : nullptr;
+}
+
+// The layout of a plain options object's shape, or null where each option takes its inline cache.
+static inline const StreamOptionsLayout *stream_options_layout(MalVm *vm, const MalObject *object) {
+    if (object->header.type != MAL_HEAP_OBJECT || mal_object_has_public_overflow(object)) return nullptr;
+    struct MalNodeStreamCaches *caches = stream_caches(vm);
+    u64 epoch = mal_prototype_chain_epoch;
+    if (__builtin_expect(caches == nullptr || epoch == 0, 0)) return nullptr;
+    const MalObject *prototype = mal_object_prototype(object);
+    for (u32 index = 0; index < STREAM_OPTION_LAYOUTS; index++) {
+        const StreamOptionsLayout *layout = &caches->option_layouts[index];
+        if (layout->shape == object->shape && layout->prototype == prototype && layout->epoch == epoch) {
+            return layout->plain ? layout : nullptr;
+        }
+    }
+    return stream_options_layout_insert(vm, caches, object, prototype, epoch);
+}
+
+/*
+ * One construction option. The layout is looked up again for every option, since a
+ * decoder or a state setter can run JavaScript between two reads.
+ */
+static __attribute__((noinline)) MalValue stream_option_load_object(MalVm *vm, MalValue options, StreamLoad name) {
+    const MalObject *object = mal_value_to_object(options);
+    const StreamOptionsLayout *layout = stream_options_layout(vm, object);
+    if (layout != nullptr) {
+        i16 slot = layout->slots[name - STREAM_OPTION_FIRST];
+        return slot >= 0 ? mal_object_field_load_shaped(object, (u32) slot) : MAL_VALUE_UNDEFINED;
+    }
     MalValue value = mal_value_new_undefined();
-    if (mal_value_is_object(options)) stream_load(vm, options, name, &value);
+    stream_load(vm, options, name, &value);
     return value;
+}
+
+// Streams constructed without options read every option, so that case stays inline.
+static inline __attribute__((always_inline)) MalValue stream_option_load(MalVm *vm, MalValue options, StreamLoad name) {
+    return mal_value_is_object(options) ? stream_option_load_object(vm, options, name) : MAL_VALUE_UNDEFINED;
 }
 
 static f64 stream_default_high_water_mark(MalVm *vm, bool object_mode);
