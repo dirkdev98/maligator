@@ -55,6 +55,21 @@ describe("maligator:http fetch server", () => {
 		expect(customReason.statusText).toBe("All Fine");
 		expect(await customReason.text()).toBe("custom");
 
+		// The registry's current phrases; a code without one gets an empty phrase.
+		const reasons: Record<number, string> = {
+			413: "Content Too Large",
+			422: "Unprocessable Content",
+			429: "Too Many Requests",
+			451: "Unavailable For Legal Reasons",
+			306: "",
+			499: "",
+		};
+		for (const [status, reason] of Object.entries(reasons)) {
+			const response = await fetch(`${base}/status/${status}`);
+			expect([response.status, response.statusText]).toEqual([Number(status), reason]);
+			await response.arrayBuffer();
+		}
+
 		const json = await fetch(`${base}/json`);
 		expect(json.headers.get("content-type")).toBe("application/json");
 		expect(await json.text()).toBe('{"ok":true}');

@@ -11,6 +11,9 @@ const server = serve({
 		if (request.url.endsWith("/custom-reason")) {
 			return new Response("custom", { status: 299, statusText: "All Fine" });
 		}
+		if (request.url.includes("/status/")) {
+			return new Response("status", { status: Number(request.url.split("/status/")[1]) });
+		}
 		if (request.url.endsWith("/json")) {
 			return new Response('{"ok":true}', {
 				headers: { "content-type": "application/json" },
