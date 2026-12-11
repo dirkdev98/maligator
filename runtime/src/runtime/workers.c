@@ -21,6 +21,7 @@
 #include "host_registry.h"
 #include "personality.h"
 #include "hex.h"
+#include "heap_string.h"
 #include "sha256.h"
 #include "worker_manifest.h"
 #include "node_module.h"
@@ -111,6 +112,12 @@ typedef struct SharedPayload {
     MalSerializedValue *value;
 } SharedPayload;
 
+typedef enum CompactMessageKind : u8 {
+    COMPACT_NONE,
+    COMPACT_IMMEDIATE,
+    COMPACT_STRING,
+} CompactMessageKind;
+
 typedef struct Message {
     struct Message *next;
     // Borrowed from `shared` when set; otherwise owned and consumed by the receiver.
@@ -128,9 +135,20 @@ typedef struct Message {
     bool embedded;
     // Accounted in the posting side's outstanding-message estimate.
     bool paced;
+    CompactMessageKind compact;
 } Message;
 
 static_assert(sizeof(Message) <= MAL_SERIALIZE_USER_DATA_BYTES, "a port message fits in its snapshot");
+
+// Compact payloads never hold sender heap references.
+typedef struct CompactMessage {
+    Message message;
+    union {
+        MalValue immediate;
+        u32 length;
+    };
+    c16 units[];
+} CompactMessage;
 
 typedef struct Endpoint {
     Channel *channel;
@@ -268,7 +286,8 @@ static void message_free(Message *message) {
     u64 bytes = message->bytes;
     bool charged = message->charged;
     bool embedded = message->embedded;
-    if (message->shared != nullptr) shared_payload_release(message->shared);
+    if (message->compact != COMPACT_NONE) mal_gc_process_release(bytes);
+    else if (message->shared != nullptr) shared_payload_release(message->shared);
     else mal_serialized_value_release(message->value);
     if (!embedded) free(message);
     if (!charged) return;
@@ -2339,6 +2358,41 @@ static void commit_dropped_snapshot(MalVm *vm, MalSerializedValue *snapshot) {
     throw_clone_error(vm, error, "could not clone message");
 }
 
+static CompactMessage *compact_message_new(MalValue value, MalValue transfer) {
+    if (!mal_value_is_undefined(transfer)) return nullptr;
+    bool immediate = value < MAL_VALUE_STATIC || mal_value_is_nil(value) || mal_value_is_boolean(value);
+    MalString *string = nullptr;
+    usize units = 0;
+    if (!immediate) {
+        if (!mal_value_is_string(value)) return nullptr;
+        string = mal_value_to_string(value);
+        units = mal_string_length(string);
+        if (units > 32) return nullptr;
+    }
+    usize allocation_bytes = sizeof(CompactMessage) + units * sizeof(c16);
+    CompactMessage *compact = malloc(allocation_bytes);
+    if (compact == nullptr) return nullptr;
+    compact->message = (Message) {
+        .bytes = allocation_bytes,
+        .paced = true,
+        .compact = immediate ? COMPACT_IMMEDIATE : COMPACT_STRING,
+    };
+    if (immediate) {
+        compact->immediate = value;
+    } else {
+        compact->length = (u32) units;
+        mal_string_copy_range_to(string, 0, units, compact->units);
+    }
+    mal_gc_process_charge(allocation_bytes);
+    return compact;
+}
+
+static MalValue compact_message_decode(MalVm *vm, const Message *message) {
+    const CompactMessage *compact = (const CompactMessage *) message;
+    if (message->compact == COMPACT_IMMEDIATE) return compact->immediate;
+    return mal_value_from_string(mal_string_new_copy(&vm->heap, compact->units, compact->length));
+}
+
 // A port without a live peer (closed, peer closed or transferred away) still
 // serializes, as HTML's post message steps and Node require: clone errors throw and
 // transferred objects detach (transferred ports close), then the message is dropped.
@@ -2372,6 +2426,20 @@ static u64 endpoint_post(MalVm *vm, PortRecord *from, MalValue value, MalValue t
     Endpoint *sender = from->endpoint;
     Endpoint *receiver = endpoint_peer(sender);
     Channel *channel = sender->channel;
+    Isolate *iso = g_isolate;
+    if (!endpoint_bounded(receiver)) {
+        CompactMessage *compact = compact_message_new(value, transfer);
+        if (compact != nullptr) {
+            // This path runs no user code, so the wrapper's endpoint reference
+            // keeps the channel alive through publication.
+            u64 ticket = atomic_fetch_add_explicit(&g_next_ticket, 1, memory_order_relaxed);
+            compact->message.ticket = ticket;
+            compact->message.sender = sender;
+            endpoint_publish_unbounded(receiver, &compact->message);
+            endpoint_pace_posts(sender, receiver, iso->owner);
+            return ticket;
+        }
+    }
     AdmitResult admit = endpoint_reserve(receiver);
     if (admit == ADMIT_CLOSED) {
         post_unentangled(vm, sender, value, transfer);
@@ -2386,7 +2454,6 @@ static u64 endpoint_post(MalVm *vm, PortRecord *from, MalValue value, MalValue t
     from->refs++;
     MalSerializeLimits limits = {.max_bytes = receiver->max_message_bytes, .max_objects = 0};
     const char *error = nullptr;
-    Isolate *iso = g_isolate;
     Endpoint *previous = iso->sending;
     iso->sending = sender;
     MalSerializedValue *snapshot = mal_serialize(vm, value, transfer, &limits, &g_hooks, &error);
@@ -2787,8 +2854,13 @@ static MalValue receive_message_on_port(MalVm *vm, MalValue receiver, const MalV
     mal_gc_root(&root, roots, countof(roots));
     // Node exposes no event.ports here; unreferenced transferred ports are adopted so
     // their channels close when the receiver wrappers are collected, not now.
-    bool ok = mal_deserialize_take(vm, message->value, &g_hooks, &roots[0]) &&
-        mal_workers_adopt_transferred(vm, message->value);
+    bool ok = true;
+    if (message->compact != COMPACT_NONE) {
+        roots[0] = compact_message_decode(vm, message);
+    } else {
+        ok = mal_deserialize_take(vm, message->value, &g_hooks, &roots[0]) &&
+            mal_workers_adopt_transferred(vm, message->value);
+    }
     message_free(message);
     MalValue result = mal_value_new_undefined();
     if (ok) {
@@ -3627,12 +3699,17 @@ static void port_deliver(MalVm *vm, PortRecord *port, Message *message) {
     MalValue values[] = {port->wrapper, mal_value_new_undefined(), mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, values, countof(values));
-    bool decoded = message->shared != nullptr
-        ? mal_deserialize(vm, message->value, &g_hooks, &values[1])
-        : mal_deserialize_take(vm, message->value, &g_hooks, &values[1]);
-    if (decoded) {
-        values[2] = transferred_ports(vm, message->value);
-        decoded = !thrown(vm);
+    bool decoded = true;
+    if (message->compact != COMPACT_NONE) {
+        values[1] = compact_message_decode(vm, message);
+    } else {
+        decoded = message->shared != nullptr
+            ? mal_deserialize(vm, message->value, &g_hooks, &values[1])
+            : mal_deserialize_take(vm, message->value, &g_hooks, &values[1]);
+        if (decoded) {
+            values[2] = transferred_ports(vm, message->value);
+            decoded = !thrown(vm);
+        }
     }
     if (decoded) {
         port_dispatch(vm, port, "message", values[1], values[2]);
