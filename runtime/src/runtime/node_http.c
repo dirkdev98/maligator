@@ -2593,6 +2593,50 @@ static inline bool http_token_unit(c16 unit) {
     return unit < 128 && ((token_bits[unit >> 6] >> (unit & 63)) & 1) != 0;
 }
 
+/* Node's header errors name the header: util.format's "%s" renders it for
+ * ERR_INVALID_HTTP_TOKEN and ERR_HTTP_INVALID_HEADER_VALUE, a template literal for
+ * ERR_INVALID_CHAR, so only the latter throws for a Symbol. */
+static void http_throw_header_error(
+    MalVm *vm, const char *code, const char *format, MalValue first, MalValue second) {
+    MalValue args[] = {mal_value_new_undefined(), first, second};
+    MalRootSpan root;
+    mal_gc_root(&root, args, countof(args));
+    args[0] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) format));
+    MalTextBuffer text = {0};
+    i32 count = mal_value_is_undefined(second) ? 2 : 3;
+    if (mal_node_util_format_into(vm, &text, mal_value_new_undefined(), false, args, count)) {
+        mal_node_throw_code_string(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+            mal_text_buffer_finish(&vm->heap, &text), code);
+    } else {
+        mal_text_buffer_dispose(&text);
+    }
+    mal_gc_unroot(&root);
+}
+
+static void http_throw_invalid_token(MalVm *vm, MalValue name) {
+    http_throw_header_error(vm, "ERR_INVALID_HTTP_TOKEN",
+        "Header name must be a valid HTTP token [\"%s\"]", name, mal_value_new_undefined());
+}
+
+static void http_throw_undefined_header_value(MalVm *vm, MalValue name) {
+    MalValue value = mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) "undefined"));
+    http_throw_header_error(vm, "ERR_HTTP_INVALID_HEADER_VALUE",
+        "Invalid value \"%s\" for header \"%s\"", value, name);
+}
+
+// `header` is undefined for a status message, which Node's writeHead reports by name.
+static void http_throw_invalid_char(MalVm *vm, MalValue header) {
+    if (mal_value_is_undefined(header)) {
+        mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+            "Invalid character in statusMessage", "ERR_INVALID_CHAR");
+        return;
+    }
+    MalString *name;
+    if (!mal_vm_to_string(vm, header, &name)) return;
+    http_throw_header_error(vm, "ERR_INVALID_CHAR",
+        "Invalid character in header content [\"%s\"]", mal_value_from_string(name), mal_value_new_undefined());
+}
+
 static bool http_header_name_view(
     MalVm *vm, MalValue value, MalNodeHttpResponseNameView *out) {
     MAL_PERF_COUNT(http_response_header_name_coercions);
@@ -2607,8 +2651,7 @@ static bool http_header_name_view(
             return true;
         }
     }
-    mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                        "Header name must be a valid HTTP token", "ERR_INVALID_HTTP_TOKEN");
+    http_throw_invalid_token(vm, value);
     return false;
 }
 
@@ -2664,15 +2707,15 @@ static bool http_header_value_scan(const MalString *string, byte *bytes) {
     return valid;
 }
 
-static bool http_header_value_valid(MalVm *vm, MalValue value) {
+static bool http_header_value_valid(MalVm *vm, MalValue name, MalValue value) {
     if (mal_value_is_array_object(value)) {
         MalArrayObject *array = mal_value_to_array_object(value);
         for (u32 i = 0; i < mal_array_object_length(array); i++) {
-            MalValue element = mal_value_new_undefined();
+            MalValue roots[] = {name, value, mal_value_new_undefined()};
             MalRootSpan root;
-            mal_gc_root(&root, &element, 1);
-            bool valid = mal_vm_get_property(vm, value, mal_key_index(i), &element)
-                && http_header_value_valid(vm, element);
+            mal_gc_root(&root, roots, countof(roots));
+            bool valid = mal_vm_get_property(vm, roots[1], mal_key_index(i), &roots[2])
+                && http_header_value_valid(vm, roots[0], roots[2]);
             mal_gc_unroot(&root);
             if (!valid) {
                 return false;
@@ -2681,29 +2724,34 @@ static bool http_header_value_valid(MalVm *vm, MalValue value) {
         return true;
     }
     if (mal_value_is_undefined(value)) {
-        mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                            "Invalid value for HTTP header", "ERR_HTTP_INVALID_HEADER_VALUE");
+        http_throw_undefined_header_value(vm, name);
         return false;
     }
+    MalRootSpan root;
+    mal_gc_root(&root, &name, 1);
     MalString *string;
-    if (!mal_vm_to_string(vm, value, &string)) return false;
-    if (!http_header_value_scan(string, nullptr)) {
-        mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                            "Invalid character in HTTP header value", "ERR_INVALID_CHAR");
-        return false;
+    bool valid = mal_vm_to_string(vm, value, &string);
+    if (valid && !http_header_value_scan(string, nullptr)) {
+        http_throw_invalid_char(vm, name);
+        valid = false;
     }
-    return true;
+    mal_gc_unroot(&root);
+    return valid;
 }
 
+// `name` is the header the value belongs to, or undefined for a status message.
 static bool http_header_value_bytes(
-    MalVm *vm, MalValue value, byte **out, usize *out_length) {
+    MalVm *vm, MalValue name, MalValue value, byte **out, usize *out_length) {
     if (mal_value_is_undefined(value)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                           "Invalid value for HTTP header");
+        http_throw_undefined_header_value(vm, name);
         return false;
     }
+    MalRootSpan root;
+    mal_gc_root(&root, &name, 1);
     MalString *string;
-    if (!mal_vm_to_string(vm, value, &string)) return false;
+    bool converted = mal_vm_to_string(vm, value, &string);
+    mal_gc_unroot(&root);
+    if (!converted) return false;
     usize length = mal_string_length(string);
     byte *bytes = malloc(length + 1);
     if (bytes == nullptr) {
@@ -2712,8 +2760,7 @@ static bool http_header_value_bytes(
     }
     if (!http_header_value_scan(string, bytes)) {
         free(bytes);
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                           "Invalid character in HTTP header value");
+        http_throw_invalid_char(vm, name);
         return false;
     }
     bytes[length] = '\0';
@@ -2851,13 +2898,9 @@ static MalValue http_validate_header_value(
     (void) receiver;
     (void) new_target;
     (void) callee;
-    MalNodeHttpResponseNameView name;
-    MalValue name_value = argc > 0 ? args[0] : mal_value_new_undefined();
-    if (!http_header_name_view(vm, name_value, &name)
-        || !http_header_value_valid(
-            vm, argc > 1 ? args[1] : mal_value_new_undefined())) {
-        return mal_value_new_undefined();
-    }
+    // Node checks only the value here; the name just labels its errors.
+    (void) http_header_value_valid(vm, argc > 0 ? args[0] : mal_value_new_undefined(),
+        argc > 1 ? args[1] : mal_value_new_undefined());
     return mal_value_new_undefined();
 }
 
@@ -2974,7 +3017,7 @@ static bool http_outgoing_store_header(
     mal_gc_root(&root, roots, countof(roots));
     MalNodeHttpResponseNameView name;
     bool ok = http_header_name_view(vm, roots[1], &name)
-        && http_header_value_valid(vm, roots[2])
+        && http_header_value_valid(vm, roots[1], roots[2])
         && http_outgoing_headers_mutable(vm, roots[0], append ? "append" : "set");
     if (!ok) goto done;
     MalArrayObject *record = http_outgoing_headers(vm, roots[0]);
@@ -3421,16 +3464,20 @@ static bool http_block_append(
     return true;
 }
 
+/* `name_value` is the header's name as the application gave it, `name` its bytes. */
 static bool http_serialize_header_line(
-    MalVm *vm, MalNodeHttpHeaderBlock *block, const char *name, usize name_length,
-    MalValue value, bool stored) {
+    MalVm *vm, MalNodeHttpHeaderBlock *block, MalValue name_value, const char *name,
+    usize name_length, MalValue value, bool stored) {
     if (mal_value_is_undefined(value)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                           "Invalid value for HTTP header");
+        http_throw_undefined_header_value(vm, name_value);
         return false;
     }
+    MalRootSpan root;
+    mal_gc_root(&root, &name_value, 1);
     MalString *string;
-    if (!mal_vm_to_string(vm, value, &string)) return false;
+    bool converted = mal_vm_to_string(vm, value, &string);
+    mal_gc_unroot(&root);
+    if (!converted) return false;
     usize value_length = mal_string_length(string);
     usize content_length;
     if (!mal_checked_size_add(name_length, value_length, SIZE_MAX - 4, &content_length)
@@ -3447,8 +3494,7 @@ static bool http_serialize_header_line(
     if (stored && mal_value_is_string(value) && string->latin1) {
         mal_string_copy_latin1_to(string, value_bytes);
     } else if (!http_header_value_scan(string, value_bytes)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                           "Invalid character in HTTP header value");
+        http_throw_invalid_char(vm, name_value);
         return false;
     }
     memcpy(value_bytes + value_length, "\r\n", 2);
@@ -3457,10 +3503,10 @@ static bool http_serialize_header_line(
 }
 
 static bool http_serialize_header(
-    MalVm *vm, MalNodeHttpHeaderBlock *block, const char *name, usize name_length,
-    MalValue value) {
+    MalVm *vm, MalNodeHttpHeaderBlock *block, MalValue name_value, const char *name,
+    usize name_length, MalValue value) {
     if (!mal_value_is_array_object(value)) {
-        return http_serialize_header_line(vm, block, name, name_length, value, true);
+        return http_serialize_header_line(vm, block, name_value, name, name_length, value, true);
     }
     MalArrayObject *array = mal_value_to_array_object(value);
     u32 count = mal_array_object_length(array);
@@ -3473,7 +3519,7 @@ static bool http_serialize_header(
             mal_gc_root(&root, &element, 1);
             bool serialized = mal_vm_get_property(
                     vm, value, mal_key_index(i), &element)
-                && http_serialize_header_line(vm, block, name, name_length, element, false);
+                && http_serialize_header_line(vm, block, name_value, name, name_length, element, false);
             mal_gc_unroot(&root);
             if (!serialized) return false;
         }
@@ -3492,7 +3538,7 @@ static bool http_serialize_header(
         usize value_length;
         bool converted = mal_vm_get_property(
                 vm, value, mal_key_index(i), &element)
-            && http_header_value_bytes(vm, element, &bytes, &value_length);
+            && http_header_value_bytes(vm, name_value, element, &bytes, &value_length);
         mal_gc_unroot(&root);
         if (!converted) return false;
         bool appended = (i == 0 || http_block_append(block, "; ", 2))
@@ -3518,7 +3564,7 @@ static bool http_store_head_field(
     if (direct != nullptr) {
         MalNodeHttpResponseNameView view;
         return http_header_name_view(vm, name, &view)
-            && http_header_value_valid(vm, value)
+            && http_header_value_valid(vm, name, value)
             && http_outgoing_insert_header(vm, direct, name, value);
     }
     return !mal_value_is_truthy(name)
@@ -3610,7 +3656,7 @@ static bool http_outgoing_serialize_headers(
             break;
         }
         http_response_name_copy(name, &view, false);
-        ok = http_serialize_header(vm, block, name, view.length, roots[2]);
+        ok = http_serialize_header(vm, block, roots[1], name, view.length, roots[2]);
         if (name != inline_name) free(name);
         if (!ok) break;
     }
@@ -3624,7 +3670,7 @@ static bool http_outgoing_connection_close(MalVm *vm, MalArrayObject *record) {
     for (; index >= 0; index = http_outgoing_header_byte_index(record, "connection", 10, (u32) index + 2)) {
         byte *bytes = nullptr;
         usize length = 0;
-        if (!http_header_value_bytes(vm, http_outgoing_slot(record, (u32) index + 1), &bytes, &length)) return false;
+        if (!http_header_value_bytes(vm, http_outgoing_slot(record, (u32) index), http_outgoing_slot(record, (u32) index + 1), &bytes, &length)) return false;
         for (usize i = 0; i < length;) {
             while (i < length && (bytes[i] == ' ' || bytes[i] == '\t' || bytes[i] == ',')) i++;
             usize start = i;
@@ -3647,7 +3693,7 @@ static bool http_outgoing_transfer_chunked(MalVm *vm, MalArrayObject *record) {
          index = http_outgoing_header_byte_index(record, "transfer-encoding", 17, (u32) index + 2)) {
         byte *bytes = nullptr;
         usize length = 0;
-        if (!http_header_value_bytes(vm, http_outgoing_slot(record, (u32) index + 1), &bytes, &length)) return false;
+        if (!http_header_value_bytes(vm, http_outgoing_slot(record, (u32) index), http_outgoing_slot(record, (u32) index + 1), &bytes, &length)) return false;
         chunked = mal_http_value_has_token(bytes, length, "chunked");
         free(bytes);
     }
@@ -5767,7 +5813,7 @@ static bool http_outgoing_content_length(
     byte *bytes;
     usize length;
     if (!http_header_value_bytes(
-            vm, http_outgoing_slot(record, (u32) index + 1), &bytes, &length)) {
+            vm, http_outgoing_slot(record, (u32) index), http_outgoing_slot(record, (u32) index + 1), &bytes, &length)) {
         return false;
     }
     u64 value = 0;
@@ -5880,7 +5926,7 @@ static bool http_response_start_commit(
     } else {
         usize status_message_length;
         if (!http_header_value_bytes(
-                vm, status_message_value, &status_message,
+                vm, mal_value_new_undefined(), status_message_value, &status_message,
                 &status_message_length)) {
             return false;
         }
@@ -6008,7 +6054,7 @@ static bool http_response_record_head(
     http_outgoing_flag(vm, receiver, HTTP_OUTGOING_SERIALIZING, true);
     bool ok = mal_vm_get_static(vm, receiver, (const byte *) "statusMessage", &message)
         && (mal_value_is_nil(message)
-            || http_header_value_bytes(vm, message, &reason_bytes, &reason_length))
+            || http_header_value_bytes(vm, mal_value_new_undefined(), message, &reason_bytes, &reason_length))
         && http_outgoing_serialize_headers(vm, record, &headers);
     http_outgoing_flag(vm, receiver, HTTP_OUTGOING_SERIALIZING, false);
     mal_gc_unroot(&root);
@@ -6303,7 +6349,7 @@ static MalValue http_response_write_early_hints(
             break;
         }
         http_response_name_copy(name, &view, false);
-        ok = http_serialize_header_line(vm, &block, name, view.length, roots[3], false);
+        ok = http_serialize_header_line(vm, &block, roots[2], name, view.length, roots[3], false);
         if (name != inline_name) free(name);
     }
     if (ok && linked) {

@@ -1194,10 +1194,6 @@ completions.
 - [ ] node:http: emit the socket facade's 'end' when the peer ends inside a request
       body that waits for read credit, as Node's parser error at EOF does.
 
-- [ ] node:http: header validation errors omit Node's `["name"]` suffix, as in
-      `Header name must be a valid HTTP token ["bad name"]` and
-      `Invalid character in header content ["x-bad"]`.
-
 - [ ] node:fs: copy an async readv's bytes into the views given at call time. It
       re-reads the `buffers` array at completion, so a view swapped in meanwhile
       receives them, an immutable one included.
