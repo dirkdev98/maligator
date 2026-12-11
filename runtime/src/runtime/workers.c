@@ -74,6 +74,25 @@ enum {
     DESCRIPTOR_STREAM = 0x5354524du,
 };
 
+// Channel and owner locks guard a few pointer updates, and a poster and its receiver
+// both take them for every handoff while the receiver keeps up. Darwin's pthread mutex
+// sleeps in the kernel at the first contention, which costs more than the section, so
+// a short trylock spin comes first. The spin stays short on purpose: a poster that
+// waits for the receiver's lock is what keeps it from outrunning the receiver of an
+// unbounded port, and a lock that spins until its holder leaves lets the backlog of
+// cheap messages grow with the run.
+static void short_lock(pthread_mutex_t *mutex) {
+    for (int i = 0; i < 100; i++) {
+        if (pthread_mutex_trylock(mutex) == 0) return;
+#if defined(__aarch64__)
+        __asm__ __volatile__("yield");
+#elif defined(__x86_64__)
+        __asm__ __volatile__("pause");
+#endif
+    }
+    pthread_mutex_lock(mutex);
+}
+
 typedef enum WorkerReason { REASON_COMPLETED, REASON_TERMINATED, REASON_ERROR } WorkerReason;
 typedef enum PostingPolicy { POST_TRANSACTIONAL, POST_NODE } PostingPolicy;
 
@@ -318,7 +337,7 @@ static Channel *channel_new(u32 max_count, u64 max_bytes, u64 max_message_bytes,
 static void endpoint_notify_locked(Endpoint *endpoint) {
     Owner *owner = endpoint->owner;
     if (owner == nullptr) return;
-    pthread_mutex_lock(&owner->mutex);
+    short_lock(&owner->mutex);
     if (owner->reactor != nullptr && !endpoint->ready_queued) {
         endpoint->ready_queued = true;
         endpoint->ready_next = nullptr;
@@ -336,11 +355,11 @@ static void endpoint_notify_locked(Endpoint *endpoint) {
 // Bind `endpoint` to an isolate mailbox (or unbind with null) under the channel lock.
 static void endpoint_bind(Endpoint *endpoint, Owner *owner) {
     Channel *channel = endpoint->channel;
-    pthread_mutex_lock(&channel->mutex);
+    short_lock(&channel->mutex);
     Owner *previous = endpoint->owner;
     bool removed_ready = false;
     if (previous != nullptr && previous != owner) {
-        pthread_mutex_lock(&previous->mutex);
+        short_lock(&previous->mutex);
         if (endpoint->ready_queued) {
             Endpoint *before = nullptr;
             Endpoint *queued = previous->ready_head;
@@ -370,7 +389,7 @@ static void endpoint_bind(Endpoint *endpoint, Owner *owner) {
 }
 
 static void channel_close(Channel *channel) {
-    pthread_mutex_lock(&channel->mutex);
+    short_lock(&channel->mutex);
     if (!channel->closed) {
         channel->closed = true;
         for (int i = 0; i < 2; i++) {
@@ -397,7 +416,7 @@ static bool endpoint_bounded(const Endpoint *receiver) {
 static AdmitResult endpoint_reserve(Endpoint *receiver) {
     if (!endpoint_bounded(receiver)) return ADMIT_OK;
     Channel *channel = receiver->channel;
-    pthread_mutex_lock(&channel->mutex);
+    short_lock(&channel->mutex);
     AdmitResult result = ADMIT_OK;
     if (channel->closed) result = ADMIT_CLOSED;
     else if (receiver->count + receiver->reserved_count >= receiver->max_count) result = ADMIT_FULL;
@@ -410,7 +429,7 @@ static AdmitResult endpoint_reserve(Endpoint *receiver) {
 static void endpoint_unreserve(Endpoint *receiver) {
     if (!endpoint_bounded(receiver)) return;
     Channel *channel = receiver->channel;
-    pthread_mutex_lock(&channel->mutex);
+    short_lock(&channel->mutex);
     receiver->reserved_count--;
     pthread_mutex_unlock(&channel->mutex);
     process_release_message();
@@ -423,7 +442,7 @@ static void endpoint_unreserve(Endpoint *receiver) {
 static AdmitResult endpoint_admit_bytes(Endpoint *receiver, u64 bytes) {
     if (!endpoint_bounded(receiver)) return ADMIT_OK;
     Channel *channel = receiver->channel;
-    pthread_mutex_lock(&channel->mutex);
+    short_lock(&channel->mutex);
     AdmitResult result = ADMIT_OK;
     if (channel->closed) result = ADMIT_CLOSED;
     else if (bytes > receiver->max_message_bytes) result = ADMIT_TOO_LARGE;
@@ -440,7 +459,7 @@ static AdmitResult endpoint_admit_bytes(Endpoint *receiver, u64 bytes) {
 static void endpoint_cancel_admitted(Endpoint *receiver, u64 bytes) {
     if (!endpoint_bounded(receiver)) return;
     Channel *channel = receiver->channel;
-    pthread_mutex_lock(&channel->mutex);
+    short_lock(&channel->mutex);
     receiver->reserved_count--;
     receiver->bytes -= bytes;
     pthread_mutex_unlock(&channel->mutex);
@@ -468,7 +487,7 @@ static void endpoint_publish_unbounded(Endpoint *receiver, Message *message) {
     } while (!atomic_compare_exchange_weak_explicit(
         &receiver->incoming, &top, message, memory_order_release, memory_order_relaxed));
     if (top != nullptr) return;
-    pthread_mutex_lock(&channel->mutex);
+    short_lock(&channel->mutex);
     endpoint_notify_locked(receiver);
     pthread_mutex_unlock(&channel->mutex);
 }
@@ -483,7 +502,7 @@ static void endpoint_publish(Endpoint *receiver, Message *message) {
     }
     Channel *channel = receiver->channel;
     message->charged = true;
-    pthread_mutex_lock(&channel->mutex);
+    short_lock(&channel->mutex);
     receiver->reserved_count--;
     if (channel->closed) {
         receiver->bytes -= message->bytes;
@@ -507,7 +526,7 @@ static _Atomic(u64) g_next_ticket = 1;
 static bool endpoint_discard(Endpoint *receiver, const Endpoint *sender, u64 ticket) {
     Channel *channel = receiver->channel;
     Message *found = nullptr;
-    pthread_mutex_lock(&channel->mutex);
+    short_lock(&channel->mutex);
     endpoint_collect_locked(receiver);
     Message *previous = nullptr;
     for (Message *message = receiver->head; message != nullptr; previous = message, message = message->next) {
@@ -541,7 +560,7 @@ static Message *endpoint_pop_locked(Endpoint *endpoint) {
 
 static Message *endpoint_pop(Endpoint *endpoint) {
     Channel *channel = endpoint->channel;
-    pthread_mutex_lock(&channel->mutex);
+    short_lock(&channel->mutex);
     Message *message = endpoint_pop_locked(endpoint);
     pthread_mutex_unlock(&channel->mutex);
     return message;
@@ -550,7 +569,7 @@ static Message *endpoint_pop(Endpoint *endpoint) {
 // No other path holds two channel locks, so address order keeps forwards deadlock-free.
 static void channel_lock_pair(Channel *a, Channel *b) {
     if (a == b) {
-        pthread_mutex_lock(&a->mutex);
+        short_lock(&a->mutex);
         return;
     }
     if ((uintptr_t) a > (uintptr_t) b) {
@@ -558,8 +577,8 @@ static void channel_lock_pair(Channel *a, Channel *b) {
         a = b;
         b = swap;
     }
-    pthread_mutex_lock(&a->mutex);
-    pthread_mutex_lock(&b->mutex);
+    short_lock(&a->mutex);
+    short_lock(&b->mutex);
 }
 
 static void channel_unlock_pair(Channel *a, Channel *b) {
@@ -964,7 +983,7 @@ typedef enum ThreadEvent { THREAD_ONLINE, THREAD_READY, THREAD_APPLICATION_READY
 
 static void worker_post_event(WorkerThread *thread, ThreadEvent event) {
     Owner *owner = thread->parent;
-    pthread_mutex_lock(&owner->mutex);
+    short_lock(&owner->mutex);
     if (owner->reactor != nullptr) {
         if (event == THREAD_EXIT) thread->exit_pending = true;
         else if (event == THREAD_READY) thread->ready_pending = true;
@@ -1157,7 +1176,7 @@ static bool port_pinned(const PortRecord *port) {
     if (port->endpoint == nullptr || !port->started) return false;
     if (port->referenced || port->closing || port->stream_pipe || port->inbox_head != nullptr) return true;
     Channel *channel = port->endpoint->channel;
-    pthread_mutex_lock(&channel->mutex);
+    short_lock(&channel->mutex);
     endpoint_collect_locked(port->endpoint);
     bool pending = port->endpoint->count > 0 || port->endpoint->close_pending;
     pthread_mutex_unlock(&channel->mutex);
@@ -1258,7 +1277,7 @@ static void port_return_inbox(PortRecord *port) {
     if (head == nullptr) return;
     Endpoint *endpoint = port->endpoint;
     Channel *channel = endpoint->channel;
-    pthread_mutex_lock(&channel->mutex);
+    short_lock(&channel->mutex);
     endpoint_collect_locked(endpoint);
     port->inbox_tail->next = endpoint->head;
     if (endpoint->head == nullptr) endpoint->tail = port->inbox_tail;
@@ -3521,7 +3540,7 @@ static bool worker_finish(MalVm *vm, WorkerRecord *worker) {
 }
 
 static void worker_requeue_exit(Owner *owner, WorkerThread *thread) {
-    pthread_mutex_lock(&owner->mutex);
+    short_lock(&owner->mutex);
     thread->exit_pending = true;
     if (!thread->event_queued) {
         thread->event_queued = true;
@@ -3539,7 +3558,7 @@ static bool worker_has_pending_messages(WorkerRecord *worker) {
     if (port == nullptr || port->endpoint == nullptr) return false;
     if (port->inbox_head != nullptr) return true;
     Channel *channel = port->endpoint->channel;
-    pthread_mutex_lock(&channel->mutex);
+    short_lock(&channel->mutex);
     endpoint_collect_locked(port->endpoint);
     bool pending = port->endpoint->count != 0;
     pthread_mutex_unlock(&channel->mutex);
@@ -3614,7 +3633,7 @@ static void inbox_append(Isolate *iso, PortRecord *port) {
 static bool port_take_queue(Isolate *iso, PortRecord *port) {
     Endpoint *endpoint = port->endpoint;
     Channel *channel = endpoint->channel;
-    pthread_mutex_lock(&channel->mutex);
+    short_lock(&channel->mutex);
     endpoint_collect_locked(endpoint);
     Message *head = endpoint->head;
     Message *tail = endpoint->tail;
@@ -3685,7 +3704,7 @@ static bool workers_drain(MalVm *vm) {
     urls_prune(iso);
     Owner *owner = iso->owner;
     if (!atomic_load_explicit(&owner->has_work, memory_order_seq_cst)) return inbox_deliver(vm, iso);
-    pthread_mutex_lock(&owner->mutex);
+    short_lock(&owner->mutex);
     WorkerThread *thread = owner->events_head;
     if (thread != nullptr) {
         owner->events_head = thread->event_next;
@@ -3727,7 +3746,7 @@ static bool workers_drain(MalVm *vm) {
         worker_thread_release(thread);
         if (!deferred_exit) return true;
         // Exit follows queued messages; falling through also prevents a requeued exit starving them.
-        pthread_mutex_lock(&owner->mutex);
+        short_lock(&owner->mutex);
     }
     Endpoint *endpoint = owner->ready_head;
     if (endpoint != nullptr) {
@@ -3759,7 +3778,7 @@ static bool workers_drain(MalVm *vm) {
     // admission capacity, and _discard and _forward take them from the shared queue.
     // BroadcastChannel receivers keep one task per post and destination, so instances
     // in one isolate interleave in post order (HTML), which a batch would not.
-    pthread_mutex_lock(&channel->mutex);
+    short_lock(&channel->mutex);
     Message *message = endpoint_pop_locked(endpoint);
     if (message != nullptr && (endpoint->count > 0 || endpoint->close_pending)) {
         // One message per macrotask; requeue so other sources interleave fairly.
@@ -4794,7 +4813,7 @@ void mal_workers_shutdown(MalVm *vm) {
         worker_record_free(worker);
     }
     Owner *owner = iso->owner;
-    pthread_mutex_lock(&owner->mutex);
+    short_lock(&owner->mutex);
     owner->reactor = nullptr;
     Endpoint *ready = owner->ready_head;
     WorkerThread *events = owner->events_head;
