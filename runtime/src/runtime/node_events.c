@@ -110,20 +110,25 @@ static MalObject *ee_new_event_table(MalVm *vm) {
 /* EventEmitter intentionally uses Node's ordinary, visible state properties. This
  * makes EventEmitter.call(obj) and prototype mixins work without a new heap type;
  * the null-prototype event table and its listener arrays are traced normally. */
+// The table of a constructed emitter or stream, which installs `_events` first, or null.
+static inline __attribute__((always_inline)) MalObject *ee_constructed_events(MalVm *vm, const MalObject *object) {
+    if (!mal_shape_slot_holds_data_key(object->shape, 0, mal_value_from_string(vm->hot_intrinsic_keys[MAL_HOT_KEY_EVENTS]))) {
+        return nullptr;
+    }
+    MalValue table = mal_object_field_load_shaped(object, 0);
+    return mal_value_is_object(table) ? mal_value_to_object(table) : nullptr;
+}
+
 static MalObject *ee_events(MalVm *vm, MalValue receiver, bool create) {
     MalObject *object;
     if (!ee_require_receiver(vm, receiver, &object)) {
         return nullptr;
     }
-    // Constructed emitters and streams install _events first. Mixins can put it anywhere.
-    MalValue table;
-    if (mal_shape_slot_holds_data_key(object->shape, 0,
-            mal_value_from_string(vm->hot_intrinsic_keys[MAL_HOT_KEY_EVENTS]))) {
-        table = mal_object_field_load_shaped(object, 0);
-    } else {
-        MalPropertyLookup lookup = mal_object_get_own_static(vm, object, (const byte *) "_events");
-        table = lookup.present ? lookup.desc.value : mal_value_new_undefined();
-    }
+    MalObject *events = ee_constructed_events(vm, object);
+    if (events != nullptr) return events;
+    // Mixins can put `_events` anywhere.
+    MalPropertyLookup lookup = mal_object_get_own_static(vm, object, (const byte *) "_events");
+    MalValue table = lookup.present ? lookup.desc.value : mal_value_new_undefined();
     if (mal_value_is_object(table)) return mal_value_to_object(table);
     if (!create) {
         return nullptr;
@@ -745,11 +750,27 @@ static MalValue ee_emit(
  */
 #define EE_EMIT_SETS 4
 #define EE_EMIT_ROWS 2
+#define EE_LISTENER_ROWS 32
+
+enum { EE_LISTENER_ABSENT = -1 };
+
+/*
+ * Where event tables of one shape keep the listeners of one statically named event:
+ * an inline property, or EE_LISTENER_ABSENT. A shape fixes its keys and a static
+ * name never changes, so a row stays exact; only the overflow table, which belongs
+ * to the object, is checked on each use.
+ */
+typedef struct EeListenerRow {
+    const MalShape *shape;
+    const char *name;
+    i32 property;
+} EeListenerRow;
 
 // The VM owns these, since inline caches register with the prototypes they depend on.
 struct MalNodeEmitLoads {
     MalInlineCache sites[EE_EMIT_SETS][EE_EMIT_ROWS];
     u8 refill[EE_EMIT_SETS];
+    EeListenerRow listeners[EE_LISTENER_ROWS];
 };
 
 static void ee_emit_loads_free(MalVm *vm) {
@@ -772,6 +793,35 @@ static __attribute__((noinline)) struct MalNodeEmitLoads *ee_emit_loads_create(M
     }
     vm->node_emit_loads = loads;
     return loads;
+}
+
+static __attribute__((noinline)) MalValue ee_listener_row_fill(
+    MalVm *vm, EeListenerRow *row, MalObject *events, const char *name) {
+    MalKey event = mal_intrinsic_static_string_key(vm, (const byte *) name);
+    const MalShape *shape = events->shape;
+    i32 index = mal_shape_find(shape, event, MAL_SHAPE_FIND_GET_OWN);
+    if (index < 0) {
+        *row = (EeListenerRow) {.shape = shape, .name = name, .property = EE_LISTENER_ABSENT};
+    } else if (mal_shape_slot_holds_data_key(shape, (u32) index, shape->props[index].key)) {
+        *row = (EeListenerRow) {.shape = shape, .name = name, .property = index};
+    }
+    return ee_listener_value(events, event);
+}
+
+/*
+ * Native code emits statically named events on every chunk a stream moves, often
+ * with nobody listening, such as 'data' on a piped stream. The rows answer a
+ * repeated table shape and name without scanning the table's keys.
+ */
+static MalValue ee_listener_value_named(MalVm *vm, struct MalNodeEmitLoads *loads, MalObject *events, const char *name) {
+    const MalShape *shape = events->shape;
+    usize index = (usize) (((((uptr) shape >> 4) ^ (uptr) name) * 0x9E3779B97F4A7C15ull) >> 59);
+    EeListenerRow *row = &loads->listeners[index];
+    if (row->shape == shape && row->name == name) {
+        if (row->property >= 0) return mal_object_field_load_shaped(events, shape->props[row->property].slot);
+        if (mal_object_overflow(events) == nullptr) return MAL_VALUE_UNDEFINED;
+    }
+    return ee_listener_row_fill(vm, row, events, name);
 }
 
 static usize ee_emit_set(const MalShape *shape) {
@@ -816,8 +866,7 @@ static bool ee_is_native_emit(MalVm *vm, MalValue emit) {
 }
 
 // `emit` from a row of the emit sites, only when the row answers without running code.
-static bool ee_emit_cached(MalVm *vm, MalValue receiver, MalValue *out) {
-    struct MalNodeEmitLoads *loads = vm->node_emit_loads;
+static bool ee_emit_cached(MalVm *vm, struct MalNodeEmitLoads *loads, MalValue receiver, MalValue *out) {
     if (loads == nullptr || !mal_value_is_object(receiver)) return false;
     const MalShape *shape = mal_value_to_object(receiver)->shape;
     MalInlineCache *site = ee_emit_row(loads->sites[ee_emit_set(shape)], shape);
@@ -827,20 +876,22 @@ static bool ee_emit_cached(MalVm *vm, MalValue receiver, MalValue *out) {
 MalCompletion mal_node_events_emit_named(
     MalVm *vm, MalValue receiver, const char *name, const MalValue *argument
 ) {
-    MalKey event = mal_intrinsic_static_string_key(vm, (const byte *) name);
+    struct MalNodeEmitLoads *loads = vm->node_emit_loads;
     MalValue emit;
     /*
      * With EventEmitter's own `emit`, the emit runs in place. Streams emit 'data' on
      * every chunk a native pipe or iterator consumes, usually with nobody listening,
      * and that answer needs no roots: the cached load and the table lookup run no code.
      */
-    if (ee_emit_cached(vm, receiver, &emit) && ee_is_native_emit(vm, emit)) {
-        MalObject *events = ee_events(vm, receiver, false);
-        MalValue listeners = events == nullptr ? MAL_VALUE_UNDEFINED : ee_listener_value(events, event);
+    if (ee_emit_cached(vm, loads, receiver, &emit) && ee_is_native_emit(vm, emit)) {
+        MalObject *events = ee_constructed_events(vm, mal_value_to_object(receiver));
+        if (events == nullptr) events = ee_events(vm, receiver, false);
+        MalValue listeners = events == nullptr ? MAL_VALUE_UNDEFINED : ee_listener_value_named(vm, loads, events, name);
         // An unheard 'error' still throws.
         if (mal_value_is_undefined(listeners) && (name[0] != 'e' || strcmp(name, "error") != 0)) {
             return (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_boolean(false)};
         }
+        MalKey event = mal_intrinsic_static_string_key(vm, (const byte *) name);
         MalValue roots[] = {receiver, argument == nullptr ? mal_value_new_undefined() : *argument, event.value};
         MalRootSpan root;
         mal_gc_root(&root, roots, countof(roots));
@@ -851,15 +902,15 @@ MalCompletion mal_node_events_emit_named(
             ? vm->completion
             : (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_boolean(emitted)};
     }
+    MalKey event = mal_intrinsic_static_string_key(vm, (const byte *) name);
     MalValue roots[] = {
         receiver,
         argument == nullptr ? mal_value_new_undefined() : *argument,
-        mal_value_new_undefined(),
+        event.value,
         mal_value_new_undefined(),
     };
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    roots[2] = event.value;
     if (!ee_load_emit(vm, roots[0], &roots[3]) || vm->completion.kind == MAL_COMPLETION_THROW) {
         mal_gc_unroot(&root);
         return vm->completion;
