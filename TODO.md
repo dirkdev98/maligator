@@ -850,23 +850,15 @@ distinct when measuring text work.
       allocate two queue arrays. Measure their use in an HTTP request before changing
       when they are created.
 
-- [ ] Close the rest of the node:stream per-chunk gap in `pipe`, PassThrough and
-      Transform. The `node-stream-pipeline`, `-passthrough` and `-transform`
-      runtime-gap cases retire about 2,330, 3,970 and 4,150 instructions per chunk
-      (about 82, 144 and 150 ns on a loaded laptop); Node retires about 2,600 for a
-      PassThrough chunk, and a `write()` with a trivial `_write` costs about 1,300
-      against 660. Stream receivers still carry `destroyed`, `readable` and
-      `writable` as own data properties where Node has prototype getters, and
-      sockets carry `_malNoAutoDestroy`: a PassThrough has 8 own keys against
-      Node's 6, which also differ in `allowHalfOpen` and order. Move them behind
-      getters that read the native states; node_net.c, node_http.c and the fs
-      streams read and set them by name.
-
-- [ ] stream: make `Readable.pipe` cheap when the destination refuses a write. Each
-      refusal builds a native onDrain closure, a record and a new pipes array, then
-      calls `dest.once('drain')`: about 15K instructions per 64 KiB chunk. Piping 1 GiB
-      into `res` rose from 3.15 G to 3.40 G instructions once `res.write()` began
-      refusing at the high-water mark.
+- [ ] Close the rest of the node:stream per-chunk gap. The `node-stream-pipeline`,
+      `-passthrough` and `-transform` runtime-gap cases retire about 2,240, 3,790
+      and 4,010 instructions per chunk, against Node's 1,720, 2,340 and 2,630. A
+      pipe chunk the destination refuses costs about 8,500 against 6,250. No single
+      lookup dominates: the cost spreads over `stream_write`, `stream_transform_done`
+      and named event emits. Own keys match Node for PassThrough; Readable, Writable
+      and Duplex still add `_eventsCount` at construction, and Socket and
+      IncomingMessage keep `pending`, the address fields, `headers` and `trailers`
+      as own data where Node has getters.
 
 - [ ] Reduce EventEmitter listener costs. Isolate the creation of a once wrapper
       and its own `listener` property from removal and dispatch. One persistent
