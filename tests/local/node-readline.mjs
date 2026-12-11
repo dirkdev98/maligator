@@ -30,6 +30,45 @@ setTimeout(() => iterInput.end("a\nb\n\nc"), 1);
 for await (const line of iterReader) iterated.push(line);
 show("async iterator", iterated);
 
+const bulkInput = new PassThrough();
+const bulkReader = createInterface({ input: bulkInput, crlfDelay: Infinity });
+const bulkLines = Array.from({ length: 3000 }, (_, i) => `row ${i}`);
+setTimeout(
+	() =>
+		bulkInput.end(`${bulkLines.join("\n")}\nwide \u00e9\u2192\u65e5\u672c\r\nsplit\r`),
+	1,
+);
+let bulkCount = 0;
+let bulkChars = 0;
+const bulkTail = [];
+for await (const line of bulkReader) {
+	bulkCount++;
+	bulkChars += line.length;
+	if (bulkCount > 2998) bulkTail.push(line);
+}
+show("async iterator bulk", [bulkCount, bulkChars, bulkTail]);
+
+const splitInput = new PassThrough();
+const splitReader = createInterface({ input: splitInput, crlfDelay: Infinity });
+setTimeout(() => {
+	splitInput.write("a\r");
+	splitInput.write("\nb\n\u00e9\r");
+	splitInput.end("\n\u65e5\r\rz");
+}, 1);
+const splitLines = [];
+for await (const line of splitReader) splitLines.push(line);
+show("async iterator split endings", splitLines);
+
+const breakInput = new PassThrough();
+const breakReader = createInterface({ input: breakInput });
+setTimeout(() => breakInput.write("keep\nstop\nnever\n"), 1);
+const breakLines = [];
+for await (const line of breakReader) {
+	breakLines.push(line);
+	if (line === "stop") break;
+}
+show("async iterator break", breakLines);
+
 const output = [];
 const sink = new Writable({
 	write(chunk, encoding, callback) {

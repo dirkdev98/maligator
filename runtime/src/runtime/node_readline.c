@@ -44,7 +44,9 @@ enum {
     RL_OLD_PROMPT,
     RL_PROMPT,
     RL_CRLF_DELAY,
+    // Lines the iterator has not taken yet, from RL_QUEUE_HEAD on.
     RL_QUEUE,
+    RL_QUEUE_HEAD,
     RL_WAITING,
     RL_ITERATING,
     RL_DATA_LISTENER,
@@ -62,11 +64,10 @@ static MalValue rl_ascii(MalVm *vm, const char *text) {
     return mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) text));
 }
 
+// `name` has static storage.
 static MalValue rl_get(MalVm *vm, MalValue object, const char *name) {
     MalValue value = mal_value_new_undefined();
-    if (mal_value_is_object(object)) {
-        mal_vm_get_property(vm, object, mal_intrinsic_string_key(vm, (const byte *) name), &value);
-    }
+    if (mal_value_is_object(object)) mal_vm_get_static(vm, object, (const byte *) name, &value);
     return value;
 }
 
@@ -90,13 +91,9 @@ static MalValue rl_call_method(MalVm *vm, MalValue target, const char *name, con
     return completion.value;
 }
 
-static void rl_emit(MalVm *vm, MalValue self, const char *event, const MalValue *args, i32 argc) {
-    MalValue roots[3] = {rl_ascii(vm, event)};
-    for (i32 i = 0; i < argc && i < 2; i++) roots[1 + i] = args[i];
-    MalRootSpan root;
-    mal_gc_root(&root, roots, countof(roots));
-    rl_call_method(vm, self, "emit", roots, 1 + argc);
-    mal_gc_unroot(&root);
+static void rl_emit(MalVm *vm, MalValue self, const char *event, const MalValue *argument) {
+    MalCompletion completion = mal_node_events_emit_named(vm, self, event, argument);
+    if (completion.kind == MAL_COMPLETION_THROW) vm->completion = completion;
 }
 
 static MalNativeFunctionObject *rl_state_of(MalVm *vm, MalValue self) {
@@ -124,6 +121,40 @@ static void rl_store(MalNativeFunctionObject *state, i32 index, MalValue value) 
     mal_native_function_object_set_slot(state, index, value);
 }
 
+static u32 rl_queue_head(MalNativeFunctionObject *state) {
+    return (u32) mal_value_to_i32(rl_slot(state, RL_QUEUE_HEAD));
+}
+
+static u32 rl_queued(MalNativeFunctionObject *state) {
+    return mal_array_object_length(mal_value_to_array_object(rl_slot(state, RL_QUEUE))) - rl_queue_head(state);
+}
+
+static void rl_enqueue(MalNativeFunctionObject *state, MalValue line) {
+    MalArrayObject *queue = mal_value_to_array_object(rl_slot(state, RL_QUEUE));
+    mal_array_object_store(queue, mal_key_index(mal_array_object_length(queue)), line);
+}
+
+/* Takes the oldest queued line. The queue empties once its head passes the end, so
+ * each line is moved once instead of shifting the rest. */
+static MalValue rl_dequeue(MalNativeFunctionObject *state) {
+    MalArrayObject *queue = mal_value_to_array_object(rl_slot(state, RL_QUEUE));
+    u32 head = rl_queue_head(state);
+    MalValue line = mal_value_new_undefined();
+    mal_array_object_dense_get(queue, head, &line);
+    if (head + 1 == mal_array_object_length(queue)) {
+        mal_array_object_set_length(queue, 0);
+        head = 0;
+    } else {
+        mal_array_object_store(queue, mal_key_index(head++), mal_value_new_undefined());
+        // A consumer that never catches up with the input never truncates the queue.
+        if (head > 1024 && mal_array_object_is_dense(queue) && mal_array_object_dense_splice(queue, 0, head, nullptr, 0)) {
+            head = 0;
+        }
+    }
+    rl_store(state, RL_QUEUE_HEAD, mal_value_from_i32((i32) head));
+    return line;
+}
+
 static bool rl_flag(MalVm *vm, MalValue self, const char *name) {
     return mal_value_is_truthy(rl_get(vm, self, name));
 }
@@ -142,7 +173,7 @@ static MalValue rl_pause(MalVm *vm, MalValue self, MalNativeFunctionObject *stat
     if (rl_flag(vm, self, "paused")) return self;
     rl_call_method(vm, rl_slot(state, RL_INPUT), "pause", nullptr, 0);
     rl_set(vm, self, "paused", mal_value_new_boolean(true));
-    rl_emit(vm, self, "pause", nullptr, 0);
+    rl_emit(vm, self, "pause", nullptr);
     return self;
 }
 
@@ -150,7 +181,7 @@ static MalValue rl_resume(MalVm *vm, MalValue self, MalNativeFunctionObject *sta
     if (!rl_flag(vm, self, "paused")) return self;
     rl_call_method(vm, rl_slot(state, RL_INPUT), "resume", nullptr, 0);
     rl_set(vm, self, "paused", mal_value_new_boolean(false));
-    rl_emit(vm, self, "resume", nullptr, 0);
+    rl_emit(vm, self, "resume", nullptr);
     return self;
 }
 
@@ -177,7 +208,7 @@ static void rl_on_line(MalVm *vm, MalNativeFunctionObject *state, MalValue line)
             if (completion.kind == MAL_COMPLETION_THROW) vm->completion = completion;
         }
     } else {
-        rl_emit(vm, roots[0], "line", &roots[1], 1);
+        rl_emit(vm, roots[0], "line", &roots[1]);
     }
     mal_gc_unroot(&root);
 }
@@ -196,23 +227,35 @@ static void rl_deliver(MalVm *vm, MalNativeFunctionObject *state, MalValue line)
         rl_iterator_settle(vm, waiting, line, false);
         return;
     }
-    MalArrayObject *queue = mal_value_to_array_object(rl_slot(state, RL_QUEUE));
-    u32 length = mal_array_object_length(queue);
-    mal_array_object_store(queue, mal_key_index(length), line);
-    if (length + 1 >= RL_ITERATOR_HIGH_WATER) rl_pause(vm, rl_slot(state, RL_SELF), state);
+    rl_enqueue(state, line);
+    if (rl_queued(state) >= RL_ITERATOR_HIGH_WATER) rl_pause(vm, rl_slot(state, RL_SELF), state);
 }
 
-static bool rl_line_ending(const MalStringSegment *segment, usize index, usize *width) {
-    c16 unit = segment->latin1 ? segment->latin1_units[index] : segment->utf16_units[index];
-    if (unit == '\n') {
-        *width = 1;
-        return true;
+/*
+ * The index of the first \r\n, \n or lone \r at or after `from`, and its width, or the
+ * string's length. Flattens a rope, so root the string first.
+ */
+static usize rl_find_line_ending(MalString *string, usize from, usize *width) {
+    MalStringSegment segment = mal_string_flat_segment(string);
+    usize index = from;
+    if (segment.latin1) {
+        const u8 *units = segment.latin1_units;
+        const u8 *newline = memchr(units + from, '\n', segment.length - from);
+        usize end = newline != nullptr ? (usize) (newline - units) : segment.length;
+        const u8 *carriage = memchr(units + from, '\r', end - from);
+        index = carriage != nullptr ? (usize) (carriage - units) : end;
+    } else {
+        const c16 *units = segment.utf16_units;
+        while (index < segment.length && units[index] != '\n' && units[index] != '\r') index++;
     }
-    if (unit != '\r') return false;
-    *width = index + 1 < segment->length
-        && (segment->latin1 ? segment->latin1_units[index + 1] : segment->utf16_units[index + 1]) == '\n'
-        ? 2 : 1;
-    return true;
+    if (index < segment.length) {
+        c16 next = index + 1 < segment.length
+            ? segment.latin1 ? segment.latin1_units[index + 1] : segment.utf16_units[index + 1] : 0;
+        bool crlf = (segment.latin1 ? segment.latin1_units[index] : segment.utf16_units[index]) == '\r'
+            && next == '\n';
+        *width = crlf ? 2 : 1;
+    }
+    return index;
 }
 
 /* Cons strings need two non-empty sides. */
@@ -246,14 +289,10 @@ static void rl_normal_write(MalVm *vm, MalNativeFunctionObject *state, MalString
         }
         rl_store(state, RL_SAW_RETURN_AT, mal_value_from_i32(0));
     }
-    MalStringSegment segment = mal_string_flat_segment(string);
-    bool has_ending = false;
-    for (usize i = 0; i < segment.length && !has_ending; i++) {
-        c16 unit = segment.latin1 ? segment.latin1_units[i] : segment.utf16_units[i];
-        has_ending = unit == '\n' || unit == '\r';
-    }
+    usize width = 0;
+    usize ending = rl_find_line_ending(string, 0, &width);
     MalValue buffer = rl_slot(state, RL_LINE_BUFFER);
-    if (!has_ending) {
+    if (ending == mal_string_length(string)) {
         if (mal_string_length(string) > 0) {
             MalString *combined = string;
             if (mal_value_is_string(buffer) && !rl_concat(vm, mal_value_to_string(buffer), string, &combined)) {
@@ -266,6 +305,8 @@ static void rl_normal_write(MalVm *vm, MalNativeFunctionObject *state, MalString
         return;
     }
     if (mal_value_is_string(buffer)) {
+        // The buffered tail holds no line ending, so the first one stays where it was.
+        usize carried = mal_string_length(mal_value_to_string(buffer));
         MalString *combined;
         if (!rl_concat(vm, mal_value_to_string(buffer), string, &combined)) {
             mal_gc_unroot(&root);
@@ -274,27 +315,23 @@ static void rl_normal_write(MalVm *vm, MalNativeFunctionObject *state, MalString
         string = combined;
         roots[0] = mal_value_from_string(string);
         rl_store(state, RL_LINE_BUFFER, mal_value_new_undefined());
+        ending += carried;
     }
     usize length = mal_string_length(string);
     if (length > 0 && mal_string_code_unit_at(string, length - 1) == '\r') {
         rl_store(state, RL_SAW_RETURN_AT, mal_value_from_f64(rl_now_ms()));
     }
     usize start = 0;
-    for (usize i = 0; i < length && vm->completion.kind != MAL_COMPLETION_THROW;) {
-        segment = mal_string_flat_segment(string);
-        usize width;
-        if (!rl_line_ending(&segment, i, &width)) {
-            i++;
-            continue;
-        }
-        roots[1] = mal_value_from_string(mal_string_new_slice(&vm->heap, string, start, i - start));
-        i += width;
-        start = i;
+    // Listeners can run JavaScript, so each search takes the string's segment afresh.
+    while (ending < length && vm->completion.kind != MAL_COMPLETION_THROW) {
+        roots[1] = mal_value_from_string(mal_string_new_slice(&vm->heap, string, start, ending - start));
+        start = ending + width;
         rl_deliver(vm, state, roots[1]);
+        ending = rl_find_line_ending(string, start, &width);
     }
     rl_store(state, RL_LINE_BUFFER, start < length
         ? mal_value_from_string(mal_string_new_slice(&vm->heap, string, start, length - start))
-        : mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) "")));
+        : mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) "")));
     mal_gc_unroot(&root);
 }
 
@@ -377,7 +414,7 @@ static void rl_close(MalVm *vm, MalValue self, MalNativeFunctionObject *state) {
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     rl_set(vm, self, "closed", mal_value_new_boolean(true));
-    rl_emit(vm, self, "close", nullptr, 0);
+    rl_emit(vm, self, "close", nullptr);
     if (!mal_value_is_nil(roots[1])) {
         roots[5] = rl_ascii(vm, "data");
         MalValue data_args[] = {roots[5], roots[2]};
@@ -386,8 +423,7 @@ static void rl_close(MalVm *vm, MalValue self, MalNativeFunctionObject *state) {
         MalValue end_args[] = {roots[5], roots[3]};
         rl_call_method(vm, roots[1], "removeListener", end_args, 2);
     }
-    if (mal_value_is_promise_object(roots[4])
-        && mal_array_object_length(mal_value_to_array_object(rl_slot(state, RL_QUEUE))) == 0) {
+    if (mal_value_is_promise_object(roots[4]) && rl_queued(state) == 0) {
         rl_store(state, RL_WAITING, mal_value_new_undefined());
         rl_iterator_settle(vm, roots[4], mal_value_new_undefined(), true);
     }
@@ -417,15 +453,14 @@ static MalValue rl_on_end(
     }
     if (mal_value_is_string(roots[1]) && mal_string_length(mal_value_to_string(roots[1])) > 0) {
         rl_store(state, RL_LINE_BUFFER, mal_value_new_undefined());
-        rl_emit(vm, roots[0], "line", &roots[1], 1);
+        rl_emit(vm, roots[0], "line", &roots[1]);
         if (mal_value_is_truthy(rl_slot(state, RL_ITERATING)) && vm->completion.kind != MAL_COMPLETION_THROW) {
             MalValue waiting = rl_slot(state, RL_WAITING);
             if (mal_value_is_promise_object(waiting)) {
                 rl_store(state, RL_WAITING, mal_value_new_undefined());
                 rl_iterator_settle(vm, waiting, roots[1], false);
             } else {
-                MalArrayObject *queue = mal_value_to_array_object(rl_slot(state, RL_QUEUE));
-                mal_array_object_store(queue, mal_key_index(mal_array_object_length(queue)), roots[1]);
+                rl_enqueue(state, roots[1]);
             }
         }
     }
@@ -491,6 +526,7 @@ static MalValue rl_construct(MalVm *vm, MalValue prototype, const MalValue *args
     slots[RL_OUTPUT] = roots[OUTPUT];
     slots[RL_SAW_RETURN_AT] = mal_value_from_i32(0);
     slots[RL_CARRY] = mal_value_from_i32(0);
+    slots[RL_QUEUE_HEAD] = mal_value_from_i32(0);
     slots[RL_PROMPT] = roots[PROMPT];
     slots[RL_CRLF_DELAY] = mal_value_from_f64(crlf_delay);
     slots[RL_ITERATING] = mal_value_new_boolean(false);
@@ -669,31 +705,24 @@ static MalValue rl_method_question(
     return result;
 }
 
-static MalNativeFunctionObject *rl_iterator_state(MalVm *vm, MalValue callee) {
-    return rl_state_of(vm, mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0));
+static MalNativeFunctionObject *rl_iterator_state(MalValue callee) {
+    return mal_value_to_native_function_object(
+        mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0));
 }
 
 static MalValue rl_iterator_next(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
     (void) self, (void) args, (void) argc, (void) nt;
-    MalNativeFunctionObject *state = rl_iterator_state(vm, callee);
+    MalNativeFunctionObject *state = rl_iterator_state(callee);
     MalValue roots[] = {mal_value_new_undefined(), mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     MalValue resolve, reject;
     mal_promise_new_direct_capability(vm, &roots[0], &resolve, &reject);
-    MalArrayObject *queue = mal_value_to_array_object(rl_slot(state, RL_QUEUE));
-    u32 length = mal_array_object_length(queue);
     MalValue interface = rl_slot(state, RL_SELF);
-    if (length > 0) {
-        mal_array_object_dense_get(queue, 0, &roots[1]);
-        for (u32 i = 1; i < length; i++) {
-            MalValue moved;
-            mal_array_object_dense_get(queue, i, &moved);
-            mal_array_object_store(queue, mal_key_index(i - 1), moved);
-        }
-        mal_array_object_set_length(queue, length - 1);
-        if (length - 1 == 0 && !rl_flag(vm, interface, "closed")) rl_resume(vm, interface, state);
+    if (rl_queued(state) > 0) {
+        roots[1] = rl_dequeue(state);
+        if (rl_queued(state) == 0 && !rl_flag(vm, interface, "closed")) rl_resume(vm, interface, state);
         rl_iterator_settle(vm, roots[0], roots[1], false);
     } else if (rl_flag(vm, interface, "closed")) {
         rl_iterator_settle(vm, roots[0], mal_value_new_undefined(), true);
@@ -707,7 +736,7 @@ static MalValue rl_iterator_next(
 static MalValue rl_iterator_return(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
     (void) self, (void) nt;
-    MalNativeFunctionObject *state = rl_iterator_state(vm, callee);
+    MalNativeFunctionObject *state = rl_iterator_state(callee);
     MalValue roots[] = {rl_slot(state, RL_SELF), mal_value_new_undefined(), rl_slot(state, RL_WAITING)};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
@@ -731,7 +760,7 @@ static MalValue rl_method_async_iterator(
     MalNativeFunctionObject *state = rl_receiver_state(vm, self);
     if (state == nullptr) return mal_value_new_undefined();
     rl_store(state, RL_ITERATING, mal_value_new_boolean(true));
-    MalValue roots[] = {self, mal_value_from_object(mal_object_new(&vm->heap,
+    MalValue roots[] = {mal_value_from_native_function_object(state), mal_value_from_object(mal_object_new(&vm->heap,
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ASYNC_ITERATOR_PROTOTYPE]))), mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
