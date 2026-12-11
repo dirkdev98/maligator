@@ -89,16 +89,6 @@ const instrumentedEvalConsumers = new Set([
 	"retained-iterator-callback",
 ]);
 
-const shardGroups = new Map([
-	["ffi-resource-arrays", "ffi-resource-arrays"],
-	["realms-disabled", "realms-disabled"],
-	...argumentPerfConsumers.map((file) => [file, "locked-perf-stats"] as const),
-	["exact-collection-capture", "locked-perf-stats"],
-	["eval-private-bootstrap", "product-eval-defaults"],
-	["express-valibot-build", "product-eval-defaults"],
-	["owning-argument-forwarding", "owning-argument-forwarding"],
-]);
-
 const perfManifests = new Map<string, ReadonlySet<string>>();
 
 function perfTests(root: string): ReadonlySet<string> {
@@ -123,18 +113,11 @@ function nativeTestName(file: string): string | undefined {
 	return file.match(/^tests\/native\/(.+)\.test\.ts$/)?.[1];
 }
 
-/**
- * Keep established affinity groups stable when a fixture gains a preparation.
- * Moving files discards the locality of their per-shard fixture cache.
- */
+/** The optional preparations one test file makes native global setup build. */
 export function nativeShardPreparations(root: string, file: string): Array<string> {
-	const relative = relativeTestFile(root, file);
-	const name = nativeTestName(relative);
-	const group = name === undefined ? undefined : shardGroups.get(name);
-	return [
-		...(perfTests(root).has(relative) ? ["perf-stats"] : []),
-		...(group === undefined ? [] : [group]),
-	];
+	return selectedNativePreparations(root, [file]).filter(
+		(preparation) => preparation !== "default-eval",
+	);
 }
 
 export function selectedNativePreparations(

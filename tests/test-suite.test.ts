@@ -352,6 +352,27 @@ describe("test suite planner", () => {
 		expect(developmentFragments?.nativePreparations).toContain("product-eval-defaults");
 	});
 
+	it("selects a shard's files independently of the sanitizer worker count", () => {
+		const files = (...args: Array<string>) =>
+			(
+				JSON.parse(
+					runSuite(
+						"full",
+						"--native-remainder",
+						"--lane",
+						"sanitizer",
+						"--workers",
+						"3",
+						"--shard",
+						"1/2",
+						...args,
+						"--plan=json",
+					),
+				) as { stages: Array<{ files: Array<string> }> }
+			).stages.flatMap((stage) => stage.files);
+		expect(files("--sanitizer-workers", "2")).toEqual(files());
+	});
+
 	it("allocates sanitizer files and nested builds within the requested worker budget", () => {
 		const plan = JSON.parse(
 			runSuite(

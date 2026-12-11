@@ -24,9 +24,11 @@ export function parseShard(value: string | undefined): ShardRequest {
 }
 
 /**
- * Deterministic longest-first partition. Items sharing a preparation move as one unit
- * while that unit fits a shard's fair share, so an expensive prepared runtime is built
- * once; larger groups split and pay the preparation in each shard they reach.
+ * Deterministic longest-first partition. Items move as one unit while their own time
+ * fits a shard's fair share, so an expensive prepared runtime is built once: first every
+ * item linked to another through a shared preparation, then each set of items needing
+ * the same preparations. The preparation does not count against the fit, because
+ * splitting a unit pays it again in every shard the parts reach. Larger sets split.
  */
 export function partitionShards(
 	items: ReadonlyArray<ShardItem>,
@@ -40,28 +42,62 @@ export function partitionShards(
 	if (ids.size !== items.length) throw new Error("shard items must have unique ids");
 	const cost = (preparations: Iterable<string>) =>
 		[...preparations].reduce((total, name) => total + preparationSeconds(name), 0);
-	const groups = new Map<string, Array<ShardItem>>();
-	for (const item of items) {
-		const key = [...new Set(item.preparations)].sort().join("\0");
-		groups.set(key, [...(groups.get(key) ?? []), item]);
-	}
 	const total =
 		items.reduce((sum, item) => sum + item.seconds, 0) +
 		cost(new Set(items.flatMap((item) => item.preparations)));
-	const units = [...groups].flatMap(([key, members]) => {
-		const seconds = members.reduce((sum, member) => sum + member.seconds, 0);
-		const preparations = members[0]!.preparations;
-		return key !== "" && seconds + cost(new Set(preparations)) <= total / count
-			? [{ ids: members.map((member) => member.id).sort(), seconds, preparations }]
-			: members.map((member) => ({ ids: [member.id], ...member }));
+	interface Unit {
+		ids: Array<string>;
+		seconds: number;
+		preparations: Array<string>;
+	}
+	const toUnit = (members: ReadonlyArray<ShardItem>): Unit => ({
+		ids: members.map((member) => member.id).sort(),
+		seconds: members.reduce((sum, member) => sum + member.seconds, 0),
+		preparations: [...new Set(members.flatMap((member) => member.preparations))].sort(),
 	});
+	const fits = (candidate: Unit) =>
+		candidate.preparations.length > 0 && candidate.seconds <= total / count;
+	const linked = new Map<string, string>();
+	const root = (preparation: string): string => {
+		const parent = linked.get(preparation) ?? preparation;
+		return parent === preparation ? parent : root(parent);
+	};
+	for (const item of items) {
+		for (const preparation of item.preparations.slice(1)) {
+			linked.set(root(preparation), root(item.preparations[0]!));
+		}
+	}
+	const clusters = new Map<string, Map<string, Array<ShardItem>>>();
+	const units: Array<Unit> = [];
+	for (const item of items) {
+		if (item.preparations.length === 0) {
+			units.push(toUnit([item]));
+			continue;
+		}
+		const clusterKey = root(item.preparations[0]!);
+		const cluster = clusters.get(clusterKey) ?? new Map<string, Array<ShardItem>>();
+		clusters.set(clusterKey, cluster);
+		const key = [...new Set(item.preparations)].sort().join("\0");
+		cluster.set(key, [...(cluster.get(key) ?? []), item]);
+	}
+	for (const groups of clusters.values()) {
+		const whole = toUnit([...groups.values()].flat());
+		if (fits(whole)) {
+			units.push(whole);
+			continue;
+		}
+		for (const members of groups.values()) {
+			const group = toUnit(members);
+			if (fits(group)) units.push(group);
+			else units.push(...members.map((member) => toUnit([member])));
+		}
+	}
 	const shards = Array.from({ length: count }, () => ({
 		seconds: 0,
 		preparations: new Set<string>(),
 		items: [] as Array<string>,
 	}));
-	const standalone = (unit: (typeof units)[number]) =>
-		unit.seconds + cost(new Set(unit.preparations));
+	const standalone = (unit: Unit) => unit.seconds + cost(new Set(unit.preparations));
 	units.sort(
 		(left, right) =>
 			standalone(right) - standalone(left) ||
@@ -93,6 +129,8 @@ export interface ShardDurations {
 	files: Map<string, number>;
 	/** Recorded wall seconds per stage without test files, such as the leak audit. */
 	stages: Map<string, number>;
+	/** Recorded wall seconds per native runtime preparation, built before any test runs. */
+	preparations: Map<string, number>;
 }
 
 function durationMap(label: string, value: unknown): Map<string, number> {
@@ -124,17 +162,24 @@ export function readShardDurations(
 		readFileSync(path.join(root, "tests/test-suite-durations.json"), "utf8"),
 	) as {
 		schema?: unknown;
-		platforms?: Record<string, { files?: unknown; stages?: unknown }>;
+		platforms?: Record<
+			string,
+			{ files?: unknown; stages?: unknown; preparations?: unknown }
+		>;
 	};
-	if (document.schema !== 3 || document.platforms === undefined) {
-		throw new Error("tests/test-suite-durations.json must use schema 3");
+	if (document.schema !== 4 || document.platforms === undefined) {
+		throw new Error("tests/test-suite-durations.json must use schema 4");
 	}
 	const tables = [
 		"linux",
 		platform,
 		...(lane === "sanitizer" ? ["linux-sanitizer", `${platform}-sanitizer`] : []),
 	].filter((name, index, names) => names.indexOf(name) === index);
-	const durations: ShardDurations = { files: new Map(), stages: new Map() };
+	const durations: ShardDurations = {
+		files: new Map(),
+		stages: new Map(),
+		preparations: new Map(),
+	};
 	for (const name of tables) {
 		const table = document.platforms[name];
 		if (table === undefined) continue;
@@ -142,6 +187,8 @@ export function readShardDurations(
 			durations.files.set(...entry);
 		for (const entry of durationMap(`${name} stages`, table.stages))
 			durations.stages.set(...entry);
+		for (const entry of durationMap(`${name} preparations`, table.preparations))
+			durations.preparations.set(...entry);
 	}
 	return durations;
 }

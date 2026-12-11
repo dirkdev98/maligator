@@ -89,9 +89,6 @@ const NOMINAL_SMOKE_WORKERS = 4;
 const WARM_SMOKE_FUSE_MS = 20_000;
 // Cold CI builds both the development runtime and the eval-enabled Test262 runtime.
 const COLD_SMOKE_FUSE_MS = 900_000;
-// Warm CI snapshots supply the bake and objects. A runtime source edit still
-// preprocesses the units and recreates the archives; ABI edits can require compilation.
-const SHARD_PREPARATION_SECONDS = 20;
 
 function smokeBudgetForWorkers(workers: number): { warmMs: number; coldMs: number } {
 	const divisor = Math.min(workers, NOMINAL_SMOKE_WORKERS);
@@ -805,11 +802,33 @@ function testFiles(command: Command): Array<string> {
 	return command.args.filter((argument) => argument.endsWith(".test.ts"));
 }
 
+function median(values: Iterable<number>): number {
+	const sorted = [...values].sort((left, right) => left - right);
+	return sorted[Math.floor(sorted.length / 2)] ?? 0;
+}
+
 /** Split the selected stages' test files, keeping each file-less stage whole. */
 function shardCommands(commands: Array<Command>, request: ShardRequest): Array<Command> {
 	const durations = readShardDurations(root, process.platform, lane);
-	const known = [...durations.files.values()].sort((left, right) => left - right);
-	const fallbackSeconds = known[Math.floor(known.length / 2)] ?? 0;
+	const fallbackSeconds = median(durations.files.values());
+	const fallbackPreparationSeconds = median(durations.preparations.values());
+	// File weights are per test process, while native global setup builds every
+	// preparation before any process starts, so each preparation idles them all. The
+	// count ignores --sanitizer-workers: workflows pass it to the run but not to the
+	// plan that picks the shard's prerequisites, and both must select the same files.
+	const testProcesses = Math.max(
+		1,
+		...commands
+			.filter((command) => testFiles(command).some(isNativeTest))
+			.map(
+				(command) =>
+					nestedTestWorkerAllocation(workers, testFiles(command).length, true)
+						.testWorkers,
+			),
+	);
+	const preparationSeconds = (preparation: string) =>
+		(durations.preparations.get(preparation) ?? fallbackPreparationSeconds) *
+		testProcesses;
 	const items: Array<ShardItem> = commands.flatMap((command, stage) => {
 		const files = testFiles(command);
 		if (files.length === 0) {
@@ -828,9 +847,7 @@ function shardCommands(commands: Array<Command>, request: ShardRequest): Array<C
 		}));
 	});
 	const selected = new Set(
-		partitionShards(items, request.count, () => SHARD_PREPARATION_SECONDS)[
-			request.index - 1
-		],
+		partitionShards(items, request.count, preparationSeconds)[request.index - 1],
 	);
 	return commands.flatMap((command, stage) => {
 		const files = testFiles(command);

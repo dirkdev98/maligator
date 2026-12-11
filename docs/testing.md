@@ -350,15 +350,20 @@ npm run test:check -- --workers 4 --lane sanitizer --shard 1/3  # and 2/3, 3/3
 run their owning dimensions; `standards` includes Test262 and WPT. Each lane records
 its excluded coverage and cannot stand in for the complete gate. `--shard INDEX/COUNT`
 divides a selected lane's test files by the recorded wall time in
-`tests/test-suite-durations.json` and keeps files that need the same optional
-prepared runtime (perf counters, disabled web or realms) together, so only one shard
-pays for that preparation. Stages without test files, such as the macOS leak audit,
-stay whole and carry their own recorded duration. The table holds separate Linux and
-macOS weights because the hosts differ in relative cost, and separate sanitizer
-weights because the sanitizers slow files unevenly; a file takes its weight from the
-most specific table that recorded it, and other hosts use Linux's. It only affects
-balance; refresh it from downloaded run logs of recent passing runs with
-`node scripts/test-suite-durations.ts <log>...`, which keeps each median. The
+`tests/test-suite-durations.json`. Native global setup builds every optional eval
+runtime a shard's files need (perf counters, disabled realms, locked primordials,
+product defaults) before any test starts, and after a runtime or compiler change each
+one takes minutes. The table therefore also records each preparation's wall time, and
+files linked by a shared preparation stay on one shard while their own time fits a
+shard's share, so only that shard pays for it. Stages without test files, such as the
+macOS leak audit, stay whole and carry their own recorded duration. The table holds
+separate Linux and macOS weights because the hosts differ in relative cost, and
+separate sanitizer weights because the sanitizers slow files unevenly; a file takes
+its weight from the most specific table that recorded it, and other hosts use Linux's.
+It only affects balance; refresh it from downloaded run logs of recent passing runs
+with `node scripts/test-suite-durations.ts <log>...`, which keeps each median. Pick
+runs that rebuilt the eval runtimes: a fully cached run records preparations as
+nearly free. The
 `Linux check` job requires all jobs to succeed, then combines their retained reports only when source, environment,
 selections, and executed stages match the current canonical plan exactly. A sharded
 lane must contribute every shard, each matching the planner's shard selection, and

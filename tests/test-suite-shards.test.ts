@@ -70,6 +70,22 @@ describe("test suite shards", () => {
 		expect(Math.max(...shards.map((shard) => load(shard, prepared, 300)))).toBe(600);
 	});
 
+	it("keeps files linked through a shared preparation on one shard", () => {
+		const prepared = [
+			item("stats", 100, ["stats"]),
+			item("locked-stats", 100, ["locked-stats", "stats"]),
+			item("plain-1", 150),
+			item("plain-2", 150),
+			item("plain-3", 150),
+		];
+		const shards = partitionShards(prepared, 2, () => 100);
+		const owners = shards.filter((shard) =>
+			shard.some((id) => id === "stats" || id === "locked-stats"),
+		);
+		expect(owners).toHaveLength(1);
+		expect(owners[0]).toEqual(expect.arrayContaining(["stats", "locked-stats"]));
+	});
+
 	it("spreads a preparation group that exceeds one shard's share", () => {
 		const prepared = Array.from({ length: 6 }, (_, index) =>
 			item(`perf-${index}`, 300, ["perf"]),
@@ -104,33 +120,37 @@ describe("test suite shards", () => {
 		}
 	}
 
-	it("reads the host platform's files and file-less stage weights", () => {
+	it("reads the host platform's file, file-less stage and preparation weights", () => {
 		const durations = withTable(
 			{
-				schema: 3,
+				schema: 4,
 				platforms: {
-					darwin: { files: { "a.test.ts": 3 }, stages: { "full: leak audit": 500 } },
-					linux: { files: { "a.test.ts": 1 }, stages: {} },
+					darwin: {
+						files: { "a.test.ts": 3 },
+						stages: { "full: leak audit": 500 },
+						preparations: { "perf-stats": 450 },
+					},
+					linux: { files: { "a.test.ts": 1 }, stages: {}, preparations: {} },
 				},
 			},
 			(root) => readShardDurations(root, "darwin"),
 		);
 		expect(durations.files.get("a.test.ts")).toBe(3);
 		expect(durations.stages.get("full: leak audit")).toBe(500);
+		expect(durations.preparations.get("perf-stats")).toBe(450);
 	});
 
 	it("balances an unrecorded platform with the Linux weights", () => {
 		const durations = withTable(
-			{ schema: 3, platforms: { linux: { files: { "a.test.ts": 1 } } } },
+			{ schema: 4, platforms: { linux: { files: { "a.test.ts": 1 } } } },
 			(root) => readShardDurations(root, "win32"),
 		);
 		expect(durations.files.get("a.test.ts")).toBe(1);
-		expect(durations.stages.size).toBe(0);
 	});
 
 	it("weights each file from the most specific table that recorded it", () => {
 		const document = {
-			schema: 3,
+			schema: 4,
 			platforms: {
 				darwin: { files: { "a.test.ts": 3 } },
 				linux: { files: { "a.test.ts": 1, "b.test.ts": 2 } },
@@ -151,9 +171,10 @@ describe("test suite shards", () => {
 	});
 
 	it.each([
-		{ schema: 2, platforms: { linux: { files: { "a.test.ts": 1 } } } },
-		{ schema: 3, platforms: { linux: { files: { "a.test.ts": -1 } } } },
-		{ schema: 3, platforms: { linux: { files: "a.test.ts" } } },
+		{ schema: 3, platforms: { linux: { files: { "a.test.ts": 1 } } } },
+		{ schema: 4, platforms: { linux: { files: { "a.test.ts": -1 } } } },
+		{ schema: 4, platforms: { linux: { files: "a.test.ts" } } },
+		{ schema: 4, platforms: { linux: { preparations: { "perf-stats": "slow" } } } },
 	])("rejects an invalid duration table %j", (document) => {
 		expect(() =>
 			withTable(document, (root) => readShardDurations(root, "linux")),
