@@ -1387,10 +1387,6 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       `createHash('sha256')`. Compile the rarely used hasher crates for size, or
       let the compiler select the hasher when the algorithm name is a constant.
 
-- [ ] crypto streams: `readable` and `writable` on a Hash, Hmac, Cipheriv or
-      Decipheriv before first use, `instanceof Writable` for Transform streams, and
-      `pipe` on Sign and Verify.
-
 - [ ] crypto: AES-CTR on aarch64 measured about 9% behind Node's best run (8,157
       against 8,918 MiB/s over 256 MiB on a loaded laptop), but ahead of its other
       runs (7,464 and 6,876). Confirm the gap with interleaved pairs on an idle
@@ -1496,8 +1492,17 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       util.throttle as Node 26 defines it. url.parse
       emits no DEP0169 warning, and ASCII hostnames skip Node's toASCII validation.
 
-- [ ] node:stream: give the pipeline iterator for non-iterable Readables Node's
-      async-generator brand. `util.types.isGeneratorObject(source)` should return true.
+- [ ] node:stream: give the pipeline iterator for legacy Readables Node's
+      async-generator brand, so `util.types.isGeneratorObject(source)` returns true.
+      Node wraps them in `async function* fromReadable`. The runtime builds a plain
+      object on %AsyncGeneratorPrototype%, because a generator object needs a compiled
+      body. Compile the wrapper from a host-module helper, or let the VM run an async
+      generator whose body is native.
+
+- [ ] node:stream: add the legacy `Stream.prototype.pipe`, report `closed` as false on
+      an open Hash (undefined today), match a used Cipheriv's own keys (7 string keys
+      against Node's 8, and different symbols), and print the Readable async iterator
+      as `[object Object]` like Node 26 instead of `[object AsyncIterator]`.
 
 - [ ] node:stream: close the Readable async iteration gap. for await over the
       `node-stream-async-iterator` case takes about 183 ns and 4,930 instructions
@@ -1506,11 +1511,6 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       chunk, as Bun does. Readable.from over an array retires about 5,100 against
       Node's 4,050 and Bun's 3,225. Read and push bookkeeping take about a quarter
       of the samples, the promise protocol 15% and the emits 13%.
-
-- [ ] node:stream: match Node's Readable flow at the edges. A `push(Buffer.alloc(0))`
-      stalls the next push, pausing inside `'data'` stops reading ahead to the
-      high-water mark, `destroy()` inside `'data'` drops chunks already buffered, and a
-      `_read` that throws drops the chunk it pushed first.
 
 - [ ] Trace filesystem callback and Promise requests, TCP handles, connects,
       shutdowns and queued writes in async_hooks. Cover await continuations,
