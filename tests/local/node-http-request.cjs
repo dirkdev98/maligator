@@ -212,7 +212,7 @@ const server = http.createServer(function (request, response) {
 			visibleDataProperty(request, "httpVersion", "1.1"),
 			visibleDataProperty(request, "httpVersionMajor", 1),
 			visibleDataProperty(request, "httpVersionMinor", 1),
-			visibleDataProperty(request, "complete", true),
+			visibleDataProperty(request, "complete", false),
 			visibleDataProperty(request, "aborted", false),
 			visibleDataProperty(request, "upgrade", false),
 			visibleDataProperty(request, "trailers", request.trailers),
@@ -333,7 +333,8 @@ const server = http.createServer(function (request, response) {
 			(request.method === "GET" || request.method === "HEAD") &&
 			request.headers["x-test"] === "request-header" &&
 			request.httpVersion === "1.1" &&
-			request.complete === true &&
+			// Node's parser completes even a bodyless message after 'request'.
+			request.complete === false &&
 			request.socket === request.connection &&
 			response.socket === response.connection;
 		response.statusCode = valid ? 201 : 500;

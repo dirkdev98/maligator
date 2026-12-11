@@ -63,6 +63,8 @@
 #define HTTP_RESPONSE_SEGMENTS 8
 /* The smallest part of a large response write sent beside other segments in flight. */
 #define HTTP_RESPONSE_WRITE_SPLIT (64 * 1024)
+/* The most request body one grant lets the transport parse ahead of the application. */
+#define HTTP_REQUEST_READ_CREDIT_MAX (256 * 1024)
 /* Upload body bytes a ClientRequest keeps with the transport, its write limit. Several
  * segments in flight keep the socket busy while their acknowledgements travel back. */
 #define HTTP_CLIENT_UPLOAD_BUDGET (256 * 1024)
@@ -330,6 +332,9 @@ typedef struct MalNodeHttpRequestState {
     int minor_version;
     /* Node's useChunkedEncodingByDefault for the response, from the request. */
     bool chunked_by_default;
+    // The head announced a body, which the transport parses ahead up to the request's
+    // highWaterMark before the application reads.
+    bool request_body_expected;
     usize header_count;
     MalValue request;
     MalValue response;
@@ -1045,6 +1050,8 @@ static MalNodeHttpRequestState *http_response_state(MalValue receiver) {
     return nullptr;
 }
 
+static void http_incoming_set_reading_more(MalVm *vm, MalValue message, bool reading_more);
+
 static MalValue http_incoming_read(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee) {
@@ -1055,12 +1062,14 @@ static MalValue http_incoming_read(
     if (argc > 0 && mal_ops_is_number(args[0])) {
         f64 number = mal_ops_number_as_f64(args[0]);
         if (isfinite(number) && number > 0) {
-            if (number > 256 * 1024) number = 256 * 1024;
+            if (number > HTTP_REQUEST_READ_CREDIT_MAX) number = HTTP_REQUEST_READ_CREDIT_MAX;
             credit = (usize) floor(number);
         }
     }
     if (state != nullptr && state->conn != nullptr
         && !state->request_transport_complete) {
+        if (!state->request_read_started && state->request_body_expected)
+            http_incoming_set_reading_more(vm, receiver, false);
         state->request_read_started = true;
         (void) mal_http_conn_request_read_credit(state->conn, credit);
         return mal_value_new_undefined();
@@ -1324,6 +1333,16 @@ static void http_queue_request(
         conn, http_queue_request_body, http_queue_request_end, state);
     mal_http_conn_on_response_complete(conn, http_response_complete, state);
     mal_http_conn_on_peer_end(conn, http_queue_peer_end, state);
+    // Node's parser pushes a body into the request as it arrives, read or not, until the
+    // request buffers its highWaterMark. A small unread body so completes, and the
+    // connection goes on reading, which lets it notice its peer's FIN.
+    state->request_body_expected = head->chunked || head->content_length > 0;
+    if (state->request_body_expected) {
+        f64 mark = server->high_water_mark >= 0
+            ? server->high_water_mark : mal_node_stream_default_high_water_mark(server->vm);
+        if (mark > HTTP_REQUEST_READ_CREDIT_MAX) mark = HTTP_REQUEST_READ_CREDIT_MAX;
+        if (mark >= 1) (void) mal_http_conn_request_read_credit(conn, (usize) mark);
+    }
     (void) http_request_enqueue_ready(state, HTTP_REQUEST_READY_DISPATCH);
     return;
 
@@ -2993,6 +3012,15 @@ static MalNodeHttpRequestState *http_response_state(MalValue receiver);
 static f64 http_write_high_water(MalVm *vm, f64 *cached) {
     if (*cached < 0) *cached = mal_node_stream_default_high_water_mark(vm);
     return *cached;
+}
+
+/* Node's IncomingMessage starts with readingMore set, so pushes the parser makes before
+ * the first _read() don't read ahead, and its first _read() clears it. */
+static void http_incoming_set_reading_more(MalVm *vm, MalValue message, bool reading_more) {
+    MalPropertyLookup readable = mal_object_get_own(mal_value_to_object(message),
+        mal_intrinsic_static_string_key(vm, (const byte *) "_readableState"));
+    if (readable.present && mal_value_is_object(readable.desc.value))
+        mal_node_stream_state_set(vm, readable.desc.value, "readingMore", mal_value_new_boolean(reading_more));
 }
 
 /* Gives an IncomingMessage its socket's readableHighWaterMark, an integer as the stream
@@ -7108,6 +7136,7 @@ static void http_request_dispatch(MalVm *vm, MalNodeHttpRequestState *state) {
     state->request = http_new_incoming_message(vm);
     if (vm->completion.kind == MAL_COMPLETION_THROW) goto fail;
     if (state->write_high_water >= 0) http_incoming_set_high_water(vm, state->request, state->write_high_water);
+    if (state->request_body_expected) http_incoming_set_reading_more(vm, state->request, true);
     state->response = http_new_server_response(vm);
     if (vm->completion.kind == MAL_COMPLETION_THROW) goto fail;
     if (!http_response_index_insert(state) || !http_request_index_insert(state)) {
@@ -7145,8 +7174,8 @@ static void http_request_dispatch(MalVm *vm, MalNodeHttpRequestState *state) {
         vm, (const byte *) (state->minor_version == 0 ? "1.0" : "1.1")));
     request_values[5] = mal_value_from_i32(1);
     request_values[6] = mal_value_from_i32(state->minor_version);
-    request_values[7] = mal_value_new_boolean(
-        state->request_transport_complete && state->request_end_success);
+    // Node's parser completes the message after 'request', even one that arrived whole.
+    request_values[7] = mal_value_new_boolean(false);
     request_values[8] = mal_value_new_boolean(false);
     request_values[9] = mal_value_new_boolean(false);
     request_values[10] = roots[5];
