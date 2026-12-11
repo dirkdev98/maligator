@@ -737,22 +737,15 @@ distinct when measuring text work.
 
 ## Focused performance work
 
-- [ ] Cut the per-message handoff while a port's receiver keeps up. Posts to
-      Node-policy ports push onto a lock-free stack, and the first post after each
-      collection announces the endpoint under the channel lock and wakes the receiver.
-      A receiver that keeps up collects one message at a time, so one million numbers
-      from a worker take 0.27-0.30 s with 0.07-0.18 s of system time (Bun 0.29-0.34 s),
-      against 0.19-0.20 s for the locked publish, whose backlog grew with the run: 37-66
-      MB at one million numbers, 262-289 MB at four million 64-byte transfers. Skipping
-      the announce while the receiver drains let the poster outrun it (150-190 MB), and
-      inline listener arrays in `listeners_emit` cut 7% of instructions but ran 6%
-      slower, since a faster receiver pays more handoffs. Measure a short receiver spin
-      before parking and a cheaper wake.
-
-- [ ] Find the occasional 150-300 ms stall between a worker benchmark's last message and
-      process exit. It showed in 3 of 162 runs of one million cross-thread posts, on
-      several builds including one without the current port changes, and not in 40
-      short runs.
+- [ ] Pull 64-byte transfers across a worker port clearly ahead of Bun. Compiled,
+      one million take 0.49 s worker to main and 0.53 s main to worker, against
+      Bun's 0.52 s both ways and Node's 0.80 s. The receiver keeps up and spends its
+      slack in the reactor's spin before parking. Profiles put the remaining cost in
+      per-message serialization, the shared channel refcount line and the
+      allocator's cross-thread free of the moved buffer. One million numbers take
+      0.20 s (Bun 0.30 s) at 6 MB peak RSS. Darwin's adaptive unfair lock cut four
+      million numbers from 0.86 to 0.64 s, but the poster then outran its receiver
+      to 138 MB, so a cheaper announce needs backpressure on cheap messages first.
 
 - [ ] Profile the remaining gap on public semver parsing. Strict x-ranges,
       comparators and hyphen ranges have complete plans. Loose forms use the
