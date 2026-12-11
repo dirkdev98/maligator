@@ -305,6 +305,10 @@ const callback: HostResultContract = {
 };
 const dynamic = (reason: string): HostResultContract => ({ kind: "dynamic", reason });
 const neverReturns = (reason: string): HostResultContract => ({ kind: "never", reason });
+const defaultHookThrows = (name: string) =>
+	neverReturns(
+		`The default ${name} throws ERR_METHOD_NOT_IMPLEMENTED until a subclass overrides it.`,
+	);
 
 function exportsWithContracts(
 	...groups: ReadonlyArray<readonly [HostResultContract, ...Array<string>]>
@@ -2174,11 +2178,11 @@ const crypto = exportsWithContracts(
 		returned(OBJECT),
 		"hkdfSync",
 		"randomFillSync",
-		"getRandomValues",
 		"secureHeapUsed",
 		"generateKeySync",
 		"generateKeyPairSync",
 	],
+	[dynamic("Forwards the result of a mutable Crypto method lookup."), "getRandomValues"],
 	[selected("return", { kind: "output-encoding", argument: 2 }), "hash"],
 	[
 		neverReturns("The native entry is a compatibility stub or an abstract constructor."),
@@ -2214,7 +2218,7 @@ withInputs(
 		"hash",
 	],
 	[numberInput, "randomBytes", "randomInt"],
-	[objectInput, "getRandomValues", "randomFillSync"],
+	[objectInput, "randomFillSync"],
 	[validates(input(0, OBJECT), input(1, OBJECT)), "timingSafeEqual"],
 );
 const stream = exportsWithContracts(
@@ -2368,6 +2372,9 @@ export const HOST_RESULT_CONTRACTS: ReadonlyMap<
 	["mal_host_install_node_crypto", crypto],
 	["mal_host_install_node_crypto_digests", crypto],
 	["mal_host_install_node_crypto_common_digests", crypto],
+	["mal_host_install_node_crypto_random", crypto],
+	["mal_host_install_node_crypto_digests_random", crypto],
+	["mal_host_install_node_crypto_common_digests_random", crypto],
 	["mal_host_install_node_stream", stream],
 	["mal_host_install_node_stream_promises", streamPromises],
 	["mal_host_install_node_stream_consumers", streamConsumers],
@@ -4203,8 +4210,15 @@ export const HOST_OBJECT_RESULTS: {
 		),
 		CompressionInfo: exportsWithContracts(),
 		NodeStream: nodeStreamMethods("NodeStream", false, false),
-		NodeReadable: nodeStreamMethods("NodeReadable", true, false),
-		NodeWritable: nodeStreamMethods("NodeWritable", false, true),
+		NodeReadable: new Map([
+			...nodeStreamMethods("NodeReadable", true, false),
+			["_read", defaultHookThrows("_read")],
+		]),
+		NodeWritable: new Map([
+			...nodeStreamMethods("NodeWritable", false, true),
+			// Forwards to `_writev` with the callback, or throws without one.
+			["_write", callback],
+		]),
 		NodeFsReadStream: new Map([
 			...nodeStreamMethods("NodeFsReadStream", true, false),
 			...exportsWithContracts([returned(UNDEFINED), "_read"], [callback, "_destroy"]),
@@ -4213,8 +4227,18 @@ export const HOST_OBJECT_RESULTS: {
 			...nodeStreamMethods("NodeFsWriteStream", false, true),
 			...exportsWithContracts([callback, "_write", "_final", "_destroy"]),
 		]),
-		NodeDuplex: nodeStreamMethods("NodeDuplex", true, true),
-		NodeTransform: nodeStreamMethods("NodeTransform", true, true),
+		NodeDuplex: new Map([
+			...nodeStreamMethods("NodeDuplex", true, true),
+			["_write", callback],
+		]),
+		NodeTransform: new Map([
+			...nodeStreamMethods("NodeTransform", true, true),
+			...exportsWithContracts(
+				[returned(UNDEFINED), "_read"],
+				[callback, "_write", "_final"],
+			),
+			["_transform", defaultHookThrows("_transform")],
+		]),
 		NodePassThrough: new Map([
 			...nodeStreamMethods("NodePassThrough", true, true),
 			["_transform", callback],
