@@ -1,4 +1,11 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import {
+	closeSync,
+	mkdtempSync,
+	openSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+} from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { expect, test, vi } from "vitest";
@@ -224,5 +231,61 @@ test("runs every command once with nothing but the commands on PATH", () => {
 		expect(readdirSync(directory).sort()).toEqual(
 			Array.from({ length: 12 }, (_, index) => `ran-${index}`).sort(),
 		);
+	});
+});
+
+/**
+ * The first command waits briefly for the second to have run, so it records whether
+ * the batch ran them side by side.
+ */
+function overlapProbe(): Array<{ tool: string; args: Array<string> }> {
+	return [
+		shell(
+			`i=0; while [ ! -e marker ]; do i=$((i + 1)); [ "$i" -gt 200 ] && { : > serial; exit 0; }; /bin/sleep 0.01; done; : > overlapped`,
+		),
+		shell(": > marker"),
+	];
+}
+
+function sharedSlotContext(directory: string, slots: string): NativeBuildContext {
+	return {
+		cacheDirectory: directory,
+		environment: {
+			...emptyPath,
+			MAL_BUILD_JOBS: "1",
+			MAL_SHARED_BUILD_JOBS: "1",
+			MAL_SHARED_BUILD_SLOTS: slots,
+		},
+	} as unknown as NativeBuildContext;
+}
+
+test("a batch adds a job for each shared slot that is free and returns it", () => {
+	inDirectory((directory) => {
+		const slots = mkdtempSync(path.join(directory, "slots-"));
+		for (const run of ["first", "second"]) {
+			const work = mkdtempSync(path.join(directory, `${run}-`));
+			runNativeCommands(sharedSlotContext(directory, slots), overlapProbe(), {
+				cwd: work,
+				verbose: false,
+			});
+			expect(readdirSync(work)).toContain("overlapped");
+		}
+	});
+});
+
+test("a batch runs on its own jobs while another process holds the shared slots", () => {
+	inDirectory((directory) => {
+		const slots = mkdtempSync(path.join(directory, "slots-"));
+		const held = path.join(slots, "slot-0");
+		closeSync(openSync(held, "wx"));
+		const work = mkdtempSync(path.join(directory, "work-"));
+
+		runNativeCommands(sharedSlotContext(directory, slots), overlapProbe(), {
+			cwd: work,
+			verbose: false,
+		});
+
+		expect(readdirSync(work)).toContain("serial");
+		expect(readdirSync(slots)).toEqual(["slot-0"]);
 	});
 });

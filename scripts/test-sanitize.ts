@@ -3,7 +3,12 @@ import { pathToFileURL } from "node:url";
 import { sanitizerTestEnvironment } from "../src/build-flags.ts";
 import { CommandProgress } from "../src/command-progress.ts";
 import { TEST_TELEMETRY_ENV } from "../src/test-telemetry.ts";
-import { workerBudget, workerCount, workerEnvironment } from "../src/worker-budget.ts";
+import {
+	testProcessBuildJobs,
+	workerBudget,
+	workerCount,
+	workerEnvironment,
+} from "../src/worker-budget.ts";
 import {
 	commandEnvironmentPlan,
 	requirementsForCommand,
@@ -91,6 +96,10 @@ export async function runSanitizerTests(args = process.argv.slice(2)): Promise<n
 		{
 			environment: cleanTestEnvironment(selected),
 			keepArtifacts,
+			sharedBuildJobs: testProcessBuildJobs(
+				Number(selected.MALIGATOR_WORKERS),
+				Number(selected.MAL_TEST_WORKERS),
+			).sharedBuildJobs,
 		},
 	);
 	if (status === 0) {

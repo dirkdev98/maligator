@@ -129,12 +129,13 @@ jobs:
       - name: Report space available to the shard
         run: df -h "${TMPDIR:-/tmp}" "$MALIGATOR_CACHE_DIR/"
 
+      # A cold macOS sanitizer shard keeps one test process with every build job.
       - name: Run the remaining native dimension
         run: >-
           npm run test:native:remainder -- --workers "$REMAINDER_WORKERS" --lane ${{ matrix.lane }}
           --shard ${{ matrix.shard }}/${{ matrix.shards }}
           ${{ runner.os == 'macOS' && matrix.lane == 'sanitizer' &&
-          env.MALIGATOR_NATIVE_CACHE_RESTORED != '' && '--sanitizer-workers 2' || '' }}
+          env.MALIGATOR_NATIVE_CACHE_RESTORED == '' && '--sanitizer-workers 1' || '' }}
 
       - name: Report disk usage
         if: always()

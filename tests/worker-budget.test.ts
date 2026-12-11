@@ -39,14 +39,30 @@ describe("worker allocation", () => {
 		expect(nestedTestWorkerAllocation(4, 17, true)).toEqual({
 			testWorkers: 2,
 			childBuildJobs: 2,
+			sharedBuildJobs: 0,
 		});
 		expect(nestedTestWorkerAllocation(4, 1, true)).toEqual({
 			testWorkers: 1,
 			childBuildJobs: 4,
+			sharedBuildJobs: 0,
 		});
 		expect(nestedTestWorkerAllocation(4, 17, false)).toEqual({
 			testWorkers: 4,
 			childBuildJobs: 1,
+			sharedBuildJobs: 0,
+		});
+	});
+
+	it("shares the build job an odd budget leaves over between test processes", () => {
+		expect(nestedTestWorkerAllocation(3, 17, true)).toEqual({
+			testWorkers: 2,
+			childBuildJobs: 1,
+			sharedBuildJobs: 1,
+		});
+		expect(nestedTestWorkerAllocation(3, 17, false)).toEqual({
+			testWorkers: 3,
+			childBuildJobs: 1,
+			sharedBuildJobs: 0,
 		});
 	});
 

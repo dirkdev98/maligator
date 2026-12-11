@@ -37,15 +37,23 @@ export function workerBudget(
 	);
 }
 
+/**
+ * Splits a worker budget between concurrent test processes. Build-heavy native
+ * selections run half as many processes as workers, rounded up: each process gets an
+ * even share of build jobs, and the jobs the split leaves over form a pool the
+ * processes share (`sharedBuildJobs`), so an odd budget still lets the process that
+ * builds a runtime use two jobs without running more compilers than workers. Other
+ * selections hardly build, so they keep one process per worker and no pool.
+ */
 export function nestedTestWorkerAllocation(
 	workers: number,
 	selectedTestFiles: number,
 	buildHeavy: boolean,
 	requestedTestWorkers?: number,
-): { testWorkers: number; childBuildJobs: number } {
+): { testWorkers: number; childBuildJobs: number; sharedBuildJobs: number } {
 	const concurrencyLimit = Math.min(
 		workers,
-		requestedTestWorkers ?? (buildHeavy ? Math.max(1, Math.floor(workers / 2)) : workers),
+		requestedTestWorkers ?? (buildHeavy ? Math.max(1, Math.ceil(workers / 2)) : workers),
 	);
 	const testWorkers = Math.max(
 		1,
@@ -53,9 +61,23 @@ export function nestedTestWorkerAllocation(
 			? Math.min(concurrencyLimit, selectedTestFiles)
 			: concurrencyLimit,
 	);
+	const { childBuildJobs, sharedBuildJobs } = testProcessBuildJobs(workers, testWorkers);
 	return {
 		testWorkers,
-		childBuildJobs: Math.max(1, Math.floor(workers / testWorkers)),
+		childBuildJobs,
+		sharedBuildJobs: buildHeavy ? sharedBuildJobs : 0,
+	};
+}
+
+/** Each test process's own build jobs, and the jobs left over for a shared pool. */
+export function testProcessBuildJobs(
+	workers: number,
+	testWorkers: number,
+): { childBuildJobs: number; sharedBuildJobs: number } {
+	const childBuildJobs = Math.max(1, Math.floor(workers / testWorkers));
+	return {
+		childBuildJobs,
+		sharedBuildJobs: Math.max(0, workers - testWorkers * childBuildJobs),
 	};
 }
 

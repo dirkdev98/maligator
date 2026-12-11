@@ -511,16 +511,19 @@ Use `npm run test:check -- --workers 4` to set a total allocation, or set
 CPUs reported by `os.availableParallelism()`, with a minimum of one; explicit
 allocations are capped at the available CPUs. `--workers` overrides the environment
 default for the gate. Plans and reports record the effective budget and each stage's
-test workers, child build jobs and preparation build jobs.
+test workers, child, shared and preparation build jobs.
 
 Unit Vitest uses up to the full test-worker budget. Build-heavy native selections
-reserve at least two build jobs for each concurrent test process when the budget
-allows it: a four-worker selection runs two test processes with two build jobs each,
-while one selected file can use all four build jobs. This prevents the process that
-owns a shared runtime build from compiling on one core while every other core waits
-on its artifact lock. The macOS sanitizer remainder uses `--sanitizer-workers 2`
-after restoring a native job cache. Each test process gets one child build job and
-global preparation uses the full budget. Cold jobs use the default allocation.
+run one test process per two workers, rounded up, and divide the build jobs evenly
+between them: a four-worker selection runs two test processes with two build jobs
+each, while one selected file can use all four build jobs. A job the division leaves
+over goes to a pool the processes share, so a three-worker macOS runner runs two test
+processes with one build job each, and a batch of compiles takes the third job while
+it is free. A batch never waits for a shared job, and global preparation uses the
+full budget before any test process starts. This keeps the process that owns a
+shared runtime build from compiling on one core while every other core waits on its
+artifact lock. A cold macOS sanitizer remainder shard passes `--sanitizer-workers 1`
+and keeps every build job in its one test process.
 Native global setup and Test262 runtime preparation can use the full budget.
 Serial WPT and self-hosted checks can also use the full build
 allocation. Cargo compiles Rust tests before running the Rust test pool.

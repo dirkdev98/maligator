@@ -32,13 +32,23 @@ function testTemporaryRoot(): string {
 	return root;
 }
 
-/** Owns test scratch until the child exits; retained artifacts are always explicit. */
+/**
+ * Owns test scratch until the child exits; retained artifacts are always explicit.
+ * `sharedBuildJobs` opens a pool of build slots the child's test processes share.
+ */
 export async function runTestProcess(
 	executable: string,
 	args: ReadonlyArray<string>,
-	options: { environment: NodeJS.ProcessEnv; keepArtifacts?: boolean },
+	options: {
+		environment: NodeJS.ProcessEnv;
+		keepArtifacts?: boolean;
+		sharedBuildJobs?: number;
+	},
 ): Promise<number> {
 	const temporary = mkdtempSync(path.join(testTemporaryRoot(), "maligator-tests-"));
+	const sharedBuildJobs = options.sharedBuildJobs ?? 0;
+	const slots =
+		sharedBuildJobs > 0 ? mkdtempSync(path.join(temporary, "build-slots-")) : undefined;
 	let child: ChildProcess | undefined;
 	let interrupted: NodeJS.Signals | undefined;
 	let forceStop: NodeJS.Timeout | undefined;
@@ -64,6 +74,9 @@ export async function runTestProcess(
 			env: {
 				...options.environment,
 				MAL_TEST_KEEP_ARTIFACTS: options.keepArtifacts === true ? "1" : undefined,
+				// A nested run replaces any pool it inherited with its own, or with none.
+				MAL_SHARED_BUILD_JOBS: slots === undefined ? undefined : String(sharedBuildJobs),
+				MAL_SHARED_BUILD_SLOTS: slots,
 				TMPDIR: temporary,
 				TMP: temporary,
 				TEMP: temporary,

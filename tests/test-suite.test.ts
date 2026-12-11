@@ -401,6 +401,7 @@ describe("test suite planner", () => {
 		expect(stage!.workers).toEqual({
 			testWorkers,
 			childBuildJobs,
+			sharedBuildJobs: plan.workers - testWorkers * childBuildJobs,
 			preparationBuildJobs: plan.workers,
 		});
 		expect(stage!.environment).toMatchObject({
@@ -523,7 +524,7 @@ describe("test suite planner", () => {
 		expect(result.fullSmokeStamp).toBe(false);
 	});
 
-	it.each([1, 2, 4])(
+	it.each([1, 2, 3, 4])(
 		"right-sizes test and build workers within a %i-worker budget",
 		(workers) => {
 			const plan = JSON.parse(
@@ -537,6 +538,7 @@ describe("test suite planner", () => {
 					workers: {
 						testWorkers: number;
 						childBuildJobs: number;
+						sharedBuildJobs: number;
 						preparationBuildJobs: number;
 					};
 					environment: NodeJS.ProcessEnv;
@@ -555,15 +557,22 @@ describe("test suite planner", () => {
 				);
 				expect(stage.environment.MAL_PREPARATION_BUILD_JOBS).toBe(String(plan.workers));
 				expect(
-					stage.workers.testWorkers * stage.workers.childBuildJobs,
+					stage.workers.testWorkers * stage.workers.childBuildJobs +
+						stage.workers.sharedBuildJobs,
 				).toBeLessThanOrEqual(plan.workers);
 				expect(stage.workers.preparationBuildJobs).toBe(plan.workers);
 			}
 			const native = plan.stages.find((stage) => stage.name === "check: native normal")!;
-			const nativeTestWorkers = Math.max(1, Math.floor(plan.workers / 2));
+			const [nativeTestWorkers, childBuildJobs, sharedBuildJobs] = (
+				{ 1: [1, 1, 0], 2: [1, 2, 0], 3: [2, 1, 1], 4: [2, 2, 0] } as Record<
+					number,
+					[number, number, number]
+				>
+			)[plan.workers]!;
 			expect(native.workers).toEqual({
 				testWorkers: nativeTestWorkers,
-				childBuildJobs: Math.max(1, Math.floor(plan.workers / nativeTestWorkers)),
+				childBuildJobs,
+				sharedBuildJobs,
 				preparationBuildJobs: plan.workers,
 			});
 			expect(native.environment.MAL_BUILD_JOBS).toBe(
@@ -579,6 +588,7 @@ describe("test suite planner", () => {
 			expect(smokeNative.workers).toEqual({
 				testWorkers: 1,
 				childBuildJobs: plan.workers,
+				sharedBuildJobs: 0,
 				preparationBuildJobs: plan.workers,
 			});
 			expect(smokeNative.environment.MAL_BUILD_JOBS).toBe(String(plan.workers));

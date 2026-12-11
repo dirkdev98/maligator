@@ -12,7 +12,7 @@ import {
 import * as os from "node:os";
 import * as path from "node:path";
 import type { NativeBuildContext } from "./native-build-context.ts";
-import { buildWorkerCount } from "./worker-budget.ts";
+import { buildWorkerCount, workerCount } from "./worker-budget.ts";
 
 const DEFAULT_NATIVE_BUILD_JOBS = 8;
 
@@ -339,6 +339,38 @@ export function runNativeCommand(
 	return undefined;
 }
 
+/**
+ * Takes up to `wanted` free slots of the build pool that the processes of one test run
+ * share: `MAL_SHARED_BUILD_JOBS` slot files in the `MAL_SHARED_BUILD_SLOTS` directory.
+ * Creating a slot's file exclusively takes it and removing the file returns it. A batch
+ * never waits for a slot: it runs with the slots free when it starts and returns them
+ * when it ends. A process killed while holding a slot leaves it taken, which only
+ * lowers the run's parallelism, since every process keeps its own jobs.
+ */
+function takeSharedBuildSlots(
+	environment: NodeJS.ProcessEnv,
+	wanted: number,
+): Array<string> {
+	const directory = environment.MAL_SHARED_BUILD_SLOTS;
+	const configured = environment.MAL_SHARED_BUILD_JOBS;
+	if (wanted < 1 || !directory || configured === undefined) return [];
+	const taken: Array<string> = [];
+	const slots = workerCount(configured, "MAL_SHARED_BUILD_JOBS", 1);
+	for (let slot = 0; slot < slots && taken.length < wanted; slot++) {
+		const file = path.join(directory, `slot-${slot}`);
+		try {
+			closeSync(openSync(file, "wx"));
+			taken.push(file);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+				for (const held of taken) rmSync(held, { force: true });
+				throw error;
+			}
+		}
+	}
+	return taken;
+}
+
 /** Run independent native commands in bounded POSIX-shell batches. */
 export function runNativeCommands(
 	context: NativeBuildContext,
@@ -346,10 +378,27 @@ export function runNativeCommands(
 	options: NativeCommandOptions,
 ): Array<NativeCommandMeasurement | undefined> {
 	if (commands.length === 0) return [];
-	const jobs = Math.min(
-		commands.length,
-		nativeBuildJobs(options.env ?? context.environment),
-	);
+	const environment = options.env ?? context.environment;
+	const ownJobs = Math.min(commands.length, nativeBuildJobs(environment));
+	const sharedSlots = takeSharedBuildSlots(environment, commands.length - ownJobs);
+	try {
+		return runNativeCommandBatch(
+			context,
+			commands,
+			options,
+			ownJobs + sharedSlots.length,
+		);
+	} finally {
+		for (const slot of sharedSlots) rmSync(slot, { force: true });
+	}
+}
+
+function runNativeCommandBatch(
+	context: NativeBuildContext,
+	commands: ReadonlyArray<NativeCommand>,
+	options: NativeCommandOptions,
+	jobs: number,
+): Array<NativeCommandMeasurement | undefined> {
 	if (jobs === 1) {
 		return commands.map((command) =>
 			runNativeCommand(context, command.tool, command.args, options),

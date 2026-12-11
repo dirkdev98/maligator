@@ -85,11 +85,18 @@ function prepareSharedDevelopmentRunner(environment: NodeJS.ProcessEnv): void {
 export function setup(project: TestProject): void {
 	if (process.env.MAL_NATIVE_PREWARM === "0") return;
 	const preparationJobs = process.env.MAL_PREPARATION_BUILD_JOBS;
+	// Preparation runs before any test process starts and already has the whole budget,
+	// so it takes no slots from the pool those processes share.
+	const {
+		MAL_SHARED_BUILD_JOBS: _sharedJobs,
+		MAL_SHARED_BUILD_SLOTS: _sharedSlots,
+		...inherited
+	} = process.env;
 	const environment =
 		preparationJobs === undefined
-			? process.env
+			? inherited
 			: {
-					...process.env,
+					...inherited,
 					MAL_BUILD_JOBS: preparationJobs,
 					CARGO_BUILD_JOBS: preparationJobs,
 				};

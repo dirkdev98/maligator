@@ -81,6 +81,7 @@ interface StageReport {
 interface StageWorkers {
 	testWorkers: number;
 	childBuildJobs: number;
+	sharedBuildJobs: number;
 	preparationBuildJobs: number;
 }
 
@@ -419,6 +420,7 @@ function stageWorkers(command: Command): StageWorkers {
 	return {
 		testWorkers,
 		childBuildJobs: pooled ? allocation.childBuildJobs : workers,
+		sharedBuildJobs: pooled ? allocation.sharedBuildJobs : 0,
 		preparationBuildJobs: workers,
 	};
 }

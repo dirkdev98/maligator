@@ -20,6 +20,8 @@ export function cleanTestEnvironment(
 			([name]) =>
 				(!name.startsWith("MAL_") ||
 					name === "MAL_BUILD_JOBS" ||
+					name === "MAL_SHARED_BUILD_JOBS" ||
+					name === "MAL_SHARED_BUILD_SLOTS" ||
 					name === "MAL_SANITIZER_WORKERS" ||
 					// Live-service opt-ins describe the host, not the runtime under test.
 					name.startsWith("MAL_POSTGRES_")) &&

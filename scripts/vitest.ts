@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { CommandProgress } from "../src/command-progress.ts";
 import {
 	nestedTestWorkerAllocation,
+	testProcessBuildJobs,
 	workerBudget,
 	workerCount,
 	workerEnvironment,
@@ -89,6 +90,9 @@ const status = await runTestProcess(
 	{
 		environment,
 		keepArtifacts,
+		sharedBuildJobs: nativeProject
+			? testProcessBuildJobs(budget, testWorkers).sharedBuildJobs
+			: 0,
 	},
 );
 if (status === 0) {
