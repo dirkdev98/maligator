@@ -2044,6 +2044,12 @@ static inline bool stream_chunk_span(const MalTypedArrayObject *array, MalTypedA
     return mal_typed_array_object_fixed_span(array, span) || mal_typed_array_object_span(array, span);
 }
 
+// A byte view other than a Buffer, which Node's _uint8ArrayToBuffer wraps before streams see it.
+static inline bool stream_chunk_needs_buffer(MalValue chunk) {
+    return mal_value_is_typed_array_object(chunk) ? !mal_value_to_typed_array_object(chunk)->is_buffer
+                                                  : mal_value_is_data_view_object(chunk);
+}
+
 static inline usize stream_chunk_bytes(const MalTypedArrayObject *array) {
     MalTypedArraySpan span;
     return stream_chunk_span(array, &span) ? (usize) span.length * span.element_size : 0;
@@ -2079,7 +2085,8 @@ static MalValue stream_push(
     if (flow != nullptr && flow->armed && flow->values[0] == receiver) {
         // Only one plain byte chunk parks. Anything else first releases the parked one.
         MalValue next = argc > 0 ? args[0] : mal_value_new_undefined();
-        usize size = mal_value_is_typed_array_object(next) ? stream_chunk_bytes(mal_value_to_typed_array_object(next)) : 0;
+        usize size = mal_value_is_typed_array_object(next) && mal_value_to_typed_array_object(next)->is_buffer
+            ? stream_chunk_bytes(mal_value_to_typed_array_object(next)) : 0;
         if (mal_value_is_undefined(flow->values[1]) && (argc < 2 || mal_value_is_nil(args[1]))
             && size > 0 && size <= INT32_MAX) {
             flow->values[1] = next;
@@ -2142,12 +2149,21 @@ static __attribute__((noinline)) MalValue stream_push_general(
         return mal_value_new_undefined();
     }
     StreamView state_view = stream_view(vm, state);
+    MalValue chunk = argc > 0 ? args[0] : mal_value_new_undefined();
+    if (stream_chunk_needs_buffer(chunk) && !stream_view_true(vm, &state_view, STREAM_FIELD_OBJECT_MODE)) {
+        // Node's readableAddChunk hands consumers a Buffer over the view's memory.
+        MalRootSpan root;
+        mal_gc_root(&root, &state, 1);
+        chunk = mal_node_buffer_fixed_view(vm, chunk);
+        mal_gc_unroot(&root);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) return mal_value_new_undefined();
+    }
     MalValue flowed;
-    if (state_view.native != nullptr && argc > 0 && stream_push_flowing(vm, &self, &state_view, args[0], &flowed)) {
+    if (state_view.native != nullptr && argc > 0 && stream_push_flowing(vm, &self, &state_view, chunk, &flowed)) {
         return flowed;
     }
     // The decoder runs JavaScript; the state it started with stays the one pushed to.
-    MalValue roots[] = {argc > 0 ? args[0] : mal_value_new_undefined(), state, mal_value_new_undefined()};
+    MalValue roots[] = {chunk, state, mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     MalValue result = mal_value_new_undefined();
@@ -3440,7 +3456,9 @@ static bool stream_view_peek(MalVm *vm, StreamView *view, StreamField field, Str
  * observe. False, having changed nothing, leaves the write to them.
  */
 static bool stream_write_ready(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue *result) {
-    if (argc < 1 || !mal_value_is_typed_array_object(args[0])) return false;
+    if (argc < 1 || !mal_value_is_typed_array_object(args[0]) || !mal_value_to_typed_array_object(args[0])->is_buffer) {
+        return false;
+    }
     StreamView self = stream_view(vm, receiver);
     StreamView state = stream_view(vm, stream_view_get(vm, &self, STREAM_FIELD_WRITABLE_STATE));
     MalStreamStateObject *native = state.native;
@@ -3540,6 +3558,14 @@ static MalValue stream_write_chunk(
         && !stream_decode_write_chunk(vm, state.value, &chunk, &encoding)) {
         return mal_value_new_undefined();
     }
+    if (!object_mode && stream_chunk_needs_buffer(chunk)) {
+        MalValue roots[] = {state.value, callback};
+        MalRootSpan root;
+        mal_gc_root(&root, roots, countof(roots));
+        chunk = mal_node_buffer_fixed_view(vm, chunk);
+        mal_gc_unroot(&root);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) return mal_value_new_undefined();
+    }
     bool ending = stream_view_true(vm, &state, STREAM_FIELD_ENDING);
     if (ending || stream_view_true(vm, &state, STREAM_FIELD_DESTROYED)) {
         // Node's _write reports a late write to its callback and errorOrDestroy, never by throwing.
@@ -3563,8 +3589,9 @@ static MalValue stream_write_chunk(
     stream_view_set(vm, &state, STREAM_FIELD_LENGTH,
         mal_value_from_i32(chunk_size > INT32_MAX - buffered ? INT32_MAX : buffered + chunk_size));
     // _write may replace `_writableState`; the result still reads the state it started with.
+    MalValue live[] = {state.value, chunk};
     MalRootSpan state_root;
-    mal_gc_root(&state_root, &state.value, 1);
+    mal_gc_root(&state_root, live, countof(live));
     if (stream_write_can_start(vm, &self, &state)) {
         // Node's writeOrBuffer: with nothing queued or in flight the chunk goes straight
         // to _write, so it never becomes a queue entry.
