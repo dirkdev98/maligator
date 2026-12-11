@@ -22,8 +22,9 @@ server.on("clientError", (error, socket) => {
 		}),
 	);
 	if (error.rawPacket !== undefined) {
-		// Header overflow spans enough bytes that a read can split it.
-		const whole = error.rawPacket.length < 1024;
+		// A header overflow's packet is the read that overflowed, which depends on where
+		// the transport split the input.
+		const whole = error.code !== "HPE_HEADER_OVERFLOW";
 		console.log(
 			"raw packet",
 			Buffer.isBuffer(error.rawPacket),
