@@ -120,6 +120,8 @@ tests/native/node-child-process-ipc.test.ts
 tests/native/node-dgram-segments.test.ts
 tests/native/node-fs-encoded-writes.test.ts
 tests/native/node-fs-watch.test.ts
+tests/native/node-fs-readv-views.test.ts
+tests/native/node-http-client-error-input.test.ts
 tests/native/host-fairness.test.ts
 tests/native/promise-pool.test.ts
 tests/native/readable-stream.test.ts
