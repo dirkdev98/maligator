@@ -163,6 +163,8 @@ typedef struct MalNodeHttpServerState {
     u32 max_connections;
     u32 max_header_size;
     u32 max_headers_count;
+    /* The server's highWaterMark for its sockets' messages; negative for the default. */
+    f64 high_water_mark;
     bool listening_pending;
     bool closing;
     bool close_ready;
@@ -323,7 +325,8 @@ typedef struct MalNodeHttpRequestState {
     u8 segment_first;
     u8 segment_count;
     usize segment_bytes;
-    // Node's writableHighWaterMark, the stream default read on first use; zero until then.
+    // Node's writableHighWaterMark: the server's highWaterMark, or the stream default read
+    // on first use; negative until then.
     f64 write_high_water;
     // Each acknowledged segment's token; the acknowledgement names the latest.
     u64 next_write_token;
@@ -504,7 +507,8 @@ typedef struct MalNodeHttpClientState {
     usize segment_capacity;
     usize segment_bytes;
     u64 next_write_token;
-    // Node's writableHighWaterMark, the stream default read on first use; zero until then.
+    // Node's writableHighWaterMark: the highWaterMark option, or the stream default read on
+    // first use; negative until then.
     f64 write_high_water;
     f64 timeout_ms;
     MalValue timeout_listener;
@@ -1112,6 +1116,7 @@ static void http_queue_request(
     state->request_destroy_error = mal_value_new_undefined();
     state->pending = true;
     state->next_write_token = 1;
+    state->write_high_water = server->high_water_mark;
     state->method_len = head->method_length;
     state->target_len = head->target_length;
     state->minor_version = head->minor_version;
@@ -2689,8 +2694,18 @@ static MalNodeHttpRequestState *http_response_state(MalValue receiver);
 
 /* The high-water mark Node's socket starts with, fixed for a message once read. */
 static f64 http_write_high_water(MalVm *vm, f64 *cached) {
-    if (*cached == 0) *cached = mal_node_stream_default_high_water_mark(vm);
+    if (*cached < 0) *cached = mal_node_stream_default_high_water_mark(vm);
     return *cached;
+}
+
+/* Gives an IncomingMessage its socket's readableHighWaterMark, an integer as the stream
+ * state keeps it. */
+static void http_incoming_set_high_water(MalVm *vm, MalValue message, f64 mark) {
+    MalPropertyLookup readable = mal_object_get_own(mal_value_to_object(message),
+        mal_intrinsic_static_string_key(vm, (const byte *) "_readableState"));
+    if (readable.present && mal_value_is_object(readable.desc.value))
+        mal_node_stream_state_set(vm, readable.desc.value, "highWaterMark",
+            mal_value_from_i32(mark >= INT32_MAX ? INT32_MAX : (i32) mark));
 }
 
 /* Node's writableLength: the bytes the transport has not been given, with the size line
@@ -6580,6 +6595,7 @@ static void http_request_dispatch(MalVm *vm, MalNodeHttpRequestState *state) {
     mal_gc_root(&request_values_root, request_values, countof(request_values));
     state->request = http_new_incoming_message(vm);
     if (vm->completion.kind == MAL_COMPLETION_THROW) goto fail;
+    if (state->write_high_water >= 0) http_incoming_set_high_water(vm, state->request, state->write_high_water);
     state->response = http_new_server_response(vm);
     if (vm->completion.kind == MAL_COMPLETION_THROW) goto fail;
     if (!http_response_index_insert(state) || !http_request_index_insert(state)) {
@@ -6907,6 +6923,7 @@ static void http_client_dispatch_head(
     };
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
+    if (state->write_high_water >= 0) http_incoming_set_high_water(vm, roots[0], state->write_high_water);
     if (!http_client_response_headers(vm, head, &roots[1], &roots[2])) {
         mal_vm_throw_allocation_error(vm);
         goto done;
@@ -8274,14 +8291,20 @@ static void http_server_bind(MalVm *vm, const MalNodeNetListen *listen, const Ma
     MalValue timeout;
     f64 milliseconds;
     // Option and credential getters can restart or close this listen before it owns a handle.
+    MalValue high_water_mark;
     if (!http_server_collect_limits(vm, listen->server, state)
         || !mal_vm_get_static(vm, listen->server, (const byte *) "timeout", &timeout)
         || !http_timeout_duration(vm, timeout, &milliseconds)
+        || !mal_vm_get_static(vm, listen->server, (const byte *) "highWaterMark", &high_water_mark)
         || (tls != nullptr && !tls->prepare(vm, listen->server, &config, &sni))
         || !mal_node_net_listen_is_current(vm, listen) || http_server_handle_open(listen->server))
         goto discard;
     state->vm = vm;
     state->receiver = listen->server;
+    // A server on the default mark leaves its messages' states as they are made.
+    f64 mark = mal_ops_is_number(high_water_mark) ? mal_ops_number_as_f64(high_water_mark) : -1;
+    state->high_water_mark = mark >= 0 && isfinite(mark) && mark != mal_node_stream_default_high_water_mark(vm)
+        ? floor(mark) : -1;
     state->tls_operations = tls;
     state->async_context = mal_async_context_capture(vm);
 #if MAL_REALMS
@@ -8775,6 +8798,18 @@ static MalValue http_server_constructor(
         }
     }
     MalValue require_host = mal_value_new_boolean(true);
+    // net.Server's highWaterMark: any number, a negative one meaning the default.
+    MalValue high_water_mark = mal_value_from_f64(mal_node_stream_default_high_water_mark(vm));
+    if (mal_value_is_object(options)) {
+        MalValue value = mal_value_new_undefined();
+        if (!mal_vm_get_property(vm, options, mal_intrinsic_string_key(vm, (const byte *) "highWaterMark"), &value))
+            return mal_value_new_undefined();
+        if (!mal_value_is_undefined(value) && !mal_ops_is_number(value)) {
+            mal_node_throw_invalid_arg_type(vm, "options.highWaterMark", "of type number", value);
+            return mal_value_new_undefined();
+        }
+        if (!mal_value_is_undefined(value) && !(mal_ops_number_as_f64(value) < 0)) high_water_mark = value;
+    }
     if (mal_value_is_object(options)) {
         MalValue value = mal_value_new_undefined();
         if (!mal_vm_get_property(vm, options, mal_intrinsic_string_key(vm, (const byte *) "requireHostHeader"), &value))
@@ -8816,6 +8851,7 @@ static MalValue http_server_constructor(
                             http_limit_value((MalNodeHttpLimit) i, limits[i]));
         }
         http_define_own(vm, roots[4], "requireHostHeader", require_host);
+        http_define_own(vm, roots[4], "highWaterMark", high_water_mark);
     }
     if (vm->completion.kind != MAL_COMPLETION_THROW
         && !mal_value_is_undefined(roots[2])) {
@@ -9001,6 +9037,7 @@ static MalValue http_request_common(
     }
     state->vm = vm;
     state->async_context = mal_async_context_capture(vm);
+    state->write_high_water = -1;
     state->request = mal_value_new_undefined();
     state->response = mal_value_new_undefined();
     state->signal = mal_value_new_undefined();
@@ -9217,6 +9254,17 @@ static MalValue http_request_common(
     if (!mal_value_is_undefined(roots[6])
         && !http_max_header_size(vm, roots[6], &state->max_header_size)) {
         goto fail_state;
+    }
+    // Node hands highWaterMark to the socket as both of its marks, and the socket's
+    // getHighWaterMark() names the readable one when it refuses the value.
+    if (!http_client_option(vm, roots[0], "highWaterMark", &roots[6])) goto fail_state;
+    if (!mal_value_is_undefined(roots[6])) {
+        f64 mark = mal_ops_is_number(roots[6]) ? mal_ops_number_as_f64(roots[6]) : -1;
+        if (!(mark >= 0) || !isfinite(mark) || floor(mark) != mark) {
+            http_throw_invalid_arg_value(vm, "The property 'options.readableHighWaterMark' is invalid.", roots[6]);
+            goto fail_state;
+        }
+        state->write_high_water = mark;
     }
     state->tcp_keep_alive = mal_value_is_truthy(http_agent_field(vm, state->agent, "keepAlive"));
     state->keep_alive = state->tcp_keep_alive || isfinite(http_agent_number(vm, state->agent, "maxSockets"));
