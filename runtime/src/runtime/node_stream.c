@@ -453,6 +453,7 @@ struct MalNodeStreamCaches {
     u32 layout_count;
     StreamLayout layouts[STREAM_LAYOUT_CAPACITY];
     MalInlineCache sites[STREAM_LOAD_COUNT][STREAM_LOAD_WAYS];
+    u8 load_victims[STREAM_LOAD_COUNT];
 };
 
 static void stream_caches_free(MalVm *vm) {
@@ -931,12 +932,19 @@ static bool stream_get(MalVm *vm, MalValue object, const char *name, MalValue *o
     return mal_vm_get_static(vm, object, (const byte *) name, out);
 }
 
+/*
+ * A name's ways hold the receiver shapes it meets in the order they arrive. Choosing
+ * the way by hashing the shape's malloc address made which receivers evicted each
+ * other, and so a chunk's instruction count, differ between runs of one executable.
+ */
 static MalInlineCache *stream_load_site(struct MalNodeStreamCaches *caches, MalValue receiver, StreamLoad name) {
-    usize way = 0;
-    if (mal_value_is_object(receiver)) {
-        way = (usize) (((uptr) mal_value_to_object(receiver)->shape >> 4) * 0x9E3779B97F4A7C15ull >> 62);
+    MalInlineCache *ways = caches->sites[name];
+    if (!mal_value_is_object(receiver)) return &ways[0];
+    const MalShape *shape = mal_value_to_object(receiver)->shape;
+    for (usize way = 0; way < STREAM_LOAD_WAYS; way++) {
+        if (ways[way].shape == shape || ways[way].shape == nullptr) return &ways[way];
     }
-    return &caches->sites[name][way];
+    return &ways[caches->load_victims[name]++ % STREAM_LOAD_WAYS];
 }
 
 static bool stream_load(MalVm *vm, MalValue receiver, StreamLoad name, MalValue *out) {
