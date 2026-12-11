@@ -6519,13 +6519,14 @@ static MalValue stream_destroy_fn(MalVm *vm, MalValue self, const MalValue *args
     if (!mal_value_is_object(roots[0]) || stream_destroyed_state(vm, roots[0]) == 1) return mal_value_new_undefined();
     MalRootSpan root;
     mal_gc_root(&root, roots, 2);
-    MalValue readable_state;
-    stream_probe(vm, roots[0], "_readableState", &readable_state);
-    // Node's destroyer aborts an unfinished stream when no error is given.
-    if (mal_value_is_undefined(roots[1]) && !stream_flag(vm, readable_state, "endEmitted")
-        && !stream_flag(vm, roots[0], "writableFinished")) {
+    // Node's destroyer aborts an unfinished stream when no error is given: one whose
+    // readable side has not emitted 'end' or whose writable side has not ended.
+    if (!mal_value_is_truthy(roots[1])
+        && (mal_value_is_truthy(stream_predicate(vm, roots[0], STREAM_IS_READABLE))
+            || mal_value_is_truthy(stream_predicate(vm, roots[0], STREAM_IS_WRITABLE)))) {
         roots[1] = stream_abort_error(vm, mal_value_new_undefined());
     }
+    if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
     if (mal_node_http_is_server_request(roots[0])) {
         if (!mal_vm_set_property(vm, roots[0], mal_intrinsic_static_string_key(vm, (const byte *) "socket"),
                 mal_value_new_null(), roots[0])) goto done;
