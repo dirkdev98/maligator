@@ -26,6 +26,7 @@ export async function runAsyncRuntimeGapCase(id, run) {
 		typeof allocatedReader === "function" ? allocatedReader() : undefined;
 	const afterCollections =
 		typeof collectionsReader === "function" ? collectionsReader() : undefined;
+	const cpu = process.cpuUsage();
 	console.log(
 		JSON.stringify({
 			schema: 2,
@@ -37,6 +38,8 @@ export async function runAsyncRuntimeGapCase(id, run) {
 			elapsedMs: finishedAt - startedAt,
 			measurementStartMs: startedAt,
 			measurementEndMs: finishedAt,
+			processCpuMs: (cpu.user + cpu.system) / 1000,
+			processPeakRssBytes: process.resourceUsage().maxRSS * 1024,
 			warmupMs,
 			...(beforeAllocated === undefined || afterAllocated === undefined
 				? {}

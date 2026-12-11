@@ -57,6 +57,8 @@ export interface KernelOutput {
 	readonly warmupMs: ReadonlyArray<number>;
 	readonly allocatedBytes?: number;
 	readonly collections?: number;
+	readonly processCpuMs?: number;
+	readonly processPeakRssBytes?: number;
 	readonly processWallMs?: number;
 }
 
@@ -65,6 +67,7 @@ interface TimedKernelSample {
 	readonly warmupMs: ReadonlyArray<number>;
 	readonly allocatedBytes?: number;
 	readonly collections?: number;
+	readonly processCpuMs?: number;
 	readonly processWallMs?: number;
 }
 
@@ -392,7 +395,7 @@ async function runMeasuredProcess(
 ): Promise<{ readonly stdout: string; readonly stderr: string }> {
 	const completed = await runBoundedProcess(command, args, {
 		cwd: REPOSITORY_ROOT,
-		environment,
+		environment: { ...environment, MAL_RUNTIME_GAP_NODE: process.execPath },
 		timeoutMs,
 	});
 	if (completed.exitCode !== 0) {
@@ -423,6 +426,11 @@ export function parseKernelOutput(stdout: string): KernelOutput {
 			typeof parsed.measurementStartMs === "number" &&
 			typeof parsed.measurementEndMs === "number" &&
 			parsed.measurementEndMs >= parsed.measurementStartMs &&
+			(parsed.processCpuMs === undefined ||
+				(Number.isFinite(parsed.processCpuMs) && parsed.processCpuMs >= 0)) &&
+			(parsed.processPeakRssBytes === undefined ||
+				(Number.isFinite(parsed.processPeakRssBytes) &&
+					parsed.processPeakRssBytes > 0)) &&
 			Array.isArray(parsed.warmupMs) &&
 			parsed.warmupMs.every((value) => typeof value === "number" && value >= 0)
 		) {
@@ -478,22 +486,26 @@ async function timeInvocation(
 		timeoutMs,
 	);
 	const stderr = completed.stderr;
+	const output = parseKernelOutput(completed.stdout);
 	const macCpu = stderr.match(/([0-9.]+)\s+user\s+([0-9.]+)\s+sys/);
 	const linuxUser = stderr.match(/User time \(seconds\):\s*([0-9.]+)/);
 	const linuxSystem = stderr.match(/System time \(seconds\):\s*([0-9.]+)/);
+	// time(1) can charge waited-for children to the client.
 	const cpuMs =
-		macCpu === null
+		output.processCpuMs ??
+		(macCpu === null
 			? (Number(linuxUser?.[1] ?? 0) + Number(linuxSystem?.[1] ?? 0)) * 1_000
-			: (Number(macCpu[1]) + Number(macCpu[2])) * 1_000;
+			: (Number(macCpu[1]) + Number(macCpu[2])) * 1_000);
 	const macRss = stderr.match(/([0-9]+)\s+maximum resident set size/);
 	const linuxRss = stderr.match(/Maximum resident set size \(kbytes\):\s*([0-9]+)/);
 	const peakRssBytes =
-		macRss === null ? Number(linuxRss?.[1] ?? 0) * 1_024 : Number(macRss[1]);
+		output.processPeakRssBytes ??
+		(macRss === null ? Number(linuxRss?.[1] ?? 0) * 1_024 : Number(macRss[1]));
 	if (cpuMs <= 0 || peakRssBytes <= 0) {
 		throw new Error(`resource report omitted CPU or RSS:\n${stderr}`);
 	}
 	return {
-		output: parseKernelOutput(completed.stdout),
+		output,
 		cpuMs,
 		peakRssBytes,
 		stderr,
@@ -730,6 +742,7 @@ function timedSample(output: KernelOutput): TimedKernelSample {
 	return {
 		elapsedMs: output.elapsedMs,
 		warmupMs: output.warmupMs,
+		...(output.processCpuMs === undefined ? {} : { processCpuMs: output.processCpuMs }),
 		...(output.processWallMs === undefined
 			? {}
 			: { processWallMs: output.processWallMs }),

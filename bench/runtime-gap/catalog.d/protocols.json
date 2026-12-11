@@ -28,6 +28,32 @@
 			"controls": []
 		},
 		{
+			"id": "fetch-keepalive-small-child",
+			"group": "runtime",
+			"suite": "runtime",
+			"owner": "protocols",
+			"category": "host-apis",
+			"mechanisms": ["fetch-request", "keep-alive-reuse", "loopback-tcp"],
+			"inputShape": "Fetch short numeric bodies from a separate Node HTTP server with fetch() and text() over eight request chains.",
+			"unit": "requests",
+			"sourceSeam": "runtime/src/runtime/web_fetch_client.c",
+			"fixture": "cases/fetch-keepalive-small-child.mjs",
+			"controls": ["fetch-keepalive-small"]
+		},
+		{
+			"id": "fetch-keepalive-small-child-sequential",
+			"group": "runtime",
+			"suite": "runtime",
+			"owner": "protocols",
+			"category": "host-apis",
+			"mechanisms": ["fetch-request", "keep-alive-reuse", "loopback-tcp"],
+			"inputShape": "Fetch short numeric bodies from a separate Node HTTP server with fetch() and text() over one request chain.",
+			"unit": "requests",
+			"sourceSeam": "runtime/src/runtime/web_fetch_client.c",
+			"fixture": "cases/fetch-keepalive-small-child-sequential.mjs",
+			"controls": ["fetch-keepalive-small-child"]
+		},
+		{
 			"id": "node-http-stream-response",
 			"group": "runtime",
 			"suite": "runtime",
@@ -52,6 +78,19 @@
 			"sourceSeam": "runtime/src/runtime/web_fetch_client.c",
 			"fixture": "cases/fetch-stream-download.mjs",
 			"controls": []
+		},
+		{
+			"id": "fetch-stream-download-child",
+			"group": "runtime",
+			"suite": "runtime",
+			"owner": "protocols",
+			"category": "host-apis",
+			"mechanisms": ["fetch-body-stream", "response-streaming", "backpressure"],
+			"inputShape": "Read 64 KiB writes from a separate Node HTTP server with fetch() and response.body.",
+			"unit": "KiB",
+			"sourceSeam": "runtime/src/runtime/web_fetch_client.c",
+			"fixture": "cases/fetch-stream-download-child.mjs",
+			"controls": ["fetch-stream-download"]
 		},
 		{
 			"id": "node-http-upload-stream",

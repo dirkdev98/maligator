@@ -118,9 +118,11 @@ For a bounded local survey, use
 then remove `--plan=json` to execute the inspected selection.
 
 Use `--owner protocols` for the streaming transport workloads: node:http, fetch,
-node:net, TLS, HTTPS, WebSocket, and HTTP/2. Each case runs its client and server in
-one process over loopback, so a kernel sample covers both ends of every exchange. Bulk
-cases report KiB as their unit to keep per-unit timing above the report's rounding.
+node:net, TLS, HTTPS, WebSocket, and HTTP/2. Most cases run both ends over loopback
+in the measured process. Fetch cases ending in `-child` or `-child-sequential`
+start the same Node HTTP origin for each client runtime, outside the timed interval.
+The async runner records CPU and peak RSS for the measured process. Bulk cases
+report KiB as their unit to keep per-unit timing above the report's rounding.
 The TLS cases inline the `tests/fixtures/tls` localhost certificates. The HTTP/2 case
 enables the `regexp` feature because `node:http2` needs RegExp at startup. Compare
 against both hosts with
