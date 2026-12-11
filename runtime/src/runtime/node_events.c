@@ -147,20 +147,23 @@ static MalObject *ee_events(MalVm *vm, MalValue receiver, bool create) {
 }
 
 /*
- * A constructed emitter or stream installs `_eventsCount` right after `_events`, so
- * every listener addition and removal can update it in place. Returns its inline
- * field while that slot still holds a writable data `_eventsCount` and a store there
- * is an ordinary [[Set]], or -1 for the named path.
+ * Constructed emitters and streams install `_eventsCount` among their first
+ * properties: right after `_events`, or after the read state and `_maxListeners` on
+ * an IncomingMessage. Every listener addition and removal can then update it in
+ * place. Returns its inline field while one of those slots holds a writable data
+ * `_eventsCount` and a store there is an ordinary [[Set]], or -1 for the named path.
  */
 static inline i32 ee_constructed_count_field(MalVm *vm, const MalObject *object) {
     const MalShape *shape = object->shape;
-    if (!mal_shape_slot_holds_data_key(
-            shape, 1, mal_value_from_string(vm->hot_intrinsic_keys[MAL_HOT_KEY_EVENTS_COUNT]))
-        || !(shape->props[1].attrs & MAL_PROPERTY_WRITABLE) || object->is_prototype
+    MalValue key = mal_value_from_string(vm->hot_intrinsic_keys[MAL_HOT_KEY_EVENTS_COUNT]);
+    u32 index = 1;
+    if (!mal_shape_slot_holds_data_key(shape, index, key)) index = 3;
+    if (!mal_shape_slot_holds_data_key(shape, index, key)
+        || !(shape->props[index].attrs & MAL_PROPERTY_WRITABLE) || object->is_prototype
         || object->watched_method_proto || object->primordial_locked) {
         return -1;
     }
-    return (i32) shape->props[1].slot;
+    return (i32) shape->props[index].slot;
 }
 
 static void ee_set_event_count(MalVm *vm, MalValue receiver, i32 count) {
@@ -1026,6 +1029,19 @@ static MalValue ee_remove_listener(
     ee_remove_one(vm, receiver, event, listener, true);
     mal_gc_unroot(&root);
     return receiver;
+}
+
+bool mal_node_events_call_listener_method(
+    MalVm *vm, MalValue method, MalValue receiver, const MalValue *args, i32 argc, MalValue *out) {
+    if (!mal_value_is_native_function_object(method)) return false;
+    MalNativeFunctionCallback callback =
+        mal_native_function_object_callback(mal_value_to_native_function_object(method));
+    if (callback != ee_on && callback != ee_once && callback != ee_prepend_listener
+        && callback != ee_prepend_once_listener && callback != ee_remove_listener) {
+        return false;
+    }
+    *out = callback(vm, receiver, args, argc, mal_value_new_undefined(), method);
+    return true;
 }
 
 static void ee_remove_all_key(MalVm *vm, MalValue receiver, MalKey event) {

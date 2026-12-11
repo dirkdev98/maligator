@@ -2126,34 +2126,42 @@ static MalValue stream_on(
     (void) new_target;
     MalNativeFunctionObject *function = mal_value_to_native_function_object(callee);
     MalValue base = mal_native_function_object_get_slot(function, 0);
-    MalCompletion added = mal_vm_call_value(vm, base, receiver, args, argc);
-    if (added.kind != MAL_COMPLETION_THROW && argc > 0
-        && mal_value_is_string(args[0])) {
-        MalString *event = mal_value_to_string(args[0]);
-        MalString *data = mal_intrinsic_static_ascii(vm, (const byte *) "data");
-        MalString *readable = mal_intrinsic_static_ascii(vm, (const byte *) "readable");
-        MalValue state = stream_own(vm, receiver, "_readableState");
-        if (mal_string_equals(event, data) && stream_is_readable(vm, receiver)) {
-            if (!stream_flowing_false(vm, state)) stream_resume_core(vm, receiver);
-        } else if (mal_string_equals(event, readable) && stream_is_readable(vm, receiver)
-            && !stream_truthy_own(vm, state, "endEmitted")) {
-            if (function->slot_count > 1 && mal_value_to_boolean(mal_native_function_object_get_slot(function, 1))) {
-                stream_set(vm, state, "readableOnce", mal_value_new_boolean(true));
-            }
-            if (stream_truthy_own(vm, state, "readableListening")) return added.value;
-            stream_set(vm, state, "readableListening", mal_value_new_boolean(true));
-            stream_set(vm, state, "needReadable", mal_value_new_boolean(true));
-            stream_set(vm, state, "flowing", mal_value_new_boolean(false));
-            stream_set(vm, state, "emittedReadable", mal_value_new_boolean(false));
-            if (stream_i32_own(vm, state, "length", 0) > 0) {
-                stream_emit_readable(vm, receiver);
-            } else if (!stream_truthy_own(vm, state, "_malReading")) {
-                // nReadingNextTick: one read(0) on the next tick.
-                stream_enqueue_receiver_task(vm, STREAM_TASK_READ_ZERO, receiver);
-            }
-        }
+    MalValue added;
+    if (!mal_node_events_call_listener_method(vm, base, receiver, args, argc, &added)) {
+        added = mal_vm_call_value(vm, base, receiver, args, argc).value;
     }
-    return added.value;
+    if (vm->completion.kind == MAL_COMPLETION_THROW || argc == 0 || !mal_value_is_string(args[0])) {
+        return added;
+    }
+    // Only 'data' and 'readable' listeners touch the read state, so every other event
+    // returns before looking the state up.
+    MalString *event = mal_value_to_string(args[0]);
+    bool data = mal_string_equals(event, mal_intrinsic_static_ascii(vm, (const byte *) "data"));
+    if ((!data && !mal_string_equals(event, mal_intrinsic_static_ascii(vm, (const byte *) "readable")))
+        || !stream_is_readable(vm, receiver)) {
+        return added;
+    }
+    MalValue state = stream_own(vm, receiver, "_readableState");
+    if (data) {
+        if (!stream_flowing_false(vm, state)) stream_resume_core(vm, receiver);
+        return added;
+    }
+    if (stream_truthy_own(vm, state, "endEmitted")) return added;
+    if (function->slot_count > 1 && mal_value_to_boolean(mal_native_function_object_get_slot(function, 1))) {
+        stream_set(vm, state, "readableOnce", mal_value_new_boolean(true));
+    }
+    if (stream_truthy_own(vm, state, "readableListening")) return added;
+    stream_set(vm, state, "readableListening", mal_value_new_boolean(true));
+    stream_set(vm, state, "needReadable", mal_value_new_boolean(true));
+    stream_set(vm, state, "flowing", mal_value_new_boolean(false));
+    stream_set(vm, state, "emittedReadable", mal_value_new_boolean(false));
+    if (stream_i32_own(vm, state, "length", 0) > 0) {
+        stream_emit_readable(vm, receiver);
+    } else if (!stream_truthy_own(vm, state, "_malReading")) {
+        // nReadingNextTick: one read(0) on the next tick.
+        stream_enqueue_receiver_task(vm, STREAM_TASK_READ_ZERO, receiver);
+    }
+    return added;
 }
 
 static MalValue stream_remove_listener(
@@ -2163,15 +2171,20 @@ static MalValue stream_remove_listener(
     MalNativeFunctionObject *function = mal_value_to_native_function_object(callee);
     MalValue base = mal_native_function_object_get_slot(function, 0);
     bool all = mal_value_to_boolean(mal_native_function_object_get_slot(function, 1));
-    MalCompletion removed = mal_vm_call_value(vm, base, receiver, args, argc);
+    MalValue removed;
+    if (!mal_node_events_call_listener_method(vm, base, receiver, args, argc, &removed)) {
+        removed = mal_vm_call_value(vm, base, receiver, args, argc).value;
+    }
     MalValue event = argc > 0 ? args[0] : mal_value_new_undefined();
-    if (removed.kind != MAL_COMPLETION_THROW && stream_is_readable(vm, receiver)
+    if (vm->completion.kind != MAL_COMPLETION_THROW
         && ((all && mal_value_is_undefined(event))
             || (mal_value_is_string(event)
-                && mal_string_equals_ascii(mal_value_to_string(event), "readable")))) {
+                && mal_string_equals(mal_value_to_string(event),
+                                     mal_intrinsic_static_ascii(vm, (const byte *) "readable"))))
+        && stream_is_readable(vm, receiver)) {
         stream_schedule_readable_listening_update(vm, receiver);
     }
-    return removed.value;
+    return removed;
 }
 
 static MalValue stream_pipe(
