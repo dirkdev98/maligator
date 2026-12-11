@@ -4963,6 +4963,19 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%\",\"internal/readline/interface\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%",
+				"MAL_INTRINSIC_NODE_BUILTIN_MODULES"
+			],
+			"key": "internal/readline/interface",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%\",\"node:readline/promises\"]",
 			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%",
 			"ownerPaths": [
@@ -5050,6 +5063,415 @@
 				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:async_hooks\"].AsyncResource"
 			],
 			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"]\",\"Interface\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"]",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"]"
+			],
+			"key": "Interface",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface",
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.constructor"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface",
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.constructor"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface\",\"prototype\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface",
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.constructor"
+			],
+			"key": "prototype",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface.prototype\",\"setPrompt\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype"
+			],
+			"key": "setPrompt",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.setPrompt"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface.prototype\",\"getPrompt\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype"
+			],
+			"key": "getPrompt",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.getPrompt"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface.prototype\",\"prompt\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype"
+			],
+			"key": "prompt",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.prompt"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface.prototype\",\"close\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype"
+			],
+			"key": "close",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.close"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface.prototype\",\"pause\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype"
+			],
+			"key": "pause",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.pause"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface.prototype\",\"resume\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype"
+			],
+			"key": "resume",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.resume"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface.prototype\",\"write\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype"
+			],
+			"key": "write",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.write"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface.prototype\",\"getCursorPos\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype"
+			],
+			"key": "getCursorPos",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.getCursorPos"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface.prototype\",\"constructor\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype"
+			],
+			"key": "constructor",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface"
+			],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface.prototype\",\"symbol:%Symbol.asyncIterator%\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype"
+			],
+			"key": "symbol:%Symbol.asyncIterator%",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype[%Symbol.asyncIterator%]"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface.prototype.close\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.close",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.close"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface.prototype.close\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.close",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.close"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface.prototype.getCursorPos\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.getCursorPos",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.getCursorPos"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface.prototype.getCursorPos\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.getCursorPos",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.getCursorPos"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface.prototype.getPrompt\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.getPrompt",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.getPrompt"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface.prototype.getPrompt\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.getPrompt",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.getPrompt"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface.prototype.pause\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.pause",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.pause"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface.prototype.pause\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.pause",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.pause"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface.prototype.prompt\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.prompt",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.prompt"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface.prototype.prompt\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.prompt",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.prompt"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface.prototype.resume\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.resume",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.resume"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface.prototype.resume\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.resume",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.resume"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface.prototype.setPrompt\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.setPrompt",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.setPrompt"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface.prototype.setPrompt\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.setPrompt",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.setPrompt"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface.prototype.write\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.write",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.write"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface.prototype.write\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.write",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.write"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface.prototype[%Symbol.asyncIterator%]\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype[%Symbol.asyncIterator%]",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype[%Symbol.asyncIterator%]"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface.prototype[%Symbol.asyncIterator%]\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype[%Symbol.asyncIterator%]",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype[%Symbol.asyncIterator%]"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
 			"decisions": []
 		},
 		{
@@ -18181,7 +18603,9 @@
 			],
 			"key": "Interface",
 			"kind": "data",
-			"operations": ["%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface"],
+			"operations": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface"
+			],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -18341,118 +18765,6 @@
 			"decisions": []
 		},
 		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline\\\"].Interface.prototype\",\"setPrompt\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype"
-			],
-			"key": "setPrompt",
-			"kind": "data",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.setPrompt"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline\\\"].Interface.prototype\",\"getPrompt\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype"
-			],
-			"key": "getPrompt",
-			"kind": "data",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.getPrompt"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline\\\"].Interface.prototype\",\"prompt\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype"
-			],
-			"key": "prompt",
-			"kind": "data",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.prompt"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline\\\"].Interface.prototype\",\"close\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype"
-			],
-			"key": "close",
-			"kind": "data",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.close"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline\\\"].Interface.prototype\",\"pause\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype"
-			],
-			"key": "pause",
-			"kind": "data",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.pause"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline\\\"].Interface.prototype\",\"resume\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype"
-			],
-			"key": "resume",
-			"kind": "data",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.resume"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline\\\"].Interface.prototype\",\"write\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype"
-			],
-			"key": "write",
-			"kind": "data",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.write"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline\\\"].Interface.prototype\",\"getCursorPos\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype"
-			],
-			"key": "getCursorPos",
-			"kind": "data",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.getCursorPos"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
 			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline\\\"].Interface.prototype\",\"constructor\"]",
 			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype",
 			"ownerPaths": [
@@ -18460,141 +18772,9 @@
 			],
 			"key": "constructor",
 			"kind": "data",
-			"operations": ["%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface"],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline\\\"].Interface.prototype\",\"symbol:%Symbol.asyncIterator%\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype"
-			],
-			"key": "symbol:%Symbol.asyncIterator%",
-			"kind": "data",
 			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype[%Symbol.asyncIterator%]"
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface"
 			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline\\\"].Interface.prototype.close\",\"length\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.close",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.close"
-			],
-			"key": "length",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline\\\"].Interface.prototype.close\",\"name\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.close",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.close"
-			],
-			"key": "name",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline\\\"].Interface.prototype.getCursorPos\",\"length\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.getCursorPos",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.getCursorPos"
-			],
-			"key": "length",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline\\\"].Interface.prototype.getCursorPos\",\"name\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.getCursorPos",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.getCursorPos"
-			],
-			"key": "name",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline\\\"].Interface.prototype.getPrompt\",\"length\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.getPrompt",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.getPrompt"
-			],
-			"key": "length",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline\\\"].Interface.prototype.getPrompt\",\"name\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.getPrompt",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.getPrompt"
-			],
-			"key": "name",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline\\\"].Interface.prototype.pause\",\"length\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.pause",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.pause"
-			],
-			"key": "length",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline\\\"].Interface.prototype.pause\",\"name\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.pause",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.pause"
-			],
-			"key": "name",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline\\\"].Interface.prototype.prompt\",\"length\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.prompt",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.prompt"
-			],
-			"key": "length",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline\\\"].Interface.prototype.prompt\",\"name\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.prompt",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.prompt"
-			],
-			"key": "name",
-			"kind": "data",
-			"operations": [],
 			"task": "H-10",
 			"decisions": []
 		},
@@ -18615,102 +18795,6 @@
 			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.question",
 			"ownerPaths": [
 				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.question"
-			],
-			"key": "name",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline\\\"].Interface.prototype.resume\",\"length\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.resume",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.resume"
-			],
-			"key": "length",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline\\\"].Interface.prototype.resume\",\"name\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.resume",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.resume"
-			],
-			"key": "name",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline\\\"].Interface.prototype.setPrompt\",\"length\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.setPrompt",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.setPrompt"
-			],
-			"key": "length",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline\\\"].Interface.prototype.setPrompt\",\"name\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.setPrompt",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.setPrompt"
-			],
-			"key": "name",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline\\\"].Interface.prototype.write\",\"length\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.write",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.write"
-			],
-			"key": "length",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline\\\"].Interface.prototype.write\",\"name\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.write",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.write"
-			],
-			"key": "name",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline\\\"].Interface.prototype[%Symbol.asyncIterator%]\",\"length\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype[%Symbol.asyncIterator%]",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype[%Symbol.asyncIterator%]"
-			],
-			"key": "length",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline\\\"].Interface.prototype[%Symbol.asyncIterator%]\",\"name\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype[%Symbol.asyncIterator%]",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype[%Symbol.asyncIterator%]"
 			],
 			"key": "name",
 			"kind": "data",
@@ -18885,7 +18969,9 @@
 			],
 			"key": "Interface",
 			"kind": "data",
-			"operations": ["%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface"],
+			"operations": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface"
+			],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -18963,118 +19049,6 @@
 			"decisions": []
 		},
 		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline/promises\\\"].Interface.prototype\",\"setPrompt\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype"
-			],
-			"key": "setPrompt",
-			"kind": "data",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.setPrompt"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline/promises\\\"].Interface.prototype\",\"getPrompt\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype"
-			],
-			"key": "getPrompt",
-			"kind": "data",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.getPrompt"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline/promises\\\"].Interface.prototype\",\"prompt\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype"
-			],
-			"key": "prompt",
-			"kind": "data",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.prompt"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline/promises\\\"].Interface.prototype\",\"close\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype"
-			],
-			"key": "close",
-			"kind": "data",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.close"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline/promises\\\"].Interface.prototype\",\"pause\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype"
-			],
-			"key": "pause",
-			"kind": "data",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.pause"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline/promises\\\"].Interface.prototype\",\"resume\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype"
-			],
-			"key": "resume",
-			"kind": "data",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.resume"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline/promises\\\"].Interface.prototype\",\"write\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype"
-			],
-			"key": "write",
-			"kind": "data",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.write"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline/promises\\\"].Interface.prototype\",\"getCursorPos\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype"
-			],
-			"key": "getCursorPos",
-			"kind": "data",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.getCursorPos"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
 			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline/promises\\\"].Interface.prototype\",\"constructor\"]",
 			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype",
 			"ownerPaths": [
@@ -19082,141 +19056,9 @@
 			],
 			"key": "constructor",
 			"kind": "data",
-			"operations": ["%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface"],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline/promises\\\"].Interface.prototype\",\"symbol:%Symbol.asyncIterator%\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype"
-			],
-			"key": "symbol:%Symbol.asyncIterator%",
-			"kind": "data",
 			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype[%Symbol.asyncIterator%]"
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface"
 			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline/promises\\\"].Interface.prototype.close\",\"length\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.close",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.close"
-			],
-			"key": "length",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline/promises\\\"].Interface.prototype.close\",\"name\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.close",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.close"
-			],
-			"key": "name",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline/promises\\\"].Interface.prototype.getCursorPos\",\"length\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.getCursorPos",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.getCursorPos"
-			],
-			"key": "length",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline/promises\\\"].Interface.prototype.getCursorPos\",\"name\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.getCursorPos",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.getCursorPos"
-			],
-			"key": "name",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline/promises\\\"].Interface.prototype.getPrompt\",\"length\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.getPrompt",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.getPrompt"
-			],
-			"key": "length",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline/promises\\\"].Interface.prototype.getPrompt\",\"name\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.getPrompt",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.getPrompt"
-			],
-			"key": "name",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline/promises\\\"].Interface.prototype.pause\",\"length\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.pause",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.pause"
-			],
-			"key": "length",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline/promises\\\"].Interface.prototype.pause\",\"name\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.pause",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.pause"
-			],
-			"key": "name",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline/promises\\\"].Interface.prototype.prompt\",\"length\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.prompt",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.prompt"
-			],
-			"key": "length",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline/promises\\\"].Interface.prototype.prompt\",\"name\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.prompt",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.prompt"
-			],
-			"key": "name",
-			"kind": "data",
-			"operations": [],
 			"task": "H-10",
 			"decisions": []
 		},
@@ -19237,102 +19079,6 @@
 			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.question",
 			"ownerPaths": [
 				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.question"
-			],
-			"key": "name",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline/promises\\\"].Interface.prototype.resume\",\"length\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.resume",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.resume"
-			],
-			"key": "length",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline/promises\\\"].Interface.prototype.resume\",\"name\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.resume",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.resume"
-			],
-			"key": "name",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline/promises\\\"].Interface.prototype.setPrompt\",\"length\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.setPrompt",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.setPrompt"
-			],
-			"key": "length",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline/promises\\\"].Interface.prototype.setPrompt\",\"name\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.setPrompt",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.setPrompt"
-			],
-			"key": "name",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline/promises\\\"].Interface.prototype.write\",\"length\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.write",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.write"
-			],
-			"key": "length",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline/promises\\\"].Interface.prototype.write\",\"name\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.write",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.write"
-			],
-			"key": "name",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline/promises\\\"].Interface.prototype[%Symbol.asyncIterator%]\",\"length\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype[%Symbol.asyncIterator%]",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype[%Symbol.asyncIterator%]"
-			],
-			"key": "length",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline/promises\\\"].Interface.prototype[%Symbol.asyncIterator%]\",\"name\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype[%Symbol.asyncIterator%]",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype[%Symbol.asyncIterator%]"
 			],
 			"key": "name",
 			"kind": "data",
@@ -50902,6 +50648,36 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]]\",\"writableHighWaterMark\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]]",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]]",
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].constructor.prototype"
+			],
+			"key": "writableHighWaterMark",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableHighWaterMark<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]]\",\"writableNeedDrain\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]]",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]]",
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].constructor.prototype"
+			],
+			"key": "writableNeedDrain",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableNeedDrain<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].appendHeader\",\"length\"]",
 			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].appendHeader",
 			"ownerPaths": [
@@ -51256,6 +51032,30 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableHighWaterMark<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableHighWaterMark<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableHighWaterMark<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableHighWaterMark<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableHighWaterMark<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableHighWaterMark<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableLength<get>\",\"length\"]",
 			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableLength<get>",
 			"ownerPaths": [
@@ -51272,6 +51072,30 @@
 			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableLength<get>",
 			"ownerPaths": [
 				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableLength<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableNeedDrain<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableNeedDrain<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableNeedDrain<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableNeedDrain<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableNeedDrain<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableNeedDrain<get>"
 			],
 			"key": "name",
 			"kind": "data",
@@ -59204,6 +59028,36 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype\",\"writableEnded\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype",
+				"MAL_INTRINSIC_NODE_DUPLEX_PROTOTYPE"
+			],
+			"key": "writableEnded",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableEnded<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype\",\"writableFinished\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype",
+				"MAL_INTRINSIC_NODE_DUPLEX_PROTOTYPE"
+			],
+			"key": "writableFinished",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableFinished<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype\",\"writableHighWaterMark\"]",
 			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype",
 			"ownerPaths": [
@@ -59342,6 +59196,54 @@
 			"ownerPaths": [
 				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableCorked<get>",
 				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.writableCorked<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableEnded<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableEnded<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableEnded<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableEnded<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableEnded<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableEnded<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableFinished<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableFinished<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableFinished<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableFinished<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableFinished<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableFinished<get>"
 			],
 			"key": "name",
 			"kind": "data",
@@ -61051,6 +60953,21 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype\",\"readableEnded\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype",
+				"MAL_INTRINSIC_NODE_READABLE_PROTOTYPE"
+			],
+			"key": "readableEnded",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype.readableEnded<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype\",\"isPaused\"]",
 			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype",
 			"ownerPaths": [
@@ -61664,6 +61581,30 @@
 			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype.readableEncoding<get>",
 			"ownerPaths": [
 				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype.readableEncoding<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype.readableEnded<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype.readableEnded<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype.readableEnded<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype.readableEnded<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype.readableEnded<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype.readableEnded<get>"
 			],
 			"key": "name",
 			"kind": "data",
@@ -63008,6 +62949,36 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype\",\"writableEnded\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype",
+				"MAL_INTRINSIC_NODE_WRITABLE_PROTOTYPE"
+			],
+			"key": "writableEnded",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableEnded<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype\",\"writableFinished\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype",
+				"MAL_INTRINSIC_NODE_WRITABLE_PROTOTYPE"
+			],
+			"key": "writableFinished",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableFinished<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype\",\"writableHighWaterMark\"]",
 			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype",
 			"ownerPaths": [
@@ -63121,6 +63092,54 @@
 			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.uncork\",\"name\"]",
 			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.uncork",
 			"ownerPaths": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.uncork"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.writableEnded<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.writableEnded<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.writableEnded<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.writableEnded<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.writableEnded<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.writableEnded<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.writableFinished<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.writableFinished<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.writableFinished<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.writableFinished<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.writableFinished<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.writableFinished<get>"
+			],
 			"key": "name",
 			"kind": "data",
 			"operations": [],
@@ -159542,6 +159561,288 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface",
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.constructor"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface",
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.constructor"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface.prototype.close\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.close",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.close"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.close"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface.prototype.close\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.close",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.close"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.close"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface.prototype.getCursorPos\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.getCursorPos",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.getCursorPos"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.getCursorPos"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface.prototype.getCursorPos\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.getCursorPos",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.getCursorPos"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.getCursorPos"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface.prototype.getPrompt\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.getPrompt",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.getPrompt"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.getPrompt"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface.prototype.getPrompt\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.getPrompt",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.getPrompt"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.getPrompt"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface.prototype.pause\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.pause",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.pause"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.pause"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface.prototype.pause\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.pause",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.pause"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.pause"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface.prototype.prompt\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.prompt",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.prompt"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.prompt"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface.prototype.prompt\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.prompt",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.prompt"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.prompt"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface.prototype.resume\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.resume",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.resume"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.resume"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface.prototype.resume\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.resume",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.resume"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.resume"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface.prototype.setPrompt\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.setPrompt",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.setPrompt"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.setPrompt"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface.prototype.setPrompt\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.setPrompt",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.setPrompt"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.setPrompt"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface.prototype.write\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.write",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.write"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.write"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface.prototype.write\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.write",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.write"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.write"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface.prototype[%Symbol.asyncIterator%]\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype[%Symbol.asyncIterator%]",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype[%Symbol.asyncIterator%]"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype[%Symbol.asyncIterator%]"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"internal/readline/interface\\\"].Interface.prototype[%Symbol.asyncIterator%]\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype[%Symbol.asyncIterator%]",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype[%Symbol.asyncIterator%]"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype[%Symbol.asyncIterator%]"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:async_hooks\\\"].AsyncLocalStorage\",\"<call>\"]",
 			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:async_hooks\"].AsyncLocalStorage",
 			"ownerPaths": [
@@ -164917,7 +165218,9 @@
 			],
 			"key": "<call>",
 			"kind": "call",
-			"operations": ["%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface"],
+			"operations": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface"
+			],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -164931,146 +165234,8 @@
 			],
 			"key": "<construct>",
 			"kind": "construct",
-			"operations": ["%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface"],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline\\\"].Interface.prototype.close\",\"<call>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.close",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.close"
-			],
-			"key": "<call>",
-			"kind": "call",
 			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.close"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline\\\"].Interface.prototype.close\",\"<construct>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.close",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.close"
-			],
-			"key": "<construct>",
-			"kind": "construct",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.close"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline\\\"].Interface.prototype.getCursorPos\",\"<call>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.getCursorPos",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.getCursorPos"
-			],
-			"key": "<call>",
-			"kind": "call",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.getCursorPos"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline\\\"].Interface.prototype.getCursorPos\",\"<construct>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.getCursorPos",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.getCursorPos"
-			],
-			"key": "<construct>",
-			"kind": "construct",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.getCursorPos"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline\\\"].Interface.prototype.getPrompt\",\"<call>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.getPrompt",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.getPrompt"
-			],
-			"key": "<call>",
-			"kind": "call",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.getPrompt"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline\\\"].Interface.prototype.getPrompt\",\"<construct>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.getPrompt",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.getPrompt"
-			],
-			"key": "<construct>",
-			"kind": "construct",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.getPrompt"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline\\\"].Interface.prototype.pause\",\"<call>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.pause",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.pause"
-			],
-			"key": "<call>",
-			"kind": "call",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.pause"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline\\\"].Interface.prototype.pause\",\"<construct>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.pause",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.pause"
-			],
-			"key": "<construct>",
-			"kind": "construct",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.pause"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline\\\"].Interface.prototype.prompt\",\"<call>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.prompt",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.prompt"
-			],
-			"key": "<call>",
-			"kind": "call",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.prompt"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline\\\"].Interface.prototype.prompt\",\"<construct>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.prompt",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.prompt"
-			],
-			"key": "<construct>",
-			"kind": "construct",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.prompt"
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface"
 			],
 			"task": "N-06",
 			"decisions": []
@@ -165099,118 +165264,6 @@
 			"kind": "construct",
 			"operations": [
 				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.question"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline\\\"].Interface.prototype.resume\",\"<call>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.resume",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.resume"
-			],
-			"key": "<call>",
-			"kind": "call",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.resume"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline\\\"].Interface.prototype.resume\",\"<construct>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.resume",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.resume"
-			],
-			"key": "<construct>",
-			"kind": "construct",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.resume"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline\\\"].Interface.prototype.setPrompt\",\"<call>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.setPrompt",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.setPrompt"
-			],
-			"key": "<call>",
-			"kind": "call",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.setPrompt"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline\\\"].Interface.prototype.setPrompt\",\"<construct>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.setPrompt",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.setPrompt"
-			],
-			"key": "<construct>",
-			"kind": "construct",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.setPrompt"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline\\\"].Interface.prototype.write\",\"<call>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.write",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.write"
-			],
-			"key": "<call>",
-			"kind": "call",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.write"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline\\\"].Interface.prototype.write\",\"<construct>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.write",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.write"
-			],
-			"key": "<construct>",
-			"kind": "construct",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.write"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline\\\"].Interface.prototype[%Symbol.asyncIterator%]\",\"<call>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype[%Symbol.asyncIterator%]",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype[%Symbol.asyncIterator%]"
-			],
-			"key": "<call>",
-			"kind": "call",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype[%Symbol.asyncIterator%]"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline\\\"].Interface.prototype[%Symbol.asyncIterator%]\",\"<construct>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype[%Symbol.asyncIterator%]",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype[%Symbol.asyncIterator%]"
-			],
-			"key": "<construct>",
-			"kind": "construct",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype[%Symbol.asyncIterator%]"
 			],
 			"task": "N-06",
 			"decisions": []
@@ -165397,7 +165450,9 @@
 			],
 			"key": "<call>",
 			"kind": "call",
-			"operations": ["%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface"],
+			"operations": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface"
+			],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -165411,146 +165466,8 @@
 			],
 			"key": "<construct>",
 			"kind": "construct",
-			"operations": ["%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface"],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline/promises\\\"].Interface.prototype.close\",\"<call>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.close",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.close"
-			],
-			"key": "<call>",
-			"kind": "call",
 			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.close"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline/promises\\\"].Interface.prototype.close\",\"<construct>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.close",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.close"
-			],
-			"key": "<construct>",
-			"kind": "construct",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.close"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline/promises\\\"].Interface.prototype.getCursorPos\",\"<call>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.getCursorPos",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.getCursorPos"
-			],
-			"key": "<call>",
-			"kind": "call",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.getCursorPos"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline/promises\\\"].Interface.prototype.getCursorPos\",\"<construct>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.getCursorPos",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.getCursorPos"
-			],
-			"key": "<construct>",
-			"kind": "construct",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.getCursorPos"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline/promises\\\"].Interface.prototype.getPrompt\",\"<call>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.getPrompt",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.getPrompt"
-			],
-			"key": "<call>",
-			"kind": "call",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.getPrompt"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline/promises\\\"].Interface.prototype.getPrompt\",\"<construct>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.getPrompt",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.getPrompt"
-			],
-			"key": "<construct>",
-			"kind": "construct",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.getPrompt"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline/promises\\\"].Interface.prototype.pause\",\"<call>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.pause",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.pause"
-			],
-			"key": "<call>",
-			"kind": "call",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.pause"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline/promises\\\"].Interface.prototype.pause\",\"<construct>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.pause",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.pause"
-			],
-			"key": "<construct>",
-			"kind": "construct",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.pause"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline/promises\\\"].Interface.prototype.prompt\",\"<call>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.prompt",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.prompt"
-			],
-			"key": "<call>",
-			"kind": "call",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.prompt"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline/promises\\\"].Interface.prototype.prompt\",\"<construct>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.prompt",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.prompt"
-			],
-			"key": "<construct>",
-			"kind": "construct",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.prompt"
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface"
 			],
 			"task": "N-06",
 			"decisions": []
@@ -165579,118 +165496,6 @@
 			"kind": "construct",
 			"operations": [
 				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.question"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline/promises\\\"].Interface.prototype.resume\",\"<call>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.resume",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.resume"
-			],
-			"key": "<call>",
-			"kind": "call",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.resume"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline/promises\\\"].Interface.prototype.resume\",\"<construct>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.resume",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.resume"
-			],
-			"key": "<construct>",
-			"kind": "construct",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.resume"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline/promises\\\"].Interface.prototype.setPrompt\",\"<call>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.setPrompt",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.setPrompt"
-			],
-			"key": "<call>",
-			"kind": "call",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.setPrompt"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline/promises\\\"].Interface.prototype.setPrompt\",\"<construct>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.setPrompt",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.setPrompt"
-			],
-			"key": "<construct>",
-			"kind": "construct",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.setPrompt"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline/promises\\\"].Interface.prototype.write\",\"<call>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.write",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.write"
-			],
-			"key": "<call>",
-			"kind": "call",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.write"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline/promises\\\"].Interface.prototype.write\",\"<construct>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.write",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.write"
-			],
-			"key": "<construct>",
-			"kind": "construct",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.write"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline/promises\\\"].Interface.prototype[%Symbol.asyncIterator%]\",\"<call>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype[%Symbol.asyncIterator%]",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype[%Symbol.asyncIterator%]"
-			],
-			"key": "<call>",
-			"kind": "call",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype[%Symbol.asyncIterator%]"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:readline/promises\\\"].Interface.prototype[%Symbol.asyncIterator%]\",\"<construct>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype[%Symbol.asyncIterator%]",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype[%Symbol.asyncIterator%]"
-			],
-			"key": "<construct>",
-			"kind": "construct",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype[%Symbol.asyncIterator%]"
 			],
 			"task": "N-06",
 			"decisions": []
@@ -180986,6 +180791,34 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableHighWaterMark<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableHighWaterMark<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableHighWaterMark<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableHighWaterMark<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableHighWaterMark<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableHighWaterMark<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableHighWaterMark<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableHighWaterMark<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableLength<get>\",\"<call>\"]",
 			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableLength<get>",
 			"ownerPaths": [
@@ -181009,6 +180842,34 @@
 			"kind": "construct",
 			"operations": [
 				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableLength<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableNeedDrain<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableNeedDrain<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableNeedDrain<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableNeedDrain<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableNeedDrain<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableNeedDrain<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableNeedDrain<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableNeedDrain<get>"
 			],
 			"task": "N-06",
 			"decisions": []
@@ -183886,6 +183747,62 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableEnded<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableEnded<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableEnded<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableEnded<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableEnded<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableEnded<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableEnded<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableEnded<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableFinished<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableFinished<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableFinished<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableFinished<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableFinished<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableFinished<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableFinished<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableFinished<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableHighWaterMark<get>\",\"<call>\"]",
 			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableHighWaterMark<get>",
 			"ownerPaths": [
@@ -185588,6 +185505,34 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype.readableEnded<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype.readableEnded<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype.readableEnded<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype.readableEnded<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype.readableEnded<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype.readableEnded<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype.readableEnded<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype.readableEnded<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype.readableFlowing<get>\",\"<call>\"]",
 			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype.readableFlowing<get>",
 			"ownerPaths": [
@@ -186714,6 +186659,62 @@
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.uncork"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.writableEnded<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.writableEnded<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.writableEnded<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableEnded<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.writableEnded<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.writableEnded<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.writableEnded<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableEnded<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.writableFinished<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.writableFinished<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.writableFinished<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableFinished<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.writableFinished<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.writableFinished<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.writableFinished<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableFinished<get>"
+			],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -320652,7 +320653,9 @@
 			"ownerPaths": ["[[roots]]"],
 			"key": "mal_host_install_node_readline:Interface",
 			"kind": "binding",
-			"operations": ["%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface"],
+			"operations": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface"
+			],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -320750,7 +320753,9 @@
 			"ownerPaths": ["[[roots]]"],
 			"key": "mal_host_install_node_readline_promises:Interface",
 			"kind": "binding",
-			"operations": ["%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface"],
+			"operations": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface"
+			],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -325291,6 +325296,68 @@
 			"identities": ["%MAL_INTRINSIC_NODE_BUFFER_MODULE%.transcode"]
 		},
 		{
+			"id": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface",
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface",
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface"
+			]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.close",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.close"
+			]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.getCursorPos",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.getCursorPos"
+			]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.getPrompt",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.getPrompt"
+			]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.pause",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.pause"
+			]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.prompt",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.prompt"
+			]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.resume",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.resume"
+			]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.setPrompt",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.setPrompt"
+			]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.write",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype.write"
+			]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype[%Symbol.asyncIterator%]",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"internal/readline/interface\"].Interface.prototype[%Symbol.asyncIterator%]"
+			]
+		},
+		{
 			"id": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:async_hooks\"].AsyncLocalStorage",
 			"identities": [
 				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:async_hooks\"].AsyncLocalStorage"
@@ -325998,80 +326065,10 @@
 			]
 		},
 		{
-			"id": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface",
-			"identities": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface",
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface"
-			]
-		},
-		{
-			"id": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.close",
-			"identities": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.close",
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.close"
-			]
-		},
-		{
-			"id": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.getCursorPos",
-			"identities": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.getCursorPos",
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.getCursorPos"
-			]
-		},
-		{
-			"id": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.getPrompt",
-			"identities": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.getPrompt",
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.getPrompt"
-			]
-		},
-		{
-			"id": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.pause",
-			"identities": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.pause",
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.pause"
-			]
-		},
-		{
-			"id": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.prompt",
-			"identities": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.prompt",
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.prompt"
-			]
-		},
-		{
 			"id": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.question",
 			"identities": [
 				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.question",
 				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.question"
-			]
-		},
-		{
-			"id": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.resume",
-			"identities": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.resume",
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.resume"
-			]
-		},
-		{
-			"id": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.setPrompt",
-			"identities": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.setPrompt",
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.setPrompt"
-			]
-		},
-		{
-			"id": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.write",
-			"identities": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype.write",
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype.write"
-			]
-		},
-		{
-			"id": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype[%Symbol.asyncIterator%]",
-			"identities": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline\"].Interface.prototype[%Symbol.asyncIterator%]",
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:readline/promises\"].Interface.prototype[%Symbol.asyncIterator%]"
 			]
 		},
 		{
@@ -328097,9 +328094,21 @@
 			]
 		},
 		{
+			"id": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableHighWaterMark<get>",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableHighWaterMark<get>"
+			]
+		},
+		{
 			"id": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableLength<get>",
 			"identities": [
 				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableLength<get>"
+			]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableNeedDrain<get>",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].writableNeedDrain<get>"
 			]
 		},
 		{
@@ -328609,6 +328618,20 @@
 			]
 		},
 		{
+			"id": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableEnded<get>",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableEnded<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.writableEnded<get>"
+			]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableFinished<get>",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableFinished<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.writableFinished<get>"
+			]
+		},
+		{
 			"id": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableNeedDrain<get>",
 			"identities": [
 				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableNeedDrain<get>",
@@ -328772,6 +328795,12 @@
 			"id": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype.readableDidRead<get>",
 			"identities": [
 				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype.readableDidRead<get>"
+			]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype.readableEnded<get>",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype.readableEnded<get>"
 			]
 		},
 		{
