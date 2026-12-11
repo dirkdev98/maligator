@@ -155,6 +155,14 @@ int32_t mal_tls_client_read_plaintext(
 int32_t mal_tls_client_write_ciphertext(
     MalTlsClient *handle, uint8_t *output, size_t output_len,
     size_t *produced);
+/* Writes `count` slices the way writev(2) does, returning the bytes taken or -1. */
+struct iovec;
+typedef intptr_t (*MalTlsSink)(void *context, const struct iovec *slices, int32_t count);
+/* Hands the queued records to `sink` in one call, without copying them, and stores the
+ * bytes it took in `sent`. Rustls keeps what the sink left for the next call. Returns
+ * MAL_TLS_STATUS_ERROR when the sink fails, whose context then holds the reason. */
+int32_t mal_tls_client_send_ciphertext(
+    MalTlsClient *handle, MalTlsSink sink, void *context, size_t *sent);
 int32_t mal_tls_client_peer_closed(const MalTlsClient *handle);
 /* Equal nonzero identities denote the same verified trust and ALPN policy. */
 uint64_t mal_tls_client_config_id(const MalTlsClient *handle);

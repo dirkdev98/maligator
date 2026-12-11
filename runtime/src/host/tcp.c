@@ -16,11 +16,6 @@
 #include "reactor.h"
 
 #define MAL_TCP_IO_TURN (64 * 1024)
-/* Rustls bounds the plaintext it accepts by its 64 KiB send buffer, then adds each record's header,
- * tag and padding, so a full batch of ciphertext is a little over MAL_TCP_IO_TURN. A buffer of exactly
- * that size split every full batch into one send and a tail of a few bytes, which waited for a write
- * readiness turn and pushed the next socket write onto the queued, copying path. */
-#define MAL_TCP_TLS_CIPHERTEXT_BATCH (MAL_TCP_IO_TURN + 1024)
 #define MAL_TCP_WRITE_MAX (256 * 1024)
 
 typedef struct MalTcpWrite {
@@ -42,9 +37,6 @@ typedef struct MalTcpConnection {
     const struct MalTcpTls *tls_operations;
     MalTlsClient *tls;
     MalTlsAcceptor *tls_acceptor;
-    byte *tls_ciphertext;
-    usize tls_ciphertext_length;
-    usize tls_ciphertext_offset;
     usize queued_write_bytes;
     usize write_limit;
     MalTimer connect_deadline;
@@ -151,16 +143,36 @@ static bool tcp_progress(MalTcpConnection *connection, MalTcpProgress *progress)
 static bool tcp_arm_read(MalTcpConnection *connection);
 static bool tcp_flush(MalTcpConnection *connection);
 
+typedef struct TcpTlsSink {
+    int fd;
+    int error;
+} TcpTlsSink;
+
+static intptr_t tcp_tls_sink(void *context, const struct iovec *slices, int32_t count) {
+    TcpTlsSink *sink = context;
+    ssize_t written;
+    do {
+        written = mal_net_writev(sink->fd, slices, count);
+    } while (written < 0 && errno == EINTR);
+    if (written < 0) sink->error = errno;
+    return written;
+}
+
+/* Sends the records rustls has queued, straight from its buffers. Returns the bytes sent, or -1
+ * with errno set; what the socket did not take stays queued in rustls. */
+static ssize_t tcp_tls_send(MalTcpConnection *connection) {
+    TcpTlsSink sink = {.fd = connection->fd};
+    usize sent = 0;
+    if (mal_tls_client_send_ciphertext(connection->tls, tcp_tls_sink, &sink, &sent) != MAL_TLS_STATUS_OK) {
+        errno = sink.error != 0 ? sink.error : EPROTO;
+        return -1;
+    }
+    return (ssize_t) sent;
+}
+
 /* Best effort: the peer learns why the handshake failed instead of seeing a bare close. */
 static void tcp_tls_send_alert(MalTcpConnection *connection) {
-    byte alert[512];
-    usize produced = 0;
-    if (connection->tls_ciphertext != nullptr
-        || mal_tls_client_write_ciphertext(connection->tls, alert, sizeof(alert), &produced)
-            != MAL_TLS_STATUS_OK) {
-        return;
-    }
-    if (produced > 0) (void) mal_net_write(connection->fd, alert, produced);
+    (void) tcp_tls_send(connection);
 }
 
 /* A reader can hold a read's buffer for long, so a short read moves to a buffer of its own
@@ -449,59 +461,16 @@ static bool tcp_flush_raw(MalTcpConnection *connection) {
     return true;
 }
 
-static bool tcp_tls_fill_ciphertext(MalTcpConnection *connection) {
-    if (connection->tls_ciphertext != nullptr
-        || mal_tls_client_wants_write(connection->tls) <= 0) {
-        return true;
-    }
-    byte *bytes = malloc(MAL_TCP_TLS_CIPHERTEXT_BATCH);
-    if (bytes == nullptr) {
-        errno = ENOMEM;
-        return false;
-    }
-    usize produced = 0;
-    if (mal_tls_client_write_ciphertext(
-            connection->tls, bytes, MAL_TCP_TLS_CIPHERTEXT_BATCH, &produced)
-        != MAL_TLS_STATUS_OK) {
-        free(bytes);
-        errno = EPROTO;
-        return false;
-    }
-    if (produced == 0) {
-        free(bytes);
-        return true;
-    }
-    connection->tls_ciphertext = bytes;
-    connection->tls_ciphertext_length = produced;
-    connection->tls_ciphertext_offset = 0;
-    return true;
-}
-
 static bool tcp_flush_tls(MalTcpConnection *connection) {
     usize turn = 0;
     while (turn < MAL_TCP_IO_TURN) {
-        if (!tcp_tls_fill_ciphertext(connection)) return false;
-        if (connection->tls_ciphertext != nullptr) {
-            // A started batch goes out whole, so the turn bound never strands its tail.
-            usize available = connection->tls_ciphertext_length
-                - connection->tls_ciphertext_offset;
-            ssize_t count = mal_net_write(connection->fd,
-                connection->tls_ciphertext + connection->tls_ciphertext_offset,
-                available);
+        if (mal_tls_client_wants_write(connection->tls) > 0) {
+            ssize_t count = tcp_tls_send(connection);
             if (count > 0) {
-                connection->tls_ciphertext_offset += (usize) count;
                 turn += (usize) count;
-                if (connection->tls_ciphertext_offset
-                    == connection->tls_ciphertext_length) {
-                    free(connection->tls_ciphertext);
-                    connection->tls_ciphertext = nullptr;
-                    connection->tls_ciphertext_length = 0;
-                    connection->tls_ciphertext_offset = 0;
-                }
                 continue;
             }
-            if (count < 0 && errno == EINTR) continue;
-            if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            if (count == 0 || errno == EAGAIN || errno == EWOULDBLOCK) {
                 return connection->write_op.active || tcp_arm_write(connection);
             }
             return false;
@@ -523,8 +492,7 @@ static bool tcp_flush_tls(MalTcpConnection *connection) {
         write->offset += consumed;
         connection->queued_write_bytes -= consumed;
     }
-    if (connection->tls_ciphertext != nullptr
-        || mal_tls_client_wants_write(connection->tls) > 0
+    if (mal_tls_client_wants_write(connection->tls) > 0
         || (connection->write_head != nullptr
             && mal_tls_client_is_handshaking(connection->tls) == 0)) {
         return connection->write_op.active || tcp_arm_write(connection);
@@ -554,8 +522,8 @@ static bool tcp_flush_secure(MalTcpConnection *connection) {
  */
 static usize tcp_try_write_tls(MalTcpConnection *connection, const byte *bytes, usize length) {
     if (connection->tls_deferred || connection->tls == nullptr || connection->tls_acceptor != nullptr
-        || connection->awaiting_identity || connection->tls_ciphertext != nullptr
-        || mal_tls_client_is_handshaking(connection->tls) != 0 || mal_tls_client_wants_write(connection->tls) > 0)
+        || connection->awaiting_identity || mal_tls_client_is_handshaking(connection->tls) != 0
+        || mal_tls_client_wants_write(connection->tls) > 0)
         return 0;
     usize consumed = 0;
     if (mal_tls_client_write_plaintext(connection->tls, bytes, length, &consumed) != MAL_TLS_STATUS_OK) return 0;
@@ -567,7 +535,6 @@ static usize tcp_try_write_tls(MalTcpConnection *connection, const byte *bytes, 
 static void tcp_destroy_tls(MalTcpConnection *connection) {
     mal_tls_client_free(&connection->tls);
     mal_tls_acceptor_free(&connection->tls_acceptor);
-    free(connection->tls_ciphertext);
 }
 
 static const MalTcpTls tcp_tls_operations = {

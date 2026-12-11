@@ -1597,6 +1597,59 @@ pub unsafe extern "C" fn mal_tls_client_write_ciphertext(
     }
 }
 
+/// Writes `count` slices the way writev(2) does: the bytes taken, or -1 on failure.
+pub type MalTlsSink =
+    unsafe extern "C" fn(context: *mut core::ffi::c_void, slices: *const core::ffi::c_void, count: i32) -> isize;
+
+struct SinkWriter {
+    sink: MalTlsSink,
+    context: *mut core::ffi::c_void,
+}
+
+impl Write for SinkWriter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.write_vectored(&[io::IoSlice::new(bytes)])
+    }
+
+    // `IoSlice` is ABI compatible with the platform's `iovec`, so the queued records reach
+    // the sink without a copy.
+    fn write_vectored(&mut self, slices: &[io::IoSlice<'_>]) -> io::Result<usize> {
+        let count = i32::try_from(slices.len()).unwrap_or(i32::MAX);
+        let written = unsafe { (self.sink)(self.context, slices.as_ptr().cast(), count) };
+        usize::try_from(written).map_err(|_| io::Error::other("TLS sink failed"))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[no_mangle]
+/// # Safety
+/// `handle` and `sent` must be valid and uniquely borrowed, and `sink` safe to call with
+/// `context` for the duration of the call.
+pub unsafe extern "C" fn mal_tls_client_send_ciphertext(
+    handle: *mut MalTlsClient,
+    sink: Option<MalTlsSink>,
+    context: *mut core::ffi::c_void,
+    sent: *mut usize,
+) -> i32 {
+    let Some(sink) = sink else {
+        return MAL_TLS_STATUS_INVALID_ARGUMENT;
+    };
+    if handle.is_null() || sent.is_null() {
+        return MAL_TLS_STATUS_INVALID_ARGUMENT;
+    }
+    unsafe { *sent = 0 };
+    match unsafe { &mut *handle }.connection.write_tls(&mut SinkWriter { sink, context }) {
+        Ok(count) => {
+            unsafe { *sent = count };
+            MAL_TLS_STATUS_OK
+        }
+        Err(_) => MAL_TLS_STATUS_ERROR,
+    }
+}
+
 #[no_mangle]
 /// # Safety
 /// `handle` is null or a live TLS client handle borrowed for this call.

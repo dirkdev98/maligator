@@ -967,12 +967,16 @@ distinct when measuring text work.
       Per request, a reused connection still costs two probe reads, when it is pooled
       and when it is taken; the pooling one only closes a dirty connection early.
 
-- [ ] Remove copies from the TLS bulk path. `tls-bulk-transfer` takes about 538 ns and
-      9.57k instructions per KiB, against Bun's 496 ns and 8.14k and Node's 790 ns and
-      10.2k. AES-GCM takes 41% of samples, and copies 9.5%, through rustls's deframer
-      buffer, `take_received_plaintext`, and the ciphertext and plaintext hand-offs in
-      `mal_tls_client_write_ciphertext` and `mal_tls_client_read_plaintext`. Rustls's
-      unbuffered API could decrypt and encrypt in place.
+- [ ] Remove the remaining copies from the TLS read path. `tls-bulk-transfer` takes
+      about 473 ns and 9.34k instructions per KiB, against Bun's 464 ns and 7.64k and
+      Node's 774 ns and 10.5k. Most of the instruction gap to Bun is the cipher: Bun's
+      BoringSSL negotiates AES-128-GCM under TLS 1.3 whatever the cipher list says, where
+      Maligator and Node prefer AES-256-GCM. With AES-128-GCM pinned, Maligator took
+      478 ns and 8.49k against Bun's 473 ns and 8.10k. Reading still copies each record
+      three times, through rustls's deframer buffer, `take_received_plaintext` and
+      `mal_tls_client_read_plaintext`, about 10% of samples. Rustls's unbuffered API
+      decrypts in place, but has no unbuffered `Acceptor`, which the server's SNI
+      selection relies on.
 
 # ECMAScript correctness
 
