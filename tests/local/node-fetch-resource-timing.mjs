@@ -13,7 +13,9 @@ const server = createServer((request, response) => {
 			});
 			response.end(gzipped);
 		} else if (request.url === "/redirect") {
-			response.writeHead(302, { location: "/plain?from=redirect" }).end();
+			response
+				.writeHead(302, { location: "/plain?from=redirect" })
+				.end("moved to the plain route");
 		} else if (request.url === "/missing") {
 			response.writeHead(404).end("no trees");
 		} else {
@@ -103,6 +105,17 @@ await record("/redirect");
 await record("/missing");
 await record("/plain", { method: "HEAD" });
 await record("/plain", undefined, true);
+
+// Node records the entry once the body is read, however long after it arrived.
+performance.clearResourceTimings();
+const unread = await fetch(`${base}/gzip`);
+const plainUnread = await fetch(`${base}/plain`);
+await settle();
+console.log("entries before reading", performance.getEntriesByType("resource").length);
+await unread.text();
+await plainUnread.arrayBuffer();
+await settle();
+console.log("entries after reading", performance.getEntriesByType("resource").length);
 
 performance.clearResourceTimings();
 const closed = createServer();

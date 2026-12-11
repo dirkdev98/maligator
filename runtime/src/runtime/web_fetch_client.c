@@ -16,6 +16,7 @@
 #include "host.h"
 #include "http_client.h"
 #include "intrinsics.h"
+#include "mal_crypto_digest.h"
 #include "mal_url.h"
 #include "mal_zlib.h"
 #include "monotonic_clock.h"
@@ -55,6 +56,8 @@
 #define FETCH_UPLOAD_BUDGET (256 * 1024)
 #define FETCH_CREDIT (64 * 1024)
 #define FETCH_MAX_REDIRECTS 20
+// A followed redirect's body larger than this is cancelled rather than read for its size.
+#define FETCH_REDIRECT_DRAIN (256 * 1024)
 // Replays of a request the server never processed, such as one caught by an
 // HTTP/2 GOAWAY; each attempt opens or picks another connection.
 #define FETCH_MAX_REPLAYS 3
@@ -63,6 +66,13 @@
 static const MalHttpClientDeadlines fetch_deadlines = {.connect_ms = 10000, .headers_ms = 300000, .body_ms = 300000};
 
 typedef enum FetchRedirect { FETCH_FOLLOW, FETCH_ERROR, FETCH_MANUAL } FetchRedirect;
+
+typedef struct FetchBytes {
+    byte *data;
+    usize length;
+    usize capacity;
+    bool failed;
+} FetchBytes;
 
 typedef struct FetchClient {
     MalVm *vm;
@@ -118,6 +128,16 @@ typedef struct FetchClient {
     byte *upload_chunk;
     usize upload_chunk_length;
     usize upload_chunk_offset;
+    /* The request's integrity metadata, while the body is collected to check it. Per
+     * Fetch, the response settles only once the whole body arrived and matched, so the
+     * decoded body collects in `verified` and the settled response waits in `response`. */
+    c16 *integrity;
+    usize integrity_length;
+    FetchBytes verified;
+    MalValue response;
+    /* Every body byte is in the stream. It closes when its reader asks for more, after
+     * the last chunk, as undici's pull does; Node's timing entry waits for that too. */
+    bool body_ended;
     bool aborted;
     bool body_closed;
     bool body_collected;
@@ -133,6 +153,9 @@ static MAL_ISOLATE_LOCAL bool fetch_bodies_collected;
 typedef struct FetchOrphan {
     MalVm *vm;
     MalHostHandle operation;
+    // A followed redirect whose body is still read for this client's encodedBodySize.
+    u64 drain_client;
+    usize drained;
     struct FetchOrphan *next;
 } FetchOrphan;
 static MAL_ISOLATE_LOCAL FetchOrphan *fetch_orphans;
@@ -149,6 +172,7 @@ static void fetch_scan_roots(MalVm *vm, void *data) {
         mal_gc_mark_value(client->reader);
         mal_gc_mark_value(client->upload_steps);
         mal_gc_mark_value(client->timing_url);
+        mal_gc_mark_value(client->response);
         // A read promise can outlive its reader. Keep its controller until the read settles.
         if (mal_value_is_promise_object(client->promise)
             || mal_readable_stream_controller_has_pending_reads(client->controller))
@@ -268,25 +292,37 @@ static void fetch_free(MalVm *vm, FetchClient *client) {
     if (!mal_value_is_undefined(client->abort) && mal_value_is_object(client->signal))
         mal_abort_signal_remove_algorithm(client->signal, client->abort);
     fetch_unlink(client);
-    (void) vm;
+    // A redirect body still read for this fetch's timing stops with it.
+    for (FetchOrphan *orphan = fetch_orphans; orphan != nullptr; orphan = orphan->next) {
+        if (orphan->vm != vm || orphan->drain_client != client->id) continue;
+        orphan->drain_client = 0;
+        (void) mal_http_client_cancel(mal_host(vm), orphan->operation);
+    }
     mal_url_free(client->url);
     mal_zlib_free(&client->decoder);
     free(client->encoded);
     free(client->method);
     free(client->body);
     free(client->upload_chunk);
+    free(client->integrity);
+    free(client->verified.data);
     free(client);
+}
+
+static FetchOrphan *fetch_orphan_new(MalVm *vm, MalHostHandle operation) {
+    FetchOrphan *orphan = calloc(1, sizeof(FetchOrphan));
+    if (orphan == nullptr) return nullptr;
+    orphan->vm = vm;
+    orphan->operation = operation;
+    orphan->next = fetch_orphans;
+    fetch_orphans = orphan;
+    return orphan;
 }
 
 static void fetch_orphan(MalVm *vm, MalHostHandle operation) {
     if (operation == 0) return;
     (void) mal_http_client_cancel(mal_host(vm), operation);
-    FetchOrphan *orphan = calloc(1, sizeof(FetchOrphan));
-    if (orphan == nullptr) return;
-    orphan->vm = vm;
-    orphan->operation = operation;
-    orphan->next = fetch_orphans;
-    fetch_orphans = orphan;
+    (void) fetch_orphan_new(vm, operation);
 }
 
 // Drops a client whose request can make no more progress; its operation's tasks
@@ -314,7 +350,14 @@ static void fetch_fail(MalVm *vm, FetchClient *client, MalValue error) {
     mal_gc_root(&root, &error, 1);
     // A response whose body fails reports no resource timing.
     client->timing_reported = true;
-    if (!client->head_seen) {
+    if (client->head_seen && client->integrity != nullptr) {
+        // The body checked against integrity metadata fails as undici's fullyReadBody does:
+        // an abort rejects with its reason, anything else as a network error.
+        if (!client->aborted) error = fetch_type_error(vm, "fetch failed", error);
+        client->body_closed = true;
+        client->response = mal_value_new_undefined();
+        fetch_settle(vm, client, true, error);
+    } else if (!client->head_seen) {
         fetch_settle(vm, client, true, error);
     } else if (!client->body_closed && mal_value_is_object(client->controller)) {
         client->body_closed = true;
@@ -330,15 +373,97 @@ static void fetch_fail(MalVm *vm, FetchClient *client, MalValue error) {
 }
 
 /* ---------------------------------------------------------------------------
+ * Subresource integrity.
+ * --------------------------------------------------------------------------- */
+
+// The valid SRI hash algorithm tokens, weakest first.
+static const struct { const char *name; u32 digest; usize size; } fetch_integrity_hashes[] = {
+    {"sha256", MAL_DIGEST_SHA256, 32},
+    {"sha384", MAL_DIGEST_SHA384, 48},
+    {"sha512", MAL_DIGEST_SHA512, 64},
+};
+
+typedef struct FetchIntegrityItem {
+    i32 hash;
+    const c16 *value;
+    usize value_length;
+} FetchIntegrityItem;
+
+/* The next item of `metadata`, split on U+0020 alone, as undici's parseMetadata reads it:
+ * its first six code units name the hash in any ASCII case (hash -1 when they name none),
+ * one separator follows, and the value runs to the first '?'. */
+static bool integrity_next(const c16 *metadata, usize length, usize *cursor, FetchIntegrityItem *item) {
+    if (*cursor > length) return false;
+    usize start = *cursor, end = start, expression = 0;
+    while (end < length && metadata[end] != ' ') end++;
+    *cursor = end + 1;
+    while (start + expression < end && metadata[start + expression] != '?') expression++;
+    const c16 *units = metadata + start;
+    item->hash = -1;
+    for (usize h = 0; expression >= 6 && h < countof(fetch_integrity_hashes); h++) {
+        usize i = 0;
+        while (i < 6 && units[i] < 128 && mal_ascii_to_lower((byte) units[i]) == (byte) fetch_integrity_hashes[h].name[i])
+            i++;
+        if (i == 6) item->hash = (i32) h;
+    }
+    item->value = expression > 7 ? units + 7 : units;
+    item->value_length = expression > 7 ? expression - 7 : 0;
+    return true;
+}
+
+// undici's comparison: up to two trailing '=' are ignored, and base64url digits match.
+static bool integrity_value_matches(const byte *actual, usize actual_length, const FetchIntegrityItem *item) {
+    usize expected_length = item->value_length;
+    for (i32 i = 0; i < 2 && actual_length > 0 && actual[actual_length - 1] == '='; i++) actual_length--;
+    for (i32 i = 0; i < 2 && expected_length > 0 && item->value[expected_length - 1] == '='; i++) expected_length--;
+    if (actual_length != expected_length) return false;
+    for (usize i = 0; i < actual_length; i++) {
+        c16 unit = item->value[i];
+        if (unit != actual[i] && !(actual[i] == '+' && unit == '-') && !(actual[i] == '/' && unit == '_')) return false;
+    }
+    return true;
+}
+
+/* Fetch's "bytes match metadataList": the items naming the strongest hash present must
+ * include one that matches. Metadata naming no known hash matches anything. */
+static bool fetch_integrity_matches(const c16 *metadata, usize length, const byte *bytes, usize size) {
+    FetchIntegrityItem item;
+    i32 strongest = -1;
+    for (usize cursor = 0; integrity_next(metadata, length, &cursor, &item);)
+        if (item.hash > strongest) strongest = item.hash;
+    if (strongest < 0) return true;
+    _Alignas(16) u8 state[MAL_DIGEST_STATE_BYTES];
+    u8 digest[64];
+    byte encoded[88];
+    usize digest_size = fetch_integrity_hashes[strongest].size;
+    if (!mal_digest_init(fetch_integrity_hashes[strongest].digest, state)) return false;
+    // An empty body may have no buffer, and the hasher reads its input as a slice.
+    if (size > 0) mal_digest_update(state, bytes, size);
+    mal_digest_finish(state, digest, digest_size);
+    usize encoded_length = mal_base64_encode(digest, digest_size, MAL_BASE64_ALPHABET_STANDARD, true, encoded);
+    for (usize cursor = 0; integrity_next(metadata, length, &cursor, &item);)
+        if (item.hash == strongest && integrity_value_matches(encoded, encoded_length, &item)) return true;
+    return false;
+}
+
+static MalValue fetch_integrity_mismatch(MalVm *vm) {
+    return fetch_cause(vm, "integrity mismatch");
+}
+
+// A data: or blob: response's metadata, empty when the request set none.
+typedef struct FetchIntegrityCheck {
+    const c16 *metadata;
+    usize length;
+} FetchIntegrityCheck;
+
+static bool fetch_integrity_check(const FetchIntegrityCheck *check, const byte *bytes, usize size) {
+    return check->length == 0 || fetch_integrity_matches(check->metadata, check->length, bytes, size);
+}
+
+/* ---------------------------------------------------------------------------
  * URLs and the request head.
  * --------------------------------------------------------------------------- */
 
-typedef struct FetchBytes {
-    byte *data;
-    usize length;
-    usize capacity;
-    bool failed;
-} FetchBytes;
 
 static void bytes_append(FetchBytes *out, const void *data, usize length) {
     if (out->failed || length == 0) return;
@@ -750,6 +875,7 @@ static MalValue fetch_body_start(
 }
 
 static bool fetch_inflate(MalVm *vm, FetchClient *client);
+static void fetch_close_body(MalVm *vm, FetchClient *client);
 
 // Errors an open body with `error` and stops its transport.
 static void fetch_body_failed(MalVm *vm, FetchClient *client, MalValue error) {
@@ -768,12 +894,14 @@ static MalValue fetch_body_pull(
     (void) self; (void) args; (void) argc; (void) nt;
     FetchClient *client = fetch_slot_client(vm, callee);
     if (client == nullptr) return mal_value_new_undefined();
-    if (client->decoder == nullptr) {
+    if (client->body_ended) {
+        fetch_close_body(vm, client);
+    } else if (client->decoder == nullptr) {
         fetch_grant(vm, client);
     } else if (!fetch_inflate(vm, client)) {
         fetch_decode_failed(vm, client);
     }
-    // A compressed body outlives its transport while it inflates on demand.
+    // A body outlives its transport until its reader reaches the end.
     if (client->body_closed && client->operation == 0) fetch_free(vm, client);
     return mal_value_new_undefined();
 }
@@ -802,6 +930,12 @@ static void fetch_enqueue(MalVm *vm, FetchClient *client, byte *bytes, usize len
         return;
     }
     client->timing.decoded_body_size += length;
+    if (client->integrity != nullptr) {
+        bytes_append(&client->verified, bytes, length);
+        free(bytes);
+        if (client->verified.failed) fetch_body_failed(vm, client, fetch_failure(vm, "out of memory"));
+        return;
+    }
     MalValue roots[2] = {client->controller, mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
@@ -845,6 +979,40 @@ static void fetch_close_body(MalVm *vm, FetchClient *client) {
     fetch_report_timing(vm, client);
 }
 
+/* Settles a fetch whose collected body matches its integrity metadata with the response,
+ * whose body is then that one chunk. False once the mismatch rejected the fetch. */
+static bool fetch_verify(MalVm *vm, FetchClient *client) {
+    FetchBytes body = client->verified;
+    client->verified = (FetchBytes) {0};
+    bool matched = fetch_integrity_matches(client->integrity, client->integrity_length, body.data, body.length);
+    // A chunk's ArrayBuffer holds at most 4 GiB.
+    if (matched && body.length > UINT32_MAX) {
+        free(body.data);
+        fetch_body_failed(vm, client, fetch_cause(vm, "the response body is too large to verify"));
+        return false;
+    }
+    if (!matched) {
+        free(body.data);
+        fetch_fail(vm, client, fetch_integrity_mismatch(vm));
+        return false;
+    }
+    free(client->integrity);
+    client->integrity = nullptr;
+    client->timing.decoded_body_size -= body.length;
+    fetch_enqueue(vm, client, body.data, body.length);
+    MalValue response = client->response;
+    client->response = mal_value_new_undefined();
+    fetch_settle(vm, client, false, response);
+    return true;
+}
+
+// The body's last byte reached the stream, which closes now if its reader waits.
+static void fetch_end_body(MalVm *vm, FetchClient *client) {
+    if (client->integrity != nullptr && !fetch_verify(vm, client)) return;
+    client->body_ended = true;
+    if (mal_readable_stream_controller_has_pending_reads(client->controller)) fetch_close_body(vm, client);
+}
+
 /* Inflates buffered input one segment per waiting read, so a read yields at most
  * FETCH_SEGMENT bytes whatever the compression ratio, and asks the network for more only
  * once the input is used up. False when the body fails to decode. */
@@ -853,7 +1021,8 @@ static bool fetch_inflate(MalVm *vm, FetchClient *client) {
     byte *output = nullptr;
     bool starved = false;
     bool decoded = true;
-    while (!client->body_closed && mal_readable_stream_controller_has_pending_reads(client->controller)) {
+    while (!client->body_closed
+        && (client->integrity != nullptr || mal_readable_stream_controller_has_pending_reads(client->controller))) {
         // Bytes after a complete stream are ignored, as browsers do.
         if (client->decoder_done) client->encoded_offset = client->encoded_length;
         usize available = client->encoded_length - client->encoded_offset;
@@ -863,7 +1032,7 @@ static bool fetch_inflate(MalVm *vm, FetchClient *client) {
             } else if (!client->decoder_done && mal_zlib_finish(client->decoder) != MAL_ZLIB_STATUS_STREAM_END) {
                 decoded = false;
             } else {
-                fetch_close_body(vm, client);
+                fetch_end_body(vm, client);
             }
             break;
         }
@@ -961,8 +1130,17 @@ static bool fetch_follow(MalVm *vm, FetchClient *client, const MalHttpCodecHead 
         client->drop_credentials = true;
     free(origin);
     free(next_origin);
-    // The old exchange ends before the body can go: its queued writes borrow the body.
-    fetch_orphan(vm, client->operation);
+    /* undici counts a followed redirect's body in encodedBodySize, and reading it lets
+     * the connection return to the pool. Only a finished upload may keep the old exchange:
+     * its queued writes borrow the body that the next request may free or resend. */
+    FetchOrphan *drain = client->upload_complete && (client->body == nullptr || client->upload_writes == 0)
+        ? fetch_orphan_new(vm, client->operation) : nullptr;
+    if (drain != nullptr) {
+        drain->drain_client = client->id;
+        (void) mal_http_client_read_credit(mal_host(vm), client->operation, FETCH_CREDIT);
+    } else {
+        fetch_orphan(vm, client->operation);
+    }
     client->operation = 0;
     if (to_get) {
         if (mal_value_is_object(client->reader)) {
@@ -1001,6 +1179,14 @@ static void fetch_head(MalVm *vm, FetchClient *client, const MalHttpCodecHead *h
         (void) fetch_follow(vm, client, head, location);
         return;
     }
+    bool null_body = strcmp(client->method, "HEAD") == 0 || status == 101 || status == 103
+        || status == 204 || status == 205 || status == 304;
+    // There are no bytes to match, which fails as undici fails it, with an empty message.
+    if (null_body && client->integrity != nullptr) {
+        fetch_fail(vm, client, fetch_type_error(vm, "fetch failed", fetch_cause(vm, "")));
+        fetch_abandon(vm, client);
+        return;
+    }
     client->head_seen = true;
     client->timing.response_start_ns = mal_monotonic_now_ns();
     client->timing.status = status;
@@ -1018,8 +1204,6 @@ static void fetch_head(MalVm *vm, FetchClient *client, const MalHttpCodecHead *h
     roots[1] = mal_value_from_string(mal_string_new_latin1_copy(
         &vm->heap, mal_http_codec_head_status(head), head->status_length));
     roots[3] = url_response_value(vm, client->url);
-    bool null_body = strcmp(client->method, "HEAD") == 0 || status == 101 || status == 103
-        || status == 204 || status == 205 || status == 304;
     if (!null_body && vm->completion.kind != MAL_COMPLETION_THROW) {
         const MalHttpCodecField *encoding = head_field(head, "content-encoding");
         u32 format = 0;
@@ -1075,11 +1259,13 @@ static void fetch_head(MalVm *vm, FetchClient *client, const MalHttpCodecHead *h
     }
     MalValue response = mal_fetch_response_new(vm, status, roots[1], headers,
         null_body ? mal_value_new_undefined() : roots[2], roots[3], client->redirects > 0);
-    fetch_settle(vm, client, false, response);
+    if (client->integrity != nullptr) client->response = response;
+    else fetch_settle(vm, client, false, response);
     client->request = mal_value_new_undefined();
     // Give small bodies a chance to complete and return their connection to the pool.
     fetch_grant(vm, client);
-    if (mal_value_is_object(client->controller))
+    // A body collected for its integrity check keeps the fetch pending, and the process alive.
+    if (mal_value_is_object(client->controller) && client->integrity == nullptr)
         mal_http_client_unref_when_read_blocked(mal_host(vm), client->operation);
     mal_gc_unroot(&root);
 }
@@ -1104,6 +1290,8 @@ static void fetch_progress(MalVm *vm, FetchClient *client, MalHttpClientProgress
             progress->bytes = nullptr;
             if (client->decoder == nullptr) {
                 fetch_enqueue(vm, client, bytes, progress->length);
+                // Nothing reads a body that is collected; the client asks for all of it.
+                if (client->integrity != nullptr) fetch_grant(vm, client);
             } else if (client->body_closed) {
                 free(bytes);
             } else if (!fetch_buffer_encoded(client, bytes, progress->length)) {
@@ -1118,10 +1306,9 @@ static void fetch_progress(MalVm *vm, FetchClient *client, MalHttpClientProgress
             if (client->decoder != nullptr) {
                 if (!client->body_closed && !fetch_inflate(vm, client)) fetch_decode_failed(vm, client);
             } else if (!client->body_closed && mal_value_is_object(client->controller)) {
-                client->body_closed = true;
-                mal_readable_byte_stream_controller_close(vm, client->controller);
+                fetch_end_body(vm, client);
             }
-            // A body still inflating reports once it closes, with its whole decoded size.
+            // A body still being read reports once it closes, with its whole decoded size.
             if (client->body_closed) fetch_report_timing(vm, client);
             if (!client->upload_complete && client->upload_writes == 0)
                 (void) mal_http_client_response_complete_ack(mal_host(vm), client->operation);
@@ -1183,9 +1370,9 @@ static MalValue fetch_network_cause(MalVm *vm, const MalHttpClientResult *result
 
 static void fetch_terminal(MalVm *vm, FetchClient *client, const MalHostTask *task, MalHttpClientResult *result) {
     client->operation = 0;
-    // The rest of a compressed body inflates as it is read; its end or cancel frees the client.
-    if (!client->aborted && task->result == MAL_HOST_TERMINAL_OK && client->head_seen && client->decoder != nullptr
-        && !client->body_closed)
+    /* The rest of the body, such as compressed bytes that inflate as they are read, waits
+     * for its reader; its end or cancel frees the client. */
+    if (!client->aborted && task->result == MAL_HOST_TERMINAL_OK && client->head_seen && !client->body_closed)
         return;
     // A buffered body can be sent again; a streamed one was consumed by the first attempt.
     if (!client->aborted && !client->head_seen && !client->stream_body && task->result == MAL_HOST_TERMINAL_ERROR
@@ -1227,6 +1414,20 @@ static bool fetch_cancel_collected_bodies(MalVm *vm) {
     return false;
 }
 
+static void fetch_orphan_progress(MalVm *vm, FetchOrphan *orphan, MalHttpClientProgress *progress) {
+    if (orphan->drain_client == 0 || progress == nullptr || progress->kind != MAL_HTTP_CLIENT_PROGRESS_RESPONSE_BODY)
+        return;
+    FetchClient *client = fetch_find(vm, orphan->drain_client);
+    if (client != nullptr && !client->timing_reported) client->timing.encoded_body_size += progress->length;
+    orphan->drained += progress->length;
+    if (client == nullptr || orphan->drained > FETCH_REDIRECT_DRAIN) {
+        orphan->drain_client = 0;
+        (void) mal_http_client_cancel(mal_host(vm), orphan->operation);
+    } else {
+        (void) mal_http_client_read_credit(mal_host(vm), orphan->operation, FETCH_CREDIT);
+    }
+}
+
 static bool fetch_drain(MalVm *vm) {
     if (fetch_clients == nullptr && fetch_orphans == nullptr) return false;
     MalHost *host = mal_host(vm);
@@ -1240,6 +1441,7 @@ static bool fetch_drain(MalVm *vm) {
         if (!mal_host_next_task(&host->tasks, &task)) return false;
         void *data = mal_host_task_take_data(&host->tasks, &task);
         if (task.kind == MAL_HOST_TASK_PROGRESS) {
+            fetch_orphan_progress(vm, orphan, data);
             mal_http_client_progress_free(data);
         } else {
             mal_http_client_result_free(data);
@@ -1272,8 +1474,8 @@ static MalValue fetch_abort(
     FetchClient *client = fetch_slot_client(vm, callee);
     if (client == nullptr || client->aborted) return mal_value_new_undefined();
     MalValue reason = mal_abort_signal_reason(client->signal);
-    fetch_fail(vm, client, reason);
     client->aborted = true;
+    fetch_fail(vm, client, reason);
     if (client->operation != 0) {
         (void) mal_http_client_cancel(mal_host(vm), client->operation);
     } else {
@@ -1295,7 +1497,7 @@ static i32 hex_value(byte c) {
 
 // The fetch standard's data: URL processor: percent-decoded bytes, base64 when the
 // media type ends in ";base64", and text/plain;charset=US-ASCII by default.
-static MalValue fetch_data_url(MalVm *vm, void *url, MalValue *error) {
+static MalValue fetch_data_url(MalVm *vm, void *url, const FetchIntegrityCheck *check, MalValue *error) {
     char *href = url_component(url, mal_url_href);
     if (href == nullptr) {
         *error = fetch_failure(vm, "out of memory");
@@ -1371,6 +1573,12 @@ static MalValue fetch_data_url(MalVm *vm, void *url, MalValue *error) {
     if (bytes == nullptr) {
         free(href);
         *error = fetch_failure(vm, "out of memory");
+        return mal_value_new_undefined();
+    }
+    if (!fetch_integrity_check(check, bytes, length)) {
+        free(bytes);
+        free(href);
+        *error = fetch_type_error(vm, "fetch failed", fetch_integrity_mismatch(vm));
         return mal_value_new_undefined();
     }
     MalValue roots[4] = {mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined(),
@@ -1475,7 +1683,8 @@ static bool blob_range(MalVm *vm, MalString *value, usize size, usize *offset,
     return true;
 }
 
-static MalValue fetch_blob_url(MalVm *vm, void *url, MalRequestObject *request, MalValue *error) {
+static MalValue fetch_blob_url(
+    MalVm *vm, void *url, MalRequestObject *request, const FetchIntegrityCheck *check, MalValue *error) {
     if (!mal_value_is_heap_type(request->url_blob, MAL_HEAP_BLOB_OBJECT)
         || !mal_string_equals_ascii(mal_value_to_string(request->method), "GET")) {
         *error = fetch_failure(vm, "unavailable blob URL or unsupported request method");
@@ -1501,6 +1710,8 @@ static MalValue fetch_blob_url(MalVm *vm, void *url, MalRequestObject *request, 
     MalValue result = mal_value_new_undefined();
     if (range != nullptr && !blob_range(vm, range, blob->length, &offset, &limit, headers)) {
         if (vm->completion.kind != MAL_COMPLETION_THROW) *error = fetch_failure(vm, "invalid blob URL range");
+    } else if (!fetch_integrity_check(check, offset == 0 ? blob->bytes : blob->bytes + offset, limit - offset)) {
+        *error = fetch_type_error(vm, "fetch failed", fetch_integrity_mismatch(vm));
     } else {
         char length[32];
         int digits = snprintf(length, sizeof(length), "%zu", limit - offset);
@@ -1577,10 +1788,16 @@ static MalValue fetch_function(
         result = fetch_rejected(vm, fetch_take_exception(vm));
         goto done;
     }
-    if (mal_string_length(integrity) > 0) {
-        result = fetch_rejected(vm, fetch_type_error(vm,
-            "fetch does not verify integrity metadata yet", mal_value_new_undefined()));
-        goto done;
+    usize integrity_length = mal_string_length(integrity);
+    c16 *integrity_units = nullptr;
+    if (integrity_length > 0) {
+        integrity_units = malloc(integrity_length * sizeof(c16));
+        if (integrity_units == nullptr) {
+            mal_vm_throw_allocation_error(vm);
+            result = fetch_rejected(vm, fetch_take_exception(vm));
+            goto done;
+        }
+        memcpy(integrity_units, mal_string_code_units(integrity), integrity_length * sizeof(c16));
     }
     void *url = url_parse_value(vm, roots[2], nullptr);
     char *protocol = url == nullptr ? nullptr : url_component(url, mal_url_protocol);
@@ -1588,7 +1805,10 @@ static MalValue fetch_function(
     if (blob_scheme || (protocol != nullptr && strcmp(protocol, "data:") == 0)) {
         free(protocol);
         MalValue error = mal_value_new_undefined();
-        roots[3] = blob_scheme ? fetch_blob_url(vm, url, request, &error) : fetch_data_url(vm, url, &error);
+        FetchIntegrityCheck check = {integrity_units, integrity_length};
+        roots[3] = blob_scheme ? fetch_blob_url(vm, url, request, &check, &error)
+                               : fetch_data_url(vm, url, &check, &error);
+        free(integrity_units);
         mal_url_free(url);
         if (vm->completion.kind == MAL_COMPLETION_THROW) error = fetch_take_exception(vm);
         if (!mal_value_is_undefined(error)) {
@@ -1602,6 +1822,7 @@ static MalValue fetch_function(
     }
     if (protocol == nullptr || (strcmp(protocol, "http:") != 0 && strcmp(protocol, "https:") != 0)) {
         free(protocol);
+        free(integrity_units);
         mal_url_free(url);
         result = fetch_rejected(vm, fetch_failure(vm, "unknown scheme"));
         goto done;
@@ -1612,6 +1833,7 @@ static MalValue fetch_function(
     if (!mal_vm_get_property(vm, roots[0], mal_intrinsic_string_key(vm, (const byte *) "method"), &roots[3])
         || !mal_vm_to_string(vm, roots[3], &method_string)) {
         free(client);
+        free(integrity_units);
         mal_url_free(url);
         result = fetch_rejected(vm, fetch_take_exception(vm));
         goto done;
@@ -1624,7 +1846,9 @@ static MalValue fetch_function(
         if (client->method != nullptr) client->method[length] = '\0';
     }
     if (client == nullptr || client->method == nullptr) {
-        if (client != nullptr) free(client);
+        if (client != nullptr) free(client->method);
+        free(client);
+        free(integrity_units);
         mal_url_free(url);
         mal_vm_throw_allocation_error(vm);
         result = fetch_rejected(vm, fetch_take_exception(vm));
@@ -1641,6 +1865,9 @@ static MalValue fetch_function(
     client->reader = mal_value_new_undefined();
     client->upload_steps = mal_value_new_undefined();
     client->timing_url = roots[2];
+    client->response = mal_value_new_undefined();
+    client->integrity = integrity_units;
+    client->integrity_length = integrity_length;
     client->timing.start_ns = mal_monotonic_now_ns();
     if (request->body != nullptr) {
         /* The Request constructor made these bytes, its snapshot of the page's BodyInit, and
@@ -1697,6 +1924,9 @@ static void fetch_cleanup(MalVm *vm) {
         free(client->encoded);
         free(client->method);
         free(client->body);
+        free(client->upload_chunk);
+        free(client->integrity);
+        free(client->verified.data);
         free(client);
     }
     FetchOrphan **orphan_link = &fetch_orphans;
