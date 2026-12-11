@@ -1369,6 +1369,7 @@ static void stream_maybe_read_more(MalVm *vm, MalValue receiver);
 static void stream_finish_if_ready(MalVm *vm, MalValue receiver, bool final_callback);
 static void stream_process_writes(MalVm *vm, MalValue receiver);
 static bool stream_flag(MalVm *vm, MalValue object, const char *name);
+static void stream_next_tick_callback(MalVm *vm, MalValue finish, MalValue error);
 static MalValue stream_write(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee);
@@ -1388,6 +1389,7 @@ enum {
     STREAM_TASK_READ_ZERO,
     STREAM_TASK_UPDATE_READABLE_LISTENING,
     STREAM_TASK_DESTROY_EVENTS,
+    STREAM_TASK_EMIT_ERROR,
 };
 
 static void stream_enqueue_task(
@@ -2182,16 +2184,33 @@ void mal_node_stream_destroy_complete(MalVm *vm, MalValue stream, MalValue error
     mal_gc_unroot(&root);
 }
 
+// Node's emitErrorNT: a stream emits 'error' once, whichever side reports it.
+static void stream_emit_error_once(MalVm *vm, MalValue stream, MalValue error) {
+    MalValue readable = stream_own(vm, stream, "_readableState");
+    MalValue writable = stream_own(vm, stream, "_writableState");
+    if (stream_truthy_own(vm, readable, "errorEmitted") || stream_truthy_own(vm, writable, "errorEmitted")) return;
+    if (mal_value_is_object(readable)) stream_set(vm, readable, "errorEmitted", mal_value_new_boolean(true));
+    if (mal_value_is_object(writable)) stream_set(vm, writable, "errorEmitted", mal_value_new_boolean(true));
+    mal_node_events_emit_named(vm, stream, "error", &error);
+}
+
+// Node's errorOrDestroy for an error raised during a call: a destroyed stream ignores it,
+// autoDestroy destroys with it, and otherwise the states record it before 'error' follows
+// on the next tick.
+static void stream_error_or_destroy(MalVm *vm, MalValue stream, MalValue error) {
+    if (stream_is_destroyed(vm, stream)) return;
+    if (!stream_option_off(vm, stream, STREAM_FLAG_MAL_NO_AUTO_DESTROY)) {
+        stream_call_method(vm, stream, "destroy", &error, 1);
+        return;
+    }
+    stream_record_destroy_error(vm, stream, error);
+    stream_enqueue_task(vm, STREAM_TASK_EMIT_ERROR, stream, mal_value_new_undefined(), error);
+}
+
 static void stream_emit_destroy_events(MalVm *vm, MalValue stream, MalValue error) {
     MalValue readable = stream_own(vm, stream, "_readableState");
     MalValue writable = stream_own(vm, stream, "_writableState");
-    if (mal_value_is_truthy(error)
-        && !stream_truthy_own(vm, readable, "errorEmitted")
-        && !stream_truthy_own(vm, writable, "errorEmitted")) {
-        if (mal_value_is_object(readable)) stream_set(vm, readable, "errorEmitted", mal_value_new_boolean(true));
-        if (mal_value_is_object(writable)) stream_set(vm, writable, "errorEmitted", mal_value_new_boolean(true));
-        mal_node_events_emit_named(vm, stream, "error", &error);
-    }
+    if (mal_value_is_truthy(error)) stream_emit_error_once(vm, stream, error);
     if (vm->completion.kind == MAL_COMPLETION_THROW || stream_close_emitted(vm, stream)) return;
     if (!mal_value_is_object(readable) && !mal_value_is_object(writable)) {
         stream_set(vm, stream, "_malCloseEmitted", mal_value_new_boolean(true));
@@ -3002,8 +3021,18 @@ static MalValue stream_write(
         && !stream_decode_write_chunk(vm, state.value, &chunk, &encoding)) {
         return mal_value_new_undefined();
     }
-    if (stream_view_true(vm, &state, STREAM_FIELD_ENDING) || stream_view_true(vm, &state, STREAM_FIELD_DESTROYED)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "write after end");
+    bool ending = stream_view_true(vm, &state, STREAM_FIELD_ENDING);
+    if (ending || stream_view_true(vm, &state, STREAM_FIELD_DESTROYED)) {
+        // Node's _write reports a late write to its callback and errorOrDestroy, never by throwing.
+        MalValue roots[] = {receiver, callback, ending
+            ? mal_node_code_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "write after end", "ERR_STREAM_WRITE_AFTER_END")
+            : mal_node_code_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Cannot call write after a stream was destroyed",
+                "ERR_STREAM_DESTROYED")};
+        MalRootSpan root;
+        mal_gc_root(&root, roots, countof(roots));
+        if (mal_value_is_callable(roots[1])) stream_next_tick_callback(vm, roots[1], roots[2]);
+        stream_error_or_destroy(vm, roots[0], roots[2]);
+        mal_gc_unroot(&root);
         return mal_value_new_boolean(false);
     }
     i32 chunk_size = stream_chunk_size(vm, object_mode, chunk);
@@ -3675,6 +3704,8 @@ static MalValue stream_run_task(
         stream_after_write(vm, stream, mal_native_function_object_get_slot(task, 2), error);
     } else if (action == STREAM_TASK_DESTROY_EVENTS) {
         stream_emit_destroy_events(vm, stream, mal_native_function_object_get_slot(task, 3));
+    } else if (action == STREAM_TASK_EMIT_ERROR) {
+        stream_emit_error_once(vm, stream, mal_native_function_object_get_slot(task, 3));
     } else {
         stream_run_receiver_task(vm, action, stream);
     }
