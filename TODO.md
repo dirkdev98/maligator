@@ -441,6 +441,12 @@ Runtime eval may remove source closure without invalidating authority closure.
 
 ## Performance diagnosis and admission
 
+- [ ] Make the static atom cache in `intrinsics.c` steady across runs. It is
+      direct-mapped by string address, so which names collide changes with where the
+      binary loads, and benchmarks land in two instruction modes (node:stream transform
+      3,725 or 3,898 per chunk; Readable construction 7,290 to 8,215 before stream
+      construction kept its own atoms).
+
 - [ ] Measure a guarded lookup of `super.leaf` using the current prototype of the
       getter's home object. Compare with a direct inherited read after reparenting
       the home object and after replacing the superclass accessor.
@@ -877,34 +883,40 @@ distinct when measuring text work.
       `const` block another 6.7%. Take this up with a workload where environment
       allocation dominates.
 
-- [ ] Reduce stream state allocation. With shared options, the `node-stream-events`
-      runtime-gap cases measured about 528 bytes per Readable and 576 per Writable.
-      Construction plus a high-water mark read still cost about 156 and 162 ns more
-      than Node, respectively, in a shared-laptop run. Both constructors eagerly
-      allocate two queue arrays. Measure their use in an HTTP request before changing
-      when they are created.
+- [ ] Reduce stream construction cost. `node-readable-construct` and
+      `node-writable-construct` take about 3,710 and 3,870 instructions and 640 and 512
+      bytes (196 and 166 ns in an earlier indicative run), against Node's 22 to 24 ns
+      and Bun's 16 to 53. A Readable's `buffer` and `pipes` are own data properties Node
+      also allocates; making them lazy needs VM support for own data that materializes
+      on first access.
 
 - [ ] Close the rest of the node:stream per-chunk gap. The `node-stream-pipeline`,
-      `-passthrough` and `-transform` runtime-gap cases take about 72, 130 and 137 ns
-      and 2,130, 3,600 and 3,750 instructions per chunk, against Node's 24, 60 and
-      61 ns and Bun's 53, 105 and 101. Passthrough and transform land in two modes
-      about 130 instructions apart from run to run, with matching IC hit counts.
-      A pipe chunk the destination refuses costs about 8,500 instructions against
-      6,250. Each sink write costs about 740 instructions over `stream_write_chunk`,
-      `stream_start_write` and `stream_transform_done`, and each method load about 55.
-      Node skips the 'data' emit when `pipeOnData` is the only listener; the same
-      eligibility checks cost more here than the emit they save. Fusing PassThrough's
-      write completion with its push saves 3.6% on passthrough for 2.8 KB of text.
-      Own keys match Node for PassThrough; Readable, Writable and Duplex still add
-      `_eventsCount` at construction, and Socket and IncomingMessage keep `pending`,
+      `-passthrough` and `-transform` runtime-gap cases take about 72, 128 and 133 ns
+      and 1,990, 3,465 and 3,595 instructions per chunk, against Node's 26 to 30, 61
+      and 63 to 66 ns and Bun's 58, 105 and 110. The rest is spread over
+      `stream_write_chunk`, `stream_transform_done`, `stream_start_write` and
+      `stream_push` without a single hot spot; each chunk also crosses four native and
+      JavaScript call boundaries at about 60 instructions each. A pipe chunk the
+      destination refuses cost about 8,500 instructions against 6,250 when last
+      measured. Node skips the 'data' emit when `pipeOnData` is the only listener; the
+      same eligibility checks cost more here than the emit they save. Fusing
+      PassThrough's write completion with its push saves 3.6% on passthrough for 2.8 KB
+      of text. Own keys match Node for PassThrough; Readable, Writable and Duplex still
+      add `_eventsCount` at construction, and Socket and IncomingMessage keep `pending`,
       the address fields, `headers` and `trailers` as own data where Node has getters.
 
-- [ ] Reduce EventEmitter listener costs. Isolate the creation of a once wrapper
-      and its own `listener` property from removal and dispatch. One persistent
-      string listener with one argument takes about 585 instructions per emit,
-      against 343 on Node. Listener arrays are copied on mutation. Check changes
-      against the raw-body POST and in-process Express workloads. Caching literal
-      names or caching listeners by shape and event stayed within noise on Express.
+- [ ] Reduce EventEmitter listener costs. One persistent string listener with one
+      argument takes about 440 instructions and 15 ns per emit, against Node's 8 to 11
+      ns and Bun's 3 to 4; the rest is the call chain from the compiled call through
+      `ee_emit` and `ee_emit_listeners` into `mal_vm_call_value`. A once() plus emit
+      takes about 2,290 instructions and 87 to 94 ns, against 67 to 75 on Node and 27
+      to 43 on Bun: about a fifth of it allocates the wrapper as a native function and
+      adds its own `listener` through a slot growth and a generic define, and about a
+      sixth adds and deletes the event's key on the table (Node 26 replaces a plain
+      emitter's `_events` with a fresh table when its last listener goes, and every
+      emitter has own `Symbol(shapeMode)` and `Symbol(kCapture)`). Each add and remove
+      also walks the isolate-local change hooks, about 3%. Check changes against the
+      raw-body POST and in-process Express workloads.
 
 - [ ] Bound a later-preheader array-initialization experiment to existing
       constant/dominance facts and initialization-region fixtures. Reproduce the original
@@ -1165,10 +1177,6 @@ completions.
 - [ ] node:http: an unread, fully received request with no listeners keeps
       `readableEnded`, `destroyed` and `closed` false after its response finishes.
       Updating them cost Express GET routes about 2.5k instructions per request.
-
-- [ ] node:http: allocate the Node-shaped ReadableState lazily. An IncomingMessage
-      allocates 146 B more per request since ReadableState took Node's fields and an
-      eager `pipes` array; Express routes lost about 1.6% requests per second.
 
 - [ ] Add route tables to `maligator:http` once a server API settles in WinterTC or a
       clear consumer pattern emerges. A literal table can compile to a native matcher
