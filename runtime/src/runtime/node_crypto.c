@@ -10864,10 +10864,10 @@ static const char *const CRYPTO_LAZY_STREAM_METHODS[] = {
     "resume", "pause", "isPaused", "unshift", "cork", "uncork", "destroy", "setDefaultEncoding", "push",
 };
 
-static bool crypto_lazy_stream_init(MalVm *vm, MalValue receiver) {
-    if (!mal_value_is_object(receiver)) return true;
+/* LazyTransform's state getter body: Transform.call(this, this._options), after which
+ * strings reach update() with their encoding instead of being decoded to Buffers first. */
+static bool crypto_lazy_stream_build(MalVm *vm, MalValue receiver) {
     MalObject *object = mal_value_to_object(receiver);
-    if (mal_object_get_own(object, mal_intrinsic_string_key(vm, (const byte *) "_readableState")).present) return true;
     MalValue roots[] = {receiver, mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
@@ -10879,12 +10879,20 @@ static bool crypto_lazy_stream_init(MalVm *vm, MalValue receiver) {
         vm, vm->intrinsics[MAL_INTRINSIC_NODE_TRANSFORM_CONSTRUCTOR], roots[0], &roots[1], 1);
     bool ok = initialized.kind != MAL_COMPLETION_THROW;
     if (ok) {
-        // Strings reach update() with their encoding instead of being decoded to Buffers first.
         MalPropertyLookup state = mal_object_get_own(object, mal_intrinsic_string_key(vm, (const byte *) "_writableState"));
         if (state.present) mal_node_stream_state_set(vm, state.desc.value, "decodeStrings", mal_value_new_boolean(false));
     }
     mal_gc_unroot(&root);
     return ok;
+}
+
+static bool crypto_lazy_stream_init(MalVm *vm, MalValue receiver) {
+    if (!mal_value_is_object(receiver)) return true;
+    if (mal_object_get_own(mal_value_to_object(receiver),
+            mal_intrinsic_string_key(vm, (const byte *) "_readableState")).present) {
+        return true;
+    }
+    return crypto_lazy_stream_build(vm, receiver);
 }
 
 static MalValue mal_node_crypto_lazy_stream_method(
@@ -10926,16 +10934,18 @@ static MalValue mal_node_crypto_lazy_stream_set(
 }
 
 /* LazyTransform's `_readableState` and `_writableState`: reading either builds the Transform
- * state, whose own data properties then shadow these accessors. Assigning one first defines
- * it as own data. Slot 0 holds the name. */
+ * state, whose own data properties then shadow these accessors. A state deleted later is
+ * missing again, so reading it rebuilds both, as Node does, even while the other is still
+ * own. Assigning one first defines it as own data. Slot 0 holds the name. */
 static MalValue mal_node_crypto_lazy_state_get(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
     (void) args; (void) argc; (void) new_target;
+    if (!mal_value_is_object(receiver)) return mal_value_new_undefined();
     MalValue name = mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0);
     MalValue roots[] = {receiver, name, mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    if (crypto_lazy_stream_init(vm, roots[0])) (void) mal_vm_get_property(vm, roots[0], mal_key_from_value(roots[1]), &roots[2]);
+    if (crypto_lazy_stream_build(vm, roots[0])) (void) mal_vm_get_property(vm, roots[0], mal_key_from_value(roots[1]), &roots[2]);
     mal_gc_unroot(&root);
     return roots[2];
 }

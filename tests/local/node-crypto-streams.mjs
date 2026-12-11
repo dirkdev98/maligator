@@ -288,6 +288,18 @@ if (scenario === "files") {
 		console.log(name, typeof make()._readableState, typeof make()._writableState);
 		console.log(name, make() instanceof Writable);
 	}
+	// A deleted state is missing again, so reading it rebuilds both states.
+	const rebuilt = crypto.createHash("sha256");
+	const readable = rebuilt._readableState;
+	delete rebuilt._writableState;
+	const writable = rebuilt._writableState;
+	console.log(
+		"rebuilt state",
+		typeof writable,
+		writable.decodeStrings,
+		rebuilt._readableState === readable,
+		rebuilt.update("x").digest("hex").slice(0, 16),
+	);
 	const assigned = crypto.createHash("sha1");
 	assigned._readableState = "replaced";
 	console.log("assigned state", assigned._readableState, Object.keys(assigned).join(","));
