@@ -218,8 +218,8 @@ void mal_http_conn_abort(MalHttpConn *conn);
 
 /* Why the transport gave up on a request, in the terms of Node's clientError. A
  * parse error carries llhttp's code and reason, the staged input it rejected and
- * how far into it the parser got; an expired deadline only its code. The code is
- * static storage. */
+ * how far into it the parser got, and a null packet when the peer ended mid-request;
+ * an expired deadline only its code. The code is static storage. */
 typedef struct MalHttpClientError {
     const char *code;
     const char *reason;

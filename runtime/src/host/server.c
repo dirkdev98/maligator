@@ -1112,6 +1112,19 @@ static void conn_parse_error(MalHttpConn *c) {
     else conn_give_up(c, 400, "Bad Request", &error);
 }
 
+/* The peer ended mid-request, which Node's parser.finish() reports as a parse error with
+ * no input. llhttp_finish() returns its unfinished-message error without recording the
+ * errno that its reason goes with. */
+static void conn_end_error(MalHttpConn *c) {
+    MalHttpCodecError parse = mal_http_codec_error(&c->codec);
+    MalHttpClientError error = {
+        .code = llhttp_get_errno(&c->codec.parser) == HPE_OK
+            ? llhttp_errno_name(HPE_INVALID_EOF_STATE) : parse.code,
+        .reason = parse.reason,
+    };
+    conn_give_up(c, 400, "Bad Request", &error);
+}
+
 static void conn_stream_reset_request(MalHttpConn *c) {
     c->continue_pending = false;
     c->peer_end = nullptr;
@@ -1304,7 +1317,7 @@ static void conn_process_stream(MalHttpConn *c) {
         if (c->read_ended) {
             result = mal_http_codec_finish(&c->codec);
             if (result == MAL_HTTP_CODEC_ERROR) {
-                conn_close(c);
+                conn_end_error(c);
                 return;
             }
             if (result == MAL_HTTP_CODEC_EVENT) continue;

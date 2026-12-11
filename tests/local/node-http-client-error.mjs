@@ -1,7 +1,8 @@
 import { createServer } from "node:http";
 import { connect } from "node:net";
 
-// A clientError listener owns the socket: the server writes nothing of its own.
+// A clientError listener owns the socket: the server writes nothing of its own. A peer
+// that ends mid-request is a parse error too.
 const server = createServer(
 	{ headersTimeout: 400, requestTimeout: 800, connectionsCheckingInterval: 100 },
 	(request, response) => {
@@ -36,11 +37,12 @@ server.on("clientError", (error, socket) => {
 });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 
-const exchange = (payload) =>
+const exchange = (payload, end = false) =>
 	new Promise((resolve) => {
-		const socket = connect(server.address().port, "127.0.0.1", () =>
-			socket.write(payload),
-		);
+		const socket = connect(server.address().port, "127.0.0.1", () => {
+			socket.write(payload);
+			if (end) socket.end();
+		});
 		let text = "";
 		socket.setEncoding("latin1");
 		socket.on("data", (chunk) => (text += chunk));
@@ -52,9 +54,15 @@ const cases = [
 	["invalid header token", "GET / HTTP/1.1\r\nBad Header: x\r\n\r\n"],
 	["header overflow", `GET / HTTP/1.1\r\nHost: x\r\nX-Big: ${"a".repeat(17000)}\r\n\r\n`],
 	["unfinished head", "GET / HTTP/1.1\r\nHost: x\r\n"],
+	["peer ends mid-head", "GET / HTTP/1.1\r\nHost: x\r\n", true],
+	[
+		"peer ends mid-body",
+		"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\n\r\nbody",
+		true,
+	],
 ];
-for (const [name, payload] of cases) {
+for (const [name, payload, end] of cases) {
 	console.log(name);
-	console.log("client got", JSON.stringify(await exchange(payload)));
+	console.log("client got", JSON.stringify(await exchange(payload, end)));
 }
 server.close();

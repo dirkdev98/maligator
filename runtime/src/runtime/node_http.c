@@ -232,6 +232,8 @@ typedef struct MalNodeHttpSocketState {
     byte *client_error_packet;
     usize client_error_packet_length;
     usize client_error_bytes_parsed;
+    /* The peer ended mid-request: Node's parser.finish() error, without the input. */
+    bool client_error_at_end;
     /* socket.destroy() was given an error, which its 'close' reports. */
     bool close_had_error;
     /* The failed socket call's error already reached 'clientError' and 'error'. */
@@ -8481,6 +8483,7 @@ static void http_server_client_error_event(void *data, MalHttpConn *conn, const 
     state->client_error_packet = packet;
     state->client_error_packet_length = reason != nullptr ? error->packet_length : 0;
     state->client_error_bytes_parsed = error->bytes_parsed;
+    state->client_error_at_end = error->reason != nullptr && error->packet == nullptr;
     state->client_error_server = server;
     if (server->client_error_tail == nullptr) server->client_error_head = state;
     else server->client_error_tail->client_error_next = state;
@@ -8488,7 +8491,8 @@ static void http_server_client_error_event(void *data, MalHttpConn *conn, const 
 }
 
 /* A parse error as Node's parser binding builds it, with the reason in the message
- * and the input it rejected, or Node's ERR_HTTP_REQUEST_TIMEOUT. */
+ * and the input it rejected, or Node's ERR_HTTP_REQUEST_TIMEOUT. Its parser.finish()
+ * error, for a peer that ended mid-request, names neither. */
 static MalValue http_server_client_error_value(MalVm *vm, MalNodeHttpSocketState *socket) {
     if (socket->client_error_reason == nullptr)
         return http_client_coded_error(vm, "Request timeout", socket->client_error_code);
@@ -8500,6 +8504,7 @@ static MalValue http_server_client_error_value(MalVm *vm, MalNodeHttpSocketState
     }
     memcpy(message, "Parse Error: ", sizeof("Parse Error: ") - 1);
     memcpy(message + sizeof("Parse Error: ") - 1, socket->client_error_reason, reason_length + 1);
+    if (socket->client_error_at_end) message[sizeof("Parse Error") - 1] = '\0';
     MalValue roots[] = {http_client_error(vm, message), mal_value_new_undefined()};
     free(message);
     MalRootSpan root;
@@ -8511,8 +8516,12 @@ static MalValue http_server_client_error_value(MalVm *vm, MalNodeHttpSocketState
     http_define(vm, roots[0], "reason", roots[1]);
     byte *packet = socket->client_error_packet;
     socket->client_error_packet = nullptr;
-    roots[1] = mal_node_buffer_from_owned_bytes(vm, packet, socket->client_error_packet_length);
-    if (vm->completion.kind != MAL_COMPLETION_THROW) http_define(vm, roots[0], "rawPacket", roots[1]);
+    if (socket->client_error_at_end) {
+        free(packet);
+    } else {
+        roots[1] = mal_node_buffer_from_owned_bytes(vm, packet, socket->client_error_packet_length);
+        if (vm->completion.kind != MAL_COMPLETION_THROW) http_define(vm, roots[0], "rawPacket", roots[1]);
+    }
     mal_gc_unroot(&root);
     return vm->completion.kind == MAL_COMPLETION_THROW ? mal_value_new_undefined() : roots[0];
 }
