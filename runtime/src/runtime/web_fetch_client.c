@@ -854,15 +854,16 @@ static bool fetch_start(MalVm *vm, FetchClient *client) {
     mal_node_net_connect_options(vm, mal_value_new_undefined(), false, &options);
     MalHttpClientStart *start = secure ? mal_http_client_start_tls : mal_http_client_start;
     client->timing.request_start_ns = mal_monotonic_now_ns();
-    if (!start(mal_host(vm), hostname, port, nullptr, 0, nullptr, true,
-            head.data, head.length, content_length, strcmp(client->method, "HEAD") == 0, &fetch_deadlines, 0,
-            options.timeout_ms, vm->host_node, &client->operation, &reused)) {
+    bool started = start(mal_host(vm), hostname, port, nullptr, 0, nullptr, true,
+        head.data, head.length, head.capacity, content_length, strcmp(client->method, "HEAD") == 0, &fetch_deadlines, 0,
+        options.timeout_ms, vm->host_node, &client->operation, &reused);
+    head.data = nullptr;
+    if (!started) {
         client->operation = 0;
         fetch_fail(vm, client, fetch_failure(vm, "the request could not be started"));
         goto done;
     }
     if (vm->host_node) client->lookup_callback = mal_node_http_lookup(vm, hostname, port, client->operation, &options);
-    head.data = nullptr;
     ok = true;
 done:
     free(head.data);

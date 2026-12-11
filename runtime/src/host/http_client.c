@@ -1993,7 +1993,7 @@ static bool h2_connection_field(const byte *name, usize length, const byte *valu
  * Turns the HTTP/1.1 head the exchange was started with into an HTTP/2 field list
  * that borrows `bytes`, lowercasing field names in place. The head is
  * `METHOD SP target SP HTTP/1.1 CRLF`, then `name: value CRLF` lines and an empty
- * line, as client_encode_head produces it.
+ * line, as client_frame_head produces it.
  */
 static MalH2Field *h2_request_fields(MalHttpClient *client, byte *bytes, usize length, bool has_body, usize *count) {
     usize lines = 0;
@@ -2510,31 +2510,36 @@ static bool client_fetch_offers_h2(void) {
     return value != 0;
 }
 
-static byte *client_encode_head(const byte *request_head, usize request_head_len,
-    i64 content_length, bool keep_alive, usize *length) {
-    const char *connection = keep_alive ? "keep-alive" : "close";
-    char framing[128];
-    int framing_length = content_length < 0
-        ? snprintf(framing, sizeof(framing),
-            "Transfer-Encoding: chunked\r\nConnection: %s\r\n\r\n", connection)
-        : snprintf(
-            framing, sizeof(framing),
-            "Content-Length: %lld\r\nConnection: %s\r\n\r\n",
-            (long long) content_length, connection);
-    if (framing_length < 0
-        || request_head_len > SIZE_MAX - (usize) framing_length) {
-        return nullptr;
+static byte *client_frame_head(byte *head, usize *length, usize capacity,
+    i64 content_length, bool keep_alive) {
+    const char *connection = keep_alive ? "Connection: keep-alive\r\n\r\n" : "Connection: close\r\n\r\n";
+    usize connection_length = strlen(connection);
+    char content[64];
+    const char *framing;
+    usize framing_length;
+    if (content_length < 0) {
+        framing = "Transfer-Encoding: chunked\r\n";
+        framing_length = sizeof("Transfer-Encoding: chunked\r\n") - 1;
+    } else if (content_length == 0) {
+        framing = "Content-Length: 0\r\n";
+        framing_length = sizeof("Content-Length: 0\r\n") - 1;
+    } else {
+        int written = snprintf(content, sizeof(content), "Content-Length: %lld\r\n",
+            (long long) content_length);
+        if (written < 0 || (usize) written >= sizeof(content)) return nullptr;
+        framing = content;
+        framing_length = (usize) written;
     }
-    usize head_length = request_head_len + (usize) framing_length;
-    byte *head_bytes = malloc(head_length);
-    if (head_bytes == nullptr) return nullptr;
-    memcpy(head_bytes, request_head, request_head_len);
-    memcpy(
-        head_bytes + request_head_len,
-        framing,
-        (usize) framing_length);
+    if (*length > SIZE_MAX - framing_length - connection_length) return nullptr;
+    usize head_length = *length + framing_length + connection_length;
+    if (head_length > capacity) {
+        head = realloc(head, head_length);
+        if (head == nullptr) return nullptr;
+    }
+    memcpy(head + *length, framing, framing_length);
+    memcpy(head + *length + framing_length, connection, connection_length);
     *length = head_length;
-    return head_bytes;
+    return head;
 }
 
 /* An exchange that offered h2 waits behind its origin's leader from its start rather
@@ -2561,14 +2566,6 @@ static bool client_queue_head_bytes(MalHttpClient *client, byte *bytes, usize le
     return true;
 }
 
-static bool client_queue_head(MalHttpClient *client, const byte *request_head, usize request_head_len,
-    i64 content_length, bool keep_alive) {
-    usize length;
-    byte *bytes = client_encode_head(request_head, request_head_len, content_length, keep_alive, &length);
-    return bytes != nullptr
-        && client_queue_head_bytes(client, bytes, length, content_length, content_length < 0, keep_alive);
-}
-
 bool mal_http_agent_send_head(MalHost *host, MalHostHandle operation, byte *bytes, usize length,
     i64 content_length, bool chunked, bool keep_alive) {
     MalHttpClient *client = client_find(host, operation);
@@ -2585,11 +2582,14 @@ static bool client_start(
     MalHost *host, const char *host_name, u16 port, const MalHttpClientTls *tls,
     const byte *ca_pem, usize ca_pem_length, const MalTlsClientOptions *tls_options,
     bool keep_alive, byte *request_head,
-    usize request_head_len, i64 content_length, bool head_request,
+    usize request_head_len, usize request_head_capacity, i64 content_length, bool head_request,
     u32 timeout_ms, const MalHttpClientDeadlines *deadlines, usize max_header_size, u32 attempt_timeout_ms,
     bool external_lookup, MalHostHandle *operation, bool *reused_out, const MalHttpAgentConnect *agent) {
-    if (host == nullptr || host_name == nullptr || (agent == nullptr && (request_head == nullptr || request_head_len == 0)) || content_length < -1 || operation == nullptr
+    if (host == nullptr || host_name == nullptr
+        || (agent == nullptr && (request_head == nullptr || request_head_len == 0 || request_head_len > request_head_capacity))
+        || content_length < -1 || operation == nullptr
         || reused_out == nullptr || !mal_host_operation_start(&host->tasks, operation)) {
+        free(request_head);
         return false;
     }
     MalHttpClient *client = calloc(1, sizeof(*client));
@@ -2643,8 +2643,14 @@ static bool client_start(
     mal_http_codec_set_skip_body(&client->codec, head_request);
     mal_http_codec_set_max_header_size(&client->codec, max_header_size);
 
-    if (request_head != nullptr && !client_queue_head(client, request_head, request_head_len, content_length, keep_alive))
-        goto fail_client;
+    if (request_head != nullptr) {
+        byte *head = client_frame_head(request_head, &request_head_len, request_head_capacity,
+            content_length, keep_alive);
+        if (head == nullptr) goto fail_client;
+        request_head = nullptr;
+        if (!client_queue_head_bytes(client, head, request_head_len, content_length, content_length < 0, keep_alive))
+            goto fail_client;
+    }
     bool reused = false;
     MalHttp2Connection *shared = client->h2_offered && keep_alive ? h2_find(client) : nullptr;
     if (shared != nullptr) {
@@ -2722,7 +2728,6 @@ static bool client_start(
     if (client->connect_error != 0) {
         mal_reactor_rearm_timer(&host->reactor, &client->timeout, mal_reactor_now_ns());
     }
-    free(request_head);
     *reused_out = reused;
     return true;
 
@@ -2733,6 +2738,7 @@ fail_linked:
 fail_client:
     client_destroy(client);
 fail:
+    free(request_head);
     (void) mal_host_operation_abort_start(&host->tasks, *operation);
     return false;
 }
@@ -2756,29 +2762,29 @@ static const MalHttpClientTls client_tls_operations = {
 bool mal_http_client_start(
     MalHost *host, const char *host_name, u16 port,
     const byte *ca_pem, usize ca_pem_length, const MalTlsClientOptions *tls_options,
-    bool keep_alive, byte *request_head, usize request_head_len, i64 content_length,
+    bool keep_alive, byte *request_head, usize request_head_len, usize request_head_capacity, i64 content_length,
     bool head_request, const MalHttpClientDeadlines *deadlines, usize max_header_size, u32 attempt_timeout_ms,
     bool external_lookup, MalHostHandle *operation, bool *reused_out) {
     return client_start(host, host_name, port, nullptr, ca_pem, ca_pem_length, tls_options,
-        keep_alive, request_head, request_head_len, content_length, head_request,
+        keep_alive, request_head, request_head_len, request_head_capacity, content_length, head_request,
         0, deadlines, max_header_size, attempt_timeout_ms, external_lookup, operation, reused_out, nullptr);
 }
 
 bool mal_http_client_start_tls(
     MalHost *host, const char *host_name, u16 port,
     const byte *ca_pem, usize ca_pem_length, const MalTlsClientOptions *tls_options,
-    bool keep_alive, byte *request_head, usize request_head_len, i64 content_length,
+    bool keep_alive, byte *request_head, usize request_head_len, usize request_head_capacity, i64 content_length,
     bool head_request, const MalHttpClientDeadlines *deadlines, usize max_header_size, u32 attempt_timeout_ms,
     bool external_lookup, MalHostHandle *operation, bool *reused_out) {
     return client_start(host, host_name, port, &client_tls_operations, ca_pem, ca_pem_length, tls_options,
-        keep_alive, request_head, request_head_len, content_length, head_request,
+        keep_alive, request_head, request_head_len, request_head_capacity, content_length, head_request,
         0, deadlines, max_header_size, attempt_timeout_ms, external_lookup, operation, reused_out, nullptr);
 }
 
 static bool client_agent_connect(MalHost *host, const MalHttpAgentConnect *options, const MalHttpClientTls *tls,
     MalHostHandle *operation, bool *reused) {
     return client_start(host, options->host_name, options->port, tls, options->ca, options->ca_length,
-        options->tls_options, options->keep_alive, nullptr, 0, 0, options->head_request, options->timeout_ms,
+        options->tls_options, options->keep_alive, nullptr, 0, 0, 0, options->head_request, options->timeout_ms,
         nullptr, options->max_header_size, options->attempt_timeout_ms, true, operation, reused, options);
 }
 
