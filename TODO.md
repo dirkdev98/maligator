@@ -883,22 +883,17 @@ distinct when measuring text work.
       data that materializes on first access. The compiled `readableHighWaterMark` read
       still goes through the inline cache's static miss into a native getter.
 
-- [ ] Close the rest of the node:stream per-chunk gap. The `node-stream-pipeline`,
-      `-passthrough` and `-transform` runtime-gap cases take about 60, 107 and 113 ns
-      per chunk, against Node's 25, 60 and 59 and Bun's 49, 99 and 96. The native
-      stream code left is spread over write, push, pipe and the flow loop without a
-      single hot spot. Holding a Transform's write while its readable side is full
-      costs about 90 instructions per chunk, and delivering to a pipe's own 'data'
-      listener added about 10 ns on passthrough and transform that profiles don't
-      explain. Much of the rest sits in the VM: each chunk crosses two
-      JavaScript-to-native calls at about 70 instructions each, most of it
-      `mal_vm_call_cached_native` publishing the callee roots and counting the native
-      frame, and a compiled `chunk.length` on a Buffer still takes about 50 through the
-      typed-array leaf. A pipe chunk the destination refuses cost about 8,500
-      instructions against 6,250 when last measured. Own keys match Node for PassThrough;
-      Readable, Writable and Duplex still add `_eventsCount` at construction, and
-      Socket and IncomingMessage keep `pending`, the address fields, `headers` and
-      `trailers` as own data where Node has getters.
+- [ ] Close the remaining node:stream per-chunk gap. The `node-stream-pipeline`,
+      `-passthrough` and `-transform` runtime-gap cases take about 52, 88 and 100 ns
+      per chunk, against Node's 22, 58 and 58 and Bun's 44, 87 and 89. Local timings
+      are indicative. Much of the remaining cost is in the VM. The compiled-to-native
+      calls publish callee roots and count native frames in `mal_vm_call_cached_native`,
+      and Buffer `chunk.length` goes through the typed-array leaf. Measure the path that
+      pauses on a refused write separately. It retired about 8,500 instructions against
+      6,250 when last measured. Own keys match Node for PassThrough. Readable, Writable
+      and Duplex still add `_eventsCount` at construction, and Socket and IncomingMessage
+      keep `pending`, the address fields, `headers` and `trailers` as own data where Node
+      has getters.
 
 - [ ] Reduce EventEmitter listener costs. One persistent string listener with one argument
       takes about 390 instructions and 12 ns per emit, against Node's 8 ns and Bun's 3;

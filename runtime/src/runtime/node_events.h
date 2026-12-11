@@ -51,12 +51,11 @@ typedef enum {
 MalValue mal_node_events_new_table(MalVm *vm, MalNodeEventsTable kind);
 
 /*
- * The listeners a constructed emitter holds for `name` when its `emit` is EventEmitter's
- * own, so a caller that recognizes them can do what the emit would: undefined, one
- * listener, or an array. False when another `emit` or a mixin's table is in place; the
- * caller then emits. The event name has static storage.
+ * Deliver a stream's data through its live emit. If EventEmitter would call exactly
+ * the supplied native listener, return true so the caller can deliver to it directly.
  */
-bool mal_node_events_named_listeners(MalVm *vm, MalValue receiver, const char *name, MalValue *out);
+bool mal_node_events_emit_data(
+    MalVm *vm, MalValue receiver, MalValue chunk, MalValue direct);
 
 /* Host emission still observes the live `emit` method. The event name has static storage. */
 MalCompletion mal_node_events_emit_named(

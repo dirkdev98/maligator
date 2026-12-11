@@ -1151,14 +1151,27 @@ MalCompletion mal_node_events_emit_named(
     return ee_emit_named_listeners(vm, receiver, name, argument, listeners);
 }
 
-bool mal_node_events_named_listeners(MalVm *vm, MalValue receiver, const char *name, MalValue *out) {
+bool mal_node_events_emit_data(
+    MalVm *vm, MalValue receiver, MalValue chunk, MalValue direct) {
     struct MalNodeEmitLoads *loads = vm->node_emit_loads;
     MalValue emit;
-    if (!ee_emit_cached(vm, loads, receiver, &emit) || !ee_is_native_emit(vm, emit)) return false;
+    if (!ee_emit_cached(vm, loads, receiver, &emit) || !ee_is_native_emit(vm, emit)) {
+        ee_emit_named_loaded(vm, receiver, "data", &chunk);
+        return false;
+    }
     MalObject *events = ee_constructed_events(vm, mal_value_to_object(receiver));
+    if (events == nullptr) events = ee_events(vm, receiver, false);
     if (events == nullptr) return false;
-    *out = ee_listener_value_named(vm, loads, events, name);
-    return true;
+    MalValue listeners = ee_listener_value_named(vm, loads, events, "data");
+    if (listeners == direct
+#if MAL_REALMS
+        && mal_vm_callee_realm(vm, listeners) == vm->current_realm
+#endif
+    ) {
+        return true;
+    }
+    if (!mal_value_is_undefined(listeners)) ee_emit_named_listeners(vm, receiver, "data", &chunk, listeners);
+    return false;
 }
 
 static MalValue ee_remove_listener(
