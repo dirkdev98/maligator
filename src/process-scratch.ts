@@ -1,4 +1,5 @@
-import { rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import * as path from "node:path";
 
 const owned = new Set<string>();
 
@@ -28,4 +29,13 @@ export function removeAtProcessEnd(directory: string): void {
 			process.once(signal, removeOwnedOnSignal);
 	}
 	owned.add(directory);
+}
+
+/**
+ * Creates a new directory under `parent` named `<pid>-…`, which cache maintenance
+ * attributes to this process, so it removes what a killed process leaves behind.
+ */
+export function createProcessScratch(parent: string): string {
+	mkdirSync(parent, { recursive: true });
+	return mkdtempSync(path.join(parent, `${process.pid}-`));
 }

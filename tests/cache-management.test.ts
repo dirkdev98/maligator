@@ -31,6 +31,7 @@ import {
 } from "../src/cache-management.ts";
 import { maligatorCacheDirectory } from "../src/cache-root.ts";
 import { CommandProgress } from "../src/command-progress.ts";
+import { createProcessScratch } from "../src/process-scratch.ts";
 
 const MINUTE = 60 * 1000;
 const DAY = 24 * 60 * MINUTE;
@@ -50,8 +51,20 @@ function defaultCacheRoot(): { root: string; environment: NodeJS.ProcessEnv } {
 	return { root, environment };
 }
 
-function finishedProcessId(): number {
-	return spawnSync(process.execPath, ["-e", ""]).pid;
+/** Scratch that a process created under each of `parents` before it ended. */
+function scratchOfFinishedProcess(parents: ReadonlyArray<string>): Array<string> {
+	const child = spawnSync(
+		process.execPath,
+		[
+			"--input-type=module",
+			"-e",
+			`import { createProcessScratch } from ${JSON.stringify(path.join(import.meta.dirname, "..", "src", "process-scratch.ts"))};
+			process.stdout.write(JSON.stringify(${JSON.stringify(parents)}.map(createProcessScratch)));`,
+		],
+		{ encoding: "utf8" },
+	);
+	expect(child.status, child.stderr).toBe(0);
+	return JSON.parse(child.stdout) as Array<string>;
 }
 
 function artifact(
@@ -161,28 +174,6 @@ describe("Maligator cache management", () => {
 		} finally {
 			lease.release();
 		}
-	});
-
-	it("keeps a live process's scratch and collects a finished one's within budget", () => {
-		const root = cacheRoot();
-		const live = artifact(root, "work/local-runner", `${process.pid}-live`, 100, 10);
-		const dead = artifact(
-			root,
-			"work/local-runner",
-			`${finishedProcessId()}-dead`,
-			100,
-			10,
-		);
-
-		const result = pruneMaligatorCache({
-			cacheRoot: root,
-			maxBytes: 10_000,
-			minAgeMs: DAY,
-			nowMs: pruneNowMs,
-		});
-
-		expect(result.removed.map((entry) => entry.path)).toEqual([dead]);
-		expect(existsSync(live)).toBe(true);
 	});
 
 	it("manages the linker's ThinLTO cache files", () => {
@@ -372,28 +363,30 @@ describe("Maligator cache management", () => {
 		expect(existsSync(old)).toBe(true);
 	});
 
-	it("removes a finished process's runner directory from a cache within budget", () => {
+	it("removes only the scratch of processes that are gone from a cache within budget", () => {
 		const root = cacheRoot();
-		const live = artifact(root, "work/local-runner", `${process.pid}-live`, 100, 10);
-		const dead = artifact(
-			root,
-			"work/local-runner",
-			`${finishedProcessId()}-dead`,
-			100,
-			10,
-		);
-		const shared = artifact(root, "work/local-runner", "0123abcd", 100, 10);
+		try {
+			const work = path.join(root, "work");
+			const dead = scratchOfFinishedProcess([
+				path.join(work, "shared-runner"),
+				path.join(work, "link"),
+			]);
+			const live = createProcessScratch(path.join(work, "link"));
+			const shared = artifact(root, "work/local-runner", "0123abcd", 100, 10);
 
-		maintainMaligatorCache({
-			cacheRoot: root,
-			nowMs: pruneNowMs,
-			freeBytes: 500 * GIB,
-			environment: {},
-		});
+			maintainMaligatorCache({
+				cacheRoot: root,
+				nowMs: pruneNowMs,
+				freeBytes: 500 * GIB,
+				environment: {},
+			});
 
-		expect(existsSync(dead)).toBe(false);
-		expect(existsSync(live)).toBe(true);
-		expect(existsSync(shared)).toBe(true);
+			for (const directory of dead) expect(existsSync(directory)).toBe(false);
+			expect(existsSync(live)).toBe(true);
+			expect(existsSync(shared)).toBe(true);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
 	});
 
 	it("starts background maintenance only when it is due", () => {

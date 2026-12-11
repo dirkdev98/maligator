@@ -357,7 +357,9 @@ and are never cache entries.
 A restore writes each cached output to a file of its own, so a running program never
 executes a blob and eviction cannot pull it from under the program. On macOS, outputs
 of a few megabytes and up are APFS clones, which share their blocks with the blob
-until either is written, so a restored binary takes no extra disk space.
+until either is written, so a restored binary takes no extra disk space. Compile and
+link scratch under `work/` is named after the process that made it, so maintenance
+removes what a killed build leaves behind.
 
 Removing `.cache/mal-build` forces project output materialization without discarding
 reusable artifacts. `maligator cache status` and `maligator cache prune --dry-run`

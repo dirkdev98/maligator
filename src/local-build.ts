@@ -4,7 +4,6 @@ import {
 	copyFileSync,
 	existsSync,
 	mkdirSync,
-	mkdtempSync,
 	readFileSync,
 	rmSync,
 	statSync,
@@ -66,7 +65,7 @@ import {
 	readPrebuiltDevelopmentRunner,
 } from "./prebuilt-runtime.ts";
 import type { DevelopmentRunnerSourceDigests } from "./prebuilt-runtime.ts";
-import { removeAtProcessEnd } from "./process-scratch.ts";
+import { createProcessScratch, removeAtProcessEnd } from "./process-scratch.ts";
 import { ensureNativeArtifacts } from "./runtime-build.ts";
 import type { NativeArtifacts } from "./runtime-build.ts";
 import { generatedHeaderDependencyHash, runtimeHeaderHash } from "./runtime-build.ts";
@@ -370,9 +369,9 @@ export function prepareCachedGeneratedSources(
 		withArtifactActionLock(cacheDirectory, GENERATED_SOURCES_STAGE, producer, key, () => {
 			const cached = restoreCached();
 			if (cached !== undefined) return cached;
-			const work = path.join(cacheDirectory, "work", GENERATED_SOURCES_STAGE);
-			mkdirSync(work, { recursive: true });
-			const outDir = mkdtempSync(path.join(work, "emit-"));
+			const outDir = createProcessScratch(
+				path.join(cacheDirectory, "work", GENERATED_SOURCES_STAGE),
+			);
 			try {
 				// Shared output names can be replaced by another build while this action is published.
 				const warnings: Array<string> = [];
@@ -672,9 +671,9 @@ function ensureGeneratedObjects(
 	cacheVariant: string | undefined,
 	onObject?: (event: GeneratedObjectMeasurement) => void,
 ): { objects: Array<GeneratedObject>; projectionDurationMs: number } {
-	const parent = path.join(context.cacheDirectory, "work", "generated-object");
-	mkdirSync(parent, { recursive: true });
-	const temporaryDirectory = mkdtempSync(path.join(parent, "build-"));
+	const temporaryDirectory = createProcessScratch(
+		path.join(context.cacheDirectory, "work", "generated-object"),
+	);
 	const results = new Array<GeneratedObject | undefined>(inputs.length);
 	const pending: Array<PendingGeneratedObject> = [];
 	const normalizedCompileArguments = compileArguments.map((argument) =>
@@ -1146,9 +1145,9 @@ export function buildSharedDevelopmentRunner(
 			return executable;
 		}
 	}
-	const workRoot = path.join(context.cacheDirectory, "work");
-	mkdirSync(workRoot, { recursive: true });
-	const work = mkdtempSync(path.join(workRoot, "shared-runner-"));
+	const work = createProcessScratch(
+		path.join(context.cacheDirectory, "work", "shared-runner"),
+	);
 	try {
 		return linkLocalBinary({ ...options, outDir: work }, context.cacheDirectory, {
 			artifacts,
@@ -1481,9 +1480,9 @@ function linkLocalBinary(
 				});
 				return;
 			}
-			const linkWorkRoot = path.join(linkScratchDirectory(context), "work", "link");
-			mkdirSync(linkWorkRoot, { recursive: true });
-			const linkDirectory = mkdtempSync(path.join(linkWorkRoot, "inputs-"));
+			const linkDirectory = createProcessScratch(
+				path.join(linkScratchDirectory(context), "work", "link"),
+			);
 			try {
 				if (thinLtoCache !== undefined) {
 					mkdirSync(thinLtoCache.directory, { recursive: true });
