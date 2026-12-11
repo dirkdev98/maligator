@@ -21,7 +21,6 @@ typedef struct MalHttpConn MalHttpConn;
 
 typedef struct MalHttpServer MalHttpServer;
 typedef void (*MalHttpServerCloseCallback)(void *data);
-typedef void (*MalHttpConnectionCloseCallback)(void *data);
 /* The socket call that ended a connection: the errno of the failed read or write named
  * by `syscall`, or 0 with a null `syscall` when nothing failed on the socket, as when a
  * deadline, an abort or a server close ended it. */
@@ -29,6 +28,7 @@ typedef struct MalHttpSocketFailure {
     int error;
     const char *syscall;
 } MalHttpSocketFailure;
+typedef void (*MalHttpConnectionCloseCallback)(void *data, MalHttpSocketFailure failure);
 /* `failure` says why an unsuccessful response ended and is empty after a flush. */
 typedef void (*MalHttpResponseCompleteCallback)(
     void *data, bool success, MalHttpSocketFailure failure);
@@ -269,7 +269,8 @@ void mal_http_conn_request_discard(MalHttpConn *conn);
 void mal_http_conn_request_release(MalHttpConn *conn);
 
 /* One handler-owned context per live connection; its close callback runs once
- * after request/response transport callbacks and must not enter JavaScript. */
+ * after request/response transport callbacks, learns the socket failure that closed
+ * the connection, and must not enter JavaScript. */
 void *mal_http_conn_context(const MalHttpConn *conn);
 bool mal_http_conn_attach_context(
     MalHttpConn *conn, void *context, MalHttpConnectionCloseCallback close);

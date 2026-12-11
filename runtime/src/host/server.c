@@ -427,7 +427,7 @@ static void conn_close(MalHttpConn *c) {
         request_end_callback(request_data, false);
     }
     if (response_callback != nullptr) response_callback(response_data, false, failure);
-    if (context_close != nullptr) context_close(context);
+    if (context_close != nullptr) context_close(context, failure);
     if (finish_server) server_finish_close(server);
 }
 

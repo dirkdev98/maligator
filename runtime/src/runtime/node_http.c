@@ -226,6 +226,13 @@ typedef struct MalNodeHttpSocketState {
     byte *client_error_packet;
     usize client_error_packet_length;
     usize client_error_bytes_parsed;
+    /* socket.destroy() was given an error, which its 'close' reports. */
+    bool close_had_error;
+    /* Once the connection closed, the socket call whose failure closed it (zero for none)
+     * and the count of ready-queue entries its 'close' waits behind. */
+    u16 close_errno;
+    bool close_read;
+    u64 close_after;
     struct MalNodeHttpSocketState *previous;
     struct MalNodeHttpSocketState *next;
 } MalNodeHttpSocketState;
@@ -570,6 +577,13 @@ static MAL_ISOLATE_LOCAL MalNodeHttpServerState *http_servers;
 static MAL_ISOLATE_LOCAL MalShape *http_outgoing_prototype_shape;
 static MAL_ISOLATE_LOCAL usize http_outgoing_prototype_properties;
 static MAL_ISOLATE_LOCAL MalNodeHttpSocketState *http_sockets;
+/* Closed connections whose facade still owes 'close', oldest first, linked by `next`. */
+static MAL_ISOLATE_LOCAL MalNodeHttpSocketState *http_closed_sockets;
+static MAL_ISOLATE_LOCAL MalNodeHttpSocketState *http_closed_sockets_tail;
+/* Entries ever added to and taken from the host's ready-request queue, which is FIFO, so
+ * a closed socket knows when the work queued before its close has run. */
+static MAL_ISOLATE_LOCAL u64 http_ready_enqueued;
+static MAL_ISOLATE_LOCAL u64 http_ready_dequeued;
 static MAL_ISOLATE_LOCAL MalNodeHttpRequestState *http_requests;
 static MAL_ISOLATE_LOCAL MalNodeHttpRequestState *http_requests_tail;
 static MAL_ISOLATE_LOCAL MalNodeHttpRequestState **http_response_index;
@@ -914,6 +928,7 @@ static bool http_request_enqueue_ready(
         host->ready_http_requests_tail->ready_next = request;
     }
     host->ready_http_requests_tail = request;
+    http_ready_enqueued++;
     if (kind == HTTP_REQUEST_READY_DISPATCH) {
         MAL_PERF_COUNT(http_dispatch_enqueues);
     }
@@ -1459,18 +1474,12 @@ static MalValue http_socket_destroy_task(
     (void) receiver; (void) args; (void) argc; (void) new_target;
     MalNativeFunctionObject *task = mal_value_to_native_function_object(callee);
     MalValue values[] = {mal_native_function_object_get_slot(task, 0),
-        mal_native_function_object_get_slot(task, 1), mal_value_new_undefined()};
+        mal_native_function_object_get_slot(task, 1)};
     MalRootSpan root;
     mal_gc_root(&root, values, countof(values));
-    bool had_error = !mal_value_is_nil(values[1]);
     // HTTP owns the socket error path; an absent user listener must not make response destruction uncaught.
-    if (had_error && mal_node_events_listener_count(vm, values[0], "error") > 0)
+    if (mal_node_events_listener_count(vm, values[0], "error") > 0)
         http_emit_error(vm, values[0], values[1]);
-    if (vm->completion.kind != MAL_COMPLETION_THROW) {
-        values[1] = mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) "close"));
-        values[2] = mal_value_new_boolean(had_error);
-        http_call_method(vm, values[0], "emit", values + 1, 2);
-    }
     mal_gc_unroot(&root);
     return mal_value_new_undefined();
 }
@@ -1485,11 +1494,17 @@ static MalValue http_socket_destroy(
         mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
+    // The error goes out on the next tick and 'close' once the connection's close has
+    // run its course, as Node's socket emits them.
+    state->close_had_error = !mal_value_is_nil(roots[1]);
+    bool had_error = state->close_had_error;
     mal_http_conn_abort(state->conn);
-    roots[2] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots(
-        &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-        mal_intrinsic_static_ascii(vm, (const byte *) "socketClose"), http_socket_destroy_task, roots, 2));
-    mal_vm_enqueue_next_tick(vm, roots[2]);
+    if (had_error) {
+        roots[2] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots(
+            &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+            mal_intrinsic_static_ascii(vm, (const byte *) "socketError"), http_socket_destroy_task, roots, 2));
+        mal_vm_enqueue_next_tick(vm, roots[2]);
+    }
     mal_gc_unroot(&root);
     return receiver;
 }
@@ -1644,7 +1659,7 @@ static void http_socket_unqueue_hello(MalNodeHttpSocketState *state) {
     state->hello_next = nullptr;
 }
 
-static void http_socket_release(void *data) {
+static void http_socket_release(void *data, MalHttpSocketFailure failure) {
     MalNodeHttpSocketState *state = data;
     http_socket_unqueue_secure(state);
     http_socket_unqueue_hello(state);
@@ -1653,11 +1668,68 @@ static void http_socket_release(void *data) {
     free(state->client_error_reason);
     free(state->client_error_packet);
     free(state->hello_name);
+    state->client_error_reason = nullptr;
+    state->client_error_packet = nullptr;
+    state->hello_name = nullptr;
     if (state->previous == nullptr) http_sockets = state->next;
     else state->previous->next = state->next;
     if (state->next != nullptr) state->next->previous = state->previous;
     MAL_PERF_COUNT(http_socket_context_releases);
+    if (mal_value_is_undefined(state->receiver)) {
+        free(state);
+        return;
+    }
+    // The facade's 'close' needs JavaScript, so the state waits for the drain.
+    state->conn = nullptr;
+    if (failure.syscall != nullptr && failure.error > 0 && failure.error <= UINT16_MAX) {
+        state->close_errno = (u16) failure.error;
+        state->close_read = strcmp(failure.syscall, "read") == 0;
+    }
+    state->close_after = http_ready_enqueued;
+    state->previous = nullptr;
+    state->next = nullptr;
+    if (http_closed_sockets_tail == nullptr) http_closed_sockets = state;
+    else http_closed_sockets_tail->next = state;
+    http_closed_sockets_tail = state;
+}
+
+/*
+ * Node's socket emits 'close' after the server's own close handling, which ends the
+ * response on it, so the oldest closed facade waits until the ready entries queued
+ * before its connection closed have run. A failed socket call reaches the facade's own
+ * 'error' listeners first and sets hadError; the server handles the error otherwise.
+ */
+static bool http_server_drain_socket_close(MalVm *vm) {
+    MalNodeHttpSocketState *previous = nullptr;
+    MalNodeHttpSocketState **link = &http_closed_sockets;
+    while (*link != nullptr && (*link)->vm != vm) {
+        previous = *link;
+        link = &(*link)->next;
+    }
+    MalNodeHttpSocketState *state = *link;
+    if (state == nullptr || http_ready_dequeued < state->close_after) return false;
+    *link = state->next;
+    if (http_closed_sockets_tail == state) http_closed_sockets_tail = previous;
+    MalValue roots[] = {state->receiver, mal_value_new_undefined(),
+        mal_value_new_boolean(state->close_errno != 0 || state->close_had_error)};
+    u16 error = state->close_errno;
+    const char *syscall = state->close_read ? "read" : "write";
     free(state);
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    http_put(vm, roots[0], "readable", mal_value_new_boolean(false));
+    http_put(vm, roots[0], "writable", mal_value_new_boolean(false));
+    if (error != 0 && vm->completion.kind != MAL_COMPLETION_THROW
+        && mal_node_events_listener_count(vm, roots[0], "error") > 0) {
+        roots[1] = mal_node_socket_error(vm, error, syscall, nullptr, 0);
+        http_emit_error(vm, roots[0], roots[1]);
+    }
+    if (vm->completion.kind != MAL_COMPLETION_THROW) {
+        roots[1] = mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) "close"));
+        (void) http_call_method(vm, roots[0], "emit", roots + 1, 2);
+    }
+    mal_gc_unroot(&root);
+    return true;
 }
 
 /* Attaches a fresh socket state to a connection that has none; it lives until the
@@ -1726,6 +1798,7 @@ static MalValue http_server_socket_facade(MalVm *vm, MalHttpConn *conn, MalValue
             "encrypted", "readable", "writable",
             "remoteAddress", "remotePort", "remoteFamily",
             "localAddress", "localPort", "localFamily", "address",
+            "readableHighWaterMark", "writableHighWaterMark",
         };
         MalShape *source = mal_shape_root(&vm->heap);
         MalShape *shape = source;
@@ -1738,6 +1811,10 @@ static MalValue http_server_socket_facade(MalVm *vm, MalHttpConn *conn, MalValue
             &vm->node_http_socket_append_plan, source, shape,
             (u32) countof(names));
     }
+    // net.Server hands its highWaterMark to each accepted socket as both marks.
+    MalNodeHttpServerState *server_state = http_server_state(server);
+    f64 high_water_mark = server_state != nullptr && server_state->high_water_mark >= 0
+        ? server_state->high_water_mark : mal_node_stream_default_high_water_mark(vm);
     MalValue values[] = {
         roots[1], mal_value_from_i32(0), mal_value_new_undefined(),
         mal_value_new_boolean(mal_http_conn_is_tls(conn)), mal_value_new_boolean(true),
@@ -1747,7 +1824,7 @@ static MalValue http_server_socket_facade(MalVm *vm, MalHttpConn *conn, MalValue
         roots[5], roots[2],
         have_local ? mal_value_from_i32(local_endpoint.port)
                    : mal_value_new_undefined(),
-        roots[3], roots[6],
+        roots[3], roots[6], mal_value_from_f64(high_water_mark), mal_value_from_f64(high_water_mark),
     };
     if (mal_object_try_append_shaped_values(
             mal_value_to_object(roots[0]), &vm->node_http_socket_append_plan,
@@ -1770,6 +1847,8 @@ static MalValue http_server_socket_facade(MalVm *vm, MalHttpConn *conn, MalValue
         http_define_own(vm, roots[0], "localPort", values[10]);
         http_define_own(vm, roots[0], "localFamily", values[11]);
         http_define_own(vm, roots[0], "address", values[12]);
+        http_define_own(vm, roots[0], "readableHighWaterMark", values[13]);
+        http_define_own(vm, roots[0], "writableHighWaterMark", values[14]);
     }
     http_define_own(vm, roots[0], "timeout", mal_value_from_f64(mal_http_conn_inactivity_timeout(conn)));
     mal_intrinsic_define_method_n(vm, mal_value_to_object(roots[0]), (const byte *) "setTimeout", 2,
@@ -3386,7 +3465,20 @@ static void http_cleanup(MalVm *vm) {
         host->ready_http_requests = nullptr;
         host->ready_http_requests_tail = nullptr;
         host->pending_http_completions = 0;
+        http_ready_dequeued = http_ready_enqueued;
     }
+    for (MalNodeHttpSocketState **link = &http_closed_sockets; *link != nullptr;) {
+        MalNodeHttpSocketState *closed = *link;
+        if (closed->vm != vm) {
+            link = &closed->next;
+            continue;
+        }
+        *link = closed->next;
+        free(closed);
+    }
+    http_closed_sockets_tail = nullptr;
+    for (MalNodeHttpSocketState *closed = http_closed_sockets; closed != nullptr; closed = closed->next)
+        http_closed_sockets_tail = closed;
     MalNodeHttpRequestState *request = http_requests;
     while (request != nullptr) {
         MalNodeHttpRequestState *next = request->next;
@@ -6543,8 +6635,12 @@ static void http_client_scan_roots(MalVm *vm) {
 
 static void http_scan_roots(MalVm *vm, void *data) {
     (void) data;
-    // Keep the socket and its listeners alive between requests until transport close.
+    // Keep the socket and its listeners alive between requests and until its 'close'.
     for (MalNodeHttpSocketState *state = http_sockets; state != nullptr;
+         state = state->next) {
+        if (state->vm == vm) mal_gc_mark_value(state->receiver);
+    }
+    for (MalNodeHttpSocketState *state = http_closed_sockets; state != nullptr;
          state = state->next) {
         if (state->vm == vm) mal_gc_mark_value(state->receiver);
     }
@@ -7617,9 +7713,12 @@ static bool http_server_drain_tasks(MalVm *vm) {
         }
         link = &state->next;
     }
+    // Node's server 'close' comes on a tick, before the last socket's handle closes.
+    if (http_server_drain_socket_close(vm)) return true;
     MalHost *host = mal_host(vm);
     MalNodeHttpRequestState *request = host->ready_http_requests;
     if (request != nullptr) {
+        http_ready_dequeued++;
         host->ready_http_requests = request->ready_next;
         if (host->ready_http_requests == nullptr) {
             host->ready_http_requests_tail = nullptr;

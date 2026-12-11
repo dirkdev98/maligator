@@ -821,9 +821,9 @@ describe("node:http request bridge", () => {
 		expect(field(line, "socket_context_reuses")).toBeGreaterThan(0);
 		expect(field(line, "socket_context_releases")).toBe(sockets);
 		expect(field(line, "bulk_shaped_objects")).toBe(sockets);
-		expect(field(line, "bulk_shaped_slots")).toBe(sockets * 13);
-		expect(field(line, "property_definitions_avoided")).toBe(sockets * 13);
-		expect(field(line, "shape_transitions_avoided")).toBe(sockets * 13);
+		expect(field(line, "bulk_shaped_slots")).toBe(sockets * 15);
+		expect(field(line, "property_definitions_avoided")).toBe(sockets * 15);
+		expect(field(line, "shape_transitions_avoided")).toBe(sockets * 15);
 		expect(field(line, "incoming_message_shape_append_batches")).toBe(85);
 		expect(field(line, "incoming_message_shape_append_slots")).toBe(1020);
 		expect(field(line, "incoming_message_shape_append_fallbacks")).toBe(1);

@@ -43,6 +43,7 @@ tests/native/node-http-request-framing.test.ts
 tests/native/node-http-request.test.ts
 tests/native/node-http-response-destroy.test.ts
 tests/native/node-http-response-head.test.ts
+tests/native/node-http-socket-close.test.ts
 tests/native/node-http-socket-identity.test.ts
 tests/native/node-http-split-response.test.ts
 tests/native/node-http-raw-socket.test.ts
