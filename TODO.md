@@ -63,14 +63,15 @@ themselves commit the project to optimizing every API.
       node that gains or loses locked callable status (1 of the 68 refreshes since
       11-01) shifts later known-operation indices; only program-image data embeds them.
 
-- [ ] Bring the Actions cache back under its 10 GB allowance. At 10.7 GB it evicted the
-      linux-sanitizer-2 and -3 lines before CI run 48748721905, which then built every
-      file cold; the shared and per-job snapshots sit at their 3 GiB cap.
+- [ ] Confirm the native cache lines fit about 8.5 GB now that completed jobs keep only
+      what they read (expected 6.8-7.8 GB). Read each export's `ThinLTO this job read X,
+      wrote Y` line on the first two `main` runs; if selfhost-cli-check or the Linux
+      native remainder lines still keep over 1 GiB of ThinLTO, cap ThinLTO per line by
+      that reuse. macOS lines keep ThinLTO by write time, since APFS records no reads.
 
-- [ ] Cap GC helper threads in sanitizer test runs. GC-stress binaries start one helper
-      per CPU but one, saturating the 4-vCPU runner and slowing whatever shares it 2-4x.
-      `native-integer-loop-regions`' collection-stress case reached 155 s of its 180 s
-      budget in a cold CI run (60-65 s warm).
+- [ ] `native-integer-loop-regions`' collection-stress case reached 155 s of its 180 s
+      budget in a cold CI run (60-65 s warm). Its time is the program's own thread, not
+      GC helpers; reduce the stress work it needs.
 
 - [ ] Keep cold CI sanitizer shards under 20 min. Balanced, they still run about 20 min
       of tests plus 2-6 min of preparation when their cache line is gone. Cut the cold
