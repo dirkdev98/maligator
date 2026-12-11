@@ -1188,8 +1188,11 @@ completions.
       primordials) by passing the sockets to each new process. Only supervised
       isolates keep their sockets across a restart now.
 
-- [ ] fetch: accept undici's `dispatcher` init with an `Agent` carrying `connect.timeout`,
-      `headersTimeout` and `bodyTimeout`, so callers (and tests) can shorten the defaults.
+- [ ] fetch and WebSocket: honour an undici `dispatcher` whose `Agent` sets
+      `connect.timeout`, `headersTimeout` and `bodyTimeout`. Maligator has no `undici`
+      surface, and npm undici keeps an Agent's options behind a private symbol, so
+      resolve `undici` to a small native module (Agent, setGlobalDispatcher,
+      getGlobalDispatcher) that both read.
 
 - [ ] node:http clientError: emit clientError once a response has started, which
       needs the transport to fail the request side without abandoning the response in
@@ -1201,8 +1204,9 @@ completions.
       and emit 'end' when the peer ends. The transport closes the socket once `end()`
       flushed instead of half-closing it.
 
-- [ ] WebSocket: cover the 300 s wait for the 101 response with a test; only the
-      10 s connect window has one.
+- [ ] WebSocket: cover the 300 s wait for the 101 response with a test, through a
+      dispatcher with a short `headersTimeout` once that exists; only the 10 s connect
+      window has one.
 
 # WinterTC web platform
 
@@ -1265,17 +1269,12 @@ The target is the complete ECMA-429 server surface except WebAssembly.
 
 ## W3: fetch and crypto
 
-- [ ] Verify fetch `integrity` metadata (sha256, sha384, sha512). A request that sets
-      it rejects today.
+- [ ] fetch integrity: hash through a SHA-2 entry on ring, which TLS already links,
+      instead of `mal_digest_*`, whose dispatcher links every node:crypto digest
+      (+49,968 B on the fetch size fixture).
 
 - [ ] Curate the WPT `fetch/api` tests that need a server, with a local stand-in for
       wptserve's handlers, and run them on the native fetch.
-
-- [ ] fetch over HTTP/2: check a long-idle pooled connection before reusing it. A
-      server that vanished silently is only noticed by TCP keep-alive, after about
-      two minutes, and a request sent on it meanwhile waits for TCP to give up. Send
-      a PING when reusing a connection idle for a while, and move to a new
-      connection if no answer comes.
 
 - [ ] Define server-runtime origin, credentials, cache, default User-Agent, and
       decompression policies. Document intentional Fetch divergences.
@@ -1469,10 +1468,6 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       works. Its HTTP/1 parser ships only as WebAssembly: implement the WebAssembly
       JS API or resolve `undici` to a module backed by the native HTTP client.
 
-- [ ] fetch: record a native fetch's resource timing entry once the consumer finishes
-      reading the body, as Node does, instead of when the network body completes, and
-      count redirect response bodies in `encodedBodySize`.
-
 - [ ] errors: use V8's TypeError messages for property reads on null or undefined
       ("Cannot read properties of undefined (reading 'x')") and for iterating a
       non-iterable ("x is not iterable"). Apps and libraries match on that text.
@@ -1492,9 +1487,6 @@ The target is the complete ECMA-429 server surface except WebAssembly.
 - [ ] zlib: pass zlib's own data error messages ("incorrect header check"), as Node
       does, instead of "invalid compressed data". Decide whether the decoders-only
       installer should provide the Fetch members like the other zlib installers.
-
-- [ ] fetch: decode stacked content codings such as `gzip, zstd`, and link only
-      libzstd's decoder for fetch (zstd decoding adds 82,768 B to a fetch program).
 
 - [ ] Give Node Event instances a prototype-only `isTrusted` descriptor while
       preserving the required own accessor for the web conformance host.
