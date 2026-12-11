@@ -1158,21 +1158,20 @@ completions.
 
 ## HTTP serving
 
-- [ ] node:http: emit 'aborted', 'error' and 'close' on an IncomingMessage the handler
-      never read when its connection drops, and 'close' after a normal finish. Node
-      dumps the unread request and closes it; Maligator emits none of these.
+- [ ] node:http: parse a small unread request body up to the IncomingMessage
+      highWaterMark as Node does, so `complete` is true and a peer's FIN while the body
+      waits for read credit is acted on.
 
-- [ ] node:http: route a server socket's write failure to the server's 'clientError',
-      as Node's socketOnError does, and give the socket facade's 'error' the same error
-      object the write callbacks get.
+- [ ] node:http: route an error given to a server socket's `destroy()` to
+      'clientError', as Node's socketOnError hears it.
+
+- [ ] node:http: an unread, fully received request with no listeners keeps
+      `readableEnded`, `destroyed` and `closed` false after its response finishes.
+      Updating them cost Express GET routes about 2.5k instructions per request.
 
 - [ ] node:http: allocate the Node-shaped ReadableState lazily. An IncomingMessage
       allocates 146 B more per request since ReadableState took Node's fields and an
       eager `pipes` array; Express routes lost about 1.6% requests per second.
-
-- [ ] `maligator:http`: report a response stream that errors after the head went out.
-      The connection aborts so the client sees a truncated body, but the error itself
-      reaches nobody.
 
 - [ ] Add route tables to `maligator:http` once a server API settles in WinterTC or a
       clear consumer pattern emerges. A literal table can compile to a native matcher
@@ -1192,14 +1191,15 @@ completions.
 - [ ] fetch: accept undici's `dispatcher` init with an `Agent` carrying `connect.timeout`,
       `headersTimeout` and `bodyTimeout`, so callers (and tests) can shorten the defaults.
 
-- [ ] node:http clientError: emit HPE_INVALID_EOF_STATE when the peer ends
-      mid-request, and emit clientError once a response has started. Report
-      `bytesParsed` and `rawPacket` against the whole read rather than the input
-      after the head, which differs for body and pipelined errors.
+- [ ] node:http clientError: emit clientError once a response has started, which
+      needs the transport to fail the request side without abandoning the response in
+      flight. Report `bytesParsed` and `rawPacket` against the whole read rather than
+      the input after the head, which differs for body and pipelined errors.
 
-- [ ] node:http clientError socket: run write and end callbacks after the flush
-      instead of on the next tick, emit `finish` and `close` after `end()`, and keep
-      an ignored socket open past the request deadline as Node does.
+- [ ] node:http clientError socket: run write callbacks after the flush instead of on
+      the next tick, so a large answer doesn't call back before it reached the peer,
+      and emit 'end' when the peer ends. The transport closes the socket once `end()`
+      flushed instead of half-closing it.
 
 - [ ] WebSocket: cover the 300 s wait for the 101 response with a test; only the
       10 s connect window has one.

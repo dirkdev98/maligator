@@ -7,6 +7,7 @@ tests/native/fetch-http2.test.ts
 tests/native/http2-load.test.ts
 tests/native/fetch.test.ts
 tests/native/maligator-http-client-gone.test.ts
+tests/native/maligator-http-stream-error.test.ts
 tests/native/node-async-hooks.test.ts
 tests/native/node-crypto-async.test.ts
 tests/native/node-crypto-encrypted-pkcs8.test.ts
@@ -17,6 +18,7 @@ tests/native/node-http-agent.test.ts
 tests/native/node-http-bodyless-length.test.ts
 tests/native/node-http-client-cancellation.test.ts
 tests/native/node-http-client-error.test.ts
+tests/native/node-http-client-error-socket.test.ts
 tests/native/node-http-client-information.test.ts
 tests/native/node-http-client-lifecycle.test.ts
 tests/native/node-http-client-url.test.ts
@@ -31,6 +33,7 @@ tests/native/node-http-expect.test.ts
 tests/native/node-http-flush-headers.test.ts
 tests/native/node-http-half-close.test.ts
 tests/native/node-http-high-water-mark.test.ts
+tests/native/node-http-incoming-close.test.ts
 tests/native/node-http-hostname.test.ts
 tests/native/node-http-inactivity-timeout.test.ts
 tests/native/node-http-limits.test.ts
@@ -46,6 +49,7 @@ tests/native/node-http-request.test.ts
 tests/native/node-http-response-destroy.test.ts
 tests/native/node-http-response-head.test.ts
 tests/native/node-http-socket-close.test.ts
+tests/native/node-http-socket-error.test.ts
 tests/native/node-http-socket-identity.test.ts
 tests/native/node-http-split-response.test.ts
 tests/native/node-http-raw-socket.test.ts
