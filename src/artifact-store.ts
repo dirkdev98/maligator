@@ -195,7 +195,7 @@ const CLONE_MIN_BYTES = 4 * 1024 ** 2;
  * across file systems that cannot clone. A clone keeps the source's timestamps; the
  * copy gets fresh ones, as a byte copy does, so tools that compare them see new output.
  */
-function copyPrivately(source: string, destination: string, size: number): void {
+export function copyPrivately(source: string, destination: string, size: number): void {
 	if (process.platform === "darwin" && size >= CLONE_MIN_BYTES) {
 		const clone = spawnSync("/bin/cp", ["-c", "--", source, destination], {
 			stdio: "ignore",

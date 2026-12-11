@@ -354,10 +354,12 @@ every configuration shares it. Final products stay statically linked and
 self-contained. Test/program verdicts and benchmark measurements are always executed
 and are never cache entries.
 
-A restore writes each cached output to a file of its own, so a running program never
-executes a blob and eviction cannot pull it from under the program. On macOS, outputs
-of a few megabytes and up are APFS clones, which share their blocks with the blob
-until either is written, so a restored binary takes no extra disk space. Compile and
+A restore writes each cached output to a file of its own, and a link reads its own
+copies of the objects and archives it links, so neither a running program nor a linker
+reads a blob that eviction can pull from under it. On macOS, files of a few megabytes
+and up are APFS clones, which share their blocks with the blob until either is
+written, so a restored binary takes no extra disk space and a link copies only its
+small inputs. Compile and
 link scratch under `work/` is named after the process that made it, so maintenance
 removes what a killed build leaves behind.
 

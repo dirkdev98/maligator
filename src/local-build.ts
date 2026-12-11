@@ -1,7 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
-	constants,
-	copyFileSync,
 	existsSync,
 	mkdirSync,
 	readFileSync,
@@ -18,6 +16,7 @@ import {
 	artifactIdentity,
 	artifactOutput,
 	artifactProducer,
+	copyPrivately,
 	materializeArtifact,
 	publishArtifactAction,
 	readArtifactAction,
@@ -658,7 +657,7 @@ interface GeneratedObject {
 function profiledUnitSource(directory: string, input: GeneratedObjectInput): string {
 	const file = path.join(directory, "units", `${input.unitId}.c`);
 	mkdirSync(path.dirname(file), { recursive: true });
-	copyFileSync(input.sourcePath, file, constants.COPYFILE_FICLONE);
+	copyPrivately(input.sourcePath, file, input.sourceBytes);
 	return file;
 }
 
@@ -1487,12 +1486,16 @@ function linkLocalBinary(
 				if (thinLtoCache !== undefined) {
 					mkdirSync(thinLtoCache.directory, { recursive: true });
 				}
+				// The linker reads private copies rather than the blobs: a long link can
+				// outlast the cache's eviction protection, and a linker may reopen an input
+				// by path, as BFD does once it holds many files open. Large inputs are clones
+				// on macOS, so the copies cost neither the time nor the disk of their bytes.
 				const materializedObjects = [...objects, mainObject].map((object, index) => {
 					const destination = path.join(
 						linkDirectory,
 						`${String(index).padStart(4, "0")}.o`,
 					);
-					copyFileSync(object.path, destination, constants.COPYFILE_FICLONE);
+					copyPrivately(object.path, destination, statSync(object.path).size);
 					return destination;
 				});
 				let archiveIndex = 0;
@@ -1501,7 +1504,7 @@ function linkLocalBinary(
 						linkDirectory,
 						`${String(archiveIndex++).padStart(4, "0")}.a`,
 					);
-					copyFileSync(archive, destination, constants.COPYFILE_FICLONE);
+					copyPrivately(archive, destination, statSync(archive).size);
 					return destination;
 				};
 				const libraryArguments = (options.linkInputs ?? []).flatMap((input) =>
