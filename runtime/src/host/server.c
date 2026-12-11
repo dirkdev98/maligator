@@ -154,8 +154,6 @@ typedef struct MalHttpConn {
     /* A Node response head that waits in the queue for the next write or an explicit
      * flush; the writes queued before it still go out. */
     MalHttpWireWrite *held_head;
-    /* The write op waits on the reactor's deferred queue rather than on readiness. */
-    bool write_deferred;
     usize queued_plain_bytes;
     i64 response_remaining;
 
@@ -173,9 +171,6 @@ typedef struct MalHttpConn {
     MalHttpNodeHead node_head;
     bool awaiting_response;
     bool response_started;
-    /* The response in progress is a Node ServerResponse, whose last write waits for the
-     * poll; see conn_schedule_write. */
-    bool node_response;
     bool response_chunked;
     bool response_ended;
     bool read_ended;
@@ -496,7 +491,6 @@ static bool conn_arm_write(MalHttpConn *c) {
     c->write_op.fd = c->fd;
     c->write_op.interest = MAL_IO_WRITE;
     c->write_op.waker = (MalWaker) {.fn = conn_write_cb, .data = c};
-    c->write_deferred = false;
     return mal_reactor_add_op(conn_reactor(c), &c->write_op);
 }
 
@@ -504,26 +498,7 @@ static bool conn_defer_write(MalHttpConn *c) {
     c->write_op.fd = c->fd;
     c->write_op.interest = MAL_IO_WRITE;
     c->write_op.waker = (MalWaker) {.fn = conn_write_cb, .data = c};
-    c->write_deferred = mal_reactor_defer_op(conn_reactor(c), &c->write_op);
-    return c->write_deferred;
-}
-
-/*
- * Schedules the queued writes. Writes go out optimistically on the reactor's next turn,
- * before it polls, except a queue that ends a Node response, which waits for the poll to
- * report the socket writable. Sent before the poll, the response's completion would
- * reach JavaScript no earlier than what the peer does with its last bytes, found by the
- * same poll; Node writes synchronously and calls back on the next tick, before its
- * peer can answer. Other responses keep the earlier send, since waiting for the poll
- * costs each response a reactor turn.
- */
-static bool conn_schedule_write(MalHttpConn *c) {
-    bool ends_node_response =
-        c->node_response && c->write_tail != nullptr && c->write_tail->final;
-    if (ends_node_response && c->write_op.active && c->write_deferred)
-        (void) mal_reactor_cancel_op(conn_reactor(c), &c->write_op);
-    if (c->write_op.active) return true;
-    return ends_node_response ? conn_arm_write(c) : conn_defer_write(c);
+    return mal_reactor_defer_op(conn_reactor(c), &c->write_op);
 }
 
 static bool conn_size_add(usize *total, usize added) {
@@ -554,7 +529,7 @@ static bool conn_queue_write(MalHttpConn *c, MalHttpWireWrite *write) {
     else previous->next = write;
     c->write_tail = write;
     c->held_head = nullptr;
-    if ((idle || write->final) && !conn_schedule_write(c)) {
+    if (idle && !c->write_op.active && !conn_defer_write(c)) {
         if (previous == nullptr) c->write_head = nullptr;
         else previous->next = nullptr;
         c->write_tail = previous;
@@ -576,7 +551,7 @@ static void conn_hold_head(MalHttpConn *c, MalHttpWireWrite *write) {
 bool mal_http_conn_response_flush_head(MalHttpConn *c) {
     if (c == nullptr || c->held_head == nullptr) return true;
     c->held_head = nullptr;
-    return conn_schedule_write(c);
+    return c->write_op.active || conn_defer_write(c);
 }
 
 static void conn_wire_write_free(MalHttpWireWrite *write) {
@@ -723,7 +698,6 @@ static bool conn_response_start(
     // The queue may send and free the write before this returns.
     if (head_sink != nullptr) head_sink(head_data, write->bytes, head_length);
     c->response_started = true;
-    c->node_response = node_head != nullptr;
     c->response_chunked = chunked;
     c->response_remaining = body != nullptr ? 0 : expected_body_length;
     c->response_ended = body != nullptr;
@@ -732,7 +706,6 @@ static bool conn_response_start(
         conn_hold_head(c, write);
     } else if (!conn_queue_write(c, write)) {
         c->response_started = false;
-        c->node_response = false;
         c->response_chunked = false;
         c->response_remaining = 0;
         c->response_ended = false;
@@ -1591,7 +1564,6 @@ static void conn_read_cb(void *data) {
 
 static void conn_write_cb(void *data) {
     MalHttpConn *c = data;
-    c->write_deferred = false;
     usize turn = 0;
     if (c->tls != nullptr && !c->server->tls->drain(c)) return;
     while (c->write_head != nullptr && c->write_head != c->held_head) {
@@ -1613,7 +1585,6 @@ static void conn_write_cb(void *data) {
             if (!final) continue;
 
             c->response_started = false;
-            c->node_response = false;
             c->response_chunked = false;
             c->response_ended = false;
             c->response_remaining = 0;
@@ -1728,7 +1699,7 @@ static void conn_write_cb(void *data) {
         conn_close(c);
         return;
     }
-    if (c->write_head != nullptr && c->write_head != c->held_head && !conn_schedule_write(c)) conn_close(c);
+    if (c->write_head != nullptr && c->write_head != c->held_head && !conn_defer_write(c)) conn_close(c);
 }
 
 static void server_accept_cb(void *data);
