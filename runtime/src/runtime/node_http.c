@@ -588,6 +588,8 @@ static void http_queue_request_end(void *data, bool success);
 static MalValue http_client_error(MalVm *vm, const char *message);
 static MalValue http_client_coded_error(MalVm *vm, const char *message, const char *code);
 static bool http_response_chunk_owned(MalVm *vm, MalValue chunk, byte **out, usize *out_length);
+static MalValue http_outgoing_destroyed_body(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, bool end);
 static void http_define(MalVm *vm, MalValue receiver, const char *name, MalValue value);
 static void http_put(MalVm *vm, MalValue receiver, const char *name, MalValue value);
 static bool http_emit(MalVm *vm, MalValue receiver, const char *event);
@@ -606,6 +608,23 @@ static void http_enqueue_destroy_task(
     MalRootSpan root;
     mal_gc_root(&root, &task, 1);
     mal_vm_enqueue_next_tick(vm, task);
+    mal_gc_unroot(&root);
+}
+
+static MalValue http_callback_error_task(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
+    MalValue nt, MalValue callee) {
+    (void) receiver; (void) args; (void) argc; (void) nt;
+    MalNativeFunctionObject *job = mal_value_to_native_function_object(callee);
+    MalValue error = mal_native_function_object_get_slot(job, 1);
+    return mal_vm_call_value(vm, mal_native_function_object_get_slot(job, 0), mal_value_new_undefined(), &error, 1).value;
+}
+
+// Node's process.nextTick(callback, error): the callback learns of a failure without 'error'.
+static void http_enqueue_callback_error(MalVm *vm, MalValue callback, MalValue error) {
+    MalValue slots[] = {callback, error};
+    MalRootSpan root;
+    mal_gc_root(&root, slots, countof(slots));
+    http_enqueue_destroy_task(vm, "callbackError", http_callback_error_task, slots, countof(slots));
     mal_gc_unroot(&root);
 }
 
@@ -1995,6 +2014,8 @@ enum {
     HTTP_OUTGOING_ERRORED,
     HTTP_OUTGOING_CLOSED,
     HTTP_OUTGOING_HAS_STORED_HEADERS,
+    // Node's kFlushError: what end() callbacks got when the message failed, null before.
+    HTTP_OUTGOING_FLUSH_ERROR,
     HTTP_OUTGOING_ENTRIES,
 };
 
@@ -2036,6 +2057,7 @@ static void http_outgoing_initialize(MalVm *vm, MalValue receiver) {
     for (u32 i = 0; i < HTTP_OUTGOING_ENTRIES; i++)
         (void) mal_array_object_store(record, mal_key_index(i), mal_value_new_boolean(false));
     (void) mal_array_object_store(record, mal_key_index(HTTP_OUTGOING_ERRORED), mal_value_new_null());
+    (void) mal_array_object_store(record, mal_key_index(HTTP_OUTGOING_FLUSH_ERROR), mal_value_new_null());
     MalPropertyDesc property = {.flags = MAL_PROPERTY_WRITABLE, .value = roots[1]};
     (void) mal_object_define_own(mal_value_to_object(roots[0]),
         mal_key_from_value(vm->node_http_headers_marker), &property);
@@ -2839,12 +2861,41 @@ static void http_response_rollback_enqueue(
     free(write);
 }
 
+// Node's write_() on a destroyed message: no 'error', the callback learns of it next tick.
+static MalValue http_write_destroyed(MalVm *vm, const MalValue *args, i32 argc, bool finished) {
+    if (argc > 1 && mal_value_is_callable(args[argc - 1])) {
+        MalValue error = finished
+            ? http_client_coded_error(vm, "write after end", "ERR_STREAM_WRITE_AFTER_END")
+            : http_client_coded_error(vm, "Cannot call write after a stream was destroyed", "ERR_STREAM_DESTROYED");
+        http_enqueue_callback_error(vm, args[argc - 1], error);
+    }
+    return mal_value_new_boolean(false);
+}
+
+/*
+ * Node's queueEndCallback on a failed message: the callback gets the flush error next
+ * tick. While that flush still runs, before 'close', the callback joins it instead, so
+ * it runs before 'close' as Node's next tick does.
+ */
+static void http_end_callback_after_failure(
+    MalVm *vm, MalValue receiver, MalNodeHttpEndCallback **flushing, MalValue callback) {
+    MalArrayObject *record = http_outgoing_headers(vm, receiver);
+    if (flushing != nullptr && !mal_value_is_truthy(http_outgoing_slot(record, HTTP_OUTGOING_CLOSED))) {
+        (void) http_end_callback_queue(vm, flushing, callback);
+        return;
+    }
+    MalValue roots[] = {callback, http_outgoing_slot(record, HTTP_OUTGOING_FLUSH_ERROR)};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    if (mal_value_is_nil(roots[1])) roots[1] = http_client_error(vm, "HTTP response closed before completion");
+    http_enqueue_callback_error(vm, roots[0], roots[1]);
+    mal_gc_unroot(&root);
+}
+
 static MalValue http_response_write(
     MalVm *vm, MalNodeHttpRequestState *state, const MalValue *args, i32 argc) {
     MalValue receiver = state->response;
-    if (state->response_failed) {
-        return mal_value_new_boolean(false);
-    }
+    if (state->response_failed) return http_outgoing_destroyed_body(vm, receiver, args, argc, false);
     if (state->ending || state->ended || state->committing_headers) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
                            "write after end");
@@ -3925,9 +3976,7 @@ static void http_client_release_corked(MalVm *vm, MalNodeHttpClientState *state)
 
 static MalValue http_client_write(
     MalVm *vm, MalNodeHttpClientState *state, const MalValue *args, i32 argc) {
-    if (state->cancelled) {
-        return mal_value_new_boolean(false);
-    }
+    if (state->cancelled) return http_outgoing_destroyed_body(vm, state->request, args, argc, false);
     if (state->ending || state->ended) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "write after end");
         return mal_value_new_boolean(false);
@@ -4347,14 +4396,6 @@ static void http_socket_maybe_drain(MalNodeHttpAgentSocket *s) {
     http_emit(s->vm, s->socket, "drain");
 }
 
-static MalValue http_socket_write_failed(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
-    MalValue nt, MalValue callee) {
-    (void) receiver; (void) args; (void) argc; (void) nt;
-    MalNativeFunctionObject *job = mal_value_to_native_function_object(callee);
-    MalValue error = mal_native_function_object_get_slot(job, 1);
-    return mal_vm_call_value(vm, mal_native_function_object_get_slot(job, 0), mal_value_new_undefined(), &error, 1).value;
-}
-
 static MalValue http_socket_write(MalVm *vm, MalValue socket, const MalValue *args, i32 argc,
     MalValue nt, MalValue callee) {
     (void) nt; (void) callee;
@@ -4362,8 +4403,12 @@ static MalValue http_socket_write(MalVm *vm, MalValue socket, const MalValue *ar
     MalValue callback = argc > 1 && mal_value_is_callable(args[argc - 1]) ? args[argc - 1] : mal_value_new_undefined();
     if (s == nullptr || s->transport.transport == nullptr) {
         if (mal_value_is_callable(callback)) {
-            MalValue slots[] = {callback, http_client_coded_error(vm, "write after end", "ERR_STREAM_WRITE_AFTER_END")};
-            http_enqueue_destroy_task(vm, "socketWriteAfterEnd", http_socket_write_failed, slots, countof(slots));
+            MalValue roots[] = {callback, mal_value_new_undefined()};
+            MalRootSpan root;
+            mal_gc_root(&root, roots, countof(roots));
+            roots[1] = http_client_coded_error(vm, "write after end", "ERR_STREAM_WRITE_AFTER_END");
+            http_enqueue_callback_error(vm, roots[0], roots[1]);
+            mal_gc_unroot(&root);
         }
         return mal_value_new_boolean(false);
     }
@@ -5986,7 +6031,8 @@ static void http_response_call_written(MalVm *vm, MalNodeHttpRequestState *state
         if (mal_value_is_undefined(callback) || vm->completion.kind == MAL_COMPLETION_THROW) continue;
         MalAsyncContextScope scope;
         mal_async_context_scope_enter(vm, &scope, callback_context);
-        mal_vm_call_value(vm, callback, mal_value_new_undefined(), nullptr, 0);
+        MalValue no_error = mal_value_new_null();
+        mal_vm_call_value(vm, callback, mal_value_new_undefined(), &no_error, 1);
         mal_async_context_scope_exit(vm, &scope);
     }
     mal_gc_unroot(&root);
@@ -6134,6 +6180,9 @@ static void http_response_dispatch_terminal(
         MalRootSpan root;
         mal_gc_root(&root, roots, countof(roots));
         if (mal_value_is_nil(roots[0])) roots[0] = http_client_error(vm, "HTTP response closed before completion");
+        MalArrayObject *record = http_outgoing_headers(vm, request->response);
+        if (record != nullptr)
+            (void) mal_array_object_store(record, mal_key_index(HTTP_OUTGOING_FLUSH_ERROR), roots[0]);
         for (MalNodeHttpResponseWrite *write = request->write_head;
              write != nullptr && vm->completion.kind != MAL_COMPLETION_THROW;
              write = write->next) {
@@ -6163,16 +6212,6 @@ static void http_response_dispatch_terminal(
     http_request_maybe_complete(request);
 }
 
-static void http_response_end_failed_job(MalVm *vm, void *data, MalValue callback, bool rejected) {
-    (void) data; (void) rejected;
-    MalValue roots[] = {callback, mal_value_new_undefined()};
-    MalRootSpan root;
-    mal_gc_root(&root, roots, countof(roots));
-    roots[1] = http_client_error(vm, "HTTP response closed before completion");
-    mal_vm_call_value(vm, roots[0], mal_value_new_undefined(), &roots[1], 1);
-    mal_gc_unroot(&root);
-}
-
 static MalValue http_response_end(
     MalVm *vm, MalNodeHttpRequestState *state, const MalValue *args, i32 argc) {
     MalValue receiver = state->response;
@@ -6188,7 +6227,7 @@ static MalValue http_response_end(
         } else if (state->response_succeeded) {
             http_end_callback_after_finish(vm, callback);
         } else {
-            mal_vm_enqueue_next_tick_job(vm, http_response_end_failed_job, nullptr, callback);
+            http_end_callback_after_failure(vm, receiver, &state->end_callbacks, callback);
         }
         return vm->completion.kind == MAL_COMPLETION_THROW ? mal_value_new_undefined() : receiver;
     }
@@ -6247,6 +6286,28 @@ static MalValue http_response_end(
     return receiver;
 }
 
+// write() and end() on a destroyed message, decided from its own fields as Node's write_() does.
+static MalValue http_outgoing_destroyed_body(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, bool end) {
+    MalValue finished;
+    if (!mal_vm_get_static(vm, receiver, (const byte *) "finished", &finished))
+        return mal_value_new_undefined();
+    if (!end) return http_write_destroyed(vm, args, argc, mal_value_is_truthy(finished));
+    MalValue callback = argc > 0 && mal_value_is_callable(args[argc - 1]) ? args[argc - 1] : mal_value_new_undefined();
+    bool chunk = argc > 0 && !mal_value_is_callable(args[0]) && mal_value_is_truthy(args[0]);
+    // Node's end(chunk) on a finished, destroyed message drops the callback.
+    if (mal_value_is_undefined(callback) || (chunk && mal_value_is_truthy(finished))) return receiver;
+    MalValue flag;
+    if (!mal_vm_get_static(vm, receiver, (const byte *) "writableFinished", &flag))
+        return mal_value_new_undefined();
+    if (mal_value_is_truthy(flag)) {
+        http_end_callback_after_finish(vm, callback);
+    } else if (!mal_value_is_nil(http_outgoing_slot(http_outgoing_headers(vm, receiver), HTTP_OUTGOING_FLUSH_ERROR))) {
+        http_end_callback_after_failure(vm, receiver, nullptr, callback);
+    }
+    return vm->completion.kind == MAL_COMPLETION_THROW ? mal_value_new_undefined() : receiver;
+}
+
 static MalValue http_outgoing_body(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, bool end) {
     if (http_outgoing_headers(vm, receiver) == nullptr) {
@@ -6266,7 +6327,7 @@ static MalValue http_outgoing_body(
     MalValue flag;
     if (!mal_vm_get_static(vm, receiver, (const byte *) "destroyed", &flag))
         return mal_value_new_undefined();
-    if (mal_value_is_truthy(flag)) return end ? receiver : mal_value_new_boolean(false);
+    if (mal_value_is_truthy(flag)) return http_outgoing_destroyed_body(vm, receiver, args, argc, end);
     if (!mal_vm_get_static(vm, receiver, (const byte *) "finished", &flag))
         return mal_value_new_undefined();
     if (mal_value_is_truthy(flag)) {
@@ -6933,7 +6994,8 @@ static void http_client_call_written(MalVm *vm, MalNodeHttpClientState *state) {
         if (mal_value_is_undefined(callback) || vm->completion.kind == MAL_COMPLETION_THROW) continue;
         MalAsyncContextScope scope;
         mal_async_context_scope_enter(vm, &scope, callback_context);
-        mal_vm_call_value(vm, callback, mal_value_new_undefined(), nullptr, 0);
+        MalValue no_error = mal_value_new_null();
+        mal_vm_call_value(vm, callback, mal_value_new_undefined(), &no_error, 1);
         mal_async_context_scope_exit(vm, &scope);
     }
     mal_gc_unroot(&root);
