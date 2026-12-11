@@ -1112,10 +1112,13 @@ completions.
       instead of re-enabling a fired filter at the next wait; the reset attribution in
       `conn_close_io_failed` and the HTTP client's Darwin write path could then go.
 
-- [ ] Deliver host completions to JavaScript in the order they happened. A node:http
-      completion made in the reactor's deferred phase and a peer's data found by the
-      same pump's poll reach JavaScript through separate macrotask drains taken
-      round-robin, so their order depends on the drain cursor.
+- [ ] Run the I/O callbacks one poll found before the check phase, as libuv does.
+      Maligator runs setImmediate callbacks after each host task, so two sockets
+      readable in one poll print `data a, immediate a, data b, immediate b` where Node
+      prints both data events first. Bounding the task phase at the arrival clock when
+      the poll returns does it, but a test can't pin the order until two writes made in
+      one callback reliably reach JavaScript from one poll. A prototype once timed out
+      node-http-listen's "keeps active servers rooted under GC stress".
 
 - [ ] Let a single fs write over 512 MiB that needs a copy, an encoded string or a
       shared view, start when the blocking pool is idle. It can never reserve its
