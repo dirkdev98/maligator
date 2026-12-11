@@ -3291,7 +3291,9 @@ function nodeStreamMethods(kind: HostObjectKind, readable: boolean, writable: bo
 			? exportsWithContracts(
 					[returned(BOOLEAN), "write"],
 					[hostObject(kind), "end"],
-					[returned(UNDEFINED), "cork", "uncork"],
+					// A stream that is only writable reports ERR_STREAM_CANNOT_PIPE through
+					// errorOrDestroy instead of returning a destination.
+					[returned(UNDEFINED), "cork", "uncork", ...(readable ? [] : ["pipe"])],
 				)
 			: []),
 	]);
@@ -3329,6 +3331,13 @@ const writableStateFields = exportsWithContracts(
 	],
 );
 const duplexStateFields = new Map([...readableStateFields, ...writableStateFields]);
+// Crypto streams build their Transform state on the first read of either accessor, as
+// Node's LazyTransform does. The setters store any application value as own data, but
+// a program that writes these names gives up host member results altogether.
+const lazyTransformStateFields = new Map([
+	...duplexStateFields,
+	...exportsWithContracts([returned(OBJECT), "_readableState", "_writableState"]),
+]);
 
 const mutableDispatch = dynamic("Forwards the result of a mutable method lookup.");
 
@@ -3897,6 +3906,7 @@ export const HOST_OBJECT_RESULTS: {
 			[hostObject("NodeWritable"), "fromWeb"],
 			[hostObject("WritableStream"), "toWeb"],
 			[returned(OBJECT), "WritableState"],
+			[returned(BOOLEAN), "[Symbol.hasInstance]"],
 		),
 		NodeDuplex: exportsWithContracts(
 			[hostObject("NodeDuplex"), "fromWeb"],
@@ -5177,10 +5187,10 @@ export const HOST_OBJECT_RESULTS: {
 		]),
 		NodeDuplex: duplexStateFields,
 		NodeTransform: duplexStateFields,
-		Hash: duplexStateFields,
-		Hmac: duplexStateFields,
-		Cipheriv: duplexStateFields,
-		Decipheriv: duplexStateFields,
+		Hash: lazyTransformStateFields,
+		Hmac: lazyTransformStateFields,
+		Cipheriv: lazyTransformStateFields,
+		Decipheriv: lazyTransformStateFields,
 		NodePassThrough: duplexStateFields,
 		ZlibStream: new Map([
 			...duplexStateFields,

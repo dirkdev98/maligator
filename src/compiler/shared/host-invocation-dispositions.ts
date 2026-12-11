@@ -1516,6 +1516,11 @@ const staticsByBrand: ReadonlyArray<
 		"WritableState",
 	],
 	[
+		["NodeWritable"],
+		"Walks the candidate's prototype chain and reads its _writableState, which can run an application getter.",
+		"[Symbol.hasInstance]",
+	],
+	[
 		["AsyncLocalStorage", "AsyncResource"],
 		"The returned callable can capture the supplied function and current async scope.",
 		"bind",
@@ -1660,6 +1665,12 @@ const gettersByBrand: ReadonlyArray<
 		["NodeFsReadStream", "NodeFsWriteStream"],
 		"Reads the stream's mutable fd, which opening and closing replace.",
 		"pending",
+	],
+	[
+		["Cipheriv", "Decipheriv", "Hash", "Hmac"],
+		"The first read runs the Transform constructor with the receiver's options and allocates both stream states.",
+		"_readableState",
+		"_writableState",
 	],
 	[
 		[
