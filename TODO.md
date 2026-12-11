@@ -884,37 +884,39 @@ distinct when measuring text work.
       still goes through the inline cache's static miss into a native getter.
 
 - [ ] Close the rest of the node:stream per-chunk gap. The `node-stream-pipeline`,
-      `-passthrough` and `-transform` runtime-gap cases take about 72, 128 and 133 ns
-      and 1,990, 3,465 and 3,595 instructions per chunk, against Node's 26 to 30, 61
-      and 63 to 66 ns and Bun's 58, 105 and 110. The rest is spread over
-      `stream_write_chunk`, `stream_transform_done`, `stream_start_write` and
-      `stream_push` without a single hot spot; each chunk also crosses four native and
-      JavaScript call boundaries at about 60 instructions each. A pipe chunk the
+      `-passthrough` and `-transform` runtime-gap cases take about 56, 94 and 106 ns
+      and 1,665, 2,730 and 3,015 instructions per chunk, against Node's 24, 59 and 60
+      ns and Bun's 51, 101 and 102. The native stream code left is spread over write,
+      push, pipe and the flow loop without a single hot spot. Much of the rest sits in
+      the VM: each chunk crosses two JavaScript-to-native calls at about 65
+      instructions each, a compiled `chunk.length` read on a Buffer takes about 70
+      through `mal_vm_property_try_load_length_static_remaining`, and
+      `this.push(chunk)` spends about 50 trying Array.prototype.push first. Each
+      stage's 'data' emit without listeners costs about 125. A pipe chunk the
       destination refuses cost about 8,500 instructions against 6,250 when last
       measured. Node skips the 'data' emit when `pipeOnData` is the only listener; the
-      same eligibility checks cost more here than the emit they save. Fusing
-      PassThrough's write completion with its push saves 3.6% on passthrough for 2.8 KB
-      of text. Own keys match Node for PassThrough; Readable, Writable and Duplex still
-      add `_eventsCount` at construction, and Socket and IncomingMessage keep `pending`,
-      the address fields, `headers` and `trailers` as own data where Node has getters.
+      same eligibility checks cost more here than the emit they save. Own keys match
+      Node for PassThrough; Readable, Writable and Duplex still add `_eventsCount` at
+      construction, and Socket and IncomingMessage keep `pending`, the address fields,
+      `headers` and `trailers` as own data where Node has getters.
 
-- [ ] Reduce EventEmitter listener costs. One persistent string listener with one
-      argument takes about 440 instructions and 15 ns per emit, against Node's 8 to 11
-      ns and Bun's 3 to 4; the rest is the call chain from the compiled call through
-      `ee_emit` and `ee_emit_listeners` into `mal_vm_call_value`. A once() plus emit on
-      a plain emitter takes about 2,310 instructions (Node 1,830, Bun 1,210). About a
-      fifth of it allocates the wrapper as a native function and adds its own
-      `listener` through a slot growth and a generic define. Node 26's wrapper is named
-      `wrapper`, owns a non-enumerable `prototype` before `listener` and is
-      constructible; matching it without an allocation per once() needs a lazy
-      `prototype` on native functions. raw-body's five adds and removes on an
-      IncomingMessage take about 8.9k instructions (Node 4.3k, Bun 3.1k), mostly in
-      `ee_add` and `ee_remove_one`, the generic call into the stream's `on` and
-      `removeListener`, and resuming the stream for 'data'. Each add and remove also
-      walks the isolate-local change hooks, about 3%. Node emitters own
-      `Symbol(shapeMode)` and `Symbol(kCapture)`; ours keep kCapture on the prototype
-      and tell shape mode by the table's prototype. Check changes against the raw-body
-      POST and in-process Express workloads.
+- [ ] Reduce EventEmitter listener costs. One persistent string listener with one argument
+      takes about 390 instructions and 12 ns per emit, against Node's 8 ns and Bun's 3;
+      the rest is the compiled call into the native `emit`, the event key and `_events`
+      lookups, the collector's native-frame bookkeeping and the call into the listener. A
+      once() plus emit on a plain emitter takes about 2,310 instructions (Node 1,830, Bun
+      1,210). About a fifth of it allocates the wrapper as a native function and adds its
+      own `listener` through a slot growth and a generic define. Node 26's wrapper is
+      named `wrapper`, owns a non-enumerable `prototype` before `listener` and is
+      constructible; matching it without an allocation per once() needs a lazy `prototype`
+      on native functions. raw-body's five adds and removes on an IncomingMessage take
+      about 8.9k instructions (Node 4.3k, Bun 3.1k), mostly in `ee_add` and
+      `ee_remove_one`, the generic call into the stream's `on` and `removeListener`, and
+      resuming the stream for 'data'. Each add and remove also walks the isolate-local
+      change hooks, about 3%. Node emitters own `Symbol(shapeMode)` and
+      `Symbol(kCapture)`; ours keep kCapture on the prototype and tell shape mode by the
+      table's prototype. Check changes against the raw-body POST and in-process Express
+      workloads.
 
 - [ ] Bound a later-preheader array-initialization experiment to existing
       constant/dominance facts and initialization-region fixtures. Reproduce the original
@@ -1539,6 +1541,16 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       object on %AsyncGeneratorPrototype%, because a generator object needs a compiled
       body. Compile the wrapper from a host-module helper, or let the VM run an async
       generator whose body is native.
+
+- [ ] node:stream: match Node's Transform backpressure, pipe order and write chunks.
+      A Transform or PassThrough completes each write once its push returns, where Node
+      holds the write callback while the readable side holds its highWaterMark or
+      more, so a paused Transform buffers without bound and its write() never returns
+      false. The native pipe writes to its destinations before the stream's 'data'
+      listeners, where Node's pipe() adds an ordinary 'data' listener in registration
+      order: a listener added before pipe() runs after the destination's write, and
+      `listenerCount('data')` counts one fewer. `_write` also receives a written
+      Uint8Array or other byte view as is, where Node passes a Buffer over its memory.
 
 - [ ] node:stream: add the legacy `Stream.prototype.pipe`, report `closed` as false on
       an open Hash (undefined today), match a used Cipheriv's own keys (7 string keys
