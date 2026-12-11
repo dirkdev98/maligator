@@ -63,8 +63,23 @@ themselves commit the project to optimizing every API.
       node that gains or loses locked callable status (1 of the 68 refreshes since
       11-01) shifts later known-operation indices; only program-image data embeds them.
 
-- [ ] Bring the Actions cache back under its 10 GB allowance (11.6 GB); the shared and
-      per-job snapshots sit at their 3 GiB cap.
+- [ ] Bring the Actions cache back under its 10 GB allowance. At 10.7 GB it evicted the
+      linux-sanitizer-2 and -3 lines before CI run 48748721905, which then built every
+      file cold; the shared and per-job snapshots sit at their 3 GiB cap.
+
+- [ ] Cap GC helper threads in sanitizer test runs. GC-stress binaries start one helper
+      per CPU but one, saturating the 4-vCPU runner and slowing whatever shares it 2-4x.
+      `native-integer-loop-regions`' collection-stress case reached 155 s of its 180 s
+      budget in a cold CI run (60-65 s warm).
+
+- [ ] Keep cold CI sanitizer shards under 20 min. Balanced, they still run about 20 min
+      of tests plus 2-6 min of preparation when their cache line is gone. Cut the cold
+      work or add a fourth shard.
+
+- [ ] Bound the C function the boxed fact contract of `tests/local/indexed-operand-facts.mjs`
+      compiles to: one function of 4.0-4.7 MB, against 117-150 KB in the ordinary
+      image. It takes 74 s under local UBSan, 137-645 s under CI ASan and up to 2.3 GB
+      RSS. Find the lowering that multiplies it.
 
 - [ ] Measure guarded arithmetic continuations, long-key hashing and cold FFI probes in
       full application and compiler workloads. Include Node and rebuilt native compiler
