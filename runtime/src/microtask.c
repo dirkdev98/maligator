@@ -47,20 +47,56 @@ static bool mal_job_block_has_capacity(const MalJobBlock *block) {
     return block->free_list != nullptr || block->next_unused < MAL_PROMISE_JOBS_PER_BLOCK;
 }
 
+/*
+ * Allocation takes slots only from the active block, so a spare never fills up:
+ * every block with a free slot is the active block or a spare. Pending jobs can
+ * keep thousands of blocks full, as ticks do while for await drains a synchronous
+ * stream, and allocation and release must not walk them.
+ */
+static void mal_job_spare_add(MalVm *vm, MalJobBlock *block) {
+    if (block->spare) return;
+    block->spare = true;
+    block->spare_previous = nullptr;
+    block->spare_next = vm->job_spare_blocks;
+    if (block->spare_next != nullptr) block->spare_next->spare_previous = block;
+    vm->job_spare_blocks = block;
+}
+
+static void mal_job_spare_remove(MalVm *vm, MalJobBlock *block) {
+    if (!block->spare) return;
+    block->spare = false;
+    if (block->spare_previous != nullptr) block->spare_previous->spare_next = block->spare_next;
+    else vm->job_spare_blocks = block->spare_next;
+    if (block->spare_next != nullptr) block->spare_next->spare_previous = block->spare_previous;
+}
+
+static void mal_job_activate(MalVm *vm, MalJobBlock *block) {
+    MalJobBlock *active = vm->job_active_block;
+    if (active == block) return;
+    if (active != nullptr && mal_job_block_has_capacity(active)) mal_job_spare_add(vm, active);
+    mal_job_spare_remove(vm, block);
+    vm->job_active_block = block;
+}
+
 static MalJobBlock *mal_job_find_block(MalVm *vm) {
     MalJobBlock *block = vm->job_active_block;
     if (block != nullptr && mal_job_block_has_capacity(block)) {
         return block;
     }
-    for (block = vm->job_blocks; block != nullptr; block = block->next) {
-        if (mal_job_block_has_capacity(block)) {
-            vm->job_active_block = block;
-            return block;
-        }
+    block = vm->job_spare_blocks;
+    if (block != nullptr) {
+        mal_job_spare_remove(vm, block);
+        vm->job_active_block = block;
+        return block;
     }
 
     block = aligned_alloc(MAL_PROMISE_JOB_BLOCK_SIZE, MAL_PROMISE_JOB_BLOCK_SIZE);
     block->next = vm->job_blocks;
+    block->previous = nullptr;
+    if (block->next != nullptr) block->next->previous = block;
+    block->spare_next = nullptr;
+    block->spare_previous = nullptr;
+    block->spare = false;
     block->free_list = nullptr;
     block->async_contexts = nullptr;
     block->next_unused = 0;
@@ -122,7 +158,7 @@ static void mal_job_release(MalVm *vm, MalJob *job) {
     job->next = block->free_list;
     block->free_list = job;
     block->live_count--;
-    vm->job_active_block = block;
+    mal_job_activate(vm, block);
     if (block->live_count != 0) {
         return;
     }
@@ -138,11 +174,10 @@ static void mal_job_release(MalVm *vm, MalJob *job) {
         return;
     }
 
-    MalJobBlock **link = &vm->job_blocks;
-    while (*link != block) {
-        link = &(*link)->next;
-    }
-    *link = block->next;
+    // The released block is the active one, so it is no spare.
+    if (block->previous != nullptr) block->previous->next = block->next;
+    else vm->job_blocks = block->next;
+    if (block->next != nullptr) block->next->previous = block->previous;
     vm->job_active_block = nullptr;
     free(block->async_contexts);
     free(block);
@@ -230,6 +265,7 @@ void mal_vm_free_job_pool(MalVm *vm) {
     }
     vm->job_blocks = nullptr;
     vm->job_active_block = nullptr;
+    vm->job_spare_blocks = nullptr;
     vm->job_idle_block_count = 0;
 }
 

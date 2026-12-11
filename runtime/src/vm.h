@@ -2403,6 +2403,8 @@ typedef struct MalVm {
     /** Reclaimable isolate-owned blocks backing pending, queued, active, and free jobs. */
     struct MalJobBlock *job_blocks;
     struct MalJobBlock *job_active_block;
+    /** Every other block with a free slot, so allocation never walks full blocks. */
+    struct MalJobBlock *job_spare_blocks;
     /** Completely idle blocks retained for reuse; bounded by the microtask layer. */
     u32 job_idle_block_count;
 

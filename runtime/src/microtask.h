@@ -84,10 +84,15 @@ static_assert(sizeof(MalJob) == 48, "MalJob must remain a 48-byte pooled node");
  */
 typedef struct MalJobBlock {
     struct MalJobBlock *next;
+    struct MalJobBlock *previous;
+    // Links among the isolate's spare blocks while `spare` is set.
+    struct MalJobBlock *spare_next;
+    struct MalJobBlock *spare_previous;
     MalJob *free_list;
     MalAsyncContext **async_contexts;
     u32 next_unused;
     u32 live_count;
+    bool spare;
     MalJob jobs[];
 } MalJobBlock;
 

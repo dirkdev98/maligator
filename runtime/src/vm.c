@@ -924,6 +924,7 @@ static void mal_vm_init_execution_state(MalVm *vm, const MalRuntimeImage *progra
     vm->next_ticks = (MalJobQueue) {};
     vm->job_blocks = nullptr;
     vm->job_active_block = nullptr;
+    vm->job_spare_blocks = nullptr;
     vm->job_idle_block_count = 0;
     for (u32 i = 0; i < MAL_COROUTINE_POOL_CLASS_COUNT; i++) {
         vm->coroutine_buffer_pools[i] = nullptr;
