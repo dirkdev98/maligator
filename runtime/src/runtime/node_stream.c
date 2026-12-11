@@ -1790,6 +1790,17 @@ static void stream_push_chunk(MalVm *vm, StreamView *self, StreamView *view, Mal
     }
 }
 
+// False for a detached or out-of-bounds view. Chunks are nearly always plain Buffers,
+// whose fixed span needs no extent check.
+static inline bool stream_chunk_span(const MalTypedArrayObject *array, MalTypedArraySpan *span) {
+    return mal_typed_array_object_fixed_span(array, span) || mal_typed_array_object_span(array, span);
+}
+
+static inline usize stream_chunk_bytes(const MalTypedArrayObject *array) {
+    MalTypedArraySpan span;
+    return stream_chunk_span(array, &span) ? (usize) span.length * span.element_size : 0;
+}
+
 static MalValue stream_push(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee) {
@@ -1799,8 +1810,7 @@ static MalValue stream_push(
     if (flow != nullptr && flow->armed && flow->values[0] == receiver) {
         // Only one plain byte chunk parks. Anything else first releases the parked one.
         MalValue next = argc > 0 ? args[0] : mal_value_new_undefined();
-        usize size = mal_value_is_typed_array_object(next)
-            ? mal_typed_array_object_byte_length(mal_value_to_typed_array_object(next)) : 0;
+        usize size = mal_value_is_typed_array_object(next) ? stream_chunk_bytes(mal_value_to_typed_array_object(next)) : 0;
         if (mal_value_is_undefined(flow->values[1]) && (argc < 2 || mal_value_is_nil(args[1]))
             && size > 0 && size <= INT32_MAX) {
             flow->values[1] = next;
@@ -2356,7 +2366,7 @@ static void stream_flow_sync(MalVm *vm, MalValue receiver, MalValue state) {
         }
         MalValue chunk = stream_array_at(mal_value_to_array_object(buffer), index);
         if (!mal_value_is_typed_array_object(chunk)
-            || mal_typed_array_object_byte_length(mal_value_to_typed_array_object(chunk)) != (usize) length) {
+            || stream_chunk_bytes(mal_value_to_typed_array_object(chunk)) != (usize) length) {
             return;
         }
         mal_array_object_set_length(mal_value_to_array_object(buffer), 0);
@@ -2481,13 +2491,13 @@ static i32 stream_chunk_size(MalVm *vm, bool object_mode, MalValue chunk) {
         return 1;
     }
     if (mal_value_is_typed_array_object(chunk)) {
-        MalTypedArrayObject *array = mal_value_to_typed_array_object(chunk);
-        if (mal_typed_array_object_is_out_of_bounds(array)) {
+        MalTypedArraySpan span;
+        if (!stream_chunk_span(mal_value_to_typed_array_object(chunk), &span)) {
             mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
                                "The chunk argument is detached or out of bounds");
             return 0;
         }
-        usize length = mal_typed_array_object_byte_length(array);
+        usize length = (usize) span.length * span.element_size;
         return length > INT32_MAX ? INT32_MAX : (i32) length;
     }
     if (mal_value_is_data_view_object(chunk)) {
@@ -5396,8 +5406,7 @@ static MalValue stream_constructor_value(
 
 // A buffered chunk's share of `length` outside objectMode: bytes, or a decoded string's code units.
 static i32 stream_chunk_length(MalValue chunk) {
-    usize length = mal_value_is_typed_array_object(chunk)
-        ? mal_typed_array_object_byte_length(mal_value_to_typed_array_object(chunk))
+    usize length = mal_value_is_typed_array_object(chunk) ? stream_chunk_bytes(mal_value_to_typed_array_object(chunk))
         : mal_value_is_string(chunk) ? mal_string_length(mal_value_to_string(chunk)) : 1;
     return length > INT32_MAX ? INT32_MAX : (i32) length;
 }
