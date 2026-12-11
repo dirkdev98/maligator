@@ -54,6 +54,15 @@ themselves commit the project to optimizing every API.
       about 40 min: the ThinLTO production link (13.7 min on a cache miss), the runtime
       build (5.3) and the profile checks (7.4).
 
+- [ ] Stop rebaking the eval compiler on every primordial catalog refresh. It embeds
+      the catalog, so a refresh-only commit still rebakes it (about 46 s locally) while
+      the generated runtime units stay cached. Measure whether the compiler can read the
+      catalog from the runtime image instead.
+
+- [ ] Give known operations stable slots if their shifts start to cost rebuilds. A
+      node that gains or loses locked callable status (1 of the 68 refreshes since
+      11-01) shifts later known-operation indices; only program-image data embeds them.
+
 - [ ] Bring the Actions cache back under its 10 GB allowance (11.6 GB); the shared and
       per-job snapshots sit at their 3 GiB cap.
 
