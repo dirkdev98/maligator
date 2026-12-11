@@ -879,14 +879,18 @@ static bool stream_get(MalVm *vm, MalValue object, const char *name, MalValue *o
     return mal_vm_get_static(vm, object, (const byte *) name, out);
 }
 
-static bool stream_load(MalVm *vm, MalValue receiver, StreamLoad name, MalValue *out) {
-    struct MalNodeStreamCaches *caches = stream_caches(vm);
-    if (__builtin_expect(caches == nullptr, 0)) return stream_get(vm, receiver, stream_load_names[name], out);
+static MalInlineCache *stream_load_site(struct MalNodeStreamCaches *caches, MalValue receiver, StreamLoad name) {
     usize way = 0;
     if (mal_value_is_object(receiver)) {
         way = (usize) (((uptr) mal_value_to_object(receiver)->shape >> 4) * 0x9E3779B97F4A7C15ull >> 62);
     }
-    MalInlineCache *site = &caches->sites[name][way];
+    return &caches->sites[name][way];
+}
+
+static bool stream_load(MalVm *vm, MalValue receiver, StreamLoad name, MalValue *out) {
+    struct MalNodeStreamCaches *caches = stream_caches(vm);
+    if (__builtin_expect(caches == nullptr, 0)) return stream_get(vm, receiver, stream_load_names[name], out);
+    MalInlineCache *site = stream_load_site(caches, receiver, name);
     if (mal_vm_property_try_load_static_method(vm, receiver, site, out)) return true;
     *out = mal_vm_op_load_property_ic(vm, receiver, stream_static_key(vm, stream_load_names[name]).value, site);
     return vm->completion.kind != MAL_COMPLETION_THROW;
@@ -1322,13 +1326,13 @@ static bool stream_is_native(MalVm *vm, MalValue function, MalNativeFunctionCall
 }
 
 static bool stream_is_readable(MalVm *vm, MalValue receiver) {
-    return mal_value_is_object(receiver)
-        && mal_value_is_object(stream_own(vm, receiver, "_readableState"));
+    StreamView self = stream_view(vm, receiver);
+    return mal_value_is_object(receiver) && mal_value_is_object(stream_view_get(vm, &self, STREAM_FIELD_READABLE_STATE));
 }
 
 static bool stream_is_writable(MalVm *vm, MalValue receiver) {
-    return mal_value_is_object(receiver)
-        && mal_value_is_object(stream_own(vm, receiver, "_writableState"));
+    StreamView self = stream_view(vm, receiver);
+    return mal_value_is_object(receiver) && mal_value_is_object(stream_view_get(vm, &self, STREAM_FIELD_WRITABLE_STATE));
 }
 
 static void stream_require_readable(MalVm *vm, MalValue receiver) {
@@ -1346,6 +1350,12 @@ static void stream_require_writable(MalVm *vm, MalValue receiver) {
 }
 
 static MalValue stream_read_core(MalVm *vm, MalValue receiver, MalValue n_value);
+enum { STREAM_SIDE_READABLE = 1, STREAM_SIDE_WRITABLE = 2, STREAM_SIDE_BOTH = 3 };
+static MalValue stream_destroyed_get(MalVm *vm, MalValue self, i32 sides);
+static MalValue stream_readable_destroyed_get(MalVm *vm, MalValue self, const MalValue *args, i32 argc,
+    MalValue nt, MalValue callee);
+static MalValue stream_duplex_destroyed_get(MalVm *vm, MalValue self, const MalValue *args, i32 argc,
+    MalValue nt, MalValue callee);
 static i32 stream_readable_bytes(MalVm *vm, MalValue receiver, MalValue chunk);
 static i32 stream_chunk_length(MalValue chunk);
 static i32 stream_readable_capacity(MalVm *vm, StreamView *state);
@@ -5592,12 +5602,36 @@ done:
 }
 
 /*
+ * `stream.destroyed`. While the stream's site row still resolves the accessor of
+ * Readable.prototype or Duplex.prototype, the states answer without a getter call.
+ */
+static bool stream_iter_destroyed(MalVm *vm, MalValue stream, MalValue *destroyed) {
+    struct MalNodeStreamCaches *caches = stream_caches(vm);
+    if (caches != nullptr) {
+        MalInlineCache *site = stream_load_site(caches, stream, STREAM_LOAD_DESTROYED);
+        MalValue getter;
+        if (site->mode == MAL_IC_MODE_INHERITED_GETTER
+            && mal_vm_inherited_accessor_row_holds(stream, site->key, site, &getter)
+            && mal_value_is_native_function_object(getter)) {
+            MalNativeFunctionCallback callback =
+                mal_native_function_object_callback(mal_value_to_native_function_object(getter));
+            if (callback == stream_readable_destroyed_get || callback == stream_duplex_destroyed_get) {
+                *destroyed = stream_destroyed_get(
+                    vm, stream, callback == stream_readable_destroyed_get ? STREAM_SIDE_READABLE : STREAM_SIDE_BOTH);
+                return true;
+            }
+        }
+    }
+    return stream_load(vm, stream, STREAM_LOAD_DESTROYED, destroyed);
+}
+
+/*
  * `stream.destroyed ? null : stream.read()`. Both go through the stream's own
  * properties; Readable.prototype.read runs without a call frame.
  */
 static bool stream_iter_read(MalVm *vm, MalValue stream, MalValue *chunk) {
     MalValue destroyed;
-    if (!stream_load(vm, stream, STREAM_LOAD_DESTROYED, &destroyed)) return false;
+    if (!stream_iter_destroyed(vm, stream, &destroyed)) return false;
     if (mal_value_is_truthy(destroyed)) {
         *chunk = mal_value_new_null();
         return true;
@@ -6566,7 +6600,6 @@ static const char *const stream_state_getters[][2] = {
  * read their own state, Duplex's `destroyed` needs both. The setters are Node's
  * deprecated compatibility writes into the states.
  */
-enum { STREAM_SIDE_READABLE = 1, STREAM_SIDE_WRITABLE = 2, STREAM_SIDE_BOTH = 3 };
 
 static MalValue stream_state_destroyed_value(MalVm *vm, MalValue state) {
     MalStreamStateObject *native = stream_state_native(state);
@@ -6575,8 +6608,11 @@ static MalValue stream_state_destroyed_value(MalVm *vm, MalValue state) {
 }
 
 static MalValue stream_destroyed_get(MalVm *vm, MalValue self, i32 sides) {
-    MalValue readable = (sides & STREAM_SIDE_READABLE) != 0 ? stream_own(vm, self, "_readableState") : MAL_VALUE_UNDEFINED;
-    MalValue writable = (sides & STREAM_SIDE_WRITABLE) != 0 ? stream_own(vm, self, "_writableState") : MAL_VALUE_UNDEFINED;
+    StreamView view = stream_view(vm, self);
+    MalValue readable = (sides & STREAM_SIDE_READABLE) != 0
+        ? stream_view_get(vm, &view, STREAM_FIELD_READABLE_STATE) : MAL_VALUE_UNDEFINED;
+    MalValue writable = (sides & STREAM_SIDE_WRITABLE) != 0
+        ? stream_view_get(vm, &view, STREAM_FIELD_WRITABLE_STATE) : MAL_VALUE_UNDEFINED;
     if (sides == STREAM_SIDE_BOTH) {
         if (!mal_value_is_truthy(readable) || !mal_value_is_truthy(writable)) return mal_value_new_boolean(false);
         MalValue value = stream_state_destroyed_value(vm, readable);
