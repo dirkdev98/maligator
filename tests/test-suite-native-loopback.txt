@@ -41,6 +41,7 @@ tests/native/node-http-half-close.test.ts
 tests/native/node-http-header-validation.test.ts
 tests/native/node-http-high-water-mark.test.ts
 tests/native/node-http-incoming-close.test.ts
+tests/native/node-http-connection-event.test.ts
 tests/native/node-http-hostname.test.ts
 tests/native/node-http-inactivity-timeout.test.ts
 tests/native/node-http-limits.test.ts

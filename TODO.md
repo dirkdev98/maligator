@@ -884,21 +884,21 @@ distinct when measuring text work.
       still goes through the inline cache's static miss into a native getter.
 
 - [ ] Close the rest of the node:stream per-chunk gap. The `node-stream-pipeline`,
-      `-passthrough` and `-transform` runtime-gap cases take about 56, 94 and 106 ns
-      and 1,665, 2,730 and 3,015 instructions per chunk, against Node's 24, 59 and 60
-      ns and Bun's 51, 101 and 102. The native stream code left is spread over write,
+      `-passthrough` and `-transform` runtime-gap cases take about 56, 103 and 114 ns
+      and 1,610, 2,720 and 3,000 instructions per chunk, against Node's 25, 62 and 61
+      ns and Bun's 55, 105 and 97. The native stream code left is spread over write,
       push, pipe and the flow loop without a single hot spot. Much of the rest sits in
-      the VM: each chunk crosses two JavaScript-to-native calls at about 65
-      instructions each, a compiled `chunk.length` read on a Buffer takes about 70
-      through `mal_vm_property_try_load_length_static_remaining`, and
-      `this.push(chunk)` spends about 50 trying Array.prototype.push first. Each
-      stage's 'data' emit without listeners costs about 125. A pipe chunk the
-      destination refuses cost about 8,500 instructions against 6,250 when last
-      measured. Node skips the 'data' emit when `pipeOnData` is the only listener; the
-      same eligibility checks cost more here than the emit they save. Own keys match
-      Node for PassThrough; Readable, Writable and Duplex still add `_eventsCount` at
-      construction, and Socket and IncomingMessage keep `pending`, the address fields,
-      `headers` and `trailers` as own data where Node has getters.
+      the VM: each chunk crosses two JavaScript-to-native calls at about 70
+      instructions each, most of it `mal_vm_call_cached_native` publishing the callee
+      roots and counting the native frame, and a compiled `chunk.length` on a Buffer
+      still takes about 50 through the typed-array leaf. Each stage's 'data' emit
+      without listeners costs about 125. A pipe chunk the destination refuses cost
+      about 8,500 instructions against 6,250 when last measured. Node skips the 'data'
+      emit when `pipeOnData` is the only listener; the same eligibility checks cost
+      more here than the emit they save. Own keys match Node for PassThrough;
+      Readable, Writable and Duplex still add `_eventsCount` at construction, and
+      Socket and IncomingMessage keep `pending`, the address fields, `headers` and
+      `trailers` as own data where Node has getters.
 
 - [ ] Reduce EventEmitter listener costs. One persistent string listener with one argument
       takes about 390 instructions and 12 ns per emit, against Node's 8 ns and Bun's 3;
@@ -1233,9 +1233,6 @@ completions.
       request holds the connection. `writeHead` on a detached ServerResponse throws
       "not writable".
 
-- [ ] https: emit `'connection'` on an `https.Server` for each accepted TCP socket, as
-      Node does before the TLS handshake. It never fires today.
-
 - [ ] WebSocket: cover the 300 s wait for the 101 response with a test, through a
       dispatcher with a short `headersTimeout` once that exists; only the 10 s connect
       window has one.
@@ -1474,8 +1471,9 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       `ext_key_usage` and `infoAccess` in peer certificates. rootCertificates uses
       the system store rather than Node's NSS list, and no certificate compression
       is offered. Plain 'connection' listeners on a tls.Server see a TLSSocket where
-      Node passes the raw socket. https.Server needs 'connection' and TLSSocket-like
-      sockets for 'tlsClientError'.
+      Node passes the raw socket. An https.Server hands one socket to 'connection' and
+      'secureConnection', where Node passes the raw socket and then a TLSSocket, and
+      needs TLSSocket-like sockets for 'tlsClientError'.
 
 - [ ] modules: make dynamic CommonJS wrapper `require` opt-in. Enable the runtime
       lookup and retain the builtin loader together when the option is selected.

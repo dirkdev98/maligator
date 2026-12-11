@@ -232,6 +232,7 @@ tests/native/proxy-revocation.test.ts
 tests/native/node-tls-authentication.test.ts
 tests/native/node-tls.test.ts
 tests/native/node-http2.test.ts
+tests/native/node-http2-reused-transport-buffer.test.ts
 tests/native/node-zlib.test.ts
 tests/native/node-zlib-compress.test.ts
 tests/native/node-zlib-process-chunk.test.ts
