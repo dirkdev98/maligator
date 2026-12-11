@@ -920,14 +920,18 @@ MalSerializedValue *mal_serialize(
     MalValue roots[2] = {value, transfer_list};
     MalRootSpan span;
     mal_gc_root(&span, roots, 2);
-    SerEncoder enc = {
-        .vm = vm,
-        .snap = snap,
-        .capacity = SER_INLINE_BYTES,
-        .resource_capacity = 1,
-        .limits = limits,
-        .hooks = hooks,
-    };
+    // Field by field: an aggregate initializer would zero the inline memo and root
+    // arrays, about 1.5 KB per message, which their users initialize before reading.
+    SerEncoder enc;
+    enc.vm = vm;
+    enc.snap = snap;
+    enc.capacity = SER_INLINE_BYTES;
+    enc.resource_capacity = 1;
+    enc.user_code_calls = 0;
+    enc.limits = limits;
+    enc.hooks = hooks;
+    enc.error = nullptr;
+    enc.copied_bytes = 0;
     enc_memo_init(&enc.memo);
     enc_roots_init(&enc.memo_roots);
     enc_roots_init(&enc.scratch);
