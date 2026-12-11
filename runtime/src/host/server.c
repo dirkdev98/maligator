@@ -1266,8 +1266,16 @@ static void conn_process_stream(MalHttpConn *c) {
         }
         bool body_blocked = c->request_stream_open && c->request_has_body
             && !c->request_discard && c->request_read_credit == 0;
-        // Completion carries no body bytes and cannot require another read credit.
-        if (body_blocked && !c->codec.complete_pending) return;
+        // Completion carries no body bytes and cannot require another read credit. A body
+        // the application holds back still stages up to a read turn, so a peer's reset
+        // closes the connection then rather than at its next write.
+        if (body_blocked && !c->codec.complete_pending) {
+            if (!c->read_ended && c->rlen < MAL_HTTP_READ_TURN && !c->read_op.active
+                && !conn_arm_read(c)) {
+                conn_close(c);
+            }
+            return;
+        }
 
         usize supplied = c->rlen;
         if (supplied > MAL_HTTP_CODEC_BODY_MAX) supplied = MAL_HTTP_CODEC_BODY_MAX;

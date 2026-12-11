@@ -358,9 +358,11 @@ typedef struct MalNodeHttpRequestState {
     bool request_end_counted;
     bool peer_end_pending;
     bool request_read_started;
-    bool request_auto_discard;
     bool request_detached_destroyed;
     bool request_destroy_pending;
+    // The request left Node's in-flight list: its response finished or its connection
+    // closed, so a later connection close no longer aborts it.
+    bool request_settled;
     bool response_transport_complete;
     bool response_terminal_delivered;
     bool response_end_counted;
@@ -627,6 +629,9 @@ static void http_define(MalVm *vm, MalValue receiver, const char *name, MalValue
 static void http_put(MalVm *vm, MalValue receiver, const char *name, MalValue value);
 static bool http_emit(MalVm *vm, MalValue receiver, const char *event);
 static bool http_emit_error(MalVm *vm, MalValue receiver, MalValue error);
+static bool http_call_method(
+    MalVm *vm, MalValue receiver, const char *name, const MalValue *args, i32 argc);
+static void http_response_dispatch_terminal(MalVm *vm, struct MalNodeHttpRequestState *request);
 static MalNodeHttpSocketState *http_socket_for_receiver(MalValue receiver);
 static void http_server_inactivity_event(void *data, MalHttpConn *conn, u64 generation);
 static void http_server_client_error_event(void *data, MalHttpConn *conn, const MalHttpClientError *error);
@@ -1129,6 +1134,94 @@ static MalValue http_incoming_destroy(
 done:
     mal_gc_unroot(&root);
     return receiver;
+}
+
+/*
+ * Node's abortIncoming: a connection that closes before its response finished destroys
+ * the request with an ECONNRESET 'aborted' error. 'aborted' comes at once unless the
+ * handler read the whole request; 'error', to listeners only, and 'close' follow on a
+ * tick, after the response's and the socket's 'close'.
+ */
+static void http_incoming_abort_on_close(MalVm *vm, MalNodeHttpRequestState *state) {
+    if (state->request_settled) return;
+    state->request_settled = true;
+    if (mal_value_is_undefined(state->request) || state->request_detached_destroyed
+        || state->request_destroy_pending) {
+        return;
+    }
+    MalValue roots[] = {state->request, mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    if (!mal_vm_get_static(vm, roots[0], (const byte *) "destroyed", &roots[2])
+        || mal_value_is_truthy(roots[2])
+        || !mal_vm_get_static(vm, roots[0], (const byte *) "readableEnded", &roots[2])) {
+        goto done;
+    }
+    bool ended = mal_value_is_truthy(roots[2]);
+    if (!mal_vm_get_static(vm, roots[0], (const byte *) "complete", &roots[2])) goto done;
+    bool aborted = !ended || !mal_value_is_truthy(roots[2]);
+    roots[1] = http_client_coded_error(vm, "aborted", "ECONNRESET");
+    if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
+    http_incoming_mark_destroyed(vm, roots[0], roots[1]);
+    if (aborted) http_incoming_abort(vm, roots[0]);
+    if (vm->completion.kind != MAL_COMPLETION_THROW)
+        http_enqueue_destroy_task(vm, "incomingClose", http_incoming_detached_close, roots, 2);
+done:
+    mal_gc_unroot(&root);
+}
+
+/*
+ * Node's resOnFinish: a finished response settles its request, and dumps one the handler
+ * never consumed so that it ends and closes. True when the request's 'end' is scheduled,
+ * which Node emits before the response's 'close'.
+ *
+ * A fully received request nobody listens to is left as it is: only its readable state
+ * would change, and writing it costs every unread request (every GET) more than a
+ * percent of its instructions in Express. Its `readableEnded`, `destroyed` and `closed`
+ * stay false where Node's turn true a tick or two after 'finish'.
+ */
+static bool http_incoming_finish(MalVm *vm, MalNodeHttpRequestState *state) {
+    if (state->request_settled) return false;
+    state->request_settled = true;
+    if (mal_value_is_undefined(state->request) || state->request_detached_destroyed
+        || state->request_read_started) {
+        return false;
+    }
+    MalPropertyLookup listeners = mal_object_get_own_static(
+        vm, mal_value_to_object(state->request), (const byte *) "_eventsCount");
+    bool heard = !listeners.present || !mal_value_is_int32(listeners.desc.value)
+        || mal_value_to_i32(listeners.desc.value) != 0;
+    if (!heard && state->request_terminal_delivered) return false;
+    MalValue roots[] = {state->request, mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    bool scheduled = false;
+    if (!mal_vm_get_static(vm, roots[0], (const byte *) "_readableState", &roots[1])
+        || !mal_value_is_object(roots[1])) {
+        goto done;
+    }
+    MalPropertyLookup resume_scheduled = mal_object_get_own_static(
+        vm, mal_value_to_object(roots[1]), (const byte *) "resumeScheduled");
+    if (resume_scheduled.present && mal_value_is_truthy(resume_scheduled.desc.value)) goto done;
+    if (mal_node_events_listener_count(vm, roots[0], "data") > 0) {
+        roots[2] = mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) "data"));
+        if (!http_call_method(vm, roots[0], "removeAllListeners", &roots[2], 1)) goto done;
+    }
+    // Node 26 ends a fully received, unread request with read(0) instead of resume().
+    bool whole = state->request_terminal_delivered && state->request_end_success;
+    if (whole) {
+        if (!mal_vm_get_static(vm, roots[0], (const byte *) "readableLength", &roots[2])) goto done;
+        whole = mal_ops_is_number(roots[2]) && mal_ops_number_as_f64(roots[2]) == 0;
+    }
+    if (whole) {
+        roots[2] = mal_value_from_i32(0);
+        scheduled = http_call_method(vm, roots[0], "read", &roots[2], 1);
+    } else {
+        scheduled = http_call_method(vm, roots[0], "resume", nullptr, 0);
+    }
+done:
+    mal_gc_unroot(&root);
+    return scheduled && vm->completion.kind != MAL_COMPLETION_THROW;
 }
 
 static void http_queue_peer_end(void *data) {
@@ -6141,7 +6234,6 @@ static void http_response_complete(void *data, bool success, MalHttpSocketFailur
     if (!success) state->ended = true;
     if (success && !state->request_transport_complete
         && !state->request_read_started) {
-        state->request_auto_discard = true;
         mal_http_conn_request_discard(state->conn);
     } else if (!success || state->request_terminal_delivered) {
         state->conn = nullptr;
@@ -6239,7 +6331,12 @@ static void http_request_deliver_read(
         if (has_request && state->request_end_success) {
             MalValue end = mal_value_new_null();
             (void) http_call_method(vm, state->request, "push", &end, 1);
-        } else if (has_request) {
+        } else if (has_request && !state->request_destroy_pending
+                   && state->response_transport_complete && !state->response_succeeded
+                   && !state->response_terminal_delivered) {
+            // The connection closed under both: Node handles the two in one socket 'close'.
+            http_response_dispatch_terminal(vm, state);
+        } else if (has_request && !state->request_settled) {
             if (!state->request_destroy_pending) {
                 http_incoming_mark_destroyed(vm, state->request, state->request_destroy_error);
                 http_incoming_abort(vm, state->request);
@@ -6309,14 +6406,24 @@ static void http_response_dispatch_terminal(
         http_define(
             vm, request->response, "writableFinished",
             mal_value_new_boolean(true));
-        // Node 26's onFinish calls the end() callbacks before the 'finish' listeners.
+        // Node 26's onFinish calls the end() callbacks before the 'finish' listeners,
+        // and the server's own 'finish' listener, which settles the request, runs first.
         http_end_callbacks_run(vm, &request->end_callbacks, mal_value_new_null());
+        bool request_ending = vm->completion.kind != MAL_COMPLETION_THROW
+            && http_incoming_finish(vm, request);
         if (vm->completion.kind != MAL_COMPLETION_THROW) http_emit(vm, request->response, "finish");
         if (vm->completion.kind != MAL_COMPLETION_THROW) {
             http_put(
                 vm, request->response, "destroyed", mal_value_new_boolean(true));
-            http_outgoing_flag(vm, request->response, HTTP_OUTGOING_CLOSED, true);
-            http_emit(vm, request->response, "close");
+            // Node emits the response's 'close' on a tick, behind the dumped request's
+            // 'end'. Without request events nothing can tell the two apart.
+            if (request_ending) {
+                http_enqueue_destroy_task(
+                    vm, "outgoingClose", http_outgoing_close_task, &request->response, 1);
+            } else {
+                http_outgoing_flag(vm, request->response, HTTP_OUTGOING_CLOSED, true);
+                http_emit(vm, request->response, "close");
+            }
         }
     } else if (!mal_value_is_undefined(request->response)) {
         http_put(
@@ -6347,17 +6454,15 @@ static void http_response_dispatch_terminal(
             }
         }
         http_end_callbacks_run(vm, &request->end_callbacks, roots[0]);
+        // Node's socket 'close' aborts the request, closes the response and then reaches
+        // the socket's own listeners, all before the request's 'error' and 'close' tick.
+        if (vm->completion.kind != MAL_COMPLETION_THROW) http_incoming_abort_on_close(vm, request);
         if (vm->completion.kind != MAL_COMPLETION_THROW) {
             http_outgoing_flag(vm, request->response, HTTP_OUTGOING_CLOSED, true);
             http_emit(vm, request->response, "close");
         }
+        if (vm->completion.kind != MAL_COMPLETION_THROW) (void) http_server_drain_socket_close(vm);
         mal_gc_unroot(&root);
-    }
-    if (request->request_auto_discard && !request->request_detached_destroyed
-        && !request->request_terminal_delivered
-        && !mal_value_is_undefined(request->request)
-        && vm->completion.kind != MAL_COMPLETION_THROW) {
-        (void) http_call_method(vm, request->request, "resume", nullptr, 0);
     }
     http_request_maybe_complete(request);
 }
