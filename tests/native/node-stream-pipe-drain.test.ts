@@ -14,7 +14,7 @@ const fixture = "tests/local/node-stream-pipe-drain.mjs";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-stream-pipe-drain-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
-describe("Readable pipe backpressure", () => {
+describe("Readable pipe", () => {
 	let binaries: { compiled: string; interpreted: string };
 	beforeAll(() => {
 		binaries = buildBackendPairFromOneProgramImage({
@@ -25,7 +25,7 @@ describe("Readable pipe backpressure", () => {
 		});
 	});
 
-	it("matches Node while draining buffered data with a pending producer read", () => {
+	it("matches Node's pipe listeners, pauses and drains", () => {
 		const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
 		for (const binary of [binaries.compiled, binaries.interpreted]) {
 			expect(runToStdout(binary)).toBe(expected);

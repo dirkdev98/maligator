@@ -100,8 +100,62 @@ async function waitsForEveryDestination() {
 	);
 }
 
+// pipe() adds an ordinary 'data' listener, so it runs in registration order and counts.
+async function pipesThroughAnOrdinaryDataListener() {
+	const log = [];
+	const source = new Readable({ read() {} });
+	source.on("pause", () => log.push("pause"));
+	source.on("data", (data) => log.push(`before ${data}`));
+	const destination = heldWritable();
+	source.pipe(destination.stream);
+	source.on("data", (data) => log.push(`after ${data}`));
+	const names = source.listeners("data").map((listener) => listener.name || "anonymous");
+	log.push(`data listeners: ${source.listenerCount("data")} ${names.join(",")}`);
+	source.push("x");
+	source.push("y");
+	await tick();
+	log.push(`written ${destination.chunks.join("")}`);
+	destination.callbacks.shift()();
+	await tick();
+	log.push(`written ${destination.chunks.join("")}`);
+	source.unpipe(destination.stream);
+	log.push(
+		`unpiped: data=${source.listenerCount("data")} drain=${destination.stream.listenerCount("drain")}`,
+	);
+	console.log(log.join("\n"));
+}
+
+async function deliversToEveryPipeInOrder() {
+	const log = [];
+	const source = new Readable({ read() {} });
+	const writable = (name) =>
+		new Writable({
+			write(chunk, encoding, callback) {
+				log.push(`${name} ${chunk}`);
+				callback();
+			},
+		});
+	const first = writable("first");
+	source.pipe(first);
+	const between = (data) => log.push(`listener ${data}`);
+	source.on("data", between);
+	source.pipe(writable("second"));
+	source.push("1");
+	await tick();
+	source.removeListener("data", between);
+	source.push("2");
+	await tick();
+	source.unpipe();
+	log.push(
+		`unpiped all: data=${source.listenerCount("data")} flowing=${source.readableFlowing}`,
+	);
+	console.log(log.join("\n"));
+}
+
 await drainBufferedChunks(false);
 await drainBufferedChunks(true);
 await keepsOneDrainListenerPerPipe();
 await waitsForEveryDestination();
+await pipesThroughAnOrdinaryDataListener();
+await deliversToEveryPipeInOrder();
 console.log("PASS");

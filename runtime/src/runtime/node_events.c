@@ -1151,6 +1151,16 @@ MalCompletion mal_node_events_emit_named(
     return ee_emit_named_listeners(vm, receiver, name, argument, listeners);
 }
 
+bool mal_node_events_named_listeners(MalVm *vm, MalValue receiver, const char *name, MalValue *out) {
+    struct MalNodeEmitLoads *loads = vm->node_emit_loads;
+    MalValue emit;
+    if (!ee_emit_cached(vm, loads, receiver, &emit) || !ee_is_native_emit(vm, emit)) return false;
+    MalObject *events = ee_constructed_events(vm, mal_value_to_object(receiver));
+    if (events == nullptr) return false;
+    *out = ee_listener_value_named(vm, loads, events, name);
+    return true;
+}
+
 static MalValue ee_remove_listener(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target,
     MalValue callee) {
