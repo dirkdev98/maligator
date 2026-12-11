@@ -441,12 +441,6 @@ Runtime eval may remove source closure without invalidating authority closure.
 
 ## Performance diagnosis and admission
 
-- [ ] Make the static atom cache in `intrinsics.c` steady across runs. It is
-      direct-mapped by string address, so which names collide changes with where the
-      binary loads, and benchmarks land in two instruction modes (node:stream transform
-      3,725 or 3,898 per chunk; Readable construction 7,290 to 8,215 before stream
-      construction kept its own atoms).
-
 - [ ] Measure a guarded lookup of `super.leaf` using the current prototype of the
       getter's home object. Compare with a direct inherited read after reparenting
       the home object and after replacing the superclass accessor.
@@ -1241,15 +1235,19 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       GC-stress execution.
 
 - [ ] Close the for-await gaps with Node and Bun. Per element over 1M elements,
-      compiled: a ReadableStream takes 72 ns and 1,990 instructions against Node's
-      66 and 1,720 and Bun's 64 and 1,760; an async generator 72 and 2,010 against
-      Node's 85 and 2,000 and Bun's 40 and 1,140. Node delivers a queued stream
-      chunk in one tick where WebIDL and Bun take two. What remains is a promise
-      per next(), which a fused for-await next and await could skip for intrinsic
-      iterators; the compiled coroutine resume prologue and snapshot clear, about a
-      third of self time; and an async generator's `yield v`, which resumes the
-      body after Await(v) only to suspend it again, where the await job could
-      perform the yield itself when nothing runs between them.
+      compiled: an async generator takes 56 ns and 1,630 instructions against Node's
+      86 and about 1,665 and Bun's 51 and about 1,306; a ReadableStream takes 89 ns
+      and 2,495 instructions against Node's 82 and about 1,775 and Bun's 103 and about
+      2,635. Native async iterators (ReadableStream, node:stream) still make a Promise
+      per next(); for ReadableStream the read steps' reaction job would have to settle
+      the loop directly, and the iterator's ongoing promise would only be made when a
+      second next() or return() arrives while a read is in flight. Also left: the
+      iterator result object per element, the compiled coroutine resume prologue and
+      snapshot clear, and the check of the loop's next method each iteration. That
+      check costs other for-await loops about 19 instructions per iteration (+0.8% on
+      fetch-body) and could move to GetAsyncIterator; a conditional or shared helper
+      inside the await op instead lost LTO inlining and cost 650 instructions per
+      fetch-body round.
 
 - [ ] Complete BodyInit validation, arbitrary stream bodies, asynchronous consumption,
       BYOB, tee, and remaining Request and Response properties, and curate
