@@ -960,12 +960,14 @@ distinct when measuring text work.
       634 ns, but costs 13% more instructions. The windows and the WINDOW_UPDATE
       threshold already match Node's.
 
-- [ ] Decide whether fetch() should run its client off the main thread.
-      `fetch-keepalive-small` takes about 17.1 µs and 205k instructions per request,
-      against Bun's 12.2 µs and 229k and Node's 50 µs. Bun's lead is parallelism: it
-      uses 0.52 s of CPU for 0.22 s of wall time, where Maligator uses 0.27 s for 0.28 s.
-      Per request, a reused connection still costs two probe reads, when it is pooled
-      and when it is taken; the pooling one only closes a dirty connection early.
+- [ ] Measure a Fetch client thread under busy JavaScript and on concurrent downloads
+      dominated by TLS or decompression. With a separate Node origin, the initial
+      eight-chain keep-alive run took 11.7 µs per request on Maligator, 9.2 µs on Bun
+      and 34.9 µs on Node. A single chain took 35.2, 40.5 and 62.6 µs respectively.
+      After cutting client work, the eight-chain timing ranges overlap under load.
+      A spare core can overlap the network and decoding with JavaScript. Idle
+      sequential requests and single-core or CPU-quota containers can see less benefit
+      or get slower once they pay for body handoff and backpressure across threads.
 
 - [ ] Remove the remaining copies from the TLS read path. `tls-bulk-transfer` takes
       about 473 ns and 9.34k instructions per KiB, against Bun's 464 ns and 7.64k and
