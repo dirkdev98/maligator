@@ -929,14 +929,19 @@ static bool client_arm_read(MalHttpClient *client) {
         : mal_reactor_add_op(&client->host->reactor, &client->read_op);
 }
 
-static bool client_arm_write(MalHttpClient *client) {
+static bool client_schedule_write(MalHttpClient *client, bool ready) {
     if (client->write_op.active || client->fd < 0) return true;
     client->write_op = (MalOp) {
         .fd = client->fd,
         .interest = MAL_IO_WRITE,
         .waker = {.fn = client_write_ready, .data = client},
     };
-    return mal_reactor_add_op(&client->host->reactor, &client->write_op);
+    return ready ? mal_reactor_defer_op(&client->host->reactor, &client->write_op)
+                 : mal_reactor_add_op(&client->host->reactor, &client->write_op);
+}
+
+static bool client_arm_write(MalHttpClient *client) {
+    return client_schedule_write(client, false);
 }
 
 static void client_queue_write(
@@ -2699,7 +2704,10 @@ static bool client_start(
     if (client->supplied_stream) {
         /* The stream already owns its connection and event-loop reference. */
     } else if (reused) {
-        if (!client_arm_write(client) || !client_arm_read(client)) goto fail_linked;
+        // A reused plain Fetch socket can try the wire queue at the next reactor
+        // turn. The writer registers for readiness if the socket would block.
+        if (!client_schedule_write(client, agent == nullptr && tls == nullptr) || !client_arm_read(client))
+            goto fail_linked;
     } else if (mal_net_parse_ip(host_name, port, &address, &address_length)) {
         if (!h2_join(client) && client_connect(client, (const struct sockaddr *) &address, address_length)
             && !client_arm_write(client)) {
