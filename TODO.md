@@ -44,6 +44,19 @@ themselves commit the project to optimizing every API.
       compilation, event delivery and teardown. Preserve watcher behavior and report an
       unreproduced or runner-only failure explicitly.
 
+- [ ] Measure two test processes per macOS native remainder job. Locally, warm files
+      ran 1.78x faster with two processes, while one cold process already kept 2.2 of a
+      runner's 3 cores busy. Decide how a test that builds its own runtime variant keeps
+      two build jobs per process on a 3-CPU runner, then compare shard times on CI.
+
+- [ ] Build the product CLI once for selfhost-cli-check and share it as an artifact,
+      so its profile and large-source checks can run as separate jobs. The job takes
+      about 40 min: the ThinLTO production link (13.7 min on a cache miss), the runtime
+      build (5.3) and the profile checks (7.4).
+
+- [ ] Bring the Actions cache back under its 10 GB allowance (11.6 GB); the shared and
+      per-job snapshots sit at their 3 GiB cap.
+
 - [ ] Measure guarded arithmetic continuations, long-key hashing and cold FFI probes in
       full application and compiler workloads. Include Node and rebuilt native compiler
       costs, binding stub compilation/linking, peak memory and generated size. Require
@@ -1069,7 +1082,15 @@ completions.
 - [ ] Compare persistent Linux epoll interests with the current one-shot registration on
       representative keep-alive HTTP traffic. Preserve cancellation, stale-token and
       fd-reuse safety and avoid idle spin; accept only lower end-to-end CPU or request
-      latency with stable throughput and bounded registrations.
+      latency with stable throughput and bounded registrations. On Darwin, keep a
+      socket's kqueue write filter registered while writes are queued, as libuv does,
+      instead of re-enabling a fired filter at the next wait; the reset attribution in
+      `conn_close_io_failed` and the HTTP client's Darwin write path could then go.
+
+- [ ] Deliver host completions to JavaScript in the order they happened. A node:http
+      completion made in the reactor's deferred phase and a peer's data found by the
+      same pump's poll reach JavaScript through separate macrotask drains taken
+      round-robin, so their order depends on the drain cursor.
 
 - [ ] Let a single fs write over 512 MiB that needs a copy, an encoded string or a
       shared view, start when the blocking pool is idle. It can never reserve its
