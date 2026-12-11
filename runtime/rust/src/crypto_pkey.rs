@@ -515,7 +515,31 @@ fn ec_point_for_scalar(kind: u32, d: &[u8]) -> Result<Vec<u8>, i32> {
     })
 }
 
+/// ring's signing algorithm for a curve it implements. ring multiplies the base point
+/// with precomputed tables, which the RustCrypto curve crates leave out of `no_std`
+/// builds; P-256's are the ones ring's signer links anyway.
+fn ring_ec_curve(kind: u32) -> Option<&'static signature::EcdsaSigningAlgorithm> {
+    match kind {
+        KIND_EC_P256 => Some(&signature::ECDSA_P256_SHA256_FIXED_SIGNING),
+        KIND_EC_P384 => Some(&signature::ECDSA_P384_SHA384_FIXED_SIGNING),
+        _ => None,
+    }
+}
+
 fn ec_generate(kind: u32) -> Result<Material, i32> {
+    if let Some(alg) = ring_ec_curve(kind) {
+        // ring returns a fresh key only inside a PKCS#8 document, whose bytes live inline.
+        let document = EcdsaKeyPair::generate_pkcs8(alg, &SystemRandom::new())
+            .map(|document| Scrubbed(ManuallyDrop::new(document)))
+            .map_err(|_| MAL_PKEY_INVALID_KEY)?;
+        let (_, private) = pkcs8_parts(document.as_ref())?;
+        let (_, scalar, point) = sec1_parts(private, Some(kind))?;
+        return Ok(Material::Ec {
+            kind,
+            point: point.ok_or(MAL_PKEY_INVALID_KEY)?.to_vec(),
+            scalar: Some(scalar.to_vec()),
+        });
+    }
     let mut d = with_curve!(kind, curve => {
         let secret = curve::SecretKey::try_generate_from_rng(&mut SystemRng(SystemRandom::new()))
             .map_err(|_| MAL_PKEY_INVALID_KEY)?;
@@ -668,10 +692,23 @@ fn ec_from_parts(kind: u32, scalar: &[u8], point: Option<&[u8]>) -> Result<Mater
     }
     let mut d = vec![0u8; size - scalar.len()];
     d.extend_from_slice(scalar);
-    let derived = ec_point_for_scalar(kind, &d).and_then(|derived| match point {
-        Some(point) if ec_public_point(kind, point)? != derived => Err(MAL_PKEY_INVALID_KEY),
-        _ => Ok(derived),
-    });
+    let derived = match (point, ring_ec_curve(kind)) {
+        // ring derives the point from the scalar and rejects a mismatch.
+        (Some(point), Some(alg)) => ec_public_point(kind, point).and_then(|point| {
+            let rng = SystemRandom::new();
+            match EcdsaKeyPair::from_private_key_and_public_key(alg, &d, &point, &rng) {
+                Ok(pair) => {
+                    drop(Scrubbed(ManuallyDrop::new(pair)));
+                    Ok(point)
+                }
+                Err(_) => Err(MAL_PKEY_INVALID_KEY),
+            }
+        }),
+        _ => ec_point_for_scalar(kind, &d).and_then(|derived| match point {
+            Some(point) if ec_public_point(kind, point)? != derived => Err(MAL_PKEY_INVALID_KEY),
+            _ => Ok(derived),
+        }),
+    };
     match derived {
         Ok(point) => Ok(Material::Ec {
             kind,
@@ -687,6 +724,12 @@ fn ec_from_parts(kind: u32, scalar: &[u8], point: Option<&[u8]>) -> Result<Mater
 
 /// SEC1 ECPrivateKey; `curve` comes from the PKCS#8 algorithm when wrapped.
 fn ec_from_sec1(der: &[u8], curve: Option<u32>) -> Result<Material, i32> {
+    let (kind, scalar, point) = sec1_parts(der, curve)?;
+    ec_from_parts(kind, scalar, point)
+}
+
+/// The curve, scalar and optional public point of a SEC1 ECPrivateKey, unchecked.
+fn sec1_parts(der: &[u8], curve: Option<u32>) -> Result<(u32, &[u8], Option<&[u8]>), i32> {
     let (body, _) = expect(der, 0x30).ok_or(MAL_PKEY_INVALID_KEY)?;
     let (version, body) = expect(body, 0x02).ok_or(MAL_PKEY_INVALID_KEY)?;
     if version != [1] {
@@ -717,7 +760,7 @@ fn ec_from_sec1(der: &[u8], curve: Option<u32>) -> Result<Material, i32> {
         }
         body = rest;
     }
-    ec_from_parts(kind.ok_or(MAL_PKEY_INVALID_KEY)?, scalar, point)
+    Ok((kind.ok_or(MAL_PKEY_INVALID_KEY)?, scalar, point))
 }
 
 fn ed25519_from_seed(seed: &[u8]) -> Result<Material, i32> {
@@ -733,7 +776,8 @@ fn ed25519_from_seed(seed: &[u8]) -> Result<Material, i32> {
     })
 }
 
-fn parse_pkcs8(der: &[u8]) -> Result<Material, i32> {
+/// The algorithm identifier and private key octets of a PrivateKeyInfo.
+fn pkcs8_parts(der: &[u8]) -> Result<(&[u8], &[u8]), i32> {
     let (body, _) = expect(der, 0x30).ok_or(MAL_PKEY_INVALID_KEY)?;
     let (version, body) = expect(body, 0x02).ok_or(MAL_PKEY_INVALID_KEY)?;
     if version != [0] && version != [1] {
@@ -741,6 +785,11 @@ fn parse_pkcs8(der: &[u8]) -> Result<Material, i32> {
     }
     let (algorithm, body) = expect(body, 0x30).ok_or(MAL_PKEY_INVALID_KEY)?;
     let (private, _) = expect(body, 0x04).ok_or(MAL_PKEY_INVALID_KEY)?;
+    Ok((algorithm, private))
+}
+
+fn parse_pkcs8(der: &[u8]) -> Result<Material, i32> {
+    let (algorithm, private) = pkcs8_parts(der)?;
     let (oid, params) = read_algorithm(algorithm).ok_or(MAL_PKEY_INVALID_KEY)?;
     match oid {
         OID_RSA => rsa_from_pkcs1_private(private),

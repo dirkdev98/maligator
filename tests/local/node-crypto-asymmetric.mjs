@@ -178,6 +178,15 @@ for (const namedCurve of ["P-256", "secp384r1"]) {
 		format: "jwk",
 	});
 	console.log("ec jwk public equals", fromJwk.equals(publicKey));
+	const other = crypto
+		.generateKeyPairSync("ec", { namedCurve })
+		.publicKey.export({ format: "jwk" });
+	attempt(
+		"ec jwk private with another point",
+		() =>
+			crypto.createPrivateKey({ key: { ...jwk, x: other.x, y: other.y }, format: "jwk" })
+				.type,
+	);
 	const signer = crypto.createSign(hash).update(message);
 	console.log(
 		"ec createVerify",
