@@ -66,6 +66,7 @@ import {
 	readPrebuiltDevelopmentRunner,
 } from "./prebuilt-runtime.ts";
 import type { DevelopmentRunnerSourceDigests } from "./prebuilt-runtime.ts";
+import { removeAtProcessEnd } from "./process-scratch.ts";
 import { ensureNativeArtifacts } from "./runtime-build.ts";
 import type { NativeArtifacts } from "./runtime-build.ts";
 import { generatedHeaderDependencyHash, runtimeHeaderHash } from "./runtime-build.ts";
@@ -95,12 +96,21 @@ function linkScratchDirectory(context: NativeBuildContext): string {
 		: context.cacheDirectory;
 }
 
+/**
+ * Each process links its own runners, about 100 MB apiece, into a directory nothing else
+ * reads, and removes it when it ends. The `<pid>-` name lets cache maintenance remove the
+ * directory of a process that was killed before it could.
+ */
 function runnerWorkDirectory(context: NativeBuildContext): string {
-	return path.join(
+	const owned = path.join(
 		linkScratchDirectory(context),
 		"work",
 		"local-runner",
 		`${process.pid}-${RUNNER_WORK_ID}`,
+	);
+	removeAtProcessEnd(owned);
+	return path.join(
+		owned,
 		...(context.toolchain.cross === true ? [context.toolchain.rustTarget] : []),
 	);
 }

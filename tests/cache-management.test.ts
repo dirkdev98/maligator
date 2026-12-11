@@ -300,8 +300,32 @@ describe("Maligator cache management", () => {
 			environment: {},
 		});
 
-		expect(result?.pruned).toBeUndefined();
+		expect(result?.pruned?.removed).toEqual([]);
 		expect(existsSync(old)).toBe(true);
+	});
+
+	it("removes a finished process's runner directory from a cache within budget", () => {
+		const root = cacheRoot();
+		const live = artifact(root, "work/local-runner", `${process.pid}-live`, 100, 10);
+		const dead = artifact(
+			root,
+			"work/local-runner",
+			`${finishedProcessId()}-dead`,
+			100,
+			10,
+		);
+		const shared = artifact(root, "work/local-runner", "0123abcd", 100, 10);
+
+		maintainMaligatorCache({
+			cacheRoot: root,
+			nowMs: pruneNowMs,
+			freeBytes: 500 * GIB,
+			environment: {},
+		});
+
+		expect(existsSync(dead)).toBe(false);
+		expect(existsSync(live)).toBe(true);
+		expect(existsSync(shared)).toBe(true);
 	});
 
 	it("starts background maintenance only when it is due", () => {

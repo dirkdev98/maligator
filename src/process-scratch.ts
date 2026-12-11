@@ -1,0 +1,31 @@
+import { rmSync } from "node:fs";
+
+const owned = new Set<string>();
+
+function removeOwned(): void {
+	for (const directory of owned) rmSync(directory, { recursive: true, force: true });
+	owned.clear();
+}
+
+// Test pools stop their workers with SIGTERM, which skips exit listeners. When no other
+// listener owns the shutdown, remove the scratch and re-raise the signal, so the process
+// still ends the way the signal asked; otherwise the exit listener removes it.
+function removeOwnedOnSignal(signal: NodeJS.Signals): void {
+	if (process.listenerCount(signal) > 0) return;
+	removeOwned();
+	process.kill(process.pid, signal);
+}
+
+/**
+ * Removes `directory` when this process exits or a termination signal ends it. Only
+ * SIGKILL and crashes skip the removal, so the directory's name must let cache
+ * maintenance tell that its process is gone.
+ */
+export function removeAtProcessEnd(directory: string): void {
+	if (owned.size === 0) {
+		process.once("exit", removeOwned);
+		for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
+			process.once(signal, removeOwnedOnSignal);
+	}
+	owned.add(directory);
+}

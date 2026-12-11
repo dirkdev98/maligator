@@ -672,7 +672,7 @@ function pruneLocked(
 		if (RUST_ACTION_FAMILIES.has(familyName)) pruneActionFamily(familyName);
 	}
 
-	if (!dryRun && removed.length > 0) {
+	if (!dryRun && removed.some((candidate) => scratchOwner(candidate) === undefined)) {
 		// The smoke marker means its native/runtime prerequisites are warm. Any
 		// real artifact removal invalidates that premise, so the next gate must
 		// use its cold-start fuse instead of reporting a false warm timeout.
@@ -755,9 +755,9 @@ export interface CacheMaintenanceResult {
 }
 
 /**
- * What background maintenance does: measure the cache and, when it is over budget or
- * its volume is short of space, prune it back. Returns nothing while another
- * maintenance or prune holds the cache.
+ * What background maintenance does: measure the cache, remove the scratch of finished
+ * processes and, when it is over budget or its volume is short of space, prune it back.
+ * Returns nothing while another maintenance or prune holds the cache.
  */
 export function maintainMaligatorCache(
 	options: Pick<
@@ -782,14 +782,14 @@ export function maintainMaligatorCache(
 			const budget = cacheBudget(freeBytes + before.totalBytes, options.environment);
 			const lowDisk = freeBytes < DISK_RESERVE_BYTES;
 			result = { budget, freeBytes, measuredBytes: before.totalBytes };
-			if (before.totalBytes <= budget.maxBytes && !lowDisk)
-				return { bytes: before.totalBytes, removedBytes: 0 };
 			const shortfall = lowDisk ? 2 * DISK_RESERVE_BYTES - freeBytes : 0;
+			// Within budget, pruning to the current size removes only finished processes'
+			// scratch, which leaks whenever a process is killed before its exit cleanup.
 			result.pruned = pruneLocked(root, before, {
-				maxBytes: Math.max(
-					0,
-					Math.min(budget.targetBytes, before.totalBytes - shortfall),
-				),
+				maxBytes:
+					before.totalBytes <= budget.maxBytes && !lowDisk
+						? before.totalBytes
+						: Math.max(0, Math.min(budget.targetBytes, before.totalBytes - shortfall)),
 				minAgeMs: 0,
 				protectMs: lowDisk ? LOW_DISK_PROTECTION_MS : PROTECTION_MS,
 				nowMs,

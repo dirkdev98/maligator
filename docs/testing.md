@@ -826,8 +826,11 @@ explicitly.
 Maintenance runs beside other commands, including long-running `dev` and `run`
 processes in other projects. It never removes an entry used in the last hour (ten
 minutes on a nearly full volume) or scratch that belongs to a running process, and a
-read that races a removal sees an ordinary cache miss. Scratch left behind by a
-finished process is removed regardless of the budget. The linker's ThinLTO cache
+read that races a removal sees an ordinary cache miss. A process removes its own
+scratch, such as the development runners it links under `work/local-runner/<pid>-…`,
+when it exits or a termination signal ends it. Scratch left behind by a killed or
+crashed process is removed by every maintenance run and prune, regardless of the
+budget. The linker's ThinLTO cache
 and [Zig's local cross-build cache](native-builds.md#cache-layout) are managed
 families. Zig's local outputs are eligible when no cross build holds their lease.
 
