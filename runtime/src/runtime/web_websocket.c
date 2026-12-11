@@ -43,6 +43,8 @@ enum {
     WS_MAX_PENDING = 16 * 1024 * 1024,
     WS_MAX_PENDING_FRAMES = 16384,
     WS_MAX_WIRE_QUEUE = 17 * 1024 * 1024,
+    WS_CORK_INITIAL = 4 * 1024,
+    WS_CORK_LIMIT = 64 * 1024,
 };
 
 /* undici's dispatcher defaults: connectTimeout covers DNS, TCP and TLS, headersTimeout
@@ -113,8 +115,15 @@ typedef struct MalWebSocket {
     bool client_no_takeover;
     MalZlibStream *inflater;
     MalZlibStream *deflater;
+    /* Host writes not yet completed: a frame, or a batch of corked frames. */
     usize pending_frames;
     usize buffered;
+    /* Frames sent while a read's messages are delivered, such as replies from onmessage, leave as
+     * one write once delivery ends instead of a send each. `cork_payload` is their data payload,
+     * which the batch's completion returns to bufferedAmount. */
+    bool corked;
+    WsBuffer cork;
+    u64 cork_payload;
     u8 message_opcode;
     bool close_sent;
     bool close_received;
@@ -226,6 +235,7 @@ static void ws_free(MalWebSocket *ws) {
     free(ws->protocols);
     free(ws->input);
     free(ws->message.data);
+    free(ws->cork.data);
     mal_zlib_free(&ws->inflater);
     mal_zlib_free(&ws->deflater);
     mal_dns_result_release(ws->addresses);
@@ -239,11 +249,12 @@ static void ws_cleanup(MalVm *vm) {
     }
 }
 
-static bool ws_write_frame(MalWebSocket *ws, u8 opcode, const byte *payload, usize length, u64 token) {
-    usize header = 2 + (length < 126 ? 0 : length <= 0xffff ? 2 : 8) + 4;
-    if (ws->pending_frames >= WS_MAX_PENDING_FRAMES && opcode != 0x8) return false;
-    byte *frame = malloc(header + length);
-    if (frame == nullptr) return false;
+static usize ws_frame_size(usize length) {
+    return 2 + (length < 126 ? 0 : length <= 0xffff ? 2 : 8) + 4 + length;
+}
+
+/* Writes the masked frame into `frame`, which holds `ws_frame_size(length)` bytes. */
+static bool ws_encode_frame(byte *frame, u8 opcode, const byte *payload, usize length) {
     usize at = 0;
     frame[at++] = (byte) (0x80 | opcode);
     if (length < 126) {
@@ -257,12 +268,52 @@ static bool ws_write_frame(MalWebSocket *ws, u8 opcode, const byte *payload, usi
         for (int i = 7; i >= 0; i--) frame[at++] = (byte) ((u64) length >> (8 * i));
     }
     byte mask[4];
-    if (mal_host_entropy(mask, sizeof mask) != 0) { free(frame); return false; }
+    if (mal_host_entropy(mask, sizeof mask) != 0) return false;
     memcpy(frame + at, mask, 4);
     at += 4;
     for (usize i = 0; i < length; i++) frame[at + i] = payload[i] ^ mask[i & 3];
-    // The write token carries the payload length that bufferedAmount gives back on completion.
-    if (!mal_tcp_write_owned(mal_host(ws->vm), ws->operation, frame, header + length, token)) {
+    return true;
+}
+
+static bool ws_uncork(MalWebSocket *ws) {
+    if (ws->cork.length == 0) return true;
+    byte *batch = ws->cork.data;
+    usize length = ws->cork.length;
+    u64 token = ws->cork_payload + 1;
+    ws->cork = (WsBuffer) {0};
+    ws->cork_payload = 0;
+    if (!mal_tcp_write_owned(mal_host(ws->vm), ws->operation, batch, length, token)) {
+        free(batch);
+        return false;
+    }
+    ws->pending_frames++;
+    return true;
+}
+
+/* `token` is 1 plus the payload that counts toward bufferedAmount, or UINT64_MAX for the close
+ * frame, whose completion may cancel a failed connection. */
+static bool ws_write_frame(MalWebSocket *ws, u8 opcode, const byte *payload, usize length, u64 token) {
+    usize size = ws_frame_size(length);
+    if (ws->pending_frames >= WS_MAX_PENDING_FRAMES && opcode != 0x8) return false;
+    if (ws->corked && opcode != 0x8 && size <= WS_CORK_LIMIT - ws->cork.length) {
+        if (ws->cork.capacity == 0 && !ws_reserve(&ws->cork, WS_CORK_INITIAL, WS_CORK_LIMIT)) return false;
+        if (!ws_reserve(&ws->cork, size, WS_CORK_LIMIT)
+            || !ws_encode_frame(ws->cork.data + ws->cork.length, opcode, payload, length)) {
+            return false;
+        }
+        ws->cork.length += size;
+        ws->cork_payload += token - 1;
+        return true;
+    }
+    // Corked frames go first, so a close frame or an oversized one keeps its order.
+    if (!ws_uncork(ws)) return false;
+    byte *frame = malloc(size);
+    if (frame == nullptr) return false;
+    if (!ws_encode_frame(frame, opcode, payload, length)) {
+        free(frame);
+        return false;
+    }
+    if (!mal_tcp_write_owned(mal_host(ws->vm), ws->operation, frame, size, token)) {
         free(frame);
         return false;
     }
@@ -806,7 +857,17 @@ static bool mal_web_websocket_drain(MalVm *vm) {
             ws_arm_deadline(ws, WS_HANDSHAKE_TIMEOUT_MS);
             ws_send_request(ws);
         } else if (progress->kind == MAL_TCP_DATA) {
+            ws->corked = true;
             ws_on_data(vm, ws, progress->bytes, progress->length);
+            ws->corked = false;
+            // A failed connection is closing or cancelled, so its corked frames have nowhere to go.
+            if (ws->failed) {
+                free(ws->cork.data);
+                ws->cork = (WsBuffer) {0};
+                ws->cork_payload = 0;
+            } else if (!ws_uncork(ws)) {
+                ws_fail(vm, ws, 0);
+            }
         } else if (progress->kind == MAL_TCP_WRITE_COMPLETE && progress->write_token > 0) {
             ws->pending_frames--;
             if (progress->write_token == UINT64_MAX) {
