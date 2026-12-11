@@ -149,6 +149,12 @@ struct Owner {
     Endpoint *ready_head;
     Endpoint *ready_tail;
     WorkerThread *events_head;
+    // Set under `mutex` whenever the ready chain or the event list gains an entry, and
+    // cleared under it once both are empty. The drain reads it without the lock, so a
+    // receiver that keeps up with its posters does not take their lock between messages.
+    // Every setter wakes the reactor afterwards, and the event loop drains again after
+    // a wake, so a set that the drain missed is seen on the next turn.
+    _Atomic(bool) has_work;
 };
 
 static Endpoint *endpoint_peer(Endpoint *endpoint) {
@@ -171,6 +177,7 @@ static Owner *owner_new(MalReactor *reactor) {
     Owner *owner = calloc(1, sizeof(Owner));
     if (owner == nullptr) return nullptr;
     atomic_init(&owner->refcount, 1);
+    atomic_init(&owner->has_work, false);
     pthread_mutex_init(&owner->mutex, nullptr);
     owner->reactor = reactor;
     return owner;
@@ -320,6 +327,7 @@ static void endpoint_notify_locked(Endpoint *endpoint) {
         if (owner->ready_tail != nullptr) owner->ready_tail->ready_next = endpoint;
         else owner->ready_head = endpoint;
         owner->ready_tail = endpoint;
+        atomic_store_explicit(&owner->has_work, true, memory_order_seq_cst);
         mal_reactor_wake(owner->reactor);
     }
     pthread_mutex_unlock(&owner->mutex);
@@ -968,6 +976,7 @@ static void worker_post_event(WorkerThread *thread, ThreadEvent event) {
             thread->event_next = owner->events_head;
             owner->events_head = thread;
         }
+        atomic_store_explicit(&owner->has_work, true, memory_order_seq_cst);
         mal_reactor_wake(owner->reactor);
     }
     pthread_mutex_unlock(&owner->mutex);
@@ -1799,24 +1808,36 @@ const MalSerializeHooks *mal_workers_get_serialize_hooks(MalVm *vm) {
 // event.ports: every transferred port in transfer-list order, right after
 // mal_deserialize and before any JS. Ports the payload did not reference (a Node
 // reply port) are adopted here instead of closing when the snapshot is released.
+static bool transferred_port_descriptor(const MalSerializeHostDescriptor *descriptor) {
+    return descriptor != nullptr && descriptor->kind == DESCRIPTOR_PORT && descriptor->resource != nullptr;
+}
+
+// Adopts the ports a message transferred and returns them as an array, or undefined
+// when it moved none. Most messages move none, and only a delivery that builds a
+// MessageEvent needs the empty array, which message_event_new then creates.
 static MalValue transferred_ports(MalVm *vm, MalSerializedValue *snapshot) {
     u32 count = mal_serialized_value_transfer_count(snapshot);
-    if (count == 0) return mal_value_new_undefined();
-    MalValue *ports = malloc(count * sizeof(MalValue));
+    u32 port_count = 0;
+    for (u32 i = 0; i < count; i++) {
+        if (transferred_port_descriptor(mal_serialized_value_transferred_host(snapshot, i))) port_count++;
+    }
+    if (port_count == 0) return mal_value_new_undefined();
+    MalValue inline_ports[4];
+    MalValue *ports = port_count <= countof(inline_ports) ? inline_ports : malloc(port_count * sizeof(MalValue));
     if (ports == nullptr) {
         mal_vm_throw_allocation_error(vm);
         return mal_value_new_undefined();
     }
-    for (u32 i = 0; i < count; i++) ports[i] = mal_value_new_undefined();
+    for (u32 i = 0; i < port_count; i++) ports[i] = mal_value_new_undefined();
     MalRootSpan root;
-    mal_gc_root(&root, ports, (i32) count);
+    mal_gc_root(&root, ports, (i32) port_count);
     u32 n = 0;
     bool ok = true;
     for (u32 i = 0; i < count && ok; i++) {
         // Decode mutates only the PortTransfer resource, never the descriptor.
         MalSerializeHostDescriptor *descriptor =
             (MalSerializeHostDescriptor *) mal_serialized_value_transferred_host(snapshot, i);
-        if (descriptor == nullptr || descriptor->kind != DESCRIPTOR_PORT || descriptor->resource == nullptr) continue;
+        if (!transferred_port_descriptor(descriptor)) continue;
         PortTransfer *moving = descriptor->resource;
         if (moving->endpoint != nullptr) {
             ok = hooks_decode(nullptr, vm, descriptor, &ports[n]);
@@ -1832,7 +1853,7 @@ static MalValue transferred_ports(MalVm *vm, MalSerializedValue *snapshot) {
             &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), ports, n));
     }
     mal_gc_unroot(&root);
-    free(ports);
+    if (ports != inline_ports) free(ports);
     return result;
 }
 
@@ -1892,7 +1913,8 @@ static bool listeners_emit(MalVm *vm, Listeners *listeners, MalValue receiver, c
     const MalValue *args, i32 argc) {
     u32 count = listeners_count(listeners, name);
     if (count == 0) return true;
-    MalValue *callbacks = malloc(count * sizeof(MalValue));
+    MalValue inline_callbacks[4];
+    MalValue *callbacks = count <= countof(inline_callbacks) ? inline_callbacks : malloc(count * sizeof(MalValue));
     if (callbacks == nullptr) return true;
     u32 n = 0;
     for (u32 i = 0; i < listeners->count;) {
@@ -1913,7 +1935,7 @@ static bool listeners_emit(MalVm *vm, Listeners *listeners, MalValue receiver, c
         ok = !thrown(vm);
     }
     mal_gc_unroot(&root);
-    free(callbacks);
+    if (callbacks != inline_callbacks) free(callbacks);
     return ok;
 }
 
@@ -3507,6 +3529,7 @@ static void worker_requeue_exit(Owner *owner, WorkerThread *thread) {
         thread->event_next = owner->events_head;
         owner->events_head = thread;
     }
+    atomic_store_explicit(&owner->has_work, true, memory_order_seq_cst);
     if (owner->reactor != nullptr) mal_reactor_wake(owner->reactor);
     pthread_mutex_unlock(&owner->mutex);
 }
@@ -3661,6 +3684,7 @@ static bool workers_drain(MalVm *vm) {
     iso->inbox_turns = 0;
     urls_prune(iso);
     Owner *owner = iso->owner;
+    if (!atomic_load_explicit(&owner->has_work, memory_order_seq_cst)) return inbox_deliver(vm, iso);
     pthread_mutex_lock(&owner->mutex);
     WorkerThread *thread = owner->events_head;
     if (thread != nullptr) {
@@ -3710,6 +3734,9 @@ static bool workers_drain(MalVm *vm) {
         owner->ready_head = endpoint->ready_next;
         if (owner->ready_head == nullptr) owner->ready_tail = nullptr;
         endpoint->ready_queued = false;
+    }
+    if (owner->ready_head == nullptr && owner->events_head == nullptr) {
+        atomic_store_explicit(&owner->has_work, false, memory_order_seq_cst);
     }
     pthread_mutex_unlock(&owner->mutex);
     if (endpoint == nullptr) return inbox_deliver(vm, iso);
