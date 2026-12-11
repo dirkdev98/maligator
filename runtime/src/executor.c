@@ -6,6 +6,8 @@
 #include <signal.h>
 #include <stdlib.h>
 
+#include "spin_mutex.h"
+
 #define MAL_EXECUTOR_MAX_THREADS 4
 #define MAL_EXECUTOR_MAX_QUEUED 1024
 #define MAL_EXECUTOR_QUEUE_BYTES ((usize) 64 * 1024 * 1024)
@@ -49,6 +51,10 @@ struct MalExecutorPool {
     usize working_bytes;
     MalExecutorClientState *ready_head;
     MalExecutorClientState *ready_tail;
+    // Workers blocked on `work` and client shutdowns blocked on `settled`, so submits and
+    // finished jobs signal only when someone waits.
+    usize idle;
+    usize settle_waiters;
     bool stopping;
 };
 
@@ -81,7 +87,7 @@ static void mal_executor_ready_add(MalExecutorPool *pool, MalExecutorClientState
 
 static void *mal_executor_worker(void *data) {
     MalExecutorPool *pool = data;
-    pthread_mutex_lock(&pool->mutex);
+    mal_mutex_lock_spinning(&pool->mutex);
     for (;;) {
         MalExecutorClientState *client = pool->ready_head;
         while (client != nullptr && (client->running >= client->concurrency ||
@@ -90,7 +96,9 @@ static void *mal_executor_worker(void *data) {
         }
         if (client == nullptr) {
             if (pool->stopping) break;
+            pool->idle++;
             pthread_cond_wait(&pool->work, &pool->mutex);
+            pool->idle--;
             continue;
         }
         mal_executor_ready_remove(pool, client);
@@ -105,14 +113,15 @@ static void *mal_executor_worker(void *data) {
         mal_executor_ready_add(pool, client);
         pthread_mutex_unlock(&pool->mutex);
         job->run(job->data);
-        pthread_mutex_lock(&pool->mutex);
-        pool->working_bytes -= job->working_bytes;
-        client->running--;
+        usize working_bytes = job->working_bytes;
         free(job);
+        mal_mutex_lock_spinning(&pool->mutex);
+        pool->working_bytes -= working_bytes;
+        client->running--;
         // This worker takes the next eligible job itself; another one is woken only for
         // further queued work, which a freed concurrency or memory limit may release.
-        if (pool->queued > 1) pthread_cond_signal(&pool->work);
-        pthread_cond_broadcast(&pool->settled);
+        if (pool->queued > 1 && pool->idle > 0) pthread_cond_signal(&pool->work);
+        if (pool->settle_waiters > 0) pthread_cond_broadcast(&pool->settled);
     }
     pthread_mutex_unlock(&pool->mutex);
     return nullptr;
@@ -203,7 +212,7 @@ bool mal_executor_submit(MalExecutorClient *client, MalExecutorRun run,
     };
     MalExecutorClientState *state = client->state;
     MalExecutorPool *pool = state->pool;
-    pthread_mutex_lock(&pool->mutex);
+    mal_mutex_lock_spinning(&pool->mutex);
     if (!state->accepting || state->queued >= state->queue_capacity ||
             pool->queued >= MAL_EXECUTOR_MAX_QUEUED ||
             queued_bytes > MAL_EXECUTOR_QUEUE_BYTES - pool->queued_bytes) {
@@ -218,8 +227,11 @@ bool mal_executor_submit(MalExecutorClient *client, MalExecutorRun run,
     pool->queued++;
     pool->queued_bytes += queued_bytes;
     mal_executor_ready_add(pool, state);
-    pthread_cond_signal(&pool->work);
+    // Signalled after unlocking, so the woken worker does not block on the mutex at once.
+    // A worker that is not idle checks the queue under the mutex before it waits.
+    bool wake = pool->idle > 0;
     pthread_mutex_unlock(&pool->mutex);
+    if (wake) pthread_cond_signal(&pool->work);
     return true;
 }
 
@@ -239,7 +251,7 @@ bool mal_executor_cancel(MalExecutorClient *client, void *data) {
         pool->queued_bytes -= job->queued_bytes;
         if (state->head == nullptr) mal_executor_ready_remove(pool, state);
         free(job);
-        pthread_cond_broadcast(&pool->settled);
+        if (pool->settle_waiters > 0) pthread_cond_broadcast(&pool->settled);
         pthread_mutex_unlock(&pool->mutex);
         return true;
     }
@@ -285,8 +297,10 @@ void mal_executor_client_shutdown(MalExecutorClient *client) {
         queued = next;
     }
     pthread_mutex_lock(&pool->mutex);
+    pool->settle_waiters++;
     while (state->running != 0 || state->queued != 0)
         pthread_cond_wait(&pool->settled, &pool->mutex);
+    pool->settle_waiters--;
     pthread_mutex_unlock(&pool->mutex);
 }
 
