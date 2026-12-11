@@ -99,6 +99,18 @@ static const char *const stream_value_names[] = {
 };
 static_assert(countof(stream_value_names) == STREAM_VALUE_STREAM_ERROR - STREAM_VALUE_ERRORED + 1);
 
+/* Node's own data fields, as the constructors add them. */
+enum {
+    STREAM_WRITABLE_DATA_HIGH_WATER_MARK, STREAM_WRITABLE_DATA_LENGTH, STREAM_WRITABLE_DATA_CORKED,
+    STREAM_WRITABLE_DATA_COUNT,
+};
+enum {
+    STREAM_READABLE_DATA_HIGH_WATER_MARK, STREAM_READABLE_DATA_BUFFER, STREAM_READABLE_DATA_BUFFER_INDEX,
+    STREAM_READABLE_DATA_LENGTH, STREAM_READABLE_DATA_PIPES, STREAM_READABLE_DATA_COUNT,
+};
+
+static_assert(STREAM_READABLE_DATA_COUNT >= STREAM_WRITABLE_DATA_COUNT);
+
 typedef struct MalStreamStateObject {
     MalObject object;
     MalObjectStorage object_storage;
@@ -140,22 +152,18 @@ typedef struct MalStreamStateObject {
     MalValue pipe_sources;
     // The error destroy() recorded first, which Node's errored can outlive or precede.
     MalValue stream_error;
+    /*
+     * Slot storage for Node's own data fields, which the embedded sidecar points at, so
+     * a state needs no separate buffer or finalizer. Properties added past these move
+     * the fields to an owned buffer, as for any object that outgrows its slots.
+     */
+    MalValue data_slots[STREAM_READABLE_DATA_COUNT];
 } MalStreamStateObject;
 
 static inline MalStreamStateObject *stream_state_native(MalValue value) {
     return mal_value_is_heap_type(value, MAL_HEAP_NODE_STREAM_STATE_OBJECT)
         ? (MalStreamStateObject *) mal_value_to_heap(value) : nullptr;
 }
-
-/* Node's own data fields, as the constructors add them. */
-enum {
-    STREAM_WRITABLE_DATA_HIGH_WATER_MARK, STREAM_WRITABLE_DATA_LENGTH, STREAM_WRITABLE_DATA_CORKED,
-    STREAM_WRITABLE_DATA_COUNT,
-};
-enum {
-    STREAM_READABLE_DATA_HIGH_WATER_MARK, STREAM_READABLE_DATA_BUFFER, STREAM_READABLE_DATA_BUFFER_INDEX,
-    STREAM_READABLE_DATA_LENGTH, STREAM_READABLE_DATA_PIPES, STREAM_READABLE_DATA_COUNT,
-};
 
 // The current slot storage while the state keeps its constructor's shape, null after that.
 static inline __attribute__((always_inline)) MalValue *stream_state_data(MalStreamStateObject *state) {
@@ -1076,6 +1084,11 @@ static MalValue stream_new_state(MalVm *vm, bool writable) {
     state->pipes_no_end = mal_value_new_undefined();
     state->pipe_sources = mal_value_new_undefined();
     state->stream_error = mal_value_new_undefined();
+    for (u32 index = 0; index < countof(state->data_slots); index++) {
+        state->data_slots[index] = mal_value_new_undefined();
+    }
+    state->object_storage.fields = state->data_slots;
+    state->object.slot_capacity = (u8) countof(state->data_slots);
     return mal_value_from_object(&state->object);
 }
 

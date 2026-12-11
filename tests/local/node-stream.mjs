@@ -869,6 +869,46 @@ async function main() {
 		"each read calls the stream's current _read",
 	);
 
+	const grownReadable = new Readable({ read() {} });
+	const grownReadableState = grownReadable._readableState;
+	const readableHighWaterMark = grownReadableState.highWaterMark;
+	for (let i = 0; i < 8; i++) grownReadableState["extra" + i] = i;
+	grownReadable.push("x");
+	grownReadable.push("y");
+	grownReadable.push(null);
+	const grownChunks = [];
+	grownReadable.on("data", (chunk) => grownChunks.push(String(chunk)));
+	await onEvent(grownReadable, "end");
+	check(
+		grownChunks.join() === "x,y" &&
+			grownReadableState.extra7 === 7 &&
+			grownReadableState.length === 0 &&
+			grownReadableState.highWaterMark === readableHighWaterMark,
+		"a readable state keeps its fields after gaining own properties",
+	);
+
+	const grownWrites = [];
+	const grownWritable = new Writable({
+		decodeStrings: false,
+		write(chunk, encoding, done) {
+			grownWrites.push(chunk);
+			done();
+		},
+	});
+	const grownWritableState = grownWritable._writableState;
+	const writableHighWaterMark = grownWritableState.highWaterMark;
+	for (let i = 0; i < 8; i++) grownWritableState["extra" + i] = i;
+	grownWritable.write("x");
+	grownWritable.end("y");
+	await onEvent(grownWritable, "finish");
+	check(
+		grownWrites.join() === "x,y" &&
+			grownWritableState.extra7 === 7 &&
+			grownWritableState.length === 0 &&
+			grownWritableState.highWaterMark === writableHighWaterMark,
+		"a writable state keeps its fields after gaining own properties",
+	);
+
 	console.log("RESULT " + passed + "/" + total);
 }
 
