@@ -1098,28 +1098,13 @@ completions.
 
 ## HTTP serving
 
-- [ ] node:http: drop the corked framing from `writableLength` once `end()` flushes it.
-      After 'drain', `end("tail")` with a full transport budget leaves `writableLength`
-      at 4 where Node reports 0. A chunked ClientRequest also leaves out Node's
-      per-write chunk framing.
+- [ ] node:http: emit 'aborted', 'error' and 'close' on an IncomingMessage the handler
+      never read when its connection drops, and 'close' after a normal finish. Node
+      dumps the unread request and closes it; Maligator emits none of these.
 
-- [ ] node:http: give writes and `end()` callbacks that fail in flight Node's errors,
-      `write EPIPE` or `write ECONNRESET` with their code. The transport frees the
-      connection and reports only `success = false`, so server.c and the client
-      transport need to pass on the errno that ended it.
-
-- [ ] node:http: hold a corked response's head until `uncork()`. The transport
-      writes the head at commit, so `res.cork(); res.writeHead(200);
-      res.write("a")` sends the head before the matching `uncork()`.
-
-- [ ] `maligator:http`: give status codes without a reason phrase in
-      `mal_fetch_reason` their RFC 9110 phrase. A 413 response goes out as
-      `413 OK`.
-
-- [ ] node:http: emit 'close' on the server socket facade when its connection closes,
-      and give it Node's `readableHighWaterMark` and `writableHighWaterMark`.
-      `req.socket.once("close")` never fires after the client resets, and both marks
-      read undefined where Node reports 65536.
+- [ ] node:http: route a server socket's write failure to the server's 'clientError',
+      as Node's socketOnError does, and give the socket facade's 'error' the same error
+      object the write callbacks get.
 
 - [ ] node:http: allocate the Node-shaped ReadableState lazily. An IncomingMessage
       allocates 146 B more per request since ReadableState took Node's fields and an
