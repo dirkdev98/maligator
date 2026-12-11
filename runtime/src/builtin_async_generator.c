@@ -2,6 +2,8 @@
 
 #include <stdlib.h>
 
+#include "async_function.h"
+
 #include "builtin_eval.h"
 #include "builtin_iterator.h"
 #include "builtin_promise.h"
@@ -290,6 +292,33 @@ void mal_async_generator_yield(MalVm *vm, MalGeneratorObject *agen) {
     agen->activation.yielded_value = mal_value_new_undefined();
 
     mal_async_generator_resume_next(vm, agen);
+}
+
+void mal_async_generator_await_yield(MalVm *vm, MalGeneratorObject *agen) {
+    MalValue awaited = agen->activation.yielded_value;
+    MalRootSpan span;
+    mal_gc_root(&span, &awaited, 1);
+    // The await owns the operand now; agen_running stays set, so later requests
+    // keep queueing until the yield settles the front one.
+    mal_gc_write_barrier(agen->activation.yielded_value);
+    agen->activation.yielded_value = mal_value_new_undefined();
+    agen->activation.await_yields = true;
+    mal_async_function_await(vm, &agen->object.header, awaited);
+    mal_gc_unroot(&span);
+}
+
+void mal_async_generator_yield_awaited(MalVm *vm, MalGeneratorObject *agen, MalValue value) {
+#if MAL_REALMS
+    // The yield belongs to the generator's execution, which a body resume would enter.
+    MalRealm *saved_realm = vm->current_realm;
+    mal_vm_realm_switch_to(vm, agen->activation.frame.realm);
+#endif
+    mal_gc_write_barrier(agen->activation.yielded_value);
+    agen->activation.yielded_value = value;
+    mal_async_generator_yield(vm, agen);
+#if MAL_REALMS
+    mal_vm_realm_switch_to(vm, saved_realm);
+#endif
 }
 
 void mal_async_generator_return(MalVm *vm, MalGeneratorObject *agen, MalValue value) {

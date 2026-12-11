@@ -4444,7 +4444,7 @@ function emitInstruction(
 		case "ASYNC_START":
 			return `{ .opcode = MAL_OP_ASYNC_START }`;
 		case "YIELD":
-			return `{ .opcode = MAL_OP_YIELD, .as.yield = { .yielded_src = ${instruction.yieldedSrc}, .value_dst = ${instruction.valueDst}, .mode_dst = ${instruction.modeDst}, .delegated_result = ${instruction.delegatedResult} } }`;
+			return `{ .opcode = MAL_OP_YIELD, .as.yield = { .yielded_src = ${instruction.yieldedSrc}, .value_dst = ${instruction.valueDst}, .mode_dst = ${instruction.modeDst}, .delegated_result = ${instruction.delegatedResult}, .await_operand = ${instruction.awaitOperand} } }`;
 		case "TERMINAL_YIELD":
 			return `{ .opcode = MAL_OP_TERMINAL_YIELD, .as.terminal_yield = { .yielded_src = ${instruction.yieldedSrc} } }`;
 		case "AWAIT":

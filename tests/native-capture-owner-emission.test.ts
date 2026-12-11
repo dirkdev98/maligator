@@ -311,6 +311,7 @@ describe("native lexical owner lookup contract", () => {
 									valueDst: 1,
 									modeDst: 2,
 									delegatedResult: false,
+									awaitOperand: false,
 								},
 							]
 						: []),
@@ -510,6 +511,7 @@ describe("native lexical owner lookup contract", () => {
 					valueDst: 1,
 					modeDst: 2,
 					delegatedResult: false,
+					awaitOperand: false,
 				},
 				{ opcode: "LOAD_CAPTURED", dst: 0, ownerFunctionIndex: 2, index: 0 },
 				{ opcode: "RETURN", value: 0 },
@@ -538,6 +540,7 @@ describe("native lexical owner lookup contract", () => {
 					valueDst: 1,
 					modeDst: 2,
 					delegatedResult: false,
+					awaitOperand: false,
 				},
 				{ opcode: "LOAD_CAPTURED", dst: 0, ownerFunctionIndex: 5, index: 0 },
 				{ opcode: "RETURN", value: 0 },

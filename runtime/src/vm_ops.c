@@ -12405,7 +12405,8 @@ MalGeneratorObject *mal_vm_op_generator_start_compiled(
 
 void mal_vm_op_yield_compiled(
     MalVm *vm, MalGeneratorObject *generator, MalValue yielded, bool delegated_result,
-    i32 value_dst, i32 mode_dst, i32 resume_ip, i32 suspend_position_entry, MalEnv *env) {
+    bool await_operand, i32 value_dst, i32 mode_dst, i32 resume_ip, i32 suspend_position_entry,
+    MalEnv *env) {
     // Snapshot replacement shades its old slots; these independently traced fields need barriers too.
     mal_gc_write_barrier(generator->activation.yielded_value);
     generator->activation.yielded_value = yielded;
@@ -12423,14 +12424,15 @@ void mal_vm_op_yield_compiled(
     vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
 
     // An async generator's yield settles the front request promise with
-    // { value, done: false } and drives the next request (the yielded value was
-    // already awaited by the compiler-inserted await preceding this yield).
-    // Only that settlement allocates; the caller unlinked its frame, so root the generator.
+    // { value, done: false } and drives the next request; a plain `yield v` first
+    // awaits v, and its await job settles instead. Only the settlement and the
+    // await allocate; the caller unlinked its frame, so root the generator.
     if (generator->activation.is_async_generator) {
         MalValue root = mal_value_from_object((MalObject *) generator);
         MalRootSpan root_span;
         mal_gc_root(&root_span, &root, 1);
-        mal_async_generator_yield(vm, generator);
+        if (await_operand) mal_async_generator_await_yield(vm, generator);
+        else mal_async_generator_yield(vm, generator);
         mal_gc_unroot(&root_span);
     }
 }

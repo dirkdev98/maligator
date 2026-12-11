@@ -155,6 +155,7 @@ describe("surviving native storage", () => {
 						valueDst: 3,
 						modeDst: 4,
 						delegatedResult: false,
+						awaitOperand: false,
 					},
 					{ opcode: "RETURN", value: 0 },
 				],

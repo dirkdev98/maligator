@@ -191,6 +191,7 @@ describe("block suspension liveness", () => {
 							valueDst: 128,
 							modeDst: 129,
 							delegatedResult: false,
+							awaitOperand: false,
 						};
 					case 7:
 						return { opcode: "TERMINAL_YIELD", yieldedSrc: register };

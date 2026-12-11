@@ -17,7 +17,7 @@
  */
 
 #define WIRE_MAGIC 0x574c414du // "MALW" little-endian
-#define WIRE_VERSION 120u
+#define WIRE_VERSION 121u
 #define WIRE_FLAG_HAS_DEBUG 1u
 #define WIRE_FLAG_MODULE_ENTRY 2u
 
@@ -953,7 +953,9 @@ static void rd_instruction_operands(Rd *r, MalInstruction *o, I32Builder *side_d
             o->as.yield.yielded_src = rd_i32(r);
             o->as.yield.value_dst = rd_i32(r);
             o->as.yield.mode_dst = rd_i32(r);
-            o->as.yield.delegated_result = rd_u8(r) != 0;
+            u8 flags = rd_u8(r);
+            o->as.yield.delegated_result = (flags & 1) != 0;
+            o->as.yield.await_operand = (flags & 2) != 0;
             return;
         case WIRE_TERMINAL_YIELD:
             o->opcode = MAL_OP_TERMINAL_YIELD;

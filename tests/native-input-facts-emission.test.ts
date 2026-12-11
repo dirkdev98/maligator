@@ -120,6 +120,7 @@ describe("local native input admission", () => {
 										valueDst: 4,
 										modeDst: 5,
 										delegatedResult: false,
+										awaitOperand: false,
 									},
 								]
 							: [];
@@ -249,6 +250,7 @@ describe("local native input admission", () => {
 												valueDst: 4,
 												modeDst: 5,
 												delegatedResult: false,
+												awaitOperand: false,
 											} as const,
 										]
 									: [

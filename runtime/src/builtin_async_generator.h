@@ -31,6 +31,16 @@ void mal_async_generator_resume_next(MalVm *vm, MalGeneratorObject *agen);
  */
 void mal_async_generator_yield(MalVm *vm, MalGeneratorObject *agen);
 void mal_async_generator_return(MalVm *vm, MalGeneratorObject *agen, MalValue value);
+
+/**
+ * Yield(v) in an async generator is AsyncGeneratorYield(? Await(v)). The body has
+ * suspended at its yield with v as the yielded value; this awaits v, and the await
+ * job then yields the fulfillment through mal_async_generator_yield_awaited, or
+ * resumes the body at the yield with the rejection as a throw. The body is not
+ * resumed between the two steps, where nothing would run.
+ */
+void mal_async_generator_await_yield(MalVm *vm, MalGeneratorObject *agen);
+void mal_async_generator_yield_awaited(MalVm *vm, MalGeneratorObject *agen, MalValue value);
 void mal_async_generator_throw_done(MalVm *vm, MalGeneratorObject *agen, MalValue reason);
 
 /** Complete the front return request after AsyncGeneratorAwaitReturn settles. */

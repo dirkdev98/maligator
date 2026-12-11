@@ -592,6 +592,8 @@ typedef struct MalInstruction {
             i32 yielded_src, value_dst, mode_dst;
             // A sync yield* hands out its inner result object rather than a value.
             bool delegated_result;
+            // An async generator's `yield v`: Await(v), then yield the fulfillment.
+            bool await_operand;
         } yield;
 
         /**

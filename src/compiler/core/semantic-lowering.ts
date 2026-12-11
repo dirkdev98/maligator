@@ -12135,21 +12135,19 @@ function compileYieldExpression(
 		return compileYieldStarExpression(program, fn, cursor, expression);
 	}
 
-	let yieldedSrc = expression.argument
+	const yieldedSrc = expression.argument
 		? compileExpression(program, fn, cursor, expression.argument)
 		: compileUndefined(fn, cursor);
-
-	// AsyncGeneratorYield: an async generator awaits the operand before handing
-	// it out (so `yield somePromise` yields the resolved value).
-	if (fn.isAsync && fn.isGenerator) {
-		yieldedSrc = compileAwaitRegister(program, fn, cursor, yieldedSrc);
-	}
 
 	const valueDst = nextCoreVariable(fn);
 	const modeDst = nextCoreVariable(fn);
 	cursor.block.emitter.emit({
 		type: "yield",
 		registers: [valueDst, modeDst, yieldedSrc],
+		// An async generator awaits the operand before handing it out (so
+		// `yield somePromise` yields the resolved value), and a rejection throws
+		// here like a throw() resumption.
+		...(fn.isAsync && fn.isGenerator ? { awaitOperand: true as const } : {}),
 	});
 
 	return emitResumeDispatch(

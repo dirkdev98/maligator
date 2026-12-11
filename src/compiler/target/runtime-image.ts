@@ -1128,6 +1128,7 @@ export type BytecodeInstruction =
 			valueDst: number;
 			modeDst: number;
 			delegatedResult: boolean;
+			awaitOperand: boolean;
 	  }
 	| {
 			opcode: "TERMINAL_YIELD";
@@ -4940,6 +4941,7 @@ function lowerInstructionToBytecodeInstruction(
 				modeDst: instruction.registers[1],
 				yieldedSrc: instruction.registers[2],
 				delegatedResult: instruction.delegatedResult === true,
+				awaitOperand: instruction.awaitOperand === true,
 			};
 		case "await":
 			return {

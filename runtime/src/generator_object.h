@@ -61,6 +61,8 @@ typedef struct MalCoroutineActivation {
     bool terminal_yield_pending : 1;
     /** yielded_value is a sync yield*'s inner result object, handed out unchanged. */
     bool yielded_result : 1;
+    /** The pending await is an async generator's Yield: fulfillment yields its value. */
+    bool await_yields : 1;
 } MalCoroutineActivation;
 
 /**

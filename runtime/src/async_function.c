@@ -132,6 +132,7 @@ void mal_async_function_await(MalVm *vm, MalHeapHeader *state, MalValue awaited)
         // PromiseResolve threw; deliver it to the body as a throw resumption.
         MalValue error = vm->completion.value;
         vm->completion = mal_async_normal();
+        mal_coroutine_activation(state)->await_yields = false;
         mal_vm_resume_coroutine(vm, state, error, MAL_GENERATOR_RESUME_THROW);
         return;
     }

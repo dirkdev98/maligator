@@ -1079,6 +1079,12 @@ type CompilerOperation =
 			 * unchanged (GeneratorYield(innerResult)), so `yieldedSrc` is that object.
 			 */
 			delegatedResult?: true;
+			/**
+			 * An async generator's `yield v` is AsyncGeneratorYield(? Await(v)). The
+			 * runtime awaits `yieldedSrc` and yields the fulfillment without resuming
+			 * the body in between; a rejection resumes it here as a throw.
+			 */
+			awaitOperand?: true;
 
 			// [valueDst, modeDst, yieldedSrc] — yieldedSrc is handed out; on
 			// resume the sent value lands in valueDst and the resume mode code in

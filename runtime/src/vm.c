@@ -3749,10 +3749,11 @@ void mal_vm_interpret(
                 vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
 
                 // An async generator's yield settles the front request promise
-                // with { value, done: false } and drives the next request (the
-                // yielded value was already awaited by the compiler-inserted
-                // await preceding this yield).
-                if (generator->activation.is_async_generator) {
+                // with { value, done: false } and drives the next request; a plain
+                // `yield v` first awaits v, and its await job settles instead.
+                if (instruction->as.yield.await_operand) {
+                    mal_async_generator_await_yield(vm, generator);
+                } else if (generator->activation.is_async_generator) {
                     mal_async_generator_yield(vm, generator);
                 }
                 mal_gc_unroot(&transfer_root_span);

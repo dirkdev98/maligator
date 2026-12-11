@@ -536,9 +536,20 @@ static bool mal_vm_run_reaction_job(MalVm *vm, MalJob *job) {
 /** Async await fulfillment/rejection reaction without materialized callbacks. */
 static void mal_vm_run_await_job(MalVm *vm, MalJob *job) {
     vm->completion = mal_completion_normal();
+    MalHeapHeader *state = mal_value_to_heap(job->as.reaction.handler);
+    MalCoroutineActivation *activation = mal_coroutine_activation(state);
+    if (activation->await_yields) {
+        activation->await_yields = false;
+        if (!job->is_reject) {
+            mal_async_generator_yield_awaited(
+                vm, (MalGeneratorObject *) state, job->as.reaction.argument);
+            return;
+        }
+        // A rejected operand throws at the yield, where the body is suspended.
+    }
     mal_vm_resume_coroutine(
         vm,
-        mal_value_to_heap(job->as.reaction.handler),
+        state,
         job->as.reaction.argument,
         job->is_reject ? MAL_GENERATOR_RESUME_THROW : MAL_GENERATOR_RESUME_NEXT);
 }
