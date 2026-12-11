@@ -88,7 +88,11 @@ void mal_isolate_claim_sole(void) {
     pthread_mutex_unlock(&g_isolate_mutex);
 }
 
-__attribute__((noinline)) MalIsolateLocals *mal_isolate_locals_of_thread(void) {
+__attribute__((noinline))
+#if defined(__clang__) && __has_attribute(preserve_most)
+__attribute__((preserve_most))
+#endif
+MalIsolateLocals *mal_isolate_locals_of_thread(void) {
     return &mal_isolate;
 }
 

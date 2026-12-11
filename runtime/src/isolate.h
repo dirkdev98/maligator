@@ -89,7 +89,12 @@ extern MAL_ISOLATE_LOCAL MalIsolateLocals mal_isolate;
  * thread runs, the only isolate's record is also published here. */
 extern _Atomic(MalIsolateLocals *) mal_sole_isolate;
 
-/* Out of line, so a select cannot compute the thread-local address on every access. */
+/* Out of line, so a select cannot compute the thread-local address on every access.
+ * It saves the registers it uses, so a caller keeps nothing in callee-saved registers
+ * across this cold call and its hot path needs a smaller frame. */
+#if defined(__clang__) && __has_attribute(preserve_most)
+__attribute__((preserve_most))
+#endif
 MalIsolateLocals *mal_isolate_locals_of_thread(void);
 
 static inline __attribute__((always_inline)) MalIsolateLocals *mal_isolate_locals(void) {
