@@ -188,6 +188,7 @@ tests/native/symbol-registry-reuse.test.ts
 tests/native/node-buffer.test.ts
 tests/native/module-links.test.ts
 tests/native/node-http-client-cancellation.test.ts
+tests/native/node-http-client-error-in-flight.test.ts
 tests/native/node-http-raw-socket.test.ts
 tests/native/node-http-supplied-socket.test.ts
 tests/native/node-http-limits.test.ts

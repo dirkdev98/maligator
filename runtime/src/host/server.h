@@ -238,18 +238,15 @@ typedef struct MalHttpClientError {
 typedef void (*MalHttpServerClientErrorCallback)(
     void *data, MalHttpConn *conn, const MalHttpClientError *error);
 
-/* With a callback, a request the transport gives up on while no response has
- * started goes to the application instead of the built-in 400, 408, 413 or 431
- * answer. The connection then reads nothing and writes nothing of its own until
- * the application answers through mal_http_conn_answer_client_error, writes raw
- * bytes, ends or aborts it. A request still held when the deadline that was running
- * expires is reported once more, as ERR_HTTP_REQUEST_TIMEOUT, and then stays held.
+/* Reports a failed parser without ending the response or the socket. The application
+ * resolves the error once it has decided whether to take over the connection. A
+ * request still held at its deadline reports ERR_HTTP_REQUEST_TIMEOUT.
  * The reason and packet live only for the call, which runs on the reactor path and
  * must not enter JavaScript. */
 void mal_http_server_set_client_error(
     MalHttpServer *server, MalHttpServerClientErrorCallback callback, void *data);
-/* Sends the built-in answer for a held request and closes after it. */
-bool mal_http_conn_answer_client_error(MalHttpConn *conn);
+/* An unhandled error closes the socket, after a built-in answer if framing permits. */
+void mal_http_conn_resolve_client_error(MalHttpConn *conn, bool handled, bool head_sent);
 /* Writes bytes to the socket after everything queued before them; the transport
  * frames nothing. An idle plain socket takes what it can at once. A nonzero token goes
  * to the mal_http_conn_on_raw_write callback once the bytes reached the socket,
@@ -262,9 +259,7 @@ bool mal_http_conn_write_raw(MalHttpConn *conn, const byte *bytes, usize length,
  * nonzero token when the write half closes and the read half remains open. */
 void mal_http_conn_end(MalHttpConn *conn, u64 token);
 
-/* Notify an outstanding response when its peer sends FIN after request dispatch, or
- * the application that took over a connection after a client error. Giving up on a
- * request drops the notification and the write callback registered for it. */
+/* Notify the outstanding response of peer FIN, or notify the socket after a parser error. */
 void mal_http_conn_on_peer_end(MalHttpConn *conn, void (*notify)(void *), void *data);
 
 /* Bytes read after the application took over a connection with a parse error, which

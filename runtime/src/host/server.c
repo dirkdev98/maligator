@@ -168,10 +168,12 @@ typedef struct MalHttpConn {
     i64 response_remaining;
 
     bool keep_alive;
-    /* The application holds a request the transport gave up on. Nothing is read or
-     * answered for it until mal_http_conn_answer_client_error, a raw write, an end or
-     * a close. */
+    /* A failed parser cannot resume. Any response already assigned to the
+     * connection still owns its writes until the application ends the socket. */
     bool client_error_held;
+    bool client_error_pending;
+    bool client_error_default;
+    bool pipeline_head_started;
     int client_error_status;
     const char *client_error_phrase;
     /* Close once every queued write has reached the socket; after a client error, shut
@@ -506,7 +508,7 @@ static void conn_end_flushed(MalHttpConn *c) {
         }
         if (!c->server->tls->drain(c)) return;
     }
-    if (c->client_error_status == 0 || c->read_ended) {
+    if (c->client_error_status == 0 || c->client_error_default || c->read_ended) {
         conn_close(c);
         return;
     }
@@ -607,6 +609,18 @@ static void conn_hold_head(MalHttpConn *c, MalHttpWireWrite *write) {
     else c->write_tail->next = write;
     c->write_tail = write;
     c->held_head = write;
+}
+
+static void conn_drop_held_head(MalHttpConn *c) {
+    if (c->held_head == nullptr) return;
+    MalHttpWireWrite **link = &c->write_head;
+    c->write_tail = nullptr;
+    while (*link != c->held_head) {
+        c->write_tail = *link;
+        link = &(*link)->next;
+    }
+    conn_wire_write_free(c->held_head);
+    c->held_head = *link = nullptr;
 }
 
 bool mal_http_conn_response_flush_head(MalHttpConn *c) {
@@ -983,11 +997,39 @@ void mal_http_server_set_accept(MalHttpServer *server, MalHttpServerAcceptCallba
     server->accept_data = data;
 }
 
-bool mal_http_conn_answer_client_error(MalHttpConn *c) {
-    if (c == nullptr || !c->client_error_held) return false;
+void mal_http_conn_resolve_client_error(MalHttpConn *c, bool handled, bool head_sent) {
+    if (c == nullptr) return;
+    c->client_error_pending = false;
+    if (handled) return;
     c->client_error_held = false;
-    mal_http_conn_respond_framed(c, c->client_error_status, c->client_error_phrase, "", 0, "", 0, -1);
-    return true;
+    // A held head belongs to writeHead(), which prepares a response without sending it.
+    // A response already handed to the socket precludes a second status line.
+    if (c->end_after_flush) {
+        conn_close(c);
+        return;
+    }
+    if (head_sent || (c->response_started && c->held_head == nullptr)) {
+        // Node submits end()'s uncorked writes before the parser destroys the
+        // socket. Bytes that can reach the socket survive, but the response fails.
+        if (c->response_ended) {
+            c->client_error_default = true;
+            mal_http_conn_end(c, 0);
+        } else {
+            conn_close(c);
+        }
+        return;
+    }
+    conn_drop_held_head(c);
+    char wire[128];
+    int length = snprintf(wire, sizeof(wire), "HTTP/1.1 %d %s\r\nConnection: close\r\n\r\n",
+        c->client_error_status, c->client_error_phrase);
+    if (length <= 0 || (usize) length >= sizeof(wire)
+        || !mal_http_conn_write_raw(c, (const byte *) wire, (usize) length, 0)) {
+        conn_close(c);
+        return;
+    }
+    c->client_error_default = true;
+    mal_http_conn_end(c, 0);
 }
 
 static ssize_t conn_writev(MalHttpConn *c, const struct iovec *iov, int count);
@@ -998,7 +1040,7 @@ bool mal_http_conn_write_raw(MalHttpConn *c, const byte *bytes, usize length, u6
     // An idle plain socket takes the bytes at once, as libuv tries a write before it
     // queues one: what it takes is written by the time this returns.
     usize sent = 0;
-    if (c->write_head == nullptr && !c->write_op.active && c->tls == nullptr && c->tls_acceptor == nullptr) {
+    if (c->write_head == c->held_head && !c->write_op.active && c->tls == nullptr && c->tls_acceptor == nullptr) {
         while (sent < length) {
             struct iovec part = {.iov_base = (void *) (bytes + sent), .iov_len = length - sent};
             ssize_t n = conn_writev(c, &part, 1);
@@ -1023,7 +1065,17 @@ bool mal_http_conn_write_raw(MalHttpConn *c, const byte *bytes, usize length, u6
     write->notify = token != 0;
     write->raw = true;
     if (remaining > 0) memcpy(write->bytes, bytes + sent, remaining);
-    if (!conn_queue_write(c, write)) {
+    if (c->held_head != nullptr) {
+        // A raw socket write does not send a ServerResponse's unflushed writeHead().
+        if (!c->write_op.active && !conn_defer_write(c)) {
+            conn_wire_write_free(write);
+            return false;
+        }
+        write->next = c->held_head;
+        MalHttpWireWrite **link = &c->write_head;
+        while (*link != c->held_head) link = &(*link)->next;
+        *link = write;
+    } else if (!conn_queue_write(c, write)) {
         conn_wire_write_free(write);
         return false;
     }
@@ -1035,6 +1087,7 @@ void mal_http_conn_end(MalHttpConn *c, u64 token) {
     c->end_after_flush = true;
     c->end_token = token;
     c->keep_alive = false;
+    conn_drop_held_head(c);
     if (c->write_head == nullptr) conn_end_flushed(c);
 }
 
@@ -1090,6 +1143,7 @@ void mal_http_conn_request_discard(MalHttpConn *c) {
 void mal_http_conn_request_release(MalHttpConn *c) {
     if (c == nullptr || !c->request_message_complete) return;
     c->request_released = true;
+    if (c->client_error_status != 0) return;
     // From the request-end callback, the completion handler underneath moves the
     // connection on; continuing here would start the next request inside it.
     if (c->in_handler) return;
@@ -1181,20 +1235,17 @@ static void conn_fail_request(MalHttpConn *c, int status, const char *reason) {
     mal_http_conn_respond_framed(c, status, reason, "", 0, "", 0, -1);
 }
 
-/* Like conn_fail_request, but a server with a client-error callback hands the
- * connection to the application instead of answering. */
 static void conn_give_up(
     MalHttpConn *c, int status, const char *reason, const MalHttpClientError *error) {
     MalHttpServer *server = c->server;
-    if (server->client_error == nullptr || !conn_answerable(c)) {
+    if (server->client_error == nullptr) {
         conn_fail_request(c, status, reason);
         return;
     }
-    if (!conn_abandon_request(c)) return;
-    // The deadline that was running keeps running, and once it reported the request
-    // the listener keeps the socket for as long as it likes.
-    c->keep_alive = false;
+    // Node's parser error gives the application a still-writable socket. A response
+    // may already be using it, and the request is aborted only when the socket closes.
     c->client_error_held = true;
+    c->client_error_pending = true;
     c->client_error_status = status;
     c->client_error_phrase = reason;
     c->in_handler = true;
@@ -1237,8 +1288,8 @@ static void conn_read_abandoned(MalHttpConn *c) {
         c->peer_end = nullptr;
         notify(c->peer_end_data);
     }
-    c->end_after_flush = true;
-    if (c->write_head == nullptr) conn_end_flushed(c);
+    if (c->write_shut) conn_close(c);
+    else if (!c->client_error_pending) mal_http_conn_end(c, 0);
 }
 
 static void conn_stream_error(MalHttpConn *c) {
@@ -1293,6 +1344,7 @@ static void conn_stream_reset_request(MalHttpConn *c) {
     c->request_discard = false;
     c->request_released = false;
     c->response_finished = false;
+    c->pipeline_head_started = false;
     c->request_data_callback = nullptr;
     c->request_end_callback = nullptr;
     c->request_data = nullptr;
@@ -1388,10 +1440,7 @@ static bool conn_stream_handle_event(MalHttpConn *c) {
             conn_close(c);
             return false;
         }
-        if (!c->response_finished || !c->request_released) {
-            conn_wait_response(c);
-            return false;
-        }
+        if (!c->response_finished || !c->request_released) return true;
         if (!c->keep_alive || c->server->closing) {
             conn_close(c);
             return false;
@@ -1414,20 +1463,30 @@ static bool conn_defer_read(MalHttpConn *c) {
 }
 
 static void conn_process_stream(MalHttpConn *c) {
-    if (!c->codec_initialized || c->client_error_held) return;
+    if (!c->codec_initialized || c->client_error_status != 0) return;
     usize turn = 0;
     for (;;) {
         // A decoded event costs no reads, so it is delivered past the turn budget
         // too. Left in the codec, it would wait for bytes a finished peer never sends.
         MalHttpCodecEventKind pending = mal_http_codec_event(&c->codec);
         if (pending != MAL_HTTP_CODEC_EVENT_NONE) {
+            // The codec can diagnose a pipelined head using the bytes that are already
+            // staged. A valid head waits here until the earlier response releases it.
+            if (pending == MAL_HTTP_CODEC_EVENT_HEAD && c->request_message_complete) {
+                conn_wait_response(c);
+                return;
+            }
             if (!conn_stream_handle_event(c)) return;
             continue;
         }
         if (turn >= MAL_HTTP_READ_TURN) break;
         if (c->request_message_complete) {
-            conn_wait_response(c);
-            return;
+            if ((c->rpos == c->rlen && !(c->read_ended && c->pipeline_head_started))
+                || c->server->client_error == nullptr || (!c->keep_alive && !c->read_ended)) {
+                conn_wait_response(c);
+                return;
+            }
+            c->pipeline_head_started = true;
         }
         if (c->request_autoread && c->request_stream_open && !c->request_discard
             && c->request_read_credit < MAL_HTTP_READ_CREDIT_MAX) {
@@ -1463,12 +1522,12 @@ static void conn_process_stream(MalHttpConn *c) {
             conn_stream_error(c);
             return;
         }
-        conn_consume_read(c, consumed);
-        turn += consumed;
         if (result == MAL_HTTP_CODEC_ERROR) {
             conn_parse_error(c, executed);
             return;
         }
+        conn_consume_read(c, consumed);
+        turn += consumed;
         if (result == MAL_HTTP_CODEC_EVENT) continue;
         if (consumed > 0) continue;
         if (c->read_ended) {
@@ -1478,6 +1537,10 @@ static void conn_process_stream(MalHttpConn *c) {
                 return;
             }
             if (result == MAL_HTTP_CODEC_EVENT) continue;
+            if (c->request_message_complete) {
+                conn_wait_response(c);
+                return;
+            }
             conn_close(c);
             return;
         }
@@ -1771,6 +1834,10 @@ static void conn_write_cb(void *data) {
                 c->write_callback(c->write_data, token);
             }
             if (!final) continue;
+            if (c->client_error_default) {
+                conn_close(c);
+                return;
+            }
 
             c->response_started = false;
             c->response_chunked = false;
@@ -1790,6 +1857,7 @@ static void conn_write_cb(void *data) {
                 conn_close(c);
                 return;
             }
+            if (c->client_error_status != 0) continue;
             // A response may finish before its request body. Even when the peer
             // asked for Connection: close, keep the read side alive until the
             // application consumes or discards the declared body; closing here
@@ -1874,6 +1942,10 @@ static void conn_write_cb(void *data) {
         }
         if (n < 0 && errno == EINTR) continue;
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            if (c->client_error_default) {
+                conn_close(c);
+                return;
+            }
             if (!conn_arm_write(c)) { // socket buffer full: finish later
                 conn_close(c);
             }
