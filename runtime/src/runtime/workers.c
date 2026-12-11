@@ -142,15 +142,34 @@ typedef struct Message {
 
 static_assert(sizeof(Message) <= MAL_SERIALIZE_USER_DATA_BYTES, "a port message fits in its snapshot");
 
+#define COMPACT_BLOCK_BYTES 1024u
+
+typedef struct CompactBlock {
+    alignas(16) _Atomic(u32) references;
+} CompactBlock;
+
 // Compact payloads never hold sender heap references.
 typedef struct CompactMessage {
     Message message;
+    CompactBlock *block;
     union {
         MalValue immediate;
         u32 length;
     };
     c16 units[];
 } CompactMessage;
+
+// The producer reserves every possible slot plus its own reference. Its
+// cursor is isolate-local, so allocation doesn't touch the consumer's count.
+#define COMPACT_BLOCK_REFERENCES (COMPACT_BLOCK_BYTES / sizeof(CompactMessage) + 1u)
+
+static void compact_block_release(CompactBlock *block, u32 count) {
+    u32 previous = atomic_fetch_sub_explicit(&block->references, count, memory_order_acq_rel);
+    if (previous < count) abort();
+    if (previous != count) return;
+    mal_gc_process_release(sizeof *block + COMPACT_BLOCK_BYTES);
+    free(block);
+}
 
 typedef struct Endpoint {
     Channel *channel;
@@ -288,10 +307,13 @@ static void message_free(Message *message) {
     u64 bytes = message->bytes;
     bool charged = message->charged;
     bool embedded = message->embedded;
-    if (message->compact != COMPACT_NONE) mal_gc_process_release(bytes);
-    else if (message->shared != nullptr) shared_payload_release(message->shared);
-    else mal_serialized_value_release(message->value);
-    if (!embedded) free(message);
+    if (message->compact != COMPACT_NONE) {
+        compact_block_release(((CompactMessage *) message)->block, 1);
+    } else {
+        if (message->shared != nullptr) shared_payload_release(message->shared);
+        else mal_serialized_value_release(message->value);
+        if (!embedded) free(message);
+    }
     if (!charged) return;
     process_release_bytes(bytes);
     process_release_message();
@@ -1221,6 +1243,9 @@ typedef struct Isolate {
     PortRecord *inbox_tail;
     // Inbox deliveries since the drain last looked at the owner mailbox.
     u32 inbox_turns;
+    CompactBlock *compact_block;
+    u32 compact_block_offset;
+    u32 compact_block_posts;
 } Isolate;
 
 static MAL_ISOLATE_LOCAL Isolate *g_isolate;
@@ -2378,7 +2403,31 @@ static MalArrayBufferObject *compact_transfer_source(MalVm *vm, MalValue value, 
     return buffer;
 }
 
-static CompactMessage *compact_message_new(MalVm *vm, MalValue value, MalValue transfer) {
+static CompactMessage *compact_message_alloc(Isolate *iso, usize allocation_bytes) {
+    usize alignment = alignof(CompactMessage);
+    usize slot_bytes = (allocation_bytes + alignment - 1) & ~(alignment - 1);
+    CompactBlock *block = iso->compact_block;
+    if (block == nullptr || slot_bytes > COMPACT_BLOCK_BYTES - iso->compact_block_offset) {
+        CompactBlock *fresh = malloc(sizeof(CompactBlock) + COMPACT_BLOCK_BYTES);
+        if (fresh == nullptr) return nullptr;
+        atomic_init(&fresh->references, COMPACT_BLOCK_REFERENCES);
+        mal_gc_process_charge(sizeof *fresh + COMPACT_BLOCK_BYTES);
+        if (block != nullptr) {
+            compact_block_release(block, COMPACT_BLOCK_REFERENCES - iso->compact_block_posts);
+        }
+        block = iso->compact_block = fresh;
+        iso->compact_block_offset = 0;
+        iso->compact_block_posts = 0;
+    }
+    byte *data = (byte *) (block + 1);
+    CompactMessage *compact = (CompactMessage *) (data + iso->compact_block_offset);
+    iso->compact_block_offset += (u32) slot_bytes;
+    iso->compact_block_posts++;
+    compact->block = block;
+    return compact;
+}
+
+static CompactMessage *compact_message_new(MalVm *vm, Isolate *iso, MalValue value, MalValue transfer) {
     CompactMessageKind kind = COMPACT_IMMEDIATE;
     MalArrayBufferObject *buffer = nullptr;
     MalString *string = nullptr;
@@ -2398,7 +2447,7 @@ static CompactMessage *compact_message_new(MalVm *vm, MalValue value, MalValue t
         return nullptr;
     }
     usize allocation_bytes = sizeof(CompactMessage) + payload_bytes;
-    CompactMessage *compact = malloc(allocation_bytes);
+    CompactMessage *compact = compact_message_alloc(iso, allocation_bytes);
     if (compact == nullptr) return nullptr;
     compact->message = (Message) {
         .bytes = allocation_bytes,
@@ -2415,7 +2464,6 @@ static CompactMessage *compact_message_new(MalVm *vm, MalValue value, MalValue t
         if (payload_bytes > 0) memcpy(compact->units, buffer->data, payload_bytes);
         mal_array_buffer_object_detach(&vm->heap, buffer);
     }
-    mal_gc_process_charge(allocation_bytes);
     return compact;
 }
 
@@ -2468,7 +2516,7 @@ static u64 endpoint_post(MalVm *vm, PortRecord *from, MalValue value, MalValue t
     Channel *channel = sender->channel;
     Isolate *iso = g_isolate;
     if (!endpoint_bounded(receiver)) {
-        CompactMessage *compact = compact_message_new(vm, value, transfer);
+        CompactMessage *compact = compact_message_new(vm, iso, value, transfer);
         if (compact != nullptr) {
             // This path runs no user code, so the wrapper's endpoint reference
             // keeps the channel alive through publication.
@@ -5034,6 +5082,9 @@ void mal_workers_shutdown(MalVm *vm) {
 #endif
     mal_worker_domain_release(iso->domain);
     owner_release(owner);
+    if (iso->compact_block != nullptr) {
+        compact_block_release(iso->compact_block, COMPACT_BLOCK_REFERENCES - iso->compact_block_posts);
+    }
     g_isolate = nullptr;
     free(iso);
 }
