@@ -10,6 +10,7 @@ it.each([
 	[
 		"MD5 and SHA-2",
 		`console.log(createHash("md5").update("a").digest("hex"));
+console.log(hash("sha256", "maligator"));
 console.log(createHmac("SHA256", "key").update("maligator").digest("base64"));`,
 	],
 	[
@@ -26,7 +27,7 @@ console.log(createHmac("blake2b512", "key").update("maligator").digest("base64")
 		try {
 			writeFileSync(
 				entry,
-				`import { createHash, createHmac } from "node:crypto";\n${body}\n`,
+				`import { createHash, createHmac, hash } from "node:crypto";\n${body}\n`,
 			);
 			const built = spawnSync(
 				process.execPath,
@@ -34,7 +35,12 @@ console.log(createHmac("blake2b512", "key").update("maligator").digest("base64")
 				options,
 			);
 			expect(built.status, built.stderr || built.error?.message).toBe(0);
-			const native = spawnSync(built.stdout.trim().split("\n").at(-1)!, [], options);
+			const executable = built.stdout.trim().split("\n").at(-1)!;
+			if (process.platform === "darwin")
+				expect(execFileSync("/usr/bin/otool", ["-L", executable], options)).not.toContain(
+					"libc++",
+				);
+			const native = spawnSync(executable, [], options);
 			expect(native.status, native.stderr || native.error?.message).toBe(0);
 			expect(native.stdout).toBe(execFileSync(process.execPath, [entry], options));
 		} finally {
