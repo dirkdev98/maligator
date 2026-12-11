@@ -2488,7 +2488,7 @@ bool mal_ffi_async(
     }
     if (!ffi_async_installed) {
         mal_gc_register_root_source(ffi_scan_roots, nullptr);
-        mal_host_register_macrotask_drain(ffi_async_drain, false);
+        mal_host_register_macrotask_drain(ffi_async_drain, nullptr, MAL_HOST_DRAIN_SHARED);
         ffi_async_installed = true;
     }
     MalValue resolve;
@@ -3029,7 +3029,7 @@ MalFfiCallback *mal_ffi_keep_queued(MalVm *vm, MalValue function) {
             return nullptr;
         }
         if (!ffi_inbox_installed) {
-            mal_host_register_macrotask_drain(ffi_inbox_drain, false);
+            mal_host_register_macrotask_drain(ffi_inbox_drain, nullptr, MAL_HOST_DRAIN_SHARED);
             ffi_inbox_installed = true;
         }
     }

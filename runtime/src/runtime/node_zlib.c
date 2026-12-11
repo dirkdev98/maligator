@@ -1569,7 +1569,7 @@ static void zlib_install(
     mal_gc_register_tracer(MAL_HEAP_NODE_ZLIB_OBJECT, zlib_trace);
     if (!zlib_async_installed) {
         mal_gc_register_root_source(zlib_async_scan_roots, nullptr);
-        mal_host_register_macrotask_drain(zlib_async_drain, false);
+        mal_host_register_macrotask_drain(zlib_async_drain, nullptr, MAL_HOST_DRAIN_SHARED);
         zlib_async_installed = true;
     }
     if (!mal_vm_register_runtime_cleanup(vm, zlib_async_free)) {

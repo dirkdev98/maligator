@@ -302,7 +302,7 @@ bool mal_atomics_async_install(MalVm *vm, bool deadlines_keep_alive) {
     }
     g_owner = owner;
     mal_gc_register_root_source(atomics_async_scan_roots, nullptr);
-    mal_host_register_macrotask_drain(atomics_async_drain, false);
+    mal_host_register_macrotask_drain(atomics_async_drain, nullptr, MAL_HOST_DRAIN_PRIVATE);
     mal_atomics_set_wait_async_hook(atomics_async_wait);
     return true;
 }

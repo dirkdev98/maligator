@@ -11239,7 +11239,7 @@ static bool crypto_finish_full_install(MalVm *vm, MalObject *module) {
 
     if (!crypto_roots_installed) {
         mal_gc_register_root_source(crypto_scan_roots, nullptr);
-        mal_host_register_macrotask_drain(mal_node_crypto_drain, false);
+        mal_host_register_macrotask_drain(mal_node_crypto_drain, nullptr, MAL_HOST_DRAIN_SHARED);
         // This program already links the entropy boundary, so Math.random's
         // generator can be seeded from it rather than from process divergence.
         // Math.random remains non-cryptographic; see builtin_math.h.

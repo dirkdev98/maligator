@@ -1,6 +1,7 @@
 #pragma once
 
 #include "./defaults.h"
+#include "host_task.h"
 #include "reactor.h"
 #include "vm.h"
 
@@ -91,14 +92,28 @@ void mal_host_run_event_loop(MalVm *vm);
 /* Stops after a microtask checkpoint; intermediate module evaluation skips beforeExit. */
 void mal_host_run_event_loop_until(MalVm *vm, bool (*stop)(MalVm *, void *), void *data);
 
+/* The arrival (mal_host_tasks_arrival) of the task a private drain runs next, or
+ * MAL_HOST_ARRIVAL_NONE when it holds none. */
+typedef u64 (*MalHostMacrotaskPeek)(MalVm *vm);
+
+typedef enum MalHostDrainKind {
+    /* Runs the head of the host's shared task queue if it owns that task, and nothing
+     * else; the loop offers each head to these drains in turn. */
+    MAL_HOST_DRAIN_SHARED,
+    /* Runs one task of a queue of its own. With a peek it runs in arrival order with
+     * the shared queue; without one it gets a turn after the tasks that arrived before
+     * the loop last asked it, like a queue whose producers cannot stamp. */
+    MAL_HOST_DRAIN_PRIVATE,
+    /* Polled before all others, so a host interrupt (a delivered POSIX signal) cannot
+     * be starved by a setImmediate chain. */
+    MAL_HOST_DRAIN_PRIORITY,
+} MalHostDrainKind;
+
 /* Register an optional runtime macrotask source without making the host loop
- * reference that runtime directly. Duplicate function pointers are ignored.
- * A `priority` source is polled before the ordinary ones, so a host interrupt
- * (a delivered POSIX signal) cannot be starved by a setImmediate chain. */
-void mal_host_register_macrotask_drain(MalHostMacrotaskDrain drain, bool priority);
-/* Upgrade a source in place so its position in checkpoint order is preserved. */
-void mal_host_replace_macrotask_drain(
-    MalHostMacrotaskDrain previous, MalHostMacrotaskDrain replacement);
+ * reference that runtime directly. Duplicate function pointers are ignored, and
+ * `peek` applies only to a private drain. */
+void mal_host_register_macrotask_drain(
+    MalHostMacrotaskDrain drain, MalHostMacrotaskPeek peek, MalHostDrainKind kind);
 
 /* Register the runtime's "the loop just went idle" notification (node:process's
  * `beforeExit`). It runs only when nothing else can make progress, and returns

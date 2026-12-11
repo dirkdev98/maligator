@@ -1648,7 +1648,7 @@ void mal_host_install_node_dgram(
         DGRAM_VISIBLE);
     if (!dgram_roots_installed) {
         mal_gc_register_root_source(dgram_scan_roots, nullptr);
-        mal_host_register_macrotask_drain(dgram_drain, false);
+        mal_host_register_macrotask_drain(dgram_drain, nullptr, MAL_HOST_DRAIN_SHARED);
         dgram_roots_installed = true;
     }
     mal_node_module_publish(vm, "node:dgram", slots, count, roots[0]);

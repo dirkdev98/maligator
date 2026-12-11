@@ -1278,7 +1278,7 @@ void mal_web_websocket_install(MalVm *vm, MalObject *module) {
     }
     if (!ws_roots_installed) {
         mal_gc_register_root_source(ws_scan_roots, nullptr);
-        mal_host_register_macrotask_drain(mal_web_websocket_drain, false);
+        mal_host_register_macrotask_drain(mal_web_websocket_drain, nullptr, MAL_HOST_DRAIN_SHARED);
         ws_roots_installed = true;
     }
     MalValue roots[] = {mal_value_from_object(mal_object_new(&vm->heap,

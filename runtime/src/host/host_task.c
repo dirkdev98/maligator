@@ -14,6 +14,7 @@ typedef struct MalHostTaskNode {
     MalHostTasks *owner;
     MalHostTask task;
     MalHostTaskDestroy destroy;
+    u64 arrival;
     u32 operation_index;
 } MalHostTaskNode;
 
@@ -31,7 +32,7 @@ typedef struct MalHostOperationSlot {
     bool occupied;
 } MalHostOperationSlot;
 
-static_assert(sizeof(MalHostTaskNode) <= 80,
+static_assert(sizeof(MalHostTaskNode) <= 88,
               "host task node outgrew its expected layout");
 static_assert(sizeof(MalHostOperationSlot) == 32,
               "operation owner indexing should not enlarge slots");
@@ -140,6 +141,7 @@ static void mal_host_task_destroy(MalHostTasks *tasks, MalHostTaskNode *node) {
 
 static void mal_host_task_enqueue(MalHostTasks *tasks, MalHostTaskNode *node) {
     node->queue_next = nullptr;
+    node->arrival = mal_host_tasks_arrival(tasks);
     if (tasks->tail == nullptr) {
         tasks->head = node;
     } else {
@@ -403,6 +405,10 @@ bool mal_host_next_task(MalHostTasks *tasks, MalHostTask *task) {
     if (node->task.kind == MAL_HOST_TASK_PROGRESS) tasks->operations[node->operation_index].queued_progress--;
     *task = node->task;
     return true;
+}
+
+u64 mal_host_tasks_head_arrival(const MalHostTasks *tasks) {
+    return tasks->head == nullptr ? MAL_HOST_ARRIVAL_NONE : tasks->head->arrival;
 }
 
 bool mal_host_peek_task(const MalHostTasks *tasks, MalHostTask *task) {

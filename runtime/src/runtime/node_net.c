@@ -3765,7 +3765,7 @@ void mal_host_install_node_net(
     vm->intrinsics[MAL_INTRINSIC_NODE_NET_MODULE] = roots[0];
     if (!net_roots_installed) {
         mal_gc_register_root_source(net_scan_roots, nullptr);
-        mal_host_register_macrotask_drain(mal_node_net_drain, false);
+        mal_host_register_macrotask_drain(mal_node_net_drain, nullptr, MAL_HOST_DRAIN_SHARED);
         net_roots_installed = true;
     }
     mal_node_module_publish(vm, "node:net", slots, count, roots[0]);

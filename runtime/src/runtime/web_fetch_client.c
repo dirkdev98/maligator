@@ -1209,23 +1209,26 @@ static void fetch_terminal(MalVm *vm, FetchClient *client, const MalHostTask *ta
     fetch_free(vm, client);
 }
 
+/* The weak pass clears the controller before sweep. Transport teardown runs here,
+ * outside the collector, and queues no task of its own. */
+static bool fetch_cancel_collected_bodies(MalVm *vm) {
+    if (!fetch_bodies_collected) return false;
+    fetch_bodies_collected = false;
+    for (FetchClient *client = fetch_clients, *next; client != nullptr; client = next) {
+        next = client->next;
+        if (!client->body_collected) continue;
+        if (client->vm != vm) {
+            fetch_bodies_collected = true;
+            continue;
+        }
+        client->body_collected = false;
+        fetch_cancel_body(vm, client);
+    }
+    return false;
+}
+
 static bool fetch_drain(MalVm *vm) {
     if (fetch_clients == nullptr && fetch_orphans == nullptr) return false;
-    if (fetch_bodies_collected) {
-        // The weak pass clears the controller before sweep. Transport teardown
-        // runs here, outside the collector.
-        fetch_bodies_collected = false;
-        for (FetchClient *client = fetch_clients, *next; client != nullptr; client = next) {
-            next = client->next;
-            if (!client->body_collected) continue;
-            if (client->vm != vm) {
-                fetch_bodies_collected = true;
-                continue;
-            }
-            client->body_collected = false;
-            fetch_cancel_body(vm, client);
-        }
-    }
     MalHost *host = mal_host(vm);
     if (mal_http_client_drain_dns(host)) return true;
     if (mal_host_tasks_pending(&host->tasks) == 0) return false;
@@ -1716,7 +1719,8 @@ static bool web_fetch_client_build(MalVm *vm, MalObject *exports) {
     }
     mal_gc_register_root_source(fetch_scan_roots, nullptr);
     mal_gc_register_weak_source(fetch_clear_dead_bodies, nullptr);
-    mal_host_register_macrotask_drain(fetch_drain, false);
+    mal_host_register_macrotask_drain(fetch_cancel_collected_bodies, nullptr, MAL_HOST_DRAIN_PRIVATE);
+    mal_host_register_macrotask_drain(fetch_drain, nullptr, MAL_HOST_DRAIN_SHARED);
     mal_intrinsic_define_method_n(vm, exports, (const byte *) "fetch", 1, fetch_function);
     return true;
 }

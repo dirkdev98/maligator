@@ -396,6 +396,8 @@ typedef struct MalNodeHttpRequestState {
     struct MalNodeHttpRequestState *response_index_next;
     struct MalNodeHttpRequestState *request_index_next;
     struct MalNodeHttpRequestState *ready_next;
+    /* When the request joined the ready queue, on the host's arrival clock. */
+    u64 ready_arrival;
     struct MalNodeHttpRequestState *previous;
     struct MalNodeHttpRequestState *next;
     MalNodeHttpIncomingHeader headers[];
@@ -569,7 +571,9 @@ typedef struct MalNodeHttpClientState {
 typedef struct {
     void (*install_methods)(MalVm *, MalObject *);
     void (*install_constructors)(MalVm *, MalObject *, MalObject *);
-    bool (*drain)(MalVm *);
+    /* The client's own queues, and its tasks in the host's shared queue. */
+    bool (*drain_private)(MalVm *);
+    bool (*drain_shared)(MalVm *);
     void (*cleanup)(MalVm *);
     void (*scan_roots)(MalVm *);
     void (*read_response)(MalVm *, MalValue, usize);
@@ -931,6 +935,7 @@ static bool http_request_enqueue_ready(
     if (host == nullptr) return false;
     request->ready_kind = kind;
     request->ready_next = nullptr;
+    request->ready_arrival = mal_host_tasks_arrival(&host->tasks);
     if (host->ready_http_requests_tail == nullptr) {
         host->ready_http_requests = request;
     } else {
@@ -7624,9 +7629,7 @@ static MalValue http_client_destroy_unstarted(
     return mal_value_new_undefined();
 }
 
-static bool http_client_drain(MalVm *vm) {
-    MalHost *host = mal_host(vm);
-    if (host == nullptr) return false;
+static bool http_client_drain_private(MalVm *vm) {
     for (MalNodeHttpAgentSocket *s = http_idle_closes == 0 ? nullptr : http_agent_sockets; s != nullptr; s = s->next) {
         if (s->vm == vm && s->idle != nullptr && mal_http_agent_idle_closed(s->idle)) {
             http_agent_close_idle(s);
@@ -7643,7 +7646,13 @@ static bool http_client_drain(MalVm *vm) {
         http_client_dispatch_cancelled(vm, pending_link);
         return true;
     }
-    if (mal_host_tasks_pending(&host->tasks) == 0) return false;
+    return false;
+}
+
+static bool http_client_drain_shared(MalVm *vm) {
+    MalHost *host = mal_host(vm);
+    if (host == nullptr || mal_host_tasks_pending(&host->tasks) == 0) return false;
+    if (mal_http_client_drain_dns(host)) return true;
     MalHostTask task;
     if (!mal_host_peek_task(&host->tasks, &task)) return false;
     MalNodeHttpRawWrite *previous = nullptr;
@@ -7723,7 +7732,9 @@ static bool http_server_drain_timeout(MalVm *vm, MalNodeHttpServerState *state);
 static bool http_server_drain_client_error(MalVm *vm, MalNodeHttpServerState *server);
 static void http_server_free_tls_errors(MalNodeHttpServerState *server);
 
-static bool http_server_drain_tasks(MalVm *vm) {
+/* Server-wide events: listening, TLS handshake outcomes, timeouts, client errors,
+ * the server's close and its sockets' close. */
+static bool http_server_drain_events(MalVm *vm) {
     MalNodeHttpServerState **link = &http_servers;
     while (*link != nullptr) {
         MalNodeHttpServerState *state = *link;
@@ -7766,7 +7777,27 @@ static bool http_server_drain_tasks(MalVm *vm) {
         link = &state->next;
     }
     // Node's server 'close' comes on a tick, before the last socket's handle closes.
-    if (http_server_drain_socket_close(vm)) return true;
+    return http_server_drain_socket_close(vm);
+}
+
+static u64 http_ready_peek(MalVm *vm) {
+    MalNodeHttpRequestState *request = mal_host(vm)->ready_http_requests;
+    return request == nullptr ? MAL_HOST_ARRIVAL_NONE : request->ready_arrival;
+}
+
+static bool http_server_drain(MalVm *vm) {
+    MAL_PERF_COUNT(http_drain_calls);
+    return http_server_drain_events(vm);
+}
+
+/*
+ * The server's events are not stamped, so they run ahead of its queued requests, as
+ * Node's https.Server, a tls.Server, reports a handshake before the requests on that
+ * connection. They also get a turn of their own while no request waits.
+ */
+static bool http_ready_drain(MalVm *vm) {
+    MAL_PERF_COUNT(http_drain_calls);
+    if (http_server_drain_events(vm)) return true;
     MalHost *host = mal_host(vm);
     MalNodeHttpRequestState *request = host->ready_http_requests;
     if (request != nullptr) {
@@ -10145,22 +10176,11 @@ static void http_client_install_constructors(MalVm *vm, MalObject *module, MalOb
     mal_gc_unroot(&root);
 }
 
-static bool http_server_drain(MalVm *vm) {
-    MAL_PERF_COUNT(http_drain_calls);
-    return http_server_drain_tasks(vm);
-}
-
-static bool http_full_drain(MalVm *vm) {
-    MAL_PERF_COUNT(http_drain_calls);
-    return mal_http_client_drain_dns(mal_host(vm))
-        || http_client_drain(vm)
-        || http_server_drain_tasks(vm);
-}
-
 static const MalNodeHttpClientHooks http_client_operations = {
     .install_methods = http_client_install_methods,
     .install_constructors = http_client_install_constructors,
-    .drain = http_full_drain,
+    .drain_private = http_client_drain_private,
+    .drain_shared = http_client_drain_shared,
     .cleanup = http_client_cleanup,
     .scan_roots = http_client_scan_roots,
     .read_response = http_client_read_response,
@@ -10174,10 +10194,13 @@ static const MalNodeHttpClientHooks http_client_operations = {
 static void http_install_drain(const MalNodeHttpClientHooks *client) {
     if (!http_roots_installed) {
         mal_gc_register_root_source(http_scan_roots, nullptr);
-        mal_host_register_macrotask_drain(client == nullptr ? http_server_drain : client->drain, false);
+        mal_host_register_macrotask_drain(http_ready_drain, http_ready_peek, MAL_HOST_DRAIN_PRIVATE);
+        mal_host_register_macrotask_drain(http_server_drain, nullptr, MAL_HOST_DRAIN_PRIVATE);
         http_roots_installed = true;
-    } else if (client != nullptr && http_client_hooks == nullptr) {
-        mal_host_replace_macrotask_drain(http_server_drain, client->drain);
+    }
+    if (client != nullptr && http_client_hooks == nullptr) {
+        mal_host_register_macrotask_drain(client->drain_private, nullptr, MAL_HOST_DRAIN_PRIVATE);
+        mal_host_register_macrotask_drain(client->drain_shared, nullptr, MAL_HOST_DRAIN_SHARED);
     }
     if (client != nullptr) http_client_hooks = client;
 }

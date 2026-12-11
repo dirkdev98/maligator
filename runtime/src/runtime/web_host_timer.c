@@ -25,12 +25,23 @@
 // A fixed set of runtime subsystems registers drains; overflow is a runtime bug.
 #define MAL_HOST_MAX_MACROTASK_DRAINS 16
 #define MAL_HOST_REACTOR_POLL_INTERVAL 32
-// Checkpoint hooks belong to the isolate whose mutator registered them.
-static MAL_ISOLATE_LOCAL MalHostMacrotaskDrain
-    mal_host_macrotask_drains[MAL_HOST_MAX_MACROTASK_DRAINS];
-static MAL_ISOLATE_LOCAL i32 mal_host_macrotask_drain_count;
+static_assert(MAL_HOST_MAX_MACROTASK_DRAINS <= 32, "a u32 marks the drains tried in one turn");
+
+typedef struct MalHostDrainSlot {
+    MalHostMacrotaskDrain drain;
+    MalHostMacrotaskPeek peek;
+    /* The turn of a private drain without a peek: the arrival clock when the loop
+     * last found it unasked, or zero once asked. */
+    u64 turn;
+    MalHostDrainKind kind;
+} MalHostDrainSlot;
+
+// Checkpoint hooks belong to the isolate whose mutator registered them. Priority
+// drains come first.
+static MAL_ISOLATE_LOCAL MalHostDrainSlot mal_host_drains[MAL_HOST_MAX_MACROTASK_DRAINS];
+static MAL_ISOLATE_LOCAL i32 mal_host_drain_count;
 static MAL_ISOLATE_LOCAL i32 mal_host_priority_drain_count;
-static MAL_ISOLATE_LOCAL i32 mal_host_macrotask_cursor;
+static MAL_ISOLATE_LOCAL i32 mal_host_shared_cursor;
 static MAL_ISOLATE_LOCAL MalHostImmediateDrain mal_host_immediate_drain;
 static MAL_ISOLATE_LOCAL MalHostIdleNotify mal_host_idle_notify;
 static MAL_ISOLATE_LOCAL MalHostExitNotify mal_host_exit_notify;
@@ -47,34 +58,24 @@ void mal_host_set_termination_check(MalHostTerminationCheck check) {
     mal_host_termination_check = check;
 }
 
-void mal_host_register_macrotask_drain(MalHostMacrotaskDrain drain, bool priority) {
-    for (i32 i = 0; i < mal_host_macrotask_drain_count; i++) {
-        if (mal_host_macrotask_drains[i] == drain) return;
+void mal_host_register_macrotask_drain(
+    MalHostMacrotaskDrain drain, MalHostMacrotaskPeek peek, MalHostDrainKind kind) {
+    for (i32 i = 0; i < mal_host_drain_count; i++) {
+        if (mal_host_drains[i].drain == drain) return;
     }
-    if (mal_host_macrotask_drain_count >= MAL_HOST_MAX_MACROTASK_DRAINS) {
+    if (mal_host_drain_count >= MAL_HOST_MAX_MACROTASK_DRAINS) {
         fprintf(stderr, "maligator: too many host macrotask drains (max %d)\n", MAL_HOST_MAX_MACROTASK_DRAINS);
         abort();
     }
-    if (priority) {
-        for (i32 i = mal_host_macrotask_drain_count; i > 0; i--) {
-            mal_host_macrotask_drains[i] = mal_host_macrotask_drains[i - 1];
-        }
-        mal_host_macrotask_drains[0] = drain;
-        mal_host_macrotask_drain_count++;
+    MalHostDrainSlot slot = {.drain = drain, .peek = kind == MAL_HOST_DRAIN_PRIVATE ? peek : nullptr, .kind = kind};
+    if (kind == MAL_HOST_DRAIN_PRIORITY) {
+        for (i32 i = mal_host_drain_count; i > 0; i--) mal_host_drains[i] = mal_host_drains[i - 1];
+        mal_host_drains[0] = slot;
+        mal_host_drain_count++;
         mal_host_priority_drain_count++;
         return;
     }
-    mal_host_macrotask_drains[mal_host_macrotask_drain_count++] = drain;
-}
-
-void mal_host_replace_macrotask_drain(
-    MalHostMacrotaskDrain previous, MalHostMacrotaskDrain replacement) {
-    for (i32 i = 0; i < mal_host_macrotask_drain_count; i++) {
-        if (mal_host_macrotask_drains[i] != previous) continue;
-        mal_host_macrotask_drains[i] = replacement;
-        return;
-    }
-    abort();
+    mal_host_drains[mal_host_drain_count++] = slot;
 }
 
 void mal_host_register_idle_notify(MalHostIdleNotify notify) {
@@ -95,23 +96,65 @@ int mal_host_finish_process(MalVm *vm, int default_code) {
 
 static bool mal_host_run_priority_macrotask(MalVm *vm) {
     for (i32 i = 0; i < mal_host_priority_drain_count; i++) {
-        if (mal_host_macrotask_drains[i](vm)) return true;
+        if (mal_host_drains[i].drain(vm)) return true;
     }
     return false;
 }
 
-static bool mal_host_run_runtime_macrotask(MalVm *vm) {
-    i32 count = mal_host_macrotask_drain_count - mal_host_priority_drain_count;
-    if (count == 0) return false;
-    i32 start = mal_host_macrotask_cursor % count;
+/* The shared queue's head belongs to one drain, which the others leave alone. */
+static bool mal_host_run_shared_head(MalVm *vm) {
+    i32 count = mal_host_drain_count - mal_host_priority_drain_count;
     for (i32 offset = 0; offset < count; offset++) {
-        i32 index = (start + offset) % count;
-        if (mal_host_macrotask_drains[mal_host_priority_drain_count + index](vm)) {
-            mal_host_macrotask_cursor = (index + 1) % count;
-            return true;
-        }
+        i32 index = mal_host_priority_drain_count + (mal_host_shared_cursor + offset) % count;
+        MalHostDrainSlot *slot = &mal_host_drains[index];
+        if (slot->kind != MAL_HOST_DRAIN_SHARED || !slot->drain(vm)) continue;
+        // The next head most likely has the same owner.
+        mal_host_shared_cursor = index - mal_host_priority_drain_count;
+        return true;
     }
     return false;
+}
+
+/*
+ * Runs the host task that arrived first, from the shared queue or a private one. The
+ * order is libuv's: a completion queued before a poll, such as a write the reactor
+ * sent first, reaches JavaScript before what that poll found, such as the peer's
+ * answer to the write; per-subsystem queues taken in rotation would let either go first.
+ */
+static bool mal_host_run_runtime_macrotask(MalVm *vm) {
+    MalHostTasks *tasks = &mal_host(vm)->tasks;
+    u32 tried = 0;
+    bool shared_tried = false;
+    for (;;) {
+        u64 oldest = shared_tried ? MAL_HOST_ARRIVAL_NONE : mal_host_tasks_head_arrival(tasks);
+        i32 chosen = -1;
+        for (i32 i = mal_host_priority_drain_count; i < mal_host_drain_count; i++) {
+            MalHostDrainSlot *slot = &mal_host_drains[i];
+            if (slot->kind != MAL_HOST_DRAIN_PRIVATE || (tried & (1u << i)) != 0) continue;
+            u64 arrival;
+            if (slot->peek != nullptr) {
+                arrival = slot->peek(vm);
+            } else {
+                if (slot->turn == 0) slot->turn = mal_host_tasks_arrival(tasks);
+                arrival = slot->turn;
+            }
+            if (arrival < oldest) {
+                oldest = arrival;
+                chosen = i;
+            }
+        }
+        if (chosen < 0) {
+            if (oldest == MAL_HOST_ARRIVAL_NONE) return false;
+            if (mal_host_run_shared_head(vm)) return true;
+            // No drain owns the head; the private queues still go on.
+            shared_tried = true;
+            continue;
+        }
+        MalHostDrainSlot *slot = &mal_host_drains[chosen];
+        slot->turn = 0;
+        if (slot->drain(vm)) return true;
+        tried |= 1u << chosen;
+    }
 }
 
 /* Reactor waker: the timer's deadline passed. It is already off the reactor heap;

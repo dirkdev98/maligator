@@ -1073,7 +1073,7 @@ static bool dns_drain(MalVm *vm) {
 static void dns_install_async(void) {
     if (dns_installed) return;
     mal_gc_register_root_source(dns_scan_roots, nullptr);
-    mal_host_register_macrotask_drain(dns_drain, false);
+    mal_host_register_macrotask_drain(dns_drain, nullptr, MAL_HOST_DRAIN_SHARED);
     dns_installed = true;
 }
 

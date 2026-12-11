@@ -729,7 +729,7 @@ int mal_fs_watch_start(MalVm *vm, const char *path, bool recursive, bool referen
     if (host == nullptr || !mal_vm_register_runtime_cleanup(vm, fs_watch_cleanup)) return ENOMEM;
     if (!fs_watch_installed) {
         mal_gc_register_root_source(fs_watch_scan_roots, nullptr);
-        mal_host_register_macrotask_drain(fs_watch_drain, false);
+        mal_host_register_macrotask_drain(fs_watch_drain, nullptr, MAL_HOST_DRAIN_SHARED);
         fs_watch_installed = true;
     }
 

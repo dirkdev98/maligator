@@ -4654,7 +4654,7 @@ bool mal_workers_install(MalVm *vm) {
     iso->self = g_self_thread;
     g_isolate = iso;
     mal_gc_register_root_source(workers_scan_roots, nullptr);
-    mal_host_register_macrotask_drain(workers_drain, false);
+    mal_host_register_macrotask_drain(workers_drain, nullptr, MAL_HOST_DRAIN_PRIVATE);
 
     iso->port_prototype = prototype_new(vm);
     define_port_methods(vm, mal_value_to_object(iso->port_prototype), POST_TRANSACTIONAL);

@@ -46,8 +46,25 @@ typedef struct MalHostTasks {
     usize operation_capacity;
     usize queued_count;
     usize live_operations;
+    /* The isolate's arrival clock; see mal_host_tasks_arrival. */
+    u64 arrivals;
     u32 free_operation;
 } MalHostTasks;
+
+/* No task waiting: later than every arrival. */
+#define MAL_HOST_ARRIVAL_NONE UINT64_MAX
+
+/*
+ * Host completions reach JavaScript in the order they arrived, whichever queue holds
+ * them, as libuv runs callbacks in the order its loop finds them. This queue stamps
+ * each task as it is enqueued; a runtime queue of its own stamps its entries from the
+ * same clock, so the event loop can run the oldest task of all.
+ */
+static inline u64 mal_host_tasks_arrival(MalHostTasks *tasks) {
+    return ++tasks->arrivals;
+}
+/* The arrival of the task mal_host_next_task would return, or MAL_HOST_ARRIVAL_NONE. */
+u64 mal_host_tasks_head_arrival(const MalHostTasks *tasks);
 
 /* Cross-thread producers own only plain host data. Posted payloads must not hold
  * runtime/VM values; the main reactor thread translates them into neutral tasks. */

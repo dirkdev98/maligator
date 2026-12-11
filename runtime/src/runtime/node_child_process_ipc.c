@@ -487,7 +487,7 @@ static bool ipc_drain(MalVm *vm) {
 
 void mal_ipc_register_child_drain(bool (*drain)(MalVm *vm)) {
     child_drain = drain;
-    mal_host_register_macrotask_drain(ipc_drain, false);
+    mal_host_register_macrotask_drain(ipc_drain, nullptr, MAL_HOST_DRAIN_PRIVATE);
 }
 
 bool mal_ipc_peer_exited(MalVm *vm, MalValue target) {
@@ -571,5 +571,5 @@ void mal_ipc_inherit(MalVm *vm, MalValue process) {
     setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
 #endif
     if (mal_ipc_open(vm, process, fd, nullptr))
-        mal_host_register_macrotask_drain(ipc_drain, false);
+        mal_host_register_macrotask_drain(ipc_drain, nullptr, MAL_HOST_DRAIN_PRIVATE);
 }

@@ -1812,7 +1812,7 @@ void mal_host_install_process(
             .changed = mal_process_listeners_changed,
         };
         mal_node_events_watch_changes(&hook);
-        mal_host_register_macrotask_drain(mal_process_drain_signals, true);
+        mal_host_register_macrotask_drain(mal_process_drain_signals, nullptr, MAL_HOST_DRAIN_PRIORITY);
         mal_host_register_idle_notify(mal_process_emit_before_exit);
         mal_host_register_exit_notify(mal_process_finish);
         mal_process_hooks_registered = true;

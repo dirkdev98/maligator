@@ -297,7 +297,7 @@ static void *test262_agent_main(void *data) {
         g_self = agent;
         g_receiver = mal_value_new_undefined();
         mal_gc_register_root_source(test262_agent_scan_roots, nullptr);
-        mal_host_register_macrotask_drain(test262_agent_drain, false);
+        mal_host_register_macrotask_drain(test262_agent_drain, nullptr, MAL_HOST_DRAIN_PRIVATE);
         mal_test262_install(vm);
     }
     pthread_mutex_lock(&g_test262.lock);

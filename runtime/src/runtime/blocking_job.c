@@ -259,7 +259,7 @@ static bool blocking_job_drain(MalVm *vm) {
 bool mal_blocking_jobs_install(MalVm *vm) {
     if (!blocking_job_installed) {
         mal_gc_register_root_source(blocking_job_scan_roots, nullptr);
-        mal_host_register_macrotask_drain(blocking_job_drain, false);
+        mal_host_register_macrotask_drain(blocking_job_drain, nullptr, MAL_HOST_DRAIN_SHARED);
         blocking_job_installed = true;
     }
     return mal_vm_register_runtime_cleanup(vm, blocking_job_free);
