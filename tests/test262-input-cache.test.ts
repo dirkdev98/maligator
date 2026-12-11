@@ -190,10 +190,15 @@ function sourceCheckout(directory: string): string {
 			path.join(directory, "src/test262", file),
 		);
 	}
+	// pnpm installs node_modules/yaml as a link into its store. A copy of the link would
+	// let the test's edit to this copy rewrite the checkout's installed package.
 	cpSync(
 		path.join(root, "node_modules/yaml"),
 		path.join(directory, "node_modules/yaml"),
-		{ recursive: true },
+		{
+			recursive: true,
+			dereference: true,
+		},
 	);
 	return directory;
 }
