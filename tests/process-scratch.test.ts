@@ -15,12 +15,13 @@ afterEach(() => {
 	rmSync(root, { recursive: true, force: true });
 });
 
-/** A child that creates and owns `directory`, then runs `then`. */
-function ownerScript(directory: string, then: string): string {
+/** A child that runs `before`, creates and owns `directory`, then runs `then`. */
+function ownerScript(directory: string, then: string, before = ""): string {
 	return `
 		import { mkdirSync, writeFileSync } from "node:fs";
 		import { removeAtProcessEnd } from ${JSON.stringify(MODULE)};
 		const directory = ${JSON.stringify(directory)};
+		${before}
 		mkdirSync(directory, { recursive: true });
 		writeFileSync(directory + "/runner", "binary");
 		removeAtProcessEnd(directory);
@@ -59,6 +60,30 @@ describe("process scratch", () => {
 		await once(child, "exit");
 
 		expect(child.signalCode).toBe("SIGTERM");
+		expect(existsSync(directory)).toBe(false);
+	});
+
+	it("leaves the shutdown to a one-time signal listener registered before the scratch", async () => {
+		const directory = path.join(root, "owned");
+		const child = spawn(
+			process.execPath,
+			[
+				"--input-type=module",
+				"-e",
+				ownerScript(
+					directory,
+					'console.log("ready"); setInterval(() => {}, 1000);',
+					'process.once("SIGTERM", () => setTimeout(() => process.exit(0), 50));',
+				),
+			],
+			{ stdio: ["ignore", "pipe", "inherit"] },
+		);
+		await once(child.stdout, "data");
+
+		child.kill("SIGTERM");
+		await once(child, "exit");
+
+		expect(child.exitCode).toBe(0);
 		expect(existsSync(directory)).toBe(false);
 	});
 });

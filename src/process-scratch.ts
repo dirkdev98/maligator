@@ -10,9 +10,12 @@ function removeOwned(): void {
 
 // Test pools stop their workers with SIGTERM, which skips exit listeners. When no other
 // listener owns the shutdown, remove the scratch and re-raise the signal, so the process
-// still ends the way the signal asked; otherwise the exit listener removes it.
+// still ends the way the signal asked; otherwise the exit listener removes it. This
+// listener runs first, before an owner's `once` listener has removed itself, so the
+// count it sees still includes that owner.
 function removeOwnedOnSignal(signal: NodeJS.Signals): void {
-	if (process.listenerCount(signal) > 0) return;
+	if (process.listenerCount(signal) > 1) return;
+	process.removeListener(signal, removeOwnedOnSignal);
 	removeOwned();
 	process.kill(process.pid, signal);
 }
@@ -26,7 +29,7 @@ export function removeAtProcessEnd(directory: string): void {
 	if (owned.size === 0) {
 		process.once("exit", removeOwned);
 		for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
-			process.once(signal, removeOwnedOnSignal);
+			process.prependListener(signal, removeOwnedOnSignal);
 	}
 	owned.add(directory);
 }
