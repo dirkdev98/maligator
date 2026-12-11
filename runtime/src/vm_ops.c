@@ -3295,28 +3295,31 @@ static i32 mal_vm_builtin_chain_slot(const MalVm *vm, MalValue receiver) {
     if (mal_ops_is_number(receiver)) return MAL_INTRINSIC_NUMBER_PROTOTYPE;
     if (mal_value_is_boolean(receiver)) return MAL_INTRINSIC_BOOLEAN_PROTOTYPE;
     MalIntrinsic slot;
+    bool typed_array = false;
     if (mal_value_is_heap_type(receiver, MAL_HEAP_ARRAY_OBJECT)) {
         slot = MAL_INTRINSIC_ARRAY_PROTOTYPE;
     } else if (mal_value_is_heap_type(receiver, MAL_HEAP_ITERATOR_OBJECT)) {
         const MalIteratorObject *iterator = (const MalIteratorObject *) mal_value_to_heap(receiver);
         slot = mal_vm_iterator_prototype_slot(iterator->kind);
     } else if (mal_value_is_typed_array_object(receiver)) {
-        // A Buffer is a Uint8Array whose chain starts at Buffer.prototype.
         const MalTypedArrayObject *array = mal_value_to_typed_array_object(receiver);
-        slot = mal_value_from_object(mal_object_prototype(&array->object))
-                == vm->intrinsics[MAL_INTRINSIC_NODE_BUFFER_PROTOTYPE]
-            ? MAL_INTRINSIC_NODE_BUFFER_PROTOTYPE
-            : (MalIntrinsic) (MAL_INTRINSIC_TYPED_ARRAY_KIND_PROTOTYPE_BASE + array->kind);
+        slot = (MalIntrinsic) (MAL_INTRINSIC_TYPED_ARRAY_KIND_PROTOTYPE_BASE + array->kind);
+        typed_array = true;
     } else {
         return -1;
     }
     const MalObject *object = (const MalObject *) mal_value_to_heap(receiver);
     MalObject *prototype = mal_object_prototype(object);
     if (object->shape->inline_count != 0 || mal_object_overflow(object) != nullptr ||
-        prototype == nullptr || mal_value_from_object(prototype) != vm->intrinsics[slot]) {
+        prototype == nullptr) {
         return -1;
     }
-    return slot;
+    MalValue prototype_value = mal_value_from_object(prototype);
+    // A Buffer is a Uint8Array whose chain starts at Buffer.prototype.
+    if (typed_array && prototype_value == vm->intrinsics[MAL_INTRINSIC_NODE_BUFFER_PROTOTYPE]) {
+        slot = MAL_INTRINSIC_NODE_BUFFER_PROTOTYPE;
+    }
+    return prototype_value == vm->intrinsics[slot] ? slot : -1;
 }
 
 static inline u32 mal_vm_builtin_missing_hash(i32 slot, MalValue key) {
