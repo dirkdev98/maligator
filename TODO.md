@@ -951,13 +951,14 @@ distinct when measuring text work.
       encoding/surrogate controls, rejecting work that merely shifts cost between
       construction and traversal.
 
-- [ ] Close the HTTP/2 download gap. `http2-stream-download` takes about 680 ns and
-      6.06k instructions per KiB, against Node's 643 ns and 5.77k and Bun's 697 ns and
-      5.54k; the runtime-gap harness puts it at 1.14x Node. Each 64 KiB chunk costs 5.0
-      sends and 4.3 receives across both ends, against Node's 4.6 and 3.6 and Bun's 3.75
-      and 3.2, so compare the client's WINDOW_UPDATE cadence and initial windows with
-      Node's first. Sends took 35% of samples and copies 10%, mostly receive framing in
-      `mal_h2_session_receive` and `h2_receive`.
+- [ ] Close the HTTP/2 download gap. `http2-stream-download` takes about 664 ns and
+      5.12k instructions per KiB, against Node's 613 ns and 5.89k and Bun's 660 ns and
+      4.76k; the runtime-gap harness puts it at 1.11x Node. The case is latency-bound:
+      the process uses 0.30 s of CPU for 0.36 s of wall time, because each 64 KiB window
+      crosses loopback in one send and comes back as one WINDOW_UPDATE, so the two ends
+      wait on each other. Flushing every 32 KiB overlaps those round trips and takes
+      634 ns, but costs 13% more instructions. The windows and the WINDOW_UPDATE
+      threshold already match Node's.
 
 - [ ] Decide whether fetch() should run its client off the main thread.
       `fetch-keepalive-small` takes about 17.1 µs and 205k instructions per request,

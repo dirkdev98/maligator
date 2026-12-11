@@ -120,6 +120,8 @@ typedef struct MalH2Event {
     usize field_count;
     byte *bytes;
     usize length;
+    /* `bytes` is a DATA payload borrowed from the received input (borrow_data). */
+    bool borrowed;
     /* A static description of a connection or stream error. */
     const char *message;
     struct MalH2Event *next;
@@ -129,6 +131,10 @@ typedef struct MalH2Session MalH2Session;
 
 typedef struct MalH2Options {
     bool server;
+    /* DATA events point into the bytes given to mal_h2_session_receive instead of
+     * owning a copy. They stay valid until the next receive or the session is freed,
+     * so the consumer drains every event before either. */
+    bool borrow_data;
     /* Settings advertised in the connection preface. */
     MalH2Settings settings;
     /* The connection-level receive window to grant at start; at least 65535. */

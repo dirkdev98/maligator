@@ -52,6 +52,8 @@ const EVENT_GOAWAY = 10;
 const EVENT_WINDOW = 11;
 const EVENT_PUSH_PROMISE = 12;
 const EVENT_CONNECTION_ERROR = 13;
+// DATA whose payload is the u32 offset and u32 length of the DATA in the received chunk.
+const EVENT_RECEIVED_DATA = 0x80;
 
 // DATA framed before the session hands its output to the socket: a socket turn's worth.
 const FLUSH_BYTES = 64 * 1024;
@@ -944,7 +946,7 @@ class SessionCore {
 		if (this.handle === 0) return;
 		this.idle.touch();
 		const events = receive(this.handle, chunk);
-		if (events !== undefined) this.dispatch(events);
+		if (events !== undefined) this.dispatch(events, chunk);
 		this.service();
 	}
 
@@ -1050,7 +1052,8 @@ class SessionCore {
 		}
 	}
 
-	private dispatch(events: Buffer): void {
+	/** Delivers event records; DATA may be a view of `received`, the chunk that produced them. */
+	private dispatch(events: Buffer, received?: Buffer): void {
 		let offset = 0;
 		while (offset < events.length) {
 			const kind = events[offset]!;
@@ -1064,10 +1067,13 @@ class SessionCore {
 				case EVENT_HEADERS:
 					this.onHeaders(id, decodeHeaders(events, start), end);
 					break;
-				case EVENT_DATA: {
-					const stream = this.streams.get(id);
-					if (stream === undefined) this.submit(OP_CONSUME, id, length);
-					else stream.onData(events.subarray(start, start + length), end);
+				case EVENT_DATA:
+					this.onData(id, events.subarray(start, start + length), end);
+					break;
+				case EVENT_RECEIVED_DATA: {
+					const at = events.readUInt32LE(start);
+					const size = events.readUInt32LE(start + 4);
+					this.onData(id, received!.subarray(at, at + size), end);
 					break;
 				}
 				case EVENT_STREAM_RESET:
@@ -1119,6 +1125,12 @@ class SessionCore {
 			}
 			if (this.handle === 0) return;
 		}
+	}
+
+	private onData(id: number, bytes: Buffer, end: boolean): void {
+		const stream = this.streams.get(id);
+		if (stream === undefined) this.submit(OP_CONSUME, id, bytes.length);
+		else stream.onData(bytes, end);
 	}
 
 	private onHeaders(id: number, received: ReceivedHeaders, end: boolean): void {

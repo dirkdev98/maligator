@@ -189,12 +189,27 @@ static void h2_write_u32(H2Writer *writer, u32 value) {
     h2_write(writer, bytes, 4);
 }
 
+/* The kind of a DATA record whose payload is the u32 offset and u32 length of the
+ * DATA in the bytes given to h2_receive, which script then views instead of a copy. */
+enum { H2_RECORD_RECEIVED_DATA = 0x80 };
+
+/* Where a borrowed DATA payload starts in `received`, or -1 when it lies elsewhere,
+ * such as in the session's buffer for a frame that straddled two receives. */
+static i64 h2_received_offset(const MalH2Event *event, const byte *received, usize received_length) {
+    if (event->kind != MAL_H2_EVENT_DATA || !event->borrowed || received == nullptr) return -1;
+    uintptr_t start = (uintptr_t) received;
+    uintptr_t at = (uintptr_t) event->bytes;
+    if (at < start || at - start > received_length || received_length - (at - start) < event->length) return -1;
+    return (i64) (at - start);
+}
+
 /* An event record: u8 kind, u32 stream, u32 extra (promised stream, error code or
  * last stream), u8 end_stream, u32 payload length, payload. A header payload is
  * a header list record; an error's payload is its message. */
-static void h2_encode_event(H2Writer *writer, const MalH2Event *event) {
+static void h2_encode_event(H2Writer *writer, const MalH2Event *event, const byte *received, usize received_length) {
     u32 extra = event->kind == MAL_H2_EVENT_PUSH_PROMISE ? event->promised_id : event->error_code;
-    byte kind = (byte) event->kind;
+    i64 offset = h2_received_offset(event, received, received_length);
+    byte kind = offset >= 0 ? H2_RECORD_RECEIVED_DATA : (byte) event->kind;
     byte end = event->end_stream;
     h2_write(writer, &kind, 1);
     h2_write_u32(writer, event->stream_id);
@@ -217,6 +232,9 @@ static void h2_encode_event(H2Writer *writer, const MalH2Event *event) {
         }
     } else if (event->kind == MAL_H2_EVENT_STREAM_ERROR || event->kind == MAL_H2_EVENT_CONNECTION_ERROR) {
         if (event->message != nullptr) h2_write(writer, event->message, strlen(event->message));
+    } else if (offset >= 0) {
+        h2_write_u32(writer, (u32) offset);
+        h2_write_u32(writer, (u32) event->length);
     } else {
         h2_write(writer, event->bytes, event->length);
     }
@@ -238,6 +256,8 @@ static MalValue h2_open(MalVm *vm, MalValue self, const MalValue *args, i32 argc
     (void) self, (void) nt, (void) callee;
     bool server = mal_value_is_truthy(h2_argument(args, argc, 0));
     MalH2Options options = mal_h2_default_options(server);
+    // h2_receive encodes every event before it returns, so DATA needs no copy of its own.
+    options.borrow_data = true;
     usize length;
     byte *packed = h2_copy(h2_argument(args, argc, 1), &length);
     MalH2SettingsMask mask;
@@ -296,29 +316,34 @@ static MalValue h2_receive(MalVm *vm, MalValue self, const MalValue *args, i32 a
     if (session == nullptr) return mal_value_new_undefined();
     MalBufferSourceSpan span;
     H2Writer writer = {0};
+    // DATA events borrow the received bytes, which stay put until the loop below has
+    // encoded them: no script runs meanwhile, so only a SharedArrayBuffer, which another
+    // agent may write, needs a copy. DATA records then point into the caller's bytes,
+    // unless those are shared: a view of them could change under the stream's reader.
+    byte *shared = nullptr;
+    const byte *received = nullptr;
     if (h2_bytes(h2_argument(args, argc, 1), &span) && span.length > 0) {
-        // The session reads the bytes before this returns and runs no script meanwhile,
-        // so only a SharedArrayBuffer, which another agent may write, needs a copy.
         if (span.shared) {
-            byte *bytes = malloc(span.length);
-            if (bytes == nullptr) {
+            shared = malloc(span.length);
+            if (shared == nullptr) {
                 mal_vm_throw_allocation_error(vm);
                 return mal_value_new_undefined();
             }
-            mal_buffer_source_span_read(&span, 0, bytes, span.length);
-            (void) mal_h2_session_receive(session, bytes, span.length);
-            free(bytes);
+            mal_buffer_source_span_read(&span, 0, shared, span.length);
+            (void) mal_h2_session_receive(session, shared, span.length);
+            // Mostly DATA, whose payloads the event records repeat.
+            (void) h2_writer_reserve(&writer, span.length + 256);
         } else {
-            (void) mal_h2_session_receive(session, span.data, span.length);
+            received = span.data;
+            (void) mal_h2_session_receive(session, received, span.length);
         }
-        // Mostly DATA, whose payloads the event records repeat.
-        (void) h2_writer_reserve(&writer, span.length + 256);
     }
     MalH2Event *event;
     while ((event = mal_h2_session_next_event(session)) != nullptr) {
-        h2_encode_event(&writer, event);
+        h2_encode_event(&writer, event, received, received == nullptr ? 0 : span.length);
         mal_h2_event_free(event);
     }
+    free(shared);
     if (writer.length == 0 && !writer.failed) return mal_value_new_undefined();
     if (writer.failed) {
         free(writer.bytes);

@@ -597,6 +597,7 @@ typedef struct H2PendingSettings {
 
 struct MalH2Session {
     bool server;
+    bool borrow_data;
     bool failed;
     bool preface_received;
     bool settings_received;
@@ -653,7 +654,10 @@ struct MalH2Session {
     u32 receive_target;
     u32 unacknowledged;
 
+    /* An incomplete frame and what followed it. Bytes before `input_start` were parsed
+     * and stay in place until the next receive, since DATA events may borrow them. */
     byte *input;
+    usize input_start;
     usize input_length;
     usize input_capacity;
 
@@ -993,7 +997,8 @@ static bool h2_stream_error(MalH2Session *session, u32 stream_id, u32 code, cons
  * compression state and data waiting to be sent. */
 static u64 h2_memory(const MalH2Session *session) {
     return (u64) session->stream_count * H2_STREAM_MEMORY + session->decoder->table.size
-        + session->encoder->table.size + (session->output_length - session->output_offset) + session->input_length
+        + session->encoder->table.size + (session->output_length - session->output_offset)
+        + (session->input_length - session->input_start)
         + session->block_length;
 }
 
@@ -1106,6 +1111,7 @@ MalH2Session *mal_h2_session_new(const MalH2Options *options) {
     MalH2Session *session = calloc(1, sizeof(*session));
     if (session == nullptr) return nullptr;
     session->server = options->server;
+    session->borrow_data = options->borrow_data;
     session->local = mal_h2_default_settings();
     session->remote = mal_h2_default_settings();
     session->next_stream_id = options->server ? 2 : 1;
@@ -1161,7 +1167,7 @@ MalH2Session *mal_h2_session_new(const MalH2Options *options) {
 void mal_h2_event_free(MalH2Event *event) {
     if (event == nullptr) return;
     free(event->fields);
-    free(event->bytes);
+    if (!event->borrowed) free(event->bytes);
     free(event);
 }
 
@@ -1383,9 +1389,15 @@ static bool h2_on_data(MalH2Session *session, u32 stream_id, u8 flags, const u8 
     if (!h2_stream_credit(session, stream, flow - length))
         return h2_connection_error(session, MAL_H2_INTERNAL_ERROR, "out of memory");
     MalH2Event *event = h2_event(session, MAL_H2_EVENT_DATA, stream_id);
-    if (event == nullptr || (event->bytes = malloc(length > 0 ? length : 1)) == nullptr)
-        return h2_connection_error(session, MAL_H2_INTERNAL_ERROR, "out of memory");
-    if (length) memcpy(event->bytes, payload, length);
+    if (event == nullptr) return h2_connection_error(session, MAL_H2_INTERNAL_ERROR, "out of memory");
+    if (session->borrow_data) {
+        event->bytes = (byte *) payload;
+        event->borrowed = true;
+    } else {
+        if ((event->bytes = malloc(length > 0 ? length : 1)) == nullptr)
+            return h2_connection_error(session, MAL_H2_INTERNAL_ERROR, "out of memory");
+        if (length) memcpy(event->bytes, payload, length);
+    }
     event->length = length;
     event->end_stream = (flags & H2_FLAG_END_STREAM) != 0;
     if (event->end_stream) h2_close_remote(session, stream);
@@ -1663,6 +1675,11 @@ bool mal_h2_session_receive(MalH2Session *session, const byte *bytes, usize leng
     if (session->failed) return false;
     // Whole frames parse straight from the caller's bytes; only an incomplete frame
     // waits in `input`, which then collects what follows until it completes.
+    if (session->input_start > 0) {
+        session->input_length -= session->input_start;
+        memmove(session->input, session->input + session->input_start, session->input_length);
+        session->input_start = 0;
+    }
     bool buffered = session->input_length > 0;
     if (buffered && length > 0) {
         if (!h2_reserve(&session->input, session->input_length, &session->input_capacity, length))
@@ -1696,8 +1713,8 @@ bool mal_h2_session_receive(MalH2Session *session, const byte *bytes, usize leng
     }
     usize rest = available - offset;
     if (buffered) {
-        memmove(session->input, session->input + offset, rest);
-        session->input_length = rest;
+        if (rest == 0) session->input_length = 0;
+        else session->input_start = offset;
     } else if (rest > 0) {
         if (!h2_reserve(&session->input, 0, &session->input_capacity, rest))
             return h2_connection_error(session, MAL_H2_INTERNAL_ERROR, "out of memory");
