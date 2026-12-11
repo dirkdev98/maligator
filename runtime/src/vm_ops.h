@@ -6085,6 +6085,13 @@ void mal_vm_op_await_compiled(
     MalVm *vm, MalHeapHeader *state, MalValue awaited, i32 value_dst, i32 mode_dst,
     i32 resume_ip, i32 suspend_position_entry, MalEnv *env);
 
+// AWAIT (compiled) of a for-await request that mal_async_generator_next_awaited
+// bound to this state: suspend as mal_vm_op_await_compiled does; the request's
+// settlement queues the resumption.
+void mal_vm_op_await_bound_compiled(
+    MalVm *vm, MalHeapHeader *state, i32 value_dst, i32 mode_dst, i32 resume_ip,
+    i32 suspend_position_entry, MalEnv *env);
+
 // A throw during parameter initialization propagates before a generator exists.
 // A resumed generator releases its frame and an async generator rejects its request.
 void mal_vm_op_coroutine_throw_compiled(MalVm *vm, MalGeneratorObject *generator);

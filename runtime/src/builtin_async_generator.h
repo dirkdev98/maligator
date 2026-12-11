@@ -1,6 +1,7 @@
 #pragma once
 
 #include "./defaults.h"
+#include "function_object.h"
 #include "value.h"
 
 typedef struct MalVm MalVm;
@@ -42,6 +43,34 @@ void mal_async_generator_return(MalVm *vm, MalGeneratorObject *agen, MalValue va
 void mal_async_generator_await_yield(MalVm *vm, MalGeneratorObject *agen);
 void mal_async_generator_yield_awaited(MalVm *vm, MalGeneratorObject *agen, MalValue value);
 void mal_async_generator_throw_done(MalVm *vm, MalGeneratorObject *agen, MalValue reason);
+
+/** %AsyncGeneratorPrototype%.next. */
+MalValue mal_agen_next(
+    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target,
+    MalValue callee);
+
+/** Lets compiled for-await skip mal_async_generator_next_awaited for other iterators. */
+static inline bool mal_async_generator_next_is_intrinsic(MalValue next_method) {
+    return mal_value_is_native_function_object(next_method) &&
+        mal_native_function_object_callback(mal_value_to_native_function_object(next_method)) ==
+            mal_agen_next;
+}
+
+/**
+ * A for-await's IteratorNext followed by its Await of the result, for `awaiter`.
+ * Returns undefined, doing nothing, unless `next_method` is the intrinsic
+ * AsyncGenerator next() on an async generator. Otherwise performs next() and
+ * returns the request Promise for the loop to await, or EMPTY when the request
+ * was bound to `awaiter`: the loop then suspends without awaiting, and the
+ * request's settlement queues its resumption. Binding needs the Promise to have
+ * no observer: no Promise hooks or async context, and an Await whose
+ * PromiseResolve reads only intact intrinsics.
+ */
+MalValue mal_async_generator_next_awaited(
+    MalVm *vm,
+    MalValue next_method,
+    MalValue iterator,
+    MalHeapHeader *awaiter);
 
 /** Complete the front return request after AsyncGeneratorAwaitReturn settles. */
 void mal_async_generator_await_return_complete(

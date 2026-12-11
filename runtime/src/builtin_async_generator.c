@@ -115,6 +115,55 @@ static bool mal_agen_dequeue(
     return true;
 }
 
+/**
+ * A for-await next() in progress: it made its request without a Promise and is
+ * still driving the generator, so the loop has not awaited the request yet.
+ */
+typedef struct MalAsyncGeneratorAwaitedNext {
+    struct MalAsyncGeneratorAwaitedNext *outer;
+    /** The request Promise, made once the request settles during the drive. */
+    MalValue promise;
+} MalAsyncGeneratorAwaitedNext;
+
+/**
+ * Settle a request's target: its Promise, or for a request a for-await made, EMPTY
+ * while that next() still runs and the awaiting coroutine once it suspended.
+ */
+static void mal_agen_settle_target(
+    MalVm *vm,
+    MalValue target,
+    MalValue promise_constructor,
+    bool is_reject,
+    MalValue value
+) {
+    if (mal_value_is_promise_object(target)) {
+        mal_promise_settle_direct(vm, target, promise_constructor, is_reject, value);
+        return;
+    }
+    if (!mal_value_is_empty(target)) {
+        mal_promise_settle_awaiter(
+            vm, mal_value_to_heap(target), promise_constructor, is_reject, value);
+        return;
+    }
+    // Only the innermost driving next() can see its request settle: an outer
+    // one's generator body is on the stack beneath it until that next() returns.
+    // The loop then awaits this settled Promise, as it would the ordinary one.
+    MalValue roots[2] = {promise_constructor, value};
+    MalRootSpan span;
+    mal_gc_root(&span, roots, 2);
+#if MAL_REALMS
+    MalValue prototype =
+        mal_vm_callee_realm(vm, promise_constructor)->intrinsics[MAL_INTRINSIC_PROMISE_PROTOTYPE];
+#else
+    MalValue prototype = vm->intrinsics[MAL_INTRINSIC_PROMISE_PROTOTYPE];
+#endif
+    MalAsyncGeneratorAwaitedNext *awaited = vm->async_generator_awaited_next;
+    awaited->promise = mal_value_from_promise_object(
+        mal_promise_object_new(&vm->heap, mal_value_to_object(prototype)));
+    mal_promise_settle_direct(vm, awaited->promise, roots[0], is_reject, roots[1]);
+    mal_gc_unroot(&span);
+}
+
 static void mal_agen_settle(
     MalVm *vm,
     MalValue promise,
@@ -126,12 +175,7 @@ static void mal_agen_settle(
     MalRootSpan span;
     mal_gc_root(&span, roots, 3);
     vm->completion = mal_agen_normal();
-    mal_promise_settle_direct(
-        vm,
-        roots[0],
-        roots[1],
-        is_reject,
-        roots[2]);
+    mal_agen_settle_target(vm, roots[0], roots[1], is_reject, roots[2]);
     vm->completion = mal_agen_normal();
     mal_gc_unroot(&span);
 }
@@ -149,7 +193,7 @@ static void mal_agen_resolve_result(
     MalValue result = mal_vm_create_iter_result(vm, roots[2], done);
     // Settlement roots the fresh result before anything it does can collect.
     vm->completion = mal_agen_normal();
-    mal_promise_settle_direct(vm, roots[0], roots[1], false, result);
+    mal_agen_settle_target(vm, roots[0], roots[1], false, result);
     vm->completion = mal_agen_normal();
     mal_gc_unroot(&span);
 }
@@ -355,6 +399,33 @@ void mal_async_generator_throw_done(MalVm *vm, MalGeneratorObject *agen, MalValu
 
 // --- Prototype methods -------------------------------------------------------
 
+static MalAsyncGeneratorRequest *mal_agen_enqueue(
+    MalVm *vm,
+    MalGeneratorObject *agen,
+    MalValue promise,
+    MalValue promise_constructor,
+    i32 mode,
+    MalValue value
+) {
+    MalAsyncGeneratorRequest *request = mal_agen_request_new(vm);
+    request->promise = promise;
+    request->promise_constructor = promise_constructor;
+    request->mode = mode;
+    request->value = value;
+
+    if (agen->activation.async_data->queue_tail == nullptr) {
+        mal_generator_note_owned_storage(agen);
+        agen->activation.async_data->queue_head = request;
+    } else {
+        agen->activation.async_data->queue_tail->next = request;
+    }
+    agen->activation.async_data->queue_tail = request;
+    // An old async generator gaining a queued request with young Promise,
+    // constructor, or value refs: remember it so the minor traces the queue.
+    mal_gc_remember_if_old(&agen->object.header);
+    return request;
+}
+
 static MalValue mal_agen_enqueue_and_drive(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, i32 mode) {
     MalValue promise_constructor =
         vm->intrinsics[MAL_INTRINSIC_PROMISE_CONSTRUCTOR];
@@ -376,30 +447,19 @@ static MalValue mal_agen_enqueue_and_drive(MalVm *vm, MalValue this_value, const
     }
 
     MalGeneratorObject *agen = (MalGeneratorObject *) mal_value_to_heap(this_value);
-
-    MalAsyncGeneratorRequest *request = mal_agen_request_new(vm);
-    request->promise = promise_value;
-    request->promise_constructor = promise_constructor;
-    request->mode = mode;
-    request->value = arg_count >= 1 ? args[0] : mal_value_new_undefined();
-
-    if (agen->activation.async_data->queue_tail == nullptr) {
-        mal_generator_note_owned_storage(agen);
-        agen->activation.async_data->queue_head = request;
-    } else {
-        agen->activation.async_data->queue_tail->next = request;
-    }
-    agen->activation.async_data->queue_tail = request;
-    // An old async generator gaining a queued request with young Promise,
-    // constructor, or value refs: remember it so the minor traces the queue.
-    mal_gc_remember_if_old(&agen->object.header);
-
+    mal_agen_enqueue(
+        vm,
+        agen,
+        promise_value,
+        promise_constructor,
+        mode,
+        arg_count >= 1 ? args[0] : mal_value_new_undefined());
     mal_async_generator_resume_next(vm, agen);
     mal_gc_unroot(&promise_root);
     return promise_value;
 }
 
-static MalValue mal_agen_next(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
+MalValue mal_agen_next(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) new_target;
     (void) callee;
     return mal_agen_enqueue_and_drive(vm, this_value, args, arg_count, MAL_GENERATOR_RESUME_NEXT);
@@ -415,6 +475,61 @@ static MalValue mal_agen_return(MalVm *vm, MalValue this_value, const MalValue *
     (void) new_target;
     (void) callee;
     return mal_agen_enqueue_and_drive(vm, this_value, args, arg_count, MAL_GENERATOR_RESUME_RETURN);
+}
+
+MalValue mal_async_generator_next_awaited(
+    MalVm *vm,
+    MalValue next_method,
+    MalValue iterator,
+    MalHeapHeader *awaiter
+) {
+    if (!mal_async_generator_next_is_intrinsic(next_method) ||
+        !mal_value_is_generator_object(iterator) ||
+        !((MalGeneratorObject *) mal_value_to_heap(iterator))->activation.is_async_generator ||
+        vm->async_hook_flags != 0 || vm->async_context != nullptr) {
+        return MAL_VALUE_UNDEFINED;
+    }
+#if MAL_REALMS
+    if (mal_vm_callee_realm(vm, next_method) != vm->current_realm) return MAL_VALUE_UNDEFINED;
+#endif
+    MAL_PERF_COUNT(promise_async_generator_direct_requests);
+    MalGeneratorObject *agen = (MalGeneratorObject *) mal_value_to_heap(iterator);
+    MalValue promise_constructor = vm->intrinsics[MAL_INTRINSIC_PROMISE_CONSTRUCTOR];
+    MalAsyncGeneratorRequest *request = mal_agen_enqueue(
+        vm, agen, MAL_VALUE_EMPTY, promise_constructor, MAL_GENERATOR_RESUME_NEXT,
+        mal_value_new_undefined());
+
+    MalAsyncGeneratorAwaitedNext awaited = {
+        .outer = vm->async_generator_awaited_next,
+        .promise = MAL_VALUE_EMPTY,
+    };
+    MalRootSpan span;
+    mal_gc_root(&span, &awaited.promise, 1);
+    vm->async_generator_awaited_next = &awaited;
+    mal_async_generator_resume_next(vm, agen);
+    vm->async_generator_awaited_next = awaited.outer;
+
+    MalValue awaitable;
+    if (!mal_value_is_empty(awaited.promise)) {
+        // The request settled while the body ran; the loop awaits its Promise.
+        awaitable = awaited.promise;
+    } else if (!mal_vm_watched_methods_intact(vm) || vm->async_hook_flags != 0 ||
+               vm->async_context != nullptr) {
+        // Await's PromiseResolve may now observe the Promise: make it after all.
+        // An unsettled request is still queued, so `request` is live.
+        awaitable = mal_value_from_promise_object(mal_promise_object_new(
+            &vm->heap,
+            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_PROMISE_PROTOTYPE])));
+        request->promise = awaitable;
+        mal_gc_remember_if_old(&agen->object.header);
+    } else {
+        // Bound: settlement queues the awaiter's resumption without a Promise.
+        request->promise = mal_value_from_heap(awaiter);
+        mal_gc_remember_if_old(&agen->object.header);
+        awaitable = MAL_VALUE_EMPTY;
+    }
+    mal_gc_unroot(&span);
+    return awaitable;
 }
 
 static MalValue mal_agen_async_iterator(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {

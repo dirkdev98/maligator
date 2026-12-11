@@ -2442,6 +2442,8 @@ typedef struct MalVm {
     /** Cleared async-generator request nodes retained for reuse. */
     struct MalAsyncGeneratorRequest *async_generator_request_pool;
     u32 async_generator_request_pool_count;
+    /** The innermost for-await next() still driving its async generator, if any. */
+    struct MalAsyncGeneratorAwaitedNext *async_generator_awaited_next;
 
     /** Cleared FinalizationRegistry registration cells retained for reuse. */
     struct MalFinRegCell *finalization_registry_cell_pool;

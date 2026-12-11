@@ -566,6 +566,63 @@ void mal_promise_perform_await(
     }
 }
 
+/**
+ * Queue the awaiter's continuation, or register it on the fresh pending
+ * `promise`, in the empty async context it awaited in.
+ */
+static void mal_promise_awaiter_enqueue(
+    MalVm *vm,
+    MalValue awaiter,
+    MalValue promise,
+    bool is_reject,
+    MalValue argument
+) {
+    // Jobs capture the current context, which belongs to whoever settles.
+    struct MalAsyncContext *settling_context = vm->async_context;
+    vm->async_context = nullptr;
+    if (mal_value_is_undefined(promise)) {
+        mal_vm_enqueue_await_job(vm, awaiter, is_reject, argument);
+    } else {
+        MalPromiseObject *pending = mal_value_to_promise_object(promise);
+        mal_promise_mark_handled(vm, pending);
+        mal_promise_append_await_reaction(vm, pending, awaiter);
+    }
+    vm->async_context = settling_context;
+}
+
+void mal_promise_settle_awaiter(
+    MalVm *vm,
+    MalHeapHeader *awaiter,
+    MalValue constructor,
+    bool is_reject,
+    MalValue argument
+) {
+    MalValue awaiter_value = mal_value_from_heap(awaiter);
+    if (vm->async_hook_flags == 0 &&
+        (is_reject || !mal_value_is_object(argument) ||
+         mal_promise_resolution_is_plain_result(vm, argument))) {
+        mal_promise_awaiter_enqueue(vm, awaiter_value, MAL_VALUE_UNDEFINED, is_reject, argument);
+        return;
+    }
+
+    MalValue roots[3] = {awaiter_value, constructor, argument};
+    MalRootSpan span;
+    mal_gc_root(&span, roots, 3);
+#if MAL_REALMS
+    MalValue prototype = mal_vm_callee_realm(vm, constructor)->intrinsics[MAL_INTRINSIC_PROMISE_PROTOTYPE];
+#else
+    MalValue prototype = vm->intrinsics[MAL_INTRINSIC_PROMISE_PROTOTYPE];
+#endif
+    MalValue promise = mal_value_from_promise_object(
+        mal_promise_object_new(&vm->heap, mal_value_to_object(prototype)));
+    MalRootSpan promise_root;
+    mal_gc_root(&promise_root, &promise, 1);
+    mal_promise_awaiter_enqueue(vm, roots[0], promise, false, MAL_VALUE_UNDEFINED);
+    mal_promise_settle_direct(vm, promise, roots[1], is_reject, roots[2]);
+    mal_gc_unroot(&promise_root);
+    mal_gc_unroot(&span);
+}
+
 void mal_promise_perform_async_generator_return(
     MalVm *vm,
     MalValue promise_value,

@@ -12613,6 +12613,25 @@ void mal_vm_op_await_compiled(
     mal_gc_unroot(&root_span);
 }
 
+void mal_vm_op_await_bound_compiled(
+    MalVm *vm, MalHeapHeader *state, i32 value_dst, i32 mode_dst, i32 resume_ip,
+    i32 suspend_position_entry, MalEnv *env) {
+    // The suspension half of mal_vm_op_await_compiled. Keep the two in step; a
+    // shared helper changed how LTO inlined the await into the hot op.
+    MalCoroutineActivation *activation = mal_coroutine_activation(state);
+    activation->resume_value_register = value_dst;
+    activation->resume_mode_register = mode_dst;
+    activation->state = MAL_GENERATOR_SUSPENDED_YIELD;
+    activation->frame.instruction_pointer = resume_ip;
+    activation->frame.compiled_suspend_position_entry = suspend_position_entry + 1;
+    if (activation->frame.env != nullptr) {
+        mal_gc_write_barrier_env(activation->frame.env);
+    }
+    activation->frame.env = env;
+    mal_gc_remember_if_old(state);
+    vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
+}
+
 MalCompletion mal_builtin_sort_numeric(
     MalVm *vm, bool copy, bool via_call, i32 function_index,
     MalNumericSortComparator comparator, MalNumericSortKernel kernel,

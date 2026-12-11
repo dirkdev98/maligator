@@ -10529,6 +10529,17 @@ function emitBody(
 		)
 			methodLoads.add(ip);
 	}
+	const awaitedIteratorNexts = new Set<number>();
+	if (coro !== null)
+		for (const [ip, instruction] of fn.instructions.entries()) {
+			const next = fn.instructions[ip + 1];
+			if (
+				instruction.opcode === "ITERATOR_NEXT" &&
+				next?.opcode === "AWAIT" &&
+				next.awaitedSrc === instruction.resultDst
+			)
+				awaitedIteratorNexts.add(ip);
+		}
 	const loopCallees = new Set<number>();
 	if (coro === null && !fn.mappedArguments) {
 		for (const [ip, inLoop] of loopInstructions.entries()) {
@@ -11719,6 +11730,8 @@ function emitBody(
 				(instruction.opcode !== "LOAD_PROPERTY_STATIC" ||
 					seededPropertySites?.has(instruction.icIndex) !== true);
 			instructionContext.methodLoad = methodLoads.has(ip);
+			instructionContext.awaitedIteratorNext = awaitedIteratorNexts.has(ip);
+			instructionContext.awaitsIteratorNext = awaitedIteratorNexts.has(ip - 1);
 			instructionContext.arrayMethodLoad =
 				instruction.opcode === "LOAD_PROPERTY_STATIC" &&
 				arrayMethodRegisters.has(instruction.dst);
@@ -12335,6 +12348,10 @@ interface NativeInstructionContext extends NativeInstructionActions {
 	readonly watchedMathCallee?: boolean;
 	/** The loaded value is called in a loop without polymorphic dispatch. */
 	readonly methodLoad?: boolean;
+	/** The next() result is awaited by the instruction that follows. */
+	readonly awaitedIteratorNext?: boolean;
+	/** The awaited value is the preceding next() result, or EMPTY if it bound this coroutine. */
+	readonly awaitsIteratorNext?: boolean;
 	readonly arrayMethodLoad?: boolean;
 	readonly numberFormatMethodLoad?: boolean;
 	readonly stringComparisons?: ReadonlyMap<number, NativeStringComparisonPlan>;
@@ -20389,12 +20406,23 @@ class NativeInstructionEmission {
 				// IteratorNext: call `next` with the iterator as `this` and no args, exactly
 				// like a 0-arg CALL. A throw propagates via the completion.
 				const tmp = `iter_next_${this.ip}`;
-				return [
+				const call = [
 					`MalCompletion ${tmp} = mal_vm_call_value(vm, ${this.boxed(instruction.next)}, ${this.boxed(instruction.iterator)}, nullptr, 0);`,
 					`if (${tmp}.kind == MAL_COMPLETION_THROW) ${this.onThrow()}`,
 					`r${instruction.resultDst} = ${tmp}.value;`,
-					this.poll(),
 				];
+				// for-await's raw next() result is read only by the Await that follows,
+				// so an async generator may leave EMPTY there and resume the loop itself.
+				// Before the first suspension an async function has no state to bind.
+				if (this.context.awaitedIteratorNext === true)
+					return [
+						`r${instruction.resultDst} = __coro != nullptr && mal_async_generator_next_is_intrinsic(${this.boxed(instruction.next)}) ? mal_async_generator_next_awaited(vm, ${this.boxed(instruction.next)}, ${this.boxed(instruction.iterator)}, (MalHeapHeader *) __coro) : MAL_VALUE_UNDEFINED;`,
+						`if (mal_value_is_undefined(r${instruction.resultDst})) {`,
+						...call.map((line) => `  ${line}`),
+						`}`,
+						this.poll(),
+					];
+				return [...call, this.poll()];
 			}
 			case "CREATE_TEMPLATE_OBJECT": {
 				const count = instruction.cookedIndices.length;
@@ -20922,7 +20950,14 @@ class NativeInstructionEmission {
 							]
 						: []),
 					...this.suspendSnapshot(),
-					`${this.gcUnlink}mal_vm_op_await_compiled(vm, (MalHeapHeader *) __coro, awaited_${this.ip}, ${this.coro.suspension.valueSlot}, ${this.coro.suspension.modeSlot}, ${this.ip + 1}, ${this.coro.positionEntry(this.ip)}, env);`,
+					...(this.context.awaitsIteratorNext === true
+						? [
+								`${this.gcUnlink}if (mal_value_is_empty(awaited_${this.ip})) mal_vm_op_await_bound_compiled(vm, (MalHeapHeader *) __coro, ${this.coro.suspension.valueSlot}, ${this.coro.suspension.modeSlot}, ${this.ip + 1}, ${this.coro.positionEntry(this.ip)}, env);`,
+								`else mal_vm_op_await_compiled(vm, (MalHeapHeader *) __coro, awaited_${this.ip}, ${this.coro.suspension.valueSlot}, ${this.coro.suspension.modeSlot}, ${this.ip + 1}, ${this.coro.positionEntry(this.ip)}, env);`,
+							]
+						: [
+								`${this.gcUnlink}mal_vm_op_await_compiled(vm, (MalHeapHeader *) __coro, awaited_${this.ip}, ${this.coro.suspension.valueSlot}, ${this.coro.suspension.modeSlot}, ${this.ip + 1}, ${this.coro.positionEntry(this.ip)}, env);`,
+							]),
 					`return ${this.coroReturnValue};`,
 				];
 			}

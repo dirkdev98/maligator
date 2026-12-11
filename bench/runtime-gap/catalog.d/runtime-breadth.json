@@ -249,6 +249,19 @@
 			"controls": []
 		},
 		{
+			"id": "async-generator-for-await",
+			"group": "runtime",
+			"suite": "runtime",
+			"owner": "promise-resolution",
+			"category": "api-builtins",
+			"mechanisms": ["async-generator-requests", "async-resumption"],
+			"inputShape": "Consume an async generator that yields numbers with for await.",
+			"unit": "values",
+			"sourceSeam": "runtime/src/builtin_async_generator.c",
+			"fixture": "cases/async-generator-for-await.mjs",
+			"controls": ["promise-await-resolved"]
+		},
+		{
 			"id": "promise-all-eight",
 			"group": "runtime",
 			"suite": "runtime",

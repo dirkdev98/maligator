@@ -934,6 +934,7 @@ static void mal_vm_init_execution_state(MalVm *vm, const MalRuntimeImage *progra
     vm->coroutine_buffer_pool_count = 0;
     vm->async_generator_request_pool = nullptr;
     vm->async_generator_request_pool_count = 0;
+    vm->async_generator_awaited_next = nullptr;
     vm->finalization_registry_cell_pool = nullptr;
     vm->finalization_registry_cell_pool_count = 0;
     vm->unhandled_rejections = (MalRejectionQueue) {};

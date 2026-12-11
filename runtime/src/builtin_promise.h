@@ -111,6 +111,21 @@ void mal_promise_perform_await(
     MalHeapHeader *state
 );
 
+/**
+ * Settle a Promise that was awaited before it was ever made: a coroutine that
+ * awaited it outside any async context and with no Promise hooks, so the
+ * Promise had no other observer. A plain resolution queues the coroutine's await
+ * job directly; a thenable materializes the Promise, so Resolve reads `then` as
+ * usual. `constructor` is the Promise's realm anchor, as for direct settlement.
+ */
+void mal_promise_settle_awaiter(
+    MalVm *vm,
+    MalHeapHeader *awaiter,
+    MalValue constructor,
+    bool is_reject,
+    MalValue argument
+);
+
 /** Register the typed continuation used by AsyncGeneratorAwaitReturn. */
 void mal_promise_perform_async_generator_return(
     MalVm *vm,
