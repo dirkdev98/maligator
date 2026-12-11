@@ -16,10 +16,11 @@ const KEY = Buffer.alloc(32, 7);
 const IV = Buffer.alloc(16, 3);
 const hex = (buffer) => Buffer.from(buffer).toString("hex");
 const digest = (buffer) => crypto.createHash("sha256").update(buffer).digest("hex");
-// A deterministic fictional payload spanning several stream chunks.
-const PLAINTEXT = Buffer.from(
-	Array.from({ length: 200_000 }, (_, i) => (i * 31 + 7) & 0xff),
-);
+// A deterministic fictional payload spanning several stream chunks. Byte i is
+// (i * 31 + 7) & 0xff, which repeats every 256 bytes, so a native fill builds it: a
+// 200,000-step callback took about a minute interpreted under GC stress.
+const PATTERN = Buffer.from(Array.from({ length: 256 }, (_, i) => (i * 31 + 7) & 0xff));
+const PLAINTEXT = Buffer.alloc(200_000, PATTERN);
 
 // Fixed fictional key, generated once with Node.
 const RSA_PKCS8 = `-----BEGIN PRIVATE KEY-----
