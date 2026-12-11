@@ -1194,25 +1194,14 @@ completions.
       resolve `undici` to a small native module (Agent, setGlobalDispatcher,
       getGlobalDispatcher) that both read.
 
-- [ ] node:http clientError: emit clientError once a response has started, which
-      needs the transport to fail the request side without abandoning the response in
-      flight. Node parses a pipelined request while the response before it is pending,
-      so a bad request behind a good one reaches clientError before that response is
-      written; Maligator answers the first request, then reports the second. The
-      request's 'error' follows clientError, where Node emits it first, or not at all
-      when the body error arrived in the head's read. When the peer ends inside a
-      body after the response, Node also writes a 400 and emits 'clientError'.
+- [ ] node:http pipelining: dispatch requests while earlier responses are pending,
+      with a bounded queue of responses that still go out in order. The codec
+      checks the next head while a response is pending, then parks a valid head
+      until that response finishes. A body error in the parked request or a head
+      error after it reaches `clientError` later than in Node.
 
-- [ ] node:http clientError socket: half-close TLS sockets as plain ones do; they close
-      once `end()` flushed. A write still queued when the socket closes calls back
-      without an error, where Node passes one. A socket 'data' listener added before
-      the first parse error also hears the rejected read in Node; check it here.
-
-- [ ] node:http teardown: compare with Node and match. Without a clientError listener
-      the socket's 'close' follows the request's 'error' and 'close'. The process stays
-      alive after `server.close()` while a client response is unread or a paused
-      request holds the connection. `writeHead` on a detached ServerResponse throws
-      "not writable".
+- [ ] node:http socket data: run prepended `data` listeners before the HTTP parser.
+      They see a rejected read after `clientError` today.
 
 - [ ] WebSocket: cover the 300 s wait for the 101 response with a test, through a
       dispatcher with a short `headersTimeout` once that exists; only the 10 s connect

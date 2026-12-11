@@ -135,6 +135,11 @@ bool mal_http_server_local_endpoint(const MalHttpServer *server, MalNetEndpoint 
 void mal_http_server_close(
     MalHttpServer *server, MalHttpServerCloseCallback callback, void *data);
 
+/* Node considers a parsed connection idle when its application ended the response,
+ * even while the transport has writes left to flush. The callback sees response_data. */
+void mal_http_server_set_response_ended_probe(
+    MalHttpServer *server, bool (*ended)(const void *response_data));
+
 /* Close accepted connections without changing the listening state. The all-
  * connections form is the forceful companion to close(); the idle-only form
  * preserves requests or responses that are still in flight. */

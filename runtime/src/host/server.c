@@ -82,6 +82,7 @@ struct MalHttpServer {
     bool closing;
     MalHttpServerCloseCallback close_callback;
     void *close_data;
+    bool (*response_ended_probe)(const void *);
     /* Owned; accepted connections then speak TLS in the server role. */
     MalTlsServerConfig *tls_config;
     /* Set together with tls_config. */
@@ -174,6 +175,7 @@ typedef struct MalHttpConn {
     bool client_error_pending;
     bool client_error_default;
     bool pipeline_head_started;
+    bool close_idle_after_write;
     int client_error_status;
     const char *client_error_phrase;
     /* Close once every queued write has reached the socket; after a client error, shut
@@ -1599,7 +1601,7 @@ static bool conn_tls_flush(MalHttpConn *c) {
 static bool conn_tls_drain(MalHttpConn *c) {
     if (conn_tls_flush(c)) return true;
     if (errno == EAGAIN || errno == EWOULDBLOCK) {
-        if (!c->write_op.active && !conn_arm_write(c)) conn_close(c);
+        if (c->close_idle_after_write || (!c->write_op.active && !conn_arm_write(c))) conn_close(c);
         return false;
     }
     conn_close_io_failed(c, "write");
@@ -1942,7 +1944,7 @@ static void conn_write_cb(void *data) {
         }
         if (n < 0 && errno == EINTR) continue;
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-            if (c->client_error_default) {
+            if (c->client_error_default || c->close_idle_after_write) {
                 conn_close(c);
                 return;
             }
@@ -1953,6 +1955,10 @@ static void conn_write_cb(void *data) {
         }
         if (n == 0) errno = EIO;
         conn_close_io_failed(c, "write");
+        return;
+    }
+    if (c->close_idle_after_write) {
+        conn_close(c);
         return;
     }
     if (c->write_head == nullptr && c->end_after_flush) {
@@ -2218,6 +2224,32 @@ bool mal_http_server_local_endpoint(const MalHttpServer *server, MalNetEndpoint 
         && mal_net_local_endpoint(server->listen_fd, out);
 }
 
+void mal_http_server_set_response_ended_probe(
+    MalHttpServer *server, bool (*ended)(const void *response_data)) {
+    server->response_ended_probe = ended;
+}
+
+static bool conn_is_idle(const MalHttpConn *c) {
+    if (c->server->response_ended_probe != nullptr) {
+        return !c->request_stream_open && !c->pipeline_head_started
+            && c->codec.head == nullptr && c->client_error_status == 0
+            && (c->response_callback == nullptr || c->server->response_ended_probe(c->response_data));
+    }
+    return !c->awaiting_response && c->write_head == nullptr && !c->response_started
+        && !c->request_stream_open && !(c->request_message_complete && !c->request_released);
+}
+
+static void conn_close_idle(MalHttpConn *c) {
+    if (c->write_head == c->held_head) {
+        conn_close(c);
+        return;
+    }
+    // Node attempts the end() write synchronously. An idle close lets the
+    // deferred transport try those bytes once without waiting for the client.
+    c->close_idle_after_write = true;
+    c->keep_alive = false;
+}
+
 void mal_http_server_close(
     MalHttpServer *server, MalHttpServerCloseCallback callback, void *data) {
     if (server == nullptr || server->closing) {
@@ -2233,14 +2265,12 @@ void mal_http_server_close(
     MalHttpConn *conn = server->connections;
     while (conn != nullptr) {
         MalHttpConn *next = conn->next;
-        if (!conn->awaiting_response && conn->write_head == nullptr
-            && !conn->response_started && !conn->request_stream_open
-            && !(conn->request_message_complete && !conn->request_released)) {
+        if (conn_is_idle(conn)) {
             if (server->connection_count == 1) {
-                conn_close(conn);
+                conn_close_idle(conn);
                 return;
             }
-            conn_close(conn);
+            conn_close_idle(conn);
         }
         conn = next;
     }
@@ -2254,12 +2284,10 @@ void mal_http_server_close_connections(MalHttpServer *server, bool idle_only) {
     MalHttpConn *conn = server->connections;
     while (conn != nullptr) {
         MalHttpConn *next = conn->next;
-        bool idle = !conn->awaiting_response && conn->write_head == nullptr
-            && !conn->response_started && !conn->request_stream_open
-            && !(conn->request_message_complete && !conn->request_released);
-        if (!idle_only || idle) {
+        if (!idle_only || conn_is_idle(conn)) {
             bool finishes_server = server->closing && server->connection_count == 1;
-            conn_close(conn);
+            if (idle_only) conn_close_idle(conn);
+            else conn_close(conn);
             if (finishes_server) return;
         }
         conn = next;

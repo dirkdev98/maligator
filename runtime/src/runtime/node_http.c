@@ -1484,6 +1484,10 @@ static void http_native_close_complete(void *data) {
     state->close_ready = true;
 }
 
+static bool http_response_logically_ended(const void *data) {
+    return ((const MalNodeHttpRequestState *) data)->ended;
+}
+
 // `name` here and in http_define_own is static storage: the atom cache trusts its address.
 static void http_define(
     MalVm *vm, MalValue receiver, const char *name, MalValue value) {
@@ -9508,6 +9512,7 @@ static void http_server_bind(MalVm *vm, const MalNodeNetListen *listen, const Ma
     }
     mal_http_server_set_inactivity_timeout(state->native, milliseconds, http_server_inactivity_event, state);
     mal_http_server_set_client_error(state->native, http_server_client_error_event, state);
+    mal_http_server_set_response_ended_probe(state->native, http_response_logically_ended);
     mal_http_server_set_accept(state->native, http_server_accept_event, state);
     MalNetEndpoint endpoint;
     if (mal_http_server_local_endpoint(state->native, &endpoint)) {
