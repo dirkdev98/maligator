@@ -1,7 +1,7 @@
 import { execFileSync, spawn } from "node:child_process";
 /** Builds native fixtures with shared compilation caches and caller-owned scratch. */
 import type { ChildProcess } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import * as path from "node:path";
 import { collectEmbeddedAssets, embedDeclarationsOf } from "./assets.ts";
 import { buildDerivationFromConfig, resolveBuildConfig } from "./build-config.ts";
@@ -57,6 +57,7 @@ import type {
 } from "./native-build-context.ts";
 import { resolveNativeHostFeatures } from "./native-host-components.ts";
 import type { ProgramProfileRequest } from "./native-profile.ts";
+import { removeAtProcessEnd } from "./process-scratch.ts";
 import type { MaligatorIntlFeature } from "./public-api.d.ts";
 import { recordTestTelemetry } from "./test-telemetry.ts";
 import {
@@ -82,6 +83,7 @@ const compilerSourceDirectory = path.resolve("src");
 const compilerEntrypoint = path.resolve("src/compiler/pipeline/eval-compiler-entry.mts");
 let harnessArtifactDirectory: string | undefined;
 
+/** The `<pid>-` name lets cache maintenance remove the directory of a killed process. */
 function defaultHarnessArtifactDirectory(): string {
 	if (harnessArtifactDirectory !== undefined) return harnessArtifactDirectory;
 	const ownedDirectory = process.env.MAL_TEST_ARTIFACT_DIRECTORY;
@@ -89,11 +91,7 @@ function defaultHarnessArtifactDirectory(): string {
 		ownedDirectory ?? path.join(maligatorCacheDirectory(), "work", "test-harness");
 	mkdirSync(parent, { recursive: true });
 	harnessArtifactDirectory = mkdtempSync(path.join(parent, `${String(process.pid)}-`));
-	if (ownedDirectory === undefined)
-		process.once("exit", () => {
-			if (harnessArtifactDirectory !== undefined)
-				rmSync(harnessArtifactDirectory, { recursive: true, force: true });
-		});
+	if (ownedDirectory === undefined) removeAtProcessEnd(harnessArtifactDirectory);
 	return harnessArtifactDirectory;
 }
 
