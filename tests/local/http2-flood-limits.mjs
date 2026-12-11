@@ -321,11 +321,19 @@ async function memoryLimits() {
 		(frames, state) =>
 			`handled=${state.handled} resets=${resets(frames, 0xb)} goaway=${goaway(frames)}`,
 	);
+	// Node refuses maxSessionRejectedStreams + 1 streams in a row before it fails the
+	// session. When the budget runs out between a stream and its header fields, it also
+	// resets that admitted stream, which does not count as refused. Where the budget runs
+	// out follows the size of Node's native stream state, so Node resets 4 streams here
+	// on Linux and 3 on macOS.
 	await attackOnce(
 		"held streams past maxSessionMemory 1, maxSessionRejectedStreams 2",
 		{ maxSessionMemory: 1, maxSessionRejectedStreams: 2 },
 		heldStreams(3000),
-		(frames) => `ENHANCE_YOUR_CALM=${resets(frames, 0xb)} goaway=${goaway(frames)}`,
+		(frames) => {
+			const calm = resets(frames, 0xb);
+			return `ENHANCE_YOUR_CALM=${calm === 3 || calm === 4 ? "3 or 4" : calm} goaway=${goaway(frames)}`;
+		},
 	);
 	// A peer that never reads while its requests get header-only answers grows the
 	// output the session cannot write; Node counts that output against the budget.
