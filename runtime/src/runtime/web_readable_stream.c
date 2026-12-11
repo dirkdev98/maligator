@@ -4644,16 +4644,11 @@ bool mal_readable_stream_tee(
     };
     MalRootSpan span;
     mal_gc_root(&span, roots, 6);
-    MalReadableStreamObject *reader = byte_stream
-        ? rs_acquire_reader_kind(vm,
-            mal_value_to_readable_stream_object(value),
-            mal_value_to_object(vm->intrinsics[
-                MAL_INTRINSIC_READABLE_STREAM_BYOB_READER_PROTOTYPE]),
-            MAL_READABLE_STREAM_BYOB_READER)
-        : rs_acquire_reader(vm,
-            mal_value_to_readable_stream_object(value),
-            mal_value_to_object(vm->intrinsics[
-                MAL_INTRINSIC_READABLE_STREAM_DEFAULT_READER_PROTOTYPE]));
+    // A byte tee starts with a default reader too and switches per pull.
+    MalReadableStreamObject *reader = rs_acquire_reader(vm,
+        mal_value_to_readable_stream_object(value),
+        mal_value_to_object(vm->intrinsics[
+            MAL_INTRINSIC_READABLE_STREAM_DEFAULT_READER_PROTOTYPE]));
     if (reader == nullptr) {
         mal_gc_unroot(&span);
         return false;
