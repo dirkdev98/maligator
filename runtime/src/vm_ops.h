@@ -25,6 +25,19 @@
 #include "value_ops.h" // mal_ops_number_value, for the numeric-index fast paths
 #include "vm.h"
 
+/*
+ * Inline paths that read the locked primordial graph directly. The eval compiler's
+ * native overlay (`MAL_COMPILER_NATIVE`) leaves them out: the locked and the mutable
+ * eval runtimes then preprocess its units to the same text and share their cached
+ * objects, instead of compiling a second copy of the overlay for one flavour. The
+ * out-of-line paths they skip stay correct under every flavour.
+ */
+#if MAL_PRIMORDIALS_LOCKED && !MAL_REALMS && !defined(MAL_COMPILER_NATIVE)
+#define MAL_VM_LOCKED_PRIMORDIAL_FAST_PATHS 1
+#else
+#define MAL_VM_LOCKED_PRIMORDIAL_FAST_PATHS 0
+#endif
+
 #if defined(__clang__) && !defined(__wasm__) && __has_attribute(preserve_most)
 /** Slow-path calls that save the registers they use, so callers' fast paths need not. */
 #define MAL_PRESERVE_MOST __attribute__((preserve_most))
@@ -883,7 +896,7 @@ static inline MalValue mal_vm_call_known_native(
     MalVm *vm, MalNativeFunctionCallback callback, i32 node, MalValue *operands, i32 count, i32 flags
 ) {
     const MalValue *args = count == 0 ? nullptr : operands + 1;
-#if MAL_PRIMORDIALS_LOCKED && !MAL_REALMS && !(MAL_PROFILE && MAL_PERF_STATS)
+#if MAL_VM_LOCKED_PRIMORDIAL_FAST_PATHS && !(MAL_PROFILE && MAL_PERF_STATS)
     if (flags == 0 && !mal_perf_stats_enabled) {
         MalValue callee = vm->known_primordial_values[node];
         if (callee != 0 && vm->completion.kind != MAL_COMPLETION_THROW) {
@@ -2897,7 +2910,7 @@ static inline __attribute__((always_inline)) bool mal_vm_property_try_load_stati
  * original function-kind prototype chain. All those chains inherit the realm's call.
  */
 static inline bool mal_vm_locked_function_call_try_load(MalVm *vm, MalValue receiver, MalValue *out) {
-#if MAL_PRIMORDIALS_LOCKED && !MAL_REALMS
+#if MAL_VM_LOCKED_PRIMORDIAL_FAST_PATHS
     if (mal_value_is_function_object(receiver) &&
         mal_object_storage_is_borrowed(&mal_value_to_function_object(receiver)->object)) {
         *out = vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE_CALL];

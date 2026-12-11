@@ -44,16 +44,13 @@ themselves commit the project to optimizing every API.
       compilation, event delivery and teardown. Preserve watcher behavior and report an
       unreproduced or runner-only failure explicitly.
 
-- [ ] Shorten the macOS rebake of the realms-disabled and product-defaults eval
-      runtimes: 8m43s and 8m52s, built one after the other in one remainder shard's
-      native setup (17.6 of its 48.7 min). `owning-argument-forwarding` needs both, so
-      they stay on one shard. A rebake is the compile of the eval compiler's 464
-      overlay units, which already keeps 2.88 of 3 build jobs busy, so building the
-      two in parallel cannot pay. They share only 39 of 464 overlay objects: nearly
-      every unit inlines the `MAL_PRIMORDIALS_LOCKED && !MAL_REALMS` fast paths in
-      `vm_ops.h`. Leaving those out of overlay units (`!MAL_COMPILER_NATIVE`) shares
-      380, so the second rebake compiles 84 units instead of 425. Gate it on eval
-      compile throughput under product defaults.
+- [ ] Share the last 81 of 466 eval overlay objects between the realms-disabled and
+      product-defaults eval runtimes, which a macOS remainder shard rebakes one after
+      the other. Those units reach the locked Array species shortcut in
+      `builtin_array.h`; leaving it out of overlay units, as `vm_ops.h` does for its
+      locked fast paths, shares all 466 (scratch preprocessing). Gate it on eval compile
+      throughput under product defaults, as the `vm_ops.h` gate was (+0.16%
+      instructions).
 
 - [ ] Cut selfhost-cli-check's product CLI build: 22.5 of 48 min on a
       runtime-changing push, mostly a binary cache miss and about 16 min of ThinLTO
