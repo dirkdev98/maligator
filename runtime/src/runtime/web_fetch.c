@@ -56,6 +56,9 @@ static void mal_fetch_request_release(MalFetchRequest *req);
 static bool mal_fetch_pending_settle(MalVm *vm, MalRequestObject *r);
 static bool mal_fetch_pending_consume(
     MalVm *vm, MalValue self, MalFetchBodyConsumeKind kind, MalValue *out);
+static void mal_fetch_head_unlink(struct MalFetchHead *head);
+static void mal_fetch_continue(MalFetchRequest *req);
+static MalValue mal_fetch_served_signal(MalVm *vm, struct MalFetchHead *head);
 
 static const char *mal_fetch_reason(int status) {
     switch (status) {
@@ -2671,6 +2674,7 @@ static void mal_request_finalize(MalHeapHeader *cell) {
     MalRequestObject *r = (MalRequestObject *) cell;
     mal_request_body_release(r);
     if (r->source != nullptr) {
+        mal_fetch_head_unlink(r->source);
         gc_free_raw(mal_gc_current_heap(), r->source);
         r->source = nullptr;
     }
@@ -2702,7 +2706,9 @@ static MalValue mal_request_signal(MalVm *vm, MalRequestObject *request) {
         MalValue value = mal_value_from_request_object(request);
         MalRootSpan root;
         mal_gc_root(&root, &value, 1);
-        request->signal = mal_abort_signal_create_dependent(vm, mal_value_new_undefined());
+        request->signal = request->source != nullptr
+            ? mal_fetch_served_signal(vm, request->source)
+            : mal_abort_signal_create_dependent(vm, mal_value_new_undefined());
         mal_gc_card(&request->object.header, request->signal);
         mal_gc_unroot(&root);
     }
@@ -3413,6 +3419,9 @@ typedef struct MalFetchHead {
     MalFetchSnapshotHeader *headers;
     usize header_count;
     usize data_size;
+    /* In a served Request's copy: its transaction while both exist. The transaction's
+     * `served_head` points back, and whichever goes first clears the other's link. */
+    struct MalFetchRequest *transaction;
 } MalFetchHead;
 
 /*
@@ -3458,6 +3467,13 @@ typedef struct MalFetchRequest {
     MalFetchBodyMode body_mode;
     /* A reader asked the body stream for data, so it is being consumed. */
     bool body_pulled;
+    /* The client expects 100-continue and has not been told to send the body yet. */
+    bool continue_pending;
+    /* The response reached the socket, so a later disconnect aborts nothing. */
+    bool response_sent;
+    /* The client went away before the response reached it. */
+    bool client_gone;
+    bool signal_abort_scheduled;
     /* A streamed body cannot be read anymore; consumers that come later fail. */
     const char *body_error;
     byte *body;
@@ -3488,6 +3504,11 @@ typedef struct MalFetchRequest {
     MalValue body_reject;
     MalValue pump_reader;
     MalValue pump_reactions[2];
+    /* The served Request's AbortSignal once the handler read it, until it aborts or
+     * the response is sent. */
+    MalValue signal;
+    /* The served Request's head copy, whose `transaction` links back here. */
+    MalFetchHead *served_head;
     struct MalFetchRequest *live_previous;
     struct MalFetchRequest *live_next;
     bool live;
@@ -3509,6 +3530,7 @@ static void mal_fetch_live_scan(MalVm *vm, void *data) {
         mal_gc_mark_value(req->pump_reader);
         mal_gc_mark_value(req->pump_reactions[0]);
         mal_gc_mark_value(req->pump_reactions[1]);
+        mal_gc_mark_value(req->signal);
     }
 }
 
@@ -3527,6 +3549,29 @@ static void mal_fetch_live_remove(MalFetchRequest *req) {
     if (req->live_previous == nullptr) fetch_live_requests = req->live_next;
     else req->live_previous->live_next = req->live_next;
     if (req->live_next != nullptr) req->live_next->live_previous = req->live_previous;
+}
+
+static void mal_fetch_head_unlink(MalFetchHead *head) {
+    if (head->transaction != nullptr) head->transaction->served_head = nullptr;
+    head->transaction = nullptr;
+}
+
+/* A served Request's signal, made on first read: it aborts when the client goes away
+ * before the response reaches it. */
+static MalValue mal_fetch_served_signal(MalVm *vm, MalFetchHead *head) {
+    MalValue signal = mal_abort_signal_create(vm);
+    MalFetchRequest *req = head->transaction;
+    if (req == nullptr || req->response_sent) return signal;
+    if (req->client_gone) {
+        MalRootSpan root;
+        mal_gc_root(&root, &signal, 1);
+        mal_abort_signal_abort(vm, signal, mal_value_new_undefined());
+        mal_gc_unroot(&root);
+        return signal;
+    }
+    req->signal = signal;
+    mal_fetch_live_add(req);
+    return signal;
 }
 
 static bool mal_fetch_snapshot_add(usize *total, usize length) {
@@ -3617,6 +3662,7 @@ static MalFetchRequest *mal_fetch_request_new(
     req->pump_reader = mal_value_new_undefined();
     req->pump_reactions[0] = mal_value_new_undefined();
     req->pump_reactions[1] = mal_value_new_undefined();
+    req->signal = mal_value_new_undefined();
     MalFetchHead *snapshot = &req->head;
     snapshot->headers = (MalFetchSnapshotHeader *) (req + 1);
     snapshot->header_count = head->field_count;
@@ -3650,6 +3696,7 @@ static void mal_fetch_request_retain(MalFetchRequest *req) {
 
 static void mal_fetch_request_release(MalFetchRequest *req) {
     if (--req->refs > 0) return;
+    if (req->served_head != nullptr) req->served_head->transaction = nullptr;
     mal_fetch_live_remove(req);
     free(req->body);
     free(req->pump_chunk);
@@ -3674,6 +3721,8 @@ static void mal_fetch_body_abandon(MalFetchRequest *req, const char *message);
 static void mal_fetch_response_complete(void *data, bool success) {
     MalFetchRequest *req = data;
     req->response_done = true;
+    req->response_sent = success;
+    if (success) req->signal = mal_value_new_undefined();
     if (!success) {
         req->conn = nullptr;
         mal_fetch_disconnected(req);
@@ -3775,6 +3824,8 @@ static MalValue mal_fetch_make_request(MalVm *vm, MalFetchRequest *req) {
         req->body_cap = 0;
     }
     r->source = mal_fetch_head_copy(vm, &req->head);
+    r->source->transaction = req;
+    req->served_head = r->source;
     MalValue request = mal_value_from_request_object(r);
     if (req->streaming) {
         r->pending = req;
@@ -4197,9 +4248,43 @@ static void mal_fetch_disconnect_job(MalVm *vm, void *data, MalValue argument, b
     mal_fetch_request_release(req);
 }
 
+static void mal_fetch_signal_abort_job(MalVm *vm, void *data, MalValue argument, bool is_reject) {
+    (void) argument; (void) is_reject;
+    MalFetchRequest *req = data;
+    MalValue signal = req->signal;
+    req->signal = mal_value_new_undefined();
+    if (mal_value_is_object(signal)) {
+        MalRootSpan root;
+        mal_gc_root(&root, &signal, 1);
+        mal_abort_signal_abort(vm, signal, mal_value_new_undefined());
+        mal_gc_unroot(&root);
+    }
+    mal_fetch_request_release(req);
+}
+
+/* The client closed or ended its side before the response reached it, as Node's
+ * server treats an ended request. Runs where JavaScript may not, so a signal the
+ * handler holds aborts from a job; one read later starts out aborted. */
+static void mal_fetch_client_gone(MalFetchRequest *req) {
+    if (req->response_sent || req->client_gone) return;
+    req->client_gone = true;
+    if (!mal_value_is_object(req->signal) || req->signal_abort_scheduled) return;
+    if (req->server != nullptr && req->server->torn_down) return;
+    req->signal_abort_scheduled = true;
+    mal_fetch_request_retain(req);
+    mal_vm_enqueue_host_job(req->vm, mal_fetch_signal_abort_job, req, false, mal_value_new_undefined());
+}
+
+/* The transport resets this hook for every request and calls it only while the
+ * transaction holds the connection, so `req` is alive. */
+static void mal_fetch_peer_end(void *data) {
+    mal_fetch_client_gone(data);
+}
+
 /* The connection failed. Runs where JavaScript may not, so the body and response
  * streams learn of it from jobs. */
 static void mal_fetch_disconnected(MalFetchRequest *req) {
+    mal_fetch_client_gone(req);
     mal_fetch_body_abandon(req, "the connection closed before the request body ended");
     if (!req->pumping || req->pump_finished || req->disconnect_scheduled) return;
     if (req->server != nullptr && req->server->torn_down) {
@@ -4282,6 +4367,9 @@ static void mal_fetch_respond_with(MalFetchRequest *req, MalValue result) {
     }
     bool sends_body = !req->head_request && r->status >= 200 && r->status != 204 && r->status != 304;
     bool streamed = r->body == nullptr && mal_value_is_object(r->body_stream);
+    // The request body has a stream, so the response body may read it after the head
+    // has gone out, when no 100 can come first anymore.
+    if (req->body_mode == MAL_FETCH_BODY_STREAM && streamed) mal_fetch_continue(req);
     if (sends_body && streamed && mal_fetch_streams == nullptr) {
         mal_fetch_respond_after_body(req, result);
         return;
@@ -4671,6 +4759,16 @@ static void mal_fetch_request_end(void *data, bool success) {
 
 #define MAL_FETCH_BODY_CREDIT ((usize) 64 * 1024)
 
+/* Tell a client that expects 100-continue to send the body now that something reads
+ * it. Once the final response has started no 100 can precede it, and the transport
+ * closes the connection after the response instead. */
+static void mal_fetch_continue(MalFetchRequest *req) {
+    if (!req->continue_pending) return;
+    req->continue_pending = false;
+    if (req->conn == nullptr || req->request_done) return;
+    (void) mal_http_conn_write_interim(req->conn, 100, "Continue", nullptr, 0);
+}
+
 static MalValue mal_fetch_error_value(MalVm *vm, const char *message) {
     mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, (const byte *) message);
     MalValue error = vm->completion.value;
@@ -4928,6 +5026,7 @@ static MalValue mal_fetch_source_pull(
     (void) vm; (void) self; (void) args; (void) argc; (void) nt;
     MalFetchRequest *req = mal_fetch_source_request(callee);
     if (req == nullptr || req->body_mode != MAL_FETCH_BODY_STREAM) return mal_value_new_undefined();
+    mal_fetch_continue(req);
     req->body_pulled = true;
     if (req->conn != nullptr && !req->request_done)
         (void) mal_http_conn_request_read_credit(req->conn, MAL_FETCH_BODY_CREDIT);
@@ -5033,6 +5132,7 @@ static bool mal_fetch_pending_consume(
     req->body_kind = kind;
     req->body_resolve = roots[2];
     req->body_reject = roots[3];
+    mal_fetch_continue(req);
     if (req->conn != nullptr && !req->request_done) mal_http_conn_request_autoread(req->conn);
     *out = roots[1];
     mal_gc_unroot(&root);
@@ -5189,8 +5289,13 @@ static void mal_fetch_stream_handler(
             conn, mal_fetch_request_data, mal_fetch_request_end, req);
     }
     mal_http_conn_on_response_complete(conn, mal_fetch_response_complete, req);
-    // serve has no checkContinue hook, so the head alone decides.
-    if (expectation == MAL_HTTP_EXPECT_CONTINUE && has_body
+    mal_http_conn_on_peer_end(conn, mal_fetch_peer_end, req);
+    // serve has no checkContinue hook. A streamed body is invited when the handler
+    // first reads it, so a handler that refuses the upload spares the client from
+    // sending it; a buffered body is read right away.
+    if (expectation == MAL_HTTP_EXPECT_CONTINUE && has_body && req->streaming) {
+        req->continue_pending = true;
+    } else if (expectation == MAL_HTTP_EXPECT_CONTINUE && has_body
         && !mal_http_conn_write_interim(conn, 100, "Continue", nullptr, 0)) {
         mal_http_conn_abort(conn);
         return;
