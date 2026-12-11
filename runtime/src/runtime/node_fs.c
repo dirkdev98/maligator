@@ -922,13 +922,17 @@ static usize node_fs_read_capacity(MalValue buffer) {
     return mal_buffer_source_span(buffer, &span) == MAL_BUFFER_SOURCE_SPAN_OK ? span.length : 0;
 }
 
-// ERR_INVALID_ARG_VALUE cuts its util.inspect() of the buffer to 128 characters.
-static void node_fs_read_throw_empty_buffer(MalVm *vm, MalValue buffer) {
+// ERR_INVALID_ARG_VALUE cuts its util.inspect() of the value to 128 characters.
+static void node_fs_read_throw_unwritable(
+    MalVm *vm, const char *name, MalValue value, const char *reason) {
     MalTextBuffer message = {.heap = &vm->heap};
-    mal_text_buffer_append_ascii(&message,
-        (const byte *) "The argument 'buffer' is empty and cannot be written. Received ");
+    mal_text_buffer_append_ascii(&message, (const byte *) "The argument '");
+    mal_text_buffer_append_ascii(&message, (const byte *) name);
+    mal_text_buffer_append_ascii(&message, (const byte *) "' ");
+    mal_text_buffer_append_ascii(&message, (const byte *) reason);
+    mal_text_buffer_append_ascii(&message, (const byte *) ". Received ");
     usize prefix = message.length;
-    if (!mal_node_util_inspect_into(vm, &message, buffer, &(MalNodeInspectOptions) {
+    if (!mal_node_util_inspect_into(vm, &message, value, &(MalNodeInspectOptions) {
             .options = mal_value_new_undefined()})) {
         mal_text_buffer_dispose(&message);
         return;
@@ -999,9 +1003,19 @@ static bool node_fs_read_range(MalVm *vm, const NodeFsReadArguments *arguments,
     range->length = 0;
     if (length == 0) return true;
     // Converting the length may have run JavaScript that detached the buffer.
-    usize capacity = node_fs_read_capacity(arguments->buffer);
+    MalBufferSourceSpan span;
+    usize capacity = mal_buffer_source_span(arguments->buffer, &span) == MAL_BUFFER_SOURCE_SPAN_OK
+        ? span.length : 0;
     if (capacity == 0) {
-        node_fs_read_throw_empty_buffer(vm, arguments->buffer);
+        node_fs_read_throw_unwritable(
+            vm, "buffer", arguments->buffer, "is empty and cannot be written");
+        return false;
+    }
+    /* Node has no check of its own and writes into an immutable buffer. Rejecting one
+     * where Node rejects an empty buffer keeps a read that writes nothing valid. */
+    if (span.buffer->immutable) {
+        node_fs_read_throw_unwritable(
+            vm, "buffer", arguments->buffer, "is immutable and cannot be written");
         return false;
     }
     if (length < 0) {
@@ -5196,9 +5210,10 @@ static bool node_fs_write_source(MalVm *vm, NodeFsJob *job, MalValue view, usize
     return true;
 }
 
-/* Borrow each view of `buffers`; the spans are invalid once JavaScript can run again. */
-static bool node_fs_buffer_vectors(MalVm *vm, MalValue buffers, MalPosixIoVec **vectors,
-    usize *count, usize *total, bool *shared) {
+/* Borrow each view of `buffers`; the spans are invalid once JavaScript can run again. A
+ * read's `destination` views must be writable. */
+static bool node_fs_buffer_vectors(MalVm *vm, MalValue buffers, bool destination,
+    MalPosixIoVec **vectors, usize *count, usize *total, bool *shared) {
     *vectors = nullptr;
     *count = 0;
     *total = 0;
@@ -5213,6 +5228,7 @@ static bool node_fs_buffer_vectors(MalVm *vm, MalValue buffers, MalPosixIoVec **
         }
     }
     bool valid = mal_value_is_array_object(buffers);
+    bool immutable = false;
     for (u32 i = 0; valid && i < length; i++) {
         MalValue view = node_fs_array_get(buffers, i);
         MalBufferSourceSpan span;
@@ -5222,10 +5238,17 @@ static bool node_fs_buffer_vectors(MalVm *vm, MalValue buffers, MalPosixIoVec **
         (*vectors)[i] = (MalPosixIoVec) {.data = span.data, .length = span.length};
         *shared = *shared || span.shared;
         *total += span.length;
+        immutable = immutable || (span.length > 0 && span.buffer->immutable);
     }
-    if (!valid) {
+    if (!valid || (destination && immutable)) {
         free(*vectors);
         *vectors = nullptr;
+        if (valid) {
+            // As fs.read rejects an immutable buffer; a view that receives nothing may be.
+            node_fs_read_throw_unwritable(
+                vm, "buffers", buffers, "holds an immutable buffer and cannot be written");
+            return false;
+        }
         mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
             "The \"buffers\" argument must be an instance of ArrayBufferView[]",
             "ERR_INVALID_ARG_TYPE");
@@ -5240,7 +5263,8 @@ static bool node_fs_vector_job_bytes(MalVm *vm, NodeFsJob *job, MalValue buffers
     MalPosixIoVec *vectors;
     usize count;
     bool shared;
-    if (!node_fs_buffer_vectors(vm, buffers, &vectors, &count, &job->length, &shared)) {
+    if (!node_fs_buffer_vectors(vm, buffers, job->kind == NODE_FS_JOB_READV, &vectors, &count,
+            &job->length, &shared)) {
         return false;
     }
     if (job->length > 0) {
@@ -5283,7 +5307,8 @@ static MalValue node_fs_vector_sync(
     usize total;
     bool shared;
     if (!node_fs_fd(vm, argc > 0 ? args[0] : mal_value_new_undefined(), &job.fd)
-        || !node_fs_buffer_vectors(vm, buffers, &vectors, &count, &total, &shared)) {
+        || !node_fs_buffer_vectors(vm, buffers, job.kind == NODE_FS_JOB_READV, &vectors, &count,
+            &total, &shared)) {
         return mal_value_new_undefined();
     }
     MalValue result = mal_value_new_undefined();
