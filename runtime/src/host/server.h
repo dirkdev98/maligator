@@ -22,7 +22,16 @@ typedef struct MalHttpConn MalHttpConn;
 typedef struct MalHttpServer MalHttpServer;
 typedef void (*MalHttpServerCloseCallback)(void *data);
 typedef void (*MalHttpConnectionCloseCallback)(void *data);
-typedef void (*MalHttpResponseCompleteCallback)(void *data, bool success);
+/* The socket call that ended a connection: the errno of the failed read or write named
+ * by `syscall`, or 0 with a null `syscall` when nothing failed on the socket, as when a
+ * deadline, an abort or a server close ended it. */
+typedef struct MalHttpSocketFailure {
+    int error;
+    const char *syscall;
+} MalHttpSocketFailure;
+/* `failure` says why an unsuccessful response ended and is empty after a flush. */
+typedef void (*MalHttpResponseCompleteCallback)(
+    void *data, bool success, MalHttpSocketFailure failure);
 typedef void (*MalHttpResponseWriteCallback)(void *data, u64 token);
 typedef void (*MalHttpRequestDataCallback)(
     void *data, byte *owned_bytes, usize length);

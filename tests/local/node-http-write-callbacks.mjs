@@ -1,26 +1,54 @@
 import http from "node:http";
 import net from "node:net";
+import os from "node:os";
 
 // Fixture for tests/native/node-http-write-callbacks.test.ts: a sent write's callback
 // gets null, and a write on a destroyed message calls back with ERR_STREAM_DESTROYED
 // on the next tick instead of emitting 'error'. When a response fails while ending,
-// end() callbacks share one error, also those of end() calls made later.
+// end() callbacks share one error, also those of end() calls made later. Writes that
+// fail in flight get the socket's system error, on either side of the exchange.
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const describe = (error) => (error ? `${error.code}: ${error.message}` : String(error));
 let uploadEnd = "pending";
+
+/** A failed write's system error. Timing decides whether the read or the write sees the
+ * peer's reset first, and whether the kernel reports EPIPE or ECONNRESET. */
+function describeSystem(error) {
+	if (!(error instanceof Error)) return String(error);
+	const syscall = ["read", "write"].includes(error.syscall)
+		? "read|write"
+		: error.syscall;
+	const code = ["EPIPE", "ECONNRESET"].includes(error.code)
+		? "EPIPE|ECONNRESET"
+		: error.code;
+	const consistent =
+		error.message === `${error.syscall} ${error.code}` &&
+		error.errno === -os.constants.errno[error.code];
+	return `${syscall} ${code} consistent=${consistent} keys=${Object.keys(error)}`;
+}
+
+/** Whether every error passed to it is the first one. */
+function sameError() {
+	let first;
+	return (error) => {
+		first ??= error;
+		return error === first;
+	};
+}
 
 /** A response whose client leaves while its end() still flushes a large body. */
 async function abandonedWhileEnding(res) {
 	const events = [];
 	let endError;
 	res.on("close", () => events.push("close"));
+	const same = sameError();
 	res.write("y".repeat(8 * 1024 * 1024), (error) =>
-		events.push(`write callback failed=${error instanceof Error}`),
+		events.push(`write callback ${describeSystem(error)} same=${same(error)}`),
 	);
 	res.end("z", (error) => {
 		endError = error;
-		events.push(`end callback failed=${error instanceof Error}`);
+		events.push(`end callback ${describeSystem(error)} same=${same(error)}`);
 		res.end((nested) =>
 			events.push(`nested end callback same error=${nested === endError}`),
 		);
@@ -93,9 +121,41 @@ server.listen(0, "127.0.0.1", async () => {
 				await delay(50);
 				console.log(`server end callback ${uploadEnd}`);
 				server.close();
+				uploadToClosingPeer();
 			});
 		},
 	);
 	upload.write("first", (error) => events.push(`write callback ${describe(error)}`));
 	upload.end("last", (error) => events.push(`end callback ${describe(error)}`));
 });
+
+/** An upload whose server hangs up after its first bytes. */
+function uploadToClosingPeer() {
+	const peer = net.createServer((socket) => socket.once("data", () => socket.destroy()));
+	peer.listen(0, "127.0.0.1", async () => {
+		const events = [];
+		const same = sameError();
+		const request = http.request({
+			port: peer.address().port,
+			host: "127.0.0.1",
+			method: "POST",
+			path: "/upload",
+		});
+		request.on("error", (error) =>
+			events.push(`error ${describeSystem(error)} same=${same(error)}`),
+		);
+		request.on("close", () => events.push("close"));
+		for (let i = 0; i < 3; i++) {
+			request.write("y".repeat(4 * 1024 * 1024), (error) =>
+				events.push(`write callback ${describeSystem(error)} same=${same(error)}`),
+			);
+		}
+		request.end("z", (error) =>
+			events.push(`end callback ${describeSystem(error)} same=${same(error)}`),
+		);
+		await new Promise((resolve) => request.once("close", resolve));
+		await delay(20);
+		console.log(`upload to closing peer: ${events.join(" | ")}`);
+		peer.close();
+	});
+}

@@ -365,6 +365,10 @@ typedef struct MalNodeHttpRequestState {
     bool suppress_response_body;
     bool response_succeeded;
     bool response_failed;
+    /* The socket call whose failure ended the response, as its errno and whether it was
+     * a read; zero when nothing failed on the socket. */
+    u16 response_socket_errno;
+    bool response_socket_read;
     bool committing_headers;
     bool head_committed;
     bool implicit_commit;
@@ -582,7 +586,7 @@ static MAL_ISOLATE_LOCAL MalNodeHttpClientState *http_queued_tail;
 static MAL_ISOLATE_LOCAL MalNodeHttpClientState *http_clients_terminating;
 static MAL_ISOLATE_LOCAL const MalNodeHttpClientHooks *http_client_hooks;
 static MAL_ISOLATE_LOCAL bool http_roots_installed;
-static void http_response_complete(void *data, bool success);
+static void http_response_complete(void *data, bool success, MalHttpSocketFailure failure);
 static void http_queue_request_body(void *data, byte *owned_bytes, usize length);
 static void http_queue_request_end(void *data, bool success);
 static MalValue http_client_error(MalVm *vm, const char *message);
@@ -5971,10 +5975,14 @@ static bool http_response_pump(MalNodeHttpRequestState *state) {
     return true;
 }
 
-static void http_response_complete(void *data, bool success) {
+static void http_response_complete(void *data, bool success, MalHttpSocketFailure failure) {
     MalNodeHttpRequestState *state = data;
     if (state->response_transport_complete) return;
     state->response_in_flight = false;
+    if (failure.syscall != nullptr && failure.error > 0 && failure.error <= UINT16_MAX) {
+        state->response_socket_errno = (u16) failure.error;
+        state->response_socket_read = strcmp(failure.syscall, "read") == 0;
+    }
     // The final write retires without a write acknowledgement, and the segments before it
     // with the response. A flushed response has nothing left buffered.
     if (success) {
@@ -6179,6 +6187,12 @@ static void http_response_dispatch_terminal(
             HTTP_OUTGOING_ERRORED), mal_value_new_undefined()};
         MalRootSpan root;
         mal_gc_root(&root, roots, countof(roots));
+        // Node's socket passes the error of the read or write that destroyed it to the
+        // write and end callbacks still waiting on it.
+        if (mal_value_is_nil(roots[0]) && request->response_socket_errno != 0) {
+            roots[0] = mal_node_socket_error(vm, request->response_socket_errno,
+                request->response_socket_read ? "read" : "write", nullptr, 0);
+        }
         if (mal_value_is_nil(roots[0])) roots[0] = http_client_error(vm, "HTTP response closed before completion");
         MalArrayObject *record = http_outgoing_headers(vm, request->response);
         if (record != nullptr)

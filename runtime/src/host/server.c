@@ -177,6 +177,8 @@ typedef struct MalHttpConn {
     bool close_pending;
     MalHttpResponseCompleteCallback response_callback;
     void *response_data;
+    /* The failed socket call that is closing the connection, reported to its response. */
+    MalHttpSocketFailure failure;
     MalHttpResponseWriteCallback write_callback;
     void *write_data;
     MalHttpServer *server;
@@ -248,6 +250,7 @@ static bool conn_arm_write(MalHttpConn *c);
 static void conn_process_stream(MalHttpConn *c);
 static void conn_stream_reset_request(MalHttpConn *c);
 static void conn_close(MalHttpConn *c);
+static void conn_close_failed(MalHttpConn *c, const char *syscall);
 static void conn_fail_request(MalHttpConn *c, int status, const char *reason);
 static void conn_give_up(
     MalHttpConn *c, int status, const char *reason, const MalHttpClientError *error);
@@ -409,6 +412,7 @@ static void conn_close(MalHttpConn *c) {
     }
     MalHttpResponseCompleteCallback response_callback = c->response_callback;
     void *response_data = c->response_data;
+    MalHttpSocketFailure failure = c->failure;
     MalHttpRequestEndCallback request_end_callback = c->request_end_callback;
     void *request_data = c->request_data;
     bool request_stream_open = c->request_stream_open;
@@ -419,9 +423,16 @@ static void conn_close(MalHttpConn *c) {
     if (request_stream_open && request_end_callback != nullptr) {
         request_end_callback(request_data, false);
     }
-    if (response_callback != nullptr) response_callback(response_data, false);
+    if (response_callback != nullptr) response_callback(response_data, false, failure);
     if (context_close != nullptr) context_close(context);
     if (finish_server) server_finish_close(server);
+}
+
+/* Closes after a socket read or write failed with errno, which the response learns.
+ * The first failure wins when the close waits for a handler to return. */
+static void conn_close_failed(MalHttpConn *c, const char *syscall) {
+    if (c->failure.syscall == nullptr) c->failure = (MalHttpSocketFailure) {errno, syscall};
+    conn_close(c);
 }
 
 static void conn_read_cb(void *data);
@@ -986,7 +997,7 @@ static bool conn_abandon_request(MalHttpConn *c) {
     if (request_stream_open && request_end_callback != nullptr) {
         request_end_callback(request_data, false);
     }
-    if (response_callback != nullptr) response_callback(response_data, false);
+    if (response_callback != nullptr) response_callback(response_data, false, (MalHttpSocketFailure) {0});
     c->in_handler = false;
     if (c->close_pending) {
         conn_close(c);
@@ -1299,10 +1310,11 @@ static bool conn_tls_flush(MalHttpConn *c) {
 /* Flushes, arming the write op when the socket is full; false after closing. */
 static bool conn_tls_drain(MalHttpConn *c) {
     if (conn_tls_flush(c)) return true;
-    if ((errno == EAGAIN || errno == EWOULDBLOCK) && (c->write_op.active || conn_arm_write(c))) {
+    if (errno == EAGAIN || errno == EWOULDBLOCK) {
+        if (!c->write_op.active && !conn_arm_write(c)) conn_close(c);
         return false;
     }
-    conn_close(c);
+    conn_close_failed(c, "write");
     return false;
 }
 
@@ -1496,7 +1508,7 @@ static void conn_read_cb(void *data) {
         if (errno == EAGAIN || errno == EWOULDBLOCK) {
             break;
         }
-        conn_close(c);
+        conn_close_failed(c, "read");
         return;
     }
 
@@ -1537,7 +1549,7 @@ static void conn_write_cb(void *data) {
             c->write_callback = nullptr;
             c->write_data = nullptr;
             c->in_handler = true;
-            if (response_callback != nullptr) response_callback(response_data, true);
+            if (response_callback != nullptr) response_callback(response_data, true, (MalHttpSocketFailure) {0});
             c->in_handler = false;
             if (c->close_pending) {
                 conn_close(c);
@@ -1631,7 +1643,8 @@ static void conn_write_cb(void *data) {
             }
             return;
         }
-        conn_close(c);
+        if (n == 0) errno = EIO;
+        conn_close_failed(c, "write");
         return;
     }
     if (c->write_head == nullptr && c->end_after_flush) {
