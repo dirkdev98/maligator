@@ -69,11 +69,12 @@ async function run() {
 		"agent:false always uses a fresh connection",
 	);
 	const close = await request("/fixed", { headers: { Connection: "Keep-Alive, cLoSe" } });
+	// Node sends the application's Connection field as set and adds no field of its own.
 	check(
 		(
 			await request("/connection", { headers: { Connection: "Keep-Alive, cLoSe" } })
-		).endsWith(":close"),
-		"explicit close reaches the wire",
+		).endsWith(":Keep-Alive, cLoSe"),
+		"explicit close reaches the wire as the application set it",
 	);
 	check(close === first, "explicit close can finish an exchange on an idle transport");
 	const afterClientClose = await request("/fixed");
