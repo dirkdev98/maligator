@@ -246,6 +246,12 @@ const fixtures: Array<{
 		forbidden: ["brotli", "rustls", "ring", "Node runtime", "sqlite3.o", "argon2"],
 	},
 	{
+		name: "node-crypto-hash",
+		file: "bench/size/node-crypto-hash.mjs",
+		bun: true,
+		forbidden: ["extra digests", "sqlite3.o", "argon2"],
+	},
+	{
 		name: "node-net",
 		file: "bench/size/node-net.mjs",
 		bun: true,

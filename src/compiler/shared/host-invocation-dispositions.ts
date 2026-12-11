@@ -522,6 +522,7 @@ const moduleGroups: ReadonlyArray<readonly [string, string, ...Array<string>]> =
 
 const aliases = new Map([
 	["assert_strict", "assert"],
+	["crypto_common_digests", "crypto"],
 	["crypto_digests", "crypto"],
 	["fs_named", "fs"],
 	["fs_read_stream", "fs"],

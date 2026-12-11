@@ -3,7 +3,61 @@ import { staticMemberKey } from "./builtin-module-loads.ts";
 import { traverseEstree } from "./estree-traversal.ts";
 import type { SemanticFile, SemanticProgram } from "./semantic-analysis.ts";
 
-type Uses = Set<string> | null;
+/**
+ * The exports a source reads from a host module. Each maps to the strings its reads pass
+ * as the first argument of a call, or to null when a read does anything else with it.
+ */
+export type HostExportReads = ReadonlyMap<string, ReadonlySet<string> | null>;
+
+/** A null module requires its complete object. */
+type Uses = Map<string, ReadonlySet<string> | null> | null;
+
+function addRead(
+	uses: Map<string, ReadonlySet<string> | null>,
+	name: string,
+	calls: ReadonlySet<string> | null,
+): void {
+	const current = uses.get(name);
+	if (current === null) return;
+	if (calls === null) uses.set(name, null);
+	else uses.set(name, new Set([...(current ?? []), ...calls]));
+}
+
+/** The string literal a call of `value` passes first, or null for any other read. */
+function callLiteral(
+	value: ESTree.Node,
+	parents: ReadonlyMap<ESTree.Node, ESTree.Node>,
+): ReadonlySet<string> | null {
+	const call = parents.get(value);
+	if (
+		(call?.type !== "CallExpression" && call?.type !== "NewExpression") ||
+		call.callee !== value
+	)
+		return null;
+	const [argument] = call.arguments;
+	return argument?.type === "Literal" && typeof argument.value === "string"
+		? new Set([argument.value])
+		: null;
+}
+
+/** The literals the reads of a local binding call it with, or null for any other read. */
+function localCalls(
+	file: SemanticFile,
+	declaration: ESTree.Node,
+	parents: ReadonlyMap<ESTree.Node, ESTree.Node>,
+): ReadonlySet<string> | null {
+	const binding =
+		declaration.type === "Identifier" ? file.nodeToBinding.get(declaration) : undefined;
+	if (!binding) return null;
+	const literals = new Set<string>();
+	for (const usage of binding.usageNodes) {
+		if (usage === declaration) continue;
+		const calls = callLiteral(usage, parents);
+		if (calls === null) return null;
+		for (const literal of calls) literals.add(literal);
+	}
+	return literals;
+}
 
 export interface HostExportSelection {
 	readonly id: string;
@@ -49,12 +103,17 @@ function bindingReads(
 ): Uses {
 	const binding = file.nodeToBinding.get(declaration);
 	if (!binding) return null;
-	const names = new Set<string>();
+	const names = new Map<string, ReadonlySet<string> | null>();
 	for (const usage of binding.usageNodes) {
 		if (usage === declaration) continue;
-		const name = readMember(usage, parents) ?? testedMember(usage, parents);
-		if (name === undefined) return null;
-		names.add(name);
+		const read = readMember(usage, parents);
+		if (read !== undefined)
+			addRead(names, read, callLiteral(parents.get(usage)!, parents));
+		else {
+			const tested = testedMember(usage, parents);
+			if (tested === undefined) return null;
+			addRead(names, tested, new Set());
+		}
 	}
 	return names;
 }
@@ -83,26 +142,29 @@ function requiredUses(
 	if (parent?.type === "VariableDeclarator" && parent.init === call) {
 		if (parent.id.type === "Identifier") return bindingReads(file, parent.id, parents);
 		if (parent.id.type !== "ObjectPattern") return null;
-		const names = new Set<string>();
+		const names = new Map<string, ReadonlySet<string> | null>();
 		for (const property of parent.id.properties) {
 			if (property.type !== "Property") return null;
+			const calls = localCalls(file, property.value, parents);
 			if (property.key.type === "Identifier" && !property.computed)
-				names.add(property.key.name);
+				addRead(names, property.key.name, calls);
 			else if (property.key.type === "Literal" && typeof property.key.value === "string")
-				names.add(property.key.value);
+				addRead(names, property.key.value, calls);
 			else return null;
 		}
 		return names;
 	}
 	const name = readMember(call, parents);
-	return name === undefined ? null : new Set([name]);
+	return name === undefined
+		? null
+		: new Map([[name, callLiteral(parents.get(call)!, parents)]]);
 }
 
 /** Static projections of a host module in source. An opaque use requires its complete object. */
 export function hostExportUses(
 	program: SemanticProgram,
 	modules: ReadonlySet<string>,
-): ReadonlyMap<string, Uses> {
+): ReadonlyMap<string, HostExportReads | null> {
 	const uses = new Map<string, Uses>();
 	const graph = program.graph;
 	if (!graph) return uses;
@@ -113,8 +175,8 @@ export function hostExportUses(
 			uses.set(id, null);
 			return;
 		}
-		if (current === undefined) uses.set(id, (current = new Set()));
-		for (const name of names) current.add(name);
+		if (current === undefined) uses.set(id, (current = new Map()));
+		for (const [name, calls] of names) addRead(current, name, calls);
 	};
 	for (const file of program.files) {
 		const dependencies = (graph.modules.get(file.path)?.dependencies ?? []).filter(
@@ -167,7 +229,7 @@ export function hostExportUses(
 							resolvedPath!,
 							name === undefined || name === "default"
 								? bindingReads(file, entry.local, parents)
-								: new Set([name]),
+								: new Map([[name, localCalls(file, entry.local, parents)]]),
 						);
 					}
 				}

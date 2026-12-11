@@ -119,6 +119,7 @@ MalHostInstaller mal_host_resolve_installer(const char *name, usize length) {
     MATCH_INSTALLER(mal_host_install_node_constants);
     MATCH_INSTALLER(mal_host_install_node_crypto);
     MATCH_INSTALLER(mal_host_install_node_crypto_digests);
+    MATCH_INSTALLER(mal_host_install_node_crypto_common_digests);
     MATCH_INSTALLER(mal_host_install_node_diagnostics_channel);
     MATCH_INSTALLER(mal_host_install_node_dns);
     MATCH_INSTALLER(mal_host_install_node_dns_promises);

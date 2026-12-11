@@ -7,6 +7,7 @@ import {
 } from "./compiler/frontend/engine-components.ts";
 import {
 	BUFFER_INSTALLER_SYMBOL,
+	CRYPTO_COMMON_DIGESTS_INSTALLER,
 	CRYPTO_DIGESTS_INSTALLER,
 	FETCH_MEMBER_PROVIDERS,
 	HOST_GLOBAL_INSTALLERS,
@@ -56,9 +57,10 @@ URL_PARSER_INSTALLERS.add(NODE_FS_NAMED_INSTALLER);
 URL_PARSER_INSTALLERS.add(WORKER_THREADS_INSTALLER_SYMBOL);
 URL_PARSER_INSTALLERS.add(hostInstallerSymbol("node:cluster"));
 URL_PARSER_INSTALLERS.add(hostInstallerSymbol("maligator:internal/workers"));
-// The digest installer shares node:crypto's C installer, whose stream and fetch
+// The digest installers share node:crypto's C installer, whose stream and fetch
 // support reaches the URL bindings; without Ada those references cannot resolve.
 URL_PARSER_INSTALLERS.add(CRYPTO_DIGESTS_INSTALLER);
+URL_PARSER_INSTALLERS.add(CRYPTO_COMMON_DIGESTS_INSTALLER);
 
 export function imageUsesUrlParser(hostInstalls: RuntimeImage["hostInstalls"]): boolean {
 	return hostInstalls.some(({ installer }) => URL_PARSER_INSTALLERS.has(installer));
@@ -91,6 +93,7 @@ const RING_FREE_INSTALLERS = new Set([
 	PROCESS_INSTALLER_SYMBOL,
 	PERFORMANCE_INSTALLER_SYMBOL,
 	CRYPTO_DIGESTS_INSTALLER,
+	CRYPTO_COMMON_DIGESTS_INSTALLER,
 	ZLIB_DECODERS_INSTALLER,
 	ZLIB_WITHOUT_ZSTD_INSTALLER,
 	ZLIB_ZSTD_DECODERS_INSTALLER,

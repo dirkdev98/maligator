@@ -2367,6 +2367,7 @@ export const HOST_RESULT_CONTRACTS: ReadonlyMap<
 	["mal_host_install_node_readline_promises", readlinePromises],
 	["mal_host_install_node_crypto", crypto],
 	["mal_host_install_node_crypto_digests", crypto],
+	["mal_host_install_node_crypto_common_digests", crypto],
 	["mal_host_install_node_stream", stream],
 	["mal_host_install_node_stream_promises", streamPromises],
 	["mal_host_install_node_stream_consumers", streamConsumers],

@@ -113,6 +113,9 @@ export const ZLIB_ZSTD_DECODERS_INSTALLER = "mal_host_install_node_zlib_zstd_dec
 /** node:zlib without Zstandard, which is the only codec that links a C library. */
 export const ZLIB_WITHOUT_ZSTD_INSTALLER = "mal_host_install_node_zlib_without_zstd";
 export const CRYPTO_DIGESTS_INSTALLER = "mal_host_install_node_crypto_digests";
+/** The digest exports hashing only with MD5, SHA-1 and SHA-2, which leaves the other hashers unlinked. */
+export const CRYPTO_COMMON_DIGESTS_INSTALLER =
+	"mal_host_install_node_crypto_common_digests";
 
 /** Free messaging globals that node:worker_threads defines. */
 export const WORKER_GLOBALS: ReadonlyArray<string> = [

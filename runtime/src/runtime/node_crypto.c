@@ -3,6 +3,7 @@
 
 #include <limits.h>
 #include <math.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -574,7 +575,7 @@ static bool crypto_digest_is_xof(MalNodeCryptoStateKind kind) {
 }
 
 /* SHA-1 and SHA-2 hash through mal_digest_*, every other Rust digest through
- * mal_digest_extra_*, so programs that need only the former can link without the latter. */
+ * crypto_extra_digests, so programs that need only the former can link without the latter. */
 static bool crypto_digest_is_sha(MalNodeCryptoStateKind kind) {
     switch (kind) {
     case MAL_NODE_CRYPTO_SHA1: case MAL_NODE_CRYPTO_SHA224: case MAL_NODE_CRYPTO_SHA256:
@@ -586,10 +587,34 @@ static bool crypto_digest_is_sha(MalNodeCryptoStateKind kind) {
     }
 }
 
+/* The hashers behind mal_digest_extra_*. Only the installers whose exports can name such a
+ * digest set this, so a program the compiler proved to name only MD5, SHA-1 and SHA-2 links
+ * none of them. While it is unset, crypto_digest_lookup knows only those names. */
+typedef struct CryptoExtraDigests {
+    bool (*init)(u32, void *);
+    void (*update)(void *, const u8 *, usize);
+    void (*finish)(void *, u8 *, usize);
+} CryptoExtraDigests;
+
+static _Atomic(const CryptoExtraDigests *) crypto_extra_digests = nullptr;
+
+static const CryptoExtraDigests *crypto_extras(void) {
+    return atomic_load_explicit(&crypto_extra_digests, memory_order_acquire);
+}
+
+static void crypto_enable_extra_digests(void) {
+    static const CryptoExtraDigests extras = {
+        .init = mal_digest_extra_init,
+        .update = mal_digest_extra_update,
+        .finish = mal_digest_extra_finish,
+    };
+    atomic_store_explicit(&crypto_extra_digests, &extras, memory_order_release);
+}
+
 static void crypto_digest_init(MalNodeCryptoStateKind kind, MalNodeCryptoDigest *digest) {
     if (kind == MAL_NODE_CRYPTO_MD5) mal_md5_init(&digest->md5);
     else if (crypto_digest_is_sha(kind)) mal_digest_init(crypto_rust_digest(kind), digest->rust);
-    else mal_digest_extra_init(crypto_rust_digest(kind), digest->rust);
+    else crypto_extras()->init(crypto_rust_digest(kind), digest->rust);
 }
 
 /* An XOF's size is its default output length. */
@@ -629,14 +654,14 @@ static void crypto_digest_absorb(
     MalNodeCryptoStateKind kind, MalNodeCryptoDigest *digest, const u8 *data, usize length) {
     if (kind == MAL_NODE_CRYPTO_MD5) mal_md5_update(&digest->md5, data, length);
     else if (crypto_digest_is_sha(kind)) mal_digest_update(digest->rust, data, length);
-    else mal_digest_extra_update(digest->rust, data, length);
+    else crypto_extras()->update(digest->rust, data, length);
 }
 
 /* Writes crypto_digest_size(kind) bytes; an XOF's default length. */
 static void crypto_digest_emit(MalNodeCryptoStateKind kind, MalNodeCryptoDigest *digest, u8 *out) {
     if (kind == MAL_NODE_CRYPTO_MD5) mal_md5_final(&digest->md5, out);
     else if (crypto_digest_is_sha(kind)) mal_digest_finish(digest->rust, out, crypto_digest_size(kind));
-    else mal_digest_extra_finish(digest->rust, out, crypto_digest_size(kind));
+    else crypto_extras()->finish(digest->rust, out, crypto_digest_size(kind));
 }
 
 static void crypto_digest_start(MalNodeCryptoState *state, MalNodeCryptoStateKind kind) {
@@ -649,7 +674,7 @@ static void crypto_digest_start(MalNodeCryptoState *state, MalNodeCryptoStateKin
 
 /* Finishes a plain digest into state->output_length bytes, which only an XOF may change. */
 static void crypto_digest_finish_plain(MalNodeCryptoState *state, u8 *out) {
-    if (crypto_digest_is_xof(state->kind)) mal_digest_extra_finish(state->digest.rust, out, state->output_length);
+    if (crypto_digest_is_xof(state->kind)) crypto_extras()->finish(state->digest.rust, out, state->output_length);
     else crypto_digest_emit(state->kind, &state->digest, out);
 }
 
@@ -727,7 +752,7 @@ static bool crypto_digest_lookup(const MalString *name, MalNodeCryptoStateKind *
     for (usize i = 0; i < countof(CRYPTO_DIGEST_NAMES); i++) {
         if (mal_string_equals_ascii_ci(name, CRYPTO_DIGEST_NAMES[i].name)) {
             *kind = CRYPTO_DIGEST_NAMES[i].kind;
-            return true;
+            return *kind == MAL_NODE_CRYPTO_MD5 || crypto_digest_is_sha(*kind) || crypto_extras() != nullptr;
         }
     }
     return false;
@@ -11385,10 +11410,17 @@ void mal_host_install_node_crypto(
         .objects = crypto_install_advanced_objects,
         .finish = crypto_finish_full_install,
     };
+    crypto_enable_extra_digests();
     crypto_install(vm, slots, count, launch, &extras);
 }
 
 void mal_host_install_node_crypto_digests(
+    MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch) {
+    crypto_enable_extra_digests();
+    crypto_install(vm, slots, count, launch, nullptr);
+}
+
+void mal_host_install_node_crypto_common_digests(
     MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch) {
     crypto_install(vm, slots, count, launch, nullptr);
 }

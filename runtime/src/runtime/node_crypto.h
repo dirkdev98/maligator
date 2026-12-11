@@ -51,7 +51,11 @@ typedef struct MalHostLaunchContext MalHostLaunchContext;
 void mal_host_install_node_crypto(
     MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch
 );
+/* The digest exports alone. The common variant hashes only with MD5, SHA-1 and SHA-2, for
+ * programs whose every digest name the compiler saw as one of those constants. */
 void mal_host_install_node_crypto_digests(
+    MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch);
+void mal_host_install_node_crypto_common_digests(
     MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch);
 
 /**

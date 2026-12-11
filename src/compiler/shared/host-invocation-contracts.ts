@@ -673,6 +673,7 @@ const modules = new Map<string, ReadonlyMap<string, HostInvocationContract>>([
 	["mal_host_install_node_http_server", http],
 	["mal_host_install_node_crypto", crypto],
 	["mal_host_install_node_crypto_digests", crypto],
+	["mal_host_install_node_crypto_common_digests", crypto],
 	[
 		"mal_host_install_node_stream",
 		calls(

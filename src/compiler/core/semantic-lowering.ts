@@ -50,6 +50,7 @@ import type { HostExportSelection } from "../frontend/host-export-uses.ts";
 import {
 	BUFFER_INSTALLER_SYMBOL,
 	canonicalNodeHostModuleId,
+	CRYPTO_COMMON_DIGESTS_INSTALLER,
 	CRYPTO_DIGESTS_INSTALLER,
 	HOST_GLOBAL_INSTALLERS,
 	HOST_MODULES,
@@ -1504,6 +1505,19 @@ const CRYPTO_DIGEST_EXPORTS = new Set([
 	"KeyObject",
 	"timingSafeEqual",
 ]);
+/** The exports whose first argument names a digest. */
+const CRYPTO_DIGEST_FACTORIES = new Set(["createHash", "createHmac", "Hash", "Hmac"]);
+/** Digest names, compared case-insensitively, that hash without the Rust extra hashers. */
+const CRYPTO_COMMON_DIGESTS = new Set([
+	"md5",
+	"sha1",
+	"sha224",
+	"sha256",
+	"sha384",
+	"sha512",
+	"sha512-224",
+	"sha512-256",
+]);
 const FS_READ_STREAM_EXPORTS = new Set([
 	"ReadStream",
 	"FileReadStream",
@@ -1549,7 +1563,7 @@ function selectHostExportInstallers(
 		]),
 	)) {
 		if (names === null || names.size === 0) continue;
-		const exports = [...names];
+		const exports = [...names.keys()];
 		const members = NODE_EXPORT_GROUPS.get(id);
 		if (
 			members !== undefined &&
@@ -1593,7 +1607,19 @@ function selectHostExportInstallers(
 			id === "node:crypto" &&
 			exports.every((name) => CRYPTO_DIGEST_EXPORTS.has(name))
 		)
-			installers.set(hostInstallerSymbol(id), CRYPTO_DIGESTS_INSTALLER);
+			installers.set(
+				hostInstallerSymbol(id),
+				[...names].every(
+					([name, digests]) =>
+						!CRYPTO_DIGEST_FACTORIES.has(name) ||
+						(digests !== null &&
+							[...digests].every((digest) =>
+								CRYPTO_COMMON_DIGESTS.has(digest.toLowerCase()),
+							)),
+				)
+					? CRYPTO_COMMON_DIGESTS_INSTALLER
+					: CRYPTO_DIGESTS_INSTALLER,
+			);
 		else if (id === "node:fs" && exports.every((name) => name === "readFileSync"))
 			installers.set(hostInstallerSymbol(id), NODE_FS_READ_FILE_INSTALLER);
 		else if (

@@ -10,6 +10,8 @@ import {
 	INTRINSIC_INSTALLERS,
 } from "../src/compiler/frontend/engine-components.ts";
 import {
+	CRYPTO_COMMON_DIGESTS_INSTALLER,
+	CRYPTO_DIGESTS_INSTALLER,
 	HOST_PERSONALITY_INSTALLER,
 	HOST_PERSONALITY_INSTALLERS,
 	hostInstallerSymbol,
@@ -102,6 +104,49 @@ describe("selective host exports", () => {
 			defaultConfig,
 		);
 		expect(installs.has(hostInstallerSymbol("node:zlib"))).toBe(true);
+	});
+
+	it.each([
+		[
+			"a named import",
+			`import { createHash } from "node:crypto"; digest(createHash("SHA256"));`,
+		],
+		[
+			"the default import",
+			`import crypto from "node:crypto";
+			digest(crypto.createHmac("sha512", "key"), new crypto.Hash("md5"));`,
+		],
+		[
+			"a destructured require",
+			`import "./hash.cjs";`,
+			`const { createHash } = require("node:crypto"); globalThis.hash = createHash("sha1");`,
+		],
+		[
+			"a required member",
+			`import "./hash.cjs";`,
+			`require("node:crypto").createHash("sha384");`,
+		],
+	])(
+		"hashes only with SHA and MD5 for constant names through %s",
+		(_name, source, hash = "") => {
+			const installs = manifest(`const digest = () => {}; ${source}`, defaultConfig, {
+				files: { "hash.cjs": hash },
+			});
+			expect(installs.has(CRYPTO_COMMON_DIGESTS_INSTALLER)).toBe(true);
+			expect(installs.has(CRYPTO_DIGESTS_INSTALLER)).toBe(false);
+		},
+	);
+
+	it.each([
+		["another digest", `createHash("sha3-256");`],
+		["a computed name", `createHash(process.argv[2]);`],
+		["a passed-on factory", `globalThis.make = createHash;`],
+	])("links every digest for %s", (_name, statement) => {
+		const installs = manifest(
+			`import { createHash } from "node:crypto"; ${statement}`,
+			defaultConfig,
+		);
+		expect(installs.has(CRYPTO_DIGESTS_INSTALLER)).toBe(true);
 	});
 });
 
