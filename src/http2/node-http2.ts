@@ -53,6 +53,9 @@ const EVENT_WINDOW = 11;
 const EVENT_PUSH_PROMISE = 12;
 const EVENT_CONNECTION_ERROR = 13;
 
+// DATA framed before the session hands its output to the socket: a socket turn's worth.
+const FLUSH_BYTES = 64 * 1024;
+
 const NO_ERROR = 0;
 const INTERNAL_ERROR = 2;
 const REFUSED_STREAM = 7;
@@ -872,7 +875,9 @@ class SessionCore {
 	destroyCode = NO_ERROR;
 	goawaySent = false;
 	private scheduled = false;
+	private writeScheduled = false;
 	private congested = false;
+	private unflushed = 0;
 	private pingSequence = 0;
 	readonly pings: Array<{ payload: Buffer; started: number; callback: PingCallback }> =
 		[];
@@ -943,7 +948,7 @@ class SessionCore {
 		this.service();
 	}
 
-	/** Opens waiting requests, frames queued DATA and writes the output. */
+	/** Opens waiting requests, frames queued DATA and schedules the output's write. */
 	service(): void {
 		if (this.handle === 0 || this.connecting) return;
 		this.openWaiting();
@@ -951,6 +956,22 @@ class SessionCore {
 			if (this.congested) break;
 			stream.send();
 		}
+		if (this.writeScheduled) return;
+		this.writeScheduled = true;
+		setImmediate(() => {
+			this.writeScheduled = false;
+			this.write();
+		});
+	}
+
+	/**
+	 * Writes the output once the turn's callbacks, ticks and microtasks have run, as
+	 * Node's session sends from an immediate. The frames of one turn then share a send,
+	 * such as the tail of a write that flow control split and the head of the next write
+	 * its 'drain' let in, instead of costing one each.
+	 */
+	private write(): void {
+		if (this.handle === 0 || this.connecting) return;
 		this.flush();
 		// Node destroys a stream reset by close() only once the session reports it closed.
 		for (const stream of this.resetting) {
@@ -985,6 +1006,7 @@ class SessionCore {
 		// connection first, has nowhere to go: the write would destroy the socket with
 		// ERR_STREAM_WRITE_AFTER_END before its close reaches the session.
 		if (this.handle === 0 || this.connecting || !this.socket.writable) return;
+		this.unflushed = 0;
 		while (final || !this.congested) {
 			const bytes = takeOutput(this.handle);
 			if (bytes === undefined) return;
@@ -995,6 +1017,12 @@ class SessionCore {
 
 	get isCongested(): boolean {
 		return this.congested;
+	}
+
+	/** Flushes once a socket turn's worth of DATA waits; `write` sends the rest. */
+	framed(bytes: number): void {
+		this.unflushed += bytes;
+		if (this.unflushed >= FLUSH_BYTES) this.flush();
 	}
 
 	/**
@@ -1697,7 +1725,7 @@ class StreamCore {
 			} else {
 				entry.chunk = entry.chunk.subarray(sent);
 			}
-			session.flush();
+			session.framed(sent);
 			if (sent < piece.length) return;
 		}
 		if (this.ending !== undefined) this.finishWritable();
