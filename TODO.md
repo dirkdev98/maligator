@@ -1488,12 +1488,25 @@ The target is the complete ECMA-429 server surface except WebAssembly.
 - [ ] node:stream: give the pipeline iterator for non-iterable Readables Node's
       async-generator brand. `util.types.isGeneratorObject(source)` should return true.
 
-- [ ] node:stream: read Readable state by slot instead of by name. for await over
-      an objectMode Readable spent over half its time in `stream_state_field_named`
-      (with strcmp), `stream_i32_own`, `stream_set`, `stream_own` and
-      `stream_truthy_own` before 75c6dd5c7 cached field ids: 309 ns and 7,490
-      instructions per chunk against Node's 60 and 1,770. `Readable.from` takes 440
-      ns against Node's 250 and Bun's 123.
+- [ ] node:stream: close the Readable async iteration gap. for await over a
+      read()-driven objectMode Readable takes 110 ns and 3,250 instructions per chunk
+      against Node's 55 and 1,890 and Bun's 65 and 2,080. Pushing into the buffer and
+      read()'s bookkeeping take about a third of the samples, promise and await
+      machinery another third, and the 'data' emit without listeners, which scans the
+      event table, about 7%. Readable.from takes 275 ns over an array and 277 over a
+      sync generator, against Node's 257 and 237 and Bun's 115 and 117.
+
+- [ ] readline: breaking out of `for await (const line of rl)` closes the interface.
+      Node 26's iterator is built on events.on, whose return() only removes its
+      listeners and leaves the interface open.
+
+- [ ] node:stream: add the Readable operators (map, filter, forEach, toArray, take,
+      reduce and the rest) and the `errored` accessors on Readable and Writable.
+
+- [ ] node:stream: destroyer() counts a stream as finished once its readable side
+      emitted 'end' or its writable side finished, where Node's isFinished requires
+      both sides to be done, so a Duplex with an open writable side is destroyed
+      without an AbortError.
 
 - [ ] node:stream: match Node's Readable flow at the edges. A `push(Buffer.alloc(0))`
       stalls the next push, pausing inside `'data'` stops reading ahead to the
