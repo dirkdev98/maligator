@@ -44,15 +44,16 @@ themselves commit the project to optimizing every API.
       compilation, event delivery and teardown. Preserve watcher behavior and report an
       unreproduced or runner-only failure explicitly.
 
-- [ ] Measure two test processes per macOS native remainder job. Locally, warm files
-      ran 1.78x faster with two processes, while one cold process already kept 2.2 of a
-      runner's 3 cores busy. Decide how a test that builds its own runtime variant keeps
-      two build jobs per process on a 3-CPU runner, then compare shard times on CI.
+- [ ] Refresh `tests/test-suite-durations.json` from the first passing `main` runs with
+      two macOS test processes, choosing runs that rebuilt the eval runtimes. The
+      darwin preparation weights (7-9 min) are 2-3x what CI now takes, and the planner
+      doubles them per process, so macOS native shard 3/3 projects longest. Then
+      compare macOS shard times with the one-process runs (43-63 min).
 
-- [ ] Build the product CLI once for selfhost-cli-check and share it as an artifact,
-      so its profile and large-source checks can run as separate jobs. The job takes
-      about 40 min: the ThinLTO production link (13.7 min on a cache miss), the runtime
-      build (5.3) and the profile checks (7.4).
+- [ ] Cut selfhost-cli-check's product CLI build: 22.5 of 48 min on a
+      runtime-changing push, mostly a binary cache miss and about 16 min of ThinLTO
+      link. Running the checks as jobs after a shared CLI artifact saves only about
+      3 min for one more runner and two more cache lines.
 
 - [ ] Stop rebaking the eval compiler on every primordial catalog refresh. It embeds
       the catalog, so a refresh-only commit still rebakes it (about 46 s locally) while
@@ -74,10 +75,6 @@ themselves commit the project to optimizing every API.
       leftover inputs directory held 128 MiB), and `profiledUnitSource` copies the same
       way. Clone files of 4 MiB and up as the artifact store does, or link straight from
       the blobs if eviction cannot race the link.
-
-- [ ] `native-integer-loop-regions`' collection-stress case reached 155 s of its 180 s
-      budget in a cold CI run (60-65 s warm). Its time is the program's own thread, not
-      GC helpers; reduce the stress work it needs.
 
 - [ ] Keep cold CI sanitizer shards under 20 min. Balanced, they still run about 20 min
       of tests plus 2-6 min of preparation when their cache line is gone. Cut the cold
