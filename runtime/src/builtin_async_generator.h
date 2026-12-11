@@ -3,6 +3,7 @@
 #include "./defaults.h"
 #include "function_object.h"
 #include "value.h"
+#include "vm.h"
 
 typedef struct MalVm MalVm;
 typedef struct MalGeneratorObject MalGeneratorObject;
@@ -49,24 +50,29 @@ MalValue mal_agen_next(
     MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target,
     MalValue callee);
 
-/** Lets compiled for-await skip mal_async_generator_next_awaited for other iterators. */
-static inline bool mal_async_generator_next_is_intrinsic(MalValue next_method) {
-    return mal_value_is_native_function_object(next_method) &&
-        mal_native_function_object_callback(mal_value_to_native_function_object(next_method)) ==
-            mal_agen_next;
+/**
+ * Whether `next_method` is an intrinsic next() whose for-await form
+ * mal_async_iterator_next_awaited has, so compiled for-await skips that call for
+ * other iterators.
+ */
+static inline bool mal_async_iterator_next_may_bind(const MalVm *vm, MalValue next_method) {
+    if (!mal_value_is_native_function_object(next_method)) return false;
+    MalNativeFunctionCallback callback =
+        mal_native_function_object_callback(mal_value_to_native_function_object(next_method));
+    return callback == mal_agen_next || callback == vm->readable_stream_iterator_next;
 }
 
 /**
  * A for-await's IteratorNext followed by its Await of the result, for `awaiter`.
- * Returns undefined, doing nothing, unless `next_method` is the intrinsic
- * AsyncGenerator next() on an async generator. Otherwise performs next() and
- * returns the request Promise for the loop to await, or EMPTY when the request
- * was bound to `awaiter`: the loop then suspends without awaiting, and the
- * request's settlement queues its resumption. Binding needs the Promise to have
- * no observer: no Promise hooks or async context, and an Await whose
- * PromiseResolve reads only intact intrinsics.
+ * Returns undefined, doing nothing, unless `next_method` is the intrinsic next()
+ * of an async generator or a ReadableStream async iterator, called on one.
+ * Otherwise performs next() and returns its Promise for the loop to await, or
+ * EMPTY when the request was bound to `awaiter`: the loop then suspends without
+ * awaiting, and the request's settlement queues its resumption. Binding needs
+ * the Promise to have no observer: no Promise hooks or async context, and an
+ * Await whose PromiseResolve reads only intact intrinsics.
  */
-MalValue mal_async_generator_next_awaited(
+MalValue mal_async_iterator_next_awaited(
     MalVm *vm,
     MalValue next_method,
     MalValue iterator,

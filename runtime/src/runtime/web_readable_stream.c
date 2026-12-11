@@ -4796,6 +4796,100 @@ static MalValue rs_iterator_read_rejected(MalVm *vm, MalValue self,
     return mal_value_new_undefined();
 }
 
+/*
+ * A for-await's read bound to its loop settles the loop directly: through the
+ * awaiter's typed await job, as the promise it would have awaited would have, or
+ * through that promise once something needed it.
+ */
+static void rs_iterator_settle_bound(MalVm *vm, MalReadableStreamObject *iterator,
+    bool is_reject, MalValue value) {
+    MalValue target = iterator->as.iterator.bound;
+    mal_gc_write_barrier(target);
+    iterator->as.iterator.bound = mal_value_new_undefined();
+    // Only a read abandoned by a termination has no target left.
+    if (mal_value_is_undefined(target)) return;
+    MalValue constructor = vm->intrinsics[MAL_INTRINSIC_PROMISE_CONSTRUCTOR];
+    if (mal_value_is_promise_object(target)) {
+        mal_promise_settle_direct(vm, target, constructor, is_reject, value);
+    } else {
+        mal_promise_settle_awaiter(vm, mal_value_to_heap(target), constructor, is_reject, value);
+    }
+}
+
+static MalValue rs_iterator_bound_chunk(MalVm *vm, MalValue self,
+    const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) self;
+    (void) nt;
+    MalValue roots[2] = {
+        mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0),
+        argc >= 1 ? args[0] : mal_value_new_undefined(),
+    };
+    MalRootSpan span;
+    mal_gc_root(&span, roots, 2);
+    MalReadableStreamObject *iterator = rs_iterator_settle_read(callee);
+    roots[1] = mal_vm_create_iter_result(vm, roots[1], false);
+    rs_iterator_settle_bound(vm, iterator, false, roots[1]);
+    mal_gc_unroot(&span);
+    return mal_value_new_undefined();
+}
+
+static MalValue rs_iterator_bound_closed(MalVm *vm, MalValue self,
+    const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) self;
+    (void) args;
+    (void) argc;
+    (void) nt;
+    MalValue iterator_value =
+        mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0);
+    MalRootSpan span;
+    mal_gc_root(&span, &iterator_value, 1);
+    MalReadableStreamObject *iterator = rs_iterator_settle_read(callee);
+    iterator->as.iterator.finished = true;
+    rs_iterator_release_reader(vm, iterator);
+    MalValue result = mal_vm_create_iter_result(vm, mal_value_new_undefined(), true);
+    rs_iterator_settle_bound(vm, iterator, false, result);
+    mal_gc_unroot(&span);
+    return mal_value_new_undefined();
+}
+
+static MalValue rs_iterator_bound_rejected(MalVm *vm, MalValue self,
+    const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) self;
+    (void) nt;
+    MalValue roots[2] = {
+        mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0),
+        argc >= 1 ? args[0] : mal_value_new_undefined(),
+    };
+    MalRootSpan span;
+    mal_gc_root(&span, roots, 2);
+    MalReadableStreamObject *iterator = rs_iterator_settle_read(callee);
+    iterator->as.iterator.finished = true;
+    rs_iterator_release_reader(vm, iterator);
+    rs_iterator_settle_bound(vm, iterator, true, roots[1]);
+    mal_gc_unroot(&span);
+    return mal_value_new_undefined();
+}
+
+/*
+ * The ongoing promise, made now if it belongs to a bound read: the loop awaited it
+ * when the read began, so its await reaction comes first.
+ */
+static MalValue rs_iterator_ongoing(MalVm *vm, MalReadableStreamObject *iterator) {
+    MalValue ongoing = iterator->as.iterator.ongoing_promise;
+    if (mal_value_is_undefined(ongoing) || mal_value_is_promise_object(ongoing)) return ongoing;
+    MalValue iterator_value = mal_value_from_readable_stream_object(iterator);
+    MalRootSpan span;
+    mal_gc_root(&span, &iterator_value, 1);
+    MalValue promise = mal_promise_new_awaited(vm, mal_value_to_heap(ongoing),
+        vm->intrinsics[MAL_INTRINSIC_PROMISE_CONSTRUCTOR]);
+    mal_gc_write_barrier(iterator->as.iterator.bound);
+    iterator->as.iterator.bound = promise;
+    mal_gc_card(&iterator->object.header, promise);
+    rs_iterator_set_ongoing(iterator, promise);
+    mal_gc_unroot(&span);
+    return promise;
+}
+
 static MalValue rs_iterator_next_steps(MalVm *vm, MalValue iterator_value) {
     MalReadableStreamObject *iterator =
         mal_value_to_readable_stream_object(iterator_value);
@@ -4885,20 +4979,23 @@ static MalValue rs_iterator_return_operation(MalVm *vm, MalValue self,
 
 static MalValue rs_iterator_schedule(MalVm *vm,
     MalReadableStreamObject *iterator, MalValue operation) {
-    MalValue iterator_value =
-        mal_value_from_readable_stream_object(iterator);
+    MalValue roots[2] = {mal_value_from_readable_stream_object(iterator), operation};
+    MalRootSpan span;
+    mal_gc_root(&span, roots, 2);
+    MalValue ongoing = rs_iterator_ongoing(vm, iterator);
     MalValue result;
-    if (mal_value_is_undefined(iterator->as.iterator.ongoing_promise)) {
-        MalCompletion completion = mal_vm_call_value(vm, operation,
-            iterator_value, nullptr, 0);
+    if (mal_value_is_undefined(ongoing)) {
+        MalCompletion completion = mal_vm_call_value(vm, roots[1],
+            roots[0], nullptr, 0);
         result = completion.kind == MAL_COMPLETION_THROW
             ? rs_rejected_promise(vm, completion.value) : completion.value;
         vm->completion = rs_normal();
     } else {
-        result = rs_iterator_then(vm,
-            iterator->as.iterator.ongoing_promise, operation, operation);
+        result = rs_iterator_then(vm, ongoing, roots[1], roots[1]);
     }
-    return rs_iterator_set_ongoing(iterator, result);
+    result = rs_iterator_set_ongoing(iterator, result);
+    mal_gc_unroot(&span);
+    return result;
 }
 
 static MalValue rs_iterator_next(MalVm *vm, MalValue self,
@@ -4922,6 +5019,73 @@ static MalValue rs_iterator_next(MalVm *vm, MalValue self,
         result = rs_rejected_promise(vm, error);
     }
     return rs_iterator_set_ongoing(iterator, result);
+}
+
+/*
+ * next() for a for-await that awaits its result at once, with the read bound to the
+ * loop's coroutine (see mal_async_iterator_next_awaited). The loop awaits next()'s
+ * promise outright, so only the ongoing promise could still observe it, and
+ * rs_iterator_ongoing makes it if a later next() or return() needs it.
+ */
+static MalValue rs_iterator_next_awaited(MalVm *vm, MalValue next_method,
+    MalValue iterator_value, MalHeapHeader *awaiter) {
+    if (!rs_is_kind(iterator_value, MAL_READABLE_STREAM_ASYNC_ITERATOR) ||
+        vm->async_hook_flags != 0 || vm->async_context != nullptr) {
+        return mal_value_new_undefined();
+    }
+#if MAL_REALMS
+    if (mal_vm_callee_realm(vm, next_method) != vm->current_realm) return mal_value_new_undefined();
+#else
+    (void) next_method;
+#endif
+    MalReadableStreamObject *iterator = mal_value_to_readable_stream_object(iterator_value);
+    // Requests queue behind an ongoing one, and a finished iterator reads nothing.
+    if (!mal_value_is_undefined(iterator->as.iterator.ongoing_promise) ||
+        !mal_value_is_undefined(iterator->as.iterator.bound) ||
+        iterator->as.iterator.finished) {
+        return mal_value_new_undefined();
+    }
+
+    MalValue roots[2] = {iterator_value, mal_value_from_heap(awaiter)};
+    MalRootSpan span;
+    mal_gc_root(&span, roots, 2);
+    if (mal_value_is_undefined(iterator->as.iterator.bound_read_steps)) {
+        MalValue steps = mal_readable_stream_read_steps_new(vm, iterator_value,
+            rs_iterator_bound_chunk, rs_iterator_bound_closed, rs_iterator_bound_rejected);
+        iterator->as.iterator.bound_read_steps = steps;
+        mal_gc_card(&iterator->object.header, steps);
+    }
+    // Set before the read: a pull it calls may start a for-await of its own over
+    // this iterator, which must not bind while this read is in flight.
+    iterator->as.iterator.bound = roots[1];
+    mal_gc_card(&iterator->object.header, roots[1]);
+    (void) rs_reader_read_request(vm, iterator->as.iterator.reader,
+        nullptr, 0, iterator->as.iterator.bound_read_steps, mal_value_new_undefined());
+
+    MalValue awaitable;
+    if (vm->completion.kind == MAL_COMPLETION_THROW) {
+        // Only a termination throws here; the abandoned read settles nothing.
+        MalValue error = vm->completion.value;
+        vm->completion = rs_normal();
+        mal_gc_write_barrier(iterator->as.iterator.bound);
+        iterator->as.iterator.bound = mal_value_new_undefined();
+        awaitable = rs_iterator_set_ongoing(iterator, rs_rejected_promise(vm, error));
+    } else if (!mal_vm_watched_methods_intact(vm) || vm->async_hook_flags != 0 ||
+               vm->async_context != nullptr) {
+        // The pull made Await's PromiseResolve observable: the loop awaits the
+        // promise after all, which the read settles.
+        awaitable = mal_value_from_promise_object(rs_new_promise(vm));
+        mal_gc_write_barrier(iterator->as.iterator.bound);
+        iterator->as.iterator.bound = awaitable;
+        mal_gc_card(&iterator->object.header, awaitable);
+        rs_iterator_set_ongoing(iterator, awaitable);
+    } else {
+        // As next() would, after its read: a nested next() from the pull is not ongoing.
+        rs_iterator_set_ongoing(iterator, roots[1]);
+        awaitable = MAL_VALUE_EMPTY;
+    }
+    mal_gc_unroot(&span);
+    return awaitable;
 }
 
 static MalValue rs_iterator_return(MalVm *vm, MalValue self,
@@ -4986,6 +5150,8 @@ static MalValue rs_values(MalVm *vm, MalValue self,
     iterator->as.iterator.reader = reader_value;
     iterator->as.iterator.ongoing_promise = mal_value_new_undefined();
     iterator->as.iterator.read_steps = mal_value_new_undefined();
+    iterator->as.iterator.bound_read_steps = mal_value_new_undefined();
+    iterator->as.iterator.bound = mal_value_new_undefined();
     iterator->as.iterator.prevent_cancel = prevent_cancel;
     iterator->as.iterator.finished = false;
     MalValue result = roots[2];
@@ -5248,6 +5414,8 @@ static void rs_trace(MalHeapHeader *cell) {
             mal_gc_mark_value(object->as.iterator.reader);
             mal_gc_mark_value(object->as.iterator.ongoing_promise);
             mal_gc_mark_value(object->as.iterator.read_steps);
+            mal_gc_mark_value(object->as.iterator.bound_read_steps);
+            mal_gc_mark_value(object->as.iterator.bound);
             break;
         case MAL_READABLE_STREAM_DEFAULT_READER:
         case MAL_READABLE_STREAM_BYOB_READER:
@@ -5501,6 +5669,8 @@ void mal_readable_stream_install(MalVm *vm, MalObject *global_this) {
             rs_iterator_return));
     mal_intrinsic_define_data(vm, iterator_proto, (const byte *) "next",
         iterator_next, iterator_method_flags);
+    vm->readable_stream_iterator_next = rs_iterator_next;
+    vm->readable_stream_iterator_next_awaited = rs_iterator_next_awaited;
     mal_intrinsic_define_data(vm, iterator_proto, (const byte *) "return",
         iterator_return, iterator_method_flags);
     MalValue iterator_proto_value = mal_value_from_object(iterator_proto);

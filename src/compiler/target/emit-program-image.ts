@@ -256,7 +256,7 @@ export const NATIVE_C_HEADER_LINES = [
 	'#include "builtin_iterator.h"',
 	// for-await lowering uses mal_vm_get_async_iterator.
 	'#include "builtin_async_iterator.h"',
-	// for-await binds an async generator's next() request to the loop.
+	// for-await binds an intrinsic async iterator's next() request to the loop.
 	'#include "builtin_async_generator.h"',
 	'#include "builtin_promise.h"',
 	// Compiled coroutines cast their backend entry state to MalGeneratorObject.

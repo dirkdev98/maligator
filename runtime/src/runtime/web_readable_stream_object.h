@@ -139,9 +139,21 @@ typedef struct MalReadableStreamObject {
         } byob_request;
         struct {
             MalValue reader;
+            /**
+             * The ongoing promise, or while a for-await's read is bound to its loop and
+             * nothing has needed that read's promise yet, the loop's coroutine.
+             */
             MalValue ongoing_promise;
             /** Native read request steps, created on the first next() and reused for every later one. */
             MalValue read_steps;
+            /** The steps of reads bound to a for-await, which settle `bound`. */
+            MalValue bound_read_steps;
+            /**
+             * What the bound read in flight settles: the awaiting coroutine, or the
+             * promise made for it once something needed the ongoing promise.
+             * Undefined while no bound read is in flight.
+             */
+            MalValue bound;
             bool prevent_cancel;
             bool finished;
         } iterator;

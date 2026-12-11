@@ -2444,6 +2444,14 @@ typedef struct MalVm {
     u32 async_generator_request_pool_count;
     /** The innermost for-await next() still driving its async generator, if any. */
     struct MalAsyncGeneratorAwaitedNext *async_generator_awaited_next;
+    /**
+     * Installed by the ReadableStream surface: its async iterator's next(), and the
+     * form of it that binds a for-await's read to the loop. A hook rather than a
+     * call keeps the surface out of programs that never construct a stream.
+     */
+    MalNativeFunctionCallback readable_stream_iterator_next;
+    MalValue (*readable_stream_iterator_next_awaited)(
+        MalVm *vm, MalValue next_method, MalValue iterator, MalHeapHeader *awaiter);
 
     /** Cleared FinalizationRegistry registration cells retained for reuse. */
     struct MalFinRegCell *finalization_registry_cell_pool;

@@ -20412,11 +20412,12 @@ class NativeInstructionEmission {
 					`r${instruction.resultDst} = ${tmp}.value;`,
 				];
 				// for-await's raw next() result is read only by the Await that follows,
-				// so an async generator may leave EMPTY there and resume the loop itself.
-				// Before the first suspension an async function has no state to bind.
+				// so an intrinsic async iterator may leave EMPTY there and resume the
+				// loop itself. Before the first suspension an async function has no
+				// state to bind.
 				if (this.context.awaitedIteratorNext === true)
 					return [
-						`r${instruction.resultDst} = __coro != nullptr && mal_async_generator_next_is_intrinsic(${this.boxed(instruction.next)}) ? mal_async_generator_next_awaited(vm, ${this.boxed(instruction.next)}, ${this.boxed(instruction.iterator)}, (MalHeapHeader *) __coro) : MAL_VALUE_UNDEFINED;`,
+						`r${instruction.resultDst} = __coro != nullptr && mal_async_iterator_next_may_bind(vm, ${this.boxed(instruction.next)}) ? mal_async_iterator_next_awaited(vm, ${this.boxed(instruction.next)}, ${this.boxed(instruction.iterator)}, (MalHeapHeader *) __coro) : MAL_VALUE_UNDEFINED;`,
 						`if (mal_value_is_undefined(r${instruction.resultDst})) {`,
 						...call.map((line) => `  ${line}`),
 						`}`,

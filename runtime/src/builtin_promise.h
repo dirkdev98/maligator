@@ -126,6 +126,13 @@ void mal_promise_settle_awaiter(
     MalValue argument
 );
 
+/**
+ * The Promise a coroutine awaited before it was ever made, as
+ * mal_promise_settle_awaiter's: made pending now, in `constructor`'s realm, with
+ * the coroutine's await reaction registered as if it had awaited it then.
+ */
+MalValue mal_promise_new_awaited(MalVm *vm, MalHeapHeader *awaiter, MalValue constructor);
+
 /** Register the typed continuation used by AsyncGeneratorAwaitReturn. */
 void mal_promise_perform_async_generator_return(
     MalVm *vm,

@@ -605,22 +605,30 @@ void mal_promise_settle_awaiter(
         return;
     }
 
-    MalValue roots[3] = {awaiter_value, constructor, argument};
+    MalValue roots[3] = {constructor, argument, MAL_VALUE_UNDEFINED};
     MalRootSpan span;
     mal_gc_root(&span, roots, 3);
+    roots[2] = mal_promise_new_awaited(vm, awaiter, constructor);
+    mal_promise_settle_direct(vm, roots[2], roots[0], is_reject, roots[1]);
+    mal_gc_unroot(&span);
+}
+
+MalValue mal_promise_new_awaited(MalVm *vm, MalHeapHeader *awaiter, MalValue constructor) {
 #if MAL_REALMS
     MalValue prototype = mal_vm_callee_realm(vm, constructor)->intrinsics[MAL_INTRINSIC_PROMISE_PROTOTYPE];
 #else
+    (void) constructor;
     MalValue prototype = vm->intrinsics[MAL_INTRINSIC_PROMISE_PROTOTYPE];
 #endif
-    MalValue promise = mal_value_from_promise_object(
+    MalValue roots[2] = {mal_value_from_heap(awaiter), MAL_VALUE_UNDEFINED};
+    MalRootSpan span;
+    mal_gc_root(&span, roots, 2);
+    roots[1] = mal_value_from_promise_object(
         mal_promise_object_new(&vm->heap, mal_value_to_object(prototype)));
-    MalRootSpan promise_root;
-    mal_gc_root(&promise_root, &promise, 1);
-    mal_promise_awaiter_enqueue(vm, roots[0], promise, false, MAL_VALUE_UNDEFINED);
-    mal_promise_settle_direct(vm, promise, roots[1], is_reject, roots[2]);
-    mal_gc_unroot(&promise_root);
+    mal_promise_awaiter_enqueue(vm, roots[0], roots[1], false, MAL_VALUE_UNDEFINED);
+    MalValue promise = roots[1];
     mal_gc_unroot(&span);
+    return promise;
 }
 
 void mal_promise_perform_async_generator_return(

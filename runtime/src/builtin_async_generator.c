@@ -477,14 +477,13 @@ static MalValue mal_agen_return(MalVm *vm, MalValue this_value, const MalValue *
     return mal_agen_enqueue_and_drive(vm, this_value, args, arg_count, MAL_GENERATOR_RESUME_RETURN);
 }
 
-MalValue mal_async_generator_next_awaited(
+static MalValue mal_async_generator_next_awaited(
     MalVm *vm,
     MalValue next_method,
     MalValue iterator,
     MalHeapHeader *awaiter
 ) {
-    if (!mal_async_generator_next_is_intrinsic(next_method) ||
-        !mal_value_is_generator_object(iterator) ||
+    if (!mal_value_is_generator_object(iterator) ||
         !((MalGeneratorObject *) mal_value_to_heap(iterator))->activation.is_async_generator ||
         vm->async_hook_flags != 0 || vm->async_context != nullptr) {
         return MAL_VALUE_UNDEFINED;
@@ -530,6 +529,19 @@ MalValue mal_async_generator_next_awaited(
     }
     mal_gc_unroot(&span);
     return awaitable;
+}
+
+MalValue mal_async_iterator_next_awaited(
+    MalVm *vm,
+    MalValue next_method,
+    MalValue iterator,
+    MalHeapHeader *awaiter
+) {
+    if (mal_native_function_object_callback(mal_value_to_native_function_object(next_method)) ==
+        mal_agen_next) {
+        return mal_async_generator_next_awaited(vm, next_method, iterator, awaiter);
+    }
+    return vm->readable_stream_iterator_next_awaited(vm, next_method, iterator, awaiter);
 }
 
 static MalValue mal_agen_async_iterator(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
