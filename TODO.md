@@ -774,6 +774,10 @@ distinct when measuring text work.
 
 ## Focused performance work
 
+- [ ] Find why 64 KiB Buffer Base64 encoding peaks at 13.3 MiB RSS with simdutf
+      against 7.1 MiB before, while 16 MiB fell from 106.5 to 64.0 MiB. Separate
+      collection cadence from retained output strings before changing the encoder.
+
 - [ ] Reduce memory retained by Node-policy ports with a paused receiver. A poster
       paces briefly when its peer is draining, and a paused peer must still accept
       posts until it can drain, including when it waits for the poster to notify it.
