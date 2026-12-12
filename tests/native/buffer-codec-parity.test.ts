@@ -8,6 +8,8 @@ import { buildNativeBinary, HOST_MAIN, runToStdout } from "../../src/test-harnes
 interface CodecResults {
 	base64: Array<string | [number, string]>;
 	utf8: Array<boolean>;
+	typed: Array<string>;
+	streamed: Array<Array<string>>;
 }
 
 let expected: CodecResults;
@@ -40,4 +42,12 @@ it("matches Node's forgiving Base64 output through the last writable byte", () =
 
 it("matches Node's UTF-8 validation across block boundaries and at end of input", () => {
 	expect(actual.utf8).toEqual(expected.utf8);
+});
+
+it("matches Node's Uint8Array Base64 alphabet and final-chunk rules", () => {
+	expect(actual.typed).toEqual(expected.typed);
+});
+
+it("matches Node's StringDecoder Base64 output at each chunk boundary", () => {
+	expect(actual.streamed).toEqual(expected.streamed);
 });

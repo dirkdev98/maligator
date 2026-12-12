@@ -53,3 +53,16 @@ bool mal_simdutf_base64_decode16(const uint16_t *input, size_t length, char *out
     return simdutf::base64_to_binary_safe(reinterpret_cast<const char16_t *>(input), length, output,
         *capacity, simdutf::base64_default_or_url).error == simdutf::SUCCESS;
 }
+
+bool mal_simdutf_from_base64(const void *units, bool latin1, size_t length, bool url,
+    MalB64LastChunk tail, char *output, size_t *written) {
+    select_supported_backend();
+    auto options = url ? simdutf::base64_url : simdutf::base64_default;
+    auto mode = tail == MAL_B64_STOP ? simdutf::stop_before_partial
+        : tail == MAL_B64_STRICT ? simdutf::strict : simdutf::loose;
+    auto result = latin1
+        ? simdutf::base64_to_binary(static_cast<const char *>(units), length, output, options, mode)
+        : simdutf::base64_to_binary(static_cast<const char16_t *>(units), length, output, options, mode);
+    *written = result.count;
+    return result.error == simdutf::SUCCESS;
+}

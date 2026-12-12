@@ -315,50 +315,20 @@ static MalValue sd_decode_base64(
     usize retained = total - consumed;
     bool padding = state->encoding == MAL_BUFFER_BASE64;
     usize input_length = final ? total : consumed;
-    usize output_length;
-    if (!mal_base64_encoded_length(
-            input_length, padding, MAL_STRING_MAX_CODE_UNITS, &output_length)) {
+    MalString *text = mal_base64_encode_string(&vm->heap, joined, input_length,
+        padding ? MAL_BASE64_ALPHABET_STANDARD : MAL_BASE64_ALPHABET_URL, padding);
+    if (text == nullptr) {
         free(owned);
-        sd_checked_output(vm, MAL_STRING_MAX_CODE_UNITS + 1);
+        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
+                           "StringDecoder output is too large");
         return mal_value_new_undefined();
     }
-    if (!sd_checked_output(vm, output_length)) {
-        free(owned);
-        return mal_value_new_undefined();
-    }
-    c16 *units = malloc(sizeof(c16) * (output_length == 0 ? 1 : output_length));
-    if (units == nullptr) {
-        free(owned);
-        return sd_allocation_error(vm);
-    }
-    usize read = 0;
-    usize written = 0;
-    while (read < input_length) {
-        usize remaining = input_length - read;
-        usize block_length = remaining < 3 ? remaining : 3;
-        byte encoded[4];
-        usize encoded_length = mal_base64_encode_block(
-            joined + read, block_length,
-            state->encoding == MAL_BUFFER_BASE64URL
-                ? MAL_BASE64_ALPHABET_URL
-                : MAL_BASE64_ALPHABET_STANDARD,
-            padding, encoded);
-        for (usize i = 0; i < encoded_length; i++) {
-            units[written++] = (u8) encoded[i];
-        }
-        read += block_length;
-    }
-
     u32 next_pending = !final && retained != 0
         ? sd_pending_pack(joined + consumed, retained)
         : 0;
-    MalValue result = sd_string_from_units(vm, units, written);
-    if (vm->completion.kind != MAL_COMPLETION_THROW) {
-        sd_write_pending(vm, state, next_pending);
-    }
-    free(units);
     free(owned);
-    return result;
+    sd_write_pending(vm, state, next_pending);
+    return mal_value_from_string(text);
 }
 
 static MalValue sd_decode_stateless(

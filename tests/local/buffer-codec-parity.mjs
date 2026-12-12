@@ -1,4 +1,5 @@
 import { Buffer, isUtf8 } from "node:buffer";
+import { StringDecoder } from "node:string_decoder";
 
 const base64 = [];
 const utf8 = [];
@@ -39,4 +40,33 @@ for (const offset of [15, 63, 127, 191]) {
 	}
 }
 
-console.log(JSON.stringify({ base64, utf8 }));
+const typed = [];
+for (const alphabet of ["base64", "base64url"]) {
+	for (const tail of ["", "AA", "AR==", "AA = =", "A=", "ŁA==", "-_8=", "+/8="]) {
+		const encoded = Buffer.from("YQAB".repeat(48) + tail, "utf16le").toString("utf16le");
+		for (const lastChunkHandling of ["loose", "strict", "stop-before-partial"]) {
+			try {
+				typed.push(
+					Uint8Array.fromBase64(encoded, { alphabet, lastChunkHandling }).toHex(),
+				);
+			} catch (error) {
+				typed.push(error.name);
+			}
+		}
+	}
+}
+
+const streamed = [];
+const data = Buffer.alloc(521, Buffer.from([251, 255, 1, 39, 82]));
+for (const encoding of ["base64", "base64url"]) {
+	for (const offset of [1, 2, 128, 129, 130]) {
+		const decoder = new StringDecoder(encoding);
+		streamed.push([
+			decoder.write(data.subarray(0, offset)),
+			decoder.write(data.subarray(offset, offset + 257)),
+			decoder.end(data.subarray(offset + 257)),
+		]);
+	}
+}
+
+console.log(JSON.stringify({ base64, utf8, typed, streamed }));

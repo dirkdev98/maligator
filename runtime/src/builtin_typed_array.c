@@ -7,6 +7,7 @@
 
 #include "array_buffer_object.h"
 #include "base64.h"
+#include "mal_simdutf.h"
 #include "builtin_bigint.h"
 #include "builtin_iterator.h"
 #include "checked_size.h"
@@ -2530,8 +2531,6 @@ done:
 
 // ---- Uint8Array base64/hex (Uint8Array-to/from-base64 proposal) ----------
 
-typedef enum { MAL_B64_LOOSE, MAL_B64_STRICT, MAL_B64_STOP } MalB64LastChunk;
-
 /** ValidateUint8Array: receiver must be a Uint8Array. */
 static MalTypedArrayObject *mal_ta_uint8_this(MalVm *vm, MalValue this_value) {
     if (!mal_value_is_typed_array_object(this_value) ||
@@ -2871,9 +2870,21 @@ static MalValue mal_ta_from_base64(MalVm *vm, MalValue this_value, const MalValu
     MalStringSegment units = mal_string_flat_segment(string);
     usize cap = len / 4 * 3 + 3;
     byte *bytes = malloc(cap);
-    usize read;
+    if (bytes == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        return mal_value_new_undefined();
+    }
     usize written;
-    if (!mal_b64_decode(vm, &units, len, url, last_chunk, bytes, cap, &read, &written)) {
+    bool decoded = false;
+#ifndef __wasi__
+    if (len >= MAL_SIMDUTF_MIN_LENGTH) {
+        const void *input = units.latin1 ? (const void *) units.latin1_units : (const void *) units.utf16_units;
+        decoded = mal_simdutf_from_base64(input, units.latin1, len, url, last_chunk, bytes, &written);
+    }
+#endif
+    // The scalar decoder supplies the JS error for a malformed final chunk.
+    usize read;
+    if (!decoded && !mal_b64_decode(vm, &units, len, url, last_chunk, bytes, cap, &read, &written)) {
         free(bytes);
         return mal_value_new_undefined();
     }
