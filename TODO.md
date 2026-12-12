@@ -777,11 +777,15 @@ distinct when measuring text work.
 - [ ] Reduce memory retained by Node-policy ports with a paused receiver. A poster
       paces briefly when its peer is draining, and a paused peer must still accept
       posts until it can drain, including when it waits for the poster to notify it.
-      Measure held backlogs separately from a running receiver before changing the
-      queue representation. With both isolates running, one million 64-byte transfers
-      take 0.39 s worker to main and 0.40 s main to worker against Bun's 0.50 s both
-      ways and Node's 0.79 s and 0.78 s. Four million numbers take 0.39 s and 0.42 s
-      at about 6.3 MiB peak RSS. Local timings are indicative.
+      With both isolates running, `worker-transfer-64b` takes about 268 ns per
+      crossing against Node's 812 ns and Bun's 483 ns. Measure retained bytes while
+      the receiver is paused and keep the running case as a control.
+
+- [ ] Shorten shared typed-array access in `worker-atomics-ring`. The ring takes
+      about 5,068 ns per KiB against Node's 2,621 ns and Bun's 1,259 ns. Samples
+      land in indexed loads, stores and numeric coercion. Preserve shared access
+      ordering and bounds on growable views. Use `worker-atomics-ping-pong` to
+      check the separate wait/notify path.
 
 - [ ] Profile the remaining gap on public semver parsing. Strict x-ranges,
       comparators and hyphen ranges have complete plans. Loose forms use the
@@ -1348,6 +1352,11 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       and socket/server handle transfer. Resolve forked JavaScript module paths
       within a compiled application in addition to separately built executables.
       Match the order of error, disconnect and close when the executable fails to launch.
+
+- [ ] Close the child-to-parent JSON IPC gap. `fork-ipc-json-from-child` takes
+      about 868 ns per message against Node's 917 ns and Bun's 813 ns with reusable
+      short write frames. Measure the parent's receive and dispatch costs while
+      preserving message order, send callbacks and disconnect behavior.
 
 - [ ] fs: use FSEvents to reduce file-descriptor use for large macOS watch sets, Linux
       recursive-watch symlink entries (Node reports their events and link-target
