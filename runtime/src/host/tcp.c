@@ -441,9 +441,11 @@ static bool tcp_finish_write(
     return true;
 }
 
+/* Like Node's afterShutdown, this ignores the shutdown's status: a peer that already reset
+ * refuses the FIN, and the write half must still finish so the stream can close. */
 static bool tcp_finish_shutdown(MalTcpConnection *connection) {
     if (!connection->shutdown_requested || connection->shutdown_complete) return true;
-    if (shutdown(connection->fd, SHUT_WR) != 0 && errno != ENOTCONN) return false;
+    (void) shutdown(connection->fd, SHUT_WR);
     connection->shutdown_complete = true;
     if (!connection->shutdown_notify) return true;
     MalTcpProgress *progress = calloc(1, sizeof(*progress));
@@ -496,6 +498,9 @@ static bool tcp_flush_tls(MalTcpConnection *connection) {
             if (count == 0 || errno == EAGAIN || errno == EWOULDBLOCK) {
                 return connection->write_op.active || tcp_arm_write(connection);
             }
+            // Every application write already completed, so a reset peer refuses only the
+            // close_notify, which the shutdown does not wait for.
+            if (connection->tls_close_queued) return tcp_finish_shutdown(connection);
             return false;
         }
         if (connection->awaiting_identity || mal_tls_client_is_handshaking(connection->tls) != 0) return true;

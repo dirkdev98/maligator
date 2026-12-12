@@ -224,6 +224,42 @@ async function echo(label, serverOptions, clientOptions) {
 	);
 }
 
+// A client that reset before the server ends refuses the close_notify. Node ignores the
+// shutdown's status, so the socket still finishes and closes.
+{
+	const events = [];
+	let closed;
+	const server = tls.createServer(
+		{ cert: CERT, key: KEY, allowHalfOpen: true },
+		(socket) => {
+			closed = new Promise((resolve) => socket.on("close", resolve));
+			socket.on("error", (error) => events.push(`error ${error.code}`));
+			socket.on("finish", () => events.push("finish"));
+			socket.on("end", () => {
+				events.push("end");
+				// The closed client answers this record with a reset.
+				socket.write("after the client closed");
+				setTimeout(() => socket.end(), 50);
+			});
+			socket.write("ready");
+		},
+	);
+	await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+	const client = tls.connect({
+		port: server.address().port,
+		host: "127.0.0.1",
+		servername: "localhost",
+		ca: CA,
+	});
+	client.on("error", () => {});
+	// Session tickets precede "ready", so the client closes with nothing unread and sends a FIN.
+	await new Promise((resolve) => client.once("data", resolve));
+	client.destroy();
+	await new Promise((resolve) => server.close(resolve));
+	await closed;
+	console.log("end after peer reset", JSON.stringify(events));
+}
+
 await echo("plain", { cert: CERT, key: KEY }, { ca: CA });
 await echo(
 	"alpn",
