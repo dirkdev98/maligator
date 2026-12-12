@@ -181,6 +181,7 @@ export interface NativeFastEntryInput {
 	readonly lengthProperty: (stringIndex: number) => boolean;
 	/** Non-allocating statements that bind the scopes `capturedLoad` and call environments read. */
 	readonly capturePrologue: ReadonlyArray<string>;
+	readonly capturedStoreOwner?: (owner: number, slot: number) => string | undefined;
 	readonly capturedLoad: (ownerFunctionIndex: number, index: number) => string;
 	/** The fast body a CALL's proven exact target exports, if any, and its environment argument. */
 	readonly calleeTry: (
@@ -224,6 +225,94 @@ function fastClassRead(
 	return `{ MalObject *const ${object} = mal_class_receiver(__fast_r${receiver}); ${site.candidates.map(({ layout, index }, position) => `${position === 0 ? "if" : "else if"} (${guard}(${object}, ${layout})) __fast_r${destination} = ${site.kind === "method" ? `vm->class_cells[${layout}].methods[${index}]` : `mal_object_leaf_field_load_shaped(${object}, ${index})`};`).join(" ")} else goto __full; }`;
 }
 
+interface HostCaptureStore {
+	readonly owner: string;
+	readonly slot: number;
+	readonly ip: number;
+}
+
+function hostCallbackPlan(input: NativeFastEntryInput) {
+	const code = input.fn.instructions;
+	if (
+		input.directEntry !== undefined ||
+		code.length > FAST_ENTRY_GRAPH_INSTRUCTION_LIMIT ||
+		(input.dispatch?.length ?? 0) > 0 ||
+		!input.fn.strict ||
+		input.fn.mappedArguments
+	)
+		return undefined;
+	const stores = new Map<number, HostCaptureStore>();
+	const cells = new Map<string, HostCaptureStore>();
+	if (
+		input.fn.handlers.length !== 0 ||
+		!code.some((op) => op.opcode === "STORE_CAPTURED")
+	)
+		return undefined;
+	// Preserve ordinary frameless returns. Before its first staged write every path must
+	// run straight through; otherwise an earlier return could already use the normal entry.
+	for (const [ip, op] of code.entries()) {
+		if (op.opcode === "STORE_CAPTURED") break;
+		if (
+			op.opcode === "RETURN" ||
+			op.opcode === "JUMP_IF" ||
+			(op.opcode === "JUMP" && op.targetIp !== ip + 1)
+		)
+			return undefined;
+	}
+	let tail: number | undefined;
+	for (const [ip, op] of code.entries()) {
+		switch (op.opcode) {
+			case "STORE_CAPTURED": {
+				const owner = input.capturedStoreOwner?.(op.ownerFunctionIndex, op.index);
+				if (owner === undefined) return undefined;
+				const key = `${owner}:${op.index}`;
+				if (cells.has(key)) return undefined;
+				const store = { owner, slot: op.index, ip };
+				stores.set(ip, store);
+				cells.set(key, store);
+				break;
+			}
+			case "CALL": {
+				const next = code[ip + 1];
+				const last = code[ip + 2];
+				if (
+					tail !== undefined ||
+					op.arguments.slice(0, op.argumentCount).some((arg) => arg < 0) ||
+					!(
+						next?.opcode === "RETURN" ||
+						(next?.opcode === "CREATE_UNDEFINED" &&
+							last?.opcode === "RETURN" &&
+							next.dst === last.value)
+					)
+				)
+					return undefined;
+				tail = ip;
+				break;
+			}
+			case "JUMP":
+			case "JUMP_IF":
+			case "LOAD_THIS":
+			case "LOAD_CAPTURED":
+			case "MOVE":
+			case "LOAD_ARGUMENT":
+			case "THROW_IF_TDZ":
+			case "BINARY":
+			case "UNARY":
+			case "CREATE_UNDEFINED":
+			case "CREATE_NULL":
+			case "CREATE_NUMBER":
+			case "CREATE_F64":
+			case "LOAD_PROPERTY_STATIC":
+			case "LOAD_PROPERTY_STATIC_KNOWN_OWN_SLOT":
+			case "RETURN":
+				break;
+			default:
+				return undefined;
+		}
+	}
+	return { stores, cells, tail };
+}
+
 /** A fast path may restart only before JavaScript effects or allocation, using the original arguments. */
 export function renderNativeFastEntry(
 	input: NativeFastEntryInput,
@@ -242,7 +331,8 @@ export function renderNativeFastEntry(
 			targetIp,
 		]),
 	);
-	const exported = input.trySymbol !== undefined;
+	const host = hostCallbackPlan(input);
+	const exported = input.trySymbol !== undefined && host === undefined;
 	const reachableInstructions = fn.instructions.length - unreachable.size;
 	const scanFeatures = {
 		instructions: fn.instructions.length,
@@ -274,7 +364,14 @@ export function renderNativeFastEntry(
 		new Set(fn.instructions.flatMap(vmInstructionWriteRegisters)),
 	);
 	for (const [ip, op] of fn.instructions.entries()) {
-		if (unreachable.has(ip) || elided.has(ip) || loops.has(ip) || loopSetups.has(ip))
+		if (
+			unreachable.has(ip) ||
+			elided.has(ip) ||
+			loops.has(ip) ||
+			loopSetups.has(ip) ||
+			host?.stores.has(ip) ||
+			host?.tail === ip
+		)
 			continue;
 		// Only the region runs its loop, so reaching it any other way restarts.
 		if (claimed.has(ip)) {
@@ -340,9 +437,18 @@ export function renderNativeFastEntry(
 		}) !== true
 	)
 		return undefined;
+	// Every staged write and its terminal host call must survive the same control-flow analysis.
+	if (
+		host !== undefined &&
+		[...host.stores.keys(), ...(host.tail === undefined ? [] : [host.tail])].some(
+			(ip) => !graph.has(ip) || rejected.has(ip) || elided.has(ip),
+		)
+	)
+		return undefined;
 	const fallsThrough =
 		fn.instructions.length === 0 ||
 		[...graph.values()].some((next) => next.includes(fn.instructions.length));
+	if (host !== undefined && fallsThrough) return undefined;
 	if (
 		!fallsThrough &&
 		![...graph.keys()].some(
@@ -377,6 +483,19 @@ export function renderNativeFastEntry(
 		fn.argumentSnapshotCount === 0
 			? ""
 			: `MAL_PERF_ADD(argument_snapshot_logical_values, ${fn.argumentSnapshotCount}); `;
+	// Commit numeric bindings only after every guard succeeds. Replaying a failed guard in
+	// the full entry must see the original bindings, including when a getter observes them.
+	const hostCompletion =
+		host === undefined
+			? ""
+			: [
+					...[...host.stores.values()].map(
+						({ ip, owner, slot }) =>
+							`mal_env_slot_store(${owner}, ${slot}, __pending_${ip});`,
+					),
+					...(host.tail === undefined ? ["__host->numeric_leaf = true;"] : []),
+					"__host->handled = true; ",
+				].join(" ");
 	let loadsProperties = false;
 	let loadsCaptures = false;
 	// A loop stands for the loads its region performs at entry.
@@ -542,6 +661,40 @@ export function renderNativeFastEntry(
 			body.push([ip, setup(loopNames)]);
 			continue;
 		}
+		if (host !== undefined) {
+			if (op.opcode === "STORE_CAPTURED") {
+				const guard =
+					constants.has(op.src) || integers.has(op.src) || cachedNumbers.has(op.src)
+						? ""
+						: `if (!mal_ops_is_number(__fast_r${op.src})) goto __full; `;
+				body.push([ip, `${guard}__pending_${ip} = __fast_r${op.src};`]);
+				loadsCaptures = true;
+				continue;
+			}
+			if (op.opcode === "LOAD_CAPTURED") {
+				const owner = input.capturedStoreOwner?.(op.ownerFunctionIndex, op.index);
+				const store = host.cells.get(`${owner}:${op.index}`);
+				if (store !== undefined) {
+					body.push([ip, `__fast_r${op.dst} = __pending_${store.ip};`]);
+					loadsCaptures = true;
+					continue;
+				}
+			}
+			if (op.opcode === "CALL" && host.tail === ip) {
+				const args = op.arguments
+					.slice(0, op.argumentCount)
+					.map((arg) => `__fast_r${arg}`);
+				const receiver =
+					op.thisValue < 0 ? "MAL_VALUE_UNDEFINED" : `__fast_r${op.thisValue}`;
+				const vector = args.length === 0 ? "nullptr" : `(MalValue[]){${args.join(", ")}}`;
+				const invoke = `__host->try_call(__host, vm, __fast_r${op.callee}, ${receiver}, ${vector}, ${args.length})`;
+				body.push([
+					ip,
+					`__fast_r${op.dst} = ${invoke}; if (mal_value_is_empty(__fast_r${op.dst})) goto __full;`,
+				]);
+				continue;
+			}
+		}
 		const target = branches.get(ip);
 		const line =
 			target === ip + 1
@@ -559,6 +712,7 @@ export function renderNativeFastEntry(
 						cachedNumbers,
 						tryParameters,
 						tryAbi.result,
+						host !== undefined,
 					);
 		if (line === undefined) return undefined;
 		if (
@@ -583,7 +737,7 @@ export function renderNativeFastEntry(
 				: "";
 		body.push([
 			ip,
-			`${op.opcode === "RETURN" ? snapshotCompletion : ""}${snapshotWrite}${line}`,
+			`${op.opcode === "RETURN" ? hostCompletion : ""}${op.opcode === "RETURN" ? snapshotCompletion : ""}${snapshotWrite}${line}`,
 		]);
 	}
 	const lines: Array<string> = [];
@@ -604,6 +758,14 @@ export function renderNativeFastEntry(
 	// Register identifiers share C's namespace with runtime typedefs such as f32 and f64.
 	const locals = [...registers].sort((left, right) => left - right);
 	const fast = [
+		...(host === undefined
+			? []
+			: [
+					"    MalHostCallback *const __host = entry_state;",
+					host.tail === undefined
+						? "    if (__host == nullptr) goto __full;"
+						: "    if (__host == nullptr || __host->try_call == nullptr) goto __full;",
+				]),
 		...input.prologue,
 		...(locals.length === 0
 			? []
@@ -626,6 +788,12 @@ export function renderNativeFastEntry(
 				]
 			: []),
 		...(loadsCaptures ? input.capturePrologue.map((line) => `    ${line}`) : []),
+		...(host === undefined
+			? []
+			: [...host.stores.values()].flatMap((store) => [
+					`    MalValue __pending_${store.ip} = mal_env_slot_load(${store.owner}, ${store.slot});`,
+					`    if (!mal_ops_is_number(__pending_${store.ip})) goto __full;`,
+				])),
 		...(input.loops ?? []).flatMap((loop) =>
 			graph.has(loop.entryIp) || [...loop.setup.keys()].some((ip) => graph.has(ip))
 				? loop.declarations.map((line) => `    ${line}`)
@@ -685,6 +853,9 @@ export function renderNativeFastEntry(
 			...(input.dispatch ?? []),
 			...fast,
 			"__full:",
+			...(host !== undefined && host.tail === undefined
+				? ["    if (__host != nullptr && __host->probe_only) return MAL_VALUE_EMPTY;"]
+				: []),
 			full,
 			"}",
 		]);
@@ -1489,6 +1660,7 @@ function fastUnary(
 	op: Extract<BytecodeInstruction, { opcode: "UNARY" }>,
 	values: FastNumbers,
 	ip: number,
+	stagedCaptures: boolean,
 ): string | undefined {
 	const { dst, src, operator } = op;
 	const primitive = compilerValueKindMaskIsSubset(
@@ -1529,9 +1701,20 @@ function fastUnary(
 		case "~":
 			return `${guard} __fast_r${dst} = mal_value_from_i32(~${converts ? `mal_ops_number_to_i32(${numeric})` : int32(values, src)});`;
 		case "increment":
-			return `${guard} ${storeNumber(values, dst, `${numeric} + 1.0`)}`;
-		case "decrement":
-			return `${guard} ${storeNumber(values, dst, `${numeric} - 1.0`)}`;
+		case "decrement": {
+			if (
+				stagedCaptures &&
+				!converts &&
+				!values.cachedNumbers.has(src) &&
+				exactInteger(values, src) === undefined
+			) {
+				const cache = values.cachedNumbers.has(dst)
+					? ` __fast_n${dst} = mal_ops_number_as_f64(__fast_r${dst});`
+					: "";
+				return `${guard} __fast_r${dst} = mal_ops_add_numbers(__fast_r${src}, mal_value_from_i32(${operator === "increment" ? 1 : -1}));${cache}`;
+			}
+			return `${guard} ${storeNumber(values, dst, `${numeric} ${operator === "increment" ? "+" : "-"} 1.0`)}`;
+		}
 		default:
 			return undefined;
 	}
@@ -1550,6 +1733,7 @@ function fastInstruction(
 	cachedNumbers: ReadonlySet<number>,
 	tryParameters: NativeFastTryParameters | undefined,
 	tryResult: NativeFastTryResult = BOXED_FAST_RESULT,
+	stagedCaptures = false,
 ): string | undefined {
 	const masks = input.facts?.[ip]?.inputKindMasks;
 	const values: FastNumbers = {
@@ -1742,6 +1926,11 @@ function fastInstruction(
 				values.kind(op.object) === COMPILER_VALUE_KIND_STRING
 			)
 				return `__fast_r${op.dst} = mal_value_from_i32((i32) mal_string_length(mal_value_to_string(__fast_r${op.object})));`;
+			if (stagedCaptures && input.lengthProperty(op.stringIndex)) {
+				const ic = `__fast_ic[${op.icIndex}]`;
+				const params = `vm, __fast_r${op.object}, &${ic}, &__fast_r${op.dst}`;
+				return `if (!(${ic}.mode == MAL_IC_MODE_TYPED_ARRAY_LENGTH ? mal_vm_typed_array_length_try_load(${params}, false) : mal_vm_property_leaf_try_load_static(${params}))) goto __full;`;
+			}
 			const probe = input.lengthProperty(op.stringIndex)
 				? "mal_vm_property_try_load_length_static"
 				: "mal_vm_property_leaf_try_load_static";
@@ -1786,7 +1975,7 @@ function fastInstruction(
 			return `if (!${op.operator === "in" ? "mal_leaf_in" : "mal_leaf_instanceof"}(vm, ${left}, ${right}, &__fast_r${op.dst})) goto __full;`;
 		}
 		case "UNARY":
-			return fastUnary(op, values, ip);
+			return fastUnary(op, values, ip, stagedCaptures);
 		case "MATH_UNARY_NUMBER":
 			return fastMath(op.operation, [op.src], op.dst, values, value);
 		case "MATH_BINARY_NUMBER":

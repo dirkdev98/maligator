@@ -839,6 +839,54 @@ await flowScenario("a steady byte pipe bypasses public write on a Transform", {
 	);
 }
 {
+	let count = 0,
+		sum = 0,
+		reads = 0;
+	const events = [];
+	const plain = Buffer.alloc(2);
+	let consume = (chunk) => {
+		count++;
+		sum += chunk.length;
+	};
+	const source = new Readable({
+		objectMode: true,
+		read() {
+			this.push(++reads > 7 ? null : reads === 5 ? observed : plain);
+		},
+	});
+	const sink = new Writable({
+		objectMode: true,
+		write(chunk, encoding, done) {
+			consume(chunk);
+			done();
+		},
+	});
+	const observed = Object.defineProperty(Buffer.alloc(2), "length", {
+		get() {
+			events.push(
+				`inside:${count}:${sink.writableLength}:${sink._writableState.writing}:${sink._writableState.sync}`,
+			);
+			consume = (chunk) => {
+				events.push(`replacement:${chunk.length}`);
+			};
+			const read = source._read;
+			source._read = function (size) {
+				events.push("new read");
+				return read.call(this, size);
+			};
+			return 3;
+		},
+	});
+	await pipelinePromise(source, sink);
+	console.log(
+		"an observed chunk replaces the following consumer and producer",
+		count,
+		sum,
+		reads,
+		events.join(" "),
+	);
+}
+{
 	const { EventEmitter } = await import("node:events");
 	const previous = EventEmitter.captureRejections;
 	EventEmitter.captureRejections = true;

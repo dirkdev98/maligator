@@ -5314,6 +5314,10 @@ function emitCompiledVariant(
 			];
 		}),
 	);
+	const forwardedCalls =
+		directEntry === undefined && !bodyEntry && dispatch.length === 0
+			? hostForwarding(fn)
+			: undefined;
 	const body = emitBody(
 		fn,
 		analysis,
@@ -5384,6 +5388,7 @@ function emitCompiledVariant(
 		seededPropertySites,
 		bodyEntryTargets,
 		nativeThisRegisters(fn),
+		forwardedCalls,
 	);
 	if (body === null) {
 		return null;
@@ -5459,6 +5464,14 @@ function emitCompiledVariant(
 	if (relocatable !== false && relocatable.relocation !== undefined)
 		lines.push(
 			`    const MalNativeProgramRelocation *__mal_relocation = ${relocatable.relocation};`,
+		);
+	if (
+		forwardedCalls !== undefined &&
+		forwardedCalls.calls.size ===
+			fn.instructions.filter((op) => op.opcode === "CALL").length
+	)
+		lines.push(
+			"    if (entry_state != nullptr) ((MalHostCallback *) entry_state)->handled = true;",
 		);
 	if (directEntry === undefined && !bodyEntry) lines.push(`    (void) entry_state;`);
 	lines.push(
@@ -5857,6 +5870,15 @@ function emitCompiledVariant(
 						true,
 						"env",
 					),
+					capturedStoreOwner: (owner, slot) =>
+						!bodyEntry &&
+						dispatch.length === 0 &&
+						owner >= 0 &&
+						analysis.stableCaptureOwners.has(owner) &&
+						analysis.requiredCaptureOwners.has(owner) &&
+						!analysis.copiedCaptures.has(captureValueKey(owner, slot))
+							? captureOwnerName(relocation, owner)
+							: undefined,
 					// A fast entry often reads a copied value only to name an exact callee, which
 					// it then never loads, so the value is read where it is used.
 					capturedLoad: (owner, slot) => {
@@ -5985,12 +6007,12 @@ function emitCompiledVariant(
 		]),
 		source: source.join("\n"),
 		...(relocation.enabled ? { link: relocation.link } : {}),
-		...(fastEntry !== undefined &&
+		...(tryAbi !== undefined &&
 		directEntry === undefined &&
 		native.specializedOnly !== true
 			? {
 					trySymbol: `${symbol}_try`,
-					tryAbi: tryAbi!,
+					tryAbi,
 				}
 			: {}),
 		profileDecisions,
@@ -9541,6 +9563,7 @@ function emitBody(
 	seededPropertySites?: ReadonlySet<number>,
 	bodyEntryTargets: ReadonlyMap<number, NativeBodyEntryShape> = new Map(),
 	thisRegisters?: ReadonlySet<number>,
+	forwardedCalls?: NativeHostForwarding,
 ): EmittedBody | null {
 	const elided = new Set(elidedPureIps);
 	const copiedClosures = new Set(analysis.captures.copiedClosureIps);
@@ -10607,6 +10630,7 @@ function emitBody(
 	} = {
 		inactiveRootMaskStatements,
 		loopCallees,
+		forwardedCalls,
 		nativePlan: undefined,
 		stringConstants,
 		propertyIcCount: fn.propertyIcCount,
@@ -12309,7 +12333,93 @@ interface NativeInstructionActions {
 	readonly privateFieldReserveCount?: number;
 }
 
+interface NativeHostForwarding {
+	readonly calls: Set<number>;
+	readonly first?: {
+		readonly ip: number;
+		readonly argument: number;
+		readonly completion: number;
+	};
+}
+
+// Forwarded arguments must come from the same positions on every invocation. A captured
+// function remains the same while both callbacks change only numeric lexical bindings.
+function hostForwarding(fn: BytecodeFunction): NativeHostForwarding | undefined {
+	if (
+		!fn.strict ||
+		fn.isAsync ||
+		fn.isGenerator ||
+		fn.isClassConstructor ||
+		fn.isDerivedConstructor ||
+		fn.mappedArguments ||
+		fn.capturedCount !== 0 ||
+		fn.handlers.length !== 0
+	)
+		return undefined;
+	const calls: Array<number> = [];
+	const origins = new Map<number, number | "capture" | "undefined">();
+	for (let i = 0; i < fn.parameterCount; i++) origins.set(i, i);
+	let first: NativeHostForwarding["first"];
+	let forwarded: { ip: number; argument: number } | undefined;
+	for (const [ip, op] of fn.instructions.entries()) {
+		switch (op.opcode) {
+			case "LOAD_ARGUMENT":
+				origins.set(op.dst, op.index);
+				break;
+			case "LOAD_CAPTURED":
+				origins.set(op.dst, "capture");
+				break;
+			case "CREATE_UNDEFINED":
+				origins.set(op.dst, "undefined");
+				break;
+			case "MOVE": {
+				const v = origins.get(op.src);
+				if (v !== undefined) origins.set(op.dst, v);
+				else origins.delete(op.dst);
+				break;
+			}
+			case "JUMP":
+				if (op.targetIp !== ip + 1) return undefined;
+				break;
+			case "RETURN":
+				if (ip !== fn.instructions.length - 1) return undefined;
+				break;
+			case "CALL": {
+				const bare = op.thisValue < 0 || origins.get(op.thisValue) === "undefined";
+				if (calls.length === 0 && bare && origins.get(op.callee) === "capture") {
+					const offset = op.argumentCount === 0 ? 0 : origins.get(op.arguments[0]!);
+					if (
+						typeof offset === "number" &&
+						op.arguments
+							.slice(0, op.argumentCount)
+							.every((arg, i) => origins.get(arg) === offset + i)
+					)
+						forwarded = { ip, argument: offset };
+				}
+				if (
+					calls.length === 1 &&
+					bare &&
+					op.argumentCount === 0 &&
+					forwarded !== undefined &&
+					ip === forwarded.ip + 1 &&
+					ip === fn.instructions.length - 2
+				) {
+					const completion = origins.get(op.callee);
+					if (typeof completion === "number") first = { ...forwarded, completion };
+				}
+				calls.push(ip);
+				origins.delete(op.dst);
+				break;
+			}
+			default:
+				return undefined;
+		}
+	}
+	return first === undefined ? undefined : { calls: new Set(), first };
+}
+
 interface NativeInstructionContext extends NativeInstructionActions {
+	readonly forwardedCalls?: NativeHostForwarding;
 	readonly superHomePairs?: ReadonlySet<number>;
 	readonly loopCallees?: ReadonlySet<number>;
 	readonly compactRunOnce?: boolean;
@@ -18724,8 +18834,17 @@ class NativeInstructionEmission {
 				this.guardedCallPoll(),
 			];
 		}
+		const forwarded =
+			this.context.forwardedCalls !== undefined && preparedCallee === undefined;
+		if (forwarded) this.context.forwardedCalls.calls.add(this.ip);
+		const callee = this.boxedOperand(instruction.callee);
+		const forward = this.context.forwardedCalls?.first;
+		const origin = forward?.ip === this.ip ? forward : undefined;
+		const invoke = forwarded
+			? `mal_vm_call_forwarded(vm, ${callee}, ${this.boxedOperand(instruction.thisValue)}, ${argsExpr}, ${args.length}, entry_state, ${origin?.argument ?? -1}, ${origin?.completion ?? -1})`
+			: dispatch(callee);
 		return [
-			`MalCompletion ${tmp} = ${this.profileCall("call", dispatch(this.boxedOperand(instruction.callee)))};`,
+			`MalCompletion ${tmp} = ${this.profileCall("call", invoke)};`,
 			`if (${tmp}.kind == MAL_COMPLETION_THROW) ${this.onThrow()}`,
 			`r${instruction.dst} = ${callResult(`${tmp}.value`)};`,
 			this.callPoll(),

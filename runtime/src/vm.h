@@ -3633,6 +3633,60 @@ static inline __attribute__((always_inline)) MalCompletion mal_vm_call_prepared(
         : (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = value};
 }
 
+typedef struct {
+    MalCompiledFunction entry;
+    MalValue callee;
+    i32 first_argument, argument_count, completion_argument;
+} MalHostForwarding;
+
+// A host call may reuse lookups while the producer and consumer only update numeric
+// bindings. A probe that needs ordinary JavaScript returns empty before any effects.
+typedef struct MalHostCallback MalHostCallback;
+struct MalHostCallback {
+    // Declining a terminal call must leave JavaScript and host state untouched.
+    MalValue (*try_call)(MalHostCallback *, MalVm *, MalValue, MalValue, const MalValue *, i32);
+    MalHostForwarding *forwarding;
+    bool handled, numeric_leaf, probe_only;
+};
+
+static inline MalCompletion mal_vm_call_host_callback(MalVm *vm, MalValue callee, MalValue receiver,
+    const MalValue *args, i32 argc, MalHostCallback *scope) {
+    scope->handled = false;
+    scope->numeric_leaf = false;
+    i32 index = vm->completion.kind == MAL_COMPLETION_THROW ? -1 : mal_vm_compiled_call_index(vm, callee);
+#if !MAL_REALMS && !MAL_PROFILE
+    if (index >= 0 && vm->call_entries[index] != nullptr && vm->runtime_image->functions[index].kind == MAL_FUNCTION_KIND_NORMAL) {
+        MalValue value = vm->call_entries[index](vm, receiver, args, argc, MAL_VALUE_UNDEFINED,
+            mal_value_to_function_object(callee)->creation_env, callee, scope);
+        return vm->completion.kind == MAL_COMPLETION_THROW ? vm->completion
+            : (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = value};
+    }
+#endif
+    return mal_vm_call_prepared(vm, callee, receiver, args, argc, index);
+}
+
+static inline MalCompletion mal_vm_call_forwarded(MalVm *vm, MalValue callee, MalValue receiver,
+    const MalValue *args, i32 argc, MalHostCallback *scope, i32 first_argument, i32 completion_argument) {
+    if (scope == nullptr || !scope->handled) return mal_vm_call_prepared(vm, callee, receiver, args, argc, mal_vm_compiled_call_index(vm, callee));
+    if (scope->try_call != nullptr) {
+        MalValue result = scope->try_call(scope, vm, callee, receiver, args, argc);
+        if (!mal_value_is_empty(result)) return (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = result};
+    }
+    MalHostForwarding *forwarding = scope->forwarding;
+    scope->forwarding = nullptr;
+    MalCompletion value = mal_vm_call_host_callback(vm, callee, receiver, args, argc, scope);
+    scope->forwarding = forwarding;
+    if (forwarding != nullptr && scope->numeric_leaf && first_argument >= 0) {
+        i32 index = mal_vm_compiled_call_index(vm, callee);
+        if (index >= 0) *forwarding = (MalHostForwarding) {
+            .entry = vm->call_entries[index], .callee = callee, .first_argument = first_argument,
+            .argument_count = argc, .completion_argument = completion_argument
+        };
+    }
+    scope->numeric_leaf = false;
+    return value;
+}
+
 static inline __attribute__((always_inline)) MalCompletion mal_vm_call_cached_dispatch(
     MalVm *vm, MalValue callee, MalValue this_value, const MalValue *args, i32 arg_count,
     bool check_completion

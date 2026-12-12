@@ -1382,8 +1382,21 @@ MalValue mal_node_events_flow_listener(MalVm *vm, MalValue receiver, bool *ordin
     return ee_flow_listener_fill(vm, receiver, site, ordinary_emit);
 }
 
-void mal_node_events_call_flow_listener(MalVm *vm, MalValue receiver, const MalValue *chunk, MalValue listener) {
-    ee_call_listener(vm, listener, receiver, ee_hot_key(vm, MAL_HOT_KEY_DATA).value, chunk, 1);
+void mal_node_events_flow_listener_result(MalVm *vm, MalValue receiver, const MalValue *chunk, MalValue result) {
+    ee_listener_returned(vm, result, receiver, ee_hot_key(vm, MAL_HOT_KEY_DATA).value, chunk, 1);
+}
+
+bool mal_node_events_call_flow_listener(MalVm *vm, MalValue receiver, const MalValue *chunk, MalValue listener, MalCompiledFunction *leaf) {
+    *leaf = nullptr;
+    MalHostCallback scope = {0};
+    MalCompletion value = mal_vm_call_host_callback(vm, listener, receiver, chunk, 1, &scope);
+    if (value.kind == MAL_COMPLETION_THROW) return false;
+    if (mal_value_is_nil(value.value)) {
+        if (scope.numeric_leaf) *leaf = vm->call_entries[mal_vm_compiled_call_index(vm, listener)];
+        return scope.handled;
+    }
+    ee_listener_returned(vm, value.value, receiver, ee_hot_key(vm, MAL_HOT_KEY_DATA).value, chunk, 1);
+    return false;
 }
 
 bool mal_node_events_emit_data(

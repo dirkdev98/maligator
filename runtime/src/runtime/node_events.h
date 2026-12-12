@@ -70,7 +70,8 @@ bool mal_node_events_emit_data(
 /** Peek at a shaped data listener without running getters. An ordinary emit may call it directly. */
 MalValue mal_node_events_flow_listener(MalVm *vm, MalValue receiver, bool *ordinary_emit);
 /** The caller roots the listener, receiver and chunk through rejection handling. */
-void mal_node_events_call_flow_listener(MalVm *vm, MalValue receiver, const MalValue *chunk, MalValue listener);
+bool mal_node_events_call_flow_listener(MalVm *vm, MalValue receiver, const MalValue *chunk, MalValue listener, MalCompiledFunction *leaf);
+void mal_node_events_flow_listener_result(MalVm *vm, MalValue receiver, const MalValue *chunk, MalValue result);
 
 /* Host emission still observes the live `emit` method. The event name has static storage. */
 MalCompletion mal_node_events_emit_named(
