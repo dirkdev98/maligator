@@ -95,6 +95,8 @@ describe("GC idle completion", () => {
 		}
 	});
 
+	// This case links its own profile-enabled runtime, which a runtime-changing push
+	// rebuilds cold; under ASan that build alone outlasted a 180 s budget.
 	it("records complete, unnested pauses across automatic and explicit major work", () => {
 		const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-gc-idle-profile-"));
 		try {
@@ -158,5 +160,5 @@ describe("GC idle completion", () => {
 		} finally {
 			rmSync(outDir, { recursive: true, force: true });
 		}
-	}, 180_000);
+	}, 600_000);
 });
