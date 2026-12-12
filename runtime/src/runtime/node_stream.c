@@ -1154,20 +1154,23 @@ static inline __attribute__((always_inline)) MalValue stream_options_get(
 
 static f64 stream_default_high_water_mark(MalVm *vm, bool object_mode);
 
-static MalValue stream_new_state(MalVm *vm, bool writable) {
+static inline __attribute__((always_inline)) MalValue stream_new_state(
+    MalVm *vm, bool writable, u64 flags, MalValue decoder, MalValue encoding,
+    StreamFieldsSite *site, const char *const *names, const MalValue *values, u32 count) {
     MalValue prototype = vm->intrinsics[
         writable ? MAL_INTRINSIC_NODE_WRITABLE_STATE_PROTOTYPE : MAL_INTRINSIC_NODE_READABLE_STATE_PROTOTYPE];
-    MalStreamStateObject *state = mal_heap_alloc(
+    if (!mal_value_is_object(prototype)) prototype = vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE];
+    MalObject *parent = mal_value_to_object(prototype);
+    MalStreamStateObject *state = mal_heap_alloc_uninitialized(
         &vm->heap, sizeof(MalStreamStateObject), MAL_HEAP_NODE_STREAM_STATE_OBJECT);
-    mal_object_init(&vm->heap, &state->object, MAL_HEAP_NODE_STREAM_STATE_OBJECT,
-        mal_value_to_object(mal_value_is_object(prototype) ? prototype : vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]));
-    state->flags = 0;
+    mal_object_init(&vm->heap, &state->object, MAL_HEAP_NODE_STREAM_STATE_OBJECT, parent);
+    state->flags = flags;
     state->writable = writable;
     state->data_shape = nullptr;
     state->errored = mal_value_new_null();
     state->write_done = mal_value_new_undefined();
-    state->decoder = mal_value_new_null();
-    state->encoding = mal_value_new_null();
+    state->decoder = decoder;
+    state->encoding = encoding;
     state->write_queue = mal_value_new_undefined();
     state->write_index = mal_value_from_i32(0);
     state->end_callbacks = mal_value_new_undefined();
@@ -1178,11 +1181,19 @@ static MalValue stream_new_state(MalVm *vm, bool writable) {
     state->stream_error = mal_value_new_undefined();
     state->held_write = mal_value_new_undefined();
     state->transform_length = -1;
-    for (u32 index = 0; index < countof(state->data_slots); index++) {
-        state->data_slots[index] = mal_value_new_undefined();
-    }
     state->object_storage.fields = state->data_slots;
     state->object.slot_capacity = (u8) countof(state->data_slots);
+    const MalObjectFieldsCache *cache = &site->cache;
+    if (cache->heap_identity == vm->heap.identity && cache->start == state->object.shape &&
+        cache->prototype == parent && cache->epoch == mal_prototype_chain_epoch) {
+        // The layout was learned by ordinary stores on the current prototype chain.
+        // All edges here are in a fresh cell whose initial trace reads these slots.
+        memcpy(state->data_slots, values, count * sizeof(*values));
+        state->object.shape = cache->final;
+    } else {
+        stream_set_fields(vm, mal_value_from_object(&state->object), site, names, values, count);
+    }
+    state->data_shape = cache->heap_identity == vm->heap.identity ? cache->final : nullptr;
     return mal_value_from_object(&state->object);
 }
 
@@ -1191,17 +1202,14 @@ static MalValue stream_new_state(MalVm *vm, bool writable) {
  * takes readableObjectMode and readableHighWaterMark. Undefined if the decoder throws.
  */
 static MalValue stream_new_readable_state(MalVm *vm, StreamOptions *options, bool duplex, bool sync) {
+    enum { OPTIONS, ENCODING, DECODER, NORMALIZED_ENCODING, BUFFER, PIPES };
     MalValue roots[] = {
-        mal_value_new_undefined(), options->value, mal_value_new_undefined(), mal_value_new_undefined(),
-        mal_value_new_null(), mal_value_new_undefined(), mal_value_new_undefined(),
-        mal_value_new_null(), mal_value_new_undefined(),
+        [OPTIONS] = options->value, [ENCODING] = MAL_VALUE_UNDEFINED, [DECODER] = MAL_VALUE_NULL,
+        [NORMALIZED_ENCODING] = MAL_VALUE_NULL, [BUFFER] = MAL_VALUE_UNDEFINED, [PIPES] = MAL_VALUE_UNDEFINED,
     };
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    roots[2] = stream_new_state(vm, false);
-    roots[3] = stream_new_array(vm);
-    roots[8] = stream_new_array(vm);
-    roots[6] = stream_options_get(vm, options, STREAM_LOAD_OPT_ENCODING);
+    roots[ENCODING] = stream_options_get(vm, options, STREAM_LOAD_OPT_ENCODING);
     bool object_mode = mal_value_is_truthy(stream_options_get(vm, options, STREAM_LOAD_OPT_OBJECT_MODE))
         || (duplex && mal_value_is_truthy(stream_options_get(vm, options, STREAM_LOAD_OPT_READABLE_OBJECT_MODE)));
     f64 high_water_mark = stream_default_high_water_mark(vm, object_mode);
@@ -1212,14 +1220,14 @@ static MalValue stream_new_readable_state(MalVm *vm, StreamOptions *options, boo
         if (isfinite(number) && number >= 0) high_water_mark = floor(number);
     }
     if (high_water_mark > INT32_MAX) high_water_mark = INT32_MAX;
-    if (mal_value_is_string(roots[6])) {
-        roots[4] = stream_new_decoder(vm, roots[6]);
+    if (mal_value_is_string(roots[ENCODING])) {
+        roots[DECODER] = stream_new_decoder(vm, roots[ENCODING]);
         if (vm->completion.kind == MAL_COMPLETION_THROW) {
             mal_gc_unroot(&root);
             return mal_value_new_undefined();
         }
-        roots[7] = stream_own(vm, roots[4], "encoding");
-        if (!mal_value_is_string(roots[7])) roots[7] = roots[6];
+        roots[NORMALIZED_ENCODING] = stream_own(vm, roots[DECODER], "encoding");
+        if (!mal_value_is_string(roots[NORMALIZED_ENCODING])) roots[NORMALIZED_ENCODING] = roots[ENCODING];
     }
     /*
      * Node's own ReadableState data fields: undici drains `buffer` from `bufferIndex`,
@@ -1227,21 +1235,18 @@ static MalValue stream_new_readable_state(MalVm *vm, StreamOptions *options, boo
      * consumer picks flowing or paused mode.
      */
     static const char *const state_names[] = {"highWaterMark", "buffer", "bufferIndex", "length", "pipes"};
+    roots[BUFFER] = stream_new_array(vm);
+    roots[PIPES] = stream_new_array(vm);
     MalValue state_values[] = {
-        mal_value_from_i32((i32) high_water_mark), roots[3], mal_value_from_i32(0), mal_value_from_i32(0),
-        roots[8],
+        mal_value_from_i32((i32) high_water_mark), roots[BUFFER], mal_value_from_i32(0), mal_value_from_i32(0),
+        roots[PIPES],
     };
-    stream_set_fields(vm, roots[2], &stream_readable_state_fields, state_names,
-                      state_values, countof(state_names));
-    MalStreamStateObject *state = stream_state_native(roots[2]);
     static_assert(countof(state_names) == STREAM_READABLE_DATA_COUNT);
-    state->data_shape = state->object.shape;
-    stream_native_set_flag(state, STREAM_FLAG_OBJECT_MODE, object_mode);
-    stream_native_set_flag(state, STREAM_FLAG_SYNC, sync);
-    stream_state_store(state, &state->decoder, roots[4]);
-    stream_state_store(state, &state->encoding, roots[7]);
+    u64 flags = ((u64) object_mode << STREAM_FLAG_OBJECT_MODE) | ((u64) sync << STREAM_FLAG_SYNC);
+    MalValue state = stream_new_state(vm, false, flags, roots[DECODER], roots[NORMALIZED_ENCODING],
+        &stream_readable_state_fields, state_names, state_values, countof(state_names));
     mal_gc_unroot(&root);
-    return roots[2];
+    return state;
 }
 
 MalValue mal_node_stream_new_readable_state(MalVm *vm) {
@@ -1255,10 +1260,9 @@ f64 mal_node_stream_default_high_water_mark(MalVm *vm) {
 
 // Node's WritableState(options, stream, isDuplex), without the stream.
 static MalValue stream_new_writable_state(MalVm *vm, StreamOptions *options, bool duplex) {
-    MalValue roots[] = {mal_value_new_undefined(), options->value, mal_value_new_undefined()};
+    MalValue option_root = options->value;
     MalRootSpan root;
-    mal_gc_root(&root, roots, countof(roots));
-    roots[2] = stream_new_state(vm, true);
+    mal_gc_root(&root, &option_root, 1);
     bool object_mode = mal_value_is_truthy(stream_options_get(vm, options, STREAM_LOAD_OPT_OBJECT_MODE))
         || (duplex && mal_value_is_truthy(stream_options_get(vm, options, STREAM_LOAD_OPT_WRITABLE_OBJECT_MODE)));
     MalValue decode_strings = stream_options_get(vm, options, STREAM_LOAD_OPT_DECODE_STRINGS);
@@ -1281,15 +1285,13 @@ static MalValue stream_new_writable_state(MalVm *vm, StreamOptions *options, boo
     MalValue state_values[] = {
         mal_value_from_i32((i32) high_water_mark), mal_value_from_i32(0), mal_value_from_i32(0),
     };
-    stream_set_fields(vm, roots[2], &stream_writable_state_fields, state_names,
-                      state_values, countof(state_names));
-    MalStreamStateObject *state = stream_state_native(roots[2]);
     static_assert(countof(state_names) == STREAM_WRITABLE_DATA_COUNT);
-    state->data_shape = state->object.shape;
-    stream_native_set_flag(state, STREAM_FLAG_OBJECT_MODE, object_mode);
-    stream_native_set_flag(state, STREAM_FLAG_DECODE_STRINGS, should_decode_strings);
+    u64 flags = ((u64) object_mode << STREAM_FLAG_OBJECT_MODE) |
+        ((u64) should_decode_strings << STREAM_FLAG_DECODE_STRINGS);
+    MalValue state = stream_new_state(vm, true, flags, MAL_VALUE_NULL, MAL_VALUE_NULL,
+        &stream_writable_state_fields, state_names, state_values, countof(state_names));
     mal_gc_unroot(&root);
-    return roots[2];
+    return state;
 }
 
 /*
