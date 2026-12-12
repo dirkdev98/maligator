@@ -1238,10 +1238,6 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       that survives the loop's suspensions. Keep the bound and generic await
       emission distinct to preserve LTO inlining on fetch-body loops.
 
-- [ ] Complete BodyInit validation, arbitrary stream bodies, asynchronous consumption,
-      BYOB, tee, and remaining Request and Response properties, and curate
-      `fetch/api/response/json.any.js`. Preserve single-use and cancellation behavior.
-
 - [ ] Complete Blob, File and FormData Web IDL behavior and curate the applicable
       File API, XHR and Fetch WPT. Check byte ownership, lifetime and MIME behavior
       through the public APIs.
@@ -1262,8 +1258,9 @@ The target is the complete ECMA-429 server surface except WebAssembly.
 
 ## W3: fetch and crypto
 
-- [ ] Curate the WPT `fetch/api` tests that need a server, with a local stand-in for
-      wptserve's handlers, and run them on the native fetch.
+- [ ] Curate server-main variants of the in-flight abort and streaming upload WPT
+      that share files with browser network partition tests or require HTTP/2.
+      Extend the loopback handlers for those variants.
 
 - [ ] Define server-runtime origin, credentials, cache, default User-Agent, and
       decompression policies. Document intentional Fetch divergences.
