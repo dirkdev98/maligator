@@ -537,39 +537,32 @@ async function main() {
 		"end callback receives asynchronous flush error",
 	);
 
-	const syncWriteFailure = new Writable();
-	const syncWriteError = new Error("sync write throw");
-	let syncWriteCallbackError;
-	syncWriteFailure._write = () => {
-		throw syncWriteError;
-	};
-	syncWriteFailure.on("error", () => {});
-	const syncWriteClose = onEvent(syncWriteFailure, "close");
-	syncWriteFailure.write("value", (error) => {
-		syncWriteCallbackError = error;
-	});
-	await syncWriteClose;
-	check(
-		syncWriteCallbackError === syncWriteError && syncWriteFailure.destroyed,
-		"synchronous _write throw fails and destroys",
-	);
-
-	const syncTransformFailure = new Transform();
-	const syncTransformError = new Error("sync transform throw");
-	let syncTransformCallbackError;
-	syncTransformFailure._transform = () => {
-		throw syncTransformError;
-	};
-	syncTransformFailure.on("error", () => {});
-	const syncTransformClose = onEvent(syncTransformFailure, "close");
-	syncTransformFailure.write("value", (error) => {
-		syncTransformCallbackError = error;
-	});
-	await syncTransformClose;
-	check(
-		syncTransformCallbackError === syncTransformError && syncTransformFailure.destroyed,
-		"synchronous _transform throw fails and destroys",
-	);
+	for (const [stream, method] of [
+		[new Writable(), "_write"],
+		[new Transform(), "_transform"],
+	]) {
+		const failure = new Error("write failed");
+		let caught;
+		let callbackCalls = 0;
+		stream[method] = () => {
+			throw failure;
+		};
+		try {
+			stream.write("value", () => {
+				callbackCalls++;
+			});
+		} catch (error) {
+			caught = error;
+		}
+		await new Promise((resolve) => process.nextTick(resolve));
+		check(
+			caught === failure &&
+				callbackCalls === 0 &&
+				!stream.destroyed &&
+				stream.writableLength === 5,
+			`synchronous ${method} throw reaches write's caller with the write still pending`,
+		);
+	}
 
 	const syncFlushFailure = new Transform();
 	const syncFlushError = new Error("sync flush throw");

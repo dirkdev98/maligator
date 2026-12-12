@@ -4777,24 +4777,6 @@ static inline void stream_leave_write_call(StreamView *state, MalValue done) {
     stream_done_set(mal_value_to_native_function_object(done), STREAM_DONE_SYNC, MAL_VALUE_FALSE);
 }
 
-// A write method that throws before calling its callback fails the pending write.
-static void stream_fail_pending_write(MalVm *vm, MalStreamStateObject *state, MalValue done) {
-    if (vm->completion.kind != MAL_COMPLETION_THROW) return;
-    MalNativeFunctionObject *function = mal_value_to_native_function_object(done);
-    MalNativeFunctionCallback callback = mal_native_function_object_callback(function);
-    if (callback == stream_onwrite) {
-        if (state == nullptr || !stream_native_flag(state, STREAM_FLAG_EXPECT_WRITE_CALLBACK)) return;
-    } else if (mal_value_to_boolean(function->slots[STREAM_DONE_CALLED])) {
-        return;
-    }
-    MalValue error = vm->completion.value;
-    MalRootSpan root;
-    mal_gc_root(&root, &error, 1);
-    stream_clear_completion(vm);
-    callback(vm, MAL_VALUE_UNDEFINED, &error, 1, MAL_VALUE_UNDEFINED, done);
-    mal_gc_unroot(&root);
-}
-
 /* Completes every write of a _writev batch with the batch's result, as Node does. */
 static MalValue stream_writev_callback(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
@@ -4855,8 +4837,7 @@ static void stream_start_writev(
     mal_vm_call_value(vm, roots[1], roots[0], call_args, 2);
     if (vm->completion.kind != MAL_COMPLETION_THROW && state.native != nullptr && state.native->writable)
         stream_native_set_flag(state.native, STREAM_FLAG_SYNC, false);
-    stream_fail_pending_write(vm, state.native, roots[5]);
-    stream_leave_write_call(&state, roots[5]);
+    if (vm->completion.kind != MAL_COMPLETION_THROW) stream_leave_write_call(&state, roots[5]);
     mal_gc_unroot(&root);
 }
 
@@ -5001,8 +4982,7 @@ static void stream_start_write(
     }
     if (vm->completion.kind != MAL_COMPLETION_THROW && state->native != nullptr && state->native->writable)
         stream_native_set_flag(state->native, STREAM_FLAG_SYNC, false);
-    if (!known_buffer) stream_fail_pending_write(vm, state->native, roots[4]);
-    stream_leave_write_call(state, roots[4]);
+    if (vm->completion.kind != MAL_COMPLETION_THROW) stream_leave_write_call(state, roots[4]);
     mal_gc_unroot(&root);
 }
 
@@ -5287,8 +5267,7 @@ static bool stream_write_ready(MalVm *vm, MalValue receiver, const MalValue *arg
             stream_native_set_flag(native, STREAM_FLAG_TERMINAL_CALLBACK, offer.scope.terminal_argument == 3);
         } else if (transform) stream_call_transform(vm, side, roots[1], receiver, call_args);
         else mal_vm_call_cached_checked(vm, roots[1], receiver, call_args, countof(call_args));
-        stream_fail_pending_write(vm, native, roots[2]);
-        stream_leave_write_call(&state, roots[2]);
+        if (vm->completion.kind != MAL_COMPLETION_THROW) stream_leave_write_call(&state, roots[2]);
     }
     if (vm->completion.kind != MAL_COMPLETION_THROW) stream_native_set_flag(native, STREAM_FLAG_SYNC, false);
     bool below = stream_write_has_room(vm, &state);
@@ -5322,8 +5301,7 @@ static MalValue stream_route_call(MalVm *vm, StreamFlowRoute *route, const MalVa
         route->pins[STREAM_FLOW_CONSUMER] = MAL_VALUE_UNDEFINED;
     }
     mal_vm_call_host_callback(vm, route->pins[STREAM_FLOW_WRITE], route->pins[STREAM_FLOW_DESTINATION], args, countof(args), &offer.scope);
-    if (!route->objects && vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
-    if (route->objects) stream_fail_pending_write(vm, native, args[2]);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
     stream_native_set_flag(native, STREAM_FLAG_SYNC, false);
     if (stable && offer.scope.handled && !stream_native_flag(native, STREAM_FLAG_EXPECT_WRITE_CALLBACK)
         && vm->completion.kind != MAL_COMPLETION_THROW) {
