@@ -1,6 +1,7 @@
 #include "node_events.h"
 #include "node_module.h"
 #include "node_inspect.h"
+#include "node_warning.h"
 #include "node_async_hooks.h"
 
 #include <math.h>
@@ -9,7 +10,9 @@
 
 #include "ascii.h"
 #include "array_object.h"
+#include "builtin_members.h"
 #include "builtin_promise.h"
+#include "builtin_symbol.h"
 #include "function_object.h"
 #include "gc.h"
 #include "heap_string.h"
@@ -437,6 +440,11 @@ static MalValue ee_copy_listener_array(
     if (!mal_value_is_empty(inserted) && !prepend) {
         mal_array_object_store(array, mal_key_index(destination), inserted);
     }
+    if (mal_value_is_array_object(old)) {
+        MalKey key = mal_intrinsic_static_string_key(vm, MAL_LOCAL_MEMBER_KEY("warned"));
+        MalPropertyLookup warned = mal_object_get_own(mal_value_to_object(old), key);
+        if (warned.present) mal_object_define_own(mal_value_to_object(result), key, &warned.desc);
+    }
     mal_gc_unroot(&root);
     return result;
 }
@@ -798,6 +806,69 @@ static MalValue ee_new_once_wrapper(MalVm *vm, MalValue receiver, MalKey event, 
 static inline __attribute__((always_inline)) bool ee_change_singleton(
     MalVm *vm, MalValue receiver, MalValue type, MalValue listener, bool add, bool once);
 
+static void ee_check_listener_limit(MalVm *vm, MalValue receiver, MalValue type, MalValue listeners) {
+    MalValue roots[] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    MalTextBuffer message = {.heap = &vm->heap};
+    if (!mal_vm_get_static(vm, receiver, (const byte *) "_maxListeners", &roots[0])) goto done;
+    if (mal_value_is_undefined(roots[0])) roots[0] = mal_ops_number_value(ee_default_max_listeners);
+    else if (!mal_vm_get_static(vm, receiver, (const byte *) "_maxListeners", &roots[0])) goto done;
+    if (mal_vm_binary_op(vm, MAL_BIN_GT, roots[0], mal_value_from_i32(0)) != MAL_VALUE_TRUE) goto done;
+    u32 count = mal_array_object_length(mal_value_to_array_object(listeners));
+    if (mal_vm_binary_op(vm, MAL_BIN_GT, mal_ops_number_value(count), roots[0]) != MAL_VALUE_TRUE) goto done;
+    MalKey warned = mal_intrinsic_static_string_key(vm, MAL_LOCAL_MEMBER_KEY("warned"));
+    if (!mal_vm_get_property(vm, listeners, warned, &roots[1]) || mal_value_is_truthy(roots[1])
+        || !mal_vm_set_property(vm, listeners, warned, MAL_VALUE_TRUE, listeners)) goto done;
+
+    mal_text_buffer_append_ascii(&message, "Possible EventEmitter memory leak detected. ");
+    mal_text_buffer_append_string(&message, mal_ops_to_string(&vm->heap, mal_ops_number_value(count)));
+    mal_text_buffer_push(&message, ' ');
+    MalString *name;
+    if (mal_value_is_symbol(type)) {
+        roots[1] = mal_builtin_symbol_descriptive_string(vm, type);
+        if (!mal_value_is_string(roots[1])) goto done;
+        name = mal_value_to_string(roots[1]);
+    } else if (!mal_vm_to_string(vm, type, &name)) goto done;
+    mal_text_buffer_append_string(&message, name);
+    mal_text_buffer_append_ascii(&message, " listeners added to ");
+    MalValue inspect_args[] = {receiver, MAL_VALUE_UNDEFINED, mal_value_from_i32(-1)};
+    roots[1] = mal_node_util_inspect(vm, MAL_VALUE_UNDEFINED, inspect_args, 3, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
+    mal_text_buffer_append_string(&message, mal_value_to_string(roots[1]));
+    mal_text_buffer_append_ascii(&message, ". MaxListeners is ");
+    if (!mal_vm_to_string(vm, roots[0], &name)) goto done;
+    mal_text_buffer_append_string(&message, name);
+    mal_text_buffer_append_ascii(&message, ". Use emitter.setMaxListeners() to increase limit");
+    if (message.status == MAL_TEXT_BUFFER_LENGTH_OVERFLOW) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Invalid string length");
+        goto done;
+    }
+    MalString *text = mal_text_buffer_finish(&vm->heap, &message);
+    if (text == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        goto done;
+    }
+    roots[1] = mal_value_from_string(text);
+    roots[2] = mal_value_from_string(mal_intrinsic_ascii(vm, MAL_LOCAL_MEMBER_KEY("MaxListenersExceededWarning")));
+    roots[1] = mal_node_new_warning(vm, roots[1], roots[2]);
+    if (!mal_value_is_object(roots[1])) goto done;
+    MalObject *warning = mal_value_to_object(roots[1]);
+    mal_intrinsic_define_data(vm, warning, MAL_LOCAL_MEMBER_KEY("emitter"), receiver, EE_WEC);
+    mal_intrinsic_define_data(vm, warning, MAL_LOCAL_MEMBER_KEY("type"), type, EE_WEC);
+    mal_intrinsic_define_data(vm, warning, MAL_LOCAL_MEMBER_KEY("count"), mal_ops_number_value(count), EE_WEC);
+    MalValue process = vm->intrinsics[MAL_INTRINSIC_NODE_PROCESS_MODULE];
+    if (mal_value_is_object(process)) {
+        if (mal_vm_get_static(vm, process, (const byte *) "emitWarning", &roots[2]))
+            mal_vm_call_value(vm, roots[2], process, &roots[1], 1);
+    } else {
+        mal_node_schedule_warning(vm, roots[1], false);
+    }
+done:
+    mal_text_buffer_dispose(&message);
+    mal_gc_unroot(&root);
+}
+
 static __attribute__((noinline)) MalValue ee_add_general(
     MalVm *vm, MalValue receiver, MalValue event_value, MalValue listener, bool prepend,
     bool once) {
@@ -852,10 +923,11 @@ static __attribute__((noinline)) MalValue ee_add_general(
         if (mal_value_is_callable(old)) {
             MAL_PERF_COUNT(node_event_listener_promotions);
         }
-        MalValue next = ee_copy_listener_array(vm, old, -1, roots[3], prepend);
-        ee_store_listener(vm, roots[0], events, event, found.field, next, false);
+        roots[3] = ee_copy_listener_array(vm, old, -1, roots[3], prepend);
+        ee_store_listener(vm, roots[0], events, event, found.field, roots[3], false);
     }
     ee_notify_changed(vm, roots[0]);
+    if (!absent) ee_check_listener_limit(vm, receiver, event_value, roots[3]);
     mal_gc_unroot(&root);
     return receiver;
 }

@@ -32,6 +32,36 @@ try {
 }
 check(invalidMax, "invalid max listeners");
 
+const limited = new EventEmitter();
+const limitedEvent = Symbol("work");
+const warnings = [];
+const emitWarning = process.emitWarning;
+process.emitWarning = (warning) => warnings.push(warning);
+try {
+	limited.setMaxListeners(1);
+	for (let i = 0; i < 4; i++) limited.on(limitedEvent, lone);
+	limited.off(limitedEvent, lone);
+	limited.on(limitedEvent, lone);
+	check(
+		warnings.length === 1 &&
+			warnings[0] instanceof Error &&
+			warnings[0].name === "MaxListenersExceededWarning" &&
+			warnings[0].emitter === limited &&
+			warnings[0].type === limitedEvent &&
+			warnings[0].count === 2 &&
+			warnings[0].message.includes(
+				"2 Symbol(work) listeners added to [EventEmitter]. MaxListeners is 1.",
+			),
+		"the first excess listener warns once for its event list",
+	);
+	limited.removeAllListeners(limitedEvent);
+	limited.on(limitedEvent, lone);
+	limited.prependListener(limitedEvent, lone);
+	check(warnings.length === 2, "a new listener list can warn again");
+} finally {
+	process.emitWarning = emitWarning;
+}
+
 const additions = [];
 emitter.on("newListener", (name, listener) => {
 	if (name === "work") additions.push([listener, emitter.listenerCount(name)]);
