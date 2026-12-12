@@ -951,12 +951,6 @@ distinct when measuring text work.
       sequential chain. Include single-core and CPU-quota containers, where body
       handoff and cross-thread backpressure compete with the same JavaScript work.
 
-- [ ] Remove the remaining copies from the TLS read path. Compare with the same cipher
-      to see the cost of the transport copies. Rustls's unbuffered API can read from
-      caller-owned ciphertext, but still returns a borrowed view of a plaintext
-      allocation from its queue. A read path that hands bytes to the socket needs to
-      let the consumer keep them and preserve server SNI selection.
-
 # ECMAScript correctness
 
 ## Modules and agents
@@ -1137,9 +1131,11 @@ completions.
       at a matched AES-128 cipher. Bun negotiates AES-128 by default, where AES-256
       seal and open cost about 1,060 more per KiB. Let the socket keep decrypted
       records instead of copying them out. In memory, owned delivery through
-      unbuffered Rustls saved about 500 per KiB. Preserve SNI selection, close
-      notification and reset handling, and compare short and 64 KiB writes at the
-      same negotiated cipher.
+      unbuffered Rustls saved about 500 per KiB, but its API still returns a
+      borrowed view of a plaintext allocation from its queue, so the consumer
+      needs a way to keep those bytes. Preserve SNI selection, close notification
+      and reset handling, and compare short and 64 KiB writes at the same
+      negotiated cipher.
 
 - [ ] Close the `Atomics.wait`/`notify` ring gap with Bun, 22,767 instructions/KiB
       against 17,649, without losing latency: we lead on wall time (1,457 ns/KiB,
