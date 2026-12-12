@@ -7,6 +7,7 @@
 #include "builtin_promise.h"
 #include "function_object.h"
 #include "intrinsics.h"
+#include "promise_object.h"
 #include "typed_array_object.h"
 #include "vm_ops.h"
 #include "web_readable_stream_object.h"
@@ -17,8 +18,8 @@ enum {
     MAL_FETCH_COLLECT_READER,
     MAL_FETCH_COLLECT_STORE,
     MAL_FETCH_COLLECT_TOTAL,
-    MAL_FETCH_COLLECT_RESOLVE,
-    MAL_FETCH_COLLECT_REJECT,
+    MAL_FETCH_COLLECT_PROMISE,
+    MAL_FETCH_COLLECT_CONSTRUCTOR,
     MAL_FETCH_COLLECT_SELF,
     MAL_FETCH_COLLECT_KIND,
     MAL_FETCH_COLLECT_STEPS,
@@ -42,27 +43,26 @@ static MalValue mal_fetch_collect_state_holder(
     return mal_value_new_undefined();
 }
 
-static void mal_fetch_call_settler(MalVm *vm, MalValue settler, MalValue value) {
-    MalCompletion completion = mal_vm_call_value(
-        vm, settler, mal_value_new_undefined(), &value, 1);
-    if (completion.kind == MAL_COMPLETION_THROW) {
-        vm->completion = (MalCompletion) {
-            .kind = MAL_COMPLETION_NORMAL,
-            .value = mal_value_new_undefined(),
-        };
-    }
+static void mal_fetch_collect_settle(
+    MalVm *vm, MalNativeFunctionObject *state, bool reject, MalValue value) {
+    MalValue promise = mal_native_function_object_get_slot(state, MAL_FETCH_COLLECT_PROMISE);
+    if (mal_value_is_undefined(promise)) return;
+    mal_native_function_object_set_slot(state, MAL_FETCH_COLLECT_PROMISE, mal_value_new_undefined());
+    mal_promise_settle_direct(vm, promise,
+        mal_native_function_object_get_slot(state, MAL_FETCH_COLLECT_CONSTRUCTOR), reject, value);
 }
 
-static void mal_fetch_collect_reject_completion(
-    MalVm *vm, MalNativeFunctionObject *function) {
+static MalValue mal_fetch_collect_take_error(MalVm *vm) {
     MalValue error = vm->completion.value;
     vm->completion = (MalCompletion) {
         .kind = MAL_COMPLETION_NORMAL,
         .value = mal_value_new_undefined(),
     };
-    mal_fetch_call_settler(vm,
-        mal_native_function_object_get_slot(function, MAL_FETCH_COLLECT_REJECT),
-        error);
+    return error;
+}
+
+static void mal_fetch_collect_reject_completion(MalVm *vm, MalNativeFunctionObject *state) {
+    mal_fetch_collect_settle(vm, state, true, mal_fetch_collect_take_error(vm));
 }
 
 static MalValue mal_fetch_body_collect_errored(
@@ -71,9 +71,7 @@ static MalValue mal_fetch_body_collect_errored(
     (void) self;
     (void) nt;
     MalNativeFunctionObject *function = mal_fetch_collect_state(callee);
-    mal_fetch_call_settler(vm,
-        mal_native_function_object_get_slot(function, MAL_FETCH_COLLECT_REJECT),
-        argc >= 1 ? args[0] : mal_value_new_undefined());
+    mal_fetch_collect_settle(vm, function, true, argc >= 1 ? args[0] : mal_value_new_undefined());
     return mal_value_new_undefined();
 }
 
@@ -123,9 +121,7 @@ static MalValue mal_fetch_body_collect_closed(
     if (vm->completion.kind == MAL_COMPLETION_THROW) {
         mal_fetch_collect_reject_completion(vm, function);
     } else {
-        mal_fetch_call_settler(vm,
-            mal_native_function_object_get_slot(function, MAL_FETCH_COLLECT_RESOLVE),
-            result);
+        mal_fetch_collect_settle(vm, function, false, result);
     }
     return mal_value_new_undefined();
 }
@@ -166,7 +162,7 @@ static MalValue mal_fetch_body_collect_chunk(
         ? mal_value_to_array_buffer_object(store_value)->byte_length : 0;
     usize required = total + chunk_span.length;
     if (required > capacity) {
-        usize grown = capacity < 16 * 1024 ? 16 * 1024 : capacity;
+        usize grown = capacity < 16 ? 16 : capacity;
         while (grown < required) grown = grown > UINT32_MAX / 2 ? UINT32_MAX : grown * 2;
         bool resized;
         if (mal_value_is_array_buffer_object(store_value)) {
@@ -188,10 +184,12 @@ static MalValue mal_fetch_body_collect_chunk(
             return mal_value_new_undefined();
         }
     }
-    mal_buffer_source_span_read(&chunk_span, 0,
-        mal_value_to_array_buffer_object(store_value)->data + total, chunk_span.length);
-    mal_native_function_object_set_slot(function, MAL_FETCH_COLLECT_TOTAL,
-        mal_value_from_f64((f64) required));
+    if (chunk_span.length != 0) {
+        mal_buffer_source_span_read(&chunk_span, 0,
+            mal_value_to_array_buffer_object(store_value)->data + total, chunk_span.length);
+        mal_native_function_object_set_slot(function, MAL_FETCH_COLLECT_TOTAL,
+            mal_value_from_f64((f64) required));
+    }
 
     mal_readable_stream_default_reader_read_steps(vm,
         mal_native_function_object_get_slot(function, MAL_FETCH_COLLECT_READER),
@@ -206,54 +204,37 @@ static MalValue mal_fetch_body_collect_stream(
         || mal_readable_stream_is_disturbed(*body->stream)) {
         return mal_fetch_reject_type_error(vm);
     }
-    MalValue roots[8] = {
+    MalValue roots[6] = {
+        mal_value_new_undefined(), mal_value_new_undefined(), self, *body->stream,
         mal_value_new_undefined(), mal_value_new_undefined(),
-        mal_value_new_undefined(), mal_value_new_undefined(),
-        self, *body->stream, mal_value_new_undefined(), mal_value_new_undefined(),
     };
     MalRootSpan span;
-    mal_gc_root(&span, roots, 8);
-    if (!mal_promise_new_capability(vm,
-            vm->intrinsics[MAL_INTRINSIC_PROMISE_CONSTRUCTOR],
-            &roots[0], &roots[1], &roots[2])) {
-        mal_gc_unroot(&span);
-        return mal_value_new_undefined();
-    }
-    roots[3] = mal_readable_stream_acquire_default_reader(vm, roots[5]);
+    mal_gc_root(&span, roots, countof(roots));
+    roots[0] = mal_value_from_promise_object(mal_promise_object_new(&vm->heap,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_PROMISE_PROTOTYPE])));
+    roots[1] = mal_readable_stream_acquire_default_reader(vm, roots[3]);
     if (vm->completion.kind == MAL_COMPLETION_THROW) {
-        MalValue error = vm->completion.value;
-        vm->completion = (MalCompletion) {
-            .kind = MAL_COMPLETION_NORMAL,
-            .value = mal_value_new_undefined(),
-        };
-        mal_fetch_call_settler(vm, roots[2], error);
-        MalValue promise = roots[0];
+        mal_promise_reject(vm, mal_value_to_promise_object(roots[0]), mal_fetch_collect_take_error(vm));
         mal_gc_unroot(&span);
-        return promise;
+        return roots[0];
     }
     // Reads take native steps: no promise or {value, done} result per chunk.
     MalValue state_slots[MAL_FETCH_COLLECT_SLOT_COUNT] = {
-        roots[3], mal_value_new_undefined(), mal_value_from_f64(0), roots[1], roots[2],
-        self, mal_value_from_i32((i32) kind), mal_value_new_undefined(),
+        roots[1], mal_value_new_undefined(), mal_value_from_f64(0), roots[0],
+        vm->intrinsics[MAL_INTRINSIC_PROMISE_CONSTRUCTOR], roots[2], mal_value_from_i32((i32) kind),
+        mal_value_new_undefined(),
     };
-    roots[6] = mal_value_from_native_function_object(
+    roots[4] = mal_value_from_native_function_object(
         mal_native_function_object_new_with_slots(&vm->heap,
             mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
             nullptr, mal_fetch_collect_state_holder,
             state_slots, MAL_FETCH_COLLECT_SLOT_COUNT));
-    roots[7] = mal_readable_stream_read_steps_new(vm, roots[6],
+    roots[5] = mal_readable_stream_read_steps_new(vm, roots[4],
         mal_fetch_body_collect_chunk, mal_fetch_body_collect_closed, mal_fetch_body_collect_errored);
-    mal_native_function_object_set_slot(
-        mal_value_to_native_function_object(roots[6]), MAL_FETCH_COLLECT_STEPS, roots[7]);
-    mal_readable_stream_default_reader_read_steps(vm, roots[3], roots[7]);
-    if (vm->completion.kind == MAL_COMPLETION_THROW) {
-        MalValue error = vm->completion.value;
-        vm->completion = (MalCompletion) {
-            .kind = MAL_COMPLETION_NORMAL,
-            .value = mal_value_new_undefined(),
-        };
-        mal_fetch_call_settler(vm, roots[2], error);
-    }
+    MalNativeFunctionObject *state = mal_value_to_native_function_object(roots[4]);
+    mal_native_function_object_set_slot(state, MAL_FETCH_COLLECT_STEPS, roots[5]);
+    mal_readable_stream_default_reader_read_steps(vm, roots[1], roots[5]);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) mal_fetch_collect_reject_completion(vm, state);
     MalValue promise = roots[0];
     mal_gc_unroot(&span);
     return promise;
