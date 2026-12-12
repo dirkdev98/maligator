@@ -2389,9 +2389,14 @@ static void http_server_response_shapes(MalVm *vm) {
             HTTP_VISIBLE);
     }
     MalShape *dispatch = shape;
+    // `new ServerResponse()` owns a null `socket`, as Node's OutgoingMessage does, so a
+    // response from the public constructor reaches dispatch one key further along.
+    MalShape *constructed = mal_shape_add_property(
+        outgoing, mal_intrinsic_string_key(vm, (const byte *) dispatch_names[0]), HTTP_VISIBLE);
     MalShapeAppendPlan root_plan = {0};
     MalShapeAppendPlan constructor_plan = {0};
     MalShapeAppendPlan dispatch_plan = {0};
+    MalShapeAppendPlan constructed_dispatch_plan = {0};
     (void) mal_object_append_plan_init(
         &root_plan, root, constructor,
         (u32) (countof(parent_names) + countof(constructor_names)));
@@ -2400,9 +2405,11 @@ static void http_server_response_shapes(MalVm *vm) {
         (u32) countof(constructor_names));
     (void) mal_object_append_plan_init(
         &dispatch_plan, outgoing, dispatch, (u32) countof(dispatch_names));
+    (void) mal_object_append_plan_init(&constructed_dispatch_plan, constructed, dispatch, 1);
     vm->node_http_server_response_root_append_plan = root_plan;
     vm->node_http_server_response_constructor_append_plan = constructor_plan;
     vm->node_http_server_response_dispatch_append_plan = dispatch_plan;
+    vm->node_http_server_response_constructed_dispatch_append_plan = constructed_dispatch_plan;
 }
 
 static void http_initialize_shaped_object(
@@ -7545,6 +7552,13 @@ static void http_request_dispatch(MalVm *vm, MalNodeHttpRequestState *state) {
         MAL_PERF_ADD(http_response_shape_append_slots, countof(response_values));
         MAL_PERF_ADD(http_response_slot_growths_avoided,
                      countof(response_values) - 1);
+    } else if (mal_object_try_append_shaped_values(
+                   mal_value_to_object(roots[1]),
+                   &vm->node_http_server_response_constructed_dispatch_append_plan,
+                   &response_values[1], 1)) {
+        http_define_own(vm, roots[1], "socket", roots[4]);
+        MAL_PERF_COUNT(http_response_shape_append_batches);
+        MAL_PERF_ADD(http_response_shape_append_slots, 1);
     } else {
         MAL_PERF_COUNT(http_response_shape_append_fallbacks);
         http_define_own(vm, roots[1], "socket", roots[4]);

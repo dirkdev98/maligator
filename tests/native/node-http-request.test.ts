@@ -833,8 +833,9 @@ describe("node:http request bridge", () => {
 		expect(field(line, "response_constructor_shape_append_fallbacks")).toBe(1);
 		expect(field(line, "response_constructor_slot_growths_avoided")).toBe(516);
 		expect(field(line, "response_shape_append_batches")).toBe(85);
-		expect(field(line, "response_shape_append_slots")).toBe(170);
+		// These responses come from the public constructor, which already owns `socket`.
+		expect(field(line, "response_shape_append_slots")).toBe(85);
 		expect(field(line, "response_shape_append_fallbacks")).toBe(1);
-		expect(field(line, "response_slot_growths_avoided")).toBe(85);
+		expect(field(line, "response_slot_growths_avoided")).toBe(0);
 	});
 });
