@@ -1247,20 +1247,13 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       and Bun respectively. Use native read requests in the Node adapter and
       keep chunk delivery at the existing microtask boundary.
 
-- [ ] Close the for-await gaps with Bun. Per element over 1M elements, compiled: an
-      async generator takes 55 ns and 1,628 instructions against Node's 79 and about
-      1,665 and Bun's 36 and about 1,306; a node:stream Readable takes 163 ns and
-      4,479 instructions against Node's 241 and 6,595 and Bun's 133 and 2,744.
-      Compiled for-await binds the intrinsic next() of async generators,
-      ReadableStreams and node:stream Readables to the loop, so none makes a Promise
-      per element. Left: the iterator result object per element, the compiled
-      coroutine resume prologue and snapshot clear, node:stream's per-chunk Readable
-      work (read(), push, 'readable' emission, nextTick jobs), and the check of the
-      loop's next method each iteration, which costs other for-await loops about 8
-      more instructions. Moving that check to GetAsyncIterator needs an IR register
-      that survives the loop's suspensions; a conditional or shared helper inside the
-      await op instead lost LTO inlining and cost 650 instructions per fetch-body
-      round.
+- [ ] Reduce the remaining compiled for-await dispatch costs. Bound requests on
+      async generators and Web streams skip unobservable iterator result objects.
+      Compiled coroutines receive resume inputs without storing them in a snapshot.
+      Apply direct value delivery to bound node:stream requests alongside their
+      per-chunk work. Hoisting next-method classification to GetAsyncIterator needs
+      an IR value that survives the loop's suspensions. Keep the bound and generic
+      await emission distinct to preserve LTO inlining on fetch-body loops.
 
 - [ ] Complete BodyInit validation, arbitrary stream bodies, asynchronous consumption,
       BYOB, tee, and remaining Request and Response properties, and curate
