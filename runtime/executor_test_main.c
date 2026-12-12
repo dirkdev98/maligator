@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <pthread.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <time.h>
 
 typedef struct Gate {
@@ -21,6 +22,7 @@ static void gated_work(void *data) {
     pthread_cond_broadcast(&gate->changed);
     while (!gate->open) pthread_cond_wait(&gate->changed, &gate->mutex);
     gate->completed++;
+    pthread_cond_broadcast(&gate->changed);
     pthread_mutex_unlock(&gate->mutex);
 }
 
@@ -38,7 +40,8 @@ static void wait_for_count(Gate *gate, const usize *count, usize expected) {
     deadline.tv_sec += 10;
     pthread_mutex_lock(&gate->mutex);
     while (*count < expected) {
-        assert(pthread_cond_timedwait(&gate->changed, &gate->mutex, &deadline) == 0);
+        int error = pthread_cond_timedwait(&gate->changed, &gate->mutex, &deadline);
+        assert(error == 0 || *count >= expected);
     }
     pthread_mutex_unlock(&gate->mutex);
 }
@@ -70,7 +73,44 @@ static void *release_for_shutdown(void *data) {
     return nullptr;
 }
 
+static void stress_wakeups(usize workers) {
+    enum { ROUND_COUNT = 96, MAX_BURST = 16 };
+    assert(workers > 0 && workers <= MAX_BURST);
+    Gate burst = {.mutex = PTHREAD_MUTEX_INITIALIZER, .changed = PTHREAD_COND_INITIALIZER};
+    MalExecutorClient client = {0};
+    assert(mal_executor_client_init(&client, MAL_EXECUTOR_IO, MAX_BURST, MAX_BURST));
+    assert(mal_executor_client_workers(&client) == workers);
+    usize submitted = 0;
+    for (usize round = 0; round < ROUND_COUNT; round++) {
+        struct timespec pause = {.tv_nsec = 500000};
+        nanosleep(&pause, nullptr);
+        pthread_mutex_lock(&burst.mutex);
+        burst.open = false;
+        pthread_mutex_unlock(&burst.mutex);
+
+        usize jobs = round % 2 == 0 ? 1 : MAX_BURST;
+        for (usize i = 0; i < jobs; i++) {
+            assert(mal_executor_submit(&client, gated_work, discarded_work, &burst, 0, 0, false));
+        }
+        wait_for_count(&burst, &burst.started, submitted + (jobs < workers ? jobs : workers));
+        open_gate(&burst);
+        submitted += jobs;
+        wait_for_count(&burst, &burst.completed, submitted);
+    }
+    mal_executor_client_free(&client);
+    assert(burst.completed == submitted && burst.discarded == 0);
+    pthread_cond_destroy(&burst.changed);
+    pthread_mutex_destroy(&burst.mutex);
+}
+
 int main(void) {
+    if (getenv("MAL_EXECUTOR_STRESS_WAKEUPS") != nullptr) {
+        const char *worker_setting = getenv("UV_THREADPOOL_SIZE");
+        assert(worker_setting != nullptr);
+        stress_wakeups(strtoul(worker_setting, nullptr, 10));
+        puts("executor wakeups PASS");
+        return 0;
+    }
     Gate blocked = {.mutex = PTHREAD_MUTEX_INITIALIZER, .changed = PTHREAD_COND_INITIALIZER};
     Gate other = {.mutex = PTHREAD_MUTEX_INITIALIZER, .changed = PTHREAD_COND_INITIALIZER};
     Gate queued = {.mutex = PTHREAD_MUTEX_INITIALIZER, .changed = PTHREAD_COND_INITIALIZER};
@@ -125,7 +165,8 @@ int main(void) {
     Gate global = {.mutex = PTHREAD_MUTEX_INITIALIZER, .changed = PTHREAD_COND_INITIALIZER};
     MalExecutorClient clients[8] = {0};
     for (usize i = 0; i < countof(clients); i++) {
-        assert(mal_executor_client_init(&clients[i], MAL_EXECUTOR_IO, 1, 1));
+        assert(mal_executor_client_init(&clients[i], MAL_EXECUTOR_IO, countof(clients), 1));
+        assert(mal_executor_client_workers(&clients[i]) == 4);
         assert(mal_executor_submit(&clients[i], gated_work, discarded_work, &global, 0, 0, false));
     }
     wait_for_count(&global, &global.started, 4);

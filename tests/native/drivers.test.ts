@@ -31,6 +31,8 @@ const DRIVERS = [
 ];
 
 describe.each(DRIVERS)("$tag", ({ tag, mainFile, stress }) => {
+	// The reactor fixture exercises concurrent jobs even in a one-worker test shard.
+	const env = tag === "reactortest" ? { UV_THREADPOOL_SIZE: "2" } : undefined;
 	let build: BuildNativeBinaryResult;
 	beforeAll(() => {
 		build = buildNativeBinaryResult({
@@ -43,10 +45,13 @@ describe.each(DRIVERS)("$tag", ({ tag, mainFile, stress }) => {
 	});
 
 	it("passes compiled", () => {
-		assertPassLine(runToStdout(build.binaryPath), tag);
+		assertPassLine(runToStdout(build.binaryPath, { env }), tag);
 	});
 
 	it.runIf(stress)("passes under MAL_GC_STRESS + MAL_GC_VERIFY", () => {
-		assertPassLine(runToStdout(build.binaryPath, { env: STRESS_ENV }), tag);
+		assertPassLine(
+			runToStdout(build.binaryPath, { env: { ...STRESS_ENV, ...env } }),
+			tag,
+		);
 	});
 });

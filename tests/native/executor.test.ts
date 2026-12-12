@@ -19,5 +19,21 @@ beforeAll(() => {
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
 it("keeps helper ownership bounded and drains cleanup on native workers", () => {
-	expect(runToStdout(binary)).toBe("executor PASS\n");
+	expect(runToStdout(binary, { env: { UV_THREADPOOL_SIZE: "4" } })).toBe(
+		"executor PASS\n",
+	);
+});
+
+it.each([
+	{ workers: "1", scenario: "wakes the only worker and drains queued bursts" },
+	{
+		workers: "6",
+		scenario: "wakes parked workers and recruits the full pool for bursts",
+	},
+])("$scenario", ({ workers }) => {
+	expect(
+		runToStdout(binary, {
+			env: { UV_THREADPOOL_SIZE: workers, MAL_EXECUTOR_STRESS_WAKEUPS: "1" },
+		}),
+	).toBe("executor wakeups PASS\n");
 });

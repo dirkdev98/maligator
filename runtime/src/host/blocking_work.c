@@ -97,13 +97,15 @@ static void mal_blocking_work_run(void *data) {
     MalBlockingWorkJob *job = data;
     MalBlockingWorkState *state = job->state;
     job->run(job->data);
-    if (!mal_host_post_complete(state->host, job->operation,
+    if (mal_host_post_complete(state->host, job->operation,
             MAL_HOST_TERMINAL_OK, job, mal_blocking_work_job_destroy)) {
-        pthread_mutex_lock(&state->mutex);
-        job->next = state->failed;
-        state->failed = job;
-        pthread_mutex_unlock(&state->mutex);
+        (void) mal_reactor_release_posted_work(&state->host->reactor);
+        return;
     }
+    pthread_mutex_lock(&state->mutex);
+    job->next = state->failed;
+    state->failed = job;
+    pthread_mutex_unlock(&state->mutex);
     (void) mal_reactor_release_work(&state->host->reactor);
 }
 
@@ -123,7 +125,7 @@ static bool mal_blocking_work_init(MalHost *host) {
         free(state);
         return false;
     }
-    if (!mal_executor_client_init(&state->executor, MAL_EXECUTOR_IO, 4, 64)) {
+    if (!mal_executor_client_init(&state->executor, MAL_EXECUTOR_IO, SIZE_MAX, 64)) {
         pthread_mutex_destroy(&state->mutex);
         free(state);
         return false;

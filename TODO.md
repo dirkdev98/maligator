@@ -1429,13 +1429,16 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       `agreement::PrivateKey` with its assembly should reach Node at the cost of a C
       build. P-384 trails less: 2.06k and 8.0k against 2.4k and 8.8k.
 
-- [ ] blocking pool: the main thread, not the four workers, bounds a server. A
-      CPU-sized compute pool takes subtle P-256 sign at 64 in flight from 257k to
-      430k/s (Node 195k, Bun 354k), but an HTTP server that stats and signs per request
-      drops from 91-102k to 76-83k rps (Node 60-66k, Bun 77-80k), and a mixed in-process
-      load from 103k to 90-96k at every size from 4 to 11: each idle worker costs the
-      submitting thread a wakeup. A larger pool pays only once submissions stop waking
-      idle workers, for example by batching wakeups per event-loop turn.
+- [ ] Tune blocking-pool spinning under HTTP load. The CPU-sized pool raises
+      P-256 sign throughput with 64 in flight by 73% on macOS and 13% on Linux,
+      and a three-lane stat-then-sign mix by 36% and 31% in local paired runs.
+      The stat-then-sign HTTP server at 64 connections uses 0.85% more retired
+      instructions per request on macOS. Under shared load, macOS HTTP ranges
+      move from 18.7-105.4k to 20.5-98.7k requests/s (-7.7% paired median).
+      Linux ranges move from 88.0-182.2k to 71.5-189.1k (+5.5% paired median).
+      For 2,048 stats spaced by a 1 ms timer, median process CPU moves from
+      231 to 227 ms on macOS and 233 to 215 ms on Linux. Idle CPU stays below
+      0.01 ms in each three-second sample on both hosts.
 
 - [ ] crypto: ring's P-256 signer draws its nonce through getentropy, about 9% of sign
       time. ring seals `SecureRandom` and getrandom 0.2 honours a custom backend only

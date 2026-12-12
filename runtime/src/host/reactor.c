@@ -929,7 +929,7 @@ bool mal_reactor_retain_work(MalReactor *r) {
     }
 }
 
-bool mal_reactor_release_work(MalReactor *r) {
+static bool mal_reactor_release_retained_work(MalReactor *r, bool posted) {
     usize retained = atomic_load_explicit(&r->retained_work, memory_order_relaxed);
     for (;;) {
         if (retained == 0) {
@@ -941,9 +941,17 @@ bool mal_reactor_release_work(MalReactor *r) {
                 retained - 1,
                 memory_order_acq_rel,
                 memory_order_relaxed)) {
-            return mal_reactor_wake(r);
+            return (posted && retained > 1) || mal_reactor_wake(r);
         }
     }
+}
+
+bool mal_reactor_release_work(MalReactor *r) {
+    return mal_reactor_release_retained_work(r, false);
+}
+
+bool mal_reactor_release_posted_work(MalReactor *r) {
+    return mal_reactor_release_retained_work(r, true);
 }
 
 void mal_reactor_set_waker(MalReactor *r, MalWaker waker) {

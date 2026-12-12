@@ -108,6 +108,27 @@ static bool reactor_wake_before_wait(void) {
     return ok;
 }
 
+static bool reactor_posted_work_releases_final_retain(void) {
+    MalReactor reactor;
+    int wakes = 0;
+    mal_reactor_init(&reactor);
+    mal_reactor_set_waker(&reactor, (MalWaker) {.fn = count_wake, .data = &wakes});
+    bool ok = mal_reactor_retain_work(&reactor) && mal_reactor_retain_work(&reactor) &&
+        mal_reactor_wake(&reactor);
+    if (ok) {
+        mal_reactor_poll(&reactor);
+        ok = wakes == 1;
+        bool first = mal_reactor_release_posted_work(&reactor);
+        mal_reactor_poll(&reactor);
+        ok = ok && first && wakes == 1 && mal_reactor_has_pending(&reactor);
+        bool last = mal_reactor_release_posted_work(&reactor);
+        mal_reactor_wait(&reactor);
+        ok = ok && last && wakes == 2 && !mal_reactor_has_pending(&reactor);
+    }
+    mal_reactor_free(&reactor);
+    return ok;
+}
+
 static bool reactor_cancellation(void) {
     MalReactor reactor;
     int fds[2] = {-1, -1};
@@ -1506,6 +1527,55 @@ static void *blocking_shutdown_release(void *data) {
     return nullptr;
 }
 
+static bool blocking_work_failed_post_wakes_reaper(void) {
+    MalHost host;
+    if (!mal_host_init(&host)) return false;
+    BlockingGate gate = {.mutex = PTHREAD_MUTEX_INITIALIZER, .ready = PTHREAD_COND_INITIALIZER};
+    BlockingPayload *payload = malloc(sizeof(*payload));
+    MalBlockingWorkReservation reservation = {0};
+    MalHostHandle operation = 0;
+    bool started = false;
+    if (payload != nullptr) {
+        *payload = (BlockingPayload) {.gate = &gate, .value = 1};
+        started = mal_blocking_work_reserve(&host, sizeof(*payload), &reservation) &&
+            mal_blocking_work_start(&host, blocking_test_run, payload,
+                blocking_test_destroy, &reservation, &operation, false);
+        if (!started) {
+            mal_blocking_work_reservation_release(&reservation);
+            free(payload);
+        }
+    }
+
+    bool ok = started && mal_reactor_retain_work(&host.reactor);
+    (void) mal_host_posted_shutdown(&host.posted_tasks, &host.tasks);
+    int expired = 0;
+    MalTimer deadline = {
+        .deadline_ns = mal_reactor_now_ns() + 1000000000,
+        .heap_index = -1,
+        .waker = {.fn = count_wake, .data = &expired},
+    };
+    mal_reactor_add_timer(&host.reactor, &deadline);
+    pthread_mutex_lock(&gate.mutex);
+    gate.release = true;
+    pthread_cond_broadcast(&gate.ready);
+    pthread_mutex_unlock(&gate.mutex);
+    if (ok) {
+        while (!expired && mal_host_tasks_pending(&host.tasks) == 0) mal_reactor_wait(&host.reactor);
+        MalHostTask task;
+        ok = !expired && mal_host_next_task(&host.tasks, &task);
+        if (ok) {
+            ok = task.operation == operation && task.result == MAL_HOST_TERMINAL_CANCELLED;
+            mal_host_task_release(&host.tasks, &task);
+        }
+        (void) mal_reactor_release_work(&host.reactor);
+    }
+    mal_reactor_cancel_timer(&host.reactor, &deadline);
+    mal_host_free(&host);
+    pthread_cond_destroy(&gate.ready);
+    pthread_mutex_destroy(&gate.mutex);
+    return ok && gate.destroyed == 1;
+}
+
 static bool blocking_work_shutdown_ownership(bool reject_posts) {
     MalHost host;
     if (!mal_host_init(&host)) return false;
@@ -1622,6 +1692,7 @@ int main(void) {
         {"pipe reader woken by fd readiness, got byte", pipe_ok},
         {"same fd supports independent read and write ops", reactor_concurrent_interests()},
         {"a wake before the wait runs without blocking", reactor_wake_before_wait()},
+        {"posted work still wakes the reactor to release its last retain", reactor_posted_work_releases_final_retain()},
         {"cancelled readiness does not wake", reactor_cancellation()},
         {"deferred ops preserve cancellation and callback boundaries", reactor_deferred_op()},
         {"one-shot readiness rearms without duplicate wake", reactor_rearm_is_one_shot()},
@@ -1648,6 +1719,7 @@ int main(void) {
         {"blocking jobs run concurrently and transfer payload ownership exactly once", blocking_work_concurrency_and_ownership()},
         {"blocking shutdown releases queued and running payloads exactly once", blocking_work_shutdown_ownership(false)},
         {"failed blocking posts retire operations and release payloads", blocking_work_shutdown_ownership(true)},
+        {"failed blocking posts wake the reaper while other work is pending", blocking_work_failed_post_wakes_reaper()},
     };
     int total = (int) (sizeof(checks) / sizeof(checks[0]));
     int passed = 0;

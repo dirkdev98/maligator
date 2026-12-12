@@ -164,6 +164,9 @@ bool mal_reactor_has_pending(const MalReactor *r);
  * worker becomes visible; release wakes a blocked reactor so it can recheck idle. */
 bool mal_reactor_retain_work(MalReactor *r);
 bool mal_reactor_release_work(MalReactor *r);
+/* A successful post already wakes the reactor. The last retain still needs a
+ * wake because the reactor may have consumed the post and parked again. */
+bool mal_reactor_release_posted_work(MalReactor *r);
 
 /* Install the reactor-thread callback and signal it from any producer thread.
  * Signals coalesce; a successful call guarantees the reactor thread runs the

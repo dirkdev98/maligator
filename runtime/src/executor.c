@@ -4,15 +4,22 @@
 
 #include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 
+#include "gc_process.h"
+#include "monotonic_clock.h"
 #include "spin_mutex.h"
 
-#define MAL_EXECUTOR_MAX_THREADS 4
+#define MAL_EXECUTOR_MAX_THREADS 1024
 #define MAL_EXECUTOR_MAX_QUEUED 1024
 #define MAL_EXECUTOR_QUEUE_BYTES ((usize) 64 * 1024 * 1024)
 #define MAL_EXECUTOR_WORKING_BYTES ((usize) 512 * 1024 * 1024)
 #define MAL_EXECUTOR_SPARE_JOBS 64
+#define MAL_EXECUTOR_IO_WAKE_LIMIT 2
+#define MAL_EXECUTOR_IO_SPIN_NS 6000
+#define MAL_EXECUTOR_IO_SPIN_MIN_NS 750
+#define MAL_EXECUTOR_IO_SPIN_PROBE_INTERVAL 64
 
 typedef struct MalExecutorJob {
     struct MalExecutorJob *next;
@@ -40,11 +47,8 @@ typedef struct MalExecutorClientState {
 
 struct MalExecutorPool {
     pthread_mutex_t mutex;
-    /** Workers wait here; a submission wakes one, since any worker can take any job. */
     pthread_cond_t work;
-    /** Client shutdown waits here for its running and queued jobs to settle. */
     pthread_cond_t settled;
-    pthread_t threads[MAL_EXECUTOR_MAX_THREADS];
     usize thread_count;
     usize clients;
     usize queued;
@@ -55,12 +59,18 @@ struct MalExecutorPool {
     // Workers blocked on `work` and client shutdowns blocked on `settled`, so submits and
     // finished jobs signal only when someone waits.
     usize idle;
+    bool io;
+    bool io_can_spin;
+    usize waking;
+    bool spinning;
+    _Atomic bool spin_work;
     usize settle_waiters;
     // Finished job records kept for reuse, so a submit does not allocate on its owner's
     // thread for a worker to free on another.
     MalExecutorJob *spare;
     usize spare_count;
     bool stopping;
+    pthread_t threads[];
 };
 
 static pthread_mutex_t mal_executor_registry_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -109,22 +119,80 @@ static void mal_executor_ready_add(MalExecutorPool *pool, MalExecutorClientState
     pool->ready_tail = client;
 }
 
+static MalExecutorClientState *mal_executor_runnable(MalExecutorPool *pool) {
+    MalExecutorClientState *client = pool->ready_head;
+    while (client != nullptr && (client->running >= client->concurrency ||
+            client->head->working_bytes > MAL_EXECUTOR_WORKING_BYTES - pool->working_bytes)) {
+        client = client->ready_next;
+    }
+    return client;
+}
+
+// A spinner and signalled waiters already account for part of the runnable queue.
+// Reserve any additional wake under the lock before signalling.
+static bool mal_executor_request_io_wake(MalExecutorPool *pool) {
+    bool can_signal = pool->waking < pool->idle && pool->waking < MAL_EXECUTOR_IO_WAKE_LIMIT &&
+        pool->queued > pool->waking + pool->spinning;
+    if ((!can_signal && !pool->spinning) || mal_executor_runnable(pool) == nullptr) return false;
+    if (pool->spinning) atomic_store_explicit(&pool->spin_work, true, memory_order_relaxed);
+    if (can_signal) pool->waking++;
+    return can_signal;
+}
+
+// One IO worker can look for another job between short bursts. It checks the queue with
+// the mutex again after the spin, so a submit need only set the hint while it is awake.
+static bool mal_executor_io_spin(MalExecutorPool *pool, i64 budget) {
+    pool->spinning = true;
+    atomic_store_explicit(&pool->spin_work, false, memory_order_relaxed);
+    pthread_mutex_unlock(&pool->mutex);
+    u64 until = mal_monotonic_now_ns() + (u64) budget;
+    do {
+        for (u32 i = 0; i < 32; i++) {
+            if (atomic_load_explicit(&pool->spin_work, memory_order_relaxed)) goto finished;
+#if defined(__aarch64__)
+            __asm__ __volatile__("isb" ::: "memory");
+#elif defined(__x86_64__) || defined(__i386__)
+            __builtin_ia32_pause();
+#endif
+        }
+    } while (mal_monotonic_now_ns() < until);
+finished:
+    mal_mutex_lock_spinning(&pool->mutex);
+    pool->spinning = false;
+    return atomic_load_explicit(&pool->spin_work, memory_order_relaxed);
+}
+
 static void *mal_executor_worker(void *data) {
     MalExecutorPool *pool = data;
+    i64 spin_budget = MAL_EXECUTOR_IO_SPIN_NS;
+    u32 parked_count = 0;
+    bool spun = false;
     mal_mutex_lock_spinning(&pool->mutex);
     for (;;) {
-        MalExecutorClientState *client = pool->ready_head;
-        while (client != nullptr && (client->running >= client->concurrency ||
-                client->head->working_bytes > MAL_EXECUTOR_WORKING_BYTES - pool->working_bytes)) {
-            client = client->ready_next;
-        }
+        MalExecutorClientState *client = mal_executor_runnable(pool);
         if (client == nullptr) {
             if (pool->stopping) break;
+            if (pool->io_can_spin && !spun && !pool->spinning &&
+                    (spin_budget != 0 || parked_count >= MAL_EXECUTOR_IO_SPIN_PROBE_INTERVAL)) {
+                bool probing = spin_budget == 0;
+                i64 budget = probing ? MAL_EXECUTOR_IO_SPIN_NS : spin_budget;
+                if (probing) parked_count = 0;
+                bool hit = mal_executor_io_spin(pool, budget);
+                if (hit) spin_budget = MAL_EXECUTOR_IO_SPIN_NS;
+                else spin_budget = probing ? 0 : budget / 2;
+                if (spin_budget < MAL_EXECUTOR_IO_SPIN_MIN_NS) spin_budget = 0;
+                spun = true;
+                continue;
+            }
             pool->idle++;
             pthread_cond_wait(&pool->work, &pool->mutex);
             pool->idle--;
+            if (pool->waking != 0) pool->waking--;
+            parked_count++;
+            spun = true;
             continue;
         }
+        spun = false;
         mal_executor_ready_remove(pool, client);
         MalExecutorJob *job = client->head;
         client->head = job->next;
@@ -135,24 +203,37 @@ static void *mal_executor_worker(void *data) {
         pool->queued_bytes -= job->queued_bytes;
         pool->working_bytes += job->working_bytes;
         mal_executor_ready_add(pool, client);
+        bool wake = pool->io && mal_executor_request_io_wake(pool);
         pthread_mutex_unlock(&pool->mutex);
+        if (wake) pthread_cond_signal(&pool->work);
         job->run(job->data);
         mal_mutex_lock_spinning(&pool->mutex);
         pool->working_bytes -= job->working_bytes;
         client->running--;
         mal_executor_job_recycle(pool, job);
-        // This worker takes the next eligible job itself; another one is woken only for
-        // further queued work, which a freed concurrency or memory limit may release.
-        if (pool->queued > 1 && pool->idle > 0) pthread_cond_signal(&pool->work);
+        if (!pool->io && pool->queued > 1 && pool->idle > 0) pthread_cond_signal(&pool->work);
         if (pool->settle_waiters > 0) pthread_cond_broadcast(&pool->settled);
     }
     pthread_mutex_unlock(&pool->mutex);
     return nullptr;
 }
 
+static usize mal_executor_io_capacity(usize cpus) {
+    const char *configured = getenv("UV_THREADPOOL_SIZE");
+    usize count = configured == nullptr ? cpus : (usize) strtol(configured, nullptr, 10);
+    if (count == 0) return 1;
+    return count < MAL_EXECUTOR_MAX_THREADS ? count : MAL_EXECUTOR_MAX_THREADS;
+}
+
 static MalExecutorPool *mal_executor_pool_new(MalExecutorClass kind) {
-    MalExecutorPool *pool = calloc(1, sizeof(*pool));
+    bool io = kind == MAL_EXECUTOR_IO;
+    usize cpus = io ? mal_gc_process_cpu_capacity() : 1;
+    usize capacity = io ? mal_executor_io_capacity(cpus) : 2;
+    MalExecutorPool *pool = calloc(1, sizeof(*pool) + capacity * sizeof(pool->threads[0]));
     if (pool == nullptr) return nullptr;
+    pool->io = io;
+    pool->io_can_spin = io && cpus > 1;
+    atomic_init(&pool->spin_work, false);
     if (pthread_mutex_init(&pool->mutex, nullptr) != 0) {
         free(pool);
         return nullptr;
@@ -178,7 +259,6 @@ static MalExecutorPool *mal_executor_pool_new(MalExecutorClass kind) {
         free(pool);
         return nullptr;
     }
-    usize capacity = kind == MAL_EXECUTOR_IO ? 4 : 2;
     for (; pool->thread_count < capacity; pool->thread_count++) {
         if (pthread_create(&pool->threads[pool->thread_count], nullptr,
                 mal_executor_worker, pool) != 0) break;
@@ -251,7 +331,7 @@ bool mal_executor_submit(MalExecutorClient *client, MalExecutorRun run,
     mal_executor_ready_add(pool, state);
     // Signalled after unlocking, so the woken worker does not block on the mutex at once.
     // A worker that is not idle checks the queue under the mutex before it waits.
-    bool wake = pool->idle > 0;
+    bool wake = pool->io ? mal_executor_request_io_wake(pool) : pool->idle > 0;
     pthread_mutex_unlock(&pool->mutex);
     if (wake) pthread_cond_signal(&pool->work);
     return true;
@@ -273,8 +353,11 @@ bool mal_executor_cancel(MalExecutorClient *client, void *data) {
         pool->queued_bytes -= job->queued_bytes;
         if (state->head == nullptr) mal_executor_ready_remove(pool, state);
         mal_executor_job_recycle(pool, job);
+        // Removing the head can reveal a smaller job that fits the working-set budget.
+        bool wake = pool->io && previous == nullptr && mal_executor_request_io_wake(pool);
         if (pool->settle_waiters > 0) pthread_cond_broadcast(&pool->settled);
         pthread_mutex_unlock(&pool->mutex);
+        if (wake) pthread_cond_signal(&pool->work);
         return true;
     }
     pthread_mutex_unlock(&pool->mutex);
