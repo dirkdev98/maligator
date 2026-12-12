@@ -66,15 +66,11 @@ themselves commit the project to optimizing every API.
       node that gains or loses locked callable status (1 of the 68 refreshes since
       11-01) shifts later known-operation indices; only program-image data embeds them.
 
-- [ ] Keep cold CI sanitizer shards under 20 min. Balanced, they still run about 20 min
-      of tests plus 2-6 min of preparation when their cache line is gone or the
-      runtime changed. Each eval flavour then recompiles most runtime units (218 of 244
-      with realms off) at about 85% of the build jobs, so parallel preparations
-      recover little. A cold first preparation runs Cargo beside the runtime C compile
-      and the eval-compiler bake on half of the 4 jobs: 123 to 103 s locally for UBSan
-      default-eval. Cargo is then the long pole, 94-99 s on 2 jobs against 64-71 s on
-      4, while the C side's 2 jobs idle from about 70 s. Only a jobserver that Cargo
-      and the C lanes share could hand those jobs over. Otherwise add a fourth shard.
+- [ ] Keep cold CI sanitizer shards under 20 min. Measure generated C compilation and
+      fixture execution in the largest files after the four-shard layout runs on CI.
+      A cold first preparation splits the build jobs between Cargo and the C runtime
+      plus eval compiler bake. Measure whether a shared jobserver can pass idle C
+      slots to Cargo once the C side finishes.
 
 - [ ] Bound the C function the boxed fact contract of `tests/local/indexed-operand-facts.mjs`
       compiles to: one function of 4.0-4.7 MB, against 117-150 KB in the ordinary

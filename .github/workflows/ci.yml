@@ -67,11 +67,12 @@ jobs:
               lane: sanitizer,
               cache: linux-sanitizer-1,
               shard: 1,
-              shards: 3,
+              shards: 4,
               owner: true,
             }
-          - { lane: sanitizer, cache: linux-sanitizer-2, shard: 2, shards: 3 }
-          - { lane: sanitizer, cache: linux-sanitizer-3, shard: 3, shards: 3 }
+          - { lane: sanitizer, cache: linux-sanitizer-2, shard: 2, shards: 4 }
+          - { lane: sanitizer, cache: linux-sanitizer-3, shard: 3, shards: 4 }
+          - { lane: sanitizer, cache: linux-sanitizer-4, shard: 4, shards: 4 }
     steps:
       - name: Check out the tested revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

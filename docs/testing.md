@@ -343,7 +343,7 @@ passes, using each runner's four-worker budget:
 npm run test:check -- --workers 4 --lane quality
 npm run test:check -- --workers 4 --lane standards
 npm run test:check -- --workers 4 --lane native --shard 1/2     # and 2/2
-npm run test:check -- --workers 4 --lane sanitizer --shard 1/3  # and 2/3, 3/3
+npm run test:check -- --workers 4 --lane sanitizer --shard 1/4  # and 2/4, 3/4, 4/4
 ```
 
 `quality` includes type-check, lint, and both unit selections. `native` and `sanitizer`
