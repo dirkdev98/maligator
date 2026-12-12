@@ -1252,11 +1252,16 @@ static bool ee_emit_cached(MalVm *vm, struct MalNodeEmitLoads *loads, MalValue r
 static __attribute__((noinline)) MalCompletion ee_emit_named_listeners(
     MalVm *vm, MalValue receiver, const char *name, const MalValue *argument, MalValue listeners) {
     MalKey event = mal_intrinsic_static_string_key(vm, (const byte *) name);
-    MalValue roots[] = {receiver, argument == nullptr ? mal_value_new_undefined() : *argument, event.value};
+    MalValue roots[] = {receiver, argument == nullptr ? MAL_VALUE_UNDEFINED : *argument, event.value, listeners};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    bool emitted = ee_emit_listeners(
-        vm, roots[0], event, roots[2], listeners, roots + 1, argument == nullptr ? 0 : 1);
+    i32 argc = argument == nullptr ? 0 : 1;
+    bool emitted = true;
+    if (mal_value_is_callable(listeners)) {
+        ee_call_listener(vm, listeners, roots[0], roots[2], roots + 1, argc);
+    } else {
+        emitted = ee_emit_listener_array(vm, roots[0], event, roots[2], listeners, roots + 1, argc);
+    }
     mal_gc_unroot(&root);
     return vm->completion.kind == MAL_COMPLETION_THROW
         ? vm->completion
