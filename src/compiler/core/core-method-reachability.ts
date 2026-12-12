@@ -57,6 +57,7 @@ export const IMPLICITLY_CALLED_METHOD_NAMES: ReadonlySet<string> = new Set([
 	"off",
 	"runInAsyncScope",
 	// Methods the C host components call by name.
+	"_releaseControl",
 	"abort",
 	"addEventListener",
 	"addRequest",
