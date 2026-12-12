@@ -89,6 +89,11 @@ typedef struct MalNodeNetSocketState {
     MalValue server;
     MalNodeNetWrite *write_head;
     MalNodeNetWrite *write_tail;
+    MalNodeNetWrite *tls_batch_cursor;
+    MalNodeNetWrite *tls_batch_tail;
+    usize tls_batch_written;
+    MalHostCheckJob tls_completion;
+    u64 tls_completed_token;
     /* Owned UTF-8 Unix socket path for pipe connections, else null. */
     char *path;
     MalNodeNetAddress *addresses;
@@ -500,6 +505,7 @@ static void net_read_unblock(MalVm *vm, MalNodeNetSocketState *state) {
 }
 
 static void net_state_free(MalNodeNetSocketState *state) {
+    if (state->tls_completion.waker.fn != nullptr) mal_host_cancel_check(mal_host(state->vm), &state->tls_completion);
     if (state->read_backpressured) net_read_backpressured--;
     MalNodeNetWrite *write = state->write_head;
     while (write != nullptr) {
@@ -1213,6 +1219,60 @@ static bool net_chunk_bytes(
     return true;
 }
 
+static void net_tls_checked(void *owner);
+
+/* Writable submits everything queued behind the previous TLS write as one writev. Its
+ * callbacks observe the whole batch complete even when the transport needs several turns. */
+static bool net_submit_tls_batch(MalNodeNetSocketState *state) {
+    if (state->tls_batch_cursor == nullptr) {
+        MalNodeNetWrite *next = state->write_head;
+        while (next != nullptr && next->token <= state->tls_completed_token) next = next->next;
+        if (next == nullptr) return true;
+        state->tls_batch_cursor = next;
+        state->tls_batch_tail = state->write_tail;
+    }
+    MalNodeNetWrite *first = state->tls_batch_cursor;
+    usize selected = 0;
+    for (MalNodeNetWrite *part = first; ; part = part->next) {
+        usize len = part->length - part->offset;
+        if (len >= NET_WRITE_SEGMENT - selected) {
+            selected = NET_WRITE_SEGMENT;
+            break;
+        }
+        selected += len;
+        if (part == state->tls_batch_tail) break;
+    }
+    bool whole = selected == first->length && first->offset == 0;
+    byte *bytes = first->bytes;
+    if (!whole) {
+        bytes = malloc(selected);
+        if (bytes == nullptr) {
+            mal_vm_throw_allocation_error(state->vm);
+            return false;
+        }
+        usize at = 0;
+        for (MalNodeNetWrite *part = first; at < selected; part = part->next) {
+            usize len = part->length - part->offset;
+            if (len > selected - at) len = selected - at;
+            if (len != 0) memcpy(bytes + at, part->bytes + part->offset, len);
+            at += len;
+        }
+    }
+    bool flushed;
+    if (!mal_tcp_write_owned(mal_host(state->vm), state->operation, bytes, selected, first->token, &flushed)) {
+        if (!whole) free(bytes);
+        mal_vm_throw_error(state->vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+            "Socket transport rejected an accepted write");
+        return false;
+    }
+    if (whole) first->bytes = nullptr;
+    state->active_segment = selected;
+    state->write_in_flight = true;
+    if (flushed) mal_host_schedule_check(mal_host(state->vm), &state->tls_completion,
+        (MalWaker) {.fn = net_tls_checked, .data = state});
+    return true;
+}
+
 static bool net_pump_writes(MalNodeNetSocketState *state) {
     if (state->tls_first_write != 0
         && (state->write_head == nullptr || state->write_head->token >= state->tls_first_write)) {
@@ -1221,9 +1281,10 @@ static bool net_pump_writes(MalNodeNetSocketState *state) {
         MalHost *host = mal_host(state->vm);
         if (!host->node_net_tls->activate(host, state->operation)) return false;
     }
-    if (state->resolving || state->write_in_flight || state->write_head == nullptr) {
+    if (state->resolving || state->destroyed || state->write_in_flight || state->write_head == nullptr) {
         return true;
     }
+    if (state->secure && state->tls_first_write == 0) return net_submit_tls_batch(state);
     MalNodeNetWrite *write = state->write_head;
     usize selected = write->length - write->offset;
     if (selected > NET_WRITE_SEGMENT) selected = NET_WRITE_SEGMENT;
@@ -1234,7 +1295,7 @@ static bool net_pump_writes(MalNodeNetSocketState *state) {
     }
     memcpy(segment, write->bytes + write->offset, selected);
     if (!mal_tcp_write_owned(
-            mal_host(state->vm), state->operation, segment, selected, write->token)) {
+            mal_host(state->vm), state->operation, segment, selected, write->token, nullptr)) {
         free(segment);
         mal_vm_throw_error(state->vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
                            "Socket transport rejected an accepted write");
@@ -1316,7 +1377,7 @@ static MalValue net_write_done_task(
     return mal_value_new_undefined();
 }
 
-/* Whether a write may go straight to the kernel: nothing queued or in flight ahead of it, and no TLS layer. */
+/* A new write may reach the transport immediately once every preceding write is complete. */
 static bool net_writes_idle(const MalNodeNetSocketState *state) {
     return state->connected && !state->resolving && !state->destroyed && !state->ending && !state->write_in_flight
         && state->write_head == nullptr && state->tls_first_write == 0;
@@ -1384,19 +1445,19 @@ static MalValue net_write(MalVm *vm, MalValue receiver, MalNodeNetSocketState *s
         free(bytes);
         return net_refuse_write(vm, receiver, state, callback, from_end);
     }
-    if (length == 0) {
+    if (length == 0 && !state->secure) {
         free(bytes);
         if (!mal_value_is_undefined(callback)) {
             mal_vm_call_value(vm, callback, mal_value_new_undefined(), nullptr, 0);
         }
         return mal_value_new_boolean(true);
     }
-    // Like libuv's try-write: with nothing queued ahead, the kernel takes what it can straight from the
-    // chunk, so a stream it keeps up with costs no copy and no completion turn per chunk.
-    usize written = idle ? mal_tcp_try_write(mal_host(vm), state->operation, view, length) : 0;
+    // TLS can seal from the borrowed view now, but Writable keeps it charged until the
+    // transport reports that its ciphertext drained. Plain TCP can complete in this call.
+    usize written = idle && length != 0 ? mal_tcp_try_write(mal_host(vm), state->operation, view, length) : 0;
     usize charged = length;
     state->bytes_written += length;
-    if (written == length) {
+    if (written == length && !state->secure) {
         free(bytes);
         if (state->idle_timeout != nullptr) {
             net_refresh_idle_timeout(vm, state->idle_timeout);
@@ -1406,7 +1467,12 @@ static MalValue net_write(MalVm *vm, MalValue receiver, MalNodeNetSocketState *s
         if (!mal_value_is_undefined(callback)) net_next_tick(vm, receiver, net_write_done_task, &callback, 1);
         return mal_value_new_boolean(true);
     }
-    if (bytes == nullptr) {
+    if (written == length) {
+        free(bytes);
+        bytes = nullptr;
+        written = 0;
+        length = 0;
+    } else if (bytes == nullptr) {
         bytes = malloc(length - written);
         if (bytes == nullptr) {
             mal_vm_throw_allocation_error(vm);
@@ -1435,7 +1501,7 @@ static MalValue net_write(MalVm *vm, MalValue receiver, MalNodeNetSocketState *s
     state->pending_write_bytes += charged;
     usize high_water;
     if (!net_write_high_water(vm, state, &high_water)) return mal_value_new_undefined();
-    bool below_high_water = state->pending_write_bytes < high_water;
+    bool below_high_water = state->pending_write_bytes == 0 || state->pending_write_bytes < high_water;
     if (!below_high_water) state->backpressured = true;
     net_sync_write_state(vm, state);
     if (!net_pump_writes(state)) return mal_value_new_boolean(false);
@@ -1850,13 +1916,15 @@ static void net_scan_roots(MalVm *vm, void *data) {
     }
 }
 
-/* Pops the fully written head write and runs its callback in the write's async context. */
-static void net_finish_head_write(MalVm *vm, MalNodeNetSocketState *state) {
+/* Keep the callback and its context in the scanned queue while updating Writable state. */
+static void net_finish_head_write(MalVm *vm, MalNodeNetSocketState *state, MalValue error) {
     MalNodeNetWrite *write = state->write_head;
+    if (write->token > state->tls_completed_token) {
+        state->pending_write_bytes -= write->charged;
+        net_sync_write_state(vm, state);
+    }
     state->write_head = write->next;
     if (state->write_head == nullptr) state->write_tail = nullptr;
-    state->pending_write_bytes -= write->charged;
-    net_sync_write_state(vm, state);
     MalValue callback = write->callback;
     MalAsyncContext *async_context = write->async_context;
     free(write->bytes);
@@ -1866,15 +1934,104 @@ static void net_finish_head_write(MalVm *vm, MalNodeNetSocketState *state) {
     mal_gc_root(&root, &callback, 1);
     MalAsyncContextScope scope;
     mal_async_context_scope_enter(vm, &scope, async_context);
-    MalValue null = mal_value_new_null();
-    mal_vm_call_value(vm, callback, mal_value_new_undefined(), &null, 1);
+    mal_vm_call_value(vm, callback, mal_value_new_undefined(), &error, 1);
     mal_async_context_scope_exit(vm, &scope);
     mal_gc_unroot(&root);
 }
 
+static void net_tls_batch_complete(MalVm *vm, MalNodeNetSocketState *state, u64 token) {
+    MalNodeNetWrite *part = state->tls_batch_cursor;
+    if (state->destroyed || !state->write_in_flight || part->token != token) return;
+    usize consumed = state->active_segment;
+    state->write_in_flight = false;
+    state->active_segment = 0;
+    for (;;) {
+        usize available = part->length - part->offset;
+        if (available > consumed) {
+            part->offset += consumed;
+            break;
+        }
+        consumed -= available;
+        part->offset = part->length;
+        state->tls_batch_written += part->charged;
+        if (part == state->tls_batch_tail) {
+            part = nullptr;
+            break;
+        }
+        part = part->next;
+        if (consumed == 0 && part->length > part->offset) break;
+    }
+    state->tls_batch_cursor = part;
+    if (state->idle_timeout != nullptr) {
+        net_refresh_idle_timeout(vm, state->idle_timeout);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) return;
+    }
+    if (part != nullptr) {
+        net_submit_tls_batch(state);
+        return;
+    }
+    state->tls_completed_token = state->tls_batch_tail->token;
+    state->tls_batch_tail = nullptr;
+    state->pending_write_bytes -= state->tls_batch_written;
+    state->tls_batch_written = 0;
+    bool drained = state->backpressured && state->pending_write_bytes == 0;
+    if (drained) state->backpressured = false;
+    net_sync_write_state(vm, state);
+    if (!net_pump_writes(state)) return;
+    if (drained && !state->ending && !state->destroyed) net_emit(vm, state->receiver, "drain", nullptr, 0);
+    while (state->write_head != nullptr && state->write_head->token <= state->tls_completed_token
+        && vm->completion.kind != MAL_COMPLETION_THROW)
+        net_finish_head_write(vm, state, mal_value_new_null());
+    if (vm->completion.kind != MAL_COMPLETION_THROW) net_maybe_shutdown_write(state);
+}
+
+/* A native TLS write still owns its callbacks when destroy closes the descriptor.
+ * Writable rejects the later buffered entries with the stream's destroy error. */
+static void net_fail_tls_writes(MalVm *vm, MalNodeNetSocketState *state, int error_number) {
+    state->destroyed = true;
+    state->backpressured = false;
+    MalValue error = mal_node_socket_error(vm, error_number, "write", nullptr, 0);
+    MalRootSpan root;
+    mal_gc_root(&root, &error, 1);
+    u64 submitted = state->tls_batch_tail == nullptr ? 0 : state->tls_batch_tail->token;
+    while (state->write_head != nullptr && vm->completion.kind != MAL_COMPLETION_THROW) {
+        u64 token = state->write_head->token;
+        MalValue reason = token > submitted && !mal_value_is_nil(state->destroy_error) ? state->destroy_error : error;
+        net_finish_head_write(vm, state, token <= state->tls_completed_token ? mal_value_new_null() : reason);
+    }
+    mal_gc_unroot(&root);
+}
+
+static void net_tls_checked(void *owner) {
+    MalNodeNetSocketState *state = owner;
+    MalVm *vm = state->vm;
+#if MAL_REALMS
+    MalRealm *saved_realm = vm->current_realm;
+    mal_realm_switch(vm, state->realm);
+#endif
+    MalAsyncContextScope scope;
+    mal_async_context_scope_enter(vm, &scope, state->async_context);
+    net_tls_batch_complete(vm, state, state->tls_batch_cursor->token);
+    mal_async_context_scope_exit(vm, &scope);
+#if MAL_REALMS
+    mal_realm_switch(vm, saved_realm);
+#endif
+}
+
 static void net_write_complete(MalVm *vm, MalNodeNetSocketState *state, u64 token) {
+    if (state->tls_batch_cursor != nullptr) {
+        net_tls_batch_complete(vm, state, token);
+        return;
+    }
     MalNodeNetWrite *write = state->write_head;
     if (write == nullptr || write->token != token || !state->write_in_flight) return;
+    if (state->secure && state->tls_first_write == 0) {
+        // A write submitted while connecting can finish after TLS authorizes the socket.
+        state->tls_batch_cursor = write;
+        state->tls_batch_tail = write;
+        net_tls_batch_complete(vm, state, token);
+        return;
+    }
     write->offset += state->active_segment;
     state->active_segment = 0;
     state->write_in_flight = false;
@@ -1886,13 +2043,13 @@ static void net_write_complete(MalVm *vm, MalNodeNetSocketState *state, u64 toke
     // A callback can write, destroy or start TLS, so each pass rechecks the state.
     while ((write = state->write_head) != nullptr && vm->completion.kind != MAL_COMPLETION_THROW) {
         if (write->offset < write->length) {
-            if (state->write_in_flight || state->destroyed || state->tls_first_write != 0) break;
+            if (state->write_in_flight || state->destroyed || state->secure || state->tls_first_write != 0) break;
             usize written = mal_tcp_try_write(
                 mal_host(vm), state->operation, write->bytes + write->offset, write->length - write->offset);
             write->offset += written;
             if (write->offset < write->length) break;
         }
-        net_finish_head_write(vm, state);
+        net_finish_head_write(vm, state, mal_value_new_null());
     }
     if (vm->completion.kind == MAL_COMPLETION_THROW) return;
     if (state->backpressured && state->write_head == nullptr) {
@@ -3681,6 +3838,12 @@ bool mal_node_net_drain(MalVm *vm) {
     } else if (task.kind == MAL_HOST_TASK_PROGRESS) {
         net_dispatch_progress(vm, state, data);
     } else {
+        if (state->secure && state->write_head != nullptr) {
+            MalTcpTerminal *terminal = data;
+            int code = terminal != nullptr && terminal->error != 0 ? terminal->error
+                : task.result == MAL_HOST_TERMINAL_CANCELLED ? EBADF : EPIPE;
+            net_fail_tls_writes(vm, state, code);
+        }
         net_state_unlink(state);
         MalValue server = state->server;
         MalRootSpan server_root;

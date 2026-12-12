@@ -50,6 +50,24 @@ static MAL_ISOLATE_LOCAL MalHostTerminationCheck mal_host_termination_check;
 // Keep at most one record and bound its argument storage to the header size.
 static MAL_ISOLATE_LOCAL MalHostTimer *spare_timer;
 
+void mal_host_schedule_check(MalHost *host, MalHostCheckJob *job, MalWaker waker) {
+    job->waker = waker;
+    job->previous = host->check_tail;
+    job->next = nullptr;
+    if (host->check_tail != nullptr) host->check_tail->next = job;
+    else host->check_head = job;
+    host->check_tail = job;
+}
+
+void mal_host_cancel_check(MalHost *host, MalHostCheckJob *job) {
+    if (job->waker.fn == nullptr) return;
+    if (job->previous != nullptr) job->previous->next = job->next;
+    else host->check_head = job->next;
+    if (job->next != nullptr) job->next->previous = job->previous;
+    else host->check_tail = job->previous;
+    job->waker.fn = nullptr;
+}
+
 void mal_host_set_immediate_drain(MalHostImmediateDrain drain) {
     mal_host_immediate_drain = drain;
 }
@@ -349,6 +367,7 @@ void mal_host_run_event_loop_until(MalVm *vm, bool (*stop)(MalVm *, void *), voi
     bool progressed = true;
     bool prefer_reactor = false;
     i64 immediate_cutoff = 0;
+    bool native_checks_ran = false;
     i32 macrotasks_since_poll = MAL_HOST_REACTOR_POLL_INTERVAL;
     /* The poll phase: the host tasks that arrived before a poll returned run ahead of
      * the check phase, as libuv runs every callback one poll found before setImmediate's.
@@ -384,7 +403,7 @@ void mal_host_run_event_loop_until(MalVm *vm, bool (*stop)(MalVm *, void *), voi
             continue;
         }
         // A check phase in progress finishes first.
-        if (poll_bound != 0 && immediate_cutoff == 0) {
+        if (poll_bound != 0 && immediate_cutoff == 0 && !native_checks_ran) {
             if (mal_host_run_runtime_macrotask(vm, poll_bound)) {
                 progressed = true;
                 prefer_reactor = true;
@@ -395,13 +414,29 @@ void mal_host_run_event_loop_until(MalVm *vm, bool (*stop)(MalVm *, void *), voi
             poll_bound = next_poll_bound;
             next_poll_bound = 0;
         }
+        if (immediate_cutoff == 0 && !native_checks_ran && host->check_head != nullptr) {
+            // Node drains native completions, then their microtasks, then JS immediates.
+            // A write started by those microtasks belongs to the next check phase.
+            do {
+                MalHostCheckJob *job = host->check_head;
+                MalWaker waker = job->waker;
+                mal_host_cancel_check(host, job);
+                waker.fn(waker.data);
+                macrotasks_since_poll++;
+                if (mal_gc_poll) mal_gc_safepoint(vm);
+            } while (host->check_head != nullptr && vm->completion.kind != MAL_COMPLETION_THROW && !mal_gc_terminating());
+            native_checks_ran = true;
+            progressed = true;
+            continue;
+        }
         if (mal_host_immediate_drain != nullptr && mal_host_immediate_drain(vm, &immediate_cutoff)) {
             progressed = true;
             macrotasks_since_poll++;
             if (mal_gc_poll) mal_gc_safepoint(vm);
             continue;
         }
-        bool finished_immediates = immediate_cutoff != 0;
+        bool finished_immediates = immediate_cutoff != 0 || native_checks_ran;
+        native_checks_ran = false;
         immediate_cutoff = 0;
         if (prefer_reactor && mal_host_drain_ready_timer(vm)) {
             progressed = true;

@@ -8,6 +8,12 @@
 #include "reactor.h"
 #include "vm.h"
 
+typedef struct MalHostCheckJob {
+    struct MalHostCheckJob *previous;
+    struct MalHostCheckJob *next;
+    MalWaker waker;
+} MalHostCheckJob;
+
 /*
  * The host context. Holds
  * the platform services an embedder provides: the I/O reactor now, threads/clock later. It is
@@ -22,6 +28,8 @@
 typedef struct MalHost {
     MalReactor reactor;
     MalHostTasks tasks;
+    MalHostCheckJob *check_head;
+    MalHostCheckJob *check_tail;
     MalHostPostedTasks posted_tasks;
     MalDns dns;
     MalArgon2 argon2;
@@ -46,6 +54,11 @@ typedef struct MalHost {
     // A supervised development generation: its listening sockets outlive it.
     bool retain_listeners;
 } MalHost;
+
+/* Owner-embedded jobs run in FIFO order in the native check phase, before JS immediates.
+ * The owner keeps any JS values rooted and cancels its job before releasing the storage. */
+void mal_host_schedule_check(MalHost *host, MalHostCheckJob *job, MalWaker waker);
+void mal_host_cancel_check(MalHost *host, MalHostCheckJob *job);
 
 /* Standalone lifecycle for embedders and host-only tests. */
 bool mal_host_init(MalHost *host);

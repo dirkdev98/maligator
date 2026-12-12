@@ -282,7 +282,7 @@ static bool ws_uncork(MalWebSocket *ws) {
     u64 token = ws->cork_payload + 1;
     ws->cork = (WsBuffer) {0};
     ws->cork_payload = 0;
-    if (!mal_tcp_write_owned(mal_host(ws->vm), ws->operation, batch, length, token)) {
+    if (!mal_tcp_write_owned(mal_host(ws->vm), ws->operation, batch, length, token, nullptr)) {
         free(batch);
         return false;
     }
@@ -313,7 +313,7 @@ static bool ws_write_frame(MalWebSocket *ws, u8 opcode, const byte *payload, usi
         free(frame);
         return false;
     }
-    if (!mal_tcp_write_owned(mal_host(ws->vm), ws->operation, frame, size, token)) {
+    if (!mal_tcp_write_owned(mal_host(ws->vm), ws->operation, frame, size, token, nullptr)) {
         free(frame);
         return false;
     }
@@ -779,7 +779,7 @@ static void ws_arm_deadline(MalWebSocket *ws, i64 ms) {
 }
 
 static void ws_send_request(MalWebSocket *ws) {
-    if (mal_tcp_write_owned(mal_host(ws->vm), ws->operation, ws->request, ws->request_length, 0))
+    if (mal_tcp_write_owned(mal_host(ws->vm), ws->operation, ws->request, ws->request_length, 0, nullptr))
         ws->request = nullptr;
     else ws_fail(ws->vm, ws, 0);
 }

@@ -311,6 +311,71 @@ async function echo(label, serverOptions, clientOptions) {
 	);
 }
 
+{
+	const server = tls.createServer({ cert: CERT, key: KEY }, (socket) => socket.resume());
+	await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+	const client = await connectClient(server.address().port, { ca: CA });
+	await new Promise((resolve) => client.once("secureConnect", resolve));
+	const chunk = Buffer.alloc(client.writableHighWaterMark);
+	const events = [];
+	client.once("drain", () =>
+		events.push(["drain", client.writableLength, client.writableNeedDrain]),
+	);
+	await Promise.all(
+		[chunk, Buffer.alloc(0), chunk, chunk].map(
+			(part, index) =>
+				new Promise((resolve) => {
+					const writable = client.write(part, () => {
+						events.push(["callback", index, client.writableLength]);
+						resolve();
+					});
+					events.push([
+						"write",
+						writable,
+						client.writableLength,
+						client.writableNeedDrain,
+					]);
+				}),
+		),
+	);
+	console.log("TLS write backpressure", JSON.stringify(events));
+	const order = [];
+	const wrote = new Promise((resolve) => {
+		client.write(Buffer.alloc(0), () => {
+			order.push("write callback");
+			resolve();
+		});
+		order.push("write returned");
+	});
+	const checked = new Promise((resolve) =>
+		setImmediate(() => {
+			order.push("immediate");
+			resolve();
+		}),
+	);
+	await Promise.all([wrote, checked]);
+	console.log("TLS empty write", order.join(", "));
+
+	const reason = new Error("cancel pending writes");
+	const cancelled = [];
+	const closed = new Promise((resolve) => client.on("close", resolve));
+	client.on("error", (error) => cancelled.push(["socket", error === reason]));
+	for (const part of ["a", "b"]) {
+		client.write(part, (error) => {
+			cancelled.push([
+				part,
+				error instanceof Error,
+				error === reason,
+				client.writableLength,
+			]);
+		});
+	}
+	client.destroy(reason);
+	await closed;
+	console.log("TLS cancelled writes", JSON.stringify(cancelled));
+	await new Promise((resolve) => server.close(resolve));
+}
+
 await echo("plain", { cert: CERT, key: KEY }, { ca: CA });
 await echo(
 	"alpn",

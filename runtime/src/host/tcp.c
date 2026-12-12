@@ -26,6 +26,8 @@ typedef struct MalTcpWrite {
     usize length;
     usize offset;
     u64 token;
+    /* Valid only while the submitting call is flushing the queue. */
+    bool *flushed;
     struct MalTcpWrite *next;
 } MalTcpWrite;
 
@@ -433,17 +435,21 @@ static bool tcp_finish_write(
     MalTcpConnection *connection, MalTcpWrite *write) {
     connection->write_head = write->next;
     if (connection->write_head == nullptr) connection->write_tail = nullptr;
+    u64 token = write->token;
+    bool *flushed = write->flushed;
+    free(write->bytes);
+    free(write);
+    if (flushed != nullptr) {
+        *flushed = true;
+        return true;
+    }
     MalTcpProgress *progress = calloc(1, sizeof(MalTcpProgress));
     if (progress == nullptr) {
-        free(write->bytes);
-        free(write);
         errno = ENOMEM;
         return false;
     }
     progress->kind = MAL_TCP_WRITE_COMPLETE;
-    progress->write_token = write->token;
-    free(write->bytes);
-    free(write);
+    progress->write_token = token;
     if (!tcp_progress(connection, progress)) {
         errno = ENOMEM;
         return false;
@@ -498,8 +504,9 @@ static bool tcp_flush_raw(MalTcpConnection *connection) {
 
 static bool tcp_flush_tls(MalTcpConnection *connection) {
     usize turn = 0;
-    while (turn < MAL_TCP_IO_TURN) {
+    for (;;) {
         if (mal_tls_client_wants_write(connection->tls) > 0) {
+            if (turn >= MAL_TCP_IO_TURN) break;
             ssize_t count = tcp_tls_send(connection);
             if (count > 0) {
                 turn += (usize) count;
@@ -526,6 +533,7 @@ static bool tcp_flush_tls(MalTcpConnection *connection) {
             if (!tcp_finish_write(connection, write)) return false;
             continue;
         }
+        if (turn >= MAL_TCP_IO_TURN) break;
         usize consumed = 0;
         if (mal_tls_client_write_plaintext(connection->tls,
                 write->bytes + write->offset, write->length - write->offset,
@@ -682,9 +690,11 @@ void mal_tcp_set_write_limit(MalHost *host, MalHostHandle operation, usize limit
 
 bool mal_tcp_write_owned(
     MalHost *host, MalHostHandle operation, byte *bytes, usize length,
-    u64 write_token) {
+    u64 write_token, bool *flushed) {
     MalTcpConnection *connection = host == nullptr ? nullptr : tcp_find(host, operation);
-    if (connection == nullptr || bytes == nullptr || length == 0) return false;
+    if (flushed != nullptr) *flushed = false;
+    if (connection == nullptr || (length != 0 && bytes == nullptr)) return false;
+    if (length == 0 && (flushed == nullptr || connection->tls == nullptr || connection->tls_deferred)) return false;
     usize limit = connection->write_limit == 0 ? MAL_TCP_WRITE_MAX : connection->write_limit;
     if (connection->queued_write_bytes > limit || length > limit - connection->queued_write_bytes) {
         return false;
@@ -698,9 +708,13 @@ bool mal_tcp_write_owned(
     else connection->write_tail->next = write;
     connection->write_tail = write;
     connection->queued_write_bytes += length;
-    if (!connection->connecting && !connection->write_op.active
-        && !tcp_flush(connection)) {
-        tcp_complete(connection, MAL_HOST_TERMINAL_ERROR, errno == 0 ? EIO : errno);
+    if (!connection->connecting && !connection->write_op.active) {
+        write->flushed = flushed;
+        if (!tcp_flush(connection)) {
+            tcp_complete(connection, MAL_HOST_TERMINAL_ERROR, errno == 0 ? EIO : errno);
+        } else if (flushed != nullptr && !*flushed) {
+            write->flushed = nullptr;
+        }
     }
     return true;
 }

@@ -62,11 +62,13 @@ void mal_tcp_set_connect_deadline(MalHost *host, MalHostHandle operation, u32 ti
 void mal_tcp_set_handshake_deadline(MalHost *host, MalHostHandle operation, u32 timeout_ms);
 /* Protocols with bounded whole-frame writes can select their own queue budget. */
 void mal_tcp_set_write_limit(MalHost *host, MalHostHandle operation, usize limit);
-bool mal_tcp_write_owned(
-    MalHost *host, MalHostHandle operation, byte *bytes, usize length,
-    u64 write_token);
-/* Writes what the kernel takes right now on a plain connection with no write queued, and returns the
- * count. The caller queues the rest with `mal_tcp_write_owned`, which also reports a failed socket. */
+/* Takes ownership on success. With a flushed output, a synchronous write leaves
+ * completion scheduling to the caller. A zero-length TLS write waits for the ciphertext
+ * from a preceding try_write. Pending writes publish MAL_TCP_WRITE_COMPLETE. */
+bool mal_tcp_write_owned(MalHost *host, MalHostHandle operation, byte *bytes, usize length,
+    u64 token, bool *flushed);
+/* Sends from a borrowed view on an idle transport. TLS returns the plaintext sealed,
+ * including records still waiting on the kernel. */
 usize mal_tcp_try_write(MalHost *host, MalHostHandle operation, const byte *bytes, usize length);
 typedef enum MalTcpWriteShutdown {
     MAL_TCP_SHUTDOWN_FAILED,
