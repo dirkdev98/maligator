@@ -258,7 +258,7 @@ export function emitProductCliTranslationUnits(
 						: file,
 				compiled: true,
 				assets,
-				assetSourceDirectory: outDir,
+				assetEmbedPath: (file) => path.relative(outDir, file).split(path.sep).join("/"),
 				toolchainBridge: true,
 			}),
 			emitWorkerRegistryTranslationUnit(

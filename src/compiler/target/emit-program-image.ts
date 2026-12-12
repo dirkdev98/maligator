@@ -1,4 +1,3 @@
-import * as path from "node:path";
 import type { IncludedAsset } from "../../assets.ts";
 import type { PlatformData } from "../../platform/catalog.ts";
 import {
@@ -155,8 +154,12 @@ export interface EmitOptions {
 
 	/** The embedded copies of the `maligator:assets` declarations this executable reaches. */
 	assets?: Array<IncludedAsset>;
-	/** When snapshots travel with the generated C, resolve their names from that directory. */
-	assetSourceDirectory?: string;
+	/**
+	 * Names each embedded asset file's `#embed` operand. A build whose generated C travels
+	 * with its asset snapshots passes a name relative to that C, so the sources stay
+	 * identical across scratch directories. Defaults to the absolute source path.
+	 */
+	assetEmbedPath?: (sourcePath: string) => string;
 
 	/** A native driver can initialize builtins beyond the JavaScript image's manifest. */
 	fullBuiltinMembers?: boolean;
@@ -2893,7 +2896,7 @@ export function emitProgramTranslationUnits(
 		...assetDataTranslationUnits(
 			options.assets ?? [],
 			options.symbolSuffix ?? "",
-			options.assetSourceDirectory,
+			options.assetEmbedPath,
 		),
 	];
 }
@@ -3303,7 +3306,7 @@ export function assetTableLines(
 export function assetDataTranslationUnits(
 	assets: ReadonlyArray<IncludedAsset>,
 	suffix: string,
-	sourceDirectory?: string,
+	embedPath: (sourcePath: string) => string = (sourcePath) => sourcePath,
 ): Array<GeneratedTranslationUnit> {
 	return assets.flatMap((asset, assetIndex) => {
 		const files = asset.files.flatMap((file, fileIndex) =>
@@ -3314,18 +3317,12 @@ export function assetDataTranslationUnits(
 		);
 		if (files.length === 0) return [];
 		const source = files
-			.flatMap(({ sourcePath, size, symbol }) => {
-				const file =
-					sourceDirectory === undefined
-						? sourcePath
-						: path.relative(sourceDirectory, sourcePath).split(path.sep).join("/");
-				return [
-					`const unsigned char ${symbol}[] = {`,
-					`#embed "${cEscapeString(file)}"`,
-					"};",
-					`static_assert(sizeof ${symbol} == ${size}, "asset file changed after it was recorded");`,
-				];
-			})
+			.flatMap(({ sourcePath, size, symbol }) => [
+				`const unsigned char ${symbol}[] = {`,
+				`#embed "${cEscapeString(embedPath(sourcePath))}"`,
+				"};",
+				`static_assert(sizeof ${symbol} == ${size}, "asset file changed after it was recorded");`,
+			])
 			.join("\n");
 		return [
 			{
@@ -3345,7 +3342,7 @@ function inlineAssetData(options: EmitOptions): Array<string> {
 	return assetDataTranslationUnits(
 		options.assets ?? [],
 		options.symbolSuffix ?? "",
-		options.assetSourceDirectory,
+		options.assetEmbedPath,
 	).flatMap((unit) => unit.sourceChunks);
 }
 
