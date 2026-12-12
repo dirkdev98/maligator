@@ -947,13 +947,6 @@ distinct when measuring text work.
       encoding/surrogate controls, rejecting work that merely shifts cost between
       construction and traversal.
 
-- [ ] Reduce small file-write queue overhead. `fs-write-stream-small-queued` takes
-      about 712 ns and 14.35k process instructions per KiB on Maligator, against
-      Node's 665 ns and 17.81k and Bun's 64,167 ns and 376.60k. Samples on the
-      mutator include the Writable request objects and their property stores.
-      Measure fewer queue objects with equivalent callbacks, drain and bounded
-      memory across both small-file write cases.
-
 - [ ] Close the HTTP/2 download gap. `http2-stream-download` takes about 664 ns and
       5.12k instructions per KiB, against Node's 613 ns and 5.89k and Bun's 660 ns and
       4.76k; the runtime-gap harness puts it at 1.11x Node. The case is latency-bound:

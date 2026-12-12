@@ -480,6 +480,7 @@ typedef struct StreamOptionsLayout {
  */
 struct MalNodeStreamCaches {
     u32 layout_count;
+    MalShape *write_record_shape;
     StreamLayout layouts[STREAM_LAYOUT_CAPACITY];
     MalInlineCache sites[STREAM_LOAD_COUNT][STREAM_LOAD_WAYS];
     u8 load_victims[STREAM_LOAD_COUNT];
@@ -3851,6 +3852,20 @@ static bool stream_write_can_start(MalVm *vm, StreamView *self, StreamView *stat
         && !stream_view_true(vm, state, STREAM_FIELD_DESTROYED);
 }
 
+static MalShape *stream_write_record_shape(MalVm *vm) {
+    struct MalNodeStreamCaches *caches = stream_caches(vm);
+    if (caches != nullptr && caches->write_record_shape != nullptr) return caches->write_record_shape;
+    MalString *keys[] = {
+        mal_intrinsic_static_ascii(vm, (const byte *) "chunk"),
+        mal_intrinsic_static_ascii(vm, (const byte *) "encoding"),
+        mal_intrinsic_static_ascii(vm, (const byte *) "callback"),
+        mal_intrinsic_static_ascii(vm, (const byte *) "size"),
+    };
+    MalShape *shape = mal_shape_from_string_keys(&vm->heap, keys, countof(keys));
+    if (caches != nullptr) caches->write_record_shape = shape;
+    return shape;
+}
+
 static void stream_enqueue_write(
     MalVm *vm, StreamView *state, MalValue chunk,
     MalValue encoding, MalValue callback, i32 chunk_size) {
@@ -3865,11 +3880,11 @@ static void stream_enqueue_write(
         roots[4] = stream_new_array(vm);
         stream_view_set(vm, state, STREAM_FIELD_MAL_WRITE_QUEUE, roots[4]);
     }
-    roots[5] = mal_value_from_object(mal_intrinsic_new_object(vm));
-    stream_set(vm, roots[5], "chunk", roots[1]);
-    stream_set(vm, roots[5], "encoding", roots[2]);
-    stream_set(vm, roots[5], "callback", roots[3]);
-    stream_set(vm, roots[5], "size", mal_value_from_i32(chunk_size));
+    MalShape *shape = stream_write_record_shape(vm);
+    MalObject *prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]);
+    const MalValue fields[] = {roots[1], roots[2], roots[3], mal_value_from_i32(chunk_size)};
+    roots[5] = mal_value_from_object(mal_object_new_shaped(
+        &vm->heap, prototype, shape, fields, countof(fields)));
     MalArrayObject *queue = mal_value_to_array_object(roots[4]);
     mal_array_object_store(queue, mal_key_index(mal_array_object_length(queue)), roots[5]);
     mal_gc_unroot(&root);
