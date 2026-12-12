@@ -158026,6 +158026,20 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"globalThis.process.[[Prototype]]\",\"_eventsCount\"]",
+			"owner": "globalThis.process.[[Prototype]]",
+			"ownerPaths": [
+				"MAL_INTRINSIC_NODE_EVENT_EMITTER_PROTOTYPE",
+				"globalThis.process.[[Prototype]]",
+				"globalThis.process.[[Prototype]].constructor.prototype"
+			],
+			"key": "_eventsCount",
+			"kind": "data",
+			"operations": [],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
 			"id": "[\"globalThis.process.[[Prototype]]\",\"emit\"]",
 			"owner": "globalThis.process.[[Prototype]]",
 			"ownerPaths": [
