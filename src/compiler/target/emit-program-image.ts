@@ -410,6 +410,10 @@ function directEntryDeclaration(
 	return `${cType(entry.resultRepresentation)} ${entry.symbol}(MalVm *vm, MalValue this_value${parameters.length === 0 ? "" : `, ${parameters.join(", ")}`}, MalEnv *env, MalValue callee)`;
 }
 
+// From this many code units, one link table imported by most code units drives
+// most ThinLTO backend work after an index change. Smaller programs keep one
+// table, which links faster cold.
+export const MIN_CODE_UNITS_FOR_LINK_COMPANIONS = 17;
 export const DEFAULT_TRANSLATION_UNIT_TARGET_CODE_UNITS = 2 * 1024 * 1024;
 /** Bound native optimization cost without restricting valid program or data sizes. */
 export const MAXIMUM_NATIVE_FUNCTION_CODE_UNITS = 8 * 1024 * 1024;
@@ -1092,6 +1096,7 @@ interface SplitDataSource {
 interface GeneratedDeclaration {
 	symbol: string;
 	source: string;
+	functionSymbol?: string;
 }
 
 interface TranslationUnitPart {
@@ -2428,6 +2433,7 @@ function compiledFunctionDeclarations(
 						{
 							symbol: fn.symbol,
 							source: `MalValue ${fn.symbol}${COMPILED_FUNCTION_DECLARATION};`,
+							functionSymbol: fn.symbol,
 						},
 						...(fn.body === undefined
 							? []
@@ -2435,6 +2441,7 @@ function compiledFunctionDeclarations(
 									{
 										symbol: fn.body.symbol,
 										source: `${nativeBodyEntryDeclaration(fn.body.symbol, fn.body.shape)};`,
+										functionSymbol: fn.symbol,
 									},
 								]),
 						...(fn.trySymbol === undefined
@@ -2443,23 +2450,30 @@ function compiledFunctionDeclarations(
 									{
 										symbol: fn.trySymbol,
 										source: `bool ${fn.trySymbol}(${nativeFastTryParameterList(fn.tryAbi!)});`,
+										functionSymbol: fn.symbol,
 									},
 									{
 										symbol: `${fn.symbol}_full`,
 										source: `MalValue ${fn.symbol}_full${COMPILED_FUNCTION_DECLARATION};`,
+										functionSymbol: fn.symbol,
 									},
 								]),
 					],
 		),
 		...compiled.flatMap((fn) =>
 			(fn?.directEntries ?? []).flatMap((entry) => [
-				{ symbol: entry.symbol, source: `${directEntryDeclaration(entry)};` },
+				{
+					symbol: entry.symbol,
+					source: `${directEntryDeclaration(entry)};`,
+					functionSymbol: entry.symbol,
+				},
 				...(entry.callbackSymbol === undefined
 					? []
 					: [
 							{
 								symbol: entry.callbackSymbol,
 								source: `MalValue ${entry.callbackSymbol}${COMPILED_FUNCTION_DECLARATION};`,
+								functionSymbol: entry.symbol,
 							},
 						]),
 				...(entry.reductionSymbol === undefined
@@ -2468,6 +2482,7 @@ function compiledFunctionDeclarations(
 							{
 								symbol: entry.reductionSymbol,
 								source: `${numericReductionDeclaration(entry.reductionSymbol)};`,
+								functionSymbol: entry.symbol,
 							},
 						]),
 				...(entry.sortSymbol === undefined
@@ -2476,11 +2491,34 @@ function compiledFunctionDeclarations(
 							{
 								symbol: entry.sortSymbol,
 								source: `${numericSortKernelDeclaration(entry.sortSymbol, entry.sortMayDecline)};`,
+								functionSymbol: entry.symbol,
 							},
 						]),
 			]),
 		),
 	];
+}
+
+function crossUnitCallTargets(
+	units: ReadonlyArray<GeneratedTranslationUnit>,
+	parts: ReadonlyArray<Pick<TranslationUnitPart, "symbol" | "declarationSymbols">>,
+	declarations: ReadonlyArray<GeneratedDeclaration>,
+): ReadonlySet<string> {
+	const targets = new Set<string>();
+	const unitOf = new Map<string, string>();
+	for (const unit of units)
+		for (const { symbol } of unit.definitions) unitOf.set(symbol, unit.id);
+	const functionOf = new Map<string, string>();
+	for (const { symbol, functionSymbol } of declarations)
+		if (functionSymbol !== undefined) functionOf.set(symbol, functionSymbol);
+	for (const { symbol, declarationSymbols } of parts) {
+		const unit = unitOf.get(symbol);
+		for (const reference of declarationSymbols ?? []) {
+			const target = functionOf.get(reference);
+			if (target !== undefined && unitOf.get(target) !== unit) targets.add(target);
+		}
+	}
+	return targets;
 }
 
 const pathSegments = (file: string) => file.split(/[\\/]/);
@@ -2840,7 +2878,7 @@ export function emitProgramTranslationUnits(
 				source: fn.source,
 				declarationSymbols: fn.declarationSymbols,
 			});
-		for (const entry of fn.directEntries) {
+		for (const entry of fn.directEntries)
 			codeParts.push({
 				kind: "compiled function",
 				symbol: entry.symbol,
@@ -2848,8 +2886,12 @@ export function emitProgramTranslationUnits(
 				source: entry.source,
 				declarationSymbols: entry.declarationSymbols,
 			});
-		}
 	}
+	const codeUnits = [
+		...partition("code", NATIVE_C_HEADER_LINES, dependencyCode),
+		// Separate units keep an application edit from recompiling dependency code.
+		...partition("code", NATIVE_C_HEADER_LINES, applicationCode, "app-"),
+	];
 	const linkParts = compiled.flatMap((fn, functionIndex) =>
 		fn === null
 			? []
@@ -2867,6 +2909,34 @@ export function emitProgramTranslationUnits(
 							],
 				),
 	);
+	const linkHeaders = ['#include "defaults.h"'];
+	let linkUnits: Array<GeneratedTranslationUnit>;
+	if (codeUnits.length < MIN_CODE_UNITS_FOR_LINK_COMPANIONS) {
+		linkUnits = partition("data", linkHeaders, linkParts, "links-");
+	} else {
+		const sharedTargets = crossUnitCallTargets(
+			codeUnits,
+			[...dependencyCode, ...applicationCode],
+			generatedDeclarations,
+		);
+		const linksBySymbol = new Map(linkParts.map((part) => [part.symbol, part]));
+		// ThinLTO keys importers on the whole data unit. Keep local indices away
+		// from cross-unit callers, and split their targets across smaller groups.
+		linkUnits = codeUnits.flatMap((unit) => {
+			const groups: Array<typeof linkParts> = [[], [], []];
+			for (const { symbol } of unit.definitions) {
+				const link = linksBySymbol.get(`${symbol}_link`);
+				if (link === undefined) continue;
+				const group = sharedTargets.has(symbol)
+					? 1 + (stablePartitionHash(symbol, 0) & 1)
+					: 0;
+				groups[group]!.push({ ...link, partitionKey: symbol });
+			}
+			return groups.flatMap((parts, group) =>
+				partition("data", linkHeaders, parts, `links-${unit.id}-${group}-`),
+			);
+		});
+	}
 	return [
 		{
 			id: "runtime-image",
@@ -2877,10 +2947,8 @@ export function emitProgramTranslationUnits(
 			definitions: [],
 		},
 		...partition("data", GENERATED_DATA_C_HEADER_LINES, dataParts),
-		...partition("data", ['#include "defaults.h"'], linkParts, "links-"),
-		...partition("code", NATIVE_C_HEADER_LINES, dependencyCode),
-		// Separate units keep an application edit from recompiling dependency code.
-		...partition("code", NATIVE_C_HEADER_LINES, applicationCode, "app-"),
+		...linkUnits,
+		...codeUnits,
 		...partition(
 			"code",
 			NATIVE_C_HEADER_LINES,

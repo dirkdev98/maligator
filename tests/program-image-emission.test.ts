@@ -15,6 +15,8 @@ import {
 	serializeCompilerArtifact,
 } from "../src/compiler/target/compiler-artifact-codec.ts";
 import {
+	DEFAULT_TRANSLATION_UNIT_POLICY,
+	MIN_CODE_UNITS_FOR_LINK_COMPANIONS,
 	NATIVE_C_HEADER_LINES,
 	emitBatch,
 	emitBatchWithSharedPrefix,
@@ -1456,6 +1458,110 @@ describe("emit-program-image instruction packing", () => {
 				true,
 			);
 		expect(before.length).toBeGreaterThan(changed.length);
+	});
+
+	it("keeps the original link filename and function order below the companion threshold", () => {
+		const functions: Array<BytecodeFunction> = [0, 1].map((fileIndex) => ({
+			...fn,
+			fileIndex,
+			capturedCount: 0,
+			registerCount: 1,
+			instructions: [
+				{ opcode: "CREATE_STRING", dst: 0, stringIndex: fileIndex + 1 },
+				{ opcode: "RETURN", value: 0 },
+			],
+		}));
+		const image = testProgramImage({
+			...definition.runtime,
+			entrypointPath: "/app/main.mjs",
+			files: ["/app/main.mjs", "/app/node_modules/pkg/index.mjs"],
+			functionCount: functions.length,
+			functions,
+		});
+		const units = emitProgramTranslationUnits(image);
+		const codeUnits = units.filter(({ kind }) => kind === "code");
+		const compiled = codeUnits.flatMap((unit) => unit.definitions);
+		const links = units.filter((unit) =>
+			unit.definitions.some(({ symbol }) => symbol.endsWith("_link")),
+		);
+
+		expect(codeUnits.length).toBeLessThan(MIN_CODE_UNITS_FOR_LINK_COMPANIONS);
+		expect(links.map((unit) => unit.id)).toEqual(["data-links-root"]);
+		expect(links[0]!.definitions.map(({ symbol }) => symbol)).toEqual(
+			functions.map((_, index) => {
+				const fn = compiled.find(
+					({ symbol }) => splitSymbolFunctionIndex(image, symbol) === index,
+				)!;
+				return `${fn.symbol}_link`;
+			}),
+		);
+	});
+
+	it("isolates an imported target's link data from a local edit once companions are used", () => {
+		const makeCallee = (stringIndex: number): BytecodeFunction => ({
+			...fn,
+			fileIndex: 1,
+			capturedCount: 0,
+			registerCount: 1,
+			instructions: [
+				{ opcode: "CREATE_STRING", dst: 0, stringIndex },
+				{ opcode: "RETURN", value: 0 },
+			],
+		});
+		const seed = nativeEntryBudgetImage().runtime.functions;
+		const caller = { ...seed[0]!, fileIndex: 0 };
+		const fillers = Array.from(
+			{ length: MIN_CODE_UNITS_FOR_LINK_COMPANIONS - 2 },
+			() => ({ ...seed[1]!, fileIndex: 0 }),
+		);
+		const emit = (localStringIndex: number) => {
+			const functions = [caller, makeCallee(2), makeCallee(localStringIndex), ...fillers];
+			const image = withNativeFunctionPlan(
+				testProgramImage({
+					...definition.runtime,
+					entrypointPath: "/app/main.mjs",
+					files: ["/app/node_modules/pkg/index.mjs", "/app/main.mjs"],
+					functionCount: functions.length,
+					functions,
+				}),
+				0,
+				(plan) => ({
+					...plan,
+					instructions: plan.instructions.with(2, {
+						kind: "call",
+						directFunctionIndex: 1,
+					}),
+				}),
+			);
+			const units = emitProgramTranslationUnits(
+				image,
+				{},
+				{
+					...DEFAULT_TRANSLATION_UNIT_POLICY,
+					targetCodeUnits: 16_000,
+				},
+			);
+			const codeUnits = units.filter(({ kind }) => kind === "code");
+			const application = codeUnits.find((unit) => unit.id.startsWith("code-app-"))!;
+			const linksOf = (functionIndex: number) => {
+				const fn = application.definitions.find(
+					({ symbol }) => splitSymbolFunctionIndex(image, symbol) === functionIndex,
+				)!;
+				return units.find((unit) =>
+					unit.definitions.some(({ symbol }) => symbol === `${fn.symbol}_link`),
+				);
+			};
+			return { count: codeUnits.length, target: linksOf(1), local: linksOf(2) };
+		};
+
+		const before = emit(1);
+		const after = emit(3);
+
+		expect(before.count).toBeGreaterThanOrEqual(MIN_CODE_UNITS_FOR_LINK_COMPANIONS);
+		expect(before.target?.id).toMatch(/^data-links-code-app-/);
+		expect(before.local?.id).toMatch(/^data-links-code-app-/);
+		expect(after.target).toEqual(before.target);
+		expect(after.local).not.toEqual(before.local);
 	});
 
 	it("keeps named function partition identities local across an insertion", () => {

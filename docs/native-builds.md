@@ -342,9 +342,12 @@ outside `node_modules`) get their own code units, so an edit to an application
 function body leaves the dependency objects cached. Compiled bodies are named after
 their partition keys and read every image index (function, global, string, BigInt
 and template) from a link table in separate data units, so adding or removing a
-function recompiles only the code units that hold the changed functions. Normal
-output reports frontend, generated-C, toolchain, and native cache hit/miss status
-plus the final executable path.
+function recompiles only the code units that hold the changed functions. Small
+builds partition link tables together to limit object count. Large builds group
+link tables by code partition and place cross-unit call targets in separate units
+so ThinLTO recompiles fewer callers after local indices change. Normal output
+reports frontend, generated-C, toolchain, and native cache hit/miss status plus the
+final executable path.
 
 C and Rust outputs are published as immutable blobs only after compilation succeeds;
 an atomic action manifest makes the result visible. Runtime GC stress/verification
