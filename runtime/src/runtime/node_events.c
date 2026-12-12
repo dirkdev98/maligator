@@ -145,10 +145,15 @@ MalValue mal_node_events_new_table(MalVm *vm, MalNodeEventsTable kind) {
         shapes[kind].shape = mal_shape_from_string_keys(&vm->heap, keys, count);
         shapes[kind].heap_identity = vm->heap.identity;
     }
-    MalObject *table = mal_object_new_reserved(
-        &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]), EE_SHAPED_TABLE_SLOTS);
-    for (u32 i = 0; i < count; i++) mal_object_field_initialize(table, shapes[kind].shape, i, MAL_VALUE_UNDEFINED);
-    table->shape = shapes[kind].shape;
+    static const MalValue empty_listeners[] = {
+        MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED,
+        MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED,
+    };
+    static_assert(countof(empty_listeners) >= countof(duplex));
+    MalObject *table = mal_object_try_new_shaped_reserved(
+        &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]),
+        shapes[kind].shape, empty_listeners, count, EE_SHAPED_TABLE_SLOTS);
+    if (table == nullptr) abort();
     return mal_value_from_object(table);
 }
 

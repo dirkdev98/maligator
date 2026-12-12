@@ -1,5 +1,6 @@
 import {
 	Duplex,
+	PassThrough,
 	Readable,
 	Stream,
 	Transform,
@@ -80,6 +81,14 @@ const transforms = [{ transform() {} }, { transform() {}, flush() {}, read() {} 
 	},
 );
 console.log("transforms", JSON.stringify(transforms));
+
+const prefinish = new Transform().listeners("prefinish")[0];
+console.log(
+	"shared prefinish",
+	prefinish === new PassThrough().listeners("prefinish")[0],
+	prefinish.name,
+	prefinish.length,
+);
 
 // A state setter on the prototype runs, as for crypto's LazyTransform.
 class Lazy extends Duplex {}

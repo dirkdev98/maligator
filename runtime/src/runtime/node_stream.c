@@ -1551,9 +1551,11 @@ static MalValue stream_init_kind(
     if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
     stream_install_hooks(vm, receiver, &options, kind);
     if (kind == STREAM_TRANSFORM && vm->completion.kind != MAL_COMPLETION_THROW) {
+        MalNativeFunctionObject *transform = mal_value_to_native_function_object(
+            vm->intrinsics[MAL_INTRINSIC_NODE_TRANSFORM_CONSTRUCTOR]);
         MalValue args[] = {
             mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) "prefinish")),
-            stream_function(vm, "prefinish", 0, stream_transform_prefinish),
+            mal_native_function_object_get_slot(transform, 0),
         };
         stream_call_method(vm, receiver, "on", args, countof(args));
     }
@@ -6515,11 +6517,11 @@ static MalValue stream_define_hook(
 
 static MalValue stream_constructor_value(
     MalVm *vm, const char *name, MalNativeFunctionCallback callback,
-    MalValue prototype) {
-    MalNativeFunctionObject *constructor = mal_native_function_object_new_arity(
+    MalValue prototype, const MalValue *slots, i32 slot_count) {
+    MalNativeFunctionObject *constructor = mal_native_function_object_new_with_slots_arity(
         &vm->heap,
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-        mal_intrinsic_ascii(vm, (const byte *) name), 1, callback);
+        mal_intrinsic_ascii(vm, (const byte *) name), 1, callback, slots, slot_count);
     mal_native_function_object_set_constructor(constructor);
     MalValue value = mal_value_from_native_function_object(constructor);
     mal_intrinsic_define_data(vm, (MalObject *) constructor, (const byte *) "prototype",
@@ -10938,19 +10940,20 @@ void mal_host_install_node_stream(
     roots[6] = mal_value_from_object(mal_object_new(&vm->heap, mal_value_to_object(roots[5])));
 
     roots[7] = stream_constructor_value(
-        vm, "Stream", stream_legacy_constructor, roots[2]);
+        vm, "Stream", stream_legacy_constructor, roots[2], nullptr, 0);
     roots[8] = stream_constructor_value(
-        vm, "Readable", stream_readable_constructor, roots[3]);
+        vm, "Readable", stream_readable_constructor, roots[3], nullptr, 0);
     roots[9] = stream_constructor_value(
-        vm, "Writable", stream_writable_constructor, roots[4]);
+        vm, "Writable", stream_writable_constructor, roots[4], nullptr, 0);
     roots[10] = stream_constructor_value(
-        vm, "Duplex", stream_duplex_constructor, roots[5]);
+        vm, "Duplex", stream_duplex_constructor, roots[5], nullptr, 0);
+    roots[12] = stream_function(vm, "prefinish", 0, stream_transform_prefinish);
     roots[11] = stream_constructor_value(
-        vm, "Transform", stream_transform_constructor, roots[6]);
+        vm, "Transform", stream_transform_constructor, roots[6], &roots[12], 1);
     roots[13] = mal_value_from_object(
         mal_object_new(&vm->heap, mal_value_to_object(roots[6])));
     roots[14] = stream_constructor_value(
-        vm, "PassThrough", stream_pass_through_constructor, roots[13]);
+        vm, "PassThrough", stream_pass_through_constructor, roots[13], nullptr, 0);
 
     mal_object_set_prototype(mal_value_to_object(roots[8]), mal_value_to_object(roots[7]));
     mal_object_set_prototype(mal_value_to_object(roots[9]), mal_value_to_object(roots[7]));
