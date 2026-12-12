@@ -311,8 +311,37 @@ describe("native entry call overrides", () => {
 		const arm = source.indexOf("else if (__guarded_index_0 == 1)");
 		expect(arm).toBeGreaterThan(0);
 		expect(source.slice(arm)).toMatch(
-			/if \(!mal_compiled_1_try\(.*?\)\) __guarded_value_0_1 = mal_compiled_1_full\(/,
+			/if \(!mal_compiled_1_try\(.*?\)\) \w+ = mal_compiled_1_full\(/,
 		);
+	});
+
+	it("keeps guarded call bodies byte-identical across target renumbering", () => {
+		const base = createConservativeNativePlan([fn]).functions[0]!;
+		const render = (target: number) => {
+			const symbolStems = Array.from({ length: target + 1 }, (_, index) =>
+				index === target ? "target" : `function_${index}`,
+			);
+			return emitCompiledFunction(
+				lowerNativeFunctionStorage({
+					...base,
+					instructions: [{ kind: "call", guardedFunctionIndices: [target] }, undefined],
+				}),
+				0,
+				"",
+				false,
+				"external",
+				new Set([target]),
+				[],
+				new Map(),
+				{ symbolStem: "caller", symbolStems },
+				new Set([target]),
+			)!;
+		};
+		const before = render(1);
+		const after = render(8);
+		expect(before.source).toContain("mal_compiled_target(vm,");
+		expect(after.source).toBe(before.source);
+		expect(after.link).toContainEqual({ base: "function_base", index: 8 });
 	});
 
 	it("guards the loaded target before entering the frameless callee of a guarded override", () => {
@@ -334,9 +363,10 @@ describe("native entry call overrides", () => {
 		"reconstructs a guarded %s result and enters the full body on a miss",
 		(_name, result, value) => {
 			const source = emitFullCallProbe({ result });
-			expect(source).toContain(`MalValue __guarded_value_0_1 = ${value};`);
 			expect(source).toMatch(
-				/if \(!mal_compiled_1_try\(vm, [^\n]+creation_env\)\) __guarded_value_0_1 = mal_compiled_1_full\(/,
+				new RegExp(
+					String.raw`MalValue (\w+) = ${value};\s+if \(!mal_compiled_1_try\(vm, [^\n]+creation_env\)\) \1 = mal_compiled_1_full\(`,
+				),
 			);
 		},
 	);
@@ -362,8 +392,11 @@ describe("native entry call overrides", () => {
 		"adapts a guarded %s without changing the miss arguments",
 		(_name, parameters, args, expected, guard) => {
 			const source = emitFullCallProbe({ parameters, result: { kind: "boxed" } }, args);
-			expect(source).toContain(
-				`mal_compiled_1_try(vm, MAL_VALUE_UNDEFINED, ${expected}, mal_value_to_function_object(__guarded_callee_0)->creation_env, &__guarded_value_0_1)`,
+			const call = `mal_compiled_1_try(vm, MAL_VALUE_UNDEFINED, ${expected}, mal_value_to_function_object(__guarded_callee_0)->creation_env, `;
+			const callOffset = source.indexOf(call);
+			expect(callOffset).toBeGreaterThanOrEqual(0);
+			expect(source.slice(callOffset + call.length)).toMatch(
+				/^&(\w+)\)\) \1 = mal_compiled_1_full\(/,
 			);
 			if (guard !== undefined)
 				expect(source).toContain(`${guard} || !mal_compiled_1_try(`);
@@ -449,7 +482,10 @@ describe("native entry call overrides", () => {
 			expect(source).not.toContain("__private_r2 = __gc_slots[");
 			expect(source).toContain("mal_vm_call_cached(vm,");
 			if (available) expect(source).toContain("mal_direct_1_0(");
-			else expect(source).toMatch(/__guarded_value_\d+_\d+ = mal_compiled_1\(vm,/);
+			else
+				expect(source).toMatch(
+					/if \(__guarded_index_\d+ == 1\) \{[^}]*MalValue \w+ = mal_compiled_1\(vm,/,
+				);
 		},
 	);
 	it.each([

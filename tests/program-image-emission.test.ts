@@ -3153,7 +3153,9 @@ describe("native update-expression representation", () => {
 			}
 			globalThis.invoke = invoke;
 		`);
-		expect(output).toMatch(/MalValue __guarded_value_\d+_\d+ = mal_compiled_\w+\(vm,/);
+		expect(output).toMatch(
+			/if \(__guarded_index_\d+ == \d+\) \{[^}]*MalValue \w+ = mal_compiled_\w+\(vm,/,
+		);
 		expect(output).toContain("mal_vm_call_cached(vm,");
 	});
 
@@ -3168,7 +3170,7 @@ describe("native update-expression representation", () => {
 			globalThis.invoke = invoke;
 		`);
 		expect(output).toMatch(
-			/MalValue __guarded_value_\d+_\d+ = mal_body_\w+\(vm, [^;]+, 1, mal_value_to_function_object\(/,
+			/if \(__guarded_index_\d+ == \d+\) \{[^}]*MalValue \w+ = mal_body_\w+\(vm, [^;]+, 1, mal_value_to_function_object\(/,
 		);
 	});
 

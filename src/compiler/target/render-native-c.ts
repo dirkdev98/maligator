@@ -18440,7 +18440,9 @@ class NativeInstructionEmission {
 				}
 
 				if (this.context.directCompiledTargets.has(target)) {
-					const value = `__guarded_value_${this.ip}_${target}`;
+					// Each guard arm scopes its result. Leave the image index in the link table
+					// so unrelated function insertions preserve the caller's object.
+					const value = `__guarded_value_${this.ip}`;
 					const strict = this.context.strictCompiledTargets.has(target);
 					const receiver = strict
 						? this.boxedOperand(instruction.thisValue)
