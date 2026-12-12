@@ -220,6 +220,12 @@ static inline __attribute__((always_inline)) MalObject *ee_constructed_events(Ma
     return mal_value_is_object(table) ? mal_value_to_object(table) : nullptr;
 }
 
+static MalObject *ee_read_events(MalVm *vm, const MalObject *object) {
+    MalPropertyLookup lookup = mal_object_get_own_static(vm, object, (const byte *) "_events");
+    return lookup.present && mal_value_is_object(lookup.desc.value)
+        ? mal_value_to_object(lookup.desc.value) : nullptr;
+}
+
 static MalObject *ee_events(MalVm *vm, MalValue receiver, bool create) {
     MalObject *object;
     if (!ee_require_receiver(vm, receiver, &object)) {
@@ -233,12 +239,8 @@ static MalObject *ee_events(MalVm *vm, MalValue receiver, bool create) {
         return create ? mal_value_to_object(mal_object_materialize_deferred_data(object, 0)) : nullptr;
     }
     // Mixins can put `_events` anywhere.
-    MalPropertyLookup lookup = mal_object_get_own_static(vm, object, (const byte *) "_events");
-    MalValue table = lookup.present ? lookup.desc.value : mal_value_new_undefined();
-    if (mal_value_is_object(table)) return mal_value_to_object(table);
-    if (!create) {
-        return nullptr;
-    }
+    events = ee_read_events(vm, object);
+    if (events != nullptr || !create) return events;
 
     MalValue events_value = mal_value_from_object(ee_new_event_table(vm));
     MalRootSpan root;
@@ -1149,39 +1151,60 @@ static MalValue ee_prepend_once_listener(
                   argc > 1 ? args[1] : mal_value_new_undefined(), true, true);
 }
 
+static __attribute__((noinline)) MalValue ee_emit_slow(
+    MalVm *vm, MalValue receiver, MalObject *events, MalValue type, const MalValue *args, i32 argc) {
+    if (events == nullptr) {
+        // Coercion can add a listener to a stream's still-deferred table.
+        events = mal_value_is_object(type) && mal_value_is_object(receiver)
+            ? ee_read_events(vm, mal_value_to_object(receiver)) : ee_events(vm, receiver, false);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    }
+    // Node looks up the coerced key on the table it read before coercion. Collection
+    // stays suppressed until the lookup ends, even if coercion detaches the table.
+    MalKey event;
+    if (!ee_event_key(vm, type, &event)) return MAL_VALUE_UNDEFINED;
+    MalValue listeners = events == nullptr ? MAL_VALUE_UNDEFINED : ee_listener_value(events, event);
+    mal_gc_native_rooted_begin(vm);
+    bool emitted = ee_emit_listeners(vm, receiver, event, type, listeners, args, argc);
+    mal_gc_native_rooted_end(vm);
+    return mal_value_new_boolean(emitted);
+}
+
+static __attribute__((noinline)) MalValue ee_emit_known(
+    MalVm *vm, MalValue receiver, MalValue type, MalValue listeners, const MalValue *args, i32 argc) {
+    mal_gc_native_rooted_begin(vm);
+    bool emitted = ee_emit_listeners(vm, receiver, mal_key_from_value(type), type, listeners, args, argc);
+    mal_gc_native_rooted_end(vm);
+    return mal_value_new_boolean(emitted);
+}
+
 static MalValue ee_emit(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target,
     MalValue callee) {
     (void) new_target;
     (void) callee;
-    MalKey event;
-    if (!ee_event_key(vm, argc > 0 ? args[0] : mal_value_new_undefined(), &event)) {
-        return mal_value_new_undefined();
+    if (argc == 0) return ee_emit_slow(vm, receiver, nullptr, MAL_VALUE_UNDEFINED, nullptr, 0);
+    MalValue type = args[0];
+    MalObject *events = mal_value_is_object(receiver)
+        ? ee_constructed_events(vm, mal_value_to_object(receiver)) : nullptr;
+    // An identical shaped key is already a property name. Other keys may need coercion.
+    if (events == nullptr || !mal_shape_slot_holds_data_key(events->shape, 0, type)) {
+        return ee_emit_slow(vm, receiver, events, type, args + 1, argc - 1);
     }
-    // The call seam roots receiver and arguments. The emit roots its key and listener snapshot.
+    MalValue listeners = mal_object_field_read(events, 0);
+    if (!mal_value_is_function_object(listeners)) {
+        return ee_emit_known(vm, receiver, type, listeners, args + 1, argc - 1);
+    }
+    // The call seam roots receiver and arguments. The listener can remove itself.
+    MalRootSpan root;
+    MalIsolateLocals *isolate = vm->isolate;
+    root = (MalRootSpan) {.prev = isolate->root_span_head, .slots = &listeners, .count = 1};
+    isolate->root_span_head = &root;
     mal_gc_native_rooted_begin(vm);
-    MalValue type = argc > 0 ? args[0] : mal_value_new_undefined();
-    const MalValue *listener_args = argc > 1 ? args + 1 : nullptr;
-    i32 listener_argc = argc > 1 ? argc - 1 : 0;
-    MalObject *events = mal_value_is_object(receiver) ? ee_constructed_events(vm, mal_value_to_object(receiver)) : nullptr;
-    bool emitted;
-    if (events == nullptr) {
-        emitted = ee_emit_key(vm, receiver, event, type, listener_args, listener_argc);
-    } else {
-        MalValue listeners = ee_listener_value(events, event);
-        if (mal_value_is_function_object(listeners)) {
-            // A lone listener needs no snapshot, only a root: it can remove itself while it runs.
-            MalRootSpan root;
-            mal_gc_root(&root, &listeners, 1);
-            ee_call_listener(vm, listeners, receiver, type, listener_args, listener_argc);
-            mal_gc_unroot(&root);
-            emitted = true;
-        } else {
-            emitted = ee_emit_listeners(vm, receiver, event, type, listeners, listener_args, listener_argc);
-        }
-    }
+    ee_call_listener(vm, listeners, receiver, type, args + 1, argc - 1);
     mal_gc_native_rooted_end(vm);
-    return mal_value_new_boolean(emitted);
+    isolate->root_span_head = root.prev;
+    return mal_value_new_boolean(true);
 }
 
 /*

@@ -232,6 +232,58 @@ snapshot.emit("change");
 snapshot.emit("change");
 check(snapshotOrder.join(",") === "first,second,first", "emit mutation snapshot");
 
+const forwarding = new EventEmitter();
+const forwarded = [];
+forwarding.on("forward", function (...args) {
+	forwarded.push([this === forwarding, args]);
+});
+forwarding.emit("forward");
+forwarding.emit("forward", 1);
+forwarding.emit("forward", 1, 2);
+forwarding.emit("forward", 1, 2, 3);
+forwarding.emit("forward", 1, 2, 3, 4, 5);
+check(
+	JSON.stringify(forwarded) ===
+		"[[true,[]],[true,[1]],[true,[1,2]],[true,[1,2,3]],[true,[1,2,3,4,5]]]",
+	"emit forwards the receiver and every argument",
+);
+
+const coerced = new EventEmitter();
+let coercions = 0;
+let coercionDelivery = "";
+coerced.on("dispatch", () => {
+	coercionDelivery = "original";
+});
+const objectKey = {
+	[Symbol.toPrimitive]() {
+		coercions++;
+		coerced.removeAllListeners();
+		coerced.on("dispatch", () => {
+			coercionDelivery = "replacement";
+		});
+		return "dispatch";
+	},
+};
+check(
+	coerced.emit(objectKey) && coercions === 1 && coercionDelivery === "original",
+	"emit coerces the key once and uses the table from before coercion",
+);
+
+const freshStream = new Readable({ read() {} });
+let freshDelivery = false;
+const registeringKey = {
+	[Symbol.toPrimitive]() {
+		freshStream.on("dispatch", () => {
+			freshDelivery = true;
+		});
+		return "dispatch";
+	},
+};
+check(
+	freshStream.emit(registeringKey) && freshDelivery,
+	"emit sees a first listener added during key coercion on a fresh stream",
+);
+
 const names = new EventEmitter();
 const symbolEvent = Symbol("symbol-event");
 names.on("alpha", () => {});
