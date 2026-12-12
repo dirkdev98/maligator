@@ -1125,6 +1125,12 @@ completions.
       instead of re-enabling a fired filter at the next wait; the reset attribution in
       `conn_close_io_failed` and the HTTP client's Darwin write path could then go.
 
+- [ ] Find why Node on Linux reports a TCP reset of an established `node:tls` server
+      socket as a clean end (`close` with `hadError` false), while Node on macOS,
+      plain `node:net` on both, and Maligator report ECONNRESET. Match it only if it
+      is Node's TLS read path rather than a libuv epoll artifact. The relay case in
+      `tests/local/node-tls-server.mjs` reproduces it under `node:26` in a container.
+
 - [ ] Let a single fs write over 512 MiB that needs a copy, an encoded string or a
       shared view, start when the blocking pool is idle. It can never reserve its
       footprint and fails with EAGAIN, where Node writes it.

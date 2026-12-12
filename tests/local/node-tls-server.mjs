@@ -266,8 +266,10 @@ async function echo(label, serverOptions, clientOptions) {
 	const server = tls.createServer({ cert: CERT, key: KEY }, (socket) => {
 		events.push(`server error listeners ${socket.listenerCount("error")}`);
 		socket.once("data", () => upstream.resetAndDestroy());
-		socket.once("close", (hadError) => {
-			events.push(`close ${hadError}`);
+		// Node reports this reset as ECONNRESET on macOS but as a clean end on Linux, so
+		// only the close itself is observed, not `hadError`.
+		socket.once("close", () => {
+			events.push("close");
 			server.close();
 		});
 	});
