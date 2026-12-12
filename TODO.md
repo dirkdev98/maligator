@@ -251,6 +251,31 @@ static generated-code size and helper counts do not establish runtime cost.
       index or resolve module scopes statically. Inlining a constructor call drops the
       number fact of a field read after it.
 
+- [ ] Inline calls into closures created in another scope, such as a method of the
+      object a sibling IIFE returns (`api.get()`). A guarded closure inline needs every
+      owner the callee captures on the caller's own chain, so these calls stay out of
+      line. In a fuzz case whose loop reads through two sibling IIFEs, the two read
+      calls cost about 53 of 463 retired instructions per iteration each (38.8 ms
+      against Node's 16.3 ms and Bun's 27.8 ms). The copy can instead resolve its
+      captures through the callee closure's creation environment, so the template guard
+      `guardFunctionIndex` alone proves it, whichever activation created the closure.
+      Core gains `loadClosureCaptured(closure)` and `storeClosureCaptured(closure,
+      value)` with `closureFunctionIndex`, `functionIndex` and `index` in the
+      captured-slot alias class of `loadCaptured`, and `guardClosureEnvironmentIn(callee,
+      closure)` for guarded inlines nested in the copy, such as a getter chain. They add
+      no owners to the caller's `coreCaptureOwners`. The inliner tries this capture
+      context last and rebases the copy's captured loads, stores and environment guards
+      on the callee value. Every scan that must see all readers or writers of a slot
+      takes the new ops: captured cell writes, capture liveness, virtual captures,
+      static value cells, captured materialization and direct-closure markers, compact
+      capture storage, private field facts and the capture-values plan. Both verifiers
+      require the owner on the template's static chain and a base that is a direct
+      creation of the template or is dominated by its guard. Lowering reads through the
+      template's environment form: the single-owner tag, the capture vector at the
+      capture index, or the capture-values display in one load, which the Express
+      prototype above missed. Estimate on the fuzz case: about 380 instructions per
+      iteration, about 2.0x Node.
+
 - [ ] Cut the callee-saved register saves of compiled entries, the largest part of call
       entry and exit (1.6% of self-compile's retired instructions, 2.3% of Express's).
       Two mechanisms measured below a 1% bar: outlining cold regions (-0.66% and -0.36%,
