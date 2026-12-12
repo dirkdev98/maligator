@@ -383,6 +383,38 @@ static MalValue h2_output(MalVm *vm, MalValue self, const MalValue *args, i32 ar
     return h2_buffer(vm, output, length);
 }
 
+/* A DATA submission carries a cursor into the queued write, or -1 to end the stream.
+ * Framing alone decides how far flow control allows the cursor to advance. */
+static MalValue h2_submit_data(MalVm *vm, MalH2Session *session, u32 stream, i64 cursor, MalValue payload) {
+    if (cursor < 0) return mal_value_from_f64(
+        (f64) mal_h2_session_submit_data(session, stream, nullptr, 0, true));
+    MalBufferSourceSpan span;
+    if (!h2_bytes(payload, &span)) return mal_value_from_f64(
+        (f64) mal_h2_session_submit_data(session, stream, nullptr, 0, false));
+    if ((u64) cursor > span.length) return mal_value_from_i32(-1);
+    usize offset = (usize) cursor;
+    usize length = span.length - offset;
+    if (!span.shared || length == 0) {
+        const byte *bytes = length ? span.data + offset : nullptr;
+        return mal_value_from_f64((f64) mal_h2_session_submit_data(
+            session, stream, bytes, length, false));
+    }
+    // Shared input needs a private snapshot only of the part framing can send.
+    if (!mal_h2_session_stream_writable(session, stream)) return mal_value_from_i32(-1);
+    i64 window = mal_h2_session_send_window(session, stream);
+    if (window <= 0) return mal_value_from_i32(0);
+    if (length > (usize) window) length = (usize) window;
+    byte *bytes = malloc(length);
+    if (bytes == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        return mal_value_new_undefined();
+    }
+    mal_buffer_source_span_read(&span, offset, bytes, length);
+    i64 sent = mal_h2_session_submit_data(session, stream, bytes, length, false);
+    free(bytes);
+    return mal_value_from_f64((f64) sent);
+}
+
 static MalValue h2_submit(MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
     (void) self, (void) nt, (void) callee;
     MalH2Session *session = h2_session(args, argc);
@@ -390,14 +422,10 @@ static MalValue h2_submit(MalVm *vm, MalValue self, const MalValue *args, i32 ar
     i64 op = h2_integer(h2_argument(args, argc, 1));
     u32 stream = (u32) h2_integer(h2_argument(args, argc, 2));
     i64 flags = h2_integer(h2_argument(args, argc, 3));
-    MalBufferSourceSpan data;
-    if (op == H2_SUBMIT_DATA && h2_bytes(h2_argument(args, argc, 4), &data) && !data.shared) {
-        // Framing copies the payload into the session's output, so it needs no private copy.
-        return mal_value_from_f64(
-            (f64) mal_h2_session_submit_data(session, stream, data.data, data.length, flags != 0));
-    }
+    MalValue input = h2_argument(args, argc, 4);
+    if (op == H2_SUBMIT_DATA) return h2_submit_data(vm, session, stream, flags, input);
     usize length;
-    byte *payload = h2_copy(h2_argument(args, argc, 4), &length);
+    byte *payload = h2_copy(input, &length);
     if (payload == nullptr) {
         mal_vm_throw_allocation_error(vm);
         return mal_value_new_undefined();
@@ -427,9 +455,6 @@ static MalValue h2_submit(MalVm *vm, MalValue self, const MalValue *args, i32 ar
             if (mal_h2_session_submit_push_promise(session, stream, fields, count, &id)) result = id;
             break;
         }
-        case H2_SUBMIT_DATA:
-            result = (f64) mal_h2_session_submit_data(session, stream, payload, length, flags != 0);
-            break;
         case H2_SUBMIT_RESET:
             mal_h2_session_submit_reset(session, stream, (u32) flags);
             result = 0;

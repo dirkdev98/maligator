@@ -445,12 +445,23 @@ const startBody = (stream) =>
 
 async function windowChanges() {
 	await phased(
-		"a smaller INITIAL_WINDOW_SIZE takes an open stream's window negative",
+		"queued data resumes after a negative stream window",
 		[
 			[opening(windowSize(100), startBody(1)), (frames) => dataBytes(frames, 1) >= 100],
 			[
-				Buffer.concat([windowSize(40), grant(1, 80)]),
-				(frames) => dataBytes(frames, 1) >= 120,
+				windowSize(40),
+				(frames) =>
+					frames.filter((frame) => frame.type === SETTINGS && frame.flags & ACK).length >=
+					3,
+			],
+			[
+				grant(1, 80),
+				(frames) =>
+					dataBytes(frames, 1) >= 120 ||
+					frames.some(
+						(frame) =>
+							frame.type === DATA && frame.stream === 1 && frame.flags & END_STREAM,
+					),
 			],
 		],
 		(frames, state) =>

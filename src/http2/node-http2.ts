@@ -1607,6 +1607,7 @@ class ServerHttp2Session extends Http2Session {
 
 interface QueuedWrite {
 	chunk: Buffer;
+	offset: number;
 	callback: (error?: Error | null) => void;
 }
 
@@ -1689,7 +1690,7 @@ class StreamCore {
 	}
 
 	write(chunk: Buffer, callback: (error?: Error | null) => void): void {
-		this.queue.push({ chunk, callback });
+		this.queue.push({ chunk, offset: 0, callback });
 		this.queuedBytes += chunk.length;
 		this.idle.touch();
 		if (this.id !== undefined) {
@@ -1718,28 +1719,26 @@ class StreamCore {
 		while (this.queue.length > 0) {
 			if (session.isCongested) return;
 			const entry = this.queue[0]!;
-			const credit = session.query(QUERY_SEND_WINDOW, id);
-			if (credit < 0) {
-				this.dropQueue();
-				break;
-			}
-			if (credit === 0 && entry.chunk.length > 0) return;
-			const piece =
-				entry.chunk.length <= credit ? entry.chunk : entry.chunk.subarray(0, credit);
-			const sent = session.submit(OP_DATA, id, 0, piece);
+			const length = entry.chunk.length;
+			const sent = session.submit(
+				OP_DATA,
+				id,
+				Math.min(entry.offset, length),
+				entry.chunk,
+			);
 			if (sent < 0) {
 				this.dropQueue();
 				break;
 			}
+			entry.offset += sent;
 			this.queuedBytes -= sent;
-			if (sent === entry.chunk.length) {
+			if (entry.offset >= length) {
 				this.queue.shift();
 				entry.callback();
-			} else {
-				entry.chunk = entry.chunk.subarray(sent);
+			} else if (sent === 0) {
+				return;
 			}
 			session.framed(sent);
-			if (sent < piece.length) return;
 		}
 		if (this.ending !== undefined) this.finishWritable();
 		if (this.queue.length === 0 && this.ending === undefined)
@@ -1756,7 +1755,7 @@ class StreamCore {
 			return;
 		}
 		if (!this.localEnded && (!this.closed || this.draining) && this.id !== undefined)
-			this.session.submit(OP_DATA, this.id, 1);
+			this.session.submit(OP_DATA, this.id, -1);
 		this.localEnded = true;
 		ending();
 	}
@@ -1776,7 +1775,7 @@ class StreamCore {
 		if (this.id === undefined || this.closed) return;
 		// Node sends an empty DATA frame instead of an empty trailer block, which some
 		// clients mishandle.
-		if (Object.keys(headers).length === 0) this.session.submit(OP_DATA, this.id, 1);
+		if (Object.keys(headers).length === 0) this.session.submit(OP_DATA, this.id, -1);
 		else this.session.submit(OP_HEADERS, this.id, 1, list);
 		this.localEnded = true;
 		this.session.schedule();
