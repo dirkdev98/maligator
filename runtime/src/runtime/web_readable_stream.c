@@ -1010,6 +1010,70 @@ static MalObject *rs_instance_prototype(
     return prototype;
 }
 
+static MalReadableStreamObject *rs_create_with_controller(
+    MalVm *vm, MalObject *stream_proto, bool byte_source, f64 high_water_mark,
+    u32 auto_allocate_chunk_size, MalValue source, MalValue pull, MalValue cancel, MalValue size,
+    MalValue *stream_value) {
+    MalReadableStreamObject *stream = rs_new(vm, MAL_READABLE_STREAM, stream_proto);
+    *stream_value = mal_value_from_readable_stream_object(stream);
+    stream->as.stream.state = MAL_READABLE_STREAM_READABLE;
+    stream->as.stream.controller = mal_value_new_undefined();
+    stream->as.stream.reader = mal_value_new_undefined();
+    stream->as.stream.stored_error = mal_value_new_undefined();
+    stream->as.stream.disturbed = false;
+    stream->as.stream.byte_stream = byte_source;
+
+    MalReadableStreamObject *controller = rs_new(vm,
+        byte_source ? MAL_READABLE_BYTE_STREAM_CONTROLLER
+                    : MAL_READABLE_STREAM_DEFAULT_CONTROLLER,
+        mal_value_to_object(vm->intrinsics[byte_source
+                ? MAL_INTRINSIC_READABLE_BYTE_STREAM_CONTROLLER_PROTOTYPE
+                : MAL_INTRINSIC_READABLE_STREAM_DEFAULT_CONTROLLER_PROTOTYPE]));
+    controller->as.controller.stream = *stream_value;
+    controller->as.controller.underlying_source = source;
+    controller->as.controller.pull_method = pull;
+    controller->as.controller.cancel_method = cancel;
+    controller->as.controller.size_algorithm = size;
+    controller->as.controller.byob_request = mal_value_new_undefined();
+    controller->as.controller.orphaned_pull_into_view = mal_value_new_undefined();
+    controller->as.controller.pull_fulfilled = mal_value_new_undefined();
+    controller->as.controller.pull_rejected = mal_value_new_undefined();
+    controller->as.controller.pull_context = mal_value_new_undefined();
+    controller->as.controller.orphaned_bytes_filled = 0;
+    controller->as.controller.orphaned_buffer_byte_length = 0;
+    controller->as.controller.queue_head = nullptr;
+    controller->as.controller.queue_tail = nullptr;
+    controller->as.controller.spare_entries = nullptr;
+    controller->as.controller.spare_entry_count = 0;
+    controller->as.controller.queue_total_size = 0;
+    controller->as.controller.high_water_mark = high_water_mark;
+    controller->as.controller.auto_allocate_chunk_size = auto_allocate_chunk_size;
+    controller->as.controller.started = false;
+    controller->as.controller.close_requested = false;
+    controller->as.controller.pulling = false;
+    controller->as.controller.pull_again = false;
+    controller->as.controller.source_completes_pulls = false;
+    stream->as.stream.controller = mal_value_from_readable_stream_object(controller);
+    mal_gc_card(&stream->object.header, stream->as.stream.controller);
+    return controller;
+}
+
+MalValue mal_readable_byte_stream_create(MalVm *vm, MalValue pull, MalValue cancel,
+    MalValue *controller_value) {
+    MalValue roots[3] = {pull, cancel, mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    MalValue undefined = mal_value_new_undefined();
+    MalReadableStreamObject *controller = rs_create_with_controller(vm,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_READABLE_STREAM_PROTOTYPE]),
+        true, 0, 0, undefined, roots[0], roots[1], undefined, &roots[2]);
+    // With no start algorithm and a zero high-water mark, only a reader can request a pull.
+    controller->as.controller.started = true;
+    *controller_value = mal_value_from_readable_stream_object(controller);
+    mal_gc_unroot(&root);
+    return roots[2];
+}
+
 static MalValue rs_constructor(MalVm *vm, MalValue self, const MalValue *args,
     i32 argc, MalValue new_target, MalValue callee) {
     (void) self;
@@ -1137,48 +1201,10 @@ static MalValue rs_constructor(MalVm *vm, MalValue self, const MalValue *args,
     if (stream_proto == nullptr) {
         goto fail;
     }
-    MalReadableStreamObject *stream = rs_new(vm, MAL_READABLE_STREAM, stream_proto);
-    roots[6] = mal_value_from_readable_stream_object(stream);
-    stream->as.stream.state = MAL_READABLE_STREAM_READABLE;
-    stream->as.stream.controller = mal_value_new_undefined();
-    stream->as.stream.reader = mal_value_new_undefined();
-    stream->as.stream.stored_error = mal_value_new_undefined();
-    stream->as.stream.disturbed = false;
-    stream->as.stream.byte_stream = byte_source;
-
-    MalReadableStreamObject *controller = rs_new(vm,
-        byte_source ? MAL_READABLE_BYTE_STREAM_CONTROLLER
-                    : MAL_READABLE_STREAM_DEFAULT_CONTROLLER,
-        mal_value_to_object(vm->intrinsics[byte_source
-                ? MAL_INTRINSIC_READABLE_BYTE_STREAM_CONTROLLER_PROTOTYPE
-                : MAL_INTRINSIC_READABLE_STREAM_DEFAULT_CONTROLLER_PROTOTYPE]));
+    MalReadableStreamObject *controller = rs_create_with_controller(vm, stream_proto,
+        byte_source, high_water_mark, auto_allocate_chunk_size, roots[2], roots[4], roots[5],
+        roots[9], &roots[6]);
     roots[7] = mal_value_from_readable_stream_object(controller);
-    controller->as.controller.stream = roots[6];
-    controller->as.controller.underlying_source = roots[2];
-    controller->as.controller.pull_method = roots[4];
-    controller->as.controller.cancel_method = roots[5];
-    controller->as.controller.size_algorithm = roots[9];
-    controller->as.controller.byob_request = mal_value_new_undefined();
-    controller->as.controller.orphaned_pull_into_view = mal_value_new_undefined();
-    controller->as.controller.pull_fulfilled = mal_value_new_undefined();
-    controller->as.controller.pull_rejected = mal_value_new_undefined();
-    controller->as.controller.pull_context = mal_value_new_undefined();
-    controller->as.controller.orphaned_bytes_filled = 0;
-    controller->as.controller.orphaned_buffer_byte_length = 0;
-    controller->as.controller.queue_head = nullptr;
-    controller->as.controller.queue_tail = nullptr;
-    controller->as.controller.spare_entries = nullptr;
-    controller->as.controller.spare_entry_count = 0;
-    controller->as.controller.queue_total_size = 0;
-    controller->as.controller.high_water_mark = high_water_mark;
-    controller->as.controller.auto_allocate_chunk_size = auto_allocate_chunk_size;
-    controller->as.controller.started = false;
-    controller->as.controller.close_requested = false;
-    controller->as.controller.pulling = false;
-    controller->as.controller.pull_again = false;
-    controller->as.controller.source_completes_pulls = false;
-    stream->as.stream.controller = roots[7];
-    mal_gc_card(&stream->object.header, roots[7]);
 
     MalValue start_result = mal_value_new_undefined();
     if (!mal_value_is_undefined(roots[3])) {

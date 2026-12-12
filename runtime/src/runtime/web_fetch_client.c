@@ -893,14 +893,6 @@ static void fetch_grant(MalVm *vm, FetchClient *client) {
         (void) mal_http_client_read_credit(mal_host(vm), client->operation, FETCH_CREDIT);
 }
 
-static MalValue fetch_body_start(
-    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
-    (void) self; (void) nt;
-    FetchClient *client = fetch_slot_client(vm, callee);
-    if (client != nullptr && argc > 0) client->controller = args[0];
-    return mal_value_new_undefined();
-}
-
 static bool fetch_inflate(MalVm *vm, FetchClient *client);
 static void fetch_close_body(MalVm *vm, FetchClient *client);
 
@@ -1331,8 +1323,8 @@ static void fetch_head(MalVm *vm, FetchClient *client, const MalHttpCodecHead *h
     client->head_seen = true;
     client->timing.response_start_ns = mal_monotonic_now_ns();
     client->timing.status = status;
-    MalValue roots[5] = {mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined(),
-        mal_value_new_undefined(), mal_value_new_undefined()};
+    MalValue roots[6] = {mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined(),
+        mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     MalHeadersObject *headers = mal_headers_create(vm);
@@ -1346,31 +1338,10 @@ static void fetch_head(MalVm *vm, FetchClient *client, const MalHttpCodecHead *h
         &vm->heap, mal_http_codec_head_status(head), head->status_length));
     roots[3] = url_response_value(vm, client->url);
     if (!null_body && vm->completion.kind != MAL_COMPLETION_THROW) {
-        MalObject *streams = mal_web_streams_ensure(vm);
-        if (streams != nullptr) {
-            /* The body is a byte stream with a high-water mark of 0, as undici's is, so a BYOB
-             * reader can read it. Fetch feeds it through the byte controller's abstract
-             * operations, which a page's patched prototypes cannot reach. The source has no
-             * prototype, so an inherited `autoAllocateChunkSize` cannot change its reads. */
-            MalObject *source = mal_object_new(&vm->heap, nullptr);
-            roots[2] = mal_value_from_object(source);
-            static const struct {
-                const char *name;
-                MalNativeFunctionCallback callback;
-            } methods[] = {
-                {"start", fetch_body_start}, {"pull", fetch_body_pull}, {"cancel", fetch_body_cancel},
-            };
-            MalPropertyFlags flags = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE;
-            for (usize i = 0; i < countof(methods); i++) {
-                roots[4] = fetch_native(vm, client, methods[i].name, 1, methods[i].callback);
-                mal_intrinsic_define_data(vm, source, (const byte *) methods[i].name, roots[4], flags);
-            }
-            roots[4] = fetch_string(vm, "bytes", 5);
-            mal_intrinsic_define_data(vm, source, (const byte *) "type", roots[4], flags);
-            MalCompletion made = mal_vm_construct_value(
-                vm, mal_web_group_export(vm, streams, "ReadableStream"), &roots[2], 1);
-            if (made.kind == MAL_COMPLETION_THROW) vm->completion = made;
-            else roots[2] = made.value;
+        if (mal_web_streams_ensure(vm) != nullptr) {
+            roots[4] = fetch_native(vm, client, "", 1, fetch_body_pull);
+            roots[5] = fetch_native(vm, client, "", 1, fetch_body_cancel);
+            roots[2] = mal_readable_byte_stream_create(vm, roots[4], roots[5], &client->controller);
         }
     } else {
         client->body_closed = true;

@@ -299,6 +299,10 @@ static inline bool mal_readable_stream_is_disturbed(MalValue value) {
 
 bool mal_readable_stream_consume(MalVm *vm, MalValue value);
 
+/* Creates an unpublished byte stream with zero high-water mark and native source algorithms. */
+MalValue mal_readable_byte_stream_create(MalVm *vm, MalValue pull, MalValue cancel,
+    MalValue *controller_value);
+
 bool mal_readable_stream_controller_has_pending_reads(MalValue value);
 
 /** Internal reader algorithms used by Fetch Body consumption. */
