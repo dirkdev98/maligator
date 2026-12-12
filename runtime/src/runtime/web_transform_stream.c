@@ -917,6 +917,15 @@ static MalReadableStreamObject *ts_wrapper_controller(MalReadableStreamObject *w
     return mal_value_to_readable_stream_object(inner->as.transform.controller);
 }
 
+static MalValue ts_create_native(MalVm *vm, MalValue controller_prototype, u8 algorithm) {
+    MalValue undefined = mal_value_new_undefined();
+    TsStrategy writable_strategy = {.high_water_mark = 1, .has_high_water_mark = true};
+    TsStrategy readable_strategy = {.high_water_mark = 0, .has_high_water_mark = true};
+    return ts_create(vm, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]),
+        controller_prototype, undefined, &writable_strategy, undefined, &readable_strategy, undefined,
+        algorithm, undefined, undefined, undefined, undefined);
+}
+
 static MalValue ts_wrapper_new(MalVm *vm, MalReadableStreamKind kind, MalValue new_target, MalValue callee,
     u8 algorithm, MalTextDecoderState decoder_state, TsCodec *codec, void (*codec_free)(void *)) {
     MalValue roots[2] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
@@ -931,12 +940,7 @@ static MalValue ts_wrapper_new(MalVm *vm, MalReadableStreamKind kind, MalValue n
     }
     MalReadableStreamObject *wrapper = ts_new_cell(vm, kind, prototype);
     roots[0] = mal_value_from_readable_stream_object(wrapper);
-    MalValue undefined = mal_value_new_undefined();
-    TsStrategy writable_strategy = {.high_water_mark = 1, .has_high_water_mark = true};
-    TsStrategy readable_strategy = {.high_water_mark = 0, .has_high_water_mark = true};
-    roots[1] = ts_create(vm, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]),
-        ts_slot(callee, 0), undefined, &writable_strategy, undefined, &readable_strategy, undefined,
-        algorithm, undefined, undefined, undefined, undefined);
+    roots[1] = ts_create_native(vm, ts_slot(callee, 0), algorithm);
     if (!ts_throwing(vm) && mal_value_is_readable_stream_object(roots[1])) {
         ts_store(wrapper, &wrapper->as.transform_wrapper.transform, roots[1]);
         MalReadableStreamObject *controller = ts_wrapper_controller(wrapper);
@@ -1319,6 +1323,47 @@ static MalValue ts_text_decoder_stream_constructor(MalVm *vm, MalValue self, con
         return mal_value_new_undefined();
     }
     return ts_wrapper_new(vm, MAL_TEXT_DECODER_STREAM, new_target, callee, TS_ALGORITHM_DECODE, decoder, nullptr, nullptr);
+}
+
+static MalValue ts_pipe_native(
+    MalVm *vm, MalValue source, u8 algorithm, MalTextDecoderState decoder) {
+    MalValue undefined = mal_value_new_undefined();
+    MalValue roots[] = {source, undefined};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    MalObject *streams = mal_web_streams_ensure(vm);
+    MalValue result = undefined;
+    if (streams != nullptr) {
+        roots[1] = ts_create_native(vm, undefined, algorithm);
+        if (!ts_throwing(vm)) {
+            MalReadableStreamObject *transform = mal_value_to_readable_stream_object(roots[1]);
+            MalReadableStreamObject *controller =
+                mal_value_to_readable_stream_object(transform->as.transform.controller);
+            controller->as.transform_controller.decoder_state = decoder;
+            mal_readable_stream_pipe_to(vm, roots[0], transform->as.transform.writable);
+            result = transform->as.transform.readable;
+        }
+    }
+    mal_gc_unroot(&root);
+    return result;
+}
+
+MalValue mal_readable_stream_create_proxy(MalVm *vm, MalValue source) {
+    if (!mal_readable_stream_is_stream(source) || mal_readable_stream_is_locked(source)
+        || mal_readable_stream_is_disturbed(source)) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+            "Cannot proxy an unusable body stream");
+        return mal_value_new_undefined();
+    }
+    return ts_pipe_native(vm, source, TS_ALGORITHM_JS, 0);
+}
+
+MalValue mal_readable_stream_decode_text(MalVm *vm, MalValue source) {
+    MalValue undefined = mal_value_new_undefined();
+    MalTextDecoderState decoder;
+    if (!mal_text_decoder_state_init(vm, undefined, undefined, &decoder))
+        return undefined;
+    return ts_pipe_native(vm, source, TS_ALGORITHM_DECODE, decoder);
 }
 
 static MalReadableStreamObject *ts_text_stream_controller(MalVm *vm, MalValue self, MalReadableStreamKind kind) {

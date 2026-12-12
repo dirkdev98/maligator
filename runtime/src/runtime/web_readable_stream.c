@@ -1074,6 +1074,19 @@ MalValue mal_readable_byte_stream_create(MalVm *vm, MalValue pull, MalValue canc
     return roots[2];
 }
 
+MalValue mal_readable_stream_empty(MalVm *vm) {
+    MalValue undefined = mal_value_new_undefined();
+    MalValue stream = undefined;
+    MalRootSpan root;
+    mal_gc_root(&root, &stream, 1);
+    rs_create_with_controller(vm,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_READABLE_STREAM_PROTOTYPE]),
+        false, 1, 0, undefined, undefined, undefined, undefined, &stream);
+    rs_close_stream(vm, mal_value_to_readable_stream_object(stream));
+    mal_gc_unroot(&root);
+    return stream;
+}
+
 static MalValue rs_constructor(MalVm *vm, MalValue self, const MalValue *args,
     i32 argc, MalValue new_target, MalValue callee) {
     (void) self;
@@ -1677,6 +1690,10 @@ static MalValue rs_cancel(MalVm *vm, MalValue self, const MalValue *args,
     }
     return rs_cancel_internal(
         vm, stream, argc >= 1 ? args[0] : mal_value_new_undefined());
+}
+
+MalValue mal_readable_stream_cancel(MalVm *vm, MalValue stream, MalValue reason) {
+    return rs_cancel_internal(vm, mal_value_to_readable_stream_object(stream), reason);
 }
 
 static MalValue rs_controller_get_desired_size_kind(MalVm *vm, MalValue self,
@@ -3691,6 +3708,7 @@ static MalValue rs_pipe_start(MalVm *vm, MalValue source,
     mal_gc_root(&span, roots, 6);
     roots[2] = mal_readable_stream_acquire_default_reader(vm, roots[0]);
     roots[3] = mal_writable_stream_acquire_default_writer(vm, roots[1]);
+    mal_value_to_readable_stream_object(roots[0])->as.stream.disturbed = true;
     roots[4] = mal_value_from_promise_object(rs_new_promise(vm));
     MalValue slots[RS_PIPE_SLOT_COUNT] = {
         roots[2], roots[3], roots[4], mal_value_new_undefined(),
@@ -3813,146 +3831,6 @@ static MalValue rs_pipe_through(MalVm *vm, MalValue self,
 fail:
     mal_gc_unroot(&span);
     return mal_value_new_undefined();
-}
-
-static void rs_proxy_error_from_completion(
-    MalVm *vm, MalValue controller_value) {
-    MalValue error = vm->completion.value;
-    vm->completion = rs_normal();
-    rs_controller_error(vm, controller_value, &error, 1,
-        mal_value_new_undefined(), mal_value_new_undefined());
-}
-
-static MalValue rs_proxy_read_chunk(MalVm *vm, MalValue self,
-    const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
-    (void) self;
-    (void) nt;
-    MalValue controller = mal_native_function_object_get_slot(
-        mal_value_to_native_function_object(callee), 0);
-    MalValue chunk = argc >= 1 ? args[0] : mal_value_new_undefined();
-    (void) rs_controller_enqueue(vm, controller, &chunk, 1,
-        mal_value_new_undefined(), mal_value_new_undefined());
-    if (vm->completion.kind == MAL_COMPLETION_THROW) {
-        rs_proxy_error_from_completion(vm, controller);
-    }
-    return mal_value_new_undefined();
-}
-
-static MalValue rs_proxy_read_closed(MalVm *vm, MalValue self,
-    const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
-    (void) self;
-    (void) args;
-    (void) argc;
-    (void) nt;
-    MalValue controller = mal_native_function_object_get_slot(
-        mal_value_to_native_function_object(callee), 0);
-    (void) rs_controller_close(vm, controller, nullptr, 0,
-        mal_value_new_undefined(), mal_value_new_undefined());
-    if (vm->completion.kind == MAL_COMPLETION_THROW) {
-        rs_proxy_error_from_completion(vm, controller);
-    }
-    return mal_value_new_undefined();
-}
-
-static MalValue rs_proxy_read_failed(MalVm *vm, MalValue self,
-    const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
-    (void) self;
-    (void) nt;
-    MalValue controller = mal_native_function_object_get_slot(
-        mal_value_to_native_function_object(callee), 0);
-    MalValue error = argc >= 1 ? args[0] : mal_value_new_undefined();
-    rs_controller_error(vm, controller, &error, 1,
-        mal_value_new_undefined(), mal_value_new_undefined());
-    return mal_value_new_undefined();
-}
-
-/*
- * Reads the source with a native read request, so no {value, done} result's resolution
- * looks up `then`. The pull settles with the read, keeping one read outstanding.
- */
-static MalValue rs_proxy_pull(MalVm *vm, MalValue self, const MalValue *args,
-    i32 argc, MalValue nt, MalValue callee) {
-    (void) self;
-    (void) nt;
-    if (argc < 1) return mal_value_new_undefined();
-    MalNativeFunctionObject *pull = mal_value_to_native_function_object(callee);
-    MalValue steps = mal_native_function_object_get_slot(pull, 1);
-    if (mal_value_is_undefined(steps)) {
-        steps = mal_readable_stream_read_steps_new(vm, args[0],
-            rs_proxy_read_chunk, rs_proxy_read_closed, rs_proxy_read_failed);
-        mal_native_function_object_set_slot(pull, 1, steps);
-    }
-    MalValue promise = mal_value_from_promise_object(rs_new_promise(vm));
-    MalRootSpan span;
-    mal_gc_root(&span, &promise, 1);
-    (void) rs_reader_read_request(vm, mal_native_function_object_get_slot(pull, 0),
-        nullptr, 0, steps, promise);
-    mal_gc_unroot(&span);
-    return promise;
-}
-
-static MalValue rs_proxy_cancel(MalVm *vm, MalValue self, const MalValue *args,
-    i32 argc, MalValue nt, MalValue callee) {
-    (void) self;
-    (void) nt;
-    MalValue reader = mal_native_function_object_get_slot(
-        mal_value_to_native_function_object(callee), 0);
-    return rs_reader_cancel(vm, reader, args, argc,
-        mal_value_new_undefined(), mal_value_new_undefined());
-}
-
-MalValue mal_readable_stream_create_proxy(MalVm *vm, MalValue value) {
-    if (!rs_is_kind(value, MAL_READABLE_STREAM)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-            "Body stream is not a ReadableStream");
-        return mal_value_new_undefined();
-    }
-    bool byte_stream =
-        mal_value_to_readable_stream_object(value)->as.stream.byte_stream;
-    MalValue roots[5] = {
-        value, mal_value_new_undefined(), mal_value_new_undefined(),
-        mal_value_new_undefined(), mal_value_new_undefined(),
-    };
-    MalRootSpan span;
-    mal_gc_root(&span, roots, 5);
-    MalReadableStreamObject *reader = rs_acquire_reader(vm,
-        mal_value_to_readable_stream_object(value),
-        mal_value_to_object(vm->intrinsics[
-            MAL_INTRINSIC_READABLE_STREAM_DEFAULT_READER_PROTOTYPE]));
-    if (reader == nullptr) {
-        mal_gc_unroot(&span);
-        return mal_value_new_undefined();
-    }
-    roots[1] = mal_value_from_readable_stream_object(reader);
-    mal_promise_mark_handled(vm, mal_value_to_promise_object(reader->as.reader.closed_promise));
-    roots[2] = mal_value_from_object(mal_intrinsic_new_object(vm));
-    // The pull keeps the source reader and, once it first reads, its read steps.
-    MalValue pull_slots[2] = {roots[1], mal_value_new_undefined()};
-    roots[3] = mal_value_from_native_function_object(
-        mal_native_function_object_new_with_slots(&vm->heap,
-            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-            nullptr, rs_proxy_pull, pull_slots, 2));
-    roots[4] = mal_value_from_native_function_object(
-        mal_native_function_object_new_with_slots(&vm->heap,
-            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-            nullptr, rs_proxy_cancel, &roots[1], 1));
-    MalPropertyFlags flags =
-        MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE;
-    mal_intrinsic_define_data(vm, mal_value_to_object(roots[2]),
-        (const byte *) "pull", roots[3], flags);
-    mal_intrinsic_define_data(vm, mal_value_to_object(roots[2]),
-        (const byte *) "cancel", roots[4], flags);
-    MalValue proxy = rs_constructor(vm, mal_value_new_undefined(), &roots[2], 1,
-        vm->intrinsics[MAL_INTRINSIC_READABLE_STREAM_CONSTRUCTOR],
-        mal_value_new_undefined());
-    if (vm->completion.kind == MAL_COMPLETION_THROW) {
-        (void) rs_reader_release_lock(vm, roots[1], nullptr, 0,
-            mal_value_new_undefined(), mal_value_new_undefined());
-    } else if (byte_stream) {
-        mal_value_to_readable_stream_object(proxy)->as.stream.byte_stream = true;
-    }
-    mal_gc_unroot(&span);
-    return proxy;
 }
 
 enum {

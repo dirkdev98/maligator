@@ -890,6 +890,7 @@ static bool mal_fetch_body_from_value(MalValue value, MalFetchBody *body) {
 static MalValue mal_fetch_body_stream(MalVm *vm, MalValue owner, MalFetchBody *body) {
     if (!mal_value_is_undefined(*body->stream)) return *body->stream;
     if (body->bytes == nullptr) return mal_value_new_null();
+    if (mal_fetch_streams->ensure(vm) == nullptr) return mal_value_new_undefined();
     MalValue roots[] = {owner, mal_value_new_undefined()};
     MalRootSpan span;
     mal_gc_root(&span, roots, countof(roots));
@@ -903,17 +904,6 @@ static MalValue mal_fetch_body_stream(MalVm *vm, MalValue owner, MalFetchBody *b
     mal_gc_card(&body->owner->header, roots[1]);
     mal_gc_unroot(&span);
     return roots[1];
-}
-
-static bool mal_fetch_body_begin(MalVm *vm, MalFetchBody *body) {
-    if (!mal_value_is_undefined(*body->stream))
-        return mal_fetch_streams->consume(vm, *body->stream);
-    if (body->bytes == nullptr) return true;
-    if (*body->used) return false;
-    // Keep materialization lazy even after consumption. The body getter
-    // restores the disturbed and locked stream before exposing it.
-    *body->used = true;
-    return true;
 }
 
 /* ---------------------------------------------------------------------------
@@ -1102,7 +1092,7 @@ static MalValue mal_response_constructor(
     const byte *src_bytes;
     usize src_len;
     bool has_body = arg_count >= 1 && !mal_value_is_nil(args[0]);
-    if (arg_count >= 1 && mal_value_is_readable_stream_object(args[0])) {
+    if (arg_count >= 1 && mal_readable_stream_is_stream(args[0])) {
         if (mal_readable_stream_is_locked(args[0])
             || mal_readable_stream_is_disturbed(args[0])) {
             mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
@@ -1554,144 +1544,6 @@ static MalValue mal_form_data_for_each(
     return mal_value_new_undefined();
 }
 
-static bool mal_fetch_body_is_stream_only(const MalFetchBody *body) {
-    return body->bytes == nullptr && !mal_value_is_undefined(*body->stream);
-}
-
-static MalValue mal_fetch_body_method_text(
-    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
-    (void) args;
-    (void) argc;
-    (void) nt;
-    (void) callee;
-    MalFetchBody body;
-    if (!mal_fetch_body_from_value(self, &body)) {
-        return mal_fetch_reject_type_error(vm);
-    }
-    MalValue pending;
-    if (mal_fetch_pending_consume(vm, self, MAL_FETCH_BODY_CONSUME_TEXT, &pending)) return pending;
-    if (mal_fetch_body_is_stream_only(&body)) {
-        return mal_fetch_streams->collect(
-            vm, self, &body, MAL_FETCH_BODY_CONSUME_TEXT);
-    }
-    if (!mal_fetch_body_begin(vm, &body)) {
-        if (vm->completion.kind == MAL_COMPLETION_THROW) {
-            return mal_fetch_reject_completion(vm);
-        }
-        return mal_fetch_reject_type_error(vm);
-    }
-    MalValue text = mal_fetch_body_string(vm, &body);
-    return vm->completion.kind == MAL_COMPLETION_THROW
-        ? mal_fetch_reject_completion(vm)
-        : mal_fetch_resolve(vm, text);
-}
-
-static MalValue mal_fetch_body_method_array_buffer(
-    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
-    (void) args;
-    (void) argc;
-    (void) nt;
-    (void) callee;
-    MalFetchBody body;
-    if (!mal_fetch_body_from_value(self, &body)) {
-        return mal_fetch_reject_type_error(vm);
-    }
-    MalValue pending;
-    if (mal_fetch_pending_consume(vm, self, MAL_FETCH_BODY_CONSUME_ARRAY_BUFFER, &pending)) return pending;
-    if (mal_fetch_body_is_stream_only(&body)) {
-        return mal_fetch_streams->collect(
-            vm, self, &body, MAL_FETCH_BODY_CONSUME_ARRAY_BUFFER);
-    }
-    if (!mal_fetch_body_begin(vm, &body)) {
-        if (vm->completion.kind == MAL_COMPLETION_THROW) {
-            return mal_fetch_reject_completion(vm);
-        }
-        return mal_fetch_reject_type_error(vm);
-    }
-    const byte *bytes = body.bytes != nullptr ? body.bytes : (const byte *) "";
-    MalValue array_buffer = mal_fetch_new_array_buffer(vm, bytes, body.length);
-    return vm->completion.kind == MAL_COMPLETION_THROW
-        ? mal_fetch_reject_completion(vm)
-        : mal_fetch_resolve(vm, array_buffer);
-}
-
-static MalValue mal_fetch_body_method_bytes(
-    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
-    (void) args;
-    (void) argc;
-    (void) nt;
-    (void) callee;
-    MalFetchBody body;
-    if (!mal_fetch_body_from_value(self, &body)) {
-        return mal_fetch_reject_type_error(vm);
-    }
-    MalValue pending;
-    if (mal_fetch_pending_consume(vm, self, MAL_FETCH_BODY_CONSUME_BYTES, &pending)) return pending;
-    if (mal_fetch_body_is_stream_only(&body)) {
-        return mal_fetch_streams->collect(
-            vm, self, &body, MAL_FETCH_BODY_CONSUME_BYTES);
-    }
-    if (!mal_fetch_body_begin(vm, &body)) {
-        if (vm->completion.kind == MAL_COMPLETION_THROW) {
-            return mal_fetch_reject_completion(vm);
-        }
-        return mal_fetch_reject_type_error(vm);
-    }
-    const byte *bytes = body.bytes != nullptr ? body.bytes : (const byte *) "";
-    MalValue byte_array = mal_fetch_new_uint8array(vm, bytes, body.length);
-    return vm->completion.kind == MAL_COMPLETION_THROW
-        ? mal_fetch_reject_completion(vm)
-        : mal_fetch_resolve(vm, byte_array);
-}
-
-static MalValue mal_fetch_body_method_json(
-    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
-    (void) args;
-    (void) argc;
-    (void) nt;
-    (void) callee;
-    MalFetchBody body;
-    if (!mal_fetch_body_from_value(self, &body)) {
-        return mal_fetch_reject_type_error(vm);
-    }
-    MalValue pending;
-    if (mal_fetch_pending_consume(vm, self, MAL_FETCH_BODY_CONSUME_JSON, &pending)) return pending;
-    if (mal_fetch_body_is_stream_only(&body)) {
-        return mal_fetch_streams->collect(
-            vm, self, &body, MAL_FETCH_BODY_CONSUME_JSON);
-    }
-    if (!mal_fetch_body_begin(vm, &body)) {
-        if (vm->completion.kind == MAL_COMPLETION_THROW) {
-            return mal_fetch_reject_completion(vm);
-        }
-        return mal_fetch_reject_type_error(vm);
-    }
-
-    MalValue roots[2] = {
-        mal_fetch_body_string(vm, &body),
-        mal_value_new_undefined(),
-    };
-    if (vm->completion.kind == MAL_COMPLETION_THROW) {
-        return mal_fetch_reject_completion(vm);
-    }
-    MalRootSpan span;
-    mal_gc_root(&span, roots, 2);
-    roots[1] = mal_builtin_json_parse_intrinsic(vm, roots[0]);
-    if (vm->completion.kind == MAL_COMPLETION_THROW) {
-        MalValue error = vm->completion.value;
-        vm->completion = (MalCompletion) {
-            .kind = MAL_COMPLETION_NORMAL,
-            .value = mal_value_new_undefined(),
-        };
-        MalValue result = mal_fetch_reject(vm, error);
-        mal_gc_unroot(&span);
-        return result;
-    }
-    MalValue result = mal_fetch_resolve(vm, roots[1]);
-    mal_gc_unroot(&span);
-    return result;
-}
-
 static MalValue mal_request_method(MalVm *vm, MalRequestObject *r);
 static MalValue mal_request_url(MalVm *vm, MalRequestObject *r);
 static MalValue mal_request_headers(MalVm *vm, MalRequestObject *r);
@@ -2066,28 +1918,6 @@ static MalValue mal_fetch_body_form_data_value(MalVm *vm, MalValue owner, MalFet
     return result;
 }
 
-static MalValue mal_fetch_body_method_form_data(
-    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
-    (void) args; (void) argc; (void) nt; (void) callee;
-    MalFetchBody body;
-    if (!mal_fetch_body_from_value(self, &body)) {
-        return mal_fetch_reject_type_error(vm);
-    }
-    MalValue pending;
-    if (mal_fetch_pending_consume(vm, self, MAL_FETCH_BODY_CONSUME_FORM_DATA, &pending)) return pending;
-    if (mal_fetch_body_is_stream_only(&body)) {
-        return mal_fetch_streams->collect(
-            vm, self, &body, MAL_FETCH_BODY_CONSUME_FORM_DATA);
-    }
-    if (!mal_fetch_body_begin(vm, &body)) {
-        return vm->completion.kind == MAL_COMPLETION_THROW
-            ? mal_fetch_reject_completion(vm) : mal_fetch_reject_type_error(vm);
-    }
-    MalValue value = mal_fetch_body_form_data_value(vm, self, &body);
-    return vm->completion.kind == MAL_COMPLETION_THROW
-        ? mal_fetch_reject_completion(vm) : mal_fetch_resolve(vm, value);
-}
-
 static MalValue mal_fetch_blob_value(MalVm *vm, MalValue self, MalFetchBody *body) {
     MalString *content_type = mal_fetch_body_content_type(vm, self);
     MalValue type_root = mal_value_from_string(content_type);
@@ -2124,33 +1954,6 @@ static MalValue mal_fetch_blob_value(MalVm *vm, MalValue self, MalFetchBody *bod
     return result;
 }
 
-static MalValue mal_fetch_body_method_blob(
-    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
-    (void) args;
-    (void) argc;
-    (void) nt;
-    (void) callee;
-    MalFetchBody body;
-    if (!mal_fetch_body_from_value(self, &body)) {
-        return mal_fetch_reject_type_error(vm);
-    }
-    MalValue pending;
-    if (mal_fetch_pending_consume(vm, self, MAL_FETCH_BODY_CONSUME_BLOB, &pending)) return pending;
-    if (mal_fetch_body_is_stream_only(&body)) {
-        return mal_fetch_streams->collect(
-            vm, self, &body, MAL_FETCH_BODY_CONSUME_BLOB);
-    }
-    if (!mal_fetch_body_begin(vm, &body)) {
-        if (vm->completion.kind == MAL_COMPLETION_THROW) {
-            return mal_fetch_reject_completion(vm);
-        }
-        return mal_fetch_reject_type_error(vm);
-    }
-    MalValue value = mal_fetch_blob_value(vm, self, &body);
-    return vm->completion.kind == MAL_COMPLETION_THROW
-        ? mal_fetch_reject_completion(vm) : mal_fetch_resolve(vm, value);
-}
-
 MalValue mal_fetch_collect_conversion(
     MalVm *vm, MalValue self, MalFetchBody *body, MalFetchBodyConsumeKind kind) {
     switch (kind) {
@@ -2177,6 +1980,63 @@ MalValue mal_fetch_collect_conversion(
             return mal_fetch_body_form_data_value(vm, self, body);
     }
     return mal_value_new_undefined();
+}
+
+static void mal_fetch_body_convert_buffered(MalVm *vm, void *data, MalValue state, bool is_reject) {
+    (void) data; (void) is_reject;
+    MalNativeFunctionObject *slots = mal_value_to_native_function_object(state);
+    MalValue self = mal_native_function_object_get_slot(slots, 0);
+    MalValue promise = mal_native_function_object_get_slot(slots, 1);
+    MalFetchBodyConsumeKind kind = (MalFetchBodyConsumeKind)
+        mal_value_to_i32(mal_native_function_object_get_slot(slots, 2));
+    MalFetchBody body;
+    (void) mal_fetch_body_from_value(self, &body);
+    MalValue result = mal_fetch_collect_conversion(vm, self, &body, kind);
+    bool rejected = vm->completion.kind == MAL_COMPLETION_THROW;
+    if (rejected) {
+        result = vm->completion.value;
+        vm->completion = (MalCompletion) {
+            .kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined(),
+        };
+    }
+    mal_promise_settle_direct(vm, promise,
+        vm->intrinsics[MAL_INTRINSIC_PROMISE_CONSTRUCTOR], rejected, result);
+}
+
+static void mal_fetch_body_read_buffered(MalVm *vm, void *data, MalValue state, bool is_reject) {
+    (void) data; (void) is_reject;
+    // Keep conversion after the read, when changes to the body's MIME type are visible.
+    mal_vm_enqueue_host_job(vm, mal_fetch_body_convert_buffered, nullptr, false, state);
+}
+
+static MalValue mal_fetch_body_consume(MalVm *vm, MalValue self, MalFetchBodyConsumeKind kind) {
+    MalValue pending;
+    if (mal_fetch_pending_consume(vm, self, kind, &pending)) return pending;
+    MalFetchBody body;
+    (void) mal_fetch_body_from_value(self, &body);
+    if (*body.used) return mal_fetch_reject_type_error(vm);
+    if (!mal_value_is_undefined(*body.stream))
+        return mal_fetch_streams->collect(vm, self, &body, kind);
+    if (body.bytes == nullptr) {
+        MalValue result = mal_fetch_collect_conversion(vm, self, &body, kind);
+        return vm->completion.kind == MAL_COMPLETION_THROW
+            ? mal_fetch_reject_completion(vm) : mal_fetch_resolve(vm, result);
+    }
+    // The body getter restores the locked and disturbed state if the stream
+    // becomes observable after the buffered read has started.
+    *body.used = true;
+    MalValue slots[] = {self, mal_value_new_undefined(), mal_value_from_i32((i32) kind)};
+    MalRootSpan root;
+    mal_gc_root(&root, slots, countof(slots));
+    slots[1] = mal_value_from_promise_object(mal_promise_object_new(&vm->heap,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_PROMISE_PROTOTYPE])));
+    MalValue state = mal_value_from_native_function_object(
+        mal_native_function_object_new_with_slots(&vm->heap,
+            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]), nullptr,
+            nullptr, slots, countof(slots)));
+    mal_vm_enqueue_host_job(vm, mal_fetch_body_read_buffered, nullptr, false, state);
+    mal_gc_unroot(&root);
+    return slots[1];
 }
 
 static MalValue mal_response_get_status(
@@ -2386,6 +2246,26 @@ static MalValue mal_fetch_body_get_body(
     return mal_fetch_body_stream(vm, self, &body);
 }
 
+static MalValue mal_fetch_body_method_text_stream(
+    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) args; (void) argc; (void) nt; (void) callee;
+    if (mal_value_is_request_object(self)
+        && !mal_fetch_pending_settle(vm, mal_value_to_request_object(self)))
+        return mal_value_new_undefined();
+    MalFetchBody body;
+    (void) mal_fetch_body_from_value(self, &body);
+    if (*body.used || mal_readable_stream_is_locked(*body.stream)
+        || mal_readable_stream_is_disturbed(*body.stream)) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot read an unusable body");
+        return mal_value_new_undefined();
+    }
+    MalValue stream = mal_fetch_body_stream(vm, self, &body);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return mal_value_new_undefined();
+    if (!mal_value_is_null(stream)) return mal_readable_stream_decode_text(vm, stream);
+    return mal_fetch_streams->ensure(vm) == nullptr
+        ? mal_value_new_undefined() : mal_readable_stream_empty(vm);
+}
+
 static MalValue mal_fetch_body_get_used(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
     (void) args;
@@ -2406,15 +2286,6 @@ static bool mal_fetch_body_has_brand(MalValue self, bool response) {
     return response ? mal_value_is_response_object(self) : mal_value_is_request_object(self);
 }
 
-static MalValue mal_fetch_body_method_for(
-    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee,
-    bool response, MalNativeFunctionCallback callback) {
-    if (!mal_fetch_body_has_brand(self, response)) {
-        return mal_fetch_reject_type_error(vm);
-    }
-    return callback(vm, self, args, argc, nt, callee);
-}
-
 static MalValue mal_fetch_body_getter_for(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee,
     bool response, MalNativeFunctionCallback callback) {
@@ -2426,11 +2297,13 @@ static MalValue mal_fetch_body_getter_for(
     return callback(vm, self, args, argc, nt, callee);
 }
 
-#define MAL_FETCH_BODY_METHOD_WRAPPER(prefix, response_brand, suffix, callback) \
+#define MAL_FETCH_BODY_METHOD_WRAPPER(prefix, response_brand, suffix, kind) \
     static MalValue prefix##_##suffix( \
         MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) { \
-        return mal_fetch_body_method_for( \
-            vm, self, args, argc, nt, callee, response_brand, callback); \
+        (void) args; (void) argc; (void) nt; (void) callee; \
+        return mal_fetch_body_has_brand(self, response_brand) \
+            ? mal_fetch_body_consume(vm, self, MAL_FETCH_BODY_CONSUME_##kind) \
+            : mal_fetch_reject_type_error(vm); \
     }
 
 #define MAL_FETCH_BODY_GETTER_WRAPPER(prefix, response_brand, suffix, callback) \
@@ -2440,27 +2313,23 @@ static MalValue mal_fetch_body_getter_for(
             vm, self, args, argc, nt, callee, response_brand, callback); \
     }
 
-MAL_FETCH_BODY_METHOD_WRAPPER(mal_response_body, true, text, mal_fetch_body_method_text)
-MAL_FETCH_BODY_METHOD_WRAPPER(mal_response_body, true, json, mal_fetch_body_method_json)
-MAL_FETCH_BODY_METHOD_WRAPPER(
-    mal_response_body, true, array_buffer, mal_fetch_body_method_array_buffer)
-MAL_FETCH_BODY_METHOD_WRAPPER(mal_response_body, true, bytes, mal_fetch_body_method_bytes)
-MAL_FETCH_BODY_METHOD_WRAPPER(
-    mal_response_body, true, blob, mal_fetch_body_method_blob)
-MAL_FETCH_BODY_METHOD_WRAPPER(
-    mal_response_body, true, form_data, mal_fetch_body_method_form_data)
+MAL_FETCH_BODY_METHOD_WRAPPER(mal_response_body, true, text, TEXT)
+MAL_FETCH_BODY_GETTER_WRAPPER(mal_response_body, true, text_stream, mal_fetch_body_method_text_stream)
+MAL_FETCH_BODY_METHOD_WRAPPER(mal_response_body, true, json, JSON)
+MAL_FETCH_BODY_METHOD_WRAPPER(mal_response_body, true, array_buffer, ARRAY_BUFFER)
+MAL_FETCH_BODY_METHOD_WRAPPER(mal_response_body, true, bytes, BYTES)
+MAL_FETCH_BODY_METHOD_WRAPPER(mal_response_body, true, blob, BLOB)
+MAL_FETCH_BODY_METHOD_WRAPPER(mal_response_body, true, form_data, FORM_DATA)
 MAL_FETCH_BODY_GETTER_WRAPPER(mal_response_body, true, get_body, mal_fetch_body_get_body)
 MAL_FETCH_BODY_GETTER_WRAPPER(mal_response_body, true, get_used, mal_fetch_body_get_used)
 
-MAL_FETCH_BODY_METHOD_WRAPPER(mal_request_body, false, text, mal_fetch_body_method_text)
-MAL_FETCH_BODY_METHOD_WRAPPER(mal_request_body, false, json, mal_fetch_body_method_json)
-MAL_FETCH_BODY_METHOD_WRAPPER(
-    mal_request_body, false, array_buffer, mal_fetch_body_method_array_buffer)
-MAL_FETCH_BODY_METHOD_WRAPPER(mal_request_body, false, bytes, mal_fetch_body_method_bytes)
-MAL_FETCH_BODY_METHOD_WRAPPER(
-    mal_request_body, false, blob, mal_fetch_body_method_blob)
-MAL_FETCH_BODY_METHOD_WRAPPER(
-    mal_request_body, false, form_data, mal_fetch_body_method_form_data)
+MAL_FETCH_BODY_METHOD_WRAPPER(mal_request_body, false, text, TEXT)
+MAL_FETCH_BODY_GETTER_WRAPPER(mal_request_body, false, text_stream, mal_fetch_body_method_text_stream)
+MAL_FETCH_BODY_METHOD_WRAPPER(mal_request_body, false, json, JSON)
+MAL_FETCH_BODY_METHOD_WRAPPER(mal_request_body, false, array_buffer, ARRAY_BUFFER)
+MAL_FETCH_BODY_METHOD_WRAPPER(mal_request_body, false, bytes, BYTES)
+MAL_FETCH_BODY_METHOD_WRAPPER(mal_request_body, false, blob, BLOB)
+MAL_FETCH_BODY_METHOD_WRAPPER(mal_request_body, false, form_data, FORM_DATA)
 MAL_FETCH_BODY_GETTER_WRAPPER(mal_request_body, false, get_body, mal_fetch_body_get_body)
 MAL_FETCH_BODY_GETTER_WRAPPER(mal_request_body, false, get_used, mal_fetch_body_get_used)
 
@@ -2691,6 +2560,7 @@ MalRequestObject *mal_request_object_new(MalHeap *heap, MalObject *prototype) {
     r->body_charge = 0;
     r->body_stream = mal_value_new_undefined();
     r->body_used = false;
+    r->keepalive = false;
     r->method = mal_value_new_undefined();
     r->url = mal_value_new_undefined();
     r->url_blob = mal_value_new_undefined();
@@ -2942,6 +2812,7 @@ static bool mal_fetch_validate_request_init(MalVm *vm, MalValue init,
     static const char *const caches[] = {
         "default", "no-store", "reload", "no-cache", "force-cache", "only-if-cached"};
     static const char *const redirects[] = {"follow", "error", "manual"};
+    static const char *const priorities[] = {"high", "low", "auto"};
     i32 selected = -1;
     if (!mal_fetch_request_init_enum(vm, init, "referrerPolicy", referrer_policies,
             sizeof(referrer_policies) / sizeof(referrer_policies[0]), &selected,
@@ -2957,7 +2828,9 @@ static bool mal_fetch_validate_request_init(MalVm *vm, MalValue init,
             &fields[MAL_REQUEST_INIT_CACHE])
         || !mal_fetch_request_init_enum(vm, init, "redirect", redirects,
             sizeof(redirects) / sizeof(redirects[0]), &selected,
-            &fields[MAL_REQUEST_INIT_REDIRECT])) {
+            &fields[MAL_REQUEST_INIT_REDIRECT])
+        || !mal_fetch_request_init_enum(vm, init, "priority", priorities,
+            countof(priorities), &selected, &value)) {
         return false;
     }
 
@@ -2990,11 +2863,17 @@ static MalValue mal_request_constructor(
             "Request constructor requires new");
         return mal_value_new_undefined();
     }
-    MalObject *proto = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_REQUEST_PROTOTYPE]);
-    MalValue p = mal_vm_function_prototype(vm, nt);
-    if (mal_value_is_object(p)) {
-        proto = mal_value_to_object(p);
+    if (argc == 0 || mal_value_is_undefined(args[0])) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Request requires a URL or Request");
+        return mal_value_new_undefined();
     }
+    if (argc >= 2 && !mal_value_is_nil(args[1]) && !mal_value_is_object(args[1])) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Request init must be a dictionary");
+        return mal_value_new_undefined();
+    }
+    MalObject *proto;
+    if (!mal_vm_get_prototype_from_constructor(vm, nt, MAL_INTRINSIC_REQUEST_PROTOTYPE, &proto))
+        return mal_value_new_undefined();
     MalRequestObject *r = mal_request_object_new(&vm->heap, proto);
     // Root the instance and every transient Request slot across conversion and
     // Headers/body allocation.
@@ -3041,25 +2920,13 @@ static MalValue mal_request_constructor(
         slots[11] = src->redirect;
         slots[12] = src->integrity;
         slots[13] = mal_request_signal(vm, src);
+        r->keepalive = src->keepalive;
         MalString *source_mode = mal_value_to_string(src->mode);
         request_mode = mal_string_equals_ascii(source_mode, "same-origin") ? 0
             : mal_string_equals_ascii(source_mode, "no-cors") ? 1 : 2;
         request_cache = mal_string_equals_ascii(
             mal_value_to_string(src->cache), "only-if-cached") ? 5 : 0;
-        if (src->body != nullptr) {
-            r->body = malloc(src->body_len == 0 ? 1 : src->body_len);
-            if (r->body == nullptr) {
-                mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
-                    "Request body allocation failed");
-                goto request_error;
-            }
-            if (src->body_len > 0) {
-                memcpy(r->body, src->body, src->body_len);
-            }
-            r->body_len = src->body_len;
-            mal_request_body_adopted(&vm->heap, r, r->body_len);
-        }
-    } else if (argc >= 1 && !mal_value_is_undefined(args[0])) {
+    } else {
         MalString *u;
         if (!mal_vm_to_string(vm, args[0], &u) || !mal_fetch_request_url(vm, u)) {
             goto request_error;
@@ -3076,6 +2943,9 @@ static MalValue mal_request_constructor(
             goto request_error;
         }
         MalValue v;
+        if (!mal_vm_get_property(vm, args[1],
+                mal_intrinsic_string_key(vm, (const byte *) "keepalive"), &v)) goto request_error;
+        if (!mal_value_is_undefined(v)) r->keepalive = mal_value_is_truthy(v);
         if (!mal_vm_get_property(vm, args[1],
                 mal_intrinsic_string_key(vm, (const byte *) "method"), &v)) goto request_error;
         if (!mal_value_is_undefined(v)) {
@@ -3103,11 +2973,7 @@ static MalValue mal_request_constructor(
     if (vm->completion.kind == MAL_COMPLETION_THROW) goto request_error;
     mal_gc_card(&r->object.header, r->signal);
 
-    // A body from init replaces any copied body. A Request used as the init
-    // dictionary exposes its byte-backed body through the Body stream getter;
-    // preserve those source bytes rather than treating that lazy stream as a
-    // streaming upload.
-    if (vm->host_node && !mal_value_is_readable_stream_object(slots[4]) && !mal_fetch_is_form_data(slots[4])
+    if (vm->host_node && !mal_readable_stream_is_stream(slots[4]) && !mal_fetch_is_form_data(slots[4])
         && !mal_fetch_is_blob(slots[4]) && !mal_value_is_url_search_params_object(slots[4])
         && !mal_value_is_array_buffer_object(slots[4]) && !mal_value_is_typed_array_object(slots[4])
         && !mal_value_is_data_view_object(slots[4])) {
@@ -3115,45 +2981,29 @@ static MalValue mal_request_constructor(
         if (vm->completion.kind == MAL_COMPLETION_THROW) goto request_error;
         if (!mal_value_is_undefined(normalized)) slots[4] = normalized;
     }
-    if (mal_value_is_readable_stream_object(slots[4])) {
-        MalRequestObject *body_source = argc >= 2 && mal_value_is_request_object(args[1])
-            ? mal_value_to_request_object(args[1]) : nullptr;
-        if (body_source != nullptr && body_source->body != nullptr
-            && mal_ops_same_value(body_source->body_stream, slots[4])) {
-            mal_request_body_release(r);
-            r->body = malloc(body_source->body_len == 0 ? 1 : body_source->body_len);
-            if (r->body == nullptr) {
-                mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
-                    "Request body allocation failed");
-                goto request_error;
-            }
-            if (body_source->body_len > 0) {
-                memcpy(r->body, body_source->body, body_source->body_len);
-            }
-            r->body_len = body_source->body_len;
-            mal_request_body_adopted(&vm->heap, r, r->body_len);
-        } else {
-            if (!duplex_present) {
-                mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                    "RequestInit.duplex is required for a ReadableStream body");
-                goto request_error;
-            }
-            if (request_mode != 0 && request_mode != 2) {
-                mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                    "ReadableStream request bodies require same-origin or cors mode");
-                goto request_error;
-            }
-            if (mal_readable_stream_is_locked(slots[4])
-                || mal_readable_stream_is_disturbed(slots[4])) {
-                mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                    "ReadableStream BodyInit is locked or disturbed");
-                goto request_error;
-            }
-            mal_request_body_release(r);
-            r->body_stream = slots[4];
+    if (mal_readable_stream_is_stream(slots[4])) {
+        if (mal_readable_stream_is_locked(slots[4]) || mal_readable_stream_is_disturbed(slots[4])) {
+            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+                "ReadableStream BodyInit is locked or disturbed");
+            goto request_error;
         }
+        if (r->keepalive) {
+            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+                "ReadableStream request bodies cannot use keepalive");
+            goto request_error;
+        }
+        if (!duplex_present) {
+            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+                "RequestInit.duplex is required for a ReadableStream body");
+            goto request_error;
+        }
+        if (request_mode == 1) {
+            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+                "ReadableStream request bodies require same-origin or cors mode");
+            goto request_error;
+        }
+        r->body_stream = slots[4];
     } else if (mal_fetch_is_form_data(slots[4])) {
-        mal_request_body_release(r);
         r->body = vm->form_data_serialize(
             vm, slots[4], &r->body_len, form_content_type);
         if (r->body == nullptr) goto request_error;
@@ -3161,7 +3011,6 @@ static MalValue mal_request_constructor(
         content_type = form_content_type;
     } else if (mal_fetch_is_blob(slots[4])) {
         MalBlobObject *blob = mal_fetch_to_blob(slots[4]);
-        mal_request_body_release(r);
         r->body = malloc(blob->length == 0 ? 1 : blob->length);
         if (r->body == nullptr) {
             mal_vm_throw_allocation_error(vm);
@@ -3173,7 +3022,6 @@ static MalValue mal_request_constructor(
         content_type = blob->type_length > 0 ? (const char *) blob->type : nullptr;
     } else if (mal_value_is_string(slots[4])) {
         MalString *bs = mal_value_to_string(slots[4]);
-        mal_request_body_release(r);
         r->body = mal_fetch_utf8_encode(vm, bs, &r->body_len);
         if (r->body == nullptr) goto request_error;
         mal_request_body_adopted(&vm->heap, r, r->body_len);
@@ -3186,7 +3034,6 @@ static MalValue mal_request_constructor(
             mal_fetch_buffer_source(vm, slots[4], &sb, &sl, &sb_owned);
         if (buffer_result == MAL_FETCH_BUFFER_SOURCE_ERROR) goto request_error;
         if (buffer_result == MAL_FETCH_BUFFER_SOURCE_OK) {
-            mal_request_body_release(r);
             r->body = sb_owned != nullptr ? sb_owned : malloc(sl == 0 ? 1 : sl);
             if (r->body == nullptr) {
                 mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
@@ -3202,7 +3049,6 @@ static MalValue mal_request_constructor(
             bool is_search_params = mal_value_is_url_search_params_object(slots[4]);
             MalString *bs;
             if (!mal_vm_to_string(vm, slots[4], &bs)) goto request_error;
-            mal_request_body_release(r);
             r->body = mal_fetch_utf8_encode(vm, bs, &r->body_len);
             if (r->body == nullptr) goto request_error;
             mal_request_body_adopted(&vm->heap, r, r->body_len);
@@ -3223,7 +3069,9 @@ static MalValue mal_request_constructor(
             "no-cors Request method is not CORS-safelisted");
         goto request_error;
     }
-    if ((r->body != nullptr || !mal_value_is_undefined(r->body_stream)) &&
+    bool input_body = source_request != nullptr
+        && (source_request->body != nullptr || !mal_value_is_undefined(source_request->body_stream));
+    if ((body_override || input_body) &&
         (mal_fetch_string_ascii_equal_ci(method, "GET") ||
             mal_fetch_string_ascii_equal_ci(method, "HEAD"))) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
@@ -3236,22 +3084,38 @@ static MalValue mal_request_constructor(
         vm, mal_value_to_headers_object(slots[5]), content_type);
     if (vm->completion.kind != MAL_COMPLETION_NORMAL) goto request_error;
 
-    if (source_request != nullptr && source_request->body != nullptr && !body_override) {
-        MalFetchBody source_body;
-        (void) mal_fetch_body_from_value(args[0], &source_body);
-        if (!mal_fetch_body_begin(vm, &source_body)) {
-            if (vm->completion.kind == MAL_COMPLETION_NORMAL) {
-                mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                    "Cannot construct a Request from a used body");
-            }
+    if (input_body && !body_override) {
+        if (source_request->body_used || mal_readable_stream_is_locked(source_request->body_stream)
+            || mal_readable_stream_is_disturbed(source_request->body_stream)) {
+            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+                "Cannot construct a Request from an unusable body");
             goto request_error;
         }
-    }
-    if (source_request != nullptr && source_request->body == nullptr
-        && !mal_value_is_undefined(source_request->body_stream) && !body_override) {
-        r->body_stream = mal_fetch_streams->proxy(
-            vm, source_request->body_stream);
-        if (vm->completion.kind == MAL_COMPLETION_THROW) goto request_error;
+        if (source_request->body == nullptr && request_mode == 1) {
+            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+                "ReadableStream request bodies require same-origin or cors mode");
+            goto request_error;
+        }
+        if (source_request->body != nullptr) {
+            r->body = malloc(source_request->body_len == 0 ? 1 : source_request->body_len);
+            if (r->body == nullptr) {
+                mal_vm_throw_allocation_error(vm);
+                goto request_error;
+            }
+            r->body_len = source_request->body_len;
+            if (r->body_len > 0) memcpy(r->body, source_request->body, r->body_len);
+            mal_request_body_adopted(&vm->heap, r, r->body_len);
+        }
+        if (mal_fetch_streams == nullptr) {
+            source_request->body_used = true;
+        } else {
+            MalFetchBody source_body;
+            (void) mal_fetch_body_from_value(args[0], &source_body);
+            MalValue stream = mal_fetch_body_stream(vm, args[0], &source_body);
+            if (vm->completion.kind == MAL_COMPLETION_THROW) goto request_error;
+            r->body_stream = mal_fetch_streams->proxy(vm, stream);
+            if (vm->completion.kind == MAL_COMPLETION_THROW) goto request_error;
+        }
     }
 
     r->method = slots[1];
@@ -3359,6 +3223,13 @@ static MalValue mal_request_false_getter(
         ? mal_value_new_undefined() : mal_value_new_boolean(false);
 }
 
+static MalValue mal_request_get_keepalive(
+    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) args; (void) argc; (void) nt; (void) callee;
+    MalRequestObject *request = mal_request_this_or_throw(vm, self);
+    return request == nullptr ? mal_value_new_undefined() : mal_value_new_boolean(request->keepalive);
+}
+
 static MalValue mal_request_clone(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
     (void) args;
@@ -3412,6 +3283,7 @@ static MalValue mal_request_clone(
     clone->cache = source->cache;
     clone->redirect = source->redirect;
     clone->integrity = source->integrity;
+    clone->keepalive = source->keepalive;
     roots[1] = mal_request_signal(vm, source);
     clone->signal = mal_abort_signal_create_dependent(vm, roots[1]);
     if (vm->completion.kind == MAL_COMPLETION_THROW) {
@@ -3419,8 +3291,16 @@ static MalValue mal_request_clone(
         return mal_value_new_undefined();
     }
     mal_gc_card(&clone->object.header, clone->signal);
-    if (source->body == nullptr
-        && !mal_value_is_undefined(source->body_stream)) {
+    if (source->body != nullptr && mal_fetch_streams != nullptr && mal_value_is_undefined(source->body_stream)) {
+        MalFetchBody body;
+        (void) mal_fetch_body_from_value(self, &body);
+        mal_fetch_body_stream(vm, self, &body);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) {
+            mal_gc_unroot(&rs);
+            return mal_value_new_undefined();
+        }
+    }
+    if (!mal_value_is_undefined(source->body_stream)) {
         if (!mal_fetch_streams->tee(
                 vm, source->body_stream, &roots[1], &roots[2])) {
             mal_gc_unroot(&rs);
@@ -5840,6 +5720,7 @@ MAL_DEFINE_BUILTIN_MEMBER_GROUP(fetch_members_4, MAL_FETCH_MEMBERS_4)
 #define MAL_FETCH_MEMBERS_5(X) \
     X(fetch_members_5_clone, "clone", 0, mal_response_clone) \
     X(fetch_members_5_text, "text", 0, mal_response_body_text) \
+    X(fetch_members_5_textStream, "textStream", 0, mal_response_body_text_stream) \
     X(fetch_members_5_json, "json", 0, mal_response_body_json) \
     X(fetch_members_5_arrayBuffer, "arrayBuffer", 0, mal_response_body_array_buffer) \
     X(fetch_members_5_bytes, "bytes", 0, mal_response_body_bytes) \
@@ -5857,6 +5738,7 @@ MAL_DEFINE_BUILTIN_MEMBER_GROUP(fetch_members_6, MAL_FETCH_MEMBERS_6)
 
 #define MAL_FETCH_MEMBERS_7(X) \
     X(fetch_members_7_text, "text", 0, mal_request_body_text) \
+    X(fetch_members_7_textStream, "textStream", 0, mal_request_body_text_stream) \
     X(fetch_members_7_json, "json", 0, mal_request_body_json) \
     X(fetch_members_7_clone, "clone", 0, mal_request_clone) \
     X(fetch_members_7_arrayBuffer, "arrayBuffer", 0, mal_request_body_array_buffer) \
@@ -5900,6 +5782,7 @@ MAL_DEFINE_CUSTOM_MEMBER_GROUP(fetch_accessors_2, MAL_FETCH_ACCESSORS_2)
     X(fetch_accessors_3_cache, "cache", mal_fetch_define_readonly_getter, mal_request_get_cache) \
     X(fetch_accessors_3_redirect, "redirect", mal_fetch_define_readonly_getter, mal_request_get_redirect) \
     X(fetch_accessors_3_integrity, "integrity", mal_fetch_define_readonly_getter, mal_request_get_integrity) \
+    X(fetch_accessors_3_keepalive, "keepalive", mal_fetch_define_readonly_getter, mal_request_get_keepalive) \
     X(fetch_accessors_3_isReloadNavigation, "isReloadNavigation", mal_fetch_define_readonly_getter, mal_request_false_getter) \
     X(fetch_accessors_3_isHistoryNavigation, "isHistoryNavigation", mal_fetch_define_readonly_getter, mal_request_false_getter) \
     X(fetch_accessors_3_duplex, "duplex", mal_fetch_define_readonly_getter, mal_request_get_duplex)

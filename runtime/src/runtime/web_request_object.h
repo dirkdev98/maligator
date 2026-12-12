@@ -37,6 +37,7 @@ typedef struct MalRequestObject {
      * the transaction it arrives through; null once the body has a stream or bytes. */
     struct MalFetchRequest *pending;
     bool body_used;
+    bool keepalive;
 } MalRequestObject;
 
 MalRequestObject *mal_request_object_new(MalHeap *heap, MalObject *prototype);

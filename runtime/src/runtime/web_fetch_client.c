@@ -395,7 +395,9 @@ static void fetch_fail(MalVm *vm, FetchClient *client, MalValue error) {
     if (mal_value_is_object(client->reader)) {
         MalValue reader = client->reader;
         client->reader = mal_value_new_undefined();
-        (void) mal_readable_stream_default_reader_cancel(vm, reader, error);
+        MalValue canceled = mal_readable_stream_default_reader_cancel(vm, reader, error);
+        if (mal_value_is_promise_object(canceled))
+            mal_promise_mark_handled(vm, mal_value_to_promise_object(canceled));
         if (vm->completion.kind == MAL_COMPLETION_THROW) (void) fetch_take_exception(vm);
     }
     mal_gc_unroot(&root);
@@ -765,6 +767,13 @@ static MalValue fetch_upload_chunk(
     (void) self; (void) nt;
     FetchClient *client = fetch_upload_client(vm, callee);
     if (client == nullptr) return mal_value_new_undefined();
+    client->upload_reading = false;
+    if (!client->stream_body) {
+        // The stream came from these immutable source bytes. Disturb and fully
+        // read its branch before sending the source, which can still be replayed.
+        fetch_pump_stream(vm, client);
+        return mal_value_new_undefined();
+    }
     MalValue chunk = argc > 0 ? args[0] : mal_value_new_undefined();
     MalBufferSourceSpan span;
     byte *bytes = nullptr;
@@ -787,7 +796,6 @@ static MalValue fetch_upload_chunk(
         fetch_upload_failed(vm, client, fetch_failure(vm, "the request body could not be sent"));
         return mal_value_new_undefined();
     }
-    client->upload_reading = false;
     if (length == 0) {
         free(bytes);
     } else {
@@ -806,6 +814,10 @@ static MalValue fetch_upload_closed(
     if (client == nullptr) return mal_value_new_undefined();
     client->reader = mal_value_new_undefined();
     client->upload_reading = false;
+    if (!client->stream_body) {
+        fetch_pump_buffered(vm, client);
+        return mal_value_new_undefined();
+    }
     byte *end = malloc(1);
     if (end == nullptr || !fetch_write_owned(vm, client, end, 0, true))
         fetch_upload_failed(vm, client, fetch_failure(vm, "the request body could not be sent"));
@@ -862,7 +874,7 @@ static void fetch_pump_stream(MalVm *vm, FetchClient *client) {
 }
 
 static void fetch_upload_next(MalVm *vm, FetchClient *client) {
-    if (client->stream_body) fetch_pump_stream(vm, client);
+    if (client->stream_body || mal_value_is_object(client->reader)) fetch_pump_stream(vm, client);
     else fetch_pump_buffered(vm, client);
 }
 
@@ -944,6 +956,13 @@ static void fetch_grant(MalVm *vm, FetchClient *client) {
         (void) mal_http_client_read_credit(mal_host(vm), client->operation, FETCH_CREDIT);
 }
 
+static void fetch_drain_null_body(MalVm *vm, FetchClient *client) {
+    // Fetch exposes no body for 205. HTTP can still frame content there, so
+    // keep draining it until the connection reaches the next message boundary.
+    if (client->timing.status == 205 && client->operation != 0 && !client->response_complete)
+        (void) mal_http_client_read_credit(mal_host(vm), client->operation, FETCH_CREDIT);
+}
+
 static bool fetch_inflate(MalVm *vm, FetchClient *client);
 static void fetch_close_body(MalVm *vm, FetchClient *client);
 
@@ -997,6 +1016,7 @@ static MalValue fetch_body_cancel(
 static void fetch_enqueue(MalVm *vm, FetchClient *client, byte *bytes, usize length) {
     if (bytes == nullptr || length == 0 || client->body_closed || !mal_value_is_object(client->controller)) {
         free(bytes);
+        fetch_drain_null_body(vm, client);
         return;
     }
     client->timing.decoded_body_size += length;
@@ -1395,6 +1415,7 @@ static void fetch_head(MalVm *vm, FetchClient *client, const MalHttpCodecHead *h
         }
     } else {
         client->body_closed = true;
+        fetch_drain_null_body(vm, client);
     }
     if (vm->completion.kind == MAL_COMPLETION_THROW) {
         client->head_seen = false;
@@ -1917,7 +1938,12 @@ static MalValue fetch_function(
         goto done;
     }
     if (mal_value_is_object(roots[1]) && mal_abort_signal_is_aborted(roots[1])) {
-        result = fetch_rejected(vm, mal_abort_signal_reason(roots[1]));
+        roots[3] = mal_abort_signal_reason(roots[1]);
+        if (!mal_value_is_undefined(request->body_stream)) {
+            MalValue canceled = mal_readable_stream_cancel(vm, request->body_stream, roots[3]);
+            mal_promise_mark_handled(vm, mal_value_to_promise_object(canceled));
+        }
+        result = fetch_rejected(vm, roots[3]);
         goto done;
     }
     if (!mal_value_is_undefined(request->body_stream)
@@ -2011,6 +2037,10 @@ static MalValue fetch_function(
     client->integrity = integrity_units;
     client->integrity_length = integrity_length;
     client->timing.start_ns = mal_monotonic_now_ns();
+    if (!mal_value_is_undefined(request->body_stream)) {
+        client->stream_body = request->body == nullptr;
+        client->reader = mal_readable_stream_acquire_default_reader(vm, request->body_stream);
+    }
     if (request->body != nullptr) {
         /* The Request constructor made these bytes, its snapshot of the page's BodyInit, and
          * no other object shares them, so the fetch consumes the body by taking them over
@@ -2023,9 +2053,6 @@ static MalValue fetch_function(
         mal_gc_process_release(request->body_charge);
         request->body_charge = 0;
         request->body_used = true;
-    } else if (!mal_value_is_undefined(request->body_stream)) {
-        client->stream_body = true;
-        client->reader = mal_readable_stream_acquire_default_reader(vm, request->body_stream);
     }
     MalString *redirect = nullptr;
     if (mal_vm_get_property(vm, roots[0], mal_intrinsic_string_key(vm, (const byte *) "redirect"), &roots[3]))

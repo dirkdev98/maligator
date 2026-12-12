@@ -3749,6 +3749,7 @@ const FETCH_STREAM_MEMBERS = new Set([
 	"pipeTo",
 	"readable",
 	"stream",
+	"textStream",
 	"writable",
 ]);
 const FETCH_ASYNC_ITERABLE_NAMES = new Set(["AsyncIterator", "Symbol", "asyncIterator"]);

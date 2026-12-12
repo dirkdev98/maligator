@@ -592,6 +592,7 @@ export const BUILTIN_MEMBER_GROUPS: ReadonlyArray<{
 		members: [
 			["fetch_members_5_clone", "clone", false],
 			["fetch_members_5_text", "text", false],
+			["fetch_members_5_textStream", "textStream", false],
 			["fetch_members_5_json", "json", false],
 			["fetch_members_5_arrayBuffer", "arrayBuffer", false],
 			["fetch_members_5_bytes", "bytes", false],
@@ -613,6 +614,7 @@ export const BUILTIN_MEMBER_GROUPS: ReadonlyArray<{
 		family: "fetch",
 		members: [
 			["fetch_members_7_text", "text", false],
+			["fetch_members_7_textStream", "textStream", false],
 			["fetch_members_7_json", "json", false],
 			["fetch_members_7_clone", "clone", false],
 			["fetch_members_7_arrayBuffer", "arrayBuffer", false],
@@ -685,6 +687,7 @@ export const BUILTIN_MEMBER_GROUPS: ReadonlyArray<{
 			["fetch_accessors_3_cache", "cache", true],
 			["fetch_accessors_3_redirect", "redirect", true],
 			["fetch_accessors_3_integrity", "integrity", true],
+			["fetch_accessors_3_keepalive", "keepalive", true],
 			["fetch_accessors_3_isReloadNavigation", "isReloadNavigation", true],
 			["fetch_accessors_3_isHistoryNavigation", "isHistoryNavigation", true],
 			["fetch_accessors_3_duplex", "duplex", true],
@@ -930,6 +933,7 @@ export const NATIVE_BUILTIN_MEMBER_NAMES: ReadonlyArray<string> = [
 	"isNaN",
 	"join",
 	"json",
+	"keepalive",
 	"keys",
 	"lastIndexOf",
 	"link",

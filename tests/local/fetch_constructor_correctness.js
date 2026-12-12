@@ -466,6 +466,129 @@ async function run() {
 		"Request preserves extension method case",
 		new Request("https://example.com/", { method: "patch" }).method === "patch",
 	);
+	const url = "https://example.com/";
+	const WrappedRequest = new Proxy(Request, {});
+	const wrapped = new WrappedRequest(url, { method: "POST", body: "wrapped" });
+	check(
+		"Request follows a proxy newTarget's prototype",
+		(await wrapped.text()) === "wrapped",
+	);
+	const keepalive = new Request(url, { keepalive: 1 });
+	check(
+		"Request clone preserves keepalive",
+		keepalive.keepalive && keepalive.clone().keepalive,
+	);
+	check(
+		"Request init overrides inherited keepalive",
+		!new Request(keepalive, { keepalive: false }).keepalive,
+	);
+	check(
+		"Request rejects streaming uploads with keepalive",
+		throws(
+			TypeError,
+			() =>
+				new Request(url, {
+					keepalive: true,
+					method: "POST",
+					duplex: "half",
+					body: new ReadableStream(),
+				}),
+		),
+	);
+	const upload = new Request(url, {
+		method: "POST",
+		duplex: "half",
+		body: new ReadableStream({
+			start(controller) {
+				controller.enqueue(new Uint8Array([65]));
+				controller.close();
+			},
+		}),
+	});
+	check(
+		"Request rejects changing a streaming upload to GET before disturbing it",
+		throws(TypeError, () => new Request(upload, { method: "GET" })) && !upload.bodyUsed,
+	);
+	const forwarded = new Request(upload);
+	check("Copying a streaming Request immediately disturbs its source", upload.bodyUsed);
+	check(
+		"A forwarded Request retains the unread upload",
+		(await forwarded.text()) === "A",
+	);
+	const byteRequest = new Request(url, { method: "POST", body: "AB" });
+	const originalBody = byteRequest.body;
+	const byteClone = byteRequest.clone();
+	check(
+		"Cloning a byte-backed Request replaces and locks its original stream",
+		originalBody.locked && byteRequest.body !== originalBody,
+	);
+	let branchCanceled = false;
+	const cancelBranch = byteRequest.body.cancel().then(() => {
+		branchCanceled = true;
+	});
+	await Promise.resolve();
+	check(
+		"Canceling one byte-backed Request branch waits for its sibling",
+		!branchCanceled,
+	);
+	const byob = byteClone.body.getReader({ mode: "byob" });
+	const chunk = await byob.read(new Uint8Array(2));
+	const end = await byob.read(new Uint8Array(2));
+	check(
+		"A sibling byte-backed Request branch still supports BYOB",
+		!chunk.done && chunk.value[0] === 65 && chunk.value[1] === 66 && end.done,
+	);
+	await cancelBranch;
+	const byteForward = new Request(new Request(url, { method: "POST", body: "AB" }));
+	check(
+		"A Request proxy exposes a default stream even when the source supports BYOB",
+		throws(TypeError, () => byteForward.body.getReader({ mode: "byob" })),
+	);
+	const canceled = new Request(url, {
+		method: "POST",
+		duplex: "half",
+		body: new ReadableStream(),
+	});
+	await canceled.body.cancel();
+	check(
+		"Request cannot forward a canceled body after its lock is released",
+		throws(TypeError, () => new Request(canceled)),
+	);
+	const otherStream = new TransformStream();
+	check(
+		"BodyInit falls back to string conversion for other stream classes",
+		(await new Response(otherStream).text()) === "[object TransformStream]",
+	);
+	const buffered = new Response("contents");
+	const blobPromise = buffered.blob();
+	check("Buffered body consumption claims the body synchronously", buffered.bodyUsed);
+	queueMicrotask(() => buffered.headers.set("content-type", "text/html"));
+	check(
+		"Buffered body conversion reads the MIME type after the read",
+		(await blobPromise).type === "text/html",
+	);
+	const abortReason = new Error("upload canceled");
+	let cancelReason;
+	const abortedBody = new ReadableStream({
+		cancel(reason) {
+			cancelReason = reason;
+		},
+	});
+	const abortedFetch = fetch("http://127.0.0.1:1", {
+		method: "POST",
+		duplex: "half",
+		body: abortedBody,
+		signal: AbortSignal.abort(abortReason),
+	});
+	check(
+		"A pre-aborted fetch cancels the upload synchronously",
+		cancelReason === abortReason,
+	);
+	check(
+		"A pre-aborted fetch rejects with the same reason as the upload",
+		(await abortedFetch.catch((reason) => reason)) === cancelReason &&
+			!abortedBody.locked,
+	);
 	check(
 		"Request rejects invalid and forbidden methods",
 		throws(

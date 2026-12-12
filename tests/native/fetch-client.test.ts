@@ -36,6 +36,9 @@ const server = createServer((request, response) => {
 			case "/see-other":
 				response.writeHead(303, { location: "/echo" }).end();
 				return;
+			case "/replay":
+				response.writeHead(307, { location: "/echo" }).end();
+				return;
 			case "/loop":
 				response.writeHead(301, { location: "/loop" }).end();
 				return;
@@ -207,6 +210,9 @@ r = await fetch(base + "/redirect");
 results.redirect = { status: r.status, body: await r.text(), url: r.url, redirected: r.redirected };
 r = await fetch(base + "/see-other", { method: "POST", body: "x" });
 results.seeOther = (await r.json()).method;
+const replayable = new Request(base + "/replay", { method: "POST", body: "before and after" });
+r = await fetch(replayable.clone());
+results.replayedUpload = (await r.json()).body;
 r = await fetch(base + "/redirect", { redirect: "manual" });
 results.manual = { status: r.status, location: r.headers.get("location") };
 results.redirectError = await settle(fetch(base + "/redirect", { redirect: "error" }));
@@ -372,6 +378,10 @@ describe("fetch over the native HTTP client", () => {
 	it("streams a large body and a request body", () => {
 		expect(results.big).toBe(1_000_000);
 		expect(results.upload).toBe("streamed upload");
+	});
+
+	it("replays a cloned Request's byte source through a 307 redirect", () => {
+		expect(results.replayedUpload).toBe("before and after");
 	});
 
 	it("aborts a body in progress with the signal's reason", () => {

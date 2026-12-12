@@ -285,19 +285,25 @@ MalValue mal_readable_stream_from_bytes(MalVm *vm, const byte *bytes, usize leng
 MalValue mal_readable_stream_from_node_body(MalVm *vm, MalValue value);
 
 /** Internal Body-state hooks shared with the Fetch runtime. */
-static inline bool mal_readable_stream_is_locked(MalValue value) {
+static inline bool mal_readable_stream_is_stream(MalValue value) {
     return mal_value_is_readable_stream_object(value) &&
-        mal_value_to_readable_stream_object(value)->kind == MAL_READABLE_STREAM &&
+        mal_value_to_readable_stream_object(value)->kind == MAL_READABLE_STREAM;
+}
+
+static inline bool mal_readable_stream_is_locked(MalValue value) {
+    return mal_readable_stream_is_stream(value) &&
         !mal_value_is_undefined(mal_value_to_readable_stream_object(value)->as.stream.reader);
 }
 
 static inline bool mal_readable_stream_is_disturbed(MalValue value) {
-    return mal_value_is_readable_stream_object(value) &&
-        mal_value_to_readable_stream_object(value)->kind == MAL_READABLE_STREAM &&
+    return mal_readable_stream_is_stream(value) &&
         mal_value_to_readable_stream_object(value)->as.stream.disturbed;
 }
 
 bool mal_readable_stream_consume(MalVm *vm, MalValue value);
+MalValue mal_readable_stream_cancel(MalVm *vm, MalValue stream, MalValue reason);
+MalValue mal_readable_stream_empty(MalVm *vm);
+MalValue mal_readable_stream_decode_text(MalVm *vm, MalValue source);
 
 /* Creates an unpublished byte stream with zero high-water mark and native source algorithms. */
 MalValue mal_readable_byte_stream_create(MalVm *vm, MalValue pull, MalValue cancel,
