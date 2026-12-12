@@ -32,6 +32,7 @@
 #include "workers.h"
 #include "microtask.h"
 #include "monotonic_clock.h"
+#include "node_byte_array.h"
 #include "object.h"
 #include "object_ops.h"
 #include "property_iter.h"
@@ -53,25 +54,6 @@ static MAL_ISOLATE_LOCAL u64 mal_web_mono_base_ns = 0;     // CLOCK_MONOTONIC ns
 /* ---------------------------------------------------------------------------
  * TextEncoder / TextDecoder.
  * --------------------------------------------------------------------------- */
-
-/* Allocate a Uint8Array over a fresh exact-size buffer holding `data`. Roots the
- * buffer across the view allocation (the view alloc can trigger a collection). */
-static MalValue mal_web_new_uint8array(MalVm *vm, const byte *data, usize len) {
-    MalObject *ab_proto = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_BUFFER_PROTOTYPE]);
-    MalArrayBufferObject *buffer =
-        mal_array_buffer_object_new(&vm->heap, ab_proto, (u32) len, (u32) len, false, false);
-    if (len > 0) {
-        memcpy(buffer->data, data, len);
-    }
-    MalValue buf_val = mal_value_from_array_buffer_object(buffer);
-    MalRootSpan rs;
-    mal_gc_root(&rs, &buf_val, 1);
-    MalObject *proto = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_TYPED_ARRAY_UINT8_PROTOTYPE]);
-    MalTypedArrayObject *view =
-        mal_typed_array_object_new(&vm->heap, proto, buffer, MAL_TA_UINT8, 0, (u32) len, false);
-    mal_gc_unroot(&rs);
-    return mal_value_from_typed_array_object(view);
-}
 
 /* Extract the byte range of a BufferSource (TypedArray, ArrayBuffer, or
  * DataView). Returns true with *out set (possibly empty) on success. On
@@ -135,21 +117,14 @@ static MalValue mal_web_text_encoder_encode(
     (void) callee;
     MalString *str;
     MalValue input = argc >= 1 ? args[0] : mal_value_new_undefined();
+    MalObject *prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_TYPED_ARRAY_UINT8_PROTOTYPE]);
     if (mal_value_is_undefined(input)) {
-        return mal_web_new_uint8array(vm, nullptr, 0);
+        return mal_byte_array_allocate(vm, prototype, 0, false, false);
     }
     if (!mal_vm_to_string(vm, input, &str)) {
         return mal_value_new_undefined();
     }
-    usize out_len;
-    byte *bytes = mal_string_to_utf8(str, &out_len);
-    if (bytes == nullptr) {
-        mal_vm_throw_allocation_error(vm);
-        return mal_value_new_undefined();
-    }
-    MalValue result = mal_web_new_uint8array(vm, bytes, out_len);
-    free(bytes);
-    return result;
+    return mal_byte_array_from_utf8(vm, prototype, str, false);
 }
 
 /* encodeInto(source, destination): write source's UTF-8 into destination's bytes,

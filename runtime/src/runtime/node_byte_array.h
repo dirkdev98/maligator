@@ -82,6 +82,27 @@ static inline byte *mal_byte_array_encode_utf8(const MalString *string, usize *l
     return bytes;
 }
 
+static inline MalValue mal_byte_array_from_utf8(
+    MalVm *vm, MalObject *prototype, MalString *string, bool is_buffer
+) {
+    usize length = mal_string_utf8_length(string);
+    if (length > (is_buffer ? (usize) INT32_MAX : (usize) UINT32_MAX)) {
+        if (is_buffer) mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Buffer is too large");
+        else mal_vm_throw_allocation_error(vm);
+        return mal_value_new_undefined();
+    }
+    MalValue source = mal_value_from_string(string);
+    MalRootSpan root;
+    mal_gc_root(&root, &source, 1);
+    MalValue result = mal_byte_array_allocate(vm, prototype, (u32) length, false, is_buffer);
+    if (!mal_value_is_undefined(result) && length != 0) {
+        MalArrayBufferObject *target = mal_value_to_typed_array_object(result)->buffer;
+        mal_string_utf8_encode_into(mal_value_to_string(source), target->data, length, nullptr, nullptr);
+    }
+    mal_gc_unroot(&root);
+    return result;
+}
+
 static inline MalValue mal_byte_array_adopt_encoded(
     MalVm *vm, MalObject *prototype, byte *bytes, usize length, bool is_buffer
 ) {

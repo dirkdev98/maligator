@@ -1167,6 +1167,9 @@ static MalValue mal_buffer_from_impl(
                                  MAL_BUFFER_UTF8, true, false, &encoding)) {
             return mal_value_new_undefined();
         }
+        if (encoding == MAL_BUFFER_UTF8) {
+            return mal_byte_array_from_utf8(vm, prototype, mal_value_to_string(source), true);
+        }
         usize length;
         byte *bytes = mal_buffer_encode_string(mal_value_to_string(source), encoding, &length);
         return mal_byte_array_adopt_encoded(vm, prototype, bytes, length, true);

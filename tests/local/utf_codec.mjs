@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer";
 import { existsSync } from "node:fs";
 
 const results = [];
@@ -73,6 +74,52 @@ check(
 	decoder.decode(encoder.encode(latin1Expected)) === latin1Expected,
 );
 
+for (const [label, raw, scalar] of [
+	["Latin-1", [0xc3, 0xbf], "\u00ff"],
+	["three-byte BMP", [0xed, 0x9f, 0xbf], "\ud7ff"],
+	["astral", [0xf4, 0x8f, 0xbf, 0xbf], "\udbff\udfff"],
+]) {
+	const repeats = 33;
+	const text = scalar.repeat(repeats);
+	const expected = concatBytes(Array(repeats).fill(raw));
+	check(label + " dense UTF-8 decodes exactly", decoder.decode(expected) === text);
+	check(
+		label + " dense UTF-8 encodes exactly",
+		bytes(encoder.encode(text)) === bytes(expected),
+	);
+
+	const backing = Buffer.alloc(expected.length + 2, 0xa5);
+	const window = backing.subarray(1, expected.length);
+	const { read, written } = encoder.encodeInto(text, window);
+	check(
+		label + " bounded encoding stops before the last scalar and preserves adjacent bytes",
+		read === text.length - scalar.length &&
+			written === expected.length - raw.length &&
+			bytes(window.subarray(0, written)) === bytes(expected.subarray(0, written)) &&
+			backing[0] === 0xa5 &&
+			backing.subarray(written + 1).every((byte) => byte === 0xa5),
+	);
+}
+
+for (const [raw, scalar, invalid, replacement] of [
+	[[0xc2, 0x80], "\u0080", [0xc2, 0x41], "�A"],
+	[[0xe0, 0xa0, 0x80], "\u0800", [0xe0, 0x9f, 0x80], "���"],
+	[[0xf0, 0x90, 0x80, 0x80], "\ud800\udc00", [0xf0, 0x8f, 0x80, 0x80], "����"],
+]) {
+	const count = 64;
+	let preservesReplacement = true;
+	for (const at of [0, 1, 15, 16, 17, 63]) {
+		const input = Array(count).fill(raw);
+		input[at] = invalid;
+		const expected = scalar.repeat(at) + replacement + scalar.repeat(count - at - 1);
+		if (decoder.decode(concatBytes(input)) !== expected) preservesReplacement = false;
+	}
+	check(
+		"malformation in " + raw.length + "-byte run preserves maximal-subpart replacement",
+		preservesReplacement,
+	);
+}
+
 const withNul = "A\0B";
 const nulBytes = encoder.encode(withNul);
 check(
@@ -81,7 +128,7 @@ check(
 );
 check(
 	"C-string boundary rejects rather than truncates embedded NUL",
-	existsSync(`/tmp/maligator-utf-prefix\0suffix`) === false,
+	existsSync(".") && !existsSync(".\0suffix"),
 );
 
 const large = "x".repeat(65536) + "\ud83d\ude00\ud800";
@@ -90,6 +137,30 @@ check(
 	"large allocation length",
 	encodedLarge.length === 65536 + 4 + 3 &&
 		decoder.decode(encodedLarge).length === 65536 + 2 + 1,
+);
+
+const repeated = "😀a".repeat(65536);
+const repeatedBytes = Buffer.from(repeated, "utf8");
+check(
+	"Buffer encodes each copy of a repeated leaf",
+	repeatedBytes.length === 65536 * 5 && decoder.decode(repeatedBytes) === repeated,
+);
+const bounded = new Uint8Array(13).fill(0xa5);
+const boundedResult = encoder.encodeInto(repeated, bounded);
+check(
+	"bounded encoding leaves the partial repetition untouched",
+	boundedResult.read === 6 &&
+		boundedResult.written === 10 &&
+		bytes(bounded) === "240,159,152,128,97,240,159,152,128,97,165,165,165",
+);
+const crossing = "\udc00\ud800".repeat(65536);
+const crossingOutput = new Uint8Array(8).fill(0xa5);
+const crossingResult = encoder.encodeInto(crossing, crossingOutput);
+check(
+	"repeated leaves still pair surrogates across their boundary",
+	crossingResult.read === 3 &&
+		crossingResult.written === 7 &&
+		bytes(crossingOutput) === "239,191,189,240,144,128,128,165",
 );
 
 let passed = 0;
