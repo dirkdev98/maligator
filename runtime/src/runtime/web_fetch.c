@@ -57,7 +57,7 @@ typedef struct MalFetchRequest MalFetchRequest;
 static void mal_fetch_request_release(MalFetchRequest *req);
 static bool mal_fetch_pending_settle(MalVm *vm, MalRequestObject *r);
 static bool mal_fetch_pending_consume(
-    MalVm *vm, MalValue self, MalFetchBodyConsumeKind kind, MalValue *out);
+    MalVm *vm, MalValue self, MalFetchBodyConvert convert, MalValue *out);
 static void mal_fetch_head_unlink(struct MalFetchHead *head);
 static void mal_fetch_continue(MalFetchRequest *req);
 static MalValue mal_fetch_served_signal(MalVm *vm, struct MalFetchHead *head);
@@ -2012,44 +2012,66 @@ static MalValue mal_fetch_blob_value(MalVm *vm, MalValue self, MalFetchBody *bod
     return result;
 }
 
-MalValue mal_fetch_collect_conversion(
-    MalVm *vm, MalValue self, MalFetchBody *body, MalFetchBodyConsumeKind kind) {
-    switch (kind) {
-        case MAL_FETCH_BODY_CONSUME_TEXT:
-            return mal_fetch_body_string(vm, body);
-        case MAL_FETCH_BODY_CONSUME_JSON: {
-            MalValue text = mal_fetch_body_string(vm, body);
-            if (vm->completion.kind == MAL_COMPLETION_THROW) {
-                return mal_value_new_undefined();
-            }
-            MalRootSpan span;
-            mal_gc_root(&span, &text, 1);
-            MalValue result = mal_builtin_json_parse_intrinsic(vm, text);
-            mal_gc_unroot(&span);
-            return result;
-        }
-        case MAL_FETCH_BODY_CONSUME_ARRAY_BUFFER:
-            return mal_fetch_new_array_buffer(vm, body->bytes, body->length);
-        case MAL_FETCH_BODY_CONSUME_BYTES:
-            return mal_fetch_new_uint8array(vm, body->bytes, body->length);
-        case MAL_FETCH_BODY_CONSUME_BLOB:
-            return mal_fetch_blob_value(vm, self, body);
-        case MAL_FETCH_BODY_CONSUME_FORM_DATA:
-            return mal_fetch_body_form_data_value(vm, self, body);
-    }
-    return mal_value_new_undefined();
+static MalValue mal_fetch_body_text_value(MalVm *vm, MalValue self, MalFetchBody *body) {
+    (void) self;
+    return mal_fetch_body_string(vm, body);
 }
 
+static MalValue mal_fetch_body_json_value(MalVm *vm, MalValue self, MalFetchBody *body) {
+    (void) self;
+    MalValue text = mal_fetch_body_string(vm, body);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) {
+        return mal_value_new_undefined();
+    }
+    MalRootSpan span;
+    mal_gc_root(&span, &text, 1);
+    MalValue result = mal_builtin_json_parse_intrinsic(vm, text);
+    mal_gc_unroot(&span);
+    return result;
+}
+
+static bool mal_fetch_body_resize_store(MalVm *vm, MalFetchBody *body) {
+    if (mal_array_buffer_object_resize_private_store(&vm->heap, body->store, (u32) body->length))
+        return true;
+    mal_vm_throw_allocation_error(vm);
+    return false;
+}
+
+static MalValue mal_fetch_body_array_buffer_value(MalVm *vm, MalValue self, MalFetchBody *body) {
+    (void) self;
+    if (body->store == nullptr) return mal_fetch_new_array_buffer(vm, body->bytes, body->length);
+    if (!mal_fetch_body_resize_store(vm, body)) return mal_value_new_undefined();
+    return mal_value_from_array_buffer_object(body->store);
+}
+
+static MalValue mal_fetch_body_bytes_value(MalVm *vm, MalValue self, MalFetchBody *body) {
+    (void) self;
+    if (body->store == nullptr) return mal_fetch_new_uint8array(vm, body->bytes, body->length);
+    if (!mal_fetch_body_resize_store(vm, body)) return mal_value_new_undefined();
+    MalTypedArrayObject *view = mal_typed_array_object_new(&vm->heap,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_TYPED_ARRAY_UINT8_PROTOTYPE]),
+        body->store, MAL_TA_UINT8, 0, (u32) body->length, false);
+    if (view == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        return mal_value_new_undefined();
+    }
+    return mal_value_from_typed_array_object(view);
+}
+
+typedef struct MalFetchBodyConverter {
+    MalFetchBodyConvert convert;
+    MalNativeFunctionCallback close;
+} MalFetchBodyConverter;
+
 static void mal_fetch_body_convert_buffered(MalVm *vm, void *data, MalValue state, bool is_reject) {
-    (void) data; (void) is_reject;
+    (void) is_reject;
+    const MalFetchBodyConverter *converter = data;
     MalNativeFunctionObject *slots = mal_value_to_native_function_object(state);
     MalValue self = mal_native_function_object_get_slot(slots, 0);
     MalValue promise = mal_native_function_object_get_slot(slots, 1);
-    MalFetchBodyConsumeKind kind = (MalFetchBodyConsumeKind)
-        mal_value_to_i32(mal_native_function_object_get_slot(slots, 2));
     MalFetchBody body;
     (void) mal_fetch_body_from_value(self, &body);
-    MalValue result = mal_fetch_collect_conversion(vm, self, &body, kind);
+    MalValue result = converter->convert(vm, self, &body);
     bool rejected = vm->completion.kind == MAL_COMPLETION_THROW;
     if (rejected) {
         result = vm->completion.value;
@@ -2062,28 +2084,29 @@ static void mal_fetch_body_convert_buffered(MalVm *vm, void *data, MalValue stat
 }
 
 static void mal_fetch_body_read_buffered(MalVm *vm, void *data, MalValue state, bool is_reject) {
-    (void) data; (void) is_reject;
+    (void) is_reject;
     // Keep conversion after the read, when changes to the body's MIME type are visible.
-    mal_vm_enqueue_host_job(vm, mal_fetch_body_convert_buffered, nullptr, false, state);
+    mal_vm_enqueue_host_job(vm, mal_fetch_body_convert_buffered, data, false, state);
 }
 
-static MalValue mal_fetch_body_consume(MalVm *vm, MalValue self, MalFetchBodyConsumeKind kind) {
+static MalValue mal_fetch_body_consume(
+    MalVm *vm, MalValue self, const MalFetchBodyConverter *converter) {
     MalValue pending;
-    if (mal_fetch_pending_consume(vm, self, kind, &pending)) return pending;
+    if (mal_fetch_pending_consume(vm, self, converter->convert, &pending)) return pending;
     MalFetchBody body;
     (void) mal_fetch_body_from_value(self, &body);
     if (*body.used) return mal_fetch_reject_type_error(vm);
     if (!mal_value_is_undefined(*body.stream))
-        return mal_fetch_streams->collect(vm, self, &body, kind);
+        return mal_fetch_streams->collect(vm, self, &body, converter->close);
     if (body.bytes == nullptr) {
-        MalValue result = mal_fetch_collect_conversion(vm, self, &body, kind);
+        MalValue result = converter->convert(vm, self, &body);
         return vm->completion.kind == MAL_COMPLETION_THROW
             ? mal_fetch_reject_completion(vm) : mal_fetch_resolve(vm, result);
     }
     // The body getter restores the locked and disturbed state if the stream
     // becomes observable after the buffered read has started.
     *body.used = true;
-    MalValue slots[] = {self, mal_value_new_undefined(), mal_value_from_i32((i32) kind)};
+    MalValue slots[] = {self, mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, slots, countof(slots));
     slots[1] = mal_value_from_promise_object(mal_promise_object_new(&vm->heap,
@@ -2092,7 +2115,7 @@ static MalValue mal_fetch_body_consume(MalVm *vm, MalValue self, MalFetchBodyCon
         mal_native_function_object_new_with_slots(&vm->heap,
             mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]), nullptr,
             nullptr, slots, countof(slots)));
-    mal_vm_enqueue_host_job(vm, mal_fetch_body_read_buffered, nullptr, false, state);
+    mal_vm_enqueue_host_job(vm, mal_fetch_body_read_buffered, (void *) converter, false, state);
     mal_gc_unroot(&root);
     return slots[1];
 }
@@ -2355,12 +2378,33 @@ static MalValue mal_fetch_body_getter_for(
     return callback(vm, self, args, argc, nt, callee);
 }
 
-#define MAL_FETCH_BODY_METHOD_WRAPPER(prefix, response_brand, suffix, kind) \
+// Read steps keep the method's close callback through GC and preserve linker
+// reachability from each method to just its own conversion.
+#define MAL_FETCH_BODY_CONVERTER(suffix, conversion) \
+    static MalValue mal_fetch_body_close_##suffix( \
+        MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) { \
+        (void) self; (void) args; (void) argc; (void) nt; \
+        return mal_fetch_streams->finish_collect(vm, callee, conversion); \
+    } \
+    static const MalFetchBodyConverter mal_fetch_body_converter_##suffix = { \
+        .convert = conversion, .close = mal_fetch_body_close_##suffix, \
+    };
+
+MAL_FETCH_BODY_CONVERTER(text, mal_fetch_body_text_value)
+MAL_FETCH_BODY_CONVERTER(json, mal_fetch_body_json_value)
+MAL_FETCH_BODY_CONVERTER(array_buffer, mal_fetch_body_array_buffer_value)
+MAL_FETCH_BODY_CONVERTER(bytes, mal_fetch_body_bytes_value)
+MAL_FETCH_BODY_CONVERTER(blob, mal_fetch_blob_value)
+MAL_FETCH_BODY_CONVERTER(form_data, mal_fetch_body_form_data_value)
+
+#undef MAL_FETCH_BODY_CONVERTER
+
+#define MAL_FETCH_BODY_METHOD_WRAPPER(prefix, response_brand, suffix) \
     static MalValue prefix##_##suffix( \
         MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) { \
         (void) args; (void) argc; (void) nt; (void) callee; \
         return mal_fetch_body_has_brand(self, response_brand) \
-            ? mal_fetch_body_consume(vm, self, MAL_FETCH_BODY_CONSUME_##kind) \
+            ? mal_fetch_body_consume(vm, self, &mal_fetch_body_converter_##suffix) \
             : mal_fetch_reject_type_error(vm); \
     }
 
@@ -2371,23 +2415,23 @@ static MalValue mal_fetch_body_getter_for(
             vm, self, args, argc, nt, callee, response_brand, callback); \
     }
 
-MAL_FETCH_BODY_METHOD_WRAPPER(mal_response_body, true, text, TEXT)
+MAL_FETCH_BODY_METHOD_WRAPPER(mal_response_body, true, text)
 MAL_FETCH_BODY_GETTER_WRAPPER(mal_response_body, true, text_stream, mal_fetch_body_method_text_stream)
-MAL_FETCH_BODY_METHOD_WRAPPER(mal_response_body, true, json, JSON)
-MAL_FETCH_BODY_METHOD_WRAPPER(mal_response_body, true, array_buffer, ARRAY_BUFFER)
-MAL_FETCH_BODY_METHOD_WRAPPER(mal_response_body, true, bytes, BYTES)
-MAL_FETCH_BODY_METHOD_WRAPPER(mal_response_body, true, blob, BLOB)
-MAL_FETCH_BODY_METHOD_WRAPPER(mal_response_body, true, form_data, FORM_DATA)
+MAL_FETCH_BODY_METHOD_WRAPPER(mal_response_body, true, json)
+MAL_FETCH_BODY_METHOD_WRAPPER(mal_response_body, true, array_buffer)
+MAL_FETCH_BODY_METHOD_WRAPPER(mal_response_body, true, bytes)
+MAL_FETCH_BODY_METHOD_WRAPPER(mal_response_body, true, blob)
+MAL_FETCH_BODY_METHOD_WRAPPER(mal_response_body, true, form_data)
 MAL_FETCH_BODY_GETTER_WRAPPER(mal_response_body, true, get_body, mal_fetch_body_get_body)
 MAL_FETCH_BODY_GETTER_WRAPPER(mal_response_body, true, get_used, mal_fetch_body_get_used)
 
-MAL_FETCH_BODY_METHOD_WRAPPER(mal_request_body, false, text, TEXT)
+MAL_FETCH_BODY_METHOD_WRAPPER(mal_request_body, false, text)
 MAL_FETCH_BODY_GETTER_WRAPPER(mal_request_body, false, text_stream, mal_fetch_body_method_text_stream)
-MAL_FETCH_BODY_METHOD_WRAPPER(mal_request_body, false, json, JSON)
-MAL_FETCH_BODY_METHOD_WRAPPER(mal_request_body, false, array_buffer, ARRAY_BUFFER)
-MAL_FETCH_BODY_METHOD_WRAPPER(mal_request_body, false, bytes, BYTES)
-MAL_FETCH_BODY_METHOD_WRAPPER(mal_request_body, false, blob, BLOB)
-MAL_FETCH_BODY_METHOD_WRAPPER(mal_request_body, false, form_data, FORM_DATA)
+MAL_FETCH_BODY_METHOD_WRAPPER(mal_request_body, false, json)
+MAL_FETCH_BODY_METHOD_WRAPPER(mal_request_body, false, array_buffer)
+MAL_FETCH_BODY_METHOD_WRAPPER(mal_request_body, false, bytes)
+MAL_FETCH_BODY_METHOD_WRAPPER(mal_request_body, false, blob)
+MAL_FETCH_BODY_METHOD_WRAPPER(mal_request_body, false, form_data)
 MAL_FETCH_BODY_GETTER_WRAPPER(mal_request_body, false, get_body, mal_fetch_body_get_body)
 MAL_FETCH_BODY_GETTER_WRAPPER(mal_request_body, false, get_used, mal_fetch_body_get_used)
 
@@ -3409,7 +3453,7 @@ typedef struct MalFetchRequest {
     usize body_seen;
     /* The server's cap, copied because the request can outlive the server. */
     usize body_max;
-    MalFetchBodyConsumeKind body_kind;
+    MalFetchBodyConvert convert_body;
     /* Response streaming: bytes handed to the transport and reported sent, and the
      * chunk still being cut into segments. */
     bool pumping;
@@ -4900,7 +4944,7 @@ static void mal_fetch_body_collected(MalVm *vm, MalFetchRequest *req) {
         .stream = &r->body_stream,
         .used = &r->body_used,
     };
-    roots[3] = mal_fetch_collect_conversion(vm, roots[0], &body, req->body_kind);
+    roots[3] = req->convert_body(vm, roots[0], &body);
     MalValue settler = roots[1];
     if (vm->completion.kind == MAL_COMPLETION_THROW) {
         roots[3] = vm->completion.value;
@@ -5057,7 +5101,7 @@ static bool mal_fetch_pending_settle(MalVm *vm, MalRequestObject *r) {
 /* A consume method on a served Request whose body is still on its connection.
  * Returns false when the ordinary body path applies. */
 static bool mal_fetch_pending_consume(
-    MalVm *vm, MalValue self, MalFetchBodyConsumeKind kind, MalValue *out) {
+    MalVm *vm, MalValue self, MalFetchBodyConvert convert, MalValue *out) {
     if (!mal_value_is_request_object(self)) return false;
     MalRequestObject *r = mal_value_to_request_object(self);
     MalFetchRequest *req = r->pending;
@@ -5080,7 +5124,7 @@ static bool mal_fetch_pending_consume(
     }
     r->body_used = true;
     req->body_mode = MAL_FETCH_BODY_COLLECT;
-    req->body_kind = kind;
+    req->convert_body = convert;
     req->body_resolve = roots[2];
     req->body_reject = roots[3];
     mal_fetch_continue(req);
@@ -5982,7 +6026,7 @@ MalValue mal_fetch_response_new(MalVm *vm, i32 status, MalValue status_text,
 static bool web_fetch_build(MalVm *vm, MalObject *exports) {
     if (mal_web_events_ensure(vm) == nullptr
         || (mal_fetch_streams != nullptr && mal_fetch_streams->ensure(vm) == nullptr)
-        || mal_web_url_ensure(vm) == nullptr || mal_web_encoding_ensure(vm) == nullptr)
+        || mal_web_url_ensure(vm) == nullptr)
         return false;
     mal_fetch_types_install(vm, exports);
     return true;
