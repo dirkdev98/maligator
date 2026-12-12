@@ -88,9 +88,12 @@ async function destroyBeforeOpen(log) {
 }
 
 async function readLifecycle(log) {
-	const reader = fs.createReadStream(at("source.txt"));
+	const reader = fs.createReadStream(at("source.txt"), { highWaterMark: 5 });
 	const closed = track(reader, log, "read-end");
-	reader.resume();
+	log.push(`read-end:initial-bytes:${reader.bytesRead}`);
+	reader.on("data", (chunk) =>
+		log.push(`read-end:data:${chunk.length}:${reader.bytesRead}`),
+	);
 	await closed;
 }
 

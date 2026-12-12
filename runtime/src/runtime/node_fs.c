@@ -6903,6 +6903,10 @@ static MalValue node_fs_read_stream_completed(MalVm *vm, MalValue self,
         } else {
             f64 position = mal_ops_number_as_f64(node_fs_stream_get(vm, state, "position"));
             node_fs_stream_set(vm, state, "position", mal_value_from_f64(position + (f64) length));
+            MalValue bytes_read = node_fs_stream_get(vm, stream, "bytesRead");
+            MalValue total = mal_vm_add(vm, bytes_read, mal_value_from_i32((i32) length));
+            if (vm->completion.kind == MAL_COMPLETION_THROW) return mal_value_new_undefined();
+            node_fs_stream_set(vm, stream, "bytesRead", total);
             mal_node_stream_push_chunk(vm, stream, args[1]);
         }
     }
@@ -7063,6 +7067,7 @@ static MalValue node_fs_create_read_stream(MalVm *vm, MalValue self,
     mal_object_set_prototype(mal_value_to_object(roots[R_VALUE]), mal_value_to_object(
         mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0)));
     node_fs_stream_set(vm, roots[R_VALUE], "path", roots[R_PATH]);
+    node_fs_stream_set(vm, roots[R_VALUE], "bytesRead", mal_value_from_i32(0));
     node_fs_stream_set(vm, roots[R_VALUE], "fd",
         mal_value_is_nil(roots[R_FD]) ? mal_value_new_null() : roots[R_FD]);
     if (mal_value_is_nil(roots[R_FD])
