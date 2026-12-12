@@ -7964,13 +7964,11 @@ static MalAwaitedNext stream_iter_next_awaited(MalVm *vm, MalValue next_method, 
     bool taken = stream_iter_request(vm, stream_iter_of(next_method), true, &roots[1]);
     MalAwaitedNext next = {.kind = MAL_AWAITED_NEXT_PERFORMED};
     if (taken) {
-        roots[2] = stream_iter_result(vm, false, roots[1]);
-        // The read may have run code that makes Await's PromiseResolve observable.
-        if (mal_vm_watched_methods_intact(vm) && vm->async_hook_flags == 0 && vm->async_context == nullptr) {
-            mal_promise_settle_awaiter(vm, awaiter, vm->intrinsics[MAL_INTRINSIC_PROMISE_CONSTRUCTOR], false,
-                roots[2]);
+        // The read may have made resolving or awaiting next()'s promise observable.
+        if (vm->async_context == nullptr && mal_promise_try_settle_iterator_value(vm, awaiter, roots[1])) {
             roots[1] = MAL_VALUE_EMPTY;
         } else {
+            roots[2] = stream_iter_result(vm, false, roots[1]);
             roots[1] = stream_new_promise(vm);
             stream_iter_settle(vm, roots[1], false, roots[2]);
         }

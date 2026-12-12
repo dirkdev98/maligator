@@ -73,21 +73,20 @@ async function patchedThen() {
 	let sent = 0;
 	const stream = new Readable({
 		objectMode: true,
+		highWaterMark: 1,
 		read() {
+			if (sent === 1) {
+				Object.prototype.then = function (resolve) {
+					delete Object.prototype.then;
+					log.push(`then on ${JSON.stringify(this)}`);
+					resolve({ value: "replaced", done: false });
+				};
+			}
 			this.push(sent < 3 ? Object.assign(Object.create(null), { n: sent++ }) : null);
 		},
 	});
 	await null;
-	for await (const value of stream) {
-		log.push(`value ${value.n ?? JSON.stringify(value)}`);
-		if (value.n !== 0) continue;
-		// The next request is bound when its result object is resolved.
-		Object.prototype.then = function (resolve) {
-			delete Object.prototype.then;
-			log.push(`then on ${JSON.stringify(this)}`);
-			resolve({ value: "replaced", done: false });
-		};
-	}
+	for await (const value of stream) log.push(`value ${value.n ?? JSON.stringify(value)}`);
 }
 
 async function constructorReadAfterRead() {
