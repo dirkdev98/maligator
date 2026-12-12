@@ -386,10 +386,10 @@ as `linux-diagnostic-<run>-<attempt>`. The entry point receives its directory th
 
 The native-remainder workflow runs on pushes to `main`, Saturdays at 02:43 UTC,
 and manual dispatch. Linux x64 and macOS ARM each run separate native and
-sanitizer shards with a three-hour limit per job. The three macOS native shards and
-the larger sanitizer shard can start beside CI smoke within the five hosted macOS
-slots. The smaller sanitizer shard starts after the shortest native shard releases
-its runner.
+sanitizer shards with a three-hour limit per job. For a push, a Linux job gives CI
+smoke time to claim a macOS runner before submitting the last sanitizer shard.
+GitHub queues that shard until a macOS runner frees up. The slot check is bounded so
+a delayed or superseded CI run cannot hold up the remainder.
 
 ```sh
 npm run test:native:remainder -- --workers 4 --lane native --shard 1/3

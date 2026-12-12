@@ -47,8 +47,8 @@ describe("GitHub Actions", () => {
 						};
 					};
 				};
-				"macos-native-remainder": ShardJob;
 				"macos-sanitizer-remainder": ShardJob;
+				"macos-smoke-slot": { if: string; "runs-on": string };
 			};
 		};
 		const reusable = parse(
@@ -58,14 +58,16 @@ describe("GitHub Actions", () => {
 		expect(workflow.on).toHaveProperty("workflow_dispatch");
 		expect(workflow.permissions).toEqual({ contents: "read" });
 		const job = workflow.jobs["native-remainder"];
-		const native = workflow.jobs["macos-native-remainder"];
 		const sanitizer = workflow.jobs["macos-sanitizer-remainder"];
-		for (const caller of [job, native, sanitizer])
+		for (const caller of [job, sanitizer])
 			expect(caller.uses).toBe(`./${shardWorkflowPath}`);
-		expect(sanitizer.needs).toBe("macos-native-remainder");
+		expect(sanitizer.needs).toBe("macos-smoke-slot");
 		expect(sanitizer.if).toBe("!cancelled()");
+		const slot = workflow.jobs["macos-smoke-slot"];
+		expect(slot.if).toBe("github.event_name == 'push'");
+		expect(slot["runs-on"]).toMatch(/^ubuntu-/);
 		const dimensions = new Map<string, Array<number>>();
-		const initial = [...job.strategy.matrix.include, native.with];
+		const initial = job.strategy.matrix.include;
 		expect(initial.filter(({ os }) => os === "macos-15").length + 1).toBeLessThanOrEqual(
 			5,
 		);

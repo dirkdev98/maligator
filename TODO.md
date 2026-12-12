@@ -72,9 +72,9 @@ themselves commit the project to optimizing every API.
       plus eval compiler bake. Measure whether a shared jobserver can pass idle C
       slots to Cargo once the C side finishes.
 
-- [ ] Verify the macOS Native remainder timing on warm pushes, runtime or compiler
-      rebuilds, and the uncached weekly run. Check both sanitizer reports, cache
-      restores, and the runner handoff from the shorter native shard.
+- [ ] Verify the balanced macOS sanitizer split on a cold runtime push, a warm push,
+      and the uncached weekly run. Check the CI smoke handoff, the moved fixtures'
+      generated-object misses, and whether the cold critical path stays under 45 min.
 
 - [ ] Bound the C function the boxed fact contract of `tests/local/indexed-operand-facts.mjs`
       compiles to: one function of 4.0-4.7 MB, against 117-150 KB in the ordinary

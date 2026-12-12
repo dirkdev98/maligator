@@ -33,12 +33,13 @@ jobs:
           - { os: ubuntu-26.04, lane: sanitizer, shard: 2, shards: 2 }
           - { os: macos-15, lane: native, shard: 1, shards: 3, weights: "3,3,2" }
           - { os: macos-15, lane: native, shard: 2, shards: 3, weights: "3,3,2" }
+          - { os: macos-15, lane: native, shard: 3, shards: 3, weights: "3,3,2" }
           - {
               os: macos-15,
               lane: sanitizer,
               shard: 1,
               shards: 2,
-              weights: "14,1",
+              weights: "8,7",
               owner: true,
             }
     uses: ./.github/workflows/native-remainder-shard.yml
@@ -50,24 +51,43 @@ jobs:
       weights: ${{ matrix.weights || '' }}
       owner: ${{ matrix.owner == true }}
 
-  macos-native-remainder:
-    name: macOS ARM remaining native 3/3
+  macos-smoke-slot:
+    name: Give CI smoke its macOS slot
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
-      contents: read
-      actions: write
-    uses: ./.github/workflows/native-remainder-shard.yml
-    with:
-      os: macos-15
-      lane: native
-      shard: 3
-      shards: 3
-      weights: "3,3,2"
+      actions: read
+    steps:
+      - name: Wait for the smoke job to start
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          api="repos/$GITHUB_REPOSITORY/actions"
+          # A queued or superseded CI run must not hold back the remainder.
+          for attempt in {1..12}; do
+            if ! run=$(timeout 5s gh api --method GET "$api/workflows/ci.yml/runs" \
+                -f event=push -f branch=main -f head_sha="$GITHUB_SHA" \
+                --jq '.workflow_runs[0] | [.id, .status] | @tsv'); then
+              break
+            fi
+            read -r run_id status <<< "$run"
+            if [[ "$status" == completed ]]; then
+              exit 0
+            fi
+            if [[ "$status" == in_progress ]] &&
+                [[ "$(timeout 5s gh api "$api/runs/$run_id/jobs" --jq \
+                  'any(.jobs[]; .name == "macOS ARM smoke" and (.status == "in_progress" or .status == "completed"))')" == true ]]; then
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "GitHub Actions will queue the shard if all macOS runners are busy."
 
   macos-sanitizer-remainder:
     name: macOS ARM remaining sanitizer 2/2
-    # Four remainder jobs can run beside CI smoke. Run the small sanitizer shard
-    # after the smaller native shard frees its runner.
-    needs: macos-native-remainder
+    needs: macos-smoke-slot
     if: "!cancelled()"
     permissions:
       contents: read
@@ -78,4 +98,4 @@ jobs:
       lane: sanitizer
       shard: 2
       shards: 2
-      weights: "14,1"
+      weights: "8,7"
