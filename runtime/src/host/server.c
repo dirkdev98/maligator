@@ -198,6 +198,8 @@ typedef struct MalHttpConn {
     void *abandoned_input_data;
     bool in_handler;
     bool close_pending;
+    /* conn_write_cb is reporting a sent write, whose callback may queue the next. */
+    bool acknowledging;
     MalHttpResponseCompleteCallback response_callback;
     void *response_data;
     /* The failed socket call that is closing the connection, reported to its response. */
@@ -585,7 +587,8 @@ static usize conn_u64_decimal(byte *out, u64 value) {
     return length;
 }
 
-/* Queues `write` and schedules the queue, which releases a held head ahead of it. */
+/* Queues `write` and schedules the queue, which releases a held head ahead of it. A
+ * write queued while conn_write_cb reports a sent one joins the writes it is sending. */
 static bool conn_queue_write(MalHttpConn *c, MalHttpWireWrite *write) {
     MalHttpWireWrite *previous = c->write_tail;
     MalHttpWireWrite *held = c->held_head;
@@ -594,7 +597,7 @@ static bool conn_queue_write(MalHttpConn *c, MalHttpWireWrite *write) {
     else previous->next = write;
     c->write_tail = write;
     c->held_head = nullptr;
-    if (idle && !c->write_op.active && !conn_defer_write(c)) {
+    if (idle && !c->acknowledging && !c->write_op.active && !conn_defer_write(c)) {
         if (previous == nullptr) c->write_head = nullptr;
         else previous->next = nullptr;
         c->write_tail = previous;
@@ -1833,7 +1836,15 @@ static void conn_write_cb(void *data) {
             if (notify && raw && c->raw_write_callback != nullptr) {
                 c->raw_write_callback(c->raw_write_data, token);
             } else if (notify && !raw && c->write_callback != nullptr) {
+                /* The response queues its next writes here, so the socket keeps its
+                 * write interest while the response has bytes left, as libuv's queue
+                 * holds a whole Node write. Writes that refill a drained queue start
+                 * the next turn, with its full first send. */
+                bool drained = c->write_head == nullptr;
+                c->acknowledging = true;
                 c->write_callback(c->write_data, token);
+                c->acknowledging = false;
+                if (drained && !final && c->write_head != nullptr) break;
             }
             if (!final) continue;
             if (c->client_error_default) {
@@ -1965,7 +1976,12 @@ static void conn_write_cb(void *data) {
         conn_end_flushed(c);
         return;
     }
-    if (c->write_head != nullptr && c->write_head != c->held_head && !conn_defer_write(c)) conn_close(c);
+    // A turn that ends with writes queued continues from write readiness, keeping the
+    // socket's write interest.
+    if (c->write_head != nullptr && c->write_head != c->held_head && !c->write_op.active
+        && !conn_arm_write(c)) {
+        conn_close(c);
+    }
 }
 
 static void server_accept_cb(void *data);

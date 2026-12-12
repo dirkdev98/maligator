@@ -399,6 +399,8 @@ typedef struct MalNodeHttpRequestState {
     MalNodeHttpResponseSegment segments[HTTP_RESPONSE_SEGMENTS];
     u8 segment_first;
     u8 segment_count;
+    // Writes whose segments the transport acknowledged, awaiting their JavaScript turn.
+    u32 acknowledged_writes;
     usize segment_bytes;
     // Node's writableHighWaterMark: the server's highWaterMark, or the stream default read
     // on first use; negative until then.
@@ -410,6 +412,8 @@ typedef struct MalNodeHttpRequestState {
     i64 implicit_length;
     // A write acknowledgement waits here while another ready kind holds the queue slot.
     bool write_ready_pending;
+    // The transport acknowledged segments since the last write dispatch.
+    bool acknowledged;
     MalNodeHttpRequestBody *body_head;
     MalNodeHttpRequestBody *body_tail;
     bool request_transport_complete;
@@ -3327,6 +3331,7 @@ static bool http_response_start_implicit(
     MalVm *vm, MalNodeHttpRequestState *state, MalValue receiver,
     i64 automatic_length, bool streaming);
 static bool http_response_pump(MalNodeHttpRequestState *state);
+static bool http_response_pump_segments(MalNodeHttpRequestState *state, bool report);
 static MalNodeHttpRequestState *http_response_state(MalValue receiver);
 
 /* The high-water mark Node's socket starts with, fixed for a message once read. */
@@ -5934,9 +5939,26 @@ static MalValue http_client_end(
     return receiver;
 }
 
+static void http_response_retire_segments(MalNodeHttpRequestState *state) {
+    while (state->segment_count > 0 && state->segments[state->segment_first].token <= state->ready_write_token) {
+        MalNodeHttpResponseSegment *segment = &state->segments[state->segment_first];
+        state->segment_bytes -= segment->bytes;
+        state->acknowledged_writes += segment->entries;
+        state->segment_first = (u8) ((state->segment_first + 1) % HTTP_RESPONSE_SEGMENTS);
+        state->segment_count--;
+        state->acknowledged = true;
+    }
+}
+
+/* The transport sent the segments up to `token`. Their room goes to the unsent writes at
+ * once, so the socket keeps its write interest while the response has bytes left, as
+ * libuv holds a whole Node write; a peer's reset then reaches the write as it does in
+ * Node. Completing the sent writes waits for their JavaScript turn. */
 static void http_response_write_ready(void *data, u64 token) {
     MalNodeHttpRequestState *state = data;
     state->ready_write_token = token;
+    http_response_retire_segments(state);
+    (void) http_response_pump_segments(state, false);
     state->write_ready_pending = true;
     http_request_schedule_write(state);
 }
@@ -6535,10 +6557,26 @@ static bool http_response_start_implicit(
     return ok;
 }
 
+/* A failed hand-off. JavaScript learns of it and the connection aborts; the transport's
+ * write callback cannot abort the connection it is sending on, so it leaves the writes
+ * unsent for the acknowledgement's JavaScript turn to pump again and report. */
+static bool http_response_pump_failed(
+    MalNodeHttpRequestState *state, bool report, const char *message) {
+    if (!report) return false;
+    if (message == nullptr) mal_vm_throw_allocation_error(state->vm);
+    else mal_vm_throw_error(state->vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message);
+    mal_http_conn_abort(state->conn);
+    return false;
+}
+
+static bool http_response_pump(MalNodeHttpRequestState *state) {
+    return http_response_pump_segments(state, true);
+}
+
 /* Hands the transport segments of the unsent writes while their bytes fit its budget. A
  * group's writes share its chunk frame and, up to the segment size, one segment; a write
  * larger than the room left goes out in parts. */
-static bool http_response_pump(MalNodeHttpRequestState *state) {
+static bool http_response_pump_segments(MalNodeHttpRequestState *state, bool report) {
     if (!state->response_in_flight) return true;
     while (!state->final_submitted) {
         MalNodeHttpResponseWrite *write = state->unsent;
@@ -6546,18 +6584,12 @@ static bool http_response_pump(MalNodeHttpRequestState *state) {
         if (write == nullptr) {
             if (!state->ending) return true;
             byte *empty = malloc(1);
-            if (empty == nullptr) {
-                mal_vm_throw_allocation_error(state->vm);
-                mal_http_conn_abort(state->conn);
-                return false;
-            }
+            if (empty == nullptr) return http_response_pump_failed(state, report, nullptr);
             if (!mal_http_conn_response_write_owned(
                     state->conn, empty, 0, 0, true)) {
                 free(empty);
-                mal_vm_throw_error(state->vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
-                                   "HTTP response transport rejected finalization");
-                mal_http_conn_abort(state->conn);
-                return false;
+                return http_response_pump_failed(
+                    state, report, "HTTP response transport rejected finalization");
             }
             state->final_submitted = true;
             return true;
@@ -6595,11 +6627,7 @@ static bool http_response_pump(MalNodeHttpRequestState *state) {
             segment = write->bytes;
         } else {
             segment = malloc(wire_length == 0 ? 1 : wire_length);
-            if (segment == nullptr) {
-                mal_vm_throw_allocation_error(state->vm);
-                mal_http_conn_abort(state->conn);
-                return false;
-            }
+            if (segment == nullptr) return http_response_pump_failed(state, report, nullptr);
             if (wire_length > 0 && last == write) {
                 memcpy(segment, write->bytes + write->offset, wire_length);
             } else if (wire_length > 0) {
@@ -6616,10 +6644,8 @@ static bool http_response_pump(MalNodeHttpRequestState *state) {
                 state->conn, segment, wire_length, end_stream ? 0 : state->next_write_token, end_stream,
                 frame_length, frame_end)) {
             if (!transfer) free(segment);
-            mal_vm_throw_error(state->vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
-                               "HTTP response transport rejected an accepted write");
-            mal_http_conn_abort(state->conn);
-            return false;
+            return http_response_pump_failed(
+                state, report, "HTTP response transport rejected an accepted write");
         }
         if (transfer) write->bytes = nullptr;
         if (completes) {
@@ -6727,17 +6753,10 @@ static void http_response_call_written(MalVm *vm, MalNodeHttpRequestState *state
 
 static void http_response_dispatch_write(
     MalVm *vm, MalNodeHttpRequestState *state) {
-    usize completed = 0;
-    bool retired = false;
-    while (state->segment_count > 0 && state->segments[state->segment_first].token <= state->ready_write_token) {
-        MalNodeHttpResponseSegment *segment = &state->segments[state->segment_first];
-        state->segment_bytes -= segment->bytes;
-        completed += segment->entries;
-        state->segment_first = (u8) ((state->segment_first + 1) % HTTP_RESPONSE_SEGMENTS);
-        state->segment_count--;
-        retired = true;
-    }
-    if (!retired) return;
+    if (!state->acknowledged) return;
+    state->acknowledged = false;
+    usize completed = state->acknowledged_writes;
+    state->acknowledged_writes = 0;
     http_response_detach_writes(state, completed);
     // Node's socket emits 'drain' before the callbacks of the write that drained it.
     if (http_response_pump(state)) http_response_maybe_drain(vm, state);
