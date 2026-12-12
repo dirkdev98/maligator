@@ -258,7 +258,7 @@ function hostCallbackPlan(input: NativeFastEntryInput) {
 				return undefined;
 		}
 	}
-	let tail: number | undefined;
+	const calls: Array<number> = [];
 	for (const [ip, op] of code.entries()) {
 		switch (op.opcode) {
 			case "STORE_CAPTURED": {
@@ -271,23 +271,10 @@ function hostCallbackPlan(input: NativeFastEntryInput) {
 				cells.set(key, store);
 				break;
 			}
-			case "CALL": {
-				const next = code[ip + 1];
-				const last = code[ip + 2];
-				if (
-					tail !== undefined ||
-					op.callee < 0 ||
-					!(
-						next?.opcode === "RETURN" ||
-						(next?.opcode === "CREATE_UNDEFINED" &&
-							last?.opcode === "RETURN" &&
-							next.dst === last.value)
-					)
-				)
-					return undefined;
-				tail = ip;
+			case "CALL":
+				if (op.callee < 0 || calls.length === 2) return undefined;
+				calls.push(ip);
 				break;
-			}
 			case "JUMP":
 			case "JUMP_IF":
 			case "LOAD_THIS":
@@ -310,14 +297,22 @@ function hostCallbackPlan(input: NativeFastEntryInput) {
 				return undefined;
 		}
 	}
-	// Only the call may observe this parameter. A host probing a whole chain can
-	// then supply a private completion token without materializing a JS function.
-	const call = tail === undefined ? undefined : code[tail];
-	const returnIp =
-		tail === undefined ? -1 : tail + (code[tail + 1]?.opcode === "RETURN" ? 1 : 2);
-	const terminalArgument =
-		tail !== undefined &&
-		call?.opcode === "CALL" &&
+	const tail = calls.at(-1);
+	if (tail === undefined) return writes ? { stores, cells, calls } : undefined;
+	const call = code[tail]!;
+	if (call.opcode !== "CALL") return undefined;
+	const next = code[tail + 1];
+	const returnIp = next?.opcode === "CREATE_UNDEFINED" ? tail + 2 : tail + 1;
+	const returned = code[returnIp];
+	if (
+		returned?.opcode !== "RETURN" ||
+		(next?.opcode === "CREATE_UNDEFINED" && next.dst !== returned.value)
+	)
+		return undefined;
+
+	// Only the terminating call may observe this parameter. Every successful return
+	// must follow it, so a host can substitute its own completion token.
+	const terminal =
 		call.callee < input.fn.parameterCount &&
 		call.thisValue !== call.callee &&
 		!call.arguments.slice(0, call.argumentCount).includes(call.callee) &&
@@ -335,22 +330,52 @@ function hostCallbackPlan(input: NativeFastEntryInput) {
 				!vmInstructionWriteRegisters(op).includes(call.callee) &&
 				!(op.opcode === "LOAD_ARGUMENT" && op.index === call.callee)
 			);
-		})
-			? call.callee
-			: undefined;
-	if (!writes) {
-		// Leave result forwarding and statically resolved callees to ordinary fast entries.
-		const returned = code[returnIp];
-		if (
-			terminalArgument === undefined ||
-			call?.opcode !== "CALL" ||
-			returned?.opcode !== "RETURN" ||
+		});
+	// A generic host completion must leave ordinary result forwarding and known callees available.
+	if (
+		!writes &&
+		(!terminal ||
 			returned.value === call.dst ||
-			input.instructions[tail!]?.kind === "call"
+			input.instructions[tail]?.kind === "call")
+	)
+		return undefined;
+	const preceding = calls.length === 2 ? calls[0] : undefined;
+	let completionResult: number | undefined;
+	if (preceding !== undefined) {
+		const first = code[preceding]!;
+		if (
+			!terminal ||
+			first.opcode !== "CALL" ||
+			call.argumentCount !== 0 ||
+			call.thisValue !== -1
+		)
+			return undefined;
+		completionResult = first.dst;
+		// Once the first call succeeds there can be no guard, observable work, or use of
+		// its return before completion. A branch may only enter at the first call or earlier.
+		if (
+			code.some(
+				(op, ip) =>
+					((op.opcode === "JUMP" || op.opcode === "JUMP_IF") &&
+						op.targetIp > preceding &&
+						op.targetIp <= returnIp) ||
+					(ip > preceding &&
+						ip < tail &&
+						(op.opcode !== "CREATE_UNDEFINED" || op.dst === first.dst)) ||
+					(ip > preceding && vmInstructionReadRegisters(op).includes(first.dst)),
+			)
 		)
 			return undefined;
 	}
-	return { stores, cells, tail, terminalArgument };
+	return {
+		stores,
+		cells,
+		calls,
+		tail,
+		preceding,
+		completionResult,
+		terminalArgument: terminal ? call.callee : undefined,
+	};
 }
 
 /** A fast path may restart only before JavaScript effects or allocation, using the original arguments. */
@@ -410,7 +435,7 @@ export function renderNativeFastEntry(
 			loops.has(ip) ||
 			loopSetups.has(ip) ||
 			host?.stores.has(ip) ||
-			host?.tail === ip
+			host?.calls.includes(ip)
 		)
 			continue;
 		// Only the region runs its loop, so reaching it any other way restarts.
@@ -480,7 +505,7 @@ export function renderNativeFastEntry(
 	// Every staged write and its terminal host call must survive the same control-flow analysis.
 	if (
 		host !== undefined &&
-		[...host.stores.keys(), ...(host.tail === undefined ? [] : [host.tail])].some(
+		[...host.stores.keys(), ...host.calls].some(
 			(ip) => !graph.has(ip) || rejected.has(ip) || elided.has(ip),
 		)
 	)
@@ -720,13 +745,20 @@ export function renderNativeFastEntry(
 					continue;
 				}
 			}
-			if (op.opcode === "CALL" && host.tail === ip) {
+			if (op.opcode === "CALL" && host.preceding !== undefined && host.tail === ip) {
+				body.push([ip, `__fast_r${op.dst} = __fast_r${host.completionResult};`]);
+				continue;
+			}
+			if (op.opcode === "CALL" && (host.tail === ip || host.preceding === ip)) {
 				const args = op.arguments
 					.slice(0, op.argumentCount)
 					.map((arg) => fastBoxedOperand(input, arg));
 				const receiver = fastBoxedOperand(input, op.thisValue);
 				const vector = args.length === 0 ? "nullptr" : `(MalValue[]){${args.join(", ")}}`;
-				const invoke = `__host->try_call(__host, vm, __fast_r${op.callee}, ${receiver}, ${vector}, ${args.length})`;
+				const invoke =
+					host.preceding === ip
+						? `__host->try_call_then_done(__host, vm, __fast_r${op.callee}, ${receiver}, ${vector}, ${args.length}, __fast_r${host.terminalArgument})`
+						: `__host->try_call(__host, vm, __fast_r${op.callee}, ${receiver}, ${vector}, ${args.length})`;
 				// A nested callback can read or update the same captures. Publish
 				// the writes before calling it and undo them if the chain declines.
 				const published = host.terminalArgument === undefined ? [] : commitStores;
@@ -820,9 +852,10 @@ export function renderNativeFastEntry(
 						: [
 								`    if (__host != nullptr) __host->terminal_argument = ${host.terminalArgument + 1};`,
 							]),
+
 					host.tail === undefined
 						? "    if (__host == nullptr) goto __full;"
-						: "    if (__host == nullptr || __host->try_call == nullptr) goto __full;",
+						: `    if (__host == nullptr || __host->${host.preceding === undefined ? "try_call" : "try_call_then_done"} == nullptr) goto __full;`,
 				]),
 		...input.prologue,
 		...(locals.length === 0

@@ -3645,11 +3645,14 @@ typedef struct MalHostCallback MalHostCallback;
 struct MalHostCallback {
     // Declining a terminal call must leave JavaScript and host state untouched.
     MalValue (*try_call)(MalHostCallback *, MalVm *, MalValue, MalValue, const MalValue *, i32);
+    // A successful offer runs the first call and its following zero-argument completion together.
+    MalValue (*try_call_then_done)(MalHostCallback *, MalVm *, MalValue, MalValue, const MalValue *, i32, MalValue);
     MalHostForwarding *forwarding;
     // One-based index of a parameter observed only by its terminal call. A probe
     // of that entry returns empty before any visible effect when the call declines.
     i32 terminal_argument;
     bool handled, numeric_leaf, probe_only;
+
 };
 
 static inline MalCompletion mal_vm_call_host_callback(MalVm *vm, MalValue callee, MalValue receiver,

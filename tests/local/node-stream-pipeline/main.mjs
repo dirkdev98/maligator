@@ -475,13 +475,25 @@ console.log("open generator proxy", openProxyValue, (await proxyError).code);
 
 const regular = Buffer.alloc(17);
 const short = Buffer.alloc(11);
-const replacement = Buffer.alloc(0);
 
 async function sharedWriteState() {
 	let calls = 0;
 	let total = 0;
 	let checksum = 0;
 	let seen = 0;
+	let divertedBytes = 0;
+	let inFlight;
+	const side = new PassThrough();
+	side.on("data", (chunk) => {
+		divertedBytes += chunk.length;
+		inFlight = [
+			first.writableLength,
+			second.writableLength,
+			first._writableState.writing,
+			second._writableState.writing,
+			total,
+		].join("/");
+	});
 	const source = new Readable({
 		read() {
 			this.push(
@@ -498,7 +510,9 @@ async function sharedWriteState() {
 	const second = new Transform({
 		transform(data, encoding, callback) {
 			total += data.length;
-			callback(null, data.length === 11 ? replacement : data);
+			const output = data.length === 11 ? side : this;
+			output.push(data);
+			callback();
 		},
 	});
 	const sink = new Writable({
@@ -510,6 +524,7 @@ async function sharedWriteState() {
 		},
 	});
 	await pipelinePromise(source, first, second, sink);
-	console.log("shared transform state", seen, total, checksum);
+	side.end();
+	console.log("shared transform state", seen, total, checksum, divertedBytes, inFlight);
 }
 await sharedWriteState();
