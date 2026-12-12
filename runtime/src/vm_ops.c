@@ -3724,16 +3724,17 @@ static inline bool mal_vm_constant_getter_try_read(MalValue getter, MalValue *ou
 }
 
 /**
- * An inherited getter row's answer when its getter is constant. Reading the slot runs
- * no code and allocates nothing, so static probes, leaf code included, take it as a hit.
+ * An inherited accessor can answer inside a noncollecting probe when it has a
+ * constant result or a native reader that admits this receiver.
  */
-static inline bool mal_vm_constant_getter_row_try_read(
+static inline bool mal_vm_getter_row_try_read_leaf(
     MalValue receiver, const MalInlineCache *ic, MalValue *out
 ) {
     MalValue getter;
     return mal_vm_inherited_accessor_row_holds(receiver, ic->key, ic, &getter) &&
         mal_value_is_native_function_object(getter) &&
-        mal_vm_constant_getter_try_read(getter, out);
+        (mal_native_function_object_try_getter_leaf(mal_value_to_native_function_object(getter), receiver, out) ||
+         mal_vm_constant_getter_try_read(getter, out));
 }
 
 static __attribute__((noinline)) MAL_PRESERVE_MOST MalStaticPropertyProbeResult
@@ -3742,7 +3743,7 @@ mal_vm_property_try_load_static_getter(
 ) {
     (void) vm, (void) object;
     MalValue value;
-    return mal_vm_constant_getter_row_try_read(receiver, ic, &value)
+    return mal_vm_getter_row_try_read_leaf(receiver, ic, &value)
         ? (MalStaticPropertyProbeResult) {.hit = true, .value = value}
         : (MalStaticPropertyProbeResult) {.hit = false};
 }
@@ -3757,6 +3758,8 @@ static inline bool mal_vm_native_getter_try_read(
     if (vm->completion.kind == MAL_COMPLETION_THROW || !mal_value_is_native_function_object(getter)) {
         return false;
     }
+    if (mal_native_function_object_try_getter_leaf(mal_value_to_native_function_object(getter), receiver, out))
+        return true;
     if (mal_vm_constant_getter_try_read(getter, out)) return true;
     MalNativeGetterRead read =
         atomic_load_explicit(&mal_vm_native_getter_read, memory_order_relaxed);
@@ -3942,8 +3945,7 @@ mal_vm_property_try_load_static_mode(
             mal_object_prototype(object) == ic->proto_object[0]) {
             return (MalStaticPropertyProbeResult) {.hit = true, .value = mal_object_field_load_shaped(object, ic->slot)};
         }
-        // Only a native getter can be constant. A script getter's call belongs to the
-        // miss path, which these noncollecting probes reach sooner by declining here.
+        // A script getter's call belongs to the miss path, outside this noncollecting probe.
         if (!mal_value_is_native_function_object(ic->value) &&
             (ic->poly_count != 2 ||
              !mal_value_is_native_function_object(mal_ic_accessor_alternate_value(ic)))) {

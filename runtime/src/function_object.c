@@ -81,6 +81,7 @@ static inline __attribute__((always_inline)) MalNativeFunctionObject *mal_native
     function->is_constructor = false;
     function->handles_new_target_prototype = false;
     function->is_async = false;
+    function->has_getter_leaf = false;
 #if MAL_PROFILE && MAL_PERF_STATS
     function->profile_category = heap->profile_native_category;
 #endif
@@ -228,6 +229,24 @@ MalNativeFunctionObject *mal_native_function_object_new_shaped(
         mal_object_field_initialize(&function->object, shape, i, extra_fields[i - metadata_count]);
     }
     mal_native_function_init_slots(heap, function, slots, slot_count, inline_slots);
+    return function;
+}
+
+MalNativeFunctionObject *mal_native_function_object_new_getter_leaf(
+    MalHeap *heap, MalObject *prototype, MalString *name, MalNativeFunctionCallback callback,
+    const MalValue *slots, i32 slot_count, MalNativeGetterLeaf read
+) {
+    assert(slot_count >= 0 && slot_count <= MAL_NATIVE_FUNCTION_INLINE_SLOTS_MAX);
+    MalKey length_key;
+    MalKey name_key;
+    mal_native_function_metadata_keys(heap, name != nullptr, &length_key, &name_key);
+    MalShape *shape = mal_function_object_metadata_shape(heap, length_key, name_key, name != nullptr);
+    u32 reader_units = (sizeof(read) + sizeof(MalValue) - 1) / sizeof(MalValue);
+    MalNativeFunctionObject *function = mal_native_function_alloc(
+        heap, prototype, name, 0, callback, shape, name == nullptr ? 1 : 2, (u32) slot_count + reader_units);
+    mal_native_function_init_slots(heap, function, slots, slot_count, (u32) slot_count);
+    memcpy(function->trailing + slot_count, &read, sizeof(read));
+    function->has_getter_leaf = true;
     return function;
 }
 

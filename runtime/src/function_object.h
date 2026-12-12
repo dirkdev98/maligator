@@ -105,6 +105,9 @@ typedef MalValue (*MalNativeFunctionCallback)(
     MalValue callee
 );
 
+/** A getter's result when it can be read without calling JavaScript or collecting. */
+typedef bool (*MalNativeGetterLeaf)(const MalNativeFunctionObject *getter, MalValue receiver, MalValue *out);
+
 typedef struct MalNativeFunctionObject {
     MalObject object;
     MalObject *property_storage;
@@ -137,7 +140,8 @@ typedef struct MalNativeFunctionObject {
      */
     bool handles_new_target_prototype;
 
-    bool is_async;
+    bool is_async : 1;
+    bool has_getter_leaf : 1;
 
 #if MAL_PROFILE && MAL_PERF_STATS
     /** Exact-profile subsystem owning this native callback, or zero for core runtime. */
@@ -156,6 +160,16 @@ typedef struct MalNativeFunctionObject {
     /** Keep the inline closure slots aligned on targets with narrower pointers. */
     MalValue trailing[];
 } MalNativeFunctionObject;
+
+/** Call a native accessor's noncollecting read when its receiver admits it. */
+static inline bool mal_native_function_object_try_getter_leaf(
+    const MalNativeFunctionObject *function, MalValue receiver, MalValue *out
+) {
+    if (!function->has_getter_leaf) return false;
+    MalNativeGetterLeaf read;
+    memcpy(&read, function->trailing + function->slot_count, sizeof(read));
+    return read(function, receiver, out);
+}
 
 /**
  * The shared shape whose own properties are `length` and, when named, `name`, in
@@ -276,6 +290,12 @@ MalNativeFunctionObject *mal_native_function_object_new_with_slots_arity(
     MalNativeFunctionCallback callback,
     const MalValue *slots,
     i32 slot_count
+);
+
+/** Allocate a getter with a noncollecting read for admitted receivers. */
+MalNativeFunctionObject *mal_native_function_object_new_getter_leaf(
+    MalHeap *heap, MalObject *prototype, MalString *name, MalNativeFunctionCallback callback,
+    const MalValue *slots, i32 slot_count, MalNativeGetterLeaf read
 );
 
 /** Explicit-arity slots constructor using caller-supplied canonical metadata keys. */

@@ -9246,6 +9246,27 @@ static MalValue stream_state_getter(MalVm *vm, MalValue self, const MalValue *ar
     }
 }
 
+static bool stream_high_water_mark_leaf(
+    const MalNativeFunctionObject *getter, MalValue receiver, MalValue *out
+) {
+    if (!mal_value_is_heap_type(receiver, MAL_HEAP_OBJECT)) return false;
+    const MalObject *stream = mal_value_to_object(receiver);
+    MalValue key = getter->slots[1];
+    u32 slot = 1;
+    if (!mal_shape_slot_holds_data_key(stream->shape, slot, key)) {
+        slot = 2;
+        if (!mal_shape_slot_holds_data_key(stream->shape, slot, key)) return false;
+    }
+    MalStreamStateObject *state = stream_state_native(
+        mal_object_field_load_shaped(stream, stream->shape->props[slot].slot));
+    if (state == nullptr) return false;
+    const MalValue *data = stream_state_data(state);
+    if (data == nullptr) return false;
+    static_assert(STREAM_READABLE_DATA_HIGH_WATER_MARK == 0 && STREAM_WRITABLE_DATA_HIGH_WATER_MARK == 0);
+    *out = data[0];
+    return true;
+}
+
 // duplexPair side hooks; slot 0 is a two-element array holding both sides, slot 1 this side's index.
 static MalValue stream_pair_other(MalNativeFunctionObject *function) {
     MalValue sides = mal_native_function_object_get_slot(function, 0);
@@ -11150,10 +11171,19 @@ void mal_host_install_node_stream(
 
     for (usize i = 0; i < countof(stream_state_getters); i++) {
         bool writable = stream_state_getters[i].name[0] == 'w';
-        MalValue slots[] = {mal_value_from_i32((i32) i)};
-        roots[12] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots_arity(
-            &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-            mal_intrinsic_ascii(vm, (const byte *) stream_state_getters[i].name), 0, stream_state_getter, slots, 1));
+        MalValue index = mal_value_from_i32((i32) i);
+        MalObject *function_proto = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]);
+        MalString *name = mal_intrinsic_ascii(vm, (const byte *) stream_state_getters[i].name);
+        MalNativeFunctionObject *getter;
+        if (stream_state_getters[i].field == STREAM_FIELD_HIGH_WATER_MARK) {
+            MalValue slots[] = {index, stream_static_key(vm, writable ? "_writableState" : "_readableState").value};
+            getter = mal_native_function_object_new_getter_leaf(
+                &vm->heap, function_proto, name, stream_state_getter, slots, countof(slots), stream_high_water_mark_leaf);
+        } else {
+            getter = mal_native_function_object_new_with_slots_arity(
+                &vm->heap, function_proto, name, 0, stream_state_getter, &index, 1);
+        }
+        roots[12] = mal_value_from_native_function_object(getter);
         MalPropertyDesc accessor = {
             .flags = MAL_PROPERTY_ACCESSOR | MAL_PROPERTY_CONFIGURABLE,
             .value = mal_value_new_undefined(),
