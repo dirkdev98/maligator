@@ -870,6 +870,34 @@ await flowScenario("a steady byte pipe bypasses public write on a Transform", {
 	);
 }
 
+{
+	const events = [];
+	let next = 0;
+	const source = new Readable({
+		objectMode: true,
+		read() {
+			this.push(++next <= 5 ? next : null);
+		},
+	});
+	const read = source.read;
+	const emit = source.emit;
+	source.emit = function (name, ...args) {
+		if (name === "readable") events.push(name);
+		return emit.call(this, name, ...args);
+	};
+	source.once("resume", () => {
+		source.read = function (size) {
+			const chunk = read.call(this, size);
+			if (chunk === null) events.push(size === 0 ? "poll" : "flow");
+			return chunk;
+		};
+	});
+	const done = new Promise((resolve) => source.once("end", resolve));
+	source.resume();
+	await done;
+	console.log("readable notifications re-enter flowing read at EOF", ...events);
+}
+
 await flowScenario("pipe through", {
 	pipe: (source, log) =>
 		source.pipe(new PassThrough()).pipe(

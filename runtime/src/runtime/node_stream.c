@@ -3089,18 +3089,19 @@ static __attribute__((noinline)) MalValue stream_push_general(
     if (mal_value_is_null(roots[0])) {
         bool was_ended = stream_truthy_own(vm, state, "ended");
         stream_set(vm, state, "ended", mal_value_new_boolean(true));
-        if (stream_truthy_own(vm, state, "flowing")) {
-            if (stream_truthy_own(vm, state, "sync")) stream_schedule_pull(vm, receiver);
-            else stream_start_pull(vm, receiver, false);
-        } else if (!was_ended && stream_truthy_own(vm, state, "readableListening")) {
-            // onEofChunk: inside a synchronous _read the 'readable' event waits a tick.
-            if (stream_truthy_own(vm, state, "sync")) {
-                stream_emit_readable(vm, receiver);
-            } else {
-                stream_set(vm, state, "needReadable", mal_value_new_boolean(false));
-                stream_set(vm, state, "emittedReadable", mal_value_new_boolean(true));
+        bool flowing = stream_truthy_own(vm, state, "flowing");
+        bool sync = stream_truthy_own(vm, state, "sync");
+        if (!was_ended && (flowing || stream_truthy_own(vm, state, "readableListening") || stream_truthy_own(vm, state, "needReadable"))) {
+            if (sync) stream_emit_readable(vm, receiver);
+            else {
+                stream_set(vm, state, "needReadable", MAL_VALUE_FALSE);
+                stream_set(vm, state, "emittedReadable", MAL_VALUE_TRUE);
                 stream_emit_readable_now(vm, receiver);
             }
+        }
+        if (flowing && vm->completion.kind != MAL_COMPLETION_THROW) {
+            if (sync) stream_schedule_pull(vm, receiver);
+            else stream_start_pull(vm, receiver, false);
         }
         result = mal_value_new_boolean(false);
         goto done;
@@ -5679,6 +5680,16 @@ static void stream_emit_readable_now(MalVm *vm, MalValue receiver) {
         && stream_view_i32(vm, &state, STREAM_FIELD_LENGTH, 0)
             <= stream_view_i32(vm, &state, STREAM_FIELD_HIGH_WATER_MARK, 16384);
     stream_view_set(vm, &state, STREAM_FIELD_NEED_READABLE, mal_value_new_boolean(need_readable));
+    if (ended && length == 0 && vm->completion.kind != MAL_COMPLETION_THROW) {
+        // The readable tick re-enters flow even at EOF. An overridden read can
+        // observe this final call or resume the stream from its own buffer.
+        StreamView current = stream_view(vm, stream_view_get(vm, &self, STREAM_FIELD_READABLE_STATE));
+        MalRootSpan current_root;
+        mal_gc_root(&current_root, &current.value, 1);
+        while (vm->completion.kind != MAL_COMPLETION_THROW && stream_view_true(vm, &current, STREAM_FIELD_FLOWING)
+            && !mal_value_is_null(stream_resume_read(vm, receiver, nullptr))) {}
+        mal_gc_unroot(&current_root);
+    }
     mal_gc_unroot(&root);
 }
 
