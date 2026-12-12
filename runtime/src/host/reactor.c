@@ -507,29 +507,63 @@ static void mal_reactor_free_token_list(MalReactorToken *token) {
 static_assert(MAL_REACTOR_CHANGE_CAPACITY <= MAL_REACTOR_MAX_EVENTS,
     "Every rejected change must fit the wait's event list");
 
+/* Queues a change for the next wait, replacing a pending one for the same descriptor
+ * and filter. With at most one pending change per pair, a change submitted at once
+ * because the list is full can never be overtaken by an older one for that pair. */
+static bool mal_backend_queue_change(
+    MalReactor *r, int fd, i16 filter, u16 flags, MalReactorToken *token) {
+    for (i32 i = 0; i < r->change_count; i++) {
+        if (r->changes[i].fd == fd && r->changes[i].filter == filter) {
+            r->changes[i].flags = flags;
+            r->changes[i].token = token;
+            return true;
+        }
+    }
+    if (r->change_count < MAL_REACTOR_CHANGE_CAPACITY) {
+        r->changes[r->change_count++] =
+            (MalReactorChange) {.fd = fd, .filter = filter, .flags = flags, .token = token};
+        return true;
+    }
+    if (mal_kevent_change(r->backend_fd, (uintptr_t) fd, filter, flags, 0, token) == 0) {
+        return true;
+    }
+    // A knote to disable is gone once its descriptor closed.
+    return (flags & EV_ADD) == 0 && (errno == ENOENT || errno == EBADF);
+}
+
+/* Disables a fired write filter that its waker did not re-arm, so a writable socket
+ * with nothing queued stays quiet. Every write dispatch leaves a change pending for its
+ * filter, and the next wait applies it before collecting events, so the retired token
+ * the knote still carries is never delivered. Submitting a disable at once fails only
+ * when the knote is already gone. */
+static void mal_backend_drop_write(MalReactor *r, int fd) {
+    (void) mal_backend_queue_change(r, fd, EVFILT_WRITE, EV_DISABLE, nullptr);
+}
+
 /* Registrations ride along with the next wait instead of costing a syscall each.
  * A rejected one, such as for a closed descriptor, comes back as an EV_ERROR event
  * and wakes its op like readiness, so the op's own I/O call reports the error.
- * EV_DISPATCH disables a filter once it fires instead of deleting it as EV_ONESHOT
- * would, so re-arming a busy socket updates its knote rather than allocating a new
- * one. EV_ADD alone does not re-enable a disabled knote on Darwin, hence EV_ENABLE.
- * A disabled knote still carries a retired token, but it cannot fire until EV_ADD
- * replaces the token, and closing the descriptor removes it. */
+ * Re-arming updates a socket's existing knote rather than allocating a new one, and
+ * every registration carries a fresh token, so an event for an earlier registration
+ * never matches the current one. EV_ADD alone does not re-enable a disabled knote on
+ * Darwin, hence EV_ENABLE. A disabled knote may carry a retired token, but it cannot
+ * fire until EV_ADD replaces the token, and closing the descriptor removes it.
+ *
+ * EV_DISPATCH disables a read filter once it fires. A write filter stays enabled
+ * while its waker writes and re-arms, as libuv keeps its write interest while writes
+ * are queued: a peer's reset then makes the write ready before the read, in the
+ * order Darwin wakes a socket's writers and readers, instead of reaching the read
+ * first while the fired write filter waits to be re-enabled by the next wait. */
 static bool mal_backend_add_interest(MalReactor *r, MalReactorFd *state, MalIoInterest interest) {
     MalReactorToken *token = mal_reactor_token(r, state);
     if (token == nullptr) {
         return false;
     }
     i16 filter = interest == MAL_IO_WRITE ? EVFILT_WRITE : EVFILT_READ;
-    if (r->change_count < MAL_REACTOR_CHANGE_CAPACITY) {
-        r->changes[r->change_count++] =
-            (MalReactorChange) {.fd = state->fd, .filter = filter, .token = token};
-    } else {
-        if (mal_kevent_change(r->backend_fd, (uintptr_t) state->fd, filter,
-                EV_ADD | EV_ENABLE | EV_DISPATCH, 0, token) < 0) {
-            free(token);
-            return false;
-        }
+    u16 flags = interest == MAL_IO_WRITE ? EV_ADD | EV_ENABLE : EV_ADD | EV_ENABLE | EV_DISPATCH;
+    if (!mal_backend_queue_change(r, state->fd, filter, flags, token)) {
+        free(token);
+        return false;
     }
     MalReactorToken **slot =
         interest == MAL_IO_READ ? &state->read_token : &state->write_token;
@@ -540,11 +574,18 @@ static bool mal_backend_add_interest(MalReactor *r, MalReactorFd *state, MalIoIn
 
 static bool mal_backend_del_interest(MalReactor *r, MalReactorFd *state, MalIoInterest interest) {
     i16 filter = interest == MAL_IO_WRITE ? EVFILT_WRITE : EVFILT_READ;
-    // An op holds at most one registration, so an unsubmitted one is all there is.
     bool pending = false;
     for (i32 i = 0; i < r->change_count; i++) {
         if (r->changes[i].fd == state->fd && r->changes[i].filter == filter) {
-            r->changes[i] = r->changes[--r->change_count];
+            if (filter == EVFILT_WRITE) {
+                // A pending re-arm may target a fired knote that is still enabled.
+                r->changes[i].flags = EV_DISABLE;
+                r->changes[i].token = nullptr;
+            } else {
+                // A read registration is disabled once it fires, so an unsubmitted
+                // one is all there is.
+                r->changes[i] = r->changes[--r->change_count];
+            }
             pending = true;
             break;
         }
@@ -643,7 +684,7 @@ static void mal_backend_wait(MalReactor *r, i64 timeout_ns) {
     i32 change_count = r->change_count;
     for (i32 i = 0; i < change_count; i++) {
         MAL_KEVENT_SET(&changes[i], (uintptr_t) r->changes[i].fd, r->changes[i].filter,
-            EV_ADD | EV_ENABLE | EV_DISPATCH, 0, r->changes[i].token);
+            r->changes[i].flags, 0, r->changes[i].token);
     }
     // The kernel applies a change list before it waits, even when the wait is interrupted.
     r->change_count = 0;
@@ -679,7 +720,16 @@ static void mal_backend_wait(MalReactor *r, i64 timeout_ns) {
         } else if (evs[i].filter == EVFILT_WRITE && state->write_token == token) {
             state->write_token = nullptr;
             mal_reactor_retire_token(r, token);
+            int fd = state->fd;
             mal_reactor_dispatch_op(r, state, MAL_IO_WRITE, token->write_generation);
+            /* A waker that re-armed left its registration pending, possibly through a
+             * new state after retiring this one. Otherwise the knote still carries the
+             * retired token; if the waker closed the descriptor, disabling it is a
+             * harmless ENOENT. */
+            MalReactorFd *current = mal_reactor_find_fd(r, fd);
+            if (current == nullptr || current->write_token == nullptr) {
+                mal_backend_drop_write(r, fd);
+            }
         }
     }
 #else

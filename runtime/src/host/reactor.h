@@ -88,10 +88,11 @@ typedef struct MalTimer {
 
 #define MAL_REACTOR_CHANGE_CAPACITY 32
 
-/* A kqueue registration awaiting submission with the next backend wait. */
+/* A kqueue registration change awaiting submission with the next backend wait. */
 typedef struct MalReactorChange {
     int fd;
     i16 filter;
+    u16 flags;
     void *token;
 } MalReactorChange;
 
