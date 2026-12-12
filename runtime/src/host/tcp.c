@@ -16,6 +16,9 @@
 #include "reactor.h"
 
 #define MAL_TCP_IO_TURN (64 * 1024)
+/* A full payload batch can exceed the TCP read budget once framed. Allow a page
+ * for headers so the last frame does not need another read. */
+#define MAL_TCP_READ_TURN (MAL_TCP_IO_TURN + 4 * 1024)
 #define MAL_TCP_WRITE_MAX (256 * 1024)
 
 typedef struct MalTcpWrite {
@@ -316,14 +319,14 @@ static void tcp_read_tls(MalTcpConnection *connection, byte *bytes, usize count)
 
 static void tcp_read_ready(void *data) {
     MalTcpConnection *connection = data;
-    byte *bytes = malloc(MAL_TCP_IO_TURN);
+    byte *bytes = malloc(MAL_TCP_READ_TURN);
     if (bytes == nullptr) {
         tcp_complete(connection, MAL_HOST_TERMINAL_ERROR, ENOMEM);
         return;
     }
     ssize_t count;
     do {
-        count = read(connection->fd, bytes, MAL_TCP_IO_TURN);
+        count = read(connection->fd, bytes, MAL_TCP_READ_TURN);
     } while (count < 0 && errno == EINTR);
     if (count > 0) {
         if (connection->tls_operations != nullptr) {
@@ -337,7 +340,7 @@ static void tcp_read_ready(void *data) {
             return;
         }
         progress->kind = MAL_TCP_DATA;
-        progress->bytes = tcp_fit(bytes, (usize) count, MAL_TCP_IO_TURN);
+        progress->bytes = tcp_fit(bytes, (usize) count, MAL_TCP_READ_TURN);
         progress->length = (usize) count;
         if (!tcp_progress(connection, progress)
             || (!connection->read_paused && !tcp_arm_read(connection))) {
