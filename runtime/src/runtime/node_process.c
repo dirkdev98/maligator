@@ -601,7 +601,8 @@ static MalValue mal_process_kill(
         }
     }
     if (kill((pid_t) pid_number, signal_number) != 0) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "process.kill failed");
+        MalValue error = mal_node_socket_error(vm, errno, "kill", nullptr, 0);
+        vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_THROW, .value = error};
         return mal_value_new_undefined();
     }
     return mal_value_new_boolean(true);

@@ -115,7 +115,16 @@ check(
 	"cwd returns a non-empty string",
 	typeof process.cwd() === "string" && process.cwd().length > 0,
 );
-check("kill is a function", typeof process.kill === "function");
+let missingProcess: NodeJS.ErrnoException | undefined;
+try {
+	process.kill(0x7fffffff, 0);
+} catch (error) {
+	missingProcess = error as NodeJS.ErrnoException;
+}
+check(
+	"kill reports ESRCH for a missing process",
+	missingProcess?.code === "ESRCH" && missingProcess.syscall === "kill",
+);
 check("pid is positive", typeof process.pid === "number" && process.pid > 0);
 check(
 	"platform is supported",
