@@ -2,6 +2,7 @@
 
 #include "checked_size.h"
 #include "heap_string.h"
+#include "mal_simdutf.h"
 #include "profile.h"
 
 const byte mal_base64_alphabet_standard[] =
@@ -61,14 +62,21 @@ usize mal_base64_encode(
     const byte *input, usize input_length, MalBase64Alphabet alphabet,
     bool padding, byte *output
 ) {
+#ifndef __wasi__
+    if (input_length >= MAL_SIMDUTF_MIN_LENGTH) {
+        return mal_simdutf_base64_encode(input, input_length, alphabet == MAL_BASE64_ALPHABET_URL, padding, output);
+    }
+#endif
     usize read = 0;
     usize written = 0;
-    while (read < input_length) {
-        usize remaining = input_length - read;
-        usize block_length = remaining < 3 ? remaining : 3;
+    while (input_length - read >= 3) {
+        mal_base64_encode_block(input + read, 3, alphabet, false, output + written);
+        read += 3;
+        written += 4;
+    }
+    if (read < input_length) {
         written += mal_base64_encode_block(
-            input + read, block_length, alphabet, padding, output + written);
-        read += block_length;
+            input + read, input_length - read, alphabet, padding, output + written);
     }
     return written;
 }

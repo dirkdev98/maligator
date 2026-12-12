@@ -1,0 +1,41 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import * as path from "node:path";
+import { beforeAll, expect, it } from "vitest";
+import { buildNativeBinary, HOST_MAIN, runToStdout } from "../../src/test-harness.ts";
+
+interface CodecResults {
+	base64: Array<string | [number, string]>;
+	utf8: Array<boolean>;
+}
+
+let expected: CodecResults;
+let actual: CodecResults;
+
+beforeAll(() => {
+	const fixture = "tests/local/buffer-codec-parity.mjs";
+	expected = JSON.parse(
+		execFileSync(process.execPath, [fixture], { encoding: "utf8" }),
+	) as CodecResults;
+	const outDir = mkdtempSync(path.join(tmpdir(), "mal-buffer-codec-"));
+	try {
+		const compiled = buildNativeBinary({
+			fixture,
+			outDir,
+			mainFile: HOST_MAIN,
+			name: "buffer-codec-parity",
+		});
+		actual = JSON.parse(runToStdout(compiled)) as CodecResults;
+	} finally {
+		rmSync(outDir, { recursive: true, force: true });
+	}
+});
+
+it("matches Node's forgiving Base64 output through the last writable byte", () => {
+	expect(actual.base64).toEqual(expected.base64);
+});
+
+it("matches Node's UTF-8 validation across block boundaries and at end of input", () => {
+	expect(actual.utf8).toEqual(expected.utf8);
+});

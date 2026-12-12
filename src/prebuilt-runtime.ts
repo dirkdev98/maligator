@@ -288,6 +288,7 @@ const runnerSourceDirectories = [
 	"vendor/llhttp/include",
 	"vendor/llhttp/src",
 	"vendor/sqlite",
+	"vendor/simdutf",
 ];
 const runnerSourceExtension = /\.(?:c|h|inc|cpp|rs|toml|lock)$/;
 const runnerMainSource = "dev_main.c";

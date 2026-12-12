@@ -230,15 +230,17 @@ describe("prebuilt runtime archives", () => {
 		);
 	});
 
-	it("builds production Rust locally when Rust sources change", () => {
-		stageRelease(runtimeReleaseArchiveIdentity(fixtureContext("producer")));
-		const production = fixtureContext("consumer", { production: true });
-		writeFileSync(
-			path.join(production.runtimeDirectory, "rust/src/lib.rs"),
-			"pub fn other() {}\n",
-		);
-		expect(() => ensureRustArtifacts(production)).toThrow(localBuild);
-	});
+	it.each(["rust/src/lib.rs", "vendor/simdutf/simdutf.cpp", "vendor/simdutf/simdutf.h"])(
+		"builds production Rust locally when a packaged source changes at %s",
+		(source) => {
+			stageRelease(runtimeReleaseArchiveIdentity(fixtureContext("producer")));
+			const production = fixtureContext("consumer", { production: true });
+			const file = path.join(production.runtimeDirectory, source);
+			mkdirSync(path.dirname(file), { recursive: true });
+			writeFileSync(file, "changed source\n");
+			expect(() => ensureRustArtifacts(production)).toThrow(localBuild);
+		},
+	);
 });
 
 describe("local development runner keys", () => {
@@ -331,17 +333,19 @@ describe.skipIf(hostTarget === undefined)("prebuilt development runners", () => 
 		).toBe(path.join(directory, DEVELOPMENT_RUNNER));
 	});
 
-	it("rejects a runner built from a different driver source", () => {
-		const context = fixtureContext("consumer", { target });
-		stageRunner(context);
-		writeFileSync(
-			path.join(context.runtimeDirectory, "dev_main.c"),
-			"int main(void) { return 1; }\n",
-		);
-		expect(
-			packagedDevelopmentRunner(context, context.features, context.environment),
-		).toBeUndefined();
-	});
+	it.each(["dev_main.c", "vendor/simdutf/simdutf.cpp"])(
+		"rejects a runner built from a different %s",
+		(source) => {
+			const context = fixtureContext("consumer", { target });
+			stageRunner(context);
+			const file = path.join(context.runtimeDirectory, source);
+			mkdirSync(path.dirname(file), { recursive: true });
+			writeFileSync(file, "changed source\n");
+			expect(
+				packagedDevelopmentRunner(context, context.features, context.environment),
+			).toBeUndefined();
+		},
+	);
 
 	it("rejects same-size runner tampering and leaves the archives available for a local link", () => {
 		const context = fixtureContext("consumer", { target });

@@ -39,10 +39,11 @@ import { buildWorkerCount } from "./worker-budget.ts";
 
 export { resolvePathExecutable } from "./toolchain.ts";
 
-function rustSourceHashOptions(rustRoot: string) {
+function rustSourceHashOptions(rustRoot: string, native = false) {
+	const simdutf = path.resolve(rustRoot, "../vendor/simdutf");
 	return {
 		root: rustRoot,
-		directories: [rustRoot],
+		directories: native && existsSync(simdutf) ? [rustRoot, simdutf] : [rustRoot],
 		include: (entry: { name: string }) => /\.(?:rs|toml|lock|cpp|h)$/.test(entry.name),
 		descend: (entry: { dirent: { name: string }; relativeSegments: Array<string> }) =>
 			entry.relativeSegments.length !== 1 ||
@@ -60,7 +61,7 @@ function cachedRustSourceDigest(rustDirectory: string, cacheDirectory: string): 
 	const rustRoot = path.resolve(rustDirectory);
 	const rootKey = hash("sha256", rustRoot, "hex").slice(0, 16);
 	return hashDirectoryTreesCached(
-		rustSourceHashOptions(rustRoot),
+		rustSourceHashOptions(rustRoot, true),
 		path.join(cacheDirectory, "source-digests", `rust-${rootKey}.json`),
 		"rust-source-v1",
 	).digest;

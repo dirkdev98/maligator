@@ -21,6 +21,7 @@
 #include "heap_bigint.h"
 #include "hex.h"
 #include "intrinsics.h"
+#include "mal_simdutf.h"
 #include "node_module.h"
 #include "node_byte_array.h"
 #include "object.h"
@@ -138,15 +139,28 @@ static usize mal_buffer_decode_base64_into(
     const MalString *string, byte *bytes, usize capacity
 ) {
     if (capacity == 0) return 0;
+    usize length = mal_string_length(string);
+#ifndef __wasi__
+    MalStringSegment flat;
+    if (bytes != nullptr && length >= MAL_SIMDUTF_MIN_LENGTH &&
+        mal_string_try_get_segment(string, 0, length, &flat)) {
+        usize written = capacity;
+        bool ok = flat.latin1
+            ? mal_simdutf_base64_decode(flat.latin1_units, length, bytes, &written)
+            : mal_simdutf_base64_decode16(flat.utf16_units, length, bytes, &written);
+        if (ok) return written;
+    }
+#endif
     MalStringIterator iterator;
     MalStringSegment segment;
-    mal_string_iterator_init(&iterator, string, 0, mal_string_length(string));
+    mal_string_iterator_init(&iterator, string, 0, length);
     u32 accumulator = 0;
     i32 sextets = 0;
     usize written = 0;
     while (mal_string_iterator_next(&iterator, &segment)) {
         for (usize i = 0; i < segment.length; i++) {
-            c16 unit = mal_string_segment_code_unit_at(&segment, i);
+            // Node's forgiving fallback takes the low byte of each UTF-16 code unit.
+            u8 unit = (u8) mal_string_segment_code_unit_at(&segment, i);
             if (unit == '=') goto done;
             i32 digit = mal_base64_decode_digit(unit, MAL_BASE64_ALPHABET_EITHER);
             if (digit < 0) continue;
