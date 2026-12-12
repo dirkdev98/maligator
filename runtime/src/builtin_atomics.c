@@ -25,6 +25,44 @@ static byte *atomics_element_address(const MalTypedArraySpan *span, u32 index) {
     return span->data + (size_t) index * span->element_size;
 }
 
+// Fast path ahead of the spec-order validation: a view made in bounds over
+// storage that cannot resize stays in bounds until it detaches, and an int32
+// index runs no user coercion, so ValidateAtomicAccess and its revalidation
+// collapse into these checks. Null defers to the full path, which owns every
+// error and every coercion.
+static MalTypedArrayObject *atomics_fast_view(MalValue view, MalValue index, u32 *out_index) {
+    if (!mal_value_is_typed_array_object(view) || !mal_value_is_int32(index)) {
+        return nullptr;
+    }
+    MalTypedArrayObject *array = mal_value_to_typed_array_object(view);
+    i32 element = mal_value_to_i32(index);
+    if (!array->fixed_element_bounds || array->buffer->data == nullptr || element < 0 ||
+        (u32) element >= array->length) {
+        return nullptr;
+    }
+    *out_index = (u32) element;
+    return array;
+}
+
+static byte *atomics_fast_address(const MalTypedArrayObject *array, u32 index) {
+    return array->buffer->data + array->byte_offset +
+        (size_t) index * mal_typed_array_element_size(array->kind);
+}
+
+static bool atomics_is_number_integer_kind(MalTypedArrayKind kind) {
+    switch (kind) {
+    case MAL_TA_INT8:
+    case MAL_TA_UINT8:
+    case MAL_TA_INT16:
+    case MAL_TA_UINT16:
+    case MAL_TA_INT32:
+    case MAL_TA_UINT32:
+        return true;
+    default:
+        return false;
+    }
+}
+
 // ValidateIntegerTypedArray: a (non-out-of-bounds) TypedArray whose element type
 // is one of the integer kinds (Float/Uint8Clamped are rejected with a TypeError).
 static MalTypedArrayObject *atomics_validate(MalVm *vm, MalValue value, bool writable) {
@@ -231,11 +269,17 @@ static MalValue mal_atomics_load(MalVm *vm, MalValue this_value, const MalValue 
     (void) this_value;
     (void) new_target;
     (void) callee;
-    MalTypedArrayObject *array = atomics_validate(vm, arg_count >= 1 ? args[0] : mal_value_new_undefined(), false);
+    u32 index;
+    MalTypedArrayObject *array = arg_count >= 2 ? atomics_fast_view(args[0], args[1], &index) : nullptr;
+    if (array != nullptr && atomics_is_number_integer_kind(array->kind)) {
+        u32 width = mal_typed_array_element_size(array->kind);
+        return atomics_numeric_value_from_bits(
+            array->kind, mal_shared_atomic_load(atomics_fast_address(array, index), width));
+    }
+    array = atomics_validate(vm, arg_count >= 1 ? args[0] : mal_value_new_undefined(), false);
     if (array == nullptr) {
         return mal_value_new_undefined();
     }
-    u32 index;
     if (!atomics_to_index(vm, arg_count >= 2 ? args[1] : mal_value_new_undefined(),
                           mal_typed_array_object_length(array), &index)) {
         return mal_value_new_undefined();
@@ -261,11 +305,18 @@ static MalValue mal_atomics_store(MalVm *vm, MalValue this_value, const MalValue
     (void) this_value;
     (void) new_target;
     (void) callee;
-    MalTypedArrayObject *array = atomics_validate(vm, arg_count >= 1 ? args[0] : mal_value_new_undefined(), true);
+    u32 index;
+    MalTypedArrayObject *array = arg_count >= 3 ? atomics_fast_view(args[0], args[1], &index) : nullptr;
+    // An int32 value is already its own ToIntegerOrInfinity result.
+    if (array != nullptr && atomics_is_number_integer_kind(array->kind) && mal_value_is_int32(args[2])) {
+        mal_shared_atomic_store(atomics_fast_address(array, index), mal_typed_array_element_size(array->kind),
+                                (u64) (u32) mal_value_to_i32(args[2]));
+        return args[2];
+    }
+    array = atomics_validate(vm, arg_count >= 1 ? args[0] : mal_value_new_undefined(), true);
     if (array == nullptr) {
         return mal_value_new_undefined();
     }
-    u32 index;
     if (!atomics_to_index(vm, arg_count >= 2 ? args[1] : mal_value_new_undefined(),
                           mal_typed_array_object_length(array), &index)) {
         return mal_value_new_undefined();
@@ -425,11 +476,27 @@ static MalValue mal_atomics_notify(MalVm *vm, MalValue this_value, const MalValu
     (void) this_value;
     (void) new_target;
     (void) callee;
-    MalTypedArrayObject *array = atomics_validate_waitable(vm, arg_count >= 1 ? args[0] : mal_value_new_undefined());
+    u32 index;
+    MalTypedArrayObject *array = arg_count >= 2 ? atomics_fast_view(args[0], args[1], &index) : nullptr;
+    bool default_count = arg_count < 3 || mal_value_is_undefined(args[2]);
+    if (array != nullptr && (array->kind == MAL_TA_INT32 || array->kind == MAL_TA_BIGINT64) &&
+        (default_count || mal_value_is_int32(args[2]))) {
+        u32 count = UINT32_MAX;
+        if (!default_count) {
+            i32 requested = mal_value_to_i32(args[2]);
+            count = requested < 0 ? 0 : (u32) requested;
+        }
+        MalArrayBufferObject *buffer = array->buffer;
+        if (!buffer->shared || buffer->shared_memory == nullptr) {
+            return mal_value_from_i32(0);
+        }
+        return mal_value_from_u32(
+            mal_shared_memory_notify(buffer->shared_memory, atomics_backing_offset(array, index), count));
+    }
+    array = atomics_validate_waitable(vm, arg_count >= 1 ? args[0] : mal_value_new_undefined());
     if (array == nullptr) {
         return mal_value_new_undefined();
     }
-    u32 index;
     if (!atomics_to_index(vm, arg_count >= 2 ? args[1] : mal_value_new_undefined(),
                           mal_typed_array_object_length(array), &index)) {
         return mal_value_new_undefined();
@@ -489,25 +556,31 @@ static MalValue mal_atomics_wait(MalVm *vm, MalValue this_value, const MalValue 
     (void) this_value;
     (void) new_target;
     (void) callee;
-    MalTypedArrayObject *array = atomics_validate_waitable(vm, arg_count >= 1 ? args[0] : mal_value_new_undefined());
-    if (array == nullptr) {
-        return mal_value_new_undefined();
-    }
-    if (!array->buffer->shared) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                           "Atomics.wait: buffer is not a SharedArrayBuffer");
-        return mal_value_new_undefined();
-    }
     u32 index;
-    if (!atomics_to_index(vm, arg_count >= 2 ? args[1] : mal_value_new_undefined(),
-                          mal_typed_array_object_length(array), &index)) {
-        return mal_value_new_undefined();
-    }
-    // Coerce value (ToBigInt / ToNumber) then timeout (ToNumber) for their side
-    // effects and possible throws, in spec order.
     u64 expected;
-    if (!atomics_wait_operands(vm, array, args, arg_count, &expected)) {
-        return mal_value_new_undefined();
+    MalTypedArrayObject *array = arg_count >= 3 ? atomics_fast_view(args[0], args[1], &index) : nullptr;
+    if (array != nullptr && array->kind == MAL_TA_INT32 && array->buffer->shared &&
+        mal_value_is_int32(args[2])) {
+        expected = (u32) mal_value_to_i32(args[2]);
+    } else {
+        array = atomics_validate_waitable(vm, arg_count >= 1 ? args[0] : mal_value_new_undefined());
+        if (array == nullptr) {
+            return mal_value_new_undefined();
+        }
+        if (!array->buffer->shared) {
+            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+                               "Atomics.wait: buffer is not a SharedArrayBuffer");
+            return mal_value_new_undefined();
+        }
+        if (!atomics_to_index(vm, arg_count >= 2 ? args[1] : mal_value_new_undefined(),
+                              mal_typed_array_object_length(array), &index)) {
+            return mal_value_new_undefined();
+        }
+        // Spec order: the value (ToBigInt / ToNumber) coerces, with its side
+        // effects and possible throw, before the timeout below.
+        if (!atomics_wait_operands(vm, array, args, arg_count, &expected)) {
+            return mal_value_new_undefined();
+        }
     }
     f64 timeout;
     if (!atomics_wait_timeout(vm, args, arg_count, &timeout)) {

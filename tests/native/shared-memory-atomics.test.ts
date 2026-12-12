@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -142,6 +142,29 @@ describe("structured clone and shared typed-array semantics", () => {
 				if (result.error !== undefined) throw result.error;
 				expect(result.status, result.stderr || result.stdout).toBe(0);
 				expect(result.stdout).toBe(`${CLONE_EXPECTED}\n`);
+			} finally {
+				rmSync(outDir, { recursive: true, force: true });
+			}
+		});
+	}
+});
+
+describe("Atomics element operations", () => {
+	const fixture = "tests/local/shared-memory-atomics/element-paths.mjs";
+	for (const compiled of [true, false]) {
+		it(`match Node on fast-path and fully validated operands (${compiled ? "native" : "interpreted"})`, () => {
+			const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-atomics-element-paths-"));
+			try {
+				const binary = buildNativeBinary({
+					fixture,
+					name: `atomics-element-paths-${compiled ? "native" : "interp"}`,
+					mainFile: HOST_MAIN,
+					outDir,
+					compiled,
+				});
+				expect(runToStdout(binary)).toBe(
+					execFileSync(process.execPath, [fixture], { encoding: "utf8" }),
+				);
 			} finally {
 				rmSync(outDir, { recursive: true, force: true });
 			}
