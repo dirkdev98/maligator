@@ -633,8 +633,27 @@ const WPT_DOMAINS: Array<WptDomain> = [
 	},
 	{
 		id: "fetch",
-		name: "Fetch primitives",
+		name: "Fetch",
 		apis: [
+			{
+				name: "fetch",
+				tests: [
+					"fetch/api/basic/error-after-response.any.js",
+					"fetch/api/basic/request-head.any.js",
+					"fetch/api/basic/request-headers-nonascii.any.js",
+					"fetch/api/basic/response-null-body.any.js",
+					"fetch/api/basic/stream-response.any.js",
+					"fetch/api/basic/stream-safe-creation.any.js",
+					"fetch/api/basic/text-utf8.any.js",
+				],
+			},
+			{
+				name: "fetch redirects",
+				tests: [
+					"fetch/api/redirect/redirect-count.any.js",
+					"fetch/api/redirect/redirect-method.any.js",
+				],
+			},
 			{
 				name: "Headers#constructor",
 				tests: [
@@ -654,6 +673,7 @@ const WPT_DOMAINS: Array<WptDomain> = [
 					"fetch/api/request/request-constructor-init-body-override.any.js",
 					"fetch/api/request/request-error.any.js",
 					"fetch/api/request/request-init-002.any.js",
+					"fetch/api/request/request-init-priority.any.js",
 					"fetch/api/request/request-init-stream.any.js",
 					"fetch/api/request/request-headers.any.js",
 					"fetch/api/request/request-structure.any.js",
@@ -665,7 +685,14 @@ const WPT_DOMAINS: Array<WptDomain> = [
 			},
 			{
 				name: "Request#arrayBuffer",
-				tests: ["fetch/api/request/request-consume-empty.any.js"],
+				tests: [
+					"fetch/api/request/request-consume.any.js",
+					"fetch/api/request/request-consume-empty.any.js",
+				],
+			},
+			{
+				name: "Request#signal",
+				tests: ["fetch/api/abort/request.any.js"],
 			},
 			{
 				name: "Response#constructor",
@@ -693,8 +720,44 @@ const WPT_DOMAINS: Array<WptDomain> = [
 				],
 			},
 			{
+				name: "Response#body",
+				tests: [
+					"fetch/api/response/response-cancel-stream.any.js",
+					"fetch/api/response/response-stream-disturbed-1.any.js",
+					"fetch/api/response/response-stream-disturbed-2.any.js",
+					"fetch/api/response/response-stream-disturbed-3.any.js",
+					"fetch/api/response/response-stream-disturbed-4.any.js",
+					"fetch/api/response/response-stream-disturbed-5.any.js",
+					"fetch/api/response/response-stream-disturbed-6.any.js",
+					"fetch/api/response/response-stream-disturbed-by-pipe.any.js",
+				],
+			},
+			{
+				name: "Response#blob",
+				tests: ["fetch/api/body/mime-type.any.js"],
+			},
+			{
+				name: "Response#clone",
+				tests: ["fetch/api/response/response-clone.any.js"],
+			},
+			{
+				name: "Response#formData",
+				tests: ["fetch/api/body/formdata.any.js"],
+			},
+			{
+				name: "Response#headers",
+				tests: ["fetch/api/response/response-headers-guard.any.js"],
+			},
+			{
 				name: "Response#json",
-				tests: ["fetch/api/response/response-static-json.any.js"],
+				tests: [
+					"fetch/api/response/json.any.js",
+					"fetch/api/response/response-static-json.any.js",
+				],
+			},
+			{
+				name: "Response#textStream",
+				tests: ["fetch/api/body/textstream.any.js"],
 			},
 			{
 				name: "Response#redirect",
