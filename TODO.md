@@ -1128,10 +1128,10 @@ completions.
       costs one `epoll_ctl(MOD)` per keep-alive request, where kqueue sends the change
       with the next wait.
 
-- [ ] Send a large HTTP response in fewer writev calls. A 1 MiB body takes 5
-      (at most 256 KiB per write turn) where Node takes about 1, and costs about
-      1.0M retired instructions and 6.8 syscalls per response against Node's
-      0.65M and 2.3, and Bun's 0.66M and 2.5.
+- [ ] Cut the syscalls of a large `http.request` upload. A 1 MiB upload takes
+      7.9 Unix calls (Node 4.2), four of them reads, although it already sends in
+      one vectored write and uses fewer instructions than Node (1.13M against
+      1.46M).
 
 - [ ] Find why Node on Linux reports a TCP reset of an established `node:tls` server
       socket as a clean end (`close` with `hadError` false), while Node on macOS,

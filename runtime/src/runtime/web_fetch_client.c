@@ -722,12 +722,18 @@ static usize fetch_upload_room(const FetchClient *client, usize remaining) {
     return room >= FETCH_SEGMENT ? FETCH_SEGMENT : 0;
 }
 
-/* Sends the body's segments from the body itself as the budget allows. An empty upload,
- * which may have no buffer, still sends a final segment. */
+/* A buffered HTTP body already has stable storage. Give it to the socket in one
+ * write when it fits a single syscall; streaming and TLS keep their budgets. */
 static void fetch_pump_buffered(MalVm *vm, FetchClient *client) {
     while (!client->upload_complete) {
         usize remaining = client->body_len - client->body_offset;
-        usize segment = fetch_upload_room(client, remaining);
+        usize segment;
+        if (client->scheme == FETCH_SCHEME_HTTP) {
+            if (client->upload_writes != 0) return;
+            segment = remaining > INT32_MAX ? INT32_MAX : remaining;
+        } else {
+            segment = fetch_upload_room(client, remaining);
+        }
         if (segment == 0 && remaining > 0) return;
         bool end = segment == remaining;
         const byte *bytes = client->body == nullptr ? nullptr : client->body + client->body_offset;
