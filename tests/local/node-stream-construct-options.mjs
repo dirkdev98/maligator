@@ -83,6 +83,14 @@ console.log("transforms", JSON.stringify(transforms));
 
 // A state setter on the prototype runs, as for crypto's LazyTransform.
 class Lazy extends Duplex {}
+const first = new Lazy();
+console.log(
+	"subclass",
+	first instanceof Lazy,
+	first instanceof Duplex,
+	first.readableHighWaterMark,
+);
+new Lazy();
 const assigned = [];
 for (const name of ["_readableState", "_writableState"]) {
 	Object.defineProperty(Lazy.prototype, name, {

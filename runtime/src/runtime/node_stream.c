@@ -1323,12 +1323,26 @@ static bool stream_is_state_name(const char *name) {
 }
 
 /*
+ * Slots stream_init_kind fills on a fresh receiver: the emitter fields, each side's
+ * state and a Duplex's allowHalfOpen, and room for option hooks and the handful of
+ * properties callers such as HTTP requests add. Reserving them up front keeps the
+ * fields in the object's cell instead of growing malloc'd slot storage per add.
+ */
+static u8 stream_receiver_slots(i32 kind) {
+    u8 slots = 5 + 6;
+    if (kind == STREAM_READABLE || kind == STREAM_DUPLEX || kind == STREAM_TRANSFORM) slots += 7;
+    if (kind == STREAM_WRITABLE || kind == STREAM_DUPLEX || kind == STREAM_TRANSFORM) slots += 12;
+    return slots;
+}
+
+/*
  * A constructed stream's own fields in Node's order. Node assigns `_readableState` and
  * `_writableState` with [[Set]], which calls an inherited setter such as crypto's
  * LazyTransform state setters, where the fields cache's store skips it. The cache only
  * ever holds a prototype chain without such a setter, so only a miss looks for one.
  */
-static void stream_install_fields(MalVm *vm, MalValue stream, i32 kind, const MalValue *values) {
+static void stream_install_fields(
+    MalVm *vm, MalValue *stream, MalValue receiver_prototype, i32 kind, const MalValue *values) {
     static const char *const readable[] = {"_events", "_readableState", "_maxListeners", "_eventsCount"};
     static const char *const writable[] = {"_events", "_writableState", "_maxListeners", "_eventsCount"};
     static const char *const duplex[] = {
@@ -1337,12 +1351,26 @@ static void stream_install_fields(MalVm *vm, MalValue stream, i32 kind, const Ma
     const char *const *names = kind == STREAM_READABLE ? readable : kind == STREAM_WRITABLE ? writable : duplex;
     u32 count = kind == STREAM_READABLE || kind == STREAM_WRITABLE ? countof(readable) : countof(duplex);
     StreamFieldsSite *site = &stream_install_sites[kind];
-    MalObject *object = mal_value_to_object(stream);
-    MalObject *prototype = mal_object_get_prototype(object);
+    bool fresh = !mal_value_is_object(*stream);
+    MalObject *object = fresh ? nullptr : mal_value_to_object(*stream);
+    MalObject *prototype = fresh ? mal_value_to_object(receiver_prototype) : mal_object_get_prototype(object);
+    const MalShape *start = fresh ? mal_shape_root(&vm->heap) : object->shape;
     const MalObjectFieldsCache *cache = &site->cache;
     bool cached = cache->final != nullptr && cache->heap_identity == vm->heap.identity
-        && cache->start == object->shape && cache->prototype == prototype
+        && cache->start == start && cache->prototype == prototype
         && cache->epoch == mal_prototype_chain_epoch;
+    if (fresh) {
+        u8 capacity = stream_receiver_slots(kind);
+        if (cached) {
+            // No setter was found while learning this exact prototype-chain layout.
+            object = mal_object_try_new_shaped_reserved(&vm->heap, prototype, cache->final, values, count, capacity);
+            if (object == nullptr) abort();
+            *stream = mal_value_from_object(object);
+            return;
+        }
+        object = mal_object_new_reserved(&vm->heap, prototype, capacity);
+        *stream = mal_value_from_object(object);
+    }
     if (!cached && prototype != nullptr) {
         for (u32 index = 0; index < count; index++) {
             if (!stream_is_state_name(names[index])) continue;
@@ -1351,7 +1379,7 @@ static void stream_install_fields(MalVm *vm, MalValue stream, i32 kind, const Ma
             for (u32 set = 0; set < count && vm->completion.kind != MAL_COMPLETION_THROW; set++) {
                 MalKey key = stream_static_key(vm, names[set]);
                 if (stream_is_state_name(names[set])) {
-                    mal_vm_set_property(vm, stream, key, values[set], stream);
+                    mal_vm_set_property(vm, *stream, key, values[set], *stream);
                 } else {
                     mal_object_set(object, key, values[set]);
                 }
@@ -1359,7 +1387,7 @@ static void stream_install_fields(MalVm *vm, MalValue stream, i32 kind, const Ma
             return;
         }
     }
-    stream_set_fields(vm, stream, site, names, values, count);
+    stream_set_fields(vm, *stream, site, names, values, count);
 }
 
 /*
@@ -1462,20 +1490,23 @@ static MalValue stream_function(
 static MalValue stream_transform_prefinish(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue nt, MalValue callee);
 
-static void stream_init_kind(
-    MalVm *vm, MalValue receiver, MalValue options_value, i32 kind) {
+static MalValue stream_init_kind(
+    MalVm *vm, MalValue receiver, MalValue options_value, MalValue receiver_prototype, i32 kind) {
     StreamOptions options = {.value = options_value};
+    MalValue roots[9] = {receiver, options_value, receiver_prototype};
+    for (u32 index = 3; index < countof(roots); index++) roots[index] = MAL_VALUE_UNDEFINED;
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
     if (kind == STREAM_LEGACY) {
-        stream_init_legacy(vm, receiver);
+        if (!mal_value_is_object(receiver)) {
+            roots[0] = mal_value_from_object(mal_object_new_reserved(&vm->heap,
+                mal_value_to_object(receiver_prototype), stream_receiver_slots(kind)));
+        }
+        stream_init_legacy(vm, roots[0]);
     } else {
         bool readable = kind != STREAM_WRITABLE;
         bool writable = kind != STREAM_READABLE;
-        // Receiver, options, then the installed values in stream_install_fields order.
-        MalValue roots[8] = {receiver, options_value};
-        for (u32 index = 2; index < countof(roots); index++) roots[index] = mal_value_new_undefined();
-        MalRootSpan root;
-        mal_gc_root(&root, roots, countof(roots));
-        MalValue *values = roots + 2;
+        MalValue *values = roots + 3;
         u32 next = 0;
         values[next++] = mal_node_events_new_table(vm, kind == STREAM_READABLE ? MAL_NODE_EVENTS_TABLE_READABLE
             : kind == STREAM_WRITABLE                                        ? MAL_NODE_EVENTS_TABLE_WRITABLE
@@ -1484,9 +1515,8 @@ static void stream_init_kind(
             values[next++] = stream_new_readable_state(vm, &options, kind != STREAM_READABLE, kind != STREAM_TRANSFORM);
             if (vm->completion.kind == MAL_COMPLETION_THROW) {
                 // An encoding StringDecoder rejects leaves Node's constructor after `_events`.
-                stream_set(vm, roots[0], "_events", values[0]);
-                mal_gc_unroot(&root);
-                return;
+                if (mal_value_is_object(roots[0])) stream_set(vm, roots[0], "_events", values[0]);
+                goto done;
             }
         }
         if (writable) {
@@ -1503,10 +1533,12 @@ static void stream_init_kind(
         }
         values[next++] = mal_value_new_undefined();
         values[next++] = mal_value_from_i32(0);
-        if (vm->completion.kind != MAL_COMPLETION_THROW) stream_install_fields(vm, roots[0], kind, values);
-        mal_gc_unroot(&root);
+        if (vm->completion.kind != MAL_COMPLETION_THROW) {
+            stream_install_fields(vm, &roots[0], roots[2], kind, values);
+        }
     }
-    if (vm->completion.kind == MAL_COMPLETION_THROW) return;
+    if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
+    receiver = roots[0];
     // Node's autoDestroy and emitClose default to true; only an opt-out sets a flag.
     MalValue auto_destroy = stream_options_get(vm, &options, STREAM_LOAD_OPT_AUTO_DESTROY);
     if (mal_value_is_boolean(auto_destroy) && !mal_value_to_boolean(auto_destroy)) {
@@ -1516,7 +1548,7 @@ static void stream_init_kind(
     if (mal_value_is_boolean(emit_close) && !mal_value_to_boolean(emit_close)) {
         stream_set_option_off(vm, receiver, STREAM_FLAG_MAL_NO_EMIT_CLOSE, true);
     }
-    if (vm->completion.kind == MAL_COMPLETION_THROW) return;
+    if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
     stream_install_hooks(vm, receiver, &options, kind);
     if (kind == STREAM_TRANSFORM && vm->completion.kind != MAL_COMPLETION_THROW) {
         MalValue args[] = {
@@ -1527,11 +1559,8 @@ static void stream_init_kind(
     }
     // lib/internal/streams/duplex.js: readable/writable false start that side already done.
     if (kind == STREAM_DUPLEX && vm->completion.kind != MAL_COMPLETION_THROW) {
-        MalValue roots[] = {receiver, options_value, mal_value_new_undefined()};
-        MalRootSpan root;
-        mal_gc_root(&root, roots, countof(roots));
-        roots[2] = stream_options_get(vm, &options, STREAM_LOAD_OPT_READABLE);
-        if (mal_value_is_boolean(roots[2]) && !mal_value_to_boolean(roots[2])) {
+        MalValue readable = stream_options_get(vm, &options, STREAM_LOAD_OPT_READABLE);
+        if (mal_value_is_boolean(readable) && !mal_value_to_boolean(readable)) {
             MalValue state = stream_own(vm, roots[0], "_readableState");
             stream_state_put(vm, state, STREAM_FLAG_MAL_SIDE_CLOSED, true);
             if (mal_value_is_object(state)) {
@@ -1539,8 +1568,8 @@ static void stream_init_kind(
                 stream_set(vm, state, "endEmitted", mal_value_new_boolean(true));
             }
         }
-        roots[2] = stream_options_get(vm, &options, STREAM_LOAD_OPT_WRITABLE);
-        if (mal_value_is_boolean(roots[2]) && !mal_value_to_boolean(roots[2])) {
+        MalValue writable = stream_options_get(vm, &options, STREAM_LOAD_OPT_WRITABLE);
+        if (mal_value_is_boolean(writable) && !mal_value_to_boolean(writable)) {
             MalValue state = stream_own(vm, roots[0], "_writableState");
             stream_state_put(vm, state, STREAM_FLAG_MAL_SIDE_CLOSED, true);
             if (mal_value_is_object(state)) {
@@ -1549,21 +1578,10 @@ static void stream_init_kind(
                 stream_set(vm, state, "finished", mal_value_new_boolean(true));
             }
         }
-        mal_gc_unroot(&root);
     }
-}
-
-/*
- * Slots stream_init_kind fills on a fresh receiver: the emitter fields, each side's
- * state and a Duplex's allowHalfOpen, and room for option hooks and the handful of
- * properties callers such as HTTP requests add. Reserving them up front keeps the
- * fields in the object's cell instead of growing malloc'd slot storage per add.
- */
-static u8 stream_receiver_slots(i32 kind) {
-    u8 slots = 5 + 6;
-    if (kind == STREAM_READABLE || kind == STREAM_DUPLEX || kind == STREAM_TRANSFORM) slots += 7;
-    if (kind == STREAM_WRITABLE || kind == STREAM_DUPLEX || kind == STREAM_TRANSFORM) slots += 12;
-    return slots;
+done:
+    mal_gc_unroot(&root);
+    return roots[0];
 }
 
 static MalValue stream_construct(
@@ -1571,23 +1589,14 @@ static MalValue stream_construct(
     MalValue new_target, MalValue callee, i32 kind) {
     MalValue options = argc > 0 ? args[0] : mal_value_new_undefined();
     if (mal_value_is_undefined(new_target) && mal_value_is_object(receiver)) {
-        stream_init_kind(vm, receiver, options, kind);
+        stream_init_kind(vm, receiver, options, MAL_VALUE_UNDEFINED, kind);
         return mal_value_new_undefined();
     }
 
     MalValue target = mal_value_is_undefined(new_target) ? callee : new_target;
     MalValue prototype_value = mal_vm_function_prototype(vm, target);
-    MalObject *prototype = mal_value_is_object(prototype_value)
-        ? mal_value_to_object(prototype_value)
-        : mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]);
-    MalValue instance = mal_value_from_object(
-        mal_object_new_reserved(&vm->heap, prototype, stream_receiver_slots(kind)));
-    MalValue roots[] = {instance, options};
-    MalRootSpan root;
-    mal_gc_root(&root, roots, countof(roots));
-    stream_init_kind(vm, roots[0], roots[1], kind);
-    mal_gc_unroot(&root);
-    return instance;
+    if (!mal_value_is_object(prototype_value)) prototype_value = vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE];
+    return stream_init_kind(vm, MAL_VALUE_UNDEFINED, options, prototype_value, kind);
 }
 
 #define STREAM_CONSTRUCTOR(name, kind)                                             \
