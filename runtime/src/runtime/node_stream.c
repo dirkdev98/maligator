@@ -991,12 +991,6 @@ void mal_node_stream_set_emit_close(MalVm *vm, MalValue stream, bool emit_close)
     stream_set_option_off(vm, stream, STREAM_FLAG_MAL_NO_EMIT_CLOSE, !emit_close);
 }
 
-// Node's paused mode: `flowing` is false, as opposed to true (flowing) or null (undecided).
-static bool stream_flowing_false(MalVm *vm, MalValue state) {
-    MalValue value = stream_own(vm, state, "flowing");
-    return mal_value_is_boolean(value) && !mal_value_to_boolean(value);
-}
-
 static MalValue stream_array_at(MalArrayObject *array, u32 index) {
     MalValue value = mal_value_new_undefined();
     mal_array_object_dense_get(array, index, &value);
@@ -2392,15 +2386,6 @@ static void stream_schedule_readable_listening_update(MalVm *vm, MalValue receiv
     stream_enqueue_receiver_task(vm, STREAM_TASK_UPDATE_READABLE_LISTENING, receiver);
 }
 
-// Node's pause() state: flowing stops, isPaused() reports it, and a later 'data' listener
-// leaves the stream paused until resume(). Internal pauses such as pipe backpressure must
-// set the readable-state flags too, since isPaused() and 'data' listeners read those.
-static void stream_mark_paused(MalVm *vm, MalValue receiver) {
-    MalValue readable_state = stream_own(vm, receiver, "_readableState");
-    stream_set(vm, readable_state, "flowing", mal_value_new_boolean(false));
-    stream_set(vm, readable_state, "paused", mal_value_new_boolean(true));
-}
-
 static bool stream_array_contains(MalValue array, MalValue value) {
     if (!mal_value_is_array_object(array)) return false;
     MalArrayObject *items = mal_value_to_array_object(array);
@@ -2423,7 +2408,7 @@ static MalValue stream_slot_function(MalVm *vm, const char *name, i32 length, Ma
     const MalValue *slots, i32 count);
 
 static MalStreamStateObject *stream_readable_native(MalVm *vm, MalValue source) {
-    MalStreamStateObject *state = stream_state_native(stream_own(vm, source, "_readableState"));
+    MalStreamStateObject *state = stream_state_native(stream_public_state(vm, source, false));
     return state != nullptr && !state->writable ? state : nullptr;
 }
 
@@ -2494,7 +2479,8 @@ static void stream_pipe_unblock(MalVm *vm, MalValue source, MalValue destination
     MalStreamStateObject *state = stream_readable_native(vm, source);
     if (state != nullptr && stream_unblock_pipe(state, destination) && stream_blocked_count(state) == 0
         && mal_node_events_listener_count(vm, source, "data") > 0) {
-        stream_resume_current(vm, source, nullptr);
+        StreamView current = {.value = mal_value_from_object(&state->object), .native = state};
+        stream_resume_current(vm, source, &current);
     }
 }
 
@@ -2804,7 +2790,7 @@ static void stream_end_readable(MalVm *vm, MalValue receiver) {
  */
 typedef struct StreamFlowFrame {
     struct StreamFlowFrame *previous;
-    MalValue values[8]; // receiver, parked chunk, state, delivered chunk, listener, destination, _write and done
+    MalValue values[8]; // receiver, parked chunk, state, delivered chunk, listener, destination, writable state and _write
     bool armed;
     StreamView self;
     StreamView state;
@@ -3128,18 +3114,25 @@ done:
 static MalValue stream_pause(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee) {
-    (void) args;
-    (void) argc;
-    (void) new_target;
-    (void) callee;
-    stream_require_readable(vm, receiver);
-    if (vm->completion.kind == MAL_COMPLETION_THROW) {
-        return mal_value_new_undefined();
+    (void) args; (void) argc; (void) new_target; (void) callee;
+    StreamView state = stream_view(vm, stream_public_state(vm, receiver, false));
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    if (!mal_value_is_object(state.value)) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Readable method called on incompatible receiver");
+        return MAL_VALUE_UNDEFINED;
     }
-    // Only a stream that was not already paused emits 'pause'.
-    bool emit = !stream_flowing_false(vm, stream_own(vm, receiver, "_readableState"));
-    stream_mark_paused(vm, receiver);
-    if (emit) mal_node_events_emit_named(vm, receiver, "pause", nullptr);
+    if (stream_view_true(vm, &state, STREAM_FIELD_DESTROYED)) return receiver;
+    if (stream_view_get(vm, &state, STREAM_FIELD_FLOWING) == MAL_VALUE_FALSE) {
+        stream_view_set(vm, &state, STREAM_FIELD_PAUSED, MAL_VALUE_TRUE);
+        return receiver;
+    }
+    // A pause listener may resume or replace the state before pause records the explicit request.
+    MalRootSpan root;
+    mal_gc_root(&root, &state.value, 1);
+    stream_view_set(vm, &state, STREAM_FIELD_FLOWING, MAL_VALUE_FALSE);
+    mal_node_events_emit_named(vm, receiver, "pause", nullptr);
+    if (vm->completion.kind != MAL_COMPLETION_THROW) stream_view_set(vm, &state, STREAM_FIELD_PAUSED, MAL_VALUE_TRUE);
+    mal_gc_unroot(&root);
     return receiver;
 }
 
@@ -3164,10 +3157,14 @@ static MalValue stream_is_paused(
     (void) argc;
     (void) new_target;
     (void) callee;
-    stream_require_readable(vm, receiver);
-    return mal_value_new_boolean(
-        vm->completion.kind != MAL_COMPLETION_THROW
-        && stream_flowing_false(vm, stream_own(vm, receiver, "_readableState")));
+    StreamView state = stream_view(vm, stream_public_state(vm, receiver, false));
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    if (!mal_value_is_object(state.value)) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Readable method called on incompatible receiver");
+        return MAL_VALUE_UNDEFINED;
+    }
+    return mal_value_new_boolean(stream_view_true(vm, &state, STREAM_FIELD_PAUSED)
+        || stream_view_get(vm, &state, STREAM_FIELD_FLOWING) == MAL_VALUE_FALSE);
 }
 
 static MalValue stream_set_encoding(
@@ -4002,24 +3999,23 @@ static void stream_fail_writes(
     mal_gc_unroot(&root);
 }
 
-static void stream_maybe_emit_drain(MalVm *vm, MalValue receiver) {
-    MalValue state = stream_own(vm, receiver, "_writableState");
-    if (!mal_value_is_object(state) || stream_buffered_length(vm, state) != 0
-        || !stream_truthy_own(vm, state, "needDrain") || stream_is_destroyed(vm, receiver)) {
-        return;
-    }
-    stream_set(vm, state, "needDrain", mal_value_new_boolean(false));
-    mal_node_events_emit_named(vm, receiver, "drain", nullptr);
-}
-
-static void stream_after_write(MalVm *vm, MalValue stream, MalValue callback, MalValue error) {
+// Keep the completed write's state through drain and the callback. Either can start another write or call end.
+static void stream_after_write(MalVm *vm, MalValue stream, StreamView *state, MalValue callback, MalValue error) {
     if (!mal_value_is_nil(error)) {
         stream_fail_writes(vm, stream, callback, error);
         return;
     }
-    if (!stream_truthy_own(vm, stream_own(vm, stream, "_writableState"), "ending")) stream_maybe_emit_drain(vm, stream);
-    if (vm->completion.kind != MAL_COMPLETION_THROW) stream_call_callback(vm, callback, mal_value_new_null(), true);
-    if (vm->completion.kind != MAL_COMPLETION_THROW) stream_finish_if_ready(vm, stream, false);
+    MalRootSpan root;
+    mal_gc_root(&root, &state->value, 1);
+    if (!stream_view_true(vm, state, STREAM_FIELD_ENDING) && stream_view_true(vm, state, STREAM_FIELD_NEED_DRAIN)
+        && !stream_view_true(vm, state, STREAM_FIELD_DESTROYED) && stream_view_i32(vm, state, STREAM_FIELD_LENGTH, 0) == 0) {
+        stream_view_set(vm, state, STREAM_FIELD_NEED_DRAIN, MAL_VALUE_FALSE);
+        mal_node_events_emit_named(vm, stream, "drain", nullptr);
+    }
+    if (vm->completion.kind != MAL_COMPLETION_THROW) stream_call_callback(vm, callback, MAL_VALUE_NULL, true);
+    if (vm->completion.kind != MAL_COMPLETION_THROW && stream_view_true(vm, state, STREAM_FIELD_ENDING))
+        stream_finish_if_ready(vm, stream, false);
+    mal_gc_unroot(&root);
 }
 
 /*
@@ -4258,7 +4254,7 @@ static void stream_write_finish(
     }
     if (!sync) {
         stream_process_writes(vm, stream);
-        if (vm->completion.kind != MAL_COMPLETION_THROW) stream_after_write(vm, stream, callback, MAL_VALUE_UNDEFINED);
+        if (vm->completion.kind != MAL_COMPLETION_THROW) stream_after_write(vm, stream, state, callback, MAL_VALUE_UNDEFINED);
         return;
     }
     if (!mal_value_is_callable(callback) && !(has_state && stream_view_true(vm, state, STREAM_FIELD_NEED_DRAIN))) return;
@@ -4442,11 +4438,16 @@ static MalValue stream_onwrite(MalVm *vm, MalValue receiver, const MalValue *arg
     MalValue error = argc == 0 ? MAL_VALUE_UNDEFINED : args[0];
     bool queued = mal_value_is_array_object(side->write_queue)
         && ((MalArrayObject *) mal_value_to_heap(side->write_queue))->length != 0;
-    if (callback == MAL_VALUE_UNDEFINED && sync && !queued && mal_value_is_nil(error) && !stream_native_flag(&side->common, STREAM_FLAG_NEED_DRAIN)) {
+    if (callback == MAL_VALUE_UNDEFINED && !queued && mal_value_is_nil(error)
+        && (!sync || !stream_native_flag(&side->common, STREAM_FLAG_NEED_DRAIN))) {
         MalValue *data = stream_state_data(&side->common);
         if (data != nullptr && data[STREAM_WRITABLE_DATA_LENGTH] == mal_value_from_i32(length)) {
             data[STREAM_WRITABLE_DATA_LENGTH] = mal_value_from_i32(0);
             stream_native_set_flag(&side->common, STREAM_FLAG_WRITING, false);
+            if (!sync) {
+                StreamView completed = {.value = state, .native = native};
+                stream_after_write(vm, stream, &completed, callback, MAL_VALUE_UNDEFINED);
+            }
             return MAL_VALUE_UNDEFINED;
         }
     }
@@ -5151,14 +5152,15 @@ static bool stream_pipe_write_idle(
     data[STREAM_WRITABLE_DATA_LENGTH] = length;
     side->write_length = (i32) bytes;
     native->flags |= (1ull << STREAM_FLAG_WRITING) | (1ull << STREAM_FLAG_SYNC) | (1ull << STREAM_FLAG_EXPECT_WRITE_CALLBACK);
-    live[1] = side->write_done;
-    live[0] = mal_object_field_load_shaped(sink, (u32) write_slot);
-    MalValue args[] = {*chunk, encoding, live[1]};
-    mal_vm_call_cached_checked(vm, live[0], dest, args, countof(args));
+    // _write can replace _writableState. Its original state owns the bound completion.
+    live[0] = state_value;
+    live[1] = mal_object_field_load_shaped(sink, (u32) write_slot);
+    MalValue args[] = {*chunk, encoding, side->write_done};
+    mal_vm_call_cached_checked(vm, live[1], dest, args, countof(args));
     if (!mal_value_is_undefined(encoding) && vm->completion.kind == MAL_COMPLETION_THROW) {
         *result = MAL_VALUE_UNDEFINED;
     } else {
-        if (mal_value_is_undefined(encoding)) stream_fail_pending_write(vm, native, live[1]);
+        if (mal_value_is_undefined(encoding)) stream_fail_pending_write(vm, native, args[2]);
         stream_native_set_flag(native, STREAM_FLAG_SYNC, false);
         bool room = stream_write_has_room(vm, &state);
         *result = mal_value_new_boolean(room && !stream_native_flag(native, STREAM_FLAG_DESTROYED) && mal_value_is_nil(native->errored));
@@ -6202,15 +6204,16 @@ static MalValue stream_run_task(
     MalValue stream = mal_native_function_object_get_slot(task, 1);
     if (action == STREAM_TASK_WRITE_DONE) {
         MalValue error = mal_native_function_object_get_slot(task, 3);
+        StreamView state = {.value = MAL_VALUE_UNDEFINED};
         if (mal_value_is_nil(error)) {
-            StreamView self = stream_view(vm, stream);
-            StreamView state = stream_view(vm, stream_view_get(vm, &self, STREAM_FIELD_WRITABLE_STATE));
+            state = stream_view(vm, stream_public_state(vm, stream, true));
+            if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
             if (mal_value_is_object(state.value)) {
                 i32 pending = stream_view_i32(vm, &state, STREAM_FIELD_MAL_PENDING_AFTER_WRITES, 0);
                 stream_view_set(vm, &state, STREAM_FIELD_MAL_PENDING_AFTER_WRITES, mal_value_from_i32(pending - 1));
             }
         }
-        stream_after_write(vm, stream, mal_native_function_object_get_slot(task, 2), error);
+        stream_after_write(vm, stream, &state, mal_native_function_object_get_slot(task, 2), error);
     } else if (action == STREAM_TASK_TRANSFORM_END_WRITE) {
         MalNativeFunctionObject *done = mal_value_to_native_function_object(task->slots[2]);
         StreamView state = stream_view(vm, task->slots[3]);

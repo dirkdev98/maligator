@@ -624,6 +624,25 @@ await flowScenario("a pipe can return to event delivery between writes", {
 		source.pipe(sink);
 	},
 });
+{
+	const source = new Readable({ read() {} });
+	const order = [];
+	source.resume();
+	source.once("pause", () => {
+		order.push(
+			`inside:${source.readableFlowing}:${source.isPaused()}:${source._readableState.paused}`,
+		);
+		source.resume();
+		order.push(`resumed:${source.readableFlowing}:${source.isPaused()}`);
+	});
+	source.pause();
+	order.push(`returned:${source.readableFlowing}:${source.isPaused()}`);
+	source.resume();
+	source.destroy();
+	source.pause();
+	order.push(`destroyed:${source.readableFlowing}:${source.isPaused()}`);
+	console.log("resume inside a pause listener", order.join(" "));
+}
 await flowScenario("a backpressured pipe resolves its pause hook after _write", {
 	pipe(source, log) {
 		const sink = new Writable({
@@ -643,6 +662,25 @@ await flowScenario("a backpressured pipe resolves its pause hook after _write", 
 		source.pipe(sink);
 	},
 });
+{
+	const order = [];
+	const sink = new Writable({
+		highWaterMark: 1,
+		write(chunk, encoding, done) {
+			order.push(`write:${chunk}:${this.writableLength}`);
+			queueMicrotask(done);
+		},
+	});
+	const closed = new Promise((resolve) => sink.once("close", resolve));
+	sink.once("drain", () => {
+		order.push(`drain:${sink.writableLength}:${sink.writableNeedDrain}`);
+		sink.end("end", () => order.push("ended"));
+	});
+	sink.once("finish", () => order.push("finish"));
+	order.push(`accepted:${sink.write("first")}`);
+	await closed;
+	console.log("an asynchronous drain can start the final write", order.join(" "));
+}
 await flowScenario("a corked byte pipe resumes after its buffered write drains", {
 	pipe(source, log) {
 		const dest = new Writable({
