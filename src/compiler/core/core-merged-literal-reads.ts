@@ -1,12 +1,21 @@
 import { compilerValueKindCannotBeHeldWeakly } from "../shared/compiler-value-kinds.ts";
 import { CoreEditor } from "./core-editor.ts";
-import { removeInstructionAndOwnedProof } from "./core-effect-proof-edits.ts";
+import {
+	removeInstructionAndOwnedProof,
+	removeUnsharedProof,
+} from "./core-effect-proof-edits.ts";
 import { CORE_FUNCTION_HAS_ALLOCATIONS } from "./core-function-features.ts";
 import { CORE_CONTROL_FLOW_BUNDLE_ANALYSIS } from "./core-ir-control-flow.ts";
 import type { CoreControlFlow } from "./core-ir-control-flow.ts";
 import { CORE_LOCAL_VALUE_KIND_ANALYSIS } from "./core-ir-value-kinds.ts";
 import type { CoreValueKindAnalysis } from "./core-ir-value-kinds.ts";
-import type { CoreBlockId, CoreInstructionId, CoreValueId } from "./core-ir.ts";
+import { coreRepresentationCanWiden } from "./core-ir.ts";
+import type {
+	CoreBlockId,
+	CoreInstructionId,
+	CoreRepresentation,
+	CoreValueId,
+} from "./core-ir.ts";
 import * as Op from "./core-opcode-ids.ts";
 import { CORE_O2_PASS_BUDGETS } from "./core-optimization-families.ts";
 import type { CoreFunctionPass } from "./core-pass.ts";
@@ -19,8 +28,10 @@ interface MergedLiteralPlan {
 		readonly fields: ReadonlyArray<CoreValueId>;
 	}>;
 	readonly keys: ReadonlyArray<number>;
+	readonly representations: ReadonlyArray<CoreRepresentation>;
 	readonly loads: ReadonlyArray<{
 		readonly instruction: CoreInstructionId;
+		readonly result: CoreValueId;
 		readonly key: number;
 	}>;
 }
@@ -76,7 +87,11 @@ function mergedLiteralPlan(
 		fn.kernel.blockParameterStart(block) + parameterIndex,
 	);
 	if (fn.kernel.valueHandlerUseCount(parameter) !== 0) return undefined;
-	const loads: Array<{ instruction: CoreInstructionId; key: number }> = [];
+	const loads: Array<{
+		instruction: CoreInstructionId;
+		result: CoreValueId;
+		key: number;
+	}> = [];
 	for (
 		let use = fn.kernel.valueFirstUse(parameter);
 		use >= 0;
@@ -91,7 +106,8 @@ function mergedLiteralPlan(
 			return undefined;
 		const key = fn.instructionAttributes(instruction).stringIndex;
 		if (typeof key !== "number") return undefined;
-		loads.push({ instruction, key });
+		const result = fn.kernel.resultAt(fn.kernel.instructionResultStart(instruction));
+		loads.push({ instruction, result, key });
 	}
 	const predecessors = control.predecessors[block] ?? [];
 	if (loads.length === 0 || predecessors.length < 2) return undefined;
@@ -117,7 +133,20 @@ function mergedLiteralPlan(
 		}
 		incoming.push({ from, fields });
 	}
-	return { block, incoming, keys, loads };
+	const representations = keys.map((_, index) => {
+		const merged = new Set(
+			incoming.map((edge) => fn.valueRepresentation(edge.fields[index]!)),
+		);
+		return merged.size === 1 ? [...merged][0]! : ("boxed" as const);
+	});
+	// A load becomes its parameter, or a move that widens it, so its uses and edges keep
+	// the representation they were built for. Unboxing would need a proof of the type.
+	for (const load of loads) {
+		const merged = representations[keys.indexOf(load.key)]!;
+		if (!coreRepresentationCanWiden(merged, fn.valueRepresentation(load.result)))
+			return undefined;
+	}
+	return { block, incoming, keys, representations, loads };
 }
 
 function applyMergedLiteralPlan(
@@ -125,20 +154,12 @@ function applyMergedLiteralPlan(
 	fn: CoreFunctionStore,
 	plan: MergedLiteralPlan,
 ) {
-	const parameters = plan.keys.map((_, index) => {
-		const representations = new Set(
-			plan.incoming.map((edge) => fn.valueRepresentation(edge.fields[index]!)),
-		);
-		const representation =
-			representations.size === 1 ? [...representations][0]! : ("boxed" as const);
-		return {
-			representation,
-			value: editor.appendBlockParameter(plan.block, { representation }),
-		};
-	});
+	const parameters = plan.representations.map((representation) =>
+		editor.appendBlockParameter(plan.block, { representation }),
+	);
 	for (const { from, fields } of plan.incoming) {
 		const moved = fields.map((field, index) => {
-			const { representation } = parameters[index]!;
+			const representation = plan.representations[index]!;
 			if (fn.valueRepresentation(field) === representation) return field;
 			return editor.insertInstruction(from, fn.blockTerminator(from), "move", [field], {
 				outputRepresentations: [representation],
@@ -150,9 +171,17 @@ function applyMergedLiteralPlan(
 		});
 	}
 	for (const load of plan.loads) {
-		const result = fn.kernel.resultAt(fn.kernel.instructionResultStart(load.instruction));
-		editor.replaceValueUses(result, parameters[plan.keys.indexOf(load.key)]!.value);
-		removeInstructionAndOwnedProof(editor, fn, load.instruction);
+		const parameter = parameters[plan.keys.indexOf(load.key)]!;
+		if (fn.valueRepresentation(parameter) === fn.valueRepresentation(load.result)) {
+			editor.replaceValueUses(load.result, parameter);
+			removeInstructionAndOwnedProof(editor, fn, load.instruction);
+		} else {
+			const proof = fn.instructionEffectRefinement(load.instruction)?.proof;
+			editor.replaceInstruction(load.instruction, "move", [parameter], {
+				sourcePosition: fn.instructionSourcePosition(load.instruction),
+			});
+			removeUnsharedProof(editor, fn, proof);
+		}
 	}
 }
 
@@ -170,7 +199,7 @@ export const scalarizeMergedLiteralReads: CoreFunctionPass = {
 	requiredFunctionOpcodesAny: ["createObjectShaped"],
 	requiredAnalyses: [CORE_CONTROL_FLOW_BUNDLE_ANALYSIS, CORE_LOCAL_VALUE_KIND_ANALYSIS],
 	wakesOn: ["body", "cfg", "representations"],
-	changes: { cfg: true, calls: false, facts: true, representations: false },
+	changes: { cfg: true, calls: true, facts: true, representations: false },
 	budget: CORE_O2_PASS_BUDGETS["provenance-escape-scalar-replacement"],
 	run(context) {
 		const fn = context.program.function(context.item.function);

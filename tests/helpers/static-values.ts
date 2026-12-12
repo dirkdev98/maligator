@@ -1,4 +1,5 @@
 import { resolveBuildConfig } from "../../src/build-config.ts";
+import type { CoreVerificationProfile } from "../../src/compiler/core/core-ir-verifier.ts";
 import type { CoreOptimizationReport } from "../../src/compiler/core/core-optimization-report.ts";
 import { parseScript } from "../../src/compiler/frontend/parser.ts";
 import { analyzeSourceAndRunSemanticAnalysis } from "../../src/compiler/frontend/semantic-analysis.ts";
@@ -26,6 +27,8 @@ export interface StaticValueOptions {
 	script?: boolean;
 	/** Native root mode to inspect; precise plans expose root slots and publication. */
 	stackRoots?: NativeStackRoots;
+	/** `per-pass` names the Core pass that leaves invalid IR instead of a later stage. */
+	coreVerification?: CoreVerificationProfile;
 }
 
 export function inspectStaticValueFunction(
@@ -74,6 +77,7 @@ export function inspectStaticValueFunctions(
 					)
 				: facts,
 			profile: options.profile,
+			coreVerification: options.coreVerification,
 			coreInstrumentation: options.counters ? "counters" : "off",
 			afterCoreOptimization(program, _context, report) {
 				coreReport = report;
