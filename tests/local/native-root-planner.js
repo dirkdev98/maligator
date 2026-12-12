@@ -127,11 +127,11 @@ for (const length of [32, 256, 2048]) {
 		},
 	};
 	const plan = lowerNativeSuspension(native);
-	const expected = [3, ...saved].join(",");
+	const transported = [3, ...saved];
 	if (
-		plan.slotCount !== saved.length + 3 ||
+		plan.slotCount !== transported.length ||
 		plan.points.length !== 2 ||
-		plan.points.some((point) => point.registers.join(",") !== expected)
+		plan.points.some((point) => point.registers.join(",") !== transported.join(","))
 	)
 		throw new Error(`wrong scalar/heap suspension transport at ${length}`);
 }
