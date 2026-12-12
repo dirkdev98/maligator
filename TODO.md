@@ -777,9 +777,14 @@ distinct when measuring text work.
 
 ## Focused performance work
 
-- [ ] Find why 64 KiB Buffer Base64 encoding peaks at 13.3 MiB RSS with simdutf
-      against 7.1 MiB before, while 16 MiB fell from 106.5 to 64.0 MiB. Separate
-      collection cadence from retained output strings before changing the encoder.
+- [ ] Measure whether the GC should collect sooner when large string backings
+      accumulate on a small live heap. Encoding a 64 KiB Buffer directly into
+      Latin-1 cuts allocation from 144.4 to 48.4 MiB across 576 encodes. The
+      4 MiB allocation trigger then runs 14 collections instead of 37. Peak RSS
+      rises from 7.3 to 13.2 MiB with the same retained bytes per output (Node
+      54.4, Bun 34.0). Aim for
+      about 7 MiB while preserving 0.61 instructions/byte and the 63.8 MiB peak
+      on 16 MiB inputs. Check retained strings and other RAW allocation workloads.
 
 - [ ] Reduce memory retained by Node-policy ports with a paused receiver. A poster
       paces briefly when its peer is draining, and a paused peer must still accept
