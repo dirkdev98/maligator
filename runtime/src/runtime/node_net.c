@@ -105,6 +105,7 @@ typedef struct MalNodeNetSocketState {
     usize active_segment;
     u64 next_write_token;
     MalNetKeepAlive keep_alive;
+    bool copy_reads;
     u64 bytes_read;
     u64 bytes_written;
     bool connected;
@@ -355,6 +356,13 @@ static MalNodeNetSocketState *net_state(MalValue receiver) {
 
 bool mal_node_net_reads_transport(MalValue socket) {
     return net_state(socket) != nullptr;
+}
+
+void mal_node_net_copy_reads(MalValue socket) {
+    MalNodeNetSocketState *state = net_state(socket);
+    if (state == nullptr) return;
+    state->copy_reads = true;
+    if (!state->resolving) (void) mal_tcp_set_copy_reads(mal_host(state->vm), state->operation, true);
 }
 
 enum {
@@ -883,6 +891,7 @@ static void net_start_attempt(MalNodeNetSocketState *state) {
     }
     state->resolving = false;
     if (state->keep_alive.enabled) (void) mal_tcp_set_keep_alive(mal_host(vm), state->operation, state->keep_alive);
+    if (state->copy_reads) (void) mal_tcp_set_copy_reads(mal_host(vm), state->operation, true);
     if (state->address_index < state->address_count)
         mal_tcp_set_connect_deadline(mal_host(vm), state->operation, state->attempt_timeout_ms);
     net_pump_writes(state);

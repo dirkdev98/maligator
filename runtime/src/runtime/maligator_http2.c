@@ -310,9 +310,14 @@ static MalValue h2_open(MalVm *vm, MalValue self, const MalValue *args, i32 argc
     }
     // A Duplex that script implements may write a chunk again once it pushed it, as a
     // pooled read buffer would; Node copies from such a stream too.
+    MalValue transport = h2_argument(args, argc, 4);
+    bool views_received = mal_node_net_reads_transport(transport);
+    // DATA views keep each received chunk alive until script drops them, long after
+    // parsing, so each read would otherwise land in memory gone cold since its last use.
+    if (views_received) mal_node_net_copy_reads(transport);
     h2_sessions[slot] = (H2Slot) {
         .session = session,
-        .views_received = mal_node_net_reads_transport(h2_argument(args, argc, 4)),
+        .views_received = views_received,
     };
     return mal_value_from_u32((u32) slot + 1);
 }

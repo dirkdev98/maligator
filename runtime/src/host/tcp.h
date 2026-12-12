@@ -83,6 +83,9 @@ void mal_tcp_set_referenced(MalHost *host, MalHostHandle operation, bool referen
 bool mal_tcp_set_keep_alive(
     MalHost *host, MalHostHandle operation, MalNetKeepAlive options);
 bool mal_tcp_set_no_delay(MalHost *host, MalHostHandle operation, bool enabled);
+/* Makes each plain read reach the reader as a copy of its own size, read through a buffer that stays
+ * warm. Suits a reader that keeps small slices of each chunk alive long after parsing it. */
+bool mal_tcp_set_copy_reads(MalHost *host, MalHostHandle operation, bool enabled);
 typedef struct MalTlsClientOptions {
     /* A client certificate is presented only with both halves configured. */
     const byte *cert_pem;

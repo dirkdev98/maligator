@@ -50,6 +50,7 @@ typedef struct MalTcpConnection {
     bool awaiting_identity;
     bool tls_deferred;
     bool read_paused;
+    bool copy_reads;
     bool report_read_end;
     bool read_ended;
     bool shutdown_requested;
@@ -192,6 +193,15 @@ static byte *tcp_fit(byte *bytes, usize length, usize capacity) {
     return fitted;
 }
 
+/*
+ * Plain reads of a copy_reads connection go through one buffer per thread. Its reader keeps small
+ * slices of each chunk alive until GC, so a fresh buffer per read would make the kernel copy into memory
+ * gone cold since its last use while it holds the socket's receive buffer, which also delays the next
+ * delivery. The buffer holds data only within one tcp_read_ready call, which only queues host tasks, so
+ * no JavaScript or other read on this thread runs while it does.
+ */
+static MAL_ISOLATE_LOCAL byte *tcp_read_scratch;
+
 static int tcp_tls_publish_plaintext(MalTcpConnection *connection, usize available) {
     if (!connection->tls_connected_reported
         && mal_tls_client_is_handshaking(connection->tls) == 0) {
@@ -312,7 +322,9 @@ static void tcp_read_tls(MalTcpConnection *connection, byte *bytes, usize count)
 
 static void tcp_read_ready(void *data) {
     MalTcpConnection *connection = data;
-    byte *bytes = malloc(MAL_TCP_READ_TURN);
+    bool copied = connection->copy_reads && connection->tls_operations == nullptr;
+    if (copied && tcp_read_scratch == nullptr) tcp_read_scratch = malloc(MAL_TCP_READ_TURN);
+    byte *bytes = copied ? tcp_read_scratch : malloc(MAL_TCP_READ_TURN);
     if (bytes == nullptr) {
         tcp_complete(connection, MAL_HOST_TERMINAL_ERROR, ENOMEM);
         return;
@@ -326,14 +338,16 @@ static void tcp_read_ready(void *data) {
             connection->tls_operations->read(connection, bytes, (usize) count);
             return;
         }
-        MalTcpProgress *progress = calloc(1, sizeof(MalTcpProgress));
+        byte *chunk = copied ? malloc((usize) count) : tcp_fit(bytes, (usize) count, MAL_TCP_READ_TURN);
+        MalTcpProgress *progress = chunk == nullptr ? nullptr : calloc(1, sizeof(MalTcpProgress));
         if (progress == nullptr) {
-            free(bytes);
+            free(chunk);
             tcp_complete(connection, MAL_HOST_TERMINAL_ERROR, ENOMEM);
             return;
         }
+        if (copied) memcpy(chunk, bytes, (usize) count);
         progress->kind = MAL_TCP_DATA;
-        progress->bytes = tcp_fit(bytes, (usize) count, MAL_TCP_READ_TURN);
+        progress->bytes = chunk;
         progress->length = (usize) count;
         if (!tcp_progress(connection, progress)
             || (!connection->read_paused && !tcp_arm_read(connection))) {
@@ -341,7 +355,7 @@ static void tcp_read_ready(void *data) {
         }
         return;
     }
-    free(bytes);
+    if (!copied) free(bytes);
     if (count == 0) {
         if ((connection->tls != nullptr || connection->tls_acceptor != nullptr)
             && !connection->tls_connected_reported) {
@@ -756,6 +770,13 @@ bool mal_tcp_set_no_delay(MalHost *host, MalHostHandle operation, bool enabled) 
     return mal_net_no_delay(connection->fd, enabled);
 }
 
+bool mal_tcp_set_copy_reads(MalHost *host, MalHostHandle operation, bool enabled) {
+    MalTcpConnection *connection = host == nullptr ? nullptr : tcp_find(host, operation);
+    if (connection == nullptr) return false;
+    connection->copy_reads = enabled;
+    return true;
+}
+
 int mal_tcp_tls_default_roots(byte **out, usize *length) {
     static const char *bundles[] = {
         "/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt",
@@ -1165,6 +1186,8 @@ bool mal_tcp_reset(MalHost *host, MalHostHandle operation) {
 }
 
 static void tcp_shutdown(MalHost *host) {
+    free(tcp_read_scratch);
+    tcp_read_scratch = nullptr;
     for (MalTcpListener *listener = tcp_listeners, *next; listener != nullptr; listener = next) {
         next = listener->next;
         if (listener->host != host) continue;
