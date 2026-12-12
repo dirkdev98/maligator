@@ -148849,6 +148849,16 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"globalThis.Request.prototype\",\"textStream\"]",
+			"owner": "globalThis.Request.prototype",
+			"ownerPaths": ["MAL_INTRINSIC_REQUEST_PROTOTYPE", "globalThis.Request.prototype"],
+			"key": "textStream",
+			"kind": "data",
+			"operations": ["globalThis.Request.prototype.textStream"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
 			"id": "[\"globalThis.Request.prototype\",\"json\"]",
 			"owner": "globalThis.Request.prototype",
 			"ownerPaths": ["MAL_INTRINSIC_REQUEST_PROTOTYPE", "globalThis.Request.prototype"],
@@ -149085,6 +149095,19 @@
 			"kind": "accessor",
 			"operations": [
 				"globalThis.Request.prototype.integrity<get>",
+				"globalThis.Request.prototype.body<set>"
+			],
+			"task": "N-02",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Request.prototype\",\"keepalive\"]",
+			"owner": "globalThis.Request.prototype",
+			"ownerPaths": ["MAL_INTRINSIC_REQUEST_PROTOTYPE", "globalThis.Request.prototype"],
+			"key": "keepalive",
+			"kind": "accessor",
+			"operations": [
+				"globalThis.Request.prototype.keepalive<get>",
 				"globalThis.Request.prototype.body<set>"
 			],
 			"task": "N-02",
@@ -149650,6 +149673,46 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"globalThis.Request.prototype.keepalive<get>\",\"length\"]",
+			"owner": "globalThis.Request.prototype.keepalive<get>",
+			"ownerPaths": ["globalThis.Request.prototype.keepalive<get>"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Request.prototype.keepalive<get>\",\"name\"]",
+			"owner": "globalThis.Request.prototype.keepalive<get>",
+			"ownerPaths": ["globalThis.Request.prototype.keepalive<get>"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Request.prototype.keepalive<set>\",\"length\"]",
+			"owner": "globalThis.Request.prototype.keepalive<set>",
+			"ownerPaths": ["globalThis.Request.prototype.keepalive<set>"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Request.prototype.keepalive<set>\",\"name\"]",
+			"owner": "globalThis.Request.prototype.keepalive<set>",
+			"ownerPaths": ["globalThis.Request.prototype.keepalive<set>"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
 			"id": "[\"globalThis.Request.prototype.method<get>\",\"length\"]",
 			"owner": "globalThis.Request.prototype.method<get>",
 			"ownerPaths": ["globalThis.Request.prototype.method<get>"],
@@ -149910,6 +149973,26 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"globalThis.Request.prototype.textStream\",\"length\"]",
+			"owner": "globalThis.Request.prototype.textStream",
+			"ownerPaths": ["globalThis.Request.prototype.textStream"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Request.prototype.textStream\",\"name\"]",
+			"owner": "globalThis.Request.prototype.textStream",
+			"ownerPaths": ["globalThis.Request.prototype.textStream"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
 			"id": "[\"globalThis.Request.prototype.url<get>\",\"length\"]",
 			"owner": "globalThis.Request.prototype.url<get>",
 			"ownerPaths": ["globalThis.Request.prototype.url<get>"],
@@ -150107,6 +150190,16 @@
 			"kind": "data",
 			"operations": ["globalThis.Response.prototype.text"],
 			"task": "N-02",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Response.prototype\",\"textStream\"]",
+			"owner": "globalThis.Response.prototype",
+			"ownerPaths": ["MAL_INTRINSIC_RESPONSE_PROTOTYPE", "globalThis.Response.prototype"],
+			"key": "textStream",
+			"kind": "data",
+			"operations": ["globalThis.Response.prototype.textStream"],
+			"task": "C-01",
 			"decisions": []
 		},
 		{
@@ -150523,6 +150616,26 @@
 			"id": "[\"globalThis.Response.prototype.text\",\"name\"]",
 			"owner": "globalThis.Response.prototype.text",
 			"ownerPaths": ["globalThis.Response.prototype.text"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Response.prototype.textStream\",\"length\"]",
+			"owner": "globalThis.Response.prototype.textStream",
+			"ownerPaths": ["globalThis.Response.prototype.textStream"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Response.prototype.textStream\",\"name\"]",
+			"owner": "globalThis.Response.prototype.textStream",
+			"ownerPaths": ["globalThis.Response.prototype.textStream"],
 			"key": "name",
 			"kind": "data",
 			"operations": [],
@@ -307708,6 +307821,46 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"globalThis.Request.prototype.keepalive<get>\",\"<call>\"]",
+			"owner": "globalThis.Request.prototype.keepalive<get>",
+			"ownerPaths": ["globalThis.Request.prototype.keepalive<get>"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.Request.prototype.keepalive<get>"],
+			"task": "N-02",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Request.prototype.keepalive<get>\",\"<construct>\"]",
+			"owner": "globalThis.Request.prototype.keepalive<get>",
+			"ownerPaths": ["globalThis.Request.prototype.keepalive<get>"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.Request.prototype.keepalive<get>"],
+			"task": "N-02",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Request.prototype.keepalive<set>\",\"<call>\"]",
+			"owner": "globalThis.Request.prototype.keepalive<set>",
+			"ownerPaths": ["globalThis.Request.prototype.keepalive<set>"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.Request.prototype.body<set>"],
+			"task": "N-02",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Request.prototype.keepalive<set>\",\"<construct>\"]",
+			"owner": "globalThis.Request.prototype.keepalive<set>",
+			"ownerPaths": ["globalThis.Request.prototype.keepalive<set>"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.Request.prototype.body<set>"],
+			"task": "N-02",
+			"decisions": []
+		},
+		{
 			"id": "[\"globalThis.Request.prototype.method<get>\",\"<call>\"]",
 			"owner": "globalThis.Request.prototype.method<get>",
 			"ownerPaths": ["globalThis.Request.prototype.method<get>"],
@@ -307965,6 +308118,26 @@
 			"kind": "construct",
 			"operations": ["globalThis.Request.prototype.text"],
 			"task": "N-02",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Request.prototype.textStream\",\"<call>\"]",
+			"owner": "globalThis.Request.prototype.textStream",
+			"ownerPaths": ["globalThis.Request.prototype.textStream"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.Request.prototype.textStream"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Request.prototype.textStream\",\"<construct>\"]",
+			"owner": "globalThis.Request.prototype.textStream",
+			"ownerPaths": ["globalThis.Request.prototype.textStream"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.Request.prototype.textStream"],
+			"task": "C-01",
 			"decisions": []
 		},
 		{
@@ -308355,6 +308528,26 @@
 			"kind": "construct",
 			"operations": ["globalThis.Response.prototype.text"],
 			"task": "N-02",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Response.prototype.textStream\",\"<call>\"]",
+			"owner": "globalThis.Response.prototype.textStream",
+			"ownerPaths": ["globalThis.Response.prototype.textStream"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.Response.prototype.textStream"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Response.prototype.textStream\",\"<construct>\"]",
+			"owner": "globalThis.Response.prototype.textStream",
+			"ownerPaths": ["globalThis.Response.prototype.textStream"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.Response.prototype.textStream"],
+			"task": "C-01",
 			"decisions": []
 		},
 		{
@@ -340780,6 +340973,7 @@
 				"globalThis.Request.prototype.integrity<set>",
 				"globalThis.Request.prototype.isHistoryNavigation<set>",
 				"globalThis.Request.prototype.isReloadNavigation<set>",
+				"globalThis.Request.prototype.keepalive<set>",
 				"globalThis.Request.prototype.method<set>",
 				"globalThis.Request.prototype.mode<set>",
 				"globalThis.Request.prototype.redirect<set>",
@@ -340841,6 +341035,10 @@
 			"identities": ["globalThis.Request.prototype.json"]
 		},
 		{
+			"id": "globalThis.Request.prototype.keepalive<get>",
+			"identities": ["globalThis.Request.prototype.keepalive<get>"]
+		},
+		{
 			"id": "globalThis.Request.prototype.method<get>",
 			"identities": ["globalThis.Request.prototype.method<get>"]
 		},
@@ -340867,6 +341065,10 @@
 		{
 			"id": "globalThis.Request.prototype.text",
 			"identities": ["globalThis.Request.prototype.text"]
+		},
+		{
+			"id": "globalThis.Request.prototype.textStream",
+			"identities": ["globalThis.Request.prototype.textStream"]
 		},
 		{
 			"id": "globalThis.Request.prototype.url<get>",
@@ -340930,6 +341132,10 @@
 		{
 			"id": "globalThis.Response.prototype.text",
 			"identities": ["globalThis.Response.prototype.text"]
+		},
+		{
+			"id": "globalThis.Response.prototype.textStream",
+			"identities": ["globalThis.Response.prototype.textStream"]
 		},
 		{
 			"id": "globalThis.Response.prototype.type<get>",
@@ -349478,8 +349684,8 @@
 			"owner": "Request.prototype",
 			"key": "keepalive",
 			"task": "N-02",
-			"exposures": [],
-			"state": "not-installed-in-full-inventory"
+			"exposures": ["[\"globalThis.Request.prototype\",\"keepalive\"]"],
+			"state": "reconciled"
 		},
 		{
 			"owner": "Request.prototype",
