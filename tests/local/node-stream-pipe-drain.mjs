@@ -167,6 +167,29 @@ async function drainAfterRemovingDataListeners(removeAll) {
 	destination.stream.destroy();
 }
 
+function countsDataListenersAfterTheRemovalHook() {
+	const source = new Readable({ read() {} });
+	const listener = () => {};
+	const count = source.listenerCount;
+	const calls = [];
+	source.on("data", listener);
+	source.off("data", listener);
+	source.on("data", listener);
+	source.on("removeListener", (event) => {
+		if (event === "data") {
+			source.listenerCount = function (name) {
+				const remaining = count.call(this, name);
+				calls.push([this === source, name, remaining]);
+				return remaining;
+			};
+		}
+	});
+	source.off("data", listener);
+	assert.deepEqual(calls, [[true, "data", 0]]);
+	source.destroy();
+}
+
+countsDataListenersAfterTheRemovalHook();
 await drainAfterRemovingDataListeners(false);
 await drainAfterRemovingDataListeners(true);
 await drainBufferedChunks(false);

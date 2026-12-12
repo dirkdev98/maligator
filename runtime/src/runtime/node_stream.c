@@ -3429,41 +3429,72 @@ static MalValue stream_on(
     return added;
 }
 
+static inline __attribute__((always_inline)) MalValue stream_remove_captured_listener(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
+    MalValue new_target, MalValue callee) {
+    MalNativeFunctionObject *function = mal_value_to_native_function_object(callee);
+    if (function->slot_count == 0) {
+        return mal_node_events_remove_listener(vm, receiver, args, argc, new_target, callee);
+    }
+    MalValue base = function->slots[0];
+    MalValue removed;
+    if (mal_node_events_call_listener_method(vm, base, receiver, args, argc, &removed)) return removed;
+    return mal_vm_call_value(vm, base, receiver, args, argc).value;
+}
+
+static __attribute__((noinline)) MalValue stream_remove_data_listener(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
+    MalValue new_target, MalValue callee) {
+    MalValue event = args[0];
+    // A removeListener hook can replace the read state or the live listenerCount method.
+    MalValue original = stream_public_state(vm, receiver, false);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    MalRootSpan root;
+    mal_gc_root(&root, &original, 1);
+    MalValue removed = stream_remove_captured_listener(vm, receiver, args, argc, new_target, callee);
+    MalStreamStateObject *state = stream_state_native(original);
+    if (vm->completion.kind != MAL_COMPLETION_THROW && state != nullptr && !state->writable) {
+        MalValue method;
+        if (stream_get(vm, receiver, "listenerCount", &method)) {
+            MalValue count;
+            if (!mal_node_events_call_listener_method(vm, method, receiver, &event, 1, &count))
+                count = mal_vm_call_value(vm, method, receiver, &event, 1).value;
+            if (vm->completion.kind != MAL_COMPLETION_THROW && mal_ops_is_number(count) && mal_ops_number_as_f64(count) == 0)
+                stream_native_set_flag(state, STREAM_FLAG_DATA_LISTENING, false);
+        }
+    }
+    mal_gc_unroot(&root);
+    return removed;
+}
+
+static __attribute__((noinline)) MalValue stream_remove_readable_listener(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
+    MalValue new_target, MalValue callee) {
+    MalValue removed = stream_remove_captured_listener(vm, receiver, args, argc, new_target, callee);
+    if (vm->completion.kind != MAL_COMPLETION_THROW && stream_is_readable(vm, receiver)) {
+        stream_schedule_readable_listening_update(vm, receiver);
+    }
+    return removed;
+}
+
 static MalValue stream_remove_listener(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee) {
     MalNativeFunctionObject *function = mal_value_to_native_function_object(callee);
     bool all = function->slot_count > 1 && mal_value_to_boolean(function->slots[1]);
     MalValue event = argc > 0 ? args[0] : MAL_VALUE_UNDEFINED;
-    bool data = !all && mal_value_is_string(event)
-        && mal_string_equals(mal_value_to_string(event), vm->hot_intrinsic_keys[MAL_HOT_KEY_DATA]);
-    MalValue original = data ? stream_public_state(vm, receiver, false) : MAL_VALUE_UNDEFINED;
-    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
-    MalRootSpan root;
-    mal_gc_root(&root, &original, 1);
-    MalValue removed;
-    if (function->slot_count == 0) {
-        removed = mal_node_events_remove_listener(vm, receiver, args, argc, new_target, callee);
-    } else {
-        MalValue base = function->slots[0];
-        if (!mal_node_events_call_listener_method(vm, base, receiver, args, argc, &removed))
-            removed = mal_vm_call_value(vm, base, receiver, args, argc).value;
+    if (mal_value_is_string(event)) {
+        const MalString *name = mal_value_to_string(event);
+        if (!all && mal_string_equals_constant(name, vm->hot_intrinsic_keys[MAL_HOT_KEY_DATA], 4)) {
+            return stream_remove_data_listener(vm, receiver, args, argc, new_target, callee);
+        }
+        if (mal_string_equals_constant(name, vm->hot_intrinsic_keys[MAL_HOT_KEY_READABLE], 8)) {
+            return stream_remove_readable_listener(vm, receiver, args, argc, new_target, callee);
+        }
+    } else if (all && mal_value_is_undefined(event)) {
+        return stream_remove_readable_listener(vm, receiver, args, argc, new_target, callee);
     }
-    MalStreamStateObject *state = stream_state_native(original);
-    if (vm->completion.kind != MAL_COMPLETION_THROW && data && state != nullptr && !state->writable) {
-        MalCompletion count = stream_call_method(vm, receiver, "listenerCount", &event, 1);
-        if (count.kind != MAL_COMPLETION_THROW && mal_ops_is_number(count.value) && mal_ops_number_as_f64(count.value) == 0)
-            stream_native_set_flag(state, STREAM_FLAG_DATA_LISTENING, false);
-    }
-    mal_gc_unroot(&root);
-    if (vm->completion.kind != MAL_COMPLETION_THROW
-        && ((all && mal_value_is_undefined(event))
-            || (mal_value_is_string(event)
-                && mal_string_equals(mal_value_to_string(event), vm->hot_intrinsic_keys[MAL_HOT_KEY_READABLE])))
-        && stream_is_readable(vm, receiver)) {
-        stream_schedule_readable_listening_update(vm, receiver);
-    }
-    return removed;
+    return stream_remove_captured_listener(vm, receiver, args, argc, new_target, callee);
 }
 
 static void stream_pipe_prepend_error(MalVm *vm, MalValue destination, MalValue listener) {
