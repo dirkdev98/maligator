@@ -1,0 +1,167 @@
+name: Native remainder shard
+
+on:
+  workflow_call:
+    inputs:
+      os:
+        type: string
+        required: true
+      lane:
+        type: string
+        required: true
+      shard:
+        type: number
+        required: true
+      shards:
+        type: number
+        required: true
+      weights:
+        type: string
+        default: ""
+      owner:
+        type: boolean
+        default: false
+
+jobs:
+  shard:
+    name: Run shard
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      actions: write
+    env:
+      # Hosted Linux runners have four CPUs; macOS ARM runners have three.
+      REMAINDER_WORKERS: ${{ startsWith(inputs.os, 'macos') && '3' || '4' }}
+      REMAINDER_LANE: ${{ inputs.lane }}
+      REMAINDER_SHARD: ${{ format('{0}/{1}', inputs.shard, inputs.shards) }}
+      REMAINDER_WEIGHTS: ${{ inputs.weights }}
+      # The weekly run stays cold so cache-identity defects still surface.
+      NATIVE_CACHE: >-
+        ${{ github.event_name != 'schedule' && format('{0}-remaining-{1}-{2}',
+        startsWith(inputs.os, 'macos') && 'macos' || 'linux', inputs.lane, inputs.shard) || '' }}
+    steps:
+      - name: Require the main branch
+        if: github.ref != 'refs/heads/main'
+        run: exit 1
+
+      - name: Report disk space before setup
+        shell: bash
+        run: |
+          volumes=(/ "$RUNNER_TEMP")
+          if [[ -d /mnt ]]; then volumes+=(/mnt); fi
+          df -h "${volumes[@]}"
+
+      - name: Check out the tested revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Linux
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/setup-linux
+        with:
+          native-cache: ${{ env.NATIVE_CACHE }}
+
+      - name: Set up macOS
+        if: runner.os == 'macOS'
+        uses: ./.github/actions/setup-macos
+        with:
+          native-cache: ${{ env.NATIVE_CACHE }}
+          native-cache-owner: ${{ inputs.owner == true && 'true' || 'false' }}
+
+      - name: Check the runner environment
+        run: npm run env:check -- --json
+
+      - name: Identify selected integration prerequisites
+        id: prerequisites
+        shell: bash
+        run: |
+          weights=()
+          if [[ -n "$REMAINDER_WEIGHTS" ]]; then weights=(--shard-weights "$REMAINDER_WEIGHTS"); fi
+          files=$(node scripts/test-suite.ts full --native-remainder --policy complete \
+            --workers "$REMAINDER_WORKERS" --lane "$REMAINDER_LANE" \
+            --shard "$REMAINDER_SHARD" "${weights[@]}" --plan=json |
+            jq -c '[.stages[].files[]?]')
+          {
+            jq -r '"libuv=\(index("tests/native/ffi-close-callback.test.ts") != null)"' <<< "$files"
+            jq -r '"postgres=\(any(.[]; test("^tests/native/postgres(-[^/]+)?-live[.]test[.]ts$")))"' <<< "$files"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up libuv for the FFI close suite
+        if: steps.prerequisites.outputs.libuv == 'true'
+        shell: bash
+        run: |
+          if ! command -v pkg-config >/dev/null || ! pkg-config --exists libuv; then
+            if [ "$RUNNER_OS" = Linux ]; then
+              sudo apt-get update
+              sudo apt-get install --yes pkg-config libuv1-dev
+            else
+              brew install pkgconf libuv
+            fi
+          fi
+          pkg-config --modversion libuv
+
+      - name: Start PostgreSQL for the live suites
+        if: runner.os == 'Linux' && steps.prerequisites.outputs.postgres == 'true'
+        shell: bash
+        run: |
+          docker run --detach --name maligator-postgres --publish 127.0.0.1:5432:5432 \
+            --env POSTGRES_PASSWORD=postgres postgres:17
+          for attempt in $(seq 1 30); do
+            docker exec maligator-postgres pg_isready --host 127.0.0.1 --username postgres && break
+            sleep 2
+          done
+          docker exec maligator-postgres pg_isready --host 127.0.0.1 --username postgres
+          {
+            echo "MAL_POSTGRES_LIVE=1"
+            echo "MAL_POSTGRES_FEATURES_LIVE=1"
+            echo "MAL_POSTGRES_QUERY_LIVE=1"
+            echo "MAL_POSTGRES_TYPES_LIVE=1"
+          } >> "$GITHUB_ENV"
+
+      - name: Report space available to the shard
+        run: df -h "${TMPDIR:-/tmp}" "$MALIGATOR_CACHE_DIR/"
+
+      # A cold macOS sanitizer shard gives its single test process every build job.
+      - name: Run the remaining native dimension
+        shell: bash
+        run: |
+          weights=()
+          if [[ -n "$REMAINDER_WEIGHTS" ]]; then weights=(--shard-weights "$REMAINDER_WEIGHTS"); fi
+          npm run test:native:remainder -- --workers "$REMAINDER_WORKERS" --lane "$REMAINDER_LANE" \
+            --shard "$REMAINDER_SHARD" "${weights[@]}" \
+            ${{ runner.os == 'macOS' && inputs.lane == 'sanitizer' &&
+            env.MALIGATOR_NATIVE_CACHE_RESTORED == '' && env.MALIGATOR_NATIVE_SHARED_RESTORED == '' &&
+            '--sanitizer-workers 1' || '' }}
+
+      - name: Report disk usage
+        if: always()
+        shell: bash
+        run: |
+          df -h / "${TMPDIR:-/tmp}" "$MALIGATOR_CACHE_DIR/" 2>/dev/null || true
+          du -sh "$MALIGATOR_CACHE_DIR"/v1/* 2>/dev/null | sort -h | tail -15 || true
+          du -sh "$MALIGATOR_CACHE_DIR"/v1/work/* 2>/dev/null | sort -h | tail -15 || true
+          # Several actions can reference one blob. Count its bytes once per stage.
+          find "$MALIGATOR_CACHE_DIR/v1/actions" -name '*.json' -exec jq -r \
+            '.stage as $stage | .outputs[] | [$stage, .digest, .size] | @tsv' {} + 2>/dev/null |
+            sort -u | awk '{ bytes[$1] += $3 } END { for (s in bytes) printf "%.1f MiB referenced by %s\n", bytes[s]/1048576, s }' |
+            sort -nr || true
+          echo "temporary directories: $(find "${TMPDIR:-/tmp}" -mindepth 1 -maxdepth 1 | wc -l)"
+          du -sh "${TMPDIR:-/tmp}"/* 2>/dev/null | sort -h | tail -15 || true
+
+      - name: Retain native libraries for later runs
+        if: always()
+        uses: ./.github/actions/save-native-cache
+        with:
+          job-status: ${{ job.status }}
+
+      - name: Retain verification reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-remainder-${{ inputs.os }}-${{ inputs.lane }}-${{ inputs.shard }}-of-${{ inputs.shards }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .cache/mal-build/test-suite/runs/*/report.json
+          if-no-files-found: ignore
+          include-hidden-files: true
+          retention-days: 14

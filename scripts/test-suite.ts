@@ -127,6 +127,7 @@ Options:
   --lane NAME             run one disjoint lane: quality, native, sanitizer, standards, compiler, rust
   --native-remainder      full tier's native complement only, including macOS leak checks
   --shard INDEX/COUNT     run one duration-balanced part of the selected --lane
+  --shard-weights N,...  give each shard a relative share of the lane (default: equal)
   --test262-baseline PATH  explicit Test262 comparison input for every standards stage
   --workers N             total worker budget (default: half the available CPUs)
   --sanitizer-workers N   concurrent sanitizer test files within that budget
@@ -168,6 +169,7 @@ function parseArguments(): {
 	let test262Baseline: string | undefined;
 	let workers: number | undefined;
 	let sanitizerWorkers: number | undefined;
+	let shardWeights: Array<number> | undefined;
 	for (let index = 2; index < process.argv.length; index++) {
 		const argument = process.argv[index];
 		if (argument === "-h" || argument === "--help") exitWithUsage();
@@ -246,6 +248,16 @@ function parseArguments(): {
 			}
 			continue;
 		}
+		if (argument === "--shard-weights") {
+			if (shardWeights !== undefined)
+				exitWithUsage("--shard-weights may only be specified once");
+			const value = process.argv[++index] ?? "";
+			if (!/^[1-9]\d*(,[1-9]\d*)*$/.test(value)) {
+				exitWithUsage("--shard-weights requires comma-separated positive integers");
+			}
+			shardWeights = value.split(",").map(Number);
+			continue;
+		}
 		if (argument === "--list") {
 			if (list) exitWithUsage("--list may only be specified once");
 			list = true;
@@ -263,6 +275,16 @@ function parseArguments(): {
 		exitWithUsage("--native-remainder requires the full tier");
 	}
 	if (shard !== undefined && lane === undefined) exitWithUsage("--shard requires --lane");
+	if (shardWeights !== undefined) {
+		if (
+			shard === undefined ||
+			shardWeights.length !== shard.count ||
+			!shardWeights.every(Number.isSafeInteger)
+		) {
+			exitWithUsage("--shard-weights requires one positive integer per shard");
+		}
+		shard.weights = shardWeights;
+	}
 	return {
 		tier,
 		policy,
@@ -849,7 +871,9 @@ function shardCommands(commands: Array<Command>, request: ShardRequest): Array<C
 		}));
 	});
 	const selected = new Set(
-		partitionShards(items, request.count, preparationSeconds)[request.index - 1],
+		partitionShards(items, request.count, preparationSeconds, request.weights)[
+			request.index - 1
+		],
 	);
 	return commands.flatMap((command, stage) => {
 		const files = testFiles(command);

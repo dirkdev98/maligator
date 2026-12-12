@@ -4,6 +4,7 @@ import * as path from "node:path";
 export interface ShardRequest {
 	index: number;
 	count: number;
+	weights?: ReadonlyArray<number>;
 }
 
 export interface ShardItem {
@@ -34,9 +35,17 @@ export function partitionShards(
 	items: ReadonlyArray<ShardItem>,
 	count: number,
 	preparationSeconds: (preparation: string) => number,
+	weights?: ReadonlyArray<number>,
 ): Array<Array<string>> {
 	if (!Number.isSafeInteger(count) || count < 1) {
 		throw new RangeError("shard count must be a positive integer");
+	}
+	const shares = weights ?? Array<number>(count).fill(1);
+	if (
+		shares.length !== count ||
+		shares.some((weight) => !Number.isSafeInteger(weight) || weight < 1)
+	) {
+		throw new RangeError("shard weights must contain one positive integer per shard");
 	}
 	const ids = new Set(items.map((item) => item.id));
 	if (ids.size !== items.length) throw new Error("shard items must have unique ids");
@@ -50,13 +59,16 @@ export function partitionShards(
 		seconds: number;
 		preparations: Array<string>;
 	}
+	const totalWeight = shares.reduce((sum, weight) => sum + weight, 0);
+	const largestShare =
+		(total * shares.reduce((max, weight) => Math.max(max, weight), 1)) / totalWeight;
 	const toUnit = (members: ReadonlyArray<ShardItem>): Unit => ({
 		ids: members.map((member) => member.id).sort(),
 		seconds: members.reduce((sum, member) => sum + member.seconds, 0),
 		preparations: [...new Set(members.flatMap((member) => member.preparations))].sort(),
 	});
 	const fits = (candidate: Unit) =>
-		candidate.preparations.length > 0 && candidate.seconds <= total / count;
+		candidate.preparations.length > 0 && candidate.seconds <= largestShare;
 	const linked = new Map<string, string>();
 	const root = (preparation: string): string => {
 		const parent = linked.get(preparation) ?? preparation;
@@ -106,14 +118,17 @@ export function partitionShards(
 	for (const unit of units) {
 		let best = 0;
 		let bestFinish = Number.POSITIVE_INFINITY;
+		let bestCost = Number.POSITIVE_INFINITY;
 		for (const [index, shard] of shards.entries()) {
 			const finish =
 				shard.seconds +
 				cost(unit.preparations.filter((name) => !shard.preparations.has(name))) +
 				unit.seconds;
-			if (finish < bestFinish) {
+			const costByCapacity = finish / shares[index]!;
+			if (costByCapacity < bestCost) {
 				best = index;
 				bestFinish = finish;
+				bestCost = costByCapacity;
 			}
 		}
 		const shard = shards[best]!;

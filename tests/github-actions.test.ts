@@ -23,7 +23,16 @@ function usedActions(value: unknown): Array<string> {
 }
 
 describe("GitHub Actions", () => {
-	it("keeps scheduled native coverage separate and includes both platform dimensions", () => {
+	it("runs every native remainder shard on pushes and independent scheduled runs", () => {
+		type Shard = {
+			os: string;
+			lane: string;
+			shard: number;
+			shards: number;
+			weights?: string;
+		};
+		type ShardJob = { if: string; uses: string; needs?: string; with: Shard };
+		const shardWorkflowPath = ".github/workflows/native-remainder-shard.yml";
 		const workflow = parse(
 			readFileSync(path.join(githubRoot, "workflows/native-remainder.yml"), "utf8"),
 		) as {
@@ -31,22 +40,37 @@ describe("GitHub Actions", () => {
 			permissions: Record<string, string>;
 			jobs: {
 				"native-remainder": {
+					uses: string;
 					strategy: {
 						matrix: {
-							include: Array<{ os: string; lane: string; shard: number; shards: number }>;
+							include: Array<Shard>;
 						};
 					};
-					steps: Array<{ run?: string }>;
 				};
+				"macos-native-remainder": ShardJob;
+				"macos-sanitizer-remainder": ShardJob;
 			};
 		};
+		const reusable = parse(
+			readFileSync(path.join(githubRoot, "workflows/native-remainder-shard.yml"), "utf8"),
+		) as { jobs: { shard: { steps: Array<{ run?: string }> } } };
 		expect(workflow.on.schedule).toHaveLength(1);
 		expect(workflow.on).toHaveProperty("workflow_dispatch");
 		expect(workflow.permissions).toEqual({ contents: "read" });
 		const job = workflow.jobs["native-remainder"];
+		const native = workflow.jobs["macos-native-remainder"];
+		const sanitizer = workflow.jobs["macos-sanitizer-remainder"];
+		for (const caller of [job, native, sanitizer])
+			expect(caller.uses).toBe(`./${shardWorkflowPath}`);
+		expect(sanitizer.needs).toBe("macos-native-remainder");
+		expect(sanitizer.if).toBe("!cancelled()");
 		const dimensions = new Map<string, Array<number>>();
-		for (const { os, lane, shard, shards } of job.strategy.matrix.include) {
-			const key = `${os}/${lane}/${shards}`;
+		const initial = [...job.strategy.matrix.include, native.with];
+		expect(initial.filter(({ os }) => os === "macos-15").length + 1).toBeLessThanOrEqual(
+			5,
+		);
+		for (const { os, lane, shard, shards, weights } of [...initial, sanitizer.with]) {
+			const key = `${os}/${lane}/${shards}/${weights ?? ""}`;
 			dimensions.set(key, [...(dimensions.get(key) ?? []), shard]);
 		}
 		expect(
@@ -63,12 +87,11 @@ describe("GitHub Actions", () => {
 				Array.from({ length: count }, (_, index) => index + 1),
 			);
 		}
+		const steps = reusable.jobs.shard.steps;
 		expect(
-			job.steps.some((step) => step.run?.startsWith("npm run test:native:remainder -- ")),
+			steps.some((step) => step.run?.includes("npm run test:native:remainder -- ")),
 		).toBe(true);
-		expect(job.steps.some((step) => /test262|test:full/.test(step.run ?? ""))).toBe(
-			false,
-		);
+		expect(steps.some((step) => /test262|test:full/.test(step.run ?? ""))).toBe(false);
 	});
 
 	it("requires successful lane aggregation for the existing Linux check", () => {

@@ -49,6 +49,14 @@ describe("test suite shards", () => {
 		expect(Math.max(...loads) - Math.min(...loads)).toBeLessThanOrEqual(150);
 	});
 
+	it("assigns work in proportion to each shard's weight", () => {
+		const equalFiles = Array.from({ length: 10 }, (_, index) =>
+			item(`file-${index}`, 10),
+		);
+		const shards = partitionShards(equalFiles, 2, () => 0, [4, 1]);
+		expect(shards.map((shard) => load(shard, equalFiles))).toEqual([80, 20]);
+	});
+
 	it("selects the same partition regardless of input order", () => {
 		expect(partitionShards([...items].reverse(), 3, () => 0)).toEqual(
 			partitionShards(items, 3, () => 0),
