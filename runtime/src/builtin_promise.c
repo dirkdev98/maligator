@@ -613,6 +613,18 @@ void mal_promise_settle_awaiter(
     mal_gc_unroot(&span);
 }
 
+bool mal_promise_try_settle_iterator_value(MalVm *vm, MalHeapHeader *awaiter, MalValue value) {
+    // The result's only consumer is the loop. Check at settlement, when Promise
+    // resolving functions would look up `then` on the fresh result object.
+    if (!mal_vm_watched_methods_intact(vm) || vm->async_hook_flags != 0) return false;
+
+    struct MalAsyncContext *settling_context = vm->async_context;
+    vm->async_context = nullptr;
+    mal_vm_enqueue_await_iterator_value_job(vm, mal_value_from_heap(awaiter), value);
+    vm->async_context = settling_context;
+    return true;
+}
+
 MalValue mal_promise_new_awaited(MalVm *vm, MalHeapHeader *awaiter, MalValue constructor) {
 #if MAL_REALMS
     MalValue prototype = mal_vm_callee_realm(vm, constructor)->intrinsics[MAL_INTRINSIC_PROMISE_PROTOTYPE];

@@ -35,6 +35,7 @@ typedef struct MalJob {
     bool is_reject;
     bool iterator_done;
     bool close_on_rejection;
+    bool await_iterator_value;
     /** The job captured a context, held in its block's `async_contexts`. */
     bool has_async_context;
     /** Position in the owning block, fixed when the slot is first carved. */
@@ -169,6 +170,9 @@ void mal_vm_enqueue_await_job(
     bool is_reject,
     MalValue argument
 );
+
+/** Deliver the value of an unobservable done:false result to a for-await loop. */
+void mal_vm_enqueue_await_iterator_value_job(MalVm *vm, MalValue state, MalValue value);
 
 /** Queue an intrinsic Promise combinator element without materializing a callable. */
 void mal_vm_enqueue_promise_combinator_job(

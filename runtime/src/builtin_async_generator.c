@@ -187,6 +187,11 @@ static void mal_agen_resolve_result(
     MalValue value,
     bool done
 ) {
+    if (!done && !mal_value_is_empty(promise) && !mal_value_is_promise_object(promise) &&
+        mal_promise_try_settle_iterator_value(vm, mal_value_to_heap(promise), value)) {
+        vm->completion = mal_agen_normal();
+        return;
+    }
     MalValue roots[3] = {promise, promise_constructor, value};
     MalRootSpan span;
     mal_gc_root(&span, roots, 3);

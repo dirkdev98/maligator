@@ -4828,8 +4828,17 @@ static MalValue rs_iterator_bound_chunk(MalVm *vm, MalValue self,
     MalRootSpan span;
     mal_gc_root(&span, roots, 2);
     MalReadableStreamObject *iterator = rs_iterator_settle_read(callee);
-    roots[1] = mal_vm_create_iter_result(vm, roots[1], false);
-    rs_iterator_settle_bound(vm, iterator, false, roots[1]);
+    MalValue target = iterator->as.iterator.bound;
+    if (!mal_value_is_undefined(target)) {
+        if (!mal_value_is_promise_object(target) &&
+            mal_promise_try_settle_iterator_value(vm, mal_value_to_heap(target), roots[1])) {
+            mal_gc_write_barrier(target);
+            iterator->as.iterator.bound = mal_value_new_undefined();
+        } else {
+            roots[1] = mal_vm_create_iter_result(vm, roots[1], false);
+            rs_iterator_settle_bound(vm, iterator, false, roots[1]);
+        }
+    }
     mal_gc_unroot(&span);
     return mal_value_new_undefined();
 }

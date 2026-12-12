@@ -126,6 +126,9 @@ void mal_promise_settle_awaiter(
     MalValue argument
 );
 
+/** Queue a bound for-await's done:false result without materializing the result object. */
+bool mal_promise_try_settle_iterator_value(MalVm *vm, MalHeapHeader *awaiter, MalValue value);
+
 /**
  * The Promise a coroutine awaited before it was ever made, as
  * mal_promise_settle_awaiter's: made pending now, in `constructor`'s realm, with

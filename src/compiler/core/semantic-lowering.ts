@@ -10160,17 +10160,41 @@ function compileForAwaitOfLoop(
 	};
 	(fn.loops ??= []).push(loop);
 
-	// Header: raw = next.call(iterator); result = await raw; unpack done/value.
-	// The await splits the header — emitResumeDispatch moves the cursor onto a
-	// continuation block, where the unpack and exit test live.
 	const headerCursor: CoreFrontendCursor = { block: fn.blocks[headerIdx]! };
 	const rawRegister = nextCoreVariable(fn);
 	headerCursor.block.emitter.emit({
 		type: "iteratorNext",
 		registers: [rawRegister, iteratorRegister, nextRegister],
 	});
-	const resultRegister = compileAwaitRegister(program, fn, headerCursor, rawRegister);
+	const resumed = nextCoreVariable(fn);
+	const mode = nextCoreVariable(fn);
+	headerCursor.block.emitter.emit({
+		type: "await",
+		registers: [resumed, mode, rawRegister],
+	});
+	emitResumeDispatch(program, fn, headerCursor, resumed, mode, false, true);
 
+	const valueRegister = nextCoreVariable(fn);
+	const boundValueBlock: CoreFrontendBlock = { emitter: unboundCoreEmitter };
+	const boundValueIdx = fn.blocks.push(boundValueBlock) - 1;
+
+	// The typed settlement job can supply a value when the done:false result
+	// object would only be inspected here and its `then` lookup has no effects.
+	const boundValueMode = nextCoreVariable(fn);
+	const isBoundValue = nextCoreVariable(fn);
+	const resultRegister = nextCoreVariable(fn);
+	headerCursor.block.emitter.emit(
+		{
+			type: "createNumber",
+			registers: [boundValueMode],
+			value: RESUME_MODE_ITERATOR_VALUE,
+		},
+		{ type: "binary", registers: [isBoundValue, mode, boundValueMode], operator: "===" },
+		{ type: "jumpIf", registers: [isBoundValue], blocks: [boundValueIdx] },
+		{ type: "awaitFulfilled", registers: [resultRegister, resumed] },
+	);
+
+	const resultDone = nextCoreVariable(fn);
 	const doneKey = nextCoreVariable(fn);
 	headerCursor.block.emitter.emit({
 		type: "createString",
@@ -10179,16 +10203,15 @@ function compileForAwaitOfLoop(
 	});
 	headerCursor.block.emitter.emit({
 		type: "loadProperty",
-		registers: [doneRegister, resultRegister, doneKey],
+		registers: [resultDone, resultRegister, doneKey],
 	});
 	const exitJump: Extract<CompilerInstruction, { type: "jumpIf" }> = {
 		type: "jumpIf",
-		registers: [doneRegister],
+		registers: [resultDone],
 		blocks: [-1],
 	};
 	headerCursor.block.emitter.emit(exitJump);
 
-	const valueRegister = nextCoreVariable(fn);
 	const valueKey = nextCoreVariable(fn);
 	headerCursor.block.emitter.emit({
 		type: "createString",
@@ -10203,6 +10226,10 @@ function compileForAwaitOfLoop(
 	// Binding and body run inside a protected range; a throw closes the iterator.
 	const bindBlock: CoreFrontendBlock = { emitter: unboundCoreEmitter };
 	const bindIdx = fn.blocks.push(bindBlock) - 1;
+	boundValueBlock.emitter.emit(
+		{ type: "move", registers: [valueRegister, resumed] },
+		{ type: "jump", blocks: [bindIdx] },
+	);
 	headerCursor.block.emitter.emit({ type: "jump", blocks: [bindIdx] });
 
 	if (perIter) {
@@ -11840,6 +11867,7 @@ function compileVariableDeclaration(
  */
 const RESUME_MODE_THROW = 1;
 const RESUME_MODE_RETURN = 2;
+const RESUME_MODE_ITERATOR_VALUE = 3;
 
 /**
  * Compile yield* delegation. Desugars to the spec delegation loop: get the

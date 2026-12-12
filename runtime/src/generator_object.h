@@ -24,6 +24,7 @@ typedef enum MalGeneratorResumeMode {
     MAL_GENERATOR_RESUME_NEXT = 0,
     MAL_GENERATOR_RESUME_THROW = 1,
     MAL_GENERATOR_RESUME_RETURN = 2,
+    MAL_GENERATOR_RESUME_ITERATOR_VALUE = 3,
 } MalGeneratorResumeMode;
 
 typedef struct MalGeneratorObject MalGeneratorObject;
