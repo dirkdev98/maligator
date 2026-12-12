@@ -140,7 +140,10 @@ typedef struct MalHttpClient {
     bool keep_alive;
     bool agent_managed;
     bool no_delay;
-    MalNetKeepAlive tcp_keep_alive;
+    struct {
+        MalNetKeepAlive options;
+        bool applied;
+    } tcp_keep_alive;
     MalHttpAgentSocket *socket;
     bool supplied_stream;
     char *local_address;
@@ -614,8 +617,8 @@ static bool client_connect(
     client->fd = mal_net_connect_bound(address, length, client->local_address);
     if (client->fd >= 0 && client->agent_managed && !client->no_delay)
         (void) mal_net_no_delay(client->fd, false);
-    if (client->fd >= 0 && client->tcp_keep_alive.enabled)
-        (void) mal_net_keep_alive(client->fd, client->tcp_keep_alive);
+    client->tcp_keep_alive.applied = client->fd >= 0 && client->tcp_keep_alive.options.enabled
+        && mal_net_keep_alive(client->fd, client->tcp_keep_alive.options);
     client->connect_error = client->fd < 0 ? errno : 0;
     return client->fd >= 0;
 }
@@ -876,8 +879,12 @@ void mal_http_agent_socket_no_delay(MalHttpAgentSocket *socket, bool enabled) {
 void mal_http_agent_socket_keep_alive(MalHttpAgentSocket *socket, MalNetKeepAlive options) {
     MalHttpClient *client = socket->transport;
     if (client == nullptr) return;
-    client->tcp_keep_alive = options;
-    if (client->fd >= 0) (void) mal_net_keep_alive(client->fd, options);
+    MalNetKeepAlive previous = client->tcp_keep_alive.options;
+    if (client->tcp_keep_alive.applied && previous.enabled == options.enabled
+        && previous.delay == options.delay && previous.interval == options.interval
+        && previous.count == options.count) return;
+    client->tcp_keep_alive.options = options;
+    client->tcp_keep_alive.applied = client->fd >= 0 && mal_net_keep_alive(client->fd, options);
 }
 
 bool mal_http_agent_endpoints(MalHost *host, MalHostHandle operation, MalNetEndpoint *local, MalNetEndpoint *remote) {
@@ -2610,7 +2617,7 @@ static bool client_start(
     client->agent_managed = agent != nullptr;
     if (agent != nullptr) {
         client->supplied_stream = agent->supplied_stream;
-        client->tcp_keep_alive = (MalNetKeepAlive) {.enabled = agent->keep_alive, .delay = agent->keep_alive_msecs / 1000};
+        client->tcp_keep_alive.options = (MalNetKeepAlive) {.enabled = agent->keep_alive, .delay = agent->keep_alive_msecs / 1000};
         client->no_delay = true;
         if (agent->local_address != nullptr) {
             client->local_address = client_copy(agent->local_address, strlen(agent->local_address));

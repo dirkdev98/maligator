@@ -1141,11 +1141,6 @@ completions.
       costs one `epoll_ctl(MOD)` per keep-alive request, where kqueue sends the change
       with the next wait.
 
-- [ ] Cut the syscalls of a large `http.request` upload. A 1 MiB upload takes
-      7.9 Unix calls (Node 4.2), four of them reads, although it already sends in
-      one vectored write and uses fewer instructions than Node (1.13M against
-      1.46M).
-
 - [ ] Close the TLS bulk-transfer gap with Bun: 8,163 instructions/KiB against 7,389
       at a matched AES-128 cipher. Bun negotiates AES-128 by default, where AES-256
       seal and open cost about 1,060 more per KiB. Let the socket keep decrypted
