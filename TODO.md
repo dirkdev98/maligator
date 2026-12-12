@@ -872,27 +872,26 @@ distinct when measuring text work.
       allocation dominates.
 
 - [ ] Reduce stream construction cost. Constructing a Readable, Writable, Duplex or
-      PassThrough and reading its high-water marks takes about 3,030, 2,980, 4,920 and
-      3,830 instructions and 704, 576, 1,056 and 1,056 bytes (121, 117, 203 and 163 ns
-      in an indicative run), against Node's 24, 21, 39 and 39 ns and Bun's 17, 42, 38
-      and 48. Most of the rest fills fresh cells: a Readable allocates the instance, its
-      listener table, its ReadableState and the state's `buffer` and `pipes` arrays, and
-      `mal_object_set_fields` writing the state's and the stream's own data takes about
-      a sixth of the time. Making `buffer` and `pipes` lazy needs VM support for own
-      data that materializes on first access. The compiled `readableHighWaterMark` read
-      still goes through the inline cache's static miss into a native getter.
+      PassThrough and reading its high-water marks takes about 2,260, 2,260, 3,570 and
+      3,980 instructions against Node's 520, 520, 950 and 900 and Bun's 120, 1,090,
+      860 and 1,250 in local pairs. The Maligator cases allocate 544, 576, 896 and
+      896 managed bytes. Fresh native states and receivers use their learned layouts,
+      and unused ReadableState queues allocate on first read with realms disabled.
+      The compiled high-water mark read still enters the static miss and native
+      getter. Direct slot reads inside the getter saved up to 36 instructions and
+      added about 20 on Duplex. Measure a getter path that avoids the call frame.
+      Node's emitter symbols and additional state own keys still need their live
+      values and descriptors.
 
 - [ ] Close the remaining node:stream per-chunk gap. The `node-stream-pipeline`,
-      `-passthrough` and `-transform` runtime-gap cases take about 52, 88 and 100 ns
-      per chunk, against Node's 22, 58 and 58 and Bun's 44, 87 and 89. Local timings
-      are indicative. Much of the remaining cost is in the VM. The compiled-to-native
-      calls publish callee roots and count native frames in `mal_vm_call_cached_native`,
-      and Buffer `chunk.length` goes through the typed-array leaf. Measure the path that
-      pauses on a refused write separately. It retired about 8,500 instructions against
-      6,250 when last measured. Own keys match Node for PassThrough. Readable, Writable
-      and Duplex still add `_eventsCount` at construction, and Socket and IncomingMessage
-      keep `pending`, the address fields, `headers` and `trailers` as own data where Node
-      has getters.
+      `-passthrough` and `-transform` runtime-gap cases take about 1,530, 2,610 and
+      2,990 instructions per chunk against Node's 640, 1,540 and 1,660 and Bun's
+      1,350, 2,490 and 2,790. Compiled native calls now publish one root span but
+      still count native frames, and Buffer `chunk.length` goes through the
+      typed-array leaf. A direct static length row saved about four instructions
+      per chunk and raised instructions per request on raw-body POST. The separate
+      `node-stream-pipeline-backpressure` case retires about 8,450 instructions
+      against Node's 6,700 and Bun's 5,640 while each batch waits on drain.
 
 - [ ] Reduce EventEmitter listener costs. A persistent listener takes about 370 retired
       instructions to emit. Once plus emit takes about 2,050 instructions (Node 1,680,
