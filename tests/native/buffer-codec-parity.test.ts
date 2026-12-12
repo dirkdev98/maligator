@@ -26,7 +26,9 @@ beforeAll(() => {
 			mainFile: HOST_MAIN,
 			name: "buffer-codec-parity",
 		});
-		actual = JSON.parse(runToStdout(compiled)) as CodecResults;
+		// The runtime selects a supported ISA even when the process requests an unavailable backend.
+		const env = { SIMDUTF_FORCE_IMPLEMENTATION: "unavailable" };
+		actual = JSON.parse(runToStdout(compiled, { env })) as CodecResults;
 	} finally {
 		rmSync(outDir, { recursive: true, force: true });
 	}
