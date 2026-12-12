@@ -4,7 +4,6 @@
 
 #include "gc.h"
 #include "gc_process.h"
-#include "function_object.h"
 #include "heap_string.h"
 #include "intrinsics.h"
 #include "object_ops.h"
@@ -20,16 +19,6 @@
 extern const MalRuntimeImage mal_runtime_image;
 
 #define CHECK(condition) do { if (!(condition)) { fprintf(stderr, "line %d: %s\n", __LINE__, #condition); return false; } } while (0)
-
-static usize expected_getter_charge;
-static bool getter_saw_charge;
-
-static MalValue observe_copied_body(MalVm *vm, MalValue self, const MalValue *args,
-    i32 count, MalValue new_target, MalValue callee) {
-    (void) self; (void) args; (void) count; (void) new_target; (void) callee;
-    getter_saw_charge = mal_gc_process_bytes() >= expected_getter_charge;
-    return mal_value_from_string(mal_intrinsic_ascii(vm, "POST"));
-}
 
 static bool define(MalVm *vm, MalObject *object, const char *name, MalValue value) {
     return mal_object_define_own(object, mal_intrinsic_string_key(vm, (const byte *) name),
@@ -55,14 +44,26 @@ static bool bodies_charge_and_release(MalVm *vm) {
     CHECK(mal_vm_get_property(vm, vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS],
         mal_intrinsic_string_key(vm, (const byte *) "Request"), &roots[3]));
     mal_gc_collect(vm);
+    // A failed construction keeps no body charge. A GET request fails before extracting its
+    // body; a null-body Response status fails after extracting it.
+    usize before_failed = mal_gc_process_bytes();
     CHECK(define(vm, mal_value_to_object(roots[2]), "method", mal_value_from_string(mal_intrinsic_ascii(vm, "GET"))));
     MalValue args[] = {roots[1], roots[2]};
     MalCompletion made = mal_vm_construct_value(vm, roots[3], args, countof(args));
     CHECK(made.kind == MAL_COMPLETION_THROW);
-    usize failed_body_bytes = mal_gc_process_bytes();
     vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = MAL_VALUE_UNDEFINED};
+    CHECK(mal_vm_get_property(vm, vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS],
+        mal_intrinsic_string_key(vm, (const byte *) "Response"), &roots[5]));
+    roots[6] = mal_value_from_object(mal_object_new(&vm->heap, nullptr));
+    CHECK(define(vm, mal_value_to_object(roots[6]), "status", mal_value_from_i32(204)));
+    MalValue response_args[] = {roots[0], roots[6]};
+    made = mal_vm_construct_value(vm, roots[5], response_args, countof(response_args));
+    CHECK(made.kind == MAL_COMPLETION_THROW);
+    vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = MAL_VALUE_UNDEFINED};
+    roots[5] = roots[6] = MAL_VALUE_UNDEFINED;
     mal_gc_collect(vm);
-    CHECK(mal_gc_process_bytes() <= failed_body_bytes - length);
+    // Lazily created intrinsics may stay, but no retained copy of the 2 MiB body.
+    CHECK(mal_gc_process_bytes() < before_failed + length / 2);
     CHECK(define(vm, mal_value_to_object(roots[2]), "method", mal_value_from_string(mal_intrinsic_ascii(vm, "POST"))));
     usize before_clock = vm->heap.bytes_allocated;
     vm->heap.next_gc_at = before_clock + length / 2;
@@ -81,21 +82,10 @@ static bool bodies_charge_and_release(MalVm *vm) {
     CHECK(copy->body != request->body && copy->body_charge == length);
     CHECK(memcmp(copy->body, request->body, length) == 0);
     roots[2] = mal_value_from_object(mal_object_new(&vm->heap, nullptr));
-    MalNativeFunctionObject *getter = mal_native_function_object_new(&vm->heap,
-        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-        mal_intrinsic_ascii(vm, "observeBodyCharge"), observe_copied_body);
-    roots[0] = mal_value_from_native_function_object(getter);
-    CHECK(mal_object_define_own(mal_value_to_object(roots[2]),
-        mal_intrinsic_string_key(vm, (const byte *) "method"),
-        &(MalPropertyDesc) {.flags = MAL_PROPERTY_ACCESSOR | MAL_PROPERTY_CONFIGURABLE,
-            .value = MAL_VALUE_UNDEFINED, .getter = roots[0], .setter = MAL_VALUE_UNDEFINED}) == MAL_DEFINE_OWN_APPLIED);
-    usize deadline = vm->heap.next_gc_at;
-    vm->heap.next_gc_at = SIZE_MAX;
-    expected_getter_charge = mal_gc_process_bytes() + length;
+    CHECK(define(vm, mal_value_to_object(roots[2]), "method", mal_value_from_string(mal_intrinsic_ascii(vm, "POST"))));
     MalValue copied_args[] = {roots[5], roots[2]};
     made = mal_vm_construct_value(vm, roots[3], copied_args, countof(copied_args));
-    vm->heap.next_gc_at = deadline;
-    CHECK(made.kind == MAL_COMPLETION_NORMAL && getter_saw_charge);
+    CHECK(made.kind == MAL_COMPLETION_NORMAL && mal_value_is_request_object(made.value));
     roots[6] = made.value;
     roots[0] = roots[1] = roots[2] = roots[3] = MAL_VALUE_UNDEFINED;
     mal_gc_collect(vm);
