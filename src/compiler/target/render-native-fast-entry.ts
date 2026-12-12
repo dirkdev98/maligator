@@ -280,6 +280,7 @@ function hostCallbackPlan(input: NativeFastEntryInput) {
 			case "LOAD_THIS":
 			case "LOAD_CAPTURED":
 			case "LOAD_GLOBAL":
+			case "LOAD_GLOBAL_PROPERTY":
 			case "MOVE":
 			case "LOAD_ARGUMENT":
 			case "THROW_IF_TDZ":

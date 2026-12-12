@@ -893,11 +893,13 @@ distinct when measuring text work.
       allocation with independently retained stream states before changing the
       collector.
 
-- [ ] Reduce the remaining node:stream costs for sustained 24-byte data listeners,
-      transforms returning a 16 KiB subarray of a 64 KiB Buffer, and transforms
-      feeding a sink that completes writes in a microtask. Compare instructions
-      and time per chunk with Node and Bun. Check backpressure, file and HTTP
-      throughput, and peak RSS.
+- [ ] Reduce the cost of a Transform that pushes a Buffer subarray itself before
+      calling its callback. That form takes about 3,449 retired instructions per
+      chunk (Node 2,196, Bun 3,130), while passing the subarray to the callback
+      takes 1,272 (2,102, 3,026). A Writable that completes in a microtask still
+      trails Bun by about 370 instructions, and a sustained 24-byte data listener
+      trails Node by about 38. Check backpressure, file and HTTP throughput, and
+      peak RSS.
 
 - [ ] Close the remaining EventEmitter gaps. Emitting to a persistent listener
       takes about 374 retired instructions (Node 251, Bun 32), and two symbol

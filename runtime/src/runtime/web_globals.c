@@ -815,7 +815,7 @@ static MalValue mal_web_atob(
  * queueMicrotask.
  * --------------------------------------------------------------------------- */
 
-static MalValue mal_web_queue_microtask(
+MalValue mal_web_queue_microtask(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
     (void) self;
     (void) nt;

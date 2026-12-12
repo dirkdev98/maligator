@@ -29,6 +29,9 @@ typedef enum MalWebGroup {
     MAL_WEB_GROUP_COUNT,
 } MalWebGroup;
 
+MalValue mal_web_queue_microtask(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
+    MalValue new_target, MalValue callee);
+
 /* Defines the group's classes on `exports`; false after throwing. */
 typedef bool (*MalWebGroupBuild)(MalVm *vm, MalObject *exports);
 

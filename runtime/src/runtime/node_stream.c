@@ -5252,10 +5252,30 @@ static MalValue stream_complete_forwarded_write(StreamWriteCall *offer) {
     return MAL_VALUE_UNDEFINED;
 }
 
+#if !MAL_REALMS
+static void stream_onwrite_microtask(MalVm *vm, void *data, MalValue onwrite, bool rejected) {
+    (void) data; (void) rejected;
+    // The job roots onwrite. Its native body can hold unrooted stream temporaries.
+    stream_clear_completion(vm);
+    vm->gc_native_frames++;
+    stream_onwrite(vm, MAL_VALUE_UNDEFINED, nullptr, 0, MAL_VALUE_UNDEFINED, onwrite);
+    vm->gc_native_frames--;
+}
+#endif
+
 static MalValue stream_try_forward_onwrite(MalHostCallback *scope, MalVm *vm, MalValue callee, MalValue receiver,
     const MalValue *args, i32 argc) {
-    (void) vm; (void) receiver; (void) args;
     StreamWriteCall *offer = (StreamWriteCall *) scope;
+    if (argc == 1 && args[0] == offer->done && stream_is_native(vm, callee, mal_web_queue_microtask)
+        && stream_is_native(vm, offer->done, stream_onwrite)) {
+#if MAL_REALMS
+        return mal_web_queue_microtask(vm, receiver, args, argc, MAL_VALUE_UNDEFINED, callee);
+#else
+        (void) receiver;
+        mal_vm_enqueue_host_job(vm, stream_onwrite_microtask, nullptr, false, offer->done);
+        return MAL_VALUE_UNDEFINED;
+#endif
+    }
     return stream_can_forward_onwrite(offer, callee, argc) ? stream_complete_forwarded_write(offer) : MAL_VALUE_EMPTY;
 }
 

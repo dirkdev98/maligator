@@ -179,3 +179,41 @@ async function microtaskWriteOrdering() {
 	console.log("microtask write ordering", log.join(","));
 }
 await microtaskWriteOrdering();
+
+async function replacedMicrotaskDuringDrain() {
+	const enqueue = globalThis.queueMicrotask;
+	const chunk = Buffer.alloc(8);
+	let reads = 0;
+	let bytes = 0;
+	const observed = [];
+	const source = new Readable({
+		read() {
+			this.push(reads++ < 8 ? chunk : null);
+		},
+	});
+	const sink = new Writable({
+		highWaterMark: 1,
+		write(data, encoding, callback) {
+			bytes += data.length;
+			queueMicrotask(callback);
+		},
+	});
+	sink.on("drain", () => {
+		if (bytes !== 3 * chunk.length) return;
+		globalThis.queueMicrotask = (callback) => {
+			observed.push(bytes);
+			enqueue(callback);
+		};
+	});
+	try {
+		await new Promise((resolve, reject) => {
+			pipeline(source, new PassThrough(), sink, (error) =>
+				error ? reject(error) : resolve(),
+			);
+		});
+	} finally {
+		globalThis.queueMicrotask = enqueue;
+	}
+	console.log("replacement microtask sees writes", bytes, observed.join(","));
+}
+await replacedMicrotaskDuringDrain();
