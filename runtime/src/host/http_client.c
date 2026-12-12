@@ -1179,7 +1179,7 @@ static ssize_t client_read_tls(MalHttpClient *client, byte *bytes, usize length)
             int status = mal_tls_client_read_ciphertext(client->tls,
                     (const uint8_t *)client->tls_input + client->tls_input_offset,
                     available, &consumed);
-            if (status != MAL_TLS_STATUS_OK || consumed > available || consumed == 0) {
+            if (status < 0 || consumed > available || consumed == 0) {
                 if (status == MAL_TLS_STATUS_NAME_MISMATCH) client->tls_failure = MAL_HTTP_CLIENT_FAILURE_TLS_NAME;
                 else if (client->tls_operations->session_info(client->tls, MAL_TLS_INFO_AUTHORIZATION_ERROR, nullptr, 0) > 0)
                     client->tls_failure = MAL_HTTP_CLIENT_FAILURE_TLS_VERIFY;
@@ -1205,7 +1205,7 @@ static ssize_t client_read_tls(MalHttpClient *client, byte *bytes, usize length)
         if (count == 0) {
             client->read_ended = true;
             usize consumed = 0;
-            if (mal_tls_client_read_ciphertext(client->tls, nullptr, 0, &consumed) != MAL_TLS_STATUS_OK
+            if (mal_tls_client_read_ciphertext(client->tls, nullptr, 0, &consumed) < 0
                 || mal_tls_client_read_plaintext(client->tls, (uint8_t *)bytes, length, &produced) != MAL_TLS_STATUS_OK) {
                 errno = EPROTO; return -1;
             }

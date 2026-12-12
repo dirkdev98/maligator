@@ -1671,7 +1671,7 @@ static ssize_t conn_tls_read(MalHttpConn *c, char *out, usize length) {
         }
         usize consumed = 0;
         int status = mal_tls_client_read_ciphertext(c->tls, input, available, &consumed);
-        if (status != MAL_TLS_STATUS_OK || consumed == 0 || consumed > available) {
+        if (status < 0 || consumed == 0 || consumed > available) {
             (void) conn_tls_flush(c); // Send the alert before closing.
             c->tls_error = EPROTO;
             errno = EPROTO;

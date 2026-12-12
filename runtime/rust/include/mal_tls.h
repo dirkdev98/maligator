@@ -143,6 +143,7 @@ intptr_t mal_tls_ticket_export(const MalTlsTicket *ticket, uint8_t *output, size
 const MalTlsTicket *mal_tls_ticket_import(const uint8_t *token, size_t token_len);
 int32_t mal_tls_session_reused(const MalTlsClient *client);
 void mal_tls_client_config_free(MalTlsClientConfig **config);
+/* Returns the plaintext bytes ready to read after consuming the input prefix, or a negative status. */
 int32_t mal_tls_client_read_ciphertext(
     MalTlsClient *handle, const uint8_t *input, size_t input_len,
     size_t *consumed);

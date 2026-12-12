@@ -192,7 +192,7 @@ static byte *tcp_fit(byte *bytes, usize length, usize capacity) {
     return fitted;
 }
 
-static int tcp_tls_publish_plaintext(MalTcpConnection *connection) {
+static int tcp_tls_publish_plaintext(MalTcpConnection *connection, usize available) {
     if (!connection->tls_connected_reported
         && mal_tls_client_is_handshaking(connection->tls) == 0) {
         MalTcpProgress *secure = calloc(1, sizeof(MalTcpProgress));
@@ -202,22 +202,16 @@ static int tcp_tls_publish_plaintext(MalTcpConnection *connection) {
         mal_reactor_cancel_timer(&connection->host->reactor, &connection->handshake_deadline);
         if (!tcp_progress(connection, secure)) return ENOMEM;
     }
-    // Rustls decrypts a record at a time, so a buffer of one record's plaintext usually
-    // fills exactly and reaches the reader without the copy tcp_fit makes of a short read.
-    // Node's TLS sockets also emit at most one record per chunk.
-    const usize record = 16 * 1024;
-    for (;;) {
-        byte *plain = malloc(record);
+    // Node limits each TLSSocket chunk to one maximum TLS plaintext record.
+    while (available > 0) {
+        usize length = available < 16 * 1024 ? available : 16 * 1024;
+        byte *plain = malloc(length);
         if (plain == nullptr) return ENOMEM;
         usize produced = 0;
-        int status = mal_tls_client_read_plaintext(connection->tls, plain, record, &produced);
-        if (status != MAL_TLS_STATUS_OK) {
+        if (mal_tls_client_read_plaintext(connection->tls, plain, length, &produced) != MAL_TLS_STATUS_OK
+            || produced == 0) {
             free(plain);
             return EPROTO;
-        }
-        if (produced == 0) {
-            free(plain);
-            break;
         }
         MalTcpProgress *progress = calloc(1, sizeof(MalTcpProgress));
         if (progress == nullptr) {
@@ -226,11 +220,10 @@ static int tcp_tls_publish_plaintext(MalTcpConnection *connection) {
         }
         progress->kind = MAL_TCP_DATA;
         progress->decrypted = true;
-        progress->bytes = tcp_fit(plain, produced, record);
+        progress->bytes = plain;
         progress->length = produced;
         if (!tcp_progress(connection, progress)) return ENOMEM;
-        // A short read drained rustls's plaintext.
-        if (produced < record) break;
+        available -= produced;
     }
     return 0;
 }
@@ -291,15 +284,15 @@ static void tcp_read_tls(MalTcpConnection *connection, byte *bytes, usize count)
     while (offset < count) {
         usize consumed = 0;
         usize available = count - offset;
-        if (mal_tls_client_read_ciphertext(connection->tls, bytes + offset, available, &consumed)
-                != MAL_TLS_STATUS_OK || consumed == 0 || consumed > available) {
+        int plaintext = mal_tls_client_read_ciphertext(connection->tls, bytes + offset, available, &consumed);
+        if (plaintext < 0 || consumed == 0 || consumed > available) {
             tcp_tls_send_alert(connection);
             error = EPROTO;
             break;
         }
         offset += consumed;
         // Rustls can accept another prefix once its pending plaintext has been drained.
-        error = tcp_tls_publish_plaintext(connection);
+        error = tcp_tls_publish_plaintext(connection, (usize) plaintext);
         if (error != 0) break;
     }
     free(bytes);

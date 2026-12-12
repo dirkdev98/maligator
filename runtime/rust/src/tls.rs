@@ -1471,7 +1471,7 @@ pub unsafe extern "C" fn mal_tls_client_read_ciphertext(
                     || end == input.len()
                     || client.connection.is_handshaking()
                 {
-                    break;
+                    return i32::try_from(state.plaintext_bytes_to_read()).unwrap_or(MAL_TLS_STATUS_ERROR);
                 }
             }
             Err(error) => {
@@ -1486,7 +1486,6 @@ pub unsafe extern "C" fn mal_tls_client_read_ciphertext(
             }
         }
     }
-    MAL_TLS_STATUS_OK
 }
 
 // OpenSSL's reason strings, which Node turns into `ERR_SSL_*` codes, for the failures
