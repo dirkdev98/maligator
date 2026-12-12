@@ -29,6 +29,7 @@ const consumers: Readonly<
 		"bounded-inline",
 		"eval-local-references",
 		"eval-ordered-records",
+		"node-stream-construct-options",
 		"owning-argument-forwarding",
 		"primitive-numeric",
 		"primordial-binding-guards",
