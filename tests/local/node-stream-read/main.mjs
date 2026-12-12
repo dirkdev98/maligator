@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { PassThrough, Readable } from "node:stream";
+import { pipeline as pipelinePromise } from "node:stream/promises";
 
 const log = [];
 const tick = () => new Promise((resolve) => setImmediate(resolve));
@@ -367,17 +368,20 @@ asyncPromiseSource.once("data", (chunk) =>
 );
 await asyncPromiseEnd;
 
-// A flowing byte source whose _read pushes one chunk per call: each read runs before
-// the previous chunk is delivered, and every way out of that loop keeps Node's order.
-async function flowScenario(name, { onData, onRead, pipe, highWaterMark } = {}) {
+// A flowing source prefetches before delivering the previous chunk.
+async function flowScenario(
+	name,
+	{ onData, onRead, pipe, highWaterMark, objectMode } = {},
+) {
 	const log = [];
 	let reads = 0;
 	const source = new Readable({
 		highWaterMark,
-		read() {
+		objectMode,
+		read(size) {
 			reads += 1;
 			log.push(`read${reads}:${this.readableLength}`);
-			if (onRead?.(this, reads)) return;
+			if (onRead?.(this, reads, size, log)) return;
 			this.push(reads <= 4 ? Buffer.alloc(4, 96 + reads) : null);
 		},
 	});
@@ -398,6 +402,74 @@ async function flowScenario(name, { onData, onRead, pipe, highWaterMark } = {}) 
 await flowScenario("plain");
 await flowScenario("nested read", {
 	onData: (source, chunk, log) => chunk === "bbbb" && log.push(`nested:${source.read()}`),
+});
+await flowScenario("objects keep the prefetched head visible to a nested read", {
+	objectMode: true,
+	highWaterMark: 2,
+	onRead(source, n) {
+		if (n > 4) return false;
+		const room = source.push(n === 2 ? undefined : n);
+		console.log(
+			"object push",
+			n,
+			room,
+			source.readableLength,
+			source._readableState.buffer
+				.slice(source._readableState.bufferIndex)
+				.map(String)
+				.join(","),
+		);
+		return true;
+	},
+	onData(source, chunk, log) {
+		if (chunk === "1") log.push(`nested:${source.read()}`);
+	},
+});
+await flowScenario("objects use a replaced read on the next pull", {
+	objectMode: true,
+	onData(source, chunk, log) {
+		if (chunk !== "aaaa") return;
+		const read = source.read;
+		source.read = function (size) {
+			log.push(`public read:${size}`);
+			source.read = read;
+			return read.call(this, size);
+		};
+	},
+});
+await flowScenario("each pull uses the current highWaterMark", {
+	highWaterMark: 8,
+	onRead(source, n, size, log) {
+		log.push(`size:${size}`);
+		if (n === 2) source._readableState.highWaterMark = 16;
+	},
+});
+await flowScenario("a producer pushes to its current readable state", {
+	onRead(source, n, size, log) {
+		if (n !== 3) return false;
+		const original = source._readableState;
+		const other = new Readable({ read() {} });
+		source._readableState = other._readableState;
+		source.push(Buffer.from("elsewhere"));
+		log.push(`alternate:${other.readableLength}:${original.length}:${other.read()}`);
+		source._readableState = original;
+		source.push(Buffer.from("cccc"));
+		return true;
+	},
+});
+await flowScenario("reading through a shared state materializes its parked chunk", {
+	highWaterMark: 4,
+	onRead(source, n, size, log) {
+		if (n !== 2) return false;
+		source.push(Buffer.from("bbbb"));
+		const alias = new Readable({ read() {} });
+		alias._readableState = source._readableState;
+		alias.read(0);
+		log.push(
+			`shared:${source.readableLength}:${alias._readableState.fastChunk === null}:${alias._readableState.buffer.length}`,
+		);
+		return true;
+	},
 });
 await flowScenario("set encoding", {
 	onData: (source, chunk) => chunk === "bbbb" && source.setEncoding("utf8"),
@@ -423,6 +495,291 @@ await flowScenario("push then end", {
 await flowScenario("listener removed", {
 	onData: (source, chunk) => chunk === "bbbb" && source.removeAllListeners("data"),
 });
+await flowScenario("flow observes a replaced data listener and emit", {
+	onData(source, chunk, log) {
+		if (chunk !== "aaaa") return;
+		source.removeAllListeners("data");
+		source.on("data", function (value) {
+			log.push(`new:${value}:${this === source}`);
+			if (String(value) !== "bbbb") return;
+			const emit = source.emit;
+			source.emit = function (name, ...args) {
+				if (name === "data") log.push(`emit:${args[0]}`);
+				return emit.call(this, name, ...args);
+			};
+		});
+	},
+});
+await flowScenario("a piped destination replaces write between chunks", {
+	pipe(source, log) {
+		const dest = new Writable({
+			write(chunk, encoding, done) {
+				log.push(`sink:${chunk}:${this.writableLength}`);
+				if (String(chunk) === "bbbb") {
+					const emit = source.emit;
+					source.emit = function (name, ...args) {
+						if (name === "data") log.push(`emit:${args[0]}`);
+						return emit.call(this, name, ...args);
+					};
+					const write = this.write;
+					this.write = function (value, ...args) {
+						log.push(`override:${value}`);
+						return write.call(this, value, ...args);
+					};
+				}
+				if (String(chunk) === "cccc")
+					source.once("data", (value) => log.push(`also:${value}`));
+				done();
+			},
+		});
+		source.pipe(dest);
+	},
+});
+await flowScenario("a ready pipe reads _write before its completion callback", {
+	pipe(source, log) {
+		const dest = new Writable({
+			write(chunk, encoding, done) {
+				log.push(`initial:${chunk}`);
+				const publicWrite = this.write;
+				this.write = function (value, ...args) {
+					log.push(`public:${value}`);
+					return publicWrite.call(this, value, ...args);
+				};
+				const onwrite = this._writableState.onwrite;
+				Object.defineProperty(this, "_write", {
+					configurable: true,
+					get() {
+						log.push(`get:${this.writableLength}`);
+						this._writableState.onwrite = (...args) => {
+							log.push(`onwrite:${this.writableLength}`);
+							return onwrite(...args);
+						};
+						return (value, _encoding, callback) => {
+							log.push(`replacement:${value}:${this.writableLength}`);
+							callback();
+						};
+					},
+				});
+				done();
+			},
+		});
+		source.pipe(dest);
+	},
+});
+await flowScenario("an object pipe uses the current public write", {
+	objectMode: true,
+	pipe(source, log) {
+		const dest = new Writable({
+			objectMode: true,
+			write(chunk, encoding, done) {
+				log.push(`sink:${chunk}:${encoding}`);
+				if (String(chunk) === "bbbb") {
+					const write = this.write;
+					this.write = function (value, ...args) {
+						log.push(`public:${value}`);
+						return write.call(this, value, ...args);
+					};
+				}
+				done();
+			},
+		});
+		source.pipe(dest);
+	},
+});
+await flowScenario("a ready byte pipe reads its current destination", {
+	pipe(source, log) {
+		const other = new Writable({
+			write(chunk, encoding, done) {
+				log.push(`other:${chunk}`);
+				done();
+			},
+		});
+		other.write(Buffer.from("warm"));
+		const dest = new Writable({
+			write(chunk, encoding, done) {
+				log.push(`original:${chunk}`);
+				if (String(chunk) === "bbbb") source._readableState.pipes[0] = other;
+				done();
+			},
+		});
+		source.pipe(dest);
+	},
+});
+await flowScenario("a pipe can return to event delivery between writes", {
+	pipe(source, log) {
+		const sink = new Writable({
+			write(chunk, encoding, done) {
+				log.push(`sink:${chunk}`);
+				if (String(chunk) === "bbbb") {
+					source._readableState.pipeOnData = null;
+					const write = this.write;
+					this.write = function (value, ...args) {
+						log.push(`public:${value}`);
+						return write.call(this, value, ...args);
+					};
+				}
+				done();
+			},
+		});
+		source.pipe(sink);
+	},
+});
+await flowScenario("a backpressured pipe resolves its pause hook after _write", {
+	pipe(source, log) {
+		const sink = new Writable({
+			highWaterMark: 1,
+			write(chunk, encoding, done) {
+				log.push(`sink:${chunk}`);
+				if (String(chunk) !== "bbbb") return done();
+				const state = source._readableState;
+				const pause = state.pipePause;
+				state.pipePause = function () {
+					log.push(`pause:${this === state}:${sink.writableNeedDrain}`);
+					pause();
+				};
+				process.nextTick(done);
+			},
+		});
+		source.pipe(sink);
+	},
+});
+await flowScenario("a corked byte pipe resumes after its buffered write drains", {
+	pipe(source, log) {
+		const dest = new Writable({
+			highWaterMark: 4,
+			write(chunk, encoding, done) {
+				log.push(`write:${chunk}:${this.writableLength}`);
+				if (String(chunk) === "bbbb") {
+					this.cork();
+					const write = this.write;
+					this.write = function (value, ...args) {
+						const room = write.call(this, value, ...args);
+						log.push(`public:${value}:${room}:${this.writableNeedDrain}`);
+						return room;
+					};
+					process.nextTick(() => {
+						log.push(`uncork:${this.writableLength}`);
+						this.uncork();
+					});
+				}
+				done();
+			},
+		});
+		dest.on("drain", () => log.push("drain"));
+		source.pipe(dest);
+	},
+});
+{
+	const log = [];
+	const failure = new Error("sink failed");
+	let reads = 0;
+	const source = new Readable({
+		read() {
+			this.push(++reads <= 4 ? Buffer.from(String(reads)) : null);
+		},
+	});
+	const sink = new Writable({
+		write(chunk, encoding, done) {
+			log.push(`write:${chunk}`);
+			if (String(chunk) === "2") throw failure;
+			done();
+		},
+		destroy(error, done) {
+			log.push(
+				`destroy:${error === failure}:${this.writableLength}:${this._writableState.sync}`,
+			);
+			done(error);
+		},
+	});
+	sink.on("unpipe", () => log.push("unpipe"));
+	try {
+		await pipelinePromise(source, sink);
+	} catch (error) {
+		log.push(`rejected:${error === failure}:${source.destroyed}:${sink.destroyed}`);
+	}
+	console.log("ready pipe write throws", log.join(" "));
+}
+{
+	const order = [];
+	const sink = new Writable({
+		write(chunk, encoding, done) {
+			order.push(`inside:${this._writableState.sync}`);
+			this._writableState.sync = false;
+			done();
+			order.push("returned");
+		},
+	});
+	order.push(`initial:${sink._writableState.sync}`);
+	sink.write("x", () => order.push("callback"));
+	order.push(`after:${sink._writableState.sync}`);
+	await new Promise((resolve) => sink.end(resolve));
+	console.log("writable sync controls callback ordering", order.join(" "));
+}
+await flowScenario("a steady byte pipe bypasses public write on a Transform", {
+	pipe(source, log) {
+		const transform = new Transform({
+			transform(chunk, encoding, done) {
+				log.push(`transform:${chunk}:${this.writableLength}`);
+				if (String(chunk) === "bbbb") {
+					const write = this.write;
+					this.write = function (value, ...args) {
+						log.push(`public:${value}`);
+						return write.call(this, value, ...args);
+					};
+				}
+				done(null, chunk);
+			},
+		});
+		transform.on("data", (chunk) => log.push(`out:${chunk}`));
+		source.pipe(transform);
+	},
+});
+{
+	const order = [];
+	let firstDone;
+	const sink = new Writable({
+		write(chunk, encoding, done) {
+			firstDone ??= done;
+			order.push(
+				`write:${chunk}:${done === firstDone}:${done === this._writableState.onwrite}`,
+			);
+			done();
+			if (String(chunk) === "a") this.write("b");
+			order.push(`after:${chunk}:${this.writableLength}`);
+		},
+	});
+	const bound = sink._writableState.onwrite;
+	sink.write("a");
+	sink.write("c");
+	await new Promise((resolve) => sink.end(resolve));
+	console.log(
+		"nested writes share the stream's callback",
+		order.join(" "),
+		bound === firstDone,
+	);
+}
+{
+	const order = [];
+	const sink = new Writable({
+		write(chunk, encoding, done) {
+			order.push(`write:${chunk}:${this.writableLength}`);
+			if (String(chunk) === "a") this.write("b", () => order.push("callback:b"));
+			done();
+			order.push(`after:${chunk}:${this.writableLength}`);
+		},
+	});
+	const original = sink._writableState.onwrite;
+	sink._writableState.onwrite = function (...args) {
+		order.push(`onwrite:${sink.writableLength}`);
+		return original(...args);
+	};
+	sink.write("a", () => order.push("callback:a"));
+	await new Promise((resolve) => sink.end(resolve));
+	console.log(
+		"an observed onwrite drains queued writes before returning",
+		order.join(" "),
+	);
+}
 await flowScenario("pipe through", {
 	pipe: (source, log) =>
 		source.pipe(new PassThrough()).pipe(

@@ -1112,12 +1112,26 @@ typedef struct EeModeRow {
 
 #define EE_MODE_ROWS 16
 
+// A 'data' delivery reads both slots again after callbacks can replace the table or its listener.
+typedef struct MalNodeDataSite {
+    const MalShape *receiver_shape;
+    const MalObject *prototype;
+    const MalShape *events_shape;
+    u64 epoch;
+    u64 heap_epoch;
+#if MAL_REALMS
+    MalRealm *realm;
+#endif
+    u32 data_slot;
+} MalNodeDataSite;
+
 // The VM owns these, since inline caches register with the prototypes they depend on.
 struct MalNodeEmitLoads {
     MalInlineCache sites[EE_EMIT_SETS][EE_EMIT_ROWS];
     u8 refill[EE_EMIT_SETS];
     EeListenerRow listeners[EE_LISTENER_ROWS];
     EeModeRow modes[EE_MODE_ROWS];
+    MalNodeDataSite flow_data;
 };
 
 static void ee_emit_loads_free(MalVm *vm) {
@@ -1320,6 +1334,56 @@ MalCompletion mal_node_events_emit_named(
         return (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_boolean(false)};
     }
     return ee_emit_named_listeners(vm, receiver, name, argument, listeners);
+}
+
+static __attribute__((noinline)) MalValue ee_flow_listener_fill(MalVm *vm, MalValue receiver, MalNodeDataSite *site, bool *ordinary_emit) {
+    MalObject *source = mal_value_to_object(receiver);
+    if (source->storage_kind != MAL_OBJECT_COMPACT) return MAL_VALUE_EMPTY;
+    MalObject *events = ee_constructed_events(vm, source);
+    if (events == nullptr || events->header.type != MAL_HEAP_OBJECT) return MAL_VALUE_EMPTY;
+    MalKey key = ee_hot_key(vm, MAL_HOT_KEY_DATA);
+    i32 index = mal_shape_find(events->shape, key, MAL_SHAPE_FIND_GET_OWN);
+    if (index < 0 || !mal_shape_slot_holds_data_key(events->shape, (u32) index, key.value)) return MAL_VALUE_EMPTY;
+    MalInlineCache *emit = ee_emit_row(vm->node_emit_loads->sites[ee_emit_set(source->shape)], source->shape);
+    if (emit == nullptr || emit->mode != MAL_IC_MODE_INHERITED_VALUE || emit->poly_count == 0
+        || emit->receiver_type != MAL_HEAP_OBJECT || emit->proto_object[0] != mal_object_prototype(source)
+        || !ee_is_native_emit(vm, emit->value)) {
+        return mal_object_field_load_shaped(events, events->shape->props[index].slot);
+    }
+    *ordinary_emit = true;
+    *site = (MalNodeDataSite) {
+        .receiver_shape = source->shape, .prototype = mal_object_prototype(source),
+#if MAL_REALMS
+        .realm = vm->current_realm,
+#endif
+        .events_shape = events->shape, .epoch = vm->isolate->prototype_chain_epoch,
+        .heap_epoch = vm->heap.epoch, .data_slot = events->shape->props[index].slot,
+    };
+    return mal_object_field_load_shaped(events, site->data_slot);
+}
+
+MalValue mal_node_events_flow_listener(MalVm *vm, MalValue receiver, bool *ordinary_emit) {
+    *ordinary_emit = false;
+    if (vm->node_emit_loads == nullptr || !mal_value_is_heap_type(receiver, MAL_HEAP_OBJECT)) return MAL_VALUE_EMPTY;
+    MalNodeDataSite *site = &vm->node_emit_loads->flow_data;
+    MalObject *source = mal_value_to_object(receiver);
+    if (site->receiver_shape == source->shape && source->storage_kind == MAL_OBJECT_COMPACT
+        && site->epoch == vm->isolate->prototype_chain_epoch && site->epoch != 0
+#if MAL_REALMS
+        && site->realm == vm->current_realm
+#endif
+        && site->heap_epoch == vm->heap.epoch && site->prototype == mal_object_prototype(source)) {
+        MalValue events = mal_object_field_load_shaped(source, 0);
+        if (mal_value_is_heap_type(events, MAL_HEAP_OBJECT) && mal_value_to_object(events)->shape == site->events_shape) {
+            *ordinary_emit = true;
+            return mal_object_field_load_shaped(mal_value_to_object(events), site->data_slot);
+        }
+    }
+    return ee_flow_listener_fill(vm, receiver, site, ordinary_emit);
+}
+
+void mal_node_events_call_flow_listener(MalVm *vm, MalValue receiver, const MalValue *chunk, MalValue listener) {
+    ee_call_listener(vm, listener, receiver, ee_hot_key(vm, MAL_HOT_KEY_DATA).value, chunk, 1);
 }
 
 bool mal_node_events_emit_data(
