@@ -2315,7 +2315,6 @@ typedef struct MalVm {
     usize node_http_server_response_prototype_properties;
 
     /** Canonical node:http ServerResponse parent/constructor/dispatch layouts. */
-    MalShapeAppendPlan node_http_server_response_root_append_plan;
     MalShapeAppendPlan node_http_server_response_constructor_append_plan;
     MalShapeAppendPlan node_http_server_response_dispatch_append_plan;
     MalShapeAppendPlan node_http_server_response_constructed_dispatch_append_plan;

@@ -2352,6 +2352,8 @@ static void http_incoming_message_dispatch_shapes(MalVm *vm) {
     vm->node_http_incoming_message_dispatch_append_plan = dispatch_plan;
 }
 
+enum { HTTP_SERVER_RESPONSE_HEADERS_SLOT = 11 };
+
 static void http_server_response_shapes(MalVm *vm) {
     if (vm->node_http_server_response_dispatch_append_plan.source != nullptr) return;
 
@@ -2361,6 +2363,9 @@ static void http_server_response_shapes(MalVm *vm) {
         "writableEnded", "writableFinished",
     };
     static const char *dispatch_names[] = {"socket", "connection"};
+    static_assert(countof(parent_names) + countof(constructor_names)
+                      == HTTP_SERVER_RESPONSE_HEADERS_SLOT,
+                  "ServerResponse header record slot must match its shape");
     static_assert(countof(parent_names) + countof(constructor_names)
                       + 2 + countof(dispatch_names) <= MAL_SHAPE_MAX_INLINE_SLOTS,
                    "ServerResponse dispatch shape exceeds inline slots");
@@ -2393,20 +2398,15 @@ static void http_server_response_shapes(MalVm *vm) {
     // response from the public constructor reaches dispatch one key further along.
     MalShape *constructed = mal_shape_add_property(
         outgoing, mal_intrinsic_string_key(vm, (const byte *) dispatch_names[0]), HTTP_VISIBLE);
-    MalShapeAppendPlan root_plan = {0};
     MalShapeAppendPlan constructor_plan = {0};
     MalShapeAppendPlan dispatch_plan = {0};
     MalShapeAppendPlan constructed_dispatch_plan = {0};
-    (void) mal_object_append_plan_init(
-        &root_plan, root, constructor,
-        (u32) (countof(parent_names) + countof(constructor_names)));
     (void) mal_object_append_plan_init(
         &constructor_plan, parent, constructor,
         (u32) countof(constructor_names));
     (void) mal_object_append_plan_init(
         &dispatch_plan, outgoing, dispatch, (u32) countof(dispatch_names));
     (void) mal_object_append_plan_init(&constructed_dispatch_plan, constructed, dispatch, 1);
-    vm->node_http_server_response_root_append_plan = root_plan;
     vm->node_http_server_response_constructor_append_plan = constructor_plan;
     vm->node_http_server_response_dispatch_append_plan = dispatch_plan;
     vm->node_http_server_response_constructed_dispatch_append_plan = constructed_dispatch_plan;
@@ -2551,8 +2551,13 @@ enum {
 
 static MalArrayObject *http_outgoing_headers(MalVm *vm, MalValue receiver) {
     if (!mal_value_is_object(receiver)) return nullptr;
-    MalPropertyLookup record = mal_object_get_own(
-        mal_value_to_object(receiver), mal_key_from_value(vm->node_http_headers_marker));
+    MalObject *object = mal_value_to_object(receiver);
+    MalValue marker = vm->node_http_headers_marker;
+    if (mal_shape_slot_holds_data_key(object->shape, HTTP_SERVER_RESPONSE_HEADERS_SLOT, marker)) {
+        return mal_value_to_array_object(mal_object_field_load_shaped(
+            object, HTTP_SERVER_RESPONSE_HEADERS_SLOT));
+    }
+    MalPropertyLookup record = mal_object_get_own(object, mal_key_from_value(marker));
     return record.present && mal_value_is_array_object(record.desc.value)
         ? mal_value_to_array_object(record.desc.value) : nullptr;
 }
@@ -2578,16 +2583,26 @@ static bool http_outgoing_can_initialize(MalVm *vm, MalValue receiver) {
     return true;
 }
 
+static MalValue http_outgoing_new_header_record(MalVm *vm) {
+    static const MalValue initial[] = {
+        [HTTP_OUTGOING_COMMITTED] = MAL_VALUE_FALSE,
+        [HTTP_OUTGOING_SERIALIZING] = MAL_VALUE_FALSE,
+        [HTTP_OUTGOING_ERRORED] = MAL_VALUE_NULL,
+        [HTTP_OUTGOING_CLOSED] = MAL_VALUE_FALSE,
+        [HTTP_OUTGOING_HAS_STORED_HEADERS] = MAL_VALUE_FALSE,
+        [HTTP_OUTGOING_FLUSH_ERROR] = MAL_VALUE_NULL,
+    };
+    // Keep the first four name/value pairs with the flags, in one managed cell.
+    return mal_value_from_array_object(mal_array_object_new_inline_values(
+        &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]),
+        HTTP_OUTGOING_ENTRIES, HTTP_OUTGOING_ENTRIES + 8, initial));
+}
+
 static void http_outgoing_initialize(MalVm *vm, MalValue receiver) {
     MalValue roots[] = {receiver, mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    MalArrayObject *record = mal_intrinsic_new_dense_array(vm, HTTP_OUTGOING_ENTRIES);
-    roots[1] = mal_value_from_array_object(record);
-    for (u32 i = 0; i < HTTP_OUTGOING_ENTRIES; i++)
-        (void) mal_array_object_store(record, mal_key_index(i), mal_value_new_boolean(false));
-    (void) mal_array_object_store(record, mal_key_index(HTTP_OUTGOING_ERRORED), mal_value_new_null());
-    (void) mal_array_object_store(record, mal_key_index(HTTP_OUTGOING_FLUSH_ERROR), mal_value_new_null());
+    roots[1] = http_outgoing_new_header_record(vm);
     MalPropertyDesc property = {.flags = MAL_PROPERTY_WRITABLE, .value = roots[1]};
     (void) mal_object_define_own(mal_value_to_object(roots[0]),
         mal_key_from_value(vm->node_http_headers_marker), &property);
@@ -2664,32 +2679,30 @@ static MalValue http_new_server_response(MalVm *vm) {
     MalObject *prototype = mal_value_is_object(prototype_value)
         ? mal_value_to_object(prototype_value)
         : mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]);
-    MalValue roots[] = {mal_value_new_undefined(), mal_value_new_undefined()};
+    MalValue fields[] = {
+        MAL_VALUE_UNDEFINED, mal_value_from_i32(0), MAL_VALUE_UNDEFINED, MAL_VALUE_FALSE,
+        mal_value_from_i32(200), MAL_VALUE_UNDEFINED, MAL_VALUE_FALSE, MAL_VALUE_NULL,
+        MAL_VALUE_FALSE, MAL_VALUE_FALSE, MAL_VALUE_FALSE,
+        MAL_VALUE_UNDEFINED, MAL_VALUE_TRUE,
+    };
     MalRootSpan root;
-    mal_gc_root(&root, roots, countof(roots));
-    roots[0] = mal_value_from_object(
-        mal_object_new_reserved(&vm->heap, prototype, HTTP_SERVER_RESPONSE_SLOTS));
-    roots[1] = mal_node_events_new_table(vm, MAL_NODE_EVENTS_TABLE_OUTGOING);
+    mal_gc_root(&root, fields, countof(fields));
+    fields[0] = mal_node_events_new_table(vm, MAL_NODE_EVENTS_TABLE_OUTGOING);
+    fields[HTTP_SERVER_RESPONSE_HEADERS_SLOT] = http_outgoing_new_header_record(vm);
     http_server_response_shapes(vm);
-    static const char *names[] = {
-        "_events", "_eventsCount", "_maxListeners", "destroyed",
-        "statusCode", "statusMessage", "headersSent", "_header", "finished",
-        "writableEnded", "writableFinished",
-    };
-    MalValue values[] = {
-        roots[1], mal_value_from_i32(0), mal_value_new_undefined(), mal_value_new_boolean(false),
-        mal_value_from_i32(200), mal_value_new_undefined(),
-        mal_value_new_boolean(false), mal_value_new_null(),
-        mal_value_new_boolean(false), mal_value_new_boolean(false),
-        mal_value_new_boolean(false),
-    };
-    http_initialize_shaped_object(
-        vm, roots[0], &vm->node_http_server_response_root_append_plan,
-        names, values, countof(values));
-    http_outgoing_initialize(vm, roots[0]);
-    MalValue result = roots[0];
+    MalObject *response = mal_object_try_new_shaped_reserved(
+        &vm->heap, prototype, vm->node_http_server_response_dispatch_append_plan.source,
+        fields, countof(fields), HTTP_SERVER_RESPONSE_SLOTS);
     mal_gc_unroot(&root);
-    return result;
+    if (response == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        return mal_value_new_undefined();
+    }
+    MAL_PERF_COUNT(http_bulk_shaped_objects);
+    MAL_PERF_ADD(http_bulk_shaped_slots, countof(fields));
+    MAL_PERF_ADD(http_property_definitions_avoided, countof(fields));
+    MAL_PERF_ADD(http_shape_transitions_avoided, countof(fields));
+    return mal_value_from_object(response);
 }
 
 // RFC 9110 tchar: visible ASCII without the separators ()<>@,;:\\"/[]?={}.
