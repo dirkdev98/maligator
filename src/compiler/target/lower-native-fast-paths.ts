@@ -2608,18 +2608,31 @@ export function numericLoopBuiltinCallView(
 }
 
 /**
- * The typed array kind of each register whose every write constructs through one
- * global typed array constructor name. Under mutable primordials the name may hold
- * anything, so the kind only predicts what a region's entry then checks.
+ * The typed array kind each register is expected to hold: the one global
+ * constructor every write to it names, or Int32Array for a view passed to
+ * Atomics.wait or Atomics.notify. The region checks each predicted kind on
+ * entry, so a reassigned register or a replaced global constructor only takes
+ * the generic path.
  */
-export function constructedTypedArrayKinds(
+function predictedTypedArrayKinds(
 	fn: BytecodeFunction,
 	stringConstants: ReadonlyArray<ReadonlyArray<number>>,
 ): ReadonlyMap<number, CompilerNumericTypedArrayKind> {
 	const writers = new Map<number, Array<BytecodeInstruction>>();
-	for (const op of fn.instructions)
+	const kinds = new Map<number, CompilerNumericTypedArrayKind>();
+	for (const op of fn.instructions) {
+		if (
+			op.opcode === "CALL_KNOWN" &&
+			(op.operation === "Atomics.wait" || op.operation === "Atomics.notify") &&
+			op.arguments[0] !== undefined
+		) {
+			// Of the two waitable view kinds, only Int32Array stores Numbers.
+			const view = decodeVmValueOperand(op.arguments[0]);
+			if (view.kind === "register") kinds.set(view.register, "Int32Array");
+		}
 		for (const register of vmInstructionWriteRegisters(op))
 			writers.set(register, [...(writers.get(register) ?? []), op]);
+	}
 	const only = <T>(values: ReadonlyArray<T | undefined>): T | undefined =>
 		values.length > 0 && values.every((value) => value === values[0])
 			? values[0]
@@ -2632,7 +2645,6 @@ export function constructedTypedArrayKinds(
 				return coreNumericTypedArrayKind(name);
 			}),
 		);
-	const kinds = new Map<number, CompilerNumericTypedArrayKind>();
 	for (const [register, ops] of writers) {
 		const kind = only(
 			ops.map((op) => {
@@ -2646,7 +2658,6 @@ export function constructedTypedArrayKinds(
 	return kinds;
 }
 
-/** The plan with each element view's predicted kind, when its construction names one. */
 function withExpectedViewKinds(
 	plan: NativeNumericLoopRegionPlan,
 	kinds: ReadonlyMap<number, CompilerNumericTypedArrayKind>,
@@ -5939,7 +5950,7 @@ export function analyzeNativeFastPaths(
 				(ip) => native.instructions[ip],
 			);
 			const builtinCallView = numericLoopBuiltinCallView(fn, builtinCalls);
-			const constructedKinds = constructedTypedArrayKinds(fn, stringConstants);
+			const expectedKinds = predictedTypedArrayKinds(fn, stringConstants);
 			for (const header of loopHeaders) {
 				if (numericLoopBlocked.has(header)) continue;
 				const plan = lowerNumericLoopRegion(
@@ -6025,7 +6036,7 @@ export function analyzeNativeFastPaths(
 					})
 				)
 					continue;
-				numericLoopRegions.push(withExpectedViewKinds(plan, constructedKinds));
+				numericLoopRegions.push(withExpectedViewKinds(plan, expectedKinds));
 				for (const claimedIp of plan.claimedIps) claim(claimedIp);
 			}
 		}

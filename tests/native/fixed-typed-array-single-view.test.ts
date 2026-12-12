@@ -7,6 +7,7 @@ import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
 	buildBackendPairFromOneProgramImage,
 	HOST_MAIN,
+	resolveHarnessExecutionInvocation,
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
@@ -72,4 +73,33 @@ describe("two-access TypedArray storage regions", () => {
 		},
 		600000,
 	);
+});
+
+it("specializes waitable Int32 loops and preserves Atomics results on other inputs", () => {
+	const fixture = "tests/local/waitable-typed-array-region.mjs";
+	const pair = buildBackendPairFromOneProgramImage({
+		fixture,
+		name: "waitable-typed-array-region",
+		outDir,
+		mainFile: HOST_MAIN,
+		config: resolveBuildConfig({
+			engine: { primordials: "locked", eval: false, realms: false },
+		}),
+		environment: { ...process.env, MAL_PERF_STATS: "1" },
+	});
+	const compiled = resolveHarnessExecutionInvocation(pair.compiled);
+	for (const operation of ["wait", "notify"]) {
+		const env = { ...process.env, MAL_PERF_STATS: "1", ATOMIC_REGION: operation };
+		const expected = execFileSync(process.execPath, [fixture], { env, encoding: "utf8" });
+		expect(runToStdout(pair.interpreted, { env: { ATOMIC_REGION: operation } })).toBe(
+			expected,
+		);
+		const run = spawnSync(compiled.executable, compiled.args, { env, encoding: "utf8" });
+		expect(run.status, run.stderr).toBe(0);
+		expect(run.stdout).toBe(expected);
+		const admissions = run.stderr.match(
+			/\[perf-typed-array-region-stats\] .*expected_regions=(\d+)/,
+		);
+		expect(Number(admissions?.[1]), operation).toBeGreaterThan(0);
+	}
 });
