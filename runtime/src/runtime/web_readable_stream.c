@@ -5166,6 +5166,13 @@ static MalValue rs_from_pull(MalVm *vm, MalValue self,
 static MalValue rs_from_cancel(MalVm *vm, MalValue self,
     const MalValue *args, i32 argc, MalValue nt, MalValue callee);
 
+enum {
+    RS_FROM_ITERATOR,
+    RS_FROM_NEXT_METHOD,
+    RS_FROM_BYTE_CHUNKS,
+    RS_FROM_ON_FULFILLED,
+};
+
 static MalValue rs_from_pull_fulfilled(MalVm *vm, MalValue self,
     const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
     (void) self; (void) nt;
@@ -5231,8 +5238,8 @@ static MalValue rs_from_pull(MalVm *vm, MalValue self,
     MalNativeFunctionObject *pull =
         mal_value_to_native_function_object(callee);
     MalValue roots[5] = {
-        mal_native_function_object_get_slot(pull, 0),
-        mal_native_function_object_get_slot(pull, 1),
+        mal_native_function_object_get_slot(pull, RS_FROM_ITERATOR),
+        mal_native_function_object_get_slot(pull, RS_FROM_NEXT_METHOD),
         argc >= 1 ? args[0] : mal_value_new_undefined(),
         mal_value_new_undefined(), mal_value_new_undefined(),
     };
@@ -5248,10 +5255,17 @@ static MalValue rs_from_pull(MalVm *vm, MalValue self,
         vm->completion = rs_normal();
         roots[3] = rs_rejected_promise(vm, error);
     }
-    MalValue slots[] = {roots[2], mal_native_function_object_get_slot(pull, 2), roots[0], callee};
-    roots[4] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots(&vm->heap,
-        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-        mal_intrinsic_ascii(vm, (const byte *) ""), rs_from_pull_fulfilled, slots, countof(slots)));
+    roots[4] = mal_native_function_object_get_slot(pull, RS_FROM_ON_FULFILLED);
+    if (mal_value_is_undefined(roots[4])) {
+        // The iterable source has one controller, and its reactions never expose their handlers.
+        MalValue slots[] = {
+            roots[2], mal_native_function_object_get_slot(pull, RS_FROM_BYTE_CHUNKS), roots[0], callee,
+        };
+        roots[4] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots(&vm->heap,
+            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+            mal_intrinsic_hot_ascii(vm, MAL_HOT_KEY_EMPTY), rs_from_pull_fulfilled, slots, countof(slots)));
+        mal_native_function_object_set_slot(pull, RS_FROM_ON_FULFILLED, roots[4]);
+    }
     MalValue result = rs_iterator_then(
         vm, roots[3], roots[4], mal_value_new_undefined());
     mal_gc_unroot(&span);
@@ -5347,7 +5361,12 @@ static MalValue rs_from_iterable(MalVm *vm, MalValue value, bool bytes) {
     roots[1] = iterator.iterator;
     roots[2] = iterator.next_method;
     roots[3] = mal_value_from_object(mal_object_new(&vm->heap, nullptr));
-    MalValue pull_slots[] = {roots[1], roots[2], mal_value_new_boolean(bytes)};
+    MalValue pull_slots[] = {
+        [RS_FROM_ITERATOR] = roots[1],
+        [RS_FROM_NEXT_METHOD] = roots[2],
+        [RS_FROM_BYTE_CHUNKS] = mal_value_new_boolean(bytes),
+        [RS_FROM_ON_FULFILLED] = mal_value_new_undefined(),
+    };
     roots[4] = mal_value_from_native_function_object(
         mal_native_function_object_new_with_slots(&vm->heap,
             mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
