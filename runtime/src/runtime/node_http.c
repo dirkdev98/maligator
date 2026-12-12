@@ -1553,7 +1553,7 @@ static const HttpCommonName http_common_methods[] = {
 };
 
 /** The lowercase common name equal to `bytes` ignoring ASCII case, or nullptr. */
-static const char *http_common_header_name(
+static const HttpCommonName *http_common_header_name(
     const char *bytes, usize length, bool *wire_lowercase) {
     for (usize i = 0; i < countof(http_common_header_names); i++) {
         const HttpCommonName *candidate = &http_common_header_names[i];
@@ -1568,22 +1568,23 @@ static const char *http_common_header_name(
         }
         if (j == length) {
             *wire_lowercase = lowercase;
-            return candidate->name;
+            return candidate;
         }
     }
     return nullptr;
 }
 
-static void http_incoming_header_names(
+static const HttpCommonName *http_incoming_header_names(
     MalVm *vm, const char *bytes, usize length, MalValue *lower_out, MalValue *raw_out) {
     bool wire_lowercase = false;
-    const char *common = http_common_header_name(bytes, length, &wire_lowercase);
+    const HttpCommonName *common = http_common_header_name(bytes, length, &wire_lowercase);
     MalValue atom = common == nullptr ? mal_value_new_undefined()
-        : mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) common));
+        : mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) common->name));
     *lower_out = common != nullptr ? atom
         : mal_value_from_string(mal_headers_new_lowercase_name(vm, bytes, length));
     *raw_out = common != nullptr && wire_lowercase ? atom
         : http_ascii_value(vm, bytes, length);
+    return common;
 }
 
 static MalValue http_method_value(MalVm *vm, const char *bytes, usize length) {
@@ -7397,9 +7398,73 @@ static bool http_incoming_header_add(
     return true;
 }
 
+enum { HTTP_INCOMING_HEADER_LAYOUT_LIMIT = 8 };
+
+typedef struct {
+    MalShape *shape;
+    const HttpCommonName *names[HTTP_INCOMING_HEADER_LAYOUT_LIMIT];
+} MalNodeHttpHeaderLayout;
+
+static MalNodeHttpHeaderLayout *http_incoming_header_layout(MalVm *vm, usize count) {
+    // Keep one shape per small arity so peers cannot grow the shape tree without bound.
+    static MAL_ISOLATE_LOCAL u64 heap_identity;
+    static MAL_ISOLATE_LOCAL MalNodeHttpHeaderLayout layouts[HTTP_INCOMING_HEADER_LAYOUT_LIMIT];
+    if (count == 0 || count > countof(layouts)) return nullptr;
+    if (heap_identity != vm->heap.identity) {
+        memset(layouts, 0, sizeof(layouts));
+        heap_identity = vm->heap.identity;
+    }
+    return &layouts[count - 1];
+}
+
+static bool http_incoming_headers_in_layout(
+    MalVm *vm, const MalNodeHttpHeaderLayout *layout,
+    const MalNodeHttpIncomingHeader *headers, u32 count,
+    MalValue *headers_out, MalValue *raw_headers_out) {
+    bool lowercase[HTTP_INCOMING_HEADER_LAYOUT_LIMIT];
+    for (u32 i = 0; i < count; i++) {
+        const HttpCommonName *expected = layout->names[i];
+        if (headers[i].name_len != expected->length) return false;
+        lowercase[i] = true;
+        for (u32 j = 0; j < expected->length; j++) {
+            u8 wire = (u8) headers[i].name[j];
+            u8 lower = (u8) expected->name[j];
+            if (wire == lower) continue;
+            if (mal_ascii_to_lower(wire) != lower) return false;
+            lowercase[i] = false;
+        }
+    }
+
+    MalValue values[HTTP_INCOMING_HEADER_LAYOUT_LIMIT * 3 + 1] = {0};
+    MalValue *raw = values + count;
+    MalRootSpan root;
+    mal_gc_root(&root, values, count * 3 + 1);
+    for (u32 i = 0; i < count; i++) {
+        const MalNodeHttpIncomingHeader *header = &headers[i];
+        raw[2 * i] = lowercase[i] ? layout->shape->props[i].key
+            : http_ascii_value(vm, header->name, header->name_len);
+        values[i] = http_ascii_value(vm, header->value, header->value_len);
+        raw[2 * i + 1] = values[i];
+    }
+    raw[2 * count] = mal_value_from_array_object(mal_array_object_new_from_values(
+        &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), raw, 2 * count));
+    *headers_out = mal_value_from_object(mal_object_new_shaped(
+        &vm->heap, nullptr, layout->shape, values, count));
+    *raw_headers_out = raw[2 * count];
+    mal_gc_unroot(&root);
+    return true;
+}
+
 static bool http_incoming_headers(
     MalVm *vm, const MalNodeHttpIncomingHeader *headers, usize count,
     MalValue *headers_out, MalValue *raw_headers_out) {
+    MalNodeHttpHeaderLayout *layout = http_incoming_header_layout(vm, count);
+    if (layout != nullptr && layout->shape != nullptr) {
+        if (http_incoming_headers_in_layout(vm, layout, headers, (u32) count, headers_out, raw_headers_out))
+            return true;
+        layout = nullptr;
+    }
+    MalString *keys[HTTP_INCOMING_HEADER_LAYOUT_LIMIT];
     MalValue roots[] = {
         mal_value_new_undefined(), mal_value_new_undefined(),
         mal_value_new_undefined(), mal_value_new_undefined(),
@@ -7415,7 +7480,16 @@ static bool http_incoming_headers(
     bool ok = true;
     for (usize i = 0; i < count; i++) {
         const MalNodeHttpIncomingHeader *header = &headers[i];
-        http_incoming_header_names(vm, header->name, header->name_len, &roots[2], &roots[3]);
+        const HttpCommonName *name = http_incoming_header_names(
+            vm, header->name, header->name_len, &roots[2], &roots[3]);
+        if (layout != nullptr) {
+            if (name == nullptr || strcmp(name->name, "set-cookie") == 0) {
+                layout = nullptr;
+            } else {
+                layout->names[i] = name;
+                keys[i] = mal_value_to_string(roots[2]);
+            }
+        }
         roots[4] = http_ascii_value(vm, header->value, header->value_len);
         if (!http_incoming_header_add(vm, normalized, roots[2], roots[4], &roots[5])) {
             ok = false;
@@ -7425,6 +7499,9 @@ static bool http_incoming_headers(
         (void) mal_array_object_dense_store(raw, (u32) (i * 2 + 1), roots[4]);
     }
     if (ok) {
+        // Only distinct scalar fields can reproduce the dictionary as plain data slots.
+        if (layout != nullptr && mal_table_size(mal_object_overflow(normalized)) == count)
+            layout->shape = mal_shape_from_string_keys(&vm->heap, keys, (u32) count);
         *headers_out = roots[0];
         *raw_headers_out = roots[1];
     }

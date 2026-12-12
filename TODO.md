@@ -828,6 +828,15 @@ distinct when measuring text work.
       head and body from one buffer gained 1.6% over eight fixed-count JSON pairs
       and lost 4.3% over four timed pairs.
 
+- [ ] Close the remaining Express instruction gap on pipelined and in-process requests.
+      At eight pipelined requests, Express JSON takes about 173k instructions per
+      request against Node's 210k and Bun's 149k. Raw-body POST takes about 91k
+      against 105k and 88k. These are indicative local measurements. The in-process
+      mix takes about 72k with pre-parsed bodies and 106k with real parsers, against
+      Node's 64k and 89k and Bun's 47k and 70k. Profile the inherited property reads
+      and router dispatch that remain when the transport and response serialization
+      are out of the picture.
+
 - [ ] Reduce the cost of reading a small request body on a real IncomingMessage.
       With eight POSTs in flight, raw-body takes about 19.5k instructions above an
       empty handler that also drains the body (Node 24.9k, Bun 25.8k; sequential
