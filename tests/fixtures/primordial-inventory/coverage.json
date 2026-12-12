@@ -66088,6 +66088,22 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype\",\"sync\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype",
+				"MAL_INTRINSIC_NODE_WRITABLE_STATE_PROTOTYPE"
+			],
+			"key": "sync",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype\",\"needDrain\"]",
 			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype",
 			"ownerPaths": [
@@ -66848,6 +66864,54 @@
 			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.objectMode<set>",
 			"ownerPaths": [
 				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.objectMode<set>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.sync<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.sync<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.sync<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.sync<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.sync<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.sync<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.sync<set>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.sync<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.sync<set>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.sync<set>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.sync<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.sync<set>"
 			],
 			"key": "name",
 			"kind": "data",
@@ -194075,6 +194139,62 @@
 			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.objectMode<set>",
 			"ownerPaths": [
 				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.objectMode<set>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.sync<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.sync<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.sync<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.sync<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.sync<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.sync<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.sync<set>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.sync<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.sync<set>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.ReadableState.prototype.closeEmitted<set>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.sync<set>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.sync<set>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.sync<set>"
 			],
 			"key": "<construct>",
 			"kind": "construct",
@@ -336766,6 +336886,7 @@
 				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.finished<get>",
 				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.needDrain<get>",
 				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.objectMode<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.sync<get>",
 				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.writing<get>"
 			]
 		},
@@ -336804,6 +336925,7 @@
 				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.finished<set>",
 				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.needDrain<set>",
 				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.objectMode<set>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.sync<set>",
 				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.WritableState.prototype.writing<set>"
 			]
 		},
