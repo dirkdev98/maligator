@@ -1138,11 +1138,17 @@ completions.
 - [ ] Confirm SNI context matching against CVE-2026-48928 once details are published,
       and SQLite 3.53.3 against CVE-2026-69867.
 
-- [ ] Close the 64 KiB TLS transfer gap with Bun. At matched AES-128, ring takes
-      8,272 instructions/KiB, Bun takes 7,469 and Node takes 9,361. The AES and
-      PMULL instructions are active on Apple arm64. Using AWS-LC for AES-GCM
-      takes 6,918 instructions/KiB and adds 754 kB to a TLS executable. Decide
-      whether the throughput gain justifies the native dependency.
+- [ ] Decide whether to move native TLS from ring to AWS-LC; the decision is parked.
+      At matched AES-128 over 64 KiB transfers, ring takes 8,317 instructions/KiB,
+      AWS-LC's AES-GCM alone 6,918 and the whole aws-lc-rs provider 6,947, against
+      Node's 9,380 and Bun's 7,490. With default ciphers the three take 9,366, 8,009
+      and 8,035 (Node 10,433, Bun 7,500). A fresh HTTPS request takes 9.90M, 10.01M
+      and 9.67M instructions (Node 17.60M, Bun 11.72M). The TLS executable grows from
+      8.52 MB to 9.27 MB with the AES-GCM mix and 10.32 MB with the whole provider,
+      the release archive by about 4.5 MB, a cold archive build by 65-84 CPU seconds,
+      and the notices by 47,771 B. Licenses are ISC, Apache-2.0, MIT and
+      BSD-3-Clause, and the build adds cmake and dunce. Wasm would keep ring. The
+      options are the whole provider on native, AES-GCM only, or staying on ring.
 
 - [ ] Find why Node on Linux reports a TCP reset of an established `node:tls` server
       socket as a clean end (`close` with `hadError` false), while Node on macOS,
