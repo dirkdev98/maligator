@@ -10,6 +10,7 @@
 #include <math.h>
 #include <pthread.h>
 #include <time.h>
+#include <unistd.h>
 #endif
 
 #include "gc_process.h"
@@ -372,12 +373,17 @@ struct MalSharedWaitInterrupt {
 
 typedef struct {
     pthread_mutex_t lock;
+    // Length of the list, changed only under `lock` but read without it by
+    // notify's empty-bucket check. Zero before the lock is initialized.
+    _Atomic(u32) waiters;
     SharedWaiter *head;
     SharedWaiter *tail;
 } SharedWaitBucket;
 
 static SharedWaitBucket g_buckets[SHARED_WAIT_BUCKETS];
 static pthread_once_t g_buckets_once = PTHREAD_ONCE_INIT;
+// With one online CPU the peer cannot publish while a waiter spins.
+static bool g_wait_spins;
 
 static void shared_wait_buckets_init(void) {
     for (u32 i = 0; i < SHARED_WAIT_BUCKETS; i++) {
@@ -385,13 +391,41 @@ static void shared_wait_buckets_init(void) {
         g_buckets[i].head = nullptr;
         g_buckets[i].tail = nullptr;
     }
+    g_wait_spins = sysconf(_SC_NPROCESSORS_ONLN) > 1;
+}
+
+static SharedWaitBucket *shared_wait_bucket_slot(const MalSharedMemory *memory, u32 offset) {
+    uintptr_t key = (uintptr_t) memory ^ ((uintptr_t) offset * 0x9E3779B97F4A7C15ull);
+    key ^= key >> 29;
+    return &g_buckets[key % SHARED_WAIT_BUCKETS];
 }
 
 static SharedWaitBucket *shared_wait_bucket(const MalSharedMemory *memory, u32 offset) {
     pthread_once(&g_buckets_once, shared_wait_buckets_init);
-    uintptr_t key = (uintptr_t) memory ^ ((uintptr_t) offset * 0x9E3779B97F4A7C15ull);
-    key ^= key >> 29;
-    return &g_buckets[key % SHARED_WAIT_BUCKETS];
+    return shared_wait_bucket_slot(memory, offset);
+}
+
+static inline void shared_spin_pause(void) {
+#if defined(__aarch64__)
+    // yield retires at once on Apple cores; isb stalls for about 9 ns, so the
+    // poll neither hammers the line nor retires instructions at full rate.
+    __asm__ volatile("isb" ::: "memory");
+#elif defined(__x86_64__) || defined(__i386__)
+    __asm__ volatile("pause" ::: "memory");
+#endif
+}
+
+// A bucket's critical sections last a few dozen instructions, but a contended
+// pthread mutex parks in the kernel; a waiter's compare racing the producer's
+// notify would then cost a context switch on both sides.
+static void bucket_lock(SharedWaitBucket *bucket) {
+    for (u32 i = 0; i < 64; i++) {
+        if (pthread_mutex_trylock(&bucket->lock) == 0) {
+            return;
+        }
+        shared_spin_pause();
+    }
+    pthread_mutex_lock(&bucket->lock);
 }
 
 static void bucket_append(SharedWaitBucket *bucket, SharedWaiter *waiter) {
@@ -404,6 +438,7 @@ static void bucket_append(SharedWaitBucket *bucket, SharedWaiter *waiter) {
     }
     bucket->tail = waiter;
     waiter->enqueued = true;
+    atomic_fetch_add_explicit(&bucket->waiters, 1, memory_order_relaxed);
 }
 
 static void bucket_remove(SharedWaitBucket *bucket, SharedWaiter *waiter) {
@@ -420,6 +455,26 @@ static void bucket_remove(SharedWaitBucket *bucket, SharedWaiter *waiter) {
     waiter->prev = nullptr;
     waiter->next = nullptr;
     waiter->enqueued = false;
+    // Release: a notify that reads the lower count without the lock still
+    // synchronizes with this critical section.
+    atomic_fetch_sub_explicit(&bucket->waiters, 1, memory_order_release);
+}
+
+// Enqueue, then compare, inside the bucket's critical section. The fence pairs
+// with the one in mal_shared_memory_notify (store-buffering): either notify's
+// count read sees this waiter and takes the lock, or this read sees every write
+// the notifier made before its fence, so a value published before an
+// unlocked notify cannot be missed.
+static bool bucket_append_if_equal(
+    SharedWaitBucket *bucket, SharedWaiter *waiter, byte *address, u32 width, u64 expected) {
+    bucket_append(bucket, waiter);
+    atomic_thread_fence(memory_order_seq_cst);
+    u64 mask = shared_width_mask(width);
+    if ((mal_shared_atomic_load(address, width) & mask) == (expected & mask)) {
+        return true;
+    }
+    bucket_remove(bucket, waiter);
+    return false;
 }
 
 MalSharedWaitInterrupt *mal_shared_wait_interrupt_new(void) {
@@ -452,7 +507,7 @@ void mal_shared_wait_interrupt_signal(MalSharedWaitInterrupt *interrupt) {
     SharedWaiter *waiter = interrupt->current;
     if (waiter != nullptr) {
         SharedWaitBucket *bucket = shared_wait_bucket(waiter->memory, waiter->offset);
-        pthread_mutex_lock(&bucket->lock);
+        bucket_lock(bucket);
         pthread_cond_broadcast(waiter->cond);
         pthread_mutex_unlock(&bucket->lock);
     }
@@ -511,6 +566,79 @@ static void shared_cond_init(pthread_cond_t *cond) {
 #endif
 }
 
+// How long a matching wait polls before it parks. A peer that publishes within
+// the budget hands off through the cache line in about 100 ns, where a condvar
+// park and wake costs about 5 us, two syscalls and two context switches on an
+// M3 Pro. The budget outlasts that wake-up, so a spinning waiter also catches
+// the answer of a peer that had parked.
+#define SHARED_WAIT_SPIN_MAX_NS 10000
+#define SHARED_WAIT_SPIN_MIN_NS 250
+#define SHARED_WAIT_SPIN_POLLS 16
+// A waiter whose budget fell to zero still spins the full budget now and then.
+// Two peers that both stopped spinning answer each other only after a wake-up,
+// so a shorter probe could never see either of them speed up again. Each probe
+// that has to park doubles the number of waits until the next one, so a peer
+// that stays slow soon costs almost no spin.
+#define SHARED_WAIT_SPIN_PROBE_MIN 16
+#define SHARED_WAIT_SPIN_PROBE_MAX 1024
+
+// Per waiting thread: a spin the peer ends restores the full budget and one
+// that has to park halves it. A slow peer, or one descheduled on an
+// oversubscribed machine, soon costs almost no spin, so a waiter does not keep
+// burning the time slice its notifier needs.
+static _Thread_local i32 t_wait_spin_ns = SHARED_WAIT_SPIN_MAX_NS;
+static _Thread_local u32 t_wait_spin_skips;
+static _Thread_local u32 t_wait_spin_probe_gap = SHARED_WAIT_SPIN_PROBE_MIN;
+
+// The critical section that follows still decides the result, so the poll only
+// shortens how long the waiter would block. Waits whose deadline falls inside
+// the budget skip it and keep their exact timing.
+static void shared_wait_spin(
+    const byte *address, u32 width, u64 expected, i64 deadline_ns,
+    MalSharedWaitInterrupt *interrupt) {
+    if (!g_wait_spins) {
+        return;
+    }
+    i64 budget = t_wait_spin_ns;
+    bool probe = budget == 0;
+    if (probe) {
+        if (++t_wait_spin_skips < t_wait_spin_probe_gap) {
+            return;
+        }
+        t_wait_spin_skips = 0;
+        budget = SHARED_WAIT_SPIN_MAX_NS;
+    }
+    i64 start = shared_monotonic_ns();
+    if (deadline_ns >= 0 && deadline_ns - start <= budget) {
+        return;
+    }
+    u64 mask = shared_width_mask(width);
+    expected &= mask;
+    for (;;) {
+        for (u32 i = 0; i < SHARED_WAIT_SPIN_POLLS; i++) {
+            if ((mal_shared_unordered_load(address, width) & mask) != expected) {
+                t_wait_spin_ns = SHARED_WAIT_SPIN_MAX_NS;
+                t_wait_spin_probe_gap = SHARED_WAIT_SPIN_PROBE_MIN;
+                return;
+            }
+            shared_spin_pause();
+        }
+        if (interrupt != nullptr && atomic_load_explicit(&interrupt->signaled, memory_order_relaxed)) {
+            return;
+        }
+        if (shared_monotonic_ns() - start >= budget) {
+            if (probe) {
+                if (t_wait_spin_probe_gap < SHARED_WAIT_SPIN_PROBE_MAX) {
+                    t_wait_spin_probe_gap *= 2;
+                }
+            } else {
+                t_wait_spin_ns = budget / 2 < SHARED_WAIT_SPIN_MIN_NS ? 0 : (i32) (budget / 2);
+            }
+            return;
+        }
+    }
+}
+
 MalSharedWaitResult mal_shared_memory_wait_sync(
     MalSharedMemory *memory, u32 offset, u32 width, u64 expected,
     f64 timeout_ms, MalSharedWaitInterrupt *interrupt) {
@@ -521,6 +649,8 @@ MalSharedWaitResult mal_shared_memory_wait_sync(
         f64 ns = ms * 1e6;
         deadline_ns = ns >= 9.0e18 ? -1 : shared_monotonic_ns() + (i64) ns;
     }
+    SharedWaitBucket *bucket = shared_wait_bucket(memory, offset);
+    shared_wait_spin(memory->data + offset, width, expected, deadline_ns, interrupt);
 
     pthread_cond_t cond;
     shared_cond_init(&cond);
@@ -536,14 +666,11 @@ MalSharedWaitResult mal_shared_memory_wait_sync(
         pthread_mutex_unlock(&interrupt->lock);
     }
 
-    SharedWaitBucket *bucket = shared_wait_bucket(memory, offset);
-    pthread_mutex_lock(&bucket->lock);
+    bucket_lock(bucket);
     MalSharedWaitResult result;
-    u64 current = mal_shared_atomic_load(memory->data + offset, width) & shared_width_mask(width);
-    if (current != (expected & shared_width_mask(width))) {
+    if (!bucket_append_if_equal(bucket, &waiter, memory->data + offset, width, expected)) {
         result = MAL_SHARED_WAIT_NOT_EQUAL;
     } else {
-        bucket_append(bucket, &waiter);
         for (;;) {
             if (!waiter.enqueued) {
                 result = waiter.result;
@@ -594,12 +721,8 @@ MalSharedAsyncWaiter *mal_shared_memory_wait_async(
     waiter->cookie = cookie;
 
     SharedWaitBucket *bucket = shared_wait_bucket(memory, offset);
-    pthread_mutex_lock(&bucket->lock);
-    u64 current = mal_shared_atomic_load(memory->data + offset, width) & shared_width_mask(width);
-    bool equal = current == (expected & shared_width_mask(width));
-    if (equal) {
-        bucket_append(bucket, &waiter->base);
-    }
+    bucket_lock(bucket);
+    bool equal = bucket_append_if_equal(bucket, &waiter->base, memory->data + offset, width, expected);
     pthread_mutex_unlock(&bucket->lock);
     if (!equal) {
         mal_shared_memory_release(memory);
@@ -613,7 +736,7 @@ MalSharedAsyncWaiter *mal_shared_memory_wait_async(
 
 bool mal_shared_async_waiter_cancel(MalSharedAsyncWaiter *waiter, MalSharedWaitResult result) {
     SharedWaitBucket *bucket = shared_wait_bucket(waiter->base.memory, waiter->base.offset);
-    pthread_mutex_lock(&bucket->lock);
+    bucket_lock(bucket);
     bool removed = waiter->base.enqueued;
     if (removed) {
         bucket_remove(bucket, &waiter->base);
@@ -644,12 +767,21 @@ void mal_shared_async_waiter_release(MalSharedAsyncWaiter *waiter) {
 }
 
 u32 mal_shared_memory_notify(MalSharedMemory *memory, u32 offset, u32 count) {
+    // Pairs with the fence in bucket_append_if_equal. A zero count places this
+    // notify's critical section before every waiter not yet counted, whose
+    // compare then sees what this agent wrote before notifying. The acquire
+    // load synchronizes with waiters that already left (woken, timed out or
+    // cancelled), as taking the lock would have.
+    atomic_thread_fence(memory_order_seq_cst);
+    if (atomic_load_explicit(&shared_wait_bucket_slot(memory, offset)->waiters, memory_order_acquire) == 0) {
+        return 0;
+    }
     SharedWaitBucket *bucket = shared_wait_bucket(memory, offset);
     // Async posts happen after the lock drops, so a sink may take its own locks.
     MalSharedAsyncWaiter *posted = nullptr;
     MalSharedAsyncWaiter *posted_tail = nullptr;
     u32 woken = 0;
-    pthread_mutex_lock(&bucket->lock);
+    bucket_lock(bucket);
     SharedWaiter *waiter = bucket->head;
     while (waiter != nullptr && woken < count) {
         SharedWaiter *next = waiter->next;

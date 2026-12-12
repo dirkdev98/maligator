@@ -76,6 +76,10 @@ describe("shared memory backing and waiter table", () => {
 	it("lets a limit set before the first allocation replace the environment", () => {
 		expect(runDriver("override", "1")).toBe("override PASS\n");
 	});
+
+	it("never loses a wakeup when notify skips the lock of an empty waiter list", () => {
+		expect(runDriver("handoff", undefined)).toBe("handoff PASS\n");
+	});
 });
 
 const CLONE_EXPECTED = [

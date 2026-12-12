@@ -115,6 +115,63 @@ static void *admitter(void *arg) {
     return nullptr;
 }
 
+#define HANDOFF_ROUNDS 20000
+#define HANDOFF_TIMEOUT_MS 20000
+#define HANDOFF_PUBLISH 0
+#define HANDOFF_ACK 64
+static MalSharedMemory *g_handoff;
+
+static void handoff_wait(u32 offset, u32 value) {
+    byte *element = mal_shared_memory_data(g_handoff) + offset;
+    while (mal_shared_unordered_load(element, 4) != value) {
+        // Only a lost wakeup leaves the waiter parked until the timeout.
+        CHECK(mal_shared_memory_wait_sync(g_handoff, offset, 4, value - 1, HANDOFF_TIMEOUT_MS, nullptr) !=
+              MAL_SHARED_WAIT_TIMED_OUT);
+    }
+}
+
+// Publishes with a relaxed store, the ordering only notify's fence covers,
+// after a varying busy delay so the store lands before, during and after the
+// peer's spin, enqueue and park.
+static void handoff_publish(u32 offset, u32 value, u32 *seed) {
+    *seed ^= *seed << 13;
+    *seed ^= *seed >> 17;
+    *seed ^= *seed << 5;
+    i64 until = monotonic_ns() + (i64) (*seed % 8000);
+    while (monotonic_ns() < until) {
+    }
+    mal_shared_unordered_store(mal_shared_memory_data(g_handoff) + offset, 4, value);
+    mal_shared_memory_notify(g_handoff, offset, 1);
+}
+
+static void *handoff_peer(void *arg) {
+    (void) arg;
+    u32 seed = 0x2545F491u;
+    for (u32 round = 1; round <= HANDOFF_ROUNDS; round++) {
+        handoff_wait(HANDOFF_PUBLISH, round);
+        handoff_publish(HANDOFF_ACK, round, &seed);
+    }
+    return nullptr;
+}
+
+// Strict alternation in both directions through notify's unlocked
+// empty-bucket check.
+static int handoff(void) {
+    g_handoff = mal_shared_memory_new(128, 128, false);
+    CHECK(g_handoff != nullptr);
+    pthread_t peer;
+    pthread_create(&peer, nullptr, handoff_peer, nullptr);
+    u32 seed = 0x9E3779B9u;
+    for (u32 round = 1; round <= HANDOFF_ROUNDS; round++) {
+        handoff_publish(HANDOFF_PUBLISH, round, &seed);
+        handoff_wait(HANDOFF_ACK, round);
+    }
+    pthread_join(peer, nullptr);
+    mal_shared_memory_release(g_handoff);
+    printf("handoff PASS\n");
+    return 0;
+}
+
 static void count_post(void *owner, MalSharedAsyncWaiter *waiter) {
     (void) owner;
     CHECK(mal_shared_async_waiter_result(waiter) == MAL_SHARED_WAIT_OK);
@@ -149,6 +206,9 @@ int main(int argc, char **argv) {
     }
     if (argc > 1 && strcmp(argv[1], "override") == 0) {
         return override_limit();
+    }
+    if (argc > 1 && strcmp(argv[1], "handoff") == 0) {
+        return handoff();
     }
     // One process charge per backing for its whole reservation, released by
     // the last reference rather than by each wrapper's release.
