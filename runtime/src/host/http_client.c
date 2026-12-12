@@ -572,21 +572,6 @@ static void client_fail_verify(MalHttpClient *client) {
     client_complete(client, MAL_HOST_TERMINAL_ERROR, result);
 }
 
-/*
- * The socket call that Node reports a failed read's error from. A peer's reset makes both
- * directions of a socket ready, and libuv keeps a socket's write interest registered while
- * writes are queued, so kqueue on Darwin wakes the writer first. The reactor re-enables a
- * fired filter only with its next wait, so a reset that arrives in between reaches the
- * read first here.
- */
-static const char *client_read_failure_syscall(const MalHttpClient *client) {
-#if defined(__APPLE__)
-    if (client->read_error == ECONNRESET && client->write_head != nullptr && client->write_op.active)
-        return "write";
-#endif
-    return "read";
-}
-
 static void client_fail_read(MalHttpClient *client) {
     if (client->agent_managed && client->read_ended && !client->response_head_seen
         && client->tls != nullptr && !client->tls_operations->is_handshaking(client->tls)) {
@@ -596,8 +581,7 @@ static void client_fail_read(MalHttpClient *client) {
     } else if (client->tls_error != nullptr) {
         client_fail_as(client, client->tls_error, client->tls_failure);
     } else {
-        client_fail_socket(
-            client, "HTTP response read failed", client_read_failure_syscall(client), client->read_error);
+        client_fail_socket(client, "HTTP response read failed", "read", client->read_error);
     }
 }
 
