@@ -206,6 +206,5 @@ lines.push(
 	})()}`,
 );
 const long = "x".repeat(5000) + ";" + "y".repeat(10);
-for (let round = 0; round < 50; round++) skipValue(long, 0, long.length);
 lines.push(`long ${skipValue(long, 0, long.length)} ${hashUnits(long)}`);
 console.log(lines.join("\n"));

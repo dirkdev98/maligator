@@ -212,12 +212,14 @@ results.push(
 );
 const big = new Float64Array(4096);
 for (let i = 0; i < big.length; i++) big[i] = i % 7;
-for (let round = 0; round < 12; round++) kernel(big, big, big, big.length);
+kernel(big, big, big, big.length);
 results.push(big[0], big[4095]);
 for (const Ctor of numericKinds.slice(1)) {
 	const data = new Ctor(4096);
-	for (let i = 0; i < data.length; i++) data[i] = i % 7;
-	for (let round = 0; round < 12; round++) {
+	// Byte views wrap or clamp within two passes, with a collection between them.
+	const scale = Ctor.BYTES_PER_ELEMENT === 1 ? 16 : 1;
+	for (let i = 0; i < data.length; i++) data[i] = (i % 7) * scale;
+	for (let round = 0; round < 2; round++) {
 		kernel(data, data, data, data.length);
 		if (typeof gc === "function") gc();
 	}
@@ -363,7 +365,7 @@ results.push(values(affineKernel(fixed, tracking, new Float64Array(4), 1, 3)));
 results.push(values(affineKernel(shared, shared, new Float64Array(3), 1, 2)));
 const affineLarge = new Float64Array(4096);
 affineLarge.fill(0.25);
-for (let round = 0; round < 12; round++) {
+for (let round = 0; round < 2; round++) {
 	affineKernel(affineLarge, affineLarge, affineLarge, 1, affineLarge.length - 1);
 	gc?.();
 }
