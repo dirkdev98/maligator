@@ -88,5 +88,8 @@ void mal_headers_append_bytes(
     MalVm *vm, MalHeadersObject *headers, const char *name, usize name_len, const char *value,
     usize value_len);
 
+/* Read one normalized name from the header list with duplicate values joined. */
+MalValue mal_headers_join(MalVm *vm, MalHeadersObject *headers, const MalString *name);
+
 /* Install Headers (constructor + prototype) on globalThis + register GC hooks. */
 void mal_headers_install(MalVm *vm, MalObject *global_this);

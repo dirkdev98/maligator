@@ -924,7 +924,7 @@ static MalValue usp_serialize(MalVm *vm, MalUrlSearchParamsObject *p) {
 }
 
 /* The serialized list, built once per list version; anything else is a thrown error. */
-static MalValue usp_serialized(MalVm *vm, MalUrlSearchParamsObject *p) {
+MalValue mal_url_search_params_serialized(MalVm *vm, MalUrlSearchParamsObject *p) {
     if (p->serialized != nullptr) return mal_value_from_string(p->serialized);
     MalValue query = usp_serialize(vm, p);
     if (!mal_value_is_string(query)) return query;
@@ -939,7 +939,7 @@ static void usp_list_changed(MalVm *vm, MalUrlSearchParamsObject *p) {
     if (p->url == nullptr) {
         return;
     }
-    MalValue query = usp_serialized(vm, p);
+    MalValue query = mal_url_search_params_serialized(vm, p);
     if (!mal_value_is_string(query)) return;
     MalString *string = mal_value_to_string(query);
     mal_url_set_search(p->url->handle, mal_string_code_units(string),
@@ -1263,7 +1263,7 @@ static MalValue usp_to_string(
     if (p == nullptr) {
         return mal_value_new_undefined();
     }
-    return usp_serialized(vm, p);
+    return mal_url_search_params_serialized(vm, p);
 }
 
 static MalValue usp_for_each(

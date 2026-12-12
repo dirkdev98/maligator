@@ -822,6 +822,10 @@ static MalEventTargetObject *abort_signal_this(MalValue value) {
     return signal->is_abort_signal ? signal : nullptr;
 }
 
+bool mal_abort_signal_is_signal(MalValue value) {
+    return abort_signal_this(value) != nullptr;
+}
+
 bool mal_abort_signal_is_aborted(MalValue value) {
     MalEventTargetObject *signal = abort_signal_this(value);
     return signal != nullptr && !mal_value_is_undefined(signal->abort_reason);

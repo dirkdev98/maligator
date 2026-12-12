@@ -830,11 +830,13 @@ static MalValue mal_headers_method_delete(
     return mal_value_new_undefined();
 }
 
-static MalValue mal_headers_join(MalVm *vm, MalHeadersObject *h, const MalString *name) {
+MalValue mal_headers_join(MalVm *vm, MalHeadersObject *h, const MalString *name) {
+    MalString *first = nullptr;
     usize total = 0;
     i32 matches = 0;
     for (i32 i = 0; i < h->count; i++) {
         if (mal_string_equals(h->entries[i].name, name)) {
+            if (matches == 0) first = h->entries[i].value;
             total += mal_string_length(h->entries[i].value);
             matches++;
         }
@@ -842,6 +844,7 @@ static MalValue mal_headers_join(MalVm *vm, MalHeadersObject *h, const MalString
     if (matches == 0) {
         return mal_value_new_null();
     }
+    if (matches == 1) return mal_value_from_string(first);
     total += (usize) (matches - 1) * 2;
     c16 *buf = mal_heap_alloc_raw_profiled(
         &vm->heap, sizeof(c16) * (total == 0 ? 1 : total),

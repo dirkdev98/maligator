@@ -370,6 +370,135 @@ async function run() {
 		}).headers.get("content-type") === "application/custom",
 	);
 
+	const responseOrder = [];
+	const orderedResponse = new Response(
+		{
+			toString() {
+				responseOrder.push("body");
+				return "converted";
+			},
+		},
+		{
+			get headers() {
+				responseOrder.push("headers");
+				return [];
+			},
+			get status() {
+				responseOrder.push("status");
+				return 200;
+			},
+		},
+	);
+	check(
+		"Response converts the BodyInit union before reading ResponseInit",
+		responseOrder.join(",") === "body,headers,status" &&
+			(await orderedResponse.text()) === "converted",
+	);
+
+	const requestOrder = [];
+	const orderedRequest = new Request(
+		{
+			toString() {
+				requestOrder.push("input");
+				return " HTTPS://ExAmPle.test:443/a/../b?q=c d#é ";
+			},
+		},
+		{
+			get body() {
+				requestOrder.push("body");
+				return {
+					toString() {
+						requestOrder.push("body value");
+						return "converted";
+					},
+				};
+			},
+			get headers() {
+				requestOrder.push("headers");
+				return new Proxy(
+					{ "x-test": "present" },
+					{
+						ownKeys(headers) {
+							requestOrder.push("header names");
+							return Reflect.ownKeys(headers);
+						},
+					},
+				);
+			},
+			get method() {
+				requestOrder.push("method");
+				return "POST";
+			},
+			get window() {
+				requestOrder.push("window");
+				return null;
+			},
+		},
+	);
+	check(
+		"Request converts each dictionary member before reading the next one",
+		requestOrder.join(",") ===
+			"input,body,body value,headers,header names,method,window" &&
+			orderedRequest.headers.get("x-test") === "present" &&
+			(await orderedRequest.text()) === "converted",
+	);
+	check(
+		"Request serializes an absolute URL and accepts relative server targets",
+		orderedRequest.url === "https://example.test/b?q=c%20d#%C3%A9" &&
+			new Request("/local?next=https://example.test/").url ===
+				"/local?next=https://example.test/" &&
+			throws(TypeError, () => new Request("https:////user:pwd@example.test")),
+	);
+
+	const params = new URLSearchParams("a=b+c");
+	params.toString = () => {
+		throw new Error("overridden toString");
+	};
+	check(
+		"BodyInit serializes the URLSearchParams list directly",
+		(await new Response(params).text()) === "a=b+c" &&
+			(await new Request("https://example.test/", {
+				method: "POST",
+				body: params,
+			}).text()) === "a=b+c",
+	);
+
+	const mimeResponse = new Response("body", {
+		headers: [
+			["Content-Type", "text/html; charset=UTF-8"],
+			["Content-Type", 'TEXT/HTML; label="A,B"'],
+			["Content-Type", "*/*, malformed"],
+		],
+	});
+	check(
+		"Body blob uses the last valid MIME type and carries the charset for its essence",
+		(await mimeResponse.blob()).type === 'text/html;label="a,b";charset=utf-8',
+	);
+	const dataResponse = new Response("a=1", {
+		headers: [
+			["Content-Type", "text/plain"],
+			["Content-Type", "application/x-www-form-urlencoded"],
+		],
+	});
+	check(
+		"Body formData uses the last valid MIME type",
+		(await dataResponse.formData()).get("a") === "1",
+	);
+
+	const shared = new SharedArrayBuffer(2);
+	check(
+		"BodyInit stringifies a bare SharedArrayBuffer",
+		(await new Response(shared).text()) === "[object SharedArrayBuffer]",
+	);
+	check(
+		"Node BodyInit stringifies SharedArrayBuffer-backed views",
+		(await new Response(new Uint8Array(shared)).text()) === "0,0" &&
+			(await new Request("https://example.test/", {
+				method: "POST",
+				body: new DataView(shared),
+			}).text()) === "[object DataView]",
+	);
+
 	const responseBuffer = new ArrayBuffer(6);
 	new Uint8Array(responseBuffer).set([10, 11, 12, 13, 14, 15]);
 	const responseView = new DataView(responseBuffer, 2, 3);

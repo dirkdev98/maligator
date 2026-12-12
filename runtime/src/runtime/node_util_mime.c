@@ -11,6 +11,7 @@
 #include "gc.h"
 #include "heap_string.h"
 #include "heap_symbol.h"
+#include "http_mime.h"
 #include "intrinsics.h"
 #include "map_object.h"
 #include "node_module.h"
@@ -23,49 +24,6 @@
 #define MIME_METHOD (MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE)
 
 enum { MIME_TYPE, MIME_SUBTYPE, MIME_PARAMS, MIME_FIELD_COUNT };
-
-static bool mime_token(c16 unit) {
-    if ((unit >= 'a' && unit <= 'z') || (unit >= 'A' && unit <= 'Z') || (unit >= '0' && unit <= '9')) {
-        return true;
-    }
-    return unit != 0 && unit < 0x80 && strchr("!#$%&'*+-.^_`|~", (int) unit) != nullptr;
-}
-
-static bool mime_quoted(c16 unit) {
-    return unit == '\t' || (unit >= 0x20 && unit <= 0x7e) || (unit >= 0x80 && unit <= 0xff);
-}
-
-static bool mime_space(c16 unit) {
-    return unit == '\r' || unit == '\n' || unit == '\t' || unit == ' ';
-}
-
-// Offset of the first unit in [start, end) failing `valid`, relative to start, or -1.
-static i64 mime_invalid(const c16 *units, usize start, usize end, bool (*valid)(c16)) {
-    for (usize i = start; i < end; i++) {
-        if (!valid(units[i])) return (i64) (i - start);
-    }
-    return -1;
-}
-
-static usize mime_trailing_space(const c16 *units, usize start, usize end) {
-    while (end > start && mime_space(units[end - 1])) end--;
-    return end;
-}
-
-static usize mime_find(const c16 *units, usize start, usize end, c16 unit) {
-    while (start < end && units[start] != unit) start++;
-    return start;
-}
-
-// Node's toASCIILower: only ASCII letters change case.
-static MalValue mime_lower(MalVm *vm, const c16 *units, usize start, usize end) {
-    MalTextBuffer buffer = {0};
-    for (usize i = start; i < end; i++) {
-        c16 unit = units[i];
-        mal_text_buffer_push(&buffer, unit >= 'A' && unit <= 'Z' ? (c16) (unit + 32) : unit);
-    }
-    return mal_value_from_string(mal_text_buffer_finish(&vm->heap, &buffer));
-}
 
 static void mime_throw_syntax(MalVm *vm, const char *production, MalString *string, i64 index) {
     char *text = nullptr;
@@ -134,119 +92,21 @@ static MalValue mime_new_map(MalVm *vm) {
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_MAP_PROTOTYPE])));
 }
 
-// MIMEParams#parse over units [start, end): first occurrence of each valid name wins.
-static void mime_parse_params(MalVm *vm, MalMapObject *map, const c16 *units, usize start, usize length) {
-    MalValue roots[] = {mal_value_from_object((MalObject *) map), mal_value_new_undefined(), mal_value_new_undefined()};
-    MalRootSpan root;
-    mal_gc_root(&root, roots, countof(roots));
-    usize end = mime_trailing_space(units, start, length);
-    usize position = start;
-    MalTextBuffer value = {0};
-    bool value_valid = true;
-    while (position < end) {
-        while (position < length && mime_space(units[position])) position++;
-        usize name_end = position;
-        while (name_end < length && units[name_end] != ';' && units[name_end] != '=') name_end++;
-        usize name_start = position;
-        position = name_end;
-        if (position < end) {
-            c16 unit = units[position++];
-            if (unit == ';') continue;
-        }
-        if (position >= end) break;
-        mal_text_buffer_truncate(&value, 0);
-        value_valid = true;
-        if (units[position] == '"') {
-            position++;
-            // QUOTED_VALUE_PATTERN: escapes keep the next unit, a lone trailing backslash stays.
-            while (position < length && units[position] != '"') {
-                c16 unit = units[position++];
-                if (unit == '\\' && position < length) unit = units[position++];
-                value_valid = value_valid && mime_quoted(unit);
-                mal_text_buffer_push(&value, unit);
-            }
-            if (position < length) position++;
-        } else {
-            usize value_end = mime_find(units, position, length, ';');
-            usize trimmed = mime_trailing_space(units, position, value_end);
-            usize value_start = position;
-            position = value_end;
-            if (trimmed == value_start) continue;
-            value_valid = mime_invalid(units, value_start, trimmed, mime_quoted) == -1;
-            mal_text_buffer_append_units(&value, units + value_start, trimmed - value_start);
-        }
-        if (name_end > name_start && value_valid && mime_invalid(units, name_start, name_end, mime_token) == -1) {
-            roots[1] = mime_lower(vm, units, name_start, name_end);
-            if (!mal_map_object_has(map, roots[1])) {
-                roots[2] = mal_value_from_string(mal_text_buffer_copy(&vm->heap, &value));
-                mal_map_object_set(map, roots[1], roots[2]);
-            }
-        }
-        position++;
-    }
-    mal_text_buffer_dispose(&value);
-    mal_gc_unroot(&root);
-}
-
-static void mime_append_value(MalTextBuffer *out, MalString *value) {
-    const c16 *units = mal_string_code_units(value);
-    usize length = mal_string_length(value);
-    if (length == 0) {
-        mal_text_buffer_append_ascii(out, (const byte *) "\"\"");
-        return;
-    }
-    if (mime_invalid(units, 0, length, mime_token) == -1) {
-        mal_text_buffer_append_units(out, units, length);
-        return;
-    }
-    mal_text_buffer_push(out, '"');
-    for (usize i = 0; i < length; i++) {
-        if (units[i] == '"' || units[i] == '\\') mal_text_buffer_push(out, '\\');
-        mal_text_buffer_push(out, units[i]);
-    }
-    mal_text_buffer_push(out, '"');
-}
-
-static void mime_append_params(MalTextBuffer *out, MalMapObject *map) {
-    MalMapIter iter;
-    mal_map_iter_init(&iter, map->entries);
-    MalValue key;
-    MalValue value;
-    bool first = true;
-    while (mal_map_iter_next(&iter, &key, &value)) {
-        if (!first) mal_text_buffer_push(out, ';');
-        first = false;
-        MalString *name = mal_value_to_string(key);
-        mal_text_buffer_append_units(out, mal_string_code_units(name), mal_string_length(name));
-        mal_text_buffer_push(out, '=');
-        mime_append_value(out, mal_value_to_string(value));
-    }
-}
-
-static MalValue mime_finish(MalVm *vm, MalTextBuffer *buffer) {
-    if (buffer->status != MAL_TEXT_BUFFER_OK) {
-        mal_text_buffer_dispose(buffer);
-        mal_vm_throw_allocation_error(vm);
-        return mal_value_new_undefined();
-    }
-    return mal_value_from_string(mal_text_buffer_finish(&vm->heap, buffer));
-}
-
 static MalValue mime_params_to_string(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
     (void) args; (void) argc; (void) new_target;
     MalMapObject *map = mime_params_map(vm, receiver, callee);
     if (map == nullptr) return mal_value_new_undefined();
     MalTextBuffer buffer = {0};
-    mime_append_params(&buffer, map);
-    return mime_finish(vm, &buffer);
+    mal_http_mime_append_params(&buffer, map);
+    return mal_http_mime_finish(vm, &buffer);
 }
 
 static bool mime_params_name(MalVm *vm, const MalValue *args, i32 argc, MalValue *out) {
     MalValue name;
     if (!mime_to_string(vm, argc > 0 ? args[0] : mal_value_new_undefined(), &name)) return false;
     MalString *string = mal_value_to_string(name);
-    *out = mime_lower(vm, mal_string_code_units(string), 0, mal_string_length(string));
+    *out = mal_http_mime_lower(vm, mal_string_code_units(string), 0, mal_string_length(string));
     return true;
 }
 
@@ -288,12 +148,12 @@ static MalValue mime_params_set(
         || !mime_to_string(vm, argc > 1 ? args[1] : mal_value_new_undefined(), &roots[1])) goto done;
     MalString *name = mal_value_to_string(roots[0]);
     MalString *value = mal_value_to_string(roots[1]);
-    i64 invalid = mime_invalid(mal_string_code_units(name), 0, mal_string_length(name), mime_token);
+    i64 invalid = mal_http_mime_invalid(mal_string_code_units(name), 0, mal_string_length(name), mal_http_mime_token);
     if (mal_string_length(name) == 0 || invalid != -1) {
         mime_throw_syntax(vm, "parameter name", name, invalid);
         goto done;
     }
-    invalid = mime_invalid(mal_string_code_units(value), 0, mal_string_length(value), mime_quoted);
+    invalid = mal_http_mime_invalid(mal_string_code_units(value), 0, mal_string_length(value), mal_http_mime_quoted);
     if (invalid != -1) {
         mime_throw_syntax(vm, "parameter value", value, invalid);
         goto done;
@@ -357,34 +217,28 @@ static MalValue mime_type_constructor(
     }
     roots[1] = mal_value_from_object(mal_object_new(&vm->heap, prototype));
     MalString *string = mal_value_to_string(roots[0]);
-    const c16 *units = mal_string_code_units(string);
-    usize length = mal_string_length(string);
-    usize position = 0;
-    while (position < length && mime_space(units[position])) position++;
-    usize type_end = mime_find(units, position, length, '/');
-    i64 invalid = mime_invalid(units, position, type_end, mime_token);
-    if (type_end == position || invalid != -1 || type_end == length) {
-        mime_throw_syntax(vm, "type", string, invalid);
+    const char *invalid_part;
+    i64 invalid_index;
+    MalValue mime[MAL_HTTP_MIME_FIELD_COUNT] = {
+        mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined(),
+    };
+    MalRootSpan mime_span;
+    mal_gc_root(&mime_span, mime, countof(mime));
+    bool parsed = mal_http_mime_parse(vm, mal_string_code_units(string), mal_string_length(string),
+        mime, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_MAP_PROTOTYPE]), &invalid_part, &invalid_index);
+    if (!parsed) {
+        if (vm->completion.kind == MAL_COMPLETION_NORMAL) mime_throw_syntax(vm, invalid_part, string, invalid_index);
+        mal_gc_unroot(&mime_span);
         goto done;
     }
-    roots[2] = mime_lower(vm, units, position, type_end);
-    position = type_end + 1;
-    usize subtype_end = mime_find(units, position, length, ';');
-    usize trimmed = mime_trailing_space(units, position, subtype_end);
-    invalid = mime_invalid(units, position, trimmed, mime_token);
-    if (trimmed == position || invalid != -1) {
-        mime_throw_syntax(vm, "subtype", string, invalid);
-        goto done;
-    }
-    roots[3] = mime_lower(vm, units, position, trimmed);
-    position = subtype_end < length ? subtype_end + 1 : length;
+    roots[2] = mime[MAL_HTTP_MIME_TYPE];
+    roots[3] = mime[MAL_HTTP_MIME_SUBTYPE];
     MalNativeFunctionObject *function = mal_value_to_native_function_object(callee);
     roots[4] = mal_value_from_object(mal_object_new(&vm->heap,
         mal_value_to_object(mal_native_function_object_get_slot(function, 1))));
-    MalValue map = mime_new_map(vm);
-    MalPropertyDesc descriptor = mal_intrinsic_data_desc(map, MAL_PROPERTY_NONE);
+    MalPropertyDesc descriptor = mal_intrinsic_data_desc(mime[MAL_HTTP_MIME_PARAMETERS], MAL_PROPERTY_NONE);
     mal_object_define_own(mal_value_to_object(roots[4]), mal_key_from_value(mime_brand(callee)), &descriptor);
-    mime_parse_params(vm, (MalMapObject *) mal_value_to_object(map), units, position, length);
+    mal_gc_unroot(&mime_span);
     MalValue fields = mal_value_from_array_object(mal_intrinsic_new_array(vm, MIME_FIELD_COUNT));
     mime_set_field(fields, MIME_TYPE, roots[2]);
     mime_set_field(fields, MIME_SUBTYPE, roots[3]);
@@ -451,11 +305,11 @@ static MalValue mime_type_set(
         MalString *string = mal_value_to_string(roots[1]);
         const c16 *units = mal_string_code_units(string);
         usize length = mal_string_length(string);
-        i64 invalid = mime_invalid(units, 0, length, mime_token);
+        i64 invalid = mal_http_mime_invalid(units, 0, length, mal_http_mime_token);
         if (length == 0 || invalid != -1) {
             mime_throw_syntax(vm, index == MIME_TYPE ? "type" : "subtype", string, invalid);
         } else {
-            mime_set_field(roots[0], index, mime_lower(vm, units, 0, length));
+            mime_set_field(roots[0], index, mal_http_mime_lower(vm, units, 0, length));
         }
     }
     mal_gc_unroot(&root);
@@ -489,7 +343,7 @@ static MalValue mime_type_essence(
     if (mal_value_is_undefined(fields)) return fields;
     MalTextBuffer buffer = {0};
     mime_append_essence(&buffer, fields);
-    return mime_finish(vm, &buffer);
+    return mal_http_mime_finish(vm, &buffer);
 }
 
 static MalValue mime_type_to_string(
@@ -502,9 +356,9 @@ static MalValue mime_type_to_string(
     MalValue map = mime_get_field(mime_field(fields, MIME_PARAMS), mime_brand(callee));
     if (mal_value_is_object(map) && mal_map_object_size((MalMapObject *) mal_value_to_object(map)) > 0) {
         mal_text_buffer_push(&buffer, ';');
-        mime_append_params(&buffer, (MalMapObject *) mal_value_to_object(map));
+        mal_http_mime_append_params(&buffer, (MalMapObject *) mal_value_to_object(map));
     }
-    return mime_finish(vm, &buffer);
+    return mal_http_mime_finish(vm, &buffer);
 }
 
 static MalValue mime_function(MalVm *vm, const char *name, i32 arity, MalNativeFunctionCallback callback,

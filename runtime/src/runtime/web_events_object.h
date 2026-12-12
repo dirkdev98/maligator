@@ -58,6 +58,7 @@ typedef struct MalVm MalVm;
 MalEventTargetObject *mal_event_target_object_new(MalHeap *heap, MalObject *prototype);
 
 /* Internal AbortSignal hooks for abortable web-standard algorithms. */
+bool mal_abort_signal_is_signal(MalValue signal);
 bool mal_abort_signal_is_aborted(MalValue signal);
 MalValue mal_abort_signal_reason(MalValue signal);
 MalValue mal_abort_signal_create_dependent(MalVm *vm, MalValue source);

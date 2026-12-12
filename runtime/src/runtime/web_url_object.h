@@ -48,6 +48,9 @@ typedef struct MalUrlSearchParamsIteratorObject {
 
 typedef struct MalVm MalVm;
 
+/* Serialize the URLSearchParams list without running a user-supplied toString. */
+MalValue mal_url_search_params_serialized(MalVm *vm, MalUrlSearchParamsObject *params);
+
 /** Request URL records retain the resolved entry across subsequent revocation. */
 MalValue mal_blob_url_resolve(MalVm *vm, MalString *input);
 /** Node buffer looks up the opaque pathname, ignoring the query and fragment. */
