@@ -885,13 +885,11 @@ distinct when measuring text work.
       allocation with independently retained stream states before changing the
       collector.
 
-- [ ] Close the remaining node:stream gaps in flowing consumers. Profile `_read`
-      and listener dispatch with `node-readable-listen-*`, and `_write` and its
-      callback with `node-readable-pipe-16kib` and `node-readable-pipeline-*`.
-      Check `node-stream-pipeline-backpressure` for drain ordering and use the
-      PassThrough and Transform cases to price the same change through a second
-      stage. A direct static `chunk.length` row saved about four instructions per
-      chunk and raised instructions per request on raw-body POST.
+- [ ] Close the remaining node:stream gaps for 24-byte data listeners and
+      multi-stage pipelines. Compare `node-stream-passthrough` and
+      `node-stream-transform` against the same 64 KiB source and sink without
+      the middle stage. Check small-buffer listeners at sustained scale and
+      verify file and HTTP throughput, backpressure and peak RSS.
 
 - [ ] Reduce EventEmitter listener costs. A persistent listener takes about 370 retired
       instructions to emit. Once plus emit takes about 2,050 instructions (Node 1,680,
