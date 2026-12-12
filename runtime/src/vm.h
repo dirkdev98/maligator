@@ -3003,33 +3003,25 @@ static inline void mal_gc_native_rooted_end(MalVm *vm) {
  *    sweep it. (Interpreted constructors are safe: the instance lives in the
  *    pushed frame's this_value, which the root scan covers.)
  *
- * Declare on the dispatcher's C stack so the spans outlive the call; balance
+ * Declare on the dispatcher's C stack so the span outlives the call; balance
  * begin/end across every exit.
  */
-typedef struct MalCalleeRoots {
-    MalRootSpan receiver_span;
-    MalRootSpan args_span;
-    MalValue receiver_slots[3];
-} MalCalleeRoots;
-
 static inline void mal_gc_callee_roots_begin(
     MalVm *vm, MalCalleeRoots *roots, MalValue this_value, MalValue new_target,
     MalValue callee, const MalValue *args, i32 arg_count
 ) {
-    roots->receiver_slots[0] = this_value;
-    roots->receiver_slots[1] = new_target;
-    roots->receiver_slots[2] = callee;
+    assert(arg_count >= 0);
     MalIsolateLocals *isolate = vm->isolate;
-    roots->receiver_span = (MalRootSpan) {
-        .slots = roots->receiver_slots, .count = 3, .prev = isolate->root_span_head};
-    // Cast away const: the collector only reads (shades) these slots.
-    roots->args_span = (MalRootSpan) {
-        .slots = (MalValue *) args, .count = arg_count, .prev = &roots->receiver_span};
-    isolate->root_span_head = &roots->args_span;
+    *roots = (MalCalleeRoots) {
+        // The collector reads but never mutates the argument vector.
+        .span = {.prev = isolate->root_span_head, .slots = (MalValue *) args, .count = ~arg_count},
+        .receiver_slots = {this_value, new_target, callee},
+    };
+    isolate->root_span_head = &roots->span;
 }
 
 static inline void mal_gc_callee_roots_end(MalVm *vm, MalCalleeRoots *roots) {
-    vm->isolate->root_span_head = roots->receiver_span.prev;
+    vm->isolate->root_span_head = roots->span.prev;
 }
 
 /**

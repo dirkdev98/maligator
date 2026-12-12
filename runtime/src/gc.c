@@ -2726,7 +2726,13 @@ static void mal_gc_scan_fiber_exec(
         mal_gc_trace_env(frame->env);
     }
     for (MalRootSpan *span = root_span_head; span != nullptr; span = span->prev) {
-        mal_gc_mark_values(span->slots, span->count);
+        i32 count = span->count;
+        if (count < 0) {
+            const MalCalleeRoots *call = (const MalCalleeRoots *) span;
+            mal_gc_mark_values(call->receiver_slots, countof(call->receiver_slots));
+            count = ~count;
+        }
+        mal_gc_mark_values(span->slots, count);
     }
 }
 

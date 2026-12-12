@@ -318,8 +318,15 @@ void mal_gc_clear_inactive_root_frame_slots(MalRootFrame *frame);
 typedef struct MalRootSpan {
     struct MalRootSpan *prev;
     MalValue *slots;
+    // A negative count identifies an embedded MalCalleeRoots and encodes ~argc.
     i32 count;
 } MalRootSpan;
+
+/** A call publishes its arguments and its fixed receiver, new.target and callee together. */
+typedef struct MalCalleeRoots {
+    MalRootSpan span;
+    MalValue receiver_slots[3];
+} MalCalleeRoots;
 
 
 // The isolate record is an atomic load the compiler cannot merge, so read it once.
