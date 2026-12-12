@@ -444,13 +444,11 @@ typedef struct StreamLayout {
 
 /*
  * Where one options object's shape keeps every construction option, resolved when the
- * shape is first met with its prototype: an own data slot, or -1 when neither the
+ * shape is first met with its prototype: a one-based own data slot, or zero when neither the
  * object nor its prototype chain has the option. A construction reads 8 to 14 options,
- * most of them absent, and this answers each with the shape check instead of an inline
- * cache probe. Every structural change to a prototype bumps the chain epoch, which keeps
- * the absences exact. A layout with an accessor or inherited option, or an exotic object
- * on the chain, records that and leaves every read to the inline caches, so getters still
- * run in the order the constructors read them.
+ * most of them absent. This answers a group of reads after one shape check. Structural
+ * changes to a prototype invalidate the layout through the chain epoch. Accessors,
+ * inherited options and exotic prototypes take the ordinary inline-cache path.
  */
 #define STREAM_OPTION_FIRST STREAM_LOAD_OPT_ENCODING
 #define STREAM_OPTION_COUNT (STREAM_LOAD_COUNT - STREAM_OPTION_FIRST)
@@ -1097,11 +1095,10 @@ static __attribute__((noinline)) const StreamOptionsLayout *stream_options_layou
         i32 index = mal_shape_find(object->shape, key, MAL_SHAPE_FIND_GET_OWN);
         if (index >= 0) {
             const MalShapeProp *prop = &object->shape->props[index];
-            layout->plain = !(prop->attrs & MAL_PROPERTY_ACCESSOR) && prop->slot <= INT16_MAX;
-            layout->slots[option] = (i16) prop->slot;
+            layout->plain = !(prop->attrs & MAL_PROPERTY_ACCESSOR);
+            layout->slots[option] = (i16) (prop->slot + 1);
         } else {
             layout->plain = prototype == nullptr || !mal_object_resolve_property(prototype, key).found;
-            layout->slots[option] = -1;
         }
     }
     return layout->plain ? layout : nullptr;
@@ -1123,42 +1120,45 @@ static inline const StreamOptionsLayout *stream_options_layout(MalVm *vm, const 
     return stream_options_layout_insert(vm, caches, object, prototype, epoch);
 }
 
-/*
- * A construction's options object and the layout its last read matched. Every read
- * checks that layout still describes the object, since a decoder or a state setter can
- * run JavaScript between two reads, and looks the layout up again when it does not.
- * The caller keeps `value` rooted.
- */
 typedef struct StreamOptions {
     MalValue value;
     const StreamOptionsLayout *layout;
 } StreamOptions;
 
-static __attribute__((noinline)) MalValue stream_options_get_slow(MalVm *vm, StreamOptions *options, StreamLoad name) {
+// A plain plan needs one guard for a group of reads that cannot call JavaScript.
+static inline __attribute__((always_inline)) const StreamOptionsLayout *stream_options_plan(
+    MalVm *vm, StreamOptions *options) {
+    static const StreamOptionsLayout absent;
+    if (!mal_value_is_object(options->value)) return &absent;
     const MalObject *object = mal_value_to_object(options->value);
-    const StreamOptionsLayout *layout = stream_options_layout(vm, object);
-    options->layout = layout;
-    if (layout != nullptr) {
-        i16 slot = layout->slots[name - STREAM_OPTION_FIRST];
-        return slot >= 0 ? mal_object_field_load_shaped(object, (u32) slot) : MAL_VALUE_UNDEFINED;
+    const StreamOptionsLayout *layout = options->layout;
+    // A reentrant constructor can reuse this entry for a layout that needs getters.
+    if (__builtin_expect(layout != nullptr && layout->shape == object->shape && layout->plain, 1)
+        && layout->prototype == mal_object_prototype(object) && layout->epoch == mal_prototype_chain_epoch
+        && !mal_object_has_public_overflow(object)) {
+        return layout;
     }
-    MalValue value = mal_value_new_undefined();
-    stream_load(vm, options->value, name, &value);
+    options->layout = stream_options_layout(vm, object);
+    return options->layout;
+}
+
+static __attribute__((noinline)) MalValue stream_options_get_slow(MalVm *vm, MalValue options, StreamLoad name) {
+    MalValue value = MAL_VALUE_UNDEFINED;
+    stream_load(vm, options, name, &value);
     return value;
+}
+
+static inline __attribute__((always_inline)) MalValue stream_option_read(
+    MalVm *vm, const StreamOptions *options, const StreamOptionsLayout *plan, StreamLoad name) {
+    if (plan == nullptr) return stream_options_get_slow(vm, options->value, name);
+    i16 field = plan->slots[name - STREAM_OPTION_FIRST];
+    return field == 0 ? MAL_VALUE_UNDEFINED
+        : mal_object_field_load_shaped(mal_value_to_object(options->value), (u32) (field - 1));
 }
 
 static inline __attribute__((always_inline)) MalValue stream_options_get(
     MalVm *vm, StreamOptions *options, StreamLoad name) {
-    if (!mal_value_is_object(options->value)) return MAL_VALUE_UNDEFINED;
-    const MalObject *object = mal_value_to_object(options->value);
-    const StreamOptionsLayout *layout = options->layout;
-    if (__builtin_expect(layout != nullptr && layout->shape == object->shape, 1)
-        && layout->prototype == mal_object_prototype(object) && layout->epoch == mal_prototype_chain_epoch
-        && !mal_object_has_public_overflow(object)) {
-        i16 slot = layout->slots[name - STREAM_OPTION_FIRST];
-        return slot >= 0 ? mal_object_field_load_shaped(object, (u32) slot) : MAL_VALUE_UNDEFINED;
-    }
-    return stream_options_get_slow(vm, options, name);
+    return stream_option_read(vm, options, stream_options_plan(vm, options), name);
 }
 
 static f64 stream_default_high_water_mark(MalVm *vm, bool object_mode);
@@ -1218,12 +1218,13 @@ static MalValue stream_new_readable_state(MalVm *vm, StreamOptions *options, boo
     };
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    roots[ENCODING] = stream_options_get(vm, options, STREAM_LOAD_OPT_ENCODING);
-    bool object_mode = mal_value_is_truthy(stream_options_get(vm, options, STREAM_LOAD_OPT_OBJECT_MODE))
-        || (duplex && mal_value_is_truthy(stream_options_get(vm, options, STREAM_LOAD_OPT_READABLE_OBJECT_MODE)));
+    const StreamOptionsLayout *plan = stream_options_plan(vm, options);
+    roots[ENCODING] = stream_option_read(vm, options, plan, STREAM_LOAD_OPT_ENCODING);
+    bool object_mode = mal_value_is_truthy(stream_option_read(vm, options, plan, STREAM_LOAD_OPT_OBJECT_MODE))
+        || (duplex && mal_value_is_truthy(stream_option_read(vm, options, plan, STREAM_LOAD_OPT_READABLE_OBJECT_MODE)));
     f64 high_water_mark = stream_default_high_water_mark(vm, object_mode);
-    MalValue option_hwm = stream_options_get(vm, options, STREAM_LOAD_OPT_HIGH_WATER_MARK);
-    if (duplex && mal_value_is_nil(option_hwm)) option_hwm = stream_options_get(vm, options, STREAM_LOAD_OPT_READABLE_HIGH_WATER_MARK);
+    MalValue option_hwm = stream_option_read(vm, options, plan, STREAM_LOAD_OPT_HIGH_WATER_MARK);
+    if (duplex && mal_value_is_nil(option_hwm)) option_hwm = stream_option_read(vm, options, plan, STREAM_LOAD_OPT_READABLE_HIGH_WATER_MARK);
     if (mal_ops_is_number(option_hwm)) {
         f64 number = mal_ops_number_as_f64(option_hwm);
         if (isfinite(number) && number >= 0) high_water_mark = floor(number);
@@ -1278,14 +1279,15 @@ static MalValue stream_new_writable_state(MalVm *vm, StreamOptions *options, boo
     MalValue option_root = options->value;
     MalRootSpan root;
     mal_gc_root(&root, &option_root, 1);
-    bool object_mode = mal_value_is_truthy(stream_options_get(vm, options, STREAM_LOAD_OPT_OBJECT_MODE))
-        || (duplex && mal_value_is_truthy(stream_options_get(vm, options, STREAM_LOAD_OPT_WRITABLE_OBJECT_MODE)));
-    MalValue decode_strings = stream_options_get(vm, options, STREAM_LOAD_OPT_DECODE_STRINGS);
+    const StreamOptionsLayout *plan = stream_options_plan(vm, options);
+    bool object_mode = mal_value_is_truthy(stream_option_read(vm, options, plan, STREAM_LOAD_OPT_OBJECT_MODE))
+        || (duplex && mal_value_is_truthy(stream_option_read(vm, options, plan, STREAM_LOAD_OPT_WRITABLE_OBJECT_MODE)));
+    MalValue decode_strings = stream_option_read(vm, options, plan, STREAM_LOAD_OPT_DECODE_STRINGS);
     bool should_decode_strings = !mal_value_is_boolean(decode_strings)
         || mal_value_to_boolean(decode_strings);
     f64 high_water_mark = stream_default_high_water_mark(vm, object_mode);
-    MalValue option_hwm = stream_options_get(vm, options, STREAM_LOAD_OPT_HIGH_WATER_MARK);
-    if (duplex && mal_value_is_nil(option_hwm)) option_hwm = stream_options_get(vm, options, STREAM_LOAD_OPT_WRITABLE_HIGH_WATER_MARK);
+    MalValue option_hwm = stream_option_read(vm, options, plan, STREAM_LOAD_OPT_HIGH_WATER_MARK);
+    if (duplex && mal_value_is_nil(option_hwm)) option_hwm = stream_option_read(vm, options, plan, STREAM_LOAD_OPT_WRITABLE_HIGH_WATER_MARK);
     if (mal_ops_is_number(option_hwm)) {
         f64 number = mal_ops_number_as_f64(option_hwm);
         if (isfinite(number) && number >= 0) {
@@ -1416,10 +1418,11 @@ static void stream_install_hooks(MalVm *vm, MalValue receiver, StreamOptions *op
     mal_gc_root(&root, roots, countof(roots));
     MalValue *values = roots + 1;
     u8 hooks = 0;
+    const StreamOptionsLayout *plan = stream_options_plan(vm, options);
     u32 count = 0;
     for (u32 hook = 0; hook < STREAM_HOOK_COUNT; hook++) {
         if (!(stream_kind_hooks[kind] & (1u << hook))) continue;
-        MalValue value = stream_options_get(vm, options, stream_hook_options[hook]);
+        MalValue value = stream_option_read(vm, options, plan, stream_hook_options[hook]);
         if (vm->completion.kind == MAL_COMPLETION_THROW) break;
         if (!mal_value_is_callable(value)) continue;
         hooks |= (u8) (1u << hook);

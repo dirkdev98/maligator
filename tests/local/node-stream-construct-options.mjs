@@ -127,6 +127,27 @@ for (const name of ["_readableState", "_writableState"]) {
 new Lazy({ read() {} });
 console.log("state setters", JSON.stringify(assigned));
 
+const optionsDuringState = { marker: true };
+function readAfterState() {}
+class ReentrantReadable extends Readable {
+	set _readableState(state) {
+		new Readable({ one: true });
+		new Readable({ two: true });
+		new Readable({ three: true });
+		const read = {
+			get read() {
+				return readAfterState;
+			},
+		};
+		const descriptor = Object.getOwnPropertyDescriptor(read, "read");
+		new Readable(Object.defineProperty({ marker: true }, "read", descriptor));
+		Object.defineProperty(optionsDuringState, "read", descriptor);
+		Object.defineProperty(this, "_readableState", { value: state });
+	}
+}
+const reentrant = new ReentrantReadable(optionsDuringState);
+console.log("read installed after state setter", reentrant._read === readAfterState);
+
 setDefaultHighWaterMark(false, 1000);
 setDefaultHighWaterMark(true, 3);
 console.log(
