@@ -937,34 +937,21 @@ distinct when measuring text work.
       encoding/surrogate controls, rejecting work that merely shifts cost between
       construction and traversal.
 
-- [ ] Close the HTTP/2 download gap. `http2-stream-download` takes about 664 ns and
-      5.12k instructions per KiB, against Node's 613 ns and 5.89k and Bun's 660 ns and
-      4.76k; the runtime-gap harness puts it at 1.11x Node. The case is latency-bound:
-      the process uses 0.30 s of CPU for 0.36 s of wall time, because each 64 KiB window
-      crosses loopback in one send and comes back as one WINDOW_UPDATE, so the two ends
-      wait on each other. Flushing every 32 KiB overlaps those round trips and takes
-      634 ns, but costs 13% more instructions. The windows and the WINDOW_UPDATE
-      threshold already match Node's.
+- [ ] Close the remaining HTTP/2 download latency gap. The default receive windows
+      and WINDOW_UPDATE threshold match Node's. Compare how soon a full window goes
+      out and its credit comes back. Keep the extra sends and instructions visible
+      when measuring a smaller flush threshold.
 
 - [ ] Measure a Fetch client thread under busy JavaScript and on concurrent downloads
-      dominated by TLS or decompression. With a separate Node origin, the initial
-      eight-chain keep-alive run took 11.7 µs per request on Maligator, 9.2 µs on Bun
-      and 34.9 µs on Node. A single chain took 35.2, 40.5 and 62.6 µs respectively.
-      After cutting client work, the eight-chain timing ranges overlap under load.
-      A spare core can overlap the network and decoding with JavaScript. Idle
-      sequential requests and single-core or CPU-quota containers can see less benefit
-      or get slower once they pay for body handoff and backpressure across threads.
+      dominated by TLS or decompression. Compare several keep-alive chains and one
+      sequential chain. Include single-core and CPU-quota containers, where body
+      handoff and cross-thread backpressure compete with the same JavaScript work.
 
-- [ ] Remove the remaining copies from the TLS read path. `tls-bulk-transfer` takes
-      about 473 ns and 9.34k instructions per KiB, against Bun's 464 ns and 7.64k and
-      Node's 774 ns and 10.5k. Most of the instruction gap to Bun is the cipher: Bun's
-      BoringSSL negotiates AES-128-GCM under TLS 1.3 whatever the cipher list says, where
-      Maligator and Node prefer AES-256-GCM. With AES-128-GCM pinned, Maligator took
-      478 ns and 8.49k against Bun's 473 ns and 8.10k. Reading still copies each record
-      three times, through rustls's deframer buffer, `take_received_plaintext` and
-      `mal_tls_client_read_plaintext`, about 10% of samples. Rustls's unbuffered API
-      decrypts in place, but has no unbuffered `Acceptor`, which the server's SNI
-      selection relies on.
+- [ ] Remove the remaining copies from the TLS read path. Compare with the same cipher
+      to see the cost of the transport copies. Rustls's unbuffered API can read from
+      caller-owned ciphertext, but still returns a borrowed view of a plaintext
+      allocation from its queue. A read path that hands bytes to the socket needs to
+      let the consumer keep them and preserve server SNI selection.
 
 # ECMAScript correctness
 
