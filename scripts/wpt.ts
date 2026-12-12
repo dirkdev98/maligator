@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
@@ -34,6 +34,7 @@ import type {
 	WptHarnessResult,
 	WptSubtestResult,
 } from "../tests/wpt/harness.ts";
+import { withWptServer } from "../tests/wpt/server.ts";
 import { reexecWithCleanTestEnvironment } from "./test-environment.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
@@ -161,11 +162,6 @@ const wireRunner = requestedBackends.includes("wire")
 		).binaryPath
 	: undefined;
 
-function childErrorCode(error: Error | undefined): string | undefined {
-	if (error === undefined || !("code" in error)) return undefined;
-	return typeof error.code === "string" ? error.code : undefined;
-}
-
 function executionExpectations(
 	execution: WptExecutionKey,
 	items: Array<WptExpectation>,
@@ -193,6 +189,32 @@ interface ExecutionReport extends WptExecutionKey {
 	results: Array<WptSubtestResult>;
 	verdicts: ReturnType<typeof classifyWptResults>["results"];
 	missingExpectations: Array<WptExpectation>;
+}
+
+function executeWptBinary(
+	binary: string,
+	args: Array<string>,
+	env: NodeJS.ProcessEnv,
+): Promise<ExecutionReport["process"]> {
+	return new Promise((resolve) => {
+		execFile(
+			binary,
+			args,
+			{ env, encoding: "utf8", timeout: 120_000 },
+			(error, stdout, stderr) => {
+				const timedOut = error?.killed === true && error.code === null;
+				resolve({
+					exitStatus:
+						error === null ? 0 : typeof error.code === "number" ? error.code : null,
+					signal: error?.signal ?? null,
+					timedOut,
+					error: typeof error?.code === "string" ? error.message : null,
+					stdout,
+					stderr,
+				});
+			},
+		);
+	});
 }
 
 rmSync(buildRoot, { recursive: true, force: true });
@@ -306,15 +328,21 @@ for (const entry of tests) {
 					(item) => item.backend === backend,
 				)) {
 					const execution: WptExecutionKey = { path: entry.path, variant, backend, mode };
-					const child = spawnSync(binary, binaryArguments, {
-						encoding: "utf8",
-						env: createWptExecutionEnvironment(process.env, mode),
-						timeout: 120_000,
-					});
-					const timedOut = childErrorCode(child.error) === "ETIMEDOUT";
-					const terminalStatus = timedOut
+					const env = createWptExecutionEnvironment(process.env, mode);
+					const { result: child, missingHandlers } = entry.server
+						? await withWptServer(entry, pinned, (origin) =>
+								executeWptBinary(binary, binaryArguments, {
+									...env,
+									MAL_WPT_ORIGIN: origin,
+								}),
+							)
+						: {
+								result: await executeWptBinary(binary, binaryArguments, env),
+								missingHandlers: [],
+							};
+					const terminalStatus = child.timedOut
 						? "TIMEOUT"
-						: child.status === 0
+						: child.exitStatus === 0
 							? undefined
 							: "CRASH";
 					let parsed: ReturnType<typeof parseWptOutput>;
@@ -331,6 +359,10 @@ for (const entry of tests) {
 							},
 						};
 					}
+					if (missingHandlers.length > 0) {
+						parsed.harness.status = "ERROR";
+						parsed.harness.message = `unimplemented WPT fixture handlers: ${missingHandlers.join(", ")}`;
+					}
 					const classified = classifyWptResults(
 						parsed.subtests,
 						executionExpectations(execution, expectations),
@@ -339,14 +371,7 @@ for (const entry of tests) {
 						...execution,
 						target: "server-main",
 						harness: parsed.harness,
-						process: {
-							exitStatus: child.status,
-							signal: child.signal,
-							timedOut,
-							error: child.error?.message ?? null,
-							stdout: child.stdout,
-							stderr: child.stderr,
-						},
+						process: child,
 						results: parsed.subtests,
 						verdicts: classified.results,
 						missingExpectations: classified.missing,

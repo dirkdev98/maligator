@@ -1,5 +1,6 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import {
 	mkdirSync,
 	mkdtempSync,
@@ -8,8 +9,10 @@ import {
 	rmSync,
 	writeFileSync,
 } from "node:fs";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
+import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
 import {
 	classifyWptResults,
@@ -34,6 +37,7 @@ import type {
 	WptPinnedTest,
 	WptSubtestResult,
 } from "./wpt/harness.ts";
+import { withWptServer } from "./wpt/server.ts";
 
 const defaultExecution: WptExecutionKey = {
 	path: "url/a.any.js",
@@ -300,6 +304,52 @@ describe("curated WPT harness", () => {
 			]),
 		);
 		expect(listFiles(fixtureRoot).sort()).toEqual([...registeredFiles].sort());
+	});
+
+	it("resolves relative Request URLs and serves pinned bytes over loopback", async () => {
+		const source = `promise_test(async () => {
+  const response = await fetch(new Request("binary"));
+  assert_equals(response.status, 200);
+  assert_array_equals(new Uint8Array(await response.arrayBuffer()), [255, 0, 254]);
+}, "read pinned bytes");`;
+		const entry = testEntry(source, { server: true });
+		const pinned = {
+			...pinnedTest(source),
+			resources: [{ path: "url/binary", bytes: Buffer.from([255, 0, 254]) }],
+		};
+		const program = createWptProgram(entry, pinned, "");
+		const { result } = await withWptServer(entry, pinned, async (origin) => {
+			const { stdout } = await promisify(execFile)("node", ["--eval", program], {
+				env: { ...process.env, MAL_WPT_ORIGIN: origin },
+				timeout: 2_000,
+			});
+			return parseWptOutput(stdout, { ...defaultExecution, path: entry.path });
+		});
+		expect(result.subtests).toMatchObject([{ status: "PASS" }]);
+	});
+
+	it("redirects a request with an extension method split across reads", async () => {
+		const entry = testEntry("", { server: true });
+		const { result } = await withWptServer(entry, pinnedTest(""), async (origin) => {
+			const url = new URL(origin);
+			const socket = connect(Number(url.port), url.hostname);
+			socket.setTimeout(1_000, () => socket.destroy());
+			const chunks: Array<Buffer> = [];
+			socket.on("data", (chunk: Buffer) => chunks.push(chunk));
+			await once(socket, "connect");
+			const closed = once(socket, "close");
+			socket.write("TES");
+			await new Promise<void>((resolve) => {
+				setTimeout(resolve, 10);
+			});
+			socket.end(
+				"TING /fetch/api/resources/redirect.py?redirect_status=303&location=method.py HTTP/1.1\r\nHost: localhost\r\n\r\n",
+			);
+			await closed;
+			return Buffer.concat(chunks).toString("ascii");
+		});
+		expect(result).toMatch(/^HTTP\/1\.1 303 /);
+		expect(result).toContain("Location: method.py?");
 	});
 
 	it("runs the adapter, includes, and test source in declaration order", () => {

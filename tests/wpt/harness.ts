@@ -29,6 +29,7 @@ export interface WptManifestEntry {
 	metadata: Array<WptMetadataDeclaration>;
 	includes: Array<WptPinnedInclude>;
 	resources?: Array<WptPinnedInclude>;
+	server?: true;
 }
 
 export interface WptManifest {
@@ -87,7 +88,7 @@ export interface WptPinnedTest {
 	source: string;
 	metadata: WptParsedMetadata;
 	includes: Array<{ path: string; source: string }>;
-	resources?: Array<{ path: string; source: string }>;
+	resources?: Array<{ path: string; bytes: Buffer }>;
 }
 
 const MODES: Array<WptMode> = ["normal", "gc-stress"];
@@ -340,7 +341,7 @@ export function parseWptManifest(source: string): WptManifest {
 		throw new Error("manifest tests must be a non-empty array");
 	}
 	const seen = new Set<string>();
-	const tests = root.tests.map((value, index) => {
+	const tests = root.tests.map((value, index): WptManifestEntry => {
 		const entry = object(value, `tests[${index}]`);
 		const testPath = exactPath(entry.path, `tests[${index}].path`);
 		if (seen.has(testPath)) throw new Error(`duplicate manifest path: ${testPath}`);
@@ -380,6 +381,8 @@ export function parseWptManifest(source: string): WptManifest {
 		const includes = pins(entry.includes, "includes");
 		const resources =
 			entry.resources === undefined ? undefined : pins(entry.resources, "resources");
+		if (entry.server !== undefined && entry.server !== true)
+			throw new Error(`server must be true when specified for ${testPath}`);
 		const declaredIncludes = metadata
 			.filter((item) => item.name === "script")
 			.map((item) => resolveWptScriptPath(testPath, item.value));
@@ -397,6 +400,7 @@ export function parseWptManifest(source: string): WptManifest {
 			metadata,
 			includes,
 			...(resources && { resources }),
+			...(entry.server === true && { server: true }),
 		};
 	});
 	return {
@@ -547,28 +551,28 @@ export function verifyWptCheckout(root: string, external: boolean): void {
 	}
 }
 
-function loadPinnedFile(root: string, filePath: string, expectedHash: string): string {
+function loadPinnedFile(root: string, filePath: string, expectedHash: string): Buffer {
 	const bytes = readFileSync(path.join(root, filePath));
 	const digest = createHash("sha256").update(bytes).digest("hex");
 	if (digest !== expectedHash) {
 		throw new Error(`${filePath} SHA-256 is ${digest}; expected ${expectedHash}`);
 	}
-	return bytes.toString("utf8");
+	return bytes;
 }
 
 export function loadPinnedWptTest(root: string, entry: WptManifestEntry): WptPinnedTest {
-	const source = loadPinnedFile(root, entry.path, entry.sha256);
+	const source = loadPinnedFile(root, entry.path, entry.sha256).toString("utf8");
 	const metadata = parseWptMetadata(source);
 	if (JSON.stringify(metadata.declarations) !== JSON.stringify(entry.metadata)) {
 		throw new Error(`${entry.path} metadata differs from the curated manifest`);
 	}
 	const includes = entry.includes.map((include) => ({
 		path: include.path,
-		source: loadPinnedFile(root, include.path, include.sha256),
+		source: loadPinnedFile(root, include.path, include.sha256).toString("utf8"),
 	}));
 	const resources = entry.resources?.map((resource) => ({
 		path: resource.path,
-		source: loadPinnedFile(root, resource.path, resource.sha256),
+		bytes: loadPinnedFile(root, resource.path, resource.sha256),
 	}));
 	return { source, metadata, includes, ...(resources && { resources }) };
 }
@@ -983,24 +987,45 @@ export function createWptProgram(
 		search: url.search,
 		hash: url.hash,
 	};
+	const testURL = JSON.stringify(url.pathname + url.search + url.hash);
+	const locationExpression = entry.server
+		? `new URL(${testURL}, process.env.MAL_WPT_ORIGIN)`
+		: JSON.stringify(location);
 	const adapter = TESTHARNESS_ADAPTER.replace("__WPT_PATH__", JSON.stringify(entry.path))
 		.replace("__WPT_VARIANT__", JSON.stringify(variant))
 		.replace("__WPT_TITLE__", JSON.stringify(pinned.metadata.title))
-		.replace("__WPT_LOCATION__", JSON.stringify(location))
+		.replace("__WPT_LOCATION__", locationExpression)
 		.replace("__WPT_TIMEOUT__", String(timeoutMs));
-	// Native WPT has no HTTP fixture server. Resolve pinned same-origin files
-	// against the test URL and expose them through the ordinary Response API.
-	const resources = pinned.resources?.length
+	// The server-main host has no document base URL. Resolve browser-relative
+	// inputs here and leave HTTP, Request state, and Body behavior to the runtime.
+	const resources = entry.server
 		? `
-const __wpt_files = new Map(${JSON.stringify(pinned.resources.map(({ path, source }) => [new URL(`/${path}`, url).href, source]))});
+const __wpt_fetch = globalThis.fetch;
+globalThis.fetch = function(input, init) {
+  if (typeof input === "string") {
+    try { input = new URL(input, location.href).href; }
+    catch (error) { return Promise.reject(error); }
+  }
+  return __wpt_fetch(input, init);
+};
+globalThis.Request = new Proxy(globalThis.Request, {
+  construct(target, args, newTarget) {
+    if (typeof args[0] === "string") args[0] = new URL(args[0], location.href).href;
+    return Reflect.construct(target, args, newTarget);
+  }
+});
+`
+		: pinned.resources?.length
+			? `
+const __wpt_files = new Map(${JSON.stringify(pinned.resources.map(({ path, bytes }) => [new URL(`/${path}`, url).href, bytes.toString("base64")]))});
 const __wpt_fetch = globalThis.fetch;
 globalThis.fetch = function(input, init) {
   const url = new URL(input, location.href).href;
-  if (__wpt_files.has(url)) return Promise.resolve(new Response(__wpt_files.get(url)));
+  if (__wpt_files.has(url)) return Promise.resolve(new Response(Uint8Array.fromBase64(__wpt_files.get(url))));
   return __wpt_fetch(input, init);
 };
 `
-		: "";
+			: "";
 	const includes = pinned.includes.map((include) => include.source).join("\n");
 	// Adapter statements must not displace the test's directive prologue. Its
 	// receiver remains the script global without making support code strict.

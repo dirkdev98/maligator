@@ -149,6 +149,205 @@
 			"includes": []
 		},
 		{
+			"path": "fetch/api/abort/request.any.js",
+			"sha256": "9a71818c233580ba11932b655840174d4a14fcb74aedb6eed33848537258dff6",
+			"target": "server-main",
+			"modes": ["normal", "gc-stress"],
+			"metadata": [
+				{
+					"name": "timeout",
+					"value": "long"
+				},
+				{
+					"name": "global",
+					"value": "window,worker"
+				}
+			],
+			"includes": [],
+			"resources": [
+				{
+					"path": "fetch/api/resources/data.json",
+					"sha256": "844d7743b13e1bdd66b003c29ebe5184dcf985434dde9f125952595cd533213e"
+				}
+			],
+			"server": true
+		},
+		{
+			"path": "fetch/api/basic/error-after-response.any.js",
+			"sha256": "3c3b6a0254e7fc1a1e8be47d9ba39f6eea2662259598c6e30b59f0a1951c9950",
+			"target": "server-main",
+			"server": true,
+			"modes": ["normal", "gc-stress"],
+			"metadata": [
+				{
+					"name": "title",
+					"value": "Fetch: network timeout after receiving the HTTP response headers"
+				},
+				{
+					"name": "global",
+					"value": "window,worker"
+				},
+				{
+					"name": "timeout",
+					"value": "long"
+				},
+				{
+					"name": "script",
+					"value": "../resources/utils.js"
+				}
+			],
+			"includes": [
+				{
+					"path": "fetch/api/resources/utils.js",
+					"sha256": "b0471d45399909b060f9d36caca1346477c47852c280ac5a2fb4c3d7d85077aa"
+				}
+			]
+		},
+		{
+			"path": "fetch/api/basic/request-head.any.js",
+			"sha256": "c25b05cd6ec8bb0a50acf69e211dda3256f5550a1bd7172d04929d454a70aa1f",
+			"target": "server-main",
+			"server": true,
+			"modes": ["normal", "gc-stress"],
+			"metadata": [
+				{
+					"name": "global",
+					"value": "window,worker"
+				}
+			],
+			"includes": []
+		},
+		{
+			"path": "fetch/api/basic/request-headers-nonascii.any.js",
+			"sha256": "a4016e1bba4bebccc13e97d0ba4a06aa6409d3eba23d28638da452f5a5a44b64",
+			"target": "server-main",
+			"modes": ["normal", "gc-stress"],
+			"metadata": [
+				{
+					"name": "global",
+					"value": "window,worker"
+				}
+			],
+			"includes": [],
+			"server": true
+		},
+		{
+			"path": "fetch/api/basic/response-null-body.any.js",
+			"sha256": "765efb8bbb20e5f670d378980ce3c16e14e3cfbfec0d78d9fa13a98080df6915",
+			"target": "server-main",
+			"modes": ["normal", "gc-stress"],
+			"metadata": [
+				{
+					"name": "global",
+					"value": "window,worker"
+				},
+				{
+					"name": "script",
+					"value": "../resources/utils.js"
+				}
+			],
+			"includes": [
+				{
+					"path": "fetch/api/resources/utils.js",
+					"sha256": "b0471d45399909b060f9d36caca1346477c47852c280ac5a2fb4c3d7d85077aa"
+				}
+			],
+			"server": true
+		},
+		{
+			"path": "fetch/api/basic/stream-response.any.js",
+			"sha256": "8b5fae43a104d9cbdc90ccc0b6bcfad204033dd45ae915404b2c394aaec0fa74",
+			"target": "server-main",
+			"modes": ["normal", "gc-stress"],
+			"metadata": [
+				{
+					"name": "global",
+					"value": "window,worker"
+				},
+				{
+					"name": "script",
+					"value": "../resources/utils.js"
+				}
+			],
+			"includes": [
+				{
+					"path": "fetch/api/resources/utils.js",
+					"sha256": "b0471d45399909b060f9d36caca1346477c47852c280ac5a2fb4c3d7d85077aa"
+				}
+			],
+			"server": true
+		},
+		{
+			"path": "fetch/api/basic/stream-safe-creation.any.js",
+			"sha256": "ec709168a33ce5df4b84f70a610d1db4b20dad3c9ab3c07b1852ffd311b681db",
+			"target": "server-main",
+			"modes": ["normal", "gc-stress"],
+			"metadata": [
+				{
+					"name": "global",
+					"value": "window,worker"
+				}
+			],
+			"includes": [],
+			"server": true
+		},
+		{
+			"path": "fetch/api/basic/text-utf8.any.js",
+			"sha256": "86dc9e8249498ead47f0bd0fc671a71fbd7dc4202b03c48a72156304f3c8830f",
+			"target": "server-main",
+			"modes": ["normal", "gc-stress"],
+			"metadata": [
+				{
+					"name": "title",
+					"value": "Fetch: Request and Response text() should decode as UTF-8"
+				},
+				{
+					"name": "global",
+					"value": "window,worker"
+				},
+				{
+					"name": "script",
+					"value": "../resources/utils.js"
+				}
+			],
+			"includes": [
+				{
+					"path": "fetch/api/resources/utils.js",
+					"sha256": "b0471d45399909b060f9d36caca1346477c47852c280ac5a2fb4c3d7d85077aa"
+				}
+			],
+			"server": true
+		},
+		{
+			"path": "fetch/api/body/formdata.any.js",
+			"sha256": "b68d03041db3f1705f2e37d09bbb90def9a924506ce603c387340ccf0a7c534a",
+			"target": "server-main",
+			"modes": ["normal", "gc-stress"],
+			"metadata": [],
+			"includes": []
+		},
+		{
+			"path": "fetch/api/body/mime-type.any.js",
+			"sha256": "7a619ace938b4321b3ef5dc5c7ec1e7cb97d668eada0d4541723ff0e34d5c2c2",
+			"target": "server-main",
+			"modes": ["normal", "gc-stress"],
+			"metadata": [],
+			"includes": []
+		},
+		{
+			"path": "fetch/api/body/textstream.any.js",
+			"sha256": "bed3e9dc0ac0ae735afb08c9aa643a81f6980e6d06d0866c5bc29e77896860eb",
+			"target": "server-main",
+			"modes": ["normal", "gc-stress"],
+			"metadata": [
+				{
+					"name": "global",
+					"value": "window,worker"
+				}
+			],
+			"includes": []
+		},
+		{
 			"path": "fetch/api/headers/header-setcookie.any.js",
 			"sha256": "b587804553ca837bf953fea9b40c94237af803710f56f45e98750b450da42be2",
 			"target": "server-main",
@@ -226,6 +425,64 @@
 			"includes": []
 		},
 		{
+			"path": "fetch/api/redirect/redirect-count.any.js",
+			"sha256": "421477578a5743cf46bc95c1363212e8f37df101a3143de000644524f7c4b8f1",
+			"target": "server-main",
+			"modes": ["normal", "gc-stress"],
+			"metadata": [
+				{
+					"name": "global",
+					"value": "window,worker"
+				},
+				{
+					"name": "script",
+					"value": "../resources/utils.js"
+				},
+				{
+					"name": "script",
+					"value": "/common/utils.js"
+				},
+				{
+					"name": "timeout",
+					"value": "long"
+				}
+			],
+			"includes": [
+				{
+					"path": "fetch/api/resources/utils.js",
+					"sha256": "b0471d45399909b060f9d36caca1346477c47852c280ac5a2fb4c3d7d85077aa"
+				},
+				{
+					"path": "common/utils.js",
+					"sha256": "8dd4c32ad80d3c332d62197595ca5bf57f63e6a1bd93117cf0b9dbc6a9468aca"
+				}
+			],
+			"server": true
+		},
+		{
+			"path": "fetch/api/redirect/redirect-method.any.js",
+			"sha256": "5f176cfaa009342a54796df044136a59716913f7fa37c8cf2a2251bac07175a5",
+			"target": "server-main",
+			"server": true,
+			"modes": ["normal", "gc-stress"],
+			"metadata": [
+				{
+					"name": "global",
+					"value": "window,worker"
+				},
+				{
+					"name": "script",
+					"value": "../resources/utils.js"
+				}
+			],
+			"includes": [
+				{
+					"path": "fetch/api/resources/utils.js",
+					"sha256": "b0471d45399909b060f9d36caca1346477c47852c280ac5a2fb4c3d7d85077aa"
+				}
+			]
+		},
+		{
 			"path": "fetch/api/request/forbidden-method.any.js",
 			"sha256": "d531582e04abd1857c9de1e8b2b745f5899c7e855c1ac0dc6d2bf8c93d439044",
 			"target": "server-main",
@@ -261,6 +518,32 @@
 			"includes": []
 		},
 		{
+			"path": "fetch/api/request/request-consume.any.js",
+			"sha256": "65787e7343e5ba9ceb3181e63b6924886c375caa04614f8457f2ab9e82d6ba37",
+			"target": "server-main",
+			"modes": ["normal", "gc-stress"],
+			"metadata": [
+				{
+					"name": "global",
+					"value": "window,worker"
+				},
+				{
+					"name": "title",
+					"value": "Request consume"
+				},
+				{
+					"name": "script",
+					"value": "../resources/utils.js"
+				}
+			],
+			"includes": [
+				{
+					"path": "fetch/api/resources/utils.js",
+					"sha256": "b0471d45399909b060f9d36caca1346477c47852c280ac5a2fb4c3d7d85077aa"
+				}
+			]
+		},
+		{
 			"path": "fetch/api/request/request-error.any.js",
 			"sha256": "a87987c0049c2d22b5c1d8fda09f7f6add2db55aed8a7d14001bcadc011c7524",
 			"target": "server-main",
@@ -287,6 +570,15 @@
 				{ "name": "title", "value": "Request init: headers and body" }
 			],
 			"includes": []
+		},
+		{
+			"path": "fetch/api/request/request-init-priority.any.js",
+			"sha256": "844ca1374359c16271b1b0dac2f243a00331c90d5f16bc237dad857e643942d1",
+			"target": "server-main",
+			"modes": ["normal", "gc-stress"],
+			"metadata": [],
+			"includes": [],
+			"server": true
 		},
 		{
 			"path": "fetch/api/request/request-init-stream.any.js",
@@ -317,6 +609,80 @@
 				{ "name": "title", "value": "Request structure" }
 			],
 			"includes": []
+		},
+		{
+			"path": "fetch/api/response/json.any.js",
+			"sha256": "4f70c9a4e8f3a92b373c937590178d02112b4781ecaa02a096dd2c9df2ecd2e4",
+			"target": "server-main",
+			"modes": ["normal", "gc-stress"],
+			"metadata": [],
+			"includes": [],
+			"resources": [
+				{
+					"path": "xhr/resources/utf16-bom.json",
+					"sha256": "4a27cfde2753b74e3ef68b7f813066faee6be2d98770055af2cb7e5da8248305"
+				}
+			]
+		},
+		{
+			"path": "fetch/api/response/response-cancel-stream.any.js",
+			"sha256": "8f4694dcf6db5590ee97909cf811a49aa7cf19dd4678ae3f7fefcfebdd94588e",
+			"target": "server-main",
+			"modes": ["normal", "gc-stress"],
+			"metadata": [
+				{
+					"name": "global",
+					"value": "window,worker"
+				},
+				{
+					"name": "title",
+					"value": "Response consume blob and http bodies"
+				},
+				{
+					"name": "script",
+					"value": "../resources/utils.js"
+				}
+			],
+			"includes": [
+				{
+					"path": "fetch/api/resources/utils.js",
+					"sha256": "b0471d45399909b060f9d36caca1346477c47852c280ac5a2fb4c3d7d85077aa"
+				}
+			],
+			"resources": [
+				{
+					"path": "fetch/api/resources/top.txt",
+					"sha256": "28720365c5e7476a011e4f43ac003ee5f16247a263b9d623aa85ed311d73bf39"
+				}
+			],
+			"server": true
+		},
+		{
+			"path": "fetch/api/response/response-clone.any.js",
+			"sha256": "43976959100baebcf07a3333ec42ec5c73c15db5f11e061a661b72b8d49289f5",
+			"target": "server-main",
+			"modes": ["normal", "gc-stress"],
+			"metadata": [
+				{
+					"name": "global",
+					"value": "window,worker"
+				},
+				{
+					"name": "title",
+					"value": "Response clone"
+				},
+				{
+					"name": "script",
+					"value": "../resources/utils.js"
+				}
+			],
+			"includes": [
+				{
+					"path": "fetch/api/resources/utils.js",
+					"sha256": "b0471d45399909b060f9d36caca1346477c47852c280ac5a2fb4c3d7d85077aa"
+				}
+			],
+			"server": true
 		},
 		{
 			"path": "fetch/api/response/response-consume-empty.any.js",
@@ -378,6 +744,30 @@
 			"modes": ["normal", "gc-stress"],
 			"metadata": [{ "name": "global", "value": "window,worker" }],
 			"includes": []
+		},
+		{
+			"path": "fetch/api/response/response-headers-guard.any.js",
+			"sha256": "8a4d0c10c2bb5bbf50b9f5a76e823ad0e24629623b926532b34b0ba99f717ba0",
+			"target": "server-main",
+			"modes": ["normal", "gc-stress"],
+			"metadata": [
+				{
+					"name": "global",
+					"value": "window,worker"
+				},
+				{
+					"name": "title",
+					"value": "Response: error static method"
+				}
+			],
+			"includes": [],
+			"resources": [
+				{
+					"path": "fetch/api/resources/data.json",
+					"sha256": "844d7743b13e1bdd66b003c29ebe5184dcf985434dde9f125952595cd533213e"
+				}
+			],
+			"server": true
 		},
 		{
 			"path": "fetch/api/response/response-init-001.any.js",
@@ -459,6 +849,201 @@
 			"metadata": [
 				{ "name": "global", "value": "window,worker" },
 				{ "name": "title", "value": "Response: redirect static method" }
+			],
+			"includes": []
+		},
+		{
+			"path": "fetch/api/response/response-stream-disturbed-1.any.js",
+			"sha256": "538bb0bdcba4f6c4cd83d1908b7348e394a0c5243cf84db4a9e14606688da46d",
+			"target": "server-main",
+			"modes": ["normal", "gc-stress"],
+			"metadata": [
+				{
+					"name": "global",
+					"value": "window,worker"
+				},
+				{
+					"name": "title",
+					"value": "Consuming Response body after getting a ReadableStream"
+				},
+				{
+					"name": "script",
+					"value": "./response-stream-disturbed-util.js"
+				}
+			],
+			"includes": [
+				{
+					"path": "fetch/api/response/response-stream-disturbed-util.js",
+					"sha256": "d6bf75404cd563fafd723c12083dcc28ae40c3c5c0030f70934a7456c4c132ab"
+				}
+			],
+			"resources": [
+				{
+					"path": "fetch/api/resources/data.json",
+					"sha256": "844d7743b13e1bdd66b003c29ebe5184dcf985434dde9f125952595cd533213e"
+				}
+			],
+			"server": true
+		},
+		{
+			"path": "fetch/api/response/response-stream-disturbed-2.any.js",
+			"sha256": "d4390d2591d35faf5b624f6a2d9083473dd4ead551bbd480182a852acfc910f2",
+			"target": "server-main",
+			"modes": ["normal", "gc-stress"],
+			"metadata": [
+				{
+					"name": "global",
+					"value": "window,worker"
+				},
+				{
+					"name": "title",
+					"value": "Consuming Response body after getting a ReadableStream"
+				},
+				{
+					"name": "script",
+					"value": "./response-stream-disturbed-util.js"
+				}
+			],
+			"includes": [
+				{
+					"path": "fetch/api/response/response-stream-disturbed-util.js",
+					"sha256": "d6bf75404cd563fafd723c12083dcc28ae40c3c5c0030f70934a7456c4c132ab"
+				}
+			],
+			"resources": [
+				{
+					"path": "fetch/api/resources/data.json",
+					"sha256": "844d7743b13e1bdd66b003c29ebe5184dcf985434dde9f125952595cd533213e"
+				}
+			],
+			"server": true
+		},
+		{
+			"path": "fetch/api/response/response-stream-disturbed-3.any.js",
+			"sha256": "2b379190dc1043b7f9f923cf9a792ad5f6f7aa81c0c6ed02ebb5fe5018075771",
+			"target": "server-main",
+			"modes": ["normal", "gc-stress"],
+			"metadata": [
+				{
+					"name": "global",
+					"value": "window,worker"
+				},
+				{
+					"name": "title",
+					"value": "Consuming Response body after getting a ReadableStream"
+				},
+				{
+					"name": "script",
+					"value": "./response-stream-disturbed-util.js"
+				}
+			],
+			"includes": [
+				{
+					"path": "fetch/api/response/response-stream-disturbed-util.js",
+					"sha256": "d6bf75404cd563fafd723c12083dcc28ae40c3c5c0030f70934a7456c4c132ab"
+				}
+			],
+			"resources": [
+				{
+					"path": "fetch/api/resources/data.json",
+					"sha256": "844d7743b13e1bdd66b003c29ebe5184dcf985434dde9f125952595cd533213e"
+				}
+			],
+			"server": true
+		},
+		{
+			"path": "fetch/api/response/response-stream-disturbed-4.any.js",
+			"sha256": "455dbe3ce70ec2f82edcc121a116406f1ca14d59f9f05fbfebb73f7f2c627a77",
+			"target": "server-main",
+			"modes": ["normal", "gc-stress"],
+			"metadata": [
+				{
+					"name": "global",
+					"value": "window,worker"
+				},
+				{
+					"name": "title",
+					"value": "Consuming Response body after getting a ReadableStream"
+				},
+				{
+					"name": "script",
+					"value": "./response-stream-disturbed-util.js"
+				}
+			],
+			"includes": [
+				{
+					"path": "fetch/api/response/response-stream-disturbed-util.js",
+					"sha256": "d6bf75404cd563fafd723c12083dcc28ae40c3c5c0030f70934a7456c4c132ab"
+				}
+			],
+			"resources": [
+				{
+					"path": "fetch/api/resources/data.json",
+					"sha256": "844d7743b13e1bdd66b003c29ebe5184dcf985434dde9f125952595cd533213e"
+				}
+			],
+			"server": true
+		},
+		{
+			"path": "fetch/api/response/response-stream-disturbed-5.any.js",
+			"sha256": "9e35fac81a159e60e534e8ad5c7b311f907cdab62a59c0fe045c6a11ac3dff8a",
+			"target": "server-main",
+			"modes": ["normal", "gc-stress"],
+			"metadata": [
+				{
+					"name": "global",
+					"value": "window,worker"
+				},
+				{
+					"name": "title",
+					"value": "Consuming Response body after getting a ReadableStream"
+				},
+				{
+					"name": "script",
+					"value": "./response-stream-disturbed-util.js"
+				}
+			],
+			"includes": [
+				{
+					"path": "fetch/api/response/response-stream-disturbed-util.js",
+					"sha256": "d6bf75404cd563fafd723c12083dcc28ae40c3c5c0030f70934a7456c4c132ab"
+				}
+			],
+			"resources": [
+				{
+					"path": "fetch/api/resources/data.json",
+					"sha256": "844d7743b13e1bdd66b003c29ebe5184dcf985434dde9f125952595cd533213e"
+				}
+			],
+			"server": true
+		},
+		{
+			"path": "fetch/api/response/response-stream-disturbed-6.any.js",
+			"sha256": "631c04004ad0ef1f4a578b7e892195c280748ff6264cfedf321ab5e506f546dd",
+			"target": "server-main",
+			"modes": ["normal", "gc-stress"],
+			"metadata": [
+				{
+					"name": "global",
+					"value": "window,worker"
+				},
+				{
+					"name": "title",
+					"value": "ReadableStream disturbed tests, via Response's bodyUsed property"
+				}
+			],
+			"includes": []
+		},
+		{
+			"path": "fetch/api/response/response-stream-disturbed-by-pipe.any.js",
+			"sha256": "6cb288bdd66742de04ee7cebe2de9d093524c0b80d51affa5efd64daab125568",
+			"target": "server-main",
+			"modes": ["normal", "gc-stress"],
+			"metadata": [
+				{
+					"name": "global",
+					"value": "window,worker"
+				}
 			],
 			"includes": []
 		},

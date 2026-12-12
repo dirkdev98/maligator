@@ -18,8 +18,9 @@ The corpus is pinned to web-platform-tests/wpt revision
 `f0b30d60daf6a64a3b087d66732c54c8e5273dbd`. A minimal fixture tree containing
 selected upstream tests, support scripts and data files lives under
 `fixtures/wpt/`. `curated.json` pins the SHA-256 of each file. Tests can fetch
-listed data resources relative to their own URL. The fixtures carry the upstream
-[BSD 3-Clause license](fixtures/LICENSE.md). The manifest also records the exact initial contiguous
+listed data resources, including binary files, relative to their own URL. The
+fixtures carry the upstream [BSD 3-Clause license](fixtures/LICENSE.md).
+The manifest also records the exact initial contiguous
 `// META:` declaration block; metadata drift fails before native builds begin.
 
 To use an external checkout, set `WPT_ROOT` to its repository root:
@@ -76,6 +77,22 @@ Every curated entry explicitly declares `target: "server-main"`. This is a
 reviewed applicability contract, not a claim that the host is a Window or any
 kind of Worker. Upstream `META: global` declarations are pinned for drift
 detection but do not change that target or install browser-global emulation.
+
+Set `server: true` for tests that need real HTTP. The runner serves their pinned
+resources with the loopback handlers in [server.ts](server.ts). Each execution
+gets a fresh origin, and the adapter resolves relative URLs against that origin
+before calling the native Fetch API. A request to an unknown dynamic handler
+fails the run.
+
+Fetch tests that require browser origin and CORS policy, credential stores,
+HTTP caches, or document referrer policy are outside the server-main target.
+Cases with generated host information or browser-only harness dependencies
+require an applicable server-main variant before they can be curated.
+`fetch/api/basic/request-upload.any.js` and `fetch/api/abort/general.any.js`
+combine upload or abort behavior with generated hosts and browser network or
+origin policy. `fetch/api/basic/request-upload.h2.any.js` also requires HTTP/2
+and includes browser authentication cases.
+Native Fetch fixtures cover streamed HTTP/1.1 uploads and in-flight aborts.
 
 Expected failures in `expectations.json` match exactly on path, variant,
 backend, mode, resolved subtest name, and one-based occurrence. Each entry also
