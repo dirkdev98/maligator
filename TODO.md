@@ -1246,6 +1246,19 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       needs the WebIDL harness. Keep active Streams WPT green under normal and
       GC-stress execution.
 
+- [ ] Close the remaining Web Streams throughput gaps. In local runs ordered
+      Maligator, Node, Bun, `web-stream-text-decoder` takes about 1,305, 1,497,
+      1,063 ns/chunk, and `web-stream-response-text` takes 1,151, 1,011, 1,238
+      ns/KiB. UTF-8 conversion dominates both profiles. Gzip and raw DEFLATE
+      round trips take about 5,805/5,553/5,475 and 5,717/5,519/5,305 ns/KiB.
+      The compression profile spends most of its time in the codec.
+
+- [ ] Reduce stream promise churn. `node-stream-from-web` takes about
+      310/390/302 ns/chunk, `web-stream-from-async-iterable` takes
+      163/187/155, and `web-stream-tee` takes 241/365/213 in Maligator, Node,
+      and Bun respectively. Use native read requests in the Node adapter and
+      keep chunk delivery at the existing microtask boundary.
+
 - [ ] Close the for-await gaps with Bun. Per element over 1M elements, compiled: an
       async generator takes 55 ns and 1,628 instructions against Node's 79 and about
       1,665 and Bun's 36 and about 1,306; a node:stream Readable takes 163 ns and
