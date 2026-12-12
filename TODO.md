@@ -1124,15 +1124,14 @@ completions.
 - [ ] Compare persistent Linux epoll interests with the current one-shot registration on
       representative keep-alive HTTP traffic. Preserve cancellation, stale-token and
       fd-reuse safety and avoid idle spin; accept only lower end-to-end CPU or request
-      latency with stable throughput and bounded registrations.
+      latency with stable throughput and bounded registrations. Re-arming the read
+      costs one `epoll_ctl(MOD)` per keep-alive request, where kqueue sends the change
+      with the next wait.
 
-- [ ] On Darwin, keep a socket's kqueue write filter registered while writes are
-      queued, as libuv does, instead of re-enabling a fired filter at the next wait.
-      Until then a peer reset can reach the read first, and the attribution in
-      `conn_close_io_failed` then reports the abandoned write as ECANCELED where Node
-      reports EPIPE; `tests/native/node-http-write-callbacks.test.ts` hit this once on
-      the macOS CI runner with interpreted execution. That attribution and the HTTP
-      client's Darwin write path can go once the filter stays registered.
+- [ ] Send a large HTTP response in fewer writev calls. A 1 MiB body takes 5
+      (at most 256 KiB per write turn) where Node takes about 1, and costs about
+      1.0M retired instructions and 6.8 syscalls per response against Node's
+      0.65M and 2.3, and Bun's 0.66M and 2.5.
 
 - [ ] Find why Node on Linux reports a TCP reset of an established `node:tls` server
       socket as a clean end (`close` with `hadError` false), while Node on macOS,

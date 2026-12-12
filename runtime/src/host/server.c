@@ -476,20 +476,15 @@ static void conn_close_failed(MalHttpConn *c, const char *syscall) {
 /*
  * Closes after a socket read or write failed with errno, reporting a peer's reset from the
  * call that Node reports it from. A reset makes both directions of a socket ready, and
- * libuv keeps a socket's write interest registered while writes are queued. With epoll
- * the single event reaches the read first; kqueue on Darwin wakes a socket's writers
- * before its readers. Here either call can consume the reset first, because writes go out
- * optimistically outside the poll and the reactor re-enables a fired filter only with its
- * next wait.
+ * libuv keeps a socket's write interest registered while writes are queued. Its epoll
+ * backend reports both in one event and reads first, while a write that goes out
+ * optimistically outside the poll here can consume the reset first. kqueue on Darwin
+ * wakes a socket's writers before its readers, the order the reactor delivers them in.
  */
 static void conn_close_io_failed(MalHttpConn *c, const char *syscall) {
-    if (errno == ECONNRESET) {
 #if defined(__linux__)
-        if (c->read_op.active) syscall = "read";
-#elif defined(__APPLE__)
-        if (c->write_head != nullptr && c->write_op.active) syscall = "write";
+    if (errno == ECONNRESET && c->read_op.active) syscall = "read";
 #endif
-    }
     conn_close_failed(c, syscall);
 }
 
