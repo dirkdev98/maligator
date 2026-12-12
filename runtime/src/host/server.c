@@ -2265,10 +2265,12 @@ static void conn_close_idle(MalHttpConn *c) {
         conn_close(c);
         return;
     }
-    // Node attempts the end() write synchronously. An idle close lets the
-    // deferred transport try those bytes once without waiting for the client.
+    // Give end() one send attempt, even if an earlier partial write is waiting
+    // for a peer that has stopped reading.
     c->close_idle_after_write = true;
     c->keep_alive = false;
+    if (!mal_reactor_cancel_op(conn_reactor(c), &c->write_op) || !conn_defer_write(c))
+        conn_close(c);
 }
 
 void mal_http_server_close(
