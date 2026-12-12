@@ -3658,6 +3658,7 @@ typedef struct NodeFsJob {
     byte *borrowed;
     MalArrayBufferStoreLease *lease;
     usize length;
+    usize additional_footprint;
     usize offset;
     usize count;
     i64 position;
@@ -4205,7 +4206,8 @@ static bool node_fs_start_job(
         .destroy = node_fs_job_free,
         .settle = node_fs_job_settle,
         .data = job,
-        .footprint = sizeof(*job) + (job->borrowed != nullptr ? 0 : job->length)
+        .footprint = sizeof(*job) + job->additional_footprint
+            + (job->borrowed != nullptr ? 0 : job->length)
             + (job->path == nullptr ? 0 : strlen(job->path) + 1)
             + (job->destination == nullptr ? 0 : strlen(job->destination) + 1),
         .tag = (u32) job->kind | mode,
@@ -7133,33 +7135,6 @@ static MalValue node_fs_write_stream_written(
     return mal_value_new_undefined();
 }
 
-/* Upper bound of the bytes node_fs_write_bytes produces for `data`, with its errors. */
-static bool node_fs_write_bound(MalVm *vm, MalValue data, MalValue encoding, usize *bound) {
-    if (mal_value_is_typed_array_object(data) || mal_value_is_data_view_object(data)) {
-        MalBufferSourceSpan span;
-        if (mal_buffer_source_span(data, &span) != MAL_BUFFER_SOURCE_SPAN_OK) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                (const byte *) "write data view is detached or out of bounds");
-            return false;
-        }
-        *bound = span.length;
-        return true;
-    }
-    if (mal_value_is_string(data)) {
-        if (mal_value_is_null(encoding)) encoding = mal_value_new_undefined();
-        if (!mal_value_is_undefined(encoding) && !mal_node_buffer_encoding_is_known(encoding)) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                (const byte *) "write encoding must name a supported Buffer encoding");
-            return false;
-        }
-        *bound = mal_node_buffer_plan_string_decode(data, encoding).byte_capacity;
-        return true;
-    }
-    mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-        (const byte *) "write data must be a string, TypedArray, or DataView");
-    return false;
-}
-
 /* A _writev batch is written in portions of about this size, or one larger chunk, so a
  * backlog of any size fits the blocking-work budget and is not copied all at once. Each
  * portion costs one worker roundtrip, which this size keeps small next to the write. */
@@ -7174,48 +7149,71 @@ static bool node_fs_write_stream_gather(MalVm *vm, MalValue entries, u32 *next, 
         return false;
     }
     u32 count = mal_array_object_length(mal_value_to_array_object(entries));
-    u32 end = *next;
     usize capacity = 0;
-    for (; end < count; end++) {
-        MalValue entry = node_fs_array_get(entries, end);
-        usize bound;
-        if (!node_fs_write_bound(vm, node_fs_stream_get(vm, entry, "chunk"),
-                node_fs_stream_get(vm, entry, "encoding"), &bound)) return false;
-        if (end > *next && bound > NODE_FS_WRITEV_PORTION - capacity) break;
-        capacity += bound;
-        if (capacity >= NODE_FS_WRITEV_PORTION) {
-            end++;
+    for (; *next < count && job->length < NODE_FS_WRITEV_PORTION; (*next)++) {
+        MalValue entry = node_fs_array_get(entries, *next);
+        // Writable passes ordinary records with an own data property for each chunk.
+        MalPropertyLookup own = {0};
+        if (mal_value_is_heap_type(entry, MAL_HEAP_OBJECT)) {
+            own = mal_object_get_own_static(vm, mal_value_to_object(entry), (const byte *) "chunk");
+        }
+        MalValue chunk = own.desc.value;
+        if ((!own.present || (own.desc.flags & MAL_PROPERTY_ACCESSOR) != 0)
+            && !mal_vm_get_property(vm, entry, mal_intrinsic_static_string_key(vm, (const byte *) "chunk"), &chunk)) {
+            return false;
+        }
+        MalValue encoding = mal_value_new_undefined();
+        if (mal_value_is_string(chunk)) {
+            MalRootSpan root;
+            mal_gc_root(&root, &chunk, 1);
+            bool ok = mal_vm_get_property(vm, entry,
+                mal_intrinsic_static_string_key(vm, (const byte *) "encoding"), &encoding);
+            mal_gc_unroot(&root);
+            if (!ok) return false;
+        }
+        const byte *bytes = nullptr;
+        usize length;
+        byte *owned = nullptr;
+        MalBufferSourceSpan span;
+        bool view = mal_value_is_typed_array_object(chunk) || mal_value_is_data_view_object(chunk);
+        if (view) {
+            if (mal_buffer_source_span(chunk, &span) != MAL_BUFFER_SOURCE_SPAN_OK) {
+                mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+                    (const byte *) "write data view is detached or out of bounds");
+                return false;
+            }
+            length = span.length;
+        } else if (!node_fs_write_bytes(vm, chunk, encoding, &bytes, &length, &owned)) {
+            return false;
+        }
+        if (job->length > 0 && length > NODE_FS_WRITEV_PORTION - job->length) {
+            free(owned);
             break;
         }
-    }
-    if (capacity > 0) {
-        job->bytes = malloc(capacity);
-        if (job->bytes == nullptr) {
-            mal_vm_throw_allocation_error(vm);
-            return false;
+        usize end = job->length + length;
+        if (end > capacity) {
+            usize remaining = count - *next;
+            usize space = NODE_FS_WRITEV_PORTION - job->length;
+            usize estimate = length <= space / remaining ? length * remaining : space;
+            usize allocation = length > estimate ? end : job->length + estimate;
+            byte *grown = realloc(job->bytes, allocation);
+            if (grown == nullptr) {
+                free(owned);
+                mal_vm_throw_allocation_error(vm);
+                return false;
+            }
+            job->bytes = grown;
+            capacity = allocation;
         }
-    }
-    // Reading the entries' own data properties and decoding strings run no user code, so
-    // the bounds from the first pass still hold.
-    for (u32 i = *next; i < end; i++) {
-        MalValue entry = node_fs_array_get(entries, i);
-        const byte *bytes;
-        usize length;
-        byte *owned;
-        if (!node_fs_write_bytes(vm, node_fs_stream_get(vm, entry, "chunk"),
-                node_fs_stream_get(vm, entry, "encoding"), &bytes, &length, &owned)) {
-            return false;
+        if (length > 0) {
+            byte *destination = job->bytes + job->length;
+            if (view) mal_buffer_source_span_read(&span, 0, destination, length);
+            else memcpy(destination, bytes, length);
         }
-        if (length > capacity - job->length) {
-            free(owned);
-            mal_vm_throw_allocation_error(vm);
-            return false;
-        }
-        if (length > 0) memcpy(job->bytes + job->length, bytes, length);
-        job->length += length;
+        job->length = end;
         free(owned);
     }
-    *next = end;
+    job->additional_footprint = capacity - job->length;
     return true;
 }
 
