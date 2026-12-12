@@ -1294,9 +1294,9 @@ static void client_read_ready(void *data) {
         memmove(client->read_buffer, client->read_buffer + client->read_offset, client->read_length);
         client->read_offset = 0;
     }
-    // Parse a short read while waiting for the first Fetch head. Once it is published,
-    // the body has its own credit and the read callback can drain in batches again.
-    bool awaiting_fetch_head = !client->agent_managed && client->tls == nullptr && !client->response_head_seen;
+    // A short plaintext read can contain the whole response. Let the codec rearm
+    // the socket for a partial head before probing for more data.
+    bool awaiting_plain_head = client->tls == nullptr && !client->response_head_seen;
     usize turn = 0;
     while (turn < MAL_HTTP_CLIENT_IO_TURN) {
         if (client->read_length == client->read_capacity) {
@@ -1327,7 +1327,7 @@ static void client_read_ready(void *data) {
             client->read_length += length;
             turn += length;
             client_activity(client, false);
-            if (awaiting_fetch_head && length < available) break;
+            if (awaiting_plain_head && length < available) break;
             continue;
         }
         if (count == 0) {
