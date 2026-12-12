@@ -131,9 +131,12 @@ void mal_async_function_await(MalVm *vm, MalHeapHeader *state, MalValue awaited)
     if (!mal_promise_resolve_value(vm, awaited, &promise)) {
         // PromiseResolve threw; deliver it to the body as a throw resumption.
         MalValue error = vm->completion.value;
+        MalRootSpan root;
+        mal_gc_root(&root, &error, 1);
         vm->completion = mal_async_normal();
         mal_coroutine_activation(state)->await_yields = false;
         mal_vm_resume_coroutine(vm, state, error, MAL_GENERATOR_RESUME_THROW);
+        mal_gc_unroot(&root);
         return;
     }
 

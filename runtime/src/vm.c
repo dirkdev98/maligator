@@ -4754,7 +4754,7 @@ void mal_vm_resume_coroutine(MalVm *vm, MalHeapHeader *owner, MalValue sent_valu
     // coroutine register into an already-black object would be lost (the
     // root-migration window). Mirrors the tracer: null-check the frame
     // function before re-resolving (splice-safe) so register_count is read fresh.
-    if (mal_gc_marking_active && suspended->function != nullptr) {
+    if (vm->isolate->gc_marking_active && suspended->function != nullptr) {
         suspended->function = function;
         mal_gc_satb_shade_frame(suspended);
     }
@@ -4771,21 +4771,11 @@ void mal_vm_resume_coroutine(MalVm *vm, MalHeapHeader *owner, MalValue sent_valu
 #endif
 
     if (function->compiled != nullptr) {
-        // A refused entry throws into the coroutine from the compiled prologue, since
-        // resume destinations name snapshot mailboxes independently of native locals.
         suspended->function = function;
-        if (activation->resume_value_register >= 0) {
-            suspended->registers[activation->resume_value_register] = sent_value;
-        }
-        if (activation->resume_mode_register >= 0) {
-            suspended->registers[activation->resume_mode_register] = mal_value_from_i32(resume_mode);
-        }
         activation->state = MAL_GENERATOR_EXECUTING;
         vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
-        // this/env/callee are re-read from the saved frame by the resume path; the
-        // args/new_target params are unused on resume (the prologue is skipped).
-        function->compiled(vm, suspended->this_value, nullptr, 0,
-            mal_value_new_undefined(), suspended->env, suspended->callee, owner);
+        function->compiled(vm, suspended->this_value, nullptr, resume_mode,
+            sent_value, suspended->env, suspended->callee, owner);
         if (vm->completion.kind == MAL_COMPLETION_THROW) {
             activation->state = MAL_GENERATOR_COMPLETED;
         }

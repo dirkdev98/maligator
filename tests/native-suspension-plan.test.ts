@@ -112,8 +112,7 @@ describe("native suspension storage", () => {
 		const largest = Math.max(...plan.points.map((point) => point.registers.length));
 		const union = new Set(plan.points.flatMap((point) => point.registers));
 		expect(union.size).toBeGreaterThan(largest);
-		expect(plan.valueSlot).toBe(largest);
-		expect(plan.slotCount).toBe(largest + 2);
+		expect(plan.slotCount).toBe(largest);
 		expect(deserializeCompilerArtifact(serializeCompilerArtifact(image))).toEqual(image);
 	});
 
@@ -186,15 +185,13 @@ describe("native suspension storage", () => {
 				expect(point.registers).toContain(local);
 	});
 
-	it("rejects missing scalar spills, invalid mailboxes and forged resume sites", () => {
+	it("rejects missing scalar spills, invalid snapshot size and forged resume sites", () => {
 		const image = compile(),
 			native = image.native.functions[1]!;
 		const plan = native.storage!.suspension!;
 		for (const forged of [
 			{ ...plan, immediateAwaitCalls: [...plan.immediateAwaitCalls, 0] },
 			{ ...plan, points: plan.points.map((point) => ({ ...point, registers: [] })) },
-			{ ...plan, valueSlot: 0 },
-			{ ...plan, modeSlot: plan.valueSlot },
 			{ ...plan, slotCount: plan.slotCount + 1 },
 			{
 				...plan,

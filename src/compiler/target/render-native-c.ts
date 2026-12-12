@@ -7785,6 +7785,9 @@ function emitResumableFunction(
 	);
 
 	lines.push(`    if (resume_state != nullptr) {`);
+	lines.push(`        const i32 __resume_mode = arg_count;`);
+	lines.push(`        const MalValue __resume_value = new_target;`);
+	lines.push(`        new_target = MAL_VALUE_UNDEFINED;`);
 	lines.push(`        __suspend_slots = resume_state->activation.frame.registers;`);
 	lines.push(`        env = resume_state->activation.frame.env;`);
 	lines.push(`        args = resume_state->activation.frame.arguments;`);
@@ -7812,18 +7815,29 @@ function emitResumableFunction(
 			(point) => point.instructionIp + 1 === resumeIp,
 		)!;
 		const op = fn.instructions[point.instructionIp]!;
-		const restore = (register: number, slot: number) =>
-			`r${register} = ${unboxedSnapshot(reps[register]!, `__suspend_slots[${slot}]`)};`;
+		const restore = (register: number, value: string) =>
+			`r${register} = ${unboxedSnapshot(reps[register]!, value)};`;
 		lines.push(`        case ${resumeIp}:`);
 		for (const [slot, register] of point.registers.entries())
-			lines.push(`            ${restore(register, slot)}`);
+			lines.push(`            ${restore(register, `__suspend_slots[${slot}]`)}`);
 		if (op.opcode === "YIELD" || op.opcode === "AWAIT") {
-			lines.push(`            ${restore(op.valueDst, suspension.valueSlot)}`);
-			lines.push(`            ${restore(op.modeDst, suspension.modeSlot)}`);
-		}
-		if (op.opcode !== "GENERATOR_START" || point.registers.length > 0)
+			lines.push(`            ${restore(op.valueDst, "__resume_value")}`);
 			lines.push(
-				`            mal_coroutine_clear_snapshot(__suspend_slots, ${suspension.slotCount});`,
+				`            ${restore(op.modeDst, "mal_value_from_i32(__resume_mode)")}`,
+			);
+		}
+		const tracedSpills = point.registers.flatMap((register, slot) =>
+			reps[register] === "boxed" || reps[register] === "string" ? [slot] : [],
+		);
+		if (tracedSpills.length > 0)
+			lines.push(
+				`            if (__builtin_expect(vm->isolate->gc_marking_active, 0)) {`,
+				`                mal_coroutine_clear_snapshot(__suspend_slots, ${point.registers.length});`,
+				`            } else {`,
+				...tracedSpills.map(
+					(slot) => `                __suspend_slots[${slot}] = MAL_VALUE_UNDEFINED;`,
+				),
+				`            }`,
 			);
 		lines.push(`            goto L${resumeIp};`);
 	}
@@ -13347,7 +13361,7 @@ class NativeInstructionEmission {
 		);
 		if (point === undefined) throw new Error("Native suspension lacks a spill plan");
 		if (this.coro.suspension.slotCount === 0) return [];
-		// Fresh snapshots and snapshots cleared on resume have no old edges to shade.
+		// A fresh or restored snapshot has no heap edges in slots about to be written.
 		return point.registers.map(
 			(register, slot) => `__suspend_slots[${slot}] = ${this.boxed(register)};`,
 		);
@@ -20932,7 +20946,7 @@ class NativeInstructionEmission {
 				return [
 					`MalValue yielded_${this.ip} = ${this.boxed(instruction.yieldedSrc)};`,
 					...this.suspendSnapshot(),
-					`${this.gcUnlink}mal_vm_op_yield_compiled(vm, __coro, yielded_${this.ip}, ${instruction.delegatedResult}, ${instruction.awaitOperand}, ${this.coro.suspension.valueSlot}, ${this.coro.suspension.modeSlot}, ${this.ip + 1}, ${this.coro.positionEntry(this.ip)}, env);`,
+					`${this.gcUnlink}mal_vm_op_yield_compiled(vm, __coro, yielded_${this.ip}, ${instruction.delegatedResult}, ${instruction.awaitOperand}, -1, -1, ${this.ip + 1}, ${this.coro.positionEntry(this.ip)}, env);`,
 					`return ${this.coroReturnValue};`,
 				];
 			}
@@ -20989,11 +21003,11 @@ class NativeInstructionEmission {
 					...this.suspendSnapshot(),
 					...(this.context.awaitsIteratorNext === true
 						? [
-								`${this.gcUnlink}if (mal_value_is_empty(awaited_${this.ip})) mal_vm_op_await_bound_compiled(vm, (MalHeapHeader *) __coro, ${this.coro.suspension.valueSlot}, ${this.coro.suspension.modeSlot}, ${this.ip + 1}, ${this.coro.positionEntry(this.ip)}, env);`,
-								`else mal_vm_op_await_compiled(vm, (MalHeapHeader *) __coro, awaited_${this.ip}, ${this.coro.suspension.valueSlot}, ${this.coro.suspension.modeSlot}, ${this.ip + 1}, ${this.coro.positionEntry(this.ip)}, env);`,
+								`${this.gcUnlink}if (mal_value_is_empty(awaited_${this.ip})) mal_vm_op_await_bound_compiled(vm, (MalHeapHeader *) __coro, -1, -1, ${this.ip + 1}, ${this.coro.positionEntry(this.ip)}, env);`,
+								`else mal_vm_op_await_compiled(vm, (MalHeapHeader *) __coro, awaited_${this.ip}, -1, -1, ${this.ip + 1}, ${this.coro.positionEntry(this.ip)}, env);`,
 							]
 						: [
-								`${this.gcUnlink}mal_vm_op_await_compiled(vm, (MalHeapHeader *) __coro, awaited_${this.ip}, ${this.coro.suspension.valueSlot}, ${this.coro.suspension.modeSlot}, ${this.ip + 1}, ${this.coro.positionEntry(this.ip)}, env);`,
+								`${this.gcUnlink}mal_vm_op_await_compiled(vm, (MalHeapHeader *) __coro, awaited_${this.ip}, -1, -1, ${this.ip + 1}, ${this.coro.positionEntry(this.ip)}, env);`,
 							]),
 					`return ${this.coroReturnValue};`,
 				];

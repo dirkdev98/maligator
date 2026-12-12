@@ -978,10 +978,9 @@ typedef MalValue (*MalCompiledFunction)(
     // compiled frame carries no callee otherwise). Undefined for the top-level
     // entry. Strict functions ignore it (their callee is poisoned).
     MalValue callee,
-    // Backend-private entry state. A suspended compiled coroutine receives its
-    // MalGeneratorObject. A compiler-proven ordinary direct call may instead use
-    // it as a native-argument entry tag. Runtime calls, constructs, and program
-    // entry pass null.
+    // A coroutine resume receives the activation owner here, the completion
+    // mode in arg_count, and its value in new_target. Ordinary direct calls may
+    // use this as a native-argument entry tag. Other calls pass null.
     void *entry_state
 );
 
@@ -3555,6 +3554,7 @@ bool mal_vm_check_entry_evaluation(MalVm *vm);
  * vm->completion.value); a throw leaves vm->completion as THROW and marks the
  * generator COMPLETED.
  */
+/** The driver roots the owner and incoming value across entry, which can poll. */
 void mal_vm_resume_coroutine(MalVm *vm, MalHeapHeader *owner, MalValue sent_value, i32 resume_mode);
 
 /**

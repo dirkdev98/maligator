@@ -17,8 +17,6 @@ export interface NativeSuspensionPlan {
 	readonly points: ReadonlyArray<NativeSuspensionPoint>;
 	/** Calls whose result identity is confined to the immediately following await. */
 	readonly immediateAwaitCalls: ReadonlyArray<number>;
-	readonly valueSlot: number;
-	readonly modeSlot: number;
 	readonly slotCount: number;
 }
 
@@ -37,7 +35,7 @@ export function lowerNativeSuspension(
 ): NativeSuspensionPlan | undefined {
 	if (native.mode !== "resumable") return undefined;
 	const fn = native.body;
-	if (fn.instructions.length === 0) return suspensionLayout([], [], false);
+	if (fn.instructions.length === 0) return suspensionLayout([], []);
 	const handlers =
 		body?.handlerTargets ??
 		vmExceptionHandlerTargets(fn.instructions.length, fn.handlers);
@@ -161,7 +159,6 @@ export function lowerNativeSuspension(
 		]),
 	);
 	const points: Array<NativeSuspensionPoint> = [];
-	let needsResumeInput = false;
 	for (const ip of nativeSuspensionIps(fn)) {
 		const op = fn.instructions[ip]!;
 		const registers = new Set<number>();
@@ -186,14 +183,13 @@ export function lowerNativeSuspension(
 		// Only GC-owned heap locals are safe to copy; conservative handler edges can name stale bits.
 		for (const register of roots.get(ip) ?? []) registers.add(register);
 		if (op.opcode === "YIELD" || op.opcode === "AWAIT") {
-			needsResumeInput = true;
 			registers.delete(op.valueDst);
 			registers.delete(op.modeDst);
 		}
 		const ordered = [...registers].sort((a, b) => a - b);
 		points.push({ instructionIp: ip, registers: ordered });
 	}
-	return suspensionLayout(points, immediateAwaitCalls, needsResumeInput);
+	return suspensionLayout(points, immediateAwaitCalls);
 }
 
 export function compactNativeSuspension(
@@ -207,13 +203,12 @@ export function compactNativeSuspension(
 			(register) => !rematerializedRegisters.has(register),
 		),
 	}));
-	return suspensionLayout(points, plan.immediateAwaitCalls, plan.valueSlot >= 0);
+	return suspensionLayout(points, plan.immediateAwaitCalls);
 }
 
 function suspensionLayout(
 	points: ReadonlyArray<NativeSuspensionPoint>,
 	immediateAwaitCalls: ReadonlyArray<number>,
-	needsResumeInput: boolean,
 ): NativeSuspensionPlan {
 	const spills = points.reduce(
 		(count, point) => Math.max(count, point.registers.length),
@@ -222,10 +217,6 @@ function suspensionLayout(
 	return {
 		points,
 		immediateAwaitCalls,
-		// Suspended-start ignores its first input. Only yield and await resume
-		// with a value and a completion mode supplied by the caller.
-		valueSlot: needsResumeInput ? spills : -1,
-		modeSlot: needsResumeInput ? spills + 1 : -1,
-		slotCount: spills + (needsResumeInput ? 2 : 0),
+		slotCount: spills,
 	};
 }
