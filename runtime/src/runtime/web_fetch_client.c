@@ -70,6 +70,8 @@
 // undici's Agent defaults for connect.timeout, headersTimeout and bodyTimeout.
 static const MalHttpClientDeadlines fetch_deadlines = {.connect_ms = 10000, .headers_ms = 300000, .body_ms = 300000};
 
+typedef enum FetchScheme { FETCH_SCHEME_UNKNOWN, FETCH_SCHEME_HTTP, FETCH_SCHEME_HTTPS,
+    FETCH_SCHEME_BLOB, FETCH_SCHEME_DATA } FetchScheme;
 typedef enum FetchRedirect { FETCH_FOLLOW, FETCH_ERROR, FETCH_MANUAL } FetchRedirect;
 
 typedef struct FetchBytes {
@@ -114,6 +116,7 @@ typedef struct FetchClient {
     // The request URL, which names the resource timing entry even after redirects.
     MalValue timing_url;
     void *url;
+    FetchScheme scheme;
     char *method;
     /* The request body's bytes, taken over from the Request. Buffered uploads borrow them
      * for the transport, so whatever frees or replaces them first ends the exchange, which
@@ -491,19 +494,30 @@ static bool fetch_integrity_check(const FetchIntegrityCheck *check, const byte *
  * --------------------------------------------------------------------------- */
 
 
-static void bytes_append(FetchBytes *out, const void *data, usize length) {
-    if (out->failed || length == 0) return;
-    if (out->length + length > out->capacity) {
-        usize capacity = out->capacity == 0 ? 512 : out->capacity;
-        while (capacity < out->length + length) capacity *= 2;
-        byte *grown = realloc(out->data, capacity);
-        if (grown == nullptr) {
-            out->failed = true;
-            return;
-        }
-        out->data = grown;
-        out->capacity = capacity;
+static bool bytes_reserve(FetchBytes *out, usize length) {
+    if (out->failed) return false;
+    if (length <= out->capacity - out->length) return true;
+    if (length > SIZE_MAX - out->length) {
+        out->failed = true;
+        return false;
     }
+    usize required = out->length + length;
+    usize capacity = out->capacity == 0 ? 512 : out->capacity;
+    while (capacity < required) {
+        capacity = capacity > SIZE_MAX / 2 ? required : capacity * 2;
+    }
+    byte *grown = realloc(out->data, capacity);
+    if (grown == nullptr) {
+        out->failed = true;
+        return false;
+    }
+    out->data = grown;
+    out->capacity = capacity;
+    return true;
+}
+
+static void bytes_append(FetchBytes *out, const void *data, usize length) {
+    if (length == 0 || !bytes_reserve(out, length)) return;
     memcpy(out->data + out->length, data, length);
     out->length += length;
 }
@@ -512,30 +526,75 @@ static void bytes_append_cstr(FetchBytes *out, const char *text) {
     bytes_append(out, text, strlen(text));
 }
 
-// Appends a ByteString (header names and values hold code units below 0x100).
+// HTTP header names and values are ByteStrings.
 static void bytes_append_string(FetchBytes *out, MalString *string) {
     usize length = mal_string_length(string);
-    const c16 *units = mal_string_code_units(string);
-    for (usize i = 0; i < length && !out->failed; i++) {
-        byte unit = (byte) units[i];
-        bytes_append(out, &unit, 1);
+    if (length == 0 || !bytes_reserve(out, length)) return;
+    u8 *dest = (u8 *) out->data + out->length;
+    if (string->latin1) {
+        mal_string_copy_latin1_to(string, dest);
+    } else {
+        const c16 *units = mal_string_code_units(string);
+        for (usize i = 0; i < length; i++) dest[i] = (u8) units[i];
     }
+    out->length += length;
 }
 
-// A URL component as a NUL-terminated heap string.
-static char *url_component(void *url, i32 (*read)(void *, uint8_t *, int32_t)) {
-    i32 length = read(url, nullptr, 0);
+typedef i32 (*FetchUrlRead)(void *url, u8 *out, i32 capacity);
+
+static FetchScheme url_scheme(void *url) {
+    if (url == nullptr) return FETCH_SCHEME_UNKNOWN;
+    u8 scheme[6];
+    i32 length = mal_url_protocol(url, scheme, sizeof scheme);
+    if (length == 5 && memcmp(scheme, "http:", 5) == 0) return FETCH_SCHEME_HTTP;
+    if (length == 6 && memcmp(scheme, "https:", 6) == 0) return FETCH_SCHEME_HTTPS;
+    if (length == 5 && memcmp(scheme, "blob:", 5) == 0) return FETCH_SCHEME_BLOB;
+    if (length == 5 && memcmp(scheme, "data:", 5) == 0) return FETCH_SCHEME_DATA;
+    return FETCH_SCHEME_UNKNOWN;
+}
+
+// Short components can stay in the caller's storage, and the URL can still carry long names.
+static char *url_component_into(void *url, FetchUrlRead read, char *scratch, i32 capacity) {
+    i32 length = read(url, (u8 *) scratch, capacity);
     if (length < 0) return nullptr;
-    char *text = malloc((usize) length + 1);
-    if (text == nullptr) return nullptr;
-    read(url, (uint8_t *) text, length);
+    char *text = scratch;
+    if (length >= capacity) {
+        text = malloc((usize) length + 1);
+        if (text == nullptr) return nullptr;
+        read(url, (u8 *) text, length);
+    }
     text[length] = '\0';
     return text;
+}
+
+static char *url_component(void *url, FetchUrlRead read) {
+    return url_component_into(url, read, nullptr, 0);
+}
+
+static i32 bytes_append_url(FetchBytes *out, void *url, FetchUrlRead read) {
+    if (out->failed) return -1;
+    usize available = out->capacity - out->length;
+    i32 room = available > INT32_MAX ? INT32_MAX : (i32) available;
+    i32 length = read(url, room ? (u8 *) out->data + out->length : nullptr, room);
+    if (length < 0) {
+        out->failed = true;
+        return -1;
+    }
+    if (length > room) {
+        if (!bytes_reserve(out, (usize) length)) return -1;
+        read(url, (u8 *) out->data + out->length, length);
+    }
+    out->length += (usize) length;
+    return length;
 }
 
 static void *url_parse_value(MalVm *vm, MalValue value, void *base) {
     MalString *text;
     if (!mal_vm_to_string(vm, value, &text)) return nullptr;
+    if (base == nullptr && text->latin1 && text->storage < MAL_STRING_STORAGE_DEPENDENT) {
+        MalStringSegment segment = mal_string_flat_segment(text);
+        return mal_url_parse_latin1(segment.latin1_units, segment.length);
+    }
     char *base_href = base == nullptr ? nullptr : url_component(base, mal_url_href);
     usize base_length = base_href == nullptr ? 0 : strlen(base_href);
     u16 *base_units = base_length == 0 ? nullptr : malloc(base_length * sizeof(u16));
@@ -601,17 +660,13 @@ static bool fetch_request_head(MalVm *vm, FetchClient *client, FetchBytes *head)
     bool ok = mal_vm_get_property(vm, client->request,
         mal_intrinsic_string_key(vm, (const byte *) "headers"), &headers_value);
     if (ok && !mal_value_is_headers_object(headers_value)) ok = false;
-    char *path = url_component(client->url, mal_url_pathname);
-    char *search = url_component(client->url, mal_url_search);
-    char *host = url_component(client->url, mal_url_host);
-    char *protocol = url_component(client->url, mal_url_protocol);
-    if (ok && path != nullptr && search != nullptr && host != nullptr && protocol != nullptr) {
+    if (ok) {
         bytes_append_cstr(head, client->method);
         bytes_append_cstr(head, " ");
-        bytes_append_cstr(head, path[0] == '\0' ? "/" : path);
-        bytes_append_cstr(head, search);
+        if (bytes_append_url(head, client->url, mal_url_pathname) == 0) bytes_append_cstr(head, "/");
+        (void) bytes_append_url(head, client->url, mal_url_search);
         bytes_append_cstr(head, " HTTP/1.1\r\nhost: ");
-        bytes_append_cstr(head, host);
+        (void) bytes_append_url(head, client->url, mal_url_host);
         bytes_append_cstr(head, "\r\n");
         MalHeadersObject *headers = mal_value_to_headers_object(headers_value);
         for (i32 i = 0; i < headers->count; i++) {
@@ -625,16 +680,10 @@ static bool fetch_request_head(MalVm *vm, FetchClient *client, FetchBytes *head)
         // Node's fetch (undici) offers Brotli and Zstandard only over TLS, as
         // browsers do, but decodes every coding it knows over either scheme.
         if (!headers_have(headers, "accept-encoding"))
-            bytes_append_cstr(head, strcmp(protocol, "https:") == 0
+            bytes_append_cstr(head, client->scheme == FETCH_SCHEME_HTTPS
                 ? "accept-encoding: br, gzip, deflate, zstd\r\n" : "accept-encoding: gzip, deflate\r\n");
         if (!headers_have(headers, "user-agent")) bytes_append_cstr(head, "user-agent: Maligator\r\n");
-    } else {
-        ok = false;
     }
-    free(path);
-    free(search);
-    free(host);
-    free(protocol);
     mal_gc_unroot(&root);
     return ok && !head->failed;
 }
@@ -822,23 +871,27 @@ static void fetch_upload_next(MalVm *vm, FetchClient *client) {
  * --------------------------------------------------------------------------- */
 
 static bool fetch_start(MalVm *vm, FetchClient *client) {
-    char *protocol = url_component(client->url, mal_url_protocol);
-    char *hostname = url_component(client->url, mal_url_hostname);
-    char *port_text = url_component(client->url, mal_url_port);
-    bool secure = protocol != nullptr && strcmp(protocol, "https:") == 0;
+    char hostname_scratch[256];
+    char *hostname_storage = url_component_into(client->url, mal_url_hostname,
+        hostname_scratch, sizeof hostname_scratch);
+    char port_text[6];
+    i32 port_length = mal_url_port(client->url, (u8 *) port_text, sizeof port_text);
+    bool secure = client->scheme == FETCH_SCHEME_HTTPS;
     bool ok = false;
     FetchBytes head = {0};
-    if (protocol == nullptr || hostname == nullptr || port_text == nullptr) {
-        fetch_fail(vm, client, fetch_failure(vm, "out of memory"));
+    if (hostname_storage == nullptr || port_length < 0 || port_length >= (i32) sizeof port_text) {
+        fetch_fail(vm, client, fetch_failure(vm, "the URL authority could not be read"));
         goto done;
     }
     // A bracketed IPv6 literal connects without its brackets.
+    char *hostname = hostname_storage;
     usize host_length = strlen(hostname);
     if (host_length >= 2 && hostname[0] == '[' && hostname[host_length - 1] == ']') {
-        memmove(hostname, hostname + 1, host_length - 2);
-        hostname[host_length - 2] = '\0';
+        hostname[host_length - 1] = '\0';
+        hostname++;
     }
-    u16 port = port_text[0] == '\0' ? (secure ? 443 : 80) : (u16) atoi(port_text);
+    port_text[port_length] = '\0';
+    u16 port = port_length == 0 ? (secure ? 443 : 80) : (u16) atoi(port_text);
     if (!fetch_request_head(vm, client, &head)) {
         if (vm->completion.kind == MAL_COMPLETION_THROW) fetch_fail(vm, client, fetch_take_exception(vm));
         else fetch_fail(vm, client, fetch_failure(vm, "the request head could not be built"));
@@ -867,9 +920,7 @@ static bool fetch_start(MalVm *vm, FetchClient *client) {
     ok = true;
 done:
     free(head.data);
-    free(protocol);
-    free(hostname);
-    free(port_text);
+    if (hostname_storage != hostname_scratch) free(hostname_storage);
     return ok;
 }
 
@@ -1168,15 +1219,13 @@ static bool fetch_follow(MalVm *vm, FetchClient *client, const MalHttpCodecHead 
     MalValue target = mal_value_from_string(mal_string_from_utf8(&vm->heap,
         mal_http_codec_field_value(head, location), location->value_length));
     void *next = url_parse_value(vm, target, client->url);
-    char *protocol = next == nullptr ? nullptr : url_component(next, mal_url_protocol);
-    if (protocol == nullptr || (strcmp(protocol, "http:") != 0 && strcmp(protocol, "https:") != 0)) {
-        free(protocol);
+    FetchScheme scheme = url_scheme(next);
+    if (scheme != FETCH_SCHEME_HTTP && scheme != FETCH_SCHEME_HTTPS) {
         mal_url_free(next);
         fetch_fail(vm, client, fetch_failure(vm, "the redirect location is not an HTTP(S) URL"));
         fetch_abandon(vm, client);
         return true;
     }
-    free(protocol);
     int status = head->status_code;
     bool to_get = status == 303 && strcmp(client->method, "HEAD") != 0;
     if ((status == 301 || status == 302) && strcmp(client->method, "POST") == 0) to_get = true;
@@ -1228,6 +1277,7 @@ static bool fetch_follow(MalVm *vm, FetchClient *client, const MalHttpCodecHead 
     client->timing.redirect_end_ns = mal_monotonic_now_ns();
     mal_url_free(client->url);
     client->url = next;
+    client->scheme = scheme;
     if (fetch_start(vm, client)) fetch_upload_next(vm, client);
     else fetch_free(vm, client);
     return true;
@@ -1895,13 +1945,11 @@ static MalValue fetch_function(
         memcpy(integrity_units, mal_string_code_units(integrity), integrity_length * sizeof(c16));
     }
     void *url = url_parse_value(vm, roots[2], nullptr);
-    char *protocol = url == nullptr ? nullptr : url_component(url, mal_url_protocol);
-    bool blob_scheme = protocol != nullptr && strcmp(protocol, "blob:") == 0;
-    if (blob_scheme || (protocol != nullptr && strcmp(protocol, "data:") == 0)) {
-        free(protocol);
+    FetchScheme scheme = url_scheme(url);
+    if (scheme == FETCH_SCHEME_BLOB || scheme == FETCH_SCHEME_DATA) {
         MalValue error = mal_value_new_undefined();
         FetchIntegrityCheck check = {integrity_units, integrity_length};
-        roots[3] = blob_scheme ? fetch_blob_url(vm, url, request, &check, &error)
+        roots[3] = scheme == FETCH_SCHEME_BLOB ? fetch_blob_url(vm, url, request, &check, &error)
                                : fetch_data_url(vm, url, &check, &error);
         free(integrity_units);
         mal_url_free(url);
@@ -1915,14 +1963,12 @@ static MalValue fetch_function(
         }
         goto done;
     }
-    if (protocol == nullptr || (strcmp(protocol, "http:") != 0 && strcmp(protocol, "https:") != 0)) {
-        free(protocol);
+    if (scheme != FETCH_SCHEME_HTTP && scheme != FETCH_SCHEME_HTTPS) {
         free(integrity_units);
         mal_url_free(url);
         result = fetch_rejected(vm, fetch_failure(vm, "unknown scheme"));
         goto done;
     }
-    free(protocol);
     FetchClient *client = calloc(1, sizeof(FetchClient));
     MalString *method_string = nullptr;
     if (!mal_vm_get_property(vm, roots[0], mal_intrinsic_string_key(vm, (const byte *) "method"), &roots[3])
@@ -1952,6 +1998,7 @@ static MalValue fetch_function(
     client->vm = vm;
     client->id = ++fetch_next_id;
     client->url = url;
+    client->scheme = scheme;
     client->promise = fetch_new_promise(vm);
     client->request = roots[0];
     client->signal = roots[1];
