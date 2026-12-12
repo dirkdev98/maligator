@@ -170,6 +170,20 @@
 			"fixture": "cases/http2-stream-download.mjs",
 			"controls": [],
 			"features": ["regexp"]
+		},
+		{
+			"id": "http2-stream-upload",
+			"group": "runtime",
+			"suite": "runtime",
+			"owner": "protocols",
+			"category": "host-apis",
+			"mechanisms": ["http2-framing", "request-streaming", "backpressure"],
+			"inputShape": "Upload alternating 64 KiB chunks over one cleartext node:http2 session and verify the byte count acknowledged by the server.",
+			"unit": "KiB",
+			"sourceSeam": "runtime/src/runtime/maligator_http2.c",
+			"fixture": "cases/http2-stream-upload.mjs",
+			"controls": ["http2-stream-download"],
+			"features": ["regexp"]
 		}
 	]
 }
