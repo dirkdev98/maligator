@@ -110,9 +110,10 @@ static MalObject *ee_new_event_table(MalVm *vm) {
 /* The named events, plus room for the few more a stream's users usually add. */
 #define EE_SHAPED_TABLE_SLOTS 12
 
-MalValue mal_node_events_new_table(MalVm *vm, MalNodeEventsTable kind) {
+static MalValue ee_new_shaped_table(MalVm *vm, MalNodeEventsTable kind, MalValue prefinish) {
     static const char *const readable[] = {"close", "error", "data", "end", "readable"};
     static const char *const writable[] = {"close", "error", "prefinish", "finish", "drain"};
+    enum { DUPLEX_PREFINISH_SLOT = 2 };
     static const char *const duplex[] = {
         "close", "error", "prefinish", "finish", "drain", "data", "end", "readable",
     };
@@ -154,11 +155,36 @@ MalValue mal_node_events_new_table(MalVm *vm, MalNodeEventsTable kind) {
         &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]),
         shapes[kind].shape, empty_listeners, count, EE_SHAPED_TABLE_SLOTS);
     if (table == nullptr) abort();
+    if (!mal_value_is_undefined(prefinish)) {
+        assert(kind == MAL_NODE_EVENTS_TABLE_DUPLEX);
+        mal_object_field_initialize(table, table->shape, DUPLEX_PREFINISH_SLOT, prefinish);
+    }
     return mal_value_from_object(table);
 }
 
-static bool ee_table_keeps_keys(const MalObject *events) {
-    return mal_object_prototype(events) != nullptr;
+MalValue mal_node_events_new_table(MalVm *vm, MalNodeEventsTable kind) {
+    return ee_new_shaped_table(vm, kind, MAL_VALUE_UNDEFINED);
+}
+
+MalValue mal_node_events_new_transform_table(MalVm *vm, MalValue prefinish) {
+    return ee_new_shaped_table(vm, MAL_NODE_EVENTS_TABLE_DUPLEX, prefinish);
+}
+
+#define EE_DEFERRED_TABLE_BASE (MAL_VALUE_STATIC | 0x20)
+
+MalValue mal_node_events_deferred_table(MalNodeEventsTable kind) {
+    return EE_DEFERRED_TABLE_BASE + kind;
+}
+
+static bool ee_is_deferred_table(MalValue value) {
+    return value - EE_DEFERRED_TABLE_BASE < MAL_NODE_EVENTS_TABLE_COUNT;
+}
+
+static MalValue ee_materialize_table(MalVm *vm, MalObject *object, MalValue placeholder, bool *replace) {
+    (void) object;
+    assert(ee_is_deferred_table(placeholder));
+    *replace = true;
+    return mal_node_events_new_table(vm, (MalNodeEventsTable) (placeholder - EE_DEFERRED_TABLE_BASE));
 }
 
 // Node gives an emitter that loses its last listener a fresh table rather than delete.
@@ -175,9 +201,8 @@ static void ee_reset_events(MalVm *vm, MalValue receiver) {
  * the null-prototype event table and its listener arrays are traced normally. */
 // The table of a constructed emitter or stream, which installs `_events` first, or null.
 static inline __attribute__((always_inline)) MalObject *ee_constructed_events(MalVm *vm, const MalObject *object) {
-    if (!mal_shape_slot_holds_data_key(object->shape, 0, mal_value_from_string(vm->hot_intrinsic_keys[MAL_HOT_KEY_EVENTS]))) {
-        return nullptr;
-    }
+    MalValue key = mal_value_from_string(vm->hot_intrinsic_keys[MAL_HOT_KEY_EVENTS]);
+    if (!mal_shape_slot_holds_data_key(object->shape, 0, key)) return nullptr;
     MalValue table = mal_object_field_load_shaped(object, 0);
     return mal_value_is_object(table) ? mal_value_to_object(table) : nullptr;
 }
@@ -189,6 +214,11 @@ static MalObject *ee_events(MalVm *vm, MalValue receiver, bool create) {
     }
     MalObject *events = ee_constructed_events(vm, object);
     if (events != nullptr) return events;
+    const MalShape *shape = object->shape;
+    if (shape->inline_count != 0 && (shape->props[0].attrs & MAL_SHAPE_DEFERRED_DATA)
+        && shape->props[0].key == mal_value_from_string(vm->hot_intrinsic_keys[MAL_HOT_KEY_EVENTS])) {
+        return create ? mal_value_to_object(mal_object_materialize_deferred_data(object, 0)) : nullptr;
+    }
     // Mixins can put `_events` anywhere.
     MalPropertyLookup lookup = mal_object_get_own_static(vm, object, (const byte *) "_events");
     MalValue table = lookup.present ? lookup.desc.value : mal_value_new_undefined();
@@ -405,7 +435,7 @@ static bool ee_event_is(MalVm *vm, MalKey key, const char *name) {
  * The EventEmitter constructor's slots keep the kCapture symbol and the strings every
  * once() needs, so registering one interns nothing.
  */
-enum { EE_CTOR_CAPTURE, EE_CTOR_ONCE_NAME, EE_CTOR_LISTENER_KEY, EE_CTOR_SLOTS };
+enum { EE_CTOR_CAPTURE, EE_CTOR_ONCE_NAME, EE_CTOR_LISTENER_KEY, EE_CTOR_SHAPE_MODE, EE_CTOR_SLOTS };
 
 static MalValue ee_constructor_slot(MalVm *vm, i32 slot) {
     MalNativeFunctionObject *ctor = mal_value_to_native_function_object(
@@ -415,6 +445,36 @@ static MalValue ee_constructor_slot(MalVm *vm, i32 slot) {
 
 static MalKey ee_capture_key(MalVm *vm) {
     return mal_key_from_value(ee_constructor_slot(vm, EE_CTOR_CAPTURE));
+}
+
+static MalKey ee_shape_mode_key(MalVm *vm) {
+    return mal_key_from_value(ee_constructor_slot(vm, EE_CTOR_SHAPE_MODE));
+}
+
+void mal_node_events_symbol_fields(MalVm *vm, MalKey keys[2]) {
+    keys[0] = ee_shape_mode_key(vm);
+    keys[1] = ee_capture_key(vm);
+}
+
+bool mal_node_events_capture_data(MalVm *vm, MalValue *out) {
+    MalObject *prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_NODE_EVENT_EMITTER_PROTOTYPE]);
+    MalPropertyLookup capture = mal_object_get_own(prototype, ee_capture_key(vm));
+    if (!capture.present || (capture.desc.flags & MAL_PROPERTY_ACCESSOR)) return false;
+    *out = capture.desc.value;
+    return true;
+}
+
+static bool ee_table_keeps_keys_resolved(MalVm *vm, const MalObject *object, const MalObject *events);
+
+static inline bool ee_table_keeps_keys(MalVm *vm, MalValue receiver, const MalObject *events) {
+    const MalObject *object = mal_value_to_object(receiver);
+    if (!object->node_event_fields) return mal_object_prototype(events) != nullptr;
+    const MalNativeFunctionObject *constructor = mal_value_to_native_function_object(
+        vm->intrinsics[MAL_INTRINSIC_NODE_EVENT_EMITTER_CONSTRUCTOR]);
+    if (mal_shape_slot_holds_data_key(object->shape, 2, constructor->slots[EE_CTOR_SHAPE_MODE])) {
+        return mal_value_is_truthy(mal_object_field_load_shaped(object, 2));
+    }
+    return ee_table_keeps_keys_resolved(vm, object, events);
 }
 
 static MalValue ee_get_capture_default(
@@ -800,7 +860,7 @@ static bool ee_remove_one(
     mal_gc_root(&root, roots, countof(roots));
     if (old_length == 1) {
         i32 count = ee_adjust_event_count(vm, receiver, -1);
-        if (ee_table_keeps_keys(events)) {
+        if (ee_table_keeps_keys(vm, receiver, events)) {
             ee_store_event(events, event, lookup.field, mal_value_new_undefined());
         } else if (count == 0) {
             ee_reset_events(vm, receiver);
@@ -894,42 +954,58 @@ static void ee_init_capture(MalVm *vm, MalValue receiver, MalValue options) {
     mal_vm_set_property(vm, receiver, ee_capture_key(vm), value, receiver);
 }
 
+void mal_node_events_init(MalVm *vm, MalValue receiver, MalValue options) {
+    MalValue roots[] = {receiver, options, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    MalKey events = ee_hot_key(vm, MAL_HOT_KEY_EVENTS);
+    if (!mal_vm_get_property(vm, receiver, events, &roots[2])) goto done;
+    bool shaped = !mal_value_is_undefined(roots[2]);
+    if (shaped) {
+        if (!mal_vm_get_property(vm, receiver, events, &roots[2])) goto done;
+        MalObject *prototype = mal_object_get_prototype(mal_value_to_object(receiver));
+        if (prototype != nullptr) {
+            if (!mal_vm_get_property(vm, mal_value_from_object(prototype), events, &roots[3])) goto done;
+            shaped = roots[2] != roots[3];
+        }
+    }
+    if (!shaped) {
+        roots[2] = mal_value_from_object(ee_new_event_table(vm));
+        if (!mal_vm_set_property(vm, receiver, events, roots[2], receiver)
+            || !mal_vm_set_property(vm, receiver, ee_hot_key(vm, MAL_HOT_KEY_EVENTS_COUNT),
+                mal_value_from_i32(0), receiver)) goto done;
+    }
+    if (!mal_vm_set_property(vm, receiver, ee_shape_mode_key(vm), mal_value_new_boolean(shaped), receiver)) goto done;
+    mal_value_to_object(receiver)->node_event_fields = true;
+    MalKey maximum = ee_name_key(vm, "_maxListeners");
+    if (!mal_vm_get_property(vm, receiver, maximum, &roots[3])) goto done;
+    if (!mal_value_is_truthy(roots[3]) &&
+        !mal_vm_set_property(vm, receiver, maximum, MAL_VALUE_UNDEFINED, receiver)) goto done;
+    ee_init_capture(vm, receiver, options);
+done:
+    mal_gc_unroot(&root);
+}
+
 static MalValue ee_constructor(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target,
     MalValue callee) {
     MalValue options = argc > 0 ? args[0] : mal_value_new_undefined();
     if (mal_value_is_undefined(new_target)) {
-        if (ee_events(vm, receiver, true)) ee_init_capture(vm, receiver, options);
+        MalObject *object;
+        if (ee_require_receiver(vm, receiver, &object)) mal_node_events_init(vm, receiver, options);
         return mal_value_new_undefined();
     }
-    MalObject *prototype =
-        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]);
-    MalValue prototype_value = mal_vm_function_prototype(vm, new_target);
-    if (mal_value_is_object(prototype_value)) {
-        prototype = mal_value_to_object(prototype_value);
-    } else {
-        prototype_value = mal_vm_function_prototype(vm, callee);
-        if (mal_value_is_object(prototype_value)) {
-            prototype = mal_value_to_object(prototype_value);
-        }
+    (void) callee;
+    MalObject *prototype;
+    if (!mal_vm_get_prototype_from_constructor(vm, new_target, MAL_INTRINSIC_OBJECT_PROTOTYPE, &prototype)) {
+        return MAL_VALUE_UNDEFINED;
     }
-    MalValue roots[] = {
-        mal_value_from_object(mal_object_new_reserved(&vm->heap, prototype, EE_RECEIVER_SLOTS)),
-        mal_value_from_object(ee_new_event_table(vm)),
-    };
+    MalValue result = mal_value_from_object(mal_object_new_reserved(&vm->heap, prototype, EE_RECEIVER_SLOTS));
     MalRootSpan root;
-    mal_gc_root(&root, roots, countof(roots));
-    MalKey keys[] = {
-        ee_hot_key(vm, MAL_HOT_KEY_EVENTS), ee_hot_key(vm, MAL_HOT_KEY_EVENTS_COUNT),
-        ee_name_key(vm, "_maxListeners"),
-    };
-    MalValue values[] = {roots[1], mal_value_from_i32(0), mal_value_new_undefined()};
-    static MAL_ISOLATE_LOCAL MalObjectFieldsCache fields;
-    mal_object_set_fields(
-        &vm->heap, mal_value_to_object(roots[0]), &fields, keys, values, countof(keys));
-    ee_init_capture(vm, roots[0], options);
+    mal_gc_root(&root, &result, 1);
+    mal_node_events_init(vm, result, options);
     mal_gc_unroot(&root);
-    return roots[0];
+    return result;
 }
 
 static MalValue ee_on(
@@ -1029,11 +1105,19 @@ typedef struct EeListenerRow {
     i32 property;
 } EeListenerRow;
 
+typedef struct EeModeRow {
+    const MalShape *shape;
+    i32 slot;
+} EeModeRow;
+
+#define EE_MODE_ROWS 16
+
 // The VM owns these, since inline caches register with the prototypes they depend on.
 struct MalNodeEmitLoads {
     MalInlineCache sites[EE_EMIT_SETS][EE_EMIT_ROWS];
     u8 refill[EE_EMIT_SETS];
     EeListenerRow listeners[EE_LISTENER_ROWS];
+    EeModeRow modes[EE_MODE_ROWS];
 };
 
 static void ee_emit_loads_free(MalVm *vm) {
@@ -1056,6 +1140,34 @@ static __attribute__((noinline)) struct MalNodeEmitLoads *ee_emit_loads_create(M
     }
     vm->node_emit_loads = loads;
     return loads;
+}
+
+static __attribute__((noinline)) i32 ee_mode_slot(MalVm *vm, const MalShape *shape) {
+    i32 index = mal_shape_find(shape, ee_shape_mode_key(vm), MAL_SHAPE_FIND_GET_OWN);
+    if (index < 0 || (shape->props[index].attrs & MAL_PROPERTY_ACCESSOR)) return -1;
+    return (i32) shape->props[index].slot;
+}
+
+static __attribute__((noinline)) bool ee_table_keeps_keys_resolved(
+    MalVm *vm, const MalObject *object, const MalObject *events) {
+    const MalShape *shape = object->shape;
+    struct MalNodeEmitLoads *loads = vm->node_emit_loads;
+    if (loads == nullptr) loads = ee_emit_loads_create(vm);
+    i32 slot;
+    if (loads != nullptr) {
+        u32 index = (u32) ((((uptr) shape >> 4) * 0x9E3779B97F4A7C15ull) >> 60);
+        EeModeRow *row = &loads->modes[index];
+        if (row->shape != shape) *row = (EeModeRow) {.shape = shape, .slot = ee_mode_slot(vm, shape)};
+        slot = row->slot;
+    } else {
+        slot = ee_mode_slot(vm, shape);
+    }
+    if (slot >= 0) return mal_value_is_truthy(mal_object_field_load_shaped(object, (u32) slot));
+    if (mal_object_has_public_overflow(object)) {
+        MalPropertyLookup mode = mal_object_get_own(object, ee_shape_mode_key(vm));
+        if (mode.present && !(mode.desc.flags & MAL_PROPERTY_ACCESSOR)) return mal_value_is_truthy(mode.desc.value);
+    }
+    return mal_object_prototype(events) != nullptr;
 }
 
 static __attribute__((noinline)) MalValue ee_listener_row_fill(
@@ -1267,6 +1379,11 @@ bool mal_node_events_call_listener_method(
     }
     *out = callback(vm, receiver, args, argc, mal_value_new_undefined(), method);
     return true;
+}
+
+bool mal_node_events_is_on_method(MalValue method) {
+    return mal_value_is_native_function_object(method)
+        && mal_native_function_object_callback(mal_value_to_native_function_object(method)) == ee_on;
 }
 
 static void ee_remove_all_key(MalVm *vm, MalValue receiver, MalKey event) {
@@ -2325,19 +2442,24 @@ void mal_host_install_node_events(
         &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]));
     roots[0] = mal_value_from_object(prototype);
     roots[2] = mal_value_from_symbol(mal_symbol_new(&vm->heap, mal_intrinsic_ascii(vm, "kCapture")));
+    (void) mal_shape_admit_symbol(&vm->heap, mal_value_to_symbol(roots[2]));
     MalPropertyDesc capture = mal_intrinsic_data_desc(mal_value_new_boolean(false), MAL_PROPERTY_WRITABLE);
     mal_object_define_own(prototype, mal_key_from_value(roots[2]), &capture);
     roots[3] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) "wrapper"));
     roots[4] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) "listener"));
-    static_assert(EE_CTOR_SLOTS == 3);
+    roots[5] = mal_value_from_symbol(mal_symbol_new(&vm->heap, mal_intrinsic_ascii(vm, "shapeMode")));
+    (void) mal_shape_admit_symbol(&vm->heap, mal_value_to_symbol(roots[5]));
+    static_assert(EE_CTOR_SLOTS == 4);
     MalNativeFunctionObject *constructor = mal_native_function_object_new_with_slots_arity(
         &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
         mal_intrinsic_static_ascii(vm, (const byte *) "EventEmitter"), 1, ee_constructor, &roots[2],
         EE_CTOR_SLOTS);
     mal_native_function_object_set_constructor(constructor);
+    mal_native_function_object_set_handles_new_target_prototype(constructor);
     roots[1] = mal_value_from_native_function_object(constructor);
     vm->intrinsics[MAL_INTRINSIC_NODE_EVENT_EMITTER_CONSTRUCTOR] = roots[1];
     vm->intrinsics[MAL_INTRINSIC_NODE_EVENT_EMITTER_PROTOTYPE] = roots[0];
+    mal_object_register_deferred_data_initializer(MAL_HEAP_OBJECT, ee_materialize_table);
 
     mal_intrinsic_define_data(vm, (MalObject *) constructor, (const byte *) "prototype",
                               roots[0], MAL_PROPERTY_NONE);

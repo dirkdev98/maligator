@@ -32,6 +32,12 @@ u32 mal_node_events_listener_count(MalVm *vm, MalValue receiver, const char *eve
  */
 bool mal_node_events_call_listener_method(
     MalVm *vm, MalValue method, MalValue receiver, const MalValue *args, i32 argc, MalValue *out);
+bool mal_node_events_is_on_method(MalValue method);
+
+/** Initialize the EventEmitter fields after a derived constructor supplies its table. */
+void mal_node_events_init(MalVm *vm, MalValue receiver, MalValue options);
+void mal_node_events_symbol_fields(MalVm *vm, MalKey keys[2]);
+bool mal_node_events_capture_data(MalVm *vm, MalValue *out);
 
 /*
  * Node's Readable, Writable and Duplex constructors and OutgoingMessage install
@@ -49,6 +55,10 @@ typedef enum {
     MAL_NODE_EVENTS_TABLE_COUNT,
 } MalNodeEventsTable;
 MalValue mal_node_events_new_table(MalVm *vm, MalNodeEventsTable kind);
+/** Placeholder for a fresh ordinary stream's deferred table in a single-realm image. */
+MalValue mal_node_events_deferred_table(MalNodeEventsTable kind);
+/** Initialize a fresh Duplex event table with Transform's sole prefinish listener. */
+MalValue mal_node_events_new_transform_table(MalVm *vm, MalValue prefinish);
 
 /*
  * Deliver a stream's data through its live emit. If EventEmitter would call exactly

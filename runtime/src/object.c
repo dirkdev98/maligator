@@ -9,6 +9,7 @@
 #include "heap.h"
 #include "perf_stats.h"
 #include "profile.h"
+#include "vm.h"
 
 // Diagnostic counters describe the isolate on the current mutator thread.
 
@@ -418,6 +419,53 @@ MalValue mal_object_materialize_empty_array(MalObject *object, u32 ordinal) {
     return array;
 }
 
+static MAL_ISOLATE_LOCAL MalDeferredDataInitializer deferred_data_initializers[MAL_HEAP_TYPE_COUNT];
+
+void mal_object_register_deferred_data_initializer(MalHeapType type, MalDeferredDataInitializer initialize) {
+    deferred_data_initializers[type] = initialize;
+}
+
+static MalShape *mal_object_deferred_data_shape(MalHeap *heap, const MalShape *source, u32 slot) {
+    typedef struct {
+        const MalShape *source;
+        MalShape *result;
+        u64 heap_identity;
+        u32 slot;
+    } DeferredDataShape;
+    static MAL_ISOLATE_LOCAL DeferredDataShape rows[16];
+    usize index = (usize) ((((u64) (uptr) source >> 4) * 0x9E3779B97F4A7C15ull) >> 60);
+    DeferredDataShape *row = &rows[index & (countof(rows) - 1)];
+    if (row->source == source && row->slot == slot && row->heap_identity == heap->identity) return row->result;
+    MalShape *result = mal_shape_root(heap);
+    for (u32 field = 0; field < source->inline_count; field++) {
+        const MalShapeProp *prop = &source->props[field];
+        u8 attrs = prop->attrs;
+        if (prop->slot == slot) attrs &= ~(MAL_PROPERTY_ACCESSOR | MAL_SHAPE_DEFERRED_DATA);
+        result = mal_shape_add_property(result, mal_key_from_value(prop->key), attrs);
+    }
+    *row = (DeferredDataShape) {.source = source, .result = result, .heap_identity = heap->identity, .slot = slot};
+    return result;
+}
+
+MalValue mal_object_materialize_deferred_data(MalObject *object, u32 slot) {
+    MalValue value = mal_object_field_load_shaped(object, slot);
+    if (mal_value_is_object(value)) return value;
+    MalDeferredDataInitializer initialize = deferred_data_initializers[object->header.type];
+    assert(initialize != nullptr);
+    bool replace = false;
+    MalHeap *heap = mal_gc_current_heap();
+    value = initialize(mal_vm_from_heap(heap), object, value, &replace);
+    if (replace) {
+        MalShape *shape = mal_object_deferred_data_shape(heap, object->shape, slot);
+        // Slots and key order stay put. Later reads can cache the realized field.
+        bool layout = mal_object_layout_begin(object);
+        mal_object_field_store_shaped(object, slot, value);
+        object->shape = shape;
+        mal_heap_layout_end(&object->header, layout);
+    }
+    return value;
+}
+
 static void mal_object_init_payload(
     MalHeap *heap, MalObject *object, MalObject *prototype,
     MalObjectStorageKind storage_kind, MalShape *shape
@@ -513,11 +561,12 @@ MalObject *mal_object_try_new_shaped_reserved(
     const MalValue *values, u32 count, u8 capacity
 ) {
     assert(count >= 1 && count <= capacity && capacity <= MAL_SHAPE_MAX_INLINE_SLOTS);
-    MalObject *object = mal_heap_try_alloc(
+    MalObject *object = mal_heap_try_alloc_uninitialized(
         heap, sizeof(MalObject) + sizeof(void *) + sizeof(MalValue) * capacity,
         MAL_HEAP_OBJECT);
     if (object == nullptr) return nullptr;
     mal_object_init_shaped_cell(object, prototype, shape, values, count);
+    mal_object_clear_spare_slots(mal_object_fields_nonempty(object), count, capacity);
     object->slot_capacity = capacity;
     mal_object_slot_coallocations++;
     return object;

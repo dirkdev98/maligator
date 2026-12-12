@@ -1,3 +1,4 @@
+import { EventEmitter, once } from "node:events";
 import {
 	Duplex,
 	PassThrough,
@@ -90,17 +91,176 @@ console.log(
 	prefinish.length,
 );
 
-for (const Ctor of [Readable, Writable, Duplex, PassThrough]) {
+class Derived extends PassThrough {
+	field = "derived field";
+}
+
+function descriptors(object) {
+	return Reflect.ownKeys(object).map((key) => {
+		const { value, writable, enumerable, configurable } = Object.getOwnPropertyDescriptor(
+			object,
+			key,
+		);
+		let observed = value;
+		if (typeof value === "function") observed = [value.name, value.length];
+		else if (value !== null && typeof value === "object")
+			observed = Array.isArray(value) ? [] : {};
+		return [String(key), writable, enumerable, configurable, observed];
+	});
+}
+
+for (const Ctor of [
+	EventEmitter,
+	Stream,
+	Readable,
+	Writable,
+	Duplex,
+	Transform,
+	PassThrough,
+	Derived,
+]) {
 	const stream = new Ctor();
 	console.log(Ctor.name, Object.keys(stream).join(" "), stream._eventsCount);
-	console.log(
-		Reflect.ownKeys(stream)
-			.filter((key) => typeof key === "string")
-			.join(" "),
-	);
+	console.log(JSON.stringify(descriptors(stream)));
+	if (stream._readableState)
+		console.log(JSON.stringify(descriptors(stream._readableState)));
+	if (stream._writableState)
+		console.log(JSON.stringify(descriptors(stream._writableState)));
+	console.log("initial listeners", Object.keys(stream._events).join(","));
 	stream.on("close", () => {});
 	console.log("registered", Object.hasOwn(stream, "_eventsCount"), stream._eventsCount);
 }
+
+function eventsOf(stream) {
+	return stream._events;
+}
+let previousEvents;
+for (let i = 0; i < 6; i++) {
+	const stream = new Readable();
+	const copy = { ...stream };
+	const events = eventsOf(stream);
+	const descriptor = Object.getOwnPropertyDescriptor(stream, "_events");
+	Object.freeze(stream);
+	console.log(
+		"event table identity",
+		events !== previousEvents,
+		events === copy._events,
+		events === descriptor.value,
+		events === eventsOf(stream),
+	);
+	previousEvents = events;
+}
+
+const frozen = Object.freeze(new Readable());
+const { _readableState, ...rest } = frozen;
+console.log(
+	"frozen event table",
+	rest._events === frozen._events,
+	_readableState === frozen._readableState,
+);
+
+const ordered = [];
+class ConstructedDuplex extends Duplex {
+	label = "ready";
+}
+const constructing = new ConstructedDuplex({
+	construct(done) {
+		ordered.push(`construct ${this.label}`);
+		setImmediate(() => {
+			ordered.push("construct callback");
+			done();
+		});
+	},
+	read() {
+		ordered.push("read");
+		this.push(null);
+	},
+	write(chunk, encoding, done) {
+		ordered.push(`write ${chunk} (${this._writableState.writelen})`);
+		done();
+	},
+	destroy(error, done) {
+		ordered.push("destroy");
+		done(error);
+	},
+});
+const constructingClosed = once(constructing, "close");
+console.log(
+	"before construct",
+	constructing instanceof ConstructedDuplex,
+	constructing instanceof Writable,
+	constructing._writableState.constructed,
+	Reflect.ownKeys(constructing._events).map(String).join(","),
+);
+constructing.resume();
+constructing.end("chunk");
+await constructingClosed;
+console.log(
+	"construct order",
+	ordered.join(","),
+	constructing._writableState.constructed,
+);
+
+const destroyed = new Readable({
+	construct(done) {
+		setImmediate(() => {
+			ordered.push("destroyed construct callback");
+			done();
+		});
+	},
+	destroy(error, done) {
+		ordered.push("deferred destroy");
+		done(error);
+	},
+});
+const destroyedClosed = once(destroyed, "close");
+destroyed.destroy();
+console.log(
+	"destroy before construct",
+	destroyed.destroyed,
+	destroyed._readableState.constructed,
+);
+await destroyedClosed;
+console.log(
+	"after deferred destroy",
+	ordered.slice(-2).join(","),
+	destroyed._readableState.constructed,
+);
+
+const failed = new Readable({
+	construct(done) {
+		done(new Error("construct"));
+	},
+	destroy(error, done) {
+		console.log("destroy errors", error.errors.map((cause) => cause.message).join(","));
+		done();
+	},
+});
+const failedClosed = once(failed, "close");
+failed.destroy(new Error("destroy"));
+await failedClosed;
+
+const batched = new Writable({
+	write(chunk, encoding, done) {
+		console.log("single write", chunk.toString(), done === this._writableState.onwrite);
+		done();
+	},
+	writev(chunks, done) {
+		console.log(
+			"batched write",
+			chunks.map(({ chunk }) => chunk.toString()).join(","),
+			this._writableState.writelen,
+			done === this._writableState.onwrite,
+		);
+		done();
+	},
+});
+const batchedClosed = once(batched, "close");
+batched.write("first");
+batched.cork();
+batched.write("one");
+batched.end("two");
+await batchedClosed;
 
 // A state setter on the prototype runs, as for crypto's LazyTransform.
 class Lazy extends Duplex {}

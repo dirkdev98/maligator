@@ -2316,41 +2316,58 @@ static MalValue http_server_socket_facade(MalVm *vm, MalHttpConn *conn, MalValue
     return roots[0];
 }
 
-static void http_incoming_message_dispatch_shapes(MalVm *vm) {
-    if (vm->node_http_incoming_message_dispatch_append_plan.source != nullptr) return;
-
-    // The source layout is what `new IncomingMessage()` builds, its own `socket` included.
-    static const char *source_names[] = {"_events", "_readableState", "_maxListeners", "socket"};
-    static const char *dispatch_names[] = {
+static MalShapeAppendPlan http_incoming_message_dispatch_plan(MalVm *vm, MalShape *source) {
+    static const char *const names[] = {
         "method", "url", "headers", "rawHeaders", "httpVersion",
         "httpVersionMajor", "httpVersionMinor", "complete", "aborted", "upgrade",
         "trailers", "rawTrailers",
     };
-    static_assert(countof(source_names) + countof(dispatch_names)
-                      <= MAL_SHAPE_MAX_INLINE_SLOTS,
-                  "IncomingMessage dispatch shape exceeds inline slots");
+    MalShape *final = source;
+    for (usize index = 0; index < countof(names); index++) {
+        final = mal_shape_add_property(final, mal_intrinsic_string_key(vm, (const byte *) names[index]), HTTP_VISIBLE);
+    }
+    MalShapeAppendPlan plan = {0};
+    (void) mal_object_append_plan_init(&plan, source, final, countof(names));
+    return plan;
+}
+
+static void http_incoming_message_dispatch_shapes(MalVm *vm) {
+    if (vm->node_http_incoming_message_dispatch_append_plan.source != nullptr) return;
+
+    // The parser's constructor allocates this layout directly.
+    static const char *source_names[] = {"_events", "_readableState", "_maxListeners", "socket"};
     MalShape *root = mal_shape_root(&vm->heap);
-    MalShape *shape = root;
+    MalShape *source = root;
     for (usize i = 0; i < countof(source_names); ++i) {
-        shape = mal_shape_add_property(
-            shape, mal_intrinsic_string_key(vm, (const byte *) source_names[i]),
+        source = mal_shape_add_property(
+            source, mal_intrinsic_string_key(vm, (const byte *) source_names[i]),
             HTTP_VISIBLE);
     }
-    MalShape *source = shape;
-    for (usize i = 0; i < countof(dispatch_names); ++i) {
-        shape = mal_shape_add_property(
-            shape, mal_intrinsic_string_key(vm, (const byte *) dispatch_names[i]),
-            HTTP_VISIBLE);
-    }
-    MalShape *final = shape;
     MalShapeAppendPlan source_plan = {0};
-    MalShapeAppendPlan dispatch_plan = {0};
     (void) mal_object_append_plan_init(
         &source_plan, root, source, (u32) countof(source_names));
-    (void) mal_object_append_plan_init(
-        &dispatch_plan, source, final, (u32) countof(dispatch_names));
     vm->node_http_incoming_message_source_append_plan = source_plan;
-    vm->node_http_incoming_message_dispatch_append_plan = dispatch_plan;
+    vm->node_http_incoming_message_dispatch_append_plan = http_incoming_message_dispatch_plan(vm, source);
+}
+
+static __attribute__((noinline)) bool http_try_append_constructed_request(
+    MalVm *vm, MalObject *request, const MalValue *values, u32 count) {
+    MalShapeAppendPlan *plan = &vm->node_http_incoming_message_constructed_dispatch_append_plan;
+    MalShape *source = request->shape;
+    if (source != plan->source) {
+        // Readable.call on the public constructor installs both EventEmitter symbols.
+        if (source->inline_count != 6) return false;
+        MalKey symbols[2];
+        mal_node_events_symbol_fields(vm, symbols);
+        MalKey keys[] = {mal_intrinsic_string_key(vm, "_events"), mal_intrinsic_string_key(vm, "_readableState"),
+            symbols[0], mal_intrinsic_string_key(vm, "_maxListeners"), symbols[1], mal_intrinsic_string_key(vm, "socket")};
+        for (u32 index = 0; index < countof(keys); index++) {
+            const MalShapeProp *property = &source->props[index];
+            if (property->key != keys[index].value || property->attrs != HTTP_VISIBLE) return false;
+        }
+        *plan = http_incoming_message_dispatch_plan(vm, source);
+    }
+    return mal_object_try_append_shaped_values(request, plan, values, count);
 }
 
 enum { HTTP_SERVER_RESPONSE_HEADERS_SLOT = 11 };
@@ -2413,22 +2430,6 @@ static void http_server_response_shapes(MalVm *vm) {
     vm->node_http_server_response_constructed_dispatch_append_plan = constructed_dispatch_plan;
 }
 
-static void http_initialize_shaped_object(
-    MalVm *vm, MalValue object, const MalShapeAppendPlan *plan,
-    const char *const *names, const MalValue *values, usize count) {
-    if (mal_object_try_append_shaped_values(
-            mal_value_to_object(object), plan, values, (u32) count)) {
-        MAL_PERF_COUNT(http_bulk_shaped_objects);
-        MAL_PERF_ADD(http_bulk_shaped_slots, count);
-        MAL_PERF_ADD(http_property_definitions_avoided, count);
-        MAL_PERF_ADD(http_shape_transitions_avoided, count);
-        return;
-    }
-    for (usize i = 0; i < count; i++) {
-        http_define_own(vm, object, names[i], values[i]);
-    }
-}
-
 static usize http_object_property_count(const MalObject *object) {
     return (usize) object->shape->inline_count
         + (mal_object_overflow(object) == nullptr ? 0 : mal_table_size(mal_object_overflow(object)));
@@ -2440,7 +2441,7 @@ static bool http_prototype_shape_matches(
         && http_object_property_count(mal_value_to_object(value)) == property_count;
 }
 
-static bool http_can_construct_canonical(
+static __attribute__((noinline)) bool http_check_constructor_prototypes(
     MalVm *vm, MalValue prototype_value, bool readable) {
     MalValue object_prototype = vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE];
     MalValue event_prototype =
@@ -2496,6 +2497,25 @@ static bool http_can_construct_canonical(
         && mal_object_get_prototype(readable_object) == stream;
 }
 
+static bool http_can_construct_canonical(MalVm *vm, MalValue prototype, bool readable) {
+    typedef struct {
+        MalValue prototype;
+        u64 heap_identity;
+        u64 heap_epoch;
+        u64 epoch;
+    } HttpConstructorGuard;
+    static MAL_ISOLATE_LOCAL HttpConstructorGuard guards[2];
+    HttpConstructorGuard *guard = &guards[readable];
+    u64 epoch = mal_prototype_chain_epoch;
+    if (epoch != 0 && guard->epoch == epoch && guard->heap_identity == vm->heap.identity
+        && guard->heap_epoch == vm->heap.epoch && guard->prototype == prototype) return true;
+    if (!http_check_constructor_prototypes(vm, prototype, readable)) return false;
+    *guard = (HttpConstructorGuard) {
+        .prototype = prototype, .heap_identity = vm->heap.identity, .heap_epoch = vm->heap.epoch, .epoch = epoch,
+    };
+    return true;
+}
+
 /* Requests and responses carry the runtime's stream and dispatch fields plus what
  * frameworks add per request (Express sets about fifteen on each request). Reserving
  * that up front replaces a chain of slot migrations per request with one allocation. */
@@ -2518,25 +2538,25 @@ static MalValue http_new_incoming_message(MalVm *vm) {
     MalObject *prototype = mal_value_is_object(prototype_value)
         ? mal_value_to_object(prototype_value)
         : mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]);
-    MalValue roots[] = {mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined()};
+    MalValue fields[] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
     MalRootSpan root;
-    mal_gc_root(&root, roots, countof(roots));
-    roots[0] = mal_value_from_object(
-        mal_object_new_reserved(&vm->heap, prototype, HTTP_INCOMING_MESSAGE_SLOTS));
-    roots[1] = mal_node_events_new_table(vm, MAL_NODE_EVENTS_TABLE_READABLE);
-    roots[2] = mal_node_stream_new_readable_state(vm);
-
+    mal_gc_root(&root, fields, countof(fields));
+    fields[0] = mal_node_events_new_table(vm, MAL_NODE_EVENTS_TABLE_READABLE);
+    fields[1] = mal_node_stream_new_readable_state(vm);
     http_incoming_message_dispatch_shapes(vm);
-    static const char *request_names[] = {"_events", "_readableState", "_maxListeners", "socket"};
-    MalValue request_values[] = {
-        roots[1], roots[2], mal_value_new_undefined(), mal_value_new_undefined(),
-    };
-    http_initialize_shaped_object(
-        vm, roots[0], &vm->node_http_incoming_message_source_append_plan,
-        request_names, request_values, countof(request_values));
-    MalValue result = roots[0];
+    MalObject *request = mal_object_try_new_shaped_reserved(
+        &vm->heap, prototype, vm->node_http_incoming_message_source_append_plan.final,
+        fields, countof(fields), HTTP_INCOMING_MESSAGE_SLOTS);
     mal_gc_unroot(&root);
-    return result;
+    if (request == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        return MAL_VALUE_UNDEFINED;
+    }
+    MAL_PERF_COUNT(http_bulk_shaped_objects);
+    MAL_PERF_ADD(http_bulk_shaped_slots, countof(fields));
+    MAL_PERF_ADD(http_property_definitions_avoided, countof(fields));
+    MAL_PERF_ADD(http_shape_transitions_avoided, countof(fields));
+    return mal_value_from_object(request);
 }
 
 enum {
@@ -7607,7 +7627,8 @@ static void http_request_dispatch(MalVm *vm, MalNodeHttpRequestState *state) {
     if (mal_object_try_append_shaped_values(
             mal_value_to_object(roots[0]),
             &vm->node_http_incoming_message_dispatch_append_plan,
-            request_values, (u32) countof(request_values))) {
+            request_values, (u32) countof(request_values)) ||
+        http_try_append_constructed_request(vm, mal_value_to_object(roots[0]), request_values, countof(request_values))) {
         MAL_PERF_COUNT(http_incoming_message_shape_append_batches);
         MAL_PERF_ADD(http_incoming_message_shape_append_slots,
                      countof(request_values));

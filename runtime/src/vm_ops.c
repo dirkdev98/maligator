@@ -7912,6 +7912,9 @@ MalValue mal_vm_load_known_own_data_miss(MalObject *object, MalValue key_value, 
         i32 found = mal_shape_find(object->shape, key, MAL_SHAPE_FIND_GET_OWN);
         if (found >= 0) {
             const MalShapeProp *prop = &object->shape->props[found];
+            if (prop->attrs & MAL_SHAPE_DEFERRED_DATA) {
+                return mal_object_materialize_deferred_data(object, prop->slot);
+            }
             assert(!(prop->attrs & MAL_PROPERTY_ACCESSOR));
             if (ic != nullptr) mal_vm_record_own_slot(ic, object->shape, key_value, prop->slot);
             return mal_object_field_load(object, prop->slot);
@@ -7936,6 +7939,12 @@ void mal_vm_store_known_own_data_miss(
         i32 found = mal_shape_find(object->shape, key, MAL_SHAPE_FIND_SET_OWN);
         if (found >= 0) {
             const MalShapeProp *prop = &object->shape->props[found];
+            if (prop->attrs & MAL_SHAPE_DEFERRED_DATA) {
+                MalPropertyDesc desc = mal_object_shaped_descriptor(object, prop);
+                desc.value = value;
+                mal_object_define_own(object, key, &desc);
+                return;
+            }
             assert(!(prop->attrs & MAL_PROPERTY_ACCESSOR) && (prop->attrs & MAL_PROPERTY_WRITABLE));
             mal_vm_object_slot_store(vm, object, prop->slot, value);
             if (ic != nullptr) mal_vm_record_own_slot(ic, object->shape, key_value, prop->slot);
@@ -8405,7 +8414,7 @@ static bool mal_ic_try_record_inherited_slot(
     if (!mal_object_has_public_overflow(resolution.holder)) {
         i32 index = mal_shape_find(
             resolution.holder->shape, key, MAL_SHAPE_FIND_LOAD_IC);
-        if (index < 0) {
+        if (index < 0 || (resolution.holder->shape->props[index].attrs & MAL_PROPERTY_ACCESSOR)) {
             return false;
         }
         mode = MAL_IC_MODE_INHERITED_SLOT;
@@ -8465,7 +8474,7 @@ bool mal_vm_probe_named_read_miss(
                     mal_ic_record_own_entry(ic, MAL_IC_MODE_OWN_TABLE, key_value, own.entry);
             } else {
                 i32 index = mal_shape_find(object->shape, key, MAL_SHAPE_FIND_LOAD_IC);
-                if (index >= 0)
+                if (index >= 0 && !(object->shape->props[index].attrs & MAL_PROPERTY_ACCESSOR))
                     mal_vm_record_own_slot(ic, object->shape, key_value,
                         object->shape->props[index].slot);
             }
@@ -11579,27 +11588,31 @@ MalValue mal_vm_op_copy_data_properties(
             MalShape *result_shape = mal_shape_root(&vm->heap);
             MalValue values[MAL_SHAPE_MAX_INLINE_SLOTS];
             u32 count = 0;
-            for (u32 i = 0; i < source_shape->inline_count; i++) {
+            u32 i = 0;
+            for (; i < source_shape->inline_count; i++) {
                 const MalShapeProp *prop = &source_shape->props[i];
                 MalKey key = mal_key_from_value(prop->key);
                 if (!(prop->attrs & MAL_PROPERTY_ENUMERABLE) ||
                     mal_vm_copy_excludes(key, excluded, excluded_count)) {
                     continue;
                 }
+                if (prop->attrs & MAL_PROPERTY_ACCESSOR) break;
                 result_shape = mal_shape_add_property(
                     result_shape, key,
                     MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE |
                         MAL_PROPERTY_CONFIGURABLE);
                 values[count++] = mal_object_field_load(source_object, prop->slot);
             }
-            MalValue result = count == 0
-                ? mal_value_from_object(mal_object_new(&vm->heap, prototype))
-                : mal_value_from_object(mal_object_new_shaped(
-                      &vm->heap, prototype, result_shape, values, count));
-            MAL_PERF_COUNT(copy_data_shaped_hits);
-            MAL_PERF_ADD(copy_data_shaped_slots, count);
-            mal_gc_unroot(&excluded_span);
-            return result;
+            if (i == source_shape->inline_count) {
+                MalValue result = count == 0
+                    ? mal_value_from_object(mal_object_new(&vm->heap, prototype))
+                    : mal_value_from_object(mal_object_new_shaped(
+                          &vm->heap, prototype, result_shape, values, count));
+                MAL_PERF_COUNT(copy_data_shaped_hits);
+                MAL_PERF_ADD(copy_data_shaped_slots, count);
+                mal_gc_unroot(&excluded_span);
+                return result;
+            }
         }
     }
 
@@ -11688,6 +11701,7 @@ static MalShapeCopyCacheEntry *mal_vm_shape_copy_plan(
         const MalShapeProp *prop = &source_shape->props[i];
         reusable_shape &= prop->attrs == default_attrs;
         if (!(prop->attrs & MAL_PROPERTY_ENUMERABLE)) continue;
+        if (prop->attrs & MAL_PROPERTY_ACCESSOR) return nullptr;
         source_slots[count] = (u8) prop->slot;
         identity &= prop->slot == count;
         count++;

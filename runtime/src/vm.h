@@ -2298,6 +2298,7 @@ typedef struct MalVm {
     /** Canonical node:http IncomingMessage layout before/after dispatch fields. */
     MalShapeAppendPlan node_http_incoming_message_source_append_plan;
     MalShapeAppendPlan node_http_incoming_message_dispatch_append_plan;
+    MalShapeAppendPlan node_http_incoming_message_constructed_dispatch_append_plan;
 
     /** Prototype shapes guarding direct construction of canonical HTTP streams. */
     struct MalShape *node_http_object_prototype_shape;

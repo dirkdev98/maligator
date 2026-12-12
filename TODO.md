@@ -874,39 +874,38 @@ distinct when measuring text work.
       `const` block another 6.7%. Take this up with a workload where environment
       allocation dominates.
 
-- [ ] Reduce stream construction cost. Constructing a Readable, Writable, Duplex or
-      PassThrough and reading its high-water marks takes about 2,260, 2,260, 3,570 and
-      3,980 instructions against Node's 520, 520, 950 and 900 and Bun's 120, 1,090,
-      860 and 1,250 in local pairs. The Maligator cases allocate 544, 576, 896 and
-      896 managed bytes. Fresh native states and receivers use their learned layouts,
-      and unused ReadableState queues allocate on first read with realms disabled.
-      The compiled high-water mark read still enters the static miss and native
-      getter. Direct slot reads inside the getter saved up to 36 instructions and
-      added about 20 on Duplex. Measure a getter path that avoids the call frame.
-      Node's emitter symbols and additional state own keys still need their live
-      values and descriptors.
+- [ ] Reduce the remaining stream construction cost. Constructing a Readable,
+      Writable, Duplex or PassThrough and reading its high-water marks takes
+      about 1,311, 1,359, 1,993 and 1,955 instructions against Node's 477, 173,
+      977 and 799 and Bun's 668, 1,195, 825 and 1,322 in local pairs. The
+      Maligator cases allocate 352, 416, 608 and 736 managed bytes. Plain options
+      and stable prototypes use guarded construction layouts. Native stream
+      accessors can answer without a call frame. A screen that reused side-state
+      cells saved 254, 280, 533 and 533 further instructions. Price grouped
+      allocation with independently retained stream states before changing the
+      collector.
 
 - [ ] Close the remaining node:stream per-chunk gap. The `node-stream-pipeline`,
-      `-passthrough` and `-transform` runtime-gap cases take about 1,530, 2,610 and
-      2,990 instructions per chunk against Node's 640, 1,540 and 1,660 and Bun's
-      1,350, 2,490 and 2,790. Compiled native calls now publish one root span but
-      still count native frames, and Buffer `chunk.length` goes through the
-      typed-array leaf. A direct static length row saved about four instructions
-      per chunk and raised instructions per request on raw-body POST. The separate
-      `node-stream-pipeline-backpressure` case retires about 8,450 instructions
-      against Node's 6,700 and Bun's 5,640 while each batch waits on drain.
+      `-passthrough` and `-transform` runtime-gap cases take about 1,483, 2,517 and
+      2,887 instructions per chunk against Node's 612, 1,780 and 1,666 and Bun's
+      1,478, 2,462 and 2,250 in local pairs. Compiled native calls now publish one
+      root span but still count native frames, and Buffer `chunk.length` goes
+      through the typed-array leaf. A direct static length row saved about four
+      instructions per chunk and raised instructions per request on raw-body
+      POST. The separate `node-stream-pipeline-backpressure` case retires about
+      8,082 instructions against Node's 6,330 and Bun's 7,593 while each batch
+      waits on drain.
 
 - [ ] Reduce EventEmitter listener costs. A persistent listener takes about 370 retired
       instructions to emit. Once plus emit takes about 2,050 instructions (Node 1,680,
       Bun 510), including the constructible wrapper and a fresh table when the last
       listener goes. The wrapper reserves its `prototype` key and creates the object
-      on demand. An on/off pair with another listener present takes about 1,150
+      on demand. An on/off pair with another listener present takes about 1,217
       instructions. Raw-body's five adds and removes on an IncomingMessage take about
-      6,740 instructions (Node 3,930, Bun 1,690). The remaining costs include compiled
+      8,879 instructions (Node 3,937, Bun 2,639). The remaining costs include compiled
       calls into the native listener methods, listener table mutation and change hooks.
-      Node emitters own `Symbol(shapeMode)` and `Symbol(kCapture)`. Maligator keeps
-      kCapture on the prototype and reads shape mode from the table's prototype.
-      Check further changes against raw-body POST and in-process Express.
+      EventEmitter and concrete stream constructors install `Symbol(shapeMode)` and
+      `Symbol(kCapture)`. Check changes against raw-body POST and in-process Express.
 
 - [ ] Bound a later-preheader array-initialization experiment to existing
       constant/dominance facts and initialization-region fixtures. Reproduce the original

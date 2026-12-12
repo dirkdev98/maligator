@@ -85,6 +85,8 @@ typedef struct MalObject {
     bool primordial_locking : 1;
     /** A non-null overflow table contains private names only. */
     bool overflow_private_only : 1;
+    /** The Node EventEmitter initializer installed its symbol fields. */
+    bool node_event_fields : 1;
     u8 storage_kind : 2;
     /** Property count for packed fields; tagged entry capacity otherwise. */
     u8 slot_capacity;
@@ -171,6 +173,15 @@ static inline __attribute__((always_inline)) void mal_object_field_check(
 
 MalValue mal_object_materialize_empty_array(MalObject *object, u32 ordinal);
 
+// Deferred object data occupies an accessor-shaped slot so direct loads and clones
+// cannot observe the placeholder. Its descriptor exposes ordinary data attributes.
+#define MAL_SHAPE_DEFERRED_DATA (1u << 7)
+typedef MalValue (*MalDeferredDataInitializer)(MalVm *vm, MalObject *object, MalValue placeholder, bool *replace);
+
+/** Register a reader that may allocate without running JavaScript or polling. */
+void mal_object_register_deferred_data_initializer(MalHeapType type, MalDeferredDataInitializer initialize);
+MalValue mal_object_materialize_deferred_data(MalObject *object, u32 slot);
+
 /** A direct field whose slot the caller's layout proof already places in range. */
 static inline __attribute__((always_inline)) MalValue mal_object_field_load_shaped(
     const MalObject *object, u32 ordinal
@@ -200,13 +211,23 @@ static inline __attribute__((always_inline)) MalValue mal_object_field_load(
 
 /** The unmapped arguments poison accessor uses one field for its identical getter and setter. */
 static inline MalPropertyDesc mal_object_shaped_descriptor(const MalObject *object, const MalShapeProp *prop) {
-    MalValue field = mal_object_field_read(object, prop->slot);
-    bool accessor = (prop->attrs & MAL_PROPERTY_ACCESSOR) != 0;
+    u8 attrs = prop->attrs;
+    if (__builtin_expect((attrs & MAL_PROPERTY_ACCESSOR) == 0, 1)) {
+        return (MalPropertyDesc) {
+            .flags = attrs, .value = mal_object_field_read(object, prop->slot),
+            .getter = MAL_VALUE_UNDEFINED, .setter = MAL_VALUE_UNDEFINED,
+        };
+    }
+    if (attrs & MAL_SHAPE_DEFERRED_DATA) {
+        return (MalPropertyDesc) {
+            .flags = attrs & ~(MAL_PROPERTY_ACCESSOR | MAL_SHAPE_DEFERRED_DATA),
+            .value = mal_object_materialize_deferred_data((MalObject *) object, prop->slot),
+            .getter = MAL_VALUE_UNDEFINED, .setter = MAL_VALUE_UNDEFINED,
+        };
+    }
+    MalValue field = mal_object_field_load_shaped(object, prop->slot);
     return (MalPropertyDesc) {
-        .flags = prop->attrs,
-        .value = accessor ? MAL_VALUE_UNDEFINED : field,
-        .getter = accessor ? field : MAL_VALUE_UNDEFINED,
-        .setter = accessor ? field : MAL_VALUE_UNDEFINED,
+        .flags = attrs, .value = MAL_VALUE_UNDEFINED, .getter = field, .setter = field,
     };
 }
 
