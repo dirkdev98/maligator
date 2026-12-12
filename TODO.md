@@ -66,11 +66,15 @@ themselves commit the project to optimizing every API.
       node that gains or loses locked callable status (1 of the 68 refreshes since
       11-01) shifts later known-operation indices; only program-image data embeds them.
 
-- [ ] Keep cold CI sanitizer shards under 20 min. Measure generated C compilation and
-      fixture execution in the largest files after the four-shard layout runs on CI.
+- [ ] Keep cold Linux CI sanitizer shards under 20 min. Use the per-fixture telemetry
+      to measure generated C compilation and execution on a cold four-shard run.
       A cold first preparation splits the build jobs between Cargo and the C runtime
       plus eval compiler bake. Measure whether a shared jobserver can pass idle C
       slots to Cargo once the C side finishes.
+
+- [ ] Verify the macOS Native remainder timing on warm pushes, runtime or compiler
+      rebuilds, and the uncached weekly run. Check both sanitizer reports, cache
+      restores, and the runner handoff from the shorter native shard.
 
 - [ ] Bound the C function the boxed fact contract of `tests/local/indexed-operand-facts.mjs`
       compiles to: one function of 4.0-4.7 MB, against 117-150 KB in the ordinary
