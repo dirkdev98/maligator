@@ -90,6 +90,18 @@ console.log(
 	prefinish.length,
 );
 
+for (const Ctor of [Readable, Writable, Duplex, PassThrough]) {
+	const stream = new Ctor();
+	console.log(Ctor.name, Object.keys(stream).join(" "), stream._eventsCount);
+	console.log(
+		Reflect.ownKeys(stream)
+			.filter((key) => typeof key === "string")
+			.join(" "),
+	);
+	stream.on("close", () => {});
+	console.log("registered", Object.hasOwn(stream, "_eventsCount"), stream._eventsCount);
+}
+
 // A state setter on the prototype runs, as for crypto's LazyTransform.
 class Lazy extends Duplex {}
 const first = new Lazy();

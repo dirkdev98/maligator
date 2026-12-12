@@ -2343,6 +2343,7 @@ void mal_host_install_node_events(
                               roots[0], MAL_PROPERTY_NONE);
     mal_intrinsic_define_data(vm, prototype, (const byte *) "constructor", roots[1],
                               MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
+    mal_intrinsic_define_data(vm, prototype, (const byte *) "_eventsCount", mal_value_from_i32(0), EE_WEC);
 
     for (usize i = 0; i < countof(methods); i++) {
         roots[2] = ee_new_function(vm, methods[i].name, methods[i].length,

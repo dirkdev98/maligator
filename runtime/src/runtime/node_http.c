@@ -1259,8 +1259,8 @@ static bool http_incoming_finish(MalVm *vm, MalNodeHttpRequestState *state) {
     }
     MalPropertyLookup listeners = mal_object_get_own_static(
         vm, mal_value_to_object(state->request), (const byte *) "_eventsCount");
-    bool heard = !listeners.present || !mal_value_is_int32(listeners.desc.value)
-        || mal_value_to_i32(listeners.desc.value) != 0;
+    bool heard = listeners.present && (!mal_value_is_int32(listeners.desc.value)
+        || mal_value_to_i32(listeners.desc.value) != 0);
     if (!heard && state->request_terminal_delivered) return false;
     MalValue roots[] = {state->request, mal_value_new_undefined(), mal_value_new_undefined()};
     MalRootSpan root;
@@ -2319,7 +2319,7 @@ static void http_incoming_message_dispatch_shapes(MalVm *vm) {
     if (vm->node_http_incoming_message_dispatch_append_plan.source != nullptr) return;
 
     // The source layout is what `new IncomingMessage()` builds, its own `socket` included.
-    static const char *source_names[] = {"_events", "_readableState", "_maxListeners", "_eventsCount", "socket"};
+    static const char *source_names[] = {"_events", "_readableState", "_maxListeners", "socket"};
     static const char *dispatch_names[] = {
         "method", "url", "headers", "rawHeaders", "httpVersion",
         "httpVersionMajor", "httpVersionMinor", "complete", "aborted", "upgrade",
@@ -2519,9 +2519,9 @@ static MalValue http_new_incoming_message(MalVm *vm) {
     roots[2] = mal_node_stream_new_readable_state(vm);
 
     http_incoming_message_dispatch_shapes(vm);
-    static const char *request_names[] = {"_events", "_readableState", "_maxListeners", "_eventsCount", "socket"};
+    static const char *request_names[] = {"_events", "_readableState", "_maxListeners", "socket"};
     MalValue request_values[] = {
-        roots[1], roots[2], mal_value_new_undefined(), mal_value_from_i32(0), mal_value_new_undefined(),
+        roots[1], roots[2], mal_value_new_undefined(), mal_value_new_undefined(),
     };
     http_initialize_shaped_object(
         vm, roots[0], &vm->node_http_incoming_message_source_append_plan,

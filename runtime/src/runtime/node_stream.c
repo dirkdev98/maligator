@@ -1309,15 +1309,6 @@ static MalValue stream_new_writable_state(MalVm *vm, StreamOptions *options, boo
     return state;
 }
 
-/*
- * The fields a constructor gives its receiver, as Node adds them: `_events`, holding the
- * events the stream emits, each side's state, a Duplex's allowHalfOpen and the emitter's
- * `_maxListeners`. `_eventsCount` follows at once rather than with the first listener,
- * so a stream keeps one shape once constructed. Node assigns the states with [[Set]],
- * which calls an inherited setter such as crypto's LazyTransform state setters, where
- * the engine's field store skips it. The fields cache only ever holds a prototype chain
- * without one, so only a miss looks for it.
- */
 static bool stream_is_state_name(const char *name) {
     return strcmp(name, "_readableState") == 0 || strcmp(name, "_writableState") == 0;
 }
@@ -1343,10 +1334,10 @@ static u8 stream_receiver_slots(i32 kind) {
  */
 static void stream_install_fields(
     MalVm *vm, MalValue *stream, MalValue receiver_prototype, i32 kind, const MalValue *values) {
-    static const char *const readable[] = {"_events", "_readableState", "_maxListeners", "_eventsCount"};
-    static const char *const writable[] = {"_events", "_writableState", "_maxListeners", "_eventsCount"};
+    static const char *const readable[] = {"_events", "_readableState", "_maxListeners"};
+    static const char *const writable[] = {"_events", "_writableState", "_maxListeners"};
     static const char *const duplex[] = {
-        "_events", "_readableState", "_writableState", "allowHalfOpen", "_maxListeners", "_eventsCount",
+        "_events", "_readableState", "_writableState", "allowHalfOpen", "_maxListeners",
     };
     const char *const *names = kind == STREAM_READABLE ? readable : kind == STREAM_WRITABLE ? writable : duplex;
     u32 count = kind == STREAM_READABLE || kind == STREAM_WRITABLE ? countof(readable) : countof(duplex);
@@ -1493,7 +1484,7 @@ static MalValue stream_transform_prefinish(
 static MalValue stream_init_kind(
     MalVm *vm, MalValue receiver, MalValue options_value, MalValue receiver_prototype, i32 kind) {
     StreamOptions options = {.value = options_value};
-    MalValue roots[9] = {receiver, options_value, receiver_prototype};
+    MalValue roots[8] = {receiver, options_value, receiver_prototype};
     for (u32 index = 3; index < countof(roots); index++) roots[index] = MAL_VALUE_UNDEFINED;
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
@@ -1531,10 +1522,15 @@ static MalValue stream_init_kind(
                 values[next++] = mal_value_new_boolean(!mal_value_is_boolean(half_open) || mal_value_to_boolean(half_open));
             }
         }
-        values[next++] = mal_value_new_undefined();
-        values[next++] = mal_value_from_i32(0);
+        values[next] = MAL_VALUE_UNDEFINED;
         if (vm->completion.kind != MAL_COMPLETION_THROW) {
             stream_install_fields(vm, &roots[0], roots[2], kind, values);
+            // A fresh table gets an own count when its first listener is added.
+            // Reinitializing an existing receiver must reset its old table's count.
+            if (mal_value_is_object(receiver) && mal_object_get_own_static(
+                    vm, mal_value_to_object(receiver), (const byte *) "_eventsCount").present) {
+                stream_set(vm, receiver, "_eventsCount", mal_value_from_i32(0));
+            }
         }
     }
     if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
