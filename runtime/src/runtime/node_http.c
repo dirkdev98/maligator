@@ -53,10 +53,8 @@
 #define HTTP_VISIBLE \
     (MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE)
 #define HTTP_METHOD (MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE)
-#define HTTP_RESPONSE_WRITE_SEGMENT (256 * 1024)
-/* Response body bytes a response keeps with the transport. JavaScript sees what the
- * transport holds as Node sees its kernel's socket buffer: written, so neither counted in
- * writableLength nor held against the high-water mark. */
+/* Small writes admitted to the transport count as written. A larger write stays
+ * visible to JavaScript until the transport finishes it. */
 #define HTTP_RESPONSE_TRANSPORT_BUDGET (256 * 1024)
 /* Segments a response tracks one by one in flight. Once the ring is full, new segments
  * fold into the newest entry, which then retires with the last of them, so only the byte
@@ -65,6 +63,8 @@
 #define HTTP_RESPONSE_SEGMENTS 8
 /* The smallest part of a large response write sent beside other segments in flight. */
 #define HTTP_RESPONSE_WRITE_SPLIT (64 * 1024)
+/* Keep the small-write path free of backing store leases. */
+#define HTTP_WRITE_BORROW_MIN (64 * 1024)
 /* The most request body one grant lets the transport parse ahead of the application. */
 #define HTTP_REQUEST_READ_CREDIT_MAX (256 * 1024)
 /* Upload body bytes a ClientRequest keeps with the transport, its write limit. Several
@@ -322,6 +322,7 @@ typedef struct MalNodeHttpResponseWrite {
     // A group's chunk size, kept on its first write.
     usize frame_length;
     byte *bytes;
+    MalArrayBufferStoreLease *store;
     usize length;
     usize offset;
     MalValue callback;
@@ -401,6 +402,7 @@ typedef struct MalNodeHttpRequestState {
     u8 segment_count;
     // Writes whose segments the transport acknowledged, awaiting their JavaScript turn.
     u32 acknowledged_writes;
+    u32 group_entries;
     usize segment_bytes;
     // Node's writableHighWaterMark: the server's highWaterMark, or the stream default read
     // on first use; negative until then.
@@ -603,6 +605,7 @@ typedef struct MalNodeHttpClientState {
     usize segment_count;
     usize segment_capacity;
     usize segment_bytes;
+    usize group_entries;
     u64 next_write_token;
     // Node's writableHighWaterMark: the highWaterMark option, or the stream default read on
     // first use; negative until then.
@@ -690,7 +693,8 @@ static void http_queue_request_body(void *data, byte *owned_bytes, usize length)
 static void http_queue_request_end(void *data, bool success);
 static MalValue http_client_error(MalVm *vm, const char *message);
 static MalValue http_client_coded_error(MalVm *vm, const char *message, const char *code);
-static bool http_response_chunk_owned(MalVm *vm, MalValue chunk, byte **out, usize *out_length);
+static bool http_write_chunk(
+    MalVm *vm, MalValue chunk, byte **out, usize *out_length, MalArrayBufferStoreLease **store);
 static MalValue http_outgoing_destroyed_body(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, bool end);
 static void http_define(MalVm *vm, MalValue receiver, const char *name, MalValue value);
@@ -964,6 +968,16 @@ static void http_end_callback_after_finish(MalVm *vm, MalValue callback) {
     mal_gc_unroot(&root);
 }
 
+static void http_write_release_bytes(byte *bytes, MalArrayBufferStoreLease *store) {
+    if (store == nullptr) free(bytes);
+    else mal_array_buffer_store_release(store);
+}
+
+static void http_write_free(MalNodeHttpResponseWrite *write) {
+    http_write_release_bytes(write->bytes, write->store);
+    free(write);
+}
+
 static void http_request_free(MalNodeHttpRequestState *request) {
     http_response_index_remove(request);
     http_request_index_remove(request);
@@ -977,8 +991,7 @@ static void http_request_free(MalNodeHttpRequestState *request) {
     MalNodeHttpResponseWrite *write = request->write_head;
     while (write != nullptr) {
         MalNodeHttpResponseWrite *next = write->next;
-        free(write->bytes);
-        free(write);
+        http_write_free(write);
         write = next;
     }
     http_end_callbacks_free(request->end_callbacks);
@@ -1869,7 +1882,7 @@ static bool http_server_socket_write_bytes(
         chunk = mal_node_buffer_from_value(vm, chunk, args[1]);
     byte *bytes = nullptr;
     usize length = 0;
-    bool ok = vm->completion.kind != MAL_COMPLETION_THROW && http_response_chunk_owned(vm, chunk, &bytes, &length);
+    bool ok = vm->completion.kind != MAL_COMPLETION_THROW && http_write_chunk(vm, chunk, &bytes, &length, nullptr);
     mal_gc_unroot(&root);
     if (!ok) return false;
     ok = mal_http_conn_write_raw(state->conn, bytes, length, token);
@@ -3368,20 +3381,20 @@ static usize http_chunk_frame_bytes(usize length) {
     return digits + 4;
 }
 
-/* Node's writableLength: the bytes the transport has not been given, with the size line
- * and CRLFs of the chunk Node holds for the rest of the tick. */
+/* The next turn's data and framing plus any large write still flushing. */
 static usize http_response_writable_length(const MalNodeHttpRequestState *state) {
     usize length = state->unsent_write_bytes;
+    if (state->segment_bytes > HTTP_RESPONSE_TRANSPORT_BUDGET) length += state->segment_bytes;
     if (state->cork_start != nullptr) length += state->held_head_bytes;
     if (state->response_chunked && state->cork_start != nullptr)
         length += http_chunk_frame_bytes(state->corked_write_bytes);
     return length;
 }
 
-/* Node's response emits 'drain' when its socket's buffer empties after a write returned
- * false; here that is once the transport holds every byte written. */
+/* Oversized writes still contribute to backpressure after the transport takes them. */
 static void http_response_maybe_drain(MalVm *vm, MalNodeHttpRequestState *state) {
-    if (!state->need_drain || state->ended || state->unsent_write_bytes != 0) return;
+    if (!state->need_drain || state->ended || state->unsent_write_bytes != 0
+        || state->segment_bytes > HTTP_RESPONSE_TRANSPORT_BUDGET) return;
     state->need_drain = false;
     http_emit(vm, state->response, "drain");
 }
@@ -3411,8 +3424,8 @@ static void http_response_uncork_job(MalVm *vm, void *data, MalValue response, b
     if (http_response_pump(state)) http_response_maybe_drain(vm, state);
 }
 
-static bool http_response_chunk_owned(
-    MalVm *vm, MalValue chunk, byte **out, usize *out_length) {
+static bool http_write_chunk(
+    MalVm *vm, MalValue chunk, byte **out, usize *out_length, MalArrayBufferStoreLease **store) {
     usize length;
     byte *owned;
     if (mal_value_is_string(chunk)) {
@@ -3430,6 +3443,18 @@ static bool http_response_chunk_owned(
             return false;
         }
         length = mal_typed_array_object_byte_length(array);
+        MalArrayBufferObject *buffer = array->buffer;
+        // A store lease keeps detached bytes live without forbidding transfers. Keep
+        // using a snapshot for shared or resizable stores and for non-socket transports.
+        if (store != nullptr && length >= HTTP_WRITE_BORROW_MIN
+            && !buffer->shared && !buffer->resizable) {
+            *store = mal_array_buffer_object_retain_store(&vm->heap, buffer);
+            if (*store != nullptr) {
+                *out = buffer->data + array->byte_offset;
+                *out_length = length;
+                return true;
+            }
+        }
         owned = malloc(length == 0 ? 1 : length);
         if (owned == nullptr) {
             mal_vm_throw_allocation_error(vm);
@@ -3451,19 +3476,20 @@ static bool http_response_chunk_owned(
 
 static bool http_response_enqueue(
     MalVm *vm, MalNodeHttpRequestState *state,
-    byte *bytes, usize length, MalValue callback, bool end_write) {
+    byte *bytes, usize length, MalArrayBufferStoreLease *store, MalValue callback, bool end_write) {
     if (length > SIZE_MAX - state->unsent_write_bytes) {
-        free(bytes);
+        http_write_release_bytes(bytes, store);
         mal_vm_throw_allocation_error(vm);
         return false;
     }
     MalNodeHttpResponseWrite *write = calloc(1, sizeof(*write));
     if (write == nullptr) {
-        free(bytes);
+        http_write_release_bytes(bytes, store);
         mal_vm_throw_allocation_error(vm);
         return false;
     }
     write->bytes = bytes;
+    write->store = store;
     write->length = length;
     write->callback = callback;
     write->async_context = mal_async_context_capture(vm);
@@ -3484,8 +3510,7 @@ static void http_response_rollback_enqueue(
     state->write_tail = previous_tail;
     if (state->unsent == write) state->unsent = nullptr;
     state->unsent_write_bytes -= write->length;
-    free(write->bytes);
-    free(write);
+    http_write_free(write);
 }
 
 // Node's write_() on a destroyed message: no 'error', the callback learns of it next tick.
@@ -3530,13 +3555,15 @@ static MalValue http_response_write(
     }
     byte *bytes;
     usize length;
-    if (argc < 1 || !http_response_chunk_owned(vm, args[0], &bytes, &length)) {
+    MalArrayBufferStoreLease *store = nullptr;
+    if (argc < 1 || !http_write_chunk(vm, args[0], &bytes, &length,
+            mal_http_conn_is_tls(state->conn) ? nullptr : &store)) {
         return mal_value_new_undefined();
     }
     MalValue callback = argc > 1 && mal_value_is_callable(args[argc - 1])
         ? args[argc - 1] : mal_value_new_undefined();
     MalNodeHttpResponseWrite *previous_tail = state->write_tail;
-    if (!http_response_enqueue(vm, state, bytes, length, callback, false)) {
+    if (!http_response_enqueue(vm, state, bytes, length, store, callback, false)) {
         return mal_value_new_undefined();
     }
     if (!http_response_start_implicit(vm, state, receiver, -1, true)) {
@@ -3926,8 +3953,7 @@ static void http_client_detach_signal(MalNodeHttpClientState *state) {
 static void http_client_free_writes(MalNodeHttpResponseWrite *write) {
     while (write != nullptr) {
         MalNodeHttpResponseWrite *next = write->next;
-        free(write->bytes);
-        free(write);
+        http_write_free(write);
         write = next;
     }
 }
@@ -4181,17 +4207,15 @@ done:
     return success;
 }
 
-/* Node's writableLength for a ClientRequest: the bytes the transport has not been given,
- * with their chunk framing and the head until it goes out, as Node's outputData, chunk
- * buffer and socket buffer hold them. */
+/* Writes and their framing count while held, and oversized writes stay pending
+ * until the socket reports their completion. */
 static usize http_client_unsent_bytes(const MalNodeHttpClientState *state) {
     usize head = state->pending_head != nullptr ? state->pending_head_length : 0;
     usize corked_frame = state->request_chunked ? http_chunk_frame_bytes(state->corked_write_bytes) : 0;
-    return state->queued_write_bytes - state->segment_bytes + head + state->unsent_frame_bytes + corked_frame;
+    usize accepted = state->segment_bytes <= HTTP_CLIENT_UPLOAD_BUDGET ? state->segment_bytes : 0;
+    return state->queued_write_bytes - accepted + head + state->unsent_frame_bytes + corked_frame;
 }
 
-/* Node's request emits 'drain' when its socket's buffer empties after a write returned
- * false; here that is once the transport holds every byte written. */
 static void http_client_maybe_drain(MalVm *vm, MalNodeHttpClientState *state) {
     if (!state->need_drain || state->ended || state->cancelled || http_client_unsent_bytes(state) != 0) return;
     state->need_drain = false;
@@ -4200,19 +4224,20 @@ static void http_client_maybe_drain(MalVm *vm, MalNodeHttpClientState *state) {
 
 static bool http_client_enqueue(
     MalVm *vm, MalNodeHttpClientState *state,
-    byte *bytes, usize length, MalValue callback, bool end_write) {
+    byte *bytes, usize length, MalArrayBufferStoreLease *store, MalValue callback, bool end_write) {
     if (length > SIZE_MAX - state->queued_write_bytes) {
-        free(bytes);
+        http_write_release_bytes(bytes, store);
         mal_vm_throw_allocation_error(vm);
         return false;
     }
     MalNodeHttpResponseWrite *write = calloc(1, sizeof(*write));
     if (write == nullptr) {
-        free(bytes);
+        http_write_release_bytes(bytes, store);
         mal_vm_throw_allocation_error(vm);
         return false;
     }
     write->bytes = bytes;
+    write->store = store;
     write->length = length;
     write->callback = callback;
     write->async_context = mal_async_context_capture(vm);
@@ -4233,8 +4258,11 @@ static void http_client_rollback_enqueue(
     state->write_tail = previous_tail;
     if (state->unsent == write) state->unsent = nullptr;
     state->queued_write_bytes -= write->length;
-    free(write->bytes);
-    free(write);
+    http_write_free(write);
+}
+
+static bool http_client_has_plain_socket(const MalNodeHttpClientState *state) {
+    return !state->secure && state->assigned != nullptr && !state->assigned->supplied;
 }
 
 enum {
@@ -4527,17 +4555,22 @@ static bool http_client_pump(MalVm *vm, MalNodeHttpClientState *state) {
     while (!state->final_submitted) {
         MalNodeHttpResponseWrite *write = state->unsent;
         if (write == nullptr || write == state->cork_start || write->raw) return true;
+        if (state->segment_bytes > HTTP_CLIENT_UPLOAD_BUDGET) return true;
         usize limit = HTTP_CLIENT_UPLOAD_BUDGET - state->segment_bytes;
-        if (limit > HTTP_RESPONSE_WRITE_SEGMENT) limit = HTTP_RESPONSE_WRITE_SEGMENT;
         MalNodeHttpResponseWrite *last = write;
         usize selected = write->length - write->offset;
+        if (selected > HTTP_CLIENT_UPLOAD_BUDGET && http_client_has_plain_socket(state)) {
+            limit = selected > INT32_MAX ? INT32_MAX : selected;
+        }
         usize entries;
         if (selected <= limit) {
             entries = 1;
             if (write->grouped && write->offset == 0) {
                 usize coalesce = limit < HTTP_CLIENT_UPLOAD_COALESCE ? limit : HTTP_CLIENT_UPLOAD_COALESCE;
                 while (!last->group_end && last->next != nullptr && last->next != state->cork_start
-                       && !last->next->raw && selected <= coalesce && last->next->length <= coalesce - selected) {
+                       && !last->next->raw && last->next->store == nullptr
+                       && (write->store == nullptr || last->next->length == 0)
+                       && selected <= coalesce && last->next->length <= coalesce - selected) {
                     last = last->next;
                     selected += last->length;
                     entries++;
@@ -4553,9 +4586,12 @@ static bool http_client_pump(MalVm *vm, MalNodeHttpClientState *state) {
         bool end_stream = completes && last->end_write;
         usize frame_length = !write->grouped ? selected : write->offset == 0 ? write->frame_length : 0;
         bool frame_end = write->grouped ? completes && last->group_end : selected != 0;
-        bool transfer = last == write && write->offset == 0 && selected == write->length;
+        bool borrowed = write->store != nullptr;
+        bool transfer = !borrowed && write->offset == 0 && selected == write->length;
         byte *segment;
-        if (transfer) {
+        if (borrowed) {
+            segment = write->bytes + write->offset;
+        } else if (transfer) {
             segment = write->bytes;
         } else {
             segment = malloc(selected == 0 ? 1 : selected);
@@ -4575,14 +4611,14 @@ static bool http_client_pump(MalVm *vm, MalNodeHttpClientState *state) {
             }
         }
         if (!http_client_reserve_segment(vm, state)) {
-            if (!transfer) free(segment);
+            if (!transfer && !borrowed) free(segment);
             return false;
         }
-        MalHttpClientWriteResult result = mal_http_client_write_frame_owned(
+        MalHttpClientWriteResult result = mal_http_client_write_frame(
             mal_host(vm), state->operation, segment, selected, state->next_write_token, end_stream,
-            frame_length, frame_end);
+            frame_length, frame_end, borrowed);
         if (result != MAL_HTTP_CLIENT_WRITE_ACCEPTED) {
-            if (!transfer) free(segment);
+            if (!transfer && !borrowed) free(segment);
             // The budget keeps the transport within its own limit, so it is full only
             // while segments are in flight; their completions pump again.
             if (result == MAL_HTTP_CLIENT_WRITE_WOULD_BLOCK && state->segment_count > 0) return true;
@@ -4598,6 +4634,12 @@ static bool http_client_pump(MalVm *vm, MalNodeHttpClientState *state) {
         if (state->request_chunked && write->offset == 0)
             state->unsent_frame_bytes -= http_chunk_frame_bytes(write->grouped ? write->frame_length : write->length);
         if (state->request_chunked && end_stream) state->unsent_frame_bytes -= HTTP_LAST_CHUNK_BYTES;
+        if (write->grouped && (state->group_entries != 0 || write->frame_length > HTTP_CLIENT_UPLOAD_BUDGET)) {
+            // The socket completes a corked batch together even when we queue several spans for it.
+            entries += state->group_entries;
+            state->group_entries = frame_end ? 0 : entries;
+            if (!frame_end) entries = 0;
+        }
         state->segments[(state->segment_first + state->segment_count) % state->segment_capacity] =
             (MalNodeHttpUploadSegment) {.bytes = selected, .entries = entries};
         state->segment_count++;
@@ -4659,13 +4701,15 @@ static MalValue http_client_write(
     }
     byte *bytes;
     usize length;
-    if (argc < 1 || !http_response_chunk_owned(vm, args[0], &bytes, &length)) {
+    MalArrayBufferStoreLease *store = nullptr;
+    if (argc < 1 || !http_write_chunk(vm, args[0], &bytes, &length,
+            http_client_has_plain_socket(state) ? &store : nullptr)) {
         return mal_value_new_boolean(false);
     }
     MalValue callback = argc > 1 && mal_value_is_callable(args[argc - 1])
         ? args[argc - 1] : mal_value_new_undefined();
     MalNodeHttpResponseWrite *previous_tail = state->write_tail;
-    if (!http_client_enqueue(vm, state, bytes, length, callback, false)) {
+    if (!http_client_enqueue(vm, state, bytes, length, store, callback, false)) {
         return mal_value_new_boolean(false);
     }
     if (!http_client_start_request(vm, state, nullptr, -1, true)) {
@@ -5097,7 +5141,7 @@ static MalValue http_socket_write(MalVm *vm, MalValue socket, const MalValue *ar
         chunk = mal_node_buffer_from_value(vm, chunk, args[1]);
     byte *bytes;
     usize length;
-    if (vm->completion.kind == MAL_COMPLETION_THROW || !http_response_chunk_owned(vm, chunk, &bytes, &length))
+    if (vm->completion.kind == MAL_COMPLETION_THROW || !http_write_chunk(vm, chunk, &bytes, &length, nullptr))
         return mal_value_new_boolean(false);
     MalNodeHttpClientState *state = http_clients;
     while (state != nullptr && state->assigned != s) state = state->next;
@@ -5109,7 +5153,7 @@ static MalValue http_socket_write(MalVm *vm, MalValue socket, const MalValue *ar
         if (!ok) free(bytes);
     } else {
         MalNodeHttpResponseWrite *previous = state->write_tail;
-        if (!http_client_enqueue(vm, state, bytes, length, callback, false)) { s->raw_bytes -= length; return mal_value_new_boolean(false); }
+        if (!http_client_enqueue(vm, state, bytes, length, nullptr, callback, false)) { s->raw_bytes -= length; return mal_value_new_boolean(false); }
         MalNodeHttpResponseWrite *write = state->write_tail;
         write->raw = true;
         MalNodeHttpResponseWrite *before = state->pending_head != nullptr && state->segment_count == 0
@@ -5285,7 +5329,7 @@ static MalValue http_stream_event(MalVm *vm, MalValue receiver, const MalValue *
     } else if (!state->cancelled && event == HTTP_STREAM_DATA && argc) {
         byte *bytes;
         usize length;
-        if (!http_response_chunk_owned(vm, args[0], &bytes, &length)) return mal_value_new_undefined();
+        if (!http_write_chunk(vm, args[0], &bytes, &length, nullptr)) return mal_value_new_undefined();
         mal_http_client_stream_input(mal_host(vm), state->operation, bytes, length);
         if (!state->stream_paused && mal_http_client_stream_blocked(mal_host(vm), state->operation)) {
             state->stream_paused = true;
@@ -5887,9 +5931,11 @@ static MalValue http_client_end(
     state->ending = true;
     byte *bytes;
     usize length;
+    MalArrayBufferStoreLease *store = nullptr;
     if (argc > 0 && !sole_callback && !mal_value_is_null(args[0])
         && !mal_value_is_undefined(args[0])) {
-        if (!http_response_chunk_owned(vm, args[0], &bytes, &length)) {
+        if (!http_write_chunk(vm, args[0], &bytes, &length,
+                http_client_has_plain_socket(state) ? &store : nullptr)) {
             state->ending = false;
             return mal_value_new_undefined();
         }
@@ -5905,7 +5951,7 @@ static MalValue http_client_end(
     bool fresh = !state->headers_committed && state->write_head == nullptr;
     MalNodeHttpResponseWrite *previous_tail = state->write_tail;
     if (!http_client_enqueue(
-            vm, state, bytes, length, mal_value_new_undefined(), true)) {
+            vm, state, bytes, length, store, mal_value_new_undefined(), true)) {
         state->ending = false;
         return mal_value_new_undefined();
     }
@@ -6594,15 +6640,19 @@ static bool http_response_pump_segments(MalNodeHttpRequestState *state, bool rep
             state->final_submitted = true;
             return true;
         }
+        if (state->segment_bytes > HTTP_RESPONSE_TRANSPORT_BUDGET) return true;
         usize limit = HTTP_RESPONSE_TRANSPORT_BUDGET - state->segment_bytes;
-        if (limit > HTTP_RESPONSE_WRITE_SEGMENT) limit = HTTP_RESPONSE_WRITE_SEGMENT;
         MalNodeHttpResponseWrite *last = write;
         usize selected = write->length - write->offset;
+        if (selected > HTTP_RESPONSE_TRANSPORT_BUDGET && !mal_http_conn_is_tls(state->conn)) {
+            limit = selected > INT32_MAX ? INT32_MAX : selected;
+        }
         usize entries;
         if (selected <= limit) {
             entries = 1;
             if (write->grouped && write->offset == 0) {
-                while (!last->group_end && last->next != nullptr
+                while (!last->group_end && last->next != nullptr && last->next->store == nullptr
+                       && (write->store == nullptr || last->next->length == 0)
                        && last->next->length <= limit - selected) {
                     last = last->next;
                     selected += last->length;
@@ -6620,10 +6670,13 @@ static bool http_response_pump_segments(MalNodeHttpRequestState *state, bool rep
         usize wire_length = state->suppress_response_body ? 0 : selected;
         usize frame_length = !write->grouped ? wire_length : write->offset == 0 ? write->frame_length : 0;
         bool frame_end = write->grouped ? completes && last->group_end : wire_length != 0;
-        bool transfer = !state->suppress_response_body && last == write
+        bool borrowed = wire_length != 0 && write->store != nullptr;
+        bool transfer = !state->suppress_response_body && !borrowed
             && write->offset == 0 && selected == write->length;
         byte *segment;
-        if (transfer) {
+        if (borrowed) {
+            segment = write->bytes + write->offset;
+        } else if (transfer) {
             segment = write->bytes;
         } else {
             segment = malloc(wire_length == 0 ? 1 : wire_length);
@@ -6640,10 +6693,10 @@ static bool http_response_pump_segments(MalNodeHttpRequestState *state, bool rep
             }
         }
         // The final segment retires with the response, without an acknowledgement.
-        if (!mal_http_conn_response_write_frame_owned(
+        if (!mal_http_conn_response_write_frame(
                 state->conn, segment, wire_length, end_stream ? 0 : state->next_write_token, end_stream,
-                frame_length, frame_end)) {
-            if (!transfer) free(segment);
+                frame_length, frame_end, borrowed)) {
+            if (!transfer && !borrowed) free(segment);
             return http_response_pump_failed(
                 state, report, "HTTP response transport rejected an accepted write");
         }
@@ -6658,8 +6711,15 @@ static bool http_response_pump_segments(MalNodeHttpRequestState *state, bool rep
             write->offset += selected;
         }
         state->unsent_write_bytes -= selected;
+        if (write->grouped && (state->group_entries != 0 || write->frame_length > HTTP_RESPONSE_TRANSPORT_BUDGET)) {
+            // The socket completes a corked batch together even when we queue several spans for it.
+            entries += state->group_entries;
+            state->group_entries = frame_end ? 0 : (u32) entries;
+            if (!frame_end) entries = 0;
+        }
         if (end_stream) {
             state->final_submitted = true;
+            if (selected > HTTP_RESPONSE_TRANSPORT_BUDGET) state->segment_bytes += selected;
         } else {
             u64 token = state->next_write_token++;
             if (state->segment_count < HTTP_RESPONSE_SEGMENTS) {
@@ -6739,8 +6799,7 @@ static void http_response_call_written(MalVm *vm, MalNodeHttpRequestState *state
         state->written = write->next;
         callback = write->callback;
         MalAsyncContext *callback_context = write->async_context;
-        free(write->bytes);
-        free(write);
+        http_write_free(write);
         if (mal_value_is_undefined(callback) || vm->completion.kind == MAL_COMPLETION_THROW) continue;
         MalAsyncContextScope scope;
         mal_async_context_scope_enter(vm, &scope, callback_context);
@@ -7006,9 +7065,11 @@ static MalValue http_response_end(
     state->ending = true;
     byte *bytes;
     usize length;
+    MalArrayBufferStoreLease *store = nullptr;
     if (argc > 0 && !sole_callback && !mal_value_is_null(args[0])
         && !mal_value_is_undefined(args[0])) {
-        if (!http_response_chunk_owned(vm, args[0], &bytes, &length)) {
+        if (!http_write_chunk(vm, args[0], &bytes, &length,
+                mal_http_conn_is_tls(state->conn) ? nullptr : &store)) {
             state->ending = false;
             return mal_value_new_undefined();
         }
@@ -7024,7 +7085,7 @@ static MalValue http_response_end(
     bool fresh_response = !state->response_in_flight && state->write_head == nullptr;
     MalNodeHttpResponseWrite *previous_tail = state->write_tail;
     if (!http_response_enqueue(
-            vm, state, bytes, length, mal_value_new_undefined(), true)) {
+            vm, state, bytes, length, store, mal_value_new_undefined(), true)) {
         state->ending = false;
         return mal_value_new_undefined();
     }
@@ -7885,8 +7946,7 @@ static void http_client_call_written(MalVm *vm, MalNodeHttpClientState *state) {
         state->written = write->next;
         callback = write->callback;
         MalAsyncContext *callback_context = write->async_context;
-        free(write->bytes);
-        free(write);
+        http_write_free(write);
         if (mal_value_is_undefined(callback) || vm->completion.kind == MAL_COMPLETION_THROW) continue;
         MalAsyncContextScope scope;
         mal_async_context_scope_enter(vm, &scope, callback_context);

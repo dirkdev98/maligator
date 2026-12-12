@@ -256,9 +256,11 @@ MalHttpClientWriteResult mal_http_client_write_borrowed(
     u64 token,
     bool end_stream);
 /* A chunk may span multiple upload segments. Only its first segment supplies the
- * frame length, and only its last supplies the trailing CRLF. */
-MalHttpClientWriteResult mal_http_client_write_frame_owned(
-    MalHost *, MalHostHandle, byte *, usize, u64, bool end_stream, usize frame_length, bool frame_end);
+ * frame length, and only its last supplies the trailing CRLF. Borrowed spans follow
+ * the lifetime contract of mal_http_client_write_borrowed. */
+MalHttpClientWriteResult mal_http_client_write_frame(
+    MalHost *, MalHostHandle, byte *, usize, u64, bool end_stream,
+    usize frame_length, bool frame_end, bool borrowed);
 bool mal_http_client_read_credit(
     MalHost *host, MalHostHandle operation, usize bytes);
 /* After the upload ends, a response waiting for credit can let the loop exit.

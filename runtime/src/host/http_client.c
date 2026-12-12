@@ -1610,7 +1610,13 @@ static void client_write_ready(void *data) {
         if (turn >= MAL_HTTP_CLIENT_WRITE_TURN) break;
         struct iovec iov[MAL_HTTP_CLIENT_WRITE_IOV];
         usize limit = MAL_HTTP_CLIENT_WRITE_TURN - turn;
-        if (client->tls != nullptr && limit > MAL_HTTP_CLIENT_TLS_BATCH) limit = MAL_HTTP_CLIENT_TLS_BATCH;
+        if (client->tls != nullptr) {
+            if (limit > MAL_HTTP_CLIENT_TLS_BATCH) limit = MAL_HTTP_CLIENT_TLS_BATCH;
+        } else if (turn == 0 && write->raw_operation == 0) {
+            // Start an HTTP upload with one attempt at the queued data, then
+            // give other connections a turn if the send consumed the budget.
+            limit = INT32_MAX;
+        }
         int pieces = client_gather_writes(client, iov, MAL_HTTP_CLIENT_WRITE_IOV, limit);
         ssize_t count;
         if (client->tls == nullptr) {
@@ -2860,7 +2866,7 @@ bool mal_http_agent_socket_write(MalHttpAgentSocket *socket, byte *bytes, usize 
     return true;
 }
 
-static MalHttpClientWriteResult client_write_frame(
+MalHttpClientWriteResult mal_http_client_write_frame(
     MalHost *host, MalHostHandle operation, byte *bytes, usize length,
     u64 token, bool end_stream, usize frame_length, bool frame_end, bool borrowed) {
     MalHttpClient *client = client_find(host, operation);
@@ -2868,7 +2874,12 @@ static MalHttpClientWriteResult client_write_frame(
     if (client == nullptr || (bytes == nullptr && (!borrowed || length > 0)) || client->request_final_queued) {
         return MAL_HTTP_CLIENT_WRITE_CLOSED;
     }
-    if (length > MAL_HTTP_CLIENT_WRITE_MAX - client->queued_plain_bytes) {
+    usize budget = MAL_HTTP_CLIENT_WRITE_MAX;
+    if (length > budget && client->queued_plain_bytes <= budget
+        && client->tls_operations == nullptr && !client->supplied_stream) {
+        budget = client->queued_plain_bytes + INT32_MAX;
+    }
+    if (length != 0 && (client->queued_plain_bytes >= budget || length > budget - client->queued_plain_bytes)) {
         return MAL_HTTP_CLIENT_WRITE_WOULD_BLOCK;
     }
     if (client->request_remaining >= 0
@@ -2918,21 +2929,15 @@ static MalHttpClientWriteResult client_write_frame(
     return MAL_HTTP_CLIENT_WRITE_ACCEPTED;
 }
 
-MalHttpClientWriteResult mal_http_client_write_frame_owned(
-    MalHost *host, MalHostHandle operation, byte *bytes, usize length,
-    u64 token, bool end_stream, usize frame_length, bool frame_end) {
-    return client_write_frame(host, operation, bytes, length, token, end_stream, frame_length, frame_end, false);
-}
-
 MalHttpClientWriteResult mal_http_client_write_owned(
     MalHost *host, MalHostHandle operation, byte *bytes, usize length, u64 token, bool end_stream) {
-    return client_write_frame(host, operation, bytes, length, token, end_stream, length, length != 0, false);
+    return mal_http_client_write_frame(host, operation, bytes, length, token, end_stream, length, length != 0, false);
 }
 
 MalHttpClientWriteResult mal_http_client_write_borrowed(
     MalHost *host, MalHostHandle operation, const byte *bytes, usize length, u64 token, bool end_stream) {
     // A borrowed write is only read: the transport sends it and never frees it.
-    return client_write_frame(
+    return mal_http_client_write_frame(
         host, operation, (byte *) bytes, length, token, end_stream, length, length != 0, true);
 }
 

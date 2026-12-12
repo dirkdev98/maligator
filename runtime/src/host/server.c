@@ -113,6 +113,7 @@ typedef struct MalHttpWireWrite {
     bool notify;
     bool final;
     bool bytes_inline;
+    bool borrowed;
     bool raw;
     struct MalHttpWireWrite *next;
 } MalHttpWireWrite;
@@ -630,7 +631,7 @@ bool mal_http_conn_response_flush_head(MalHttpConn *c) {
 }
 
 static void conn_wire_write_free(MalHttpWireWrite *write) {
-    if (!write->bytes_inline) free(write->bytes);
+    if (!write->bytes_inline && !write->borrowed) free(write->bytes);
     free(write);
 }
 
@@ -807,7 +808,7 @@ bool mal_http_conn_response_start(
         nullptr, 0);
 }
 
-static bool conn_response_write_owned(
+static bool conn_response_queue_frame(
     MalHttpConn *c,
     byte *bytes,
     usize length,
@@ -815,9 +816,15 @@ static bool conn_response_write_owned(
     bool end_stream,
     usize frame_length,
     bool frame_end,
-    bool enforce_limit) {
+    bool allow_large,
+    bool borrowed) {
+    usize budget = MAL_HTTP_WRITE_MAX;
+    if (allow_large && length > budget && c != nullptr && !mal_http_conn_is_tls(c)
+        && c->queued_plain_bytes <= budget) {
+        budget = c->queued_plain_bytes + INT32_MAX;
+    }
     if (c == nullptr || bytes == nullptr || !c->response_started || c->response_ended
-        || (enforce_limit && length > MAL_HTTP_WRITE_MAX - c->queued_plain_bytes)
+        || (length != 0 && (c->queued_plain_bytes >= budget || length > budget - c->queued_plain_bytes))
         || (c->response_remaining >= 0
             && (u64) length > (u64) c->response_remaining)
         || (end_stream && c->response_remaining >= 0
@@ -832,6 +839,7 @@ static bool conn_response_write_owned(
     write->token = token;
     write->notify = !end_stream;
     write->final = end_stream;
+    write->borrowed = borrowed;
     if (c->response_chunked) {
         if (frame_length > 0) {
             int prefix_length = snprintf(
@@ -871,18 +879,19 @@ bool mal_http_conn_response_write_owned(
     usize length,
     u64 token,
     bool end_stream) {
-    return conn_response_write_owned(c, bytes, length, token, end_stream, length, length != 0, true);
+    return conn_response_queue_frame(c, bytes, length, token, end_stream, length, length != 0, false, false);
 }
 
-bool mal_http_conn_response_write_frame_owned(
+bool mal_http_conn_response_write_frame(
     MalHttpConn *c,
     byte *bytes,
     usize length,
     u64 token,
     bool end_stream,
     usize frame_length,
-    bool frame_end) {
-    return conn_response_write_owned(c, bytes, length, token, end_stream, frame_length, frame_end, true);
+    bool frame_end,
+    bool borrowed) {
+    return conn_response_queue_frame(c, bytes, length, token, end_stream, frame_length, frame_end, true, borrowed);
 }
 
 void mal_http_conn_respond_framed(
@@ -1894,10 +1903,11 @@ static void conn_write_cb(void *data) {
         if (turn >= MAL_HTTP_WRITE_TURN) break;
         struct iovec iov[MAL_HTTP_WRITE_IOV];
         int iov_count = 0;
-        // One accepted plaintext write can exceed the scheduling quantum. Gather
-        // it once, then yield before another send; completed writes still retire.
-        usize available = turn == 0 && c->tls == nullptr
-            ? MAL_HTTP_WRITE_MAX : MAL_HTTP_WRITE_TURN - turn;
+        // Let the first send try the queued HTTP response in one call. The byte
+        // budget then yields before a second large send on this connection.
+        usize available = MAL_HTTP_WRITE_TURN - turn;
+        if (turn == 0 && c->tls == nullptr)
+            available = !write->raw && c->response_started ? INT32_MAX : MAL_HTTP_WRITE_MAX;
         for (MalHttpWireWrite *cursor = write;
              cursor != nullptr && cursor != c->held_head && available > 0
              && iov_count < MAL_HTTP_WRITE_IOV;

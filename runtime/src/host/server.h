@@ -213,15 +213,17 @@ bool mal_http_conn_response_write_owned(
 /* A chunked body's write that is part of a larger chunk: it opens one announcing
  * `frame_length` bytes when that is non-zero, and `frame_end` closes it after these
  * bytes. Other bodies ignore the framing. mal_http_conn_response_write_owned frames
- * each write as its own chunk. */
-bool mal_http_conn_response_write_frame_owned(
+ * each write as its own chunk. A borrowed span stays live until its write
+ * acknowledgement or the response completion callback. */
+bool mal_http_conn_response_write_frame(
     MalHttpConn *conn,
     byte *bytes,
     usize length,
     u64 token,
     bool end_stream,
     usize frame_length,
-    bool frame_end);
+    bool frame_end,
+    bool borrowed);
 void mal_http_conn_on_response_write(
     MalHttpConn *conn, MalHttpResponseWriteCallback callback, void *data);
 void mal_http_conn_on_raw_write(
