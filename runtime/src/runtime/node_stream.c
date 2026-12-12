@@ -2260,6 +2260,16 @@ static MalValue stream_push(
         if (mal_value_is_undefined(flow->values[1]) && (argc < 2 || mal_value_is_nil(args[1]))
             && size > 0 && size <= INT32_MAX) {
             flow->values[1] = next;
+            MalStreamStateObject *state = flow->state.native;
+            if (state != nullptr && !state->writable) {
+                MalValue *data = stream_state_data(state);
+                if (data != nullptr) {
+                    stream_state_data_store(state, data, STREAM_READABLE_DATA_LENGTH, mal_value_from_i32((i32) size));
+                    state->flags &= ~((1ull << STREAM_FLAG_MAL_READING) | (1ull << STREAM_FLAG_READING));
+                    MalValue mark = data[STREAM_READABLE_DATA_HIGH_WATER_MARK];
+                    return mal_value_new_boolean((i32) size < (mal_value_is_int32(mark) ? mal_value_to_i32(mark) : 16384));
+                }
+            }
             stream_view_set(vm, &flow->state, STREAM_FIELD_LENGTH, mal_value_from_i32((i32) size));
             stream_view_set(vm, &flow->state, STREAM_FIELD_MAL_READING, mal_value_new_boolean(false));
             stream_view_set(vm, &flow->state, STREAM_FIELD_READING, mal_value_new_boolean(false));
@@ -2907,7 +2917,13 @@ static i32 stream_i32_own(
 static u32 stream_queue_start(MalVm *vm, StreamView *state);
 
 // flowSync()'s kFastFlowBlock: any of these leaves the chunk to read().
-static bool stream_flow_blocked(MalVm *vm, StreamView *self, StreamView *state) {
+static bool stream_flow_blocked(MalVm *vm, StreamView *state) {
+    MalStreamStateObject *native = state->native;
+    if (native != nullptr) {
+        u64 mask = STREAM_PUSH_FLOW_MASK | (1ull << STREAM_FLAG_MAL_READING);
+        return (native->flags & mask) != STREAM_PUSH_FLOW_FLAGS || mal_value_is_object(native->decoder)
+            || mal_value_is_object(native->stream_error);
+    }
     return !stream_view_true(vm, state, STREAM_FIELD_FLOWING) || stream_view_true(vm, state, STREAM_FIELD_OBJECT_MODE)
         || mal_value_is_object(stream_view_get(vm, state, STREAM_FIELD_DECODER))
         || stream_view_true(vm, state, STREAM_FIELD_ENDED) || stream_view_true(vm, state, STREAM_FIELD_SYNC)
@@ -2943,7 +2959,7 @@ static void stream_flow_sync(MalVm *vm, MalValue receiver, MalValue state) {
     StreamView self_view = stream_view(vm, receiver);
     StreamView state_view = stream_view(vm, state);
     i32 high_water_mark = stream_view_i32(vm, &state_view, STREAM_FIELD_HIGH_WATER_MARK, 16384);
-    if (high_water_mark <= 0 || stream_flow_blocked(vm, &self_view, &state_view)
+    if (high_water_mark <= 0 || stream_flow_blocked(vm, &state_view)
         || stream_view_true(vm, &state_view, STREAM_FIELD_READABLE_LISTENING)
         || stream_flow_frame(receiver) != nullptr) {
         return;
@@ -2976,7 +2992,7 @@ static void stream_flow_sync(MalVm *vm, MalValue receiver, MalValue state) {
     mal_gc_root(&root, frame.values, countof(frame.values));
     stream_flow_frames = &frame;
     MalValue read = mal_value_new_undefined();
-    while (!mal_value_is_undefined(frame.values[1]) && !stream_flow_blocked(vm, &frame.self, &frame.state)
+    while (!mal_value_is_undefined(frame.values[1]) && !stream_flow_blocked(vm, &frame.state)
            && stream_view_load(vm, &frame.self, STREAM_FIELD_READ_IMPL, STREAM_LOAD_READ, &read)
            && mal_value_is_callable(read)) {
         frame.values[3] = frame.values[1];
