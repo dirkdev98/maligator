@@ -152,6 +152,23 @@ async function deliversToEveryPipeInOrder() {
 	console.log(log.join("\n"));
 }
 
+async function drainAfterRemovingDataListeners(removeAll) {
+	const source = new Readable({ read() {} });
+	const destination = heldWritable();
+	source.pipe(destination.stream);
+	source.push("held");
+	await tick();
+	if (removeAll) source.removeAllListeners("data");
+	else source.off("data", source.listeners("data")[0]);
+	destination.callbacks.shift()();
+	await tick();
+	console.log("drain after listener removal", removeAll, source.isPaused());
+	source.destroy();
+	destination.stream.destroy();
+}
+
+await drainAfterRemovingDataListeners(false);
+await drainAfterRemovingDataListeners(true);
 await drainBufferedChunks(false);
 await drainBufferedChunks(true);
 await keepsOneDrainListenerPerPipe();

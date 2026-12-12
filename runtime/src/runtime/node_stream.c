@@ -81,7 +81,7 @@ typedef enum StreamFlag : u8 {
     STREAM_FLAG_COUNT,
     // `flowing` is null until a consumer picks a mode, so it takes two bits.
     STREAM_FLAG_HAS_FLOWING = STREAM_FLAG_COUNT,
-    STREAM_FLAG_FLOWING, STREAM_FLAG_HAS_ONWRITE, STREAM_FLAG_EXPECT_WRITE_CALLBACK, STREAM_FLAG_TERMINAL_CALLBACK,
+    STREAM_FLAG_FLOWING, STREAM_FLAG_DATA_LISTENING, STREAM_FLAG_HAS_ONWRITE, STREAM_FLAG_EXPECT_WRITE_CALLBACK, STREAM_FLAG_TERMINAL_CALLBACK,
 } StreamFlag;
 static_assert(STREAM_FLAG_TERMINAL_CALLBACK < 64);
 
@@ -418,7 +418,7 @@ enum {
  */
 #define STREAM_LOADS(X) \
     X(READ, "_read") X(WRITE, "write") X(WRITE_IMPL, "_write") X(WRITEV_IMPL, "_writev") \
-    X(TRANSFORM, "_transform") X(PUSH, "push") X(READ_PUBLIC, "read") X(RESUME, "resume") X(DESTROYED, "destroyed") X(THEN, "then") \
+    X(TRANSFORM, "_transform") X(PUSH, "push") X(READ_PUBLIC, "read") X(RESUME, "resume") X(PAUSE, "pause") X(DESTROYED, "destroyed") X(THEN, "then") \
     X(NEXT, "next") X(DONE, "done") X(VALUE, "value") \
     X(OPT_ENCODING, "encoding") X(OPT_OBJECT_MODE, "objectMode") \
     X(OPT_READABLE_OBJECT_MODE, "readableObjectMode") X(OPT_WRITABLE_OBJECT_MODE, "writableObjectMode") \
@@ -2402,7 +2402,9 @@ static bool stream_array_contains(MalValue array, MalValue value) {
 }
 
 static MalValue stream_pipes(MalVm *vm, MalValue source) {
-    return stream_own(vm, stream_own(vm, source, "_readableState"), "pipes");
+    StreamView self = stream_view(vm, source);
+    StreamView state = stream_view(vm, stream_view_get(vm, &self, STREAM_FIELD_READABLE_STATE));
+    return stream_view_get(vm, &state, STREAM_FIELD_PIPES);
 }
 
 static bool stream_pipe_contains(MalVm *vm, MalValue source, MalValue destination) {
@@ -2483,7 +2485,7 @@ static void stream_pipe_listener(
 static void stream_pipe_unblock(MalVm *vm, MalValue source, MalValue destination) {
     MalStreamStateObject *state = stream_readable_native(vm, source);
     if (state != nullptr && stream_unblock_pipe(state, destination) && stream_blocked_count(state) == 0
-        && mal_node_events_listener_count(vm, source, "data") > 0) {
+        && stream_native_flag(state, STREAM_FLAG_DATA_LISTENING)) {
         StreamView current = {.value = mal_value_from_object(&state->object), .native = state};
         stream_resume_current(vm, source, &current);
     }
@@ -2507,6 +2509,9 @@ static MalSetObject *stream_multiple_drain_writers(MalVm *vm, MalReadableState *
     return writers;
 }
 
+static MalValue stream_pause(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee);
+
 static void stream_pipe_pause(MalVm *vm, MalNativeFunctionObject *pipe) {
     MalValue source = pipe->slots[STREAM_PIPE_SOURCE];
     MalValue destination = pipe->slots[STREAM_PIPE_DESTINATION];
@@ -2520,7 +2525,11 @@ static void stream_pipe_pause(MalVm *vm, MalNativeFunctionObject *pipe) {
                 stream_state_store(state, &readable->blocked_pipes, destination);
             }
         }
-        stream_call_method(vm, source, "pause", nullptr, 0);
+        MalValue pause;
+        if (!stream_load(vm, source, STREAM_LOAD_PAUSE, &pause)) return;
+        if (stream_is_native(vm, pause, stream_pause))
+            stream_pause(vm, source, nullptr, 0, MAL_VALUE_UNDEFINED, pause);
+        else mal_vm_call_value(vm, pause, source, nullptr, 0);
     }
     if (vm->completion.kind == MAL_COMPLETION_THROW || mal_value_is_truthy(pipe->slots[STREAM_PIPE_CLEANED_UP])
         || mal_value_is_callable(pipe->slots[STREAM_PIPE_DRAIN])) return;
@@ -2991,6 +3000,15 @@ static bool stream_can_push_more(MalVm *vm, StreamView *state) {
      | (1ull << STREAM_FLAG_SYNC) | (1ull << STREAM_FLAG_HAS_FLOWING) | (1ull << STREAM_FLAG_FLOWING))
 #define STREAM_PUSH_FLOW_FLAGS ((1ull << STREAM_FLAG_HAS_FLOWING) | (1ull << STREAM_FLAG_FLOWING))
 
+static bool stream_buffer_append_reserved(MalArrayObject *buffer, MalValue chunk) {
+    u32 end = buffer->length;
+    if (buffer->dense_deopted || !buffer->object.extensible || buffer->object.is_prototype
+        || !buffer->length_writable || !buffer->dense_elements_writable || !buffer->dense_elements_configurable
+        || end != buffer->dense_count || end >= buffer->capacity || buffer->elements == nullptr) return false;
+    mal_array_object_fresh_dense_append_reserved(buffer, chunk);
+    return true;
+}
+
 // A synchronous push to an already scheduled flow needs no additional pull or readable tick.
 static bool stream_push_object_buffered(MalStreamStateObject *state, MalValue chunk, MalValue *result, bool grow) {
     MalValue *data = stream_state_data(state);
@@ -3008,14 +3026,10 @@ static bool stream_push_object_buffered(MalStreamStateObject *state, MalValue ch
     i32 count = mal_value_to_i32(length);
     if (count < 0 || count == INT32_MAX) return false;
     MalArrayObject *buffer = mal_value_to_array_object(queue);
-    u32 end = buffer->length;
-    if (!buffer->dense_deopted && buffer->object.extensible && !buffer->object.is_prototype
-        && buffer->length_writable && buffer->dense_elements_writable && buffer->dense_elements_configurable
-        && end == buffer->dense_count && end < buffer->capacity && buffer->elements != nullptr) {
-        mal_array_object_fresh_dense_append_reserved(buffer, chunk);
-    } else if (grow) {
-        mal_array_object_store(buffer, mal_key_index(end), chunk);
-    } else return false;
+    if (!stream_buffer_append_reserved(buffer, chunk)) {
+        if (!grow) return false;
+        mal_array_object_store(buffer, mal_key_index(buffer->length), chunk);
+    }
     state->flags &= ~((1ull << STREAM_FLAG_MAL_READING) | (1ull << STREAM_FLAG_READING));
     data[STREAM_READABLE_DATA_LENGTH] = mal_value_from_i32(count + 1);
     MalValue mark = data[STREAM_READABLE_DATA_HIGH_WATER_MARK];
@@ -3104,20 +3118,35 @@ static bool stream_push_flowing(
         && stream_push_flowing_bytes(vm, self, state, chunk, result);
 }
 
-static bool stream_transform_flowing_buffer(MalVm *vm, MalValue stream, MalValue chunk, MalValue *more) {
-    if (!mal_value_is_object(stream) || stream_flow_frame(vm, stream) != nullptr) return false;
+// A Transform returning a Buffer may be paused by its downstream pipe. A paused
+// push still publishes the chunk to the readable buffer before scheduling reads.
+static bool stream_transform_push_buffer(MalVm *vm, MalValue stream, MalValue chunk, u32 bytes, bool allow_buffered, MalValue *more) {
+    if (!mal_value_is_heap_type(stream, MAL_HEAP_OBJECT)) return false;
     MalObject *object = mal_value_to_object(stream);
-    // A built-in Transform has its read state immediately after its listener table.
     MalValue key = mal_value_from_string(vm->hot_intrinsic_keys[MAL_HOT_KEY_READABLE_STATE]);
-    if (object->header.type != MAL_HEAP_OBJECT || !mal_shape_slot_holds_data_key(object->shape, 1, key)) {
-        return false;
-    }
+    if (!mal_shape_slot_holds_data_key(object->shape, 1, key)) return false;
     MalValue state = mal_object_field_load_shaped(object, 1);
     MalStreamStateObject *native = stream_state_native(state);
-    if (native == nullptr) return false;
+    if (native == nullptr || native->writable || stream_armed_flow(vm, state) != nullptr) return false;
     StreamView self = {.value = stream};
     StreamView readable = {.value = state, .native = native};
-    return stream_push_flowing_bytes(vm, &self, &readable, chunk, more);
+    if (stream_push_flowing_bytes(vm, &self, &readable, chunk, more)) return true;
+    MalValue *data = stream_state_data(native);
+    if (!allow_buffered || data == nullptr || bytes == 0 || bytes > INT32_MAX || (native->flags & ((1ull << STREAM_FLAG_ENDED)
+        | (1ull << STREAM_FLAG_DESTROYED) | (1ull << STREAM_FLAG_OBJECT_MODE) | (1ull << STREAM_FLAG_FLOWING)))
+        || mal_value_is_object(native->decoder) || !mal_value_is_array_object(data[STREAM_READABLE_DATA_BUFFER])
+        || !mal_value_is_int32(data[STREAM_READABLE_DATA_LENGTH]) || !mal_value_is_int32(data[STREAM_READABLE_DATA_HIGH_WATER_MARK]))
+        return false;
+    i32 before = mal_value_to_i32(data[STREAM_READABLE_DATA_LENGTH]);
+    if (before < 0 || before > INT32_MAX - (i32) bytes
+        || !stream_buffer_append_reserved(mal_value_to_array_object(data[STREAM_READABLE_DATA_BUFFER]), chunk)) return false;
+    native->flags &= ~((1ull << STREAM_FLAG_MAL_READING) | (1ull << STREAM_FLAG_READING));
+    i32 length = before + (i32) bytes;
+    data[STREAM_READABLE_DATA_LENGTH] = mal_value_from_i32(length);
+    if (stream_native_flag(native, STREAM_FLAG_NEED_READABLE)) stream_emit_readable_from(vm, stream, &readable);
+    stream_maybe_read_more_from(vm, stream, &readable);
+    *more = mal_value_new_boolean(length < mal_value_to_i32(data[STREAM_READABLE_DATA_HIGH_WATER_MARK]));
+    return true;
 }
 
 static __attribute__((noinline)) MalValue stream_push_general(
@@ -3334,6 +3363,8 @@ static MalValue stream_set_encoding(
     return receiver;
 }
 
+enum { STREAM_LISTENER_ONCE = 1, STREAM_LISTENER_PREPEND = 2 };
+
 static MalValue stream_on(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee) {
@@ -3359,15 +3390,18 @@ static MalValue stream_on(
     StreamView self = stream_view(vm, receiver);
     MalValue state = stream_view_get(vm, &self, STREAM_FIELD_READABLE_STATE);
     if (!mal_value_is_object(state)) return added;
+    u32 method_flags = function->slot_count > 1 ? (u32) mal_value_to_i32(function->slots[1]) : 0;
     if (data) {
         StreamView view = stream_view(vm, state);
+        if (view.native != nullptr && !view.native->writable && !(method_flags & STREAM_LISTENER_PREPEND))
+            stream_native_set_flag(view.native, STREAM_FLAG_DATA_LISTENING, true);
         if (stream_view_get(vm, &view, STREAM_FIELD_FLOWING) != mal_value_new_boolean(false)) {
             stream_resume_current(vm, receiver, &view);
         }
         return added;
     }
     if (stream_truthy_own(vm, state, "endEmitted")) return added;
-    if (function->slot_count > 1 && mal_value_to_boolean(mal_native_function_object_get_slot(function, 1))) {
+    if (method_flags & STREAM_LISTENER_ONCE) {
         stream_set(vm, state, "readableOnce", mal_value_new_boolean(true));
     }
     if (stream_truthy_own(vm, state, "readableListening")) return added;
@@ -3388,17 +3422,29 @@ static MalValue stream_remove_listener(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee) {
     MalNativeFunctionObject *function = mal_value_to_native_function_object(callee);
-    bool all = false;
+    bool all = function->slot_count > 1 && mal_value_to_boolean(function->slots[1]);
+    MalValue event = argc > 0 ? args[0] : MAL_VALUE_UNDEFINED;
+    bool data = !all && mal_value_is_string(event)
+        && mal_string_equals(mal_value_to_string(event), vm->hot_intrinsic_keys[MAL_HOT_KEY_DATA]);
+    MalValue original = data ? stream_public_state(vm, receiver, false) : MAL_VALUE_UNDEFINED;
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    MalRootSpan root;
+    mal_gc_root(&root, &original, 1);
     MalValue removed;
     if (function->slot_count == 0) {
         removed = mal_node_events_remove_listener(vm, receiver, args, argc, new_target, callee);
     } else {
         MalValue base = function->slots[0];
-        all = mal_value_to_boolean(function->slots[1]);
         if (!mal_node_events_call_listener_method(vm, base, receiver, args, argc, &removed))
             removed = mal_vm_call_value(vm, base, receiver, args, argc).value;
     }
-    MalValue event = argc > 0 ? args[0] : mal_value_new_undefined();
+    MalStreamStateObject *state = stream_state_native(original);
+    if (vm->completion.kind != MAL_COMPLETION_THROW && data && state != nullptr && !state->writable) {
+        MalCompletion count = stream_call_method(vm, receiver, "listenerCount", &event, 1);
+        if (count.kind != MAL_COMPLETION_THROW && mal_ops_is_number(count.value) && mal_ops_number_as_f64(count.value) == 0)
+            stream_native_set_flag(state, STREAM_FLAG_DATA_LISTENING, false);
+    }
+    mal_gc_unroot(&root);
     if (vm->completion.kind != MAL_COMPLETION_THROW
         && ((all && mal_value_is_undefined(event))
             || (mal_value_is_string(event)
@@ -3866,7 +3912,11 @@ static __attribute__((noinline)) void stream_flow_sync(MalVm *vm, MalValue recei
             || stream_chunk_bytes(mal_value_to_typed_array_object(chunk)) != (usize) length) {
             return;
         }
-        mal_array_object_set_length(mal_value_to_array_object(buffer), 0);
+        MalArrayObject *queue = mal_value_to_array_object(buffer);
+        if (index == 0 && !queue->dense_deopted && queue->dense_count == 1 && queue->length_writable
+            && queue->dense_elements_configurable && queue->object.extensible && !queue->object.is_prototype)
+            mal_array_object_remove_dense_tail(queue, 0, chunk);
+        else mal_array_object_set_length(queue, 0);
         if (index != 0) stream_view_set(vm, &state_view, STREAM_FIELD_BUFFER_INDEX, mal_value_from_i32(0));
         frame.values[1] = chunk;
     }
@@ -4228,8 +4278,9 @@ static MalValue stream_transform_push(MalVm *vm, MalValue stream, const MalValue
         MalValue more;
         if (mal_value_is_typed_array_object(value)) {
             MalTypedArrayObject *buffer = mal_value_to_typed_array_object(value);
-            if (buffer->is_buffer && stream_chunk_bytes(buffer) != 0
-                && stream_transform_flowing_buffer(vm, stream, value, &more)) return more;
+            u32 bytes;
+            if (buffer->is_buffer && stream_buffer_length(buffer, &bytes) && bytes != 0
+                && stream_transform_push_buffer(vm, stream, value, bytes, true, &more)) return more;
         }
         return stream_push(vm, stream, chunk, 1, MAL_VALUE_UNDEFINED, push);
     }
@@ -4380,7 +4431,7 @@ static __attribute__((noinline)) void stream_write_pass_through(
     if (known_buffer && chunk_size > 0
         && stream_view_peek(vm, self, STREAM_FIELD_PUSH_PUBLIC, STREAM_LOAD_PUSH, &push)
         && stream_is_native(vm, push, stream_push)
-        && stream_transform_flowing_buffer(vm, self->value, chunk, &more)) {
+        && stream_transform_push_buffer(vm, self->value, chunk, (u32) chunk_size, false, &more)) {
         if (vm->completion.kind != MAL_COMPLETION_THROW) {
             // A direct push starts with an empty buffer.
             ((MalWritableState *) native)->transform_length = 0;
@@ -4676,7 +4727,7 @@ static u32 stream_state_bitmap(const MalStreamStateObject *state) {
     if (stream_native_flag(state, STREAM_FLAG_HAS_FLOWING)) bits |= 1u << 23;
     if (stream_native_flag(state, STREAM_FLAG_FLOWING)) bits |= 1u << 24;
     if (stream_native_flag(state, STREAM_FLAG_PAUSED)) bits |= (1u << 25) | (1u << 26);
-    if (mal_value_is_callable(state->pipe_on_data)) bits |= 1u << 27;
+    if (stream_native_flag(state, STREAM_FLAG_DATA_LISTENING)) bits |= 1u << 27;
     if (stream_native_flag(state, STREAM_FLAG_MAL_END_SCHEDULED)) bits |= 1u << 28;
     return bits;
 }
@@ -6024,21 +6075,22 @@ static bool stream_queue_shift(MalVm *vm, StreamView *state, MalValue *chunk) {
 }
 
 static void stream_queue_unshift(MalVm *vm, MalValue state, MalValue chunk) {
-    MalValue roots[] = {chunk, stream_own(vm, state, "buffer"), state};
+    StreamView state_view = stream_view(vm, state);
+    MalValue roots[] = {chunk, stream_view_get(vm, &state_view, STREAM_FIELD_BUFFER), state};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    StreamView state_view = stream_view(vm, roots[2]);
     u32 start = stream_queue_start(vm, &state_view);
     if (start > 0) {
         mal_array_object_store(mal_value_to_array_object(roots[1]), mal_key_index(start - 1), roots[0]);
-        stream_set(vm, roots[2], "bufferIndex", mal_value_from_i32((i32) start - 1));
+        stream_view_set(vm, &state_view, STREAM_FIELD_BUFFER_INDEX, mal_value_from_i32((i32) start - 1));
     } else if (mal_value_is_array_object(roots[1])) {
         // In place, like Node's buffer.unshift().
         MalArrayObject *buffer = mal_value_to_array_object(roots[1]);
-        for (u32 i = mal_array_object_length(buffer); i > 0; i--) {
-            mal_array_object_store(buffer, mal_key_index(i), stream_array_at(buffer, i - 1));
+        if (buffer->length != 0 || !stream_buffer_append_reserved(buffer, roots[0])) {
+            for (u32 i = mal_array_object_length(buffer); i > 0; i--)
+                mal_array_object_store(buffer, mal_key_index(i), stream_array_at(buffer, i - 1));
+            mal_array_object_store(buffer, mal_key_index(0), roots[0]);
         }
-        mal_array_object_store(buffer, mal_key_index(0), roots[0]);
     } else {
         MalValue fresh = stream_new_array(vm);
         MalRootSpan fresh_root;
@@ -12948,13 +13000,14 @@ void mal_host_install_node_stream(
         mal_intrinsic_define_data(vm, mal_value_to_object(roots[3]),
                                   (const byte *) "addListener", roots[12], STREAM_METHOD);
     }
-    static const struct { const char *name; bool once; } flowing_listener_methods[] = {
-        {"once", true}, {"prependListener", false}, {"prependOnceListener", true},
+    static const struct { const char *name; u32 flags; } flowing_listener_methods[] = {
+        {"once", STREAM_LISTENER_ONCE}, {"prependListener", STREAM_LISTENER_PREPEND},
+        {"prependOnceListener", STREAM_LISTENER_PREPEND | STREAM_LISTENER_ONCE},
     };
     for (usize i = 0; i < countof(flowing_listener_methods); i++) {
         const char *name = flowing_listener_methods[i].name;
         MalValue slots[] = {mal_value_new_undefined(),
-            mal_value_new_boolean(flowing_listener_methods[i].once)};
+            mal_value_from_i32((i32) flowing_listener_methods[i].flags)};
         if (!stream_get(vm, roots[1], name, &slots[0])) {
             break;
         }

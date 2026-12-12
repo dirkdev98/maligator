@@ -147,3 +147,35 @@ async function slowConsumer(usePipeline) {
 
 await slowConsumer(false);
 await slowConsumer(true);
+
+async function microtaskWriteOrdering() {
+	const log = [];
+	const sink = new Writable({
+		highWaterMark: 1,
+		write(data, encoding, callback) {
+			log.push("write");
+			queueMicrotask(() => {
+				log.push("complete");
+				callback();
+				process.nextTick(() => log.push("nextTick after completion"));
+			});
+		},
+	});
+	const transform = new Transform({
+		transform(data, encoding, callback) {
+			callback(null, data.subarray(1));
+		},
+	});
+	transform.on("data", (data) => log.push(`data ${data[0]}`));
+	sink.on("drain", () => log.push("drain"));
+	sink.on("finish", () => log.push("finish"));
+	transform.pipe(sink);
+	transform.write(Buffer.from([0, 7]), () => log.push("write callback"));
+	queueMicrotask(() => log.push("following microtask"));
+	await tick();
+	const finished = new Promise((resolve) => sink.once("finish", resolve));
+	transform.end();
+	await finished;
+	console.log("microtask write ordering", log.join(","));
+}
+await microtaskWriteOrdering();
