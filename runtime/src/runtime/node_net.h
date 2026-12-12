@@ -31,6 +31,7 @@ bool mal_node_net_drain(MalVm *vm);
  * implements, and for a socket that is not connecting or connected yet. */
 bool mal_node_net_reads_transport(MalValue socket);
 void mal_node_net_tls_methods(MalVm *vm, MalObject *prototype);
+bool mal_node_net_tls_init_socket(MalVm *vm, MalValue socket, MalValue server, bool release_control);
 void mal_node_net_install_tls(MalVm *vm);
 typedef struct MalTlsClientOptions MalTlsClientOptions;
 typedef struct MalTlsClientConfig MalTlsClientConfig;

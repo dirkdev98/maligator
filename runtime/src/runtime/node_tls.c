@@ -630,7 +630,7 @@ bool mal_node_tls_identity_options(MalVm *vm, MalValue options) {
     return vm->completion.kind != MAL_COMPLETION_THROW;
 }
 
-static MalValue node_tls_new_socket(MalVm *vm, MalValue prototype) {
+static MalValue node_tls_new_socket(MalVm *vm, MalValue prototype, bool bare) {
     MalCompletion wrapper = mal_vm_construct_value(vm, vm->intrinsics[MAL_INTRINSIC_NODE_NET_SOCKET_CONSTRUCTOR], nullptr, 0);
     if (wrapper.kind == MAL_COMPLETION_THROW) return mal_value_new_undefined();
     MalRootSpan root;
@@ -642,8 +642,10 @@ static MalValue node_tls_new_socket(MalVm *vm, MalValue prototype) {
     mal_intrinsic_define_data(vm, socket, "authorized", mal_value_new_boolean(false), TLS_VISIBLE);
     mal_intrinsic_define_data(vm, socket, "authorizationError", mal_value_new_null(), TLS_VISIBLE);
     mal_intrinsic_define_data(vm, socket, "servername", mal_value_new_null(), TLS_VISIBLE);
+    bool ok = vm->completion.kind != MAL_COMPLETION_THROW
+        && mal_node_net_tls_init_socket(vm, wrapper.value, mal_value_new_undefined(), !bare);
     mal_gc_unroot(&root);
-    return wrapper.value;
+    return ok ? wrapper.value : mal_value_new_undefined();
 }
 
 static MalValue node_tls_client_socket(MalVm *vm, MalValue options, MalValue raw_socket,
@@ -789,7 +791,7 @@ static MalValue node_tls_client_socket(MalVm *vm, MalValue options, MalValue raw
     free(policy_bytes);
     if (status == MAL_TLS_STATUS_NO_PROTOCOLS) {
         // OpenSSL fails this in its first handshake step, so Node reports it as an 'error' event.
-        roots[6] = node_tls_new_socket(vm, socket_prototype);
+        roots[6] = node_tls_new_socket(vm, socket_prototype, bare);
         MalValue destroy;
         if (vm->completion.kind != MAL_COMPLETION_THROW && node_tls_get(vm, roots[6], "destroy", &destroy)) {
             MalValue error = mal_node_plain_code_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
@@ -806,7 +808,7 @@ static MalValue node_tls_client_socket(MalVm *vm, MalValue options, MalValue raw
         return result;
     }
     if (status == MAL_TLS_STATUS_OK) {
-        roots[6] = node_tls_new_socket(vm, socket_prototype);
+        roots[6] = node_tls_new_socket(vm, socket_prototype, bare);
         if (vm->completion.kind != MAL_COMPLETION_THROW) {
             if (direct) {
                 MalValue connected = mal_node_net_connect_tls(vm, roots[6], roots[0], config);
@@ -1723,10 +1725,11 @@ static MalValue node_tls_class(
 
 static MalValue node_tls_connection_listener(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
-    (void) vm, (void) receiver, (void) new_target;
+    (void) new_target;
     MalValue prototype = mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0);
     if (argc > 0 && mal_value_is_object(args[0]) && mal_value_is_object(prototype)) {
         mal_object_set_prototype(mal_value_to_object(args[0]), mal_value_to_object(prototype));
+        (void) mal_node_net_tls_init_socket(vm, args[0], receiver, false);
     }
     return mal_value_new_undefined();
 }
@@ -1755,7 +1758,7 @@ static MalValue node_tls_socket_constructor(
     if (vm->completion.kind == MAL_COMPLETION_THROW || !node_tls_get(vm, roots[0], "ALPNProtocols", &roots[3])
         || !node_tls_alpn_wire(vm, roots[3], &roots[3])) goto done;
     mal_intrinsic_define_data(vm, mal_value_to_object(roots[0]), "_malAlpn", roots[3], MAL_PROPERTY_CONFIGURABLE);
-    roots[4] = node_tls_new_socket(vm, roots[1]);
+    roots[4] = node_tls_new_socket(vm, roots[1], true);
     if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
     MalTlsServerConfig *config = mal_node_net_context_config(vm, roots[0], roots[2], nullptr);
     if (config != nullptr && !mal_node_net_wrap_tls(vm, args[0], roots[4], nullptr, config, true)

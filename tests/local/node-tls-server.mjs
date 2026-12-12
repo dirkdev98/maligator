@@ -260,6 +260,55 @@ async function echo(label, serverOptions, clientOptions) {
 	console.log("end after peer reset", JSON.stringify(events));
 }
 
+{
+	let upstream;
+	const events = [];
+	const server = tls.createServer({ cert: CERT, key: KEY }, (socket) => {
+		events.push(`server error listeners ${socket.listenerCount("error")}`);
+		socket.once("data", () => upstream.resetAndDestroy());
+		socket.once("close", (hadError) => {
+			events.push(`close ${hadError}`);
+			server.close();
+		});
+	});
+	server.on("tlsClientError", (error) => events.push(`tlsClientError ${error.code}`));
+	await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+	// The relay can reset TCP after TLS has taken over the endpoints.
+	const relay = net.createServer((socket) => {
+		upstream = net.connect(server.address().port, "127.0.0.1");
+		socket.on("data", (chunk) => upstream.write(chunk));
+		upstream.on("data", (chunk) => socket.write(chunk));
+	});
+	await new Promise((resolve) => relay.listen(0, "127.0.0.1", resolve));
+	const client = tls.connect({
+		port: relay.address().port,
+		host: "127.0.0.1",
+		servername: "localhost",
+		ca: CA,
+	});
+	const clientErrorListeners = client.listenerCount("error");
+	let clientErrorThrown = false;
+	client.once("secureConnect", () => {
+		const failure = new Error("unhandled client error");
+		try {
+			client.emit("error", failure);
+		} catch (error) {
+			if (error !== failure) throw error;
+			clientErrorThrown = true;
+		}
+		client.write("ready");
+	});
+	await new Promise((resolve) => server.once("close", resolve));
+	client.destroy();
+	await new Promise((resolve) => relay.close(resolve));
+	console.log(
+		"reset after handshake",
+		clientErrorListeners,
+		clientErrorThrown,
+		JSON.stringify(events),
+	);
+}
+
 await echo("plain", { cert: CERT, key: KEY }, { ca: CA });
 await echo(
 	"alpn",
@@ -498,17 +547,17 @@ await throwingSni(
 
 async function clientErrorCode(label, serverOptions, connect) {
 	const server = tls.createServer(serverOptions);
-	const reported = new Promise((resolve) =>
-		server.on("tlsClientError", (error) => {
-			console.log(label, "tlsClientError", error.code);
-			resolve();
-		}),
-	);
+	const events = [];
+	server.on("tlsClientError", (error, socket) => {
+		events.push(`${error.code} ${socket.listenerCount("error")} ${socket.destroyed}`);
+		socket.once("close", (hadError) => events.push(`close ${hadError}`));
+	});
 	await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 	const client = await connect(server.address().port);
 	client.on("error", () => {});
-	await Promise.all([reported, new Promise((resolve) => client.on("close", resolve))]);
-	server.close();
+	await new Promise((resolve) => client.once("close", resolve));
+	await new Promise((resolve) => server.close(resolve));
+	console.log(label, "tlsClientError", JSON.stringify(events));
 }
 
 await clientErrorCode("plaintext", { cert: CERT, key: KEY }, (port) => {
