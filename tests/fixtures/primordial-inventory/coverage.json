@@ -68879,6 +68879,28 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype\",\"_tlsError\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype"],
+			"key": "_tlsError",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype._tlsError"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype\",\"_releaseControl\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype"],
+			"key": "_releaseControl",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype._releaseControl"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype\",\"getProtocol\"]",
 			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype",
 			"ownerPaths": ["%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype"],
@@ -69701,6 +69723,30 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype._releaseControl\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype._releaseControl",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype._releaseControl"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype._releaseControl\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype._releaseControl",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype._releaseControl"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype._start\",\"length\"]",
 			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype._start",
 			"ownerPaths": ["%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype._start"],
@@ -69714,6 +69760,26 @@
 			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype._start\",\"name\"]",
 			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype._start",
 			"ownerPaths": ["%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype._start"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype._tlsError\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype._tlsError",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype._tlsError"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype._tlsError\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype._tlsError",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype._tlsError"],
 			"key": "name",
 			"kind": "data",
 			"operations": [],
@@ -195799,6 +195865,34 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype._releaseControl\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype._releaseControl",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype._releaseControl"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype._releaseControl"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype._releaseControl\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype._releaseControl",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype._releaseControl"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype._releaseControl"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype._start\",\"<call>\"]",
 			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype._start",
 			"ownerPaths": ["%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype._start"],
@@ -195815,6 +195909,26 @@
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": ["%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype._start"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype._tlsError\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype._tlsError",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype._tlsError"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype._tlsError"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype._tlsError\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype._tlsError",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype._tlsError"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype._tlsError"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -337154,8 +337268,18 @@
 			]
 		},
 		{
+			"id": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype._releaseControl",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype._releaseControl"
+			]
+		},
+		{
 			"id": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype._start",
 			"identities": ["%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype._start"]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype._tlsError",
+			"identities": ["%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype._tlsError"]
 		},
 		{
 			"id": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getCipher",
