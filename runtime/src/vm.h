@@ -3646,6 +3646,9 @@ struct MalHostCallback {
     // Declining a terminal call must leave JavaScript and host state untouched.
     MalValue (*try_call)(MalHostCallback *, MalVm *, MalValue, MalValue, const MalValue *, i32);
     MalHostForwarding *forwarding;
+    // One-based index of a parameter observed only by its terminal call. A probe
+    // of that entry returns empty before any visible effect when the call declines.
+    i32 terminal_argument;
     bool handled, numeric_leaf, probe_only;
 };
 
@@ -3653,6 +3656,7 @@ static inline MalCompletion mal_vm_call_host_callback(MalVm *vm, MalValue callee
     const MalValue *args, i32 argc, MalHostCallback *scope) {
     scope->handled = false;
     scope->numeric_leaf = false;
+    scope->terminal_argument = 0;
     i32 index = vm->completion.kind == MAL_COMPLETION_THROW ? -1 : mal_vm_compiled_call_index(vm, callee);
 #if !MAL_REALMS && !MAL_PROFILE
     if (index >= 0 && vm->call_entries[index] != nullptr && vm->runtime_image->functions[index].kind == MAL_FUNCTION_KIND_NORMAL) {
@@ -3684,6 +3688,7 @@ static inline MalCompletion mal_vm_call_forwarded(MalVm *vm, MalValue callee, Ma
         };
     }
     scope->numeric_leaf = false;
+    scope->terminal_argument = 0;
     return value;
 }
 

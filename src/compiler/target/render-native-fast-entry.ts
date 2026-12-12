@@ -243,21 +243,20 @@ function hostCallbackPlan(input: NativeFastEntryInput) {
 		return undefined;
 	const stores = new Map<number, HostCaptureStore>();
 	const cells = new Map<string, HostCaptureStore>();
-	if (
-		input.fn.handlers.length !== 0 ||
-		!code.some((op) => op.opcode === "STORE_CAPTURED")
-	)
-		return undefined;
-	// Preserve ordinary frameless returns. Before its first staged write every path must
-	// run straight through; otherwise an earlier return could already use the normal entry.
-	for (const [ip, op] of code.entries()) {
-		if (op.opcode === "STORE_CAPTURED") break;
-		if (
-			op.opcode === "RETURN" ||
-			op.opcode === "JUMP_IF" ||
-			(op.opcode === "JUMP" && op.targetIp !== ip + 1)
-		)
-			return undefined;
+	if (input.fn.handlers.length !== 0) return undefined;
+	const writes = code.some((op) => op.opcode === "STORE_CAPTURED");
+	if (!writes && !code.some((op) => op.opcode === "CALL")) return undefined;
+	// Keep the ordinary entry for functions with a return before their first staged write.
+	if (writes) {
+		for (const [ip, op] of code.entries()) {
+			if (op.opcode === "STORE_CAPTURED") break;
+			if (
+				op.opcode === "RETURN" ||
+				op.opcode === "JUMP_IF" ||
+				(op.opcode === "JUMP" && op.targetIp !== ip + 1)
+			)
+				return undefined;
+		}
 	}
 	let tail: number | undefined;
 	for (const [ip, op] of code.entries()) {
@@ -277,7 +276,7 @@ function hostCallbackPlan(input: NativeFastEntryInput) {
 				const last = code[ip + 2];
 				if (
 					tail !== undefined ||
-					op.arguments.slice(0, op.argumentCount).some((arg) => arg < 0) ||
+					op.callee < 0 ||
 					!(
 						next?.opcode === "RETURN" ||
 						(next?.opcode === "CREATE_UNDEFINED" &&
@@ -311,7 +310,47 @@ function hostCallbackPlan(input: NativeFastEntryInput) {
 				return undefined;
 		}
 	}
-	return { stores, cells, tail };
+	// Only the call may observe this parameter. A host probing a whole chain can
+	// then supply a private completion token without materializing a JS function.
+	const call = tail === undefined ? undefined : code[tail];
+	const returnIp =
+		tail === undefined ? -1 : tail + (code[tail + 1]?.opcode === "RETURN" ? 1 : 2);
+	const terminalArgument =
+		tail !== undefined &&
+		call?.opcode === "CALL" &&
+		call.callee < input.fn.parameterCount &&
+		call.thisValue !== call.callee &&
+		!call.arguments.slice(0, call.argumentCount).includes(call.callee) &&
+		code.every((op, ip) => {
+			if (ip === tail) return true;
+			if (op.opcode === "RETURN" && ip !== returnIp) return false;
+			if (
+				(op.opcode === "JUMP" || op.opcode === "JUMP_IF") &&
+				op.targetIp > tail &&
+				op.targetIp <= returnIp
+			)
+				return false;
+			return (
+				!vmInstructionReadRegisters(op).includes(call.callee) &&
+				!vmInstructionWriteRegisters(op).includes(call.callee) &&
+				!(op.opcode === "LOAD_ARGUMENT" && op.index === call.callee)
+			);
+		})
+			? call.callee
+			: undefined;
+	if (!writes) {
+		// Leave result forwarding and statically resolved callees to ordinary fast entries.
+		const returned = code[returnIp];
+		if (
+			terminalArgument === undefined ||
+			call?.opcode !== "CALL" ||
+			returned?.opcode !== "RETURN" ||
+			returned.value === call.dst ||
+			input.instructions[tail!]?.kind === "call"
+		)
+			return undefined;
+	}
+	return { stores, cells, tail, terminalArgument };
 }
 
 /** A fast path may restart only before JavaScript effects or allocation, using the original arguments. */
@@ -486,14 +525,14 @@ export function renderNativeFastEntry(
 			: `MAL_PERF_ADD(argument_snapshot_logical_values, ${fn.argumentSnapshotCount}); `;
 	// Commit numeric bindings only after every guard succeeds. Replaying a failed guard in
 	// the full entry must see the original bindings, including when a getter observes them.
+	const commitStores = [...(host?.stores.values() ?? [])].map(
+		({ ip, owner, slot }) => `mal_env_slot_store(${owner}, ${slot}, __pending_${ip});`,
+	);
 	const hostCompletion =
 		host === undefined
 			? ""
 			: [
-					...[...host.stores.values()].map(
-						({ ip, owner, slot }) =>
-							`mal_env_slot_store(${owner}, ${slot}, __pending_${ip});`,
-					),
+					...(host.terminalArgument === undefined ? commitStores : []),
 					...(host.tail === undefined ? ["__host->numeric_leaf = true;"] : []),
 					"__host->handled = true; ",
 				].join(" ");
@@ -684,14 +723,27 @@ export function renderNativeFastEntry(
 			if (op.opcode === "CALL" && host.tail === ip) {
 				const args = op.arguments
 					.slice(0, op.argumentCount)
-					.map((arg) => `__fast_r${arg}`);
-				const receiver =
-					op.thisValue < 0 ? "MAL_VALUE_UNDEFINED" : `__fast_r${op.thisValue}`;
+					.map((arg) => fastBoxedOperand(input, arg));
+				const receiver = fastBoxedOperand(input, op.thisValue);
 				const vector = args.length === 0 ? "nullptr" : `(MalValue[]){${args.join(", ")}}`;
 				const invoke = `__host->try_call(__host, vm, __fast_r${op.callee}, ${receiver}, ${vector}, ${args.length})`;
+				// A nested callback can read or update the same captures. Publish
+				// the writes before calling it and undo them if the chain declines.
+				const published = host.terminalArgument === undefined ? [] : commitStores;
+				const undo =
+					published.length === 0
+						? []
+						: [...host.stores.values()].map(
+								({ ip, owner, slot }) =>
+									`mal_env_slot_store(${owner}, ${slot}, __original_${ip});`,
+							);
 				body.push([
 					ip,
-					`__fast_r${op.dst} = ${invoke}; if (mal_value_is_empty(__fast_r${op.dst})) goto __full;`,
+					[
+						...published,
+						`__fast_r${op.dst} = ${invoke};`,
+						`if (mal_value_is_empty(__fast_r${op.dst})) { ${[...undo, "goto __full;"].join(" ")} }`,
+					].join(" "),
 				]);
 				continue;
 			}
@@ -763,6 +815,11 @@ export function renderNativeFastEntry(
 			? []
 			: [
 					"    MalHostCallback *const __host = entry_state;",
+					...(host.terminalArgument === undefined
+						? []
+						: [
+								`    if (__host != nullptr) __host->terminal_argument = ${host.terminalArgument + 1};`,
+							]),
 					host.tail === undefined
 						? "    if (__host == nullptr) goto __full;"
 						: "    if (__host == nullptr || __host->try_call == nullptr) goto __full;",
@@ -794,6 +851,9 @@ export function renderNativeFastEntry(
 			: [...host.stores.values()].flatMap((store) => [
 					`    MalValue __pending_${store.ip} = mal_env_slot_load(${store.owner}, ${store.slot});`,
 					`    if (!mal_ops_is_number(__pending_${store.ip})) goto __full;`,
+					...(host.terminalArgument === undefined
+						? []
+						: [`    const MalValue __original_${store.ip} = __pending_${store.ip};`]),
 				])),
 		...(input.loops ?? []).flatMap((loop) =>
 			graph.has(loop.entryIp) || [...loop.setup.keys()].some((ip) => graph.has(ip))
@@ -854,7 +914,7 @@ export function renderNativeFastEntry(
 			...(input.dispatch ?? []),
 			...fast,
 			"__full:",
-			...(host !== undefined && host.tail === undefined
+			...(host !== undefined
 				? ["    if (__host != nullptr && __host->probe_only) return MAL_VALUE_EMPTY;"]
 				: []),
 			full,
@@ -1721,6 +1781,25 @@ function fastUnary(
 	}
 }
 
+function fastBoxedOperand(input: NativeFastEntryInput, operand: number): string {
+	if (operand >= 0) return `__fast_r${operand}`;
+	const decoded = decodeVmValueOperand(operand);
+	switch (decoded.kind) {
+		case "undefined":
+			return "MAL_VALUE_UNDEFINED";
+		case "null":
+			return "MAL_VALUE_NULL";
+		case "boolean":
+			return decoded.value ? "MAL_VALUE_TRUE" : "MAL_VALUE_FALSE";
+		case "number":
+			return `mal_ops_number_value(${input.f64Literal(decoded.value)})`;
+		case "string":
+			return input.stringValue(decoded.index);
+		case "register":
+			return `__fast_r${decoded.register}`;
+	}
+}
+
 function fastInstruction(
 	op: BytecodeInstruction,
 	ip: number,
@@ -1792,24 +1871,7 @@ function fastInstruction(
 		literal: input.f64Literal,
 		stringComparison,
 	};
-	const value = (operand: number): string | undefined => {
-		if (operand >= 0) return `__fast_r${operand}`;
-		const decoded = decodeVmValueOperand(operand);
-		switch (decoded.kind) {
-			case "undefined":
-				return "MAL_VALUE_UNDEFINED";
-			case "null":
-				return "MAL_VALUE_NULL";
-			case "boolean":
-				return decoded.value ? "MAL_VALUE_TRUE" : "MAL_VALUE_FALSE";
-			case "number":
-				return `mal_ops_number_value(${input.f64Literal(decoded.value)})`;
-			case "string":
-				return input.stringValue(decoded.index);
-			default:
-				return undefined;
-		}
-	};
+	const value = (operand: number) => fastBoxedOperand(input, operand);
 	const jump = (target: number): string | undefined => {
 		if (target < 0 || target > input.fn.instructions.length) return undefined;
 		targets.add(target);

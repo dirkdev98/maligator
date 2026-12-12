@@ -472,3 +472,44 @@ const openProxyValue = await pipelinePromise(
 	{ end: false },
 );
 console.log("open generator proxy", openProxyValue, (await proxyError).code);
+
+const regular = Buffer.alloc(17);
+const short = Buffer.alloc(11);
+const replacement = Buffer.alloc(0);
+
+async function sharedWriteState() {
+	let calls = 0;
+	let total = 0;
+	let checksum = 0;
+	let seen = 0;
+	const source = new Readable({
+		read() {
+			this.push(
+				calls++ < 64 ? regular : calls <= 65 ? short : calls <= 68 ? regular : null,
+			);
+		},
+	});
+	const first = new Transform({
+		transform(data, encoding, callback) {
+			total += data.length;
+			callback(null, data);
+		},
+	});
+	const second = new Transform({
+		transform(data, encoding, callback) {
+			total += data.length;
+			callback(null, data.length === 11 ? replacement : data);
+		},
+	});
+	const sink = new Writable({
+		write(data, encoding, callback) {
+			checksum += total;
+			total += data.length;
+			seen++;
+			callback();
+		},
+	});
+	await pipelinePromise(source, first, second, sink);
+	console.log("shared transform state", seen, total, checksum);
+}
+await sharedWriteState();
