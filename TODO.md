@@ -951,13 +951,15 @@ distinct when measuring text work.
       encoding/surrogate controls, rejecting work that merely shifts cost between
       construction and traversal.
 
-- [ ] Pipeline HTTP/2 flow control the way Node does. SessionCore defers socket writes
-      to the next turn, so a full 64 KiB window goes out in one write, both
-      WINDOW_UPDATEs share a later one, and each window waits twice on loopback
-      delivery. Node sends half windows as credit arrives, and its poll rarely blocks.
-      On a quiet machine the stream cases trail Node by 4-8% (upload 730 against 679
-      ns/KiB, download 706 against 678), and the lockstep costs most under load. Flushing at 32 KiB cost +19% instructions per KiB and was not faster, so
-      credit has to go out sooner without splitting the writes.
+- [ ] Reduce Darwin loopback delivery time for a single HTTP/2 session while keeping
+      the cost of concurrent transfers flat. A single session trails Node by about 5%.
+      Both runtimes answer a socket read before their next kernel poll. Sending DATA
+      in half windows and returning credit at read completion puts DATA and credit in
+      flight together and closes the gap. It costs 15-19% more instructions per KiB
+      and slows eight concurrent downloads by 17%. Linux arm64 has no comparable poll
+      delay and already beats Node on both transfers. The earlier 0.68-0.83x download
+      times compared warm reads with the previous Maligator build on a loaded machine,
+      with one session.
 
 - [ ] Read into warm memory for readers that keep whole chunks, such as bulk node:net.
       Each read gets a fresh buffer that the reader holds until GC, so the kernel copies
