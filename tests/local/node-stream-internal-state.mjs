@@ -26,6 +26,59 @@ const shape = (value) =>
 }
 
 {
+	const readQueue = (state, name) => state[name];
+	for (const name of ["buffer", "pipes"]) {
+		const first = new Readable()._readableState;
+		const second = new Readable()._readableState;
+		const queue = readQueue(first, name);
+		const keys = Reflect.ownKeys(first);
+		const descriptor = Object.getOwnPropertyDescriptor(second, name);
+		const other = readQueue(second, name);
+		console.log(
+			`own ${name}: ${keys.includes(name)} ${Object.keys(first).includes(name)}`,
+			`descriptor=${descriptor.writable}/${descriptor.enumerable}/${descriptor.configurable}`,
+			`empty=${Array.isArray(queue) && queue.length === 0}`,
+			`identity=${queue === readQueue(first, name)}/${other === descriptor.value}/${queue !== other}`,
+		);
+	}
+	console.log(
+		"state key order:",
+		Object.keys(new Readable()._readableState)
+			.filter((key) =>
+				["highWaterMark", "buffer", "bufferIndex", "length", "pipes"].includes(key),
+			)
+			.join(" "),
+	);
+}
+
+{
+	const state = new Readable()._readableState;
+	const inherited = Object.create(state);
+	const copy = { ...state };
+	const proxy = new Proxy(state, {});
+	console.log(
+		"queue values through reflection:",
+		copy.buffer === inherited.buffer,
+		Object.entries(proxy).find(([key]) => key === "pipes")[1] === copy.pipes,
+	);
+}
+
+{
+	const state = new Readable()._readableState;
+	state.buffer = undefined;
+	delete state.pipes;
+	const frozen = Object.freeze(new Readable()._readableState);
+	console.log(
+		"replacing lazy queues:",
+		Object.hasOwn(state, "buffer") && state.buffer === undefined,
+		!Object.hasOwn(state, "pipes"),
+		Object.isFrozen(frozen),
+		Object.getOwnPropertyDescriptor(frozen, "buffer").value === frozen.buffer,
+		Array.isArray(frozen.buffer),
+	);
+}
+
+{
 	// undici consumes a body by walking `buffer` from `bufferIndex`.
 	const readable = new Readable({ objectMode: true, read() {} });
 	const state = readable._readableState;

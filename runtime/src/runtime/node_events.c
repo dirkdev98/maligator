@@ -280,7 +280,7 @@ static MalValue ee_listener_value(MalObject *events, MalKey event) {
         for (u32 i = 0; i < shape->inline_count; i++) {
             MalValue key = shape->props[i].key;
             if (mal_shape_slot_holds_data_key(shape, i, event.value)) {
-                return mal_object_field_load_shaped(events, shape->props[i].slot);
+                return mal_object_field_read(events, shape->props[i].slot);
             }
             if (key == event.value || (mal_value_is_string(key) && !mal_value_to_string(key)->property_atom)) {
                 exact = false;
@@ -290,7 +290,7 @@ static MalValue ee_listener_value(MalObject *events, MalKey event) {
     }
     if (event.kind == MAL_KEY_STRING) {
         i32 index = mal_shape_find(shape, event, MAL_SHAPE_FIND_GET_OWN);
-        if (index >= 0) return mal_object_field_load_shaped(events, shape->props[index].slot);
+        if (index >= 0) return mal_object_field_read(events, shape->props[index].slot);
         MalTable *overflow = mal_object_overflow(events);
         if (overflow == nullptr || events->overflow_private_only) return mal_value_new_undefined();
         MalPropertyLookup lookup = mal_property_lookup(overflow, event);
@@ -637,7 +637,7 @@ static EeLookup ee_lookup(MalVm *vm, MalObject *events, MalKey event, MalHotIntr
             bool is_event = prop->key == event.value;
             if (is_event || prop->key == meta_key) {
                 if (prop->attrs & MAL_PROPERTY_ACCESSOR) break;
-                MalValue value = mal_object_field_load_shaped(events, prop->slot);
+                MalValue value = mal_object_field_read(events, prop->slot);
                 if (prop->key == meta_key) found.meta = ee_listener_length(value) > 0;
                 if (is_event) {
                     found.listeners = value;
@@ -1076,7 +1076,7 @@ static MalValue ee_listener_value_named(MalVm *vm, struct MalNodeEmitLoads *load
     usize index = (usize) (((((uptr) shape >> 4) ^ (uptr) name) * 0x9E3779B97F4A7C15ull) >> 59);
     EeListenerRow *row = &loads->listeners[index];
     if (row->shape == shape && row->name == name) {
-        if (row->property >= 0) return mal_object_field_load_shaped(events, shape->props[row->property].slot);
+        if (row->property >= 0) return mal_object_field_read(events, shape->props[row->property].slot);
         if (mal_object_overflow(events) == nullptr) return MAL_VALUE_UNDEFINED;
     }
     return ee_listener_row_fill(vm, row, events, name);

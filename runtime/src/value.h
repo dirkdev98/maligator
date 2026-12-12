@@ -85,6 +85,8 @@ typedef u64 MalValue;
 // hole resolves like a missing own property (proto lookup; HasProperty is false).
 // A static (non-pointer) value, so GC tracing skips it.
 #define MAL_VALUE_ARRAY_HOLE (MAL_VALUE_STATIC | 0x0A)
+// A reserved data slot whose first read allocates a fresh empty Array.
+#define MAL_VALUE_LAZY_ARRAY (MAL_VALUE_STATIC | 0x0B)
 
 #define MAL_VALUE_NAN 0x7FF8000000000000
 #define MAL_VALUE_NEGATIVE_ZERO 0x8000000000000000

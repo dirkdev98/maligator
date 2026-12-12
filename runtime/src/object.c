@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "array_object.h"
 #include "gc.h"
 #include "heap.h"
 #include "perf_stats.h"
@@ -406,6 +407,15 @@ void mal_object_field_initialize(
     assert(ordinal < shape->inline_count);
     ((MalValue *) mal_object_fields(object))[ordinal] = value;
     mal_gc_card(&object->header, value);
+}
+
+MalValue mal_object_materialize_empty_array(MalObject *object, u32 ordinal) {
+    // The slot and its descriptor already exist. Allocation only requests a poll,
+    // so it can fill the reserved value without reentering the VM or changing shape.
+    MalValue array = mal_value_from_array_object(
+        mal_array_object_new(mal_gc_current_heap(), mal_array_prototype_object));
+    mal_object_field_store_shaped(object, ordinal, array);
+    return array;
 }
 
 static void mal_object_init_payload(

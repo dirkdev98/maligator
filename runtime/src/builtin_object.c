@@ -1161,7 +1161,7 @@ static bool mal_builtin_object_collect_small_shaped(
             continue;
         }
         if (prop->attrs & MAL_PROPERTY_ACCESSOR) return false;
-        MalValue value = mal_object_field_load(object, prop->slot);
+        MalValue value = mal_object_field_read(object, prop->slot);
         items[count++] = collect == MAL_BUILTIN_OBJECT_COLLECT_ENTRIES
             ? mal_value_from_array_object(mal_intrinsic_new_dense_pair(vm, prop->key, value))
             : value;
@@ -1303,9 +1303,9 @@ static bool mal_builtin_object_enumeration_capture(
                 if (count == capacity / stride || (reads_values &&
                     (prop->attrs & MAL_PROPERTY_ACCESSOR))) return false;
                 elements[count * stride] = kind == MAL_OBJECT_ENUMERATION_VALUES
-                    ? mal_object_field_load(object, prop->slot) : prop->key;
+                    ? mal_object_field_read(object, prop->slot) : prop->key;
                 if (kind == MAL_OBJECT_ENUMERATION_ENTRIES)
-                    elements[count * stride + 1] = mal_object_field_load(object, prop->slot);
+                    elements[count * stride + 1] = mal_object_field_read(object, prop->slot);
                 count++;
             }
         }

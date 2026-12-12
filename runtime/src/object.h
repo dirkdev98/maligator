@@ -169,11 +169,26 @@ static inline __attribute__((always_inline)) void mal_object_field_check(
     if (__builtin_expect(ordinal >= object->shape->inline_count, 0)) __builtin_trap();
 }
 
-/** A field whose slot the caller's shape match already proves in range. */
+MalValue mal_object_materialize_empty_array(MalObject *object, u32 ordinal);
+
+/** A direct field whose slot the caller's layout proof already places in range. */
 static inline __attribute__((always_inline)) MalValue mal_object_field_load_shaped(
     const MalObject *object, u32 ordinal
 ) {
     return ((const MalValue *) mal_object_fields_nonempty(object))[ordinal];
+}
+
+/** Read a shape slot of a receiver that can also have deferred own data. */
+static inline __attribute__((always_inline)) MalValue mal_object_field_read(
+    const MalObject *object, u32 ordinal
+) {
+    MalValue value = mal_object_field_load_shaped(object, ordinal);
+#if !MAL_REALMS
+    if (__builtin_expect(value == MAL_VALUE_LAZY_ARRAY, 0)) {
+        return mal_object_materialize_empty_array((MalObject *) object, ordinal);
+    }
+#endif
+    return value;
 }
 
 static inline __attribute__((always_inline)) MalValue mal_object_field_load(
@@ -185,7 +200,7 @@ static inline __attribute__((always_inline)) MalValue mal_object_field_load(
 
 /** The unmapped arguments poison accessor uses one field for its identical getter and setter. */
 static inline MalPropertyDesc mal_object_shaped_descriptor(const MalObject *object, const MalShapeProp *prop) {
-    MalValue field = mal_object_field_load_shaped(object, prop->slot);
+    MalValue field = mal_object_field_read(object, prop->slot);
     bool accessor = (prop->attrs & MAL_PROPERTY_ACCESSOR) != 0;
     return (MalPropertyDesc) {
         .flags = prop->attrs,

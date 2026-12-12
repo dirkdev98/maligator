@@ -718,7 +718,16 @@ static inline __attribute__((always_inline)) MalValue stream_view_get(
         if (value >= 0) return stream_native_get(view->native, value);
         i32 slot = stream_field_data(view->native, field);
         MalValue *data = stream_state_data(view->native);
-        if (slot >= 0 && data != nullptr) return data[slot];
+        if (slot >= 0 && data != nullptr) {
+#if !MAL_REALMS
+            if (field == STREAM_FIELD_BUFFER || field == STREAM_FIELD_PIPES) {
+                if (__builtin_expect(data[slot] == MAL_VALUE_LAZY_ARRAY, 0)) {
+                    return mal_object_materialize_empty_array(&view->native->object, (u32) slot);
+                }
+            }
+#endif
+            return data[slot];
+        }
     }
     MalObject *object = view->object;
     if (__builtin_expect(object != nullptr && view->layout->shape == object->shape, 1)) {
@@ -1235,8 +1244,14 @@ static MalValue stream_new_readable_state(MalVm *vm, StreamOptions *options, boo
      * consumer picks flowing or paused mode.
      */
     static const char *const state_names[] = {"highWaterMark", "buffer", "bufferIndex", "length", "pipes"};
+#if MAL_REALMS
+    // A cross-realm read must see the Array prototype of the stream's constructor.
     roots[BUFFER] = stream_new_array(vm);
     roots[PIPES] = stream_new_array(vm);
+#else
+    roots[BUFFER] = MAL_VALUE_LAZY_ARRAY;
+    roots[PIPES] = MAL_VALUE_LAZY_ARRAY;
+#endif
     MalValue state_values[] = {
         mal_value_from_i32((i32) high_water_mark), roots[BUFFER], mal_value_from_i32(0), mal_value_from_i32(0),
         roots[PIPES],

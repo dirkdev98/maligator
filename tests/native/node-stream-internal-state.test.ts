@@ -22,6 +22,7 @@ describe("stream internal state", () => {
 			name: "stream-internal-state",
 			mainFile: HOST_MAIN,
 			outDir,
+			realmsEnabled: false,
 		});
 	});
 
