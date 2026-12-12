@@ -89,21 +89,7 @@ MalString *mal_base64_encode_string(
         return output;
     }
 
-    c16 *output = mal_heap_alloc_raw_profiled(
-        heap, sizeof(c16) * output_length,
-        MAL_PROFILE_ALLOCATION_FAMILY_STRING);
-    usize read = 0;
-    usize written = 0;
-    while (read < input_length) {
-        usize remaining = input_length - read;
-        usize block_length = remaining < 3 ? remaining : 3;
-        byte block[4];
-        usize block_output = mal_base64_encode_block(
-            input + read, block_length, alphabet, padding, block);
-        for (usize i = 0; i < block_output; i++) {
-            output[written++] = block[i];
-        }
-        read += block_length;
-    }
-    return mal_string_new_owned(heap, output, written);
+    u8 *output = mal_heap_alloc_raw_profiled(heap, output_length, MAL_PROFILE_ALLOCATION_FAMILY_STRING);
+    mal_base64_encode(input, input_length, alphabet, padding, (byte *) output);
+    return mal_string_new_latin1_owned(heap, output, output_length);
 }
