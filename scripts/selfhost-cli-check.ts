@@ -1,5 +1,5 @@
-import { spawn, spawnSync } from "node:child_process";
-import type { ChildProcess } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
+import type { ChildProcess, SpawnSyncReturns } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
 	appendFileSync,
@@ -195,6 +195,23 @@ writeFileSync(
 );
 
 let invocation = 0;
+type CommandResult = Pick<
+	SpawnSyncReturns<string>,
+	"stdout" | "stderr" | "status" | "signal" | "error"
+> & { pid?: number };
+
+function saveInvocation(
+	args: Array<string>,
+	timeoutMs: number,
+	startedAt: number,
+	result: CommandResult,
+): void {
+	writeFileSync(
+		path.join(reports, `command-${++invocation}.json`),
+		`${JSON.stringify({ args, cli, pid: result.pid, durationMs: performance.now() - startedAt, timeoutMs, status: result.status, signal: result.signal, error: result.error?.message, stdout: result.stdout, stderr: result.stderr }, null, 2)}\n`,
+	);
+}
+
 function invokeCaptured(
 	args: Array<string>,
 	envOverrides: NodeJS.ProcessEnv = {},
@@ -209,16 +226,50 @@ function invokeCaptured(
 		killSignal: "SIGKILL",
 		stdio: ["ignore", "pipe", "pipe"],
 	});
-	writeFileSync(
-		path.join(reports, `command-${++invocation}.json`),
-		`${JSON.stringify({ args, cli, pid: result.pid, durationMs: performance.now() - startedAt, timeoutMs, status: result.status, signal: result.signal, error: result.error?.message, stdout: result.stdout, stderr: result.stderr }, null, 2)}\n`,
-	);
+	saveInvocation(args, timeoutMs, startedAt, result);
 	if (result.error)
 		throw new Error(
 			`maligator ${args.join(" ")} failed: ${result.error.message}\n${result.stdout}\n${result.stderr}`,
 			{ cause: result.error },
 		);
 	return result;
+}
+
+function invokeConcurrent(
+	args: Array<string>,
+	envOverrides: NodeJS.ProcessEnv,
+	timeoutMs: number,
+): Promise<CommandResult> {
+	const startedAt = performance.now();
+	return new Promise((resolve, reject) => {
+		const child = execFile(
+			distributedCli,
+			args,
+			{
+				cwd: project,
+				env: { ...isolatedEnv, ...envOverrides },
+				timeout: timeoutMs,
+				killSignal: "SIGKILL",
+			},
+			(error, stdout, stderr) => {
+				const result: CommandResult = {
+					stdout,
+					stderr,
+					status: child.exitCode,
+					signal: child.signalCode,
+					pid: child.pid,
+					error: error ?? undefined,
+				};
+				try {
+					saveInvocation(args, timeoutMs, startedAt, result);
+					resolve(result);
+				} catch (error) {
+					reject(error instanceof Error ? error : new Error(String(error)));
+				}
+			},
+		);
+		child.stdin?.end();
+	});
 }
 
 function invoke(args: Array<string>, envOverrides: Record<string, string> = {}): string {
@@ -1079,6 +1130,7 @@ if (largeInputsOnly) {
 			environment: isolatedEnv,
 			toolchainFreeEnvironment: { ...isolatedEnv, ...toolchainFreeEnv },
 			invoke: invokeCaptured,
+			invokeConcurrent,
 			checkProfile,
 			checkProfileCommands,
 			waitForOutput,
@@ -1791,6 +1843,7 @@ test("passes a pointer-valued constant through a macro alias", () => {
 			environment: isolatedEnv,
 			toolchainFreeEnvironment: { ...isolatedEnv, ...toolchainFreeEnv },
 			invoke: invokeCaptured,
+			invokeConcurrent,
 			checkProfile,
 			checkProfileCommands,
 			waitForOutput,

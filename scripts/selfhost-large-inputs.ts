@@ -11,6 +11,7 @@ import {
 import * as path from "node:path";
 import { artifactFileDigest } from "../src/artifact-store.ts";
 import type { MaligatorBuildConfig } from "../src/build-config.ts";
+import { workerBudget } from "../src/worker-budget.ts";
 import { largeDevelopmentSource } from "../tests/fixtures/selfhost-large-development/source.ts";
 import { startDevelopmentDriver } from "./development-driver.ts";
 import type { DevelopmentDriverExit } from "./development-driver.ts";
@@ -26,6 +27,13 @@ interface LargeInputCheckOptions {
 		environment?: NodeJS.ProcessEnv,
 		timeoutMs?: number,
 	): SpawnSyncReturns<string>;
+	invokeConcurrent(
+		args: Array<string>,
+		environment: NodeJS.ProcessEnv,
+		timeoutMs: number,
+	): Promise<
+		Pick<SpawnSyncReturns<string>, "stdout" | "stderr" | "status" | "signal" | "error">
+	>;
 	checkProfile(directory: string, command: "run" | "test"): void;
 	checkProfileCommands(config: Pick<MaligatorBuildConfig, "engine">): void;
 	waitForOutput(read: () => string, expected: string, timeoutMs: number): Promise<void>;
@@ -347,9 +355,14 @@ server.listen(0, "127.0.0.1", () => { console.log("DX_HTTP_PORT " + server.addre
 	runBuilt(invoke(["build", "--config", config, "--production"]).stdout, editedExpected);
 	// Prepare the profile runtime separately from the large command's deadline.
 	options.checkProfileCommands(buildConfig);
-	for (const command of ["run", "test"] as const) {
+	const profileStartedAt = performance.now();
+	const profileWorkers = workerBudget(options.environment.MALIGATOR_WORKERS);
+	const profileEnvironment = {
+		MALIGATOR_WORKERS: String(Math.max(1, Math.floor(profileWorkers / 2))),
+	};
+	const checkLargeProfile = async (command: "run" | "test") => {
 		const directory = path.join(reports, `large-profile-${command}`);
-		const result = invoke(
+		const result = await options.invokeConcurrent(
 			[
 				command,
 				"--profile",
@@ -358,8 +371,16 @@ server.listen(0, "127.0.0.1", () => { console.log("DX_HTTP_PORT " + server.addre
 				config,
 				...(command === "test" ? [testFile] : []),
 			],
-			{ MALIGATOR_PROFILE_DIRECTORY: directory },
+			{ ...profileEnvironment, MALIGATOR_PROFILE_DIRECTORY: directory },
+			300_000,
 		);
+		if (result.error !== undefined || result.status !== 0 || result.signal !== null)
+			throw new Error(
+				`large ${command} profile failed:\n${result.stdout}\n${result.stderr}`,
+				{
+					cause: result.error,
+				},
+			);
 		if (
 			command === "run"
 				? result.stdout !== editedExpected
@@ -369,10 +390,22 @@ server.listen(0, "127.0.0.1", () => { console.log("DX_HTTP_PORT " + server.addre
 				`large ${command} profile lost observable output: ${result.stdout}`,
 			);
 		options.checkProfile(directory, command);
+	};
+	if (profileWorkers === 1) {
+		await checkLargeProfile("run");
+		await checkLargeProfile("test");
+	} else {
+		// Both children read the same fixture. Join both before its owner removes it.
+		const results = await Promise.allSettled([
+			checkLargeProfile("run"),
+			checkLargeProfile("test"),
+		]);
+		for (const result of results) if (result.status === "rejected") throw result.reason;
 	}
+	const profileDurationMs = performance.now() - profileStartedAt;
 	writeFileSync(
 		path.join(reports, "large-inputs.json"),
-		`${JSON.stringify({ sourceBytes: statSync(dependency).size, sourceSha256: artifactFileDigest(dependency), generatedBytes, generatedSha256, commands: ["build", "run", "dev", "test", "test --watch", "build --production --print", "build --production", "run --profile", "test --profile"], edits: ["small dependency", "large dependency"], cacheRestoration: true }, null, 2)}\n`,
+		`${JSON.stringify({ sourceBytes: statSync(dependency).size, sourceSha256: artifactFileDigest(dependency), generatedBytes, generatedSha256, profileDurationMs, commands: ["build", "run", "dev", "test", "test --watch", "build --production --print", "build --production", "run --profile", "test --profile"], edits: ["small dependency", "large dependency"], cacheRestoration: true }, null, 2)}\n`,
 	);
 	checkLargeRootArtifacts(options);
 	console.log(
