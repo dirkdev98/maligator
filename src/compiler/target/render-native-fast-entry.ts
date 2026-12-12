@@ -343,16 +343,14 @@ function hostCallbackPlan(input: NativeFastEntryInput) {
 	let completionResult: number | undefined;
 	if (preceding !== undefined) {
 		const first = code[preceding]!;
-		if (
-			!terminal ||
-			first.opcode !== "CALL" ||
-			call.argumentCount !== 0 ||
-			call.thisValue !== -1
-		)
+		if (!terminal || first.opcode !== "CALL" || call.thisValue !== -1) return undefined;
+		const arguments_ = call.arguments.slice(0, call.argumentCount);
+		const forwardsResult = arguments_.includes(first.dst);
+		if (call.argumentCount > 0 && (!forwardsResult || tail !== preceding + 1))
 			return undefined;
 		completionResult = first.dst;
-		// Once the first call succeeds there can be no guard, observable work, or use of
-		// its return before completion. A branch may only enter at the first call or earlier.
+		// The host handles both calls together. Only the terminal argument vector
+		// may consume the first result, and nothing may jump into the pair.
 		if (
 			code.some(
 				(op, ip) =>
@@ -362,7 +360,9 @@ function hostCallbackPlan(input: NativeFastEntryInput) {
 					(ip > preceding &&
 						ip < tail &&
 						(op.opcode !== "CREATE_UNDEFINED" || op.dst === first.dst)) ||
-					(ip > preceding && vmInstructionReadRegisters(op).includes(first.dst)),
+					(ip > preceding &&
+						ip !== tail &&
+						vmInstructionReadRegisters(op).includes(first.dst)),
 			)
 		)
 			return undefined;
@@ -755,9 +755,20 @@ export function renderNativeFastEntry(
 					.map((arg) => fastBoxedOperand(input, arg));
 				const receiver = fastBoxedOperand(input, op.thisValue);
 				const vector = args.length === 0 ? "nullptr" : `(MalValue[]){${args.join(", ")}}`;
+				const following = host.preceding === ip ? fn.instructions[host.tail] : undefined;
+				const doneArgs =
+					following?.opcode === "CALL"
+						? following.arguments
+								.slice(0, following.argumentCount)
+								.map((arg) =>
+									arg === op.dst ? "MAL_VALUE_EMPTY" : fastBoxedOperand(input, arg),
+								)
+						: [];
+				const doneVector =
+					doneArgs.length === 0 ? "nullptr" : `(MalValue[]){${doneArgs.join(", ")}}`;
 				const invoke =
 					host.preceding === ip
-						? `__host->try_call_then_done(__host, vm, __fast_r${op.callee}, ${receiver}, ${vector}, ${args.length}, __fast_r${host.terminalArgument})`
+						? `__host->try_call_then_done(__host, vm, __fast_r${op.callee}, ${receiver}, ${vector}, ${args.length}, __fast_r${host.terminalArgument}, ${doneVector}, ${doneArgs.length})`
 						: `__host->try_call(__host, vm, __fast_r${op.callee}, ${receiver}, ${vector}, ${args.length})`;
 				// A nested callback can read or update the same captures. Publish
 				// the writes before calling it and undo them if the chain declines.

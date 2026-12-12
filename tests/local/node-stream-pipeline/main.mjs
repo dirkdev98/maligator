@@ -528,3 +528,55 @@ async function sharedWriteState() {
 	console.log("shared transform state", seen, total, checksum, divertedBytes, inFlight);
 }
 await sharedWriteState();
+
+async function mappedViewsAtADivertedPipe() {
+	const backing = Buffer.alloc(96);
+	const input = backing.subarray(9, 41);
+	const shortInput = backing.subarray(65, 73);
+	let reads = 0;
+	let transformed = 0;
+	let written = 0;
+	const diverted = new PassThrough();
+	const views = [];
+	diverted.on("data", (view) => {
+		views.push(view);
+		view[0]++;
+	});
+	const source = new Readable({
+		read() {
+			this.push(reads++ < 64 ? input : reads <= 66 ? shortInput : null);
+		},
+	});
+	const mapping = new Transform({
+		transform(data, encoding, callback) {
+			transformed += data.length;
+			callback(null, data.subarray(1, -1));
+		},
+	});
+	const router = new Transform({
+		transform(data, encoding, callback) {
+			const destination = data.length === 6 ? diverted : this;
+			destination.push(data);
+			callback();
+		},
+	});
+	const sink = new Writable({
+		write(data, encoding, callback) {
+			written += data.length;
+			callback();
+		},
+	});
+	await pipelinePromise(source, mapping, router, sink);
+	diverted.end();
+	console.log(
+		"mapped views",
+		transformed,
+		written,
+		views.length,
+		views[0] !== views[1],
+		views[0].buffer === backing.buffer,
+		views[0].byteOffset - backing.byteOffset,
+		shortInput[1],
+	);
+}
+await mappedViewsAtADivertedPipe();
