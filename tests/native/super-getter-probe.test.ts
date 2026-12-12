@@ -55,6 +55,34 @@ describe("super getter probes", () => {
 	});
 });
 
+it("probes super getters through the current prototype of class, static and literal homes", () => {
+	const fixture = "tests/local/super-getter-home-probe.mjs";
+	const env = { ...process.env, MAL_PERF_STATS: "1" };
+	const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	const pair = buildBackendPairFromOneProgramImage({
+		fixture,
+		name: "super-getter-home-probe",
+		outDir,
+		environment: env,
+	});
+	for (const binary of [pair.compiled, pair.interpreted]) {
+		expect(runToStdout(binary)).toBe(expected);
+		expect(runToStdout(binary, { env: STRESS_ENV, timeoutMs: 60_000 })).toBe(expected);
+	}
+	const invocation = resolveHarnessExecutionInvocation(pair.compiled);
+	const result = spawnSync(invocation.executable, invocation.args, {
+		env,
+		encoding: "utf8",
+		timeout: scaledNativeRunTimeoutMs(60_000),
+	});
+	if (result.error !== undefined) throw result.error;
+	expect(result.status, result.stderr).toBe(0);
+	expect(result.stdout).toBe(expected);
+	// The literal home alone serves nearly all of its 400 reads from the home's row.
+	const hits = /\bsuper_home_getter_hits=(\d+)/.exec(result.stderr)?.[1];
+	expect(Number(hits)).toBeGreaterThan(400);
+}, 600_000);
+
 it("reuses super methods across receiver writes and observes prototype changes", () => {
 	const fixture = "tests/local/super-method-cache.mjs";
 	const rounds = 97;

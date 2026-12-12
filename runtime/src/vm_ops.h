@@ -5693,6 +5693,31 @@ static inline __attribute__((always_inline)) bool mal_vm_probe_accessor_read(
         mal_vm_probe_accessor_read_miss(vm, receiver, string_index, ic, setter, out);
 }
 
+bool mal_vm_probe_super_home_getter_miss(
+    MalVm *vm, MalValue home, i32 string_index, MalInlineCache *ic, MalValue *out
+);
+
+/**
+ * The getter probe of a `super` read, given the home object instead of its prototype.
+ * Reading the base here lets a super getter row compare it unboxed. A hit then skips
+ * the base's boxing, a dispatch over the row's mode and a receiver tag check, once per
+ * level of a getter chain. Every other row probes the boxed base like the generic probe.
+ */
+static inline __attribute__((always_inline)) bool mal_vm_probe_super_home_getter(
+    MalVm *vm, MalValue home, i32 string_index, MalInlineCache *ic, MalValue *out
+) {
+    if (ic->mode == MAL_IC_MODE_SUPER_GETTER && mal_value_is_object(home)) {
+        const MalObject *base = mal_object_prototype(mal_value_to_object(home));
+        if (base != nullptr && base == ic->proto_object[0] && base->shape == ic->shape) {
+            MAL_PERF_COUNT(ic_accessor_probe_exact_hits);
+            MAL_PERF_COUNT(ic_super_home_getter_hits);
+            *out = ic->value;
+            return true;
+        }
+    }
+    return mal_vm_probe_super_home_getter_miss(vm, home, string_index, ic, out);
+}
+
 // An ordinary script function's own data method is the entire GetMethod result.
 // A miss must leave the observable property access to InstanceofOperator.
 static inline bool mal_vm_probe_has_instance(MalVm *vm, MalValue target, MalValue *out) {

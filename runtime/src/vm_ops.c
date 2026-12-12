@@ -8978,6 +8978,13 @@ bool mal_vm_probe_accessor_read_miss(
     return mal_vm_inherited_accessor_row_holds(receiver, key_value, ic, out);
 }
 
+bool mal_vm_probe_super_home_getter_miss(
+    MalVm *vm, MalValue home, i32 string_index, MalInlineCache *ic, MalValue *out
+) {
+    return mal_vm_probe_accessor_read(
+        vm, mal_vm_op_load_prototype(home), string_index, ic, false, out);
+}
+
 static inline bool mal_ic_is_getter_row(const MalInlineCache *ic) {
     return ic->mode == MAL_IC_MODE_INHERITED_GETTER || ic->mode == MAL_IC_MODE_OWN_GETTER;
 }

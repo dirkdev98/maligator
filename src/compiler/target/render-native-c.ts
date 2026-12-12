@@ -8363,6 +8363,7 @@ function superPropertyActions(
 ): {
 	readonly collectionCalls: ReadonlyMap<number, NativeSuperCollectionCallAction>;
 	readonly homePairs?: ReadonlySet<number>;
+	readonly homeProbes?: ReadonlyMap<number, number>;
 } {
 	const actions = new Map<number, NativeSuperCollectionCallAction>();
 	let constants: ReadonlyMap<number, number> | undefined;
@@ -8427,19 +8428,108 @@ function superPropertyActions(
 		actions.set(ip, { ...action, role: "property" });
 		actions.set(callIp, { ...action, role: "call" });
 	}
-	if (!uses) return { collectionCalls: actions };
-	// A straight fallthrough can carry the home in the base register and its
-	// existing root slot. Every other use, including a collection's intrinsic
-	// prototype check, still needs the actual base.
-	for (const [ip, op] of fn.instructions.entries()) {
-		for (const register of vmInstructionReadRegisters(op))
-			if (uses.get(register) !== ip || actions.has(ip)) uses.delete(register);
-		if (uses.size === 0) return { collectionCalls: actions };
+	const homePairs = new Set<number>();
+	if (uses) {
+		// A straight fallthrough can carry the home in the base register and its
+		// existing root slot. Every other use, including a collection's intrinsic
+		// prototype check, still needs the actual base.
+		for (const [ip, op] of fn.instructions.entries()) {
+			for (const register of vmInstructionReadRegisters(op))
+				if (uses.get(register) !== ip || actions.has(ip)) uses.delete(register);
+			if (uses.size === 0) break;
+		}
+		for (const ip of uses.values()) homePairs.add(ip - 1).add(ip);
 	}
+	const homeProbes = superHomeProbes(fn, reps, jumpTargets, actions, homePairs);
 	return {
 		collectionCalls: actions,
-		homePairs: new Set([...uses.values()].flatMap((ip) => [ip - 1, ip])),
+		...(homePairs.size === 0 ? {} : { homePairs }),
+		...(homeProbes.size === 0 ? {} : { homeProbes }),
 	};
+}
+
+/**
+ * Super getter probes that read the base from the home, by ip, with the register
+ * holding that home. A super read the accessor expansion exposed probes its base and
+ * falls back to the super load. When only prototype loads write the base register and
+ * only such probes and super loads read it, the register carries the home instead, so
+ * the hit path never boxes the base; `homePairs` gains those loads. Otherwise a probe
+ * right after its base's prototype load still reads the home from that load's operand.
+ */
+function superHomeProbes(
+	fn: BytecodeFunction,
+	reps: ReadonlyArray<RegisterRep>,
+	jumpTargets: ReadonlySet<number>,
+	collectionCalls: ReadonlyMap<number, NativeSuperCollectionCallAction>,
+	homePairs: Set<number>,
+): Map<number, number> {
+	const probes = new Map<number, number>();
+	const carried = new Map<number, Array<number>>();
+	const declined = new Set<number>();
+	for (const [ip, op] of fn.instructions.entries()) {
+		if (
+			op.opcode === "LOAD_PROTOTYPE" &&
+			op.dst !== op.object &&
+			op.dst >= fn.parameterCount &&
+			reps[op.dst] === "boxed" &&
+			reps[op.object] === "boxed"
+		) {
+			const writers = carried.get(op.dst);
+			if (writers === undefined) carried.set(op.dst, [ip]);
+			else writers.push(ip);
+			continue;
+		}
+		for (const register of vmInstructionWriteRegisters(op)) declined.add(register);
+	}
+	for (const register of declined) carried.delete(register);
+	const readers = new Map<number, Array<number>>();
+	for (const [ip, op] of fn.instructions.entries()) {
+		for (const register of vmInstructionReadRegisters(op)) {
+			if (!carried.has(register)) continue;
+			const reads =
+				(op.opcode === "PROBE_READ" &&
+					op.readKind === "getter" &&
+					op.object === register &&
+					op.key !== register) ||
+				(op.opcode === "LOAD_SUPER_PROPERTY" &&
+					op.object === register &&
+					op.key !== register &&
+					op.receiver !== register &&
+					!collectionCalls.has(ip));
+			if (!reads) {
+				carried.delete(register);
+				continue;
+			}
+			const known = readers.get(register);
+			if (known === undefined) readers.set(register, [ip]);
+			else known.push(ip);
+		}
+	}
+	for (const [register, writers] of carried) {
+		for (const ip of writers) homePairs.add(ip);
+		for (const ip of readers.get(register) ?? []) {
+			if (fn.instructions[ip]!.opcode === "PROBE_READ") probes.set(ip, register);
+			else homePairs.add(ip);
+		}
+	}
+	for (const [ip, probe] of fn.instructions.entries()) {
+		if (
+			probe.opcode !== "PROBE_READ" ||
+			probe.readKind !== "getter" ||
+			probes.has(ip) ||
+			jumpTargets.has(ip)
+		)
+			continue;
+		const prototype = fn.instructions[ip - 1];
+		if (
+			prototype?.opcode === "LOAD_PROTOTYPE" &&
+			prototype.dst === probe.object &&
+			prototype.object !== prototype.dst &&
+			!homePairs.has(ip - 1)
+		)
+			probes.set(ip, prototype.object);
+	}
+	return probes;
 }
 
 /**
@@ -10150,8 +10240,11 @@ function emitBody(
 		reps,
 		jumpTargets,
 	);
-	const { collectionCalls: superCollectionCalls, homePairs: superHomePairs } =
-		superPropertyActions(fn, reps, jumpTargets, stringConstants, nativeInstructions);
+	const {
+		collectionCalls: superCollectionCalls,
+		homePairs: superHomePairs,
+		homeProbes: superHomeProbes,
+	} = superPropertyActions(fn, reps, jumpTargets, stringConstants, nativeInstructions);
 	for (const action of [
 		...collectionCallChainActions.values(),
 		...superCollectionCalls.values(),
@@ -10719,6 +10812,7 @@ function emitBody(
 		nativeBuiltinCollectionCallChainAction: undefined,
 		superCollectionCallAction: undefined,
 		superHomePairs,
+		superHomeProbes,
 		classAccessorCallAction: undefined,
 		nativeIteratorCursorAction: undefined,
 		deferredIteratorCursor: false,
@@ -11096,7 +11190,14 @@ function emitBody(
 			}
 			if (binding.opcode === "PROBE_READ" && binding.readKind === "getter") {
 				const value = `__loop_probe_${bindingIp}`;
-				return `{ MalValue ${value}; r${binding.success} = mal_vm_probe_accessor_read(vm, r${binding.object}, ${relocation.stringIndex(binding.stringIndex)}, &${nativeBodyReference(resources, "propertyCache")}[${binding.icIndex}], false, &${value}); r${binding.dst} = ${value}; }`;
+				const key = relocation.stringIndex(binding.stringIndex);
+				const cache = `&${nativeBodyReference(resources, "propertyCache")}[${binding.icIndex}]`;
+				// A base register that carries the home holds it wherever the region reads it.
+				const probe =
+					instructionContext.superHomeProbes?.get(bindingIp) === binding.object
+						? `mal_vm_probe_super_home_getter(vm, r${binding.object}, ${key}, ${cache}, &${value})`
+						: `mal_vm_probe_accessor_read(vm, r${binding.object}, ${key}, ${cache}, false, &${value})`;
+				return `{ MalValue ${value}; r${binding.success} = ${probe}; r${binding.dst} = ${value}; }`;
 			}
 			// Read from anything but a bound function, a slot is undefined, which
 			// the entry's bound function check declines.
@@ -12421,6 +12522,8 @@ function hostForwarding(fn: BytecodeFunction): NativeHostForwarding | undefined 
 interface NativeInstructionContext extends NativeInstructionActions {
 	readonly forwardedCalls?: NativeHostForwarding;
 	readonly superHomePairs?: ReadonlySet<number>;
+	/** Getter probes of a super base, by ip, with the register that holds the base's home. */
+	readonly superHomeProbes?: ReadonlyMap<number, number>;
 	readonly loopCallees?: ReadonlySet<number>;
 	readonly compactRunOnce?: boolean;
 	readonly compactStaticLoads?: boolean;
@@ -15736,6 +15839,9 @@ class NativeInstructionEmission {
 		) {
 			const key = this.context.relocation.stringIndex(instruction.stringIndex);
 			const cache = `&${nativeBodyReference(this.context.resources, "propertyCache")}[${instruction.icIndex}]`;
+			const home = this.context.superHomeProbes?.get(this.ip);
+			if (home !== undefined)
+				return `mal_vm_probe_super_home_getter(vm, ${this.boxed(home)}, ${key}, ${cache}, &${out})`;
 			if (instruction.readKind !== "named")
 				return `mal_vm_probe_accessor_read(vm, ${receiver}, ${key}, ${cache}, ${instruction.readKind === "setter"}, &${out})`;
 			const named = `mal_vm_probe_named_read(vm, ${receiver}, ${key}, ${cache}, &${out})`;
