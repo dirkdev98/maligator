@@ -86,6 +86,7 @@ export const IMPLICITLY_CALLED_METHOD_NAMES: ReadonlySet<string> = new Set([
 	"parse",
 	"pause",
 	"pipe",
+	"pipePause",
 	"push",
 	"read",
 	"ref",
