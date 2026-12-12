@@ -317,9 +317,9 @@ let grvValueThrew = false;
 try {
 	crypto.getRandomValues(1);
 } catch (e) {
-	grvValueThrew = isDOMException(e, "TypeMismatchError", 17);
+	grvValueThrew = e instanceof TypeError && e.code === "ERR_INVALID_ARG_TYPE";
 }
-check("getRandomValues rejects non-view value with TypeMismatchError", grvValueThrew);
+check("getRandomValues rejects a non-view value with TypeError", grvValueThrew);
 let grvTooLargeThrew = false;
 try {
 	crypto.getRandomValues(new Uint8Array(65537));
