@@ -373,6 +373,24 @@ check(
 	"removeAllListeners(type) deletes a stream's key",
 );
 
+const observedStream = new Readable({ read() {} });
+function cycleClose() {
+	observedStream.on("close", lone);
+	observedStream.off("close", lone);
+}
+cycleClose();
+const observedCounts = [];
+for (const meta of ["newListener", "removeListener"]) {
+	observedStream.on(meta, (name) => {
+		if (name === "close") observedCounts.push([meta, observedStream.listenerCount(name)]);
+	});
+}
+cycleClose();
+check(
+	JSON.stringify(observedCounts) === '[["newListener",0],["removeListener",0]]',
+	"a stream observes listener changes after an earlier unobserved registration",
+);
+
 let bareCallError = false;
 try {
 	EventEmitter();
