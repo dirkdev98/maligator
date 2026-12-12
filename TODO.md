@@ -52,10 +52,10 @@ themselves commit the project to optimizing every API.
       throughput under product defaults, as the `vm_ops.h` gate was (+0.16%
       instructions).
 
-- [ ] Cut selfhost-cli-check's product CLI build: 22.5 of 48 min on a
-      runtime-changing push, mostly a binary cache miss and about 16 min of ThinLTO
-      link. Running the checks as jobs after a shared CLI artifact saves only about
-      3 min for one more runner and two more cache lines.
+- [ ] Cut selfhost-cli-check's product CLI build by confirming production cache
+      reuse in Extended CI after the next snapshot save. Check that equivalent
+      inputs restore the linked CLI and a small runtime C edit reuses unchanged
+      generated objects and ThinLTO modules.
 
 - [ ] Stop rebaking the eval compiler on every primordial catalog refresh. It embeds
       the catalog, so a refresh-only commit still rebakes it (about 46 s locally) while

@@ -441,6 +441,8 @@ export interface BuildModuleGraphOptions {
 	 * Defaults to the product defaults.
 	 */
 	buildConfig?: ResolvedBuildConfig;
+	/** Logical paths for asset names when building a relocatable distribution. */
+	embedLogicalPath?: (specifier: string, resolvedPath: string) => string;
 	/** Immutable application context shared by all compilation fragments. */
 	execution?: Execution;
 
@@ -594,7 +596,7 @@ export function buildModuleGraph(
 	const workerTransfer = path.resolve(sourceRoot, "workers/transfer.ts");
 	// A transform may change any module's parse input, so its walks memoize nothing.
 	const memoIdentity =
-		options.parseCache === undefined
+		options.parseCache === undefined || options.embedLogicalPath !== undefined
 			? undefined
 			: hash(
 					"sha256",
@@ -959,6 +961,7 @@ export function buildModuleGraph(
 													sourcePath ?? filePath,
 													options.buildConfig?.modules.aliases ?? {},
 													ctx,
+													options.embedLogicalPath,
 												),
 											},
 										];
@@ -2105,6 +2108,7 @@ function resolveEmbedRequest(
 	importerPath: string,
 	aliases: Readonly<Record<string, string>>,
 	ctx: ResolveContext,
+	logicalPath: BuildModuleGraphOptions["embedLogicalPath"],
 ): string {
 	const specifier = aliases[request.specifier] ?? request.specifier;
 	const fail = (reason: string): never => {
@@ -2146,8 +2150,11 @@ function resolveEmbedRequest(
 	if (declaresProducers(request) && importerPath.split(path.sep).includes("node_modules"))
 		return fail("only the project's own modules may declare build or watch commands");
 	return embedModuleId(
-		canonicalEmbedDeclaration(request, resolved, (cwd) =>
-			path.resolve(path.dirname(importerPath), cwd ?? "."),
+		canonicalEmbedDeclaration(
+			request,
+			resolved,
+			(cwd) => path.resolve(path.dirname(importerPath), cwd ?? "."),
+			logicalPath?.(request.specifier, resolved),
 		),
 	);
 }

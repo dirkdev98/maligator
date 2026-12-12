@@ -72,6 +72,7 @@ function publishAction(
 		path.join(root, manifest),
 		JSON.stringify({
 			inputActions,
+			createdAt: lastUsedMs,
 			outputs: [{ name: "object.o", digest, size: bytes, mode: 420 }],
 		}),
 	);
@@ -312,6 +313,26 @@ describe("CI native cache snapshots", () => {
 		importSnapshot(snapshot, restored);
 		expect(existsSync(path.join(restored, newest))).toBe(false);
 		expect(statSync(path.join(restored, intact)).mtimeMs).toBe(now - 2_000);
+	});
+
+	it("carries the product binary and its warm linker cache after a binary hit", () => {
+		const root = path.join(directory, "cache");
+		const now = Date.now();
+		const binary = publishAction(root, "product-cli-binary", "cli", 100, now - 2_000);
+		utimesSync(path.join(root, binary), new Date(now), new Date(now));
+		const entry = path.join("thinlto", "0123abcd", "llvmcache-runtime");
+		mkdirSync(path.dirname(path.join(root, entry)), { recursive: true });
+		writeFileSync(path.join(root, entry), "linker cache");
+		const beforeImport = new Date(now - 2_000);
+		utimesSync(path.join(root, entry), beforeImport, beforeImport);
+
+		const snapshot = path.join(directory, "snapshot");
+		exportSnapshot(snapshot, root, { usedSinceMs: now - 1_000, complete: true });
+		const restored = path.join(directory, "restored");
+		importSnapshot(snapshot, restored);
+
+		expect(existsSync(path.join(restored, binary))).toBe(true);
+		expect(readFileSync(path.join(restored, entry), "utf8")).toBe("linker cache");
 	});
 
 	it("carries the compiler bakes this job used and restores only intact ones", () => {

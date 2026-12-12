@@ -83,6 +83,31 @@ test("a failing command fails the batch with its exit status", () => {
 	});
 });
 
+test.each([1, 2])(
+	"runs each native command in its own directory with %i jobs",
+	(jobs) => {
+		inDirectory((first) => {
+			inDirectory((second) => {
+				const context = {
+					cacheDirectory: first,
+					environment: emptyPath,
+					measureCommandResources: false,
+				} as unknown as NativeBuildContext;
+				runNativeCommands(
+					context,
+					[
+						{ ...shell("printf first > result"), cwd: first },
+						{ ...shell("printf second > result"), cwd: second },
+					],
+					{ jobs, measureResources: true, verbose: false },
+				);
+				expect(readFileSync(path.join(first, "result"), "utf8")).toBe("first");
+				expect(readFileSync(path.join(second, "result"), "utf8")).toBe("second");
+			});
+		});
+	},
+);
+
 test.each([
 	[1, 1],
 	[1, 2],

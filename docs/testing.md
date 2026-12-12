@@ -453,20 +453,22 @@ so each lane (sanitizer or ordinary, per platform) keeps them in one shared snap
 every job restores it, and one job per lane saves it (the first Linux native and
 sanitizer check shards, the macOS smoke job, and the first macOS remainder sanitizer
 shard). Each job also restores the newest snapshot of its own line, which holds only
-what the shared snapshot lacks: fixture objects, Wasm stages, ThinLTO entries, and
-the library variants peculiar to that job. The owner compares against the shared
-snapshot it just exported, so libraries over the shared budget can still fit in its
-job line. On `main`, a job saves its line when the set changed, within 3 GiB. Bakes
+what the shared snapshot lacks: fixture objects, Wasm stages, ThinLTO entries, the
+linked product CLI, and the library variants peculiar to that job. The owner
+compares against the shared snapshot it just exported, so libraries over the
+shared budget can still fit in its job line. On `main`, a job saves its line when
+the set changed, within 3 GiB. Bakes
 and actions the job read come first, followed by the member objects of the runtime
 and eval archives it used. An archive hit skips those object lookups, but a later C
 edit can reuse the unchanged members. Next come ThinLTO entries in a line or other
 recent bakes in a shared snapshot, then older actions. A job that succeeded read
 everything its next run needs, so its snapshots keep only what it read or built:
 the previous job's reads, bakes of earlier compiler revisions and, where the file
-system records reads as on Linux, ThinLTO entries no link read are dropped. A failed
-job keeps them, so the run after it starts warm. The export log reports the bytes in
-each group and stage, and how much of the ThinLTO cache the job read and wrote. The
-newest compressed snapshot of every line and lane has to fit the repository's cache
+system records reads as on Linux, ThinLTO entries no link read are dropped. A job
+that restored the linked product CLI keeps its recent ThinLTO entries for the next
+link. A failed job keeps unread entries, so the run after it starts warm. The export
+log reports the bytes in each group and stage, and how much of the ThinLTO cache the
+job read and wrote. The newest compressed snapshot of every line and lane has to fit the repository's cache
 allowance: when it does not, GitHub evicts whole lines and their jobs start cold.
 After saving, a job deletes every older snapshot of its line: GitHub evicts the least
 recently used entries, and a superseded snapshot counts as used when it was saved or

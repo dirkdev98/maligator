@@ -23,7 +23,7 @@ const usage = `usage: node scripts/ci-native-cache.ts import DIRECTORY [--shared
        node scripts/ci-native-cache.ts export DIRECTORY [--without SHARED]
 
 Moves completed Rust library, compiler overlay, eval components, runtime C objects and archives,
-generated C and Wasm actions, eval-compiler bakes, then ThinLTO cache entries,
+generated C and Wasm actions, eval-compiler bakes, the product CLI binary and ThinLTO cache entries,
 between the Maligator cache and a GitHub Actions cache directory. All of them are
 content-addressed: a restored entry whose inputs no longer match is never read, so a
 stale snapshot only costs its download. import verifies every blob, bake file and
@@ -52,6 +52,7 @@ const STAGES = [
 	"runtime-archive",
 	"wasm-object",
 	"wasm-archive",
+	"product-cli-binary",
 	"generated-unit-slice",
 	"generated-object",
 	"wasm-link",
@@ -107,6 +108,7 @@ interface Entry {
 	stageName: string;
 	inputActions: Array<string>;
 	outputs: Array<{ digest: string; size: number }>;
+	createdAt?: number;
 	mtimeMs: number;
 	bytes: number;
 }
@@ -133,6 +135,7 @@ function readEntries(root: string): Array<Entry> {
 					const parsed = JSON.parse(readFileSync(path.join(root, manifest), "utf8")) as {
 						outputs?: Array<{ digest?: unknown; size?: unknown }>;
 						inputActions?: unknown;
+						createdAt?: unknown;
 					};
 					const outputs = (parsed.outputs ?? []).map(({ digest, size }) => {
 						if (
@@ -157,6 +160,8 @@ function readEntries(root: string): Array<Entry> {
 									)
 								: [],
 							outputs,
+							createdAt:
+								typeof parsed.createdAt === "number" ? parsed.createdAt : undefined,
 							mtimeMs: statSync(path.join(root, manifest)).mtimeMs,
 							bytes: outputs.reduce((total, output) => total + output.size, 0),
 						},
@@ -639,8 +644,19 @@ export function exportSnapshot(
 		const readsTracked =
 			existsSync(thinLtoDirectory) && readsAdvanceAccessTime(thinLtoDirectory);
 		const thinLtoFiles = readThinLtoFiles(root, readsTracked);
+		// Restoring the product binary bypasses the linker. The next runtime edit
+		// can still use the ThinLTO objects carried from the build that linked it.
+		const restoredProductBinary =
+			usedSinceMs !== undefined &&
+			exported.some(
+				(entry) =>
+					entry.stageName === "product-cli-binary" &&
+					used(entry.mtimeMs) &&
+					entry.createdAt !== undefined &&
+					entry.createdAt < usedSinceMs,
+			);
 		const thinLtoCutoff =
-			complete && readsTracked && usedSinceMs !== undefined
+			complete && readsTracked && usedSinceMs !== undefined && !restoredProductBinary
 				? usedSinceMs
 				: (thinLtoFiles[0]?.mtimeMs ?? 0) - RETENTION_MS;
 		for (const file of thinLtoFiles) {

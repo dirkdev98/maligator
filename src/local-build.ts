@@ -85,6 +85,7 @@ const GENERATED_OBJECT_COST_PRODUCER = artifactProducer(
 	"cc-time",
 );
 const LINKED_BINARY_PRODUCER = artifactProducer("linked-binary", 1, "cc-link");
+const PRODUCT_CLI_BINARY_PRODUCER = artifactProducer("product-cli-binary", 1, "cc-link");
 
 function linkScratchDirectory(context: NativeBuildContext): string {
 	const scratch = context.environment.MALIGATOR_LINK_SCRATCH_DIR;
@@ -173,6 +174,8 @@ export interface LocalBuildOptions {
 	objectCacheVariant?: string;
 	/** Optional measurement namespace for the final-link cache key. */
 	linkCacheVariant?: string;
+	/** Product links also survive in the CI job's native cache snapshot. */
+	binaryCacheStage?: "product-cli-binary";
 	/** Units compiled with their own arguments, such as C library bindings and sources. */
 	externalUnits?: ReadonlyArray<ExternalTranslationUnit>;
 	/** Linked after the program's objects and before the runtime archives. */
@@ -636,6 +639,7 @@ interface PendingGeneratedObject {
 	temporaryObject: string;
 	compileArguments: ReadonlyArray<string>;
 	sourcePath: string;
+	cwd?: string;
 	logicalSourcePath: string;
 	sourceBytes: number;
 	scheduleCost: number;
@@ -673,6 +677,7 @@ function ensureGeneratedObjects(
 	const temporaryDirectory = createProcessScratch(
 		path.join(context.cacheDirectory, "work", "generated-object"),
 	);
+	const thinLto = compileArguments.includes("-flto=thin");
 	const results = new Array<GeneratedObject | undefined>(inputs.length);
 	const pending: Array<PendingGeneratedObject> = [];
 	const normalizedCompileArguments = compileArguments.map((argument) =>
@@ -726,10 +731,12 @@ function ensureGeneratedObjects(
 	}
 	for (const [index, input] of inputs.entries()) {
 		const headerDependencies = headerHash(input);
+		const relativeInput = thinLto && input.compileArguments === undefined;
 		const key = artifactActionKey(GENERATED_OBJECT_PRODUCER, {
 			cacheVariant,
 			unitId: input.unitId,
 			unit: unitDigests[index],
+			relativeInput: relativeInput || undefined,
 			compileArguments: normalizedArgumentsOf(input),
 			environment: context.environmentFingerprint,
 			cc: context.toolchain.ccFingerprint,
@@ -798,16 +805,22 @@ function ensureGeneratedObjects(
 				// A corrupt estimate cannot affect object correctness; source size remains safe.
 			}
 		}
+		const sourcePath =
+			profileArguments.length > 0 &&
+			input.role === "generated" &&
+			input.embeddedFileDigests === undefined
+				? profiledUnitSource(temporaryDirectory, input)
+				: input.sourcePath;
+		// LLVM keeps its input name in bitcode even with -ffile-prefix-map.
+		const cwd = relativeInput ? path.dirname(path.resolve(sourcePath)) : undefined;
 		pending.push({
 			index,
 			key,
 			costKey,
 			temporaryObject: path.join(temporaryDirectory, `${String(index)}.o`),
 			compileArguments: argumentsOf(input),
-			sourcePath:
-				profileArguments.length > 0 && input.role === "generated"
-					? profiledUnitSource(temporaryDirectory, input)
-					: input.sourcePath,
+			cwd,
+			sourcePath: relativeInput ? path.basename(sourcePath) : sourcePath,
 			logicalSourcePath: logicalSourcePath(input),
 			sourceBytes,
 			scheduleCost: scheduledCompileDurationMs ?? sourceBytes,
@@ -820,10 +833,24 @@ function ensureGeneratedObjects(
 			(left, right) =>
 				right.scheduleCost - left.scheduleCost || right.sourceBytes - left.sourceBytes,
 		);
+		const environment = { ...context.environment };
+		if (thinLto) {
+			// Relative include roots are relative to the build invocation, even when
+			// the compiler opens a translation unit from its own directory.
+			for (const name of ["CPATH", "C_INCLUDE_PATH"]) {
+				const search = environment[name];
+				if (search)
+					environment[name] = search
+						.split(path.delimiter)
+						.map((directory) => path.resolve(directory))
+						.join(path.delimiter);
+			}
+		}
 		const measurements = runNativeCommands(
 			context,
 			orderedPending.map((entry) => ({
 				tool: context.toolchain.tools.cc.path,
+				cwd: entry.cwd,
 				args: toolArguments(context.toolchain.tools.cc, [
 					...entry.compileArguments,
 					`-ffile-prefix-map=${entry.sourcePath}=${entry.logicalSourcePath}`,
@@ -833,7 +860,7 @@ function ensureGeneratedObjects(
 					entry.temporaryObject,
 				]),
 			})),
-			{ verbose, measureResources: true },
+			{ verbose, measureResources: true, env: environment },
 		);
 		for (const [index, entry] of orderedPending.entries()) {
 			const measurement = measurements[index];
@@ -1206,6 +1233,11 @@ function linkLocalBinary(
 		keyForInputs: () => string;
 	},
 ): LocalBuildResult {
+	const binaryStage = options.binaryCacheStage ?? "linked-binary";
+	const binaryProducer =
+		binaryStage === "product-cli-binary"
+			? PRODUCT_CLI_BINARY_PRODUCER
+			: LINKED_BINARY_PRODUCER;
 	const resolvesByName = resolvesInstallersByName(options);
 	const context = resolvesByName
 		? Object.freeze({
@@ -1379,7 +1411,7 @@ function linkLocalBinary(
 	});
 	const linkKey =
 		sharedRunner?.key ??
-		artifactActionKey(LINKED_BINARY_PRODUCER, {
+		artifactActionKey(binaryProducer, {
 			cacheVariant: options.linkCacheVariant,
 			compileArguments: compileArguments.map((argument) =>
 				normalizeRuntimeBuildArgument(context.runtimeDirectory, argument),
@@ -1424,8 +1456,8 @@ function linkLocalBinary(
 	};
 	const cached = readArtifactAction(
 		binaryCacheDirectory,
-		"linked-binary",
-		LINKED_BINARY_PRODUCER,
+		binaryStage,
+		binaryProducer,
 		linkKey,
 	);
 	phaseStartedAt = performance.now();
@@ -1457,14 +1489,14 @@ function linkLocalBinary(
 	let linkCache: "hit" | "miss" = "miss";
 	withArtifactActionLock(
 		binaryCacheDirectory,
-		"linked-binary",
-		LINKED_BINARY_PRODUCER,
+		binaryStage,
+		binaryProducer,
 		linkKey,
 		() => {
 			const raced = readArtifactAction(
 				binaryCacheDirectory,
-				"linked-binary",
-				LINKED_BINARY_PRODUCER,
+				binaryStage,
+				binaryProducer,
 				linkKey,
 			);
 			if (raced !== undefined) {
@@ -1577,8 +1609,8 @@ function linkLocalBinary(
 				const publishStartedAt = performance.now();
 				const published = publishArtifactAction(
 					binaryCacheDirectory,
-					"linked-binary",
-					LINKED_BINARY_PRODUCER,
+					binaryStage,
+					binaryProducer,
 					linkKey,
 					[{ name: "binary", file: binaryPath }],
 				);

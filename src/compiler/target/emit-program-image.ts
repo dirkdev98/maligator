@@ -1,3 +1,4 @@
+import * as path from "node:path";
 import type { IncludedAsset } from "../../assets.ts";
 import type { PlatformData } from "../../platform/catalog.ts";
 import {
@@ -154,6 +155,8 @@ export interface EmitOptions {
 
 	/** The embedded copies of the `maligator:assets` declarations this executable reaches. */
 	assets?: Array<IncludedAsset>;
+	/** When snapshots travel with the generated C, resolve their names from that directory. */
+	assetSourceDirectory?: string;
 
 	/** A native driver can initialize builtins beyond the JavaScript image's manifest. */
 	fullBuiltinMembers?: boolean;
@@ -2887,7 +2890,11 @@ export function emitProgramTranslationUnits(
 			})),
 			"class-accessors-",
 		),
-		...assetDataTranslationUnits(options.assets ?? [], options.symbolSuffix ?? ""),
+		...assetDataTranslationUnits(
+			options.assets ?? [],
+			options.symbolSuffix ?? "",
+			options.assetSourceDirectory,
+		),
 	];
 }
 
@@ -3296,6 +3303,7 @@ export function assetTableLines(
 export function assetDataTranslationUnits(
 	assets: ReadonlyArray<IncludedAsset>,
 	suffix: string,
+	sourceDirectory?: string,
 ): Array<GeneratedTranslationUnit> {
 	return assets.flatMap((asset, assetIndex) => {
 		const files = asset.files.flatMap((file, fileIndex) =>
@@ -3306,12 +3314,18 @@ export function assetDataTranslationUnits(
 		);
 		if (files.length === 0) return [];
 		const source = files
-			.flatMap(({ sourcePath, size, symbol }) => [
-				`const unsigned char ${symbol}[] = {`,
-				`#embed "${cEscapeString(sourcePath)}"`,
-				"};",
-				`static_assert(sizeof ${symbol} == ${size}, "asset file changed after it was recorded");`,
-			])
+			.flatMap(({ sourcePath, size, symbol }) => {
+				const file =
+					sourceDirectory === undefined
+						? sourcePath
+						: path.relative(sourceDirectory, sourcePath).split(path.sep).join("/");
+				return [
+					`const unsigned char ${symbol}[] = {`,
+					`#embed "${cEscapeString(file)}"`,
+					"};",
+					`static_assert(sizeof ${symbol} == ${size}, "asset file changed after it was recorded");`,
+				];
+			})
 			.join("\n");
 		return [
 			{
@@ -3331,7 +3345,15 @@ function inlineAssetData(options: EmitOptions): Array<string> {
 	return assetDataTranslationUnits(
 		options.assets ?? [],
 		options.symbolSuffix ?? "",
+		options.assetSourceDirectory,
 	).flatMap((unit) => unit.sourceChunks);
+}
+
+function assetInstallPayload(asset: EmbeddedAsset, embeddedNames: ReadonlySet<string>) {
+	// Linked handles use the image's asset table. Only live handles need a disk path.
+	return embeddedNames.has(asset.name)
+		? { kind: asset.kind, name: asset.name }
+		: embeddedAsset(asset);
 }
 
 function nativeStackRootsAreConservative(
@@ -3364,6 +3386,7 @@ function malRuntimeImageStruct(
 ): Array<string> {
 	const lines: Array<string> = [];
 	const assets = options.assets ?? [];
+	const embeddedAssetNames = new Set(assets.map(({ name }) => name));
 	for (const [index, layout] of classLayouts.entries()) {
 		lines.push(
 			`static const i32 mal_class_layout_${index}_keys${suffix}[] = { ${layout.keys.length === 0 ? "0" : layout.keys.join(", ")} };`,
@@ -3583,12 +3606,13 @@ function malRuntimeImageStruct(
 				`static const MalHostInstallSlot mal_host_install_${i}_slots${suffix}[] = {`,
 			);
 			for (const { name, slot, constant, data } of install.exports) {
-				// A built executable keeps where its assets came from, not the commands
-				// that produced them.
 				const payload =
 					constant ??
 					(install.installer === EMBED_INSTALLER && data !== undefined
-						? (embeddedAsset(data as unknown as EmbeddedAsset) as unknown as PlatformData)
+						? (assetInstallPayload(
+								data as unknown as EmbeddedAsset,
+								embeddedAssetNames,
+							) as unknown as PlatformData)
 						: data);
 				lines.push(
 					`    { .name = "${cEscapeString(name)}", .slot = ${slot}, .data = ${payload === undefined ? "nullptr" : `"${cEscapeString(JSON.stringify(payload))}"`} },`,

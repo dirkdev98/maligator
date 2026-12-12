@@ -29,6 +29,7 @@ export interface NativeCommandOptions {
 export interface NativeCommand {
 	tool: string;
 	args: ReadonlyArray<string>;
+	cwd?: string;
 }
 
 export interface NativeCommandMeasurement {
@@ -47,7 +48,10 @@ function shellQuote(argument: string): string {
 }
 
 function shellCommand(command: NativeCommand): string {
-	return [command.tool, ...command.args].map(shellQuote).join(" ");
+	const invocation = [command.tool, ...command.args].map(shellQuote).join(" ");
+	return command.cwd === undefined
+		? invocation
+		: `(cd ${shellQuote(command.cwd)} && ${invocation})`;
 }
 
 function runCommandWithFileOutput(
@@ -304,7 +308,7 @@ export function runIndependentCommands(
 	if (jobs <= 1) {
 		for (const command of commands) {
 			runCommandWithFileOutput(command.tool, command.args, {
-				cwd: options.cwd,
+				cwd: command.cwd ?? options.cwd,
 				env: options.env,
 				stdout: options.verbose ? "inherit" : "capture",
 				stderr: options.verbose ? "inherit" : "capture",
@@ -503,12 +507,19 @@ function runNativeCommandBatch(
 ): Array<NativeCommandMeasurement | undefined> {
 	if (jobs === 1) {
 		return commands.map((command) =>
-			runNativeCommand(context, command.tool, command.args, options),
+			runNativeCommand(context, command.tool, command.args, {
+				...options,
+				cwd: command.cwd ?? options.cwd,
+			}),
 		);
 	}
 
 	for (const command of commands) {
-		context.onCommand?.({ tool: command.tool, args: command.args, cwd: options.cwd });
+		context.onCommand?.({
+			tool: command.tool,
+			args: command.args,
+			cwd: command.cwd ?? options.cwd,
+		});
 	}
 	if (measuresResources(context, options)) {
 		const reportPaths = commands.map(() => resourceReportPath(context));
@@ -516,6 +527,7 @@ function runNativeCommandBatch(
 			const timedCommands = commands.map((command, index) => ({
 				tool: "/usr/bin/time",
 				args: timeArguments(reportPaths[index]!, command),
+				cwd: command.cwd,
 			}));
 			const stdout = runParallelShellScript(timedCommands, jobs, {
 				cwd: options.cwd,
@@ -526,7 +538,12 @@ function runNativeCommandBatch(
 			if (options.verbose && stdout.length > 0) process.stderr.write(stdout);
 			return commands.map((command, index) => {
 				const measurement = readResourceReport(reportPaths[index]!, command.tool);
-				reportMeasurement(context, command, options, measurement);
+				reportMeasurement(
+					context,
+					command,
+					{ ...options, cwd: command.cwd ?? options.cwd },
+					measurement,
+				);
 				return measurement;
 			});
 		} finally {

@@ -184,6 +184,7 @@ export function runtimeArtifactKey(inputs: {
 }): string {
 	return artifactActionKey(RUNTIME_ARCHIVE_PRODUCER, {
 		compileArguments: inputs.compileArguments,
+		relativeInput: inputs.compileArguments.includes("-flto=thin") || undefined,
 		environmentFingerprint: inputs.environmentFingerprint,
 		sourceHash: inputs.sourceHash,
 		toolchainFingerprint: inputs.toolchainFingerprint,
@@ -457,6 +458,7 @@ function objectActionKey(
 	return artifactActionKey(RUNTIME_OBJECT_PRODUCER, {
 		source: source.logicalPath,
 		preprocessedDigest,
+		relativeInput: layout.flags.includes("-flto=thin") || undefined,
 		arguments: runtimeObjectCodegenArguments(context, layout, source),
 		environment: context.environmentFingerprint,
 		cc: context.toolchain.ccFingerprint,
@@ -597,6 +599,11 @@ function ensureRuntimeObjects(
 	mkdirSync(directory, { recursive: true });
 	const compiler = context.runtimeObjectCompiler ?? context.toolchain.tools.cc;
 	const clangVersion = clangMajorVersion(compiler.version);
+	// LLVM records the input name in bitcode. The projection's basename already
+	// identifies the logical translation unit without the build's scratch path.
+	const compileDirectory = layout.flags.includes("-flto=thin")
+		? path.join(directory, "preprocessed")
+		: undefined;
 	const projected = projectRuntimeSources(
 		context,
 		layout,
@@ -663,12 +670,12 @@ function ensureRuntimeObjects(
 						: []),
 					"-c",
 					// The .i suffix selects preprocessed C across drivers; compile the keyed snapshot.
-					projectedPath,
+					compileDirectory === undefined ? projectedPath : path.basename(projectedPath),
 					"-o",
 					output,
 				]),
 			})),
-		{ verbose, jobs },
+		{ verbose, jobs, cwd: compileDirectory },
 	);
 	if (pending.length > 0) {
 		context.onBuildPhase?.({

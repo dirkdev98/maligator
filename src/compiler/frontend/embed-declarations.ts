@@ -80,6 +80,7 @@ export function canonicalEmbedDeclaration(
 	request: EmbedRequest,
 	resolvedPath: string,
 	resolveCwd: (cwd: string | undefined) => string,
+	logicalPath = resolvedPath,
 ): EmbedDeclaration {
 	const asset = {
 		kind: request.kind,
@@ -95,7 +96,10 @@ export function canonicalEmbedDeclaration(
 	});
 	return {
 		...asset,
-		name: hash("sha256", JSON.stringify(asset), "hex").slice(0, 32),
+		name: hash("sha256", JSON.stringify({ ...asset, path: logicalPath }), "hex").slice(
+			0,
+			32,
+		),
 		...(request.build === undefined ? {} : { build: producer(request.build) }),
 		...(request.watch === undefined ? {} : { watch: producer(request.watch) }),
 		...(request.use === undefined ? {} : { use: { ...request.use } }),

@@ -119,7 +119,8 @@ the Maligator cache through whichever form the linker accepts: `ld64`'s
 option that GNU ld and gold use. Unsupported LTO or stripping emits a warning and
 continues with a valid `-O2` executable. Missing required C2x or C++ link capability
 is a hard error. Stripping does not remove Maligator's own JavaScript source-position
-tables.
+tables. ThinLTO compilation uses relative input names so LLVM's module hashes can
+match across scratch directories.
 
 ### Clang profiles
 
@@ -326,6 +327,8 @@ images of a development build) live in header-free units keyed by their text and
 embedded files' content digests. These units are never preprocessed: an expansion
 spells each byte out as a C literal, multiplying its processing and storage cost.
 An asset or image object is reused until its bytes change.
+The product CLI stages content-addressed asset snapshots alongside its generated
+C, so embedding them uses the same relative file names in each build directory.
 
 Definitions are assigned to deterministic, edit-local hash partitions with a soft
 scheduling target. An indivisible definition may exceed it. Native functions

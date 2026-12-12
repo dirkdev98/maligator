@@ -21,10 +21,10 @@ import { compilerProgramFactsFromConfig } from "./compiler/shared/compiler-facts
 import { emitProgramTranslationUnits } from "./compiler/target/emit-program-image.ts";
 import { emitWorkerRegistryTranslationUnit } from "./compiler/target/emit-worker-images.ts";
 import type { ProgramImage } from "./compiler/target/program-image.ts";
+import { FrontendCompilationSession } from "./frontend-cache.ts";
 import { buildLocalBinary } from "./local-build.ts";
 import { resolveNativeBuildContext } from "./native-build-context.ts";
 import type { ProgramProfileRequest } from "./native-profile.ts";
-import { nativeSourcePath } from "./native-source-path.ts";
 import { portableEvalCompilerBake } from "./portable-compiler-bake.ts";
 import { prepareProfile } from "./profile-artifact.ts";
 import type { PreparedProfile } from "./profile-artifact.ts";
@@ -114,8 +114,8 @@ export function buildProductCli(options: BuildProductCliOptions): string {
 	const compilerBake = { kind: "prebuilt" as const, path: compilerWirePath };
 	const { units: cSource, definition } = emitProductCliTranslationUnits(
 		repositoryRoot,
+		outDir,
 		config,
-		compilerWirePath,
 		options.profile !== undefined,
 		progress,
 	);
@@ -145,7 +145,7 @@ export function buildProductCli(options: BuildProductCliOptions): string {
 	});
 	const executableName = options.name ?? "maligator";
 	progress("linking the product CLI");
-	const binaryPath = buildLocalBinary({
+	const { binaryPath, measurements } = buildLocalBinary({
 		context,
 		name: executableName,
 		cSource,
@@ -153,7 +153,12 @@ export function buildProductCli(options: BuildProductCliOptions): string {
 		mainFile: path.join(runtimeDirectory, "host_main.c"),
 		outDir,
 		cacheSuffix: derivation.cacheSuffix,
-	}).binaryPath;
+		binaryCacheStage: "product-cli-binary",
+	});
+	const rebuilt = measurements.objects.filter(({ cache }) => cache === "miss").length;
+	progress(
+		`product CLI native objects: rebuilt ${rebuilt} of ${measurements.objects.length}; link ${measurements.linkCache} in ${(measurements.linkDurationMs / 1000).toFixed(2)} s`,
+	);
 	if (options.artifactDirectory !== undefined) {
 		progress("creating the deployable artifact");
 		createBuildArtifact({
@@ -175,12 +180,13 @@ export function buildProductCli(options: BuildProductCliOptions): string {
 	return binaryPath;
 }
 
-function emitProductCliTranslationUnits(
+/** Emit the product image and stage the asset bytes referenced by its C sources. */
+export function emitProductCliTranslationUnits(
 	repositoryRoot: string,
+	outDir: string,
 	config: ResolvedBuildConfig,
-	compilerWirePath: string,
-	profile: boolean,
-	progress: (message: string) => void,
+	profile = false,
+	progress: (message: string) => void = () => {},
 ): {
 	units: ReturnType<typeof emitProgramTranslationUnits>;
 	definition: ProgramImage;
@@ -203,7 +209,21 @@ function emitProductCliTranslationUnits(
 		() => {
 			const semantic = loadEntrypointAndRunSemanticAnalysis(
 				path.join(repositoryRoot, "src/product-cli-entry.mts"),
-				{ buildConfig: config, stripTypes: stripCompactTypes },
+				{
+					buildConfig: config,
+					stripTypes: stripCompactTypes,
+					embedLogicalPath: (specifier, resolved) => {
+						if (config.modules.aliases[specifier] === resolved) return specifier;
+						const relative = path.relative(repositoryRoot, resolved);
+						if (
+							path.isAbsolute(relative) ||
+							relative === ".." ||
+							relative.startsWith(`..${path.sep}`)
+						)
+							throw new Error(`Product asset is outside the checkout: ${resolved}`);
+						return `./${relative.split(path.sep).join("/")}`;
+					},
+				},
 			);
 			workerEntries = workerRootEntries(semantic.graph ?? {});
 			return constructSemanticProgramCore(semantic, coreOptions, runPhase);
@@ -212,11 +232,16 @@ function emitProductCliTranslationUnits(
 		runPhase,
 	);
 	progress("embedding product CLI assets");
-	const declarations = embedDeclarationsOf([definition.runtime]);
-	const assets = collectEmbeddedAssets(declarations);
+	const declarations = embedDeclarationsOf([definition.runtime]).sort((left, right) =>
+		left.name < right.name ? -1 : left.name > right.name ? 1 : 0,
+	);
+	const assets = collectEmbeddedAssets(declarations, {
+		cacheDirectory: outDir,
+		session: new FrontendCompilationSession(),
+	});
+	const compilerWirePath = config.modules.aliases["maligator-product:compiler-wire"];
 	const compilerWireName = declarations.find(
-		(declaration) =>
-			declaration.kind === "file" && declaration.path === path.resolve(compilerWirePath),
+		(declaration) => declaration.kind === "file" && declaration.path === compilerWirePath,
 	)?.name;
 	const compilerWire = assets.find((asset) => asset.name === compilerWireName);
 	if (compilerWire === undefined)
@@ -227,9 +252,13 @@ function emitProductCliTranslationUnits(
 	return {
 		units: [
 			...emitProgramTranslationUnits(definition, {
-				sourcePath: nativeSourcePath,
+				sourcePath: (file) =>
+					path.isAbsolute(file)
+						? path.relative(repositoryRoot, file).split(path.sep).join("/")
+						: file,
 				compiled: true,
 				assets,
+				assetSourceDirectory: outDir,
 				toolchainBridge: true,
 			}),
 			emitWorkerRegistryTranslationUnit(
