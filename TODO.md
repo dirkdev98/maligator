@@ -954,12 +954,6 @@ distinct when measuring text work.
       Measure fewer queue objects with equivalent callbacks, drain and bounded
       memory across both small-file write cases.
 
-- [ ] Reduce the Brotli encoder's workspace cost. `zlib-brotli-compress-stream` takes
-      about 2,230 ns and 33.40k process instructions per KiB on Maligator, against
-      Node's 1,860 ns and 27.95k and Bun's 1,659 ns and 25.84k. Samples under
-      `mal_zlib_pump` include codec allocation, zero-fill and match finding.
-      Keep the compression settings and encoded bytes fixed in the comparison.
-
 - [ ] Attribute the gzip sync round-trip gap to Bun. `zlib-gzip-sync-roundtrip`
       takes about 1,302 ns and 24.79k process instructions per KiB on Maligator,
       against Node's 2,343 ns and 46.35k and Bun's 1,181 ns and 17.04k. Measure

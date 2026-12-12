@@ -175,17 +175,23 @@ try {
 	console.log("corrupt", error.name, error.code, error.errno);
 }
 
-const brotliFlushing = zlib.createBrotliCompress();
+const brotliFlushing = zlib.createBrotliCompress({
+	params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 },
+});
 const brotliFlushed = [];
 brotliFlushing.on("data", (chunk) => brotliFlushed.push(chunk));
-brotliFlushing.write("brotli flush ");
+const brotliPlain = Buffer.alloc(1 << 20, "brotli flush ");
+brotliFlushing.write(brotliPlain);
 await new Promise((resolve) => brotliFlushing.flush(resolve));
 await new Promise((resolve) => brotliFlushing.flush(resolve));
 brotliFlushing.end("done");
 await new Promise((resolve) => brotliFlushing.on("end", resolve));
 console.log(
 	"brotli flush",
-	zlib.brotliDecompressSync(Buffer.concat(brotliFlushed)).toString(),
+	zlib
+		.brotliDecompressSync(Buffer.concat(brotliFlushed))
+		.equals(Buffer.concat([brotliPlain, Buffer.from("done")])),
+	brotliFlushing.bytesWritten,
 );
 
 const resettable = zlib.createDeflate();

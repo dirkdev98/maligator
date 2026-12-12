@@ -6,41 +6,102 @@ use brotli::enc::encode::{
 use brotli::enc::BrotliAlloc;
 use brotli::{Allocator, SliceWrapper, SliceWrapperMut};
 use brotli_decompressor::{BrotliDecompressStream, BrotliResult, BrotliState};
+use core::ptr::NonNull;
 
 use super::{
     Codec, PumpResult, MAL_ZLIB_STATUS_DATA_ERROR, MAL_ZLIB_STATUS_INVALID_ARGUMENT,
     MAL_ZLIB_STATUS_NEED_INPUT, MAL_ZLIB_STATUS_NEED_OUTPUT, MAL_ZLIB_STATUS_STREAM_END,
 };
 
-struct Block<T>(Box<[T]>);
+struct Block<T> {
+    data: NonNull<[T]>,
+    #[cfg(target_os = "macos")]
+    mapped: bool,
+}
+
+impl<T> Block<T> {
+    fn from_box(data: Box<[T]>) -> Self {
+        Self {
+            data: NonNull::from(Box::leak(data)),
+            #[cfg(target_os = "macos")]
+            mapped: false,
+        }
+    }
+}
 
 impl<T> Default for Block<T> {
     fn default() -> Self {
-        Self(Box::default())
+        Self::from_box(Box::default())
     }
 }
 
 impl<T> SliceWrapper<T> for Block<T> {
     fn slice(&self) -> &[T] {
-        &self.0
+        // Each block owns its allocation for its entire lifetime.
+        unsafe { self.data.as_ref() }
     }
 }
 
 impl<T> SliceWrapperMut<T> for Block<T> {
     fn slice_mut(&mut self) -> &mut [T] {
-        &mut self.0
+        unsafe { self.data.as_mut() }
     }
 }
 
-struct BrotliAllocator;
+impl<T> Drop for Block<T> {
+    fn drop(&mut self) {
+        #[cfg(target_os = "macos")]
+        if self.mapped {
+            // Only byte slices use mappings, so the element count is the size in bytes.
+            unsafe { libc::munmap(self.data.as_ptr().cast(), self.data.len()) };
+            return;
+        }
+        unsafe { drop(Box::from_raw(self.data.as_ptr())) };
+    }
+}
+
+#[derive(Default)]
+struct BrotliAllocator {
+    #[cfg(target_os = "macos")]
+    lazy_workspace: bool,
+}
 
 impl BrotliAlloc for BrotliAllocator {}
 
-impl<T: Clone + Default> Allocator<T> for BrotliAllocator {
+impl<T: Clone + Default + 'static> Allocator<T> for BrotliAllocator {
     type AllocatedMemory = Block<T>;
 
     fn alloc_cell(&mut self, len: usize) -> Block<T> {
-        Block(vec![T::default(); len].into_boxed_slice())
+        // Darwin's allocator eagerly clears reused large allocations. The encoder's
+        // ring fills from input and may never touch much of the reserved window.
+        #[cfg(target_os = "macos")]
+        if self.lazy_workspace
+            && len >= 1 << 20
+            && core::any::TypeId::of::<T>() == core::any::TypeId::of::<u8>()
+        {
+            // Anonymous pages are zeroed, which is the allocator's default only
+            // for the byte slices admitted above.
+            let data = unsafe {
+                libc::mmap(
+                    core::ptr::null_mut(),
+                    len,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_PRIVATE | libc::MAP_ANON,
+                    -1,
+                    0,
+                )
+            };
+            if data != libc::MAP_FAILED {
+                if let Some(data) = NonNull::new(data.cast::<T>()) {
+                    return Block {
+                        data: NonNull::slice_from_raw_parts(data, len),
+                        mapped: true,
+                    };
+                }
+                unsafe { libc::munmap(data, len) };
+            }
+        }
+        Block::from_box(vec![T::default(); len].into_boxed_slice())
     }
 
     fn free_cell(&mut self, _data: Block<T>) {}
@@ -56,9 +117,9 @@ impl BrotliDecoder {
     pub(super) fn new() -> Self {
         Self {
             decoder: BrotliState::new(
-                BrotliAllocator,
-                BrotliAllocator,
-                BrotliAllocator,
+                BrotliAllocator::default(),
+                BrotliAllocator::default(),
+                BrotliAllocator::default(),
             ),
             total_out: 0,
             complete: false,
@@ -120,7 +181,10 @@ pub(super) struct BrotliEncoder {
 impl BrotliEncoder {
     pub(super) fn new() -> Self {
         Self {
-            encoder: BrotliEncoderStateStruct::new(BrotliAllocator),
+            encoder: BrotliEncoderStateStruct::new(BrotliAllocator {
+                #[cfg(target_os = "macos")]
+                lazy_workspace: true,
+            }),
             complete: false,
         }
     }
