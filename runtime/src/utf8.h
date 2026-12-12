@@ -52,6 +52,12 @@ MalString *mal_string_from_utf8_report(
     MalHeap *heap, const byte *bytes, usize len,
     bool *had_error, MalUtf8DecodeStatus *status);
 
+/** Decode a saved incomplete scalar followed by a borrowed chunk. Caller
+ * splits off any incomplete suffix before passing the bytes to emit. */
+MalString *mal_string_from_utf8_with_pending(
+    MalHeap *heap, const byte *pending, usize pending_len, const byte *bytes, usize len,
+    bool strip_bom, bool *had_error, MalUtf8DecodeStatus *status);
+
 /** Decode UTF-8 with replacement directly into a new engine string. */
 MalString *mal_string_from_utf8(MalHeap *heap, const byte *bytes, usize len);
 

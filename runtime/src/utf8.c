@@ -553,113 +553,284 @@ usize mal_string_utf8_length(const MalString *string) {
     return length > SIZE_MAX ? SIZE_MAX : (usize) length;
 }
 
-static inline usize mal_utf8_ascii_count(const byte *bytes, usize start, usize stop) {
-    usize end = start;
-    while (end < stop && (u8) bytes[end] < 0x80) end++;
-    return end - start;
+static inline bool mal_utf8_is_continuation(u8 unit) {
+    return (unit & 0xc0) == 0x80;
 }
 
-// Decodes well-formed sequences that fit the buffer's encoding without growth;
-// everything else stops the run so the scalar path classifies it. Kept out of
-// line so the scalar decoder stays within its inlining budget.
-__attribute__((noinline))
-static usize mal_utf8_decode_run(MalTextBuffer *buffer, const byte *bytes, usize len, usize i) {
-    usize output = buffer->length;
-    // A sequence never yields more units than bytes, so this byte budget fits the capacity.
-    usize stop = len - i > buffer->capacity - output ? i + (buffer->capacity - output) : len;
-    if (buffer->utf16) {
-        c16 *units = buffer->data;
-        while (i < stop) {
-            u8 lead = (u8) bytes[i];
-            if (lead < 0x80) {
-                usize run = mal_utf8_ascii_count(bytes, i, stop);
-                for (usize k = 0; k < run; k++) units[output + k] = (u8) bytes[i + k];
-                output += run;
+#if MAL_UTF8_NEON
+static inline uint8x16_t mal_utf8_neon_is_continuation(uint8x16_t input) {
+    return vceqq_u8(vandq_u8(input, vdupq_n_u8(0xc0)), vdupq_n_u8(0x80));
+}
+
+static inline bool mal_utf8_decode_latin1_block(const u8 *bytes, u8 *units) {
+    uint8x16x2_t input = vld2q_u8(bytes);
+    uint8x16_t leads = vceqq_u8(vandq_u8(input.val[0], vdupq_n_u8(0xfe)), vdupq_n_u8(0xc2));
+    if (vminvq_u8(vandq_u8(leads, mal_utf8_neon_is_continuation(input.val[1]))) == 0) return false;
+    vst1q_u8(units, vorrq_u8(vshlq_n_u8(input.val[0], 6), vandq_u8(input.val[1], vdupq_n_u8(0x3f))));
+    return true;
+}
+
+static inline uint16x8_t mal_utf8_decode_bmp_lanes(uint8x8_t a, uint8x8_t b, uint8x8_t c) {
+    return vorrq_u16(vshlq_n_u16(vmovl_u8(vand_u8(a, vdup_n_u8(0xf))), 12),
+        vorrq_u16(vshll_n_u8(vand_u8(b, vdup_n_u8(0x3f)), 6),
+            vmovl_u8(vand_u8(c, vdup_n_u8(0x3f)))));
+}
+
+static inline bool mal_utf8_decode_bmp_block(const u8 *bytes, c16 *units) {
+    uint8x16x3_t input = vld3q_u8(bytes);
+    uint8x16_t a = input.val[0], b = input.val[1], c = input.val[2];
+    uint8x16_t leads = vceqq_u8(vandq_u8(a, vdupq_n_u8(0xf0)), vdupq_n_u8(0xe0));
+    uint8x16_t tails = vandq_u8(mal_utf8_neon_is_continuation(b), mal_utf8_neon_is_continuation(c));
+    uint8x16_t overlong = vandq_u8(vceqq_u8(a, vdupq_n_u8(0xe0)), vcltq_u8(b, vdupq_n_u8(0xa0)));
+    uint8x16_t surrogate = vandq_u8(vceqq_u8(a, vdupq_n_u8(0xed)), vcgeq_u8(b, vdupq_n_u8(0xa0)));
+    if (vminvq_u8(vbicq_u8(vandq_u8(leads, tails), vorrq_u8(overlong, surrogate))) == 0) return false;
+    vst1q_u16((u16 *) units, mal_utf8_decode_bmp_lanes(vget_low_u8(a), vget_low_u8(b), vget_low_u8(c)));
+    vst1q_u16((u16 *) units + 8, mal_utf8_decode_bmp_lanes(vget_high_u8(a), vget_high_u8(b), vget_high_u8(c)));
+    return true;
+}
+
+static inline uint16x8x2_t mal_utf8_decode_pair_lanes(
+    uint8x8_t a, uint8x8_t b, uint8x8_t c, uint8x8_t d
+) {
+    uint16x8_t high = vorrq_u16(vshlq_n_u16(vmovl_u8(vand_u8(a, vdup_n_u8(7))), 8),
+        vorrq_u16(vshll_n_u8(vand_u8(b, vdup_n_u8(0x3f)), 2),
+            vmovl_u8(vand_u8(vshr_n_u8(c, 4), vdup_n_u8(3)))));
+    uint16x8_t low = vorrq_u16(vshll_n_u8(vand_u8(c, vdup_n_u8(0xf)), 6),
+        vmovl_u8(vand_u8(d, vdup_n_u8(0x3f))));
+    return (uint16x8x2_t) {{
+        vaddq_u16(high, vdupq_n_u16(0xd800 - 64)),
+        vorrq_u16(low, vdupq_n_u16(0xdc00)),
+    }};
+}
+
+static inline bool mal_utf8_decode_pair_block(const u8 *bytes, c16 *units) {
+    uint8x16x4_t input = vld4q_u8(bytes);
+    uint8x16_t a = input.val[0], b = input.val[1], c = input.val[2], d = input.val[3];
+    uint8x16_t leads = vcleq_u8(vsubq_u8(a, vdupq_n_u8(0xf0)), vdupq_n_u8(4));
+    uint8x16_t tails = vandq_u8(mal_utf8_neon_is_continuation(b),
+        vandq_u8(mal_utf8_neon_is_continuation(c), mal_utf8_neon_is_continuation(d)));
+    uint8x16_t overlong = vandq_u8(vceqq_u8(a, vdupq_n_u8(0xf0)), vcltq_u8(b, vdupq_n_u8(0x90)));
+    uint8x16_t too_large = vandq_u8(vceqq_u8(a, vdupq_n_u8(0xf4)), vcgeq_u8(b, vdupq_n_u8(0x90)));
+    if (vminvq_u8(vbicq_u8(vandq_u8(leads, tails), vorrq_u8(overlong, too_large))) == 0) return false;
+    vst2q_u16((u16 *) units, mal_utf8_decode_pair_lanes(
+        vget_low_u8(a), vget_low_u8(b), vget_low_u8(c), vget_low_u8(d)));
+    vst2q_u16((u16 *) units + 16, mal_utf8_decode_pair_lanes(
+        vget_high_u8(a), vget_high_u8(b), vget_high_u8(c), vget_high_u8(d)));
+    return true;
+}
+#endif
+
+static usize mal_utf8_decode_latin1_run(
+    const u8 *bytes, usize len, usize i, u8 *units, usize capacity, usize *written
+) {
+    usize o = *written;
+    while (i < len && o < capacity) {
+        u8 lead = bytes[i];
+        if (lead < 0x80) {
+            if (len - i >= 8 && capacity - o >= 8 && bytes[i + 3] < 0x80) {
+                usize end = capacity - o < len - i ? i + capacity - o : len;
+                usize run = mal_utf8_ascii_run_end(bytes, i, end) - i;
+                mal_text_buffer_copy_bytes(units + o, bytes + i, run);
+                o += run;
                 i += run;
-            } else if (lead >= 0xc2 && lead <= 0xdf) {
-                if (stop - i < 2 || ((u8) bytes[i + 1] & 0xc0) != 0x80) break;
-                units[output++] = (c16) (((lead & 0x1fu) << 6) | ((u8) bytes[i + 1] & 0x3fu));
-                i += 2;
-            } else if (lead >= 0xe0 && lead <= 0xef) {
-                if (stop - i < 3 || ((u8) bytes[i + 1] & 0xc0) != 0x80 ||
-                    ((u8) bytes[i + 2] & 0xc0) != 0x80) break;
-                u32 cp = ((lead & 0x0fu) << 12) | (((u8) bytes[i + 1] & 0x3fu) << 6) |
-                    ((u8) bytes[i + 2] & 0x3fu);
-                if (cp < 0x800 || (cp >= 0xd800 && cp <= 0xdfff)) break;
-                units[output++] = (c16) cp;
-                i += 3;
-            } else if (lead >= 0xf0 && lead <= 0xf4) {
-                if (stop - i < 4 || ((u8) bytes[i + 1] & 0xc0) != 0x80 ||
-                    ((u8) bytes[i + 2] & 0xc0) != 0x80 || ((u8) bytes[i + 3] & 0xc0) != 0x80) break;
-                u32 cp = ((lead & 0x07u) << 18) | (((u8) bytes[i + 1] & 0x3fu) << 12) |
-                    (((u8) bytes[i + 2] & 0x3fu) << 6) | ((u8) bytes[i + 3] & 0x3fu);
-                if (cp < 0x10000 || cp > 0x10ffff) break;
-                mal_utf16_emit_pair(cp, units + output);
-                output += 2;
-                i += 4;
             } else {
-                break;
+                units[o++] = lead;
+                i++;
             }
-        }
-    } else {
-        u8 *units = buffer->data;
-        while (i < stop) {
-            u8 lead = (u8) bytes[i];
-            if (lead < 0x80) {
-                usize run = mal_utf8_ascii_count(bytes, i, stop);
-                memcpy(units + output, bytes + i, run);
-                output += run;
-                i += run;
-            } else if ((lead & 0xfe) == 0xc2) {
-                // Validate the whole pair run first so the decode loop stays branch-free.
-                usize run_end = i;
-                while (stop - run_end >= 2 && ((u8) bytes[run_end] & 0xfe) == 0xc2 &&
-                    ((u8) bytes[run_end + 1] & 0xc0) == 0x80) run_end += 2;
-                if (run_end == i) break;
-                usize count = (run_end - i) / 2;
-                for (usize k = 0; k < count; k++) {
-                    units[output + k] = (u8)
-                        ((((u8) bytes[i + 2 * k] & 3u) << 6) | ((u8) bytes[i + 2 * k + 1] & 0x3fu));
-                }
-                output += count;
-                i = run_end;
-            } else {
-                break;
+        } else if ((lead & 0xfe) == 0xc2 && len - i >= 2 && mal_utf8_is_continuation(bytes[i + 1])) {
+#if MAL_UTF8_NEON
+            if (len - i >= 32 && capacity - o >= 16 && (bytes[i + 2] & 0xfe) == 0xc2 &&
+                mal_utf8_decode_latin1_block(bytes + i, units + o)) {
+                i += 32;
+                o += 16;
+                continue;
             }
+#endif
+            units[o++] = (u8) ((lead << 6) | (bytes[i + 1] & 0x3f));
+            i += 2;
+        } else {
+            break;
         }
     }
-    buffer->length = output;
+    *written = o;
     return i;
 }
 
-MalString *mal_string_from_utf8_report(
-    MalHeap *heap, const byte *bytes, usize len,
+static inline __attribute__((always_inline)) usize mal_utf8_decode_utf16_valid_kernel(
+    const u8 *bytes, usize len, usize i, c16 *units, usize capacity, usize *written, bool short_ascii_runs
+) {
+    usize o = *written;
+    usize stop = len - i > capacity - o ? i + (capacity - o) : len;
+    while (i < stop) {
+        u8 lead = (u8) bytes[i];
+        if (lead < 0x80) {
+            if (short_ascii_runs) {
+                if (stop - i >= 4 && bytes[i + 3] < 0x80) {
+                    u32 word;
+                    memcpy(&word, bytes + i, sizeof(word));
+                    if ((word & UINT32_C(0x80808080)) == 0) {
+                        for (usize lane = 0; lane < 4; lane++) units[o + lane] = bytes[i + lane];
+                        i += 4;
+                        o += 4;
+                        continue;
+                    }
+                }
+                units[o++] = lead;
+                i++;
+            } else {
+                usize end = i;
+                while (end < stop && (u8) bytes[end] < 0x80) end++;
+                usize run = end - i;
+                for (usize k = 0; k < run; k++) units[o + k] = (u8) bytes[i + k];
+                o += run;
+                i += run;
+            }
+        } else if (lead >= 0xc2 && lead <= 0xdf) {
+            if (stop - i < 2 || ((u8) bytes[i + 1] & 0xc0) != 0x80) break;
+            units[o++] = (c16) (((lead & 0x1fu) << 6) | ((u8) bytes[i + 1] & 0x3fu));
+            i += 2;
+        } else if (lead >= 0xe0 && lead <= 0xef) {
+            if (stop - i < 3 || ((u8) bytes[i + 1] & 0xc0) != 0x80 ||
+                ((u8) bytes[i + 2] & 0xc0) != 0x80) break;
+            u32 cp = ((lead & 0x0fu) << 12) | (((u8) bytes[i + 1] & 0x3fu) << 6) |
+                ((u8) bytes[i + 2] & 0x3fu);
+            if (cp < 0x800 || (cp >= 0xd800 && cp <= 0xdfff)) break;
+            units[o++] = (c16) cp;
+            i += 3;
+        } else if (lead >= 0xf0 && lead <= 0xf4) {
+            if (stop - i < 4 || ((u8) bytes[i + 1] & 0xc0) != 0x80 ||
+                ((u8) bytes[i + 2] & 0xc0) != 0x80 || ((u8) bytes[i + 3] & 0xc0) != 0x80) break;
+            u32 cp = ((lead & 0x07u) << 18) | (((u8) bytes[i + 1] & 0x3fu) << 12) |
+                (((u8) bytes[i + 2] & 0x3fu) << 6) | ((u8) bytes[i + 3] & 0x3fu);
+            if (cp < 0x10000 || cp > 0x10ffff) break;
+            mal_utf16_emit_pair(cp, units + o);
+            o += 2;
+            i += 4;
+        } else {
+            break;
+        }
+    }
+    *written = o;
+    return i;
+}
+
+// Keep the two loop layouts separate so handling short ASCII runs stays out
+// of the dense multibyte loop.
+__attribute__((noinline))
+static usize mal_utf8_decode_utf16_ascii_runs(
+    const u8 *bytes, usize len, usize i, c16 *units, usize capacity, usize *written
+) {
+    return mal_utf8_decode_utf16_valid_kernel(bytes, len, i, units, capacity, written, true);
+}
+
+__attribute__((noinline))
+static usize mal_utf8_decode_utf16_multibyte_runs(
+    const u8 *bytes, usize len, usize i, c16 *units, usize capacity, usize *written
+) {
+    return mal_utf8_decode_utf16_valid_kernel(bytes, len, i, units, capacity, written, false);
+}
+
+static bool mal_utf8_prefer_ascii_runs(const u8 *bytes, usize len) {
+    if (len < 16) return true;
+#if MAL_UTF8_NEON
+    return vaddvq_u8(vshrq_n_u8(vld1q_u8(bytes), 7)) <= 12;
+#else
+    u32 ascii = 0;
+    for (usize i = 0; i < 16; i++) ascii += bytes[i] < 0x80;
+    return ascii >= 4;
+#endif
+}
+
+// Keep the wide decoder's block state out of the short-string admission path.
+__attribute__((noinline))
+static usize mal_utf8_decode_utf16_run(
+    const u8 *bytes, usize len, usize i, c16 *units, usize capacity, usize *written,
+    bool *had_error
+) {
+    usize o = *written;
+#if MAL_UTF8_NEON
+    // A dense prefix can be converted in blocks. Once a block fails, mixed
+    // input moves through the scalar loop without retrying its SIMD loads.
+    if (len - i >= 48 && (bytes[i] & 0xf0) == 0xe0) {
+        while (len - i >= 48 && capacity - o >= 16 &&
+            mal_utf8_decode_bmp_block(bytes + i, units + o)) {
+            i += 48;
+            o += 16;
+        }
+    } else if (len - i >= 64 && (bytes[i] & 0xf8) == 0xf0) {
+        while (len - i >= 64 && capacity - o >= 32 &&
+            mal_utf8_decode_pair_block(bytes + i, units + o)) {
+            i += 64;
+            o += 32;
+        }
+    }
+#endif
+    bool short_ascii_runs = mal_utf8_prefer_ascii_runs(bytes + i, len - i);
+    while (i < len && o < capacity) {
+        i = short_ascii_runs
+            ? mal_utf8_decode_utf16_ascii_runs(bytes, len, i, units, capacity, &o)
+            : mal_utf8_decode_utf16_multibyte_runs(bytes, len, i, units, capacity, &o);
+        if (i == len || o == capacity) break;
+        usize next = i;
+        u32 scalar = mal_utf8_read_scalar((const byte *) bytes, len, &next, had_error);
+        if (scalar > 0xffff) {
+            if (capacity - o < 2) break;
+            mal_utf16_emit_pair(scalar, units + o);
+            o += 2;
+        } else {
+            units[o++] = (c16) scalar;
+        }
+        i = next;
+    }
+    *written = o;
+    return i;
+}
+
+static MalString *mal_string_decode_utf8(
+    MalHeap *heap, const byte *bytes, usize len, u32 head, bool had_error,
     bool *had_error_out, MalUtf8DecodeStatus *status_out
 ) {
-    bool had_error = false;
     MalUtf8DecodeStatus status = MAL_UTF8_DECODE_OK;
     MalString *string = nullptr;
     usize prefix = mal_utf8_ascii_run_end((const u8 *) bytes, 0, len);
-    if (prefix == len) {
+    bool has_head = head != UINT32_MAX;
+    if (prefix == len && !has_head) {
         if (len > MAL_STRING_MAX_CODE_UNITS) status = MAL_UTF8_DECODE_LENGTH_OVERFLOW;
         else string = mal_string_new_ascii(heap, bytes, len);
         goto done;
     }
 
-    MalTextBuffer buffer = {.heap = heap};
+    usize head_width = has_head ? 1 + (head > 0xffff) : 0;
+    MalTextBuffer buffer = {.heap = heap, .utf16 = has_head && head > UINT8_MAX};
+    c16 scratch[64];
+    if (len <= countof(scratch) - head_width) {
+        buffer.data = scratch;
+        buffer.capacity = countof(scratch);
+        buffer.borrowed = true;
+    }
     // The ASCII prefix is exact; the rest is a growth hint, not a decoded-length bound.
-    usize hint = prefix + (len - prefix) / 2;
+    usize hint = prefix + (len - prefix) / 2 + head_width;
     if (hint > MAL_STRING_MAX_CODE_UNITS) hint = MAL_STRING_MAX_CODE_UNITS;
-    mal_text_buffer_hint_capacity(&buffer, hint);
+    if (!buffer.borrowed) mal_text_buffer_hint_capacity(&buffer, hint);
+    if (has_head && mal_text_buffer_reserve(&buffer, head_width) == MAL_TEXT_BUFFER_OK) {
+        if (!buffer.utf16) ((u8 *) buffer.data)[0] = (u8) head;
+        else if (head_width == 1) ((c16 *) buffer.data)[0] = (c16) head;
+        else mal_utf16_emit_pair(head, buffer.data);
+        buffer.length = head_width;
+    }
     mal_text_buffer_append_latin1(&buffer, (const u8 *) bytes, prefix);
     usize i = prefix;
     while (i < len && buffer.status == MAL_TEXT_BUFFER_OK) {
         if (buffer.data != nullptr) {
-            i = mal_utf8_decode_run(&buffer, bytes, len, i);
+            i = buffer.utf16
+                ? mal_utf8_decode_utf16_run((const u8 *) bytes, len, i, buffer.data,
+                    buffer.capacity, &buffer.length, &had_error)
+                : mal_utf8_decode_latin1_run((const u8 *) bytes, len, i, buffer.data,
+                    buffer.capacity, &buffer.length);
             if (i == len) break;
         }
         usize start = i;
-        while (i < len && (u8) bytes[i] < 0x80) i++;
+        if (i < len && (u8) bytes[i] < 0x80) i = mal_utf8_ascii_run_end((const u8 *) bytes, i, len);
         if (i != start) {
             mal_text_buffer_append_latin1(&buffer, (const u8 *) bytes + start, i - start);
             continue;
@@ -683,7 +854,7 @@ MalString *mal_string_from_utf8_report(
     }
     if (buffer.status == MAL_TEXT_BUFFER_OK) {
         // This decoder never truncates, so promotion proves a wide unit remains.
-        string = buffer.utf16
+        string = buffer.utf16 && !buffer.borrowed
             ? mal_string_new_utf16_owned(heap, buffer.data, buffer.length)
             : mal_text_buffer_finish(heap, &buffer);
     } else {
@@ -695,6 +866,33 @@ done:
     if (had_error_out != nullptr) *had_error_out = had_error;
     if (status_out != nullptr) *status_out = status;
     return string;
+}
+
+MalString *mal_string_from_utf8_report(
+    MalHeap *heap, const byte *bytes, usize len,
+    bool *had_error, MalUtf8DecodeStatus *status
+) {
+    return mal_string_decode_utf8(heap, bytes, len, UINT32_MAX, false, had_error, status);
+}
+
+MalString *mal_string_from_utf8_with_pending(
+    MalHeap *heap, const byte *pending, usize pending_len, const byte *bytes, usize len,
+    bool strip_bom, bool *had_error, MalUtf8DecodeStatus *status
+) {
+    byte head[4];
+    memcpy(head, pending, pending_len);
+    usize take = sizeof(head) - pending_len;
+    if (take > len) take = len;
+    if (take != 0) memcpy(head + pending_len, bytes, take);
+    usize consumed = 0;
+    bool malformed = false;
+    u32 scalar = mal_utf8_read_scalar(head, pending_len + take, &consumed, &malformed);
+    // The pending bytes form a valid incomplete scalar, so reconsumption can
+    // only return bytes from the new chunk.
+    usize skip = consumed - pending_len;
+    if (scalar == 0xfeff && strip_bom) scalar = UINT32_MAX;
+    return mal_string_decode_utf8(heap, skip == 0 ? bytes : bytes + skip, len - skip,
+        scalar, malformed, had_error, status);
 }
 
 MalString *mal_string_from_utf8(MalHeap *heap, const byte *bytes, usize len) {

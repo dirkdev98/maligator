@@ -447,22 +447,36 @@ MalValue mal_text_decoder_state_decode(
             "TextDecoder.decode input is too large");
         return mal_value_new_undefined();
     }
-    usize total = old_pending + len;
+    // At least three new bytes make the incomplete suffix independent of the
+    // previous chunk. Only the leading scalar can consume bytes from both.
+    bool separate_pending = encoding == MAL_TEXT_ENCODING_UTF8 && old_pending != 0 &&
+        len >= 3 && !span.shared;
+    usize total = separate_pending ? len : old_pending + len;
+    byte small[64];
     byte *combined_storage = nullptr;
     const byte *combined = bytes;
-    // Shared input is decoded from a private snapshot (the decoders reread bytes).
+    const byte *carry = nullptr;
     if (old_pending != 0 || (span.shared && len > 0)) {
-        combined_storage = malloc(total);
-        if (combined_storage == nullptr) {
-            mal_vm_throw_allocation_error(vm);
-            return mal_value_new_undefined();
+        byte *staged = small;
+        if (!separate_pending && total > sizeof(small)) {
+            combined_storage = malloc(total);
+            if (combined_storage == nullptr) {
+                mal_vm_throw_allocation_error(vm);
+                return mal_value_new_undefined();
+            }
+            staged = combined_storage;
         }
         u32 packed = state >> MAL_TEXT_DECODER_PENDING_BYTES_SHIFT;
         for (usize i = 0; i < old_pending; i++) {
-            combined_storage[i] = (byte) (packed >> (i * 8));
+            staged[i] = (byte) (packed >> (i * 8));
         }
-        mal_buffer_source_span_read(&span, 0, combined_storage + old_pending, len);
-        combined = combined_storage;
+        if (separate_pending) {
+            carry = staged;
+        } else {
+            // The decoders can reread bytes, so shared input needs an atomic snapshot.
+            mal_buffer_source_span_read(&span, 0, staged + old_pending, len);
+            combined = staged;
+        }
     }
 
     usize decode_len = total;
@@ -483,17 +497,20 @@ MalValue mal_text_decoder_state_decode(
 
     if (encoding == MAL_TEXT_ENCODING_UTF8) {
         usize start = 0;
-        if ((state & MAL_TEXT_DECODER_BOM_SEEN) == 0 && decode_len > 0) {
+        bool strip_bom = (state & (MAL_TEXT_DECODER_BOM_SEEN | MAL_TEXT_DECODER_IGNORE_BOM)) == 0;
+        if (decode_len > 0 || separate_pending) {
             state |= MAL_TEXT_DECODER_BOM_SEEN;
-            if ((state & MAL_TEXT_DECODER_IGNORE_BOM) == 0 && decode_len >= 3 &&
+            if (!separate_pending && strip_bom && decode_len >= 3 &&
                 (u8) combined[0] == 0xef && (u8) combined[1] == 0xbb &&
                 (u8) combined[2] == 0xbf) start = 3;
         }
         bool had_error;
         MalUtf8DecodeStatus status;
-        MalString *string = mal_string_from_utf8_report(
-            &vm->heap, start == 0 ? combined : combined + start,
-            decode_len - start, &had_error, &status);
+        MalString *string = separate_pending
+            ? mal_string_from_utf8_with_pending(&vm->heap, carry, old_pending,
+                combined, decode_len, strip_bom, &had_error, &status)
+            : mal_string_from_utf8_report(&vm->heap, start == 0 ? combined : combined + start,
+                decode_len - start, &had_error, &status);
         free(combined_storage);
         if (string == nullptr) {
             if (status == MAL_UTF8_DECODE_LENGTH_OVERFLOW) {

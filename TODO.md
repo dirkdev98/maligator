@@ -1240,12 +1240,10 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       needs the WebIDL harness. Keep active Streams WPT green under normal and
       GC-stress execution.
 
-- [ ] Close the remaining Web Streams throughput gaps. In local runs ordered
-      Maligator, Node, Bun, `web-stream-text-decoder` takes about 1,305, 1,497,
-      1,063 ns/chunk, and `web-stream-response-text` takes 1,151, 1,011, 1,238
-      ns/KiB. UTF-8 conversion dominates both profiles. Gzip and raw DEFLATE
-      round trips take about 5,805/5,553/5,475 and 5,717/5,519/5,305 ns/KiB.
-      The compression profile spends most of its time in the codec.
+- [ ] Close the Web Streams compression throughput gaps. Gzip and raw DEFLATE
+      round trips take about 5,805/5,553/5,475 and 5,717/5,519/5,305 ns/KiB in
+      Maligator, Node, and Bun respectively. The profiles spend most of their
+      time in the codec.
 
 - [ ] Reduce stream promise churn. `node-stream-from-web` takes about
       310/390/302 ns/chunk, `web-stream-from-async-iterable` takes
@@ -1324,10 +1322,12 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       cut the 57-instruction lookup to 35 and buffer-frame-parser instructions by
       3.7%, but frame time stayed within 0.3% and raw Express (5.8 of 21.45
       watched calls hit) moved +0.21% (interval -0.33..+0.31%), so it was dropped.
-- [ ] Profile dense byte-array conversion, short UTF-8 conversion and Buffer writes
-      on routed requests. Dense byte arrays take about 186 CPU ns per conversion,
-      against Node's 93 and Bun's 61. Short UTF-8 conversion and writes trail
-      Node by about 54 and 93 ns respectively on the shared laptop.
+- [ ] Profile dense byte-array conversion and UTF-8 on routed requests. Dense
+      byte arrays previously took about 186 CPU ns per conversion, against
+      Node's 93 and Bun's 61. With 16 ASCII bytes, the local UTF-8 matrix puts
+      `Buffer.from` at 74/67/63 ns and `Buffer.write` at 25/21/21 ns in Maligator,
+      Node, and Bun. Decoding 32K mixed BMP code units takes about 37.5/20.9/22.7
+      µs. Profile the scalar validation cost on a real mixed-width payload.
 
 - [ ] Measure query serialization and legacy URL parsing in a routed request that
       uses both. Profile the remaining cost of taking the enumerable key snapshot

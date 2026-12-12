@@ -79,6 +79,31 @@ check(
 );
 check("ignoreBOM preserves split BOM", ignoredBom.decode(bytes([0xbb, 0xbf])) === "﻿");
 
+for (const ignoreBOM of [false, true]) {
+	const decoder = new TextDecoder("utf-8", { ignoreBOM });
+	const start = decoder.decode(bytes([0xef]), { stream: true });
+	const tail = decoder.decode(bytes([0xbb, 0xbf, 0x41, 0x42]), { stream: true });
+	check(
+		"split BOM before a contiguous chunk respects ignoreBOM " + ignoreBOM,
+		start === "" && tail === (ignoreBOM ? "\ufeffAB" : "AB"),
+	);
+}
+
+const splitBom = new TextDecoder();
+splitBom.decode(bytes([0xef, 0xbb]), { stream: true });
+check(
+	"only the initial BOM is stripped when it spans chunks",
+	splitBom.decode(bytes([0xbf, 0xef, 0xbb, 0xbf, 0x41])) === "\ufeffA",
+);
+
+const carried = new TextDecoder();
+carried.decode(bytes([0xf0, 0x9f]), { stream: true });
+check(
+	"an invalid carried scalar reconsumes the lead of the next incomplete scalar",
+	carried.decode(bytes([0xf0, 0x9f, 0x98]), { stream: true }) === "�" &&
+		carried.decode(bytes([0x80, 0x41, 0x42])) === "😀AB",
+);
+
 const oddLe = new TextDecoder("utf-16le");
 check("utf16 odd byte waits", oddLe.decode(bytes([0x61]), { stream: true }) === "");
 check("utf16 odd byte combines", oddLe.decode(bytes([0x00]), { stream: true }) === "a");
@@ -116,6 +141,12 @@ check(
 	throwsTypeError(() => fatal8.decode()),
 );
 check("fatal utf8 reusable after flush error", fatal8.decode(bytes([0x62])) === "b");
+fatal8.decode(bytes([0xe2, 0x82]), { stream: true });
+check(
+	"fatal utf8 rejects an invalid carried scalar before a contiguous chunk",
+	throwsTypeError(() => fatal8.decode(bytes([0x41, 0x42, 0x43]))) &&
+		fatal8.decode(bytes([0x64])) === "d",
+);
 
 const fatal16 = new TextDecoder("utf-16le", { fatal: true });
 check("fatal utf16 odd waits", fatal16.decode(bytes([0x00]), { stream: true }) === "");
