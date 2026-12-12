@@ -548,25 +548,41 @@ static bool enc_collection(SerEncoder *enc, MalValue value, bool is_set) {
     return ok;
 }
 
-// StructuredSerialize collects the keys first, then rechecks HasOwnProperty and
-// calls Get per key, because a getter may delete or redefine later keys. Until
-// something that may run JavaScript is called, the pass that collected a data
-// property's key already holds its value, so the per-key lookups are skipped. Only
-// plain objects and arrays reach here, whose own lookups are ordinary.
-static bool enc_properties(SerEncoder *enc, MalValue value) {
+static bool enc_collect_properties(SerEncoder *enc, MalObject *object) {
     EncRoots *scratch = &enc->scratch;
-    u32 base = scratch->count;
+    if (object->header.type == MAL_HEAP_OBJECT && mal_object_overflow(object) == nullptr) {
+        // Shape slots preserve string insertion order. Index keys use overflow
+        // storage, where the general iterator also handles property order.
+        const MalShape *shape = object->shape;
+        for (u32 slot = 0; slot < shape->inline_count; slot++) {
+            const MalShapeProp *property = &shape->props[slot];
+            if ((property->attrs & MAL_PROPERTY_ENUMERABLE) == 0 || !mal_value_is_string(property->key)) continue;
+            MalPropertyDesc desc = mal_object_shaped_descriptor(object, property);
+            MalValue data = (desc.flags & MAL_PROPERTY_ACCESSOR) == 0 ? desc.value : mal_value_new_empty();
+            if (!enc_roots_push(enc, scratch, property->key) || !enc_roots_push(enc, scratch, data)) return false;
+        }
+        return true;
+    }
     MalPropertyIter iter;
-    mal_property_iter_init(&iter, mal_value_to_object(value), MAL_PROPERTY_ITER_ENUMERABLE_OWN_PROPERTY_ORDER);
+    mal_property_iter_init(&iter, object, MAL_PROPERTY_ITER_ENUMERABLE_OWN_PROPERTY_ORDER);
     MalKey key;
     MalPropertyDesc desc;
-    bool ok = true;
-    while (ok && mal_property_iter_next(&iter, &key, &desc)) {
+    while (mal_property_iter_next(&iter, &key, &desc)) {
         if (key.kind == MAL_KEY_SYMBOL) continue;
         // An accessor's value is read later through Get.
         MalValue data = (desc.flags & MAL_PROPERTY_ACCESSOR) == 0 ? desc.value : mal_value_new_empty();
-        ok = enc_roots_push(enc, scratch, key.value) && enc_roots_push(enc, scratch, data);
+        if (!enc_roots_push(enc, scratch, key.value) || !enc_roots_push(enc, scratch, data)) return false;
     }
+    return true;
+}
+
+// StructuredSerialize collects the keys first, then rechecks HasOwnProperty and
+// calls Get per key, because a getter may delete or redefine later keys. The
+// collected data values remain valid until serialization first invokes JavaScript.
+static bool enc_properties(SerEncoder *enc, MalValue value) {
+    EncRoots *scratch = &enc->scratch;
+    u32 base = scratch->count;
+    bool ok = enc_collect_properties(enc, mal_value_to_object(value));
     u64 collected_at = enc->user_code_calls;
     // The count is patched afterwards: a getter may delete a later key, which is then skipped.
     usize count_at = enc->snap->length;
