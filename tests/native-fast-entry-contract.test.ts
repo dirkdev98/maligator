@@ -31,7 +31,10 @@ import {
 	nativeFastTryAbiKey,
 	renderNativeFastEntry,
 } from "../src/compiler/target/render-native-fast-entry.ts";
-import type { NativeFastTryAbi } from "../src/compiler/target/render-native-fast-entry.ts";
+import type {
+	NativeFastEntryInput,
+	NativeFastTryAbi,
+} from "../src/compiler/target/render-native-fast-entry.ts";
 import type {
 	BytecodeFunction,
 	BytecodeInstruction,
@@ -1214,6 +1217,67 @@ it("changes the result ABI when an admitted call writes the returned parameter",
 	);
 });
 
+it("retains the captured mapping function offered to a host even with a proven direct target", () => {
+	const fn = body(
+		[
+			{ opcode: "LOAD_CAPTURED", dst: 3, ownerFunctionIndex: 7, index: 4 },
+			{
+				opcode: "CALL",
+				dst: 4,
+				callee: 3,
+				thisValue: -1,
+				argumentCount: 1,
+				arguments: [0],
+			},
+			{
+				opcode: "CALL",
+				dst: 5,
+				callee: 1,
+				thisValue: -1,
+				argumentCount: 1,
+				arguments: [4],
+			},
+			{
+				opcode: "CALL",
+				dst: 6,
+				callee: 2,
+				thisValue: -1,
+				argumentCount: 0,
+				arguments: [],
+			},
+			{ opcode: "CREATE_UNDEFINED", dst: 7 },
+			{ opcode: "RETURN", value: 7 },
+		],
+		{ parameterCount: 3, registerCount: 8 },
+	);
+	const input = fastEntryInput(fn);
+	const captures: Array<[number, number]> = [];
+	const entry = renderNativeFastEntry({
+		...input,
+		instructions: [undefined, { kind: "call", directFunctionIndex: 8 }],
+		calleeTry: (ip) =>
+			ip === 1
+				? {
+						symbol: "mal_compiled_8_try",
+						abi: { result: { kind: "boxed" }, omitEnvironment: true },
+						environment: "nullptr",
+						readsCallee: false,
+						readsCaptures: false,
+					}
+				: undefined,
+		// Feasibility probes also ask for bindings. Only the emitted body owes the host a callee.
+		onProbeReachability: () => {
+			captures.length = 0;
+		},
+		capturedLoad: (owner, slot) => {
+			captures.push([owner, slot]);
+			return input.capturedLoad(owner, slot);
+		},
+	});
+	expect(entry).toBeDefined();
+	expect(captures).toContainEqual([7, 4]);
+});
+
 it("keys every fast ABI component independently of descriptor allocation", () => {
 	const abis: ReadonlyArray<NativeFastTryAbi | undefined> = [
 		undefined,
@@ -1277,6 +1341,12 @@ function unexpectedHelpers(lines: ReadonlyArray<string>): ReadonlyArray<string> 
 }
 
 function fastEntry(
+	...args: Parameters<typeof fastEntryInput>
+): ReadonlyArray<string> | undefined {
+	return renderNativeFastEntry(fastEntryInput(...args));
+}
+
+function fastEntryInput(
 	fn: BytecodeFunction,
 	calleeTry: (ip: number) =>
 		| string
@@ -1292,8 +1362,8 @@ function fastEntry(
 	directEntry?: NativeDirectEntryPlan,
 	instructions: Parameters<typeof renderNativeFastEntry>[0]["instructions"] = [],
 	prologue: ReadonlyArray<string> = [],
-): ReadonlyArray<string> | undefined {
-	return renderNativeFastEntry({
+): NativeFastEntryInput {
+	return {
 		controlFlow,
 		classLayouts: true,
 		elidedPureIps: [],
@@ -1347,7 +1417,7 @@ function fastEntry(
 		capturePrologue: [],
 		capturedLoad: (owner, index) => `mal_vm_load_captured(env, ${owner}, ${index})`,
 		f64Literal: String,
-	});
+	};
 }
 
 type BinaryOperator = Extract<BytecodeInstruction, { opcode: "BINARY" }>["operator"];

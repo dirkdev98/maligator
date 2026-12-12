@@ -575,7 +575,11 @@ export function renderNativeFastEntry(
 	const registers = new Set<number>();
 	for (const { reads, writes } of accesses.values())
 		for (const register of [...reads, ...writes]) registers.add(register);
-	const calleeLoads = calleeOnlyCaptureLoads(input, graph, accesses, rejected);
+	// A host inspects the actual callee even when the ordinary call has a proven target.
+	const calleeLoads =
+		host === undefined
+			? calleeOnlyCaptureLoads(input, graph, accesses, rejected)
+			: undefined;
 	const result = exported ? undefined : directEntry;
 	const targets = new Set<number>();
 	const body: Array<readonly [number, string]> = [];
@@ -720,7 +724,7 @@ export function renderNativeFastEntry(
 			body.push([ip, "goto __full;"]);
 			continue;
 		}
-		if (elided.has(ip) || calleeLoads.has(ip)) {
+		if (elided.has(ip) || calleeLoads?.has(ip)) {
 			body.push([ip, ""]);
 			continue;
 		}
