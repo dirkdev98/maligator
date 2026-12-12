@@ -1,4 +1,5 @@
-import { Readable, Transform } from "node:stream";
+import { Readable, Transform, Writable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import zlib, {
 	constants,
 	createBrotliDecompress,
@@ -120,6 +121,31 @@ async function main() {
 			writeCompleted === 1 &&
 			retained.every((chunk) => chunk.length <= 128),
 		"paused decoder retains input, callback and output across collections",
+	);
+
+	const encoded = Buffer.from(lifetimeGzip);
+	const input = Buffer.concat([encoded, encoded]);
+	let sent = false;
+	const source = new Readable({
+		read() {
+			const chunk = sent ? null : input;
+			sent = true;
+			queueMicrotask(() => this.push(chunk));
+		},
+	});
+	const decoded = [];
+	const slowSink = new Writable({
+		highWaterMark: 64,
+		write(chunk, encoding, callback) {
+			decoded.push(chunk);
+			queueMicrotask(callback);
+		},
+	});
+	const decoder = createGunzip({ chunkSize: 64, readableHighWaterMark: 64 });
+	await pipeline(source, decoder, slowSink);
+	check(
+		Buffer.concat(decoded).toString() === "kept-output-".repeat(1024),
+		"draining decoded output lets a paused pipeline finish",
 	);
 
 	const reentrant = createGunzip({ chunkSize: 64, readableHighWaterMark: 128 });

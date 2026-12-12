@@ -1033,12 +1033,17 @@ static MalValue zlib_transform(MalVm *vm, MalValue receiver, const MalValue *arg
 
 static MalValue zlib_read(MalVm *vm, MalValue receiver, const MalValue *args,
     i32 argc, MalValue nt, MalValue callee) {
-    (void) args; (void) argc; (void) nt;
-    // Without a pending chunk the stream stays reading until the next write pushes
-    // output, as a Transform's does; clearing it would pull again on every turn and
-    // starve the producer's own timers and I/O.
+    (void) nt;
     MalNodeZlibObject *state = zlib_state_from_callee(callee);
-    if (!mal_value_is_callable(state->callback)) return mal_value_new_undefined();
+    if (!mal_value_is_callable(state->callback)) {
+        // Transform can hold a completed write until the readable side makes room.
+        // Its _read releases that write, leaving an idle stream waiting for input.
+        MalValue read = zlib_get(vm, vm->intrinsics[MAL_INTRINSIC_NODE_TRANSFORM_PROTOTYPE], "_read");
+        if (vm->completion.kind != MAL_COMPLETION_THROW) {
+            mal_vm_call_value(vm, read, receiver, args, argc);
+        }
+        return mal_value_new_undefined();
+    }
     zlib_stream_pump(vm, zlib_slot(callee, 0), receiver);
     MalValue readable_state = zlib_get(vm, receiver, "_readableState");
     mal_node_stream_state_set(vm, readable_state, "_malReading", mal_value_new_boolean(false));
