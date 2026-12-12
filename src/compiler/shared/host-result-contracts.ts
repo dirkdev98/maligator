@@ -1704,6 +1704,10 @@ export const CAPTURED_HOST_RESULTS = exportsWithContracts(
 	],
 	[returned(BOOLEAN), "globalThis.process.sourceMapsEnabled<get>"],
 	[returned(OBJECT), "%MAL_INTRINSIC_NODE_FS_MODULE%.promises<get>"],
+	// node:crypto's Web Crypto exports are getters over the runtime's one Crypto singleton.
+	[installedObject("Crypto"), "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.webcrypto<get>"],
+	[installedObject("SubtleCrypto"), "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.subtle<get>"],
+	[returned(OBJECT), "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues<get>"],
 	[strings, "%MAL_INTRINSIC_NODE_TLS_MODULE%.rootCertificates<get>"],
 	[
 		selected("return", { kind: "buffer-encoding", argument: 1 }),
