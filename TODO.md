@@ -885,16 +885,13 @@ distinct when measuring text work.
       allocation with independently retained stream states before changing the
       collector.
 
-- [ ] Close the remaining node:stream per-chunk gap. The `node-stream-pipeline`,
-      `-passthrough` and `-transform` runtime-gap cases take about 1,483, 2,517 and
-      2,887 instructions per chunk against Node's 612, 1,780 and 1,666 and Bun's
-      1,478, 2,462 and 2,250 in local pairs. Compiled native calls now publish one
-      root span but still count native frames, and Buffer `chunk.length` goes
-      through the typed-array leaf. A direct static length row saved about four
-      instructions per chunk and raised instructions per request on raw-body
-      POST. The separate `node-stream-pipeline-backpressure` case retires about
-      8,082 instructions against Node's 6,330 and Bun's 7,593 while each batch
-      waits on drain.
+- [ ] Close the remaining node:stream gaps in flowing consumers. Profile `_read`
+      and listener dispatch with `node-readable-listen-*`, and `_write` and its
+      callback with `node-readable-pipe-16kib` and `node-readable-pipeline-*`.
+      Check `node-stream-pipeline-backpressure` for drain ordering and use the
+      PassThrough and Transform cases to price the same change through a second
+      stage. A direct static `chunk.length` row saved about four instructions per
+      chunk and raised instructions per request on raw-body POST.
 
 - [ ] Reduce EventEmitter listener costs. A persistent listener takes about 370 retired
       instructions to emit. Once plus emit takes about 2,050 instructions (Node 1,680,
@@ -1247,12 +1244,12 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       keep chunk delivery at the existing microtask boundary.
 
 - [ ] Reduce the remaining compiled for-await dispatch costs. Bound requests on
-      async generators and Web streams skip unobservable iterator result objects.
+      async generators, Web streams and node:stream Readables skip unobservable
+      iterator result objects.
       Compiled coroutines receive resume inputs without storing them in a snapshot.
-      Apply direct value delivery to bound node:stream requests alongside their
-      per-chunk work. Hoisting next-method classification to GetAsyncIterator needs
-      an IR value that survives the loop's suspensions. Keep the bound and generic
-      await emission distinct to preserve LTO inlining on fetch-body loops.
+      Hoisting next-method classification to GetAsyncIterator needs an IR value
+      that survives the loop's suspensions. Keep the bound and generic await
+      emission distinct to preserve LTO inlining on fetch-body loops.
 
 - [ ] Complete BodyInit validation, arbitrary stream bodies, asynchronous consumption,
       BYOB, tee, and remaining Request and Response properties, and curate
@@ -1526,13 +1523,10 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       against Node's 8, and different symbols), and print the Readable async iterator
       as `[object Object]` like Node 26 instead of `[object AsyncIterator]`.
 
-- [ ] node:stream: close the Readable async iteration gap. for await over the
-      `node-stream-async-iterator` case takes about 183 ns and 4,930 instructions
-      per 64 KiB Buffer chunk, against Bun's 137 ns and Node's 264. Over a
-      read()-driven objectMode Readable it retires about 4,490 instructions per
-      chunk, as Bun does. Readable.from over an array retires about 5,100 against
-      Node's 4,050 and Bun's 3,225. Read and push bookkeeping take about a quarter
-      of the samples, the promise protocol 15% and the emits 13%.
+- [ ] node:stream: profile the async iteration gap in `Readable.from(array)` and
+      real HTTP bodies. Compare them with the push-driven `node-readable-iterate-*`
+      and `node-http-incoming-iterate` controls to isolate iterable production and
+      socket delivery costs.
 
 - [ ] Trace filesystem callback and Promise requests, TCP handles, connects,
       shutdowns and queued writes in async_hooks. Cover await continuations,
