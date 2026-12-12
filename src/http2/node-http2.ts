@@ -902,6 +902,9 @@ class SessionCore {
 		this.owner = owner;
 		this.server = server;
 		this.socket = socket;
+		// As Node's session does: with Nagle's algorithm, a WINDOW_UPDATE or the tail of a
+		// DATA burst would wait for the peer to acknowledge earlier output.
+		if (typeof socket.setNoDelay === "function") socket.setNoDelay(true);
 		const local: Settings = { ...getDefaultSettings(), ...options.settings };
 		// As in Node, a header list limit is advertised only when the user sets one;
 		// the host enforces its own default without stating it.
