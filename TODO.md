@@ -910,11 +910,13 @@ distinct when measuring text work.
 - [ ] Close the remaining EventEmitter gaps. Emitting to a persistent listener
       takes about 320 retired instructions (Node 247, Bun 64), and two symbol
       listeners 595 (446, 144). The once wrapper stays constructible and allocates
-      about 224 bytes per cycle; its native function cell keeps a pointer to its
-      own inline captures. Five listener adds and removes on an IncomingMessage
-      take 4,099 (Node 3,932, Bun 2,102), about 310 above the cost before
-      Readable started tracking data listeners for pipe state reuse. Express with
-      raw bodies takes 103,428 per request (Node 93,914, Bun 91,934).
+      about 224 bytes per cycle. Storing every native function's captures at a
+      fixed offset saved 37 instructions and 32 B per cycle and 304 B in hello,
+      but cost 0.1-0.5% on Express and HTTP upload and 0.3-0.4% on self-compile,
+      so shrink the wrapper itself instead. Five listener adds and removes on an
+      IncomingMessage take 4,099 (Node 3,932, Bun 2,102), about 310 above the cost
+      before Readable started tracking data listeners for pipe state reuse. Express
+      with raw bodies takes 103,428 per request (Node 93,914, Bun 91,934).
 
 - [ ] Bound a later-preheader array-initialization experiment to existing
       constant/dominance facts and initialization-region fixtures. Reproduce the original
