@@ -12,7 +12,13 @@ for (const middle of ["", " \t_-!?", "=", "A=", "ŁŁĽ", "\ud841\udc41"]) {
 		for (const limit of [1, 145, 146, 300]) {
 			const destination = Buffer.alloc(limit + 4, 92);
 			const written = destination.write(encoded, 2, limit, "base64");
-			base64.push([written, destination.toString("hex")]);
+			// Bytes between the reported count and the limit are scratch: Node's x86 SIMD
+			// decoder leaves zeros there on early stops, while its arm64 decoder does not.
+			base64.push([
+				written,
+				destination.subarray(0, 2 + written).toString("hex"),
+				destination.subarray(2 + limit).toString("hex"),
+			]);
 		}
 		base64.push(Buffer.from(encoded, "base64url").toString("hex"));
 	}

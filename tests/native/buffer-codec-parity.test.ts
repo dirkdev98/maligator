@@ -6,7 +6,7 @@ import { beforeAll, expect, it } from "vitest";
 import { buildNativeBinary, HOST_MAIN, runToStdout } from "../../src/test-harness.ts";
 
 interface CodecResults {
-	base64: Array<string | [number, string]>;
+	base64: Array<string | [number, string, string]>;
 	utf8: Array<boolean>;
 	typed: Array<string>;
 	streamed: Array<Array<string>>;
@@ -36,7 +36,7 @@ beforeAll(() => {
 	}
 });
 
-it("matches Node's forgiving Base64 output through the last writable byte", () => {
+it("matches Node's forgiving Base64 output without writing past the limit", () => {
 	expect(actual.base64).toEqual(expected.base64);
 });
 
