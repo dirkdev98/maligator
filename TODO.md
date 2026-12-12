@@ -1244,10 +1244,27 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       needs the WebIDL harness. Keep active Streams WPT green under normal and
       GC-stress execution.
 
-- [ ] Close the Web Streams compression throughput gaps. Gzip and raw DEFLATE
-      round trips take about 5,805/5,553/5,475 and 5,717/5,519/5,305 ns/KiB in
-      Maligator, Node, and Bun respectively. The profiles spend most of their
-      time in the codec.
+- [ ] Revisit the Web Streams DEFLATE encoder with the next codec change.
+      Gzip and raw round trips took 6,287/6,588/6,412 and 6,296/6,129/6,146 ns/KiB
+      on macOS, and 8,356/9,237/7,132 and 8,450/10,845/6,612 on Linux arm64
+      (Maligator/Node/Bun, indicative). On macOS, Node overlapped encode and
+      decode on worker threads by about 1,100 ns/KiB. With matched settings, Bun
+      used 13% fewer encoder instructions than zlib-rs and Node. Single-shot
+      gzip took 86.5k/86.3k/75.5k instructions per KiB and raw DEFLATE took
+      85.6k/85.6k/74.4k. Profile the hash and match loop in `deflate_medium` and
+      the Huffman work in `flush_block_only` and `pqdownheap`. `longest_match`
+      uses NEON in zlib-rs and Bun. Batching and native CPU tuning left encoder
+      instructions within 0.3%. The round-trip fixtures already use the full
+      Rust archive. Giving standalone Web gzip the same hardware CRC32 moved
+      encode from 6,025 to 5,775 ns/KiB on macOS and 6,852 to 6,692 on Linux,
+      and added 217,456 and 246,856 bytes to a CompressionStream-only executable.
+
+- [ ] Measure running zlib stream chunks on the blocking pool, as Node's threadpool
+      does. A server that compresses responses then keeps its main thread free, and
+      an encode-decode pipeline overlaps across threads. Price it on gzip responses
+      from an HTTP server and on a compression round trip, once the pool batches its
+      wakeups, and keep small chunks inline where the handoff costs more than the
+      codec.
 
 - [ ] Reduce stream promise churn. `node-stream-from-web` takes about
       310/390/302 ns/chunk, `web-stream-from-async-iterable` takes
