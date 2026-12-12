@@ -32,7 +32,10 @@ u32 mal_node_events_listener_count(MalVm *vm, MalValue receiver, const char *eve
  */
 bool mal_node_events_call_listener_method(
     MalVm *vm, MalValue method, MalValue receiver, const MalValue *args, i32 argc, MalValue *out);
-bool mal_node_events_is_on_method(MalValue method);
+MalValue mal_node_events_on(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee);
+MalValue mal_node_events_remove_listener(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee);
 
 /** Initialize the EventEmitter fields after a derived constructor supplies its table. */
 void mal_node_events_init(MalVm *vm, MalValue receiver, MalValue options);

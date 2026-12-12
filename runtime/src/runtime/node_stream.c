@@ -1671,6 +1671,8 @@ static bool stream_plain_constructor_write(const MalObject *prototype, MalKey ke
         == MAL_PROPERTY_WRITABLE;
 }
 
+static bool stream_is_native(MalVm *vm, MalValue function, MalNativeFunctionCallback callback);
+
 static bool stream_plain_prefinish(MalVm *vm, const MalObject *prototype) {
     MalPropertyResolution on = mal_object_resolve_property(prototype, stream_static_key(vm, "on"));
     if (!on.found || on.desc.flags & MAL_PROPERTY_ACCESSOR) return false;
@@ -1678,9 +1680,10 @@ static bool stream_plain_prefinish(MalVm *vm, const MalObject *prototype) {
     if (!mal_value_is_native_function_object(method)) return false;
     const MalNativeFunctionObject *function = mal_value_to_native_function_object(method);
     if (mal_native_function_object_callback(function) == stream_on) {
+        if (function->slot_count == 0) return stream_is_native(vm, method, stream_on);
         method = mal_native_function_object_get_slot(function, 0);
     }
-    return mal_node_events_is_on_method(method);
+    return stream_is_native(vm, method, mal_node_events_on);
 }
 
 static __attribute__((noinline)) const StreamConstructionLayout *stream_learn_construction_layout(
@@ -3334,12 +3337,14 @@ static MalValue stream_set_encoding(
 static MalValue stream_on(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee) {
-    (void) new_target;
     MalNativeFunctionObject *function = mal_value_to_native_function_object(callee);
-    MalValue base = mal_native_function_object_get_slot(function, 0);
     MalValue added;
-    if (!mal_node_events_call_listener_method(vm, base, receiver, args, argc, &added)) {
-        added = mal_vm_call_value(vm, base, receiver, args, argc).value;
+    if (function->slot_count == 0) {
+        added = mal_node_events_on(vm, receiver, args, argc, new_target, callee);
+    } else {
+        MalValue base = function->slots[0];
+        if (!mal_node_events_call_listener_method(vm, base, receiver, args, argc, &added))
+            added = mal_vm_call_value(vm, base, receiver, args, argc).value;
     }
     if (vm->completion.kind == MAL_COMPLETION_THROW || argc == 0 || !mal_value_is_string(args[0])) {
         return added;
@@ -3382,13 +3387,16 @@ static MalValue stream_on(
 static MalValue stream_remove_listener(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee) {
-    (void) new_target;
     MalNativeFunctionObject *function = mal_value_to_native_function_object(callee);
-    MalValue base = mal_native_function_object_get_slot(function, 0);
-    bool all = mal_value_to_boolean(mal_native_function_object_get_slot(function, 1));
+    bool all = false;
     MalValue removed;
-    if (!mal_node_events_call_listener_method(vm, base, receiver, args, argc, &removed)) {
-        removed = mal_vm_call_value(vm, base, receiver, args, argc).value;
+    if (function->slot_count == 0) {
+        removed = mal_node_events_remove_listener(vm, receiver, args, argc, new_target, callee);
+    } else {
+        MalValue base = function->slots[0];
+        all = mal_value_to_boolean(function->slots[1]);
+        if (!mal_node_events_call_listener_method(vm, base, receiver, args, argc, &removed))
+            removed = mal_vm_call_value(vm, base, receiver, args, argc).value;
     }
     MalValue event = argc > 0 ? args[0] : mal_value_new_undefined();
     if (vm->completion.kind != MAL_COMPLETION_THROW
@@ -12950,11 +12958,12 @@ void mal_host_install_node_stream(
 
     MalValue base_on;
     if (stream_get(vm, roots[1], "on", &base_on)) {
-        MalValue slot = base_on;
+        // The prototype supplies the base operation once, when Readable installs its wrappers.
+        i32 slots = stream_is_native(vm, base_on, mal_node_events_on) ? 0 : 1;
         MalNativeFunctionObject *on = mal_native_function_object_new_with_slots_arity(
             &vm->heap,
             mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-            mal_intrinsic_static_ascii(vm, (const byte *) "on"), 2, stream_on, &slot, 1);
+            mal_intrinsic_static_ascii(vm, (const byte *) "on"), 2, stream_on, &base_on, slots);
         roots[12] = mal_value_from_native_function_object(on);
         mal_intrinsic_define_data(vm, mal_value_to_object(roots[3]),
                                   (const byte *) "on", roots[12], STREAM_METHOD);
@@ -12985,10 +12994,11 @@ void mal_host_install_node_stream(
     for (usize i = 0; i < countof(removal_methods); i++) {
         MalValue slots[] = {mal_value_new_undefined(), mal_value_new_boolean(i != 0)};
         if (!stream_get(vm, roots[1], removal_methods[i], &slots[0])) break;
+        i32 captured = i == 0 && stream_is_native(vm, slots[0], mal_node_events_remove_listener) ? 0 : countof(slots);
         roots[12] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots_arity(
             &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
             mal_intrinsic_static_ascii(vm, (const byte *) removal_methods[i]),
-            i == 0 ? 2 : 1, stream_remove_listener, slots, countof(slots)));
+            i == 0 ? 2 : 1, stream_remove_listener, slots, captured));
         mal_intrinsic_define_data(vm, mal_value_to_object(roots[3]),
             (const byte *) removal_methods[i], roots[12], STREAM_METHOD);
         if (i == 0) {

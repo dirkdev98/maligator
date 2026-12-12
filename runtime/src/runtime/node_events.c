@@ -1041,7 +1041,7 @@ static MalValue ee_constructor(
     return result;
 }
 
-static MalValue ee_on(
+MalValue mal_node_events_on(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target,
     MalValue callee) {
     (void) new_target;
@@ -1586,17 +1586,12 @@ static __attribute__((noinline)) MalValue ee_remove_general(
     return receiver;
 }
 
-static MalValue ee_remove_listener(
+MalValue mal_node_events_remove_listener(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
     (void) new_target;
     (void) callee;
     if (argc >= 2 && ee_change_singleton(vm, receiver, args[0], args[1], false, false)) return receiver;
     return ee_remove_general(vm, receiver, args, argc);
-}
-
-bool mal_node_events_is_on_method(MalValue method) {
-    return mal_value_is_native_function_object(method)
-        && mal_native_function_object_callback(mal_value_to_native_function_object(method)) == ee_on;
 }
 
 bool mal_node_events_call_listener_method(
@@ -1607,8 +1602,8 @@ bool mal_node_events_call_listener_method(
 #endif
     MalNativeFunctionCallback callback =
         mal_native_function_object_callback(mal_value_to_native_function_object(method));
-    if (callback != ee_on && callback != ee_once && callback != ee_prepend_listener
-        && callback != ee_prepend_once_listener && callback != ee_remove_listener) {
+    if (callback != mal_node_events_on && callback != ee_once && callback != ee_prepend_listener
+        && callback != ee_prepend_once_listener && callback != mal_node_events_remove_listener) {
         return false;
     }
     *out = callback(vm, receiver, args, argc, mal_value_new_undefined(), method);
@@ -2703,12 +2698,12 @@ void mal_host_install_node_events(
                                   roots[2], MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
     }
 
-    roots[2] = ee_new_function(vm, "addListener", 2, ee_on);
+    roots[2] = ee_new_function(vm, "addListener", 2, mal_node_events_on);
     mal_intrinsic_define_data(vm, prototype, (const byte *) "addListener", roots[2],
                               MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
     mal_intrinsic_define_data(vm, prototype, (const byte *) "on", roots[2],
                               MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
-    roots[3] = ee_new_function(vm, "removeListener", 2, ee_remove_listener);
+    roots[3] = ee_new_function(vm, "removeListener", 2, mal_node_events_remove_listener);
     mal_intrinsic_define_data(vm, prototype, (const byte *) "removeListener", roots[3],
                               MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
     mal_intrinsic_define_data(vm, prototype, (const byte *) "off", roots[3],
