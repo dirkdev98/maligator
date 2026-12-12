@@ -1134,7 +1134,7 @@ interface NativeCompilationAvailability {
 interface NativeDirectClosureSite {
 	readonly target: number;
 	readonly environment: NativeDirectClosureEnvironment | undefined;
-	/** The creating function and every function calling through the owner scope. */
+	/** The creating function and every function calling through the owner scope that can run. */
 	readonly functions: ReadonlyArray<number>;
 	/** Some caller enters the target's compiled code directly. */
 	readonly called: boolean;
@@ -1158,6 +1158,11 @@ function nativeDirectClosureSites(
 		functions.set(key, participants);
 	};
 	for (const { functionIndex, ip } of uses) {
+		// A function that never runs cannot observe an elided closure object, so a site
+		// needs no native body for it. Rendering one anyway would emit host and FFI
+		// references that the image's host-install manifest, built from the same fact,
+		// never links.
+		if (emissionUnreachable(image, functionIndex)) continue;
 		const native = image.native.functions[functionIndex]!;
 		const plan = native.instructions[ip];
 		const instruction = native.body.instructions[ip];
@@ -1705,10 +1710,10 @@ function prepareNativeFunctionEmission(
 		),
 	};
 	const shouldRender = image.native.functions.map(
-		(fn, index) =>
+		(fn) =>
 			options.useCompiled &&
 			fn.body.instructions[0]?.opcode !== "UNREACHABLE_METHOD" &&
-			(fn.unreachable !== true || closureParticipation[index] !== undefined),
+			fn.unreachable !== true,
 	);
 	const calleesFirst = calleeFirstOrder(references);
 	return (excludedSymbols) => {
