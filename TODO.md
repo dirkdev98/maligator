@@ -1133,6 +1133,24 @@ completions.
       one vectored write and uses fewer instructions than Node (1.13M against
       1.46M).
 
+- [ ] Close the TLS bulk-transfer gap with Bun: 8,163 instructions/KiB against 7,389
+      at a matched AES-128 cipher. Bun negotiates AES-128 by default, where AES-256
+      seal and open cost about 1,060 more per KiB. Let the socket keep decrypted
+      records instead of copying them out. In memory, owned delivery through
+      unbuffered Rustls saved about 500 per KiB. Preserve SNI selection, close
+      notification and reset handling, and compare short and 64 KiB writes at the
+      same negotiated cipher.
+
+- [ ] Close the `Atomics.wait`/`notify` ring gap with Bun, 22,767 instructions/KiB
+      against 17,649, without losing latency: we lead on wall time (1,457 ns/KiB,
+      Bun 2,846, Node 4,680). Specializing the consumer's numeric loop cut 12% of
+      the instructions but parked it about three times as often (3,798 to 12,446
+      context switches) and cost 38% wall time, so parking policy decides this
+      workload. Skip the notify syscall when no eligible waiter is queued, and try
+      a bounded spin before parking in wait. Preserve wait results, timeouts and
+      notification counts against Node and Bun, and check the ring and single-slot
+      ping-pong.
+
 - [ ] Find why Node on Linux reports a TCP reset of an established `node:tls` server
       socket as a clean end (`close` with `hadError` false), while Node on macOS,
       plain `node:net` on both, and Maligator report ECONNRESET. Match it only if it
