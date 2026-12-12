@@ -8,6 +8,7 @@
 
 #include "array_object.h"
 #include "builtin_async_generator.h"
+#include "builtin_data_view.h"
 #include "builtin_iterator.h"
 #include "builtin_promise.h"
 #include "function_object.h"
@@ -16,6 +17,7 @@
 #include "intrinsics.h"
 #include "microtask.h"
 #include "node_buffer.h"
+#include "node_byte_array.h"
 #include "node_events.h"
 #include "node_http.h"
 #include "node_module.h"
@@ -9347,15 +9349,19 @@ static MalValue stream_to_web_data(MalVm *vm, MalValue self, const MalValue *arg
     roots[2] = stream_own(vm, roots[0], "_malWebController");
     MalValue state = stream_own(vm, roots[0], "_readableState");
     if (mal_value_is_typed_array_object(roots[1]) && !stream_truthy_own(vm, state, "objectMode")) {
-        MalTypedArrayObject *source = mal_value_to_typed_array_object(roots[1]);
-        u32 length = mal_typed_array_object_byte_length(source);
-        MalValue length_value = mal_value_from_i32((i32) length);
-        MalCompletion copy = mal_vm_construct_value(vm, vm->intrinsics[MAL_INTRINSIC_TYPED_ARRAY_UINT8_CONSTRUCTOR],
-            &length_value, 1);
-        if (copy.kind == MAL_COMPLETION_THROW) goto done;
-        MalTypedArrayObject *target = mal_value_to_typed_array_object(copy.value);
-        memcpy(target->buffer->data + target->byte_offset, source->buffer->data + source->byte_offset, length);
-        roots[1] = copy.value;
+        MalBufferSourceSpan source = {0};
+        u32 length = mal_buffer_source_span(roots[1], &source) == MAL_BUFFER_SOURCE_SPAN_OK
+            ? (u32) source.length : 0;
+        // The byte copy initializes the entire store before enqueue can expose it.
+        MalValue copy = mal_byte_array_allocate(vm,
+            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_TYPED_ARRAY_UINT8_PROTOTYPE]),
+            length, false, false);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
+        if (length > 0) {
+            mal_buffer_source_span_read(&source, 0,
+                mal_value_to_typed_array_object(copy)->buffer->data, length);
+        }
+        roots[1] = copy;
     }
     stream_call_method(vm, roots[2], "enqueue", &roots[1], 1);
     MalValue desired;
