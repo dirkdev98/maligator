@@ -711,6 +711,11 @@ const memberGroups: ReadonlyArray<
 		"clone",
 	],
 	[
+		["Request", "Response"],
+		"Locks the body and returns a new stream that decodes it as UTF-8.",
+		"textStream",
+	],
+	[
 		["Blob", "File"],
 		"Converts the bounds and content type and copies the selected bytes into a new Blob.",
 		"slice",
@@ -1849,6 +1854,7 @@ const gettersByBrand: ReadonlyArray<
 		"integrity",
 		"isHistoryNavigation",
 		"isReloadNavigation",
+		"keepalive",
 		"method",
 		"mode",
 		"redirect",

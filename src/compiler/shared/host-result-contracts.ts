@@ -3071,6 +3071,7 @@ export type HostObjectKind =
 
 const body = exportsWithContracts(
 	[resolved(STRING), "text"],
+	[hostObject("ReadableStream"), "textStream"],
 	[resolved(OBJECT), "arrayBuffer"],
 	[{ kind: "resolve", value: { mask: OBJECT, brand: "Uint8Array" } }, "bytes"],
 	[{ kind: "resolve", value: { mask: OBJECT, hostObject: "Blob" } }, "blob"],
@@ -5502,7 +5503,7 @@ export const HOST_OBJECT_RESULTS: {
 					"duplex",
 				],
 				[returned(OBJECT | UNDEFINED), "headers", "signal"],
-				[returned(BOOLEAN), "isReloadNavigation", "isHistoryNavigation"],
+				[returned(BOOLEAN), "isReloadNavigation", "isHistoryNavigation", "keepalive"],
 			),
 		]),
 		Response: new Map([
