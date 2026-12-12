@@ -899,16 +899,14 @@ distinct when measuring text work.
       and time per chunk with Node and Bun. Check backpressure, file and HTTP
       throughput, and peak RSS.
 
-- [ ] Reduce EventEmitter listener costs. A persistent listener takes about 370 retired
-      instructions to emit. Once plus emit takes about 2,050 instructions (Node 1,680,
-      Bun 510), including the constructible wrapper and a fresh table when the last
-      listener goes. The wrapper reserves its `prototype` key and creates the object
-      on demand. An on/off pair with another listener present takes about 1,217
-      instructions. Raw-body's five adds and removes on an IncomingMessage take about
-      8,879 instructions (Node 3,937, Bun 2,639). The remaining costs include compiled
-      calls into the native listener methods, listener table mutation and change hooks.
-      EventEmitter and concrete stream constructors install `Symbol(shapeMode)` and
-      `Symbol(kCapture)`. Check changes against raw-body POST and in-process Express.
+- [ ] Close the remaining EventEmitter gaps. Emitting to a persistent listener
+      takes about 374 retired instructions (Node 251, Bun 32), and two symbol
+      listeners 603 (451, 91). The once wrapper stays constructible and allocates
+      about 224 bytes per cycle. Five listener adds and removes on an
+      IncomingMessage take 3,788 (Node 3,934, Bun 877), and Express with raw
+      bodies 103,186 per request (Node 93,330, Bun 92,234). Listener mutation
+      already reuses guarded table and count fields; look at the emit call
+      boundary and the once wrapper next.
 
 - [ ] Bound a later-preheader array-initialization experiment to existing
       constant/dominance facts and initialization-region fixtures. Reproduce the original

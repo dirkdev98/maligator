@@ -1237,7 +1237,7 @@ typedef struct EeEventField {
 #if MAL_REALMS
     MalRealm *realm;
 #endif
-    u16 count_slot;
+    i16 count_slot;
     i16 event_slot;
     i16 mode_slot;
 } EeEventField;
@@ -1294,13 +1294,12 @@ static __attribute__((noinline)) MalObject *ee_fill_event_field(
         || mal_shape_find(shape, ee_hot_key(vm, MAL_HOT_KEY_NEW_LISTENER), MAL_SHAPE_FIND_GET_OWN) >= 0
         || mal_shape_find(shape, ee_hot_key(vm, MAL_HOT_KEY_REMOVE_LISTENER), MAL_SHAPE_FIND_GET_OWN) >= 0) return nullptr;
     i32 count = ee_constructed_count_field(vm, object);
-    if (count < 0) return nullptr;
     i32 mode = mal_shape_find(object->shape, ee_shape_mode_key(vm), MAL_SHAPE_FIND_GET_OWN);
     *row = (EeEventField) {.receiver_shape = object->shape, .table_shape = shape, .key = type,
 #if MAL_REALMS
         .realm = vm->current_realm,
 #endif
-        .event_slot = event < 0 ? -1 : (i16) shape->props[event].slot, .count_slot = (u16) count,
+        .event_slot = event < 0 ? -1 : (i16) shape->props[event].slot, .count_slot = (i16) count,
         .mode_slot = mode < 0 || (object->shape->props[mode].attrs & MAL_PROPERTY_ACCESSOR)
             ? -1 : (i16) object->shape->props[mode].slot};
     return table;
@@ -1331,10 +1330,14 @@ static inline __attribute__((always_inline)) bool ee_change_singleton(
         || mal_object_has_public_overflow(table)) return false;
     i32 slot = row->event_slot;
     if (slot < 0) {
-        if (!add || mal_object_prototype(table) != nullptr || !table->extensible) return false;
+        if (!add || !table->extensible) return false;
+        MalObject *proto = mal_object_prototype(table);
+        if (proto != nullptr
+            && mal_value_from_object(proto) != vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]) return false;
     } else if (mal_object_field_load_shaped(table, (u32) slot) != (add ? MAL_VALUE_UNDEFINED : listener)) return false;
-    u32 count_slot = row->count_slot;
-    MalValue before = fields[count_slot];
+    i32 count_slot = row->count_slot;
+    if (count_slot < 0 && !add) return false;
+    MalValue before = count_slot < 0 ? mal_value_from_i32(0) : fields[count_slot];
     if (!mal_value_is_int32(before)) return false;
     i32 count = (i32) (add ? (u32) mal_value_to_i32(before) + 1 : (u32) mal_value_to_i32(before) - 1);
     MalKey event = {.kind = mal_value_is_symbol(type) ? MAL_KEY_SYMBOL : MAL_KEY_STRING, .value = type};
@@ -1350,9 +1353,10 @@ static inline __attribute__((always_inline)) bool ee_change_singleton(
             mal_gc_unroot(&root);
         }
     }
-    // Both counts are immediate integers. Nothing can resize the receiver's fields
-    // while storing the listener in its distinct table.
-    fields[count_slot] = mal_value_from_i32(count);
+    // A cached own count holds an immediate integer. A stream can still inherit
+    // its count when the first registration adds the receiver's own field.
+    if (count_slot >= 0) fields[count_slot] = mal_value_from_i32(count);
+    else ee_adjust_event_count(vm, receiver, 1);
     if (!add) {
         bool keep;
         if (row->mode_slot >= 0 && object->node_event_fields) {
