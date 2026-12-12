@@ -127,13 +127,18 @@ const RUST_INTL_INSTALLERS = new Set([
 	...Object.keys(INTL_SERVICE_FEATURES).map(intlServiceInstaller),
 ]);
 
-// These installers stay within the archive that omits rustls I/O, Argon2 and
-// Temporal's upstream TZif provider. Unknown and name-resolved installers use
-// the full archive.
-const RUST_STD_FREE_INSTALLERS = new Set([
-	...RING_FREE_INSTALLERS,
-	...RUST_INTL_INSTALLERS,
+// zlib-rs needs std to select the hardware checksum and codec routines.
+const RUST_STD_ZLIB_INSTALLERS = new Set([
+	ZLIB_DECODERS_INSTALLER,
+	ZLIB_WITHOUT_ZSTD_INSTALLER,
+	hostInstallerSymbol("node:zlib"),
 ]);
+
+const RUST_STD_FREE_INSTALLERS = new Set(
+	[...RING_FREE_INSTALLERS, ...RUST_INTL_INSTALLERS].filter(
+		(installer) => !RUST_STD_ZLIB_INSTALLERS.has(installer),
+	),
+);
 
 export function resolveNativeHostFeatures(
 	images: ReadonlyArray<RuntimeImage["hostInstalls"]>,

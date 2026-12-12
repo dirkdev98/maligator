@@ -954,12 +954,6 @@ distinct when measuring text work.
       Measure fewer queue objects with equivalent callbacks, drain and bounded
       memory across both small-file write cases.
 
-- [ ] Attribute the gzip sync round-trip gap to Bun. `zlib-gzip-sync-roundtrip`
-      takes about 1,302 ns and 24.79k process instructions per KiB on Maligator,
-      against Node's 2,343 ns and 46.35k and Bun's 1,181 ns and 17.04k. Measure
-      the encoder and decoder separately with the same decoded bytes and retain
-      the round-trip control.
-
 - [ ] Close the HTTP/2 download gap. `http2-stream-download` takes about 664 ns and
       5.12k instructions per KiB, against Node's 613 ns and 5.89k and Bun's 660 ns and
       4.76k; the runtime-gap harness puts it at 1.11x Node. The case is latency-bound:

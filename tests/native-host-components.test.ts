@@ -6,6 +6,8 @@ import {
 	HOST_PERSONALITY_INSTALLER,
 	hostInstallerSymbol,
 	WEB_FETCH_INSTALLER,
+	ZLIB_DECODERS_INSTALLER,
+	ZLIB_WITHOUT_ZSTD_INSTALLER,
 } from "../src/compiler/frontend/host-modules.ts";
 import {
 	imageUsesUrlParser,
@@ -37,7 +39,10 @@ it("retains ring for drivers that resolve installers by name", () => {
 it.each([
 	hostInstallerSymbol("node:tls"),
 	hostInstallerSymbol("node:crypto"),
+	hostInstallerSymbol("node:zlib"),
 	TEMPORAL_INSTALLER,
+	ZLIB_DECODERS_INSTALLER,
+	ZLIB_WITHOUT_ZSTD_INSTALLER,
 ])("retains the full Rust archive for %s", (installer) => {
 	expect(resolveNativeHostFeatures([[{ installer, exports: [] }]]).usesRustStd).toBe(
 		true,
