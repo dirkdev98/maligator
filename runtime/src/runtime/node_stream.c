@@ -1784,17 +1784,22 @@ static void stream_schedule_readable_end(MalVm *vm, MalValue receiver) {
     stream_enqueue_receiver_task(vm, STREAM_TASK_END_READABLE, receiver);
 }
 
-static void stream_schedule_pull_from(MalVm *vm, StreamView *self, StreamView *state) {
+static void stream_schedule_pull_from(MalVm *vm, StreamView *self, StreamView *state, bool read_ahead_if_paused) {
     if (!mal_value_is_object(state->value)) return;
     // An outstanding producer read must not block delivery of already-buffered data.
     if (stream_view_true(vm, state, STREAM_FIELD_MAL_READ_SCHEDULED)
         || stream_view_true(vm, state, STREAM_FIELD_DESTROYED)
-        || stream_view_true(vm, state, STREAM_FIELD_END_EMITTED)
-        || !stream_view_true(vm, state, STREAM_FIELD_FLOWING)
-        || (stream_view_true(vm, state, STREAM_FIELD_MAL_READING)
-            && stream_view_i32(vm, state, STREAM_FIELD_LENGTH, 0) == 0)) {
+        || stream_view_true(vm, state, STREAM_FIELD_END_EMITTED)) {
         return;
     }
+    if (!stream_view_true(vm, state, STREAM_FIELD_FLOWING)) {
+        // A consumer can pause the source as it receives a chunk. Reading ahead to the
+        // high-water mark lets the next read overlap the consumer's write.
+        if (read_ahead_if_paused) stream_maybe_read_more(vm, self->value);
+        return;
+    }
+    if (stream_view_true(vm, state, STREAM_FIELD_MAL_READING)
+        && stream_view_i32(vm, state, STREAM_FIELD_LENGTH, 0) == 0) return;
     stream_view_set(vm, state, STREAM_FIELD_MAL_READ_SCHEDULED, mal_value_new_boolean(true));
     stream_enqueue_receiver_task(vm, STREAM_TASK_PULL, self->value);
 }
@@ -1802,7 +1807,7 @@ static void stream_schedule_pull_from(MalVm *vm, StreamView *self, StreamView *s
 static void stream_schedule_pull(MalVm *vm, MalValue receiver) {
     StreamView self = stream_view(vm, receiver);
     StreamView state = stream_view(vm, stream_view_get(vm, &self, STREAM_FIELD_READABLE_STATE));
-    stream_schedule_pull_from(vm, &self, &state);
+    stream_schedule_pull_from(vm, &self, &state, false);
 }
 
 static void stream_resume_core(MalVm *vm, MalValue receiver, StreamView *state) {
@@ -2190,7 +2195,7 @@ static void stream_push_chunk(MalVm *vm, StreamView *self, StreamView *view, Mal
         && stream_view_i32(vm, view, STREAM_FIELD_LENGTH, 0) == 0) {
         stream_deliver_chunk(vm, receiver, view->native, chunk);
         if (vm->completion.kind != MAL_COMPLETION_THROW) {
-            stream_schedule_pull_from(vm, self, view);
+            stream_schedule_pull_from(vm, self, view, true);
         }
     } else {
         MalValue queue_value = stream_view_get(vm, view, STREAM_FIELD_BUFFER);
@@ -2314,7 +2319,7 @@ static bool stream_push_flowing_bytes(
     MalRootSpan root;
     mal_gc_root(&root, &state->value, 1);
     stream_deliver_chunk(vm, self->value, state->native, chunk);
-    if (vm->completion.kind != MAL_COMPLETION_THROW) stream_schedule_pull_from(vm, self, state);
+    if (vm->completion.kind != MAL_COMPLETION_THROW) stream_schedule_pull_from(vm, self, state, true);
     *result = mal_value_new_boolean(stream_can_push_more(vm, state));
     mal_gc_unroot(&root);
     return true;

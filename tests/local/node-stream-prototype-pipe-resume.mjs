@@ -207,5 +207,53 @@ async function resumeTiming() {
 	await tick();
 }
 
-const cases = { prototypes, transformOverrides, pipeLifecycle, resumeTiming };
+async function readAheadWhilePaused() {
+	let reads = 0;
+	const source = new Readable({
+		highWaterMark: 1,
+		read() {
+			reads++;
+			if (reads === 1) setImmediate(() => this.push(Buffer.from("a")));
+			else if (reads === 2) this.push(Buffer.from("b"));
+			else this.push(null);
+		},
+	});
+	let releaseWrite;
+	const chunks = [];
+	const { promise: firstWrite, resolve: markFirstWrite } = Promise.withResolvers();
+	const sink = new Writable({
+		highWaterMark: 1,
+		write(chunk, _encoding, callback) {
+			chunks.push(String(chunk));
+			if (chunks.length === 1) {
+				releaseWrite = callback;
+				markFirstWrite();
+			} else {
+				callback();
+			}
+		},
+	});
+	const finished = once(sink, "finish");
+	source.pipe(sink);
+	await firstWrite;
+	await tick();
+	console.log(
+		"awaiting drain",
+		reads,
+		source.readableLength,
+		source.isPaused(),
+		chunks.join(""),
+	);
+	releaseWrite();
+	await finished;
+	console.log("finished", chunks.join(""));
+}
+
+const cases = {
+	prototypes,
+	transformOverrides,
+	pipeLifecycle,
+	resumeTiming,
+	readAheadWhilePaused,
+};
 await cases[process.env.STREAM_PARITY_CASE]();

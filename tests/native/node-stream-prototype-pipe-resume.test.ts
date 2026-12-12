@@ -33,6 +33,10 @@ describe("Node stream parity", () => {
 		],
 		["registers and cleans up pipe lifecycle listeners", "pipeLifecycle"],
 		["emits a coalesced resume on the tick that starts flow", "resumeTiming"],
+		[
+			"reads ahead to the high-water mark while waiting for drain",
+			"readAheadWhilePaused",
+		],
 	])("%s", (_description, scenario) => {
 		const env = { STREAM_PARITY_CASE: scenario };
 		const expected = execFileSync(process.execPath, [fixture], {
