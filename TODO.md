@@ -890,16 +890,21 @@ distinct when measuring text work.
       `const` block another 6.7%. Take this up with a workload where environment
       allocation dominates.
 
-- [ ] Reduce the remaining stream construction cost. Constructing a Readable,
-      Writable, Duplex or PassThrough and reading its high-water marks takes
-      about 1,311, 1,359, 1,993 and 1,955 instructions against Node's 477, 173,
-      977 and 799 and Bun's 668, 1,195, 825 and 1,322 in local pairs. The
-      Maligator cases allocate 352, 416, 608 and 736 managed bytes. Plain options
-      and stable prototypes use guarded construction layouts. Native stream
-      accessors can answer without a call frame. A screen that reused side-state
-      cells saved 254, 280, 533 and 533 further instructions. Price grouped
-      allocation with independently retained stream states before changing the
-      collector.
+- [ ] Reduce fresh stream construction cost while preserving first-use and HTTP
+      costs. A Readable, Writable, Duplex or PassThrough and its high-water-mark
+      reads take about 1,579, 1,646, 2,262 and 2,226 retired instructions and
+      allocate 352, 416, 608 and 736 bytes. Reusing the same state cells saved
+      248, 280, 531 and 542 instructions, but JavaScript can retain and mutate
+      each state independently. Grouping the receiver and its states would charge
+      384, 384, 640 and 768 bytes and retain the whole group for one escaped state.
+      Deferring both states cut allocation to 160, 160, 160 and 288 bytes but
+      raised construction plus the first Readable and Writable state reads from
+      2,218 to 3,077 and 2,286 to 3,128 instructions. Keeping the states eager
+      with compact property storage and allocating error storage on demand used
+      320, 384, 544 and 672 bytes. Against the receiver-only change, Express raw
+      rose from 103,528 to 103,761 instructions per request and raw-body POST at
+      depth one from 120,201 to 123,247. Keep first state reads, Express and HTTP
+      in the gate for another layout.
 
 - [ ] Reduce the remaining node:stream instructions for a Writable that completes
       in a microtask and for sustained 24-byte data listeners. The microtask sink
