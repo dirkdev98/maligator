@@ -25,6 +25,8 @@
 #include "vm_ops.h"
 #include "web_host_timer.h"
 
+#define IPC_INLINE_WRITE_BYTES 384
+
 typedef struct IpcWrite {
     byte *bytes;
     usize length;
@@ -56,6 +58,8 @@ typedef struct IpcChannel {
     usize capacity;
     IpcWrite *writes;
     IpcWrite *writes_tail;
+    IpcWrite inline_write;
+    byte inline_bytes[IPC_INLINE_WRITE_BYTES];
     usize queued_bytes;
     IpcMessage *messages;
     IpcMessage *messages_tail;
@@ -239,8 +243,7 @@ static void ipc_free(IpcChannel *c) {
     while (c->writes) {
         IpcWrite *w = c->writes;
         c->writes = w->next;
-        free(w->bytes);
-        free(w);
+        if (w != &c->inline_write) free(w);
     }
     while (c->messages) {
         IpcMessage *m = c->messages;
@@ -301,8 +304,7 @@ static void ipc_write_done(IpcChannel *c, IpcWrite *w, int error) {
     c->queued_bytes -= w->length - w->offset;
     c->writes = w->next;
     if (!c->writes) c->writes_tail = nullptr;
-    free(w->bytes);
-    free(w);
+    if (w != &c->inline_write) free(w);
 }
 
 static void ipc_flush(IpcChannel *c, bool deferred) {
@@ -369,17 +371,22 @@ static MalValue ipc_send(MalVm *vm, MalValue self, const MalValue *args, i32 arg
     if (!c || c->closing) goto closed;
     MalString *string;
     if (!mal_vm_to_string(vm, json, &string)) return MAL_VALUE_UNDEFINED;
-    IpcWrite *w = calloc(1, sizeof(*w));
-    if (w) {
-        w->length = mal_string_utf8_length(string);
-        if (w->length < SIZE_MAX - c->queued_bytes) w->bytes = malloc(w->length + 1);
+    IpcWrite *w;
+    if (!c->writes && mal_string_length(string) <= (sizeof c->inline_bytes - 1) / 3) {
+        // The channel owns the bytes if the first send is partial or would block.
+        w = &c->inline_write;
+        *w = (IpcWrite) {.bytes = c->inline_bytes};
+        mal_string_utf8_encode_into(string, w->bytes, sizeof c->inline_bytes - 1, nullptr, &w->length);
+    } else {
+        usize length = mal_string_utf8_length(string);
+        if (length >= SIZE_MAX - c->queued_bytes || length >= SIZE_MAX - sizeof *w ||
+            (w = malloc(sizeof *w + length + 1)) == nullptr) {
+            mal_vm_throw_allocation_error(vm);
+            return MAL_VALUE_UNDEFINED;
+        }
+        *w = (IpcWrite) {.bytes = (byte *) (w + 1), .length = length};
+        mal_string_utf8_encode_into(string, w->bytes, length, nullptr, nullptr);
     }
-    if (!w || !w->bytes) {
-        free(w);
-        mal_vm_throw_allocation_error(vm);
-        return MAL_VALUE_UNDEFINED;
-    }
-    mal_string_utf8_encode_into(string, w->bytes, w->length, nullptr, nullptr);
     w->bytes[w->length++] = '\n';
     w->callback = callback;
     c->queued_bytes += w->length;
