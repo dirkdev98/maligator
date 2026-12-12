@@ -55,7 +55,10 @@ themselves commit the project to optimizing every API.
 - [ ] Cut selfhost-cli-check's product CLI build by confirming production cache
       reuse in Extended CI after the next snapshot save. Check that equivalent
       inputs restore the linked CLI and a small runtime C edit reuses unchanged
-      generated objects and ThinLTO modules.
+      generated objects and ThinLTO modules. Large builds now group link tables by
+      code unit; replays of a mixed runtime and compiler range project the job at
+      23-26 min against 34.9. Confirm that on the first mixed push after the new
+      snapshot saves, separately from the one-time snapshot migration.
 
 - [ ] Stop rebaking the eval compiler on every primordial catalog refresh. It embeds
       the catalog, so a refresh-only commit still rebakes it (about 46 s locally) while
@@ -72,9 +75,9 @@ themselves commit the project to optimizing every API.
       plus eval compiler bake. Measure whether a shared jobserver can pass idle C
       slots to Cargo once the C side finishes.
 
-- [ ] Verify the balanced macOS sanitizer split on a cold runtime push, a warm push,
-      and the uncached weekly run. Check the CI smoke handoff, the moved fixtures'
-      generated-object misses, and whether the cold critical path stays under 45 min.
+- [ ] Verify the balanced macOS sanitizer split on the uncached weekly run. Cold
+      runtime pushes finish the Native remainder in about 40 min and warm ones in
+      about 27; check that the weekly run stays under 45 min.
 
 - [ ] Bound the C function the boxed fact contract of `tests/local/indexed-operand-facts.mjs`
       compiles to: one function of 4.0-4.7 MB, against 117-150 KB in the ordinary
