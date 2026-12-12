@@ -941,10 +941,21 @@ distinct when measuring text work.
       encoding/surrogate controls, rejecting work that merely shifts cost between
       construction and traversal.
 
-- [ ] Close the remaining HTTP/2 download latency gap. The default receive windows
-      and WINDOW_UPDATE threshold match Node's. Compare how soon a full window goes
-      out and its credit comes back. Keep the extra sends and instructions visible
-      when measuring a smaller flush threshold.
+- [ ] Pipeline HTTP/2 flow control the way Node does. SessionCore defers socket writes
+      to the next turn, so a full 64 KiB window goes out in one write, both
+      WINDOW_UPDATEs share a later one, and each window waits twice on loopback
+      delivery. Node sends half windows as credit arrives, and its poll rarely blocks.
+      On a quiet machine the stream cases trail Node by 4-8% (upload 730 against 679
+      ns/KiB, download 706 against 678), and the lockstep costs most under load. Flushing at 32 KiB cost +19% instructions per KiB and was not faster, so
+      credit has to go out sooner without splitting the writes.
+
+- [ ] Read into warm memory for readers that keep whole chunks, such as bulk node:net.
+      Each read gets a fresh buffer that the reader holds until GC, so the kernel copies
+      into cache lines gone cold, which on Darwin loopback doubles the time in `read()`.
+      The warm per-thread buffer with exact-size copies that HTTP/2 sessions use costs
+      +30% instructions on bulk node:net, and zeroing the fresh buffer before `read()`
+      costs +20% for less gain. Measure both on x86 Linux, where `rep stosb` and the
+      kernel's copy behave differently.
 
 - [ ] Measure a Fetch client thread under busy JavaScript and on concurrent downloads
       dominated by TLS or decompression. Compare several keep-alive chains and one
