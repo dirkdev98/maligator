@@ -507,7 +507,6 @@ typedef struct StreamConstructionLayout {
     const MalObject *prototype;
     MalShape *shape;
     MalShape *state_shapes[2];
-    MalValue capture_default;
 #if MAL_REALMS
     MalRealm *realm;
 #endif
@@ -1713,8 +1712,7 @@ static __attribute__((noinline)) const StreamConstructionLayout *stream_learn_co
     MalPropertyResolution events = mal_object_resolve_property(prototype, stream_static_key(vm, "_events"));
     MalPropertyResolution maximum = mal_object_resolve_property(prototype, stream_static_key(vm, "_maxListeners"));
     if ((events.found && ((events.desc.flags & MAL_PROPERTY_ACCESSOR) || !mal_value_is_nil(events.desc.value)))
-        || (maximum.found && ((maximum.desc.flags & MAL_PROPERTY_ACCESSOR) || mal_value_is_truthy(maximum.desc.value)))
-        || !mal_node_events_capture_data(vm, &row->capture_default)) return nullptr;
+        || (maximum.found && ((maximum.desc.flags & MAL_PROPERTY_ACCESSOR) || mal_value_is_truthy(maximum.desc.value)))) return nullptr;
 
     MalKey keys[9 + STREAM_HOOK_COUNT];
     u32 count;
@@ -1885,6 +1883,8 @@ static MalValue stream_try_construct_planned(MalVm *vm, MalValue prototype_value
     if (!stream_prepare_plain_options(vm, &options, plan, kind, &prepared)) return MAL_VALUE_UNDEFINED;
 
     MalObject *prototype = mal_value_to_object(prototype_value);
+    // EventEmitter.captureRejections can change while the construction shape stays valid.
+    if (capture_option != MAL_VALUE_TRUE && !mal_node_events_capture_data(vm, &capture_option)) return MAL_VALUE_UNDEFINED;
     const StreamConstructionLayout *layout = stream_construction_layout(vm, prototype, kind, hooks);
     if (layout == nullptr) return MAL_VALUE_UNDEFINED;
 
@@ -1926,7 +1926,7 @@ static MalValue stream_try_construct_planned(MalVm *vm, MalValue prototype_value
     next += transform_hooks;
     if (seed_prefinish) values[next++] = mal_value_from_i32(1);
     values[next++] = mal_value_new_boolean(true);
-    values[next++] = capture_option == mal_value_new_boolean(true) ? capture_option : layout->capture_default;
+    values[next++] = capture_option;
     if (transform) values[next++] = MAL_VALUE_NULL;
     MalObject *receiver = mal_object_try_new_shaped_reserved(
         &vm->heap, prototype, layout->shape, values, next, (u8) (next + 8));

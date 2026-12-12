@@ -838,6 +838,38 @@ await flowScenario("a steady byte pipe bypasses public write on a Transform", {
 		order.join(" "),
 	);
 }
+{
+	const { EventEmitter } = await import("node:events");
+	const previous = EventEmitter.captureRejections;
+	EventEmitter.captureRejections = true;
+	let reads = 0,
+		count = 0;
+	const chunk = Buffer.from("x");
+	const source = new Readable({
+		read() {
+			this.push(++reads <= 6 ? chunk : null);
+		},
+	});
+	EventEmitter.captureRejections = previous;
+	const events = [];
+	const result = {
+		then() {
+			events.push(`then:${count}`);
+		},
+	};
+	const ended = new Promise((resolve) => source.once("end", resolve));
+	source.on("data", () => {
+		count++;
+		return count === 4 ? result : undefined;
+	});
+	await ended;
+	console.log(
+		"a flowing listener can start returning a thenable",
+		count,
+		events.join(" "),
+	);
+}
+
 await flowScenario("pipe through", {
 	pipe: (source, log) =>
 		source.pipe(new PassThrough()).pipe(
