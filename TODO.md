@@ -938,6 +938,25 @@ distinct when measuring text work.
       encoding/surrogate controls, rejecting work that merely shifts cost between
       construction and traversal.
 
+- [ ] Reduce small file-write queue overhead. `fs-write-stream-small-queued` takes
+      about 712 ns and 14.35k process instructions per KiB on Maligator, against
+      Node's 665 ns and 17.81k and Bun's 64,167 ns and 376.60k. Samples on the
+      mutator include the Writable request objects and their property stores.
+      Measure fewer queue objects with equivalent callbacks, drain and bounded
+      memory across both small-file write cases.
+
+- [ ] Reduce the Brotli encoder's workspace cost. `zlib-brotli-compress-stream` takes
+      about 2,230 ns and 33.40k process instructions per KiB on Maligator, against
+      Node's 1,860 ns and 27.95k and Bun's 1,659 ns and 25.84k. Samples under
+      `mal_zlib_pump` include codec allocation, zero-fill and match finding.
+      Keep the compression settings and encoded bytes fixed in the comparison.
+
+- [ ] Attribute the gzip sync round-trip gap to Bun. `zlib-gzip-sync-roundtrip`
+      takes about 1,302 ns and 24.79k process instructions per KiB on Maligator,
+      against Node's 2,343 ns and 46.35k and Bun's 1,181 ns and 17.04k. Measure
+      the encoder and decoder separately with the same decoded bytes and retain
+      the round-trip control.
+
 - [ ] Close the HTTP/2 download gap. `http2-stream-download` takes about 664 ns and
       5.12k instructions per KiB, against Node's 613 ns and 5.89k and Bun's 660 ns and
       4.76k; the runtime-gap harness puts it at 1.11x Node. The case is latency-bound:
