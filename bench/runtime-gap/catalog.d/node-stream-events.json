@@ -145,6 +145,19 @@
 			"controls": []
 		},
 		{
+			"id": "node-stream-pipeline-backpressure",
+			"group": "runtime",
+			"suite": "runtime",
+			"owner": "node-stream-events",
+			"category": "api-builtins",
+			"mechanisms": ["stream-buffering", "backpressure", "callback-dispatch"],
+			"inputShape": "Pipe shared 64 KiB Buffers into a Writable that refuses each write until the callback runs in a microtask.",
+			"unit": "chunks",
+			"sourceSeam": "runtime/src/runtime/node_stream.c",
+			"fixture": "cases/node-stream-pipeline-backpressure.mjs",
+			"controls": ["node-stream-pipeline"]
+		},
+		{
 			"id": "node-stream-passthrough",
 			"group": "runtime",
 			"suite": "runtime",
