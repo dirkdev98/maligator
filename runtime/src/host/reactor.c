@@ -32,9 +32,7 @@
 #define MAL_REACTOR_SPIN_NS 50000
 #define MAL_REACTOR_FD_PAGE_SHIFT 8u
 #define MAL_REACTOR_FD_PAGE_SIZE (1u << MAL_REACTOR_FD_PAGE_SHIFT)
-/* Reclaimed fd states kept for reuse. A keep-alive connection retires its state
- * after every one-shot read and recreates it on re-arm, so the pool absorbs that
- * churn; the bound keeps a burst of closed connections from pinning memory. */
+/* Reuse fd states across arms without letting a burst of closed connections pin memory. */
 #define MAL_REACTOR_FREE_FD_MAX 256
 
 struct MalReactorFd {
@@ -46,7 +44,10 @@ struct MalReactorFd {
     MalReactorToken *read_token;
     MalReactorToken *write_token;
     MalReactorToken *poll_token;
-    bool backend_present;
+#if MAL_REACTOR_EPOLL
+    u32 backend_events;
+    MalOp *dispatching_op;
+#endif
     bool retired;
     MalReactorFd *previous;
     MalReactorFd *next;
@@ -189,7 +190,7 @@ void mal_reactor_rearm_timer(MalReactor *r, MalTimer *t, i64 deadline_ns) {
 }
 
 /* ---------------------------------------------------------------------------
- * Backend: readiness → completion. One-shot registration; the op fires once.
+ * Backend: readiness → completion. Each op fires once.
  * --------------------------------------------------------------------------- */
 
 static int mal_backend_create(void) {
@@ -414,7 +415,7 @@ static void mal_reactor_retire_fd(
     MalReactor *r, MalReactorFd *state) {
     if (state == nullptr || state->retired
         || state->read_op != nullptr
-        || state->write_op != nullptr || state->backend_present
+        || state->write_op != nullptr
         || state->read_token != nullptr || state->write_token != nullptr
         || state->poll_token != nullptr) {
         return;
@@ -604,17 +605,20 @@ static bool mal_backend_del_interest(MalReactor *r, MalReactorFd *state, MalIoIn
     return true;
 }
 #else
-static bool mal_backend_sync(MalReactor *r, MalReactorFd *state) {
-    bool wanted = state->read_op != nullptr || state->write_op != nullptr;
-    if (!wanted) {
-        if (!state->backend_present) {
-            return true;
-        }
+/* Level-triggered readiness lets a waker yield while bytes remain unread. Keep
+ * the installed mask through dispatch, then drop unarmed interests before the
+ * next wait. RDHUP belongs to read interest: a peer half-close must leave a
+ * write-only socket quiet until it can send again. */
+static bool mal_backend_sync(MalReactor *r, MalReactorFd *state, bool refresh) {
+    u32 events = (state->read_op != nullptr ? EPOLLIN | EPOLLRDHUP : 0u)
+        | (state->write_op != nullptr ? EPOLLOUT : 0u);
+    if (events == state->backend_events && (!refresh || events == 0)) return true;
+    if (events == 0) {
         if (epoll_ctl(r->backend_fd, EPOLL_CTL_DEL, state->fd, nullptr) < 0 &&
             errno != ENOENT && errno != EBADF) {
             return false;
         }
-        state->backend_present = false;
+        state->backend_events = 0;
         mal_reactor_retire_token(r, state->poll_token);
         state->poll_token = nullptr;
         return true;
@@ -625,10 +629,9 @@ static bool mal_backend_sync(MalReactor *r, MalReactorFd *state) {
         return false;
     }
     struct epoll_event ev = {0};
-    ev.events = EPOLLONESHOT | EPOLLRDHUP | (state->read_op != nullptr ? EPOLLIN : 0u) |
-        (state->write_op != nullptr ? EPOLLOUT : 0u);
+    ev.events = events;
     ev.data.ptr = token;
-    int operation = state->backend_present ? EPOLL_CTL_MOD : EPOLL_CTL_ADD;
+    int operation = state->backend_events != 0 ? EPOLL_CTL_MOD : EPOLL_CTL_ADD;
     if (epoll_ctl(r->backend_fd, operation, state->fd, &ev) < 0) {
         if (operation != EPOLL_CTL_MOD || errno != ENOENT ||
             epoll_ctl(r->backend_fd, EPOLL_CTL_ADD, state->fd, &ev) < 0) {
@@ -636,10 +639,19 @@ static bool mal_backend_sync(MalReactor *r, MalReactorFd *state) {
             return false;
         }
     }
-    state->backend_present = true;
+    state->backend_events = events;
     mal_reactor_retire_token(r, state->poll_token);
     state->poll_token = token;
     return true;
+}
+
+static bool mal_backend_cancel_dispatch(MalReactor *r, MalOp *op) {
+    MalReactorFd *state = mal_reactor_find_fd(r, op->fd);
+    if (state == nullptr || state->dispatching_op != op) return true;
+    state->dispatching_op = nullptr;
+    bool cancelled = mal_backend_sync(r, state, false);
+    mal_reactor_retire_fd(r, state);
+    return cancelled;
 }
 #endif
 
@@ -651,11 +663,11 @@ static u64 *mal_fd_generation_slot(MalReactorFd *state, MalIoInterest interest) 
     return interest == MAL_IO_READ ? &state->read_generation : &state->write_generation;
 }
 
-static bool mal_reactor_dispatch_op(
+static void mal_reactor_dispatch_op(
     MalReactor *r, MalReactorFd *state, MalIoInterest interest, u64 generation) {
     MalOp **slot = mal_fd_op_slot(state, interest);
     if (*slot == nullptr || *mal_fd_generation_slot(state, interest) != generation) {
-        return true;
+        return;
     }
 
     MalOp *op = *slot;
@@ -666,14 +678,15 @@ static bool mal_reactor_dispatch_op(
     r->pending_ops--;
     r->unreferenced_ops -= op->unreferenced;
 
-#if MAL_REACTOR_KQUEUE
-    bool synced = true;
-#else
-    bool synced = mal_backend_sync(r, state);
+#if MAL_REACTOR_EPOLL
+    state->dispatching_op = op;
 #endif
     waker.fn(waker.data);
+#if MAL_REACTOR_EPOLL
+    state->dispatching_op = nullptr;
+#else
     mal_reactor_retire_fd(r, state);
-    return synced;
+#endif
 }
 
 /* Block up to timeout_ns (< 0 = forever), firing the waker of each ready op. */
@@ -751,33 +764,26 @@ static void mal_backend_wait(MalReactor *r, i64 timeout_ns) {
         if (state->poll_token != token) {
             continue;
         }
-        state->poll_token = nullptr;
-        mal_reactor_retire_token(r, token);
-
         u32 events = evs[i].events;
-        bool read_ready =
-            (events & (EPOLLIN | EPOLLRDHUP | EPOLLHUP | EPOLLERR)) != 0;
-        bool write_ready = (events & (EPOLLOUT | EPOLLHUP | EPOLLERR)) != 0;
-        bool synced = true;
-        if (read_ready) {
-            synced = mal_reactor_dispatch_op(
-                r, state, MAL_IO_READ, token->read_generation);
+        /* A mask change replaces the token. Capture both generations before the
+         * first waker so it cannot deliver this event to a replacement op. */
+        u64 read_generation = state->read_generation;
+        u64 write_generation = state->write_generation;
+        if ((events & (EPOLLIN | EPOLLRDHUP | EPOLLHUP | EPOLLERR)) != 0) {
+            mal_reactor_dispatch_op(r, state, MAL_IO_READ, read_generation);
         }
-        if (write_ready) {
-            synced = mal_reactor_dispatch_op(
-                         r, state, MAL_IO_WRITE, token->write_generation) &&
-                synced;
+        if ((events & (EPOLLOUT | EPOLLHUP | EPOLLERR)) != 0) {
+            mal_reactor_dispatch_op(r, state, MAL_IO_WRITE, write_generation);
         }
-        /* EPOLLONESHOT disables both directions. If rearming the direction that
-         * did not fire failed, wake it rather than leaving an unreachable op. */
-        if (!synced) {
-            if (!read_ready) {
-                mal_reactor_dispatch_op(r, state, MAL_IO_READ, token->read_generation);
-            }
-            if (!write_ready) {
-                mal_reactor_dispatch_op(r, state, MAL_IO_WRITE, token->write_generation);
-            }
+        if (state->retired) continue;
+        if (!mal_backend_sync(r, state, false)) {
+            // Let the remaining ops observe the I/O error when their mask could not be installed.
+            write_generation = state->write_generation;
+            mal_reactor_dispatch_op(r, state, MAL_IO_READ, state->read_generation);
+            mal_reactor_dispatch_op(r, state, MAL_IO_WRITE, write_generation);
+            if (!state->retired) (void) mal_backend_sync(r, state, false);
         }
+        mal_reactor_retire_fd(r, state);
     }
 #endif
     mal_reactor_recycle_retired_tokens(r);
@@ -994,7 +1000,8 @@ bool mal_reactor_add_op(MalReactor *r, MalOp *op) {
 #if MAL_REACTOR_KQUEUE
     bool added = mal_backend_add_interest(r, state, op->interest);
 #else
-    bool added = mal_backend_sync(r, state);
+    // Only the op whose waker is running can reuse the registration's owner.
+    bool added = mal_backend_sync(r, state, state->dispatching_op != op);
 #endif
     if (!added) {
         *slot = nullptr;
@@ -1033,7 +1040,12 @@ bool mal_reactor_defer_op(MalReactor *r, MalOp *op) {
 
 bool mal_reactor_cancel_op(MalReactor *r, MalOp *op) {
     if (!op->active) {
-        return op->_reactor == nullptr;
+        if (op->_reactor != nullptr) return false;
+#if MAL_REACTOR_EPOLL
+        return mal_backend_cancel_dispatch(r, op);
+#else
+        return true;
+#endif
     }
     if (op->_reactor != r) {
         return false;
@@ -1059,7 +1071,11 @@ bool mal_reactor_cancel_op(MalReactor *r, MalOp *op) {
         r->ready_op_count--;
         r->pending_ops--;
         r->unreferenced_ops -= op->unreferenced;
+#if MAL_REACTOR_EPOLL
+        return mal_backend_cancel_dispatch(r, op);
+#else
         return true;
+#endif
     }
     MalReactorFd *state = mal_reactor_find_fd(r, op->fd);
     if (state == nullptr) {
@@ -1075,7 +1091,8 @@ bool mal_reactor_cancel_op(MalReactor *r, MalOp *op) {
     *slot = nullptr;
 #else
     *slot = nullptr;
-    bool cancelled = mal_backend_sync(r, state);
+    if (state->dispatching_op == op) state->dispatching_op = nullptr;
+    bool cancelled = mal_backend_sync(r, state, false);
 #endif
     op->active = false;
     op->_reactor = nullptr;

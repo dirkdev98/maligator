@@ -314,6 +314,7 @@ static void client_idle_unwatch(MalHttpClientIdle *idle) {
 
 static void client_idle_ready(void *data) {
     MalHttpClientIdle *idle = data;
+    client_idle_unwatch(idle);
     mal_reactor_cancel_op(&idle->transport.host->reactor, &idle->transport.write_op);
     client_drop_writes(&idle->transport);
     mal_net_close(idle->transport.fd);
@@ -323,7 +324,6 @@ static void client_idle_ready(void *data) {
 
 void mal_http_agent_idle_destroy(MalHttpClientIdle *idle) {
     if (idle->transport.fd < 0) return;
-    client_idle_unwatch(idle);
     client_idle_ready(idle);
 }
 
@@ -335,8 +335,8 @@ void mal_http_agent_idle_free(MalHttpClientIdle *idle) {
     if (idle == nullptr) return;
     if (idle->transport.socket != nullptr) mal_http_agent_socket_unbind(idle->transport.socket);
     client_idle_unwatch(idle);
-    mal_net_close(idle->transport.fd);
     mal_reactor_cancel_op(&idle->transport.host->reactor, &idle->transport.write_op);
+    mal_net_close(idle->transport.fd);
     client_drop_writes(&idle->transport);
     free(idle->transport.tls_ciphertext);
     client_release_tls(&idle->transport);

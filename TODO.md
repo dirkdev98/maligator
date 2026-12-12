@@ -1136,13 +1136,6 @@ completions.
 - [ ] Confirm SNI context matching against CVE-2026-48928 once details are published,
       and SQLite 3.53.3 against CVE-2026-69867.
 
-- [ ] Compare persistent Linux epoll interests with the current one-shot registration on
-      representative keep-alive HTTP traffic. Preserve cancellation, stale-token and
-      fd-reuse safety and avoid idle spin; accept only lower end-to-end CPU or request
-      latency with stable throughput and bounded registrations. Re-arming the read
-      costs one `epoll_ctl(MOD)` per keep-alive request, where kqueue sends the change
-      with the next wait.
-
 - [ ] Close the 64 KiB TLS transfer gap with Bun. At matched AES-128, ring takes
       8,272 instructions/KiB, Bun takes 7,469 and Node takes 9,361. The AES and
       PMULL instructions are active on Apple arm64. Using AWS-LC for AES-GCM

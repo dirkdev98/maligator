@@ -174,9 +174,10 @@ bool mal_reactor_wake(MalReactor *r);
 
 /* Register / cancel one-shot fd readiness interest. Each op represents exactly
  * one direction. Returns false if the request is invalid or the backend rejects
- * the registration change; a failed add leaves the op inactive. Cancellation is
- * idempotent for an inactive op and always detaches an active op, with false
- * reporting that backend cleanup failed. */
+ * the registration change; a failed add leaves the op inactive. Cancel the op
+ * before closing or replacing its descriptor, including inside its waker, to
+ * release any retained kernel interest while the descriptor still names it.
+ * Cancellation always detaches an active op and reports false on cleanup failure. */
 bool mal_reactor_add_op(MalReactor *r, MalOp *op);
 /* Queue an op's waker without waiting for fd readiness. This preserves the
  * reactor callback boundary for optimistic I/O; a callback that encounters

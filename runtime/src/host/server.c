@@ -1992,10 +1992,12 @@ static void conn_write_cb(void *data) {
 static void server_accept_cb(void *data);
 
 static void server_arm_accept(MalHttpServer *server) {
+    MalReactor *reactor = &mal_host(server->vm)->reactor;
     server->accept_op.fd = server->listen_fd;
     server->accept_op.interest = MAL_IO_READ;
     server->accept_op.waker = (MalWaker) {.fn = server_accept_cb, .data = server};
-    if (!mal_reactor_add_op(&mal_host(server->vm)->reactor, &server->accept_op)) {
+    if (!mal_reactor_add_op(reactor, &server->accept_op)) {
+        (void) mal_reactor_cancel_op(reactor, &server->accept_op);
         mal_listener_pool_close(server->listen_fd);
         server->listen_fd = -1;
     }
