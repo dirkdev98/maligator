@@ -44,6 +44,9 @@ static MalGeneratorObject *mal_generator_object_alloc(
             .awaited_by = nullptr,
             .queue_head = nullptr,
             .queue_tail = nullptr,
+#if !MAL_REALMS
+            .bound_next = MAL_VALUE_UNDEFINED,
+#endif
         };
     }
 

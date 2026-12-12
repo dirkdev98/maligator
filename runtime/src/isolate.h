@@ -76,6 +76,8 @@ typedef struct MalIsolateLocals {
     u64 reaction_allocations;
     u64 job_reuses;
     u64 reaction_reuses;
+    u64 async_generator_request_allocations;
+    u64 async_generator_request_reuses;
     u64 promise_direct_capabilities;
     u64 promise_direct_fallback_pairs;
     u64 promise_direct_intrinsic_creations;

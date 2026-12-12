@@ -23,6 +23,24 @@ async function interleaving() {
 	await ticks;
 }
 
+async function* payloadWithThenGetter() {
+	yield {
+		get then() {
+			log.push("payload then read");
+			return undefined;
+		},
+		label: "payload",
+	};
+	yield undefined;
+}
+
+async function consumesAwaitedPayload() {
+	for await (const value of payloadWithThenGetter()) {
+		await null;
+		log.push(`payload ${value?.label}`);
+	}
+}
+
 async function* throwsAfterYield() {
 	yield "before";
 	throw new Error("thrown while next() runs");
@@ -152,12 +170,35 @@ async function queuedBehindLoop() {
 		log.push(`extra ${JSON.stringify(result)}`);
 }
 
+async function queuedBehindPendingNext() {
+	const gate = Promise.withResolvers();
+	const pending = Promise.withResolvers();
+	async function* values() {
+		yield "first";
+		pending.resolve();
+		yield gate.promise;
+		yield "public";
+		yield "last";
+	}
+	const iterator = values();
+	const loop = (async () => {
+		for await (const value of iterator) log.push(`pending loop ${value}`);
+	})();
+	await pending.promise;
+	const extra = iterator.next();
+	gate.resolve("second");
+	log.push(`pending extra ${JSON.stringify(await extra)}`);
+	await loop;
+}
+
 await interleaving();
+await consumesAwaitedPayload();
 await settledDuringNext();
-await patchedThenAfterNext();
-await constructorReadByAwait();
-await asyncContext();
 await earlyExits();
 await nested();
 await queuedBehindLoop();
+await queuedBehindPendingNext();
+await patchedThenAfterNext();
+await constructorReadByAwait();
+await asyncContext();
 console.log(log.join("\n"));

@@ -125,14 +125,14 @@ static MalJob *mal_job_new(MalVm *vm, MalJobKind kind, bool pending) {
     if (block->free_list == nullptr) {
         job = &block->jobs[block->next_unused];
         job->block_index = (u16) block->next_unused++;
-        if (pending) g_reaction_allocations++;
-        else g_job_allocations++;
+        if (pending) vm->isolate->reaction_allocations++;
+        else vm->isolate->job_allocations++;
         MAL_PERF_COUNT(promise_job_slab_fresh_slots);
     } else {
         job = block->free_list;
         block->free_list = job->next;
-        if (pending) g_reaction_reuses++;
-        else g_job_reuses++;
+        if (pending) vm->isolate->reaction_reuses++;
+        else vm->isolate->job_reuses++;
         MAL_PERF_COUNT(promise_job_slab_hits);
     }
     block->live_count++;
@@ -185,21 +185,20 @@ static void mal_job_release(MalVm *vm, MalJob *job) {
     MAL_PERF_COUNT(promise_job_slab_block_frees);
 }
 
-static void mal_job_clear_context(MalJob *job) {
+static void mal_job_clear_context(MalJob *job, bool marking) {
     if (job->has_async_context) {
         MalAsyncContext **context = &mal_job_block(job)->async_contexts[job->block_index];
-        if (mal_gc_marking_active) {
-            mal_gc_write_barrier(mal_value_from_heap(&(*context)->header));
+        if (marking) {
+            mal_gc_satb_record(mal_value_from_heap(&(*context)->header));
         }
         *context = nullptr;
         job->has_async_context = false;
     }
 }
 
-static void mal_job_clear(MalJob *job) {
-    // Each barrier rereads the isolate's marking flag, which the compiler cannot merge
-    // across these stores; no safepoint separates them, so one test covers the job.
-    bool marking = mal_gc_marking_active;
+static void mal_job_clear(MalVm *vm, MalJob *job) {
+    // A job and its captured context are cleared without a safepoint between stores.
+    bool marking = vm->isolate->gc_marking_active;
     if (job->kind == MAL_JOB_PROMISE_REACTION ||
         job->kind == MAL_JOB_PROMISE_COMBINATOR ||
         job->kind == MAL_JOB_ASYNC_AWAIT ||
@@ -233,11 +232,11 @@ static void mal_job_clear(MalJob *job) {
         job->as.thenable.resolve_fn = mal_value_new_undefined();
         job->as.thenable.reject_fn = mal_value_new_undefined();
     }
-    mal_job_clear_context(job);
+    mal_job_clear_context(job, marking);
 }
 
 static void mal_job_recycle(MalVm *vm, MalJob *job) {
-    mal_job_clear(job);
+    mal_job_clear(vm, job);
     vm->active_job = nullptr;
     mal_job_release(vm, job);
 }
@@ -249,7 +248,7 @@ MalJob *mal_vm_new_pending_job(MalVm *vm, MalJobKind kind) {
 void mal_vm_free_pending_jobs(MalVm *vm, MalJob *list) {
     while (list != nullptr) {
         MalJob *next = list->next;
-        mal_job_clear(list);
+        mal_job_clear(vm, list);
         mal_job_release(vm, list);
         list = next;
     }
@@ -412,7 +411,7 @@ static MalJob *mal_next_tick_slot(MalVm *vm) {
         contexts[job->block_index] = vm->async_context;
         job->has_async_context = true;
     }
-    g_job_reuses++;
+    vm->isolate->job_reuses++;
     MAL_PERF_COUNT(promise_job_slab_hits);
     return job;
 }
@@ -545,17 +544,32 @@ static bool mal_vm_run_reaction_job(MalVm *vm, MalJob *job) {
     return true;
 }
 
-/** Async await fulfillment/rejection reaction without materialized callbacks. */
-static void mal_vm_run_await_job(MalVm *vm, MalJob *job) {
+/** Run an await continuation, returning true when it became a new queued job. */
+static bool mal_vm_run_await_job(MalVm *vm, MalJob *job) {
     vm->completion = mal_completion_normal();
     MalHeapHeader *state = mal_value_to_heap(job->as.reaction.handler);
     MalCoroutineActivation *activation = mal_coroutine_activation(state);
     if (activation->await_yields) {
         activation->await_yields = false;
         if (!job->is_reject) {
+            if (!job->has_async_context) {
+                MalValue target = mal_async_generator_take_bound_yield(vm, (MalGeneratorObject *) state);
+                if (!mal_value_is_undefined(target)) {
+                    // Await and delivery occupy distinct turns. Reuse this job's
+                    // payload slot and append it at delivery's FIFO position.
+                    if (vm->isolate->gc_marking_active) mal_gc_satb_record(job->as.reaction.handler);
+                    job->as.reaction.handler = target;
+                    job->await_iterator_value = true;
+                    job->next = nullptr;
+                    vm->active_job = nullptr;
+                    MAL_PERF_COUNT(promise_await_typed_jobs);
+                    mal_job_enqueue(&vm->microtasks, job);
+                    return true;
+                }
+            }
             mal_async_generator_yield_awaited(
                 vm, (MalGeneratorObject *) state, job->as.reaction.argument);
-            return;
+            return false;
         }
         // A rejected operand throws at the yield, where the body is suspended.
     }
@@ -565,6 +579,7 @@ static void mal_vm_run_await_job(MalVm *vm, MalJob *job) {
         job->as.reaction.argument,
         job->await_iterator_value ? MAL_GENERATOR_RESUME_ITERATOR_VALUE :
             job->is_reject ? MAL_GENERATOR_RESUME_THROW : MAL_GENERATOR_RESUME_NEXT);
+    return false;
 }
 
 /** AsyncGeneratorAwaitReturn's realm-capturing fulfillment/rejection closure. */
@@ -803,7 +818,7 @@ static void mal_vm_drain_queue(MalVm *vm, MalJobQueue *queue) {
                 completed = mal_vm_run_promise_job(vm, job, false);
                 break;
             case MAL_JOB_ASYNC_AWAIT:
-                mal_vm_run_await_job(vm, job);
+                if (mal_vm_run_await_job(vm, job)) goto job_complete;
                 break;
             case MAL_JOB_ASYNC_GENERATOR_RETURN:
                 mal_vm_run_async_generator_return_job(vm, job);
@@ -820,6 +835,7 @@ static void mal_vm_drain_queue(MalVm *vm, MalJobQueue *queue) {
                 break;
         }
         mal_job_recycle(vm, job);
+job_complete:
 
         if (vm->completion.kind == MAL_COMPLETION_THROW &&
             (vm->errors_forwarded || (!completed && !mal_vm_report_uncaught(vm)))) break;
@@ -876,7 +892,7 @@ static __attribute__((noinline)) void mal_vm_drain_next_ticks(MalVm *vm) {
 #endif
             vm->async_execution = (MalAsyncExecution) {job->as.host.tick_id, trigger, roots[1]};
             mal_gc_write_barrier(roots[1]);
-            mal_job_clear_context(job);
+            mal_job_clear_context(job, vm->isolate->gc_marking_active);
             // The rooted callback can hand its last queue slot to a successor.
             if (queue->head != nullptr) mal_job_release(vm, job);
             run(vm, data, roots[1], false);

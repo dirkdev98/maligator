@@ -43,6 +43,9 @@ void mal_async_generator_return(MalVm *vm, MalGeneratorObject *agen, MalValue va
  */
 void mal_async_generator_await_yield(MalVm *vm, MalGeneratorObject *agen);
 void mal_async_generator_yield_awaited(MalVm *vm, MalGeneratorObject *agen, MalValue value);
+
+/** Detach the sole private request for direct delivery, or return undefined for normal settlement. */
+MalValue mal_async_generator_take_bound_yield(MalVm *vm, MalGeneratorObject *agen);
 void mal_async_generator_throw_done(MalVm *vm, MalGeneratorObject *agen, MalValue reason);
 
 /** %AsyncGeneratorPrototype%.next. */

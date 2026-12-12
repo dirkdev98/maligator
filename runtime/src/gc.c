@@ -2540,6 +2540,9 @@ static void mal_gc_trace_cell_in(MalGcThreadContext *ctx, MalHeapHeader *cell) {
             mal_gc_trace_coroutine_frame_in(ctx, &gen->activation.frame, gen->activation.state);
             mal_gc_mark_value_in(ctx, gen->activation.yielded_value);
             if (gen->activation.async_data != nullptr) {
+#if !MAL_REALMS
+                mal_gc_mark_value_in(ctx, gen->activation.async_data->bound_next);
+#endif
                 if (gen->activation.async_data->awaited_by != nullptr) {
                     mal_gc_shade_in(ctx, gen->activation.async_data->awaited_by);
                 }

@@ -16,9 +16,8 @@ typedef enum MalGeneratorState : u8 {
 } MalGeneratorState;
 
 /**
- * How a generator is resumed. The integer values are a fixed contract with the
- * compiler-emitted post-yield dispatch (see compileYieldExpression): the mode
- * is written into the yield's mode register and compared against these codes.
+ * Resume codes shared with the compiler's post-suspension dispatch. An iterator
+ * value is a done:false result delivered straight to its for-await loop.
  */
 typedef enum MalGeneratorResumeMode {
     MAL_GENERATOR_RESUME_NEXT = 0,
@@ -39,6 +38,10 @@ typedef struct MalGeneratorAsyncData {
     MalHeapHeader *awaited_by;
     MalAsyncGeneratorRequest *queue_head;
     MalAsyncGeneratorRequest *queue_tail;
+#if !MAL_REALMS
+    /** A loop's active next request in an isolate with one Promise constructor anchor. */
+    MalValue bound_next;
+#endif
 } MalGeneratorAsyncData;
 
 /** The owner heap type selects the promise/yield and awaiter/queue link fields. */
