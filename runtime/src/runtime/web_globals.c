@@ -300,47 +300,22 @@ static void mal_web_text_decoder_set_flags(
         mal_value_from_i32(flags));
 }
 
-/* Return the prefix which can be decoded without treating a valid partial UTF-8
- * sequence at the end as an error. Invalid prefixes are left for the regular
- * decoder, including its restore/reconsume behavior. */
 static usize mal_web_utf8_stream_prefix(const byte *bytes, usize len) {
-    usize i = 0;
-    while (i < len) {
-        u8 lead = (u8) bytes[i];
-        usize needed;
-        u8 second_min = 0x80;
-        u8 second_max = 0xbf;
-        if (lead < 0x80 || lead < 0xc2 || lead > 0xf4) {
-            i++;
-            continue;
-        } else if (lead <= 0xdf) {
-            needed = 2;
-        } else if (lead <= 0xef) {
-            needed = 3;
-            if (lead == 0xe0) second_min = 0xa0;
-            if (lead == 0xed) second_max = 0x9f;
-        } else {
-            needed = 4;
-            if (lead == 0xf0) second_min = 0x90;
-            if (lead == 0xf4) second_max = 0x8f;
+    // A valid incomplete sequence is at most three bytes long. Its lead
+    // cannot continue a preceding sequence, even after decoder reconsumption.
+    for (usize count = 1; count <= 3 && count <= len; count++) {
+        usize start = len - count;
+        u8 lead = (u8) bytes[start];
+        if ((lead & 0xc0) == 0x80) continue;
+        if (lead < 0xc2 || lead > 0xf4) return len;
+        usize width = lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4;
+        if (count >= width) return len;
+        if (count > 1) {
+            u8 second = (u8) bytes[start + 1];
+            if ((lead == 0xe0 && second < 0xa0) || (lead == 0xed && second > 0x9f) ||
+                (lead == 0xf0 && second < 0x90) || (lead == 0xf4 && second > 0x8f)) return len;
         }
-
-        usize consumed = 1;
-        bool invalid = false;
-        for (usize k = 1; k < needed && i + k < len; k++) {
-            u8 continuation = (u8) bytes[i + k];
-            u8 minimum = k == 1 ? second_min : 0x80;
-            u8 maximum = k == 1 ? second_max : 0xbf;
-            if (continuation < minimum || continuation > maximum) {
-                invalid = true;
-                break;
-            }
-            consumed++;
-        }
-        if (!invalid && i + needed > len) {
-            return i;
-        }
-        i += invalid ? consumed : needed;
+        return start;
     }
     return len;
 }
