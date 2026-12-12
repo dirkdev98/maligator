@@ -909,7 +909,15 @@ static bool fetch_start(MalVm *vm, FetchClient *client) {
         else fetch_fail(vm, client, fetch_failure(vm, "the request head could not be built"));
         goto done;
     }
-    i64 content_length = client->stream_body ? -1 : client->has_body ? (i64) client->body_len : 0;
+    i64 content_length = MAL_HTTP_CLIENT_NO_CONTENT_LENGTH;
+    if (client->stream_body) {
+        content_length = MAL_HTTP_CLIENT_CHUNKED;
+    } else if (client->has_body) {
+        content_length = (i64) client->body_len;
+    } else if (strcmp(client->method, "POST") == 0 || strcmp(client->method, "PUT") == 0
+        || (vm->host_node && strcmp(client->method, "PATCH") == 0)) {
+        content_length = 0;
+    }
     bool reused;
     client->upload_complete = false;
     client->upload_writes = 0;
@@ -1247,9 +1255,10 @@ static bool fetch_follow(MalVm *vm, FetchClient *client, const MalHttpCodecHead 
         return true;
     }
     int status = head->status_code;
-    bool to_get = status == 303 && strcmp(client->method, "HEAD") != 0;
-    if ((status == 301 || status == 302) && strcmp(client->method, "POST") == 0) to_get = true;
-    if (!to_get && client->stream_body) {
+    bool to_get = (status == 303 && strcmp(client->method, "GET") != 0
+                   && strcmp(client->method, "HEAD") != 0)
+        || ((status == 301 || status == 302) && strcmp(client->method, "POST") == 0);
+    if (status != 303 && client->stream_body) {
         mal_url_free(next);
         fetch_fail(vm, client, fetch_failure(vm, "a streamed request body cannot follow a redirect"));
         fetch_abandon(vm, client);

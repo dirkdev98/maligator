@@ -114,14 +114,19 @@ typedef enum MalHttpClientWriteResult {
     MAL_HTTP_CLIENT_WRITE_CLOSED,
 } MalHttpClientWriteResult;
 
+enum {
+    MAL_HTTP_CLIENT_NO_CONTENT_LENGTH = -2,
+    MAL_HTTP_CLIENT_CHUNKED = -1,
+};
+
 /* Start one streamed HTTP request; secure transport verifies the hostname and offers
  * HTTP/2 through ALPN unless MAL_FETCH_HTTP2=0, multiplexing requests to one origin
  * over a shared connection when the server accepts it. Concurrent requests to an
  * origin being connected wait for that handshake. The task protocol is the same for
  * both versions. The host takes ownership of request_head on entry, including on
  * failure. It appends framing in the supplied allocation and grows it if needed.
- * A negative content length selects chunked framing. Nonnegative lengths are
- * validated across accepted writes. keep_alive
+ * The framing constants select chunked or bodyless requests without a length
+ * header. Nonnegative lengths are validated across accepted writes. keep_alive
  * permits bounded reuse only after a clean complete exchange; uploads are never replayed.
  * `reused` reports whether the request took an idle keep-alive connection.
  *

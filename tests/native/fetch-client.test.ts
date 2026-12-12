@@ -240,6 +240,15 @@ const upload = new ReadableStream({
 });
 r = await fetch(base + "/echo", { method: "POST", body: upload, duplex: "half" });
 results.upload = (await r.json()).body;
+const unreplayable = new ReadableStream({
+	start(c) {
+		c.enqueue(new Uint8Array([0x61]));
+		c.close();
+	},
+});
+results.unreplayableRedirect = await settle(fetch(base + "/redirect", {
+	method: "POST", body: unreplayable, duplex: "half",
+}));
 results.refused = await settle(fetch("http://127.0.0.1:1/"));
 results.scheme = await settle(fetch("ftp://example/"));
 results.selfSigned = await settle(fetch(selfSigned));
@@ -378,6 +387,10 @@ describe("fetch over the native HTTP client", () => {
 	it("streams a large body and a request body", () => {
 		expect(results.big).toBe(1_000_000);
 		expect(results.upload).toBe("streamed upload");
+	});
+
+	it("rejects a 302 redirect when the POST body has no replayable source", () => {
+		expect(results.unreplayableRedirect).toMatchObject({ error: "TypeError" });
 	});
 
 	it("replays a cloned Request's byte source through a 307 redirect", () => {

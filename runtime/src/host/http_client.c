@@ -2529,7 +2529,10 @@ static byte *client_frame_head(byte *head, usize *length, usize capacity,
     char content[64];
     const char *framing;
     usize framing_length;
-    if (content_length < 0) {
+    if (content_length == MAL_HTTP_CLIENT_NO_CONTENT_LENGTH) {
+        framing = "";
+        framing_length = 0;
+    } else if (content_length == MAL_HTTP_CLIENT_CHUNKED) {
         framing = "Transfer-Encoding: chunked\r\n";
         framing_length = sizeof("Transfer-Encoding: chunked\r\n") - 1;
     } else if (content_length == 0) {
@@ -2599,7 +2602,7 @@ static bool client_start(
     bool external_lookup, MalHostHandle *operation, bool *reused_out, const MalHttpAgentConnect *agent) {
     if (host == nullptr || host_name == nullptr
         || (agent == nullptr && (request_head == nullptr || request_head_len == 0 || request_head_len > request_head_capacity))
-        || content_length < -1 || operation == nullptr
+        || content_length < MAL_HTTP_CLIENT_NO_CONTENT_LENGTH || operation == nullptr
         || reused_out == nullptr || !mal_host_operation_start(&host->tasks, operation)) {
         free(request_head);
         return false;
@@ -2660,7 +2663,9 @@ static bool client_start(
             content_length, keep_alive);
         if (head == nullptr) goto fail_client;
         request_head = nullptr;
-        if (!client_queue_head_bytes(client, head, request_head_len, content_length, content_length < 0, keep_alive))
+        i64 remaining = content_length == MAL_HTTP_CLIENT_NO_CONTENT_LENGTH ? 0 : content_length;
+        if (!client_queue_head_bytes(client, head, request_head_len, remaining,
+                content_length == MAL_HTTP_CLIENT_CHUNKED, keep_alive))
             goto fail_client;
     }
     bool reused = false;
