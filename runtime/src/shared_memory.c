@@ -266,38 +266,6 @@ void mal_shared_bytes_write(byte *dst, const byte *src, usize length) {
     }
 }
 
-// Relaxed is exactly the spec's Unordered access for an aligned element:
-// single-copy atomic (tear-free) with no ordering against other locations.
-u64 mal_shared_unordered_load(const byte *address, u32 width) {
-    switch (width) {
-    case 1:
-        return __atomic_load_n((const u8 *) address, __ATOMIC_RELAXED);
-    case 2:
-        return __atomic_load_n((const u16 *) address, __ATOMIC_RELAXED);
-    case 4:
-        return __atomic_load_n((const u32 *) address, __ATOMIC_RELAXED);
-    default:
-        return __atomic_load_n((const u64 *) address, __ATOMIC_RELAXED);
-    }
-}
-
-void mal_shared_unordered_store(byte *address, u32 width, u64 value) {
-    switch (width) {
-    case 1:
-        __atomic_store_n((u8 *) address, (u8) value, __ATOMIC_RELAXED);
-        break;
-    case 2:
-        __atomic_store_n((u16 *) address, (u16) value, __ATOMIC_RELAXED);
-        break;
-    case 4:
-        __atomic_store_n((u32 *) address, (u32) value, __ATOMIC_RELAXED);
-        break;
-    default:
-        __atomic_store_n((u64 *) address, value, __ATOMIC_RELAXED);
-        break;
-    }
-}
-
 // Unsigned element types make wrap-around defined; callers reinterpret.
 #define SHARED_RMW_WIDTH(NAME, T)                                                 \
     static u64 NAME(T *p, MalSharedRmw op, T v) {                                 \

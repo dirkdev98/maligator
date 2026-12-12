@@ -75,8 +75,35 @@ void mal_shared_bytes_write(byte *dst, const byte *src, usize length);
  * aligned integer/float element never tears and races are not C UB. `address`
  * must be aligned to `width`.
  */
-u64 mal_shared_unordered_load(const byte *address, u32 width);
-void mal_shared_unordered_store(byte *address, u32 width, u64 value);
+static inline u64 mal_shared_unordered_load(const byte *address, u32 width) {
+    switch (width) {
+    case 1:
+        return __atomic_load_n((const u8 *) address, __ATOMIC_RELAXED);
+    case 2:
+        return __atomic_load_n((const u16 *) address, __ATOMIC_RELAXED);
+    case 4:
+        return __atomic_load_n((const u32 *) address, __ATOMIC_RELAXED);
+    default:
+        return __atomic_load_n((const u64 *) address, __ATOMIC_RELAXED);
+    }
+}
+
+static inline void mal_shared_unordered_store(byte *address, u32 width, u64 value) {
+    switch (width) {
+    case 1:
+        __atomic_store_n((u8 *) address, (u8) value, __ATOMIC_RELAXED);
+        break;
+    case 2:
+        __atomic_store_n((u16 *) address, (u16) value, __ATOMIC_RELAXED);
+        break;
+    case 4:
+        __atomic_store_n((u32 *) address, (u32) value, __ATOMIC_RELAXED);
+        break;
+    default:
+        __atomic_store_n((u64 *) address, value, __ATOMIC_RELAXED);
+        break;
+    }
+}
 
 typedef enum {
     MAL_SHARED_RMW_ADD,

@@ -107,6 +107,21 @@ const CLONE_EXPECTED = [
 ].join("\n");
 
 describe("structured clone and shared typed-array semantics", () => {
+	it("reads whole shared words while a worker overwrites them through indexed stores", () => {
+		const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-shared-indexed-"));
+		try {
+			const binary = buildNativeBinary({
+				fixture: "tests/local/shared-memory-atomics/indexed-main.mjs",
+				name: "shared-indexed",
+				mainFile: HOST_MAIN,
+				outDir,
+			});
+			expect(runToStdout(binary)).toBe("shared indexed words passed\n");
+		} finally {
+			rmSync(outDir, { recursive: true, force: true });
+		}
+	});
+
 	for (const compiled of [true, false]) {
 		it(`clones, shares and settles waitAsync (${compiled ? "native" : "interpreted"})`, () => {
 			const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-shared-memory-clone-"));

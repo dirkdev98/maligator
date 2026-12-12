@@ -47,10 +47,9 @@ MalTypedArrayObject *mal_typed_array_object_new(
     array->length = length;
     array->length_tracking = length_tracking;
     array->is_buffer = false;
-    array->fixed_element_kind = buffer != nullptr && !buffer->resizable &&
-        !buffer->shared && !buffer->immutable && !length_tracking && !mal_typed_array_is_bigint(kind) &&
-        (u64) byte_offset + (u64) length * mal_typed_array_element_size(kind) <= buffer->byte_length
-        ? (u8) kind : MAL_TA_KIND_COUNT;
+    array->fixed_element_bounds = buffer != nullptr && !buffer->resizable &&
+        !buffer->immutable && !length_tracking &&
+        (u64) byte_offset + (u64) length * mal_typed_array_element_size(kind) <= buffer->byte_length;
     array->runtime_image_entry = -1;
 
     return array;
@@ -155,120 +154,31 @@ void mal_typed_array_copy_bytes(
 }
 
 u64 mal_typed_array_span_load_bits(const MalTypedArraySpan *span, u32 index) {
-    const byte *at = span->data + (usize) index * span->element_size;
-    if (span->shared) {
-        return mal_shared_unordered_load(at, span->element_size);
-    }
-    switch (span->element_size) {
-        case 1:
-            return mal_scalar_load_native_u8(at);
-        case 2:
-            return mal_scalar_load_native_u16(at);
-        case 4:
-            return mal_scalar_load_native_u32(at);
-        default:
-            return mal_scalar_load_native_u64(at);
-    }
+    return mal_typed_array_load_bits(
+        span->data + (usize) index * span->element_size, span->element_size, span->shared);
 }
 
-void mal_typed_array_span_store_bits(
-    const MalTypedArraySpan *span, u32 index, u64 bits) {
-    byte *at = span->data + (usize) index * span->element_size;
-    if (span->shared) {
-        mal_shared_unordered_store(at, span->element_size, bits);
-        return;
-    }
-    switch (span->element_size) {
-        case 1:
-            mal_scalar_store_native_u8(at, (u8) bits);
-            break;
-        case 2:
-            mal_scalar_store_native_u16(at, (u16) bits);
-            break;
-        case 4:
-            mal_scalar_store_native_u32(at, (u32) bits);
-            break;
-        default:
-            mal_scalar_store_native_u64(at, bits);
-            break;
-    }
+void mal_typed_array_span_store_bits(const MalTypedArraySpan *span, u32 index, u64 bits) {
+    mal_typed_array_store_bits(
+        span->data + (usize) index * span->element_size, span->element_size, span->shared, bits);
 }
 
-
-MalValue mal_typed_array_object_numeric_load(
-    const MalTypedArrayObject *array, u32 index) {
-    MalTypedArraySpan span;
-    if (!mal_typed_array_object_span(array, &span) || index >= span.length) {
-        return mal_value_new_undefined();
-    }
-    u64 bits = mal_typed_array_span_load_bits(&span, index);
-    switch (array->kind) {
-        case MAL_TA_INT8:
-            return mal_value_from_i32(mal_scalar_i8_from_bits((u8) bits));
-        case MAL_TA_UINT8:
-        case MAL_TA_UINT8_CLAMPED:
-            return mal_value_from_i32((u8) bits);
-        case MAL_TA_INT16:
-            return mal_value_from_i32(mal_scalar_i16_from_bits((u16) bits));
-        case MAL_TA_UINT16:
-            return mal_value_from_i32((u16) bits);
-        case MAL_TA_INT32:
-            return mal_value_from_i32(mal_scalar_i32_from_bits((u32) bits));
-        case MAL_TA_UINT32:
-            return (u32) bits <= INT32_MAX
-                ? mal_value_from_i32((i32) (u32) bits)
-                : mal_ops_number_value((f64) (u32) bits);
-        case MAL_TA_FLOAT16:
-            return mal_value_from_f64_convert_nan(mal_float16_bits_to_f64((u16) bits));
-        case MAL_TA_FLOAT32:
-            return mal_value_from_f64_convert_nan((f64) mal_scalar_f32_from_bits((u32) bits));
-        case MAL_TA_FLOAT64:
-            return mal_value_from_f64_convert_nan(mal_scalar_f64_from_bits(bits));
-        default:
-            return mal_value_new_undefined();
-    }
+byte *mal_typed_array_dynamic_element_base(const MalTypedArrayObject *array, u32 index) {
+    u32 length;
+    if (!mal_typed_array_object_extent(array, &length) || index >= length) return nullptr;
+    return array->buffer->data + array->byte_offset;
 }
 
 MalValue mal_typed_array_object_get(MalVm *vm, MalTypedArrayObject *array, u32 index) {
-    MalTypedArraySpan span;
-    if (!mal_typed_array_object_span(array, &span) || index >= span.length) {
-        return mal_value_new_undefined();
+    const byte *data = mal_typed_array_element_base(array, index);
+    if (data == nullptr) return MAL_VALUE_UNDEFINED;
+    bool shared = array->buffer->shared_memory != nullptr;
+    if (!mal_typed_array_is_bigint(array->kind)) {
+        return mal_vm_numeric_typed_array_load_at(data, index, array->kind, shared);
     }
-
-    u64 bits = mal_typed_array_span_load_bits(&span, index);
-
-    switch (array->kind) {
-        case MAL_TA_INT8:
-            return mal_value_from_i32(mal_scalar_i8_from_bits((u8) bits));
-        case MAL_TA_UINT8:
-        case MAL_TA_UINT8_CLAMPED:
-            return mal_value_from_i32((u8) bits);
-        case MAL_TA_INT16:
-            return mal_value_from_i32(mal_scalar_i16_from_bits((u16) bits));
-        case MAL_TA_UINT16:
-            return mal_value_from_i32((u16) bits);
-        case MAL_TA_INT32:
-            return mal_value_from_i32(mal_scalar_i32_from_bits((u32) bits));
-        case MAL_TA_UINT32: {
-            u32 value = (u32) bits;
-            return value <= INT32_MAX ? mal_value_from_i32((i32) value) : mal_ops_number_value((f64) value);
-        }
-        case MAL_TA_FLOAT16:
-            return mal_value_from_f64_convert_nan(mal_float16_bits_to_f64((u16) bits));
-        case MAL_TA_FLOAT32:
-            return mal_value_from_f64_convert_nan((f64) mal_scalar_f32_from_bits(
-                (u32) bits));
-        case MAL_TA_FLOAT64:
-            return mal_value_from_f64_convert_nan(mal_scalar_f64_from_bits(bits));
-        case MAL_TA_BIGINT64:
-            return mal_value_from_bigint(mal_bigint_operations()->create(
-                &vm->heap, (i128) mal_scalar_i64_from_bits(bits)));
-        case MAL_TA_BIGUINT64:
-            return mal_value_from_bigint(mal_bigint_operations()->create(
-                &vm->heap, (i128) (u128) bits));
-        default:
-            return mal_value_new_undefined();
-    }
+    u64 bits = mal_typed_array_load_bits(data + (usize) index * 8, 8, shared);
+    i128 integer = array->kind == MAL_TA_BIGINT64 ? (i128) mal_scalar_i64_from_bits(bits) : (i128) bits;
+    return mal_value_from_bigint(mal_bigint_operations()->create(&vm->heap, integer));
 }
 
 bool mal_typed_array_coerce_element_bits(
@@ -387,9 +297,9 @@ void mal_typed_array_object_set(MalVm *vm, MalTypedArrayObject *array, u32 index
         return;
     }
 
-    MalTypedArraySpan span;
-    if (!mal_typed_array_object_span(array, &span) || index >= span.length) {
-        return;
-    }
-    mal_typed_array_span_store_bits(&span, index, bits);
+    byte *data = mal_typed_array_element_base(array, index);
+    if (data == nullptr) return;
+    u32 width = mal_typed_array_element_size(array->kind);
+    mal_typed_array_store_bits(
+        data + (usize) index * width, width, array->buffer->shared_memory != nullptr, bits);
 }

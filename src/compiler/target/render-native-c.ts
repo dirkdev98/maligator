@@ -3151,6 +3151,23 @@ function emitNumericLoopRegion(
 		(view) =>
 			view.text !== true && view.byteScale === undefined && view.lentOnly !== true,
 	);
+	// A restart can discard a read, but a committed store must never be replayed.
+	const allowShared =
+		elementViews.length === 1 &&
+		views.length === 1 &&
+		foreignCalls.size === 0 &&
+		(!elementViews[0]!.writable || numericLoopHasTerminalStore(fn, plan.id, order));
+	const elementBits = (object: number, key: string, width: number, stored?: string) => {
+		const span = `${id}_v${object}`;
+		const address = `${span}.data + (usize)(u32) ${key} * ${width}`;
+		if (allowShared)
+			return stored === undefined
+				? `(u${width * 8}) mal_typed_array_load_bits(${address}, ${width}, ${span}.shared)`
+				: `mal_typed_array_store_bits(${address}, ${width}, ${span}.shared, ${stored})`;
+		return stored === undefined
+			? `mal_scalar_load_native_u${width * 8}(${address})`
+			: `mal_scalar_store_native_u${width * 8}(${address}, ${stored})`;
+	};
 	const lentViews = views.filter((view) => view.lend !== undefined);
 	// Views sharing a C count must match before C sees either.
 	const sharedLengths = [...foreignCalls].flatMap(([ip, scalar]) => {
@@ -3279,9 +3296,10 @@ function emitNumericLoopRegion(
 			(boundObject !== undefined && !views.some((view) => view.object === boundObject))
 				? ["false"]
 				: [
-						...elementViews.map(
-							(view) =>
-								`mal_vm_fixed_numeric_storage(${r(view.object)}, 0, ${view.writable}, &${id}_v${view.object})`,
+						...elementViews.map((view) =>
+							allowShared
+								? `mal_vm_fixed_numeric_region_storage(${r(view.object)}, ${view.writable}, &${id}_v${view.object})`
+								: `mal_vm_fixed_numeric_storage(${r(view.object)}, 0, ${view.writable}, &${id}_v${view.object})`,
 						),
 						// Admission proves the accessors intrinsic, which nothing inside can change.
 						...dataViews.map(
@@ -3678,11 +3696,11 @@ function emitNumericLoopRegion(
 				if (mode === "array")
 					return `{ ${bound}MalValue ${id}_e = ${id}_a${op.object}.elements[(u32) ${key}]; ${numberValue(`${id}_e`, op.dst)} }`;
 				if (mode === "f64")
-					return `{ ${bound}${local(op.dst)} = mal_scalar_f64_from_bits(mal_scalar_load_native_u64(${id}_v${op.object}.data + (usize)(u32) ${key} * 8)); }`;
+					return `{ ${bound}${local(op.dst)} = mal_scalar_f64_from_bits(${elementBits(op.object, key, 8)}); }`;
 				const elementKind = viewElementKind(ip, op.object, mode);
 				if (elementKind !== undefined) {
 					const width = nativeTypedArrayElementSize(elementKind);
-					const bits = `mal_scalar_load_native_u${width * 8}(${id}_v${op.object}.data + (usize)(u32) ${key} * ${width})`;
+					const bits = elementBits(op.object, key, width);
 					const value = nativeTypedArrayValueFromBits(elementKind, bits);
 					return `{ ${bound}${local(op.dst)} = (${integral.has(op.dst) ? "i64" : "f64"}) (${value}); }`;
 				}
@@ -3716,10 +3734,10 @@ function emitNumericLoopRegion(
 							: integral.has(op.value)
 								? `(u${width * 8}) (u64) ${local(op.value)}`
 								: `(u${width * 8}) mal_ops_number_to_uint32(${num(op.value)})`);
-					return `{ ${bound}mal_scalar_store_native_u${width * 8}(${id}_v${op.object}.data + (usize)(u32) ${key} * ${width}, ${bits}); }`;
+					return `{ ${bound}${elementBits(op.object, key, width, bits)}; }`;
 				}
 				return mode === "f64"
-					? `{ ${bound}mal_scalar_store_native_u64(${id}_v${op.object}.data + (usize)(u32) ${key} * 8, mal_scalar_f64_to_bits(${num(op.value)})); }`
+					? `{ ${bound}${elementBits(op.object, key, 8, `mal_scalar_f64_to_bits(${num(op.value)})`)}; }`
 					: integral.has(op.value)
 						? `{ ${bound}mal_vm_fixed_integer_store(&${id}_v${op.object}, (u32) ${key}, ${local(op.value)}); }`
 						: `{ ${bound}mal_vm_fixed_numeric_store(&${id}_v${op.object}, (u32) ${key}, ${num(op.value)}); }`;

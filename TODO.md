@@ -781,12 +781,6 @@ distinct when measuring text work.
       crossing against Node's 812 ns and Bun's 483 ns. Measure retained bytes while
       the receiver is paused and keep the running case as a control.
 
-- [ ] Shorten shared typed-array access in `worker-atomics-ring`. The ring takes
-      about 5,068 ns per KiB against Node's 2,621 ns and Bun's 1,259 ns. Samples
-      land in indexed loads, stores and numeric coercion. Preserve shared access
-      ordering and bounds on growable views. Use `worker-atomics-ping-pong` to
-      check the separate wait/notify path.
-
 - [ ] Profile the remaining gap on public semver parsing. Strict x-ranges,
       comparators and hyphen ranges have complete plans. Loose forms use the
       general engine when the first ordered path cannot settle the captures.

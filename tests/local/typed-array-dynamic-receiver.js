@@ -7,9 +7,11 @@ const kinds = [
 	Uint16Array,
 	Int32Array,
 	Uint32Array,
+	Float16Array,
 	Float32Array,
 	Float64Array,
 	BigInt64Array,
+	BigUint64Array,
 ];
 const holders = [];
 function hold(view) {
@@ -28,33 +30,58 @@ function describe(value) {
 }
 
 const output = [];
-for (const Kind of kinds) {
-	const view = new Kind(6);
-	const big = Kind === BigInt64Array;
-	for (let index = 0; index < view.length; index++) {
-		const value = (index - 2) * 70000.75;
-		view[index] = big ? BigInt(Math.trunc(value)) : value;
+for (const Buffer of [ArrayBuffer, SharedArrayBuffer]) {
+	for (const Kind of kinds) {
+		const big = Kind === BigInt64Array || Kind === BigUint64Array;
+		const width = Kind.BYTES_PER_ELEMENT;
+		const view = new Kind(new Buffer(9 * width), width, 8);
+		const slot = hold(view);
+		const values = big
+			? [300n, -129n, 2n ** 63n + 3n, -(2n ** 63n) - 2n]
+			: [300, -129, 70000.75, -0, NaN, 2 ** 40 + 3, -2147483648, 0.5];
+		for (let index = 0; index < values.length; index++) write(slot, index, values[index]);
+		const ignored = big ? 1n : 1;
+		write(slot, 8, ignored);
+		write(slot, 1.5, ignored);
+
+		const reads = [];
+		for (const index of [0, 1, 2, 3, 4, 5, 6, 7, -0, 8, -1, 1.5, 2 ** 32, NaN]) {
+			reads.push(describe(read(slot, index)));
+		}
+		output.push(`${Buffer.name} ${Kind.name} ${reads.join(",")}`);
 	}
-	if (!big && Kind !== Uint8ClampedArray)
-		view[5] = Kind.name.startsWith("Float") ? NaN : -1;
-	const slot = hold(view);
-	const reads = [];
-	for (const index of [0, 1, 2, 5, -0, 6, -1, 1.5, 2 ** 32, NaN]) {
-		reads.push(describe(read(slot, index)));
-	}
-	output.push(`${Kind.name} ${reads.join(",")}`);
 }
 
-for (const Kind of kinds) {
-	if (Kind === BigInt64Array) continue;
-	const slot = hold(new Kind(8));
-	const values = [300, -129, 70000.75, -0, NaN, 2 ** 40 + 3, -2147483648, 0.5];
-	for (let index = 0; index < values.length; index++) write(slot, index, values[index]);
-	write(slot, 8, 1);
-	write(slot, 1.5, 1);
-	const reads = [];
-	for (let index = 0; index < 9; index++) reads.push(describe(read(slot, index)));
-	output.push(`${Kind.name} writes ${reads.join(",")}`);
+const growable = new SharedArrayBuffer(8, { maxByteLength: 32 });
+const grownThrough = structuredClone(growable);
+const sharedFixed = hold(new Int32Array(growable, 0, 2));
+const sharedTracking = hold(new Int32Array(growable, 4));
+const beforeGrowth = read(sharedTracking, 2);
+let coerced = 0;
+write(sharedTracking, 2, {
+	valueOf() {
+		coerced++;
+		grownThrough.grow(16);
+		return 41;
+	},
+});
+write(sharedFixed, 2, {
+	valueOf() {
+		coerced++;
+		return 50;
+	},
+});
+output.push(
+	`grown ${beforeGrowth},${read(sharedTracking, 2)},${read(sharedFixed, 2)},${coerced}`,
+);
+
+const bigShared = hold(new BigInt64Array(new SharedArrayBuffer(8)));
+write(bigShared, 0, { valueOf: () => -5n });
+try {
+	write(bigShared, 10, 7);
+	output.push("out-of-bounds BigInt accepted a Number");
+} catch (error) {
+	output.push(`shared BigInt ${read(bigShared, 0)},${error.name}`);
 }
 
 const offset = new Int16Array(new ArrayBuffer(16), 4, 3);

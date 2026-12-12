@@ -70,38 +70,38 @@ static inline MalValue mal_op_value_operand(MalCallable *callable, i32 operand) 
 }
 
 static inline MalValue mal_vm_numeric_typed_array_load_at(
-    const byte *data, u32 index, MalTypedArrayKind kind
+    const byte *data, u32 index, MalTypedArrayKind kind, bool shared
 ) {
     switch (kind) {
         case MAL_TA_INT8:
             return mal_value_from_i32(mal_scalar_i8_from_bits(
-                mal_scalar_load_native_u8(data + (usize) index * 1)));
+                (u8) mal_typed_array_load_bits(data + (usize) index * 1, 1, shared)));
         case MAL_TA_UINT8:
         case MAL_TA_UINT8_CLAMPED:
-            return mal_value_from_i32(mal_scalar_load_native_u8(data + (usize) index * 1));
+            return mal_value_from_i32((u8) mal_typed_array_load_bits(data + (usize) index * 1, 1, shared));
         case MAL_TA_INT16:
             return mal_value_from_i32(mal_scalar_i16_from_bits(
-                mal_scalar_load_native_u16(data + (usize) index * 2)));
+                (u16) mal_typed_array_load_bits(data + (usize) index * 2, 2, shared)));
         case MAL_TA_UINT16:
-            return mal_value_from_i32(mal_scalar_load_native_u16(data + (usize) index * 2));
+            return mal_value_from_i32((u16) mal_typed_array_load_bits(data + (usize) index * 2, 2, shared));
         case MAL_TA_INT32:
             return mal_value_from_i32(mal_scalar_i32_from_bits(
-                mal_scalar_load_native_u32(data + (usize) index * 4)));
+                (u32) mal_typed_array_load_bits(data + (usize) index * 4, 4, shared)));
         case MAL_TA_UINT32: {
-            u32 value = mal_scalar_load_native_u32(data + (usize) index * 4);
+            u32 value = (u32) mal_typed_array_load_bits(data + (usize) index * 4, 4, shared);
             return value <= INT32_MAX
                 ? mal_value_from_i32((i32) value)
                 : mal_ops_number_value((f64) value);
         }
         case MAL_TA_FLOAT16:
             return mal_value_from_f64_convert_nan(mal_float16_bits_to_f64(
-                mal_scalar_load_native_u16(data + (usize) index * 2)));
+                (u16) mal_typed_array_load_bits(data + (usize) index * 2, 2, shared)));
         case MAL_TA_FLOAT32:
             return mal_value_from_f64_convert_nan((f64) mal_scalar_f32_from_bits(
-                mal_scalar_load_native_u32(data + (usize) index * 4)));
+                (u32) mal_typed_array_load_bits(data + (usize) index * 4, 4, shared)));
         case MAL_TA_FLOAT64:
             return mal_value_from_f64_convert_nan(mal_scalar_f64_from_bits(
-                mal_scalar_load_native_u64(data + (usize) index * 8)));
+                mal_typed_array_load_bits(data + (usize) index * 8, 8, shared)));
         default:
             return MAL_VALUE_UNDEFINED;
     }
@@ -2748,10 +2748,8 @@ static inline __attribute__((always_inline)) bool mal_vm_typed_array_length_try_
              vm->intrinsics[MAL_INTRINSIC_TYPED_ARRAY_KIND_PROTOTYPE_BASE + array->kind])) ||
         array->object.shape->inline_count != 0 ||
         mal_object_has_public_overflow(&array->object) ||
-        // A fixed view over a fixed buffer keeps its validated extent until detached. A
-        // view made in bounds over writable, unshared fixed storage records that in one
-        // byte, which also proves it has a buffer.
-        (array->fixed_element_kind == MAL_TA_KIND_COUNT &&
+        // A view whose bounds were recorded at construction keeps them until detach.
+        (!array->fixed_element_bounds &&
          (array->length_tracking || buffer == nullptr || buffer->resizable || buffer->shared)) ||
         buffer->detached) {
         return false;
@@ -3516,15 +3514,15 @@ static inline u32 mal_vm_typed_array_boxed_numeric_index(MalValue key, u32 eleme
 }
 
 // Borrowed bytes are used only until a poll; the numeric region cannot collect or re-enter JS.
-static inline bool mal_vm_fixed_numeric_storage(
-    MalValue receiver, u32 count, bool writable, MalTypedArraySpan *span
+static inline bool mal_vm_fixed_numeric_storage_span(
+    MalValue receiver, u32 count, bool writable, bool allow_shared, MalTypedArraySpan *span
 ) {
     if (!mal_value_is_typed_array_object(receiver)) return false;
     MalTypedArrayObject *array = mal_value_to_typed_array_object(receiver);
     const MalArrayBufferObject *buffer = array->buffer;
     if (mal_typed_array_is_bigint(array->kind) || array->length_tracking ||
         buffer == nullptr || buffer->detached || buffer->resizable ||
-        buffer->shared || buffer->shared_memory != nullptr ||
+        (!allow_shared && (buffer->shared || buffer->shared_memory != nullptr)) ||
         (writable && buffer->immutable) || count > array->length ||
         buffer->data == nullptr)
         return false;
@@ -3536,9 +3534,22 @@ static inline bool mal_vm_fixed_numeric_storage(
         .length = array->length,
         .kind = array->kind,
         .element_size = size,
-        .shared = false,
+        .shared = buffer->shared_memory != nullptr,
     };
     return true;
+}
+
+static inline bool mal_vm_fixed_numeric_storage(
+    MalValue receiver, u32 count, bool writable, MalTypedArraySpan *span
+) {
+    return mal_vm_fixed_numeric_storage_span(receiver, count, writable, false, span);
+}
+
+/** The caller uses the span's sharing mode for every element access. */
+static inline bool mal_vm_fixed_numeric_region_storage(
+    MalValue receiver, bool writable, MalTypedArraySpan *span
+) {
+    return mal_vm_fixed_numeric_storage_span(receiver, 0, writable, true, span);
 }
 
 /**
@@ -3595,17 +3606,17 @@ static inline bool mal_vm_dense_number_store(
 static inline f64 mal_vm_fixed_numeric_load(const MalTypedArraySpan *span, u32 index) {
     if (span->kind == MAL_TA_FLOAT64)
         return mal_scalar_f64_from_bits(
-            mal_scalar_load_native_u64(span->data + (usize) index * 8));
+            mal_typed_array_load_bits(span->data + (usize) index * 8, 8, span->shared));
     if (span->element_size == 1) {
-        u8 bits = mal_scalar_load_native_u8(span->data + index);
+        u8 bits = (u8) mal_typed_array_load_bits(span->data + index, 1, span->shared);
         return span->kind == MAL_TA_INT8 ? (f64) mal_scalar_i8_from_bits(bits) : (f64) bits;
     }
     if (span->element_size == 2) {
-        u16 bits = mal_scalar_load_native_u16(span->data + (usize) index * 2);
+        u16 bits = (u16) mal_typed_array_load_bits(span->data + (usize) index * 2, 2, span->shared);
         if (span->kind == MAL_TA_FLOAT16) return mal_float16_bits_to_f64(bits);
         return span->kind == MAL_TA_INT16 ? (f64) mal_scalar_i16_from_bits(bits) : (f64) bits;
     }
-    u32 bits = mal_scalar_load_native_u32(span->data + (usize) index * 4);
+    u32 bits = (u32) mal_typed_array_load_bits(span->data + (usize) index * 4, 4, span->shared);
     if (span->kind == MAL_TA_FLOAT32) return (f64) mal_scalar_f32_from_bits(bits);
     return span->kind == MAL_TA_INT32 ? (f64) mal_scalar_i32_from_bits(bits) : (f64) bits;
 }
@@ -3616,14 +3627,14 @@ static inline f64 mal_vm_fixed_numeric_load(const MalTypedArraySpan *span, u32 i
  */
 static inline i64 mal_vm_fixed_integer_load(const MalTypedArraySpan *span, u32 index) {
     if (span->element_size == 1) {
-        u8 bits = mal_scalar_load_native_u8(span->data + index);
+        u8 bits = (u8) mal_typed_array_load_bits(span->data + index, 1, span->shared);
         return span->kind == MAL_TA_INT8 ? (i64) mal_scalar_i8_from_bits(bits) : (i64) bits;
     }
     if (span->element_size == 2) {
-        u16 bits = mal_scalar_load_native_u16(span->data + (usize) index * 2);
+        u16 bits = (u16) mal_typed_array_load_bits(span->data + (usize) index * 2, 2, span->shared);
         return span->kind == MAL_TA_INT16 ? (i64) mal_scalar_i16_from_bits(bits) : (i64) bits;
     }
-    u32 bits = mal_scalar_load_native_u32(span->data + (usize) index * 4);
+    u32 bits = (u32) mal_typed_array_load_bits(span->data + (usize) index * 4, 4, span->shared);
     return span->kind == MAL_TA_INT32 ? (i64) mal_scalar_i32_from_bits(bits) : (i64) bits;
 }
 
@@ -3631,20 +3642,19 @@ static inline void mal_vm_fixed_numeric_store(
     const MalTypedArraySpan *span, u32 index, f64 number
 ) {
     if (span->kind == MAL_TA_FLOAT64) {
-        mal_scalar_store_native_u64(
-            span->data + (usize) index * 8, mal_scalar_f64_to_bits(number));
+        mal_typed_array_store_bits(span->data + (usize) index * 8, 8, span->shared, mal_scalar_f64_to_bits(number));
     } else if (span->kind == MAL_TA_FLOAT16) {
-        mal_scalar_store_native_u16(span->data + (usize) index * 2, mal_float16_f64_to_bits((f64) number));
+        mal_typed_array_store_bits(span->data + (usize) index * 2, 2, span->shared, mal_float16_f64_to_bits((f64) number));
     } else if (span->kind == MAL_TA_UINT8_CLAMPED) {
-        mal_scalar_store_native_u8(span->data + index, mal_typed_array_to_uint8_clamp(number));
+        mal_typed_array_store_bits(span->data + index, 1, span->shared, mal_typed_array_to_uint8_clamp(number));
     } else {
         u32 bits = span->kind == MAL_TA_FLOAT32
             ? mal_scalar_f32_to_bits((f32) number)
             : mal_ops_number_to_uint32(number);
-        if (span->element_size == 1) mal_scalar_store_native_u8(span->data + index, (u8) bits);
+        if (span->element_size == 1) mal_typed_array_store_bits(span->data + index, 1, span->shared, (u8) bits);
         else if (span->element_size == 2)
-            mal_scalar_store_native_u16(span->data + (usize) index * 2, (u16) bits);
-        else mal_scalar_store_native_u32(span->data + (usize) index * 4, bits);
+            mal_typed_array_store_bits(span->data + (usize) index * 2, 2, span->shared, (u16) bits);
+        else mal_typed_array_store_bits(span->data + (usize) index * 4, 4, span->shared, bits);
     }
 }
 
@@ -3653,21 +3663,20 @@ static inline void mal_vm_fixed_integer_store(
     const MalTypedArraySpan *span, u32 index, i64 number
 ) {
     if (span->kind == MAL_TA_FLOAT64) {
-        mal_scalar_store_native_u64(
-            span->data + (usize) index * 8, mal_scalar_f64_to_bits((f64) number));
+        mal_typed_array_store_bits(span->data + (usize) index * 8, 8, span->shared, mal_scalar_f64_to_bits((f64) number));
     } else if (span->kind == MAL_TA_FLOAT16) {
-        mal_scalar_store_native_u16(span->data + (usize) index * 2, mal_float16_f64_to_bits((f64) number));
+        mal_typed_array_store_bits(span->data + (usize) index * 2, 2, span->shared, mal_float16_f64_to_bits((f64) number));
     } else if (span->kind == MAL_TA_UINT8_CLAMPED) {
-        mal_scalar_store_native_u8(span->data + index,
+        mal_typed_array_store_bits(span->data + index, 1, span->shared,
             (u8) (number <= 0 ? 0 : number >= 255 ? 255 : number));
     } else {
         u32 bits = span->kind == MAL_TA_FLOAT32
             ? mal_scalar_f32_to_bits((f32) number)
             : (u32) (u64) number;
-        if (span->element_size == 1) mal_scalar_store_native_u8(span->data + index, (u8) bits);
+        if (span->element_size == 1) mal_typed_array_store_bits(span->data + index, 1, span->shared, (u8) bits);
         else if (span->element_size == 2)
-            mal_scalar_store_native_u16(span->data + (usize) index * 2, (u16) bits);
-        else mal_scalar_store_native_u32(span->data + (usize) index * 4, bits);
+            mal_typed_array_store_bits(span->data + (usize) index * 2, 2, span->shared, (u16) bits);
+        else mal_typed_array_store_bits(span->data + (usize) index * 4, 4, span->shared, bits);
     }
 }
 
@@ -3718,41 +3727,33 @@ static inline bool mal_vm_try_numeric_typed_array_length(
         !mal_typed_array_is_bigint((*out)->kind);
 }
 
-static inline byte *mal_vm_typed_array_fixed_data(
-    const MalTypedArrayObject *array, u32 index
-) {
-    // Detach clears data; a pin can move it even when the extent stays fixed.
-    byte *data = array->buffer->data;
-    return data != nullptr && index < array->length ? data + array->byte_offset : nullptr;
-}
-
 static inline void mal_vm_numeric_typed_array_store_at(
-    byte *data, u32 index, MalTypedArrayKind kind, MalValue value
+    byte *data, u32 index, MalTypedArrayKind kind, MalValue value, bool shared
 ) {
     switch (kind) {
         case MAL_TA_FLOAT64:
-            mal_scalar_store_native_u64(data + (usize) index * 8, mal_scalar_f64_to_bits(mal_ops_number_as_f64(value)));
+            mal_typed_array_store_bits(data + (usize) index * 8, 8, shared, mal_scalar_f64_to_bits(mal_ops_number_as_f64(value)));
             break;
         case MAL_TA_FLOAT16:
-            mal_scalar_store_native_u16(data + (usize) index * 2, mal_float16_f64_to_bits(mal_ops_number_as_f64(value)));
+            mal_typed_array_store_bits(data + (usize) index * 2, 2, shared, mal_float16_f64_to_bits(mal_ops_number_as_f64(value)));
             break;
         case MAL_TA_FLOAT32:
-            mal_scalar_store_native_u32(data + (usize) index * 4, mal_scalar_f32_to_bits((f32) mal_ops_number_as_f64(value)));
+            mal_typed_array_store_bits(data + (usize) index * 4, 4, shared, mal_scalar_f32_to_bits((f32) mal_ops_number_as_f64(value)));
             break;
         case MAL_TA_UINT8_CLAMPED:
-            mal_scalar_store_native_u8(data + index, mal_typed_array_to_uint8_clamp(mal_ops_number_as_f64(value)));
+            mal_typed_array_store_bits(data + index, 1, shared, mal_typed_array_to_uint8_clamp(mal_ops_number_as_f64(value)));
             break;
         case MAL_TA_INT8:
         case MAL_TA_UINT8:
-            mal_scalar_store_native_u8(data + index, (u8) mal_ops_number_value_to_i32(value));
+            mal_typed_array_store_bits(data + index, 1, shared, (u8) mal_ops_number_value_to_i32(value));
             break;
         case MAL_TA_INT16:
         case MAL_TA_UINT16:
-            mal_scalar_store_native_u16(data + (usize) index * 2, (u16) mal_ops_number_value_to_i32(value));
+            mal_typed_array_store_bits(data + (usize) index * 2, 2, shared, (u16) mal_ops_number_value_to_i32(value));
             break;
         case MAL_TA_INT32:
         case MAL_TA_UINT32:
-            mal_scalar_store_native_u32(data + (usize) index * 4, (u32) mal_ops_number_value_to_i32(value));
+            mal_typed_array_store_bits(data + (usize) index * 4, 4, shared, (u32) mal_ops_number_value_to_i32(value));
             break;
         default: break;
     }
@@ -3762,14 +3763,17 @@ static inline void mal_vm_numeric_typed_array_store_known_receiver(
     MalVm *vm, MalTypedArrayObject *array, u32 index, MalValue value, bool strict,
     MalTypedArrayKind kind
 ) {
-    if (array->fixed_element_kind == kind && mal_ops_is_number(value)) {
-        byte *data = mal_vm_typed_array_fixed_data(array, index);
-        if (data != nullptr) mal_vm_numeric_typed_array_store_at(data, index, kind, value);
-        return;
-    }
-    if (array->buffer->immutable) {
+    if (!array->fixed_element_bounds && array->buffer->immutable) {
         if (strict) {
             mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot assign to read only property");
+        }
+        return;
+    }
+    if (mal_ops_is_number(value)) {
+        byte *data = mal_typed_array_element_base(array, index);
+        if (data != nullptr) {
+            mal_vm_numeric_typed_array_store_at(
+                data, index, kind, value, array->buffer->shared_memory != nullptr);
         }
         return;
     }
@@ -3782,9 +3786,9 @@ static inline MalValue mal_vm_exact_numeric_typed_array_load(
     const MalTypedArrayObject *array, u32 index, MalTypedArrayKind kind,
     u32 element_size
 ) {
-    if (array->fixed_element_kind != kind) return mal_typed_array_object_numeric_load(array, index);
-    const byte *data = mal_vm_typed_array_fixed_data(array, index);
-    return data == nullptr ? MAL_VALUE_UNDEFINED : mal_vm_numeric_typed_array_load_at(data + (usize) index * element_size, 0, kind);
+    const byte *data = mal_typed_array_element_base(array, index);
+    return data == nullptr ? MAL_VALUE_UNDEFINED : mal_vm_numeric_typed_array_load_at(
+        data + (usize) index * element_size, 0, kind, array->buffer->shared_memory != nullptr);
 }
 
 static inline MalValue mal_vm_contained_fixed_numeric_typed_array_load(
@@ -3794,7 +3798,7 @@ static inline MalValue mal_vm_contained_fixed_numeric_typed_array_load(
     // Core containment excludes external buffers, detachment, resizing, and escape.
     if (index >= array->length) return MAL_VALUE_UNDEFINED;
     return mal_vm_numeric_typed_array_load_at(
-        array->buffer->data + array->byte_offset + (usize) index * element_size, 0, kind);
+        array->buffer->data + array->byte_offset + (usize) index * element_size, 0, kind, false);
 }
 
 static inline MalValue mal_vm_indexed_fast_load_full(MalVm *vm, MalValue object_value, MalValue key_value, MalInlineCache *ic) {
@@ -3849,10 +3853,11 @@ static inline bool mal_vm_typed_array_try_get_element(
 ) {
     if (!mal_value_is_typed_array_object(receiver)) return false;
     const MalTypedArrayObject *array = mal_value_to_typed_array_object(receiver);
-    u8 kind = array->fixed_element_kind;
-    if (kind == MAL_TA_KIND_COUNT) return false;
-    const byte *data = mal_vm_typed_array_fixed_data(array, index);
-    *out = data == nullptr ? MAL_VALUE_UNDEFINED : mal_vm_numeric_typed_array_load_at(data, index, kind);
+    MalTypedArrayKind kind = array->kind;
+    if (mal_typed_array_is_bigint(kind)) return false;
+    const byte *data = mal_typed_array_element_base(array, index);
+    *out = data == nullptr ? MAL_VALUE_UNDEFINED : mal_vm_numeric_typed_array_load_at(
+        data, index, kind, array->buffer->shared_memory != nullptr);
     return true;
 }
 
@@ -3861,10 +3866,15 @@ static inline bool mal_vm_typed_array_try_set_element(
 ) {
     if (!mal_value_is_typed_array_object(receiver) || !mal_ops_is_number(value)) return false;
     MalTypedArrayObject *array = mal_value_to_typed_array_object(receiver);
-    u8 kind = array->fixed_element_kind;
-    if (kind == MAL_TA_KIND_COUNT) return false;
-    byte *data = mal_vm_typed_array_fixed_data(array, index);
-    if (data != nullptr) mal_vm_numeric_typed_array_store_at(data, index, kind, value);
+    MalTypedArrayKind kind = array->kind;
+    if (mal_typed_array_is_bigint(kind) || (!array->fixed_element_bounds && array->buffer->immutable)) {
+        return false;
+    }
+    byte *data = mal_typed_array_element_base(array, index);
+    if (data != nullptr) {
+        mal_vm_numeric_typed_array_store_at(
+            data, index, kind, value, array->buffer->shared_memory != nullptr);
+    }
     return true;
 }
 
@@ -5451,7 +5461,7 @@ static inline bool mal_vm_probe_typed_array_element(
     }
     if (index >= length) return false;
     *out = mal_vm_numeric_typed_array_load_at(
-        buffer->data + array->byte_offset, index, kind);
+        buffer->data + array->byte_offset, index, kind, false);
     return true;
 }
 

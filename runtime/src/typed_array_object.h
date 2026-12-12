@@ -5,6 +5,7 @@
 #include "./defaults.h"
 #include "array_buffer_object.h"
 #include "object.h"
+#include "scalar_bits.h"
 #include "typed_array_kind.h"
 #include "value.h"
 
@@ -23,12 +24,45 @@ typedef struct MalTypedArrayObject {
     // Node Buffer branding. Buffers otherwise use the ordinary Uint8Array layout
     // and the same ArrayBuffer backing store.
     bool is_buffer;
-    // A numeric kind for writable, unshared fixed storage, MAL_TA_KIND_COUNT otherwise.
-    // Backing bytes can still move or detach, so element operations reload buffer->data.
-    u8 fixed_element_kind;
+    // The view was made in bounds over writable storage that cannot resize.
+    bool fixed_element_bounds;
     // Stateless internal compiler buffers memoize their already-spliced runtime entry.
     i32 runtime_image_entry;
 } MalTypedArrayObject;
+
+byte *mal_typed_array_dynamic_element_base(const MalTypedArrayObject *array, u32 index);
+
+/** Base of the view if the element is in bounds. Backing bytes can move or detach. */
+static inline byte *mal_typed_array_element_base(const MalTypedArrayObject *array, u32 index) {
+    if (!array->fixed_element_bounds) {
+        return mal_typed_array_dynamic_element_base(array, index);
+    }
+    byte *data = array->buffer->data;
+    return data != nullptr && index < array->length ? data + array->byte_offset : nullptr;
+}
+
+static inline u64 mal_typed_array_load_bits(const byte *at, u32 width, bool shared) {
+    if (shared) return mal_shared_unordered_load(at, width);
+    switch (width) {
+        case 1: return mal_scalar_load_native_u8(at);
+        case 2: return mal_scalar_load_native_u16(at);
+        case 4: return mal_scalar_load_native_u32(at);
+        default: return mal_scalar_load_native_u64(at);
+    }
+}
+
+static inline void mal_typed_array_store_bits(byte *at, u32 width, bool shared, u64 bits) {
+    if (shared) {
+        mal_shared_unordered_store(at, width, bits);
+        return;
+    }
+    switch (width) {
+        case 1: mal_scalar_store_native_u8(at, (u8) bits); break;
+        case 2: mal_scalar_store_native_u16(at, (u16) bits); break;
+        case 4: mal_scalar_store_native_u32(at, (u32) bits); break;
+        default: mal_scalar_store_native_u64(at, bits); break;
+    }
+}
 
 /**
  * A validated, current TypedArray extent for native kernels. The span is only
@@ -133,10 +167,6 @@ bool mal_typed_array_object_span(
  */
 void mal_typed_array_copy_bytes(
     byte *dst, bool dst_shared, const byte *src, bool src_shared, usize length);
-
-/** Read a numeric element with the current extent and the backing store's sharing mode. */
-MalValue mal_typed_array_object_numeric_load(
-    const MalTypedArrayObject *array, u32 index);
 
 /** Load/store an element's raw storage bits from a validated span. */
 u64 mal_typed_array_span_load_bits(const MalTypedArraySpan *span, u32 index);
