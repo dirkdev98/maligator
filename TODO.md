@@ -1141,15 +1141,11 @@ completions.
       costs one `epoll_ctl(MOD)` per keep-alive request, where kqueue sends the change
       with the next wait.
 
-- [ ] Close the TLS bulk-transfer gap with Bun: 8,163 instructions/KiB against 7,389
-      at a matched AES-128 cipher. Bun negotiates AES-128 by default, where AES-256
-      seal and open cost about 1,060 more per KiB. Let the socket keep decrypted
-      records instead of copying them out. In memory, owned delivery through
-      unbuffered Rustls saved about 500 per KiB, but its API still returns a
-      borrowed view of a plaintext allocation from its queue, so the consumer
-      needs a way to keep those bytes. Preserve SNI selection, close notification
-      and reset handling, and compare short and 64 KiB writes at the same
-      negotiated cipher.
+- [ ] Close the 64 KiB TLS transfer gap with Bun. At matched AES-128, ring takes
+      8,272 instructions/KiB, Bun takes 7,469 and Node takes 9,361. The AES and
+      PMULL instructions are active on Apple arm64. Using AWS-LC for AES-GCM
+      takes 6,918 instructions/KiB and adds 754 kB to a TLS executable. Decide
+      whether the throughput gain justifies the native dependency.
 
 - [ ] Close the `Atomics.wait`/`notify` ring gap with Bun, 22,767 instructions/KiB
       against 17,649, without losing latency: we lead on wall time (1,457 ns/KiB,
