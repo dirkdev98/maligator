@@ -215,7 +215,7 @@ static void mal_job_clear(MalVm *vm, MalJob *job) {
         job->as.reaction.cap_resolve = mal_value_new_undefined();
         job->as.reaction.cap_reject = mal_value_new_undefined();
         job->as.reaction.argument = mal_value_new_undefined();
-    } else if (job->kind == MAL_JOB_HOST_CALLBACK) {
+    } else if (job->kind == MAL_JOB_HOST_CALLBACK || job->kind == MAL_JOB_REPEATED_TICK) {
         if (marking) mal_gc_satb_record(job->as.host.argument);
         job->as.host.fn = nullptr;
         job->as.host.data = nullptr;
@@ -433,6 +433,23 @@ void mal_vm_enqueue_next_tick_job(MalVm *vm, MalHostJobFn fn, void *data, MalVal
     job->as.host.data = data;
     job->as.host.argument = argument;
     job->as.host.tick_id = 0;
+}
+
+void mal_vm_enqueue_repeatable_next_tick_job(MalVm *vm, MalHostJobFn fn, void *data, MalValue argument) {
+    MalJobQueue *queue = &vm->next_ticks;
+    MalJob *tail = queue->tail;
+    if (queue->head != nullptr && tail->kind == MAL_JOB_REPEATED_TICK && tail->as.host.fn == fn
+        && tail->as.host.data == data && tail->as.host.argument == argument
+        && mal_job_async_context(tail) == vm->async_context && tail->as.host.repeat_count != UINT64_MAX) {
+        tail->as.host.repeat_count++;
+        return;
+    }
+    MalJob *job = mal_next_tick_slot(vm);
+    job->kind = MAL_JOB_REPEATED_TICK;
+    job->as.host.fn = fn;
+    job->as.host.data = data;
+    job->as.host.argument = argument;
+    job->as.host.repeat_count = 1;
 }
 
 static void mal_run_next_tick(MalVm *vm, void *data, MalValue callback, bool is_reject) {
@@ -830,6 +847,7 @@ static void mal_vm_drain_queue(MalVm *vm, MalJobQueue *queue) {
                 mal_vm_run_dispose_resources_job(vm, job);
                 break;
             case MAL_JOB_HOST_CALLBACK:
+            case MAL_JOB_REPEATED_TICK:
                 job->as.host.fn(vm, job->as.host.data, job->as.host.argument, job->is_reject);
                 completed = vm->completion.kind != MAL_COMPLETION_THROW;
                 break;
@@ -865,9 +883,14 @@ static __attribute__((noinline)) void mal_vm_drain_next_ticks(MalVm *vm) {
     bool scope_active = false;
     while (queue->head != nullptr && !mal_gc_terminating()) {
         MalJob *job = queue->head;
-        queue->head = job->next;
-        if (queue->rooted == job) queue->rooted = nullptr;
-        bool tick = job->as.host.tick_id != 0;
+        bool repeated = job->kind == MAL_JOB_REPEATED_TICK;
+        bool keep_head = repeated && --job->as.host.repeat_count != 0;
+        // Leave the remaining ticks in FIFO order even if this one calls JS or throws.
+        if (!keep_head) {
+            queue->head = job->next;
+            if (queue->rooted == job) queue->rooted = nullptr;
+        }
+        bool tick = !repeated && job->as.host.tick_id != 0;
         if (tick) {
             roots[1] = job->as.host.argument;
         } else {
@@ -899,7 +922,8 @@ static __attribute__((noinline)) void mal_vm_drain_next_ticks(MalVm *vm) {
             vm->async_execution = caller;
         } else {
             run(vm, data, job->as.host.argument, false);
-            mal_job_recycle(vm, job);
+            if (keep_head) vm->active_job = nullptr;
+            else mal_job_recycle(vm, job);
         }
         if (vm->completion.kind == MAL_COMPLETION_THROW &&
             (vm->errors_forwarded || !mal_vm_report_uncaught(vm))) break;

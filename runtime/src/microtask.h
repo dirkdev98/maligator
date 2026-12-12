@@ -21,6 +21,7 @@ typedef enum MalJobKind : u8 {
     MAL_JOB_ASYNC_FROM_SYNC,
     MAL_JOB_DISPOSE_RESOURCES,
     MAL_JOB_HOST_CALLBACK,
+    MAL_JOB_REPEATED_TICK,
 } MalJobKind;
 
 /**
@@ -62,8 +63,11 @@ typedef struct MalJob {
             MalHostJobFn fn;
             void *data;
             MalValue argument;
-            /* Tick callbacks carry the trigger low word in data. */
-            u64 tick_id;
+            union {
+                /* Tick callbacks carry the trigger low word in data. */
+                u64 tick_id;
+                u64 repeat_count;
+            };
 #if UINTPTR_MAX < UINT64_MAX
             u32 tick_trigger_high;
 #endif
@@ -150,6 +154,9 @@ void mal_vm_enqueue_host_job(
 void mal_vm_enqueue_tick_callback(MalVm *vm, MalHostJobFn fn, MalValue callback, u64 id, u64 trigger);
 
 void mal_vm_enqueue_next_tick_job(MalVm *vm, MalHostJobFn fn, void *data, MalValue argument);
+
+/** Queue a host tick that can share storage with adjacent ticks of the same identity and context. */
+void mal_vm_enqueue_repeatable_next_tick_job(MalVm *vm, MalHostJobFn fn, void *data, MalValue argument);
 
 /** Call a Node callback with no arguments when the next tick queue drains. */
 void mal_vm_enqueue_next_tick(MalVm *vm, MalValue callback);

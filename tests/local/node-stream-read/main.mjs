@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { PassThrough, Readable } from "node:stream";
 
 const log = [];
@@ -36,6 +37,31 @@ counter.on("readable", () => {
 });
 await new Promise((resolve) => counter.on("end", resolve));
 console.log(seen.join(""), counter.readableEnded);
+
+const context = new AsyncLocalStorage();
+const readableTicks = [];
+const tickSource = new Readable({ objectMode: true, highWaterMark: 1, read() {} });
+tickSource.on("readable", () => {
+	readableTicks.push(`readable:${context.getStore()}:${tickSource.readableLength}`);
+});
+await tick();
+for (const label of ["first", "second", "third"]) {
+	context.run(label, () => {
+		for (let index = 0; index < 3; index++) {
+			readableTicks.push(`push:${tickSource.push(index)}:${tickSource.read()}`);
+		}
+	});
+	if (label === "second") {
+		process.nextTick(() => {
+			readableTicks.push("marker");
+			tickSource.once("readable", () => readableTicks.push("late listener"));
+		});
+	}
+}
+tickSource.push(undefined);
+await tick();
+console.log("queued-readable", readableTicks.join(","), tickSource.read());
+tickSource.destroy();
 
 const objects = new Readable({ objectMode: true, read() {} });
 objects.push({ a: 1 });

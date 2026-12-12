@@ -2603,7 +2603,7 @@ static void mal_gc_mark_job(MalJob *job) {
         mal_gc_mark_value(job->as.reaction.cap_resolve);
         mal_gc_mark_value(job->as.reaction.cap_reject);
         mal_gc_mark_value(job->as.reaction.argument);
-    } else if (job->kind == MAL_JOB_HOST_CALLBACK) {
+    } else if (job->kind == MAL_JOB_HOST_CALLBACK || job->kind == MAL_JOB_REPEATED_TICK) {
         mal_gc_mark_value(job->as.host.argument);
     } else {
         mal_gc_mark_value(job->as.thenable.then);

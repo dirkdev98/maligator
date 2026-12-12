@@ -5192,7 +5192,11 @@ static void stream_emit_readable_from(MalVm *vm, MalValue receiver, StreamView *
     stream_view_set(vm, state, STREAM_FIELD_NEED_READABLE, mal_value_new_boolean(false));
     if (stream_view_true(vm, state, STREAM_FIELD_EMITTED_READABLE)) return;
     stream_view_set(vm, state, STREAM_FIELD_EMITTED_READABLE, mal_value_new_boolean(true));
+#if MAL_REALMS
     stream_enqueue_receiver_task(vm, STREAM_TASK_EMIT_READABLE, receiver);
+#else
+    mal_vm_enqueue_repeatable_next_tick_job(vm, stream_run_receiver_job, (void *) (uptr) STREAM_TASK_EMIT_READABLE, receiver);
+#endif
 }
 
 static void stream_emit_readable(MalVm *vm, MalValue receiver) {
