@@ -2693,8 +2693,8 @@ static bool stream_pipe_write_idle(
     MalValue *live, MalValue *result);
 
 // A byte flow reads the destination from the public pipes array at delivery time.
-static bool stream_flow_destination(MalVm *vm, MalStreamStateObject *state, MalValue *dest, bool *ordinary_emit) {
-    MalValue *data = stream_state_data(state);
+static bool stream_flow_destination(MalVm *vm, StreamView *view, MalValue *dest, bool *ordinary_emit) {
+    MalValue *data = view->native == nullptr ? nullptr : stream_state_data(view->native);
     if (data != nullptr) {
         MalValue pipes = data[STREAM_READABLE_DATA_PIPES];
         if (mal_value_is_array_object(pipes) && mal_array_object_own_data_get(mal_value_to_array_object(pipes), 0, dest)) {
@@ -2706,45 +2706,67 @@ static bool stream_flow_destination(MalVm *vm, MalStreamStateObject *state, MalV
     MalValue pipes = MAL_VALUE_UNDEFINED;
     MalRootSpan root;
     mal_gc_root(&root, &pipes, 1);
-    bool ok = stream_get(vm, mal_value_from_object(&state->object), "pipes", &pipes)
+    bool ok = stream_get(vm, view->value, "pipes", &pipes)
         && mal_vm_get_property(vm, pipes, mal_key_index(0), dest);
     mal_gc_unroot(&root);
     return ok;
 }
 
 // A refused known Buffer consults the pause hook after _write, which may have unpiped.
-static __attribute__((noinline)) void stream_flow_pipe_pause(MalVm *vm, MalStreamStateObject *state) {
-    MalValue *data = stream_state_data(state);
+static __attribute__((noinline)) void stream_flow_pipe_pause(MalVm *vm, StreamView *view) {
+    MalStreamStateObject *state = view->native;
+    MalValue *data = state == nullptr ? nullptr : stream_state_data(state);
     if (data != nullptr && data[STREAM_READABLE_DATA_PIPE_PAUSE] == STREAM_STATE_PROJECTION_BASE + STREAM_STATE_PIPE_PAUSE) {
         if (!mal_value_is_undefined(state->pipe_on_data)) stream_pipe_pause(vm, mal_value_to_native_function_object(state->pipe_on_data));
         return;
     }
-    MalValue value = mal_value_from_object(&state->object);
+    MalValue value = view->value;
     MalValue pause;
     if (stream_get(vm, value, "pipePause", &pause) && !mal_value_is_null(pause))
         stream_call_method(vm, value, "pipePause", nullptr, 0);
 }
 
-static inline bool stream_flow_has_pipe(MalVm *vm, MalStreamStateObject *state, MalValue listener, bool *ordinary_emit) {
-    if (state == nullptr || listener != state->pipe_on_data) return false;
-    MalValue *data = stream_state_data(state);
-    if (data != nullptr && data[STREAM_READABLE_DATA_PIPE_ON_DATA] == STREAM_STATE_PROJECTION_BASE + STREAM_STATE_PIPE_ON_DATA)
-        return true;
-    MalValue pipe;
-    *ordinary_emit = false;
-    return stream_get(vm, mal_value_from_object(&state->object), "pipeOnData", &pipe) && pipe == listener;
+// The pipe selector and event table are public. Their getters can replace the listener, destination or emit.
+static __attribute__((noinline)) void stream_flow_deliver_slow(MalVm *vm, MalValue receiver, StreamView *state,
+    const MalValue *chunk, MalValue *live) {
+    if (!stream_get(vm, state->value, "pipeOnData", live) || !stream_get(vm, receiver, "_events", live + 1)) return;
+    if (!mal_value_is_null(live[0]) && !mal_value_is_undefined(live[1])) {
+        if (!stream_get(vm, live[1], "data", live + 2)) return;
+        if (live[0] == live[2]) {
+            bool ordinary_emit = false;
+            if (!stream_flow_destination(vm, state, live + 1, &ordinary_emit)) return;
+            MalValue result;
+            if (stream_pipe_write_idle(vm, live[1], chunk, true, &ordinary_emit, live + 2, &result)) {
+                if (vm->completion.kind == MAL_COMPLETION_THROW) {
+                    live[0] = vm->completion.value;
+                    stream_clear_completion(vm);
+                    stream_call_method(vm, live[1], "destroy", live, 1);
+                } else if (result == MAL_VALUE_FALSE) stream_flow_pipe_pause(vm, state);
+                return;
+            }
+        }
+    }
+    mal_node_events_emit_named(vm, receiver, "data", chunk);
 }
 
-static void stream_flow_deliver(MalVm *vm, MalValue receiver, MalStreamStateObject *state, const MalValue *chunk,
+static void stream_flow_deliver(MalVm *vm, MalValue receiver, StreamView *view, const MalValue *chunk,
     MalValue *listener, bool byte_flow) {
+    MalStreamStateObject *state = view->native;
+    if (byte_flow) {
+        MalValue *data = state == nullptr ? nullptr : stream_state_data(state);
+        if (data == nullptr || data[STREAM_READABLE_DATA_PIPE_ON_DATA] != STREAM_STATE_PROJECTION_BASE + STREAM_STATE_PIPE_ON_DATA) {
+            stream_flow_deliver_slow(vm, receiver, view, chunk, listener);
+            return;
+        }
+    }
     bool ordinary_emit;
     *listener = mal_node_events_flow_listener(vm, receiver, &ordinary_emit);
     if (!mal_value_is_callable(*listener)) {
-        stream_deliver_chunk(vm, receiver, state, *chunk);
+        if (byte_flow) stream_flow_deliver_slow(vm, receiver, view, chunk, listener);
+        else stream_deliver_chunk(vm, receiver, state, *chunk);
         return;
     }
     if (state != nullptr && *listener == state->pipe_on_data && (byte_flow || ordinary_emit)
-        && (!byte_flow || stream_flow_has_pipe(vm, state, *listener, &ordinary_emit))
 #if MAL_REALMS
         && mal_vm_callee_realm(vm, *listener) == vm->current_realm
 #endif
@@ -2752,12 +2774,12 @@ static void stream_flow_deliver(MalVm *vm, MalValue receiver, MalStreamStateObje
         MalNativeFunctionObject *pipe = mal_value_to_native_function_object(*listener);
         MalValue dest = pipe->slots[STREAM_PIPE_DESTINATION];
         listener[1] = dest;
-        if (byte_flow && !stream_flow_destination(vm, state, listener + 1, &ordinary_emit)) return;
+        if (byte_flow && !stream_flow_destination(vm, view, listener + 1, &ordinary_emit)) return;
         MalValue result;
         if (stream_pipe_write_idle(vm, listener[1], chunk, byte_flow, &ordinary_emit, listener + 2, &result)) {
             if (vm->completion.kind == MAL_COMPLETION_THROW) stream_pipe_written(vm, pipe, listener[1], result);
             else if (result == MAL_VALUE_FALSE) {
-                if (byte_flow) stream_flow_pipe_pause(vm, state);
+                if (byte_flow) stream_flow_pipe_pause(vm, view);
                 else stream_pipe_pause(vm, pipe);
             }
             return;
@@ -3782,7 +3804,7 @@ static __attribute__((noinline)) void stream_flow_sync(MalVm *vm, MalValue recei
         } else {
             stream_view_set(vm, &frame.state, STREAM_FIELD_DATA_EMITTED, MAL_VALUE_TRUE);
         }
-        stream_flow_deliver(vm, receiver, native, &frame.values[3], &frame.values[4], true);
+        stream_flow_deliver(vm, receiver, &frame.state, &frame.values[3], &frame.values[4], true);
         if (vm->completion.kind == MAL_COMPLETION_THROW) break;
         frame.values[3] = MAL_VALUE_UNDEFINED;
         frame.values[4] = MAL_VALUE_UNDEFINED;
@@ -5853,7 +5875,7 @@ static MalValue stream_read_prefetched_object(MalVm *vm, StreamView *state, MalV
             data[STREAM_READABLE_DATA_BUFFER_INDEX] = mal_value_from_i32(start + 1);
             data[STREAM_READABLE_DATA_LENGTH] = mal_value_from_i32(mal_value_to_i32(data[STREAM_READABLE_DATA_LENGTH]) - 1);
             native->flags |= 1ull << STREAM_FLAG_DATA_EMITTED;
-            stream_flow_deliver(vm, roots[0], native, &roots[3], &roots[4], false);
+            stream_flow_deliver(vm, roots[0], state, &roots[3], &roots[4], false);
             return roots[3];
         }
     }

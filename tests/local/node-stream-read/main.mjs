@@ -510,6 +510,26 @@ await flowScenario("flow observes a replaced data listener and emit", {
 		});
 	},
 });
+await flowScenario("a pipe selector runs before the next data listener is chosen", {
+	onData(source, chunk, log) {
+		if (chunk !== "aaaa") return;
+		const state = source._readableState;
+		Object.defineProperty(state, "pipeOnData", {
+			configurable: true,
+			get() {
+				Object.defineProperty(state, "pipeOnData", {
+					configurable: true,
+					writable: true,
+					value: null,
+				});
+				source.removeAllListeners("data");
+				source.on("data", (value) => log.push(`replacement:${value}`));
+				log.push("selected");
+				return null;
+			},
+		});
+	},
+});
 await flowScenario("a piped destination replaces write between chunks", {
 	pipe(source, log) {
 		const dest = new Writable({
