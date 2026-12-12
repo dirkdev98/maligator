@@ -508,6 +508,7 @@ typedef struct StreamConstructionLayout {
     const MalObject *prototype;
     MalShape *shape;
     MalShape *state_shapes[2];
+    MalShapeAppendPlan append;
 #if MAL_REALMS
     MalRealm *realm;
 #endif
@@ -515,6 +516,7 @@ typedef struct StreamConstructionLayout {
     u64 heap_epoch;
     u8 hooks;
     bool seed_prefinish;
+    bool existing;
 } StreamConstructionLayout;
 
 /*
@@ -1687,11 +1689,11 @@ static bool stream_plain_prefinish(MalVm *vm, const MalObject *prototype) {
 }
 
 static __attribute__((noinline)) const StreamConstructionLayout *stream_learn_construction_layout(
-    MalVm *vm, MalObject *prototype, i32 kind, u8 hooks, u64 epoch, struct MalNodeStreamCaches *caches) {
+    MalVm *vm, MalObject *prototype, i32 kind, u8 hooks, bool existing, u64 epoch, struct MalNodeStreamCaches *caches) {
     StreamConstructionLayout *row =
         &caches->constructors[kind][caches->constructor_victims[kind]++ % STREAM_HOOK_WAYS];
     *row = (StreamConstructionLayout) {
-        .prototype = prototype, .hooks = hooks, .epoch = epoch, .heap_epoch = vm->heap.epoch,
+        .prototype = prototype, .hooks = hooks, .existing = existing, .epoch = epoch, .heap_epoch = vm->heap.epoch,
 #if MAL_REALMS
         .realm = vm->current_realm,
 #endif
@@ -1726,42 +1728,53 @@ static __attribute__((noinline)) const StreamConstructionLayout *stream_learn_co
     for (u8 pending = hooks & ~STREAM_TRANSFORM_HOOKS; pending != 0; pending &= pending - 1) {
         keys[count++] = stream_static_key(vm, stream_hook_names[__builtin_ctz(pending)]);
     }
+    MalKey symbols[2];
+    mal_node_events_symbol_fields(vm, symbols);
+    // Subclass fields append to the shape left by EventEmitter.init on this receiver.
+    if (existing) keys[count++] = symbols[0];
     keys[count++] = stream_static_key(vm, "_maxListeners");
+    if (existing) {
+        keys[count++] = symbols[1];
+        if (kind == STREAM_TRANSFORM) {
+            keys[count++] = mal_key_from_value(stream_constructor_slot(vm, STREAM_CTOR_TRANSFORM_CALLBACK));
+        }
+    }
     // When Transform adds its first listener, _eventsCount follows any _transform
     // and _flush own methods. Constructor hooks take the ordinary path.
     for (u8 pending = hooks & STREAM_TRANSFORM_HOOKS; pending != 0; pending &= pending - 1) {
         keys[count++] = stream_static_key(vm, stream_hook_names[__builtin_ctz(pending)]);
     }
-    if (kind == STREAM_TRANSFORM && stream_plain_prefinish(vm, prototype)) {
+    if (!existing && kind == STREAM_TRANSFORM && stream_plain_prefinish(vm, prototype)) {
         row->seed_prefinish = true;
         keys[count++] = stream_static_key(vm, "_eventsCount");
     }
-    mal_node_events_symbol_fields(vm, keys + count);
-    u32 symbol_start = count;
-    count += 2;
-    if (kind == STREAM_TRANSFORM) {
-        keys[count++] = mal_key_from_value(stream_constructor_slot(vm, STREAM_CTOR_TRANSFORM_CALLBACK));
-    }
-    for (u32 index = symbol_start; index < count; index++) {
-        if (!mal_shape_admit_symbol(&vm->heap, mal_value_to_symbol(keys[index].value))) return nullptr;
+    if (!existing) {
+        keys[count++] = symbols[0];
+        keys[count++] = symbols[1];
+        if (kind == STREAM_TRANSFORM) {
+            keys[count++] = mal_key_from_value(stream_constructor_slot(vm, STREAM_CTOR_TRANSFORM_CALLBACK));
+        }
     }
     for (u32 index = 0; index < count; index++) {
+        if (keys[index].kind == MAL_KEY_SYMBOL &&
+            !mal_shape_admit_symbol(&vm->heap, mal_value_to_symbol(keys[index].value))) return nullptr;
         if (!stream_plain_constructor_write(prototype, keys[index])) return nullptr;
     }
     MalShape *shape = mal_shape_root(&vm->heap);
     for (u32 index = 0; index < count; index++) {
         u8 attrs = STREAM_VISIBLE;
 #if !MAL_REALMS
-        if (index == 0 && !row->seed_prefinish) attrs |= MAL_PROPERTY_ACCESSOR | MAL_SHAPE_DEFERRED_DATA;
+        if (index == 0 && !existing && !row->seed_prefinish) attrs |= MAL_PROPERTY_ACCESSOR | MAL_SHAPE_DEFERRED_DATA;
 #endif
         shape = mal_shape_add_property(shape, keys[index], attrs);
     }
+    if (existing && !mal_object_append_plan_init(&row->append, mal_shape_root(&vm->heap), shape, count)) return nullptr;
     row->shape = shape;
     return row;
 }
 
 static inline const StreamConstructionLayout *stream_construction_layout(
-    MalVm *vm, MalObject *prototype, i32 kind, u8 hooks) {
+    MalVm *vm, MalObject *prototype, i32 kind, u8 hooks, bool existing) {
     struct MalNodeStreamCaches *caches = stream_caches(vm);
     u64 epoch = mal_prototype_chain_epoch;
     if (caches == nullptr || epoch == 0) return nullptr;
@@ -1771,10 +1784,10 @@ static inline const StreamConstructionLayout *stream_construction_layout(
 #if MAL_REALMS
         if (row->realm != vm->current_realm) continue;
 #endif
-        if (row->prototype == prototype && row->hooks == hooks && row->epoch == epoch
+        if (row->prototype == prototype && row->hooks == hooks && row->existing == existing && row->epoch == epoch
             && row->heap_epoch == heap_epoch) return row->shape == nullptr ? nullptr : row;
     }
-    return stream_learn_construction_layout(vm, prototype, kind, hooks, epoch, caches);
+    return stream_learn_construction_layout(vm, prototype, kind, hooks, existing, epoch, caches);
 }
 
 typedef struct StreamPreparedOptions {
@@ -1867,7 +1880,8 @@ static bool stream_prepare_plain_options(
  * Plain option slots and a receiver chain with no intercepted writes can be
  * initialized as a batch. Keep the resolved shapes, never the option values.
  */
-static MalValue stream_try_construct_planned(MalVm *vm, MalValue prototype_value, MalValue option_value, i32 kind) {
+static MalValue stream_try_construct_planned(
+    MalVm *vm, MalObject *receiver, MalObject *prototype, MalValue option_value, i32 kind) {
     StreamOptions options = {.value = option_value};
     const StreamOptionsLayout *plan = stream_options_plan(vm, &options);
     if (plan == nullptr) return MAL_VALUE_UNDEFINED;
@@ -1887,10 +1901,10 @@ static MalValue stream_try_construct_planned(MalVm *vm, MalValue prototype_value
     StreamPreparedOptions prepared;
     if (!stream_prepare_plain_options(vm, &options, plan, kind, &prepared)) return MAL_VALUE_UNDEFINED;
 
-    MalObject *prototype = mal_value_to_object(prototype_value);
+    bool fresh = receiver == nullptr;
     // EventEmitter.captureRejections can change while the construction shape stays valid.
     if (capture_option != MAL_VALUE_TRUE && !mal_node_events_capture_data(vm, &capture_option)) return MAL_VALUE_UNDEFINED;
-    const StreamConstructionLayout *layout = stream_construction_layout(vm, prototype, kind, hooks);
+    const StreamConstructionLayout *layout = stream_construction_layout(vm, prototype, kind, hooks, !fresh);
     if (layout == nullptr) return MAL_VALUE_UNDEFINED;
 
     // Allocation may request a poll, but the guarded shapes need no JS calls.
@@ -1905,11 +1919,8 @@ static MalValue stream_try_construct_planned(MalVm *vm, MalValue prototype_value
     if (seed_prefinish) {
         values[0] = mal_node_events_new_transform_table(vm, stream_prefinish_listener(vm));
     } else {
-#if MAL_REALMS
-        values[0] = mal_node_events_new_table(vm, table_kind);
-#else
-        values[0] = mal_node_events_deferred_table(table_kind);
-#endif
+        values[0] = !MAL_REALMS && fresh ? mal_node_events_deferred_table(table_kind)
+            : mal_node_events_new_table(vm, table_kind);
     }
     u32 next = 1;
     if (readable) {
@@ -1919,26 +1930,34 @@ static MalValue stream_try_construct_planned(MalVm *vm, MalValue prototype_value
     }
     if (writable) {
         values[next++] = stream_initial_writable_state(vm, prepared.write_mark, prepared.write_flags,
-            MAL_VALUE_UNDEFINED, layout->state_shapes[1]);
+            fresh ? MAL_VALUE_UNDEFINED : mal_value_from_object(receiver), layout->state_shapes[1]);
     }
     if (duplex) values[next++] = prepared.half_open;
     u32 base_hooks = (u32) __builtin_popcount(hooks & ~STREAM_TRANSFORM_HOOKS);
     memcpy(values + next, hook_values, base_hooks * sizeof(*values));
     next += base_hooks;
+    if (!fresh) values[next++] = MAL_VALUE_TRUE;
     values[next++] = MAL_VALUE_UNDEFINED;
+    if (!fresh) {
+        values[next++] = capture_option;
+        if (transform) values[next++] = MAL_VALUE_NULL;
+    }
     u32 transform_hooks = hook_count - base_hooks;
     memcpy(values + next, hook_values + base_hooks, transform_hooks * sizeof(*values));
     next += transform_hooks;
     if (seed_prefinish) values[next++] = mal_value_from_i32(1);
-    values[next++] = mal_value_new_boolean(true);
-    values[next++] = capture_option;
-    if (transform) values[next++] = MAL_VALUE_NULL;
-    MalObject *receiver = mal_object_try_new_shaped_reserved(
-        &vm->heap, prototype, layout->shape, values, next, (u8) (next + 8));
-    if (receiver == nullptr) abort();
+    if (fresh) {
+        values[next++] = MAL_VALUE_TRUE;
+        values[next++] = capture_option;
+        if (transform) values[next++] = MAL_VALUE_NULL;
+        receiver = mal_object_try_new_shaped_reserved(&vm->heap, prototype, layout->shape, values, next, (u8) (next + 8));
+        if (receiver == nullptr) abort();
+    } else if (!mal_object_try_append_shaped_values(receiver, &layout->append, values, next)) {
+        return MAL_VALUE_UNDEFINED;
+    }
     receiver->node_event_fields = true;
     MalValue result = mal_value_from_object(receiver);
-    if (writable) {
+    if (fresh && writable) {
         MalWritableState *side = (MalWritableState *) stream_state_native(values[readable ? 2 : 1]);
         stream_state_store(&side->common, &side->owner, result);
     }
@@ -2065,13 +2084,27 @@ static void stream_init_legacy_receiver(MalVm *vm, MalValue receiver, MalValue o
     }
 }
 
+static bool stream_can_initialize_empty(MalObject *object, MalVm *vm) {
+    return object->header.type == MAL_HEAP_OBJECT && object->extensible && !object->slots_owned &&
+        object->shape == mal_shape_root(&vm->heap) && mal_object_overflow(object) == nullptr &&
+        !object->is_prototype && !object->primordial_locked && !object->watched_method_proto;
+}
+
 static MalValue stream_construct(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee, i32 kind) {
     MalValue options = argc > 0 ? args[0] : mal_value_new_undefined();
     if (mal_value_is_undefined(new_target) && mal_value_is_object(receiver)) {
-        if (kind == STREAM_LEGACY) stream_init_legacy_receiver(vm, receiver, options);
-        else stream_init_kind(vm, receiver, options, MAL_VALUE_UNDEFINED, kind);
+        if (kind == STREAM_LEGACY) {
+            stream_init_legacy_receiver(vm, receiver, options);
+        } else {
+            MalObject *object = mal_value_to_object(receiver);
+            if (stream_can_initialize_empty(object, vm)) {
+                MalValue result = stream_try_construct_planned(vm, object, mal_object_prototype(object), options, kind);
+                if (!mal_value_is_undefined(result)) return MAL_VALUE_UNDEFINED;
+            }
+            stream_init_kind(vm, receiver, options, MAL_VALUE_UNDEFINED, kind);
+        }
         return mal_value_new_undefined();
     }
 
@@ -2092,7 +2125,7 @@ static MalValue stream_construct(
         prototype_value = mal_value_from_object(prototype);
     }
     if (kind != STREAM_LEGACY) {
-        MalValue planned = stream_try_construct_planned(vm, prototype_value, options, kind);
+        MalValue planned = stream_try_construct_planned(vm, nullptr, mal_value_to_object(prototype_value), options, kind);
         if (!mal_value_is_undefined(planned)) return planned;
     }
     return stream_init_kind(vm, MAL_VALUE_UNDEFINED, options, prototype_value, kind);

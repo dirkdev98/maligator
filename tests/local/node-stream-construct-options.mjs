@@ -8,6 +8,7 @@ import {
 	Writable,
 	setDefaultHighWaterMark,
 } from "node:stream";
+import { inherits } from "node:util";
 
 function readable(options) {
 	const stream = new Readable(options);
@@ -157,6 +158,41 @@ console.log(
 	"frozen event table",
 	rest._events === frozen._events,
 	_readableState === frozen._readableState,
+);
+
+function LegacyWritable(options) {
+	Writable.call(this, options);
+}
+inherits(LegacyWritable, Writable);
+EventEmitter.captureRejections = true;
+const legacy = new LegacyWritable({
+	objectMode: true,
+	highWaterMark: 4,
+	write(_chunk, _encoding, done) {
+		done();
+	},
+});
+EventEmitter.captureRejections = false;
+const capture = Object.getOwnPropertySymbols(legacy).find(
+	(key) => key.description === "kCapture",
+);
+const legacyState = legacy._writableState;
+legacy.cork();
+legacy.write({});
+console.log(
+	"legacy writer",
+	legacy instanceof LegacyWritable,
+	legacy instanceof Writable,
+	legacy.writableObjectMode,
+	legacy.writableHighWaterMark,
+	legacy[capture],
+	legacyState.length,
+);
+legacy.uncork();
+console.log(
+	"legacy state after write",
+	legacy._writableState === legacyState,
+	legacyState.length,
 );
 
 const ordered = [];
