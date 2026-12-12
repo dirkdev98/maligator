@@ -107,6 +107,27 @@ async function positioned() {
 	);
 }
 
+async function transferredBatch() {
+	const file = at("transferred.bin");
+	const stream = fs.createWriteStream(file, { start: 3 });
+	const events = [];
+	const closed = track(stream, events);
+	await new Promise((resolve) => stream.once("ready", resolve));
+	const chunks = [Buffer.alloc(64 * 1024, 0x61), Buffer.alloc(32 * 1024, 0x62)];
+	const expected = Buffer.concat([Buffer.alloc(3), ...chunks]);
+	stream.cork();
+	for (const chunk of chunks) stream.write(chunk);
+	stream.uncork();
+	for (const chunk of chunks) chunk.buffer.transfer();
+	stream.end();
+	await closed;
+	console.log(
+		"transferred batch",
+		stream.bytesWritten,
+		fs.readFileSync(file).equals(expected),
+	);
+}
+
 async function failedWrites() {
 	const file = at("readonly.txt");
 	fs.writeFileSync(file, "x");
@@ -214,6 +235,7 @@ try {
 	await largeBacklog();
 	await corkedBatch();
 	await positioned();
+	await transferredBatch();
 	await failedWrites();
 	await destroyedWhileWriting();
 	await destroyedWithError();

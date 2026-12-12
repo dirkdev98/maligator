@@ -3647,6 +3647,14 @@ typedef enum NodeFsJobKind {
     NODE_FS_JOB_CP,
 } NodeFsJobKind;
 
+#define NODE_FS_STREAM_VECTOR_COUNT 64u
+
+typedef struct NodeFsStreamVectors {
+    MalPosixIoVec spans[NODE_FS_STREAM_VECTOR_COUNT];
+    MalArrayBufferStoreLease *leases[NODE_FS_STREAM_VECTOR_COUNT];
+    usize count;
+} NodeFsStreamVectors;
+
 typedef struct NodeFsJob {
     NodeFsJobKind kind;
     char *path;
@@ -3659,6 +3667,7 @@ typedef struct NodeFsJob {
     MalArrayBufferStoreLease *lease;
     usize length;
     usize additional_footprint;
+    NodeFsStreamVectors *stream_vectors;
     usize offset;
     usize count;
     i64 position;
@@ -3714,6 +3723,12 @@ static void node_fs_job_clear(NodeFsJob *job) {
     free(job->created);
     free(job->bytes);
     mal_array_buffer_store_release(job->lease);
+    if (job->stream_vectors != nullptr) {
+        for (usize index = 0; index < job->stream_vectors->count; index++) {
+            mal_array_buffer_store_release(job->stream_vectors->leases[index]);
+        }
+        free(job->stream_vectors);
+    }
 }
 
 static void node_fs_job_free(void *data) {
@@ -3956,8 +3971,16 @@ static void node_fs_job_run(void *data) {
             job->error = mal_posix_fs_read_fd(job->fd, job->bytes, job->length,
                 job->has_position, job->position, &job->count);
             return;
-        case NODE_FS_JOB_WRITE_FD:
         case NODE_FS_JOB_WRITEV:
+            if (job->stream_vectors != nullptr) {
+                job->error = mal_posix_fs_writev_fd(job->fd,
+                    job->stream_vectors->spans, job->stream_vectors->count,
+                    job->has_position, job->position, &job->count);
+                return;
+            }
+            // FileHandle.writev packs its inputs, as does a stream's fallback.
+            [[fallthrough]];
+        case NODE_FS_JOB_WRITE_FD:
             job->error = mal_posix_fs_write_at_fd(job->fd,
                 job->borrowed != nullptr ? job->borrowed : job->bytes, job->length,
                 job->has_position, job->position, &job->count);
@@ -7217,6 +7240,45 @@ static bool node_fs_write_stream_gather(MalVm *vm, MalValue entries, u32 *next, 
     return true;
 }
 
+/* Borrow fixed stores for a bulk write without allocating the packed copy. Smaller
+ * chunks stay packed so a job still covers a full portion with one syscall. */
+static bool node_fs_write_stream_vectors(MalVm *vm, MalValue entries, u32 *next, NodeFsJob *job) {
+    if (!mal_value_is_array_object(entries)) return false;
+    u32 count = mal_array_object_length(mal_value_to_array_object(entries));
+    NodeFsStreamVectors *vectors = nullptr;
+    const usize minimum_length = NODE_FS_WRITEV_PORTION / NODE_FS_STREAM_VECTOR_COUNT;
+    for (; *next < count && job->length < NODE_FS_WRITEV_PORTION; (*next)++) {
+        MalValue entry = node_fs_array_get(entries, *next);
+        if (!mal_value_is_heap_type(entry, MAL_HEAP_OBJECT)) break;
+        MalPropertyLookup own = mal_object_get_own_static(vm, mal_value_to_object(entry), (const byte *) "chunk");
+        if (!own.present || (own.desc.flags & MAL_PROPERTY_ACCESSOR) != 0) break;
+        MalValue chunk = own.desc.value;
+        MalBufferSourceSpan span;
+        if ((!mal_value_is_typed_array_object(chunk) && !mal_value_is_data_view_object(chunk))
+            || mal_buffer_source_span(chunk, &span) != MAL_BUFFER_SOURCE_SPAN_OK
+            || span.shared || span.resizable || mal_array_buffer_object_store_is_inline(span.buffer)
+            || span.length < minimum_length
+            || span.length > NODE_FS_WRITEV_PORTION - job->length) break;
+        MalArrayBufferStoreLease *lease = mal_array_buffer_object_retain_store(&vm->heap, span.buffer);
+        if (lease == nullptr) break;
+        if (vectors == nullptr) {
+            vectors = malloc(sizeof(*vectors));
+            if (vectors == nullptr) {
+                mal_array_buffer_store_release(lease);
+                return false;
+            }
+            vectors->count = 0;
+        }
+        vectors->spans[vectors->count] = (MalPosixIoVec) {.data = span.data, .length = span.length};
+        vectors->leases[vectors->count++] = lease;
+        job->length += span.length;
+    }
+    if (vectors == nullptr) return false;
+    job->stream_vectors = vectors;
+    job->additional_footprint = sizeof(*vectors);
+    return true;
+}
+
 /* Starts one write job for `data`: a chunk, or with `vector` the next portion of a _writev
  * batch's entries, from entry `next` with `written` bytes behind it. Failures to start
  * reach `callback` like a failed write. */
@@ -7234,7 +7296,8 @@ static void node_fs_write_stream_submit(MalVm *vm, MalValue state, MalValue stre
     job->kind = NODE_FS_JOB_WRITEV;
     job->fd = mal_value_to_i32(node_fs_stream_get(vm, state, "fd"));
     if (vector) {
-        if (!node_fs_write_stream_gather(vm, data, &next, job)) goto failed;
+        if (!node_fs_write_stream_vectors(vm, data, &next, job)
+            && !node_fs_write_stream_gather(vm, data, &next, job)) goto failed;
     } else {
         const byte *bytes;
         if (!node_fs_write_bytes(vm, data, mal_value_is_string(data) ? encoding
