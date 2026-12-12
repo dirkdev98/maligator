@@ -3642,12 +3642,19 @@ typedef struct {
 // A host call may reuse lookups while the producer and consumer only update numeric
 // bindings. A probe that needs ordinary JavaScript returns empty before any effects.
 typedef struct MalHostCallback MalHostCallback;
+typedef struct {
+    // An empty slot in the completion arguments takes the first call's result.
+    MalValue (*call_then_done)(MalHostCallback *, MalVm *, MalValue, MalValue, const MalValue *, i32,
+        MalValue, const MalValue *, i32);
+    // Resolve the unary method and both callbacks before committing the mapped value.
+    MalValue (*map_then_call_then_done)(MalHostCallback *, MalVm *, MalValue, MalValue, const MalValue *, i32,
+        MalValue, MalValue, MalValue);
+} MalHostCallSequence;
+
 struct MalHostCallback {
     // Declining a terminal call must leave JavaScript and host state untouched.
     MalValue (*try_call)(MalHostCallback *, MalVm *, MalValue, MalValue, const MalValue *, i32);
-    // An empty slot in the completion arguments takes the first call's result.
-    MalValue (*try_call_then_done)(MalHostCallback *, MalVm *, MalValue, MalValue, const MalValue *, i32,
-        MalValue, const MalValue *, i32);
+    const MalHostCallSequence *sequence;
     MalHostForwarding *forwarding;
     // One-based index of a parameter observed only by its terminal call. A probe
     // of that entry returns empty before any visible effect when the call declines.

@@ -580,3 +580,66 @@ async function mappedViewsAtADivertedPipe() {
 	);
 }
 await mappedViewsAtADivertedPipe();
+
+async function pushLookupAroundSubarray(transform) {
+	const backing = Buffer.alloc(96);
+	const input = backing.subarray(8, 40);
+	const short = backing.subarray(64, 72);
+	const overrides = backing.subarray(80, 88);
+	const diverted = new PassThrough();
+	const views = [];
+	diverted.on("data", (chunk) => views.push(chunk));
+	const stage = new Transform({ transform });
+	const push = stage.push;
+	let returned;
+	let replacedPush = 0;
+	overrides.subarray = function (start, end) {
+		stage.push = function (view) {
+			if (view === returned) replacedPush++;
+			return push.call(this, view);
+		};
+		returned = Buffer.prototype.subarray.call(this, start, end);
+		return returned;
+	};
+	let sent = 0;
+	const source = new Readable({
+		read() {
+			this.push(
+				sent++ < 64 ? input : sent === 65 ? short : sent === 66 ? overrides : null,
+			);
+		},
+	});
+	const router = new Transform({
+		transform(chunk, encoding, callback) {
+			const destination = chunk.length === 6 ? diverted : this;
+			destination.push(chunk);
+			callback();
+		},
+	});
+	let bytes = 0;
+	const sink = new Writable({
+		write(chunk, encoding, callback) {
+			bytes += chunk.length;
+			callback();
+		},
+	});
+	await pipelinePromise(source, stage, router, sink);
+	diverted.end();
+	console.log(
+		"explicit view push",
+		bytes,
+		replacedPush,
+		views.length,
+		views[1] === returned,
+		views.map((view) => view.byteOffset - backing.byteOffset).join(","),
+	);
+}
+await pushLookupAroundSubarray(function (chunk, encoding, callback) {
+	this.push(chunk.subarray(1, -1));
+	callback();
+});
+await pushLookupAroundSubarray(function (chunk, encoding, callback) {
+	const view = chunk.subarray(1, -1);
+	this.push(view);
+	callback();
+});

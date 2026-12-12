@@ -5477,6 +5477,21 @@ static MalValue stream_probe_sink_done(MalHostCallback *scope, MalVm *vm, MalVal
     return argc == 0 && callee == route->pins[STREAM_FLOW_ONWRITE] ? MAL_VALUE_UNDEFINED : MAL_VALUE_EMPTY;
 }
 
+static MalValue stream_probe_mapped_view(MalVm *vm, StreamTransformCall *call, MalValue callee,
+    MalValue receiver, const MalValue *args, i32 argc) {
+    // Once a view exists, the outer write can always finish by pushing that
+    // same view normally. A nested probe still has to be able to roll back.
+    if (call->next != 1) return MAL_VALUE_EMPTY;
+    MalValue output = mal_node_buffer_try_subarray(vm, callee, receiver, args, argc);
+    if (mal_value_is_empty(output)) return MAL_VALUE_EMPTY;
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    // The guarded call just constructed this fixed Buffer without running JavaScript.
+    u32 bytes = mal_value_to_typed_array_object(output)->length;
+    if (bytes == 0 || bytes > INT32_MAX || !stream_probe_transform_stage(vm, call->route, call->next, output, (i32) bytes))
+        call->route->pins[STREAM_FLOW_MAPPED_OUTPUT] = output;
+    return MAL_VALUE_UNDEFINED;
+}
+
 static MalValue stream_probe_call_then_done(MalHostCallback *scope, MalVm *vm, MalValue callee, MalValue receiver,
     const MalValue *args, i32 argc, MalValue done, const MalValue *done_args, i32 done_argc) {
     StreamTransformCall *call = (StreamTransformCall *) scope;
@@ -5487,16 +5502,23 @@ static MalValue stream_probe_call_then_done(MalHostCallback *scope, MalVm *vm, M
             || !stream_is_native(vm, callee, stream_push)) return MAL_VALUE_EMPTY;
         return stream_probe_transform_push(vm, call, args[0]);
     }
-    // Once a view exists, the outer write can always finish by pushing that
-    // same view normally. A nested probe still has to be able to roll back.
-    if (call->next != 1 || done_argc != 2 || !mal_value_is_nil(done_args[0]) || done_args[1] != MAL_VALUE_EMPTY)
-        return MAL_VALUE_EMPTY;
-    MalValue output = mal_node_buffer_try_subarray(vm, callee, receiver, args, argc);
-    if (mal_value_is_empty(output)) return MAL_VALUE_EMPTY;
-    if (!stream_probe_transform_chunk(vm, call->route, call->next, output))
-        call->route->pins[STREAM_FLOW_MAPPED_OUTPUT] = output;
-    return MAL_VALUE_UNDEFINED;
+    if (done_argc != 2 || !mal_value_is_nil(done_args[0]) || done_args[1] != MAL_VALUE_EMPTY) return MAL_VALUE_EMPTY;
+    return stream_probe_mapped_view(vm, call, callee, receiver, args, argc);
 }
+
+static MalValue stream_probe_mapped_push(MalHostCallback *scope, MalVm *vm, MalValue callee, MalValue receiver,
+    const MalValue *args, i32 argc, MalValue push, MalValue target, MalValue done) {
+    StreamTransformCall *call = (StreamTransformCall *) scope;
+    MalValue state = call->route->pins[STREAM_FLOW_MIDDLE + 2 * (call->next - 1)];
+    if (done != MAL_VALUE_UNDEFINED || target != ((MalWritableState *) mal_value_to_heap(state))->owner
+        || !stream_is_native(vm, push, stream_push)) return MAL_VALUE_EMPTY;
+    return stream_probe_mapped_view(vm, call, callee, receiver, args, argc);
+}
+
+static const MalHostCallSequence stream_transform_sequence = {
+    .call_then_done = stream_probe_call_then_done,
+    .map_then_call_then_done = stream_probe_mapped_push,
+};
 
 /*
  * Every stage enters with its own input length and stays in flight through the
@@ -5524,7 +5546,7 @@ static bool stream_probe_transform_stage(MalVm *vm, StreamFlowRoute *route, u32 
         StreamTransformCall offer = {
             .scope = {
                 .try_call = terminal ? stream_probe_sink_done : stream_probe_transform_output,
-                .try_call_then_done = terminal ? nullptr : stream_probe_call_then_done,
+                .sequence = terminal ? nullptr : &stream_transform_sequence,
                 .probe_only = true,
             },
             .route = route, .input = chunk, .next = index + 1, .bytes = bytes,
@@ -5547,7 +5569,7 @@ static __attribute__((noinline)) MalValue stream_finish_mapped_output(MalVm *vm,
     MalStreamStateObject *state = &side->common;
     i32 bytes = side->write_length;
     // The failed downstream probe restored its writes. The outer Transform
-    // already returned its view to the callback, so continue from push().
+    // has already produced the view, so continue from push().
     state->flags |= (1ull << STREAM_FLAG_WRITING) | (1ull << STREAM_FLAG_SYNC);
     stream_state_data(state)[STREAM_WRITABLE_DATA_LENGTH] = mal_value_from_i32(bytes);
     stream_write_complete(vm, state_value, state, side->owner, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED,

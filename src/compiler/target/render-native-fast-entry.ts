@@ -272,7 +272,7 @@ function hostCallbackPlan(input: NativeFastEntryInput) {
 				break;
 			}
 			case "CALL":
-				if (op.callee < 0 || calls.length === 2) return undefined;
+				if (op.callee < 0 || calls.length === 3) return undefined;
 				calls.push(ip);
 				break;
 			case "JUMP":
@@ -340,30 +340,65 @@ function hostCallbackPlan(input: NativeFastEntryInput) {
 			input.instructions[tail]?.kind === "call")
 	)
 		return undefined;
-	const preceding = calls.length === 2 ? calls[0] : undefined;
-	let completionResult: number | undefined;
+	const preceding = calls.at(-2);
+	const mapping = calls.at(-3);
 	if (preceding !== undefined) {
 		const first = code[preceding]!;
 		if (!terminal || first.opcode !== "CALL" || call.thisValue !== -1) return undefined;
-		const arguments_ = call.arguments.slice(0, call.argumentCount);
-		const forwardsResult = arguments_.includes(first.dst);
-		if (call.argumentCount > 0 && (!forwardsResult || tail !== preceding + 1))
+		if (
+			call.argumentCount > 0 &&
+			(tail !== preceding + 1 ||
+				!call.arguments.slice(0, call.argumentCount).includes(first.dst))
+		)
 			return undefined;
-		completionResult = first.dst;
-		// The host handles both calls together. Only the terminal argument vector
-		// may consume the first result, and nothing may jump into the pair.
+
+		const internalResults = new Set([first.dst]);
+		if (mapping !== undefined) {
+			const map = code[mapping]!;
+			if (
+				map.opcode !== "CALL" ||
+				call.argumentCount !== 0 ||
+				first.argumentCount !== 1 ||
+				first.arguments[0] !== map.dst ||
+				first.callee === map.dst ||
+				first.thisValue === map.dst
+			)
+				return undefined;
+			internalResults.add(map.dst);
+			// Guarded loads can resolve the method before the map commits. A getter
+			// or an operand depending on the mapped value requires the ordinary entry.
+			const preserved = new Set([...vmInstructionReadRegisters(map), map.dst]);
+			for (const op of code.slice(mapping + 1, preceding)) {
+				if (
+					(op.opcode !== "LOAD_THIS" &&
+						op.opcode !== "LOAD_PROPERTY_STATIC" &&
+						op.opcode !== "LOAD_PROPERTY_STATIC_KNOWN_OWN_SLOT" &&
+						op.opcode !== "MOVE") ||
+					vmInstructionReadRegisters(op).includes(map.dst) ||
+					vmInstructionWriteRegisters(op).some((register) => preserved.has(register))
+				)
+					return undefined;
+			}
+		}
+		// The host commits the sequence at once and returns only its final result.
+		// An intermediate register is available to later code after its next definition.
+		for (let ip = preceding + 1; ip <= returnIp; ip++) {
+			const op = code[ip]!;
+			if (ip < tail && op.opcode !== "CREATE_UNDEFINED") return undefined;
+			if (
+				ip !== tail &&
+				vmInstructionReadRegisters(op).some((register) => internalResults.has(register))
+			)
+				return undefined;
+			for (const register of vmInstructionWriteRegisters(op))
+				internalResults.delete(register);
+		}
 		if (
 			code.some(
-				(op, ip) =>
-					((op.opcode === "JUMP" || op.opcode === "JUMP_IF") &&
-						op.targetIp > preceding &&
-						op.targetIp <= returnIp) ||
-					(ip > preceding &&
-						ip < tail &&
-						(op.opcode !== "CREATE_UNDEFINED" || op.dst === first.dst)) ||
-					(ip > preceding &&
-						ip !== tail &&
-						vmInstructionReadRegisters(op).includes(first.dst)),
+				(op) =>
+					(op.opcode === "JUMP" || op.opcode === "JUMP_IF") &&
+					op.targetIp > (mapping ?? preceding) &&
+					op.targetIp <= returnIp,
 			)
 		)
 			return undefined;
@@ -374,7 +409,7 @@ function hostCallbackPlan(input: NativeFastEntryInput) {
 		calls,
 		tail,
 		preceding,
-		completionResult,
+		mapping,
 		terminalArgument: terminal ? call.callee : undefined,
 	};
 }
@@ -746,15 +781,22 @@ export function renderNativeFastEntry(
 					continue;
 				}
 			}
+			if (op.opcode === "CALL" && host.mapping === ip) {
+				body.push([ip, ""]);
+				continue;
+			}
 			if (op.opcode === "CALL" && host.preceding !== undefined && host.tail === ip) {
-				body.push([ip, `__fast_r${op.dst} = __fast_r${host.completionResult};`]);
+				body.push([ip, `__fast_r${op.dst} = __host_result;`]);
 				continue;
 			}
 			if (op.opcode === "CALL" && (host.tail === ip || host.preceding === ip)) {
-				const args = op.arguments
-					.slice(0, op.argumentCount)
+				const mapped =
+					host.mapping === undefined ? undefined : fn.instructions[host.mapping];
+				const called = mapped?.opcode === "CALL" ? mapped : op;
+				const args = called.arguments
+					.slice(0, called.argumentCount)
 					.map((arg) => fastBoxedOperand(input, arg));
-				const receiver = fastBoxedOperand(input, op.thisValue);
+				const receiver = fastBoxedOperand(input, called.thisValue);
 				const vector = args.length === 0 ? "nullptr" : `(MalValue[]){${args.join(", ")}}`;
 				const following = host.preceding === ip ? fn.instructions[host.tail] : undefined;
 				const doneArgs =
@@ -767,10 +809,13 @@ export function renderNativeFastEntry(
 						: [];
 				const doneVector =
 					doneArgs.length === 0 ? "nullptr" : `(MalValue[]){${doneArgs.join(", ")}}`;
-				const invoke =
-					host.preceding === ip
-						? `__host->try_call_then_done(__host, vm, __fast_r${op.callee}, ${receiver}, ${vector}, ${args.length}, __fast_r${host.terminalArgument}, ${doneVector}, ${doneArgs.length})`
-						: `__host->try_call(__host, vm, __fast_r${op.callee}, ${receiver}, ${vector}, ${args.length})`;
+				const operands = `__host, vm, __fast_r${called.callee}, ${receiver}, ${vector}, ${args.length}`;
+				let invoke = `__host->try_call(${operands})`;
+				if (mapped !== undefined) {
+					invoke = `__host->sequence->map_then_call_then_done(${operands}, __fast_r${op.callee}, ${fastBoxedOperand(input, op.thisValue)}, __fast_r${host.terminalArgument})`;
+				} else if (host.preceding === ip) {
+					invoke = `__host->sequence->call_then_done(${operands}, __fast_r${host.terminalArgument}, ${doneVector}, ${doneArgs.length})`;
+				}
 				// A nested callback can read or update the same captures. Publish
 				// the writes before calling it and undo them if the chain declines.
 				const published = host.terminalArgument === undefined ? [] : commitStores;
@@ -781,12 +826,13 @@ export function renderNativeFastEntry(
 								({ ip, owner, slot }) =>
 									`mal_env_slot_store(${owner}, ${slot}, __original_${ip});`,
 							);
+				const result = host.preceding === ip ? "__host_result" : `__fast_r${op.dst}`;
 				body.push([
 					ip,
 					[
 						...published,
-						`__fast_r${op.dst} = ${invoke};`,
-						`if (mal_value_is_empty(__fast_r${op.dst})) { ${[...undo, "goto __full;"].join(" ")} }`,
+						`${result} = ${invoke};`,
+						`if (mal_value_is_empty(${result})) { ${[...undo, "goto __full;"].join(" ")} }`,
 					].join(" "),
 				]);
 				continue;
@@ -859,6 +905,7 @@ export function renderNativeFastEntry(
 			? []
 			: [
 					"    MalHostCallback *const __host = entry_state;",
+					...(host.preceding === undefined ? [] : ["    MalValue __host_result;"]),
 					...(host.terminalArgument === undefined
 						? []
 						: [
@@ -867,7 +914,7 @@ export function renderNativeFastEntry(
 
 					host.tail === undefined
 						? "    if (__host == nullptr) goto __full;"
-						: `    if (__host == nullptr || __host->${host.preceding === undefined ? "try_call" : "try_call_then_done"} == nullptr) goto __full;`,
+						: `    if (__host == nullptr || __host->${host.preceding !== undefined ? "sequence" : "try_call"} == nullptr) goto __full;`,
 				]),
 		...input.prologue,
 		...(locals.length === 0
