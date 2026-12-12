@@ -35,6 +35,9 @@ MalValue mal_node_buffer_from_owned_bytes(MalVm *vm, byte *bytes, usize length);
 /** Convert a value and optional encoding using the realm's intrinsic Buffer.from semantics. */
 MalValue mal_node_buffer_from_value(MalVm *vm, MalValue value, MalValue encoding);
 
+/** A built-in Buffer view call with primitive bounds. A decline leaves allocation and coercion to the caller. */
+MalValue mal_node_buffer_try_subarray(MalVm *vm, MalValue callee, MalValue self, const MalValue *args, i32 argc);
+
 /** Share a view's current byte range with a Buffer whose length stays fixed. */
 MalValue mal_node_buffer_fixed_view(MalVm *vm, MalValue view);
 

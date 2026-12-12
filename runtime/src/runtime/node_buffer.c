@@ -12,6 +12,7 @@
 #include "base64.h"
 #include "builtin_bigint.h"
 #include "builtin_data_view.h"
+#include "builtin_typed_array.h"
 #include "checked_size.h"
 #include "endian.h"
 #include "function_object.h"
@@ -1679,11 +1680,51 @@ static MalValue mal_buffer_prototype_compare(
         target, target_start, target_end - target_start);
 }
 
+// A plain Buffer inherits both view getters. The method keeps the epoch of their
+// last resolution on its own prototype, so a replacement getter takes effect immediately.
+static bool mal_buffer_has_view_getters(MalVm *vm, MalTypedArrayObject *array, MalValue callee) {
+    MalNativeFunctionObject *method = mal_value_to_native_function_object(callee);
+    MalObject *prototype = mal_value_to_object(method->slots[0]);
+    if (array->object.shape->inline_count != 0 || mal_object_has_public_overflow(&array->object)
+        || mal_object_prototype(&array->object) != prototype) return false;
+    u64 epoch = vm->isolate->prototype_chain_epoch;
+    if (epoch != 0 && epoch <= INT32_MAX && method->slots[1] == mal_value_from_i32((i32) epoch)) return true;
+    if (!mal_builtin_typed_array_has_view_getters(vm, prototype)) return false;
+    if (epoch != 0 && epoch <= INT32_MAX) method->slots[1] = mal_value_from_i32((i32) epoch);
+    return true;
+}
+
+static MalValue mal_buffer_subarray_from_properties(MalVm *vm, MalValue self, u32 start, u32 length, MalValue callee) {
+    MalValue args[] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, mal_value_from_u32(length)};
+    MalRootSpan root;
+    mal_gc_root(&root, args, countof(args));
+    MalValue result = MAL_VALUE_UNDEFINED;
+    if (mal_vm_get_static(vm, self, "buffer", &args[0]) && mal_vm_get_static(vm, self, "byteOffset", &args[1])) {
+        args[1] = mal_vm_add(vm, args[1], mal_value_from_u32(start));
+        if (vm->completion.kind != MAL_COMPLETION_THROW) {
+            MalCompletion constructed = mal_vm_construct_value(vm, vm->intrinsics[MAL_INTRINSIC_TYPED_ARRAY_UINT8_CONSTRUCTOR],
+                args, countof(args));
+            if (constructed.kind != MAL_COMPLETION_THROW) {
+                args[0] = constructed.value;
+                MalTypedArrayObject *view = mal_value_to_typed_array_object(args[0]);
+                mal_object_set_prototype(&view->object, mal_buffer_prototype_from_callee(callee));
+                view->is_buffer = true;
+                result = args[0];
+            }
+        }
+    }
+    mal_gc_unroot(&root);
+    return result;
+}
+
 static MalValue mal_buffer_subarray_impl(
-    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue callee
+    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue callee, bool known_getters
 ) {
-    MalTypedArrayObject *array = mal_buffer_receiver(vm, self);
-    if (array == nullptr) return mal_value_new_undefined();
+    if (!mal_value_is_typed_array_object(self)) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Buffer method called on incompatible receiver");
+        return MAL_VALUE_UNDEFINED;
+    }
+    MalTypedArrayObject *array = mal_value_to_typed_array_object(self);
     u32 length = mal_typed_array_object_length(array);
     u32 start, end;
     if (!mal_buffer_relative(vm, argc >= 1 ? args[0] : mal_value_new_undefined(), length, 0,
@@ -1693,7 +1734,9 @@ static MalValue mal_buffer_subarray_impl(
         return mal_value_new_undefined();
     }
     if (end < start) end = start;
-    // FastBuffer reads byteOffset after coercing start and end.
+    // FastBuffer reads buffer and byteOffset after coercing both bounds.
+    if (!known_getters && !mal_buffer_has_view_getters(vm, array, callee))
+        return mal_buffer_subarray_from_properties(vm, self, start, end - start, callee);
     bool out_of_bounds = mal_typed_array_object_is_out_of_bounds(array);
     MalArrayBufferObject *backing = array->buffer;
     if (backing->detached) {
@@ -1716,15 +1759,33 @@ static MalValue mal_buffer_subarray(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee
 ) {
     (void) nt;
-    return mal_buffer_subarray_impl(vm, self, args, argc, callee);
+    return mal_buffer_subarray_impl(vm, self, args, argc, callee, false);
 }
 
 static MalValue mal_buffer_slice(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee
 ) {
     (void) nt;
-    // Unlike Uint8Array.prototype.slice, Node's legacy Buffer.slice is a shared view.
-    return mal_buffer_subarray_impl(vm, self, args, argc, callee);
+    (void) callee;
+    MalValue subarray;
+    if (!mal_vm_get_static(vm, self, "subarray", &subarray)) return MAL_VALUE_UNDEFINED;
+    MalValue bounds[] = {argc > 0 ? args[0] : MAL_VALUE_UNDEFINED, argc > 1 ? args[1] : MAL_VALUE_UNDEFINED};
+    return mal_vm_call_value(vm, subarray, self, bounds, countof(bounds)).value;
+}
+
+MalValue mal_node_buffer_try_subarray(MalVm *vm, MalValue callee, MalValue self, const MalValue *args, i32 argc) {
+    if (!mal_value_is_native_function_object(callee) || !mal_value_is_typed_array_object(self)) return MAL_VALUE_EMPTY;
+    MalNativeFunctionCallback method = mal_value_to_native_function_object(callee)->callback;
+    if (method != mal_buffer_subarray) return MAL_VALUE_EMPTY;
+#if MAL_REALMS
+    if (mal_vm_callee_realm(vm, callee) != vm->current_realm) return MAL_VALUE_EMPTY;
+#endif
+    MalTypedArrayObject *array = mal_value_to_typed_array_object(self);
+    if (!array->is_buffer || !array->fixed_element_bounds || array->buffer->detached
+        || (argc > 0 && !mal_value_is_int32(args[0]) && !mal_value_is_undefined(args[0]))
+        || (argc > 1 && !mal_value_is_int32(args[1]) && !mal_value_is_undefined(args[1]))
+        || !mal_buffer_has_view_getters(vm, array, callee)) return MAL_VALUE_EMPTY;
+    return mal_buffer_subarray_impl(vm, self, args, argc, callee, true);
 }
 
 static MalValue mal_buffer_write(
@@ -2762,7 +2823,7 @@ void mal_node_buffer_ensure(MalVm *vm) {
     mal_buffer_define_method(vm, prototype, "compare", 1, mal_buffer_prototype_compare,
                              roots[0]);
     mal_buffer_define_method(vm, prototype, "slice", 2, mal_buffer_slice, roots[0]);
-    mal_buffer_define_method(vm, prototype, "subarray", 2, mal_buffer_subarray, roots[0]);
+    mal_buffer_define_slot_method(vm, prototype, "subarray", 2, mal_buffer_subarray, roots[0], 0);
     mal_buffer_define_method(vm, prototype, "write", 1, mal_buffer_write, roots[0]);
     mal_buffer_define_method(vm, prototype, "copy", 1, mal_buffer_copy, roots[0]);
     mal_buffer_define_method(vm, prototype, "fill", 4, mal_buffer_fill, roots[0]);

@@ -11,6 +11,7 @@
  */
 void mal_builtin_typed_array_install(MalVm *vm);
 
+bool mal_builtin_typed_array_has_view_getters(MalVm *vm, const MalObject *prototype);
 bool mal_builtin_typed_array_is_length_getter(MalValue getter);
 bool mal_builtin_typed_array_is_byte_length_getter(MalValue getter);
 

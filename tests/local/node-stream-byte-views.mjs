@@ -78,3 +78,54 @@ const views = () => [
 	writable.write(new Uint8Array(2));
 	console.log(`objectMode keeps: ${objects.join(", ")}`);
 }
+
+{
+	const input = Buffer.alloc(8);
+	const alternative = new Uint8Array([0, 3, 5, 7, 11, 13]);
+	const calls = [];
+	const transform = new Transform({
+		transform(chunk, encoding, callback) {
+			callback(null, chunk.subarray(1, 3));
+		},
+	});
+	const views = [];
+	transform.on("data", (chunk) => views.push(chunk));
+	transform.write(input);
+	Object.defineProperties(input, {
+		buffer: {
+			get() {
+				calls.push("buffer");
+				return alternative.buffer;
+			},
+		},
+		byteOffset: {
+			get() {
+				calls.push("offset");
+				return 2;
+			},
+		},
+	});
+	transform.write(input);
+	console.log(
+		"overridden view getters",
+		calls.join(","),
+		views[1][0],
+		views[1].byteOffset,
+		views[1].buffer === alternative.buffer,
+		Buffer.isBuffer(views[1]),
+	);
+
+	input.subarray = function (start, end) {
+		throw new Error(`view ${start}..${end}`);
+	};
+	try {
+		transform.write(input);
+	} catch (error) {
+		console.log("transform threw", error.message);
+	}
+	try {
+		input.slice(2, 4);
+	} catch (error) {
+		console.log("slice threw", error.message);
+	}
+}
