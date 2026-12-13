@@ -526,6 +526,14 @@ struct MalGcState {
     // bytes_allocated at which a marking cycle runs its next minor. The heap trigger
     // stays reached meanwhile, so every claim keeps polling for mark steps.
     usize cycle_minor_at;
+    // The cycle's snapshot still holds young cells: no minor has run since it began.
+    bool cycle_young;
+    // The worklists of the marking cycle a minor interrupts, while its snapshot holds
+    // young cells; see mal_gc_keep_cycle_young.
+    const struct MalGcMarkLists *cycle_lists;
+    // The minor that ends a cycle's marking: the major mark is complete, so a
+    // remembered owner it left unmarked is dead and retains nothing.
+    bool remark_minor;
     usize last_major_live_bytes;
     usize last_major_raw_owned_bytes;
     usize last_major_array_buffer_bytes;
@@ -644,9 +652,9 @@ struct MalGcState {
     u64 remarks;
     u64 sweep_step_total_ns;
     u64 sweep_steps;
-    u64 opening_minor_total_ns; // the minor that opens each cycle, before its init mark
     u64 remark_minor_total_ns;
     u64 remark_weak_total_ns;
+    u64 remark_dead_owners; // remembered owners the remark's minor skipped as dead
     u64 mutator_assist_traces;
     u64 weak_entry_visits;
     u64 weak_cleanup_visits;
@@ -1106,12 +1114,12 @@ static void mal_gc_print_stats_now(void) {
     fprintf(stderr,
         " init_mark_total_ms=%.3f remark_total_ms=%.3f remarks=%llu "
         "sweep_step_total_ms=%.3f sweep_steps=%llu inline_worker_cpu_ms=%.3f "
-        "opening_minor_total_ms=%.3f remark_minor_total_ms=%.3f remark_weak_total_ms=%.3f",
+        "remark_minor_total_ms=%.3f remark_weak_total_ms=%.3f remark_dead_owners=%llu",
         (double) g->init_mark_total_ns / 1.0e6, (double) g->remark_total_ns / 1.0e6,
         (unsigned long long) g->remarks, (double) g->sweep_step_total_ns / 1.0e6,
         (unsigned long long) g->sweep_steps, (double) g->inline_worker_cpu_ns / 1.0e6,
-        (double) g->opening_minor_total_ns / 1.0e6, (double) g->remark_minor_total_ns / 1.0e6,
-        (double) g->remark_weak_total_ns / 1.0e6);
+        (double) g->remark_minor_total_ns / 1.0e6,
+        (double) g->remark_weak_total_ns / 1.0e6, (unsigned long long) g->remark_dead_owners);
 #if !defined(__wasi__)
     struct timespec thread_cpu;
     struct timespec process_cpu;
@@ -3442,7 +3450,9 @@ static bool mal_gc_worker_can_trace_during_mutation(const MalGcState *g, MalHeap
 #if !defined(__wasi__)
     if (g->concurrent_objects &&
         (cell->type == MAL_HEAP_OBJECT || cell->type == MAL_HEAP_ARRAY_OBJECT)) {
-        return true;
+        // Layout brackets and retired storage only cover old cells. Young ones reach a
+        // cycle's worklists from the snapshot it began with.
+        return mal_heap_mark_is_old(mal_heap_mark_load(cell));
     }
 #else
     (void) g;
@@ -3925,6 +3935,7 @@ static bool mal_gc_trace_concurrent_batch(usize limit, usize *worked) {
         g_gc->batch[i] = g_gc->grey[--g_gc->grey_count];
     }
     usize direct_count = 0;
+    usize young_count = 0;
     usize snapshot_edges = 0;
     usize safe_count = 0;
     u64 admit_start = g_gc->stats_enabled ? mal_monotonic_now_ns() : 0;
@@ -3932,8 +3943,10 @@ static bool mal_gc_trace_concurrent_batch(usize limit, usize *worked) {
         MalHeapHeader *cell = g_gc->batch[i];
         usize edges = 0;
         bool direct = mal_gc_worker_can_trace_during_mutation(g_gc, cell);
-        bool snapshot = !direct && mal_gc_snapshot_edge_count(cell, &edges) &&
+        bool young = !direct && !mal_heap_mark_is_old(mal_heap_mark_load(cell));
+        bool snapshot = !direct && !young && mal_gc_snapshot_edge_count(cell, &edges) &&
             edges <= MAL_GC_SNAPSHOT_EDGE_LIMIT - snapshot_edges;
+        if (young) young_count++;
         if (!direct && !snapshot) continue;
         if (direct) direct_count++;
         if (snapshot) snapshot_edges += edges;
@@ -3941,9 +3954,13 @@ static bool mal_gc_trace_concurrent_batch(usize limit, usize *worked) {
         g_gc->batch[safe_count++] = cell;
     }
     if (admit_start != 0) g_gc->snapshot_admit_ns += mal_monotonic_now_ns() - admit_start;
-    if (direct_count + snapshot_edges < MAL_GC_PARALLEL_BATCH_MIN) {
+    // Helpers read young cells only while the mutator is parked. Their children are
+    // mostly young too, so helpers then drain what they reach instead of handing each
+    // young child back to a later batch.
+    bool young_batch = young_count >= MAL_GC_PARALLEL_BATCH_MIN;
+    if (young_batch || direct_count + snapshot_edges < MAL_GC_PARALLEL_BATCH_MIN) {
         g_gc->batch_edges_count = 0;
-        mal_gc_trace_parked_batch(count, false);
+        mal_gc_trace_parked_batch(count, young_batch);
         *worked = count;
         return false;
     }
@@ -4116,9 +4133,10 @@ static void mal_gc_ephemeron_activate(MalGcEphemeronIndex *index, MalHeapHeader 
     }
 }
 
-/* The main mark is parked here, so newly activated keys can be observed as each
- * grey cell is popped without sharing this temporary index with workers. */
-static void mal_gc_weak_pass(void) {
+/* Marks what the reached weak maps retain through live keys, draining to a fixpoint.
+ * The main mark is parked here, so newly activated keys can be observed as each grey
+ * cell is popped without sharing this temporary index with workers. */
+static void mal_gc_ephemeron_fixpoint(void) {
     u64 start_ns = g_gc->stats_enabled ? mal_monotonic_now_ns() : 0;
     MalGcEphemeronIndex index = {0};
     usize indexed_maps = 0;
@@ -4153,7 +4171,12 @@ static void mal_gc_weak_pass(void) {
     }
     free(index.entries);
     free(index.buckets);
+    if (start_ns != 0) g_gc->weak_pass_ns += mal_monotonic_now_ns() - start_ns;
+}
 
+/* Drops the weak edges to cells the completed mark left unmarked. */
+static void mal_gc_weak_cleanup(void) {
+    u64 start_ns = g_gc->stats_enabled ? mal_monotonic_now_ns() : 0;
     // Collector-owned deletion of dead weak entries must not put those edges back
     // into SATB after the ephemeron fixpoint has completed.
     mal_gc_marking_active = false;
@@ -4208,6 +4231,11 @@ static void mal_gc_weak_pass(void) {
         }
     }
     if (start_ns != 0) g_gc->weak_pass_ns += mal_monotonic_now_ns() - start_ns;
+}
+
+static void mal_gc_weak_pass(void) {
+    mal_gc_ephemeron_fixpoint();
+    mal_gc_weak_cleanup();
 }
 
 // --- Generational state ----------------------------------------------------
@@ -4513,6 +4541,8 @@ static u64 mal_gc_trace_remembered_counted(MalHeapHeader *owner, u64 start_ns) {
     return end_ns;
 }
 
+static void mal_gc_keep_cycle_young(MalGcThreadContext *ctx, const struct MalGcMarkLists *major);
+
 static void mal_gc_collect_sync(MalVm *vm, bool major) {
     usize live_before = vm->heap.live_bytes;
     u64 minor_mark_start = g_gc->stats_enabled && !major ? mal_monotonic_now_ns() : 0;
@@ -4543,17 +4573,29 @@ static void mal_gc_collect_sync(MalVm *vm, bool major) {
         // generation is not re-marked. mal_gc_trace_cell also (re-)registers weak
         // collections it reaches, so a dirtied old WeakMap's dead young keys are
         // still cleaned this cycle.
+        bool marked_owners_only = g_gc->remark_minor;
+        u8 color = vm->heap.mark_color;
         if (!g_gc->stats_enabled) {
             MalGcThreadContext *ctx = &g_gc_thread;
             for (usize i = 0; i < g_gc->remembered_count; ++i) {
-                mal_gc_trace_cell_in(ctx, g_gc->remembered[i]);
+                MalHeapHeader *owner = g_gc->remembered[i];
+                if (marked_owners_only &&
+                        !mal_heap_mark_is_current(mal_heap_mark_load(owner), color)) continue;
+                mal_gc_trace_cell_in(ctx, owner);
             }
         } else {
             u64 lap_ns = mal_monotonic_now_ns();
             for (usize i = 0; i < g_gc->remembered_count; ++i) {
-                lap_ns = mal_gc_trace_remembered_counted(g_gc->remembered[i], lap_ns);
+                MalHeapHeader *owner = g_gc->remembered[i];
+                if (marked_owners_only &&
+                        !mal_heap_mark_is_current(mal_heap_mark_load(owner), color)) {
+                    g_gc->remark_dead_owners++;
+                    continue;
+                }
+                lap_ns = mal_gc_trace_remembered_counted(owner, lap_ns);
             }
         }
+        if (g_gc->cycle_lists != nullptr) mal_gc_keep_cycle_young(&g_gc_thread, g_gc->cycle_lists);
         if (minor_mark_start != 0) {
             phase_ns = mal_gc_minor_lap(&g_gc->minor_remembered_ns, phase_ns, &census_ns);
         }
@@ -4667,6 +4709,35 @@ static MalGcMarkLists mal_gc_swap_mark_lists(MalGcMarkLists lists) {
     return previous;
 }
 
+/*
+ * A cycle's snapshot includes the young cells alive when it began. Until the cycle's
+ * first minor settles them, the major's worklists can hold young cells it will still
+ * trace, or whose liveness its weak pass will test, even once nothing else reaches
+ * them; that minor keeps them. Cells born later carry the cycle's color, so the major
+ * never queues them.
+ */
+static void mal_gc_keep_cycle_young(MalGcThreadContext *ctx, const MalGcMarkLists *major) {
+    for (usize i = 0; i < major->grey_count; ++i) mal_gc_shade_in(ctx, major->grey[i]);
+    for (usize i = 0; i < major->weak_sets_count; ++i) {
+        mal_gc_shade_in(ctx, (MalHeapHeader *) major->weak_sets[i]);
+    }
+    for (usize i = 0; i < major->weak_maps_count; ++i) {
+        mal_gc_shade_in(ctx, (MalHeapHeader *) major->weak_maps[i]);
+    }
+    for (usize i = 0; i < major->weak_refs_count; ++i) {
+        mal_gc_shade_in(ctx, (MalHeapHeader *) major->weak_refs[i]);
+    }
+    for (usize i = 0; i < major->fin_regs_count; ++i) {
+        mal_gc_shade_in(ctx, (MalHeapHeader *) major->fin_regs[i]);
+    }
+    for (usize i = g_gc->satb_drained; i < g_gc->satb_count; ++i) {
+        mal_gc_mark_value_in(ctx, g_gc->satb[i]);
+    }
+#if !defined(__wasi__)
+    for (usize i = 0; i < g_gc->handback_count; ++i) mal_gc_shade_in(ctx, g_gc->handback[i]);
+#endif
+}
+
 /* Mark steps poll on every claim while a cycle marks, so the minor trigger is kept
  * apart from the heap trigger until the cycle finishes. */
 static void mal_gc_park_minor_trigger(MalVm *vm) {
@@ -4678,7 +4749,8 @@ static void mal_gc_park_minor_trigger(MalVm *vm) {
  * A minor while a major cycle marks. Cells born during marking carry the current
  * color, so the major neither traces them nor records them in its snapshot. The
  * minor promotes their survivors already marked and reclaims the rest, so garbage
- * allocated during a long cycle no longer becomes old.
+ * allocated during a long cycle no longer becomes old. The cycle's first minor also
+ * settles the young cells its snapshot began with.
  */
 static void mal_gc_minor_during_cycle(MalVm *vm) {
 #if !defined(__wasi__)
@@ -4686,7 +4758,10 @@ static void mal_gc_minor_during_cycle(MalVm *vm) {
     mal_gc_workers_collect_batch(g_gc, true);
 #endif
     MalGcMarkLists major = mal_gc_swap_mark_lists((MalGcMarkLists) {0});
+    if (g_gc->cycle_young) g_gc->cycle_lists = &major;
     mal_gc_collect_sync(vm, false);
+    g_gc->cycle_lists = nullptr;
+    g_gc->cycle_young = false;
     // The minor's weak pass ends the barrier as a remark would; the cycle still marks.
     mal_gc_marking_active = true;
     MalGcMarkLists minor = mal_gc_swap_mark_lists(major);
@@ -4699,17 +4774,16 @@ static void mal_gc_minor_during_cycle(MalVm *vm) {
     mal_gc_park_minor_trigger(vm);
 }
 
-/* Flipping the major color makes old marks stale without a heap-wide reset. */
+/*
+ * Flipping the major color makes old marks stale without a heap-wide reset. The
+ * cycle starts without a minor: the major marks young cells with old ones, so a
+ * young cell only a dead old cell retains dies with it instead of being promoted.
+ * The remembered set stays, since the cycle's first minor still needs it.
+ */
 static void mal_gc_cycle_begin(MalVm *vm) {
-    u64 opening_start_ns = g_gc->stats_enabled ? mal_monotonic_now_ns() : 0;
-    // The snapshot then holds old cells only, so a minor during marking never
-    // reclaims a cell the major has queued.
-    mal_gc_collect_sync(vm, false);
-    if (g_gc->stats_enabled) {
-        g_gc->opening_minor_total_ns += mal_monotonic_now_ns() - opening_start_ns;
-    }
-    // The opening minor establishes the nursery deadline. Keep another nursery's
-    // allocation headroom beyond it, so a marking minor can run before the backstop.
+    // Keep another nursery's allocation headroom beyond the next minor, so a
+    // marking minor can run before the backstop.
+    mal_gc_advance_trigger(vm);
     usize grow = vm->heap.next_gc_at - vm->heap.bytes_allocated;
     g_gc->backstop_at = grow > SIZE_MAX - vm->heap.next_gc_at
         ? SIZE_MAX : vm->heap.next_gc_at + grow;
@@ -4722,9 +4796,9 @@ static void mal_gc_cycle_begin(MalVm *vm) {
     g_gc->satb_count = 0;
     g_gc->satb_drained = 0;
 
-    mal_gc_clear_remembered();
     mal_heap_begin_major(&vm->heap);
     g_gc->major_collection = true;
+    g_gc->cycle_young = true;
 
     // Enable the SATB deletion barrier, THEN snapshot the roots. Ordering: with marking
     // active, any store the mutator makes after this shades its old value; the root
@@ -4779,12 +4853,19 @@ static void mal_gc_cycle_remark(MalVm *vm) {
         mal_gc_drain_satb();
     } while (g_gc->grey_count > 0);
 
-    // The last minor settles the cells born since the previous one before the major
-    // weak pass and sweep, which then see only marked or old cells.
+    // Cells that only live weak-map entries retain are live too: mark them before the
+    // last minor reads the major's marks.
+    mal_gc_ephemeron_fixpoint();
+
+    // The last minor settles the young cells before the major weak cleanup and
+    // sweep, which then see only marked or old cells. With the mark complete, it
+    // ignores remembered owners the major left unmarked.
     u64 remark_minor_start_ns = g_gc->stats_enabled ? mal_monotonic_now_ns() : 0;
+    g_gc->remark_minor = true;
     mal_gc_minor_during_cycle(vm);
+    g_gc->remark_minor = false;
     u64 remark_weak_start_ns = g_gc->stats_enabled ? mal_monotonic_now_ns() : 0;
-    mal_gc_weak_pass();
+    mal_gc_weak_cleanup();
     if (g_gc->stats_enabled) {
         g_gc->remark_minor_total_ns += remark_weak_start_ns - remark_minor_start_ns;
         g_gc->remark_weak_total_ns += mal_monotonic_now_ns() - remark_weak_start_ns;

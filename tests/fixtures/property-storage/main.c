@@ -320,9 +320,15 @@ static bool check_snapshot_delete(MalVm *vm) {
     tracked_object = &value->header;
     object_finalizations = 0;
     mal_gc_register_finalizer(MAL_HEAP_OBJECT, count_object_finalized);
-    vm->heap.next_gc_at = 1;
-    mal_gc_poll = true;
-    mal_gc_safepoint(vm);
+    // The cycle's last minor reclaims young snapshot cells nothing reaches any more, so
+    // promote the property to observe what the snapshot alone retains. The fixed major
+    // cadence then starts the cycle a few triggers later.
+    mal_gc_collect(vm);
+    for (i32 attempt = 0; attempt < 16 && !mal_gc_marking_active; attempt++) {
+        vm->heap.next_gc_at = 1;
+        mal_gc_poll = true;
+        mal_gc_safepoint(vm);
+    }
     CHECK(mal_gc_marking_active);
     CHECK(mal_object_delete_own(owner, string_key(key)));
     CHECK(mal_gc_finish_pending_cycle(vm));

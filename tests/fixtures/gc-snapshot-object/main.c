@@ -86,6 +86,9 @@ int main(int argc, char **argv) {
     }
     MalRootSpan span;
     mal_gc_root(&span, roots, (i32) countof(roots));
+    // Helpers read only old objects, and the cycle's last minor reclaims young snapshot
+    // cells nothing reaches any more: promote the graph first.
+    mal_gc_collect(&vm);
     mal_gc_test_trace_snapshot_hook = pause_owner_trace;
     mal_gc_test_trace_object_hook = pause_owner_trace;
 

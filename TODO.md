@@ -1708,32 +1708,25 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       set exceeds 128 MiB. Keep it at 3% or more on the full self-compile with less
       RSS growth than the fixed experiment.
 
-- [ ] Start a major once it is owed instead of growing the heap. A minor that brings
-      promotions since the last major up to that major's live size owes a major, but
-      the decision waits for the next nursery trigger, up to 256 MiB of allocation
-      later, or for process pressure. Chunks stay mapped, so the pressure threshold
-      only steps up after each crossing. On a fixed-run Splay harness the mapped heap
-      grows every cycle (256 to 374 MB over six cycles) and peak RSS depends on run
-      length: 449 MiB at 2,000 runs and 603 MiB at 8,000, against 383-399 MiB for Node
-      and 213-218 MiB for Bun at 2,000. Requesting the collection right after such a
-      minor kept Splay at 309-339 MiB but ran nine majors instead of six, for +6.4%
-      instructions at 2,000 runs and +8.2% at 8,000. Capping the nursery is a worse
-      trade (instructions and peak RSS at 2,000 runs): 16 MiB 19.37G and 250 MiB,
-      32 MiB 18.58G and 307 MiB, 64 MiB 17.94G and 406 MiB, 128 MiB 17.76G and 450 MiB,
-      256 MiB 17.15G and 453 MiB. Land it with a cheaper cycle (next item), so that no
-      suite and neither `bench/javascript*.mjs` workload loses time.
-
-- [ ] Keep dead old cells from promoting the young cells they point at. A minor treats
-      every remembered old cell as a root, so a dead one retains its young referents,
-      and sticky promotion keeps them until the next major. Splay's removed tree nodes
-      still point at the node inserted in the same step, so its minors promote 1.41 GB
-      of about 1.64 GB allocated. Clearing the removed node's links in the program
-      halved promotion to 0.67 GB, cut majors from 6 to 4 and GC pauses from 736 to
-      375 ms, and saved 20% of instructions. Candidates: start a cycle that is due at a
-      nursery trigger without its opening minor, marking young cells with old ones so
-      the major reclaims the dead ones (the opening minor exists so a minor during
-      marking never reclaims a cell the major queued, which this snapshot must also
-      guarantee), or pretenure allocation sites whose cells mostly survive minors.
+- [ ] Start a major in place of the minor that makes it owed. A minor that brings
+      promotions since the last major up to that major's live size owes a major, and
+      the cycle waits for the next nursery trigger, up to 256 MiB of allocation later.
+      That minor also promotes the young cells that only dead old cells retain, which
+      the major then reclaims. Splay's removed tree nodes still point at the node
+      inserted in the same step, so its minors promote 1.2 GB of about 1.64 GB
+      allocated, and a fixed-run harness peaks at 375 MiB at 2,000 runs, against
+      383-399 MiB for Node and 213-218 MiB for Bun. Starting the cycle at the trigger
+      where the last minor's promotion share predicts the debt cut Splay's promotion
+      to 0.88 GB, peak RSS to 276 MiB and instructions by 2.5%. Where no dead old cell
+      retains young ones, it only starts majors one or more minors early: EarleyBoyer
+      ran 29 majors instead of 22, promoted 16% more and retired 0.2-0.55% more
+      instructions. Requesting the collection right after the owing minor keeps that
+      minor's promotion and cost 6-10% of Splay's instructions, and capping the
+      nursery trades instructions for RSS at every size (16 MiB: +13% instructions
+      for 250 MiB). Predict from the average promotion since the last major, so the
+      cycle starts at most one minor early, or only when the last remark skipped dead
+      remembered owners (26k to 56k per Splay run, under 25 per EarleyBoyer run), so
+      that no suite and neither `bench/javascript*.mjs` workload loses time.
 
 - [ ] Stop stale native-stack words from keeping finished data alive. In
       `bench/javascript-v2.mjs`, a codegen change in the records phase left its 2,048

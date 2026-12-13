@@ -133,6 +133,9 @@ int main(void) {
         receiver, mal_intrinsic_string_key(&vm, "first"));
     if (!first.present || !mal_value_is_object(first.desc.value)) return 4;
     old_first = mal_value_to_object(first.desc.value);
+    // Helpers read only old objects, and the cycle's last minor reclaims young snapshot
+    // cells nothing reaches any more: promote the graph first.
+    mal_gc_collect(&vm);
     mal_gc_register_finalizer(MAL_HEAP_OBJECT, count_finalized);
     mal_gc_test_trace_snapshot_hook = pause_worker;
     mal_gc_test_trace_object_hook = pause_worker;

@@ -74,6 +74,9 @@ int main(void) {
         envs[i]->slots[0] = mal_value_from_object(targets[i]);
     }
     mal_gc_root(&span, roots, (i32) countof(roots));
+    // The cycle's last minor reclaims young snapshot cells nothing reaches any more, so
+    // promote the graph to observe what the snapshot alone retains.
+    mal_gc_collect(&vm);
 
     vm.heap.next_gc_at = 1;
     mal_gc_poll = true;

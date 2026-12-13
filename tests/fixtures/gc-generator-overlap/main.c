@@ -134,6 +134,9 @@ int main(void) {
     carrier_count = countof(envs);
     mal_gc_unroot(&temporary_span);
     vm.completion.value = mal_value_new_undefined();
+    // The cycle's last minor reclaims young snapshot cells nothing reaches any more, so
+    // promote the graph to observe what the snapshot alone retains.
+    mal_gc_collect(&vm);
     mal_gc_register_finalizer(MAL_HEAP_OBJECT, count_finalized);
     mal_gc_test_trace_env_hook = pause_carrier;
 

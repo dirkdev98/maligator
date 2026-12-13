@@ -33,10 +33,15 @@ static int check_clear_during_mark(MalVm *vm) {
         mal_map_iter_init(&cursors[mode], maps[mode]->entries);
         if ((mode & 1) != 0) mal_map_storage_pin(maps[mode]->entries);
     }
-    // The first automatic major snapshots roots without tracing their Map entries yet.
-    vm->heap.next_gc_at = 1;
-    mal_gc_poll = true;
-    mal_gc_safepoint(vm);
+    // The cycle's last minor reclaims young snapshot cells nothing reaches any more, so
+    // promote the entries to observe what the snapshot alone retains. The next major
+    // under the fixed cadence snapshots roots without tracing their Map entries yet.
+    mal_gc_collect(vm);
+    for (i32 attempt = 0; attempt < 16 && !mal_gc_marking_active; attempt++) {
+        vm->heap.next_gc_at = 1;
+        mal_gc_poll = true;
+        mal_gc_safepoint(vm);
+    }
     CHECK(mal_gc_marking_active);
     for (usize mode = 0; mode < countof(maps); mode++) {
         mal_map_object_clear(maps[mode]);

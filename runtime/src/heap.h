@@ -946,7 +946,7 @@ static inline bool mal_heap_concurrent_objects_possible(void) {
  * Bracket a change that moves, retypes or frees the traced slots of an object or array
  * (its storage kind, sidecar, field buffer, element vector, or an in-place permutation)
  * while GC helpers may be reading it. Pass the token to mal_heap_layout_end, even when a
- * safepoint ran in between. Cells born since the cycle began are never read by helpers,
+ * safepoint ran in between. Helpers read young cells only while the mutator is parked,
  * and a cell already inside a bracket stays in the outer one.
  */
 static inline bool mal_heap_layout_begin(MalHeap *heap, MalHeapHeader *cell) {

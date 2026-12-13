@@ -685,13 +685,12 @@ static int check_value_construction_during_marking(const MalRuntimeImage *image)
         .prev = vm.root_frame_head, .desc = &descriptor, .env = source
     };
     vm.root_frame_head = &source_frame;
-    vm.heap.next_gc_at = 1;
-    mal_gc_poll = true;
-    mal_gc_safepoint(&vm);
-    // The source owner is grey, but its captured values have not been traced yet; the
-    // cycle's opening minor promoted them.
-    if (!mal_gc_marking_active ||
-            mal_heap_mark_is_current(tracked[0]->mark, vm.heap.mark_color) ||
+    // The cycle's last minor reclaims young snapshot cells nothing reaches any more, so
+    // the captured values are promoted first.
+    MalValue no_roots = MAL_VALUE_UNDEFINED;
+    if (!open_cycle_after_promoting(&vm, &no_roots, 1)) return 79;
+    // The source owner is grey, but its captured values have not been traced yet.
+    if (mal_heap_mark_is_current(tracked[0]->mark, vm.heap.mark_color) ||
             !mal_heap_mark_is_old(tracked[0]->mark)) return 79;
     closure = mal_vm_op_create_function(&vm, 10, source);
     MalFunctionObject *function = mal_value_to_function_object(closure);

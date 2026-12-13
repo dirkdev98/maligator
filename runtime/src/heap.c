@@ -1789,8 +1789,8 @@ void gc_free_raw(MalHeap *heap, void *ptr) {
 }
 
 /* Whether GC helpers may be reading this owner's storage: a concurrent batch is
- * outstanding and the owner is old. Cells born since the cycle began carry the current
- * colour, so helpers skip them by their mark and never read their storage. */
+ * outstanding and the owner is old. Helpers read young cells only while the mutator is
+ * parked. */
 static inline bool mal_heap_storage_shared(const MalHeap *heap, const MalHeapHeader *owner) {
 #if defined(__wasi__)
     (void) heap;

@@ -55,6 +55,9 @@ int main(void) {
         if (!mal_array_object_fresh_dense_append(target_array,
             mal_value_from_object(targets[i]))) return 1;
     }
+    // Helpers read only old objects, and the cycle's last minor reclaims young snapshot
+    // cells nothing reaches any more: promote the graph first.
+    mal_gc_collect(&vm);
     mal_gc_test_trace_snapshot_hook = pause_target_trace;
     mal_gc_test_trace_object_hook = pause_target_trace;
 

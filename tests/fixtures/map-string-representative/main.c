@@ -62,8 +62,11 @@ static bool overwritten_key_survives_snapshot(MalVm *vm) {
     set(vm, roots[0], old_key, 1);
     roots[1] = flat(vm, 4096);
     CHECK(roots[1] != old_key);
+    // The cycle's last minor reclaims young snapshot cells nothing reaches any more, so
+    // promote the keys to observe what the snapshot alone retains.
+    mal_gc_collect(vm);
 
-    // The first scheduled collection starts a major but has not traced the Map.
+    // The scheduled collection starts a major but has not traced the Map.
     vm->heap.next_gc_at = 1;
     mal_gc_poll = true;
     mal_gc_safepoint(vm);

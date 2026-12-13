@@ -52,6 +52,7 @@ function runPausedHelper(
 			...process.env,
 			...env,
 			MAL_GC_STRESS: "0",
+			MAL_GC_MAJOR_EVERY: "1",
 			MAL_GC_VERIFY: "1",
 			MAL_GC_STATS: "1",
 		},
