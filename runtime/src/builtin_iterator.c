@@ -19,8 +19,11 @@
 #include "vm_ops.h"
 #include "utf16.h"
 
-MalValue mal_vm_create_iter_result(MalVm *vm, MalValue value, bool done) {
-    MalValue values[2] = {value, mal_value_new_boolean(done)};
+/*
+ * The interned shape of `{ value, done }` data properties, so `value` is slot 0 and
+ * `done` slot 1. Object literals with those keys reach the same shape.
+ */
+static MalShape *mal_vm_iterator_result_shape(MalVm *vm) {
     if (vm->iterator_result_shape == nullptr) {
         MalString *keys[2] = {
             mal_intrinsic_hot_ascii(vm, MAL_HOT_KEY_VALUE),
@@ -28,12 +31,17 @@ MalValue mal_vm_create_iter_result(MalVm *vm, MalValue value, bool done) {
         };
         vm->iterator_result_shape = mal_shape_from_string_keys(&vm->heap, keys, 2);
     }
+    return vm->iterator_result_shape;
+}
+
+MalValue mal_vm_create_iter_result(MalVm *vm, MalValue value, bool done) {
+    MalValue values[2] = {value, mal_value_new_boolean(done)};
+    MalShape *shape = mal_vm_iterator_result_shape(vm);
     MAL_PERF_COUNT(object_shaped_creations);
     MalObject *prototype =
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]);
     // Allocation cannot collect before the local value pair is copied into the cell.
-    return mal_value_from_object(mal_object_new_shaped(
-        &vm->heap, prototype, vm->iterator_result_shape, values, 2));
+    return mal_value_from_object(mal_object_new_shaped(&vm->heap, prototype, shape, values, 2));
 }
 
 MalIntrinsic mal_vm_iterator_prototype_slot(MalIteratorKind kind) {
@@ -1384,7 +1392,7 @@ static bool mal_vm_iterator_result_get(
 }
 
 /* IteratorComplete, then IteratorValue only for an unfinished result. */
-static bool mal_vm_iterator_read_result(
+static __attribute__((noinline)) bool mal_vm_iterator_read_result_general(
     MalVm *vm, MalValue result, MalValue *value_out, bool *done_out
 ) {
     if (!mal_value_is_object(result)) {
@@ -1394,6 +1402,8 @@ static bool mal_vm_iterator_read_result(
 
     const MalObject *object = mal_value_to_object(result);
     if (object->header.type == MAL_HEAP_OBJECT && object->storage_kind == MAL_OBJECT_COMPACT) {
+        // Creating the shared shape lets later `{ value, done }` literals take the inline read.
+        mal_vm_iterator_result_shape(vm);
         // The shape's immutable keys prove each property is an own data slot.
         const MalShape *shape = object->shape;
         const MalShapeProp *props = shape->props;
@@ -1445,14 +1455,44 @@ static bool mal_vm_iterator_read_result(
     return ok;
 }
 
-bool mal_vm_iterator_step(MalVm *vm, const MalIteratorRecord *record, MalValue *value_out, bool *done_out) {
-    *value_out = mal_value_new_undefined();
-    *done_out = false;
+/*
+ * A result on the shared `{ value, done }` shape with a boolean `done` is read in place,
+ * which runs no code and cannot collect. Inlined into a step, that read needs no frame.
+ */
+static inline __attribute__((always_inline)) bool mal_vm_iterator_read_result(
+    MalVm *vm, MalValue result, MalValue *value_out, bool *done_out
+) {
+    if (mal_value_is_heap_type(result, MAL_HEAP_OBJECT)) {
+        const MalObject *object = mal_value_to_object(result);
+        if (object->shape == vm->iterator_result_shape &&
+            object->storage_kind == MAL_OBJECT_COMPACT) {
+            const MalValue *fields = mal_object_fields_nonempty(object);
+            if (fields[1] == MAL_VALUE_FALSE) {
+                MAL_PERF_COUNT(iterator_result_inline_reads);
+                *value_out = fields[0];
+                return true;
+            }
+            if (fields[1] == MAL_VALUE_TRUE) {
+                MAL_PERF_COUNT(iterator_result_inline_reads);
+                *done_out = true;
+                return true;
+            }
+        }
+    }
+    return mal_vm_iterator_read_result_general(vm, result, value_out, done_out);
+}
 
+/*
+ * The step of a builtin iterator that does not go through its next method: 1 after a
+ * step, -1 after a throw, 0 when the caller still calls next.
+ */
+static __attribute__((noinline)) int mal_vm_iterator_builtin_step(
+    MalVm *vm, const MalIteratorRecord *record, MalValue *value_out, bool *done_out
+) {
     MalIteratorObject *cursor = mal_vm_iterator_exact_cursor(record);
     if (cursor != nullptr) {
-        if (mal_vm_iterator_try_step_in_place(cursor, value_out, done_out)) return true;
-        return mal_vm_iterator_step_protocol_cursor(vm, cursor, record, value_out, done_out);
+        if (mal_vm_iterator_try_step_in_place(cursor, value_out, done_out)) return 1;
+        return mal_vm_iterator_step_protocol_cursor(vm, cursor, record, value_out, done_out) ? 1 : -1;
     }
 
     if (mal_value_is_heap_type(record->iterator, MAL_HEAP_GENERATOR_OBJECT)) {
@@ -1461,21 +1501,29 @@ bool mal_vm_iterator_step(MalVm *vm, const MalIteratorRecord *record, MalValue *
         if (generator_step == 2) {
             MalValue result = *value_out;
             *value_out = mal_value_new_undefined();
-            return mal_vm_iterator_read_result(vm, result, value_out, done_out);
+            return mal_vm_iterator_read_result(vm, result, value_out, done_out) ? 1 : -1;
         }
-        if (generator_step != 0) {
-            if (*done_out) *value_out = mal_value_new_undefined();
-            return generator_step > 0;
-        }
-    } else if (mal_value_is_heap_type(record->iterator, MAL_HEAP_ITERATOR_HELPER_OBJECT)) {
-        int helper_step = vm->iterator_helper_step(vm, record, value_out, done_out);
-        if (helper_step != 0) return helper_step > 0;
-    } else if (mal_value_is_heap_type(record->iterator, MAL_HEAP_REGEXP_STRING_ITERATOR_OBJECT)) {
-        int regexp_step = mal_regexp_require_engine()->exact_iterator_step(
+        if (generator_step != 0 && *done_out) *value_out = mal_value_new_undefined();
+        return generator_step;
+    }
+    if (mal_value_is_heap_type(record->iterator, MAL_HEAP_ITERATOR_HELPER_OBJECT)) {
+        return vm->iterator_helper_step(vm, record, value_out, done_out);
+    }
+    if (mal_value_is_heap_type(record->iterator, MAL_HEAP_REGEXP_STRING_ITERATOR_OBJECT)) {
+        return mal_regexp_require_engine()->exact_iterator_step(
             vm, record->iterator, record->next_method, value_out, done_out);
-        if (regexp_step != 0) {
-            return regexp_step > 0;
-        }
+    }
+    return 0;
+}
+
+bool mal_vm_iterator_step(MalVm *vm, const MalIteratorRecord *record, MalValue *value_out, bool *done_out) {
+    *value_out = mal_value_new_undefined();
+    *done_out = false;
+
+    // An ordinary object, the usual user-defined iterator, has no builtin step.
+    if (!mal_value_is_heap_type(record->iterator, MAL_HEAP_OBJECT)) {
+        int builtin_step = mal_vm_iterator_builtin_step(vm, record, value_out, done_out);
+        if (builtin_step != 0) return builtin_step > 0;
     }
 
     MalValue result = mal_vm_call_cached_value(vm, record->next_method, record->iterator, nullptr, 0);

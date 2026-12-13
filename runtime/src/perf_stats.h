@@ -429,6 +429,8 @@ typedef struct MalPerfStats {
     u64 iterator_map_scalar_drains;
     /** GetV(x, @@iterator) answered from the watched lookup cache. */
     u64 iterator_method_cached_lookups;
+    /** Iterator results on the shared `{ value, done }` shape read without a property lookup. */
+    u64 iterator_result_inline_reads;
     u64 iterator_retained_set_cursors;
     u64 object_empty_creations;
     u64 object_shaped_creations;

@@ -249,6 +249,121 @@ if (scenario === "shapes") {
 	} finally {
 		globalThis.Map = OriginalMap;
 	}
+} else if (scenario === "completion") {
+	function results(list) {
+		let index = 0;
+		const iterator = {
+			next() {
+				return index < list.length ? list[index++] : { value: "end", done: true };
+			},
+			return() {
+				events.push("return", index);
+				return {};
+			},
+		};
+		return { [Symbol.iterator]: () => iterator };
+	}
+	const symbol = Symbol("done");
+	for (const done of [
+		0,
+		-0,
+		"",
+		null,
+		undefined,
+		NaN,
+		0n,
+		1,
+		"no",
+		{},
+		[],
+		symbol,
+		1n,
+		-1,
+	]) {
+		const seen = [];
+		const list = [
+			{ value: 1, done: false },
+			{ value: 2, done },
+			{ value: 3, done: false },
+		];
+		for (const value of results(list)) seen.push(value);
+		events.push(typeof done, seen);
+	}
+	const doneGetter = { value: 5, done: false };
+	Object.defineProperty(doneGetter, "done", {
+		get() {
+			events.push("done getter");
+			return false;
+		},
+	});
+	const valueGetter = { value: 6, done: false };
+	Object.defineProperty(valueGetter, "value", {
+		get() {
+			events.push("value getter");
+			return 7;
+		},
+	});
+	const list = [
+		{ value: 4, done: false },
+		doneGetter,
+		valueGetter,
+		{ value: 8, done: false },
+	];
+	for (const value of results(list)) events.push(value);
+	for (const primitive of [undefined, null, 1, "done", true, symbol]) {
+		try {
+			for (const value of results([{ value: 9, done: false }, primitive]))
+				events.push(value);
+		} catch (error) {
+			events.push(error.constructor.name);
+		}
+	}
+	for (const value of results([
+		{ value: 1, done: false },
+		{ value: 2, done: false },
+	])) {
+		events.push(value);
+		break;
+	}
+	try {
+		for (const value of results([{ value: 1, done: false }]))
+			throw new Error(`body ${value}`);
+	} catch (error) {
+		events.push(error.message);
+	}
+	function first(iterable) {
+		for (const value of iterable) return value;
+	}
+	events.push(first(results([{ value: 10, done: false }])));
+	outer: for (const round of [1, 2]) {
+		for (const value of results([
+			{ value: round, done: false },
+			{ value: 0, done: false },
+		])) {
+			events.push(value);
+			continue outer;
+		}
+	}
+	const [head] = results([
+		{ value: "a", done: false },
+		{ value: "b", done: false },
+	]);
+	events.push(head, [...results([{ value: "c", done: false }])]);
+	const badReturn = {
+		[Symbol.iterator]() {
+			return { next: () => ({ value: 1, done: false }), return: () => 1 };
+		},
+	};
+	try {
+		for (const value of badReturn) break;
+	} catch (error) {
+		events.push(error.constructor.name);
+	}
+	try {
+		for (const value of badReturn) throw new Error(`kept ${value}`);
+	} catch (error) {
+		events.push(error.message);
+	}
 } else if (scenario === "abrupt") {
 	for (const key of ["done", "value"]) {
 		const marker = { key };

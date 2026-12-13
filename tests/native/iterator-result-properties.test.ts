@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -5,7 +6,10 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
 	buildBackendPairFromOneProgramImage,
+	buildNativeBinary,
+	resolveHarnessExecutionInvocation,
 	runToStdout,
+	scaledNativeRunTimeoutMs,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
@@ -45,6 +49,11 @@ describe.each(["conservative", "precise"] as const)("%s roots", (nativeStackRoot
 			scenario: "calls",
 			behavior: "preserves iterator next receivers, arguments and callable fallbacks",
 		},
+		{
+			scenario: "completion",
+			behavior:
+				"applies ToBoolean to done, rejects primitive results and closes iterators on early exit",
+		},
 		{ scenario: "abrupt", behavior: "propagates iterator-result getter exceptions" },
 		{
 			scenario: "map-mutation",
@@ -65,3 +74,25 @@ describe.each(["conservative", "precise"] as const)("%s roots", (nativeStackRoot
 		}
 	});
 });
+
+it("reads `{ value, done }` results of user iterators without a property lookup", () => {
+	const environment = { ...process.env, MAL_PERF_STATS: "1" };
+	const binary = buildNativeBinary({
+		fixture,
+		name: "iterator-results-stats",
+		outDir,
+		environment,
+	});
+	const env = { ...environment, ITERATOR_RESULT_CASE: "completion" };
+	const invocation = resolveHarnessExecutionInvocation(binary);
+	const result = spawnSync(invocation.executable, invocation.args, {
+		env,
+		encoding: "utf8",
+		timeout: scaledNativeRunTimeoutMs(60_000),
+	});
+	if (result.error !== undefined) throw result.error;
+	expect(result.status, result.stderr).toBe(0);
+	expect(result.stdout).toBe(nodeReferenceOutput([fixture], { env }));
+	const reads = Number(/\biterator_result_inline_reads=(\d+)/.exec(result.stderr)?.[1]);
+	expect(reads).toBeGreaterThan(0);
+}, 600_000);
