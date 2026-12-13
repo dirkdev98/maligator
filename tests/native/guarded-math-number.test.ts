@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -15,12 +14,13 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 it("preserves scalar Math coercion, errors and signed zeros through number guards", () => {
 	const fixture = "tests/local/guarded-math-number.mjs";
 	const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-guarded-math-"));
 	try {
-		const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		const expected = nodeReferenceOutput([fixture]);
 		const { compiled, interpreted } = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "guarded-math-number",
@@ -39,7 +39,7 @@ it("runs patched and unpatched mutable Math callees through the callee guard", (
 	const fixture = "tests/local/open-math-guard.mjs";
 	const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-open-math-guard-"));
 	try {
-		const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		const expected = nodeReferenceOutput([fixture]);
 		const { compiled, interpreted, programImage } = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "open-math-guard",
@@ -69,7 +69,7 @@ it("keeps a mutable Math result feeding one operator exact", () => {
 	const fixture = "tests/local/fused-math-result.mjs";
 	const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-fused-math-"));
 	try {
-		const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		const expected = nodeReferenceOutput([fixture]);
 		const { compiled, interpreted } = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "fused-math-result",
@@ -90,9 +90,7 @@ it.each(["locked", "mutable"] as const)(
 		const fixture = "tests/local/console-callee-collision.mjs";
 		const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-console-callee-"));
 		try {
-			const expected = execFileSync(process.execPath, ["--expose-gc", fixture], {
-				encoding: "utf8",
-			});
+			const expected = nodeReferenceOutput(["--expose-gc", fixture]);
 			const { compiled, interpreted, programImage } = buildBackendPairFromOneProgramImage(
 				{
 					fixture,
@@ -126,7 +124,7 @@ it("preserves generic observations when a restored integer fusion takes either f
 	const fixture = "tests/local/truncating-integer-fallback.mjs";
 	const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-integer-fallback-"));
 	try {
-		const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		const expected = nodeReferenceOutput([fixture]);
 		const { programImage, interpreted } = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "integer-fallback-original",

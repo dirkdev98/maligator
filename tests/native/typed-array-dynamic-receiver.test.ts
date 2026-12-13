@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -9,6 +8,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/typed-array-dynamic-receiver.js";
 describe("typed array element access through receivers of unproven kind", () => {
@@ -19,7 +19,7 @@ describe("typed array element access through receivers of unproven kind", () => 
 
 	beforeAll(() => {
 		outDir = mkdtempSync(path.join(os.tmpdir(), "mal-typed-array-dynamic-receiver-"));
-		expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		expected = nodeReferenceOutput([fixture]);
 		({ compiled, interpreted } = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "typed-array-dynamic-receiver",

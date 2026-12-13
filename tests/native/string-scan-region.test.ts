@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -10,6 +9,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/string-scan-region.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-string-scan-region-"));
@@ -62,7 +62,7 @@ describe("string scan loop regions", () => {
 				"weighted",
 			])
 				expect(textRegions(pair, name).length > 0, name).toBe(primordials === "locked");
-			const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+			const expected = nodeReferenceOutput([fixture]);
 			for (const binary of [pair.compiled, pair.interpreted])
 				for (const env of [{}, STRESS_ENV])
 					expect(runToStdout(binary, { env, timeoutMs: 60_000 })).toBe(expected);

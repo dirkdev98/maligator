@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +10,7 @@ import {
 	resolveHarnessExecutionInvocation,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/regexp-batch-collection.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-regexp-batch-collection-"));
@@ -29,7 +30,7 @@ describe("RegExp match collection", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+			const expected = nodeReferenceOutput([fixture]);
 			for (const target of [pair.compiled, pair.interpreted]) {
 				const invocation = resolveHarnessExecutionInvocation(target);
 				const result = spawnSync(invocation.executable, invocation.args, {

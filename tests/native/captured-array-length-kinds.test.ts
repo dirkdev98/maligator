@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -8,6 +7,7 @@ import {
 	buildBackendPairFromOneProgramImage,
 	runToStdout,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/captured-array-length-kinds.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-captured-array-length-kinds-"));
@@ -19,7 +19,7 @@ describe("length of a captured binding read by typeof", () => {
 	let interpreted: string;
 
 	beforeAll(() => {
-		expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		expected = nodeReferenceOutput([fixture]);
 		({ compiled, interpreted } = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "captured-array-length-kinds",

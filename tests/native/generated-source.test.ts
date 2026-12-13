@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -10,10 +9,11 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 it("writes identical UTF-8 bytes across fragment and encoding boundaries", () => {
 	const fixture = "tests/local/generated-source.mts";
-	const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	const expected = nodeReferenceOutput([fixture]);
 	const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-source-writer-"));
 	try {
 		const pair = buildBackendPairFromOneProgramImage({

@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -17,6 +16,7 @@ import {
 	dynamicCallProfiles,
 	dynamicCallProfileSource,
 } from "../helpers/dynamic-call-profiles.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 import {
 	dynamicNumericCallCases,
 	numericCallCases,
@@ -95,7 +95,7 @@ const asyncIterator = generated(-3);
 console.log('async', await awaited(-3), (await asyncIterator.next()).value, (await asyncIterator.next()).value);
 `,
 				);
-				const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+				const expected = nodeReferenceOutput([fixture]);
 				const pair = buildBackendPairFromOneProgramImage({
 					fixture,
 					name: "dynamic-numeric-profiles",
@@ -188,7 +188,7 @@ for (const run of [
 console.log('constructed', Reflect.construct(Number,[-1n]).valueOf());
 `,
 				);
-				const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+				const expected = nodeReferenceOutput([fixture]);
 				const pair = buildBackendPairFromOneProgramImage({
 					fixture,
 					name: "numeric-call-profiles",

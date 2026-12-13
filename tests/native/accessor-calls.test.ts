@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -9,6 +8,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/accessor-calls.mjs";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-accessor-calls-"));
@@ -45,7 +45,7 @@ describe("class accessor calls", () => {
 		expect(probesGetter("readRounds")).toBe(true);
 		// Two classes define the getter it reads.
 		expect(probesGetter("sumAreas")).toBe(true);
-		const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		const expected = nodeReferenceOutput([fixture]);
 		for (const binary of [pair.compiled, pair.interpreted]) {
 			expect(runToStdout(binary)).toBe(expected);
 			expect(runToStdout(binary, { env: STRESS_ENV, timeoutMs: 60000 })).toBe(expected);
@@ -73,7 +73,7 @@ describe("class accessor calls", () => {
 				name,
 			).toBe(true);
 		}
-		const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		const expected = nodeReferenceOutput([fixture]);
 		for (const binary of [pair.compiled, pair.interpreted])
 			expect(runToStdout(binary, { env: STRESS_ENV, timeoutMs: 60000 })).toBe(expected);
 	}, 600000);
@@ -99,7 +99,7 @@ describe("class accessor calls", () => {
 				name,
 			).toBe(true);
 		}
-		const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		const expected = nodeReferenceOutput([fixture]);
 		for (const binary of [pair.compiled, pair.interpreted])
 			expect(runToStdout(binary, { env: STRESS_ENV, timeoutMs: 60000 })).toBe(expected);
 	}, 600000);
@@ -123,7 +123,7 @@ describe("class accessor calls", () => {
 			),
 		);
 		expect([...probed].sort()).toEqual(["amount", "step"]);
-		const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		const expected = nodeReferenceOutput([fixture]);
 		for (const binary of [pair.compiled, pair.interpreted]) {
 			expect(runToStdout(binary)).toBe(expected);
 			expect(runToStdout(binary, { env: STRESS_ENV, timeoutMs: 60000 })).toBe(expected);
@@ -136,7 +136,7 @@ describe("class accessor calls", () => {
 			name: "getter-loop-invariants",
 			outDir,
 		});
-		const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		const expected = nodeReferenceOutput([fixture]);
 		for (const binary of [pair.compiled, pair.interpreted]) {
 			expect(runToStdout(binary)).toBe(expected);
 			expect(runToStdout(binary, { env: STRESS_ENV, timeoutMs: 60000 })).toBe(expected);
@@ -149,7 +149,7 @@ describe("class accessor calls", () => {
 			name: "getter-helper-literal-record",
 			outDir,
 		});
-		const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		const expected = nodeReferenceOutput([fixture]);
 		for (const binary of [pair.compiled, pair.interpreted]) {
 			expect(runToStdout(binary)).toBe(expected);
 			expect(runToStdout(binary, { env: STRESS_ENV, timeoutMs: 60000 })).toBe(expected);

@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -10,6 +10,7 @@ import {
 	scaledNativeRunTimeoutMs,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/inherited-getter-cache.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-inherited-getter-cache-"));
@@ -20,7 +21,7 @@ describe("inherited getter cache rows", () => {
 	let compiled: string;
 	let interpreted: string;
 	beforeAll(() => {
-		expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		expected = nodeReferenceOutput([fixture]);
 		compiled = buildNativeBinary({
 			fixture,
 			name: "inherited-getter-cache",
@@ -73,7 +74,7 @@ describe("inherited accessor rows for overriding subclasses", () => {
 	const fixture = "tests/local/overridden-accessor-cache.js";
 	let expected: string;
 	beforeAll(() => {
-		expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		expected = nodeReferenceOutput([fixture]);
 	});
 
 	it("call the accessor each receiver's chain resolves as either chain changes", () => {

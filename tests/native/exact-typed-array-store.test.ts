@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -11,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const kinds = Object.getOwnPropertyNames(globalThis).flatMap((name) => {
 	const kind = coreNumericTypedArrayKind(name);
@@ -98,7 +98,7 @@ describe("exact numeric TypedArray stores with external buffers", () => {
 				),
 			].join("\n"),
 		);
-		expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		expected = nodeReferenceOutput([fixture]);
 		const pair = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "exact-typed-stores",

@@ -11,6 +11,7 @@ import {
 	scaledNativeRunTimeoutMs,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/map-string-representative.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-map-string-representative-"));
@@ -21,9 +22,7 @@ describe("Map primitive string representatives", () => {
 	let interpreted: string;
 	let ownership: string;
 	beforeAll(() => {
-		expected = execFileSync(process.execPath, ["--expose-gc", fixture], {
-			encoding: "utf8",
-		});
+		expected = nodeReferenceOutput(["--expose-gc", fixture]);
 		({ compiled, interpreted } = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "map-string-representative",

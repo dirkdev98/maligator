@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -10,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/string-span-primitive-positions.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-span-primitives-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
@@ -19,10 +20,7 @@ describe("primitive positions in shared string spans", () => {
 		(primordials) => {
 			const env = { MAL_HOST_GC: "1", MAL_SPAN_MUTABLE: primordials };
 			const oracle = (extra = {}) =>
-				execFileSync(process.execPath, [fixture], {
-					encoding: "utf8",
-					env: { ...process.env, ...env, ...extra },
-				});
+				nodeReferenceOutput([fixture], { env: { ...process.env, ...env, ...extra } });
 			const expected = oracle();
 			const pair = buildBackendPairFromOneProgramImage({
 				fixture,

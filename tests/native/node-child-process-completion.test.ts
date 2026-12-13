@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -8,6 +7,7 @@ import {
 	buildBackendPairFromOneProgramImage,
 	runToStdout,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/node-child-process-completion.mjs";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-child-completion-"));
@@ -31,8 +31,7 @@ it.each([
 	["delivers all exec output before close", "output"],
 ])("%s", (_name, mode) => {
 	const env = { MAL_CHILD_COMPLETION_CASE: mode };
-	const expected = execFileSync(process.execPath, [fixture], {
-		encoding: "utf8",
+	const expected = nodeReferenceOutput([fixture], {
 		env: { ...process.env, ...env },
 		timeout: 10_000,
 	});

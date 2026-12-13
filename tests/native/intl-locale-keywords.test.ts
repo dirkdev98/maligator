@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +8,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 it.each([
 	[
@@ -21,9 +21,7 @@ it.each([
 	],
 ])("%s", (_description, name) => {
 	const fixture = `tests/local/${name}.mjs`;
-	const expected = execFileSync(process.execPath, [fixture, "--node-oracle"], {
-		encoding: "utf8",
-	});
+	const expected = nodeReferenceOutput([fixture, "--node-oracle"]);
 	const outDir = mkdtempSync(join(tmpdir(), "mal-intl-locale-keywords-"));
 	try {
 		const pair = buildBackendPairFromOneProgramImage({

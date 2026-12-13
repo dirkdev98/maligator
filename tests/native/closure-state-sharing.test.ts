@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -17,6 +16,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 it("retains selected closure storage and active lexical roots through collection", () => {
 	const outDir = mkdtempSync(join(tmpdir(), "mal-closure-capture-retention-"));
@@ -41,7 +41,7 @@ it("retains selected closure storage and active lexical roots through collection
 
 it("preserves closure cells and lexical identities across native and generic calls", () => {
 	const fixture = "tests/local/closure-state-sharing.js";
-	const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	const expected = nodeReferenceOutput([fixture]);
 	const outDir = mkdtempSync(join(tmpdir(), "mal-closure-state-sharing-"));
 	try {
 		const pair = buildBackendPairFromOneProgramImage({
@@ -69,9 +69,7 @@ it.each([
 	"preserves capture stores across collection and reentry with $primordials primordials and profiling $profile",
 	({ primordials, profile }) => {
 		const fixture = "tests/local/closure-capture-stores.js";
-		const expected = execFileSync(process.execPath, ["--expose-gc", fixture], {
-			encoding: "utf8",
-		});
+		const expected = nodeReferenceOutput(["--expose-gc", fixture]);
 		const outDir = mkdtempSync(join(tmpdir(), "mal-closure-capture-stores-"));
 		try {
 			const pair = buildBackendPairFromOneProgramImage({
@@ -115,7 +113,7 @@ it.each([
 
 it("preserves observable closures across the private bridge under collection", () => {
 	const fixture = "tests/local/closure-private-bridge.js";
-	const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	const expected = nodeReferenceOutput([fixture]);
 	const config = resolveBuildConfig({
 		engine: { primordials: "locked", eval: false, realms: false },
 	});
@@ -153,7 +151,7 @@ it("preserves observable closures across the private bridge under collection", (
 
 it("preserves connected scalar calls and generic bridges across collection", () => {
 	const fixture = "tests/local/connected-native-calls.js";
-	const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	const expected = nodeReferenceOutput([fixture]);
 	const config = resolveBuildConfig({
 		engine: { primordials: "locked", eval: false, realms: false },
 	});
@@ -213,7 +211,7 @@ it("preserves connected scalar calls and generic bridges across collection", () 
 
 it("preserves immutable capture values and cell fallbacks across collection", () => {
 	const fixture = "tests/local/immutable-closure-values.js";
-	const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	const expected = nodeReferenceOutput([fixture]);
 	const config = resolveBuildConfig({
 		engine: { primordials: "locked", eval: false, realms: false },
 	});

@@ -1,14 +1,14 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, expect, it } from "vitest";
 import { buildNativeBinary, HOST_MAIN, runToStdout } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/worker-dynamic-entry/main.mjs";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-worker-dynamic-entry-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
-const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+const expected = nodeReferenceOutput([fixture]);
 
 it.each([true, false])(
 	"starts a worker from a module URL built by a helper (compiled=%s)",

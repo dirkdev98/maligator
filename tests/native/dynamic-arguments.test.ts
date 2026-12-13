@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -9,6 +8,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-dynamic-arguments-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
@@ -23,7 +23,7 @@ it.each(["mutable", "locked"] as const)(
 			outDir,
 			config: resolveBuildConfig({ engine: { primordials, eval: false, realms: false } }),
 		});
-		const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		const expected = nodeReferenceOutput([fixture]);
 		for (const binary of [pair.compiled, pair.interpreted])
 			expect(runToStdout(binary, { env: STRESS_ENV, timeoutMs: 60000 })).toBe(expected);
 	},
@@ -40,7 +40,7 @@ it("observes inherited out-of-range argument indices", () => {
 			engine: { primordials: "mutable", eval: false, realms: false },
 		}),
 	});
-	const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	const expected = nodeReferenceOutput([fixture]);
 	for (const binary of [pair.compiled, pair.interpreted])
 		expect(runToStdout(binary, { env: STRESS_ENV, timeoutMs: 60000 })).toBe(expected);
 }, 300000);

@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +8,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(join(tmpdir(), "mal-finished-legacy-"));
 const fixture = "tests/local/node-stream-finished-legacy.mjs";
@@ -16,9 +16,8 @@ const destroyEnv = { MAL_TEST_FINISHED_CASE: "destroy" };
 let binaries: { compiled: string; interpreted: string };
 let expectedDestroy: string;
 beforeAll(() => {
-	expectedDestroy = execFileSync(process.execPath, [fixture], {
+	expectedDestroy = nodeReferenceOutput([fixture], {
 		env: { ...process.env, ...destroyEnv },
-		encoding: "utf8",
 		timeout: 10_000,
 	});
 	binaries = buildBackendPairFromOneProgramImage({

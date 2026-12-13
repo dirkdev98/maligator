@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,13 +10,14 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/regexp-boundary-lookahead.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-regexp-boundary-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
 it("preserves terminal lookahead captures, lastIndex and exec overrides", () => {
-	const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	const expected = nodeReferenceOutput([fixture]);
 	const pair = buildBackendPairFromOneProgramImage({
 		fixture,
 		name: "regexp-boundary-lookahead",

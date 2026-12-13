@@ -10,6 +10,7 @@ import {
 	resolveHarnessExecutionInvocation,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 // Run-once activations need a source-closed program, which eval rules out. The harness
 // default enables eval, which would leave nothing run-once and bake the eval compiler
@@ -39,9 +40,7 @@ it("executes setup once whether the module loop runs or skips", () => {
 			buildRunOnceBinary(fixture, "run-once-init", outDir),
 		);
 		for (const count of ["0", "8"]) {
-			const expected = execFileSync(process.execPath, [fixture, count], {
-				encoding: "utf8",
-			});
+			const expected = nodeReferenceOutput([fixture, count]);
 			expect(
 				execFileSync(invocation.executable, [...invocation.args, count], {
 					encoding: "utf8",
@@ -66,7 +65,7 @@ it("preserves getter order and throws in one-time literal initialization", () =>
 				encoding: "utf8",
 				env: { ...process.env, ...STRESS_ENV },
 			}),
-		).toBe(execFileSync(process.execPath, [fixture], { encoding: "utf8" }));
+		).toBe(nodeReferenceOutput([fixture]));
 	} finally {
 		rmSync(outDir, { recursive: true, force: true });
 	}

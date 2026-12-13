@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +10,7 @@ import {
 	resolveHarnessExecutionInvocation,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/own-slot-collections.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-own-slot-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
@@ -65,8 +66,7 @@ describe("named own-field regions over builtin receivers", () => {
 				const expected =
 					mode === "detached-view"
 						? '["detached view metadata"]\n'
-						: execFileSync(process.execPath, ["--expose-gc", fixture], {
-								encoding: "utf8",
+						: nodeReferenceOutput(["--expose-gc", fixture], {
 								env: { ...process.env, ...env },
 								timeout: 15000,
 							});

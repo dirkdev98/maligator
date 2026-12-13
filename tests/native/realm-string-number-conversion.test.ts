@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +9,7 @@ import {
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
 import type { BackendPairResult } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/realm-string-number-conversion.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-realm-string-number-"));
@@ -51,10 +51,7 @@ it.each([
 	["preserves String construction and local bindings", "construction"],
 ])("%s", (_label, mode) => {
 	const env = { MAL_TEST_CASE: mode };
-	const expected = execFileSync(process.execPath, [fixture], {
-		encoding: "utf8",
-		env: { ...process.env, ...env },
-	});
+	const expected = nodeReferenceOutput([fixture], { env: { ...process.env, ...env } });
 	for (const pair of pairs)
 		for (const binary of [pair.compiled, pair.interpreted])
 			for (const stress of [{}, STRESS_ENV])

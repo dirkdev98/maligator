@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -15,6 +14,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-node-module-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
@@ -50,9 +50,7 @@ describe("node:module", () => {
 describe("node:module builtin registry", () => {
 	it("lists supported imports with Node's prefix, validation, and frozen-array behavior", () => {
 		const fixture = "tests/local/node-builtin-modules.mjs";
-		const oracle = JSON.parse(
-			execFileSync(process.execPath, [fixture], { encoding: "utf8" }),
-		) as BuiltinResults;
+		const oracle = JSON.parse(nodeReferenceOutput([fixture])) as BuiltinResults;
 		const names = supportedNodeBuiltinNames();
 		expect(names).toEqual(oracle.names.filter((name: string) => names.includes(name)));
 		// The fixture names no built-in literally, so its computed requires miss these.
@@ -82,7 +80,7 @@ describe("node:module builtin registry", () => {
 
 	it("loads a source built-in the program names through its bare spelling", () => {
 		const fixture = "tests/local/node-builtin-bare-source.mjs";
-		const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		const expected = nodeReferenceOutput([fixture]);
 		const binary = buildNativeBinary({
 			fixture,
 			name: "node-builtin-bare-source",

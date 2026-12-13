@@ -1,10 +1,10 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import { buildNativeBinary, runToStdout } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/global-console-inspect.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-global-console-inspect-"));
@@ -13,10 +13,7 @@ const env = { FORCE_COLOR: "0" };
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
 function expectNodeOutput(fixture: string, name: string, compiled: boolean): void {
-	const expected = execFileSync(process.execPath, [fixture], {
-		encoding: "utf8",
-		env: { ...process.env, ...env },
-	});
+	const expected = nodeReferenceOutput([fixture], { env: { ...process.env, ...env } });
 	const binary = buildNativeBinary({
 		fixture,
 		name,

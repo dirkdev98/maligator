@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +8,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/intl-duration.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-intl-duration-"));
@@ -49,8 +49,7 @@ describe.each(["compiled", "interpreted"] as const)("%s DurationFormat", (backen
 		"observes %s through the public formatter",
 		(scenario) => {
 			const env = { DURATION_SCENARIO: scenario, MAL_HOST_GC: "1" };
-			const expected = execFileSync(process.execPath, ["--expose-gc", fixture], {
-				encoding: "utf8",
+			const expected = nodeReferenceOutput(["--expose-gc", fixture], {
 				maxBuffer: 8 * 1024 * 1024,
 				env: { ...process.env, ...env },
 			});

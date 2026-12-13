@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -10,6 +10,7 @@ import {
 	runToStdout,
 	scaledNativeRunTimeoutMs,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 it("adopts transferred stores once and retains ownership through failed decoding", () => {
 	const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-clone-take-"));
@@ -166,9 +167,7 @@ describe("Atomics element operations", () => {
 					outDir,
 					compiled,
 				});
-				expect(runToStdout(binary)).toBe(
-					execFileSync(process.execPath, [fixture], { encoding: "utf8" }),
-				);
+				expect(runToStdout(binary)).toBe(nodeReferenceOutput([fixture]));
 			} finally {
 				rmSync(outDir, { recursive: true, force: true });
 			}

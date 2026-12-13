@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -18,6 +17,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 it.each([
 	{ primordials: "locked", profile: false, compiled: true },
@@ -31,16 +31,12 @@ it.each([
 		try {
 			const fixture = resolve("tests/local/number-predicate-observations.mjs");
 			const source = readFileSync(fixture, "utf8");
-			const expected = execFileSync(
-				process.execPath,
-				[
-					"--expose-gc",
-					"--input-type=module",
-					"--eval",
-					`${primordials === "locked" ? "Object.freeze(Number);" : ""}\n${source}`,
-				],
-				{ encoding: "utf8" },
-			);
+			const expected = nodeReferenceOutput([
+				"--expose-gc",
+				"--input-type=module",
+				"--eval",
+				`${primordials === "locked" ? "Object.freeze(Number);" : ""}\n${source}`,
+			]);
 			const config = resolveBuildConfig({
 				engine: {
 					primordials,

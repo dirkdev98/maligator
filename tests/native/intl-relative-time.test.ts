@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +8,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/intl-relative-time.js";
 const gcEnvironments = ["MAL_ASAN", "MAL_UBSAN", "MAL_TSAN"].some(
@@ -60,8 +60,7 @@ describe.each(["compiled", "interpreted"] as const)(
 			["protocol", "observes constructor and argument coercion order"],
 		])("%s: %s", (scenario) => {
 			const env = { RELATIVE_SCENARIO: scenario, MAL_HOST_GC: "1" };
-			const oracle = execFileSync(process.execPath, ["--expose-gc", fixture], {
-				encoding: "utf8",
+			const oracle = nodeReferenceOutput(["--expose-gc", fixture], {
 				env: { ...process.env, ...env },
 			});
 			for (const gcEnv of gcEnvironments)

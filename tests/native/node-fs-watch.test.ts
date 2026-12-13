@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -12,6 +12,7 @@ import {
 	resolveHarnessExecutionInvocation,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-node-fs-watch-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
@@ -25,10 +26,7 @@ describe.each([
 
 	beforeAll(() => {
 		const fixture = `tests/local/${name}.mjs`;
-		expected = execFileSync(process.execPath, ["--no-deprecation", fixture], {
-			encoding: "utf8",
-			timeout: 60_000,
-		});
+		expected = nodeReferenceOutput(["--no-deprecation", fixture], { timeout: 60_000 });
 		pair = buildBackendPairFromOneProgramImage({
 			fixture,
 			name,

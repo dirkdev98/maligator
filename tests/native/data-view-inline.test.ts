@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -9,6 +8,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 describe("inline DataView access", () => {
 	const fixture = "tests/local/data-view-inline.js";
@@ -18,7 +18,7 @@ describe("inline DataView access", () => {
 	it.each([true, false])(
 		"leaves every view, offset, value and buffer state the builtin rejects to it (compiled: %s)",
 		(compiled) => {
-			const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+			const expected = nodeReferenceOutput([fixture]);
 			const binary = buildNativeBinary({
 				fixture,
 				name: `data-view-inline-${compiled ? "c" : "i"}`,

@@ -1,9 +1,10 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import { buildNativeBinary, runToStdout, STRESS_ENV } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/interpreter-property-ic.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-interpreter-property-ic-"));
@@ -19,7 +20,7 @@ describe("localized interpreter property inline caches", () => {
 	let interpreted: string;
 
 	beforeAll(() => {
-		expected = execFileSync(process.execPath, [fixture], { encoding: "utf-8" });
+		expected = nodeReferenceOutput([fixture]);
 		compiled = buildNativeBinary({
 			fixture,
 			name: "compiled-property-ic",

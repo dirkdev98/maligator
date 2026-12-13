@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/array-iterator-protocol.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-array-iterator-protocol-"));
@@ -20,7 +21,7 @@ describe("generated Array for-of protocol", () => {
 
 	beforeAll(() => {
 		binary = buildNativeBinary({ fixture, name: "array-iterator-protocol", outDir });
-		expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		expected = nodeReferenceOutput([fixture]);
 	}, 600_000);
 	afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
@@ -44,9 +45,7 @@ describe("generated Array for-of protocol", () => {
 		});
 		function tableLookups(iterations: number): number {
 			const args = [String(iterations)];
-			const expected = execFileSync(process.execPath, [fixture, ...args], {
-				encoding: "utf8",
-			});
+			const expected = nodeReferenceOutput([fixture, ...args]);
 			const run = resolveHarnessExecutionInvocation(probe);
 			const result = spawnSync(run.executable, [...run.args, ...args], {
 				encoding: "utf8",

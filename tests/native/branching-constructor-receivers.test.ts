@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -9,6 +9,7 @@ import {
 	resolveHarnessExecutionInvocation,
 	runToStdout,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/branching-constructor-receivers.js";
 const outDir = mkdtempSync(
@@ -22,7 +23,7 @@ describe("class constructors whose bodies branch before storing their fields", (
 	let interpreted: string;
 
 	beforeAll(() => {
-		expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		expected = nodeReferenceOutput([fixture]);
 		({ compiled, interpreted } = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "branching-constructor-receivers",

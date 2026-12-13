@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,17 +11,17 @@ import {
 	resolveHarnessExecutionInvocation,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const outDir = mkdtempSync(join(tmpdir(), "mal-from-async-callback-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 function oracle(fixture: string, env: NodeJS.ProcessEnv, realms = false) {
-	const output = execFileSync(
-		process.execPath,
+	const output = nodeReferenceOutput(
 		[
 			"--expose-gc",
 			"-e",
 			`${realms ? 'globalThis.$262={createRealm(){return {global:require("node:vm").runInNewContext("globalThis")}}};' : ""}require("node:vm").runInThisContext(require("node:fs").readFileSync(${JSON.stringify(fixture)},"utf8"));`,
 		],
-		{ encoding: "utf8", timeout: 10_000, env: { ...process.env, ...env } },
+		{ timeout: 10_000, env: { ...process.env, ...env } },
 	);
 	expect(output.trim()).not.toBe("");
 	expect(output).not.toContain("FAIL");

@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -10,6 +9,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/rest-materialization.mjs";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-rest-materialization-"));
@@ -18,7 +18,7 @@ describe("rest parameter materialization", () => {
 	let pair: ReturnType<typeof buildBackendPairFromOneProgramImage>;
 	let reference: string;
 	beforeAll(() => {
-		reference = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		reference = nodeReferenceOutput([fixture]);
 		pair = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "rest-materialization",

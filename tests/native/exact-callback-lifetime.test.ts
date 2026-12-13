@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +9,7 @@ import {
 	HOST_MAIN,
 	runToStdout,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/exact-callback-lifetime.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-exact-callback-lifetime-"));
@@ -62,8 +63,7 @@ describe("exact callback contexts across runtime compilation", () => {
 			).toBe(true);
 			for (const kind of ["boxed", "reduce", "sort"]) {
 				const env = { EXACT_CALLBACK_KIND: kind, MAL_HOST_GC: "1" };
-				const expected = execFileSync(process.execPath, [fixture], {
-					encoding: "utf8",
+				const expected = nodeReferenceOutput([fixture], {
 					env: { ...process.env, ...env },
 				});
 				const compiled = spawnSync(pair.compiled, [], {
@@ -82,7 +82,7 @@ describe("exact callback contexts across runtime compilation", () => {
 				).toBeGreaterThan(0);
 				expect(runToStdout(pair.interpreted, { env, timeoutMs: 60_000 })).toBe(expected);
 			}
-			const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+			const expected = nodeReferenceOutput([fixture]);
 			for (const binary of [pair.compiled, pair.interpreted])
 				expect(
 					runToStdout(binary, {

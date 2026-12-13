@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { expect, test } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
@@ -8,6 +7,7 @@ import {
 	HOST_MAIN,
 	runToStdout,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 test("module evaluation shares initialization, async dependencies, cycles and failures in native and wire execution", () => {
 	const pair = buildBackendPairFromOneProgramImage({
@@ -70,7 +70,5 @@ test("an entry reads a live cyclic export after an early read throws in its owne
 		}),
 		mainFile: HOST_MAIN,
 	});
-	expect(runToStdout(executable)).toBe(
-		execFileSync(process.execPath, [fixture], { encoding: "utf8" }),
-	);
+	expect(runToStdout(executable)).toBe(nodeReferenceOutput([fixture]));
 }, 300_000);

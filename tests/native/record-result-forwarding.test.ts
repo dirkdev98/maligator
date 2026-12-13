@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +8,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 it("forwards and consumes record results through direct entries under GC stress", () => {
 	const fixture = "tests/local/record-result-forwarding.mjs";
@@ -60,7 +60,7 @@ it("forwards and consumes record results through direct entries under GC stress"
 				name,
 			).toBe(name === "forwardToken");
 		}
-		const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		const expected = nodeReferenceOutput([fixture]);
 		for (const binary of [compiled, interpreted]) {
 			expect(runToStdout(binary)).toBe(expected);
 			expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);

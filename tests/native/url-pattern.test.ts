@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,10 +10,11 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 it("returns the matched URL components, captures and converted inputs", () => {
 	const fixture = "tests/local/url-pattern.mjs";
-	const node = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	const node = nodeReferenceOutput([fixture]);
 	// URLPattern creates group keys in pattern order. Node 26 enumerates this pair in reverse.
 	const expected = node.replace(
 		'"edition":"paper","id":"abc"',
@@ -38,7 +38,7 @@ it("returns the matched URL components, captures and converted inputs", () => {
 
 it("formats a legacy URL object when format is the only named import", () => {
 	const fixture = "tests/local/node-url-format.mjs";
-	const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	const expected = nodeReferenceOutput([fixture]);
 	const outDir = mkdtempSync(join(tmpdir(), "mal-node-url-format-"));
 	try {
 		const binary = buildNativeBinary({

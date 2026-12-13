@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -8,6 +8,7 @@ import {
 	resolveHarnessExecutionInvocation,
 	scaledNativeRunTimeoutMs,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const FIXTURE = "tests/local/node-legacy-exports/main.mjs";
 
@@ -28,9 +29,7 @@ for (const compiled of [true, false]) {
 			if (outDir !== undefined) rmSync(outDir, { recursive: true, force: true });
 		});
 		test(`url.resolve and url.resolveObject print what Node prints (compiled=${compiled})`, () => {
-			const expected = execFileSync(process.execPath, ["--no-deprecation", FIXTURE], {
-				encoding: "utf8",
-			});
+			const expected = nodeReferenceOutput(["--no-deprecation", FIXTURE]);
 			const invocation = resolveHarnessExecutionInvocation(binary);
 			const result = spawnSync(invocation.executable, invocation.args, {
 				encoding: "utf8",

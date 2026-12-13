@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
@@ -6,10 +5,11 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 it("keeps getter effects and closure identity across a re-entered captured prefix", () => {
 	const fixture = "tests/local/captured-prefix-inlining.cjs";
-	const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	const expected = nodeReferenceOutput([fixture]);
 	const pair = buildBackendPairFromOneProgramImage({
 		fixture,
 		name: "captured-prefix-inline",

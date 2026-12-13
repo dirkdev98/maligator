@@ -1,4 +1,4 @@
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -9,6 +9,7 @@ import {
 	runToStdout,
 	scaledNativeRunTimeoutMs,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-leak-"));
 const auditEnabled = os.platform() === "darwin" && process.env.MAL_LEAKCHECK === "1";
@@ -123,10 +124,7 @@ describe("leak fixture shutdown", () => {
 			() => {
 				const expected =
 					fixture.expectedOutput ??
-					execFileSync(process.execPath, [fixture.fixture], {
-						encoding: "utf8",
-						timeout: 30_000,
-					});
+					nodeReferenceOutput([fixture.fixture], { timeout: 30_000 });
 				const pair = binaries.get(fixture.name)!;
 				for (const [backend, binary] of Object.entries({
 					compiled: pair.compiled,

@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,11 +10,10 @@ import {
 	resolveHarnessExecutionInvocation,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/set-like-record-sites.js";
-const expected = execFileSync(process.execPath, ["--expose-gc", fixture], {
-	encoding: "utf8",
-});
+const expected = nodeReferenceOutput(["--expose-gc", fixture]);
 const outDir = mkdtempSync(join(tmpdir(), "mal-set-like-record-sites-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 

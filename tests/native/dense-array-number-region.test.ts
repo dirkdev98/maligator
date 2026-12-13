@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -10,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/dense-array-number-region.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-dense-array-region-"));
@@ -48,9 +49,7 @@ describe("dense Array number loop regions", () => {
 				),
 				name,
 			).toBe(true);
-		const expected = execFileSync(process.execPath, [fixture, "13"], {
-			encoding: "utf8",
-		});
+		const expected = nodeReferenceOutput([fixture, "13"]);
 		const result = spawnSync(pair.compiled, ["13"], {
 			env: { ...process.env, ...STRESS_ENV },
 			encoding: "utf8",
@@ -140,8 +139,7 @@ describe("dense Array number loop regions", () => {
 					),
 					name,
 				).toBe(true);
-			const expected = execFileSync(process.execPath, [fixture], {
-				encoding: "utf8",
+			const expected = nodeReferenceOutput([fixture], {
 				env: { ...process.env, ...env },
 			});
 			const measured = spawnSync(pair.compiled, [], {

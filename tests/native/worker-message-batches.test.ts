@@ -1,9 +1,9 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildNativeBinary, runToStdout, STRESS_ENV } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/worker-message-batches/main.mjs";
 
@@ -26,7 +26,7 @@ describe("Node-policy ports delivering queued messages in batches", () => {
 
 	beforeAll(() => {
 		outDir = mkdtempSync(path.join(os.tmpdir(), "mal-worker-message-batches-"));
-		node = scenarios(execFileSync(process.execPath, [fixture], { encoding: "utf8" }));
+		node = scenarios(nodeReferenceOutput([fixture]));
 		const binary = buildNativeBinary({ fixture, name: "worker-message-batches", outDir });
 		for (const [name, env] of [
 			["default", {}],

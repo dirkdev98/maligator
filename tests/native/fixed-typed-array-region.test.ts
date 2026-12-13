@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -10,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/fixed-typed-array-region.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-fixed-typed-array-"));
@@ -51,8 +52,7 @@ describe("fixed TypedArray storage regions", () => {
 			}
 			for (const mode of ["three", "four", "edges", "overshoot"]) {
 				const env = { TYPED_STRIDE_KIND: mode, MAL_HOST_GC: "1" };
-				const expected = execFileSync(process.execPath, [strideFixture], {
-					encoding: "utf8",
+				const expected = nodeReferenceOutput([strideFixture], {
 					env: { ...process.env, ...env },
 				});
 				const measured = spawnSync(pair.compiled, [], {
@@ -81,10 +81,7 @@ describe("fixed TypedArray storage regions", () => {
 	it.each(["mutable", "locked"] as const)(
 		"preserves numeric conversions, mixed overlap, fallback coercions, detachment, and polled state under %s primordials",
 		(primordials) => {
-			const expected = execFileSync(process.execPath, [fixture], {
-				encoding: "utf8",
-				env: process.env,
-			});
+			const expected = nodeReferenceOutput([fixture], { env: process.env });
 			const pair = buildBackendPairFromOneProgramImage({
 				fixture,
 				name: `fixed-typed-array-${primordials}`,

@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,11 +10,12 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 describe("numeric abstract operations", () => {
 	it("formats radix digits and parses short decimals as Node does", () => {
 		const fixture = "tests/local/number-text-fast-paths.mjs";
-		const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		const expected = nodeReferenceOutput([fixture]);
 		const outDir = mkdtempSync(join(tmpdir(), "mal-number-text-fast-paths-"));
 		try {
 			const pair = buildBackendPairFromOneProgramImage({
@@ -38,7 +38,7 @@ describe("numeric abstract operations", () => {
 
 	it("preserves explicit precision across binary64 exponents", () => {
 		const fixture = "tests/local/number-format-prefix.mjs";
-		const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		const expected = nodeReferenceOutput([fixture]);
 		const outDir = mkdtempSync(join(tmpdir(), "mal-number-format-prefix-"));
 		try {
 			const pair = buildBackendPairFromOneProgramImage({

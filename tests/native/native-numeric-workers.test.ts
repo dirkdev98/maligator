@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,13 +11,14 @@ import {
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
 import { resolveSplitUnitLinks } from "../helpers/native-relocation.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 describe("polling numeric C workers", () => {
 	it("preserves IEEE results, caller roots, sticky termination and activation balance with and without observation tables", () => {
 		const fixture = "tests/local/native-numeric-workers.js";
 		const outDir = mkdtempSync(join(tmpdir(), "mal-numeric-workers-"));
 		try {
-			const expected = `${execFileSync(process.execPath, [fixture], { encoding: "utf8" })}numeric-worker-termination PASS\n`;
+			const expected = `${nodeReferenceOutput([fixture])}numeric-worker-termination PASS\n`;
 			const built = buildNativeBinaryResult({
 				fixture,
 				name: "numeric-workers-observed",

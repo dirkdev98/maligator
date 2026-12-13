@@ -9,6 +9,7 @@ import {
 	resolveHarnessExecutionInvocation,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixtures = {
 	commonjs: "tests/local/node-computed-builtin.cjs",
@@ -40,13 +41,7 @@ function verify(name: keyof typeof fixtures, args: Array<string>, expected: stri
 			expect(run(binary, args, env)).toBe(expected);
 }
 function compare(name: keyof typeof fixtures, args: Array<string>) {
-	const expected = execFileSync(
-		process.execPath,
-		["--no-warnings", fixtures[name], ...args],
-		{
-			encoding: "utf8",
-		},
-	);
+	const expected = nodeReferenceOutput(["--no-warnings", fixtures[name], ...args]);
 	verify(name, args, expected);
 }
 describe("native builtin loading", () => {

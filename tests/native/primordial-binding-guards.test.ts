@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -11,6 +11,7 @@ import {
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
 import type { BackendPairResult } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 import {
 	buildGuardPair,
 	expectedGuardOutput,
@@ -136,10 +137,7 @@ describe("pure namespace calls in the executing realm", () => {
 		"throw",
 	])("preserves %s observations", (scenario) => {
 		const env = { REALM_NAMESPACE_CASE: scenario };
-		const expected = execFileSync(process.execPath, [pilot], {
-			encoding: "utf8",
-			env: { ...process.env, ...env },
-		});
+		const expected = nodeReferenceOutput([pilot], { env: { ...process.env, ...env } });
 		for (const binary of [pair.compiled, pair.interpreted]) {
 			expect(runToStdout(binary, { env })).toBe(expected);
 			expect(runToStdout(binary, { env: { ...STRESS_ENV, ...env } })).toBe(expected);

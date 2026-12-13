@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +11,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/collection-foreach-callback.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-collection-callback-"));
@@ -53,8 +54,7 @@ describe("Map and Set exact callback invocation", () => {
 			});
 			for (const kind of ["map", "set", "array", "typed", "array-object", "controls"]) {
 				const env = { COLLECTION_FAMILY_KIND: kind, MAL_HOST_GC: "1" };
-				const expected = execFileSync(process.execPath, [familyFixture], {
-					encoding: "utf8",
+				const expected = nodeReferenceOutput([familyFixture], {
 					env: { ...process.env, ...env },
 				});
 				for (const binary of [pair.compiled, pair.interpreted])
@@ -120,8 +120,7 @@ describe("Map and Set exact callback invocation", () => {
 					COLLECTION_MUTABLE: primordials === "mutable" ? "1" : "0",
 					MAL_HOST_GC: "1",
 				};
-				const expected = execFileSync(process.execPath, [fixture], {
-					encoding: "utf8",
+				const expected = nodeReferenceOutput([fixture], {
 					env: { ...process.env, ...env },
 				});
 				for (const binary of [pair.compiled, pair.interpreted])
@@ -150,14 +149,10 @@ describe("Map and Set exact callback invocation", () => {
 	);
 	it("preserves borrowed method realms and sloppy callback boxing", () => {
 		const realmFixture = "tests/local/collection-foreach-realms.js";
-		const expected = execFileSync(
-			process.execPath,
-			[
-				"-e",
-				`globalThis.$262={createRealm(){return {global:require("node:vm").runInNewContext("globalThis")};}};require(${JSON.stringify(join(process.cwd(), "tests/local/collection-foreach-realms.js"))});`,
-			],
-			{ encoding: "utf8" },
-		);
+		const expected = nodeReferenceOutput([
+			"-e",
+			`globalThis.$262={createRealm(){return {global:require("node:vm").runInNewContext("globalThis")};}};require(${JSON.stringify(join(process.cwd(), "tests/local/collection-foreach-realms.js"))});`,
+		]);
 		for (const compiled of [true, false]) {
 			const built = buildNativeBinaryResult({
 				fixture: realmFixture,

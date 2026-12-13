@@ -1,10 +1,11 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import { buildNativeBinary, HOST_MAIN } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 it("dispatches colliding collection and user methods through their receivers", () => {
 	const fixture = "tests/local/collection-method-names.mjs";
@@ -25,7 +26,7 @@ it("dispatches colliding collection and user methods through their receivers", (
 			env: { ...process.env, MAL_PERF_STATS: "1" },
 		});
 		expect(result.status, result.stderr).toBe(0);
-		const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		const expected = nodeReferenceOutput([fixture]);
 		expect(result.stdout).toBe(expected);
 		const copies = expected.split("\n").filter((line) => line.startsWith("copy "));
 		const observed = result.stderr.match(

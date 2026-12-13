@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -9,6 +8,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/node-dgram-segments.mjs";
 const directory = mkdtempSync(path.join(os.tmpdir(), "mal-dgram-segments-"));
@@ -39,9 +39,8 @@ it.each([
 	const expected = "datagram segments PASS\n";
 	if (count !== 2048)
 		expect(
-			execFileSync(process.execPath, [fixture], {
+			nodeReferenceOutput([fixture], {
 				env: { ...process.env, ...env },
-				encoding: "utf8",
 				timeout: 10_000,
 			}),
 		).toBe(expected);

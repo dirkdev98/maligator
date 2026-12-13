@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/promise-dense-combinators.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-promise-dense-combinators-"));
 let pair: ReturnType<typeof buildBackendPairFromOneProgramImage>;
@@ -47,10 +48,7 @@ const scenarios = [
 for (const method of ["race", "allSettled", "any"]) {
 	it.each(scenarios)(`${method} %s: %s`, (scenario) => {
 		const env = { DENSE_COMBINATOR_METHOD: method, DENSE_COMBINATOR_CASE: scenario };
-		const expected = execFileSync(process.execPath, [fixture], {
-			encoding: "utf8",
-			env: { ...process.env, ...env },
-		});
+		const expected = nodeReferenceOutput([fixture], { env: { ...process.env, ...env } });
 		for (const binary of [pair.compiled, pair.interpreted]) {
 			expect(runToStdout(binary, { env })).toBe(expected);
 			if (

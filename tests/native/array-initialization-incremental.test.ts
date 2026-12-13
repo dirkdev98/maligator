@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +10,7 @@ import {
 	resolveHarnessExecutionInvocation,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/array-initialization-incremental.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-incremental-array-"));
@@ -19,8 +20,7 @@ describe("incremental fresh Array initialization", () => {
 	it.each(["mutable", "locked"] as const)(
 		"preserves collecting initializers, abrupt order and inherited setters under %s primordials",
 		(primordials) => {
-			const expected = execFileSync(process.execPath, ["--expose-gc", fixture], {
-				encoding: "utf8",
+			const expected = nodeReferenceOutput(["--expose-gc", fixture], {
 				env: { ...process.env, MAL_PRIMORDIALS: primordials },
 				timeout: 30000,
 			});

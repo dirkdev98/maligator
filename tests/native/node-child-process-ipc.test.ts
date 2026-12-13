@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -10,6 +9,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const parentFixture = "tests/local/node-child-process-ipc.mjs";
 const childFixture = "tests/local/node-child-process-ipc-child.mjs";
@@ -59,9 +59,8 @@ it.each([
 		MAL_IPC_ENTRY: childFixture,
 		MAL_IPC_EXEC: process.execPath,
 	};
-	const expected = execFileSync(process.execPath, [parentFixture], {
+	const expected = nodeReferenceOutput([parentFixture], {
 		env: { ...process.env, ...node },
-		encoding: "utf8",
 		timeout: 10000,
 	});
 	for (const backend of ["compiled", "interpreted"] as const) {
@@ -86,9 +85,8 @@ it("exchanges JSON with Node on either side of the IPC pipe", () => {
 	};
 	const runNodeParent = (env: NodeJS.ProcessEnv) =>
 		nodeSpawnTranscript(
-			execFileSync(process.execPath, [parentFixture], {
+			nodeReferenceOutput([parentFixture], {
 				env: { ...process.env, ...env },
-				encoding: "utf8",
 				timeout: 10000,
 			}),
 		);

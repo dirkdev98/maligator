@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -8,6 +7,7 @@ import {
 	buildBackendPairFromOneProgramImage,
 	runToStdout,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/node-child-process-lifecycle.mjs";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-child-lifecycle-"));
@@ -29,10 +29,7 @@ it.each([
 	["keeps the child alive while a data listener destroys both output streams", "destroy"],
 ])("%s", (_name, mode) => {
 	const env = { MAL_CHILD_STDIO_CASE: mode };
-	const expected = execFileSync(process.execPath, [fixture], {
-		encoding: "utf8",
-		env: { ...process.env, ...env },
-	});
+	const expected = nodeReferenceOutput([fixture], { env: { ...process.env, ...env } });
 	for (const binary of [pair.compiled, pair.interpreted])
 		expect(runToStdout(binary, { env: { MAL_GC_VERIFY: "1", ...env } })).toBe(expected);
 });

@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,16 +10,14 @@ import {
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
 import type { BackendPairResult } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/guarded-string-methods.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-guarded-string-methods-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
 function oracle(env: Record<string, string>): string {
-	return execFileSync(process.execPath, [fixture], {
-		encoding: "utf8",
-		env: { ...process.env, ...env },
-	});
+	return nodeReferenceOutput([fixture], { env: { ...process.env, ...env } });
 }
 
 function guardedOperations(pair: BackendPairResult): ReadonlySet<string> {

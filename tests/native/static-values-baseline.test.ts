@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -10,6 +9,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 describe("static-value baseline differential", () => {
 	it.each([
@@ -19,7 +19,7 @@ describe("static-value baseline differential", () => {
 	] as const)(
 		"preserves semantic boundaries in %s with %s primordials",
 		(fixture, primordials) => {
-			const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+			const expected = nodeReferenceOutput([fixture]);
 			const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-static-values-"));
 			try {
 				const pair = buildBackendPairFromOneProgramImage({

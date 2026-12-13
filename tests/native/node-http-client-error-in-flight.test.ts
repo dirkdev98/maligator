@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +7,7 @@ import {
 	HOST_MAIN,
 	runToStdout,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/node-http-client-error-in-flight.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-node-http-in-flight-"));
@@ -43,11 +43,7 @@ it.each([
 	],
 ])("%s: %s as Node does", (selection) => {
 	const env = { ...process.env, HTTP_CLIENT_ERROR_CASE: selection };
-	const expected = execFileSync(process.execPath, [fixture], {
-		encoding: "utf8",
-		env,
-		timeout: 5000,
-	});
+	const expected = nodeReferenceOutput([fixture], { env, timeout: 5000 });
 	expect(runToStdout(pair.compiled, { env, timeoutMs: 5000 })).toBe(expected);
 	expect(runToStdout(pair.interpreted, { env, timeoutMs: 5000 })).toBe(expected);
 });

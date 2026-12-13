@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -12,6 +12,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-iterator-helper-fast-path-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
@@ -70,9 +71,7 @@ it("discards the intrinsic generator return result when closing a loop", () => {
 		const args = [mode, String(count)];
 		const result = spawnSync(binary, args, { encoding: "utf8", env });
 		expect(result.status, result.stderr).toBe(0);
-		expect(result.stdout).toBe(
-			execFileSync(process.execPath, [fixture, ...args], { encoding: "utf8" }),
-		);
+		expect(result.stdout).toBe(nodeReferenceOutput([fixture, ...args]));
 		const match = /\bshaped_objects=(\d+)/.exec(result.stderr);
 		expect(match).not.toBeNull();
 		return Number(match![1]);

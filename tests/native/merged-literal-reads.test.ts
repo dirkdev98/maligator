@@ -10,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 describe("reads of merged object literals", () => {
 	const fixture = "tests/local/merged-literal-reads.js";
@@ -17,7 +18,7 @@ describe("reads of merged object literals", () => {
 	afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
 	it("reads each literal's own fields like the objects in production builds", () => {
-		const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		const expected = nodeReferenceOutput([fixture]);
 		const pair = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "merged-literal-reads",

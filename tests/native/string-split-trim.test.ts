@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +8,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/string-split-trim.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-split-trim-"));
@@ -19,8 +19,7 @@ describe("split cursor trim lengths", () => {
 		"preserves field content, whitespace and protocol fallback with %s primordials",
 		(primordials) => {
 			const env = { MAL_SPLIT_POLICY: primordials, MAL_HOST_GC: "1" };
-			const expected = execFileSync(process.execPath, [fixture], {
-				encoding: "utf8",
+			const expected = nodeReferenceOutput([fixture], {
 				env: { ...process.env, ...env },
 			});
 			const pair = buildBackendPairFromOneProgramImage({

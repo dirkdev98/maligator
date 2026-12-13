@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +9,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/generator-fusion.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-generator-fusion-native-"));
@@ -35,9 +35,7 @@ describe.each([
 	let pair: ReturnType<typeof buildBackendPairFromOneProgramImage>;
 	let expected: Record<string, unknown>;
 	beforeAll(() => {
-		expected = JSON.parse(
-			execFileSync(process.execPath, [fixture], { encoding: "utf8" }),
-		) as Record<string, unknown>;
+		expected = JSON.parse(nodeReferenceOutput([fixture])) as Record<string, unknown>;
 		pair = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: `generator-fusion-${primordials}`,
@@ -95,7 +93,7 @@ describe("private iteration in CommonJS modules", () => {
 	let pair: ReturnType<typeof buildBackendPairFromOneProgramImage>;
 	let expected: string;
 	beforeAll(() => {
-		expected = execFileSync(process.execPath, [entry], { encoding: "utf8" });
+		expected = nodeReferenceOutput([entry]);
 		pair = buildBackendPairFromOneProgramImage({
 			fixture: entry,
 			name: "generator-fusion-cjs",
@@ -237,7 +235,7 @@ describe.each(["mjs", "cjs"])(
 		let expected: string;
 		beforeAll(() => {
 			writeFileSync(entry, scaleFixture(600));
-			expected = execFileSync(process.execPath, [entry], { encoding: "utf8" });
+			expected = nodeReferenceOutput([entry]);
 			pair = buildBackendPairFromOneProgramImage({
 				fixture: entry,
 				name: `generator-fusion-scale-${extension}`,

@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -12,13 +11,14 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-node-buffer-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
 it("keeps native input refinements scoped to successful guarded operations", () => {
 	const fixture = "tests/local/native-host-inputs.mjs";
-	const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	const expected = nodeReferenceOutput([fixture]);
 	const pair = buildBackendPairFromOneProgramImage({
 		fixture,
 		name: "native-host-inputs",
@@ -34,7 +34,7 @@ it("keeps native input refinements scoped to successful guarded operations", () 
 
 it("matches Node's Buffer encoding names, aliases, errors and defaults", () => {
 	const fixture = "tests/local/node-buffer-encodings.mjs";
-	const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	const expected = nodeReferenceOutput([fixture]);
 	const pair = buildBackendPairFromOneProgramImage({
 		fixture,
 		name: "node-buffer-encodings",
@@ -130,9 +130,7 @@ describe("node:buffer text validation", () => {
 	it("recognizes encoding names without coercion and preserves construction behavior", () => {
 		const directory = mkdtempSync(path.join(os.tmpdir(), "mal-buffer-encoding-"));
 		const fixture = "tests/local/node-buffer-encoding.mjs";
-		const expected = execFileSync(process.execPath, [fixture], {
-			encoding: "utf8",
-		}).trim();
+		const expected = nodeReferenceOutput([fixture]).trim();
 		try {
 			const pair = buildBackendPairFromOneProgramImage({
 				fixture,
@@ -151,9 +149,9 @@ describe("node:buffer text validation", () => {
 	it("validates encoded bytes and observable argument errors like Node", () => {
 		const directory = mkdtempSync(path.join(os.tmpdir(), "mal-buffer-validation-"));
 		const fixture = "tests/local/node-buffer-validation.mjs";
-		const reference = JSON.parse(
-			execFileSync(process.execPath, [fixture], { encoding: "utf8" }),
-		) as Array<[string, unknown]>;
+		const reference = JSON.parse(nodeReferenceOutput([fixture])) as Array<
+			[string, unknown]
+		>;
 		// Node 26 accepts detached buffers despite the documented validation contract.
 		const expected = JSON.stringify(
 			reference.map(([name, value]) => [
@@ -179,7 +177,7 @@ describe("node:buffer text validation", () => {
 	it("matches Node's numeric accessors, search, fill and encoding methods", () => {
 		const directory = mkdtempSync(path.join(os.tmpdir(), "mal-buffer-api-"));
 		const fixture = "tests/local/node-buffer-api.mjs";
-		const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		const expected = nodeReferenceOutput([fixture]);
 		try {
 			const pair = buildBackendPairFromOneProgramImage({
 				fixture,

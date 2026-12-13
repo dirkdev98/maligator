@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +10,7 @@ import {
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
 import type { BackendPairResult } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(join(tmpdir(), "mal-realm-clock-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
@@ -51,10 +51,7 @@ describe("clock reads in the executing realm", () => {
 		["retains a lexical namespace", "lexical"],
 	])("%s", (_behavior, mode) => {
 		const env = { REALM_CLOCK_CASE: mode };
-		const expected = execFileSync(process.execPath, [fixture], {
-			encoding: "utf8",
-			env: { ...process.env, ...env },
-		});
+		const expected = nodeReferenceOutput([fixture], { env: { ...process.env, ...env } });
 		for (const binary of [pair.compiled, pair.interpreted])
 			for (const stress of [{}, STRESS_ENV])
 				expect(runToStdout(binary, { env: { ...env, ...stress } })).toBe(expected);

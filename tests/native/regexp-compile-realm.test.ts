@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,12 +8,11 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 it("checks the RegExp receiver's allocation realm before converting arguments", () => {
 	const fixture = "tests/local/regexp-compile-realm.mjs";
-	const expected = execFileSync(process.execPath, [fixture, "--node-oracle"], {
-		encoding: "utf8",
-	});
+	const expected = nodeReferenceOutput([fixture, "--node-oracle"]);
 	const outDir = mkdtempSync(join(tmpdir(), "mal-regexp-compile-realm-"));
 	try {
 		const pair = buildBackendPairFromOneProgramImage({

@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -10,6 +10,7 @@ import {
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
 import { preparedNativeEvalConfig } from "../helpers/native-eval-config.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/canonical-typed-dispatch.cjs";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-canonical-typed-dispatch-"));
@@ -44,7 +45,7 @@ describe("canonical typed dispatch", () => {
 			config: preparedNativeEvalConfig(),
 			environment: { ...process.env, MAL_PERF_STATS: "1" },
 		}));
-		expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		expected = nodeReferenceOutput([fixture]);
 	}, 600_000);
 
 	it("matches Node for Number and every other argument shape", () => {

@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -8,6 +7,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/node-dgram-dns-ticks.cjs";
 const outDir = mkdtempSync(path.join(tmpdir(), "mal-dgram-dns-ticks-"));
@@ -45,8 +45,7 @@ it.each([
 	["emits close after a pending implicit bind and before promises", "close-during-bind"],
 ])("%s", (_description, scenario) => {
 	const env = { TICK_CASE: scenario };
-	const expected = execFileSync(process.execPath, [fixture], {
-		encoding: "utf8",
+	const expected = nodeReferenceOutput([fixture], {
 		env: { ...process.env, ...env },
 		timeout: 10_000,
 	});

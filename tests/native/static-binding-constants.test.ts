@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -11,6 +10,7 @@ import {
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
 import type { BackendPairResult } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/static-binding-constants.mjs";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-static-binding-constants-"));
@@ -21,7 +21,7 @@ describe("module constants folded into their readers", () => {
 	let pair: BackendPairResult;
 
 	beforeAll(() => {
-		expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		expected = nodeReferenceOutput([fixture]);
 		pair = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "static-binding-constants",

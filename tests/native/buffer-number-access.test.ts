@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -8,13 +8,14 @@ import {
 	HOST_MAIN,
 	resolveHarnessExecutionInvocation,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-buffer-number-access-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
 it("performs fixed-width numeric accessors directly for every way of making a Buffer", () => {
 	const fixture = "tests/local/node-buffer-number-access.mjs";
-	const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	const expected = nodeReferenceOutput([fixture]);
 	const [, fast, checked] = expected.match(/^expected fast=(\d+) checked=(\d+)$/m) ?? [];
 	expect(fast).toBeDefined();
 	const pair = buildBackendPairFromOneProgramImage({

@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -14,10 +14,11 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 import { kernelMaterializerSource } from "../helpers/read-accessor-kernel.ts";
 
 const fixture = "tests/local/read-accessor-regions.mjs";
-const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" }).trim();
+const expected = nodeReferenceOutput([fixture]).trim();
 
 function probeCounters(stderr: string, family = "probe-reads"): Record<string, number> {
 	const line = stderr.match(new RegExp(`^\\[perf-${family}\\].*$`, "m"))?.[0] ?? "";
@@ -109,11 +110,12 @@ console.log(JSON.stringify({ count: output.length, sum }));`,
 						encoding: "utf8",
 						timeout: 30_000,
 					});
-					const expected = execFileSync(
-						process.execPath,
-						[fixturePath, String(count), kind, "dense"],
-						{ encoding: "utf8" },
-					).trim();
+					const expected = nodeReferenceOutput([
+						fixturePath,
+						String(count),
+						kind,
+						"dense",
+					]).trim();
 					expect(result.status, result.stderr).toBe(0);
 					expect(result.stdout.trim()).toBe(expected);
 					const events = parseCompilerCapture(readFileSync(`${capture}.compiler`));
@@ -215,11 +217,12 @@ console.log(JSON.stringify({ count: output.length, sum }));`,
 					);
 					expect(result.status, result.stderr).toBe(0);
 					expect(result.stdout.trim()).toBe(
-						execFileSync(
-							process.execPath,
-							[fixturePath, "32", kind, mode === "hole" ? "hole" : "dense"],
-							{ encoding: "utf8" },
-						).trim(),
+						nodeReferenceOutput([
+							fixturePath,
+							"32",
+							kind,
+							mode === "hole" ? "hole" : "dense",
+						]).trim(),
 					);
 					const counters = probeCounters(result.stderr);
 					if (mode === "service") expect(counters.prefix_admissions).toBeGreaterThan(1);
@@ -412,9 +415,7 @@ console.log(count);`),
 
 	it("re-admits an inner loop prefix and continues after element and field changes", () => {
 		const fixture = "tests/local/read-accessor-nested-loop-prefixes.mjs";
-		const expected = execFileSync(process.execPath, [fixture], {
-			encoding: "utf8",
-		}).trim();
+		const expected = nodeReferenceOutput([fixture]).trim();
 		const pair = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "accessor-nested-loop-continuations",
@@ -428,9 +429,7 @@ console.log(count);`),
 
 	it("continues the current iteration after a hole, retirement, or method change", () => {
 		const fixture = "tests/local/read-accessor-loop-prefixes.mjs";
-		const expected = execFileSync(process.execPath, [fixture], {
-			encoding: "utf8",
-		}).trim();
+		const expected = nodeReferenceOutput([fixture]).trim();
 		const pair = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "accessor-loop-continuations",

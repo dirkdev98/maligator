@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -11,6 +10,7 @@ import {
 	scaledNativeRunTimeoutMs,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-global-dynamic-code-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
@@ -24,10 +24,7 @@ function expectNodeOutput(
 	env: NodeJS.ProcessEnv = {},
 ): ProgramImage {
 	const pair = buildBackendPairFromOneProgramImage({ fixture, name, outDir, config });
-	const expected = execFileSync(process.execPath, [fixture], {
-		encoding: "utf8",
-		env: { ...process.env, ...env },
-	});
+	const expected = nodeReferenceOutput([fixture], { env: { ...process.env, ...env } });
 	for (const binary of [pair.compiled, pair.interpreted]) {
 		expect(runToStdout(binary, { env })).toBe(expected);
 		expect(

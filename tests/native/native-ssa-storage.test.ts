@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -14,6 +13,7 @@ import {
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
 import { preparedNativeEvalConfig } from "../helpers/native-eval-config.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/native-ssa-storage.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-native-ssa-storage-"));
@@ -25,7 +25,7 @@ describe("independent native SSA storage", () => {
 	let interpreted: string;
 	let image: ProgramImage;
 	beforeAll(() => {
-		expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		expected = nodeReferenceOutput([fixture]);
 		const pair = buildBackendPairFromOneProgramImage({
 			nativeStackRoots: "precise",
 			fixture,
@@ -957,9 +957,7 @@ describe("independent native SSA storage", () => {
 
 	it("restores arguments, captures, this and immutable literals across direct eval and function splices", () => {
 		const evalFixture = "tests/local/native-compact-suspension-eval.js";
-		const evalExpected = execFileSync(process.execPath, [evalFixture], {
-			encoding: "utf8",
-		});
+		const evalExpected = nodeReferenceOutput([evalFixture]);
 		const pair = buildBackendPairFromOneProgramImage({
 			nativeStackRoots: "precise",
 			fixture: evalFixture,

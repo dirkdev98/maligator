@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,10 +8,10 @@ import {
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
 import { preparedNativeEvalConfig } from "../helpers/native-eval-config.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/argument-span-forwarding.cjs";
-const scenarios = execFileSync(process.execPath, [fixture], {
-	encoding: "utf8",
+const scenarios = nodeReferenceOutput([fixture], {
 	env: { ...process.env, ARGUMENT_SPAN_CASE: "list" },
 })
 	.trim()
@@ -32,8 +31,7 @@ describe("argument span forwarding with mutable primordials and realms", () => {
 	afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 	it.each(scenarios)("preserves %s on both backends and under GC stress", (scenario) => {
 		const env = { ARGUMENT_SPAN_CASE: scenario, MAL_HOST_GC: "1" };
-		const expected = execFileSync(process.execPath, ["--expose-gc", fixture], {
-			encoding: "utf8",
+		const expected = nodeReferenceOutput(["--expose-gc", fixture], {
 			env: { ...process.env, ...env },
 		});
 		for (const binary of [pair.compiled, pair.interpreted]) {

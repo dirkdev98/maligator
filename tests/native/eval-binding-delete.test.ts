@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -9,6 +8,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/eval-binding-delete.cjs";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-eval-delete-"));
@@ -25,7 +25,7 @@ describe("deletable direct-eval bindings", () => {
 		});
 	});
 	it("resolves reads, typeof and writes after deletion like Node", () => {
-		const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		const expected = nodeReferenceOutput([fixture]);
 		for (const binary of [binaries.compiled, binaries.interpreted]) {
 			expect(runToStdout(binary)).toBe(expected);
 			expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);

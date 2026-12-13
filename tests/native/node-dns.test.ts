@@ -1,9 +1,9 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildNativeBinary, HOST_MAIN, runToStdout } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/node-dns.mjs";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-node-dns-"));
@@ -14,10 +14,7 @@ describe("node:dns lookup and the system resolver", () => {
 	const binaries: Record<string, string> = {};
 
 	beforeAll(() => {
-		expected = execFileSync(process.execPath, [fixture], {
-			encoding: "utf8",
-			timeout: 60_000,
-		});
+		expected = nodeReferenceOutput([fixture], { timeout: 60_000 });
 		for (const compiled of [true, false]) {
 			binaries[compiled ? "compiled" : "interpreted"] = buildNativeBinary({
 				fixture,

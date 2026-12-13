@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/fixed-typed-array-directions.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-typed-directions-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
@@ -51,8 +52,7 @@ describe("directed TypedArray storage regions", () => {
 			}
 			for (const mode of ["reverse", "inclusive", "stride", "fallback"]) {
 				const env = { MAL_HOST_GC: "1", TYPED_DIRECTION_KIND: mode };
-				const expected = execFileSync(process.execPath, ["--expose-gc", fixture], {
-					encoding: "utf8",
+				const expected = nodeReferenceOutput(["--expose-gc", fixture], {
 					env: { ...process.env, ...env },
 				});
 				for (const target of [pair.compiled, pair.interpreted])

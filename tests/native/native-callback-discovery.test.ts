@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -10,6 +9,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/native-callback-discovery.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-native-callback-discovery-"));
@@ -19,7 +19,7 @@ describe("builtin-only callback entry discovery", () => {
 	it.each(["mutable", "locked"] as const)(
 		"preserves canonical fallback and captures with %s primordials",
 		(primordials) => {
-			const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+			const expected = nodeReferenceOutput([fixture]);
 			const pair = buildBackendPairFromOneProgramImage({
 				fixture,
 				name: `callback-discovery-${primordials}`,

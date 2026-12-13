@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +11,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/forwarded-callback.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-forwarded-callback-"));
@@ -57,17 +58,13 @@ describe("runtime nomination of forwarded callbacks", () => {
 			}
 			for (const kind of ["array", "typed", "map", "set", "reentry", "fallbacks"]) {
 				const env = { FORWARDED_CALLBACK_KIND: kind, MAL_HOST_GC: "1" };
-				const expected = execFileSync(
-					process.execPath,
+				const expected = nodeReferenceOutput(
 					[
 						"--expose-gc",
 						"-e",
 						`require("node:vm").runInThisContext(require("node:fs").readFileSync(${JSON.stringify(fixture)}, "utf8"), { filename: ${JSON.stringify(fixture)} });`,
 					],
-					{
-						encoding: "utf8",
-						env: { ...process.env, ...env },
-					},
+					{ env: { ...process.env, ...env } },
 				);
 				const measured = spawnSync(pair.compiled, [], {
 					encoding: "utf8",
@@ -105,15 +102,11 @@ describe("runtime nomination of forwarded callbacks", () => {
 	);
 	it("keeps foreign callbacks and borrowed methods on the realm-aware fallback", () => {
 		const realmFixture = "tests/local/forwarded-callback-realms.js";
-		const expected = execFileSync(
-			process.execPath,
-			[
-				"--expose-gc",
-				"-e",
-				`globalThis.$262={createRealm(){return {global:require("node:vm").runInNewContext("globalThis")};}};require(${JSON.stringify(join(process.cwd(), realmFixture))});`,
-			],
-			{ encoding: "utf8" },
-		);
+		const expected = nodeReferenceOutput([
+			"--expose-gc",
+			"-e",
+			`globalThis.$262={createRealm(){return {global:require("node:vm").runInNewContext("globalThis")};}};require(${JSON.stringify(join(process.cwd(), realmFixture))});`,
+		]);
 		for (const compiled of [true, false]) {
 			const built = buildNativeBinaryResult({
 				fixture: realmFixture,

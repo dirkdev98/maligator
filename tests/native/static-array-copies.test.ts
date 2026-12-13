@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,10 +8,11 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 it("preserves array copy freshness, aliases, holes, coercions and skipped getters", () => {
 	const fixture = "tests/local/static-array-copies.mjs";
-	const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	const expected = nodeReferenceOutput([fixture]);
 	const outDir = mkdtempSync(join(tmpdir(), "mal-static-array-copies-"));
 	try {
 		const pair = buildBackendPairFromOneProgramImage({

@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,13 +9,13 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/rest-iteration.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-rest-iteration-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 function expected(scenario: string) {
-	return execFileSync(process.execPath, ["--expose-gc", fixture], {
-		encoding: "utf8",
+	return nodeReferenceOutput(["--expose-gc", fixture], {
 		env: { ...process.env, REST_ITERATION_CASE: scenario },
 	});
 }

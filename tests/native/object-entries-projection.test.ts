@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/object-entries-projection.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-entries-projection-"));
@@ -56,8 +56,7 @@ describe("immediate Object.entries projections", () => {
 		["preserves a lexical namespace replacement", "lexical"],
 	])("%s", (_behavior, scenario) => {
 		const env = { ENTRIES_PROJECT_CASE: scenario, MAL_HOST_GC: "1" };
-		const expected = execFileSync(process.execPath, ["--expose-gc", fixture], {
-			encoding: "utf8",
+		const expected = nodeReferenceOutput(["--expose-gc", fixture], {
 			env: { ...process.env, ...env },
 		});
 		for (const binary of binaries)

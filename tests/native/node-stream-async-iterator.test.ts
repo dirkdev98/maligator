@@ -1,9 +1,9 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildNativeBinary, HOST_MAIN, runToStdout } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/node-stream-async-iterator.mjs";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-node-stream-async-iterator-"));
@@ -14,7 +14,7 @@ describe("Readable async iteration", () => {
 	const binaries: Record<string, string> = {};
 
 	beforeAll(() => {
-		expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		expected = nodeReferenceOutput([fixture]);
 		for (const compiled of [true, false]) {
 			binaries[compiled ? "compiled" : "interpreted"] = buildNativeBinary({
 				fixture,

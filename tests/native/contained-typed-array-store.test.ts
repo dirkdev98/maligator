@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -12,6 +12,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-contained-typed-store-"));
 const fixture = path.join(outDir, "stores.js");
@@ -54,7 +55,7 @@ describe("contained numeric TypedArray stores", () => {
 				)
 				.join("\n"),
 		);
-		expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		expected = nodeReferenceOutput([fixture]);
 		const pair = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "contained-typed-stores",
@@ -151,7 +152,7 @@ describe("contained numeric TypedArrays in fixed storage regions", () => {
 				)
 				.join("\n"),
 		);
-		expected = execFileSync(process.execPath, [regionFixture], { encoding: "utf8" });
+		expected = nodeReferenceOutput([regionFixture]);
 		pair = buildBackendPairFromOneProgramImage({
 			fixture: regionFixture,
 			name: "contained-typed-regions",

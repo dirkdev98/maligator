@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { beforeAll, describe, expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
@@ -9,6 +8,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const expected = ["module-loop-bindings PASS"];
 
@@ -44,7 +44,7 @@ describe("module-level loops in numeric regions", () => {
 
 it("publishes conditional closure writes at region exits and iteration restarts", () => {
 	const fixture = "tests/local/captured-numeric-loop.mjs";
-	const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	const expected = nodeReferenceOutput([fixture]);
 	const { programImage, binaryPath } = buildNativeBinaryResult({
 		name: "captured-numeric-loop",
 		fixture,

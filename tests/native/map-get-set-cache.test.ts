@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -10,6 +10,7 @@ import {
 	HOST_MAIN,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-map-get-set-cache-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
@@ -80,9 +81,7 @@ it("reads the current value of repeated mixed keys through the entry hint", () =
 		environment: { ...process.env, MAL_PERF_STATS: "1" },
 	});
 	const args = [String(rounds)];
-	const expected = execFileSync(process.execPath, [fixture, ...args], {
-		encoding: "utf8",
-	});
+	const expected = nodeReferenceOutput([fixture, ...args]);
 	const result = spawnSync(binary, args, {
 		env: { ...process.env, MAL_PERF_STATS: "1" },
 		encoding: "utf8",

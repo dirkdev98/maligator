@@ -8,6 +8,7 @@ import {
 	HOST_MAIN,
 	resolveHarnessExecutionInvocation,
 } from "../../src/test-harness.ts";
+import { NODE_REFERENCE_TIMEOUT_MS } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/node-uncaught.mjs";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-node-uncaught-"));
@@ -18,7 +19,10 @@ describe("process uncaught exception and unhandled rejection handling", () => {
 	let binaries: { compiled: string; interpreted: string };
 
 	beforeAll(() => {
-		expected = spawnSync(process.execPath, [fixture], { encoding: "utf8" }).stdout;
+		expected = spawnSync(process.execPath, [fixture], {
+			encoding: "utf8",
+			timeout: NODE_REFERENCE_TIMEOUT_MS,
+		}).stdout;
 		binaries = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "node-uncaught",

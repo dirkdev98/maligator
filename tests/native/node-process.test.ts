@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -12,6 +12,7 @@ import {
 	HOST_MAIN,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 // Reuse one executable across launches to check the driver's process arguments,
 // environment, working directory, and exit status.
@@ -218,10 +219,7 @@ it("coerces and enumerates mutations of the shared environment under GC stress",
 it("queues process warnings with their original error or supplied metadata", () => {
 	const fixture = "tests/local/node-process-warnings.mjs";
 	const env = { NODE_NO_WARNINGS: "0" };
-	const expected = execFileSync(process.execPath, [fixture], {
-		encoding: "utf8",
-		env: { ...process.env, ...env },
-	});
+	const expected = nodeReferenceOutput([fixture], { env: { ...process.env, ...env } });
 	const pair = buildBackendPairFromOneProgramImage({
 		fixture,
 		name: "process-warnings",

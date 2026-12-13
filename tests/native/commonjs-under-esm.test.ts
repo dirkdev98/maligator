@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +8,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/commonjs-under-esm/entry.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-commonjs-under-esm-"));
@@ -16,7 +16,7 @@ afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 let pair: ReturnType<typeof buildBackendPairFromOneProgramImage>;
 let expected: string;
 beforeAll(() => {
-	expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	expected = nodeReferenceOutput([fixture]);
 	pair = buildBackendPairFromOneProgramImage({
 		fixture,
 		name: "commonjs-under-esm",

@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { beforeAll, describe, expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
@@ -7,6 +6,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/iteration-environment.js";
 
@@ -15,7 +15,7 @@ describe("per-iteration callback environments", () => {
 	let expected: string;
 
 	beforeAll(() => {
-		expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		expected = nodeReferenceOutput([fixture]);
 		const config = resolveBuildConfig({});
 		const pair = buildBackendPairFromOneProgramImage({
 			fixture,

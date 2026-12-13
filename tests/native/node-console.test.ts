@@ -1,10 +1,10 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import { buildNativeBinary, HOST_MAIN, runToStdout } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/node-console.mjs";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-node-console-"));
@@ -15,7 +15,7 @@ describe("node:console Console class", () => {
 	const binaries: Record<string, string> = {};
 
 	beforeAll(() => {
-		expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		expected = nodeReferenceOutput([fixture]);
 		for (const compiled of [true, false]) {
 			binaries[compiled ? "compiled" : "interpreted"] = buildNativeBinary({
 				fixture,

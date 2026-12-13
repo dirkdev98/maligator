@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/finite-numeric-sort.mjs";
 
@@ -32,9 +33,7 @@ describe.each([false, true])("finite numeric sorts (realms=%s)", (realms) => {
 	});
 
 	it("runs typed whole-sort kernels while preserving stable results and copy identity", () => {
-		const expected = execFileSync(process.execPath, [fixture], {
-			encoding: "utf8",
-		}).trim();
+		const expected = nodeReferenceOutput([fixture]).trim();
 		const result = spawnSync(pair.compiled, [], {
 			encoding: "utf8",
 			env: { ...process.env, MAL_PERF_STATS: "1" },
@@ -52,7 +51,7 @@ describe.each([false, true])("finite numeric sorts (realms=%s)", (realms) => {
 
 	it("sorts short BigInt subarrays with an inline snapshot", () => {
 		const env = { ...process.env, FINITE_SORT_CASE: "default-window" };
-		const expected = execFileSync(process.execPath, [fixture], { env, encoding: "utf8" });
+		const expected = nodeReferenceOutput([fixture], { env });
 		const run = spawnSync(pair.compiled, [], {
 			env: { ...env, MAL_PERF_STATS: "1" },
 			encoding: "utf8",
@@ -66,8 +65,7 @@ describe.each([false, true])("finite numeric sorts (realms=%s)", (realms) => {
 
 	it("retains NaN, BigInt, replacement and throwing comparator behavior", () => {
 		const env = { ...STRESS_ENV, FINITE_SORT_CASE: "fallback" };
-		const expected = execFileSync(process.execPath, [fixture], {
-			encoding: "utf8",
+		const expected = nodeReferenceOutput([fixture], {
 			env: { ...process.env, ...env },
 		}).trim();
 		for (const binary of [pair.compiled, pair.interpreted])

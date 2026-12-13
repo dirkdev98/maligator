@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +7,7 @@ import {
 	HOST_MAIN,
 	runToStdout,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 // The order in which a reset reaches a socket's read and queued write is the platform's:
 // epoll reports both in one event, which Node reads first, and the write callbacks
@@ -21,10 +21,7 @@ describe.runIf(process.platform === "darwin")(
 		let pair: ReturnType<typeof buildBackendPairFromOneProgramImage>;
 		let expected: string;
 		beforeAll(() => {
-			expected = execFileSync(process.execPath, [fixture], {
-				encoding: "utf8",
-				timeout: 30000,
-			});
+			expected = nodeReferenceOutput([fixture], { timeout: 30000 });
 			pair = buildBackendPairFromOneProgramImage({
 				fixture,
 				name: "node-http-reset-while-writing",

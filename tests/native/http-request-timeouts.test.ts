@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +9,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const nodeFixture = "tests/local/node-http-request-timeouts.mjs";
 const serveFixture = "tests/local/http-serve-request-timeouts.mjs";
@@ -23,10 +23,7 @@ let expected: string;
 let pair: ReturnType<typeof buildBackendPairFromOneProgramImage>;
 let serveBinary: string;
 beforeAll(() => {
-	expected = execFileSync(process.execPath, [nodeFixture], {
-		encoding: "utf8",
-		timeout: 30000,
-	});
+	expected = nodeReferenceOutput([nodeFixture], { timeout: 30000 });
 	pair = buildBackendPairFromOneProgramImage({
 		fixture: nodeFixture,
 		name: "node-http-request-timeouts",

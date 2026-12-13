@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +9,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/bigint-arbitrary.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-bigint-arbitrary-"));
@@ -39,10 +39,7 @@ it("constructs BigInts through a DataView accessor in a closed application", () 
 });
 
 beforeAll(() => {
-	expected = execFileSync(process.execPath, ["--expose-gc", fixture], {
-		encoding: "utf8",
-		timeout: 15000,
-	});
+	expected = nodeReferenceOutput(["--expose-gc", fixture], { timeout: 15000 });
 	pair = buildBackendPairFromOneProgramImage({
 		fixture,
 		name: "bigint-arbitrary",
@@ -76,8 +73,7 @@ it.each(["compiled", "interpreted"] as const)(
 	"retains complete BigInt constants after eval image adoption and collection with %s execution",
 	(backend) => {
 		const env = { BIGINT_EVAL: "1", MAL_HOST_GC: "1" };
-		const expectedEval = execFileSync(process.execPath, ["--expose-gc", fixture], {
-			encoding: "utf8",
+		const expectedEval = nodeReferenceOutput(["--expose-gc", fixture], {
 			timeout: 15000,
 			env: { ...process.env, ...env },
 		});

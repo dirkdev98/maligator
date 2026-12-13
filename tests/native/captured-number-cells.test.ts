@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { beforeAll, expect, it } from "vitest";
 import { COMPILER_VALUE_KIND_NUMBER } from "../../src/compiler/shared/compiler-value-kinds.ts";
 import {
@@ -6,13 +5,14 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/captured-number-cells.mjs";
 let binaries: ReturnType<typeof buildBackendPairFromOneProgramImage>;
 let expected: string;
 
 beforeAll(() => {
-	expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	expected = nodeReferenceOutput([fixture]);
 	binaries = buildBackendPairFromOneProgramImage({
 		fixture,
 		name: "captured-number-cells",

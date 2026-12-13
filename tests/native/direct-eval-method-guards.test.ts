@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -9,6 +9,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/direct-eval-method-guards.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-direct-eval-method-guards-"));
@@ -19,7 +20,7 @@ describe("method calls in a program with direct eval", () => {
 	let binaries: Record<"compiled" | "interpreted", string>;
 
 	beforeAll(() => {
-		expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		expected = nodeReferenceOutput([fixture]);
 		const { compiled, interpreted } = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "direct-eval-method-guards",

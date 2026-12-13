@@ -1,9 +1,9 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import { buildNativeBinary, runToStdout } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/interpreter-binary-fast-path.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-interpreter-binary-"));
@@ -13,7 +13,7 @@ describe("interpreter boxed-number binary fast path", () => {
 	let binaries: Array<string>;
 
 	beforeAll(() => {
-		expected = execFileSync(process.execPath, [fixture], { encoding: "utf-8" });
+		expected = nodeReferenceOutput([fixture]);
 		binaries = [true, false].map((compiled) =>
 			buildNativeBinary({
 				fixture,

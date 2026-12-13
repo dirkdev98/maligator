@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -11,6 +11,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-async-iterator-close-"));
 const fixture = "tests/local/async-iterator-close.js";
@@ -22,10 +23,7 @@ describe("AsyncIteratorClose", () => {
 	let expected: string;
 
 	beforeAll(() => {
-		expected = execFileSync(process.execPath, [fixture], {
-			encoding: "utf8",
-			timeout: 20000,
-		});
+		expected = nodeReferenceOutput([fixture], { timeout: 20000 });
 		assertPassLine(expected, "async-iterator-close");
 		({ compiled, interpreted } = buildBackendPairFromOneProgramImage({
 			fixture,
@@ -65,9 +63,7 @@ it("adapts intrinsic synchronous steps without allocating an intermediate result
 		const args = [mode, String(count)];
 		const result = spawnSync(binary, args, { encoding: "utf8", env });
 		expect(result.status, result.stderr).toBe(0);
-		expect(result.stdout).toBe(
-			execFileSync(process.execPath, [fixture, ...args], { encoding: "utf8" }),
-		);
+		expect(result.stdout).toBe(nodeReferenceOutput([fixture, ...args]));
 		const match = /\bshaped_objects=(\d+)/.exec(result.stderr);
 		expect(match).not.toBeNull();
 		return Number(match![1]);
@@ -86,10 +82,7 @@ describe("async-from-sync iteration of intrinsic generators", () => {
 	let expected: string;
 
 	beforeAll(() => {
-		expected = execFileSync(process.execPath, [fixture], {
-			encoding: "utf8",
-			timeout: 20000,
-		});
+		expected = nodeReferenceOutput([fixture], { timeout: 20000 });
 		binaries = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "async-from-sync-generator",

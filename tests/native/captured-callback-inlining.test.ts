@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,10 +10,11 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 it("inlines nonescaping captured callbacks without changing guarded fallbacks", () => {
 	const fixture = "tests/local/captured-callback-inlining.js";
-	const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	const expected = nodeReferenceOutput([fixture]);
 	const outDir = mkdtempSync(join(tmpdir(), "mal-captured-callback-inlining-"));
 	try {
 		const pair = buildBackendPairFromOneProgramImage({
@@ -37,7 +38,7 @@ it.each(["mjs", "cjs"])(
 	"matches Node for Array callbacks passed by their declaration's binding in .%s",
 	(extension) => {
 		const fixture = `tests/local/declared-array-callbacks.${extension}`;
-		const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		const expected = nodeReferenceOutput([fixture]);
 		const outDir = mkdtempSync(join(tmpdir(), "mal-declared-array-callbacks-"));
 		try {
 			const pair = buildBackendPairFromOneProgramImage({
@@ -63,7 +64,7 @@ it.each(["mjs", "cjs"])(
 
 it("preserves activation-sensitive CommonJS helpers across strict callers", () => {
 	const fixture = "tests/local/captured-callback-inlining.cjs";
-	const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	const expected = nodeReferenceOutput([fixture]);
 	const outDir = mkdtempSync(join(tmpdir(), "mal-cjs-callback-inlining-"));
 	try {
 		const pair = buildBackendPairFromOneProgramImage({
@@ -83,7 +84,7 @@ it("preserves activation-sensitive CommonJS helpers across strict callers", () =
 
 it("runs replaceable closure callbacks inline only while the binding holds the closure", () => {
 	const fixture = "tests/local/guarded-closure-callbacks.mjs";
-	const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	const expected = nodeReferenceOutput([fixture]);
 	const outDir = mkdtempSync(join(tmpdir(), "mal-guarded-closure-callbacks-"));
 	try {
 		const pair = buildBackendPairFromOneProgramImage({
@@ -118,7 +119,7 @@ it("runs replaceable closure callbacks inline only while the binding holds the c
 
 it("calls closures read back out of an array inline only while the guard matches", () => {
 	const fixture = "tests/local/guarded-closure-element-calls.mjs";
-	const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	const expected = nodeReferenceOutput([fixture]);
 	const outDir = mkdtempSync(join(tmpdir(), "mal-guarded-closure-element-calls-"));
 	try {
 		const pair = buildBackendPairFromOneProgramImage({
@@ -140,7 +141,7 @@ it("calls closures read back out of an array inline only while the guard matches
 
 it("publishes captured loop writes to observers, handlers and suspended closures", () => {
 	const fixture = "tests/local/captured-loop-promotion.mjs";
-	const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	const expected = nodeReferenceOutput([fixture]);
 	const outDir = mkdtempSync(join(tmpdir(), "mal-captured-loop-promotion-"));
 	try {
 		const pair = buildBackendPairFromOneProgramImage({
@@ -162,7 +163,7 @@ it("publishes captured loop writes to observers, handlers and suspended closures
 
 it("returns from a promoted captured loop with no iteration before its body admission", () => {
 	const fixture = "tests/local/captured-loop-zero-trip.mjs";
-	const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	const expected = nodeReferenceOutput([fixture]);
 	const outDir = mkdtempSync(join(tmpdir(), "mal-captured-loop-zero-trip-"));
 	try {
 		const pair = buildBackendPairFromOneProgramImage({

@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,13 +8,13 @@ import {
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
 import { owningArgumentForwardingEvalConfig } from "../helpers/native-eval-config.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 it.each(["mutable", "locked"] as const)(
 	"preserves %s owning argument forwarding",
 	(primordials) => {
 		const fixture = "tests/local/owning-argument-forwarding.cjs";
-		const expected = execFileSync(process.execPath, [fixture], {
-			encoding: "utf8",
+		const expected = nodeReferenceOutput([fixture], {
 			env: { ...process.env, FORWARDING_POLICY: primordials },
 		});
 		const outDir = mkdtempSync(join(tmpdir(), "mal-owning-forwarding-"));

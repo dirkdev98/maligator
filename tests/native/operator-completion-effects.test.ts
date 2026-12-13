@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 it.each(
 	[false, true].flatMap((profile) =>
@@ -24,9 +24,7 @@ it.each(
 			: "tests/local/mutable-comparison-effects.mjs";
 		const directory = mkdtempSync(join(tmpdir(), "mal-operator-completion-"));
 		try {
-			const expected = execFileSync(process.execPath, ["--expose-gc", fixture], {
-				encoding: "utf8",
-			});
+			const expected = nodeReferenceOutput(["--expose-gc", fixture]);
 			const { compiled, interpreted, programImage } = buildBackendPairFromOneProgramImage(
 				{
 					fixture,

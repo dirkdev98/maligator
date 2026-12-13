@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -9,6 +8,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-array-iteration-inline-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
@@ -26,9 +26,7 @@ describe("inline Array iteration expansion", () => {
 		});
 		({ compiled, interpreted } = pair);
 		source = emitProgramImage(pair.programImage, { compiled: true });
-		expected = execFileSync(process.execPath, ["tests/local/array-iteration-inline.js"], {
-			encoding: "utf8",
-		});
+		expected = nodeReferenceOutput(["tests/local/array-iteration-inline.js"]);
 	}, 600_000);
 
 	it("defines map and filter results through the private Array store contract", () => {
@@ -58,11 +56,10 @@ describe("private Array result growth", () => {
 			name: "array-iteration-growth",
 			outDir,
 		});
-		expected = execFileSync(
-			process.execPath,
-			["--expose-gc", "tests/local/array-iteration-growth.js"],
-			{ encoding: "utf8" },
-		);
+		expected = nodeReferenceOutput([
+			"--expose-gc",
+			"tests/local/array-iteration-growth.js",
+		]);
 	});
 
 	for (const backend of ["compiled", "interpreted"] as const)

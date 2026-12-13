@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +8,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(join(tmpdir(), "mal-http-outgoing-headers-"));
 const fixture = "tests/local/node-http-outgoing-headers.cjs";
@@ -24,10 +24,7 @@ beforeAll(() => {
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
 it("matches Node's response header getters, validation, and wire bytes", () => {
-	const node = execFileSync(process.execPath, [fixture], {
-		encoding: "utf8",
-		timeout: 15_000,
-	});
+	const node = nodeReferenceOutput([fixture], { timeout: 15_000 });
 	for (const backend of ["compiled", "interpreted"] as const) {
 		expect(runToStdout(binaries[backend]), backend).toBe(node);
 	}

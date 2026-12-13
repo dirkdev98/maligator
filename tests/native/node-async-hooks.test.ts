@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -10,6 +9,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-node-async-hooks-"));
 
@@ -60,11 +60,7 @@ describe("node:async_hooks context compatibility", () => {
 			outDir,
 			compiled: false,
 		});
-		storageExpected = execFileSync(
-			process.execPath,
-			["tests/local/node-async-local-storage.mjs"],
-			{ encoding: "utf-8" },
-		);
+		storageExpected = nodeReferenceOutput(["tests/local/node-async-local-storage.mjs"]);
 		storageV26Binaries = [true, false].map((compiled) =>
 			buildNativeBinary({
 				fixture: "tests/local/node-async-local-storage-v26.mjs",
@@ -77,11 +73,9 @@ describe("node:async_hooks context compatibility", () => {
 			}),
 		);
 		if (Number.parseInt(process.versions.node, 10) >= 26) {
-			storageV26Expected = execFileSync(
-				process.execPath,
-				["tests/local/node-async-local-storage-v26.mjs"],
-				{ encoding: "utf-8" },
-			);
+			storageV26Expected = nodeReferenceOutput([
+				"tests/local/node-async-local-storage-v26.mjs",
+			]);
 		}
 		httpStorageBinaries = [true, false].map((compiled) =>
 			buildNativeBinary({
@@ -94,11 +88,9 @@ describe("node:async_hooks context compatibility", () => {
 				compiled,
 			}),
 		);
-		httpStorageExpected = execFileSync(
-			process.execPath,
-			["tests/local/node-async-local-storage-http.cjs"],
-			{ encoding: "utf-8" },
-		);
+		httpStorageExpected = nodeReferenceOutput([
+			"tests/local/node-async-local-storage-http.cjs",
+		]);
 		netStorageBinaries = [true, false].map((compiled) =>
 			buildNativeBinary({
 				fixture: "tests/local/node-async-local-storage-net.cjs",
@@ -110,11 +102,9 @@ describe("node:async_hooks context compatibility", () => {
 				compiled,
 			}),
 		);
-		netStorageExpected = execFileSync(
-			process.execPath,
-			["tests/local/node-async-local-storage-net.cjs"],
-			{ encoding: "utf-8" },
-		);
+		netStorageExpected = nodeReferenceOutput([
+			"tests/local/node-async-local-storage-net.cjs",
+		]);
 	});
 
 	it("passes compiled", () => {

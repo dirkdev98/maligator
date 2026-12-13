@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +8,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/finite-string-construction.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-finite-string-construction-"));
@@ -17,8 +17,7 @@ let locked: ReturnType<typeof buildBackendPairFromOneProgramImage>;
 let mutable: ReturnType<typeof buildBackendPairFromOneProgramImage>;
 
 function expected(scenario: string) {
-	return execFileSync(process.execPath, [fixture], {
-		encoding: "utf8",
+	return nodeReferenceOutput([fixture], {
 		env: { ...process.env, FINITE_STRING_CASE: scenario },
 	});
 }

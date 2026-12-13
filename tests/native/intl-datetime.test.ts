@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +8,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/intl-datetime.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-intl-datetime-"));
@@ -112,8 +112,7 @@ describe.each(["compiled", "interpreted"] as const)("%s DateTimeFormat", (backen
 		},
 	])("$behavior", ({ scenario }) => {
 		const env = { DATETIME_SCENARIO: scenario, TZ: "UTC", MAL_HOST_GC: "1" };
-		const expected = execFileSync(process.execPath, ["--expose-gc", fixture], {
-			encoding: "utf8",
+		const expected = nodeReferenceOutput(["--expose-gc", fixture], {
 			maxBuffer: 8 * 1024 * 1024,
 			env: { ...process.env, ...env },
 		});

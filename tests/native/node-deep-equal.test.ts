@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -8,6 +7,7 @@ import {
 	HOST_MAIN,
 	runToStdout,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/node-deep-equal.mjs";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-node-deep-equal-"));
@@ -18,7 +18,7 @@ describe("Node deep equality engine", () => {
 	let binaries: ReturnType<typeof buildBackendPairFromOneProgramImage>;
 
 	beforeAll(() => {
-		expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		expected = nodeReferenceOutput([fixture]);
 		binaries = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "node-deep-equal",

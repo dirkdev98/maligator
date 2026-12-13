@@ -11,6 +11,7 @@ import { stripCompactTypes } from "../../src/compiler/frontend/compact-type-stri
 import { buildDevelopmentRunner } from "../../src/local-build.ts";
 import { resolveNativeBuildContext } from "../../src/native-build-context.ts";
 import { nativeBuildJobs } from "../../src/native-command.ts";
+import { NODE_REFERENCE_TIMEOUT_MS } from "../helpers/node-reference.ts";
 
 const roots: Array<string> = [];
 
@@ -346,6 +347,7 @@ describe("dependency island chunks", () => {
 		);
 		const expected = spawnSync(process.execPath, [entrypoint, "node:test"], {
 			encoding: "utf-8",
+			timeout: NODE_REFERENCE_TIMEOUT_MS,
 		});
 
 		expect(expected.status, expected.stderr).toBe(0);

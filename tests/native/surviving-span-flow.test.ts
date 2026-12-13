@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -22,6 +21,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 it.each(["mutable", "locked"] as const)(
 	"preserves surviving virtual values, helper entries and collecting fallbacks under %s primordials",
@@ -29,9 +29,7 @@ it.each(["mutable", "locked"] as const)(
 		const directory = mkdtempSync(join(tmpdir(), "mal-surviving-span-"));
 		try {
 			const fixture = resolve("tests/local/surviving-span-flow.mjs");
-			const expected = execFileSync(process.execPath, ["--expose-gc", fixture], {
-				encoding: "utf8",
-			});
+			const expected = nodeReferenceOutput(["--expose-gc", fixture]);
 			const config = resolveBuildConfig({
 				engine: {
 					primordials,

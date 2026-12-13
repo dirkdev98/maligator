@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -11,6 +11,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/object-keys-count-region.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-object-keys-count-"));
@@ -19,14 +20,10 @@ afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 describe("Object.keys count regions", () => {
 	it("preserves the enumeration Array creation realm at inherited indexed observers", () => {
 		const realmFixture = "tests/local/object-keys-snapshot-realms.js";
-		const expected = execFileSync(
-			process.execPath,
-			[
-				"-e",
-				`globalThis.$262 = { createRealm() { return { global: require("node:vm").runInNewContext("globalThis") }; } }; require(${JSON.stringify(path.resolve(realmFixture))});`,
-			],
-			{ encoding: "utf8" },
-		);
+		const expected = nodeReferenceOutput([
+			"-e",
+			`globalThis.$262 = { createRealm() { return { global: require("node:vm").runInNewContext("globalThis") }; } }; require(${JSON.stringify(path.resolve(realmFixture))});`,
+		]);
 		for (const compiled of [true, false]) {
 			const built = buildNativeBinaryResult({
 				fixture: realmFixture,
@@ -62,8 +59,7 @@ describe("Object.keys count regions", () => {
 	it.each(["mutable", "locked"] as const)(
 		"preserves enumerable own key counts, proxy observations, and builtin overrides under %s primordials",
 		(primordials) => {
-			const expected = execFileSync(process.execPath, [fixture], {
-				encoding: "utf8",
+			const expected = nodeReferenceOutput([fixture], {
 				env: { ...process.env, MAL_PRIMORDIALS: primordials },
 			});
 			const pair = buildBackendPairFromOneProgramImage({

@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +9,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 describe("literal string switch dispatch", () => {
 	it("preserves UTF-16 strict selection, fallthrough and loop edges under GC stress", () => {
@@ -47,7 +47,7 @@ describe("literal string switch dispatch", () => {
 					fn.instructions.some((op) => op.opcode === "TYPEOF_COMPARE"),
 				),
 			).toBe(true);
-			const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+			const expected = nodeReferenceOutput([fixture]);
 			for (const binary of [compiled, interpreted])
 				expect(runToStdout(binary)).toBe(expected);
 		} finally {

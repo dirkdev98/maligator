@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -10,6 +9,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/call-result-kinds.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-call-result-kinds-"));
@@ -29,7 +29,7 @@ describe("normal call result kinds and ranges", () => {
 					engine: { primordials, eval: false, realms: false },
 				}),
 			});
-			const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+			const expected = nodeReferenceOutput([fixture]);
 			for (const binary of [pair.compiled, pair.interpreted])
 				for (const env of [{}, { ...STRESS_ENV, MAL_HOST_GC: "1" }])
 					expect(runToStdout(binary, { env })).toBe(expected);

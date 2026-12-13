@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -9,6 +8,7 @@ import {
 	HOST_MAIN,
 	runToStdout,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 describe("subclass method dispatch", () => {
 	const fixture = "tests/local/subclass-method-dispatch.js";
@@ -16,7 +16,7 @@ describe("subclass method dispatch", () => {
 	afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
 	it("guards subclass overrides and recursive methods, falling back when they change", () => {
-		const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		const expected = nodeReferenceOutput([fixture]);
 		const pair = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "subclass-method-dispatch",

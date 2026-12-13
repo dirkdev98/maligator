@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +8,7 @@ import {
 	HOST_MAIN,
 	runToStdout,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/relative-index-conversion.js";
 
@@ -16,7 +16,7 @@ describe("relative index conversion", () => {
 	it("clamps string, typed array and bound length indices like Node", () => {
 		const outDir = mkdtempSync(join(tmpdir(), "mal-relative-index-"));
 		try {
-			const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+			const expected = nodeReferenceOutput([fixture]);
 			const { compiled, interpreted } = buildBackendPairFromOneProgramImage({
 				fixture,
 				name: "relative-index-conversion",

@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import {
 	copyFileSync,
 	mkdirSync,
@@ -17,6 +16,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = realpathSync(
 	mkdtempSync(path.join(os.tmpdir(), "mal-node-import-meta-resolve-")),
@@ -61,9 +61,7 @@ describe("import.meta.resolve", () => {
 			"store/@scope+package@1~local/entry.mjs",
 			path.join(outDir, "node_modules-link.mjs"),
 		);
-		expected = execFileSync(process.execPath, ["--no-deprecation", fixture], {
-			encoding: "utf8",
-		}).replace(
+		expected = nodeReferenceOutput(["--no-deprecation", fixture]).replace(
 			/^(dynamic (?:prefix-only builtin|unknown scoped) throws .+)$/gm,
 			"$1: this ahead-of-time image only resolves bare specifiers imported or resolved literally by this module",
 		);

@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +9,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/iterable-fusion.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-iterable-fusion-native-"));
@@ -29,9 +29,7 @@ describe("for...of over a private iterable of closure literals", () => {
 	let pair: ReturnType<typeof buildBackendPairFromOneProgramImage>;
 	let expected: Record<string, unknown>;
 	beforeAll(() => {
-		expected = JSON.parse(
-			execFileSync(process.execPath, [fixture], { encoding: "utf8" }),
-		) as Record<string, unknown>;
+		expected = JSON.parse(nodeReferenceOutput([fixture])) as Record<string, unknown>;
 		pair = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "iterable-fusion",

@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +8,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const FIXTURE = "tests/local/node-crypto-key-encoding-errors.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-node-crypto-key-encoding-errors-"));
 let binaries: { compiled: string; interpreted: string };
@@ -21,7 +21,7 @@ beforeAll(() => {
 	});
 });
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
-const nodeOutput = execFileSync(process.execPath, [FIXTURE], { encoding: "utf8" });
+const nodeOutput = nodeReferenceOutput([FIXTURE]);
 
 describe.each(["compiled", "interpreted"] as const)(
 	"node:crypto key encoding options in %s code",

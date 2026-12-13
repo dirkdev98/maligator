@@ -1,9 +1,10 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { buildNativeBinary, HOST_MAIN } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(join(tmpdir(), "mal-forwarded-counters-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
@@ -53,8 +54,7 @@ describe("forwarded callback counter windows", () => {
 				MAL_PERF_CONTROL: "1",
 				MAL_TEST262: realms ? "1" : undefined,
 			};
-			const expected = execFileSync(
-				process.execPath,
+			const expected = nodeReferenceOutput(
 				[
 					"-e",
 					`${
@@ -64,7 +64,7 @@ describe("forwarded callback counter windows", () => {
 					}require("node:vm").runInThisContext(require("node:fs").readFileSync(process.argv[1], "utf8"), { filename: process.argv[1] });`,
 					fixture,
 				],
-				{ encoding: "utf8", env: environment, timeout: 60_000 },
+				{ env: environment, timeout: 60_000 },
 			);
 			const binary = buildNativeBinary({
 				fixture,

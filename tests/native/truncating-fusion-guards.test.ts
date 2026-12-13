@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -11,6 +11,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/truncating-fusion-guards.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-truncating-fusion-guards-"));
@@ -63,7 +64,7 @@ describe("truncating fusion over unproved Numbers", () => {
 				Math.max(0, ...truncatingPairCounts(pair.programImage, name)),
 				name,
 			).toBeGreaterThan(1);
-		const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		const expected = nodeReferenceOutput([fixture]);
 		for (const binary of [pair.compiled, pair.interpreted])
 			expect(runToStdout(binary, { env: STRESS_ENV, timeoutMs: 60000 })).toBe(expected);
 	}, 600000);
@@ -76,9 +77,7 @@ describe("truncating fusion over unproved Numbers", () => {
 		};
 		const run = spawnSync(pair.compiled, [], { encoding: "utf8", env });
 		expect(run.status, run.stderr).toBe(0);
-		expect(run.stdout).toBe(
-			execFileSync(process.execPath, [fixture], { encoding: "utf8", env }),
-		);
+		expect(run.stdout).toBe(nodeReferenceOutput([fixture], { env }));
 		expect(
 			run.stderr.match(/\[perf-truncating-fusion\] cold-conversions=(\d+)/)?.[1],
 		).toBe("0");

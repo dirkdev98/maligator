@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -9,6 +8,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(
 	path.join(os.tmpdir(), "mal-native-frameless-property-entries-"),
@@ -23,9 +23,7 @@ describe("loads that miss the site row read current values", () => {
 	let interpreted: string;
 
 	beforeAll(() => {
-		expected = execFileSync(process.execPath, ["--expose-gc", fixture], {
-			encoding: "utf8",
-		});
+		expected = nodeReferenceOutput(["--expose-gc", fixture]);
 		compiled = buildNativeBinary({
 			fixture,
 			name: "native-frameless-property-entries-compiled",

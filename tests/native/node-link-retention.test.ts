@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -19,6 +18,7 @@ import {
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
 import { matchingNativeSymbols } from "../helpers/native-symbols.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const MODULE_INSTALLERS = new Set(
 	[...HOST_MODULES.values()].map((module) => module.installer),
@@ -52,8 +52,7 @@ it.each([
 	["the complete module for a destructured loader", "node-selected-host-loader.cjs"],
 	["the public URL export order", "node-selected-host-url-order.cjs"],
 ])("preserves %s under native host installation", (_label, file) => {
-	const stdout = execFileSync(process.execPath, [`tests/local/${file}`], {
-		encoding: "utf8",
+	const stdout = nodeReferenceOutput([`tests/local/${file}`], {
 		env: { ...process.env, NODE_NO_WARNINGS: "1" },
 	});
 	expect(runSelectedHostFixture(file)).toBe(stdout);

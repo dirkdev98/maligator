@@ -1,9 +1,9 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildNativeBinary, runToStdout, STRESS_ENV } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/iterator-prototype-iterator-identity.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-iterator-prototype-iterator-"));
@@ -14,7 +14,7 @@ describe("Iterator.prototype[Symbol.iterator] receiver identity", () => {
 	let expected: string;
 
 	beforeAll(() => {
-		expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		expected = nodeReferenceOutput([fixture]);
 		compiled = buildNativeBinary({
 			fixture,
 			name: "iterator-identity-compiled",

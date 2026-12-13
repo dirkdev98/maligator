@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +7,7 @@ import {
 	HOST_MAIN,
 	runToStdout,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const FIXTURE = "tests/local/node-crypto-random-draws.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-node-crypto-random-draws-"));
@@ -22,7 +22,7 @@ beforeAll(() => {
 });
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
-const nodeOutput = execFileSync(process.execPath, [FIXTURE], { encoding: "utf8" });
+const nodeOutput = nodeReferenceOutput([FIXTURE]);
 const linesStartingWith = (output: string, prefix: string) =>
 	output.split("\n").filter((line) => line.startsWith(prefix));
 

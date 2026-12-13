@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -10,6 +10,7 @@ import {
 	scaledNativeRunTimeoutMs,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 describe("class accessor reads", () => {
 	const fixture = "tests/local/class-accessor-reads.js";
@@ -19,7 +20,7 @@ describe("class accessor reads", () => {
 	it.each([true, false])(
 		"match the call for every receiver, callee and element that leaves the read path (compiled: %s)",
 		(compiled) => {
-			const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+			const expected = nodeReferenceOutput([fixture]);
 			const binary = buildNativeBinary({
 				fixture,
 				name: `class-accessor-reads-${compiled ? "c" : "i"}`,

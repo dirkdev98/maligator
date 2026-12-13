@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -11,6 +11,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/object-entries-snapshot.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-object-entries-snapshot-"));
@@ -19,14 +20,10 @@ afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 describe("Object.entries snapshots", () => {
 	it("uses the captured builtin realm for both the outer Array and each pair", () => {
 		const realmFixture = "tests/local/object-entries-snapshot-realms.js";
-		const expected = execFileSync(
-			process.execPath,
-			[
-				"-e",
-				`globalThis.$262={createRealm(){return {global:require("node:vm").runInNewContext("globalThis")};}};require(${JSON.stringify(resolve(realmFixture))});`,
-			],
-			{ encoding: "utf8" },
-		);
+		const expected = nodeReferenceOutput([
+			"-e",
+			`globalThis.$262={createRealm(){return {global:require("node:vm").runInNewContext("globalThis")};}};require(${JSON.stringify(resolve(realmFixture))});`,
+		]);
 		for (const compiled of [true, false]) {
 			const built = buildNativeBinaryResult({
 				fixture: realmFixture,
@@ -88,8 +85,7 @@ describe("Object.entries snapshots", () => {
 					ENTRIES_CASE: mode,
 					MAL_HOST_GC: "1",
 				};
-				const expected = execFileSync(process.execPath, ["--expose-gc", fixture], {
-					encoding: "utf8",
+				const expected = nodeReferenceOutput(["--expose-gc", fixture], {
 					env: { ...process.env, ...env },
 				});
 				for (const binary of [pair.compiled, pair.interpreted])

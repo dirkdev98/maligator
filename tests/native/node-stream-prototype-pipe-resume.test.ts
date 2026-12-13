@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -9,6 +8,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/node-stream-prototype-pipe-resume.mjs";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-stream-prototype-pipe-resume-"));
@@ -39,10 +39,7 @@ describe("Node stream parity", () => {
 		],
 	])("%s", (_description, scenario) => {
 		const env = { STREAM_PARITY_CASE: scenario };
-		const expected = execFileSync(process.execPath, [fixture], {
-			env: { ...process.env, ...env },
-			encoding: "utf8",
-		});
+		const expected = nodeReferenceOutput([fixture], { env: { ...process.env, ...env } });
 		for (const binary of [binaries.compiled, binaries.interpreted]) {
 			expect(runToStdout(binary, { env })).toBe(expected);
 			expect(runToStdout(binary, { env: { ...env, ...STRESS_ENV } })).toBe(expected);

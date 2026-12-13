@@ -1,9 +1,9 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { buildNativeBinary, HOST_MAIN, runToStdout } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 it.each([
 	["exposes the HTTPS client certificate verdict and issuer chain", "node-https-mutual"],
@@ -19,10 +19,7 @@ it.each([
 	const fixture = `tests/local/${name}.mjs`;
 	const outDir = mkdtempSync(join(tmpdir(), "mal-https-mutual-"));
 	try {
-		const expected = execFileSync(process.execPath, [fixture], {
-			encoding: "utf8",
-			timeout: 20000,
-		});
+		const expected = nodeReferenceOutput([fixture], { timeout: 20000 });
 		const binary = buildNativeBinary({
 			fixture,
 			outDir,

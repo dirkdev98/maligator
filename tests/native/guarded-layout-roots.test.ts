@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,14 +12,13 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 it("retains private receivers and results through guarded layout hits, GC in getters, setters, proxies and throws", () => {
 	const fixture = "tests/local/guarded-layout-roots.mjs";
 	const directory = mkdtempSync(join(tmpdir(), "mal-layout-roots-"));
 	try {
-		const expected = execFileSync(process.execPath, ["--expose-gc", fixture], {
-			encoding: "utf8",
-		});
+		const expected = nodeReferenceOutput(["--expose-gc", fixture]);
 		const options = {
 			fixture,
 			name: "guarded-layout-roots",

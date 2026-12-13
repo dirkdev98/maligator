@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -9,6 +8,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const directory = mkdtempSync(path.join(tmpdir(), "mal-fs-order-"));
 const fixture = "tests/local/node-fs-callback-order.cjs";
@@ -34,9 +34,8 @@ function checkpoints(output: string) {
 }
 
 beforeAll(() => {
-	expected = execFileSync(process.execPath, [fixture], {
+	expected = nodeReferenceOutput([fixture], {
 		env: { ...process.env, TMPDIR: directory },
-		encoding: "utf8",
 	});
 	binaries = buildBackendPairFromOneProgramImage({
 		fixture,

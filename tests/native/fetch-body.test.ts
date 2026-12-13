@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -13,6 +12,7 @@ import {
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
 import { matchingNativeSymbols } from "../helpers/native-symbols.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-fetch-body-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
@@ -115,7 +115,7 @@ it.each([
 	"%s in a closed production build",
 	(_description, name) => {
 		const fixture = `tests/local/${name}.mjs`;
-		const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		const expected = nodeReferenceOutput([fixture]);
 		const binary = buildNativeBinary({
 			fixture,
 			name,
@@ -145,7 +145,7 @@ it("observes a body method replaced by a native timer callback", () => {
 
 it("slices File bytes into independent Blobs with Web IDL bounds", () => {
 	const fixture = "tests/local/blob-slice.mjs";
-	const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	const expected = nodeReferenceOutput([fixture]);
 	const pair = buildBackendPairFromOneProgramImage({
 		fixture,
 		name: "blob-slice",
@@ -159,7 +159,7 @@ it("slices File bytes into independent Blobs with Web IDL bounds", () => {
 
 it("clones Response metadata and gives each body an independent reader", () => {
 	const fixture = "tests/local/fetch-response-clone.mjs";
-	const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	const expected = nodeReferenceOutput([fixture]);
 	const pair = buildBackendPairFromOneProgramImage({
 		fixture,
 		name: "fetch-response-clone",
@@ -196,7 +196,7 @@ it("feeds a response body past a page's patched stream controller methods", () =
 
 it("reads a fetched body through a BYOB reader as Node does", () => {
 	const fixture = "tests/local/fetch-byob-body.mjs";
-	const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	const expected = nodeReferenceOutput([fixture]);
 	const pair = buildBackendPairFromOneProgramImage({
 		fixture,
 		name: "fetch-byob-body",
@@ -210,9 +210,7 @@ it("reads a fetched body through a BYOB reader as Node does", () => {
 
 it("keeps a Blob alive for existing requests when its object URL is revoked", () => {
 	const fixture = "tests/local/blob-object-url.mjs";
-	const expected = execFileSync(process.execPath, [fixture, "--node-oracle"], {
-		encoding: "utf8",
-	});
+	const expected = nodeReferenceOutput([fixture, "--node-oracle"]);
 	const pair = buildBackendPairFromOneProgramImage({
 		fixture,
 		name: "blob-object-url",

@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +8,7 @@ import {
 	HOST_MAIN,
 	runToStdout,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/node-resource-timing.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-resource-timing-"));
@@ -32,8 +32,7 @@ describe.each(["compiled", "interpreted"] as const)("%s resource timing", (backe
 		["overflow", "delivers overflow when the buffer-full listener clears space"],
 	])("%s %s", (scenario) => {
 		const env = { RESOURCE_TIMING_CASE: scenario };
-		const expected = execFileSync(process.execPath, [fixture], {
-			encoding: "utf8",
+		const expected = nodeReferenceOutput([fixture], {
 			env: { ...process.env, ...env },
 			timeout: 10000,
 		});

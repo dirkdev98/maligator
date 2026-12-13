@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -12,20 +12,20 @@ import {
 	resolveHarnessExecutionInvocation,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/object-observed-enumeration.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-observed-enumeration-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 describe("Accessor-backed enumeration snapshots", () => {
 	it("retains getter results, pair identity and captured builtin realms", () => {
 		const realmFixture = "tests/local/object-observed-enumeration-realms.js";
-		const expected = execFileSync(
-			process.execPath,
+		const expected = nodeReferenceOutput(
 			[
 				"--expose-gc",
 				"-e",
 				`globalThis.$262={gc:globalThis.gc,createRealm(){return {global:require("node:vm").runInNewContext("globalThis")};}};require(${JSON.stringify(resolve(realmFixture))});`,
 			],
-			{ encoding: "utf8", timeout: 15000 },
+			{ timeout: 15000 },
 		);
 		for (const compiled of [true, false]) {
 			const built = buildNativeBinaryResult({
@@ -88,8 +88,7 @@ describe("Accessor-backed enumeration snapshots", () => {
 					MAL_HOST_GC: "1",
 					MAL_PERF_STATS: "1",
 				};
-				const expected = execFileSync(process.execPath, ["--expose-gc", fixture], {
-					encoding: "utf8",
+				const expected = nodeReferenceOutput(["--expose-gc", fixture], {
 					env: { ...process.env, ...env },
 					timeout: 15000,
 				});

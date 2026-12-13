@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -9,6 +8,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 // Line-for-line agreement with the supported Node release across the
 // deterministic node:crypto surface: Argon2 tags on every parameter axis, digest
@@ -23,7 +23,7 @@ describe("node:crypto differential vs the installed Node", () => {
 	let compiled: string;
 	let interpreted: string;
 	beforeAll(() => {
-		expected = execFileSync(process.execPath, [FIXTURE], { encoding: "utf-8" });
+		expected = nodeReferenceOutput([FIXTURE]);
 		compiled = buildNativeBinary({
 			fixture: FIXTURE,
 			name: "node-crypto-differential-compiled",

@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -8,6 +7,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/node-next-tick.cjs";
 const outDir = mkdtempSync(path.join(tmpdir(), "mal-next-tick-"));
@@ -39,8 +39,7 @@ describe.each(["compiled", "interpreted"] as const)("%s nextTick", (backend) => 
 			["callbacks", "orders stream and readline callbacks before abort microtasks"],
 			["rejection", "drains jobs before reporting each batch of unhandled rejections"],
 		])("%s: %s", (scenario) => {
-			const expected = execFileSync(process.execPath, [fixture], {
-				encoding: "utf8",
+			const expected = nodeReferenceOutput([fixture], {
 				env: { ...process.env, TICK_CASE: scenario },
 			});
 			expect(

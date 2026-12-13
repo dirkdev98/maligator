@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -9,13 +8,13 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/weak-collection-capture.js";
 const PATCH: NodeJS.ProcessEnv = { WEAK_CAPTURE_PATCH: "1" };
 
 function nodeOutput(env: NodeJS.ProcessEnv = {}): string {
-	return execFileSync(process.execPath, ["--expose-gc", fixture], {
-		encoding: "utf8",
+	return nodeReferenceOutput(["--expose-gc", fixture], {
 		env: { ...process.env, ...env },
 	});
 }

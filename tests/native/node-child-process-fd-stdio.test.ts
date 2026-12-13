@@ -8,6 +8,7 @@ import {
 	buildBackendPairFromOneProgramImage,
 	resolveHarnessExecutionInvocation,
 } from "../../src/test-harness.ts";
+import { NODE_REFERENCE_TIMEOUT_MS } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/node-child-process-fd-stdio.mjs";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-child-fd-stdio-"));
@@ -42,7 +43,11 @@ it.each([
 	const expected =
 		mode === "closed"
 			? { status: 0, stdout: '[null,null,null,null,"EBADF"]\n', stderr: "" }
-			: spawnSync(process.execPath, [fixture], { env, encoding: "utf8" });
+			: spawnSync(process.execPath, [fixture], {
+					env,
+					encoding: "utf8",
+					timeout: NODE_REFERENCE_TIMEOUT_MS,
+				});
 	expect(expected.status, expected.stderr).toBe(0);
 	for (const binary of [pair.compiled, pair.interpreted]) {
 		const invocation = resolveHarnessExecutionInvocation(binary);

@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,18 +8,15 @@ import {
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
 import { preparedNativeEvalConfig } from "../helpers/native-eval-config.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 it("matches Node's declaration binding behavior in a sloppy script", () => {
 	const fixture = "tests/local/function-declaration-scopes.js";
-	const expected = execFileSync(
-		process.execPath,
-		[
-			"-e",
-			'require("node:vm").runInThisContext(require("node:fs").readFileSync(process.argv[1], "utf8"))',
-			fixture,
-		],
-		{ encoding: "utf8" },
-	);
+	const expected = nodeReferenceOutput([
+		"-e",
+		'require("node:vm").runInThisContext(require("node:fs").readFileSync(process.argv[1], "utf8"))',
+		fixture,
+	]);
 	const outDir = mkdtempSync(join(tmpdir(), "mal-function-declarations-"));
 	try {
 		const { compiled, interpreted } = buildBackendPairFromOneProgramImage({

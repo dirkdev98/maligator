@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -11,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-url-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
@@ -60,7 +60,7 @@ it.each([
 	"retains URL statics %s in a closed production build",
 	(_description, name) => {
 		const fixture = `tests/local/${name}.mjs`;
-		const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		const expected = nodeReferenceOutput([fixture]);
 		const binary = buildNativeBinary({
 			fixture,
 			name,

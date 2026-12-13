@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,9 +11,10 @@ import {
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
 import { preparedNativeEvalConfig } from "../helpers/native-eval-config.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/numeric-sort-callback.mjs";
-const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" }).trim();
+const expected = nodeReferenceOutput([fixture]).trim();
 
 describe("numeric sort callback specialization through both emitters", () => {
 	it("preserves bounded numeric leaves and effectful fallbacks in production", () => {
@@ -35,9 +36,7 @@ describe("numeric sort callback specialization through both emitters", () => {
 
 	it("preserves an overridden call property on the canonical sort builtin", () => {
 		const overrideFixture = "tests/local/numeric-sort-call-override.mjs";
-		const expectedOverride = execFileSync(process.execPath, [overrideFixture], {
-			encoding: "utf8",
-		}).trim();
+		const expectedOverride = nodeReferenceOutput([overrideFixture]).trim();
 		const pair = buildBackendPairFromOneProgramImage({
 			fixture: overrideFixture,
 			name: "numeric-sort-call-override",

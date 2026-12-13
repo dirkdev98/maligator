@@ -21,6 +21,7 @@ import {
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
 import type { BackendPairResult } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const root = mkdtempSync(path.join(tmpdir(), "mal-maligator-fs-"));
 let runs = 0;
@@ -59,10 +60,9 @@ function tree(directory: string): Array<string> {
 /** Node's output and final tree for the scenario, in a fresh working directory. */
 function reference(): { stdout: string; tree: Array<string> } {
 	const cwd = workingDirectory();
-	const stdout = execFileSync(
-		process.execPath,
+	const stdout = nodeReferenceOutput(
 		[path.resolve("tests/local/maligator-fs-node.mjs")],
-		{ cwd, encoding: "utf8" },
+		{ cwd },
 	);
 	return { stdout, tree: tree(cwd) };
 }
@@ -103,10 +103,9 @@ function incrementalDirectory(name: string, input?: Buffer): string {
 }
 
 function incrementalReference(name: string, input?: Buffer): string {
-	return execFileSync(
-		process.execPath,
+	return nodeReferenceOutput(
 		[path.resolve("tests/local/maligator-fs-incremental-node.mjs"), name],
-		{ cwd: incrementalDirectory(name, input), encoding: "utf8", timeout: 15000 },
+		{ cwd: incrementalDirectory(name, input), timeout: 15000 },
 	);
 }
 

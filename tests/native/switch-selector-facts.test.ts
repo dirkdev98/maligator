@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -18,6 +17,7 @@ import {
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
 import { boxSwitchLocals } from "../helpers/native-switch-facts.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 it.each([
 	{ primordials: "locked", profile: false },
@@ -65,9 +65,7 @@ it.each([
 				nativeStackRoots: "precise",
 				mainFile: HOST_MAIN,
 			});
-			const expected = execFileSync(process.execPath, ["--expose-gc", fixture], {
-				encoding: "utf8",
-			});
+			const expected = nodeReferenceOutput(["--expose-gc", fixture]);
 			for (const env of [{ MAL_HOST_GC: "1" }, { ...STRESS_ENV, MAL_HOST_GC: "1" }])
 				expect(runToStdout(binary, { env, timeoutMs: 120000 })).toBe(expected);
 		} finally {

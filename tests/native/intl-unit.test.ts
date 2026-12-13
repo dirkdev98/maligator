@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +8,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 function parseRows(output: string): Array<unknown> {
 	const parsed: unknown = JSON.parse(output);
@@ -57,8 +57,7 @@ describe.each(["compiled", "interpreted"] as const)("%s unit formatting", (backe
 	])("$behavior", ({ scenario }) => {
 		const env = { UNIT_SCENARIO: scenario, MAL_HOST_GC: "1" };
 		const expected = parseRows(
-			execFileSync(process.execPath, ["--expose-gc", fixture], {
-				encoding: "utf8",
+			nodeReferenceOutput(["--expose-gc", fixture], {
 				env: { ...process.env, ...env },
 				maxBuffer: 8 * 1024 * 1024,
 			}),

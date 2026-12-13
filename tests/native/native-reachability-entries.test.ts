@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -18,6 +17,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 it.each([false, true])(
 	"preserves leaf results and collecting canonical fallbacks with profiling %s",
@@ -26,9 +26,7 @@ it.each([false, true])(
 		try {
 			const fixture = resolve("tests/local/native-reachability-entries.mjs");
 			const source = readFileSync(fixture, "utf8");
-			const expected = execFileSync(process.execPath, ["--expose-gc", fixture], {
-				encoding: "utf8",
-			});
+			const expected = nodeReferenceOutput(["--expose-gc", fixture]);
 			const config = resolveBuildConfig({
 				engine: {
 					primordials: "locked",

@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -12,6 +12,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/direct-entry-abi.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-direct-entry-abi-"));
@@ -24,7 +25,7 @@ describe("native direct-entry ABI", () => {
 	let interpreted: string;
 
 	beforeAll(() => {
-		expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		expected = nodeReferenceOutput([fixture]);
 		const pair = buildBackendPairFromOneProgramImage({
 			nativeStackRoots: "precise",
 			fixture,
@@ -117,7 +118,7 @@ it("calls opaque loop callbacks with their current receiver, arguments and excep
 		outDir,
 		mainFile: HOST_MAIN,
 	});
-	const expected = execFileSync(process.execPath, [source], { encoding: "utf8" });
+	const expected = nodeReferenceOutput([source]);
 	expect(runToStdout(binary)).toBe(expected);
 	expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
 }, 300_000);

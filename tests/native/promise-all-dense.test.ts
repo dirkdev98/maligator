@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,14 +11,14 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/promise-all-dense.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-promise-all-dense-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
 function expected(scenario: string): string {
-	return execFileSync(process.execPath, [fixture], {
-		encoding: "utf8",
+	return nodeReferenceOutput([fixture], {
 		env: { ...process.env, PROMISE_ALL_CASE: scenario },
 	});
 }

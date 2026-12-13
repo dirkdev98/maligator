@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,16 +8,14 @@ import {
 	HOST_MAIN,
 	runToStdout,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/node-fetch-resource-timing.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-fetch-resource-timing-"));
 let pair: ReturnType<typeof buildBackendPairFromOneProgramImage>;
 let expected: string;
 beforeAll(() => {
-	expected = execFileSync(process.execPath, [fixture], {
-		encoding: "utf8",
-		timeout: 20000,
-	});
+	expected = nodeReferenceOutput([fixture], { timeout: 20000 });
 	pair = buildBackendPairFromOneProgramImage({
 		fixture,
 		name: "node-fetch-resource-timing",

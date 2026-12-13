@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,9 +9,10 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/primitive-numeric.mjs";
-const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" }).trim();
+const expected = nodeReferenceOutput([fixture]).trim();
 
 describe("primitive numeric conversion through both emitters", () => {
 	it.each(["mutable", "locked"] as const)(

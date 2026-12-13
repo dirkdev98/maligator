@@ -1,16 +1,14 @@
-import { execFileSync } from "node:child_process";
 import { expect, it } from "vitest";
 import {
 	buildBackendPairFromOneProgramImage,
 	runToStdout,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/super-compound-property-key.mjs";
 
 it("checks the super base before coercion and reuses the converted property key", () => {
-	const expected = JSON.parse(
-		execFileSync(process.execPath, [fixture], { encoding: "utf8" }),
-	) as Array<{
+	const expected = JSON.parse(nodeReferenceOutput([fixture])) as Array<{
 		nullBase: boolean;
 		trace: Array<string>;
 	}>;

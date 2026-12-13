@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -7,6 +6,7 @@ import {
 	buildBackendPairFromOneProgramImage,
 	runToStdout,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "bench/http/express-in-process.cjs";
 const directory = mkdtempSync(path.join(tmpdir(), "mal-express-in-process-"));
@@ -44,10 +44,7 @@ describe("Express without HTTP transport", () => {
 				EXPRESS_ADAPTER_CONTROL: "0",
 			};
 			const expected = observable(
-				execFileSync(process.execPath, [fixture], {
-					env: { ...process.env, ...env },
-					encoding: "utf8",
-				}),
+				nodeReferenceOutput([fixture], { env: { ...process.env, ...env } }),
 			);
 			for (const binary of binaries)
 				expect(observable(runToStdout(binary, { env, timeoutMs: 60_000 }))).toEqual(

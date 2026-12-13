@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,6 +12,7 @@ import {
 	HOST_MAIN,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/string-span-locale-case.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-span-locale-case-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
@@ -46,8 +47,7 @@ describe("Locale-sensitive case output from rooted string spans", () => {
 				const expected =
 					mode === "locale-list"
 						? '["locale lists PASS"]\n'
-						: execFileSync(process.execPath, ["--expose-gc", fixture], {
-								encoding: "utf8",
+						: nodeReferenceOutput(["--expose-gc", fixture], {
 								timeout: 10000,
 								env: { ...process.env, ...env },
 							});
@@ -78,14 +78,13 @@ describe("Locale-sensitive case output from rooted string spans", () => {
 	);
 	it("preserves foreign locale-case methods, error realms and captured callees", () => {
 		const fixture = "tests/local/string-span-locale-case-realms.js";
-		const expected = execFileSync(
-			process.execPath,
+		const expected = nodeReferenceOutput(
 			[
 				"--expose-gc",
 				"-e",
 				`globalThis.$262={createRealm(){return {global:require("node:vm").runInNewContext("globalThis")}}};require("node:vm").runInThisContext(require("node:fs").readFileSync(${JSON.stringify(fixture)},"utf8"));`,
 			],
-			{ encoding: "utf8", timeout: 10000 },
+			{ timeout: 10000 },
 		);
 		for (const compiled of [true, false]) {
 			const built = buildNativeBinaryResult({

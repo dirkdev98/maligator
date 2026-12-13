@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { get } from "node:http";
 import { tmpdir } from "node:os";
@@ -11,16 +10,14 @@ import {
 	STRESS_ENV,
 	withServer,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/http-header-ownership.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-http-header-ownership-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 let pair: ReturnType<typeof buildBackendPairFromOneProgramImage>;
 let expected: string;
 beforeAll(() => {
-	expected = execFileSync(process.execPath, ["--expose-gc", fixture], {
-		encoding: "utf8",
-		timeout: 15000,
-	});
+	expected = nodeReferenceOutput(["--expose-gc", fixture], { timeout: 15000 });
 	pair = buildBackendPairFromOneProgramImage({
 		fixture,
 		name: "http-header-ownership",

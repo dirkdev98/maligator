@@ -1,9 +1,9 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { buildNativeBinary, HOST_MAIN, runToStdout } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/node-tls-pfx.mjs";
 
@@ -15,10 +15,7 @@ it.each([
 	(mode, compiled) => {
 		const outDir = mkdtempSync(join(tmpdir(), "mal-tls-pfx-"));
 		try {
-			const expected = execFileSync(process.execPath, [fixture], {
-				encoding: "utf8",
-				timeout: 20000,
-			});
+			const expected = nodeReferenceOutput([fixture], { timeout: 20000 });
 			const binary = buildNativeBinary({
 				fixture,
 				outDir,

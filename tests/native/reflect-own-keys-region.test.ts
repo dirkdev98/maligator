@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -12,20 +12,20 @@ import {
 	resolveHarnessExecutionInvocation,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/reflect-own-keys-region.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-reflect-keys-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 describe("Reflect own-key count and snapshot regions", () => {
 	it("materializes an Array in the captured builtin realm", () => {
 		const realmFixture = "tests/local/reflect-own-keys-realms.js";
-		const expected = execFileSync(
-			process.execPath,
+		const expected = nodeReferenceOutput(
 			[
 				"--expose-gc",
 				"-e",
 				`globalThis.$262={gc:globalThis.gc,createRealm(){return {global:require("node:vm").runInNewContext("globalThis")};}};require(${JSON.stringify(resolve(realmFixture))});`,
 			],
-			{ encoding: "utf8", timeout: 15000 },
+			{ timeout: 15000 },
 		);
 		for (const compiled of [true, false]) {
 			const built = buildNativeBinaryResult({
@@ -93,8 +93,7 @@ describe("Reflect own-key count and snapshot regions", () => {
 					MAL_HOST_GC: "1",
 					MAL_PERF_STATS: "1",
 				};
-				const expected = execFileSync(process.execPath, ["--expose-gc", fixture], {
-					encoding: "utf8",
+				const expected = nodeReferenceOutput(["--expose-gc", fixture], {
 					env: { ...process.env, ...env },
 					timeout: 15000,
 				});

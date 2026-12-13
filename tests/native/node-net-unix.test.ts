@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -9,6 +8,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-node-net-unix-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
@@ -22,15 +22,10 @@ describe("node:net Unix domain sockets", () => {
 	let interpreted: string;
 
 	beforeAll(() => {
-		expected = execFileSync(
-			process.execPath,
-			["--no-deprecation", path.resolve(fixture)],
-			{
-				encoding: "utf8",
-				cwd: outDir,
-				env: { ...process.env, ...env },
-			},
-		);
+		expected = nodeReferenceOutput(["--no-deprecation", path.resolve(fixture)], {
+			cwd: outDir,
+			env: { ...process.env, ...env },
+		});
 		compiled = buildNativeBinary({
 			fixture,
 			name: "node-net-unix-compiled",

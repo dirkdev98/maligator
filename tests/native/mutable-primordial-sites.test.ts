@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,14 +9,14 @@ import {
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
 import type { BackendPairResult } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/mutable-primordial-sites.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-mutable-primordial-sites-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
 function oracle(mode: string): string {
-	return execFileSync(process.execPath, [fixture], {
-		encoding: "utf8",
+	return nodeReferenceOutput([fixture], {
 		env: { ...process.env, MUTABLE_SITE_CASE: mode },
 	});
 }

@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,9 +8,10 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/array-iteration-branching.mjs";
-const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" }).trim();
+const expected = nodeReferenceOutput([fixture]).trim();
 
 describe.each([
 	{ primordials: "mutable", realms: false },

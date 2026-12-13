@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,12 +11,13 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 it.each(["mutable", "locked"] as const)(
 	"preserves %s trailing-spread calls and captured rest lifetimes",
 	(primordials) => {
 		const fixture = "tests/local/trailing-spread-calls.mjs";
-		const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		const expected = nodeReferenceOutput([fixture]);
 		const outDir = mkdtempSync(join(tmpdir(), "mal-trailing-spread-"));
 		try {
 			const pair = buildBackendPairFromOneProgramImage({
@@ -60,9 +61,7 @@ it("spreads empty arrays with inherited indices without allocating an iterator",
 				env: { ...process.env, MAL_PERF_STATS: "1" },
 			});
 			expect(measured.status, measured.stderr).toBe(0);
-			expect(measured.stdout).toBe(
-				execFileSync(process.execPath, [fixture, repeats], { encoding: "utf8" }),
-			);
+			expect(measured.stdout).toBe(nodeReferenceOutput([fixture, repeats]));
 			const match = /\biterator_objects=(\d+)/.exec(measured.stderr);
 			expect(match).not.toBeNull();
 			return Number(match![1]);
@@ -98,9 +97,7 @@ it("dispatches a dynamic empty array spread without marshalling arguments", () =
 		]) {
 			const measured = spawnSync(binary, [mode], { encoding: "utf8", env });
 			expect(measured.status, measured.stderr).toBe(0);
-			expect(measured.stdout, mode).toBe(
-				execFileSync(process.execPath, [fixture, mode], { encoding: "utf8" }),
-			);
+			expect(measured.stdout, mode).toBe(nodeReferenceOutput([fixture, mode]));
 			if (mode === "empty" || mode === "own") {
 				const count = /\bnative_spread_call_marshals=(\d+)/.exec(measured.stderr)?.[1];
 				expect(count, mode).toBe(mode === "empty" ? "0" : "1");

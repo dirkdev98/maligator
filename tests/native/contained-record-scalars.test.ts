@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -10,6 +9,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/contained-record-scalars.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-contained-record-scalars-"));
@@ -37,7 +37,7 @@ describe("counter records a loop updates inside a try", () => {
 	let programImage: ProgramImage;
 
 	beforeAll(() => {
-		expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		expected = nodeReferenceOutput([fixture]);
 		({ compiled, interpreted, programImage } = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "contained-record-scalars",

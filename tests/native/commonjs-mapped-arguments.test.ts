@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,11 +8,10 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/commonjs-mapped-arguments.cjs";
-const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" })
-	.trimEnd()
-	.split("\n");
+const expected = nodeReferenceOutput([fixture]).trimEnd().split("\n");
 
 describe.each(["mutable", "locked"] as const)(
 	"CommonJS mapped arguments with %s primordials",

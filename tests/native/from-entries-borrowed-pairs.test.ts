@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,18 +11,18 @@ import {
 	HOST_MAIN,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(join(tmpdir(), "mal-from-entries-pairs-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 function oracle(fixture: string, env: NodeJS.ProcessEnv, realms = false) {
-	return execFileSync(
-		process.execPath,
+	return nodeReferenceOutput(
 		[
 			"--expose-gc",
 			"-e",
 			`${realms ? 'globalThis.$262={createRealm(){return {global:require("node:vm").runInNewContext("globalThis")}}};' : ""}require("node:vm").runInThisContext(require("node:fs").readFileSync(${JSON.stringify(fixture)},"utf8"));`,
 		],
-		{ encoding: "utf8", env: { ...process.env, ...env } },
+		{ env: { ...process.env, ...env } },
 	);
 }
 function observe(

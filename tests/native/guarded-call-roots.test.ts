@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 it.each([false, true])(
 	"retains detached private values across guarded hits, collecting misses and throws with profiling=%s",
@@ -18,9 +18,7 @@ it.each([false, true])(
 		const fixture = "tests/local/guarded-call-roots.mjs";
 		const directory = mkdtempSync(join(tmpdir(), "mal-guarded-call-roots-"));
 		try {
-			const expected = execFileSync(process.execPath, ["--expose-gc", fixture], {
-				encoding: "utf8",
-			});
+			const expected = nodeReferenceOutput(["--expose-gc", fixture]);
 			const { compiled, interpreted, programImage } = buildBackendPairFromOneProgramImage(
 				{
 					fixture,

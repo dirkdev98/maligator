@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,12 +8,11 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 it("scalarizes locked rest element reads without losing argument roots", () => {
 	const fixture = "tests/local/rest-index-scalarization.js";
-	const expected = execFileSync(process.execPath, [fixture], {
-		encoding: "utf8",
-	});
+	const expected = nodeReferenceOutput([fixture]);
 	const outDir = mkdtempSync(join(tmpdir(), "mal-rest-index-scalarization-"));
 	try {
 		const pair = buildBackendPairFromOneProgramImage({

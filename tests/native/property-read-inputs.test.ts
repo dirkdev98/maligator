@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +10,7 @@ import {
 	resolveHarnessExecutionInvocation,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/property-read-inputs.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-property-inputs-"));
@@ -19,8 +20,7 @@ describe("property-read input and branch regions", () => {
 	it.each(["mutable", "locked"] as const)(
 		"preserves typeof, truthiness, wide reference reads and fallback order under %s primordials",
 		(primordials) => {
-			const expected = execFileSync(process.execPath, ["--expose-gc", fixture], {
-				encoding: "utf8",
+			const expected = nodeReferenceOutput(["--expose-gc", fixture], {
 				env: { ...process.env, MAL_PRIMORDIALS: primordials },
 				timeout: 30000,
 			});

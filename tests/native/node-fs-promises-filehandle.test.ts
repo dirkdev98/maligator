@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -9,6 +8,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const directory = mkdtempSync(path.join(tmpdir(), "mal-fs-filehandle-"));
 const fixture = "tests/local/node-fs-promises-filehandle.mjs";
@@ -16,9 +16,8 @@ let binaries: ReturnType<typeof buildBackendPairFromOneProgramImage>;
 let expected: string;
 
 beforeAll(() => {
-	expected = execFileSync(process.execPath, [fixture], {
+	expected = nodeReferenceOutput([fixture], {
 		env: { ...process.env, TMPDIR: directory },
-		encoding: "utf8",
 		stdio: ["ignore", "pipe", "ignore"],
 	});
 	binaries = buildBackendPairFromOneProgramImage({

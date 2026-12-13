@@ -1,10 +1,10 @@
-import { execFileSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import {
 	assertResultPass,
 	buildNativeBinary,
 	runToStdout,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 describe("shared IEEE-754 binary16 conversion", () => {
 	it.each([
@@ -14,7 +14,7 @@ describe("shared IEEE-754 binary16 conversion", () => {
 		"matches Node for binary16 conversions and view copies in %s mode",
 		(_name, compiled) => {
 			const fixture = "tests/local/float16.js";
-			const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+			const expected = nodeReferenceOutput([fixture]);
 			const binary = buildNativeBinary({
 				fixture,
 				name: `float16-${compiled ? "compiled" : "interpreted"}`,

@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +8,7 @@ import {
 	HOST_MAIN,
 	runToStdout,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/regexp-leading-lookbehind.js";
 
@@ -16,7 +16,7 @@ describe("RegExp leading lookbehinds", () => {
 	it("match like Node across global, sticky, Unicode and Latin-1 searches", () => {
 		const outDir = mkdtempSync(join(tmpdir(), "mal-regexp-lookbehind-"));
 		try {
-			const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+			const expected = nodeReferenceOutput([fixture]);
 			const { compiled, interpreted } = buildBackendPairFromOneProgramImage({
 				fixture,
 				name: "regexp-leading-lookbehind",

@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -9,6 +8,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-builtin-missing-properties-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
@@ -21,13 +21,11 @@ describe("static names missing from builtin prototype chains", () => {
 	let interpreted: string;
 
 	beforeAll(() => {
-		expected = execFileSync(
-			process.execPath,
-			["--no-deprecation", "--harmony-shadow-realm", fixture],
-			{
-				encoding: "utf8",
-			},
-		);
+		expected = nodeReferenceOutput([
+			"--no-deprecation",
+			"--harmony-shadow-realm",
+			fixture,
+		]);
 		compiled = buildNativeBinary({
 			fixture,
 			name: "builtin-missing-properties-compiled",

@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +8,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/intl-list-format.js";
 const gcEnvironments = ["MAL_ASAN", "MAL_UBSAN", "MAL_TSAN"].some(
@@ -47,8 +47,7 @@ describe.each(["compiled", "interpreted"] as const)("%s ListFormat", (backend) =
 		["protocol", "observes constructor and iterator effects"],
 	])("%s: %s", (scenario) => {
 		const env = { LIST_SCENARIO: scenario, MAL_HOST_GC: "1" };
-		const oracle = execFileSync(process.execPath, ["--expose-gc", fixture], {
-			encoding: "utf8",
+		const oracle = nodeReferenceOutput(["--expose-gc", fixture], {
 			env: { ...process.env, ...env },
 			maxBuffer: 8 * 1024 * 1024,
 		});

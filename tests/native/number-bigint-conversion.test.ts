@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +9,7 @@ import {
 	resolveHarnessExecutionInvocation,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/number-bigint-conversion.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-number-bigint-conversion-"));
@@ -17,9 +18,8 @@ it.each(["locked", "mutable"] as const)(
 	"preserves BigInt conversion and observable fallback under %s primordials",
 	(primordials) => {
 		const environment = { ...process.env, NUMBER_CONVERSION_PRIMORDIALS: primordials };
-		const expected = execFileSync(process.execPath, [fixture, "values"], {
+		const expected = nodeReferenceOutput([fixture, "values"], {
 			env: environment,
-			encoding: "utf8",
 			timeout: 10000,
 		});
 		const pair = buildBackendPairFromOneProgramImage({

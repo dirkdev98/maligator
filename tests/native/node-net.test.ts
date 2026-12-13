@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -10,6 +9,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-node-net-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
@@ -44,10 +44,7 @@ describe("node:net Socket", () => {
 
 it("notifies on idle sockets and rearms on activity without keeping the process alive", () => {
 	const fixture = "tests/local/node-net-timeout.mjs";
-	const reference = execFileSync(process.execPath, [fixture], {
-		encoding: "utf-8",
-		timeout: 10_000,
-	});
+	const reference = nodeReferenceOutput([fixture], { timeout: 10_000 });
 	for (const compiled of [true, false]) {
 		const binary = buildNativeBinary({
 			fixture,

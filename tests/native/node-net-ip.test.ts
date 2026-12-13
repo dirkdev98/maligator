@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -9,11 +8,12 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 it("matches Node IP predicates, coercion order, zone identifiers, and construction", () => {
 	const directory = mkdtempSync(path.join(tmpdir(), "mal-net-ip-"));
 	const fixture = "tests/local/node-net-ip.mjs";
-	const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" }).trim();
+	const expected = nodeReferenceOutput([fixture]).trim();
 	try {
 		const pair = buildBackendPairFromOneProgramImage({
 			fixture,

@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,14 +8,14 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/literal-object-assign.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-literal-assign-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 const commonjsFixture = join(outDir, "literal-object-assign.cjs");
 writeFileSync(commonjsFixture, readFileSync(fixture, "utf8"));
 function expected(scenario: string, fixture: string) {
-	return execFileSync(process.execPath, [fixture], {
-		encoding: "utf8",
+	return nodeReferenceOutput([fixture], {
 		env: { ...process.env, LITERAL_ASSIGN_CASE: scenario },
 	});
 }
@@ -132,7 +131,7 @@ it("keeps throwing Set in a sloppy caller", () => {
 			engine: { eval: false, realms: false },
 		}),
 	});
-	const oracle = execFileSync(process.execPath, [sloppyFixture], { encoding: "utf8" });
+	const oracle = nodeReferenceOutput([sloppyFixture]);
 	for (const binary of [sloppy.compiled, sloppy.interpreted])
 		expect(runToStdout(binary)).toBe(oracle);
 });
@@ -146,7 +145,7 @@ it("observes foreign values and replaced foreign builtins with realms enabled", 
 			engine: { primordials: "mutable", realms: true, eval: true },
 		}),
 	});
-	const oracle = execFileSync(process.execPath, [realmFixture], { encoding: "utf8" });
+	const oracle = nodeReferenceOutput([realmFixture]);
 	for (const binary of [realms.compiled, realms.interpreted]) {
 		expect(runToStdout(binary)).toBe(oracle);
 		expect(runToStdout(binary, { env: STRESS_ENV })).toBe(oracle);

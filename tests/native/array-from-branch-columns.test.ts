@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +11,7 @@ import {
 	scaledNativeRunTimeoutMs,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/array-from-branch-columns.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-array-branch-"));
@@ -42,8 +43,7 @@ beforeAll(() => {
 	});
 });
 function expected(scenario: string): string {
-	return execFileSync(process.execPath, [fixture], {
-		encoding: "utf8",
+	return nodeReferenceOutput([fixture], {
 		env: { ...process.env, ARRAY_BRANCH_CASE: scenario },
 	});
 }

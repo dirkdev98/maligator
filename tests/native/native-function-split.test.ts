@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -11,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/native-function-split.js";
 // Small enough that every large fixture function splits into nested and packed parts.
@@ -34,7 +34,7 @@ describe("outlined native function parts", () => {
 	let binary: string;
 	let image: ProgramImage;
 	beforeAll(() => {
-		expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		expected = nodeReferenceOutput([fixture]);
 		const result = buildNativeBinaryResult({
 			fixture,
 			name: "native-function-split",

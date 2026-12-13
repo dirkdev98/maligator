@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +11,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/sort-callback-continuation.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-sort-continuation-"));
@@ -46,8 +47,7 @@ describe("sort callback continuation after numeric admission declines", () => {
 				expect(selectedNames).toContain(name);
 			for (const kind of ["array", "typed", "mixed"]) {
 				const env = { SORT_CALLBACK_KIND: kind, MAL_HOST_GC: "1" };
-				const expected = execFileSync(process.execPath, [fixture], {
-					encoding: "utf8",
+				const expected = nodeReferenceOutput([fixture], {
 					env: { ...process.env, ...env },
 				});
 				for (const binary of [pair.compiled, pair.interpreted])
@@ -76,14 +76,10 @@ describe("sort callback continuation after numeric admission declines", () => {
 
 	it("preserves foreign builtin result realms and local comparator exceptions", () => {
 		const realmFixture = "tests/local/sort-callback-realms.js";
-		const expected = execFileSync(
-			process.execPath,
-			[
-				"-e",
-				`globalThis.$262={createRealm(){return {global:require("node:vm").runInNewContext("globalThis")};}};require(${JSON.stringify(join(process.cwd(), realmFixture))});`,
-			],
-			{ encoding: "utf8" },
-		);
+		const expected = nodeReferenceOutput([
+			"-e",
+			`globalThis.$262={createRealm(){return {global:require("node:vm").runInNewContext("globalThis")};}};require(${JSON.stringify(join(process.cwd(), realmFixture))});`,
+		]);
 		for (const compiled of [true, false]) {
 			const built = buildNativeBinaryResult({
 				fixture: realmFixture,

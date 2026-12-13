@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -11,6 +11,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/typed-array-reduce-region.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-typed-reduce-"));
@@ -19,14 +20,10 @@ afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 describe("TypedArray reduction invocation", () => {
 	it("retains builtin and callback realms across foreign reductions and throws", () => {
 		const realmFixture = "tests/local/typed-array-reduce-realms.js";
-		const expected = execFileSync(
-			process.execPath,
-			[
-				"-e",
-				`globalThis.$262 = { createRealm() { return { global: require("node:vm").runInNewContext("globalThis") }; } }; require(${JSON.stringify(path.resolve(realmFixture))});`,
-			],
-			{ encoding: "utf8" },
-		);
+		const expected = nodeReferenceOutput([
+			"-e",
+			`globalThis.$262 = { createRealm() { return { global: require("node:vm").runInNewContext("globalThis") }; } }; require(${JSON.stringify(path.resolve(realmFixture))});`,
+		]);
 		for (const compiled of [true, false]) {
 			const built = buildNativeBinaryResult({
 				fixture: realmFixture,
@@ -49,7 +46,7 @@ describe("TypedArray reduction invocation", () => {
 	it.each(["mutable", "locked"] as const)(
 		"resumes boxed values without replay and keeps live captures under %s primordials",
 		(primordials) => {
-			const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+			const expected = nodeReferenceOutput([fixture]);
 			const pair = buildBackendPairFromOneProgramImage({
 				fixture,
 				name: `typed-reduce-${primordials}`,

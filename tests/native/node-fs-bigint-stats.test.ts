@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +7,7 @@ import {
 	HOST_MAIN,
 	runToStdout,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/node-fs-bigint-stats.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-node-fs-bigint-stats-"));
@@ -15,7 +15,7 @@ afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 let pair: ReturnType<typeof buildBackendPairFromOneProgramImage>;
 let expected: string;
 beforeAll(() => {
-	expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	expected = nodeReferenceOutput([fixture]);
 	pair = buildBackendPairFromOneProgramImage({
 		fixture,
 		name: "node-fs-bigint-stats",

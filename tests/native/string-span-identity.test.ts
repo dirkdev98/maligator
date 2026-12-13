@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +11,7 @@ import {
 	HOST_MAIN,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const outDir = mkdtempSync(join(tmpdir(), "mal-span-identity-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 function run(target: string, env: NodeJS.ProcessEnv, context: string) {
@@ -47,8 +48,7 @@ describe("String identity ranges and ignored arguments", () => {
 				"fallback",
 			]) {
 				const env = { SPAN_IDENTITY_MODE: mode, SPAN_IDENTITY_PRIMORDIALS: primordials };
-				const expected = execFileSync(process.execPath, ["--expose-gc", fixture], {
-					encoding: "utf8",
+				const expected = nodeReferenceOutput(["--expose-gc", fixture], {
 					timeout: 10000,
 					env: { ...process.env, ...env },
 				});
@@ -88,14 +88,13 @@ describe("String identity ranges and ignored arguments", () => {
 	);
 	it("preserves foreign identity methods and wrapper versus incompatible receiver brands", () => {
 		const fixture = "tests/local/string-span-identity-realms.js";
-		const expected = execFileSync(
-			process.execPath,
+		const expected = nodeReferenceOutput(
 			[
 				"--expose-gc",
 				"-e",
 				`globalThis.$262={createRealm(){return {global:require("node:vm").runInNewContext("globalThis")}}};require("node:vm").runInThisContext(require("node:fs").readFileSync(${JSON.stringify(fixture)},"utf8"));`,
 			],
-			{ encoding: "utf8", timeout: 10000 },
+			{ timeout: 10000 },
 		);
 		for (const compiled of [true, false]) {
 			const built = buildNativeBinaryResult({

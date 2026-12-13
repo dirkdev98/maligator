@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +9,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/record-sort-callback.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-record-sort-callback-"));
@@ -93,10 +94,7 @@ describe("record sort callback kernels", () => {
 		{ scenario: "stringProxies", behavior: "retains String proxy access" },
 	])("$behavior", ({ scenario }) => {
 		const env = { RECORD_SORT_CASE: scenario };
-		const expected = execFileSync(process.execPath, [fixture], {
-			encoding: "utf8",
-			env: { ...process.env, ...env },
-		});
+		const expected = nodeReferenceOutput([fixture], { env: { ...process.env, ...env } });
 		for (const binary of [pair.compiled, pair.interpreted])
 			expect(runToStdout(binary, { env })).toBe(expected);
 	});
@@ -164,8 +162,7 @@ describe("record sort callback kernels", () => {
 		"stringGetters",
 	])("keeps records rooted through %s collection and sorting", (scenario) => {
 		const env = { ...STRESS_ENV, RECORD_SORT_CASE: scenario };
-		const expected = execFileSync(process.execPath, [fixture], {
-			encoding: "utf8",
+		const expected = nodeReferenceOutput([fixture], {
 			env: { ...process.env, RECORD_SORT_CASE: scenario },
 		});
 		for (const binary of [pair.compiled, pair.interpreted])

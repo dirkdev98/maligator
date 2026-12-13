@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +7,7 @@ import {
 	buildBackendPairFromOneProgramImage,
 	runToStdout,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/commonjs-require/main.cjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-commonjs-require-"));
@@ -15,7 +15,7 @@ let pair: ReturnType<typeof buildBackendPairFromOneProgramImage>;
 let nodeOutput: string;
 
 beforeAll(() => {
-	nodeOutput = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	nodeOutput = nodeReferenceOutput([fixture]);
 	pair = buildBackendPairFromOneProgramImage({
 		fixture,
 		name: "commonjs-require",

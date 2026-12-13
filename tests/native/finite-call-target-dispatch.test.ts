@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -9,6 +8,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-finite-call-target-dispatch-"));
 const expected = ["finite-call-target-dispatch PASS"];
@@ -186,7 +186,7 @@ describe("escaped object literal method calls", () => {
 	] as const)(
 		"falls back when the escaped field is replaced in %s output",
 		(_, binary) => {
-			const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+			const expected = nodeReferenceOutput([fixture]);
 			expect(runToStdout(binary(), { env: { MAL_HOST_GC: "1" } })).toBe(expected);
 			expect(runToStdout(binary(), { env: { MAL_HOST_GC: "1", ...STRESS_ENV } })).toBe(
 				expected,

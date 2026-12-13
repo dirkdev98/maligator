@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -9,6 +8,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const directory = mkdtempSync(path.join(tmpdir(), "mal-node-fs-dir-read-"));
 const fixture = "tests/local/node-fs-dir-read.cjs";
@@ -31,8 +31,7 @@ it.each([
 	["close", "finishes outstanding directory reads before closing the handle"],
 ])("%s: %s", (scenario) => {
 	const fixtureEnv = { DIR_READ_CASE: scenario, TMPDIR: directory };
-	const expected = execFileSync(process.execPath, [fixture], {
-		encoding: "utf8",
+	const expected = nodeReferenceOutput([fixture], {
 		env: { ...process.env, ...fixtureEnv },
 	});
 	for (const binary of [binaries.compiled, binaries.interpreted]) {

@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -24,6 +23,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 it("executes every truthiness mask in canonical and guarded bodies with arbitrary fallback results", () => {
 	const directory = mkdtempSync(join(tmpdir(), "mal-truthiness-masks-"));
@@ -147,7 +147,7 @@ console.log(checks,truthy);
 			config,
 			nativeStackRoots: "precise",
 		});
-		const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		const expected = nodeReferenceOutput([fixture]);
 		expect(runToStdout(binary)).toBe(expected);
 		expect(runToStdout(binary, { env: STRESS_ENV, timeoutMs: 120000 })).toBe(expected);
 	} finally {

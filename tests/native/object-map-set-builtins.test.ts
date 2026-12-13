@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -12,6 +12,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/object-map-set-builtins.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-object-map-set-builtins-"));
@@ -49,10 +50,7 @@ describe("Object Map and Set builtins", () => {
 	});
 
 	it("matches Node for live collection cursors and mutable iterator fallbacks", () => {
-		const expected = execFileSync(process.execPath, [fixture], {
-			encoding: "utf8",
-			timeout: 10_000,
-		});
+		const expected = nodeReferenceOutput([fixture], { timeout: 10_000 });
 		const { executable, args } = resolveHarnessExecutionInvocation(mutableCompiled);
 		const result = spawnSync(executable, args, {
 			encoding: "utf8",

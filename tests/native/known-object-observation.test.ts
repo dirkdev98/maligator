@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/known-object-observation.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-known-object-observation-"));
@@ -35,8 +36,7 @@ describe("known builtin object observations", () => {
 					OBJECT_OBSERVER_CASE: mode,
 					MAL_HOST_GC: "1",
 				};
-				const expected = execFileSync(process.execPath, ["--expose-gc", fixture], {
-					encoding: "utf8",
+				const expected = nodeReferenceOutput(["--expose-gc", fixture], {
 					env: { ...process.env, ...env },
 				});
 				for (const binary of [pair.compiled, pair.interpreted])

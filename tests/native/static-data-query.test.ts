@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,12 +9,13 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 it.each([false, true])(
 	"preserves static-data coercion and effects with profiling %s",
 	(profileEnabled) => {
 		const fixture = "tests/local/static-data-query.mjs";
-		const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		const expected = nodeReferenceOutput([fixture]);
 		const outDir = mkdtempSync(join(tmpdir(), "mal-static-query-"));
 		try {
 			const pair = buildBackendPairFromOneProgramImage({
@@ -43,7 +43,7 @@ it.each([false, true])(
 
 it("executes static queries across image growth during coercion", () => {
 	const fixture = "tests/local/static-data-query-adoption.mjs";
-	const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	const expected = nodeReferenceOutput([fixture]);
 	const outDir = mkdtempSync(join(tmpdir(), "mal-static-query-adoption-"));
 	try {
 		const pair = buildBackendPairFromOneProgramImage({

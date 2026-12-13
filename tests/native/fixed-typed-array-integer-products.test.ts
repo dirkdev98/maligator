@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +8,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/fixed-typed-array-integer-products.js";
 const loopKernels = [
@@ -35,9 +35,7 @@ describe.each(["mutable", "locked"] as const)(
 		let actual: Array<Record<string, unknown>>;
 		let pair: ReturnType<typeof buildBackendPairFromOneProgramImage>;
 		beforeAll(() => {
-			expected = JSON.parse(
-				execFileSync(process.execPath, [fixture], { encoding: "utf8" }),
-			) as Record<string, unknown>;
+			expected = JSON.parse(nodeReferenceOutput([fixture])) as Record<string, unknown>;
 			pair = buildBackendPairFromOneProgramImage({
 				fixture,
 				name: `integer-products-${primordials}`,

@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -9,6 +8,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-native-instanceof-shapes-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
@@ -21,11 +21,7 @@ describe("instanceof over unusual right and left sides", () => {
 	let interpreted: string;
 
 	beforeAll(() => {
-		expected = execFileSync(
-			process.execPath,
-			["--no-deprecation", "--expose-gc", fixture],
-			{ encoding: "utf8" },
-		);
+		expected = nodeReferenceOutput(["--no-deprecation", "--expose-gc", fixture]);
 		compiled = buildNativeBinary({
 			fixture,
 			name: "native-instanceof-shapes-compiled",

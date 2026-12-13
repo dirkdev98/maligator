@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -9,6 +9,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-checked-array-integers-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
@@ -24,7 +25,7 @@ it.each(["mutable", "locked"] as const)(
 			config: resolveBuildConfig({ engine: { primordials } }),
 			environment: { ...process.env, MAL_PERF_STATS: "1" },
 		});
-		const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		const expected = nodeReferenceOutput([fixture]);
 		const measured = spawnSync(pair.compiled, [], {
 			encoding: "utf8",
 			timeout: 60000,

@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixtures = [
 	{
@@ -89,8 +89,7 @@ it.each(
 	(testCase) => {
 		const { fixture, name, optimized, primordials } = testCase;
 		const environment = { MAL_PRIMORDIALS: primordials };
-		const expected = execFileSync(process.execPath, ["--expose-gc", fixture], {
-			encoding: "utf8",
+		const expected = nodeReferenceOutput(["--expose-gc", fixture], {
 			env: { ...process.env, ...environment },
 		});
 		const directory = mkdtempSync(join(tmpdir(), "mal-static-membership-"));

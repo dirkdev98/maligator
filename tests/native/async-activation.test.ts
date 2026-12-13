@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +9,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/async-activation.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-async-activation-"));
@@ -19,7 +19,7 @@ let expected: string;
 let mutableExpected: string;
 
 beforeAll(() => {
-	expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	expected = nodeReferenceOutput([fixture]);
 	for (const primordials of ["locked", "mutable"] as const) {
 		const pair = buildBackendPairFromOneProgramImage({
 			fixture,
@@ -31,9 +31,7 @@ beforeAll(() => {
 		binaries.push(pair.compiled, pair.interpreted);
 	}
 	const mutableFixture = "tests/local/async-activation-mutable.mjs";
-	mutableExpected = execFileSync(process.execPath, [mutableFixture], {
-		encoding: "utf8",
-	});
+	mutableExpected = nodeReferenceOutput([mutableFixture]);
 	const pair = buildBackendPairFromOneProgramImage({
 		fixture: mutableFixture,
 		name: "async-activation-mutations",

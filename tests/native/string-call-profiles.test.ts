@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -17,6 +16,7 @@ import {
 	dynamicCallProfiles,
 	dynamicCallProfileSource,
 } from "../helpers/dynamic-call-profiles.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 import {
 	constantStringCallCases,
 	dynamicStringCallCases,
@@ -85,9 +85,7 @@ console.log('apply-getters',String.prototype.toLocaleLowerCase.apply('I',{
 }),events.join('|'));
 `,
 				);
-				const expected = execFileSync(process.execPath, [fixture], {
-					encoding: "utf8",
-				});
+				const expected = nodeReferenceOutput([fixture]);
 				const pair = buildBackendPairFromOneProgramImage({
 					fixture,
 					name: "string-call-profiles",
@@ -264,10 +262,7 @@ for(const method of ${JSON.stringify(methods)}){
 }
 `,
 				);
-				const expected = execFileSync(process.execPath, [fixture], {
-					encoding: "utf8",
-					maxBuffer: 16 * 1024 * 1024,
-				});
+				const expected = nodeReferenceOutput([fixture], { maxBuffer: 16 * 1024 * 1024 });
 				const pair = buildBackendPairFromOneProgramImage({
 					fixture,
 					name: "dynamic-string-profiles",

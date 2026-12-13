@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +8,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/promise-any-errors.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-promise-any-errors-"));
@@ -33,10 +33,7 @@ it.each([
 	],
 ])("%s: %s", (scenario) => {
 	const env = { PROMISE_ANY_ERRORS_CASE: scenario };
-	const expected = execFileSync(process.execPath, [fixture], {
-		encoding: "utf8",
-		env: { ...process.env, ...env },
-	});
+	const expected = nodeReferenceOutput([fixture], { env: { ...process.env, ...env } });
 	for (const target of [pair.compiled, pair.interpreted]) {
 		expect(runToStdout(target, { env })).toBe(expected);
 		expect(runToStdout(target, { env: { ...STRESS_ENV, ...env } })).toBe(expected);

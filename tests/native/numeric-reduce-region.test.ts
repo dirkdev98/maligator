@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -10,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/numeric-reduce-region.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-numeric-reduce-"));
@@ -19,7 +20,7 @@ describe("numeric reduction invocation", () => {
 	it.each(["mutable", "locked"] as const)(
 		"resumes boxed values without replay and keeps live captures under %s primordials",
 		(primordials) => {
-			const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+			const expected = nodeReferenceOutput([fixture]);
 			const pair = buildBackendPairFromOneProgramImage({
 				fixture,
 				name: `numeric-reduce-${primordials}`,

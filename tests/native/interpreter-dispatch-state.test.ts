@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -9,6 +8,7 @@ import {
 	scaledNativeRunTimeoutMs,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/interpreter-dispatch-state.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-interpreter-dispatch-state-"));
@@ -20,7 +20,7 @@ describe("localized interpreter dispatch state", () => {
 	let binaries: Array<string>;
 
 	beforeAll(() => {
-		expected = execFileSync(process.execPath, [fixture], { encoding: "utf-8" });
+		expected = nodeReferenceOutput([fixture]);
 		binaries = [true, false].map((compiled) =>
 			buildNativeBinary({
 				fixture,

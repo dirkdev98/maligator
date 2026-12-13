@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -9,6 +8,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 it("checks filesystem access off-thread with Node callbacks, promises, errors, and async context", () => {
 	const directory = mkdtempSync(path.join(tmpdir(), "mal-fs-access-"));
@@ -19,8 +19,7 @@ it("checks filesystem access off-thread with Node callbacks, promises, errors, a
 		writeFileSync(present, "data");
 		writeFileSync(readonly, "data");
 		chmodSync(readonly, 0o400);
-		const expected = execFileSync(process.execPath, [fixture], {
-			encoding: "utf8",
+		const expected = nodeReferenceOutput([fixture], {
 			env: { ...process.env, MAL_FS_ACCESS_ROOT: directory },
 		}).trim();
 		const pair = buildBackendPairFromOneProgramImage({

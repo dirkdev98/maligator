@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +7,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/string-scan.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-string-scan-"));
@@ -23,9 +23,7 @@ describe("pure String scans", () => {
 			name: "string-scan",
 			outDir,
 		}));
-		expected = JSON.parse(
-			execFileSync(process.execPath, [fixture], { encoding: "utf8" }),
-		) as Record<string, unknown>;
+		expected = JSON.parse(nodeReferenceOutput([fixture])) as Record<string, unknown>;
 	});
 	for (const mode of ["compiled", "interpreted"] as const) {
 		it.each(["copies", "segments", "counts", "resets", "errors", "iterators"])(

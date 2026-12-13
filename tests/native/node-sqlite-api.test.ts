@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +8,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const FIXTURE = "tests/local/node-sqlite-api.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-node-sqlite-api-"));
@@ -25,10 +25,7 @@ afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 const run = (backend: "compiled" | "interpreted", scenario: string) =>
 	runToStdout(binaries[backend], { env: { NODE_SQLITE_CASE: scenario, ...STRESS_ENV } });
 const nodeOutput = (scenario: string) =>
-	execFileSync(process.execPath, [FIXTURE], {
-		encoding: "utf8",
-		env: { ...process.env, NODE_SQLITE_CASE: scenario },
-	});
+	nodeReferenceOutput([FIXTURE], { env: { ...process.env, NODE_SQLITE_CASE: scenario } });
 
 describe.each(["compiled", "interpreted"] as const)(
 	"node:sqlite DatabaseSync and StatementSync in %s code",

@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,11 +7,12 @@ import {
 	buildBackendPairFromOneProgramImage,
 	runToStdout,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 it("calls a class method made enumerable through a computed descriptor key", () => {
 	const fixture = "tests/local/computed-method-descriptor.mjs";
 	const env = { ...process.env, METHOD_KEY: "identify" };
-	const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8", env });
+	const expected = nodeReferenceOutput([fixture], { env });
 	const outDir = mkdtempSync(join(tmpdir(), "mal-computed-method-descriptor-"));
 	try {
 		const pair = buildBackendPairFromOneProgramImage({

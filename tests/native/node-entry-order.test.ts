@@ -8,6 +8,7 @@ import {
 	HOST_MAIN,
 	runToStdout,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const directory = mkdtempSync(path.join(tmpdir(), "mal-entry-order-"));
 const source = readFileSync("tests/local/node-entry-order/schedule.js", "utf8");
@@ -42,9 +43,7 @@ it.each([
 			fixture,
 			source + (topLevelAwait ? continuation : `(async () => { ${continuation} })();`),
 		);
-		const expected = checkpoints(
-			execFileSync(process.execPath, [fixture], { encoding: "utf8" }),
-		);
+		const expected = checkpoints(nodeReferenceOutput([fixture]));
 		const pair = buildBackendPairFromOneProgramImage({
 			fixture,
 			name,

@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +9,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/async-generator-yield-await.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-async-generator-yield-await-"));
@@ -17,7 +17,7 @@ let binaries: Array<string>;
 let expected: string;
 
 beforeAll(() => {
-	expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	expected = nodeReferenceOutput([fixture]);
 	// The fixture patches Object.prototype.then to observe each iterator result's Resolve.
 	const pair = buildBackendPairFromOneProgramImage({
 		fixture,

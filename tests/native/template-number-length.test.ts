@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -10,6 +10,7 @@ import {
 	HOST_MAIN,
 	runToStdout,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 describe("templates over Numbers", () => {
 	const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-template-number-length-"));
@@ -17,7 +18,7 @@ describe("templates over Numbers", () => {
 
 	it("measures every Number spelling like the built string in production builds", () => {
 		const fixture = "tests/local/template-number-length.js";
-		const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		const expected = nodeReferenceOutput([fixture]);
 		const pair = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "template-number-length",
@@ -43,9 +44,7 @@ describe("templates over Numbers", () => {
 				env: { ...process.env, MAL_PERF_STATS: "1" },
 				encoding: "utf-8",
 			});
-			expect(result.stdout).toBe(
-				execFileSync(process.execPath, [fixture, String(count)], { encoding: "utf8" }),
-			);
+			expect(result.stdout).toBe(nodeReferenceOutput([fixture, String(count)]));
 			return Number(
 				result.stderr.match(/\[perf-string-allocation-stats\] allocations=([0-9]+)/)?.[1],
 			);

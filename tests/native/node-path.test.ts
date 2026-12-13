@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -11,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-node-path-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
@@ -55,9 +55,7 @@ describe("node:path (POSIX)", () => {
 describe("node:path/posix", () => {
 	it("shares path.posix values and survives replacement of the parent alias", () => {
 		const fixture = "tests/local/node-path-posix.mjs";
-		const expected = execFileSync(process.execPath, [fixture], {
-			encoding: "utf8",
-		}).trim();
+		const expected = nodeReferenceOutput([fixture]).trim();
 		const pair = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "node-path-posix",

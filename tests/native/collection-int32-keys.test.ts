@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -9,6 +9,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/collection-int32-keys.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-collection-int32-keys-"));
@@ -52,9 +53,7 @@ describe("Map and Set lookups of int32 keys", () => {
 			encoding: "utf8",
 		});
 		expect(result.status, result.stderr).toBe(0);
-		expect(result.stdout).toBe(
-			execFileSync(process.execPath, [fixture], { encoding: "utf8" }),
-		);
+		expect(result.stdout).toBe(nodeReferenceOutput([fixture]));
 		const misses = result.stderr.match(/\bkey_non_string_misses=(\d+)/);
 		expect(misses).not.toBeNull();
 		expect(Number(misses![1])).toBeLessThan(lookupsPerTable);

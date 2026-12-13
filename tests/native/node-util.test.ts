@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -11,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-node-util-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
@@ -83,9 +83,7 @@ describe("node:util", () => {
 describe("node:util Unicode conversion", () => {
 	it("replaces unpaired surrogates with Node's coercion and intrinsic behavior", () => {
 		const fixture = "tests/local/node-util-usv.mjs";
-		const expected = execFileSync(process.execPath, [fixture], {
-			encoding: "utf8",
-		}).trim();
+		const expected = nodeReferenceOutput([fixture]).trim();
 		const pair = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "node-util-usv",
@@ -102,9 +100,7 @@ describe("node:util Unicode conversion", () => {
 describe("node:util/types", () => {
 	it("recognizes arguments and native errors without accepting forged brands", () => {
 		const fixture = "tests/local/node-util-brands.mjs";
-		const expected = execFileSync(process.execPath, [fixture], {
-			encoding: "utf8",
-		}).trim();
+		const expected = nodeReferenceOutput([fixture]).trim();
 		const pair = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "node-util-brands",
@@ -118,9 +114,7 @@ describe("node:util/types", () => {
 	});
 	it("keeps the original submodule after the parent property is replaced", () => {
 		const fixture = "tests/local/node-util-types-cache.mjs";
-		const expected = execFileSync(process.execPath, [fixture], {
-			encoding: "utf8",
-		}).trim();
+		const expected = nodeReferenceOutput([fixture]).trim();
 		const pair = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "node-util-types-cache",
@@ -134,9 +128,7 @@ describe("node:util/types", () => {
 	});
 	it("shares predicates with util.types and checks brands without reading properties", () => {
 		const fixture = "tests/local/node-util-types.mjs";
-		const expected = JSON.parse(
-			execFileSync(process.execPath, [fixture], { encoding: "utf8" }),
-		) as TypeResults;
+		const expected = JSON.parse(nodeReferenceOutput([fixture])) as TypeResults;
 		// The audited surface follows Node 26 wrappers; Node 24 differs in metadata and constructors.
 		const node26Wrappers = new Set(["isDataView", "isKeyObject", "isCryptoKey"]);
 		for (const row of expected.results) {

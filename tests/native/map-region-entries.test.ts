@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -11,6 +11,7 @@ import {
 	resolveHarnessExecutionInvocation,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/map-region-entries.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-map-region-"));
@@ -58,8 +59,7 @@ describe("region-local Map entries", () => {
 					MAL_MAP_MUTABLE: primordials,
 					MAL_MAP_REGION_MODE: mode,
 				};
-				const expected = execFileSync(process.execPath, ["--expose-gc", fixture], {
-					encoding: "utf8",
+				const expected = nodeReferenceOutput(["--expose-gc", fixture], {
 					env: { ...process.env, ...env },
 				});
 				for (const binary of [pair.compiled, pair.interpreted])

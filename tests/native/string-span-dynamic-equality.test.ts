@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +11,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/string-span-dynamic-equality.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-span-equal-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
@@ -31,8 +32,7 @@ describe("string span strict equality with dynamic inputs", () => {
 			for (const mode of ["values", "fallback"]) {
 				const context = `${primordials} ${mode}`;
 				const env = { MAL_HOST_GC: "1", SPAN_EQUAL_KIND: mode };
-				const expected = execFileSync(process.execPath, ["--expose-gc", fixture], {
-					encoding: "utf8",
+				const expected = nodeReferenceOutput(["--expose-gc", fixture], {
 					timeout: 10_000,
 					env: { ...process.env, ...env },
 				});

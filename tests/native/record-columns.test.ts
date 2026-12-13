@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +11,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/record-columns.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-record-columns-"));
@@ -19,8 +20,7 @@ const commonjsFixture = join(outDir, "record-columns.cjs");
 writeFileSync(commonjsFixture, readFileSync(fixture, "utf8"));
 
 function expected(scenario: string, fixture: string): string {
-	return execFileSync(process.execPath, [fixture], {
-		encoding: "utf8",
+	return nodeReferenceOutput([fixture], {
 		env: { ...process.env, RECORD_COLUMNS_CASE: scenario },
 	});
 }
@@ -165,10 +165,7 @@ it("scalar-replaces private record arrays while preserving observed record ident
 		).toBe(false);
 	}
 	const env = { ...STRESS_ENV, RECORD_ARRAY_ITERATIONS: "23" };
-	const expected = execFileSync(process.execPath, [fixture], {
-		encoding: "utf8",
-		env: { ...process.env, ...env },
-	});
+	const expected = nodeReferenceOutput([fixture], { env: { ...process.env, ...env } });
 	for (const binary of [pair.compiled, pair.interpreted])
 		expect(runToStdout(binary, { env })).toBe(expected);
 }, 600000);

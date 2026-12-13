@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -16,6 +15,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 it("reads a file with only the named createReadStream import", () => {
 	const outDir = mkdtempSync(path.join(tmpdir(), "mal-fs-read-stream-"));
@@ -49,9 +49,7 @@ it("matches Node for fs vector IO, directory handles, file write streams, and th
 	const directory = mkdtempSync(path.join(tmpdir(), "mal-fs-streams-test-"));
 	const fixture = "tests/local/node-fs-streams.mjs";
 	try {
-		const expected = execFileSync(process.execPath, [fixture], {
-			encoding: "utf8",
-		}).trim();
+		const expected = nodeReferenceOutput([fixture]).trim();
 		const pair = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "node-fs-streams",
@@ -72,9 +70,7 @@ it("matches Node for batched write stream writes, positions, failures, and destr
 	const directory = mkdtempSync(path.join(tmpdir(), "mal-fs-write-batches-test-"));
 	const fixture = "tests/local/node-fs-write-stream-batches.mjs";
 	try {
-		const expected = execFileSync(process.execPath, [fixture], {
-			encoding: "utf8",
-		}).trim();
+		const expected = nodeReferenceOutput([fixture]).trim();
 		const pair = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "node-fs-write-stream-batches",
@@ -95,9 +91,7 @@ it("matches Node for fs stream open, finish, end, destroy, and close ordering", 
 	const directory = mkdtempSync(path.join(tmpdir(), "mal-fs-lifecycle-test-"));
 	const fixture = "tests/local/node-fs-stream-lifecycle.mjs";
 	try {
-		const expected = execFileSync(process.execPath, [fixture], {
-			encoding: "utf8",
-		}).trim();
+		const expected = nodeReferenceOutput([fixture]).trim();
 		const pair = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "node-fs-stream-lifecycle",

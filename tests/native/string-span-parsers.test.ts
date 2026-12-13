@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -11,21 +11,18 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/string-span-parsers.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-span-parsers-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 describe("numeric parsers over rooted string spans", () => {
 	it("preserves foreign parser realms and captured callees across coercion", () => {
 		const fixture = "tests/local/string-span-parsers-realms.js";
-		const expected = execFileSync(
-			process.execPath,
-			[
-				"--expose-gc",
-				"-e",
-				`globalThis.$262={createRealm(){return {global:require("node:vm").runInNewContext("globalThis")}}};require(${JSON.stringify(resolve(fixture))});`,
-			],
-			{ encoding: "utf8" },
-		);
+		const expected = nodeReferenceOutput([
+			"--expose-gc",
+			"-e",
+			`globalThis.$262={createRealm(){return {global:require("node:vm").runInNewContext("globalThis")}}};require(${JSON.stringify(resolve(fixture))});`,
+		]);
 		for (const compiled of [true, false]) {
 			const built = buildNativeBinaryResult({
 				fixture,
@@ -52,8 +49,7 @@ describe("numeric parsers over rooted string spans", () => {
 		(primordials) => {
 			const env = { MAL_HOST_GC: "1", MAL_SPAN_MUTABLE: primordials };
 			const oracle = (extra = {}) =>
-				execFileSync(process.execPath, ["--expose-gc", fixture], {
-					encoding: "utf8",
+				nodeReferenceOutput(["--expose-gc", fixture], {
 					env: { ...process.env, ...env, ...extra },
 				});
 			const expected = oracle();

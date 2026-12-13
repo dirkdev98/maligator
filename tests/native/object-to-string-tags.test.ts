@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -10,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/object-to-string-tags.mjs";
 const PERF_ENV = { ...process.env, MAL_PERF_STATS: "1" };
@@ -35,8 +36,7 @@ it("tags common and exotic receivers like Node, also after a watched prototype g
 			{ primordials: "mutable", env: { MAL_TEST_CASE: "mutate" } },
 		] as const;
 		for (const { primordials, env } of cases) {
-			const expected = execFileSync(process.execPath, [fixture], {
-				encoding: "utf8",
+			const expected = nodeReferenceOutput([fixture], {
 				env: { ...process.env, ...env },
 			});
 			const { compiled, interpreted } = buildBackendPairFromOneProgramImage({

@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +9,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/for-await-node-stream.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-for-await-node-stream-"));
@@ -20,10 +20,7 @@ let expectedReadPatchesFirst: string;
 
 beforeAll(() => {
 	const node = (env: NodeJS.ProcessEnv) =>
-		execFileSync(process.execPath, [fixture], {
-			encoding: "utf8",
-			env: { ...process.env, ...env },
-		});
+		nodeReferenceOutput([fixture], { env: { ...process.env, ...env } });
 	expected = node({});
 	expectedReadPatchesFirst = node(readPatchesFirst);
 	// The fixture patches Object.prototype.then and Promise.prototype.constructor.

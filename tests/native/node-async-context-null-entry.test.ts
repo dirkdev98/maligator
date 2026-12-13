@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -9,6 +8,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/node-async-context-null-entry.mjs";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-async-context-null-entry-"));
@@ -27,7 +27,7 @@ describe("AsyncLocalStorage contexts installed by callbacks that start without o
 				compiled,
 			}),
 		);
-		expected = execFileSync(process.execPath, [fixture], { encoding: "utf-8" });
+		expected = nodeReferenceOutput([fixture]);
 	});
 
 	it("scopes enterWith to the callback's continuations like Node", () => {

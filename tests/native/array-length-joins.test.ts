@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -12,6 +11,7 @@ import {
 	HOST_MAIN,
 	runToStdout,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 it.each([true, false])(
 	"reads the own length of an array chosen by a condition with compiled=%s",
@@ -20,7 +20,7 @@ it.each([true, false])(
 		try {
 			const fixture = resolve("tests/local/array-length-joins.mjs");
 			const source = readFileSync(fixture, "utf8");
-			const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+			const expected = nodeReferenceOutput([fixture]);
 			// Exact primordial resolution runs only in a locked single-realm world.
 			const config = resolveBuildConfig({
 				engine: { primordials: "locked", eval: false, realms: false },

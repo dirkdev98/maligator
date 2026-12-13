@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,18 +11,18 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/functional-replacer-callback.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-functional-replacer-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 function nodeOracle(path: string, env: NodeJS.ProcessEnv = {}, realms = false) {
-	return execFileSync(
-		process.execPath,
+	return nodeReferenceOutput(
 		[
 			"-e",
 			`${realms ? 'globalThis.$262={createRealm(){return {global:require("node:vm").runInNewContext("globalThis")};}};' : ""}require("node:vm").runInThisContext(require("node:fs").readFileSync(${JSON.stringify(path)},"utf8"),{filename:${JSON.stringify(path)}});`,
 		],
-		{ encoding: "utf8", env: { ...process.env, ...env } },
+		{ env: { ...process.env, ...env } },
 	);
 }
 

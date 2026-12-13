@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +10,7 @@ import {
 	resolveHarnessExecutionInvocation,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/string-span-handlers.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-span-handlers-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
@@ -59,8 +60,7 @@ describe("string spans beside unrelated exception handlers", () => {
 				"protected",
 			]) {
 				const env = { SPAN_HANDLER_KIND: kind };
-				const expected = execFileSync(process.execPath, ["--expose-gc", fixture], {
-					encoding: "utf8",
+				const expected = nodeReferenceOutput(["--expose-gc", fixture], {
 					timeout: 10000,
 					env: { ...process.env, ...env },
 				});

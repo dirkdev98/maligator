@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -9,13 +8,13 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 it("renames and unlinks paths off-thread with Node callbacks, errors, and captured implementations", () => {
 	const directory = mkdtempSync(path.join(tmpdir(), "mal-fs-path-operations-"));
 	const fixture = "tests/local/node-fs-path-operations.mjs";
 	try {
-		const expected = execFileSync(process.execPath, [fixture], {
-			encoding: "utf8",
+		const expected = nodeReferenceOutput([fixture], {
 			env: { ...process.env, MAL_FS_PATH_ROOT: directory },
 		}).trim();
 		const pair = buildBackendPairFromOneProgramImage({

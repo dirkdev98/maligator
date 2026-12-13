@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -9,14 +8,13 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 it("exposes the shared filesystem constants with Node descriptors and named-import behavior", () => {
 	const directory = mkdtempSync(path.join(tmpdir(), "mal-fs-promises-constants-"));
 	const fixture = "tests/local/node-fs-promises-constants.mjs";
 	try {
-		const expected = execFileSync(process.execPath, [fixture], {
-			encoding: "utf8",
-		}).trim();
+		const expected = nodeReferenceOutput([fixture]).trim();
 		const pair = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "node-fs-promises-constants",

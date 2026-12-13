@@ -1,9 +1,10 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { STRESS_ENV } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = resolve("tests/local/inlined-control-flow.js");
 const cliEntry = resolve("src/index.ts");
@@ -15,7 +16,7 @@ const gcEnvironment =
 		: STRESS_ENV;
 
 describe("callees copied into their callers with their loops", () => {
-	const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	const expected = nodeReferenceOutput([fixture]);
 	let directory: string;
 	const binaries = new Map<"compiled" | "interpreted", string>();
 

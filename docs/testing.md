@@ -59,7 +59,10 @@ file owns its program links and private runner copies through
 `buildBackendPairFromOneProgramImage` compiles one optimized image. Its native
 half links a fixture binary and its interpreted half runs as MALW through a
 development runner shared across files with the same configuration. Use that
-helper for ordinary compiled/interpreted parity. Custom C drivers,
+helper for ordinary compiled/interpreted parity. Take the Node output a fixture
+must match from `nodeReferenceOutput` in `tests/helpers/node-reference.ts`. A
+synchronous child blocks Vitest's test and hook timeouts, so the helper bounds
+each run and names the fixture when it fails or hangs. Custom C drivers,
 the `$262` test host, exact embedded-interpreter/link behavior, and other native
 boundary tests keep explicit binaries. Script-goal, profiled, and custom-type-stripper
 fixtures retain their explicit frontend behavior.

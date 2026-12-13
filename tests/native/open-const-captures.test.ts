@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +8,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/open-const-captures.cjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-open-const-captures-"));
@@ -52,8 +52,7 @@ describe.each(["conservative", "precise"] as const)(
 			["self", "preserves an immutable named self binding in sloppy code"],
 		] as const)("%s: %s", (scenario, _behavior) => {
 			const env = { OPEN_CAPTURE_CASE: scenario };
-			const expected = execFileSync(process.execPath, [fixture], {
-				encoding: "utf8",
+			const expected = nodeReferenceOutput([fixture], {
 				env: { ...process.env, ...env },
 			});
 			for (const binary of [pair.compiled, pair.interpreted]) {

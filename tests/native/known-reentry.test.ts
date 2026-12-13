@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +9,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/known-reentry.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-known-reentry-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
@@ -43,8 +43,7 @@ describe.each([false, true])("captured predicates with realms=%s", (realms) => {
 				REENTRY_FAMILY: realms ? "unary" : "number",
 				MAL_HOST_GC: "1",
 			};
-			const reference = execFileSync(process.execPath, ["--expose-gc", fixture], {
-				encoding: "utf8",
+			const reference = nodeReferenceOutput(["--expose-gc", fixture], {
 				env: { ...process.env, ...env },
 			});
 			for (const binary of [pair.compiled, pair.interpreted])

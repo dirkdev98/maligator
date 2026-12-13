@@ -1,9 +1,9 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { beforeAll, expect, it } from "vitest";
 import { buildNativeBinary, HOST_MAIN, runToStdout } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 interface CodecResults {
 	base64: Array<string | [number, string, string]>;
@@ -17,9 +17,7 @@ let actual: CodecResults;
 
 beforeAll(() => {
 	const fixture = "tests/local/buffer-codec-parity.mjs";
-	expected = JSON.parse(
-		execFileSync(process.execPath, [fixture], { encoding: "utf8" }),
-	) as CodecResults;
+	expected = JSON.parse(nodeReferenceOutput([fixture])) as CodecResults;
 	const outDir = mkdtempSync(path.join(tmpdir(), "mal-buffer-codec-"));
 	try {
 		const compiled = buildNativeBinary({

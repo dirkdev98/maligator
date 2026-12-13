@@ -1,4 +1,4 @@
-import { execFile, execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -10,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-node-websocket-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
@@ -26,9 +27,8 @@ describe("global WebSocket client", () => {
 	let interpreted: string;
 
 	beforeAll(() => {
-		expected = execFileSync(process.execPath, ["--no-deprecation", fixture], {
+		expected = nodeReferenceOutput(["--no-deprecation", fixture], {
 			env: { ...process.env, ...TRUST_ENV },
-			encoding: "utf8",
 		});
 		compiled = buildNativeBinary({
 			fixture,

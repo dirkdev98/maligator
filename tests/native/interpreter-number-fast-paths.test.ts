@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -9,6 +9,7 @@ import {
 	resolveHarnessExecutionInvocation,
 	runToStdout,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/interpreter-number-fast-paths.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-interpreter-number-fast-paths-"));
@@ -49,8 +50,7 @@ describe("interpreter number fast paths", () => {
 	>();
 
 	beforeAll(() => {
-		expected = execFileSync(process.execPath, [fixture], {
-			encoding: "utf-8",
+		expected = nodeReferenceOutput([fixture], {
 			env: { ...process.env, ...defaultInput },
 		});
 		for (const [world, config] of Object.entries(worlds)) {
@@ -83,10 +83,7 @@ describe("interpreter number fast paths", () => {
 		const admitted = runWithStats(locked, defaultInput);
 		const fallback = runWithStats(locked, fallbackInput);
 		expect(fallback.stdout).toBe(
-			execFileSync(process.execPath, [fixture], {
-				encoding: "utf-8",
-				env: { ...process.env, ...fallbackInput },
-			}),
+			nodeReferenceOutput([fixture], { env: { ...process.env, ...fallbackInput } }),
 		);
 		expect(admitted.count("number_unary_hits")).toBeGreaterThan(
 			fallback.count("number_unary_hits"),

@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -10,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-array-iteration-exits-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
@@ -48,7 +49,7 @@ function describeExits(
 				),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			}));
-			expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+			expected = nodeReferenceOutput([fixture]);
 		}, 600_000);
 
 		for (const [behavior, name] of Object.entries(counters))

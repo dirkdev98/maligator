@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +8,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const FIXTURE = "tests/local/webcrypto-secret-keys.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-webcrypto-secret-"));
 let binaries: { compiled: string; interpreted: string };
@@ -22,8 +22,7 @@ beforeAll(() => {
 });
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 const nodeOutput = (scenario: string) =>
-	execFileSync(process.execPath, [FIXTURE], {
-		encoding: "utf8",
+	nodeReferenceOutput([FIXTURE], {
 		env: { ...process.env, WEBCRYPTO_SECRET_CASE: scenario },
 	});
 describe.each(["compiled", "interpreted"] as const)(

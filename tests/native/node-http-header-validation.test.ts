@@ -1,9 +1,9 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { buildNativeBinary, HOST_MAIN, runToStdout } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/node-http-header-validation.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-node-http-header-validation-"));
@@ -20,11 +20,7 @@ afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
 function expectNodeErrors(selection: string) {
 	const env = { ...process.env, MAL_TEST_HTTP_HEADER_CASE: selection };
-	const node = execFileSync(process.execPath, [fixture], {
-		encoding: "utf8",
-		env,
-		timeout: 30_000,
-	});
+	const node = nodeReferenceOutput([fixture], { env, timeout: 30_000 });
 	expect(runToStdout(binary, { env })).toBe(node);
 }
 

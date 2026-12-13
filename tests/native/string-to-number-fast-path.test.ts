@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -10,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/string-to-number-fast-path.mjs";
 const PERF_ENV = { ...process.env, MAL_PERF_STATS: "1" };
@@ -30,7 +31,7 @@ function smallDecimalNumbers(binary: string): number {
 it("converts numeric text like Node across every StringToNumber caller and string storage", () => {
 	const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-string-to-number-"));
 	try {
-		const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		const expected = nodeReferenceOutput([fixture]);
 		for (const primordials of ["locked", "mutable"] as const) {
 			const { compiled, interpreted } = buildBackendPairFromOneProgramImage({
 				fixture,

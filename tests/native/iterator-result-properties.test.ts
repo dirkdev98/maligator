@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +8,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/iterator-result-properties.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-iterator-result-properties-"));
@@ -58,10 +58,7 @@ describe.each(["conservative", "precise"] as const)("%s roots", (nativeStackRoot
 		},
 	] as const)("$behavior", ({ scenario }) => {
 		const env = { ITERATOR_RESULT_CASE: scenario };
-		const expected = execFileSync(process.execPath, [fixture], {
-			encoding: "utf8",
-			env: { ...process.env, ...env },
-		});
+		const expected = nodeReferenceOutput([fixture], { env: { ...process.env, ...env } });
 		for (const binary of [pair.compiled, pair.interpreted]) {
 			expect(runToStdout(binary, { env })).toBe(expected);
 			expect(runToStdout(binary, { env: { ...env, ...STRESS_ENV } })).toBe(expected);

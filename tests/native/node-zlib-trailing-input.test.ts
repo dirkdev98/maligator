@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -9,14 +8,13 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 it("rejects or ignores input after the compressed data like Node", () => {
 	const directory = mkdtempSync(path.join(tmpdir(), "mal-zlib-trailing-input-test-"));
 	const fixture = "tests/local/node-zlib-trailing-input.mjs";
 	try {
-		const expected = execFileSync(process.execPath, ["--no-deprecation", fixture], {
-			encoding: "utf8",
-		});
+		const expected = nodeReferenceOutput(["--no-deprecation", fixture]);
 		const pair = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "node-zlib-trailing-input",

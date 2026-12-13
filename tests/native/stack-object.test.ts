@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -12,6 +11,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-stack-object-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
@@ -86,7 +86,7 @@ describe("compiled stack objects", () => {
 
 it("keeps the value of a heap path that joins a stack-object path", () => {
 	const fixture = "tests/local/stack-object-join.mjs";
-	const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	const expected = nodeReferenceOutput([fixture]);
 	const { binaryPath } = buildNativeBinaryResult({
 		name: "stack-object-join",
 		fixture,

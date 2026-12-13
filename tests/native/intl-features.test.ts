@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, statSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -11,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-intl-feat-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
@@ -90,7 +90,7 @@ describe("engine.intl.features (service subset)", () => {
 
 it("resolves locale hour cycles without the DateTimeFormat service", () => {
 	const fixture = "tests/local/intl-hour-cycles.mjs";
-	const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	const expected = nodeReferenceOutput([fixture]);
 	const binary = buildNativeBinary({
 		fixture,
 		name: "intl-hour-cycles",
@@ -103,9 +103,7 @@ it("resolves locale hour cycles without the DateTimeFormat service", () => {
 
 it("returns primary time zones for the explicit region without DateTimeFormat", () => {
 	const fixture = "tests/local/intl-time-zones.mjs";
-	const expected = execFileSync(process.execPath, [fixture, "--node-oracle"], {
-		encoding: "utf8",
-	});
+	const expected = nodeReferenceOutput([fixture, "--node-oracle"]);
 	const binary = buildNativeBinary({
 		fixture,
 		name: "intl-time-zones",
@@ -118,9 +116,7 @@ it("returns primary time zones for the explicit region without DateTimeFormat", 
 
 it("selects plural ranges from rounded endpoints without NumberFormat", () => {
 	const fixture = "tests/local/intl-plural-ranges.mjs";
-	const expected = execFileSync(process.execPath, [fixture, "--node-oracle"], {
-		encoding: "utf8",
-	});
+	const expected = nodeReferenceOutput([fixture, "--node-oracle"]);
 	const binary = buildNativeBinary({
 		fixture,
 		name: "intl-plural-ranges",
@@ -133,9 +129,7 @@ it("selects plural ranges from rounded endpoints without NumberFormat", () => {
 
 it("returns the locale's preferred calendars with only ListFormat enabled", () => {
 	const fixture = "tests/local/intl-calendars.mjs";
-	const expected = execFileSync(process.execPath, [fixture, "--node-oracle"], {
-		encoding: "utf8",
-	});
+	const expected = nodeReferenceOutput([fixture, "--node-oracle"]);
 	const binary = buildNativeBinary({
 		fixture,
 		name: "intl-calendars",
@@ -148,7 +142,7 @@ it("returns the locale's preferred calendars with only ListFormat enabled", () =
 
 it("returns the locale's first day and weekend with only ListFormat enabled", () => {
 	const fixture = "tests/local/intl-week-info.mjs";
-	const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	const expected = nodeReferenceOutput([fixture]);
 	const binary = buildNativeBinary({
 		fixture,
 		name: "intl-week-info",
@@ -161,9 +155,7 @@ it("returns the locale's first day and weekend with only ListFormat enabled", ()
 
 it("returns the locale's preferred collations and numbering systems with only ListFormat enabled", () => {
 	const fixture = "tests/local/intl-locale-preferences.mjs";
-	const expected = execFileSync(process.execPath, [fixture, "--node-oracle"], {
-		encoding: "utf8",
-	});
+	const expected = nodeReferenceOutput([fixture, "--node-oracle"]);
 	const binary = buildNativeBinary({
 		fixture,
 		name: "intl-locale-preferences",
@@ -176,9 +168,7 @@ it("returns the locale's preferred collations and numbering systems with only Li
 
 it("preserves long language subtags and resolves text direction from the script", () => {
 	const fixture = "tests/local/intl-text-direction.mjs";
-	const expected = execFileSync(process.execPath, [fixture, "--node-oracle"], {
-		encoding: "utf8",
-	});
+	const expected = nodeReferenceOutput([fixture, "--node-oracle"]);
 	const binary = buildNativeBinary({
 		fixture,
 		name: "intl-text-direction",

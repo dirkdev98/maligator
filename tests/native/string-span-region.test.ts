@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -11,6 +11,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/string-span-region.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-string-span-"));
@@ -19,14 +20,10 @@ afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 describe("composable string spans", () => {
 	it("retains captured character method realms during coercing fallback", () => {
 		const realmFixture = "tests/local/string-span-code-points-realms.js";
-		const expected = execFileSync(
-			process.execPath,
-			[
-				"-e",
-				`globalThis.$262 = { createRealm() { return { global: require("node:vm").runInNewContext("globalThis") }; } }; require(${JSON.stringify(path.resolve(realmFixture))});`,
-			],
-			{ encoding: "utf8" },
-		);
+		const expected = nodeReferenceOutput([
+			"-e",
+			`globalThis.$262 = { createRealm() { return { global: require("node:vm").runInNewContext("globalThis") }; } }; require(${JSON.stringify(path.resolve(realmFixture))});`,
+		]);
 		for (const compiled of [true, false]) {
 			const built = buildNativeBinaryResult({
 				fixture: realmFixture,
@@ -48,8 +45,7 @@ describe("composable string spans", () => {
 	it.each(["mutable", "locked"] as const)(
 		"preserves projections, escaping branches, effects, and rooted sources under %s primordials",
 		(primordials) => {
-			const expected = execFileSync(process.execPath, [fixture], {
-				encoding: "utf8",
+			const expected = nodeReferenceOutput([fixture], {
 				env: { ...process.env, MAL_STRING_SPAN_MUTABLE: primordials },
 			});
 			const pair = buildBackendPairFromOneProgramImage({

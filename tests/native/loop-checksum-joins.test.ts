@@ -1,10 +1,10 @@
-import { execFileSync } from "node:child_process";
 import { beforeAll, expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
 	buildBackendPairFromOneProgramImage,
 	runToStdout,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/loop-checksum-joins.mjs";
 let pair: ReturnType<typeof buildBackendPairFromOneProgramImage>;
@@ -37,7 +37,7 @@ it("keeps a wrapping checksum in signed integer storage through a protected loop
 });
 
 it("matches Node through throws, bound coercions and counter writes", () => {
-	const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	const expected = nodeReferenceOutput([fixture]);
 	for (const binary of [pair.compiled, pair.interpreted])
 		expect(runToStdout(binary)).toBe(expected);
 });

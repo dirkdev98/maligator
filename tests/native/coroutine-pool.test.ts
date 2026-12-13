@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -11,6 +11,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-coroutine-pool-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
@@ -224,9 +225,7 @@ describe("pooled suspendable-frame support", () => {
 			config: resolveBuildConfig({ engine: { primordials: "mutable" } }),
 			outDir,
 		});
-		const expected = execFileSync(process.execPath, [fixture], {
-			encoding: "utf8",
-		}).trim();
+		const expected = nodeReferenceOutput([fixture]).trim();
 		expect(runWithStats(binary, [expected]).requests).toBe(0);
 	});
 
@@ -241,9 +240,7 @@ describe("pooled suspendable-frame support", () => {
 			config: resolveBuildConfig({ engine: { primordials: "mutable" } }),
 			outDir,
 		});
-		const expected = execFileSync(process.execPath, [fixture], {
-			encoding: "utf8",
-		}).trim();
+		const expected = nodeReferenceOutput([fixture]).trim();
 		expect(runWithStats(binary, [expected]).requests).toBe(0);
 		assertExactLines(runToStdout(binary, { env: { ...hostGc, ...STRESS_ENV } }), [
 			expected,

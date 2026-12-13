@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,8 +8,9 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/regexp-closed-results.mjs";
-const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+const expected = nodeReferenceOutput([fixture]);
 const outDir = mkdtempSync(join(tmpdir(), "mal-regexp-closed-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 describe("closed RegExp results", () => {

@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -11,6 +11,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-array-deque-direct-"));
 const fixture = "tests/local/array-deque-direct.js";
@@ -26,7 +27,7 @@ describe("direct Array pop, shift and unshift", () => {
 	let nodeOutput: string;
 	let stats: string;
 	beforeAll(() => {
-		nodeOutput = execFileSync(process.execPath, [fixture], { encoding: "utf-8" });
+		nodeOutput = nodeReferenceOutput([fixture]);
 		assertResultPass(nodeOutput);
 		({ compiled, interpreted } = buildBackendPairFromOneProgramImage({
 			fixture,

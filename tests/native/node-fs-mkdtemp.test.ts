@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -10,6 +9,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 it.each([
 	{ label: "default", config: undefined },
@@ -25,8 +25,7 @@ it.each([
 		const directory = mkdtempSync(path.join(tmpdir(), "mal-mkdtemp-"));
 		const fixture = "tests/local/node-fs-mkdtemp.mjs";
 		try {
-			const expected = execFileSync(process.execPath, [fixture], {
-				encoding: "utf8",
+			const expected = nodeReferenceOutput([fixture], {
 				env: { ...process.env, MAL_MKDTEMP_ROOT: directory },
 			}).trim();
 			const pair = buildBackendPairFromOneProgramImage({

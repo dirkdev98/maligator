@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,6 +22,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 it.each(["mutable", "locked"] as const)(
 	"preserves property keys and primitive receiver effects under %s primordials",
@@ -30,8 +30,7 @@ it.each(["mutable", "locked"] as const)(
 		const directory = mkdtempSync(join(tmpdir(), "mal-surviving-key-"));
 		try {
 			const fixture = "tests/local/surviving-property-key-flow.mjs";
-			const expected = execFileSync(process.execPath, ["--expose-gc", fixture], {
-				encoding: "utf8",
+			const expected = nodeReferenceOutput(["--expose-gc", fixture], {
 				env: { ...process.env, MAL_PRIMORDIALS: primordials },
 			});
 			const pair = buildBackendPairFromOneProgramImage({

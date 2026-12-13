@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -10,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/typed-array-length-bound.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-typed-length-bound-"));
@@ -61,7 +62,7 @@ describe("TypedArray loops bounded by their length", () => {
 					),
 					name,
 				).toBe(true);
-			const node = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+			const node = nodeReferenceOutput([fixture]);
 			// Locked primordials reject redefining the intrinsic getter.
 			const expected =
 				primordials === "locked"

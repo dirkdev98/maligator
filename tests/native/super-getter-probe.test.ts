@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -11,6 +11,7 @@ import {
 	scaledNativeRunTimeoutMs,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/super-getter-exact-probe.mjs";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-super-getter-probe-"));
@@ -27,7 +28,7 @@ describe("super getter probes", () => {
 			outDir,
 			environment: { ...process.env, MAL_PERF_STATS: "1" },
 		}));
-		expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		expected = nodeReferenceOutput([fixture]);
 	}, 600_000);
 
 	it("call the current super getter as the base's accessor is redefined, removed and reparented", () => {
@@ -58,7 +59,7 @@ describe("super getter probes", () => {
 it("probes super getters through the current prototype of class, static and literal homes", () => {
 	const fixture = "tests/local/super-getter-home-probe.mjs";
 	const env = { ...process.env, MAL_PERF_STATS: "1" };
-	const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	const expected = nodeReferenceOutput([fixture]);
 	const pair = buildBackendPairFromOneProgramImage({
 		fixture,
 		name: "super-getter-home-probe",
@@ -91,7 +92,7 @@ it("reuses super methods across receiver writes and observes prototype changes",
 		SUPER_METHOD_ROUNDS: String(rounds),
 		MAL_PERF_STATS: "1",
 	};
-	const expected = execFileSync(process.execPath, [fixture], { env, encoding: "utf8" });
+	const expected = nodeReferenceOutput([fixture], { env });
 	const pair = buildBackendPairFromOneProgramImage({
 		fixture,
 		name: "super-method-cache",

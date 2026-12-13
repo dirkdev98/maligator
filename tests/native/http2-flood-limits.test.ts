@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { connect } from "node:net";
@@ -11,6 +11,7 @@ import {
 	resolveHarnessExecutionInvocation,
 	runToStdout,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/http2-flood-limits.mjs";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-http2-flood-limits-"));
@@ -96,7 +97,7 @@ describe("node:http2 against hostile peers", () => {
 	afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
 	it("bounds floods and applies the session limit options as Node does", () => {
-		const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		const expected = nodeReferenceOutput([fixture]);
 		expect(runToStdout(binary, { timeoutMs: 60000 })).toBe(expected);
 	});
 

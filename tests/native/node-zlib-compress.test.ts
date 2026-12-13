@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -10,6 +9,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const TEXT = "node:zlib round trip; ".repeat(300);
 const DECODERS: Record<string, (input: Buffer) => Buffer> = {
@@ -40,9 +40,7 @@ it("compresses and decompresses node:zlib formats in sync, callback and stream f
 	const directory = mkdtempSync(path.join(tmpdir(), "mal-zlib-compress-test-"));
 	const fixture = "tests/local/node-zlib-compress.mjs";
 	try {
-		const expected = withoutBlobs(
-			execFileSync(process.execPath, ["--no-deprecation", fixture], { encoding: "utf8" }),
-		);
+		const expected = withoutBlobs(nodeReferenceOutput(["--no-deprecation", fixture]));
 		const pair = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "node-zlib-compress",

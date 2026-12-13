@@ -19,6 +19,7 @@ import {
 	resolveHarnessExecutionInvocation,
 } from "../../src/test-harness.ts";
 import { preparedNativeEvalConfig } from "../helpers/native-eval-config.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/node-source-builtin.mjs",
 	outDir = mkdtempSync(join(tmpdir(), "mal-source-builtin-")),
 	env = { MAL_BUILTIN_ID: "node:test" };
@@ -45,8 +46,7 @@ describe("computed source builtin loading", () => {
 		"shares exports after loading first through %s",
 		(order) => {
 			const environment = { ...env, MAL_BUILTIN_ORDER: order };
-			const expected = execFileSync(process.execPath, [fixture], {
-				encoding: "utf8",
+			const expected = nodeReferenceOutput([fixture], {
 				env: { ...process.env, ...environment },
 			});
 			const sanitized = ["MAL_ASAN", "MAL_UBSAN", "MAL_TSAN"].some(
@@ -198,10 +198,7 @@ describe("source builtin image ownership", () => {
 describe("source builtin loader realm", () => {
 	it("keeps a borrowed getBuiltinModule in its callee realm", () => {
 		const fixture = "tests/local/node-source-builtin-realm.mjs";
-		const expected = execFileSync(process.execPath, [fixture], {
-			encoding: "utf8",
-			env: { ...process.env, ...env },
-		});
+		const expected = nodeReferenceOutput([fixture], { env: { ...process.env, ...env } });
 		const pair = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "node-source-builtin-realm",
@@ -226,9 +223,7 @@ describe("source builtin loader realm", () => {
 describe("CommonJS source builtin loading", () => {
 	it("shares a literal wrapper require with the builtin registry", () => {
 		const fixture = "tests/local/node-source-builtin.cjs";
-		const expected = execFileSync(process.execPath, [fixture], {
-			encoding: "utf8",
-		});
+		const expected = nodeReferenceOutput([fixture]);
 		const pair = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "node-source-builtin-cjs",

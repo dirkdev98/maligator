@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +9,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/object-growth.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-object-growth-"));
@@ -40,8 +40,7 @@ describe("object slot growth", () => {
 		["integrity", "observes descriptor changes on a non-extensible dictionary"],
 	])("%s %s", (scenario) => {
 		const env = { OBJECT_GROWTH_CASE: scenario, MAL_HOST_GC: "1" };
-		const expected = execFileSync(process.execPath, ["--expose-gc", fixture], {
-			encoding: "utf8",
+		const expected = nodeReferenceOutput(["--expose-gc", fixture], {
 			env: { ...process.env, ...env },
 		});
 		for (const [backend, binary] of Object.entries({ compiled, interpreted })) {

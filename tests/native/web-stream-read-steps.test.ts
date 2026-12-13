@@ -1,9 +1,9 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildNativeBinary, HOST_MAIN, runToStdout } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/web-stream-read-steps.mjs";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-web-stream-read-steps-"));
@@ -14,7 +14,7 @@ describe("tee and Request body proxy source reads", () => {
 	const binaries: Record<string, string> = {};
 
 	beforeAll(() => {
-		expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		expected = nodeReferenceOutput([fixture]);
 		for (const compiled of [true, false]) {
 			binaries[compiled ? "compiled" : "interpreted"] = buildNativeBinary({
 				fixture,

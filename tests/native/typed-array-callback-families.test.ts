@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -11,6 +11,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/typed-array-callback-families.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-typed-callback-"));
@@ -20,7 +21,7 @@ describe("TypedArray callback invocation families", () => {
 	it.each(["mutable", "locked"] as const)(
 		"retains traversal, species, live values, invocation arguments and throws under %s primordials",
 		(primordials) => {
-			const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+			const expected = nodeReferenceOutput([fixture]);
 			const pair = buildBackendPairFromOneProgramImage({
 				fixture,
 				name: `typed-callback-${primordials}`,
@@ -100,14 +101,10 @@ describe("TypedArray callback invocation families", () => {
 
 	it("retains foreign builtin species errors and local callback realms", () => {
 		const realmFixture = "tests/local/typed-array-callback-realms.js";
-		const expected = execFileSync(
-			process.execPath,
-			[
-				"-e",
-				`globalThis.$262={createRealm(){return {global:require("node:vm").runInNewContext("globalThis")};}};require(${JSON.stringify(path.resolve(realmFixture))});`,
-			],
-			{ encoding: "utf8" },
-		);
+		const expected = nodeReferenceOutput([
+			"-e",
+			`globalThis.$262={createRealm(){return {global:require("node:vm").runInNewContext("globalThis")};}};require(${JSON.stringify(path.resolve(realmFixture))});`,
+		]);
 		for (const compiled of [true, false]) {
 			const built = buildNativeBinaryResult({
 				fixture: realmFixture,

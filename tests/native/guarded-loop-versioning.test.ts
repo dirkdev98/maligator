@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +9,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/guarded-loop-versioning.mjs";
 const parent = process.env.MAL_TEST_ARTIFACT_DIRECTORY ?? tmpdir();
@@ -53,9 +53,8 @@ describe("guarded numeric loop versions", () => {
 		["cachedNumber", "preserves ToInt32 across scalar and boxed numeric conversions"],
 	])("%s: %s", (scenario) => {
 		const env = { GUARDED_LOOP_CASE: scenario, MAL_HOST_GC: "1" };
-		const expected = execFileSync(process.execPath, ["--expose-gc", fixture], {
+		const expected = nodeReferenceOutput(["--expose-gc", fixture], {
 			env: { ...process.env, ...env },
-			encoding: "utf8",
 		});
 		for (const binary of [pair.compiled, pair.interpreted, precise]) {
 			expect(runToStdout(binary, { env })).toBe(expected);

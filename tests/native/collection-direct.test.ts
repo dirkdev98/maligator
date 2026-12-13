@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -12,6 +12,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/collection-direct.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-collection-direct-"));
@@ -88,7 +89,7 @@ describe("guarded direct Map and Set dispatch", () => {
 			name: "map-small-set",
 			outDir,
 		});
-		const expected = execFileSync(process.execPath, [smallFixture], { encoding: "utf8" });
+		const expected = nodeReferenceOutput([smallFixture]);
 		for (const binary of [pair.compiled, pair.interpreted]) {
 			expect(runToStdout(binary)).toBe(expected);
 			expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
@@ -111,9 +112,7 @@ it("dispatches the intrinsic returned by a collection method getter", () => {
 		config: resolveBuildConfig({}),
 		environment: env,
 	});
-	const expected = execFileSync(process.execPath, [fixture, ...args], {
-		encoding: "utf8",
-	});
+	const expected = nodeReferenceOutput([fixture, ...args]);
 	const result = spawnSync(binary, args, { env, encoding: "utf8" });
 	expect(result.status, result.stderr).toBe(0);
 	expect(result.stdout).toBe(expected);

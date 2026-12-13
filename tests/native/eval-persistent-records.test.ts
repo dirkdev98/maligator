@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +8,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/eval-persistent-records.cjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-eval-records-"));
@@ -18,9 +18,7 @@ describe("persistent direct eval records", () => {
 	let expected: Record<string, unknown>;
 	const outputs: Array<Record<string, unknown>> = [];
 	beforeAll(() => {
-		expected = JSON.parse(
-			execFileSync(process.execPath, [fixture], { encoding: "utf8" }),
-		) as Record<string, unknown>;
+		expected = JSON.parse(nodeReferenceOutput([fixture])) as Record<string, unknown>;
 		const binaries = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "eval-records",

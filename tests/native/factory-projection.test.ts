@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +8,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/factory-projection.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-factory-projection-"));
@@ -22,9 +22,7 @@ describe.each([fixture, commonjsFixture])(
 		let pair: ReturnType<typeof buildBackendPairFromOneProgramImage>;
 		let expected: Record<string, unknown>;
 		beforeAll(() => {
-			expected = JSON.parse(
-				execFileSync(process.execPath, [fixture], { encoding: "utf8" }),
-			) as Record<string, unknown>;
+			expected = JSON.parse(nodeReferenceOutput([fixture])) as Record<string, unknown>;
 			pair = buildBackendPairFromOneProgramImage({
 				fixture,
 				name: "factory-projection",

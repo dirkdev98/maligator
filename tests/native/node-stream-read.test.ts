@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -9,6 +9,7 @@ import {
 	scaledNativeRunTimeoutMs,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const FIXTURE = "tests/local/node-stream-read/main.mjs";
 
@@ -34,9 +35,7 @@ for (const compiled of [true, false]) {
 		])(
 			"preserves Readable reads and initial flow ordering with $mode",
 			({ env }) => {
-				const expected = execFileSync(process.execPath, ["--no-deprecation", FIXTURE], {
-					encoding: "utf8",
-				});
+				const expected = nodeReferenceOutput(["--no-deprecation", FIXTURE]);
 				const invocation = resolveHarnessExecutionInvocation(binary);
 				const result = spawnSync(invocation.executable, invocation.args, {
 					env: { ...process.env, ...env },

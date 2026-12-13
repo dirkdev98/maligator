@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -18,6 +17,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 describe("primitive operation differential", () => {
 	it("preserves caught over-limit String concatenation even for discarded results", () => {
@@ -118,7 +118,7 @@ console.log(used(long,long),discarded(long,long));
 			const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-constructor-inputs-"));
 			try {
 				const fixture = "tests/local/primitive-constructor-inputs.mjs";
-				const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+				const expected = nodeReferenceOutput([fixture]);
 				const pair = buildBackendPairFromOneProgramImage({
 					fixture,
 					name: "constructor-inputs",
@@ -140,7 +140,7 @@ console.log(used(long,long),discarded(long,long));
 		"preserves wrapper property keys, identity, and object observations with %s primordials",
 		(primordials) => {
 			const fixture = "tests/local/primitive-wrapper-observations.mjs";
-			const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+			const expected = nodeReferenceOutput([fixture]);
 			const outDir = mkdtempSync(
 				path.join(os.tmpdir(), "mal-primitive-wrapper-observations-"),
 			);
@@ -167,7 +167,7 @@ console.log(used(long,long),discarded(long,long));
 		"preserves primitive wrapper flow and identity with %s primordials",
 		(primordials) => {
 			const fixture = "tests/local/primitive-wrapper-flow.mjs";
-			const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+			const expected = nodeReferenceOutput([fixture]);
 			const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-primitive-wrapper-flow-"));
 			try {
 				const pair = buildBackendPairFromOneProgramImage({
@@ -192,7 +192,7 @@ console.log(used(long,long),discarded(long,long));
 		"preserves inherited toLocaleString dispatch and argument order with %s primordials",
 		(primordials) => {
 			const fixture = "tests/local/inherited-wrapper-tolocalestring.mjs";
-			const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+			const expected = nodeReferenceOutput([fixture]);
 			const outDir = mkdtempSync(
 				path.join(os.tmpdir(), "mal-inherited-wrapper-tolocalestring-"),
 			);
@@ -219,7 +219,7 @@ console.log(used(long,long),discarded(long,long));
 		"preserves inherited Object valueOf boxing, identity, and argument effects with %s primordials",
 		(primordials) => {
 			const fixture = "tests/local/inherited-wrapper-valueof.mjs";
-			const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+			const expected = nodeReferenceOutput([fixture]);
 			const outDir = mkdtempSync(
 				path.join(os.tmpdir(), "mal-inherited-wrapper-valueof-"),
 			);
@@ -246,7 +246,7 @@ console.log(used(long,long),discarded(long,long));
 		"preserves primitive slots and own-property state at materialization with %s primordials",
 		(primordials) => {
 			const fixture = "tests/local/primitive-wrapper-state.mjs";
-			const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+			const expected = nodeReferenceOutput([fixture]);
 			const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-primitive-wrapper-state-"));
 			try {
 				const pair = buildBackendPairFromOneProgramImage({
@@ -296,9 +296,7 @@ console.log(used(long,long),discarded(long,long));
 		"preserves immutable wrapper payloads, identity, and coercion effects with %s primordials",
 		(primordials) => {
 			const fixture = "tests/local/primitive-wrapper-payloads.mjs";
-			const expected = execFileSync(process.execPath, [fixture], {
-				encoding: "utf8",
-			});
+			const expected = nodeReferenceOutput([fixture]);
 			const outDir = mkdtempSync(
 				path.join(os.tmpdir(), "mal-primitive-wrapper-payloads-"),
 			);
@@ -330,9 +328,7 @@ console.log(used(long,long),discarded(long,long));
 		"preserves Boolean text, boxed receivers, and mutable callee identity with %s primordials",
 		(primordials) => {
 			const fixture = "tests/local/boolean-text.mjs";
-			const expected = execFileSync(process.execPath, [fixture], {
-				encoding: "utf8",
-			});
+			const expected = nodeReferenceOutput([fixture]);
 			const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-boolean-text-"));
 			try {
 				const pair = buildBackendPairFromOneProgramImage({
@@ -362,9 +358,7 @@ console.log(used(long,long),discarded(long,long));
 		"preserves typed character kernels, lazy strings, and coercion order with %s primordials",
 		(primordials) => {
 			const fixture = "tests/local/typed-string-characters.mjs";
-			const expected = execFileSync(process.execPath, [fixture], {
-				encoding: "utf8",
-			});
+			const expected = nodeReferenceOutput([fixture]);
 			const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-typed-characters-"));
 			try {
 				const pair = buildBackendPairFromOneProgramImage({
@@ -394,9 +388,7 @@ console.log(used(long,long),discarded(long,long));
 		"preserves primitive parameter specialization and cell effects with %s primordials",
 		(primordials) => {
 			const fixture = "tests/local/primitive-cell-parameters.mjs";
-			const expected = execFileSync(process.execPath, [fixture], {
-				encoding: "utf8",
-			});
+			const expected = nodeReferenceOutput([fixture]);
 			const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-primitive-parameters-"));
 			try {
 				const pair = buildBackendPairFromOneProgramImage({
@@ -426,9 +418,7 @@ console.log(used(long,long),discarded(long,long));
 		"preserves immutable Symbol data, registry effects, and cell identity with %s primordials",
 		(primordials) => {
 			const fixture = "tests/local/symbol-cell-consumers.mjs";
-			const expected = execFileSync(process.execPath, [fixture], {
-				encoding: "utf8",
-			});
+			const expected = nodeReferenceOutput([fixture]);
 			const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-symbol-cells-"));
 			try {
 				const pair = buildBackendPairFromOneProgramImage({
@@ -458,9 +448,7 @@ console.log(used(long,long),discarded(long,long));
 		"preserves observation-point primitive folds and effects with %s primordials",
 		(primordials) => {
 			const fixture = "tests/local/observed-primitive-consumers.mjs";
-			const expected = execFileSync(process.execPath, [fixture], {
-				encoding: "utf8",
-			});
+			const expected = nodeReferenceOutput([fixture]);
 			const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-observed-primitives-"));
 			try {
 				const pair = buildBackendPairFromOneProgramImage({
@@ -490,9 +478,7 @@ console.log(used(long,long),discarded(long,long));
 		"preserves primitive cell initialization and immutable payloads with %s primordials",
 		(primordials) => {
 			const fixture = "tests/local/primitive-cell-consumers.mjs";
-			const expected = execFileSync(process.execPath, [fixture], {
-				encoding: "utf8",
-			});
+			const expected = nodeReferenceOutput([fixture]);
 			const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-primitive-cells-"));
 			try {
 				const pair = buildBackendPairFromOneProgramImage({
@@ -522,9 +508,7 @@ console.log(used(long,long),discarded(long,long));
 		"preserves String argument wrapper coercions and effects with %s primordials",
 		(primordials) => {
 			const fixture = "tests/local/wrapper-string-arguments-consumers.mjs";
-			const expected = execFileSync(process.execPath, [fixture], {
-				encoding: "utf8",
-			});
+			const expected = nodeReferenceOutput([fixture]);
 			const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-wrapper-string-arguments-"));
 			try {
 				const pair = buildBackendPairFromOneProgramImage({
@@ -549,9 +533,7 @@ console.log(used(long,long),discarded(long,long));
 		"preserves primitive argument wrapper coercions and effects with %s primordials",
 		(primordials) => {
 			const fixture = "tests/local/wrapper-primitive-arguments-consumers.mjs";
-			const expected = execFileSync(process.execPath, [fixture], {
-				encoding: "utf8",
-			});
+			const expected = nodeReferenceOutput([fixture]);
 			const outDir = mkdtempSync(
 				path.join(os.tmpdir(), "mal-wrapper-primitive-arguments-"),
 			);
@@ -578,7 +560,7 @@ console.log(used(long,long),discarded(long,long));
 		"preserves numeric Math wrapper coercions and effects with %s primordials",
 		(primordials) => {
 			const fixture = "tests/local/wrapper-math-consumers.mjs";
-			const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+			const expected = nodeReferenceOutput([fixture]);
 			const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-wrapper-math-"));
 			try {
 				const pair = buildBackendPairFromOneProgramImage({
@@ -603,7 +585,7 @@ console.log(used(long,long),discarded(long,long));
 		"preserves wrapper coercion consumers and identity boundaries with %s primordials",
 		(primordials) => {
 			const fixture = "tests/local/wrapper-coercion-consumers.mjs";
-			const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+			const expected = nodeReferenceOutput([fixture]);
 			const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-wrapper-coercions-"));
 			try {
 				const pair = buildBackendPairFromOneProgramImage({
@@ -791,7 +773,7 @@ console.log(used(long,long),discarded(long,long));
 			const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-boolean-profiles-"));
 			try {
 				const fixture = "tests/local/boolean-result-profiles.mjs";
-				const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+				const expected = nodeReferenceOutput([fixture]);
 				const pair = buildBackendPairFromOneProgramImage({
 					fixture,
 					name: "boolean-profiles",
@@ -903,7 +885,7 @@ console.log(used(long,long),discarded(long,long));
 		"preserves values and coercion order with %s primordials",
 		(primordials) => {
 			const fixture = "tests/local/static-primitive-operations.mjs";
-			const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+			const expected = nodeReferenceOutput([fixture]);
 			const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-static-primitives-"));
 			try {
 				const pair = buildBackendPairFromOneProgramImage({

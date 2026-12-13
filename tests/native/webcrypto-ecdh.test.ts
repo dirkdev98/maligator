@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { webcrypto } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,6 +9,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const FIXTURE = "tests/local/webcrypto-ecdh.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-webcrypto-ecdh-"));
 let binaries: { compiled: string; interpreted: string };
@@ -27,8 +27,7 @@ const run = (backend: "compiled" | "interpreted", scenario: string) =>
 		env: { WEBCRYPTO_ECDH_CASE: scenario, ...STRESS_ENV },
 	});
 const nodeOutput = (scenario: string) =>
-	execFileSync(process.execPath, [FIXTURE], {
-		encoding: "utf8",
+	nodeReferenceOutput([FIXTURE], {
 		env: { ...process.env, WEBCRYPTO_ECDH_CASE: scenario },
 	});
 

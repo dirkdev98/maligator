@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { hash } from "node:crypto";
 import {
 	chmodSync,
@@ -21,6 +21,7 @@ import {
 	runToStdout,
 } from "../../src/test-harness.ts";
 import { resolvePathExecutable } from "../../src/toolchain.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const LARGE_INPUT_CODE_UNITS = 32 * 1024 * 1024;
 
@@ -49,8 +50,7 @@ describe("large C headers", () => {
 				MAL_FFI_COMPILER: wrapper,
 				MAL_FFI_CACHE: "1",
 			};
-			const expected = execFileSync(process.execPath, [fixture], {
-				encoding: "utf8",
+			const expected = nodeReferenceOutput([fixture], {
 				env: {
 					...process.env,
 					...env,
@@ -139,9 +139,8 @@ describe("large C headers", () => {
 			expect(largestDeclaration).toBeGreaterThan(LARGE_INPUT_CODE_UNITS);
 			const fixture = "tests/fixtures/ffi-extract-native/main.ts";
 			const env = { MAL_FFI_HEADER_DIR: directory, MAL_FFI_COMPILER: compiler };
-			const expected = execFileSync(process.execPath, [fixture], {
+			const expected = nodeReferenceOutput([fixture], {
 				env: { ...process.env, ...env },
-				encoding: "utf8",
 				timeout: 60_000,
 			});
 			const report = JSON.parse(expected) as {
@@ -235,13 +234,12 @@ describe("large C headers", () => {
 					MAL_FFI_COMPILER: wrapper,
 					MAL_FFI_CACHE: "1",
 				};
-				const expected = execFileSync(process.execPath, [fixture], {
+				const expected = nodeReferenceOutput([fixture], {
 					env: {
 						...process.env,
 						...env,
 						MALIGATOR_CACHE_DIR: join(directory, "node-cache"),
 					},
-					encoding: "utf8",
 					timeout: 60_000,
 				});
 				const report = JSON.parse(expected) as {

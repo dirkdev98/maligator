@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -11,20 +11,17 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/string-span-trim.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-span-trim-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 describe("trim-derived string spans", () => {
 	it("retains captured trim realms during boxed receiver coercion", () => {
 		const realmFixture = "tests/local/string-span-trim-realms.js";
-		const expected = execFileSync(
-			process.execPath,
-			[
-				"-e",
-				`globalThis.$262={createRealm(){return {global:require("node:vm").runInNewContext("globalThis")}}};require(${JSON.stringify(path.resolve(realmFixture))});`,
-			],
-			{ encoding: "utf8" },
-		);
+		const expected = nodeReferenceOutput([
+			"-e",
+			`globalThis.$262={createRealm(){return {global:require("node:vm").runInNewContext("globalThis")}}};require(${JSON.stringify(path.resolve(realmFixture))});`,
+		]);
 		for (const compiled of [true, false]) {
 			const built = buildNativeBinaryResult({
 				fixture: realmFixture,
@@ -48,8 +45,7 @@ describe("trim-derived string spans", () => {
 		"preserves bounded whitespace, parents, coercion and GC under %s primordials",
 		(primordials) => {
 			const env = { MAL_HOST_GC: "1", MAL_SPAN_MUTABLE: primordials };
-			const expected = execFileSync(process.execPath, [fixture], {
-				encoding: "utf8",
+			const expected = nodeReferenceOutput([fixture], {
 				env: { ...process.env, ...env },
 			});
 			const pair = buildBackendPairFromOneProgramImage({

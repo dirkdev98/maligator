@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -9,6 +9,7 @@ import {
 	resolveHarnessExecutionInvocation,
 	runToStdout,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/derived-rest-spread.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-derived-rest-spread-"));
@@ -20,7 +21,7 @@ describe("derived constructors that spread their rest parameter into super()", (
 	let interpreted: string;
 
 	beforeAll(() => {
-		expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		expected = nodeReferenceOutput([fixture]);
 		({ compiled, interpreted } = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "derived-rest-spread",
@@ -61,7 +62,7 @@ describe("derived constructors that spread their rest parameter into super()", (
 
 	function expectNodeOutput(iteratorCase: string): void {
 		const env = { ...process.env, DERIVED_REST_SPREAD_CASE: iteratorCase };
-		const node = execFileSync(process.execPath, [fixture], { encoding: "utf8", env });
+		const node = nodeReferenceOutput([fixture], { env });
 		expect(runToStdout(compiled, { env })).toBe(node);
 		expect(runToStdout(interpreted, { env })).toBe(node);
 	}

@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -10,23 +10,20 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-bound-binding-calls-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
 function runNode(fixture: string, script: boolean): string {
 	return script
-		? execFileSync(
-				process.execPath,
-				[
-					"--input-type=commonjs",
-					"-e",
-					'require("node:vm").runInThisContext(require("node:fs").readFileSync(process.argv[1], "utf8"))',
-					fixture,
-				],
-				{ encoding: "utf8" },
-			)
-		: execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		? nodeReferenceOutput([
+				"--input-type=commonjs",
+				"-e",
+				'require("node:vm").runInThisContext(require("node:fs").readFileSync(process.argv[1], "utf8"))',
+				fixture,
+			])
+		: nodeReferenceOutput([fixture]);
 }
 
 /** Calls the runtime dispatched through a bound function rather than to its target. */

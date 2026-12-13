@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +9,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const outDir = mkdtempSync(join(tmpdir(), "mal-owned-realm-callback-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 describe("VM-owned foreign callback realms", () => {
@@ -16,15 +17,11 @@ describe("VM-owned foreign callback realms", () => {
 		"preserves callback and builtin realms under %s primordials",
 		(primordials) => {
 			const fixture = "tests/local/owned-realm-callback.js";
-			const expected = execFileSync(
-				process.execPath,
-				[
-					"--expose-gc",
-					"-e",
-					`globalThis.$262={createRealm(){return {global:require("node:vm").runInNewContext("globalThis")}}};require("node:vm").runInThisContext(require("node:fs").readFileSync(${JSON.stringify(fixture)},"utf8"));`,
-				],
-				{ encoding: "utf8" },
-			);
+			const expected = nodeReferenceOutput([
+				"--expose-gc",
+				"-e",
+				`globalThis.$262={createRealm(){return {global:require("node:vm").runInNewContext("globalThis")}}};require("node:vm").runInThisContext(require("node:fs").readFileSync(${JSON.stringify(fixture)},"utf8"));`,
+			]);
 			for (const compiled of [true, false]) {
 				const built = buildNativeBinaryResult({
 					fixture,

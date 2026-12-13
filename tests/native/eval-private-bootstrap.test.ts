@@ -9,6 +9,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/eval-private-bootstrap.cjs";
 const cases = ["direct", "indirect", "function", "script"].flatMap((kind) =>
@@ -43,8 +44,7 @@ describe("private compiler bootstrap", () => {
 				EVAL_BOOTSTRAP_KIND: kind,
 				EVAL_BOOTSTRAP_PROTECTION: protection,
 			};
-			const expected = execFileSync(process.execPath, [fixture], {
-				encoding: "utf8",
+			const expected = nodeReferenceOutput([fixture], {
 				env: { ...process.env, ...selection },
 			});
 			const sanitized = ["MAL_ASAN", "MAL_UBSAN", "MAL_TSAN"].some(

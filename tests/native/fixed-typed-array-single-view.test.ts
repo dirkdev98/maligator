@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +11,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/fixed-typed-array-single-view.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-typed-single-view-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
@@ -49,8 +50,7 @@ describe("two-access TypedArray storage regions", () => {
 			}
 			for (const mode of ["inplace", "copy", "shift", "fallback"]) {
 				const env = { MAL_HOST_GC: "1", TYPED_SINGLE_KIND: mode };
-				const expected = execFileSync(process.execPath, ["--expose-gc", fixture], {
-					encoding: "utf8",
+				const expected = nodeReferenceOutput(["--expose-gc", fixture], {
 					env: { ...process.env, ...env },
 				});
 				for (const target of [pair.compiled, pair.interpreted])
@@ -90,7 +90,7 @@ it("specializes waitable Int32 loops and preserves Atomics results on other inpu
 	const compiled = resolveHarnessExecutionInvocation(pair.compiled);
 	for (const operation of ["wait", "notify"]) {
 		const env = { ...process.env, MAL_PERF_STATS: "1", ATOMIC_REGION: operation };
-		const expected = execFileSync(process.execPath, [fixture], { env, encoding: "utf8" });
+		const expected = nodeReferenceOutput([fixture], { env });
 		expect(runToStdout(pair.interpreted, { env: { ATOMIC_REGION: operation } })).toBe(
 			expected,
 		);

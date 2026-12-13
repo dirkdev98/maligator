@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -15,6 +14,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 describe("String concatenation with proven primitive operands", () => {
 	const fixture = "tests/local/primitive-string-concatenation.js";
@@ -24,7 +24,7 @@ describe("String concatenation with proven primitive operands", () => {
 	it.each(["mutable", "locked"] as const)(
 		"converts primitive operands with %s primordials across suspension and collection",
 		(primordials) => {
-			const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+			const expected = nodeReferenceOutput([fixture]);
 			const pair = buildBackendPairFromOneProgramImage({
 				fixture,
 				name: `primitive-string-concat-${primordials}`,

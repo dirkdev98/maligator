@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +8,7 @@ import {
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
 import { preparedNativeEvalConfig } from "../helpers/native-eval-config.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 describe("dynamic imports from runtime-compiled code", () => {
 	const fixture = "tests/local/eval-dynamic-import.mjs";
@@ -34,8 +34,7 @@ describe("dynamic imports from runtime-compiled code", () => {
 		["rejects an incompatible builtin import attribute", "attributes"],
 	])("%s", (_behavior, selection) => {
 		const env = { MAL_EVAL_IMPORT_CASE: selection };
-		const expected = execFileSync(process.execPath, ["--no-warnings", fixture], {
-			encoding: "utf8",
+		const expected = nodeReferenceOutput(["--no-warnings", fixture], {
 			env: { ...process.env, ...env },
 		});
 		for (const binary of [binaries.compiled, binaries.interpreted])

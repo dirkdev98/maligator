@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +8,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/with-environments.cjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-with-environments-"));
@@ -18,9 +18,7 @@ describe("with environment entry and abrupt lookup", () => {
 	let expected: Record<string, unknown>;
 	const outputs: Array<Record<string, unknown>> = [];
 	beforeAll(() => {
-		expected = JSON.parse(
-			execFileSync(process.execPath, [fixture], { encoding: "utf8" }),
-		) as Record<string, unknown>;
+		expected = JSON.parse(nodeReferenceOutput([fixture])) as Record<string, unknown>;
 		for (const nativeStackRoots of ["conservative", "precise"] as const) {
 			const binaries = buildBackendPairFromOneProgramImage({
 				nativeStackRoots,

@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +10,7 @@ import {
 	resolveHarnessExecutionInvocation,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/fixed-typed-array-reductions.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-typed-reductions-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
@@ -60,8 +61,7 @@ describe("read-only and larger TypedArray regions", () => {
 				const expected =
 					mode === "immutable"
 						? '["immutable",["immutable PASS"]]\n'
-						: execFileSync(process.execPath, ["--expose-gc", fixture], {
-								encoding: "utf8",
+						: nodeReferenceOutput(["--expose-gc", fixture], {
 								env: { ...process.env, ...env },
 								timeout: 15000,
 							});

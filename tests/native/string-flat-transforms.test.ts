@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/string-flat-transforms.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-string-flat-transforms-"));
@@ -31,7 +32,7 @@ describe("String case mapping, replacement, splitting, trimming and search", () 
 			outDir,
 			environment: { ...process.env, MAL_PERF_STATS: "1" },
 		});
-		expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		expected = nodeReferenceOutput([fixture]);
 	}, 600_000);
 
 	it.each(["compiled", "interpreted"] as const)(

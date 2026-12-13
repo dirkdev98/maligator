@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -10,6 +9,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/for-in-internal-iteration.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-for-in-internal-"));
@@ -26,7 +26,7 @@ describe("for-in key iteration", () => {
 				engine: { primordials: "mutable", eval: false, realms: false },
 			}),
 		});
-		const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		const expected = nodeReferenceOutput([fixture]);
 		expect(expected).toContain("observed 0");
 		for (const binary of [pair.compiled, pair.interpreted]) {
 			expect(runToStdout(binary, { timeoutMs: 60000 })).toBe(expected);

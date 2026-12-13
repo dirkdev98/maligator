@@ -1,9 +1,9 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildNativeBinary, runToStdout } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 type Method = "toExponential" | "toPrecision" | "toFixed";
 
@@ -86,9 +86,7 @@ let actual: Array<string> = [];
 beforeAll(() => {
 	const fixture = path.join(outDir, "number-explicit-precision.mjs");
 	writeFileSync(fixture, fixtureSource);
-	expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" })
-		.trim()
-		.split("\n");
+	expected = nodeReferenceOutput([fixture]).trim().split("\n");
 	const binary = buildNativeBinary({
 		fixture,
 		name: "number-explicit-precision",

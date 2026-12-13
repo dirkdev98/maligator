@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +10,7 @@ import {
 	HOST_MAIN,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const outDir = mkdtempSync(join(tmpdir(), "mal-trim-alias-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 function run(target: string, env: NodeJS.ProcessEnv, context: string) {
@@ -47,8 +48,7 @@ describe("canonical trim aliases and ignored arguments", () => {
 				"fallback",
 			]) {
 				const env = { TRIM_ALIAS_MODE: mode, TRIM_ALIAS_PRIMORDIALS: primordials };
-				const expected = execFileSync(process.execPath, ["--expose-gc", fixture], {
-					encoding: "utf8",
+				const expected = nodeReferenceOutput(["--expose-gc", fixture], {
 					timeout: 10000,
 					env: { ...process.env, ...env },
 				});

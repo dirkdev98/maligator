@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -9,6 +8,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 type FixtureResult = { httpOptions: unknown; formatted: unknown };
 
@@ -19,9 +19,7 @@ beforeAll(() => {
 	const directory = mkdtempSync(path.join(tmpdir(), "mal-url-http-options-"));
 	const fixture = "tests/local/node-url-http-options.mjs";
 	try {
-		expected = JSON.parse(
-			execFileSync(process.execPath, [fixture], { encoding: "utf8" }),
-		) as FixtureResult;
+		expected = JSON.parse(nodeReferenceOutput([fixture])) as FixtureResult;
 		const pair = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "node-url-http-options",

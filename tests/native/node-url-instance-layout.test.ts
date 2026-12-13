@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -9,6 +8,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/node-url-instance-layout.cjs";
 const directory = mkdtempSync(path.join(tmpdir(), "mal-url-instance-layout-"));
@@ -18,9 +18,7 @@ describe("legacy URL instance layout", () => {
 	let expected: string;
 	let binaries: Array<string>;
 	beforeAll(() => {
-		expected = execFileSync(process.execPath, ["--expose-gc", fixture], {
-			encoding: "utf8",
-		});
+		expected = nodeReferenceOutput(["--expose-gc", fixture]);
 		const pair = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "url-instance-layout",

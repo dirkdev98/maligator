@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +9,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/array-includes-direct.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-array-includes-direct-"));
@@ -26,7 +27,7 @@ describe("guarded dense Array includes", () => {
 			config: resolveBuildConfig({ engine: { primordials: "mutable" } }),
 			environment: { ...process.env, MAL_PERF_STATS: "1" },
 		}));
-		expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		expected = nodeReferenceOutput([fixture]);
 	});
 
 	it.each(["compiled", "interpreted"] as const)(

@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +8,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 // WebCrypto's bulk work and node:crypto's callback forms run as blocking jobs over a copy of the
 // input, small inputs inline and large ones on the pool. Each case prints what Node prints for the
@@ -27,8 +27,7 @@ beforeAll(() => {
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
 const nodeOutput = (selection: string) =>
-	execFileSync(process.execPath, [FIXTURE], {
-		encoding: "utf-8",
+	nodeReferenceOutput([FIXTURE], {
 		env: { ...process.env, MAL_TEST_CRYPTO_JOBS_CASE: selection },
 	});
 

@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,11 +8,10 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/eval-ordered-records.cjs";
-const expected = JSON.parse(
-	execFileSync(process.execPath, [fixture], { encoding: "utf8" }),
-) as Record<string, unknown>;
+const expected = JSON.parse(nodeReferenceOutput([fixture])) as Record<string, unknown>;
 // Use ECMA-262 14.3.2.1 reference ordering independently of the reference engine.
 expected.capturedInitializerReference = [5, null];
 // HasBinding and GetBindingValue each probe HasProperty, including the second visible Proxy trap.

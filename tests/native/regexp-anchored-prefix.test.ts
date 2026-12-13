@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,11 +10,10 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/regexp-anchored-prefix.mjs";
-const expected = JSON.parse(
-	execFileSync(process.execPath, [fixture], { encoding: "utf8" }),
-) as Record<string, unknown>;
+const expected = JSON.parse(nodeReferenceOutput([fixture])) as Record<string, unknown>;
 // The fixture's route loop: 2000 paths cycling through one hit on the first
 // pattern, then a hit and two misses on both patterns.
 const routeLoopExecs = (2000 / 4) * (1 + 2 + 2 + 2);

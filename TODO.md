@@ -27,14 +27,10 @@ themselves commit the project to optimizing every API.
 
 ## Verification workflow
 
-- [ ] Bound every Node reference run in native tests. 571 files under `tests/native`
-      run Node with `execFileSync(process.execPath, ...)`, and at least 254 pass no
-      `timeout`. A synchronous call blocks the worker's event loop, so Vitest's hook
-      timeout never fires: on 2026-12-12 `node-tls-server.test.ts` hung the macOS
-      remainder native 1/3 shard from 23:11 until the 180-minute job limit, and the
-      remainder queue waited behind it. Route reference runs through one helper with a
-      default timeout and an error that names the fixture, migrate the callers, and
-      find what kept the TLS fixture's reference run open on macOS.
+- [ ] Find what kept `node-tls-server.test.ts`'s Node reference run open on macOS.
+      On 2026-12-12 it hung the macOS remainder native 1/3 shard from 23:11 until the
+      180-minute job limit. `nodeReferenceOutput` now bounds such a run. Twenty-five
+      Node runs in unit-lane tests still call `execFileSync` directly.
 
 - [ ] Check that nightly differential discovery shards finish within budget across
       engine configurations and cases that use temporary files or loopback HTTP.
@@ -677,20 +673,22 @@ object. Retained loop experiments preserve effects, authoritative state and fall
       application's loops, or give provider modules their own budget, and measure
       on a real HTTP/2 client.
 
-- [ ] Keep run-once module code from spending the inline budget. A direct eval anywhere
-      makes every global binding assignable, so a constructor called through a global
-      needs a guarded inline that pays for its body and guard at each site. In the v8
-      benchmark bundle, EarleyBoyer retires 101.1G instructions with its one direct
-      eval and 92.2G without it, and its hot recursive functions spend about twice the
-      samples in out-of-line `new sc_Pair` constructs. About 1,900 constructs in the
-      module body that builds the constant lists compete for the same budget. That
-      body is an ES module evaluation function, which `coreInitializationFunctions`
-      marks as run-once for lowering. `coreSingleActivationFunctions` counts only the
-      entry and CommonJS module functions, so cross-call ranking treats the body like
-      any other code. It renders to about 1.28M code units of C and takes 3.4 s in
-      clang, for about 29M instructions at run time. Rank sites outside loops in
-      run-once functions below the rest, confirm the hot sites then inline, and
-      measure EarleyBoyer and its build time.
+- [ ] Keep guarded constructs of small constructors off the shared inline budget. A
+      direct eval anywhere makes every global binding assignable, so `new C()`
+      through a global needs a guarded inline from the cross-call generated-code
+      budget, while a closed target lowers to a known-shape allocation without one.
+      In the v8 benchmark bundle that budget, 1,086 units for the whole program, runs
+      out. EarleyBoyer retires 101.1G instructions with its one direct eval and 92.2G
+      without it, and its recursive rewrite and unify functions still construct
+      `sc_Pair` out of line: `mal_vm_construct_with_native_target` takes about 16% of
+      its samples. Ranking sites outside loops in run-once functions last frees the
+      190 units the module body spends, but the call-frequency estimate rates the
+      recursive sites at 0.25 to 0.9 executions, because their entry is a callback the
+      graph can't see and two recursion rounds barely lift a cycle. The freed budget
+      then goes elsewhere: EarleyBoyer -0.26%, DeltaBlue +4.2% instructions. Keep a
+      guarded construct off the budget when its guard and body, under the estimate
+      the budget already uses, are no larger than the call they replace. Otherwise,
+      weight recursive cycles in `CoreCallFrequencies`.
 
 ## Compiler infrastructure
 
