@@ -794,6 +794,11 @@ export interface CoreFunctionMetadata {
 	readonly sourcePath: string;
 	/** Compiled from a toolchain-owned module rather than the application. */
 	readonly toolchain?: true;
+	/**
+	 * Synthesized so direct eval code can read or assign a caller binding. It writes only
+	 * when evaluated code assigns that binding, which no compile-time analysis can see.
+	 */
+	readonly directEvalBridge?: true;
 	readonly canonicalPlatformSource?: string;
 	readonly sourceStrict: boolean;
 	readonly nameStringIndex: number;

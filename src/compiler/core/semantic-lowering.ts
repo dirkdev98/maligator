@@ -551,6 +551,8 @@ interface CoreFrontendFunction {
 	sourceOrigin?: SourceFunctionOrigin;
 	semanticFile: SemanticFile;
 	functionIndex: number;
+	/** A direct eval's accessor for a caller binding (see directEvalBindingAccessor). */
+	directEvalBridge?: true;
 
 	/**
 	 * Eval-completion variable (see CoreFrontendContext.evalCompletion). When set,
@@ -16187,6 +16189,7 @@ function directEvalBindingAccessor(
 		nextCoreVariable: parameterCount,
 		nextLocalIndex: 0,
 		nextCapturedIndex: 0,
+		directEvalBridge: true,
 	};
 	registerCoreFunction(program, accessor);
 	const block: CoreFrontendBlock = { emitter: unboundCoreEmitter };

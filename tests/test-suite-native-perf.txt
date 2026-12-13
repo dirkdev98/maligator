@@ -39,6 +39,7 @@ tests/native/string-for-of-deferred.test.ts
 tests/native/string-indexed-loop.test.ts
 tests/native/coroutine-pool.test.ts
 tests/native/dictionary-direct.test.ts
+tests/native/direct-eval-method-guards.test.ts
 tests/native/direct-known-call.test.ts
 tests/native/entry-pair-parameters.test.ts
 tests/native/error-capture-stack.test.ts

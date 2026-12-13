@@ -53,6 +53,7 @@ export interface CoreConstructionFunction {
 	readonly strict?: boolean;
 	readonly hasPrototype?: boolean;
 	readonly lexicalThis?: boolean;
+	readonly directEvalBridge?: true;
 	readonly isGenerator?: boolean;
 	readonly isAsync?: boolean;
 	readonly bodyEntryBlock?: number;
@@ -635,6 +636,7 @@ export class DirectCoreFunctionConstruction {
 		return {
 			sourcePath: this.#fn.semanticFile.path,
 			...(this.#fn.semanticFile.toolchain === true ? { toolchain: true as const } : {}),
+			...(this.#fn.directEvalBridge === true ? { directEvalBridge: true as const } : {}),
 			...(this.#fn.semanticFile.canonicalPlatformSource === undefined
 				? {}
 				: { canonicalPlatformSource: this.#fn.semanticFile.canonicalPlatformSource }),

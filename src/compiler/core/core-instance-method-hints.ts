@@ -351,7 +351,13 @@ export function coreInstanceMethodHints(
 				if (store !== undefined) propertyStores.push(store);
 				continue;
 			}
-			if (opcode === "storeGlobal" || opcode === "storeCaptured") {
+			// A direct eval's setter would otherwise count as a second assignment of every
+			// binding the eval can see. Each hint feeds guarded dispatch or a heuristic,
+			// so a binding eval code does reassign only costs guard misses.
+			if (
+				(opcode === "storeGlobal" || opcode === "storeCaptured") &&
+				fn.metadata.directEvalBridge !== true
+			) {
 				const key = cellKey(fn, instruction);
 				const value = materializeInstructionOperands(fn, instruction)[0];
 				const definition = value === undefined ? undefined : movedDefinition(fn, value);
