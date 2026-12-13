@@ -184,6 +184,23 @@ pub enum StartPredicate {
     /// The regex is anchored to the start of the line/string.
     /// This avoids string searching entirely and only tries matching at the beginning.
     StartAnchored,
+
+    /// Every match contains a literal a bounded number of code units after its start.
+    InnerLiteral(Box<InnerLiteral>),
+}
+
+/// A literal that every match contains between `min_offset` and `max_offset` code
+/// units after its start. Only non-Unicode patterns have one, where each character
+/// the pattern consumes is exactly one code unit. Its units are `Char` nodes, which
+/// the matcher compares exactly even under ignore-case: folding expands a character
+/// with case variants into a character set instead.
+#[derive(Debug, Clone)]
+pub struct InnerLiteral {
+    pub units: Box<[u16]>,
+    /// The same literal for byte inputs, when every unit is ASCII.
+    pub ascii: Option<memmem::Finder<'static>>,
+    pub min_offset: usize,
+    pub max_offset: usize,
 }
 
 impl StartPredicate {
@@ -195,7 +212,7 @@ impl StartPredicate {
             Self::ByteSet3(bytes) => bytes,
             Self::ByteSeq(bytes) => bytes.needle().get(..1)?,
             Self::ByteBracket(bitmap) => return Some(*bitmap),
-            Self::Arbitrary | Self::StartAnchored => return None,
+            Self::Arbitrary | Self::StartAnchored | Self::InnerLiteral(_) => return None,
         };
         Some(ByteBitmap::new(bytes))
     }

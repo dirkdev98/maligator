@@ -1,7 +1,7 @@
 //! Support for quickly finding potential match locations.
 use crate::bytesearch::ByteBitmap;
 use crate::codepointset;
-use crate::insn::StartPredicate;
+use crate::insn::{InnerLiteral, StartPredicate};
 use crate::ir;
 use crate::ir::Node;
 use crate::util::{add_utf8_first_bytes_to_bitmap, utf8_first_byte};
@@ -211,6 +211,116 @@ fn compute_start_predicate(n: &Node) -> Option<AbstractStartPredicate> {
     }
 }
 
+/// The code units a node consumes outside Unicode mode, as a minimum and an
+/// optional maximum. None means the analysis cannot see past the node: its width
+/// depends on what an earlier group captured, on string sets, or on code points
+/// that do not fit one unit. Lookarounds also stop it, so that literals are only
+/// taken from the plain consuming path.
+fn unit_width(n: &Node) -> Option<(usize, Option<usize>)> {
+    match n {
+        Node::Empty | Node::Anchor { .. } | Node::WordBoundary { .. } => Some((0, Some(0))),
+        Node::Char { c } => (*c <= 0xFFFF).then_some((1, Some(1))),
+        Node::CharSet(chars) => chars.iter().all(|&c| c <= 0xFFFF).then_some((1, Some(1))),
+        Node::Bracket(_) | Node::MatchAny | Node::MatchAnyExceptLineTerminator => {
+            Some((1, Some(1)))
+        }
+        Node::CaptureGroup { contents, .. } => unit_width(contents),
+        Node::Cat(nodes) => nodes
+            .iter()
+            .try_fold((0usize, Some(0usize)), |(lo, hi), node| {
+                let (node_lo, node_hi) = unit_width(node)?;
+                let hi = match (hi, node_hi) {
+                    (Some(hi), Some(node_hi)) => hi.checked_add(node_hi),
+                    _ => None,
+                };
+                Some((lo.checked_add(node_lo)?, hi))
+            }),
+        Node::Alt(left, right) => {
+            let (left_lo, left_hi) = unit_width(left)?;
+            let (right_lo, right_hi) = unit_width(right)?;
+            Some((
+                left_lo.min(right_lo),
+                left_hi.zip(right_hi).map(|(l, r)| l.max(r)),
+            ))
+        }
+        Node::Loop { loopee, quant, .. } | Node::Loop1CharBody { loopee, quant } => {
+            let (lo, hi) = unit_width(loopee)?;
+            let hi = match (quant.max, hi) {
+                (Some(max), Some(hi)) => max.checked_mul(hi),
+                _ => None,
+            };
+            Some((quant.min.checked_mul(lo)?, hi))
+        }
+        Node::Goal
+        | Node::BackRef { .. }
+        | Node::LookaroundAssertion { .. }
+        | Node::StringSet { .. }
+        | Node::ByteSequence(_)
+        | Node::ByteSet(_) => None,
+    }
+}
+
+/// Find the longest run of literal characters in the top-level sequence whose
+/// distance from the match start is bounded, for patterns whose own first
+/// characters give no usable start predicate. Unicode modes are excluded: there a
+/// character may span two code units and match starts must stay on code point
+/// boundaries. Lone surrogates never join a literal.
+fn inner_literal(re: &ir::Regex) -> Option<InnerLiteral> {
+    if re.flags.unicode || re.flags.unicode_sets {
+        return None;
+    }
+    let nodes = match &re.node {
+        Node::Cat(nodes) => nodes.as_slice(),
+        node => core::slice::from_ref(node),
+    };
+    let mut offset = (0usize, 0usize);
+    let mut run: Vec<u16> = Vec::new();
+    let mut run_offset = offset;
+    let mut best: Option<(Vec<u16>, (usize, usize))> = None;
+    let mut keep_longest = |run: &mut Vec<u16>, at: (usize, usize)| {
+        if !run.is_empty()
+            && best
+                .as_ref()
+                .is_none_or(|(units, _)| run.len() > units.len())
+        {
+            best = Some((core::mem::take(run), at));
+        }
+        run.clear();
+    };
+    for node in nodes {
+        if let Node::Char { c } = node {
+            if *c <= 0xFFFF && !(0xD800..=0xDFFF).contains(c) {
+                if run.is_empty() {
+                    run_offset = offset;
+                }
+                run.push(*c as u16);
+                offset = (offset.0.checked_add(1)?, offset.1.checked_add(1)?);
+                continue;
+            }
+        }
+        keep_longest(&mut run, run_offset);
+        let Some((lo, Some(hi))) = unit_width(node) else {
+            break;
+        };
+        let (Some(min), Some(max)) = (offset.0.checked_add(lo), offset.1.checked_add(hi)) else {
+            break;
+        };
+        offset = (min, max);
+    }
+    keep_longest(&mut run, run_offset);
+    let (units, (min_offset, max_offset)) = best?;
+    let ascii = units.iter().all(|&unit| unit < 0x80).then(|| {
+        let bytes = units.iter().map(|&unit| unit as u8).collect::<Vec<_>>();
+        memmem::Finder::new(&bytes).into_owned()
+    });
+    Some(InnerLiteral {
+        units: units.into_boxed_slice(),
+        ascii,
+        min_offset,
+        max_offset,
+    })
+}
+
 /// \return the start predicate for a Regex.
 pub fn predicate_for_re(re: &ir::Regex) -> StartPredicate {
     // Check if the regex is anchored to the start - if so, we can optimize
@@ -221,7 +331,13 @@ pub fn predicate_for_re(re: &ir::Regex) -> StartPredicate {
         return StartPredicate::StartAnchored;
     }
 
-    compute_start_predicate(&re.node)
+    match compute_start_predicate(&re.node)
         .unwrap_or(AbstractStartPredicate::Arbitrary)
         .resolve_to_insn()
+    {
+        StartPredicate::Arbitrary => inner_literal(re)
+            .map(|literal| StartPredicate::InnerLiteral(Box::new(literal)))
+            .unwrap_or(StartPredicate::Arbitrary),
+        predicate => predicate,
+    }
 }

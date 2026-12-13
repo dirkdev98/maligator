@@ -1,5 +1,6 @@
 use crate::bytesearch;
 use crate::cursor::Direction;
+use crate::insn::InnerLiteral;
 use crate::matchers::{self, CharProperties};
 #[cfg(feature = "utf16")]
 use crate::position::IndexPosition;
@@ -119,6 +120,20 @@ where
         pos: Self::Position,
         search: &Search,
     ) -> Option<Self::Position>;
+
+    /// Whether `find_inner_literal` can search this input for `literal`. Only inputs
+    /// whose elements are single code units at consecutive offsets can: there the
+    /// literal's offset bounds the offsets of the match starts around it.
+    fn searches_inner_literal(&self, _literal: &InnerLiteral) -> bool {
+        false
+    }
+
+    /// \return the offset of the first occurrence of `literal` at or after offset
+    /// `from`, or None if there is none. Callers first check
+    /// `searches_inner_literal`.
+    fn find_inner_literal(&self, _from: usize, _literal: &InnerLiteral) -> Option<usize> {
+        None
+    }
 
     /// Peek at the char to the right of a position, without changing that position.
     #[inline(always)]
@@ -771,6 +786,15 @@ impl<'a> InputIndexer for AsciiInput<'a> {
         Some(pos + idx)
     }
 
+    fn find_inner_literal(&self, from: usize, literal: &InnerLiteral) -> Option<usize> {
+        let finder = literal.ascii.as_ref()?;
+        Some(from + finder.find(self.contents().get(from..)?)?)
+    }
+
+    fn searches_inner_literal(&self, literal: &InnerLiteral) -> bool {
+        literal.ascii.is_some()
+    }
+
     fn subrange_eq<Dir: Direction>(
         &self,
         _dir: Dir,
@@ -1250,6 +1274,27 @@ impl<'a> InputIndexer for Ucs2Input<'a> {
         _search: &Search,
     ) -> Option<Self::Position> {
         panic!("Should never be finding bytes for ucs2");
+    }
+
+    fn find_inner_literal(&self, from: usize, literal: &InnerLiteral) -> Option<usize> {
+        let (&first, rest) = literal.units.split_first()?;
+        let haystack = self.input.get(from..)?;
+        let last_start = haystack.len().checked_sub(literal.units.len())?;
+        let mut at = 0;
+        while at <= last_start {
+            at += haystack[at..=last_start]
+                .iter()
+                .position(|&unit| unit == first)?;
+            if haystack[at + 1..at + literal.units.len()] == *rest {
+                return Some(from + at);
+            }
+            at += 1;
+        }
+        None
+    }
+
+    fn searches_inner_literal(&self, _literal: &InnerLiteral) -> bool {
+        true
     }
 
     fn subrange_eq<Dir: Direction>(

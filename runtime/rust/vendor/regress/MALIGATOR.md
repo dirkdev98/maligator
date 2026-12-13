@@ -56,8 +56,18 @@ Upstream skips start predicates whenever the `utf16` feature is on. The local
 backend keeps the start anchor for every encoding, so a `^` pattern without the
 `m` flag tries only its first position. Byte inputs also search with the byte
 predicates: they hold UTF-8 first bytes, and Maligator's byte inputs are ASCII,
-where that byte is the code unit itself. UTF-16 and UCS-2 inputs still try every
-other start position.
+where that byte is the code unit itself. UTF-16 and UCS-2 inputs map each
+position's first code point through the same first-byte predicate, and return to
+the ordinary search when the predicate admits most positions.
+
+A pattern whose first characters admit any start can still require a literal a
+bounded number of code units after it, as `(^|[^\\])"/Date\(` requires `"/Date(`
+after zero or one unit. Outside Unicode mode, the start predicate records the
+longest such run of exact characters in the top-level sequence. ASCII and UCS-2
+inputs search for it and try only the starts that place it within its offset range;
+other inputs and Unicode patterns search as before. Backreferences, lookarounds,
+string sets and unbounded repetition end the analysis, so later literals are not
+used. A literal found at nearly every start falls back to the ordinary search.
 
 # Duplicate named groups
 

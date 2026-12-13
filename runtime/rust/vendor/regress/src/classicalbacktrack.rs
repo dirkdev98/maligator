@@ -6,8 +6,8 @@ use crate::cursor;
 use crate::cursor::{Backward, Direction, Forward};
 use crate::exec;
 use crate::indexing::{AsciiInput, ElementType, InputIndexer, Utf8Input};
-use crate::insn::StartPredicate;
 use crate::insn::{CompiledRegex, Insn, LoopFields};
+use crate::insn::{InnerLiteral, StartPredicate};
 use crate::matchers;
 use crate::matchers::CharProperties;
 use crate::position::PositionType;
@@ -1302,6 +1302,57 @@ impl<Input: InputIndexer> BacktrackExecutor<'_, Input> {
         }
     }
 
+    /// Search for the literal every match contains and try only the starts that
+    /// place it within the literal's offset range, in ascending order. A start
+    /// before that range would need an earlier occurrence, and a start after it a
+    /// later one, which the next search finds. Each start is tried at most once.
+    #[inline(never)]
+    fn next_match_with_inner_literal(
+        &mut self,
+        mut pos: Input::Position,
+        next_start: &mut Option<Input::Position>,
+        literal: &InnerLiteral,
+    ) -> Option<Match> {
+        let inp = self.input;
+        let mut unskipped_searches = 0u8;
+        loop {
+            let from = inp.pos_to_offset(pos);
+            let found = inp.find_inner_literal(from.checked_add(literal.min_offset)?, literal)?;
+            let first = found.saturating_sub(literal.max_offset).max(from);
+            let last = found - literal.min_offset;
+            if first == from {
+                unskipped_searches += 1;
+                // A literal at nearly every position skips nothing. Bound the
+                // search overhead before returning to the ordinary ordered search.
+                if unskipped_searches == 8 {
+                    return self.next_match_with_prefix_search(
+                        pos,
+                        next_start,
+                        &bytesearch::EmptyString {},
+                    );
+                }
+            } else {
+                unskipped_searches = 0;
+            }
+            let mut candidate = inp.try_move_right(pos, first - from)?;
+            loop {
+                if let Some(end) = self.matcher.try_at_pos(inp, 0, candidate, Forward::new()) {
+                    *next_start = if end != candidate {
+                        Some(end)
+                    } else {
+                        inp.next_right_pos(end)
+                    };
+                    return Some(self.successful_match(candidate, end));
+                }
+                if inp.pos_to_offset(candidate) >= last {
+                    break;
+                }
+                candidate = inp.next_right_pos(candidate)?;
+            }
+            pos = inp.next_right_pos(candidate)?;
+        }
+    }
+
     // Keep bitmap setup out of the common unpredicated dispatcher.
     #[inline(never)]
     fn next_match_with_wide_predicate(
@@ -1343,6 +1394,13 @@ impl<Input: InputIndexer> exec::MatchProducer for BacktrackExecutor<'_, Input> {
             StartPredicate::Arbitrary => {
                 self.next_match_with_prefix_search(pos, next_start, &bytesearch::EmptyString {})
             }
+            StartPredicate::InnerLiteral(literal) => {
+                if self.input.searches_inner_literal(literal) {
+                    self.next_match_with_inner_literal(pos, next_start, literal)
+                } else {
+                    self.next_match_with_prefix_search(pos, next_start, &bytesearch::EmptyString {})
+                }
+            }
             _ if !Input::CODE_UNITS_ARE_BYTES => {
                 self.next_match_with_wide_predicate(pos, next_start)
             }
@@ -1376,7 +1434,9 @@ impl<Input: InputIndexer> BacktrackExecutor<'_, Input> {
             StartPredicate::ByteBracket(bitmap) => {
                 self.next_match_with_prefix_search(pos, next_start, bitmap)
             }
-            StartPredicate::Arbitrary | StartPredicate::StartAnchored => {
+            StartPredicate::Arbitrary
+            | StartPredicate::StartAnchored
+            | StartPredicate::InnerLiteral(_) => {
                 self.next_match_with_prefix_search(pos, next_start, &bytesearch::EmptyString {})
             }
         }
