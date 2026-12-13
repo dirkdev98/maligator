@@ -27,6 +27,15 @@ themselves commit the project to optimizing every API.
 
 ## Verification workflow
 
+- [ ] Bound every Node reference run in native tests. 571 files under `tests/native`
+      run Node with `execFileSync(process.execPath, ...)`, and at least 254 pass no
+      `timeout`. A synchronous call blocks the worker's event loop, so Vitest's hook
+      timeout never fires: on 2026-12-12 `node-tls-server.test.ts` hung the macOS
+      remainder native 1/3 shard from 23:11 until the 180-minute job limit, and the
+      remainder queue waited behind it. Route reference runs through one helper with a
+      default timeout and an error that names the fixture, migrate the callers, and
+      find what kept the TLS fixture's reference run open on macOS.
+
 - [ ] Check that nightly differential discovery shards finish within budget across
       engine configurations and cases that use temporary files or loopback HTTP.
 
