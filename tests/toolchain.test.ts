@@ -15,7 +15,7 @@ import {
 } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	exportSnapshot,
 	importSnapshot,
@@ -81,13 +81,26 @@ describe("native compiler overlay policy", () => {
 	});
 });
 
+const temporaryRoots: Array<string> = [];
+
+afterEach(() => {
+	for (const root of temporaryRoots.splice(0))
+		rmSync(root, { recursive: true, force: true });
+});
+
+function temporaryRoot(prefix: string): string {
+	const root = mkdtempSync(path.join(os.tmpdir(), prefix));
+	temporaryRoots.push(root);
+	return root;
+}
+
 function executable(filePath: string, body: string): void {
 	writeFileSync(filePath, `#!/bin/sh\n${body}`);
 	chmodSync(filePath, 0o755);
 }
 
 it("reports native process failures immediately with the termination reason", () => {
-	const root = mkdtempSync(path.join(os.tmpdir(), "mal-native-failure-"));
+	const root = temporaryRoot("mal-native-failure-");
 	const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
 	try {
 		const binary = path.join(root, "child");
@@ -104,29 +117,24 @@ it("reports native process failures immediately with the termination reason", ()
 		expect(stderr).toHaveBeenCalledWith(expect.stringContaining("timed out after 50ms"));
 	} finally {
 		stderr.mockRestore();
-		rmSync(root, { recursive: true, force: true });
 	}
 });
 
 it("rejects Wasm compilers without the LLVM reachability fix", () => {
-	const root = mkdtempSync(path.join(os.tmpdir(), "mal-wasm-toolchain-"));
-	try {
-		const bin = path.join(root, "bin");
-		mkdirSync(bin);
-		executable(path.join(bin, "clang"), "echo 'clang version 22.1.0-wasi-sdk'\n");
-		executable(path.join(bin, "llvm-ar"), "echo 'LLVM version 22.1.0'\n");
-		expect(() => requireWasmToolchain(root, { WASI_SDK_PATH: root, PATH: "" })).toThrow(
-			"require LLVM 23 or newer",
-		);
-		expect(() => requireWasmToolchain(root, { PATH: bin })).toThrow("set WASI_SDK_PATH");
-		executable(path.join(bin, "clang"), "echo 'clang version 24.1.0-wasi-sdk'\n");
-		writeFileSync(path.join(root, "VERSION"), "35.0\n");
-		expect(() => requireWasmToolchain(root, { WASI_SDK_PATH: root, PATH: "" })).toThrow(
-			"pinned WASI SDK 34.0",
-		);
-	} finally {
-		rmSync(root, { recursive: true, force: true });
-	}
+	const root = temporaryRoot("mal-wasm-toolchain-");
+	const bin = path.join(root, "bin");
+	mkdirSync(bin);
+	executable(path.join(bin, "clang"), "echo 'clang version 22.1.0-wasi-sdk'\n");
+	executable(path.join(bin, "llvm-ar"), "echo 'LLVM version 22.1.0'\n");
+	expect(() => requireWasmToolchain(root, { WASI_SDK_PATH: root, PATH: "" })).toThrow(
+		"require LLVM 23 or newer",
+	);
+	expect(() => requireWasmToolchain(root, { PATH: bin })).toThrow("set WASI_SDK_PATH");
+	executable(path.join(bin, "clang"), "echo 'clang version 24.1.0-wasi-sdk'\n");
+	writeFileSync(path.join(root, "VERSION"), "35.0\n");
+	expect(() => requireWasmToolchain(root, { WASI_SDK_PATH: root, PATH: "" })).toThrow(
+		"pinned WASI SDK 34.0",
+	);
 });
 
 function compilerScript(
@@ -177,7 +185,7 @@ function createFakeToolchain(
 		zigClangVersion?: string;
 	} = {},
 ): FakeToolchain {
-	const root = mkdtempSync(path.join(os.tmpdir(), "mal-toolchain-"));
+	const root = temporaryRoot("mal-toolchain-");
 	const bin = path.join(root, "bin");
 	const rustDir = path.join(root, "runtime/rust");
 	const rustTargetLib = path.join(root, "rust-targets/x86_64-unknown-linux-gnu/lib");
@@ -332,92 +340,84 @@ function compileInvocationCount(logPath: string): number {
 
 it("restores an unchanged shared development runner without invoking native tools", () => {
 	const fake = createFakeToolchain();
-	try {
-		const runtimeDirectory = createMinimalRuntime(fake);
-		writeFileSync(
-			path.join(runtimeDirectory, "dev_main.c"),
-			"int main(void) { return 0; }\n",
-		);
-		mkdirSync(path.join(runtimeDirectory, "src/ffi"));
-		writeFileSync(
-			path.join(runtimeDirectory, "src/ffi/mal_ffi_shim_loader.c"),
-			"int load_shims(void) { return 0; }\n",
-		);
-		const toolchain = requireToolchain({
-			rootDir: fake.root,
-			rustDir: fake.rustDir,
-			env: fake.env,
-			platform: "linux",
-		});
-		const onCommand = vi.fn();
-		const context = resolveNativeBuildContext({
-			runtimeDirectory,
-			cacheDirectory: path.join(fake.root, "cache"),
-			environment: fake.env,
-			features: { evalEnabled: false },
-			toolchain,
-			onCommand,
-		});
-		const runner = buildSharedDevelopmentRunner(context, false);
-		expect(existsSync(runner)).toBe(true);
+	const runtimeDirectory = createMinimalRuntime(fake);
+	writeFileSync(
+		path.join(runtimeDirectory, "dev_main.c"),
+		"int main(void) { return 0; }\n",
+	);
+	mkdirSync(path.join(runtimeDirectory, "src/ffi"));
+	writeFileSync(
+		path.join(runtimeDirectory, "src/ffi/mal_ffi_shim_loader.c"),
+		"int load_shims(void) { return 0; }\n",
+	);
+	const toolchain = requireToolchain({
+		rootDir: fake.root,
+		rustDir: fake.rustDir,
+		env: fake.env,
+		platform: "linux",
+	});
+	const onCommand = vi.fn();
+	const context = resolveNativeBuildContext({
+		runtimeDirectory,
+		cacheDirectory: path.join(fake.root, "cache"),
+		environment: fake.env,
+		features: { evalEnabled: false },
+		toolchain,
+		onCommand,
+	});
+	const runner = buildSharedDevelopmentRunner(context, false);
+	expect(existsSync(runner)).toBe(true);
 
-		onCommand.mockClear();
-		rmSync(runner);
-		expect(buildSharedDevelopmentRunner(context, false)).toBe(runner);
-		expect(existsSync(runner)).toBe(true);
-		expect(onCommand).not.toHaveBeenCalled();
-	} finally {
-		rmSync(fake.root, { recursive: true, force: true });
-	}
+	onCommand.mockClear();
+	rmSync(runner);
+	expect(buildSharedDevelopmentRunner(context, false)).toBe(runner);
+	expect(existsSync(runner)).toBe(true);
+	expect(onCommand).not.toHaveBeenCalled();
 });
 
 it("reuses program links within a batch and development runners across batches", () => {
 	const fake = createFakeToolchain();
-	try {
-		const runtimeDirectory = createMinimalRuntime(fake);
-		writeFileSync(
-			path.join(runtimeDirectory, "dev_main.c"),
-			"int main(void) { return 0; }\n",
-		);
-		const scratch = path.join(fake.root, "batch");
-		const context = resolveNativeBuildContext({
-			runtimeDirectory,
-			cacheDirectory: path.join(fake.root, "cache"),
-			environment: { ...fake.env, MALIGATOR_LINK_SCRATCH_DIR: scratch },
-			features: { evalEnabled: false },
-			toolchain: requireToolchain({
-				rootDir: fake.root,
-				rustDir: fake.rustDir,
-				env: fake.env,
-				platform: "linux",
-			}),
+	const runtimeDirectory = createMinimalRuntime(fake);
+	writeFileSync(
+		path.join(runtimeDirectory, "dev_main.c"),
+		"int main(void) { return 0; }\n",
+	);
+	const scratch = path.join(fake.root, "batch");
+	const context = resolveNativeBuildContext({
+		runtimeDirectory,
+		cacheDirectory: path.join(fake.root, "cache"),
+		environment: { ...fake.env, MALIGATOR_LINK_SCRATCH_DIR: scratch },
+		features: { evalEnabled: false },
+		toolchain: requireToolchain({
+			rootDir: fake.root,
+			rustDir: fake.rustDir,
+			env: fake.env,
+			platform: "linux",
+		}),
+	});
+	const link = () =>
+		buildLocalBinary({
+			context,
+			outDir: scratch,
+			name: "program",
+			cSource: "int value;",
+			verbose: false,
 		});
-		const link = () =>
-			buildLocalBinary({
-				context,
-				outDir: scratch,
-				name: "program",
-				cSource: "int value;",
-				verbose: false,
-			});
-		expect(link().measurements.linkCache).toBe("miss");
-		expect(link().measurements.linkCache).toBe("hit");
-		const firstRunner = buildDevelopmentRunner(context, false);
-		expect(existsSync(firstRunner.binaryPath)).toBe(true);
+	expect(link().measurements.linkCache).toBe("miss");
+	expect(link().measurements.linkCache).toBe("hit");
+	const firstRunner = buildDevelopmentRunner(context, false);
+	expect(existsSync(firstRunner.binaryPath)).toBe(true);
 
-		rmSync(scratch, { recursive: true });
-		expect(existsSync(firstRunner.binaryPath)).toBe(false);
-		const next = link();
-		expect(next.measurements.linkCache).toBe("miss");
-		expect(new Set(next.measurements.objects.map((object) => object.cache))).toEqual(
-			new Set(["hit"]),
-		);
-		const nextRunner = buildDevelopmentRunner(context, false);
-		expect(nextRunner.measurements.linkCache).toBe("hit");
-		expect(existsSync(nextRunner.binaryPath)).toBe(true);
-	} finally {
-		rmSync(fake.root, { recursive: true, force: true });
-	}
+	rmSync(scratch, { recursive: true });
+	expect(existsSync(firstRunner.binaryPath)).toBe(false);
+	const next = link();
+	expect(next.measurements.linkCache).toBe("miss");
+	expect(new Set(next.measurements.objects.map((object) => object.cache))).toEqual(
+		new Set(["hit"]),
+	);
+	const nextRunner = buildDevelopmentRunner(context, false);
+	expect(nextRunner.measurements.linkCache).toBe("hit");
+	expect(existsSync(nextRunner.binaryPath)).toBe(true);
 });
 
 function productionOptions(fake: FakeToolchain) {
@@ -450,151 +450,131 @@ function createZigDownload(fake: FakeToolchain, directory: string) {
 describe("pinned Zig and production toolchain selection", () => {
 	it("builds with a fetched Zig when no C compiler is available", () => {
 		const fake = createFakeToolchain();
-		try {
-			const runtimeDirectory = createMinimalRuntime(fake);
-			const options = productionOptions(fake);
-			const pinned = pinnedZigDownload(
-				options.platform,
-				options.arch,
-				options.cacheDirectory,
-			)!;
-			const archive = createZigDownload(fake, pinned.directory);
-			const download = { ...pinned, sha256: artifactFileDigest(archive) };
-			const fetch = vi.fn((_: string, destination: string) =>
-				copyFileSync(archive, destination),
-			);
-			const toolchain = requireToolchain({
-				...options,
-				zigFallback: { mode: "install", download, fetch },
-			});
-			const result = buildLocalBinary({
-				context: resolveNativeBuildContext({
-					toolchain,
-					runtimeDirectory,
-					cacheDirectory: options.cacheDirectory,
-					environment: options.env,
-					features: { evalEnabled: false, usesHost: false },
-					production: true,
-				}),
-				name: "pinned-zig-output",
-				cSource: "int value;",
-				verbose: false,
-				outDir: path.join(fake.root, "output"),
-			});
-			expect(readFileSync(result.binaryPath, "utf8")).toBe("x");
-			expect(readFileSync(fake.logPath, "utf8")).toContain(
-				"zig cc -target x86_64-linux-gnu",
-			);
-			expect(fetch).toHaveBeenCalledOnce();
-		} finally {
-			rmSync(fake.root, { recursive: true, force: true });
-		}
+		const runtimeDirectory = createMinimalRuntime(fake);
+		const options = productionOptions(fake);
+		const pinned = pinnedZigDownload(
+			options.platform,
+			options.arch,
+			options.cacheDirectory,
+		)!;
+		const archive = createZigDownload(fake, pinned.directory);
+		const download = { ...pinned, sha256: artifactFileDigest(archive) };
+		const fetch = vi.fn((_: string, destination: string) =>
+			copyFileSync(archive, destination),
+		);
+		const toolchain = requireToolchain({
+			...options,
+			zigFallback: { mode: "install", download, fetch },
+		});
+		const result = buildLocalBinary({
+			context: resolveNativeBuildContext({
+				toolchain,
+				runtimeDirectory,
+				cacheDirectory: options.cacheDirectory,
+				environment: options.env,
+				features: { evalEnabled: false, usesHost: false },
+				production: true,
+			}),
+			name: "pinned-zig-output",
+			cSource: "int value;",
+			verbose: false,
+			outDir: path.join(fake.root, "output"),
+		});
+		expect(readFileSync(result.binaryPath, "utf8")).toBe("x");
+		expect(readFileSync(fake.logPath, "utf8")).toContain(
+			"zig cc -target x86_64-linux-gnu",
+		);
+		expect(fetch).toHaveBeenCalledOnce();
 	});
 
 	it("rejects an unexpected download before publishing Zig", () => {
 		const fake = createFakeToolchain();
-		try {
-			const options = productionOptions(fake);
-			const download = pinnedZigDownload(
-				options.platform,
-				options.arch,
-				options.cacheDirectory,
-			)!;
-			rmSync(path.join(fake.bin, "zig"));
-			const fetch = (_: string, destination: string) =>
-				writeFileSync(destination, "bad archive");
-			expect(() =>
-				requireToolchain({
-					...options,
-					zigFallback: { mode: "install", download, fetch },
-				}),
-			).toThrow("SHA-256 checksum mismatch");
-			expect(existsSync(download.executable)).toBe(false);
-		} finally {
-			rmSync(fake.root, { recursive: true, force: true });
-		}
+		const options = productionOptions(fake);
+		const download = pinnedZigDownload(
+			options.platform,
+			options.arch,
+			options.cacheDirectory,
+		)!;
+		rmSync(path.join(fake.bin, "zig"));
+		const fetch = (_: string, destination: string) =>
+			writeFileSync(destination, "bad archive");
+		expect(() =>
+			requireToolchain({
+				...options,
+				zigFallback: { mode: "install", download, fetch },
+			}),
+		).toThrow("SHA-256 checksum mismatch");
+		expect(existsSync(download.executable)).toBe(false);
 	});
 
 	it("prefers an available system cc and skips Rust tools for a compatible archive", () => {
 		const fake = createFakeToolchain();
-		try {
-			const options = productionOptions(fake);
-			const cc = path.join(fake.bin, "cc");
-			writeFileSync(
-				cc,
-				readFileSync(path.join(fake.bin, "fake-cc"), "utf8").replace(
-					"fake-target",
-					"x86_64-linux-gnu",
-				),
-				{ mode: 0o755 },
-			);
-			for (const tool of ["rustup", "cargo", "rustc", "fake-cxx"])
-				rmSync(path.join(fake.bin, tool));
-			const fetch = vi.fn(() => {
-				throw new Error("unexpected toolchain download");
-			});
-			const toolchain = requireToolchain({
-				...options,
-				prebuiltRustTarget: "x86_64-unknown-linux-gnu",
-				zigFallback: { mode: "install", fetch },
-			});
-			expect(toolchain.tools.cc.path).toBe(realpathSync(cc));
-			expect(fetch).not.toHaveBeenCalled();
-		} finally {
-			rmSync(fake.root, { recursive: true, force: true });
-		}
+		const options = productionOptions(fake);
+		const cc = path.join(fake.bin, "cc");
+		writeFileSync(
+			cc,
+			readFileSync(path.join(fake.bin, "fake-cc"), "utf8").replace(
+				"fake-target",
+				"x86_64-linux-gnu",
+			),
+			{ mode: 0o755 },
+		);
+		for (const tool of ["rustup", "cargo", "rustc", "fake-cxx"])
+			rmSync(path.join(fake.bin, tool));
+		const fetch = vi.fn(() => {
+			throw new Error("unexpected toolchain download");
+		});
+		const toolchain = requireToolchain({
+			...options,
+			prebuiltRustTarget: "x86_64-unknown-linux-gnu",
+			zigFallback: { mode: "install", fetch },
+		});
+		expect(toolchain.tools.cc.path).toBe(realpathSync(cc));
+		expect(fetch).not.toHaveBeenCalled();
 	});
 
 	it("selects the cached pinned Zig for a development build for an explicit target", () => {
 		const fake = createFakeToolchain();
-		try {
-			const runtimeDirectory = createMinimalRuntime(fake);
-			const options = productionOptions(fake);
-			const pinned = pinnedZigDownload(
-				options.platform,
-				options.arch,
-				options.cacheDirectory,
-			)!;
-			mkdirSync(path.dirname(pinned.executable), { recursive: true });
-			const zig = path.join(fake.bin, "zig");
-			executable(
-				pinned.executable,
-				readFileSync(zig, "utf8").replace("0.15.2", PINNED_ZIG_VERSION),
-			);
-			rmSync(zig);
+		const runtimeDirectory = createMinimalRuntime(fake);
+		const options = productionOptions(fake);
+		const pinned = pinnedZigDownload(
+			options.platform,
+			options.arch,
+			options.cacheDirectory,
+		)!;
+		mkdirSync(path.dirname(pinned.executable), { recursive: true });
+		const zig = path.join(fake.bin, "zig");
+		executable(
+			pinned.executable,
+			readFileSync(zig, "utf8").replace("0.15.2", PINNED_ZIG_VERSION),
+		);
+		rmSync(zig);
 
-			const toolchain = requireToolchain(
-				nativeToolchainOptions(runtimeDirectory, {
-					...options,
-					target: "x86_64-unknown-linux-gnu",
-				}),
-			);
+		const toolchain = requireToolchain(
+			nativeToolchainOptions(runtimeDirectory, {
+				...options,
+				target: "x86_64-unknown-linux-gnu",
+			}),
+		);
 
-			expect(toolchain.tools.cc.path).toBe(realpathSync(pinned.executable));
-		} finally {
-			rmSync(fake.root, { recursive: true, force: true });
-		}
+		expect(toolchain.tools.cc.path).toBe(realpathSync(pinned.executable));
 	});
 
 	it("reports a pending Zig download without fetching it", () => {
 		const fake = createFakeToolchain();
-		try {
-			const options = productionOptions(fake);
-			rmSync(path.join(fake.bin, "zig"));
-			const fetch = vi.fn(() => {
-				throw new Error("unexpected toolchain download");
-			});
-			const report = inspectToolchain({
-				...options,
-				zigFallback: { mode: "report", fetch },
-			});
-			expect(formatToolchainReport(report, "linux")).toContain(
-				`Production builds will download Zig ${PINNED_ZIG_VERSION}`,
-			);
-			expect(fetch).not.toHaveBeenCalled();
-		} finally {
-			rmSync(fake.root, { recursive: true, force: true });
-		}
+		const options = productionOptions(fake);
+		rmSync(path.join(fake.bin, "zig"));
+		const fetch = vi.fn(() => {
+			throw new Error("unexpected toolchain download");
+		});
+		const report = inspectToolchain({
+			...options,
+			zigFallback: { mode: "report", fetch },
+		});
+		expect(formatToolchainReport(report, "linux")).toContain(
+			`Production builds will download Zig ${PINNED_ZIG_VERSION}`,
+		);
+		expect(fetch).not.toHaveBeenCalled();
 	});
 });
 
@@ -683,7 +663,6 @@ printf 'indexed' > "$out"
 			writeFileSync(file, contents);
 			return file;
 		},
-		dispose: () => rmSync(fake.root, { recursive: true, force: true }),
 	};
 }
 
@@ -699,169 +678,121 @@ function profileUsedBy(line: string): string | undefined {
 describe("clang profiles", () => {
 	it("compiles production runtime objects with the converted profile", () => {
 		const profiling = createProfilingToolchain();
-		try {
-			profiling.build();
-			const compiles = profiling.runtimeObjectCompiles();
-			expect(compiles.length).toBeGreaterThan(0);
-			for (const line of compiles) expect(profileUsedBy(line)).toBe("indexed");
-		} finally {
-			profiling.dispose();
-		}
+		profiling.build();
+		const compiles = profiling.runtimeObjectCompiles();
+		expect(compiles.length).toBeGreaterThan(0);
+		for (const line of compiles) expect(profileUsedBy(line)).toBe("indexed");
 	});
 
 	it("leaves generated units without the runtime's own profile", () => {
 		const profiling = createProfilingToolchain();
-		try {
-			const compiles = profiling.buildBinary("app").generatedUnitCompiles;
-			expect(compiles.length).toBe(2);
-			expect(compiles.join("\n")).not.toContain("-fprofile-instr");
-		} finally {
-			profiling.dispose();
-		}
+		const compiles = profiling.buildBinary("app").generatedUnitCompiles;
+		expect(compiles.length).toBe(2);
+		expect(compiles.join("\n")).not.toContain("-fprofile-instr");
 	});
 
 	it("compiles the runtime and generated units with an application's profile", () => {
 		const profiling = createProfilingToolchain();
-		try {
-			const profile = profiling.writeFile("app.profraw", "raw counts\n");
-			const { generatedUnitCompiles } = profiling.buildBinary("app", {
-				kind: "use",
-				path: profile,
-			});
-			expect(generatedUnitCompiles.length).toBe(2);
-			for (const line of [...profiling.runtimeObjectCompiles(), ...generatedUnitCompiles])
-				expect(profileUsedBy(line)).toBe("indexed");
-		} finally {
-			profiling.dispose();
-		}
+		const profile = profiling.writeFile("app.profraw", "raw counts\n");
+		const { generatedUnitCompiles } = profiling.buildBinary("app", {
+			kind: "use",
+			path: profile,
+		});
+		expect(generatedUnitCompiles.length).toBe(2);
+		for (const line of [...profiling.runtimeObjectCompiles(), ...generatedUnitCompiles])
+			expect(profileUsedBy(line)).toBe("indexed");
 	});
 
 	it("instruments the runtime, generated units and the link of a training build", () => {
 		const profiling = createProfilingToolchain();
-		try {
-			const { artifacts, generatedUnitCompiles } = profiling.buildBinary("app", {
-				kind: "generate",
-			});
-			expect(generatedUnitCompiles.length).toBe(2);
-			for (const line of [...profiling.runtimeObjectCompiles(), ...generatedUnitCompiles])
-				expect(line).toContain(" -fprofile-instr-generate ");
-			expect(artifacts.linkArgs).toContain("-fprofile-instr-generate");
-		} finally {
-			profiling.dispose();
-		}
+		const { artifacts, generatedUnitCompiles } = profiling.buildBinary("app", {
+			kind: "generate",
+		});
+		expect(generatedUnitCompiles.length).toBe(2);
+		for (const line of [...profiling.runtimeObjectCompiles(), ...generatedUnitCompiles])
+			expect(line).toContain(" -fprofile-instr-generate ");
+		expect(artifacts.linkArgs).toContain("-fprofile-instr-generate");
 	});
 
 	it("names generated units alike in training and profiled builds of different executables", () => {
 		const profiling = createProfilingToolchain();
-		try {
-			const trained = profiling
-				.buildBinary("app-training", { kind: "generate" })
-				.generatedUnitCompiles.map(compiledSourceName)
-				.sort();
-			const profile = profiling.writeFile("app.profraw", "raw counts\n");
-			const profiled = profiling
-				.buildBinary("app", { kind: "use", path: profile })
-				.generatedUnitCompiles.map(compiledSourceName)
-				.sort();
-			expect(trained.length).toBe(2);
-			expect(profiled).toEqual(trained);
-		} finally {
-			profiling.dispose();
-		}
+		const trained = profiling
+			.buildBinary("app-training", { kind: "generate" })
+			.generatedUnitCompiles.map(compiledSourceName)
+			.sort();
+		const profile = profiling.writeFile("app.profraw", "raw counts\n");
+		const profiled = profiling
+			.buildBinary("app", { kind: "use", path: profile })
+			.generatedUnitCompiles.map(compiledSourceName)
+			.sort();
+		expect(trained.length).toBe(2);
+		expect(profiled).toEqual(trained);
 	});
 
 	it("fails a build whose application profile the compiler cannot read", () => {
 		const profiling = createProfilingToolchain({ compilerReadsProfile: false });
-		try {
-			const profile = profiling.writeFile("app.profraw", "raw counts\n");
-			expect(() => profiling.buildBinary("app", { kind: "use", path: profile })).toThrow(
-				"the compiler cannot use the profile",
-			);
-		} finally {
-			profiling.dispose();
-		}
+		const profile = profiling.writeFile("app.profraw", "raw counts\n");
+		expect(() => profiling.buildBinary("app", { kind: "use", path: profile })).toThrow(
+			"the compiler cannot use the profile",
+		);
 	});
 
 	it("leaves development builds without the profile", () => {
 		const profiling = createProfilingToolchain();
-		try {
-			profiling.build({}, false);
-			const compiles = profiling.runtimeObjectCompiles();
-			expect(compiles.length).toBeGreaterThan(0);
-			expect(compiles.join("\n")).not.toContain("-fprofile-instr");
-		} finally {
-			profiling.dispose();
-		}
+		profiling.build({}, false);
+		const compiles = profiling.runtimeObjectCompiles();
+		expect(compiles.length).toBeGreaterThan(0);
+		expect(compiles.join("\n")).not.toContain("-fprofile-instr");
 	});
 
 	it("compiles without the profile under MAL_RUNTIME_PROFILE=off", () => {
 		const profiling = createProfilingToolchain();
-		try {
-			profiling.build({ MAL_RUNTIME_PROFILE: "off" });
-			const compiles = profiling.runtimeObjectCompiles();
-			expect(compiles.length).toBeGreaterThan(0);
-			expect(compiles.join("\n")).not.toContain("-fprofile-instr");
-		} finally {
-			profiling.dispose();
-		}
+		profiling.build({ MAL_RUNTIME_PROFILE: "off" });
+		const compiles = profiling.runtimeObjectCompiles();
+		expect(compiles.length).toBeGreaterThan(0);
+		expect(compiles.join("\n")).not.toContain("-fprofile-instr");
 	});
 
 	it("compiles without the profile when the compiler cannot read it", () => {
 		const profiling = createProfilingToolchain({ compilerReadsProfile: false });
-		try {
-			profiling.build();
-			const compiles = profiling.runtimeObjectCompiles();
-			expect(compiles.length).toBeGreaterThan(0);
-			expect(compiles.join("\n")).not.toContain("-fprofile-instr");
-		} finally {
-			profiling.dispose();
-		}
+		profiling.build();
+		const compiles = profiling.runtimeObjectCompiles();
+		expect(compiles.length).toBeGreaterThan(0);
+		expect(compiles.join("\n")).not.toContain("-fprofile-instr");
 	});
 
 	it("compiles Zig cross builds with the llvm-profdata of Zig's LLVM release", () => {
 		const profiling = createProfilingToolchain({ target: "x86_64-unknown-linux-gnu" });
-		try {
-			profiling.build();
-			const compiles = profiling.runtimeObjectCompiles();
-			expect(compiles.length).toBeGreaterThan(0);
-			for (const line of compiles) {
-				expect(line).toContain("zig cc -target x86_64-linux-gnu");
-				expect(profileUsedBy(line)).toBe("indexed");
-			}
-		} finally {
-			profiling.dispose();
+		profiling.build();
+		const compiles = profiling.runtimeObjectCompiles();
+		expect(compiles.length).toBeGreaterThan(0);
+		for (const line of compiles) {
+			expect(line).toContain("zig cc -target x86_64-linux-gnu");
+			expect(profileUsedBy(line)).toBe("indexed");
 		}
 	});
 
 	it("ignores an llvm-profdata from another LLVM release", () => {
 		const profiling = createProfilingToolchain({ profdataVersion: "22.1.0" });
-		try {
-			profiling.build();
-			const compiles = profiling.runtimeObjectCompiles();
-			expect(compiles.length).toBeGreaterThan(0);
-			expect(compiles.join("\n")).not.toContain("-fprofile-instr");
-		} finally {
-			profiling.dispose();
-		}
+		profiling.build();
+		const compiles = profiling.runtimeObjectCompiles();
+		expect(compiles.length).toBeGreaterThan(0);
+		expect(compiles.join("\n")).not.toContain("-fprofile-instr");
 	});
 
 	it("instruments the runtime and its link under MAL_RUNTIME_PROFILE=generate", () => {
 		const profiling = createProfilingToolchain();
-		try {
-			const artifacts = profiling.build({ MAL_RUNTIME_PROFILE: "generate" });
-			const compiles = profiling.runtimeObjectCompiles();
-			expect(compiles.length).toBeGreaterThan(0);
-			for (const line of compiles) expect(line).toContain(" -fprofile-instr-generate ");
-			expect(artifacts.linkArgs).toContain("-fprofile-instr-generate");
-		} finally {
-			profiling.dispose();
-		}
+		const artifacts = profiling.build({ MAL_RUNTIME_PROFILE: "generate" });
+		const compiles = profiling.runtimeObjectCompiles();
+		expect(compiles.length).toBeGreaterThan(0);
+		for (const line of compiles) expect(line).toContain(" -fprofile-instr-generate ");
+		expect(artifacts.linkArgs).toContain("-fprofile-instr-generate");
 	});
 });
 
 describe("native toolchain discovery", () => {
 	it("runs independent native commands with bounded concurrency", () => {
-		const root = mkdtempSync(path.join(os.tmpdir(), "mal-native-command-pool-"));
+		const root = temporaryRoot("mal-native-command-pool-");
 		const quotedRoot = path.join(root, "quoted'path");
 		mkdirSync(quotedRoot);
 		const runner = path.join(quotedRoot, "barrier");
@@ -1585,118 +1516,108 @@ printf '!<arch>\\n' > "$2"
 
 	it("uses one production plan for archive/final LTO and post-link stripping", () => {
 		const fake = createFakeToolchain();
-		try {
-			const runtimeDirectory = createMinimalRuntime(fake);
-			const report = inspectToolchain({
-				rootDir: fake.root,
-				rustDir: fake.rustDir,
-				env: fake.env,
-				needsCxx: false,
-				platform: "linux",
-			});
-			expect(report.toolchain).toBeDefined();
-			const toolchain = report.toolchain!;
-			const production = selectNativeBuildPlan(toolchain, "production");
-			const ccInvocations: Array<ReadonlyArray<string>> = [];
-			const context = resolveNativeBuildContext({
-				toolchain,
-				runtimeDirectory,
-				plan: production,
-				cacheDirectory: path.join(fake.root, "cache"),
-				features: {
-					evalEnabled: false,
-					usesHost: false,
-					intlFeatures: ["intl-segmenter"],
-				},
-				onCommand: ({ tool, args }) => {
-					if (tool === toolchain.tools.cc.path) ccInvocations.push(args);
-				},
-			});
-			writeFileSync(fake.logPath, "");
-			const { binaryPath: binary } = buildLocalBinary({
-				context,
-				name: "production-output",
-				cSource: "int value;",
-				verbose: false,
-				outDir: fake.root,
-			});
+		const runtimeDirectory = createMinimalRuntime(fake);
+		const report = inspectToolchain({
+			rootDir: fake.root,
+			rustDir: fake.rustDir,
+			env: fake.env,
+			needsCxx: false,
+			platform: "linux",
+		});
+		expect(report.toolchain).toBeDefined();
+		const toolchain = report.toolchain!;
+		const production = selectNativeBuildPlan(toolchain, "production");
+		const ccInvocations: Array<ReadonlyArray<string>> = [];
+		const context = resolveNativeBuildContext({
+			toolchain,
+			runtimeDirectory,
+			plan: production,
+			cacheDirectory: path.join(fake.root, "cache"),
+			features: {
+				evalEnabled: false,
+				usesHost: false,
+				intlFeatures: ["intl-segmenter"],
+			},
+			onCommand: ({ tool, args }) => {
+				if (tool === toolchain.tools.cc.path) ccInvocations.push(args);
+			},
+		});
+		writeFileSync(fake.logPath, "");
+		const { binaryPath: binary } = buildLocalBinary({
+			context,
+			name: "production-output",
+			cSource: "int value;",
+			verbose: false,
+			outDir: fake.root,
+		});
 
-			const preprocessing = ccInvocations.filter((args) => args.includes("-E"));
-			expect(preprocessing).toContainEqual(
-				expect.arrayContaining([path.join(runtimeDirectory, "src/engine.c")]),
-			);
+		const preprocessing = ccInvocations.filter((args) => args.includes("-E"));
+		expect(preprocessing).toContainEqual(
+			expect.arrayContaining([path.join(runtimeDirectory, "src/engine.c")]),
+		);
 
-			const productionFlags = ["-O2", "-g0", "-flto=thin"];
-			const compilations = ccInvocations.filter((args) => args.includes("-c"));
-			expect(compilations).not.toHaveLength(0);
-			for (const args of compilations) {
-				expect(args).toEqual(expect.arrayContaining(productionFlags));
-			}
-			const link = ccInvocations.find((args) => args.at(-1) === binary);
-			expect(link).toEqual(
-				expect.arrayContaining([
-					...productionFlags,
-					expect.stringMatching(/^-Wl,--thinlto-cache-dir=/),
-				]),
-			);
-			expect(readFileSync(fake.logPath, "utf-8")).toContain(
-				`strip --strip-all ${binary}`,
-			);
-
-			writeFileSync(fake.logPath, "");
-			buildLocalBinary({
-				context,
-				name: "production-output",
-				cSource: "int value;",
-				verbose: false,
-				outDir: fake.root,
-			});
-			expect(readFileSync(fake.logPath, "utf-8")).toBe("");
-		} finally {
-			rmSync(fake.root, { recursive: true, force: true });
+		const productionFlags = ["-O2", "-g0", "-flto=thin"];
+		const compilations = ccInvocations.filter((args) => args.includes("-c"));
+		expect(compilations).not.toHaveLength(0);
+		for (const args of compilations) {
+			expect(args).toEqual(expect.arrayContaining(productionFlags));
 		}
+		const link = ccInvocations.find((args) => args.at(-1) === binary);
+		expect(link).toEqual(
+			expect.arrayContaining([
+				...productionFlags,
+				expect.stringMatching(/^-Wl,--thinlto-cache-dir=/),
+			]),
+		);
+		expect(readFileSync(fake.logPath, "utf-8")).toContain(`strip --strip-all ${binary}`);
+
+		writeFileSync(fake.logPath, "");
+		buildLocalBinary({
+			context,
+			name: "production-output",
+			cSource: "int value;",
+			verbose: false,
+			outDir: fake.root,
+		});
+		expect(readFileSync(fake.logPath, "utf-8")).toBe("");
 	});
 
 	it("optimizes profile builds like production but keeps their symbols", () => {
 		const fake = createFakeToolchain();
-		try {
-			const runtimeDirectory = createMinimalRuntime(fake);
-			const { toolchain } = inspectToolchain({
-				rootDir: fake.root,
-				rustDir: fake.rustDir,
-				env: fake.env,
-				needsCxx: false,
-				platform: "linux",
-			});
-			expect(toolchain?.probes.strip).toBe(true);
-			const ccInvocations: Array<ReadonlyArray<string>> = [];
-			const context = resolveNativeBuildContext({
-				toolchain: toolchain!,
-				runtimeDirectory,
-				plan: selectNativeBuildPlan(toolchain!, "profile"),
-				cacheDirectory: path.join(fake.root, "cache"),
-				features: { evalEnabled: false, usesHost: false },
-				onCommand: ({ tool, args }) => {
-					if (tool === toolchain!.tools.cc.path) ccInvocations.push(args);
-				},
-			});
-			writeFileSync(fake.logPath, "");
-			const { binaryPath: binary } = buildLocalBinary({
-				context,
-				name: "profile-output",
-				cSource: "int value;",
-				verbose: false,
-				outDir: fake.root,
-			});
+		const runtimeDirectory = createMinimalRuntime(fake);
+		const { toolchain } = inspectToolchain({
+			rootDir: fake.root,
+			rustDir: fake.rustDir,
+			env: fake.env,
+			needsCxx: false,
+			platform: "linux",
+		});
+		expect(toolchain?.probes.strip).toBe(true);
+		const ccInvocations: Array<ReadonlyArray<string>> = [];
+		const context = resolveNativeBuildContext({
+			toolchain: toolchain!,
+			runtimeDirectory,
+			plan: selectNativeBuildPlan(toolchain!, "profile"),
+			cacheDirectory: path.join(fake.root, "cache"),
+			features: { evalEnabled: false, usesHost: false },
+			onCommand: ({ tool, args }) => {
+				if (tool === toolchain!.tools.cc.path) ccInvocations.push(args);
+			},
+		});
+		writeFileSync(fake.logPath, "");
+		const { binaryPath: binary } = buildLocalBinary({
+			context,
+			name: "profile-output",
+			cSource: "int value;",
+			verbose: false,
+			outDir: fake.root,
+		});
 
-			const link = ccInvocations.find((args) => args.at(-1) === binary);
-			expect(link).toEqual(expect.arrayContaining(["-O2", "-g0", "-flto=thin"]));
-			expect(readFileSync(fake.logPath, "utf-8")).not.toContain(
-				`strip --strip-all ${binary}`,
-			);
-		} finally {
-			rmSync(fake.root, { recursive: true, force: true });
-		}
+		const link = ccInvocations.find((args) => args.at(-1) === binary);
+		expect(link).toEqual(expect.arrayContaining(["-O2", "-g0", "-flto=thin"]));
+		expect(readFileSync(fake.logPath, "utf-8")).not.toContain(
+			`strip --strip-all ${binary}`,
+		);
 	});
 
 	it("keeps the binary but never caches a failed post-link strip", () => {
@@ -1842,40 +1763,36 @@ printf '!<arch>\\n' > "$2"
 		"omits inactive ThinLTO cache flags from production %s links",
 		(sanitizer) => {
 			const fake = createFakeToolchain({ lldThinLtoCache: false });
-			try {
-				const report = inspectToolchain({
-					rootDir: fake.root,
-					rustDir: fake.rustDir,
-					env: fake.env,
-					needsCxx: false,
-					platform: "linux",
-				});
-				const context = resolveNativeBuildContext({
-					toolchain: report.toolchain!,
-					production: true,
-					cacheDirectory: path.join(fake.root, "cache"),
-					features: { evalEnabled: false, usesHost: false },
-					environment: { ...fake.env, [sanitizer]: "1" },
-				});
-				writeFileSync(fake.logPath, "");
-				buildLocalBinary({
-					context,
-					name: "sanitizer-output",
-					cSource: "int value;",
-					verbose: false,
-					outDir: fake.root,
-				});
-				const links = readFileSync(fake.logPath, "utf-8")
-					.split("\n")
-					.filter((line) => line.includes("-o") && !line.includes(" -c "));
-				expect(links.some((line) => line.includes("-fsanitize="))).toBe(true);
-				for (const link of links) {
-					expect(link).not.toContain("-flto");
-					expect(link).not.toContain("-Wl,-plugin-opt,cache-dir=");
-					expect(link).not.toContain("--thinlto-cache-dir=");
-				}
-			} finally {
-				rmSync(fake.root, { recursive: true, force: true });
+			const report = inspectToolchain({
+				rootDir: fake.root,
+				rustDir: fake.rustDir,
+				env: fake.env,
+				needsCxx: false,
+				platform: "linux",
+			});
+			const context = resolveNativeBuildContext({
+				toolchain: report.toolchain!,
+				production: true,
+				cacheDirectory: path.join(fake.root, "cache"),
+				features: { evalEnabled: false, usesHost: false },
+				environment: { ...fake.env, [sanitizer]: "1" },
+			});
+			writeFileSync(fake.logPath, "");
+			buildLocalBinary({
+				context,
+				name: "sanitizer-output",
+				cSource: "int value;",
+				verbose: false,
+				outDir: fake.root,
+			});
+			const links = readFileSync(fake.logPath, "utf-8")
+				.split("\n")
+				.filter((line) => line.includes("-o") && !line.includes(" -c "));
+			expect(links.some((line) => line.includes("-fsanitize="))).toBe(true);
+			for (const link of links) {
+				expect(link).not.toContain("-flto");
+				expect(link).not.toContain("-Wl,-plugin-opt,cache-dir=");
+				expect(link).not.toContain("--thinlto-cache-dir=");
 			}
 		},
 	);
@@ -2023,34 +1940,30 @@ printf '!<arch>\\n' > "$2"
 		"gives %s runtime objects per-function sections only where ELF needs them",
 		(platform, sectioned) => {
 			const fake = createFakeToolchain();
-			try {
-				const runtimeDirectory = createMinimalRuntime(fake);
-				const toolchain = inspectToolchain({
-					rootDir: fake.root,
-					rustDir: path.join(runtimeDirectory, "rust"),
-					env: fake.env,
-					needsCxx: false,
-					platform,
-				}).toolchain!;
-				expect(toolchain.probes.sectionGcLinkArgs).not.toEqual([]);
-				ensureNativeArtifacts(
-					resolveNativeBuildContext({
-						toolchain,
-						runtimeDirectory,
-						cacheDirectory: path.join(fake.root, "sections-cache"),
-						features: { evalEnabled: false, usesHost: false },
-					}),
-				);
-				const engineCompile = readFileSync(fake.logPath, "utf-8")
-					.split("\n")
-					.find((line) => line.includes(" -c ") && line.includes(".i "));
-				expect(engineCompile).toBeDefined();
-				expect(engineCompile!.includes("-ffunction-sections -fdata-sections")).toBe(
-					sectioned,
-				);
-			} finally {
-				rmSync(fake.root, { recursive: true, force: true });
-			}
+			const runtimeDirectory = createMinimalRuntime(fake);
+			const toolchain = inspectToolchain({
+				rootDir: fake.root,
+				rustDir: path.join(runtimeDirectory, "rust"),
+				env: fake.env,
+				needsCxx: false,
+				platform,
+			}).toolchain!;
+			expect(toolchain.probes.sectionGcLinkArgs).not.toEqual([]);
+			ensureNativeArtifacts(
+				resolveNativeBuildContext({
+					toolchain,
+					runtimeDirectory,
+					cacheDirectory: path.join(fake.root, "sections-cache"),
+					features: { evalEnabled: false, usesHost: false },
+				}),
+			);
+			const engineCompile = readFileSync(fake.logPath, "utf-8")
+				.split("\n")
+				.find((line) => line.includes(" -c ") && line.includes(".i "));
+			expect(engineCompile).toBeDefined();
+			expect(engineCompile!.includes("-ffunction-sections -fdata-sections")).toBe(
+				sectioned,
+			);
 		},
 	);
 
@@ -2206,78 +2119,70 @@ printf '!<arch>\\n' > "$2"
 
 	it("re-derives backend arrays supplied on a native feature spec", () => {
 		const fake = createFakeToolchain();
-		try {
-			const toolchain = inspectToolchain({
-				rootDir: fake.root,
-				rustDir: fake.rustDir,
-				env: fake.env,
-				needsCxx: false,
-				platform: "linux",
-			}).toolchain!;
-			const expected = normalizeNativeFeatures({
-				evalEnabled: false,
-				realmsEnabled: false,
-				intlEnabled: false,
-				usesHost: true,
-				regexpEnabled: false,
-				temporalEnabled: false,
+		const toolchain = inspectToolchain({
+			rootDir: fake.root,
+			rustDir: fake.rustDir,
+			env: fake.env,
+			needsCxx: false,
+			platform: "linux",
+		}).toolchain!;
+		const expected = normalizeNativeFeatures({
+			evalEnabled: false,
+			realmsEnabled: false,
+			intlEnabled: false,
+			usesHost: true,
+			regexpEnabled: false,
+			temporalEnabled: false,
 
-				intlFeatures: [],
-			});
-			const context = resolveNativeBuildContext({
-				toolchain,
-				features: {
-					...expected,
-					cDefines: ["-DMAL_EVAL=1"],
-					cargoFeatures: ["stale"],
-				},
-			});
-			expect(context.features.cDefines).toEqual(expected.cDefines);
-			expect(context.features.cargoFeatures).toEqual(expected.cargoFeatures);
-		} finally {
-			rmSync(fake.root, { recursive: true, force: true });
-		}
+			intlFeatures: [],
+		});
+		const context = resolveNativeBuildContext({
+			toolchain,
+			features: {
+				...expected,
+				cDefines: ["-DMAL_EVAL=1"],
+				cargoFeatures: ["stale"],
+			},
+		});
+		expect(context.features.cDefines).toEqual(expected.cDefines);
+		expect(context.features.cargoFeatures).toEqual(expected.cargoFeatures);
 	});
 
 	it("materializes each generated unit before preparing the next root", () => {
 		const fake = createFakeToolchain();
 		const runtimeDirectory = createMinimalRuntime(fake);
-		try {
-			const toolchain = inspectToolchain({
-				rootDir: fake.root,
-				rustDir: path.join(runtimeDirectory, "rust"),
-				env: fake.env,
-				needsCxx: false,
-				platform: "linux",
-			}).toolchain!;
-			const context = resolveNativeBuildContext({
-				toolchain,
-				runtimeDirectory,
-				cacheDirectory: path.join(fake.root, "cache"),
-				features: { evalEnabled: false, usesHost: false },
+		const toolchain = inspectToolchain({
+			rootDir: fake.root,
+			rustDir: path.join(runtimeDirectory, "rust"),
+			env: fake.env,
+			needsCxx: false,
+			platform: "linux",
+		}).toolchain!;
+		const context = resolveNativeBuildContext({
+			toolchain,
+			runtimeDirectory,
+			cacheDirectory: path.join(fake.root, "cache"),
+			features: { evalEnabled: false, usesHost: false },
+		});
+		const options = { context, name: "streamed", outDir: fake.root };
+		const first = "int first;\n";
+		const second = "int second;\n";
+		function* sources() {
+			yield first;
+			expect(readFileSync(path.join(fake.root, "streamed.c"), "utf8")).toBe(first);
+			yield second;
+		}
+		const prepared = prepareGeneratedSources(options, sources());
+		const result = buildLocalBinary({ ...options, cSource: prepared, verbose: false });
+		expect(existsSync(result.binaryPath)).toBe(true);
+		for (const [index, source] of [first, second].entries()) {
+			const unit = prepared.units[index]!;
+			expect(readFileSync(unit.sourcePath, "utf8")).toBe(source);
+			expect(
+				result.measurements.objects.find((object) => object.unit === unit.unitId),
+			).toMatchObject({
+				sourceBytes: Buffer.byteLength(source),
 			});
-			const options = { context, name: "streamed", outDir: fake.root };
-			const first = "int first;\n";
-			const second = "int second;\n";
-			function* sources() {
-				yield first;
-				expect(readFileSync(path.join(fake.root, "streamed.c"), "utf8")).toBe(first);
-				yield second;
-			}
-			const prepared = prepareGeneratedSources(options, sources());
-			const result = buildLocalBinary({ ...options, cSource: prepared, verbose: false });
-			expect(existsSync(result.binaryPath)).toBe(true);
-			for (const [index, source] of [first, second].entries()) {
-				const unit = prepared.units[index]!;
-				expect(readFileSync(unit.sourcePath, "utf8")).toBe(source);
-				expect(
-					result.measurements.objects.find((object) => object.unit === unit.unitId),
-				).toMatchObject({
-					sourceBytes: Buffer.byteLength(source),
-				});
-			}
-		} finally {
-			rmSync(fake.root, { recursive: true, force: true });
 		}
 	});
 
@@ -2332,7 +2237,6 @@ printf '!<arch>\\n' > "$2"
 			expect(compileInvocationCount(fake.logPath) - before).toBe(1);
 		} finally {
 			vi.unstubAllEnvs();
-			rmSync(fake.root, { recursive: true, force: true });
 		}
 	});
 
@@ -2411,51 +2315,47 @@ printf '!<arch>\\n' > "$2"
 			if (clangMajorVersion(actualCompiler.version) === undefined)
 				skip("Clang conversion diagnostics require a Clang host compiler");
 			const fake = createFakeToolchain();
-			try {
-				const runtimeDirectory = createMinimalRuntime(fake);
-				const highBytes = major < 20 ? "4294967168, 4294967295" : "128, 255";
-				mkdirSync(path.join(runtimeDirectory, "src/eval"));
-				writeFileSync(
-					path.join(runtimeDirectory, "src/eval/eval_component.c"),
-					`const unsigned char bytes[] = {0, 127, ${highBytes}};\n`,
-				);
-				executable(
-					path.join(fake.bin, "fake-cc"),
-					// Reproduce the older preprocessor's captured literals, then let the
-					// real C compiler enforce conversion diagnostics on every object.
-					`for argument in "$@"; do
+			const runtimeDirectory = createMinimalRuntime(fake);
+			const highBytes = major < 20 ? "4294967168, 4294967295" : "128, 255";
+			mkdirSync(path.join(runtimeDirectory, "src/eval"));
+			writeFileSync(
+				path.join(runtimeDirectory, "src/eval/eval_component.c"),
+				`const unsigned char bytes[] = {0, 127, ${highBytes}};\n`,
+			);
+			executable(
+				path.join(fake.bin, "fake-cc"),
+				// Reproduce the older preprocessor's captured literals, then let the
+				// real C compiler enforce conversion diagnostics on every object.
+				`for argument in "$@"; do
 	case "$argument" in *.i) exec '${actualCompiler.path.replaceAll("'", "'\\''")}' -Werror=constant-conversion "$@";; esac
 done
 ${compilerScript(`clang version ${major}.0.0`, fake.logPath)}`,
-				);
-				const toolchain = inspectToolchain({
-					rootDir: fake.root,
-					rustDir: path.join(runtimeDirectory, "rust"),
-					env: fake.env,
-					needsCxx: false,
-					platform: "linux",
-				}).toolchain!;
-				const context = resolveNativeBuildContext({
-					toolchain,
-					runtimeDirectory,
-					cacheDirectory: path.join(fake.root, "native-cache"),
-					environment: fake.env,
-					features: { evalEnabled: true, usesHost: false },
-					compilerBake: {
-						kind: "bytes",
-						bytes: new Uint8Array([0, 127, 128, 255]),
-						cacheRoot: path.join(fake.root, "compiler-wire"),
-					},
-				});
-				expect(existsSync(ensureNativeArtifacts(context).eval!)).toBe(true);
-				writeFileSync(
-					path.join(runtimeDirectory, "src/engine.c"),
-					"const unsigned char truncated = 4294967295;\n",
-				);
-				expect(() => ensureNativeArtifacts(context)).toThrow(/constant-conversion/);
-			} finally {
-				rmSync(fake.root, { recursive: true, force: true });
-			}
+			);
+			const toolchain = inspectToolchain({
+				rootDir: fake.root,
+				rustDir: path.join(runtimeDirectory, "rust"),
+				env: fake.env,
+				needsCxx: false,
+				platform: "linux",
+			}).toolchain!;
+			const context = resolveNativeBuildContext({
+				toolchain,
+				runtimeDirectory,
+				cacheDirectory: path.join(fake.root, "native-cache"),
+				environment: fake.env,
+				features: { evalEnabled: true, usesHost: false },
+				compilerBake: {
+					kind: "bytes",
+					bytes: new Uint8Array([0, 127, 128, 255]),
+					cacheRoot: path.join(fake.root, "compiler-wire"),
+				},
+			});
+			expect(existsSync(ensureNativeArtifacts(context).eval!)).toBe(true);
+			writeFileSync(
+				path.join(runtimeDirectory, "src/engine.c"),
+				"const unsigned char truncated = 4294967295;\n",
+			);
+			expect(() => ensureNativeArtifacts(context)).toThrow(/constant-conversion/);
 		},
 	);
 
@@ -2464,43 +2364,39 @@ ${compilerScript(`clang version ${major}.0.0`, fake.logPath)}`,
 		(driver) => {
 			const fake = createFakeToolchain();
 			const runtimeDirectory = createMinimalRuntime(fake);
-			try {
-				const environment = { ...fake.env, MAL_TEST_CAPTURE_COMPILE_SOURCE: "1" };
-				const toolchain = inspectToolchain({
-					rootDir: fake.root,
-					rustDir: path.join(runtimeDirectory, "rust"),
-					env: environment,
-					needsCxx: false,
-					platform: "linux",
-					target: driver === "zig" ? "x86_64-unknown-linux-gnu" : undefined,
-				}).toolchain!;
-				const source = path.join(runtimeDirectory, "src/engine.c");
-				const captured = readFileSync(source, "utf8");
-				const compiled: Array<string> = [];
-				const context = resolveNativeBuildContext({
-					toolchain,
-					runtimeDirectory,
-					cacheDirectory: path.join(fake.root, "snapshot-cache"),
-					environment,
-					features: { evalEnabled: false, usesHost: false },
-					onCommand: ({ args }) => {
-						if (args.includes("-c")) {
-							compiled.push(args[args.indexOf("-o") + 1]!);
-							writeFileSync(source, "int engine_value = 2;\n");
-						}
-					},
-					onBuildPhase: ({ phase }) => {
-						if (phase === "runtime C object compile")
-							expect(compiled.map((file) => readFileSync(file, "utf8"))).toContain(
-								captured,
-							);
-					},
-				});
-				ensureNativeArtifacts(context);
-				expect(compiled.length).toBeGreaterThan(0);
-			} finally {
-				rmSync(fake.root, { recursive: true, force: true });
-			}
+			const environment = { ...fake.env, MAL_TEST_CAPTURE_COMPILE_SOURCE: "1" };
+			const toolchain = inspectToolchain({
+				rootDir: fake.root,
+				rustDir: path.join(runtimeDirectory, "rust"),
+				env: environment,
+				needsCxx: false,
+				platform: "linux",
+				target: driver === "zig" ? "x86_64-unknown-linux-gnu" : undefined,
+			}).toolchain!;
+			const source = path.join(runtimeDirectory, "src/engine.c");
+			const captured = readFileSync(source, "utf8");
+			const compiled: Array<string> = [];
+			const context = resolveNativeBuildContext({
+				toolchain,
+				runtimeDirectory,
+				cacheDirectory: path.join(fake.root, "snapshot-cache"),
+				environment,
+				features: { evalEnabled: false, usesHost: false },
+				onCommand: ({ args }) => {
+					if (args.includes("-c")) {
+						compiled.push(args[args.indexOf("-o") + 1]!);
+						writeFileSync(source, "int engine_value = 2;\n");
+					}
+				},
+				onBuildPhase: ({ phase }) => {
+					if (phase === "runtime C object compile")
+						expect(compiled.map((file) => readFileSync(file, "utf8"))).toContain(
+							captured,
+						);
+				},
+			});
+			ensureNativeArtifacts(context);
+			expect(compiled.length).toBeGreaterThan(0);
 		},
 	);
 
@@ -2509,41 +2405,37 @@ ${compilerScript(`clang version ${major}.0.0`, fake.logPath)}`,
 		(mode) => {
 			const fake = createFakeToolchain();
 			const runtimeDirectory = createMinimalRuntime(fake);
-			try {
-				const toolchain = inspectToolchain({
-					rootDir: fake.root,
-					rustDir: path.join(runtimeDirectory, "rust"),
-					env: fake.env,
-					needsCxx: false,
-					platform: "linux",
-				}).toolchain!;
-				const context = resolveNativeBuildContext({
-					toolchain,
-					runtimeDirectory,
-					cacheDirectory: path.join(fake.root, "changing-runtime-cache"),
-					features: { evalEnabled: false, usesHost: false },
-					onBuildPhase: ({ phase }) => {
-						if (phase === "runtime C projection") {
+			const toolchain = inspectToolchain({
+				rootDir: fake.root,
+				rustDir: path.join(runtimeDirectory, "rust"),
+				env: fake.env,
+				needsCxx: false,
+				platform: "linux",
+			}).toolchain!;
+			const context = resolveNativeBuildContext({
+				toolchain,
+				runtimeDirectory,
+				cacheDirectory: path.join(fake.root, "changing-runtime-cache"),
+				features: { evalEnabled: false, usesHost: false },
+				onBuildPhase: ({ phase }) => {
+					if (phase === "runtime C projection") {
+						writeFileSync(
+							path.join(runtimeDirectory, "src/engine.c"),
+							"int engine_value = 2;\n",
+						);
+						if (mode === "restored")
 							writeFileSync(
 								path.join(runtimeDirectory, "src/engine.c"),
-								"int engine_value = 2;\n",
+								"int engine_value = 1;\n",
 							);
-							if (mode === "restored")
-								writeFileSync(
-									path.join(runtimeDirectory, "src/engine.c"),
-									"int engine_value = 1;\n",
-								);
-						}
-					},
-				});
-				const compiledBefore = compileInvocationCount(fake.logPath);
-				expect(() => ensureNativeArtifacts(context)).toThrow(
-					"Runtime sources changed during preprocessing; no objects were published",
-				);
-				expect(compileInvocationCount(fake.logPath)).toBe(compiledBefore);
-			} finally {
-				rmSync(fake.root, { recursive: true, force: true });
-			}
+					}
+				},
+			});
+			const compiledBefore = compileInvocationCount(fake.logPath);
+			expect(() => ensureNativeArtifacts(context)).toThrow(
+				"Runtime sources changed during preprocessing; no objects were published",
+			);
+			expect(compileInvocationCount(fake.logPath)).toBe(compiledBefore);
 		},
 	);
 
@@ -2828,7 +2720,7 @@ exec '${real}' "$@"
 	});
 
 	it("reports all missing tools with platform-specific installation suggestions", () => {
-		const root = mkdtempSync(path.join(os.tmpdir(), "mal-toolchain-missing-"));
+		const root = temporaryRoot("mal-toolchain-missing-");
 		const rustDir = path.join(root, "runtime/rust");
 		mkdirSync(rustDir, { recursive: true });
 		const report = inspectToolchain({
