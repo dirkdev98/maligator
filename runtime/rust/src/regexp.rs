@@ -2280,9 +2280,16 @@ struct CompiledPattern {
     /// `u`/`v` patterns match over code points; everything else over code units.
     unicode_mode: bool,
     sticky: bool,
-    /// The ASCII backend can use regress's anchored and literal-prefix searchers.
-    /// Ignore-case stays on UTF-16 because that backend documents only ASCII
-    /// folding, while ECMAScript may require Unicode-aware canonicalization.
+    /// ASCII subjects may run on the byte backend, which can use regress's anchored
+    /// and literal-prefix searchers. Both backends run the same program, whose
+    /// characters and classes are case-closed at compile time, so with ignore-case they
+    /// differ only in the folds made while matching, such as back-references, and the
+    /// byte backend folds ASCII only. Non-Unicode Canonicalize maps ASCII to ASCII and
+    /// never maps a code unit at or above 128 below it, so ASCII folding is exact there.
+    /// Unicode ignore-case stays on UTF-16.
+    /// TODO: admit it too. Its folds also compare only subject units, but its simple
+    /// case folding relates U+017F and U+212A to ASCII letters, so it needs its own
+    /// differential coverage first.
     ascii_eligible: bool,
     ascii_scratch: AsciiScratch,
     wide_scratch: WideScratch,
@@ -2539,7 +2546,7 @@ pub unsafe extern "C" fn mal_regexp_compile(
                 re,
                 fast,
                 unicode_mode,
-                flags & FLAG_IGNORE_CASE == 0,
+                flags & FLAG_IGNORE_CASE == 0 || !unicode_mode,
                 flags & FLAG_STICKY != 0,
             ));
             Box::into_raw(boxed) as *mut core::ffi::c_void
@@ -3390,8 +3397,6 @@ unsafe fn exec_latin1_general(
     let cache = cp.subject_cache.as_mut().expect("cache filled");
     let found = if cache.latin1_ascii {
         execution_flags |= EXEC_ASCII;
-        // Eligibility excludes ignore-case, whose ECMAScript canonicalization
-        // can map non-ASCII pattern units onto ASCII subject units.
         let text = unsafe { core::str::from_utf8_unchecked(subj) };
         next_ascii_match(
             cache,
@@ -5018,10 +5023,9 @@ mod tests {
     }
 
     #[test]
-    fn ignore_case_latin1_subjects_keep_unicode_canonicalization() {
+    fn unicode_ignore_case_latin1_subjects_stay_on_utf16() {
         clear_cache();
-        // Simple case folding maps KELVIN SIGN onto ASCII k, which the ASCII
-        // backend's ASCII-only folding would miss.
+        // Simple case folding maps KELVIN SIGN onto ASCII k.
         let pattern = utf16("\u{212a}");
         let compiled = unsafe { handle(&pattern, FLAG_IGNORE_CASE | FLAG_UNICODE) };
         let mut caps = [-1; 2];
@@ -5033,6 +5037,25 @@ mod tests {
         );
         assert_eq!(flags & EXEC_ASCII, 0);
         assert_eq!(caps, [1, 2]);
+
+        unsafe { mal_regexp_release(compiled) };
+    }
+
+    #[test]
+    fn non_unicode_ignore_case_matches_ascii_latin1_subjects_as_bytes() {
+        clear_cache();
+        // A back-reference folds subject units while matching.
+        let pattern = utf16(r"(\w)\1x");
+        let compiled = unsafe { handle(&pattern, FLAG_IGNORE_CASE) };
+        let mut caps = [-1; 4];
+        let mut flags = 0;
+
+        assert_eq!(
+            unsafe { exec_latin1(compiled, b"ab aAX", 1, 7, &mut caps, &mut flags) },
+            2
+        );
+        assert_eq!(flags, EXEC_LATIN1 | EXEC_ASCII | EXEC_CACHE_FILL);
+        assert_eq!(caps, [3, 6, 3, 4]);
 
         unsafe { mal_regexp_release(compiled) };
     }
