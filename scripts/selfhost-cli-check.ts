@@ -1,6 +1,7 @@
 import { execFile, spawn, spawnSync } from "node:child_process";
 import type { ChildProcess, SpawnSyncReturns } from "node:child_process";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import {
 	appendFileSync,
 	chmodSync,
@@ -195,6 +196,7 @@ writeFileSync(
 );
 
 let invocation = 0;
+const PREPARATION_TAIL_CHARS = 16_384;
 type CommandResult = Pick<
 	SpawnSyncReturns<string>,
 	"stdout" | "stderr" | "status" | "signal" | "error"
@@ -233,6 +235,38 @@ function invokeCaptured(
 			{ cause: result.error },
 		);
 	return result;
+}
+
+/**
+ * Runs a command for native state that later bounded commands reuse, streaming its
+ * output into the log. Like the product CLI build, only the job timeout bounds it: a
+ * cold native build has no fixed duration.
+ */
+async function prepareWithCli(description: string, args: Array<string>): Promise<void> {
+	console.log(`step preparing ${description}`);
+	const startedAt = performance.now();
+	const child = spawn(distributedCli, args, {
+		cwd: project,
+		env: isolatedEnv,
+		stdio: ["ignore", "pipe", "pipe"],
+	});
+	let tail = "";
+	const forward = (target: NodeJS.WriteStream) => (chunk: Buffer) => {
+		target.write(chunk);
+		tail = (tail + chunk.toString("utf-8")).slice(-PREPARATION_TAIL_CHARS);
+	};
+	child.stdout.on("data", forward(process.stdout));
+	child.stderr.on("data", forward(process.stderr));
+	const [status, signal] = (await once(child, "close")) as [
+		number | null,
+		NodeJS.Signals | null,
+	];
+	const seconds = ((performance.now() - startedAt) / 1000).toFixed(1);
+	if (status !== 0)
+		throw new Error(
+			`preparing ${description} failed after ${seconds}s with ${signal === null ? `exit status ${status}` : `signal ${signal}`}; last output:\n${tail}`,
+		);
+	console.log(`step ${description} ready in ${seconds}s`);
 }
 
 function invokeConcurrent(
@@ -1226,6 +1260,18 @@ setTimeout(() => {
 	);
 	checkApplicationExecutablePaths(developmentRun.stdout);
 	console.log("ok   packaged CLI ran Node and Web development code without a toolchain");
+	// No prebuilt runner has mutable primordials, so `run` builds that runner flavour
+	// with the local toolchain. After a runtime header change the restored cache holds
+	// little of it, and that cold build has no place inside the bounded run below.
+	await prepareWithCli("the mutable development runner", [
+		"run",
+		"--verbose",
+		"--config",
+		mutableDevelopmentConfigPath,
+		"--",
+		"alpha",
+		"two words",
+	]);
 	const mutableRun = invokeCaptured(
 		["run", "--config", mutableDevelopmentConfigPath, "--", "alpha", "two words"],
 		{},
