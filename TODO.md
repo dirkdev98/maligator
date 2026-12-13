@@ -40,10 +40,6 @@ themselves commit the project to optimizing every API.
       comes from the small-BigInt cache. It needs a 64-bit BigInt representation for
       phis whose inputs are wrapping results. Wider `BigInt(int32)` leaves still box.
 
-- [ ] Diagnose the macOS node-fs-watch timeout with bounded phase evidence separating
-      compilation, event delivery and teardown. Preserve watcher behavior and report an
-      unreproduced or runner-only failure explicitly.
-
 - [ ] Share the last 81 of 466 eval overlay objects between the realms-disabled and
       product-defaults eval runtimes, which a macOS remainder shard rebakes one after
       the other. Those units reach the locked Array species shortcut in
@@ -83,6 +79,16 @@ themselves commit the project to optimizing every API.
       compiles to: one function of 4.0-4.7 MB, against 117-150 KB in the ordinary
       image. It takes 74 s under local UBSan, 137-645 s under CI ASan and up to 2.3 GB
       RSS. Find the lowering that multiplies it.
+
+- [ ] Exit with status 13 and Node's unsettled top-level await warning when the event
+      loop drains while the entry module still awaits. Maligator exits 0, so a fixture
+      that hangs on a lost callback passes its exit check and fails later as truncated
+      output, as the node:tls server fixture did.
+
+- [ ] Compute the Test262 runner's report and work paths when it first needs them
+      instead of when `src/test262/runtime.ts` loads. The execution test then imports
+      the runner statically instead of in its setup hook, and the hook no longer needs
+      its 60 s budget for a loaded runner's module import.
 
 - [ ] Measure guarded arithmetic continuations, long-key hashing and cold FFI probes in
       full application and compiler workloads. Include Node and rebuilt native compiler
