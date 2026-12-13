@@ -9,6 +9,7 @@
 
 #include "builtin_array.h"
 #include "checked_size.h"
+#include "endian.h"
 #include "function_object.h"
 #include "gc.h"
 #include "heap_string.h"
@@ -96,18 +97,21 @@ static bool mal_json_word_has_zero(u64 word) {
         UINT64_C(0x8080808080808080)) != 0;
 }
 
+/** Whether none of eight Latin-1 units is a control character, a quote or a backslash. */
+static inline bool mal_json_latin1_word_is_plain(u64 word) {
+    bool control = ((word - UINT64_C(0x2020202020202020)) & ~word &
+        UINT64_C(0x8080808080808080)) != 0;
+    return !control &&
+        !mal_json_word_has_zero(word ^ UINT64_C(0x2222222222222222)) &&
+        !mal_json_word_has_zero(word ^ UINT64_C(0x5c5c5c5c5c5c5c5c));
+}
+
 static usize mal_json_latin1_safe_run(const u8 *units, usize length) {
     usize position = 0;
     while (length - position >= sizeof(u64)) {
         u64 word;
         memcpy(&word, units + position, sizeof(word));
-        bool control = ((word - UINT64_C(0x2020202020202020)) & ~word &
-            UINT64_C(0x8080808080808080)) != 0;
-        if (control ||
-            mal_json_word_has_zero(word ^ UINT64_C(0x2222222222222222)) ||
-            mal_json_word_has_zero(word ^ UINT64_C(0x5c5c5c5c5c5c5c5c))) {
-            break;
-        }
+        if (!mal_json_latin1_word_is_plain(word)) break;
         position += sizeof(word);
     }
     while (position < length && units[position] >= 0x20 &&
@@ -141,6 +145,20 @@ static usize mal_json_utf16_unescaped_run(const c16 *units, usize length) {
     return position;
 }
 
+/**
+ * Whether none of four UTF-16 units needs an escape or surrogate pairing: no control
+ * character, quote, backslash or surrogate.
+ */
+static inline bool mal_json_utf16_word_is_plain(u64 word) {
+    bool control = ((word - UINT64_C(0x0020002000200020)) & ~word &
+        UINT64_C(0x8000800080008000)) != 0;
+    return !control &&
+        !mal_json_halfword_has_zero(word ^ UINT64_C(0x0022002200220022)) &&
+        !mal_json_halfword_has_zero(word ^ UINT64_C(0x005c005c005c005c)) &&
+        !mal_json_halfword_has_zero(
+            (word & UINT64_C(0xf800f800f800f800)) ^ UINT64_C(0xd800d800d800d800));
+}
+
 static usize mal_json_utf16_safe_run(const c16 *units, usize length) {
     usize position = 0;
     // Short and escape-heavy runs stay scalar. Long ordinary runs inspect four
@@ -156,14 +174,7 @@ static usize mal_json_utf16_safe_run(const c16 *units, usize length) {
         u64 word;
         memcpy(&word, units + position, sizeof(word));
         MAL_PERF_COUNT(string_unit_scan_word_blocks);
-        bool control = ((word - UINT64_C(0x0020002000200020)) & ~word &
-            UINT64_C(0x8000800080008000)) != 0;
-        if (control ||
-            mal_json_halfword_has_zero(word ^ UINT64_C(0x0022002200220022)) ||
-            mal_json_halfword_has_zero(word ^ UINT64_C(0x005c005c005c005c)) ||
-            mal_json_halfword_has_zero(
-                (word & UINT64_C(0xf800f800f800f800)) ^
-                UINT64_C(0xd800d800d800d800))) break;
+        if (!mal_json_utf16_word_is_plain(word)) break;
         position += sizeof(u64) / sizeof(c16);
     }
     while (position < length) {
@@ -1775,8 +1786,12 @@ typedef struct MalJsonCompactRecord {
 static bool mal_json_compact_ascii(
     MalJsonCompactRecord *record, const u8 *bytes, usize length
 ) {
-    if (length > MAL_JSON_COMPACT_UNITS - record->length) return false;
-    for (usize i = 0; i < length; i++) record->units[record->length++] = bytes[i];
+    // A byte load may alias the record's length, so the copy indexes from a local start.
+    usize start = record->length;
+    if (length > MAL_JSON_COMPACT_UNITS - start) return false;
+    c16 *out = record->units + start;
+    for (usize i = 0; i < length; i++) out[i] = bytes[i];
+    record->length = start + length;
     return true;
 }
 
@@ -1790,8 +1805,48 @@ static bool mal_json_compact_string(MalJsonCompactRecord *record, const MalStrin
     c16 *out = record->units + record->length;
     *out++ = '"';
     static const u8 hex[] = "0123456789abcdef";
-    for (usize i = 0; i < length; i++) {
-        c16 unit = mal_string_segment_code_unit_at(&segment, i);
+    usize position = 0;
+    while (true) {
+        // Units that quote as themselves are copied a word at a time. Each input unit
+        // reserves at least one output unit, so a whole word is stored before its check
+        // and kept only when it holds no unit that needs an escape or pairing.
+        if (segment.latin1) {
+            const u8 *units = segment.latin1_units;
+            while (length - position >= sizeof(u64)) {
+                u64 word = mal_load_u64_le(units + position);
+                for (usize i = 0; i < sizeof(u64); i++) out[i] = (u8) (word >> (8 * i));
+                if (!mal_json_latin1_word_is_plain(word)) break;
+                out += sizeof(u64);
+                position += sizeof(u64);
+            }
+            while (position < length && units[position] >= 0x20 &&
+                units[position] != '"' && units[position] != '\\') {
+                *out++ = units[position++];
+            }
+        } else {
+            const c16 *units = segment.utf16_units;
+            u64 bits = 0;
+            while (length - position >= sizeof(u64) / sizeof(c16)) {
+                u64 word;
+                memcpy(&word, units + position, sizeof(word));
+                if (!mal_json_utf16_word_is_plain(word)) break;
+                memcpy(out, &word, sizeof(word));
+                bits |= word;
+                out += sizeof(u64) / sizeof(c16);
+                position += sizeof(u64) / sizeof(c16);
+            }
+            while (position < length) {
+                c16 unit = units[position];
+                if (unit < 0x20 || unit == '"' || unit == '\\' || mal_utf16_is_surrogate(unit))
+                    break;
+                bits |= unit;
+                *out++ = unit;
+                position++;
+            }
+            record->wide |= (bits & UINT64_C(0xff00ff00ff00ff00)) != 0;
+        }
+        if (position == length) break;
+        c16 unit = mal_string_segment_code_unit_at(&segment, position++);
         c16 escape = 0;
         switch (unit) {
             case '"': escape = '"'; break;
@@ -1805,22 +1860,20 @@ static bool mal_json_compact_string(MalJsonCompactRecord *record, const MalStrin
         if (escape != 0) {
             *out++ = '\\';
             *out++ = escape;
-        } else if (unit >= 0xd800 && unit <= 0xdbff && i + 1 < length &&
-            mal_string_segment_code_unit_at(&segment, i + 1) >= 0xdc00 &&
-            mal_string_segment_code_unit_at(&segment, i + 1) <= 0xdfff) {
+        } else if (unit >= 0xd800 && unit <= 0xdbff && position < length &&
+            mal_string_segment_code_unit_at(&segment, position) >= 0xdc00 &&
+            mal_string_segment_code_unit_at(&segment, position) <= 0xdfff) {
             *out++ = unit;
-            *out++ = mal_string_segment_code_unit_at(&segment, ++i);
+            *out++ = mal_string_segment_code_unit_at(&segment, position++);
             record->wide = true;
-        } else if (unit < 0x20 || mal_utf16_is_surrogate(unit)) {
+        } else {
+            // The remaining stops are other controls and lone surrogates.
             *out++ = '\\';
             *out++ = 'u';
             *out++ = hex[unit >> 12];
             *out++ = hex[(unit >> 8) & 0xf];
             *out++ = hex[(unit >> 4) & 0xf];
             *out++ = hex[unit & 0xf];
-        } else {
-            *out++ = unit;
-            record->wide |= unit > UINT8_MAX;
         }
     }
     *out++ = '"';
@@ -1843,6 +1896,20 @@ static bool mal_json_compact_key(MalJsonCompactRecord *record, const MalJsonShap
     return mal_json_compact_ascii(record, (const u8 *) keys->data + key->offset, key->length);
 }
 
+/*
+ * Out of line so that the digit buffer gives only doubles a stack-protector frame;
+ * mal_json_compact_value recurses once per value and otherwise needs no canary.
+ */
+static __attribute__((noinline)) bool mal_json_compact_double(
+    MalJsonCompactRecord *record, f64 number
+) {
+    if (!isfinite(number)) return mal_json_compact_ascii(record, (const u8 *) "null", 4);
+    if (number == 0) return mal_json_compact_ascii(record, (const u8 *) "0", 1);
+    u8 digits[32];
+    usize length = mal_number_format_shortest_plain(number, digits);
+    return length != 0 && mal_json_compact_ascii(record, digits, length);
+}
+
 static bool mal_json_compact_value(
     MalJsonPlainState *plain, MalJsonCompactRecord *record, MalValue value,
     const MalJsonShapePlan *known_plan, usize depth
@@ -1856,26 +1923,20 @@ static bool mal_json_compact_value(
         ? mal_json_compact_ascii(record, (const u8 *) "true", 4)
         : mal_json_compact_ascii(record, (const u8 *) "false", 5);
     if (mal_json_is_number(value)) {
-        u8 digits[32];
-        usize length;
-        if (mal_value_is_int32(value)) {
-            i32 number = mal_value_to_i32(value);
-            u32 magnitude = number < 0 ? (u32) -(i64) number : (u32) number;
-            length = mal_json_i32_width(number);
-            u8 *out = digits + length;
-            do {
-                *--out = (u8) ('0' + magnitude % 10);
-                magnitude /= 10;
-            } while (magnitude != 0);
-            if (number < 0) *--out = '-';
-        } else {
-            f64 number = mal_ops_to_number(value);
-            if (!isfinite(number)) return mal_json_compact_ascii(record, (const u8 *) "null", 4);
-            if (number == 0) return mal_json_compact_ascii(record, (const u8 *) "0", 1);
-            length = mal_number_format_shortest_plain(number, digits);
-            if (length == 0) return false;
-        }
-        return mal_json_compact_ascii(record, digits, length);
+        if (!mal_value_is_int32(value))
+            return mal_json_compact_double(record, mal_ops_to_number(value));
+        i32 number = mal_value_to_i32(value);
+        usize width = mal_json_i32_width(number);
+        if (width > MAL_JSON_COMPACT_UNITS - record->length) return false;
+        u32 magnitude = number < 0 ? (u32) -(i64) number : (u32) number;
+        c16 *out = record->units + record->length + width;
+        do {
+            *--out = (c16) ('0' + magnitude % 10);
+            magnitude /= 10;
+        } while (magnitude != 0);
+        if (number < 0) *--out = '-';
+        record->length += width;
+        return true;
     }
     if (!mal_value_is_object(value) || depth == MAL_JSON_COMPACT_DEPTH) return false;
     const MalObject *object = mal_value_to_object(value);
@@ -1935,8 +1996,10 @@ static __attribute__((noinline)) bool mal_json_plain_compact_record(
     if (buffer->utf16) {
         memcpy((c16 *) buffer->data + buffer->length, record.units, record.length * sizeof(c16));
     } else {
+        // Byte stores may alias the record's length, so a local count keeps the copy vectorized.
+        usize length = record.length;
         u8 *out = (u8 *) buffer->data + buffer->length;
-        for (usize i = 0; i < record.length; i++) out[i] = (u8) record.units[i];
+        for (usize i = 0; i < length; i++) out[i] = (u8) record.units[i];
     }
     buffer->length += record.length;
     MAL_PERF_COUNT(json_flat_records);

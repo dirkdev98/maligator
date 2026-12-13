@@ -183,6 +183,7 @@ tests/native/global-var-batch.test.ts
 tests/native/json-parse-source.test.ts
 tests/native/json-parse-shapes.test.ts
 tests/native/json-stringify-scratch.test.ts
+tests/native/json-text-kinds.test.ts
 tests/native/literal-template.test.ts
 tests/native/literal-materialization.test.ts
 tests/native/ordinary-constructor-capacity.test.ts
