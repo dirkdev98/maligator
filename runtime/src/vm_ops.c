@@ -7196,6 +7196,15 @@ bool mal_vm_array_prototype_allows_index(
     return true;
 }
 
+bool mal_vm_array_try_store_index_slow(MalArrayObject *arr, u32 index, MalValue value) {
+    return mal_vm_array_try_store_proven_index(arr, index, value);
+}
+
+bool mal_vm_array_try_store_number_key(MalArrayObject *arr, MalValue key, MalValue value) {
+    return mal_ops_is_number(key) &&
+        mal_vm_array_try_store(arr, mal_ops_number_as_f64(key), value);
+}
+
 static void mal_vm_update_mapped_parameter(MalArgumentsObject *arguments, MalKey key, MalValue value) {
     i32 slot = mal_arguments_object_mapped_slot(arguments, key);
     if (slot >= 0) {

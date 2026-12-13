@@ -4362,23 +4362,49 @@ static inline __attribute__((always_inline)) bool mal_vm_array_try_store_proven_
     return true;
 }
 
-static inline bool mal_vm_array_try_store(MalArrayObject *arr, f64 index, MalValue value) {
+/** mal_vm_array_try_store_proven_index out of line. */
+bool mal_vm_array_try_store_index_slow(MalArrayObject *arr, u32 index, MalValue value);
+
+/**
+ * mal_vm_array_try_store_proven_index with only the overwrite of a present element
+ * inline. That overwrite is most stores into an existing array. Holes and fresh indices
+ * need the receiver and prototype checks, which would make every store site large enough
+ * for -O2 to keep the whole helper out of line.
+ */
+static inline __attribute__((always_inline)) bool mal_vm_array_try_store_index(
+    MalArrayObject *arr, u32 index, MalValue value
+) {
+    if (mal_array_object_dense_has(arr, index)) {
+        return arr->dense_elements_writable &&
+            mal_array_object_dense_store(arr, index, value) == MAL_ARRAY_DENSE_APPLIED;
+    }
+    return mal_vm_array_try_store_index_slow(arr, index, value);
+}
+
+static inline __attribute__((always_inline)) bool mal_vm_array_try_store(
+    MalArrayObject *arr, f64 index, MalValue value
+) {
     if (index >= 0 && index < (f64) UINT32_MAX) {
         u32 k = (u32) index;
-        return (f64) k == index && mal_vm_array_try_store_proven_index(arr, k, value);
+        return (f64) k == index && mal_vm_array_try_store_index(arr, k, value);
     }
     return false;
 }
 
-static inline bool mal_vm_array_try_store_value_index(
+/**
+ * mal_vm_array_try_store_value_index for a key that is not an int32. It stays out of
+ * line so each store site inlines a single copy of the overwrite.
+ */
+bool mal_vm_array_try_store_number_key(MalArrayObject *arr, MalValue key, MalValue value);
+
+static inline __attribute__((always_inline)) bool mal_vm_array_try_store_value_index(
     MalArrayObject *arr, MalValue key, MalValue value
 ) {
     u32 index;
     if (__builtin_expect(mal_vm_int32_index(key, &index), 1)) {
-        return mal_vm_array_try_store_proven_index(arr, index, value);
+        return mal_vm_array_try_store_index(arr, index, value);
     }
-    return mal_ops_is_number(key) &&
-        mal_vm_array_try_store(arr, mal_ops_number_as_f64(key), value);
+    return mal_vm_array_try_store_number_key(arr, key, value);
 }
 
 /**
