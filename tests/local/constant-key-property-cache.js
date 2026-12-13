@@ -2,7 +2,9 @@
 
 // Literal keys reach computed loads and stores through arrays and variables.
 // Each round's key is fixed, so the site's cache must keep serving it after the
-// first fill.
+// first fill. Two rounds per key keep the 8,192 loads and 4,096 stores at or above
+// the test's fallback bound when the cache never hits; more rounds only lengthen the
+// GC stress run, which collects on every loop back edge.
 const rows = Array.from({ length: 512 }, (_, index) => ({
 	field0: index,
 	field1: index + 1,
@@ -11,26 +13,26 @@ const rows = Array.from({ length: 512 }, (_, index) => ({
 }));
 const keys = ["field0", "field1", "field2", "field3"];
 let checksum = 0;
-for (let round = 0; round < 64; round++) {
+for (let round = 0; round < 8; round++) {
 	const key = keys[round & 3];
 	for (const row of rows) checksum += row[key];
 }
 let freshChecksum = 0;
 let freshExpected = 0;
-for (let round = 0; round < 16; round++) {
+for (let round = 0; round < 8; round++) {
 	for (const row of rows) {
 		const key = "field" + String(round & 3);
 		freshChecksum += row[key];
 		freshExpected += row.field0 + (round & 3);
 	}
 }
-for (let round = 0; round < 64; round++) {
+for (let round = 0; round < 8; round++) {
 	const key = keys[round & 3];
 	for (const row of rows) row[key] = round;
 }
 
 const results = [];
-results.push(["constant key checksum", checksum === 16 * (4 * 130816 + 512 * 6)]);
+results.push(["constant key checksum", checksum === 2 * (4 * 130816 + 512 * 6)]);
 results.push([
 	"reconstructed names read the selected field",
 	freshChecksum === freshExpected,
@@ -38,8 +40,7 @@ results.push([
 results.push([
 	"constant key stores",
 	rows.every(
-		(row) =>
-			row.field0 === 60 && row.field1 === 61 && row.field2 === 62 && row.field3 === 63,
+		(row) => row.field0 === 4 && row.field1 === 5 && row.field2 === 6 && row.field3 === 7,
 	),
 ]);
 const frozen = Object.freeze({ field0: "frozen" });
@@ -60,7 +61,7 @@ results.push([
 	added.field2 === "fresh" && Object.keys(added).length === 1,
 ]);
 const mixed = { length: 3, field0: "own" };
-results.push(["mixed receivers", mixed[keys[0]] === "own" && rows[1][keys[3]] === 63]);
+results.push(["mixed receivers", mixed[keys[0]] === "own" && rows[1][keys[3]] === 7]);
 results.push(["array length through constant", [1, 2, 3][["length"][0]] === 3]);
 const inherited = Object.create({ field1: "inherited" });
 results.push(["inherited constant key", inherited[keys[1]] === "inherited"]);
