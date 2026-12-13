@@ -94,8 +94,15 @@ jobs:
         run: |
           if ! command -v pkg-config >/dev/null || ! pkg-config --exists libuv; then
             if [ "$RUNNER_OS" = Linux ]; then
-              sudo apt-get update
-              sudo apt-get install --yes pkg-config libuv1-dev
+              # Refresh only the Ubuntu archive: a third-party repository on the hosted
+              # image that refuses its index would fail the whole update.
+              sources="$RUNNER_TEMP/apt-sources-libuv"
+              mkdir -p "$sources"
+              if [[ -e /etc/apt/sources.list.d/ubuntu.sources ]]; then
+                ln -sfn /etc/apt/sources.list.d/ubuntu.sources "$sources/ubuntu.sources"
+              fi
+              sudo apt-get update -o Dir::Etc::SourceParts="$sources" -o APT::Get::List-Cleanup=false
+              sudo apt-get install --yes -o Dir::Etc::SourceParts="$sources" pkg-config libuv1-dev
             else
               brew install pkgconf libuv
             fi

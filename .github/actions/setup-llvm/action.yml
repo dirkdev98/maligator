@@ -10,9 +10,17 @@ runs:
         if ! command -v clang-23 >/dev/null || ! command -v clang++-23 >/dev/null || ! command -v llvm-ar-23 >/dev/null || ! command -v ld.lld-23 >/dev/null; then
           curl --fail --location --retry 3 https://apt.llvm.org/llvm-snapshot.gpg.key --output "$RUNNER_TEMP/apt.llvm.org.asc"
           sudo install -m 644 "$RUNNER_TEMP/apt.llvm.org.asc" /usr/share/keyrings/apt.llvm.org.asc
-          echo 'deb [signed-by=/usr/share/keyrings/apt.llvm.org.asc] https://apt.llvm.org/resolute/ llvm-toolchain-resolute-23 main' | sudo tee /etc/apt/sources.list.d/llvm-23.list >/dev/null
-          sudo apt-get update
-          sudo apt-get install --yes clang-23 llvm-23 lld-23
+          # Refresh only the Ubuntu archive and the LLVM repository. The hosted image also
+          # lists third-party repositories this job never installs from, and one that
+          # refuses its index (packages.microsoft.com answered 403) fails the update.
+          sources="$RUNNER_TEMP/apt-sources-llvm"
+          mkdir -p "$sources"
+          if [[ -e /etc/apt/sources.list.d/ubuntu.sources ]]; then
+            ln -sfn /etc/apt/sources.list.d/ubuntu.sources "$sources/ubuntu.sources"
+          fi
+          echo 'deb [signed-by=/usr/share/keyrings/apt.llvm.org.asc] https://apt.llvm.org/resolute/ llvm-toolchain-resolute-23 main' > "$sources/llvm-23.list"
+          sudo apt-get update -o Dir::Etc::SourceParts="$sources" -o APT::Get::List-Cleanup=false
+          sudo apt-get install --yes -o Dir::Etc::SourceParts="$sources" clang-23 llvm-23 lld-23
         fi
         echo "CC=clang-23" >> "$GITHUB_ENV"
         echo "CXX=clang++-23" >> "$GITHUB_ENV"
