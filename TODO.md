@@ -1084,6 +1084,16 @@ distinct when measuring text work.
       `$262.IsHTMLDDA`; creating an ordinary callable object would leave the
       language and optimizer contracts inconsistent.
 
+- [ ] Canonicalize non-unicode ignore-case RegExps as the spec does. The vendored
+      regress engine's `fold_code_point` and `unfold_uppercase_char` skip the rule that
+      a code unit at or above 128 never canonicalizes below 128, so `/(ſ)/i`
+      matches "s", the three failing assertions of
+      `staging/sm/RegExp/ignoreCase-non-latin1-to-latin1.js`. Character classes close
+      under Unicode simple case folding even without `u`, so `/[K]/i` matches "k".
+      A fixture of 1,210 cases differs from Node in 42. The rule is small; a
+      Canonicalize closure for non-unicode classes is moderate; the SpecialCasing
+      exclusions need tables regenerated from the pinned UCD archive.
+
 - [ ] Validate RegExp literal Unicode properties independently of the compiler host's
       Unicode data. Meriyah uses the host RegExp constructor, which rejects Unicode 18
       script names on Node 26 even though the native backend accepts them. Preserve
