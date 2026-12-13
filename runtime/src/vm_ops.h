@@ -4963,6 +4963,63 @@ static inline bool mal_vm_deferred_values_step(
     return mal_vm_deferred_array_values_get(vm, source, index, value_out);
 }
 
+/** IteratorComplete, then IteratorValue only for an unfinished result. */
+bool mal_vm_iterator_read_result_general(
+    MalVm *vm, MalValue result, MalValue *value_out, bool *done_out
+);
+
+/*
+ * A result on the shared `{ value, done }` shape with a boolean `done` is read in place,
+ * which runs no code and cannot collect. Inlined into a step, that read needs no frame.
+ */
+static inline __attribute__((always_inline)) bool mal_vm_iterator_read_result(
+    MalVm *vm, MalValue result, MalValue *value_out, bool *done_out
+) {
+    if (mal_value_is_heap_type(result, MAL_HEAP_OBJECT)) {
+        const MalObject *object = mal_value_to_object(result);
+        if (object->shape == vm->iterator_result_shape &&
+            object->storage_kind == MAL_OBJECT_COMPACT) {
+            const MalValue *fields = mal_object_fields_nonempty(object);
+            if (fields[1] == MAL_VALUE_FALSE) {
+                MAL_PERF_COUNT(iterator_result_inline_reads);
+                *value_out = fields[0];
+                return true;
+            }
+            if (fields[1] == MAL_VALUE_TRUE) {
+                MAL_PERF_COUNT(iterator_result_inline_reads);
+                *done_out = true;
+                return true;
+            }
+        }
+    }
+    return mal_vm_iterator_read_result_general(vm, result, value_out, done_out);
+}
+
+/**
+ * IteratorStep through the `next` that mal_vm_prepare_builtin_callback resolved when
+ * the loop began. The caller checks that its record still holds that callee. GetIterator
+ * only returns objects, so neither a strict nor a sloppy `next` coerces the receiver.
+ */
+static inline __attribute__((always_inline)) bool mal_vm_iterator_step_exact(
+    MalVm *vm, const MalExactScriptCall *next, MalValue iterator,
+    MalValue *value_out, bool *done_out
+) {
+    *value_out = MAL_VALUE_UNDEFINED;
+    *done_out = false;
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return false;
+#if MAL_REALMS
+    MalRealm *saved_realm = vm->current_realm;
+    mal_vm_realm_switch_to(vm, mal_vm_callee_realm(vm, next->callee));
+#endif
+    MalValue result = next->compiled_callback(
+        vm, iterator, nullptr, 0, MAL_VALUE_UNDEFINED, next->env, next->callee, nullptr);
+#if MAL_REALMS
+    mal_vm_realm_switch_to(vm, saved_realm);
+#endif
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return false;
+    return mal_vm_iterator_read_result(vm, result, value_out, done_out);
+}
+
 /** Inline iterator step for native code, with the complete protocol as fallback. */
 static inline bool mal_vm_iterator_step_fast(MalVm *vm, const MalIteratorRecord *record, MalValue *value_out, bool *done_out) {
     if (mal_vm_iterator_try_dense_array_step(record, value_out, done_out)) {

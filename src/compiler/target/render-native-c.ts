@@ -10266,6 +10266,8 @@ function emitBody(
 		if (action.role !== "initialize") continue;
 		loopStateDeclarations.push(
 			`MalIteratorObject *__iter_cursor_${action.cursor.initializeIp} = nullptr;`,
+			`MalExactScriptCall __iter_next_${action.cursor.initializeIp};`,
+			`bool __iter_next_${action.cursor.initializeIp}_exact = false;`,
 		);
 		if (action.cursor.protocol === "array-values") {
 			loopStateDeclarations.push(
@@ -19384,7 +19386,13 @@ class NativeInstructionEmission {
 				: undefined;
 		const retained = nativeIteratorCollectionCursor(cursor);
 		const record = `MalIteratorRecord ${rec} = { .iterator = ${this.boxed(instruction.iterator)}, .next_method = ${this.boxed(instruction.next)} };`;
-		const ordinaryStep = `mal_vm_iterator_step(vm, &${rec}, &${val}, &${done})`;
+		const genericOrdinaryStep = `mal_vm_iterator_step(vm, &${rec}, &${val}, &${done})`;
+		const exactNext =
+			cursor === undefined ? undefined : `__iter_next_${cursor.initializeIp}`;
+		const ordinaryStep =
+			exactNext === undefined
+				? genericOrdinaryStep
+				: `(${exactNext}_exact && ${exactNext}.callee == ${this.boxed(instruction.next)} ? mal_vm_iterator_step_exact(vm, &${exactNext}, ${this.boxed(instruction.iterator)}, &${val}, &${done}) : ${genericOrdinaryStep})`;
 		const protocolStep = `mal_vm_iterator_step_protocol_cursor(vm, ${retained}, &${rec}, &${val}, &${done})`;
 		const retainedStep = `mal_vm_iterator_step_collection_cursor(vm, ${retained}, &${rec}, &${val}, &${done})`;
 		if (this.context.nativeIteratorEntryPairVirtualizationAction?.role === "outerStep") {
@@ -21822,24 +21830,45 @@ class NativeInstructionEmission {
 		instruction: Extract<BytecodeInstruction, { opcode: "GET_ITERATOR" }>,
 	): Array<string> | null {
 		const rec = `iter_rec_${this.ip}`;
+		const initializeAction =
+			this.context.nativeIteratorCursorAction?.role === "initialize"
+				? this.context.nativeIteratorCursorAction
+				: undefined;
+		// Every entry clears the previous loop's resolution before any branch: the
+		// resolution's callee is no root, so its address may name a later function.
+		const exactReset =
+			initializeAction === undefined
+				? []
+				: [`__iter_next_${initializeAction.cursor.initializeIp}_exact = false;`];
 		const lines = [
 			`MalIteratorRecord ${rec};`,
 			`if (!mal_vm_get_iterator(vm, ${this.boxed(instruction.source)}, &${rec})) ${this.onThrow()}`,
 			`r${instruction.iteratorDst} = ${rec}.iterator;`,
 			`r${instruction.nextDst} = ${rec}.next_method;`,
 		];
-		if (this.context.nativeIteratorCursorAction?.role === "initialize") {
-			const { cursor } = this.context.nativeIteratorCursorAction;
+		if (initializeAction !== undefined) {
+			const { cursor } = initializeAction;
+			const id = cursor.initializeIp;
 			lines.push(
-				`__iter_cursor_${cursor.initializeIp} = mal_vm_iterator_protocol_cursor(&${rec}, ${nativeIteratorCursorProtocol(cursor)});`,
+				`__iter_cursor_${id} = mal_vm_iterator_protocol_cursor(&${rec}, ${nativeIteratorCursorProtocol(cursor)});`,
 			);
 			// The record has observed @@iterator and captured next for the cursor's lifetime.
 			if (cursor.protocol === "array-values") {
 				lines.push(
-					`__iter_string_cursor_${cursor.initializeIp} = __iter_cursor_${cursor.initializeIp} == nullptr ? mal_vm_iterator_protocol_cursor(&${rec}, MAL_ITERATOR_CURSOR_STRING_VALUES) : nullptr;`,
-					`__iter_collection_cursor_${cursor.initializeIp} = __iter_cursor_${cursor.initializeIp} == nullptr && __iter_string_cursor_${cursor.initializeIp} == nullptr ? mal_vm_iterator_protocol_cursor(&${rec}, MAL_ITERATOR_CURSOR_MAP_OR_SET) : nullptr;`,
+					`__iter_string_cursor_${id} = __iter_cursor_${id} == nullptr ? mal_vm_iterator_protocol_cursor(&${rec}, MAL_ITERATOR_CURSOR_STRING_VALUES) : nullptr;`,
+					`__iter_collection_cursor_${id} = __iter_cursor_${id} == nullptr && __iter_string_cursor_${id} == nullptr ? mal_vm_iterator_protocol_cursor(&${rec}, MAL_ITERATOR_CURSOR_MAP_OR_SET) : nullptr;`,
 				);
 			}
+			// A record no cursor took calls next through the generic step. A compiled
+			// script next is resolved once here, and the step calls it directly while its
+			// record still holds that callee.
+			const cursorMissed =
+				cursor.protocol === "array-values"
+					? `__iter_cursor_${id} == nullptr && __iter_string_cursor_${id} == nullptr && __iter_collection_cursor_${id} == nullptr`
+					: `__iter_cursor_${id} == nullptr`;
+			lines.push(
+				`if (${cursorMissed}) __iter_next_${id}_exact = mal_vm_prepare_builtin_callback(vm, ${rec}.next_method, &__iter_next_${id});`,
+			);
 		}
 		if (
 			this.context.deferredIteratorCursor &&
@@ -21850,6 +21879,7 @@ class NativeInstructionEmission {
 			// A Set or Map cursor pins its storage until done or a close. The region spans
 			// no suspension, and every exit that does not reach done passes a claimed close.
 			return [
+				...exactReset,
 				`__iter_deferred_${id}_active = mal_vm_deferred_iterable_values_begin(vm, ${this.boxed(instruction.source)}, &__iter_deferred_${id});`,
 				`if (__iter_deferred_${id}_active) {`,
 				`  r${instruction.iteratorDst} = ${this.boxed(instruction.source)};`,
@@ -21869,6 +21899,7 @@ class NativeInstructionEmission {
 		if (this.context.nativeArrayPairDestructureAction?.role === "initialize") {
 			const id = this.context.nativeArrayPairDestructureAction.cursor.initializeIp;
 			return [
+				...exactReset,
 				`__array_pair_${id}_fast = mal_builtin_array_pair_destructure_try(vm, ${this.boxed(instruction.source)}, &__array_pair_${id}_first, &__array_pair_${id}_first_done, &__array_pair_${id}_second, &__array_pair_${id}_second_done);`,
 				`if (__array_pair_${id}_fast) {`,
 				`  r${instruction.iteratorDst} = MAL_VALUE_UNDEFINED;`,
@@ -21892,6 +21923,7 @@ class NativeInstructionEmission {
 			const id =
 				this.context.nativeIteratorEntryPairVirtualizationAction.region.outerStepIp;
 			return [
+				...exactReset,
 				`if (__iter_entry_pair_${id}_fast) {`,
 				`  r${instruction.iteratorDst} = MAL_VALUE_UNDEFINED;`,
 				`  r${instruction.nextDst} = MAL_VALUE_UNDEFINED;`,
@@ -21900,7 +21932,7 @@ class NativeInstructionEmission {
 				`}`,
 			];
 		}
-		return lines;
+		return [...exactReset, ...lines];
 	}
 	emitIteratorClose(
 		instruction: Extract<BytecodeInstruction, { opcode: "ITERATOR_CLOSE" }>,

@@ -1396,8 +1396,7 @@ static bool mal_vm_iterator_result_get(
     return mal_vm_get_property(vm, result, mal_intrinsic_hot_string_key(vm, key), out);
 }
 
-/* IteratorComplete, then IteratorValue only for an unfinished result. */
-static __attribute__((noinline)) bool mal_vm_iterator_read_result_general(
+__attribute__((noinline)) bool mal_vm_iterator_read_result_general(
     MalVm *vm, MalValue result, MalValue *value_out, bool *done_out
 ) {
     if (!mal_value_is_object(result)) {
@@ -1458,33 +1457,6 @@ static __attribute__((noinline)) bool mal_vm_iterator_read_result_general(
         vm, result, (const byte *) "value", MAL_HOT_KEY_VALUE, value_out);
     mal_gc_unroot(&result_span);
     return ok;
-}
-
-/*
- * A result on the shared `{ value, done }` shape with a boolean `done` is read in place,
- * which runs no code and cannot collect. Inlined into a step, that read needs no frame.
- */
-static inline __attribute__((always_inline)) bool mal_vm_iterator_read_result(
-    MalVm *vm, MalValue result, MalValue *value_out, bool *done_out
-) {
-    if (mal_value_is_heap_type(result, MAL_HEAP_OBJECT)) {
-        const MalObject *object = mal_value_to_object(result);
-        if (object->shape == vm->iterator_result_shape &&
-            object->storage_kind == MAL_OBJECT_COMPACT) {
-            const MalValue *fields = mal_object_fields_nonempty(object);
-            if (fields[1] == MAL_VALUE_FALSE) {
-                MAL_PERF_COUNT(iterator_result_inline_reads);
-                *value_out = fields[0];
-                return true;
-            }
-            if (fields[1] == MAL_VALUE_TRUE) {
-                MAL_PERF_COUNT(iterator_result_inline_reads);
-                *done_out = true;
-                return true;
-            }
-        }
-    }
-    return mal_vm_iterator_read_result_general(vm, result, value_out, done_out);
 }
 
 /*
