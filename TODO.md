@@ -813,6 +813,19 @@ distinct when measuring text work.
 
 ## Focused performance work
 
+- [ ] Give literal methods keyed by well-known symbols storage without a finalizer.
+      `mal_object_shapes_symbol` keeps well-known symbols out of shapes, since protocol
+      and protector fast paths look for them in tables, so every
+      `{ [Symbol.iterator]() {} }` literal defines its method into an overflow table
+      that the sweep must finalize. Creating `javascript-v2.mjs`'s `range(8)` iterable
+      costs about 1,258 instructions against Bun's 886; the define, table upsert,
+      finalizer and table free take about 500 of them. The iteration phase creates
+      600k such objects in its five repetitions, about 0.3G of its 3.19G instructions
+      (Bun 0.72G). Either let ordinary objects that no protector watches keep these
+      symbols in their shape, after checking every fast path that looks for them in
+      tables, or allocate the table without a finalizer, so that no suite and neither
+      `bench/javascript*.mjs` workload loses instructions.
+
 - [ ] Measure whether the GC should collect sooner when large string backings
       accumulate on a small live heap. Encoding a 64 KiB Buffer directly into
       Latin-1 cuts allocation from 144.4 to 48.4 MiB across 576 encodes. The
@@ -1708,25 +1721,29 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       set exceeds 128 MiB. Keep it at 3% or more on the full self-compile with less
       RSS growth than the fixed experiment.
 
-- [ ] Start a major in place of the minor that makes it owed. A minor that brings
-      promotions since the last major up to that major's live size owes a major, and
-      the cycle waits for the next nursery trigger, up to 256 MiB of allocation later.
-      That minor also promotes the young cells that only dead old cells retain, which
-      the major then reclaims. Splay's removed tree nodes still point at the node
-      inserted in the same step, so its minors promote 1.2 GB of about 1.64 GB
-      allocated, and a fixed-run harness peaks at 375 MiB at 2,000 runs, against
-      383-399 MiB for Node and 213-218 MiB for Bun. Starting the cycle at the trigger
-      where the last minor's promotion share predicts the debt cut Splay's promotion
-      to 0.88 GB, peak RSS to 276 MiB and instructions by 2.5%. Where no dead old cell
-      retains young ones, it only starts majors one or more minors early: EarleyBoyer
-      ran 29 majors instead of 22, promoted 16% more and retired 0.2-0.55% more
-      instructions. Requesting the collection right after the owing minor keeps that
-      minor's promotion and cost 6-10% of Splay's instructions, and capping the
-      nursery trades instructions for RSS at every size (16 MiB: +13% instructions
-      for 250 MiB). Predict from the average promotion since the last major, so the
-      cycle starts at most one minor early, or only when the last remark skipped dead
-      remembered owners (26k to 56k per Splay run, under 25 per EarleyBoyer run), so
-      that no suite and neither `bench/javascript*.mjs` workload loses time.
+- [ ] Measure the trigger minors' promotion share without promoting a full nursery.
+      Splay's removed tree nodes still point at the node inserted in the same step, so
+      its trigger minors promote 94% of their nursery, while a cycle's remark minor,
+      which skips the remembered owners the major left unmarked, promotes 27-42%. The
+      minor that brings promotions up to the last major's live size owes a major that
+      waits for the next trigger, up to 256 MiB later. Starting a cycle in place of
+      each minor whose last measured share predicts that debt, with the next trigger
+      as far away as the replaced minor would have put it, ran Splay at 4x the
+      fixed-run harness on 7.6% fewer instructions, a 344 MiB instead of 486 MiB peak
+      (Node 400, Bun 231) and 0.83 s instead of 2.0 s of pauses. That keeps the share
+      the last trigger minor measured forever. Lowering it after each predicted cycle
+      until a minor measures it again runs that minor on a 256 MiB nursery: 2.1% fewer
+      instructions but a 524 MiB peak. Starting the cycle at the usual trigger, twice
+      the live set, marks more per allocated byte than the minor and the owed major:
+      2.4% fewer instructions at 1x, where the heap still grows, and 5% more at 4x.
+      Requesting the collection right after the owing minor cost 6-10% of Splay's
+      instructions, and capping the nursery trades instructions for RSS at every size
+      (16 MiB: +13% instructions for 250 MiB). The remark minor's share is a lower
+      bound for a trigger minor's, but it misses Splay's debt by 3 MiB at 256 MiB.
+      Measure the share with a minor that marks without promoting, or probe at growing
+      intervals on a nursery of twice the live set, so that no suite, neither
+      `bench/javascript*.mjs` workload, and neither Splay nor EarleyBoyer at 4x loses
+      time or peak RSS.
 
 - [ ] Stop stale native-stack words from keeping finished data alive. In
       `bench/javascript-v2.mjs`, a codegen change in the records phase left its 2,048
