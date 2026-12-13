@@ -6281,6 +6281,37 @@ static __attribute__((noinline)) MalValue mal_vm_instanceof_operator(MalVm *vm, 
     return mal_vm_binary_op_coerced(vm, MAL_BIN_INSTANCEOF, left, right);
 }
 
+#if defined(__clang__) && !defined(__wasm__) && __has_attribute(musttail)
+#define MAL_INSTANCEOF_TAIL __attribute__((musttail)) return
+#else
+#define MAL_INSTANCEOF_TAIL return
+#endif
+
+/*
+ * The default case decides without a frame, using only what the caches already hold:
+ * a target whose overflow table has symbol keys, or whose `prototype` slot the
+ * constructor shape entries have not recorded yet, takes the full operator, which
+ * looks them up and records them.
+ */
+MalValue mal_vm_instanceof_value(MalVm *vm, MalValue value, MalValue target) {
+    if (mal_value_is_function_object(target) || mal_value_is_native_function_object(target)) {
+        const MalObject *callable = mal_value_to_object(target);
+        const MalTable *table = mal_object_overflow(callable);
+        MalValue prototype;
+        MalValue decided;
+        if (mal_object_prototype(callable) ==
+                mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]) &&
+            (table == nullptr || !table->public_symbol_keys) &&
+            mal_vm_try_constructor_prototype_shape(vm, callable, &prototype) &&
+            mal_vm_default_instanceof_walk(value, prototype, &decided)) {
+            return decided;
+        }
+    }
+    MAL_INSTANCEOF_TAIL mal_vm_instanceof_operator(vm, value, target);
+}
+
+#undef MAL_INSTANCEOF_TAIL
+
 // A known string needs no ToPrimitive. Root the other operand's conversion
 // result alongside it before concatenation, which may allocate.
 static __attribute__((noinline)) MalValue mal_vm_add_object_string(MalVm *vm, MalValue left, MalValue right) {

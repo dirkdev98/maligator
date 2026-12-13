@@ -9,6 +9,11 @@ function count(value, target, times = 1000) {
 	return hits;
 }
 
+// Targets read from pairs reach the operator without a target known at compile time.
+function countEach(pairs) {
+	return pairs.map(([value, target]) => count(value, target));
+}
+
 function attempt(label, check) {
 	try {
 		console.log(label, JSON.stringify(check()));
@@ -78,6 +83,28 @@ attempt("own override added later", () => {
 	});
 	return [before, count(pair, Late), count(new Late(), Late), calls];
 });
+
+function Custom() {}
+function Moving() {}
+const moved = new Moving();
+attempt("targets the site has already answered", () => {
+	const pairs = () => [
+		[pair, Custom],
+		[moved, Moving],
+		[1, Moving],
+		[pair, Pair.bind(null)],
+		[pair, new Proxy(Pair, {})],
+	];
+	const before = countEach(pairs());
+	Object.defineProperty(Custom, Symbol.hasInstance, { value: (value) => value === pair });
+	Moving.prototype = {};
+	return [before, countEach(pairs())];
+});
+Moving.prototype = 1;
+attempt("non-object prototype at an answered site", () => countEach([[1, Moving]]));
+attempt("non-object prototype at an answered site, object value", () =>
+	countEach([[moved, Moving]]),
+);
 
 attempt("own accessor override", () => {
 	function Watched() {}

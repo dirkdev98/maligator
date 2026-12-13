@@ -1250,32 +1250,16 @@ static inline void mal_perf_binary_number_fallback(MalBinaryOp op) {
  */
 MalValue mal_vm_binary_op(MalVm *vm, MalBinaryOp op, MalValue left, MalValue right);
 
-/**
- * InstanceofOperator for a script or native function whose [[Prototype]] is this realm's
- * %Function.prototype% and that has no own @@hasInstance. %Function.prototype%[@@hasInstance]
- * is non-writable and non-configurable, so such a target always runs the intrinsic
- * OrdinaryHasInstance. Every other target declines, as do a `prototype` that is not an own
- * data property holding an object (absent, lazily created, or the TypeError case) and a
- * Proxy in `value`'s chain, whose getPrototypeOf trap is observable. Never allocates or
- * throws.
- */
 #define MAL_INSTANCEOF_WALK_LIMIT 64u
 
-static inline __attribute__((always_inline)) bool mal_vm_try_default_instanceof(
-    MalVm *vm, MalValue value, MalValue target, MalValue *out
+/**
+ * OrdinaryHasInstance once the target is known to use it and its `prototype` is read.
+ * Declines a non-object `prototype`, a Proxy in the chain and a chain past the walk
+ * limit.
+ */
+static inline __attribute__((always_inline)) bool mal_vm_default_instanceof_walk(
+    MalValue value, MalValue prototype_value, MalValue *out
 ) {
-    if (!mal_value_is_function_object(target) && !mal_value_is_native_function_object(target))
-        return false;
-    const MalObject *callable = mal_value_to_object(target);
-    const MalObject *parent = mal_object_prototype(callable);
-    MalValue prototype_value;
-    if (parent == nullptr ||
-        parent != mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]) ||
-        !mal_vm_lacks_own_has_instance(vm, callable) ||
-        !(mal_vm_try_constructor_prototype_shape(vm, callable, &prototype_value) ||
-            mal_vm_constructor_prototype_data(vm, callable, &prototype_value))) {
-        return false;
-    }
     // OrdinaryHasInstance answers a primitive before it reads `prototype`.
     if (!mal_value_is_object(value)) {
         MAL_PERF_COUNT(instanceof_default_hits);
@@ -1299,12 +1283,35 @@ static inline __attribute__((always_inline)) bool mal_vm_try_default_instanceof(
     return false;
 }
 
-/** `value instanceof target`, through mal_vm_try_default_instanceof when it decides. */
-static inline MalValue mal_vm_instanceof_value(MalVm *vm, MalValue value, MalValue target) {
-    MalValue result;
-    if (mal_vm_try_default_instanceof(vm, value, target, &result)) return result;
-    return mal_vm_binary_op(vm, MAL_BIN_INSTANCEOF, value, target);
+/**
+ * InstanceofOperator for a script or native function whose [[Prototype]] is this realm's
+ * %Function.prototype% and that has no own @@hasInstance. %Function.prototype%[@@hasInstance]
+ * is non-writable and non-configurable, so such a target always runs the intrinsic
+ * OrdinaryHasInstance. Every other target declines, as do a `prototype` that is not an own
+ * data property holding an object (absent, lazily created, or the TypeError case) and a
+ * Proxy in `value`'s chain, whose getPrototypeOf trap is observable. Never allocates or
+ * throws.
+ */
+static inline __attribute__((always_inline)) bool mal_vm_try_default_instanceof(
+    MalVm *vm, MalValue value, MalValue target, MalValue *out
+) {
+    if (!mal_value_is_function_object(target) && !mal_value_is_native_function_object(target))
+        return false;
+    const MalObject *callable = mal_value_to_object(target);
+    const MalObject *parent = mal_object_prototype(callable);
+    MalValue prototype_value;
+    if (parent == nullptr ||
+        parent != mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]) ||
+        !mal_vm_lacks_own_has_instance(vm, callable) ||
+        !(mal_vm_try_constructor_prototype_shape(vm, callable, &prototype_value) ||
+            mal_vm_constructor_prototype_data(vm, callable, &prototype_value))) {
+        return false;
+    }
+    return mal_vm_default_instanceof_walk(value, prototype_value, out);
 }
+
+/** `value instanceof target`, the operator compiled code calls. */
+MalValue mal_vm_instanceof_value(MalVm *vm, MalValue value, MalValue target);
 
 MalValue mal_vm_add_number_left(MalVm *vm, f64 left, MalValue right);
 
