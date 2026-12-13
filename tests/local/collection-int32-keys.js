@@ -131,6 +131,39 @@ function beyondInt32(map, set) {
 check("keys beyond int32 widen hashed storage", beyondInt32(int32Map(16), int32Set(16)));
 check("keys beyond int32 widen small storage", beyondInt32(int32Map(3), int32Set(3)));
 
+// A set right after a read or set of the same key takes the entry hint. A key equal under
+// SameValueZero but held as a double updates that entry and keeps its key.
+function hintedUpdates(size) {
+	const map = int32Map(size);
+	const half = Number("0.5");
+	map.get(1 + half - half);
+	map.set(1, "int32 one");
+	map.get(2);
+	map.set(2 + half - half, "integral two");
+	for (const key of [INT32_MAX, INT32_MIN]) {
+		map.set(key, "first");
+		map.get(key);
+		map.set(key + half - half, "integral " + key);
+	}
+	map.set(2 ** 31, "above");
+	map.set(INT32_MAX + 1, "above again");
+	map.set(NaN, "nan");
+	map.set((half / 0) * 0, "nan again");
+	const keys = Array.from({ length: size }, (_, key) => key);
+	return (
+		map.get(1) === "int32 one" &&
+		map.get(2) === "integral two" &&
+		map.get(INT32_MAX) === "integral " + INT32_MAX &&
+		map.get(INT32_MIN) === "integral " + INT32_MIN &&
+		map.get(2 ** 31) === "above again" &&
+		map.get(NaN) === "nan again" &&
+		map.size === size + 4 &&
+		keysOf(map) === keys.concat([INT32_MAX, INT32_MIN, 2 ** 31, NaN]).join(",")
+	);
+}
+check("hinted updates of hashed storage", hintedUpdates(16));
+check("hinted updates of small storage", hintedUpdates(3));
+
 function switchingMidLoop(map, set) {
 	let sum = 0;
 	for (let i = 0; i < 48; i++) {

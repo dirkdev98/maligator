@@ -596,17 +596,10 @@ static inline bool mal_map_storage_finds_int32(const MalMapStorage *storage, Mal
     return mal_value_is_int32(key) && storage != nullptr && storage->domain == MAL_MAP_KEYS_INT32;
 }
 
-static inline __attribute__((always_inline)) u32 mal_map_storage_find_int32(
-    MalMapStorage *storage, i32 key
+// The probe after a missed hint, which it refreshes on a hit.
+static inline __attribute__((always_inline)) u32 mal_map_storage_probe_int32(
+    MalMapStorage *storage, i32 key, MalValue canonical
 ) {
-    MalValue canonical = mal_value_from_f64((f64) key);
-    MAL_PERF_COUNT(map_storage_int32_lookups);
-    MAL_PERF_COUNT(map_get_set_cache_checks);
-    if (storage->entry_hint != 0 && storage->hint_key == canonical) {
-        MAL_PERF_COUNT(map_get_set_cache_hits);
-        return storage->entry_hint;
-    }
-    MAL_PERF_COUNT(map_get_set_cache_misses);
     u32 entry = 0;
     if (storage->payload == nullptr) {
         u32 index = mal_collection_small_find_bits(storage->small, storage->count, canonical);
@@ -622,6 +615,20 @@ static inline __attribute__((always_inline)) u32 mal_map_storage_find_int32(
         storage->entry_hint = entry;
     }
     return entry;
+}
+
+static inline __attribute__((always_inline)) u32 mal_map_storage_find_int32(
+    MalMapStorage *storage, i32 key
+) {
+    MalValue canonical = mal_value_from_f64((f64) key);
+    MAL_PERF_COUNT(map_storage_int32_lookups);
+    MAL_PERF_COUNT(map_get_set_cache_checks);
+    if (storage->entry_hint != 0 && storage->hint_key == canonical) {
+        MAL_PERF_COUNT(map_get_set_cache_hits);
+        return storage->entry_hint;
+    }
+    MAL_PERF_COUNT(map_get_set_cache_misses);
+    return mal_map_storage_probe_int32(storage, key, canonical);
 }
 
 static __attribute__((noinline)) u32 mal_map_object_find_hinted_general(
@@ -667,33 +674,38 @@ static __attribute__((noinline)) MalValue mal_map_object_get_string(
     return entry == 0 ? MAL_VALUE_UNDEFINED : mal_map_value_at(storage, entry - 1);
 }
 
+// get_hinted probes an int32 key on int32 storage itself; every other key comes here.
 static __attribute__((noinline)) MalValue mal_map_object_get_probed(MalMapObject *map, MalValue key) {
     MalMapStorage *storage = map->entries;
     if (mal_map_storage_finds_string(storage, key)) return mal_map_object_get_string(map, key);
-    u32 entry;
     if (mal_value_is_int32(key)) {
-        if (!mal_map_storage_finds_int32(storage, key)) {
-            return mal_map_object_get_hinted_general(map, mal_collection_canonical_value(key));
-        }
-        entry = mal_map_storage_find_int32(storage, mal_value_to_i32(key));
-    } else {
-        if (key == MAL_VALUE_NEGATIVE_ZERO) key = mal_value_from_f64(0.0);
-        if (!mal_map_storage_finds_bits(storage)) return mal_map_object_get_hinted_general(map, key);
-        entry = mal_map_storage_find_bits(storage, key);
+        return mal_map_object_get_hinted_general(map, mal_collection_canonical_value(key));
     }
+    if (key == MAL_VALUE_NEGATIVE_ZERO) key = mal_value_from_f64(0.0);
+    if (!mal_map_storage_finds_bits(storage)) return mal_map_object_get_hinted_general(map, key);
+    u32 entry = mal_map_storage_find_bits(storage, key);
     return entry == 0 ? MAL_VALUE_UNDEFINED : mal_map_value_at(storage, entry - 1);
 }
 
 // The hint names a live entry across growth and widening. Read its current value on every hit.
 MalValue mal_map_object_get_hinted(MalMapObject *map, MalValue key) {
     MalMapStorage *storage = map->entries;
-    if (storage != nullptr && storage->entry_hint != 0 &&
-        storage->hint_key == mal_collection_canonical_value(key)) {
+    MalValue canonical = mal_collection_canonical_value(key);
+    if (storage != nullptr && storage->entry_hint != 0 && storage->hint_key == canonical) {
         MAL_PERF_COUNT(map_get_set_cache_checks);
         MAL_PERF_COUNT(map_get_set_cache_hits);
         MAL_PERF_COUNT(map_direct_hint_gets);
         if (mal_map_storage_finds_int32(storage, key)) MAL_PERF_COUNT(map_storage_int32_lookups);
         return mal_map_value_at(storage, storage->entry_hint - 1);
+    }
+    // The hint has just missed, so an int32 key on int32 storage goes straight to the
+    // probe, which calls nothing; the general entry would dispatch on the key again.
+    if (mal_map_storage_finds_int32(storage, key)) {
+        MAL_PERF_COUNT(map_storage_int32_lookups);
+        MAL_PERF_COUNT(map_get_set_cache_checks);
+        MAL_PERF_COUNT(map_get_set_cache_misses);
+        u32 entry = mal_map_storage_probe_int32(storage, mal_value_to_i32(key), canonical);
+        return entry == 0 ? MAL_VALUE_UNDEFINED : mal_map_value_at(storage, entry - 1);
     }
     return mal_map_object_get_probed(map, key);
 }
@@ -999,7 +1011,7 @@ static inline __attribute__((always_inline)) bool mal_map_object_set_small(
 
 // Like the lookups, set takes any key; an int32 key on the storage set_probed takes skips
 // set_probed's canonical domain test.
-__attribute__((noinline)) void mal_map_object_set_hinted(
+static __attribute__((noinline)) void mal_map_object_set_by_domain(
     MalMapObject *map, MalValue key, MalValue value
 ) {
     if (mal_value_is_int32(key)) {
@@ -1018,6 +1030,32 @@ __attribute__((noinline)) void mal_map_object_set_hinted(
     if (!mal_map_object_set_probed(map, key, value) && !mal_map_object_set_small(map, key, value)) {
         mal_map_object_set_hinted_general(map, key, value);
     }
+}
+
+/*
+ * The hinted entry stores exactly `hint_key`, so a set that hits the hint replaces only the
+ * value, without a probe or key compaction. Small storage keeps its scan, which counts no
+ * hint check, and a miss takes the dispatch, which checks and counts the hint itself.
+ */
+__attribute__((noinline)) void mal_map_object_set_hinted(
+    MalMapObject *map, MalValue key, MalValue value
+) {
+    MalMapStorage *storage = map->entries;
+    if (storage != nullptr && storage->payload != nullptr && storage->entry_hint != 0 &&
+        storage->hint_key == mal_collection_canonical_value(key)) {
+        MAL_PERF_COUNT(map_get_set_cache_checks);
+        MAL_PERF_COUNT(map_get_set_cache_hits);
+        if (mal_map_storage_finds_int32(storage, key) && !mal_map_should_compact(storage)) {
+            MAL_PERF_COUNT(map_storage_int32_lookups);
+        }
+        MalValue *value_slot = mal_map_value_slot(storage, storage->entry_hint - 1);
+        mal_gc_write_barrier(*value_slot);
+        *value_slot = value;
+        mal_perf_collection_mutation(map, storage->size);
+        mal_gc_card(&map->object.header, value);
+        return;
+    }
+    mal_map_object_set_by_domain(map, key, value);
 }
 
 void mal_map_object_set_canonical(MalMapObject *map, MalValue key, MalValue value) {
