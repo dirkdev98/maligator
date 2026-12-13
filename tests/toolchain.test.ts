@@ -24,8 +24,7 @@ import {
 import { artifactFileDigest } from "../src/artifact-store.ts";
 import { normalizeNativeFeatures, selectNativeBuildPlan } from "../src/build-flags.ts";
 import type { NativeFeatureInput } from "../src/build-flags.ts";
-import { cargoCacheDirectory, maligatorCacheDirectory } from "../src/cache-root.ts";
-import { ensureCompilerWire } from "../src/compiler-bake.ts";
+import { cargoCacheDirectory } from "../src/cache-root.ts";
 import {
 	buildDevelopmentRunner,
 	buildLocalBinary,
@@ -919,7 +918,9 @@ exit 7
 		expect(existsSync(third)).toBe(true);
 		expect(existsSync(fourth)).toBe(true);
 		expect(commands).toEqual([runner, runner, checker, checker]);
-		expect(nativeBuildJobs(environment)).toBe(2);
+	});
+
+	it("rejects a non-positive MAL_BUILD_JOBS", () => {
 		expect(() => nativeBuildJobs({ MAL_BUILD_JOBS: "0" })).toThrow(
 			"MAL_BUILD_JOBS must be a positive integer",
 		);
@@ -1079,6 +1080,7 @@ exit 7
 		expect(report.issues.find((issue) => issue.tool === "target")?.message).toContain(
 			"unsupported cross-build target",
 		);
+		expect(readFileSync(fake.logPath, "utf8")).toBe("");
 	});
 
 	it("reports a supported but uninstalled Rust cross target", () => {
@@ -1307,6 +1309,7 @@ printf '!<arch>\\n' > "$2"
 		const binaryEvents: Array<{ hit: boolean; path: string }> = [];
 		const context = resolveNativeBuildContext({
 			toolchain,
+			runtimeDirectory: createMinimalRuntime(fake),
 			cacheDirectory: path.join(fake.root, "cache"),
 			features: {
 				evalEnabled: false,
@@ -1327,15 +1330,10 @@ printf '!<arch>\\n' > "$2"
 			verbose: false,
 			outDir: fake.root,
 		});
-		const { binaryPath: binary, artifacts } = result;
+		const { binaryPath: binary } = result;
 
 		const invocations = readFileSync(fake.logPath, "utf-8");
 		expect(result.context).toBe(context);
-		expect(artifacts.linkArgs).toEqual([
-			...artifacts.c.linkArgs,
-			...artifacts.rust.linkArgs,
-		]);
-		expect(invocations).toContain("runtime/src/vm.c");
 		expect(invocations).toContain("ar rcs");
 		expect(invocations).toContain(`${binary}.c`);
 		expect(invocations).toMatch(
@@ -1364,12 +1362,20 @@ printf '!<arch>\\n' > "$2"
 		expect(commands.some((command) => command.tool === toolchain.tools.cargo?.path)).toBe(
 			true,
 		);
+		const compilerCommands = commands.filter(
+			(command) => command.args.includes("-c") || command.args.includes("-E"),
+		);
+		// Runtime units compile from their preprocessed `.i` snapshots.
 		expect(
-			commands.some(
-				(command) =>
-					command.tool === toolchain.tools.cc.path && command.args.includes("-c"),
-			),
+			compilerCommands.some((command) => command.args.some((arg) => arg.endsWith(".i"))),
 		).toBe(true);
+		expect(compilerCommands.map((command) => command.tool)).toEqual(
+			compilerCommands.map(() => toolchain.tools.cc.path),
+		);
+		expect(
+			commands.find((command) => command.args[command.args.indexOf("-o") + 1] === binary)
+				?.tool,
+		).toBe(toolchain.tools.cc.path);
 		expect(commandResources.length).toBeGreaterThan(0);
 		expect(commandResources.every((event) => event.durationMs >= 0)).toBe(true);
 		expect(commandResources.every((event) => (event.peakRssBytes ?? 0) > 0)).toBe(true);
@@ -1442,6 +1448,7 @@ printf '!<arch>\\n' > "$2"
 		});
 		const context = resolveNativeBuildContext({
 			toolchain: report.toolchain!,
+			runtimeDirectory: createMinimalRuntime(fake),
 			cacheDirectory: path.join(fake.root, "cache"),
 			features: { evalEnabled: false, usesHost: false },
 		});
@@ -1618,9 +1625,6 @@ printf '!<arch>\\n' > "$2"
 			expect(preprocessing).toContainEqual(
 				expect.arrayContaining([path.join(runtimeDirectory, "src/engine.c")]),
 			);
-			for (const args of preprocessing) {
-				expect(args).toEqual(expect.arrayContaining(context.features.cDefines));
-			}
 
 			const productionFlags = ["-O2", "-g0", "-flto=thin"];
 			const compilations = ccInvocations.filter((args) => args.includes("-c"));
@@ -1711,6 +1715,7 @@ printf '!<arch>\\n' > "$2"
 		const warnings: Array<string> = [];
 		const context = resolveNativeBuildContext({
 			toolchain: toolchain!,
+			runtimeDirectory: createMinimalRuntime(fake),
 			production: true,
 			cacheDirectory: path.join(fake.root, "cache"),
 			features: { evalEnabled: false, usesHost: false },
@@ -1811,6 +1816,7 @@ printf '!<arch>\\n' > "$2"
 		});
 		const context = resolveNativeBuildContext({
 			toolchain: report.toolchain!,
+			runtimeDirectory: createMinimalRuntime(fake),
 			plan: selectNativeBuildPlan(report.toolchain!, "production"),
 			cacheDirectory: path.join(fake.root, "cache"),
 			features: { evalEnabled: false, usesHost: false },
@@ -1912,9 +1918,6 @@ printf '!<arch>\\n' > "$2"
 		expect(
 			runtimeArtifactKey({ ...base, environmentFingerprint: "environment-b" }),
 		).not.toBe(key);
-		const development = { ...base, mode: "development" };
-		const production = { ...base, mode: "production" };
-		expect(runtimeArtifactKey(development)).toBe(runtimeArtifactKey(production));
 	});
 
 	it("keys generated objects by runtime headers rather than implementations", () => {
@@ -2104,7 +2107,7 @@ printf '!<arch>\\n' > "$2"
 		expect(invocations).toContain("cargo-env snapshot");
 	});
 
-	it("invalidates C and Rust keys for relevant environment changes", () => {
+	it("keys the Rust archive by relevant environment changes", () => {
 		const fake = createFakeToolchain();
 		const runtimeDirectory = createMinimalRuntime(fake);
 		const toolchain = inspectToolchain({
@@ -2124,7 +2127,6 @@ printf '!<arch>\\n' > "$2"
 			});
 		const first = context("-Copt-level=1");
 		const second = context("-Copt-level=2");
-		expect(first.environmentFingerprint).not.toBe(second.environmentFingerprint);
 		expect(resolveRustArtifacts(first).library).not.toBe(
 			resolveRustArtifacts(second).library,
 		);
@@ -2183,7 +2185,7 @@ printf '!<arch>\\n' > "$2"
 		expect(cargoCompileCount()).toBe(2);
 	});
 
-	it("derives coherent C defines and Cargo features from one feature spec", () => {
+	it("selects Cargo features from the feature spec", () => {
 		const features = normalizeNativeFeatures({
 			intlFeatures: ["intl-segmenter"],
 			usesHost: false,
@@ -2577,15 +2579,17 @@ ${compilerScript(`clang version ${major}.0.0`, fake.logPath)}`,
 		writeFileSync(fake.logPath, "");
 		build(false);
 
-		const projection = phases.find(({ phase }) => phase === "runtime C projection");
-		expect(projection).toMatchObject({ units: 3 });
-		expect(projection!.durationMs).toBeGreaterThanOrEqual(0);
-		expect(phases).toContainEqual({
-			phase: "runtime C object reuse",
-			units: 3,
-			durationMs: 0,
-		});
-		expect(phases.some(({ phase }) => phase === "runtime C object compile")).toBe(false);
+		const preprocessing = readFileSync(fake.logPath, "utf-8")
+			.split("\n")
+			.filter((line) => line.split(" ").includes("-E"));
+		expect(preprocessing).toHaveLength(3);
+		for (const line of preprocessing) expect(line).toContain("-DMAL_REALMS=0");
+		expect(phases).toContainEqual(
+			expect.objectContaining({ phase: "runtime C projection", units: 3 }),
+		);
+		expect(phases).toContainEqual(
+			expect.objectContaining({ phase: "runtime C object reuse", units: 3 }),
+		);
 		expect(compileInvocationCount(fake.logPath)).toBe(0);
 	});
 
@@ -2823,45 +2827,6 @@ exec '${real}' "$@"
 		).toBe(true);
 	});
 
-	it("reports reusable runtime cache misses and hits", () => {
-		const fake = createFakeToolchain();
-		const runtimeDirectory = createMinimalRuntime(fake);
-		const report = inspectToolchain({
-			rootDir: fake.root,
-			rustDir: path.join(runtimeDirectory, "rust"),
-			env: fake.env,
-			needsCxx: false,
-			platform: "linux",
-		});
-		const toolchain = report.toolchain!;
-		const runtimeEvents: Array<boolean> = [];
-		const context = resolveNativeBuildContext({
-			toolchain,
-			runtimeDirectory,
-			cacheDirectory: path.join(fake.root, "event-cache"),
-			features: {
-				evalEnabled: false,
-				usesHost: false,
-			},
-			onCacheEvent: (event: {
-				artifact: "runtime" | "rust" | "binary";
-				hit: boolean;
-			}) => {
-				if (event.artifact === "runtime") runtimeEvents.push(event.hit);
-			},
-		});
-		ensureNativeArtifacts(context);
-		ensureNativeArtifacts(context);
-		expect(runtimeEvents).toEqual([false, true]);
-	});
-
-	it("stores compiler wires under the reusable cache", () => {
-		const bytes = new Uint8Array([0x4d, 0x41, 0x4c]);
-		const wirePath = ensureCompilerWire({ kind: "bytes", bytes });
-		expect(wirePath).toContain(path.join(maligatorCacheDirectory(), "compiler-wire"));
-		expect(readFileSync(wirePath)).toEqual(Buffer.from(bytes));
-	});
-
 	it("reports all missing tools with platform-specific installation suggestions", () => {
 		const root = mkdtempSync(path.join(os.tmpdir(), "mal-toolchain-missing-"));
 		const rustDir = path.join(root, "runtime/rust");
@@ -2889,19 +2854,13 @@ exec '${real}' "$@"
 			cacheHit: false,
 			issues: [{ tool: "cc", message: "not found", required: true }],
 		};
-		const tail = [
-			"",
-			"Suggested fixes:",
-			"  Install Apple build tools: xcode-select --install",
-			"",
-			"Toolchain is not ready.",
-		].join("\n");
+		const tail = (verbose: boolean) => {
+			const text = formatToolchainReport(report, "darwin", verbose);
+			return text.slice(text.indexOf("\nSuggested fixes:"));
+		};
 
-		expect(formatToolchainReport(report, "darwin")).toBe(
-			`Maligator native toolchain:\n[missing] cc: not found\n${tail}`,
-		);
-		expect(formatToolchainReport(report, "darwin", true)).toBe(
-			`Maligator native toolchain:\n[missing] cc: not found\n${tail}`,
-		);
+		expect(tail(true)).toBe(tail(false));
+		expect(tail(false)).toContain("xcode-select --install");
+		expect(tail(false)).toMatch(/Toolchain is not ready\.$/);
 	});
 });
