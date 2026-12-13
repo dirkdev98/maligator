@@ -848,7 +848,8 @@
 									<h3>JavaScript workload</h3>
 									<p>
 										Balanced core JavaScript across Maligator’s four production-native
-										modes. Median fresh-process wall time; lower is better.
+										modes. Each day shows the record with the lowest closed-compiled
+										fresh-process median wall time.
 									</p>
 								</div>
 								<div class="stat">
@@ -897,7 +898,7 @@
 									<p>
 										Fresh-process median through C emission. Node.js runs the same
 										prepared source as a reference; C compilation and linking are
-										excluded.
+										excluded. Each day shows the record with the lowest Maligator median.
 									</p>
 								</div>
 								<div class="stat">
@@ -1125,7 +1126,8 @@ serve({
 				const data = JSON.parse(document.getElementById("site-data").textContent);
 				const ns = "http://www.w3.org/2000/svg";
 				const fmt = new Intl.NumberFormat("en-US");
-				const calendarDate = (value) => new Date(`${value.slice(0, 10)}T12:00:00Z`);
+				const recordDay = (value) => value.slice(0, 10);
+				const calendarDate = (value) => new Date(`${recordDay(value)}T12:00:00Z`);
 				const shortDate = (value) =>
 					calendarDate(value).toLocaleDateString("en-GB", {
 						year: "numeric",
@@ -1133,6 +1135,18 @@ serve({
 						day: "numeric",
 						timeZone: "UTC",
 					});
+				const fastestPerDay = (points, metric) => {
+					const fastest = new Map();
+					for (const point of points) {
+						const day = recordDay(point.date);
+						const current = fastest.get(day);
+						if (current === undefined || point[metric] < current[metric])
+							fastest.set(day, point);
+					}
+					return [...fastest.keys()]
+						.sort()
+						.map((date) => ({ ...fastest.get(date), date }));
+				};
 				const el = (name, attrs = {}) => {
 					const node = document.createElementNS(ns, name);
 					for (const [key, value] of Object.entries(attrs))
@@ -1450,7 +1464,7 @@ serve({
 					)
 					.join("");
 
-				const javascript = data.javascript;
+				const javascript = fastestPerDay(data.javascript, "closedCompiledMs");
 				if (javascript.length > 0)
 					document.getElementById("javascript-latest").textContent = duration(
 						javascript.at(-1).closedCompiledMs,
@@ -1501,14 +1515,14 @@ serve({
 					tooltip: (point, item) =>
 						`<strong>${html(item.label)} · ${duration(point[item.key])}</strong><br>Recorded ${html(shortDate(point.date))}<br>median of ${point.runs} fresh-process runs · production native<br>${html(point.nativeBuild.target)} · ${html(point.nativeBuild.compilerVersion)}<br>${benchmarkIdentity(point)}`,
 				});
-				document.getElementById("javascript-table").innerHTML = javascript
+				document.getElementById("javascript-table").innerHTML = data.javascript
 					.map(
 						(point) =>
 							`<tr><td>${html(shortDate(point.date))}</td><td>${duration(point.closedCompiledMs)}</td><td>${duration(point.openCompiledMs)}</td><td>${duration(point.closedInterpretedMs)}</td><td>${duration(point.openInterpretedMs)}</td><td>${point.runs}</td><td>${html(point.nativeBuild.target)}</td><td>${benchmarkIdentity(point)}</td></tr>`,
 					)
 					.join("");
 
-				const self = data.selfCompile;
+				const self = fastestPerDay(data.selfCompile, "maligatorMs");
 				if (self.length > 0)
 					document.getElementById("self-latest").textContent = duration(
 						self.at(-1).maligatorMs,
@@ -1530,7 +1544,7 @@ serve({
 					tooltip: (point) =>
 						`<strong>Recorded ${html(shortDate(point.date))}</strong><br>Maligator ${duration(point.maligatorMs)}<br>Node.js ${duration(point.nodeMs)}<br>median of ${point.runs} · ${html(point.platform)}-${html(point.arch)} · ${html(point.nodeVersion)}<br>${point.units} C units · ${fmt.format(point.maligatorCodeUnits)} / ${fmt.format(point.nodeCodeUnits)} C bytes<br>${benchmarkIdentity(point)}`,
 				});
-				document.getElementById("self-table").innerHTML = self
+				document.getElementById("self-table").innerHTML = data.selfCompile
 					.map(
 						(point) =>
 							`<tr><td>${html(shortDate(point.date))}</td><td>${duration(point.maligatorMs)}</td><td>${duration(point.nodeMs)}</td><td>${point.runs}</td><td>${html(`${point.platform}-${point.arch} / ${point.nodeVersion}`)}</td><td>${benchmarkIdentity(point)}</td></tr>`,
