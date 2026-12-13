@@ -15646,9 +15646,12 @@ class NativeInstructionEmission {
 		if (compare !== undefined) {
 			const completionCheck = canThrow ? this.throwCheck() : undefined;
 			const compareCheck = completionCheck === undefined ? [] : [completionCheck];
+			// Loose equality of two Numbers is Number::equal, so a comparison of two values of
+			// unknown kind, such as a field against a module constant, tests for Numbers
+			// before the generic coercion.
 			if (
 				(numericInputs !== undefined && RELATIONAL_COMPARE.has(operator)) ||
-				(numbersPossible && !bothBoxed)
+				(numbersPossible && (!bothBoxed || operator === "==" || operator === "!="))
 			) {
 				const guard = numericInputs?.guard ?? numberGuard;
 				const fastBool =

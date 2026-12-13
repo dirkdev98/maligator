@@ -89,6 +89,23 @@ describe("partial operator input kinds", () => {
 		},
 	);
 
+	it.each([
+		["==", "MAL_BIN_EQ"],
+		["!=", "MAL_BIN_NEQ"],
+	] as const)(
+		"tests two operands of unknown kind for Numbers before generic %s",
+		(operator, generic) => {
+			const out = inspectStaticValueFunction(
+				`function compute(left,right){return left.state${operator}right.state;}globalThis.compute=compute;`,
+				"compute",
+			);
+			expect(out.c.source).toMatch(
+				/mal_ops_is_number\(r\d+\) && mal_ops_is_number\(r\d+\)/,
+			);
+			expect(out.c.source).toContain(`mal_vm_binary_op(vm, ${generic},`);
+		},
+	);
+
 	it("retains throwing StringToBigInt comparison after artifact restoration", () => {
 		const out = inspectStaticValueFunction(
 			"function compute(left,right){return BigInt(left)==String(right);}globalThis.compute=compute;",
