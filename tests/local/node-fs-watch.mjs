@@ -143,6 +143,15 @@ async function watchAtomicReplacement() {
 	const target = path.join(dir, "config.json");
 	writeFileSync(target, "original");
 	const watcher = watch(dir);
+	// macOS starts its file-system event stream asynchronously and drops changes made
+	// before it is live. The replacement happens once, so first poke a sentinel until
+	// the watcher reports it.
+	let poked = 0;
+	await untilEvent(
+		watcher,
+		(_type, name) => name === "live.txt",
+		() => writeFileSync(path.join(dir, "live.txt"), `v${poked++}`),
+	);
 	const notification = (content, action) =>
 		new Promise((resolve, reject) => {
 			const cleanup = () => {
