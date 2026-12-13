@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -6,13 +6,23 @@ import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import { runBoundedProcess } from "../scripts/performance-process.ts";
 
+// A killed orphan stays a zombie until its new parent reaps it, which a loaded runner
+// can delay past the polling window, so a zombie counts as stopped.
+function isStopped(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === "ESRCH";
+	}
+	const status = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], {
+		encoding: "utf8",
+	});
+	return status.status !== 0 || status.stdout.trim().startsWith("Z");
+}
+
 async function eventuallyStopped(pid: number): Promise<boolean> {
-	for (let attempt = 0; attempt < 20; attempt++) {
-		try {
-			process.kill(pid, 0);
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code === "ESRCH") return true;
-		}
+	for (let attempt = 0; attempt < 80; attempt++) {
+		if (isStopped(pid)) return true;
 		await new Promise((resolve) => {
 			setTimeout(resolve, 25);
 		});
