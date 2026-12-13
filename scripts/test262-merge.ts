@@ -46,6 +46,10 @@ function parseShardReport(value: unknown): ShardReport {
 		count: count(value.shard.count, "shard count"),
 		selectedTests: count(value.shard.selectedTests, "shard selection size"),
 	};
+	assert(
+		shard.index >= 1 && shard.index <= shard.count,
+		"shard index outside its shard count",
+	);
 	assert(isRecord(value.baseline) && typeof value.baseline.digest === "string");
 	assert(
 		isRecord(value.corpus) &&
@@ -117,11 +121,20 @@ export function mergeTest262ShardReports(values: ReadonlyArray<unknown>) {
 			"Test262 shard reports compare against different baselines",
 		);
 	}
-	const indices = reports.map((report) => report.shard.index).sort((a, b) => a - b);
-	assert.deepEqual(
-		indices,
-		Array.from({ length: shardCount }, (_, index) => index + 1),
-		`Test262 needs each of ${shardCount} shards exactly once, found ${indices.join(", ")}`,
+	const reported = new Set<number>();
+	for (const { shard } of reports) {
+		assert(
+			!reported.has(shard.index),
+			`Test262 has more than one report for shard ${shard.index} of ${shardCount}`,
+		);
+		reported.add(shard.index);
+	}
+	const missing = Array.from({ length: shardCount }, (_, index) => index + 1).filter(
+		(index) => !reported.has(index),
+	);
+	assert(
+		missing.length === 0,
+		`Test262 has no report for shard ${missing.join(", ")} of ${shardCount}; rerun the failed shard jobs`,
 	);
 	const results: Record<string, Verdict> = {};
 	const skips: Record<string, string> = {};
@@ -167,7 +180,7 @@ export function mergeTest262ShardReports(values: ReadonlyArray<unknown>) {
 
 function main(): void {
 	const [output, ...inputs] = process.argv.slice(2);
-	if (output === undefined || inputs.length === 0) {
+	if (output === undefined) {
 		throw new Error(
 			"usage: node scripts/test262-merge.ts <combined.json> <shard.json>...",
 		);

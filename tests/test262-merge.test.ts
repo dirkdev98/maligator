@@ -95,9 +95,17 @@ describe("Test262 shard report merge", () => {
 		]);
 	});
 
+	it("names the shard whose report is missing", () => {
+		expect(() => mergeTest262ShardReports([first])).toThrow(/no report for shard 2 of 2/);
+	});
+
+	it("names a shard that reported twice", () => {
+		expect(() => mergeTest262ShardReports([first, first, second])).toThrow(
+			/more than one report for shard 1 of 2/,
+		);
+	});
+
 	it.each([
-		["a missing shard", [first]],
-		["a repeated shard", [first, first]],
 		[
 			"overlapping shards",
 			[first, shardReport(2, { "test/a.js": "PASSED", "test/d.js": "FAILED" })],
