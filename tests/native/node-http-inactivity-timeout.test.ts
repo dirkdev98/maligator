@@ -29,6 +29,8 @@ describe.each(["compiled", "interpreted"] as const)(
 			"default-destroy",
 			"zero",
 			"activity",
+			"stalled-write",
+			"stalled-late-timer",
 			"latched",
 			"persistence",
 			"socket-options",

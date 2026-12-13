@@ -190,8 +190,6 @@ typedef struct MalNodeHttpServerState {
     /* ClientHellos awaiting SNICallback or addContext selection, in arrival order. */
     struct MalNodeHttpSocketState *hello_head;
     struct MalNodeHttpSocketState *hello_tail;
-    struct MalNodeHttpSocketState *timeout_head;
-    struct MalNodeHttpSocketState *timeout_tail;
     /* Connections the transport gave up on, in order, awaiting their 'clientError' turn. */
     struct MalNodeHttpSocketState *client_error_head;
     struct MalNodeHttpSocketState *client_error_tail;
@@ -242,8 +240,10 @@ typedef struct MalNodeHttpSocketState {
     char *hello_name;
     usize hello_name_length;
     bool hello_pending;
+    /* The server whose inactivity timeout expired, while its host timer is pending. */
     MalNodeHttpServerState *timeout_server;
-    struct MalNodeHttpSocketState *timeout_next;
+    i64 timeout_timer;
+    i64 timeout_deadline;
     u64 timeout_generation;
     MalNodeHttpServerState *client_error_server;
     struct MalNodeHttpSocketState *client_error_next;
@@ -707,7 +707,7 @@ static void http_response_dispatch_terminal(MalVm *vm, struct MalNodeHttpRequest
 static MalNodeHttpSocketState *http_socket_for_receiver(MalValue receiver);
 static void http_socket_deliver_input(MalVm *vm, MalNodeHttpSocketState *state);
 static void http_socket_input_free(MalNodeHttpSocketState *state);
-static void http_server_inactivity_event(void *data, MalHttpConn *conn, u64 generation);
+static void http_server_inactivity_event(void *data, MalHttpConn *conn, u64 generation, i64 deadline_ns);
 static void http_server_client_error_event(void *data, MalHttpConn *conn, const MalHttpClientError *error);
 static void http_client_cancel(
     MalVm *vm, MalNodeHttpClientState *state, MalValue error);
@@ -1949,21 +1949,10 @@ static MalValue http_server_socket_end(
     return receiver;
 }
 
-static void http_socket_unqueue_timeout(MalNodeHttpSocketState *state) {
-    MalNodeHttpServerState *server = state->timeout_server;
-    if (server == nullptr) return;
-    MalNodeHttpSocketState *previous = nullptr;
-    for (MalNodeHttpSocketState *at = server->timeout_head; at != nullptr; at = at->timeout_next) {
-        if (at == state) {
-            if (previous == nullptr) server->timeout_head = at->timeout_next;
-            else previous->timeout_next = at->timeout_next;
-            if (server->timeout_tail == at) server->timeout_tail = previous;
-            break;
-        }
-        previous = at;
-    }
+static void http_socket_cancel_timeout(MalNodeHttpSocketState *state) {
+    if (state->timeout_timer != 0) mal_host_clear_timeout(state->vm, state->timeout_timer);
+    state->timeout_timer = 0;
     state->timeout_server = nullptr;
-    state->timeout_next = nullptr;
 }
 
 static void http_socket_unqueue_client_error(MalNodeHttpSocketState *state) {
@@ -2040,7 +2029,7 @@ static void http_socket_release(void *data, MalHttpSocketFailure failure, bool e
     http_socket_unqueue_connection(state);
     http_socket_unqueue_secure(state);
     http_socket_unqueue_hello(state);
-    http_socket_unqueue_timeout(state);
+    http_socket_cancel_timeout(state);
     http_socket_unqueue_client_error(state);
     free(state->client_error_packet);
     free(state->hello_name);
@@ -8566,7 +8555,6 @@ static bool http_client_drain_shared(MalVm *vm) {
 }
 
 static bool http_server_drain_connection(MalVm *vm, MalNodeHttpServerState *server);
-static bool http_server_drain_timeout(MalVm *vm, MalNodeHttpServerState *state);
 static bool http_server_drain_client_error(MalVm *vm, MalNodeHttpServerState *server);
 static void http_server_free_tls_errors(MalNodeHttpServerState *server);
 
@@ -8631,7 +8619,6 @@ static bool http_server_drain_events(MalVm *vm) {
         }
         if (http_server_drain_connection(vm, state)) return true;
         if (state->tls_operations != nullptr && state->tls_operations->drain(vm, state)) return true;
-        if (http_server_drain_timeout(vm, state)) return true;
         if (http_server_drain_client_error(vm, state)) return true;
         if (state->close_ready) {
             MAL_PERF_COUNT(http_close_scans);
@@ -9092,18 +9079,6 @@ static bool http_server_drain_connection(MalVm *vm, MalNodeHttpServerState *serv
     return false;
 }
 
-static void http_server_inactivity_event(void *data, MalHttpConn *conn, u64 generation) {
-    MalNodeHttpServerState *server = data;
-    MalNodeHttpSocketState *state = http_socket_state_for(server, conn);
-    if (state == nullptr) { mal_http_conn_abort(conn); return; }
-    state->timeout_generation = generation;
-    if (state->timeout_server != nullptr) return;
-    state->timeout_server = server;
-    if (server->timeout_tail == nullptr) server->timeout_head = state;
-    else server->timeout_tail->timeout_next = state;
-    server->timeout_tail = state;
-}
-
 static bool http_emit_timeout_result(MalVm *vm, MalValue receiver, MalValue socket, bool *handled) {
     MalValue roots[] = {receiver, socket, mal_value_new_undefined(),
         mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) "timeout"))};
@@ -9120,9 +9095,10 @@ static bool http_emit_timeout_result(MalVm *vm, MalValue receiver, MalValue sock
     return ok;
 }
 
-static bool http_server_drain_timeout(MalVm *vm, MalNodeHttpServerState *server) {
-    MalNodeHttpSocketState *socket = server->timeout_head;
-    if (socket == nullptr) return false;
+static void http_socket_schedule_timeout(MalVm *vm, MalNodeHttpSocketState *state, i64 deadline_ns);
+
+static void http_socket_expire(MalVm *vm, MalNodeHttpSocketState *socket) {
+    MalNodeHttpServerState *server = socket->timeout_server;
     MalNodeHttpRequestState *request = nullptr;
     for (MalNodeHttpRequestState *at = http_requests; at != nullptr; at = at->next) {
         if (at->conn == socket->conn && !at->response_transport_complete) {
@@ -9130,11 +9106,17 @@ static bool http_server_drain_timeout(MalVm *vm, MalNodeHttpServerState *server)
             break;
         }
     }
-    // A parsed request's earlier dispatch must run before its socket timeout.
-    if (request != nullptr && request->ready_kind == HTTP_REQUEST_READY_DISPATCH) return false;
+    // A parsed request's earlier dispatch must run before its socket timeout. The
+    // dispatch is poll-phase work, which runs ahead of the timers the next poll fires.
+    if (request != nullptr && request->ready_kind == HTTP_REQUEST_READY_DISPATCH) {
+        socket->timeout_timer = 0;
+        http_socket_schedule_timeout(vm, socket, socket->timeout_deadline);
+        return;
+    }
     u64 generation = socket->timeout_generation;
-    http_socket_unqueue_timeout(socket);
-    if (!mal_http_conn_consume_inactivity_timeout(socket->conn, generation)) return true;
+    socket->timeout_timer = 0;
+    socket->timeout_server = nullptr;
+    if (!mal_http_conn_consume_inactivity_timeout(socket->conn, generation)) return;
 #if MAL_REALMS
     MalRealm *saved_realm = vm->current_realm;
     mal_realm_switch(vm, server->realm);
@@ -9170,7 +9152,42 @@ static bool http_server_drain_timeout(MalVm *vm, MalNodeHttpServerState *server)
 #if MAL_REALMS
     mal_realm_switch(vm, saved_realm);
 #endif
-    return true;
+}
+
+static MalValue http_socket_timeout_task(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
+    MalValue new_target, MalValue callee) {
+    (void) receiver; (void) args; (void) argc; (void) new_target;
+    i64 timer = (i64) mal_value_to_f64(mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0));
+    for (MalNodeHttpSocketState *socket = http_sockets; socket != nullptr; socket = socket->next) {
+        if (socket->timeout_timer == timer) {
+            http_socket_expire(vm, socket);
+            break;
+        }
+    }
+    return mal_value_new_undefined();
+}
+
+static void http_socket_schedule_timeout(MalVm *vm, MalNodeHttpSocketState *state, i64 deadline_ns) {
+    MalValue slot = mal_value_from_f64(0);
+    MalNativeFunctionObject *task = mal_native_function_object_new_with_slots(&vm->heap,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]), mal_intrinsic_ascii(vm, "socketTimeout"),
+        http_socket_timeout_task, &slot, 1);
+    state->timeout_deadline = deadline_ns;
+    state->timeout_timer = mal_host_set_timeout_at(vm, mal_value_from_native_function_object(task), deadline_ns);
+    mal_native_function_object_set_slot(task, 0, mal_value_from_f64((f64) state->timeout_timer));
+}
+
+/* Node expires a socket through a timer, so a timer that came due before the socket's
+ * deadline runs first and its writes keep the socket open, and a later one runs after
+ * the timeout. The transport's expiry is queued at that deadline to keep the order. */
+static void http_server_inactivity_event(void *data, MalHttpConn *conn, u64 generation, i64 deadline_ns) {
+    MalNodeHttpServerState *server = data;
+    MalNodeHttpSocketState *state = http_socket_state_for(server, conn);
+    if (state == nullptr) { mal_http_conn_abort(conn); return; }
+    http_socket_cancel_timeout(state);
+    state->timeout_generation = generation;
+    state->timeout_server = server;
+    http_socket_schedule_timeout(server->vm, state, deadline_ns);
 }
 
 static void http_server_client_error_event(void *data, MalHttpConn *conn, const MalHttpClientError *error) {

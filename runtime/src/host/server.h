@@ -85,9 +85,12 @@ bool mal_http_server_configure_limits(
     MalHttpServer *server, const MalHttpServerLimits *limits);
 
 /* Optional socket inactivity is independent of the absolute transport limits.
- * The default is latched by future accepts; expiry callbacks only queue host work.
- * Activity and timeout changes invalidate a queued generation before JS dispatch. */
-typedef void (*MalHttpConnectionTimeoutCallback)(void *data, MalHttpConn *conn, u64 generation);
+ * The default is latched by future accepts. Reads, writes the transport accepts or
+ * sends, and timeout changes count as activity. Expiry callbacks only queue host
+ * work, due at the expired deadline so it runs in order with the timers that came
+ * due in the same poll; activity invalidates a queued generation before it runs. */
+typedef void (*MalHttpConnectionTimeoutCallback)(
+    void *data, MalHttpConn *conn, u64 generation, i64 deadline_ns);
 /* Reports each accepted connection before it reads, so ahead of a TLS server's handshake.
  * Runs on the reactor path and must not call into JavaScript or close the connection. */
 typedef void (*MalHttpServerAcceptCallback)(void *data, MalHttpConn *conn);

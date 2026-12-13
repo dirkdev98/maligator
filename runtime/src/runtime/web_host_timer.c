@@ -204,8 +204,8 @@ static void mal_host_unlink_timer(MalHost *host, MalHostTimer *t) {
     }
 }
 
-static MalHostTimer *mal_host_add_timer(
-    MalVm *vm, MalValue callback, i64 delay_ms, const MalValue *args, i32 arg_count,
+static MalHostTimer *mal_host_add_timer_at(
+    MalVm *vm, MalValue callback, i64 delay, i64 deadline_ns, const MalValue *args, i32 arg_count,
     bool repeating, u64 id) {
     MalHostTimer *t;
     if (spare_timer != nullptr && arg_count <= spare_timer->arg_count) {
@@ -218,7 +218,6 @@ static MalHostTimer *mal_host_add_timer(
         mal_vm_throw_allocation_error(vm);
         return nullptr;
     }
-    i64 delay = delay_ms < 0 ? 0 : delay_ms;
     *t = (MalHostTimer) {
         .id = (i64) id,
         .trigger_async_id = vm->async_execution.id,
@@ -228,7 +227,7 @@ static MalHostTimer *mal_host_add_timer(
         .repeating = repeating, .referenced = true, .delay_ms = delay,
         .vm = vm, .previous = mal_host(vm)->timers_tail,
         .timer = {
-            .deadline_ns = mal_reactor_now_ns() + delay * 1000000,
+            .deadline_ns = deadline_ns,
             .waker = {.fn = mal_host_timer_waker, .data = t},
             .heap_index = -1,
         },
@@ -242,6 +241,19 @@ static MalHostTimer *mal_host_add_timer(
     mal_host(vm)->timers_tail = t;
     mal_reactor_add_timer(&mal_host(vm)->reactor, &t->timer);
     return t;
+}
+
+static MalHostTimer *mal_host_add_timer(
+    MalVm *vm, MalValue callback, i64 delay_ms, const MalValue *args, i32 arg_count,
+    bool repeating, u64 id) {
+    i64 delay = delay_ms < 0 ? 0 : delay_ms;
+    return mal_host_add_timer_at(
+        vm, callback, delay, mal_reactor_now_ns() + delay * 1000000, args, arg_count, repeating, id);
+}
+
+i64 mal_host_set_timeout_at(MalVm *vm, MalValue callback, i64 deadline_ns) {
+    MalHostTimer *t = mal_host_add_timer_at(vm, callback, 0, deadline_ns, nullptr, 0, false, vm->async_next_id++);
+    return t == nullptr ? 0 : t->id;
 }
 
 i64 mal_host_set_timeout(

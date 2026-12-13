@@ -1237,6 +1237,16 @@ completions.
 - [ ] node:http socket data: run prepended `data` listeners before the HTTP parser.
       They see a rejected read after `clientError` today.
 
+- [ ] node:http socket inactivity: expire sockets through host timers, as node:net
+      does, which re-check the idle time when they fire. The transport's reactor timer
+      now queues a host timer at its expired deadline, so the timeout runs in order
+      with the JavaScript timers of that poll. The reactor still handles I/O before
+      timers, so data that arrives during a stall refreshes the socket before its
+      expired deadline is seen, where Node's timers phase expires the socket first.
+      About 150-200 lines. The constraint is the timer's target: a connection has no
+      JavaScript object until its facade exists, and its C state is freed on close,
+      so the timer needs an id table or a facade created when it is armed.
+
 - [ ] WebSocket: cover the 300 s wait for the 101 response with a test, through a
       dispatcher with a short `headersTimeout` once that exists; only the 10 s connect
       window has one.

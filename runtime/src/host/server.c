@@ -304,7 +304,8 @@ static void conn_inactivity_timeout_cb(void *data) {
     MalHttpConn *c = data;
     c->inactivity_pending = true;
     if (c->server->inactivity_callback != nullptr)
-        c->server->inactivity_callback(c->server->inactivity_data, c, c->inactivity_generation);
+        c->server->inactivity_callback(
+            c->server->inactivity_data, c, c->inactivity_generation, c->inactivity_timeout.deadline_ns);
     else conn_close(c);
 }
 
@@ -600,6 +601,7 @@ static bool conn_queue_write(MalHttpConn *c, MalHttpWireWrite *write) {
         c->held_head = held;
         return false;
     }
+    conn_refresh_inactivity_timeout(c);
     return true;
 }
 
@@ -627,7 +629,9 @@ static void conn_drop_held_head(MalHttpConn *c) {
 bool mal_http_conn_response_flush_head(MalHttpConn *c) {
     if (c == nullptr || c->held_head == nullptr) return true;
     c->held_head = nullptr;
-    return c->write_op.active || conn_defer_write(c);
+    if (!c->write_op.active && !conn_defer_write(c)) return false;
+    conn_refresh_inactivity_timeout(c);
+    return true;
 }
 
 static void conn_wire_write_free(MalHttpWireWrite *write) {
@@ -1084,6 +1088,7 @@ bool mal_http_conn_write_raw(MalHttpConn *c, const byte *bytes, usize length, u6
         MalHttpWireWrite **link = &c->write_head;
         while (*link != c->held_head) link = &(*link)->next;
         *link = write;
+        conn_refresh_inactivity_timeout(c);
     } else if (!conn_queue_write(c, write)) {
         conn_wire_write_free(write);
         return false;

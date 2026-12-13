@@ -97,6 +97,56 @@ const cases = {
 		assert.equal(timeouts, 0);
 		await close(server);
 	},
+	async "stalled-write"() {
+		// A stall leaves a write timer and the socket deadline due in the same poll. Node
+		// runs timers in expiry order, so the write refreshes the socket timer before the
+		// deadline is checked, and the socket stays open.
+		let timeouts = 0;
+		const server = createServer((_request, response) => {
+			response.write("started");
+			setTimeout(() => response.write("activity"), 30);
+			setTimeout(() => {
+				const until = Date.now() + 150;
+				while (Date.now() < until);
+			}, 10);
+			setTimeout(() => response.end("completed"), 200);
+		});
+		server.setTimeout(100, (socket) => {
+			timeouts++;
+			socket.destroy();
+		});
+		await listen(server);
+		const client = await connect(server);
+		client.socket.write("GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+		assert.ok((await client.closed).includes("completed"));
+		assert.equal(timeouts, 0);
+		await close(server);
+	},
+	async "stalled-late-timer"() {
+		// A timer due after the socket deadline that a stall leaves due in the same poll
+		// runs after the timeout, in expiry order. The timers start once the first write
+		// is sent, which is the socket's last activity, so its deadline is the earlier one.
+		let lateTimer;
+		const destroyedBeforeLateTimer = new Promise((resolve) => {
+			lateTimer = resolve;
+		});
+		const server = createServer((request, response) => {
+			response.write("started", () => {
+				setTimeout(() => {
+					const until = Date.now() + 150;
+					while (Date.now() < until);
+				}, 10);
+				setTimeout(() => lateTimer(request.socket.destroyed), 120);
+			});
+		});
+		server.setTimeout(100, (socket) => socket.destroy());
+		await listen(server);
+		const client = await connect(server);
+		client.socket.write("GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+		assert.equal(await destroyedBeforeLateTimer, true);
+		await client.closed;
+		await close(server);
+	},
 	async latched() {
 		let timeouts = 0;
 		let accepted;

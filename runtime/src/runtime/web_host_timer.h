@@ -78,6 +78,10 @@ static inline __attribute__((always_inline)) void mal_host_call_timer(
  * `delay_ms` schedules the callback as soon as possible. */
 i64 mal_host_set_timeout(MalVm *vm, MalValue callback, i64 delay_ms, MalValue *args, i32 arg_count);
 
+/* Register a callback due at a reactor clock deadline, which may already have passed.
+ * One added while the reactor fires due timers runs in deadline order with them. */
+i64 mal_host_set_timeout_at(MalVm *vm, MalValue callback, i64 deadline_ns);
+
 /* Register a repeating setInterval (re-armed each period until cleared). */
 i64 mal_host_set_interval(MalVm *vm, MalValue callback, i64 period_ms, MalValue *args, i32 arg_count);
 
