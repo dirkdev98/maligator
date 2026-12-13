@@ -16,6 +16,10 @@ const common = {
 };
 const sql = postgres({ ...common, max: 2, prepare: true });
 const checks = [];
+function check(name, ok) {
+	checks.push(ok);
+	if (!ok) console.log(`FAIL: ${name}`);
+}
 
 function streamFinished(stream) {
 	return new Promise((resolve, reject) => {
@@ -41,27 +45,39 @@ try {
 		[],
 		{ prepare: false },
 	);
-	checks.push(first[0].value === 42 && second[0].value === 42 && prepared.count > 0);
+	check(
+		"prepared",
+		first[0].value === 42 && second[0].value === 42 && prepared.count > 0,
+	);
 	console.log("POSTGRES FEATURE prepared");
 
 	const [leftPid, rightPid] = await Promise.all([
 		sql`select pg_backend_pid() as pid, pg_sleep(0.1)`,
 		sql`select pg_backend_pid() as pid, pg_sleep(0.1)`,
 	]);
-	checks.push(leftPid[0].pid !== rightPid[0].pid);
+	check("pool", leftPid[0].pid !== rightPid[0].pid);
 	console.log("POSTGRES FEATURE pool");
 
-	const query = sql`select pg_sleep(10)`.execute();
-	setTimeout(() => {
-		void query.cancel();
-	}, 25);
-	let cancelled = false;
-	try {
-		await query;
-	} catch (error) {
-		cancelled = error?.code === "57014";
+	const query = sql`select pg_sleep(10) /* maligator cancel target */`.execute();
+	const cancelled = query.then(
+		() => false,
+		(error) => error?.code === "57014",
+	);
+	// PostgreSQL ignores a cancel request that reaches the backend before it starts the
+	// statement, so a fixed delay loses the race on a loaded runner. Cancel once the
+	// pool's other connection sees the statement sleeping.
+	for (let attempt = 0; attempt < 500; attempt++) {
+		const [sleeping] = await sql`
+			select count(*)::int as count from pg_stat_activity
+			where wait_event = 'PgSleep' and query like '%maligator cancel target%'
+		`;
+		if (sleeping.count > 0) break;
+		await new Promise((resolve) => {
+			setTimeout(resolve, 10);
+		});
 	}
-	checks.push(cancelled);
+	void query.cancel();
+	check("cancel", await cancelled);
 	console.log("POSTGRES FEATURE cancel");
 
 	const reserved = await sql.reserve();
@@ -73,7 +89,7 @@ try {
 		await finished;
 		const readable =
 			await reserved`copy (select * from mal_copy order by id) to stdout`.readable();
-		checks.push((await streamRead(readable)) === "1\tone\n2\ttwo\n");
+		check("copy", (await streamRead(readable)) === "1\tone\n2\ttwo\n");
 	} finally {
 		reserved.release();
 	}
@@ -88,7 +104,7 @@ try {
 		notifyResolve(payload);
 	});
 	await sql.notify(channel, "ready");
-	checks.push((await notified) === "ready");
+	check("listen", (await notified) === "ready");
 	await listener.unlisten();
 	console.log("POSTGRES FEATURE listen");
 
@@ -102,7 +118,7 @@ try {
 	});
 	try {
 		const [row] = await failover`select 42 as value`;
-		checks.push(row.value === 42);
+		check("failover", row.value === 42);
 	} finally {
 		await failover.end({ timeout: 1 });
 	}
@@ -126,7 +142,7 @@ try {
 		const [before] = await reconnect`select pg_backend_pid() as pid`;
 		await connectionClosed;
 		const [after] = await reconnect`select pg_backend_pid() as pid`;
-		checks.push(before.pid !== after.pid);
+		check("reconnect", before.pid !== after.pid);
 	} finally {
 		await reconnect.end({ timeout: 1 });
 	}
