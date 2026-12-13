@@ -1179,6 +1179,23 @@ MalValue mal_vm_op_create_object_for_spread(MalVm *vm, MalValue source, u8 trail
     return mal_value_from_object(object);
 }
 
+MalConstructSlack mal_construct_slack_settled;
+
+// An object a derived constructor returns in place of its instance only widens the
+// bounded reservation.
+void mal_vm_construct_learn_receiver_slow(
+    MalConstructSlack *slack, MalValue receiver, MalValue result
+) {
+    if ((!mal_value_is_empty(receiver) && result != receiver) ||
+        !mal_value_is_heap_type(result, MAL_HEAP_OBJECT)) {
+        return;
+    }
+    slack->window--;
+    u32 count = mal_value_to_object(result)->shape->inline_count;
+    if (count > MAL_CONSTRUCT_SLACK_MAX_SLOTS) count = MAL_CONSTRUCT_SLACK_MAX_SLOTS;
+    if (count > slack->slots) slack->slots = (u8) count;
+}
+
 MalValue mal_vm_create_base_construct_receiver_slow(
     MalVm *vm, MalValue new_target, u8 capacity
 ) {
@@ -1187,8 +1204,9 @@ MalValue mal_vm_create_base_construct_receiver_slow(
             vm, new_target, MAL_INTRINSIC_OBJECT_PROTOTYPE, &prototype)) {
         return MAL_VALUE_UNDEFINED;
     }
-    return mal_value_from_object(
-        mal_object_new_reserved(&vm->heap, prototype, capacity));
+    return mal_value_from_object(mal_object_new_reserved(
+        &vm->heap, prototype,
+        mal_vm_construct_receiver_reserve(mal_vm_construct_slack(new_target), capacity)));
 }
 
 MalValue mal_vm_materialize_stack_object(MalVm *vm, const MalObject *source) {
@@ -3251,7 +3269,9 @@ static bool mal_vm_try_interp_construct_exact(
             return true;
         }
         this_value = mal_value_from_object(mal_object_new_reserved(
-            &vm->heap, prototype, function->constructor_slot_reserve));
+            &vm->heap, prototype,
+            mal_vm_construct_receiver_reserve(
+                &function_object->construct_slack, function->constructor_slot_reserve)));
     }
 
     if (mal_vm_push_function_frame(
@@ -4407,7 +4427,11 @@ static void mal_vm_construct_dispatch(MalVm *vm, MalValue callee, i32 base, i32 
                 free(resolution.owned_args);
                 return;
             }
-            this_value = mal_value_from_object(mal_object_new(&vm->heap, prototype));
+            this_value = mal_value_from_object(mal_object_new_reserved(
+                &vm->heap, prototype,
+                mal_vm_construct_receiver_reserve(
+                    &mal_value_to_function_object(resolution.callee)->construct_slack,
+                    function->constructor_slot_reserve)));
         }
         MalEnv *env = mal_value_to_function_object(resolution.callee)->creation_env;
 
@@ -4439,8 +4463,11 @@ static void mal_vm_construct_dispatch(MalVm *vm, MalValue callee, i32 base, i32 
                 }
             }
             if (vm->completion.kind != MAL_COMPLETION_THROW) {
-                vm->frames[caller_frame_index].registers[dst] =
-                    mal_vm_compiled_construct_result(result, this_value);
+                MalValue instance = mal_vm_compiled_construct_result(result, this_value);
+                mal_vm_construct_learn_receiver(
+                    &mal_value_to_function_object(resolution.callee)->construct_slack,
+                    this_value, instance);
+                vm->frames[caller_frame_index].registers[dst] = instance;
             }
             vm->value_stack_size = base;
         } else if (mal_vm_push_function_frame(vm, callee_index, env, this_value, resolution.arg_count, dst, vm->frame_count - 1)) {

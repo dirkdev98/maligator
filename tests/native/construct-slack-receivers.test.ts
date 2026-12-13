@@ -1,0 +1,70 @@
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+	buildBackendPairFromOneProgramImage,
+	resolveHarnessExecutionInvocation,
+	runToStdout,
+	STRESS_ENV,
+} from "../../src/test-harness.ts";
+
+const fixture = "tests/local/construct-slack-receivers.js";
+const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-construct-slack-receivers-"));
+afterAll(() => rmSync(outDir, { recursive: true, force: true }));
+
+describe("receivers whose fields arrive through calls during construction", () => {
+	let expected: string;
+	let binaries: Record<"compiled" | "interpreted", string>;
+
+	beforeAll(() => {
+		expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		const { compiled, interpreted } = buildBackendPairFromOneProgramImage({
+			fixture,
+			name: "construct-slack-receivers",
+			outDir,
+		});
+		binaries = { compiled, interpreted };
+	}, 600_000);
+
+	it.each(["compiled", "interpreted"] as const)(
+		"keep Node's fields, prototypes and results under GC stress in %s mode",
+		(mode) => {
+			for (const stress of [{}, STRESS_ENV]) {
+				expect(
+					runToStdout(binaries[mode], {
+						env: { MAL_HOST_GC: "1", ...stress },
+						timeoutMs: 60_000,
+					}),
+				).toBe(expected);
+			}
+		},
+	);
+
+	it.each(["compiled", "interpreted"] as const)(
+		"reserve the fields an apply-forwarding constructor learned in %s mode",
+		(mode) => {
+			const invocation = resolveHarnessExecutionInvocation(binaries[mode]);
+			const result = spawnSync(invocation.executable, invocation.args, {
+				env: {
+					...process.env,
+					CONSTRUCT_SLACK_CASE: "vectors",
+					MAL_HOST_GC: "1",
+					MAL_GC_STATS: "1",
+					MAL_GC_AT_EXIT: "1",
+				},
+				encoding: "utf8",
+				timeout: 60_000,
+			});
+			expect(result.status, result.stderr).toBe(0);
+			const constructed = Number(result.stdout.match(/^vectors (\d+) /m)?.[1]);
+			const growth = Number(
+				result.stderr.match(/object_slot_grow_migrations=(\d+)/)?.[1],
+			);
+			expect(constructed).toBeGreaterThan(1000);
+			// Without a learned reservation every six-field vector migrates its slots once.
+			expect(growth).toBeLessThan(constructed / 8);
+		},
+	);
+});

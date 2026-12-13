@@ -4323,6 +4323,11 @@ void mal_vm_interpret(
                     // Base (13.b) or derived-returning-undefined: substitute `this`.
                     return_value = frame->this_value;
                 }
+                if (frame->is_construct) {
+                    mal_vm_construct_learn_receiver(
+                        mal_vm_construct_slack(frame->new_target),
+                        frame->this_value, return_value);
+                }
 
                 // A generator/async body returning completes the activation. Its
                 // storage is freed here; for a plain generator the value travels
@@ -6374,8 +6379,10 @@ MalCompletion mal_vm_construct_value(MalVm *vm, MalValue callee, const MalValue 
 }
 
 static inline u8 construct_receiver_capacity(
-    const MalVm *vm, MalValue callee, MalValue new_target, u8 capacity
+    const MalVm *vm, MalValue callee, MalValue new_target, const MalConstructSlack *slack,
+    u8 capacity
 ) {
+    capacity = mal_vm_construct_receiver_reserve(slack, capacity);
     // super() forwards the most derived constructor. Reflect.construct can instead
     // supply an unrelated target, so the base constructor's own reserve still matters.
     if (new_target == callee || !mal_value_is_function_object(new_target)) return capacity;
@@ -6421,11 +6428,13 @@ MalCompletion mal_vm_construct_direct_with_target(
     mal_vm_realm_switch_to(vm, mal_vm_callee_realm(vm, callee));
 #endif
 
+    MalConstructSlack *slack = new_target == callee
+        ? &function_object->construct_slack : mal_vm_construct_slack(new_target);
     MalValue this_value;
     if (function->is_derived_constructor) {
         this_value = mal_value_new_empty();
     } else {
-        u8 capacity = construct_receiver_capacity(vm, callee, new_target,
+        u8 capacity = construct_receiver_capacity(vm, callee, new_target, slack,
                                                   function->constructor_slot_reserve);
         this_value = mal_vm_op_create_base_construct_receiver(vm, new_target, capacity);
         if (vm->completion.kind == MAL_COMPLETION_THROW) {
@@ -6468,6 +6477,7 @@ MalCompletion mal_vm_construct_direct_with_target(
                     .kind = MAL_COMPLETION_NORMAL,
                     .value = mal_vm_compiled_construct_result(value, this_value),
                 };
+                mal_vm_construct_learn_receiver(slack, this_value, completion.value);
             }
         }
     } else if (vm->value_stack_size + arg_count > vm->value_stack_capacity) {
@@ -6675,6 +6685,9 @@ static __attribute__((noinline)) MalCompletion mal_vm_construct_general(
             // it (ECMA-262 [[ThisBindingStatus]] = uninitialized): allocate no
             // eager instance and hand the frame the EMPTY sentinel, so any `this`
             // read before super() throws ReferenceError.
+            MalConstructSlack *slack = effective_new_target == resolution.callee
+                ? &mal_value_to_function_object(resolution.callee)->construct_slack
+                : mal_vm_construct_slack(effective_new_target);
             MalValue this_value;
             if (function->is_derived_constructor) {
                 this_value = mal_value_new_empty();
@@ -6682,7 +6695,7 @@ static __attribute__((noinline)) MalCompletion mal_vm_construct_general(
                 // OrdinaryCreateFromConstructor: allocate `this` from new.target's
                 // `.prototype`, with the fallback taken from new.target's realm.
                 u8 capacity = construct_receiver_capacity(vm, resolution.callee,
-                    effective_new_target, function->constructor_slot_reserve);
+                    effective_new_target, slack, function->constructor_slot_reserve);
                 this_value = mal_vm_op_create_base_construct_receiver(
                     vm, effective_new_target, capacity);
                 if (vm->completion.kind == MAL_COMPLETION_THROW) {
@@ -6732,6 +6745,8 @@ static __attribute__((noinline)) MalCompletion mal_vm_construct_general(
                             .kind = MAL_COMPLETION_NORMAL,
                             .value = mal_vm_compiled_construct_result(value, this_value),
                         };
+                        mal_vm_construct_learn_receiver(
+                            slack, this_value, completion.value);
                     }
                 }
             } else if (vm->value_stack_size + resolution.arg_count > vm->value_stack_capacity) {

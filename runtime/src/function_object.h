@@ -61,6 +61,26 @@ typedef struct MalClosureMetadata {
     u8 owner_vector_size_class;
 } MalClosureMetadata;
 
+/*
+ * Construct slack tracking. A constructor that adds its fields through calls, such as
+ * `this.initialize.apply(this, arguments)`, has no static reserve, so every instance would
+ * grow out-of-line storage. The closure passed as new.target learns how many fields its
+ * first instances hold when [[Construct]] returns. That closure owns the count because
+ * OrdinaryCreateFromConstructor takes the receiver's prototype from new.target and super()
+ * forwards the most derived class, so the count covers the fields of the whole chain.
+ * Learning stops after a fixed window and the count is capped, so a constructor whose
+ * instances vary keeps a bounded reservation. Reserved slots stay outside the shape, which
+ * is all the collector and own-key enumeration read.
+ */
+#define MAL_CONSTRUCT_SLACK_WINDOW 8
+#define MAL_CONSTRUCT_SLACK_MAX_SLOTS 16
+
+typedef struct MalConstructSlack {
+    u8 slots;
+    // Constructions left to learn from; zero once `slots` is settled.
+    u8 window;
+} MalConstructSlack;
+
 typedef struct MalFunctionObject {
     // Capture displays start at function + 1, on a cell-aligned boundary.
     alignas(MAL_GC_CELL_ALIGN) MalObject object;
@@ -68,6 +88,8 @@ typedef struct MalFunctionObject {
     i32 function_index;
     // Creation-time keys retain their order even when installed lazily or moved to a table.
     u8 initial_own_keys;
+    // Receiver slots this closure learned as new.target (see MalConstructSlack).
+    MalConstructSlack construct_slack;
 
     // Closed images select a tagged owner, inline vector, or exact complete chain.
     // Dynamic images retain the ordinary lexical chain.
@@ -203,6 +225,7 @@ static inline __attribute__((always_inline)) MalFunctionObject *mal_function_obj
     function->property_storage = &metadata->storage;
     function->function_index = function_index;
     function->initial_own_keys = MAL_FUNCTION_OWN_LENGTH | MAL_FUNCTION_OWN_NAME;
+    function->construct_slack = (MalConstructSlack) {.window = MAL_CONSTRUCT_SLACK_WINDOW};
     function->creation_env = nullptr;
 #if MAL_REALMS
     function->realm = heap->current_realm;

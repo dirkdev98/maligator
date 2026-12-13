@@ -1,0 +1,162 @@
+// Receivers whose fields arrive through calls during [[Construct]], as in class helpers
+// that forward to an initializer. Every line must match Node.
+
+function createClass() {
+	return function () {
+		this.initialize.apply(this, arguments);
+	};
+}
+
+const Vector = createClass();
+Vector.prototype = {
+	initialize(x, y, z, w, u, v) {
+		this.x = x;
+		this.y = y;
+		this.z = z;
+		this.w = w;
+		this.u = u;
+		this.v = v;
+	},
+	sum() {
+		return this.x + this.y + this.z + this.w + this.u + this.v;
+	},
+};
+
+const vectorCount = 4000;
+const kept = [];
+let vectorTotal = 0;
+for (let i = 0; i < vectorCount; i++) {
+	const vector = new Vector(i, 1, 2, 3, 4, 5);
+	vectorTotal += vector.sum();
+	if (i % 500 === 0) kept.push(vector);
+}
+if (process.env.CONSTRUCT_SLACK_CASE === "vectors") {
+	console.log("vectors", vectorCount, vectorTotal);
+	process.exit(0);
+}
+console.log("vector total", vectorTotal);
+console.log("vector keys", Object.keys(kept[3]).join(","));
+console.log("vector json", JSON.stringify(kept[7]));
+console.log("vector kept", kept.map((vector) => vector.x).join(","));
+
+// Instances that vary keep only the fields they own.
+const Varied = createClass();
+Varied.prototype = {
+	initialize(count) {
+		for (let i = 0; i < count; i++) this["f" + i] = i;
+	},
+};
+const varied = [];
+for (let i = 0; i < 40; i++) varied.push(new Varied(i % 12));
+console.log("varied lengths", varied.map((value) => Object.keys(value).length).join(","));
+const late = new Varied(1);
+late.extra = "late";
+delete late.f0;
+console.log(
+	"varied late",
+	JSON.stringify(late),
+	Object.getOwnPropertyNames(late).join(","),
+);
+
+// Past the capped reservation objects still add fields, up to dictionary mode.
+const Wide = createClass();
+Wide.prototype = {
+	initialize(count) {
+		for (let i = 0; i < count; i++) this["w" + i] = i * 2;
+	},
+};
+let wideTotal = 0;
+for (let i = 0; i < 20; i++) {
+	const wide = new Wide(80);
+	wideTotal += Object.keys(wide).length + wide.w79;
+}
+console.log("wide total", wideTotal);
+
+// Reflect.construct takes the prototype from new.target, which owns what is learned.
+function Base(a) {
+	this.setup(a);
+}
+Base.prototype.setup = function (a) {
+	this.a = a;
+	this.b = a + 1;
+	this.c = a + 2;
+	this.d = a + 3;
+	this.e = a + 4;
+};
+function Other() {
+	this.only = true;
+}
+Other.prototype.kind = "other";
+Other.prototype.setup = Base.prototype.setup;
+let reflected = 0;
+for (let i = 0; i < 50; i++) {
+	const instance = Reflect.construct(Base, [i], Other);
+	if (Object.getPrototypeOf(instance) !== Other.prototype) throw new Error("prototype");
+	reflected += instance.e;
+}
+const plainOther = new Other();
+console.log(
+	"reflect total",
+	reflected,
+	Object.keys(plainOther).join(","),
+	plainOther.kind,
+);
+console.log(
+	"reflect keys",
+	Object.keys(Reflect.construct(Base, [1], Other)).join(","),
+	Object.keys(new Base(2)).join(","),
+);
+
+// Derived classes: super() creates the instance with the most derived new.target.
+class Shape {
+	constructor(id) {
+		this.describe(id);
+	}
+	describe(id) {
+		this.id = id;
+		this.name = "shape" + id;
+	}
+}
+class Box extends Shape {
+	constructor(id, width) {
+		super(id);
+		this.width = width;
+		this.measure();
+	}
+	measure() {
+		this.area = this.width * this.width;
+		this.perimeter = 4 * this.width;
+		this.label = this.name + ":" + this.area;
+	}
+}
+class Swapped extends Shape {
+	constructor(id) {
+		super(id);
+		return { swapped: id };
+	}
+}
+let boxTotal = 0;
+for (let i = 0; i < 200; i++) {
+	const box = new Box(i, i % 7);
+	boxTotal += box.area + box.perimeter + box.label.length;
+}
+const box = new Box(3, 5);
+console.log("box total", boxTotal, Object.keys(box).join(","), box instanceof Shape);
+console.log("swapped", JSON.stringify(new Swapped(4)), JSON.stringify(new Swapped(5)));
+console.log("box after swap", Object.keys(new Box(6, 2)).join(","));
+
+// A base constructor that returns another object does not teach its own layout.
+function Replacing(flag) {
+	this.mine = 1;
+	this.more = 2;
+	if (flag) return { replaced: true, extra: [1, 2] };
+}
+const replaced = [];
+for (let i = 0; i < 20; i++) replaced.push(new Replacing(i % 2 === 0));
+console.log(
+	"replacing",
+	replaced
+		.slice(0, 2)
+		.map((value) => JSON.stringify(value))
+		.join(" "),
+);

@@ -4891,6 +4891,35 @@ MalValue mal_vm_op_to_property_key(MalVm *vm, MalValue object_value, MalValue ke
  */
 MalValue mal_vm_op_create_object(MalVm *vm);
 MalValue mal_vm_op_create_object_for_spread(MalVm *vm, MalValue source, u8 trailing_capacity);
+/** Settled slack state for a new.target that is not an ordinary closure. */
+extern MalConstructSlack mal_construct_slack_settled;
+
+/** The slack state new.target owns. Never null, so the construct paths need no checks. */
+static inline MalConstructSlack *mal_vm_construct_slack(MalValue new_target) {
+    return mal_value_is_function_object(new_target)
+        ? &mal_value_to_function_object(new_target)->construct_slack
+        : &mal_construct_slack_settled;
+}
+
+static inline u8 mal_vm_construct_receiver_reserve(const MalConstructSlack *slack, u8 reserve) {
+    return slack->slots > reserve ? slack->slots : reserve;
+}
+
+void mal_vm_construct_learn_receiver_slow(
+    MalConstructSlack *slack, MalValue receiver, MalValue result);
+
+/**
+ * Learn from a completed construction. `receiver` is the base receiver [[Construct]]
+ * allocated, or empty when a derived constructor's instance came from super().
+ */
+static inline void mal_vm_construct_learn_receiver(
+    MalConstructSlack *slack, MalValue receiver, MalValue result
+) {
+    if (__builtin_expect(slack->window != 0, 0)) {
+        mal_vm_construct_learn_receiver_slow(slack, receiver, result);
+    }
+}
+
 MalValue mal_vm_create_base_construct_receiver_slow(
     MalVm *vm, MalValue new_target, u8 capacity);
 
