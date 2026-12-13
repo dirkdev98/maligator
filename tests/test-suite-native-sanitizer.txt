@@ -354,6 +354,7 @@ tests/native/array-initialization-region.test.ts
 tests/native/array-initialization-incremental.test.ts
 tests/native/array-property-storage.test.ts
 tests/native/array-index-store-paths.test.ts
+tests/native/transition-store-paths.test.ts
 tests/native/numeric-sort-invocation.test.ts
 tests/native/finite-numeric-sort.test.ts
 tests/native/sort-callback-continuation.test.ts

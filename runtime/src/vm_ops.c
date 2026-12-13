@@ -3536,10 +3536,55 @@ bool mal_vm_array_try_get_absent_index(const MalArrayObject *arr, MalValue *out)
     return false;
 }
 
-bool mal_vm_object_try_store_static_remaining(
+#if defined(__clang__) && !defined(__wasm__) && __has_attribute(musttail)
+#define MAL_STATIC_PROBE_TAIL __attribute__((musttail)) return
+#else
+#define MAL_STATIC_PROBE_TAIL return
+#endif
+
+static __attribute__((noinline)) bool mal_vm_object_try_store_static_rows(
     MalObject *object, MalValue value, MalInlineCache *ic
 ) {
     return mal_vm_object_try_store(object, ic->key, value, ic);
+}
+
+static __attribute__((noinline)) bool mal_vm_object_store_transition_append(
+    MalObject *object, MalValue value, MalInlineCache *ic
+) {
+    mal_object_append_shaped_field(object, (MalShape *) ic->poly_shape[0], value);
+    MAL_PERF_COUNT(ic_store_transition_hits);
+    return true;
+}
+
+/*
+ * A transition row adds the field a constructor or initializer stores into a fresh
+ * receiver, the commonest store that misses the inline overwrite. A receiver that
+ * nothing observes structurally, with the slot already allocated and no old-generation
+ * barrier to record, takes the row without a frame. A hit that must grow the slots or
+ * record a barrier goes straight to the append, and every other store to the general
+ * rows; both stay out of line so the leaf needs no frame. Testing the mode here rather
+ * than at each site costs polymorphic stores a compare, but keeps the inline probe the
+ * same size, which hot compiled functions are laid out around.
+ */
+bool mal_vm_object_try_store_static_remaining(
+    MalObject *object, MalValue value, MalInlineCache *ic
+) {
+    if (ic->mode == MAL_IC_MODE_TRANSITION && object->shape == ic->shape &&
+        object->storage_kind == MAL_OBJECT_COMPACT && object->extensible &&
+        !object->is_prototype && !object->watched_method_proto &&
+        mal_object_prototype(object) == ic->obj) {
+        MalShape *child = (MalShape *) ic->poly_shape[0];
+        u32 count = child->inline_count;
+        if (count <= object->slot_capacity &&
+            !mal_heap_mark_is_old(mal_heap_mark_load(&object->header))) {
+            ((MalValue *) mal_object_fields_nonempty(object))[count - 1] = value;
+            object->shape = child;
+            MAL_PERF_COUNT(ic_store_transition_hits);
+            return true;
+        }
+        MAL_STATIC_PROBE_TAIL mal_vm_object_store_transition_append(object, value, ic);
+    }
+    MAL_STATIC_PROBE_TAIL mal_vm_object_try_store_static_rows(object, value, ic);
 }
 
 void mal_vm_object_store_hit_marking(MalObject *object, MalValue *field, MalValue value) {
@@ -3674,12 +3719,6 @@ static inline __attribute__((always_inline)) bool mal_vm_missing_row_holds(
     return mal_vm_missing_row_matches(object, ic) &&
         (!mal_vm_missing_row_needs_epoch(ic) || mal_ic_prototype_epoch_current(ic));
 }
-
-#if defined(__clang__) && !defined(__wasm__) && __has_attribute(musttail)
-#define MAL_STATIC_PROBE_TAIL __attribute__((musttail)) return
-#else
-#define MAL_STATIC_PROBE_TAIL return
-#endif
 
 static __attribute__((noinline)) MAL_PRESERVE_MOST MalStaticPropertyProbeResult
 mal_vm_property_try_load_static_missing_fallback(
