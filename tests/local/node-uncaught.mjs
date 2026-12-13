@@ -19,18 +19,22 @@ setTimeout(() => {
 	process.removeAllListeners("unhandledRejection");
 	Promise.reject(new Error("rejected without a listener"));
 }, 10);
+// Each later phase starts from the previous one instead of a fixed delay: a stalled
+// event loop runs every due timer in one pass, which would clear the capture callback
+// before the captured throw.
 setTimeout(() => {
 	process.removeAllListeners("uncaughtException");
-	process.setUncaughtExceptionCaptureCallback((error) =>
-		console.log("captured", error.message),
-	);
+	process.setUncaughtExceptionCaptureCallback((error) => {
+		console.log("captured", error.message);
+		setTimeout(fatal, 1);
+	});
 	setTimeout(() => {
 		throw new Error("captured throw");
 	}, 1);
 }, 15);
-setTimeout(() => {
+function fatal() {
 	process.setUncaughtExceptionCaptureCallback(null);
+	setTimeout(() => console.log("never runs"), 100);
 	console.log("fatal next");
 	throw new Error("fatal");
-}, 30);
-setTimeout(() => console.log("never runs"), 100);
+}
