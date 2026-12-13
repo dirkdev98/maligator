@@ -101,8 +101,9 @@ typedef struct MalVmFrame MalVmFrame;
  * generator's frame is skipped) AND the register buffer is freed as the frame is
  * popped, so a value held only by the dying frame would vanish from an in-flight
  * snapshot. Shades exactly what a frame trace keeps. Call BEFORE freeing the
- * buffers, guarded by `mal_gc_marking_active` so the call folds out off-cycle. */
-void mal_gc_satb_shade_frame(MalVmFrame *frame);
+ * buffers, guarded by `mal_gc_marking_active` so the call folds out off-cycle. It
+ * stays out of line so the frame walk does not widen its callers' register frames. */
+__attribute__((cold, noinline)) void mal_gc_satb_shade_frame(MalVmFrame *frame);
 
 /* The mutator publishes its roots before service. Keep the collector and scheduler
  * out of generated loops even when link-time optimization sees their bodies. */

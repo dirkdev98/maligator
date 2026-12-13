@@ -54,6 +54,11 @@ describe.each(["conservative", "precise"] as const)("%s roots", (nativeStackRoot
 			behavior:
 				"applies ToBoolean to done, rejects primitive results and closes iterators on early exit",
 		},
+		{
+			scenario: "builtin-results",
+			behavior:
+				"creates a fresh ordinary `{ value, done }` object for every builtin iterator step",
+		},
 		{ scenario: "abrupt", behavior: "propagates iterator-result getter exceptions" },
 		{
 			scenario: "map-mutation",

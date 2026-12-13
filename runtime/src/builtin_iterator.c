@@ -19,19 +19,23 @@
 #include "vm_ops.h"
 #include "utf16.h"
 
+// Out of line: the key array would give every result allocation a stack guard.
+static __attribute__((cold, noinline)) MalShape *mal_vm_iterator_result_shape_create(MalVm *vm) {
+    MalString *keys[2] = {
+        mal_intrinsic_hot_ascii(vm, MAL_HOT_KEY_VALUE),
+        mal_intrinsic_hot_ascii(vm, MAL_HOT_KEY_DONE),
+    };
+    vm->iterator_result_shape = mal_shape_from_string_keys(&vm->heap, keys, 2);
+    return vm->iterator_result_shape;
+}
+
 /*
  * The interned shape of `{ value, done }` data properties, so `value` is slot 0 and
  * `done` slot 1. Object literals with those keys reach the same shape.
  */
-static MalShape *mal_vm_iterator_result_shape(MalVm *vm) {
-    if (vm->iterator_result_shape == nullptr) {
-        MalString *keys[2] = {
-            mal_intrinsic_hot_ascii(vm, MAL_HOT_KEY_VALUE),
-            mal_intrinsic_hot_ascii(vm, MAL_HOT_KEY_DONE),
-        };
-        vm->iterator_result_shape = mal_shape_from_string_keys(&vm->heap, keys, 2);
-    }
-    return vm->iterator_result_shape;
+static inline MalShape *mal_vm_iterator_result_shape(MalVm *vm) {
+    MalShape *shape = vm->iterator_result_shape;
+    return shape != nullptr ? shape : mal_vm_iterator_result_shape_create(vm);
 }
 
 MalValue mal_vm_create_iter_result(MalVm *vm, MalValue value, bool done) {
@@ -41,7 +45,8 @@ MalValue mal_vm_create_iter_result(MalVm *vm, MalValue value, bool done) {
     MalObject *prototype =
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]);
     // Allocation cannot collect before the local value pair is copied into the cell.
-    return mal_value_from_object(mal_object_new_shaped(&vm->heap, prototype, shape, values, 2));
+    return mal_value_from_ordinary_object(
+        mal_object_new_shaped(&vm->heap, prototype, shape, values, 2));
 }
 
 MalIntrinsic mal_vm_iterator_prototype_slot(MalIteratorKind kind) {

@@ -3268,7 +3268,7 @@ static MalValue mal_json_object_members_finalize(
         MAL_PERF_COUNT(json_parse_shape_memo_hits);
         MalObject *prototype = mal_value_to_object(
             parser->vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]);
-        return mal_value_from_object(mal_object_new_shaped(
+        return mal_value_from_ordinary_object(mal_object_new_shaped(
             &parser->vm->heap, prototype, matched_shape, values, (u32) members->count));
     }
 
@@ -3288,7 +3288,7 @@ static MalValue mal_json_object_members_finalize(
                 MAL_PERF_ADD(json_parse_shape_memo_hits, 1);
                 MalObject *prototype = mal_value_to_object(
                     parser->vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]);
-                return mal_value_from_object(mal_object_new_shaped(
+                return mal_value_from_ordinary_object(mal_object_new_shaped(
                     &parser->vm->heap, prototype, memo->shape, values, (u32) i));
             }
         }
@@ -3354,7 +3354,7 @@ static MalValue mal_json_object_members_finalize(
         }
         MalObject *prototype = mal_value_to_object(
             parser->vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]);
-        return mal_value_from_object(mal_object_new_shaped(
+        return mal_value_from_ordinary_object(mal_object_new_shaped(
             &parser->vm->heap, prototype, shape, shape_values, shape_count));
     }
 

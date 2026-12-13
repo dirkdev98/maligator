@@ -364,6 +364,56 @@ if (scenario === "shapes") {
 	} catch (error) {
 		events.push(error.message);
 	}
+} else if (scenario === "builtin-results") {
+	function* generate(seed) {
+		try {
+			const sent = yield seed;
+			yield sent;
+		} finally {
+			yield "cleanup";
+		}
+	}
+	const describe = (result) =>
+		[
+			Object.getPrototypeOf(result) === Object.prototype,
+			Object.isExtensible(result),
+			JSON.stringify(Object.getOwnPropertyDescriptors(result)),
+		].join(" ");
+	const iterator = generate(1);
+	const results = [
+		iterator.next(),
+		iterator.next("sent"),
+		iterator.return("early"),
+		iterator.next(),
+		iterator.return("late"),
+	];
+	for (const result of results) events.push(describe(result));
+	events.push(new Set(results).size);
+	results[0].value = "changed";
+	results[0].extra = true;
+	delete results[1].done;
+	const fresh = generate(2);
+	events.push(describe(fresh.next()), describe(fresh.next()), describe(results[0]));
+	events.push(describe(generate(3).return("unstarted")));
+	try {
+		generate(4).throw(new Error("unstarted"));
+	} catch (error) {
+		events.push(error.message);
+	}
+	const sources = [
+		[1].values(),
+		new Map([[1, 2]]).entries(),
+		"ab".matchAll(/a/g),
+		Iterator.from([1]).map((value) => value * 2),
+	];
+	for (const source of sources)
+		events.push(describe(source.next()), describe(source.next()));
+	const kept = [];
+	for (let round = 0; round < 2_000; round++) {
+		const live = generate(round);
+		kept.push(live.next(), live.next(-round));
+	}
+	events.push(kept.reduce((sum, result) => sum + result.value + Number(result.done), 0));
 } else if (scenario === "abrupt") {
 	for (const key of ["done", "value"]) {
 		const marker = { key };

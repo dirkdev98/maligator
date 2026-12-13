@@ -390,6 +390,15 @@ static inline MalValue mal_value_from_stack_object(MalObject *object) {
     return MAL_VALUE_OBJECT | ((uptr) object & MAKS_PTR);
 }
 
+/**
+ * Box an object allocated as `MAL_HEAP_OBJECT` without reading its header. Right after
+ * allocation that read follows the header's release store, which the C compiler does
+ * not forward, so the general box would dispatch on the type it just wrote.
+ */
+static inline MalValue mal_value_from_ordinary_object(MalObject *object) {
+    return MAL_VALUE_OBJECT | ((uptr) object & MAKS_PTR);
+}
+
 /** Mark an object as participating in another object's prototype chain. */
 static inline void mal_object_mark_as_prototype(MalObject *object) {
     if (object != nullptr && !object->is_prototype) {
