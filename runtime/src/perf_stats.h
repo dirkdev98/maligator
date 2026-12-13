@@ -290,6 +290,8 @@ typedef struct MalPerfStats {
     u64 for_in_shape_key_reuses;
     // Constructions that reused a constructor's immutable `prototype`.
     u64 constructor_prototype_hits;
+    // `instanceof` checks decided as the intrinsic OrdinaryHasInstance without the operator.
+    u64 instanceof_default_hits;
     u64 object_values_snapshot_admissions;
     u64 object_values_snapshot_observed;
     u64 object_entries_snapshot_observed;

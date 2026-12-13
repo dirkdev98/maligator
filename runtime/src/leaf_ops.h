@@ -16,51 +16,6 @@
  * the operation with its effects, takes over from the original arguments.
  */
 
-/** Longer chains leave the walk to the full entry, which polls between hops. */
-#define MAL_LEAF_PROTOTYPE_WALK_LIMIT 64u
-
-/**
- * InstanceofOperator for a script or native function that inherits straight from
- * %Function.prototype% without an own @@hasInstance. That inherited method is
- * non-writable and non-configurable, so it is the intact OrdinaryHasInstance.
- * Bound functions, Proxies, other right sides, an accessor or missing (lazily
- * created) `prototype`, a non-object `prototype` (a TypeError) and a Proxy in
- * `value`'s chain all decline.
- */
-static inline bool mal_leaf_instanceof(
-    MalVm *vm, MalValue value, MalValue target, MalValue *out
-) {
-    if (!mal_value_is_function_object(target) &&
-        !mal_value_is_native_function_object(target)) {
-        return false;
-    }
-    const MalObject *callable = mal_value_to_object(target);
-    MalObject *parent = mal_object_prototype(callable);
-    MalValue prototype_value;
-    if (parent == nullptr ||
-        mal_value_from_object(parent) != vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE] ||
-        !mal_vm_default_instanceof_prototype(vm, callable, &prototype_value)) {
-        return false;
-    }
-    if (!mal_value_is_object(value)) {
-        *out = MAL_VALUE_FALSE;
-        return true;
-    }
-    if (!mal_value_is_object(prototype_value)) return false;
-    const MalObject *prototype = mal_value_to_object(prototype_value);
-    MalValue walk = value;
-    for (u32 hop = 0; hop < MAL_LEAF_PROTOTYPE_WALK_LIMIT; hop++) {
-        if (mal_value_is_proxy_object(walk)) return false;
-        MalObject *next = mal_object_prototype(mal_value_to_object(walk));
-        if (next == nullptr || next == prototype) {
-            *out = next == nullptr ? MAL_VALUE_FALSE : MAL_VALUE_TRUE;
-            return true;
-        }
-        walk = mal_value_from_object(next);
-    }
-    return false;
-}
-
 /**
  * `key in object` from the shape or the has-cache, as the full operator's cached
  * answers. A non-object (a TypeError) or an unknown answer declines.

@@ -2381,11 +2381,6 @@ bool mal_vm_lacks_own_has_instance_slow(MalVm *vm, const MalObject *callable) {
     return true;
 }
 
-bool mal_vm_default_instanceof_prototype(MalVm *vm, const MalObject *callable, MalValue *out) {
-    return mal_vm_lacks_own_has_instance(vm, callable) &&
-        mal_vm_constructor_prototype_data(vm, callable, out);
-}
-
 bool mal_vm_own_has_instance_data(MalVm *vm, const MalObject *callable, MalValue *out) {
     MalTable *table = mal_object_overflow(callable);
     if (table == nullptr || callable->overflow_private_only) return false;

@@ -668,6 +668,21 @@ object. Retained loop experiments preserve effects, authoritative state and fall
       application's loops, or give provider modules their own budget, and measure
       on a real HTTP/2 client.
 
+- [ ] Keep run-once module code from spending the inline budget. A direct eval anywhere
+      makes every global binding assignable, so a constructor called through a global
+      needs a guarded inline that pays for its body and guard at each site. In the v8
+      benchmark bundle, EarleyBoyer retires 101.1G instructions with its one direct
+      eval and 92.2G without it, and its hot recursive functions spend about twice the
+      samples in out-of-line `new sc_Pair` constructs. About 1,900 constructs in the
+      module body that builds the constant lists compete for the same budget. That
+      body is an ES module evaluation function, which `coreInitializationFunctions`
+      marks as run-once for lowering. `coreSingleActivationFunctions` counts only the
+      entry and CommonJS module functions, so cross-call ranking treats the body like
+      any other code. It renders to about 1.28M code units of C and takes 3.4 s in
+      clang, for about 29M instructions at run time. Rank sites outside loops in
+      run-once functions below the rest, confirm the hot sites then inline, and
+      measure EarleyBoyer and its build time.
+
 ## Compiler infrastructure
 
 - [ ] Shorten cold eval builds and cover the remaining runtime variants in native CI.

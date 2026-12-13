@@ -6226,6 +6226,8 @@ static const MalObject *mal_vm_watched_instance_prototype(MalVm *vm, const MalOb
 
 // Only the generic branch can invoke JavaScript and needs its operand roots.
 static __attribute__((noinline)) MalValue mal_vm_instanceof_operator(MalVm *vm, MalValue left, MalValue right) {
+    MalValue decided;
+    if (mal_vm_try_default_instanceof(vm, left, right, &decided)) return decided;
     if (vm->completion.kind != MAL_COMPLETION_THROW &&
         mal_value_is_native_function_object(right) &&
         mal_vm_watched_methods_intact(vm) && mal_value_to_object(right)->watched_method_proto) {

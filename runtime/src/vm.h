@@ -2932,13 +2932,6 @@ static inline __attribute__((always_inline)) bool mal_vm_lacks_own_has_instance(
 }
 
 /**
- * The own data `prototype` of a script or native function without an own
- * @@hasInstance, which InstanceofOperator's default path reads. False when either
- * needs the full operator. Never allocates or throws.
- */
-bool mal_vm_default_instanceof_prototype(MalVm *vm, const MalObject *callable, MalValue *out);
-
-/**
  * The value of `callable`'s own @@hasInstance when it is a data property, as
  * OrdinaryGetOwnProperty would answer, remembering its overflow row for later
  * reads. False means the property is absent or an accessor. Never allocates or

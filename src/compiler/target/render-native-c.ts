@@ -14735,6 +14735,8 @@ class NativeInstructionEmission {
 				this.reps[right] === "boxed"
 			)
 				return `mal_vm_add_number_left(vm, ${this.inputValue(left)}, ${this.boxed(right)})`;
+			if (operator === "instanceof")
+				return `mal_vm_instanceof_value(vm, ${this.boxed(left)}, ${this.boxed(right)})`;
 			const comparison = BOXED_COMPARE[operator];
 			// Value helpers neither invoke object hooks nor report Symbol comparison errors.
 			return comparison !== undefined &&

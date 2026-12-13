@@ -2131,7 +2131,7 @@ function fastInstruction(
 				(values.kind(op.right) & COMPILER_VALUE_KIND_OBJECT) === 0
 			)
 				return undefined;
-			return `if (!${op.operator === "in" ? "mal_leaf_in" : "mal_leaf_instanceof"}(vm, ${left}, ${right}, &__fast_r${op.dst})) goto __full;`;
+			return `if (!${op.operator === "in" ? "mal_leaf_in" : "mal_vm_try_default_instanceof"}(vm, ${left}, ${right}, &__fast_r${op.dst})) goto __full;`;
 		}
 		case "UNARY":
 			return fastUnary(op, values, ip, stagedCaptures);

@@ -126,7 +126,7 @@ const NONCOLLECTING_HELPERS = new Set([
 	"mal_vm_array_leaf_get_proven_index",
 	"mal_vm_array_leaf_get_value_index",
 	"mal_vm_string_try_get_index",
-	"mal_leaf_instanceof",
+	"mal_vm_try_default_instanceof",
 	"mal_leaf_in",
 	"mal_leaf_to_number",
 	"mal_leaf_project_i32",
@@ -2618,7 +2618,7 @@ describe("leaf operations that end Express fast paths", () => {
 				COMPILER_VALUE_KIND_OBJECT | COMPILER_VALUE_KIND_NUMBER,
 			]);
 			expect(lines?.join("\n")).toContain(
-				`if (!${operator === "in" ? "mal_leaf_in" : "mal_leaf_instanceof"}(vm, __fast_r0, __fast_r1, &__fast_r2)) goto __full;`,
+				`if (!${operator === "in" ? "mal_leaf_in" : "mal_vm_try_default_instanceof"}(vm, __fast_r0, __fast_r1, &__fast_r2)) goto __full;`,
 			);
 			expect(unexpectedHelpers(lines!)).toEqual([]);
 			expect(

@@ -969,6 +969,8 @@ static void mal_perf_stats_print(void) {
         (unsigned long long) mal_perf_stats.for_in_shape_key_reuses);
     fprintf(stderr, "[perf-construct-stats] prototype_hits=%llu\n",
         (unsigned long long) mal_perf_stats.constructor_prototype_hits);
+    fprintf(stderr, "[perf-instanceof-stats] default_hits=%llu\n",
+        (unsigned long long) mal_perf_stats.instanceof_default_hits);
     fprintf(stderr, "[perf-object-values-snapshot-stats] admissions=%llu materializations=%llu\n",
         (unsigned long long) mal_perf_stats.object_values_snapshot_admissions,
         (unsigned long long) mal_perf_stats.object_values_snapshot_materializations);

@@ -33,6 +33,7 @@ tests/native/exact-collection-capture.test.ts
 tests/native/for-of-body-environment.test.ts
 tests/native/forwarded-callback-counters.test.ts
 tests/native/in-operator-cache.test.ts
+tests/native/instanceof-function-targets.test.ts
 tests/native/string-builder-accumulator.test.ts
 tests/native/string-code-points.test.ts
 tests/native/string-for-of-deferred.test.ts

@@ -8,6 +8,7 @@
 
 # Allocator, GC roots, suspended work, and re-entrant lifetime.
 tests/native/bigint-allocation.test.ts
+tests/native/instanceof-function-targets.test.ts
 tests/native/node-stream-transform-backpressure.test.ts
 tests/native/node-stream-prototype-pipe-resume.test.ts
 tests/native/node-events.test.ts
