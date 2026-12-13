@@ -137,14 +137,19 @@ export type Test262NativeBuildInputs = {
 };
 
 let nativeBuildInputs: Test262NativeBuildInputs | undefined;
-const REPORT_PATH = `${TEST262_METADATA.reportPath}${buildSuffix()}`;
 // Must match runtime/test262_wire.c.
 const WIRE_PLAN_NONBLOCKING = "#can-block=false";
-const WORK_PATH = path.join(
-	TEST262_METADATA.workPath,
-	`${String(process.pid)}${buildSuffix()}`,
-);
 let reportSelectionId: string | undefined;
+
+// Read on use rather than at import, so a caller can point `TEST262_METADATA` at
+// another tree after importing the runner.
+function reportDirectory(): string {
+	return `${TEST262_METADATA.reportPath}${buildSuffix()}`;
+}
+
+function workDirectory(): string {
+	return path.join(TEST262_METADATA.workPath, `${String(process.pid)}${buildSuffix()}`);
+}
 
 export function test262NativeBuildInputs(): Test262NativeBuildInputs {
 	if (nativeBuildInputs === undefined) {
@@ -173,7 +178,7 @@ export function test262ReportPath(variant: "strict" | "sloppy" | "combined"): st
 			: "compiled";
 	const mode = process.env.MAL_GC_STRESS ? "gc-stress" : "normal";
 	const selection = reportSelectionId === undefined ? "" : `-${reportSelectionId}`;
-	return `${REPORT_PATH}/report-${backend}-${mode}-${variant}${selection}.json`;
+	return `${reportDirectory()}/report-${backend}-${mode}-${variant}${selection}.json`;
 }
 
 export function test262SetReportSelection(paths?: Array<string>): void {
@@ -235,10 +240,10 @@ async function ensureSharedHarnessObject(
 		.digest("hex");
 	const objectPath = useCache
 		? objectCachePath(key)
-		: path.join(WORK_PATH, `shared-${key}.o`);
+		: path.join(workDirectory(), `shared-${key}.o`);
 	if (useCache) USED_CACHE_KEYS.add(key);
 	if (existsSync(objectPath)) return { key, path: objectPath };
-	const scratch = path.join(WORK_PATH, `shared-${key}-${process.pid}-${threadId}`);
+	const scratch = path.join(workDirectory(), `shared-${key}-${process.pid}-${threadId}`);
 	writeFileSync(`${scratch}.c`, source);
 	try {
 		if (useCache) ensureCacheDir();
@@ -403,13 +408,14 @@ export function test262ResetStats() {
 
 export function test262PrepareBuild() {
 	const toolchain = (selectedToolchain ??= requireToolchain({ needsCxx: true }));
-	mkdirSync(REPORT_PATH, { recursive: true });
-	mkdirSync(WORK_PATH, { recursive: true });
+	const work = workDirectory();
+	mkdirSync(reportDirectory(), { recursive: true });
+	mkdirSync(work, { recursive: true });
 	for (const variant of ["strict", "sloppy", "combined"] as const) {
 		rmSync(test262ReportPath(variant), { force: true });
 	}
-	for (const name of readdirSync(WORK_PATH)) {
-		rmSync(path.join(WORK_PATH, name), { recursive: true, force: true });
+	for (const name of readdirSync(work)) {
+		rmSync(path.join(work, name), { recursive: true, force: true });
 	}
 
 	test262Log("Building LibMaligator...");
@@ -454,7 +460,7 @@ export function test262PrepareBuild() {
 				cSource: languageComponentAnchorSource(nativeContext.features),
 				verbose: false,
 				mainFile: path.resolve("runtime/test262_wire.c"),
-				outDir: WORK_PATH,
+				outDir: workDirectory(),
 			}).binaryPath
 		: undefined;
 	test262SetNativeBuildInputs({ toolchain, artifacts, wireRunner });
@@ -481,7 +487,7 @@ export function test262PrepareBuild() {
 			"-c",
 			"runtime/test262_batch.c",
 			"-o",
-			`${WORK_PATH}/test262_batch.o`,
+			`${workDirectory()}/test262_batch.o`,
 		],
 		{ env: nativeContext.environment, stdio: "inherit" },
 	);
@@ -764,7 +770,7 @@ function retainBatchCcFailure(input: {
 	error: unknown;
 }): string {
 	const id = test262BatchId(input.paths).slice("batch-".length);
-	const artifactPath = path.join(REPORT_PATH, `report-cc-failure-${id}`);
+	const artifactPath = path.join(reportDirectory(), `report-cc-failure-${id}`);
 	const error = input.error as Error & {
 		code?: unknown;
 		signal?: unknown;
@@ -832,7 +838,7 @@ async function executeWireBatch(
 	const resolved = parseBatchOutput(stdout, entries);
 	const unreported = entries.filter((entry) => !resolved.has(entry.index));
 	if (unreported.length > 0) {
-		const outputPath = path.join(REPORT_PATH, `wire${workerId}.last-stdout.txt`);
+		const outputPath = path.join(reportDirectory(), `wire${workerId}.last-stdout.txt`);
 		writeFileSync(outputPath, stdout);
 		test262Log(
 			`Wire driver on worker ${workerId} left ${unreported.length}/${entries.length} unreported (stdout saved), retrying singly.`,
@@ -885,7 +891,7 @@ async function test262RunWireBatch(files: Array<Test262File>, workerId: number) 
 		const wirePaths = images.map((image) =>
 			cacheFrontendWire(serializeRuntimeImage(image.runtime)),
 		);
-		const wirePath = path.join(WORK_PATH, `wire${workerId}-${entries.length}.plan`);
+		const wirePath = path.join(workDirectory(), `wire${workerId}-${entries.length}.plan`);
 		const directives = test262MainAgentCanBlock(file) ? [] : [WIRE_PLAN_NONBLOCKING];
 		writeFileSync(wirePath, `${[...directives, ...wirePaths].join("\n")}\n`);
 		entries.push({ file, index: entries.length, wirePath });
@@ -908,7 +914,7 @@ async function linkBatch(
 			...CC_LINK_FLAGS,
 			objectPath,
 			...(sharedObjectPath === undefined ? [] : [sharedObjectPath]),
-			`${WORK_PATH}/test262_batch.o`,
+			`${workDirectory()}/test262_batch.o`,
 			...artifacts.linkArgs,
 			"-o",
 			binPath,
@@ -1041,7 +1047,7 @@ export async function test262RunBatch(
 		return;
 	}
 	const useCache = cacheEnabled();
-	const baseName = path.join(WORK_PATH, `batch${workerId}`);
+	const baseName = path.join(workDirectory(), `batch${workerId}`);
 	const paths = files.map((file) => file.path);
 	const timings: Test262BatchPhaseTimings = {
 		compileMs: null,
@@ -1287,7 +1293,7 @@ export async function test262RunBatch(
 					...CC_COMPILE_FLAGS,
 					`${baseName}.c`,
 					...(sharedObject === undefined ? [] : [sharedObject.path]),
-					`${WORK_PATH}/test262_batch.o`,
+					`${workDirectory()}/test262_batch.o`,
 					...artifacts.linkArgs,
 					"-o",
 					`${baseName}.bin`,

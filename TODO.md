@@ -85,11 +85,6 @@ themselves commit the project to optimizing every API.
       that hangs on a lost callback passes its exit check and fails later as truncated
       output, as the node:tls server fixture did.
 
-- [ ] Compute the Test262 runner's report and work paths when it first needs them
-      instead of when `src/test262/runtime.ts` loads. The execution test then imports
-      the runner statically instead of in its setup hook, and the hook no longer needs
-      its 60 s budget for a loaded runner's module import.
-
 - [ ] Measure guarded arithmetic continuations, long-key hashing and cold FFI probes in
       full application and compiler workloads. Include Node and rebuilt native compiler
       costs, binding stub compilation/linking, peak memory and generated size. Require

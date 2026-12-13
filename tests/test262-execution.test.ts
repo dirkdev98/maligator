@@ -3,16 +3,15 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { TEST262_METADATA } from "../src/test262/constants.ts";
-import type * as Test262Runner from "../src/test262/runtime.ts";
+import * as runner from "../src/test262/runtime.ts";
 import type { Test262File, Test262Frontmatter } from "../src/test262/types.ts";
 
 const directory = mkdtempSync(path.join(os.tmpdir(), "mal-test262-execution-"));
 const originalReportPath = TEST262_METADATA.reportPath;
 const originalWorkPath = TEST262_METADATA.workPath;
 const originalCorpusPath = TEST262_METADATA.path;
-let runner: typeof Test262Runner;
 
-beforeAll(async () => {
+beforeAll(() => {
 	TEST262_METADATA.reportPath = path.join(directory, "reports");
 	TEST262_METADATA.workPath = path.join(directory, "work");
 	TEST262_METADATA.path = path.join(directory, "corpus");
@@ -47,10 +46,7 @@ beforeAll(async () => {
 		["poison_FIXTURE.js", "throw 'expected rejection';"],
 	])
 		writeFileSync(path.join(TEST262_METADATA.path, "test", name!), source!);
-
-	// Importing the runner's module graph can exceed vitest's 10 s hook default on a loaded CI runner.
-	runner = await import("../src/test262/runtime.ts");
-}, 60_000);
+});
 
 afterAll(() => {
 	vi.unstubAllEnvs();
