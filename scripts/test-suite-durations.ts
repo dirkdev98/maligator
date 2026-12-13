@@ -7,9 +7,10 @@ const usage = `usage: node scripts/test-suite-durations.ts RUN_LOG...
 Rebuilds tests/test-suite-durations.json from GitHub Actions logs, either
 \`gh run view RUN_ID --log\` output or per-job logs prefixed with "JOB<TAB>STEP<TAB>".
 Jobs named "Linux ..." record the linux table and "macOS ..." the darwin table;
-sanitizer jobs record a separate "-sanitizer" table for that platform. Each file and
-stage keeps the median of its observations, and each native preparation its longest.
-The tables only balance CI shards; stage entries weight stages that run without test
+sanitizer jobs record a separate "-sanitizer" table for that platform. Each file,
+stage and native preparation keeps two durations: the median of its observations for
+pushes that find the caches warm, and the longest for pushes that rebuild them. The
+tables only balance CI shards; stage entries weight stages that run without test
 files, and preparation entries weight the runtimes native global setup builds before
 any test.`;
 
@@ -103,50 +104,51 @@ for (const log of logs) {
 if (tables.size === 0)
 	throw new Error("no Linux or macOS test durations found in the given logs");
 
-function summarize(
-	observations: Observations,
-	summary: (sorted: Array<number>) => number,
-): Record<string, number> {
-	return Object.fromEntries(
-		[...observations]
-			.sort(([left], [right]) => (left < right ? -1 : 1))
-			.map(([name, values]) => {
-				const sorted = [...values].sort((left, right) => left - right);
-				return [name, Math.round(summary(sorted) * 10) / 10];
-			}),
-	);
-}
 function median(sorted: Array<number>): number {
 	const middle = Math.floor(sorted.length / 2);
 	return sorted.length % 2 === 1
 		? sorted[middle]!
 		: (sorted[middle - 1]! + sorted[middle]!) / 2;
 }
-// A preparation costs seconds when its objects come from the cache and minutes when a
-// compiler or catalog change rebakes it. A shard plan cannot tell which push it serves,
-// and stacking rebaked runtimes on one shard costs more than spreading cheap relinks,
-// so a preparation weighs what it took when it was rebuilt.
-function longest(sorted: Array<number>): number {
-	return sorted.at(-1)!;
+const tenths = (seconds: number) => Math.round(seconds * 10) / 10;
+
+// A compiler or runtime change rebuilds the native compile cache and the prepared
+// runtimes, which slows files unevenly and turns preparations from seconds into
+// minutes. The longest observation stands for that rebuild; the planner balances it
+// alongside the median, because a plan cannot tell which push it serves.
+function summarize(observations: Observations): Record<string, [number, number]> {
+	return Object.fromEntries(
+		[...observations]
+			.sort(([left], [right]) => (left < right ? -1 : 1))
+			.map(([name, values]) => {
+				const sorted = [...values].sort((left, right) => left - right);
+				return [name, [tenths(median(sorted)), tenths(sorted.at(-1)!)]];
+			}),
+	);
 }
 
 const output = path.resolve(import.meta.dirname, "../tests/test-suite-durations.json");
 const document = {
-	schema: 4,
+	schema: 5,
 	platforms: Object.fromEntries(
 		[...tables]
 			.sort(([left], [right]) => (left < right ? -1 : 1))
 			.map(([platform, table]) => [
 				platform,
 				{
-					files: summarize(table.files, median),
-					stages: summarize(table.stages, median),
-					preparations: summarize(table.preparations, longest),
+					files: summarize(table.files),
+					stages: summarize(table.stages),
+					preparations: summarize(table.preparations),
 				},
 			]),
 	),
 };
-writeFileSync(output, `${JSON.stringify(document, null, "\t")}\n`);
+// Pairs stay on one line, as the formatter keeps them.
+const pair = /\[\n\t+([\d.]+),\n\t+([\d.]+)\n\t+\]/g;
+writeFileSync(
+	output,
+	`${JSON.stringify(document, null, "\t").replace(pair, "[$1, $2]")}\n`,
+);
 for (const [platform, table] of tables) {
 	console.log(
 		`[test-suite-durations] ${platform}: ${table.files.size} files, ${table.stages.size} stages, ${table.preparations.size} preparations`,

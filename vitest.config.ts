@@ -61,7 +61,7 @@ class LongNativeFilesFirst extends BaseSequencer {
 		).files;
 		const seconds = (file: TestSpecification) =>
 			file.project.name === "native"
-				? (recorded.get(path.relative(this.ctx.config.root, file.moduleId)) ?? 0)
+				? (recorded.get(path.relative(this.ctx.config.root, file.moduleId))?.typical ?? 0)
 				: 0;
 		const long = shuffled
 			.filter((file) => seconds(file) >= LONG_NATIVE_FILE_SECONDS)

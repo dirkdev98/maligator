@@ -357,16 +357,22 @@ product defaults) before any test starts, and after a runtime or compiler change
 one takes minutes. The table therefore also records each preparation's wall time, and
 files linked by a shared preparation stay on one shard while their own time fits a
 shard's share, so only that shard pays for it. Stages without test files, such as the
-macOS leak audit, stay whole and carry their own recorded duration. The table holds
-separate Linux and macOS weights because the hosts differ in relative cost, and
-separate sanitizer weights because the sanitizers slow files unevenly; a file takes
-its weight from the most specific table that recorded it, and other hosts use Linux's.
-It only affects balance; refresh it from downloaded run logs of recent passing runs
-with `node scripts/test-suite-durations.ts <log>...`, which keeps each file's median
-and each preparation's longest observation. Include a run whose compiler or primordial
-catalog change rebaked the eval runtimes: a run that only relinks them records
-preparations as nearly free. Leave out the weekly cold run, which also rebuilds the
-runtime libraries. The
+macOS leak audit, stay whole and carry their own recorded duration. Every entry holds
+two durations: a typical one for pushes that find the native compile cache and eval
+runtimes warm, and a rebuild one for pushes whose compiler or runtime change rebuilds
+them, which slows files unevenly. A plan cannot tell which kind of push it serves, so
+it balances both at once. The table holds separate Linux and macOS weights because
+the hosts differ in relative cost, and separate sanitizer weights because the
+sanitizers slow files unevenly; a file takes its weight from the most specific table
+that recorded it, and other hosts use Linux's. It only affects balance; refresh it
+from downloaded run logs of recent passing runs with
+`node scripts/test-suite-durations.ts <log>...`, which records each median as the
+typical duration and each longest observation as the rebuild one. Include runs whose
+compiler change rebuilt the compiled fixtures and whose runtime or primordial catalog
+change rebaked the eval runtimes, or the rebuild durations stay close to the typical
+ones. Leave out the weekly cold run, which also rebuilds the runtime libraries. Each
+shard keeps its own cache of compiled fixtures, so a refresh that moves files between
+shards costs their next run a rebuild of the moved fixtures. The
 `Linux check` job requires all jobs to succeed, then combines their retained reports only when source, environment,
 selections, and executed stages match the current canonical plan exactly. A sharded
 lane must contribute every shard, each matching the planner's shard selection, and

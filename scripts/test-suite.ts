@@ -38,7 +38,7 @@ import {
 import type { CommandKind, CommandRequirements } from "./command-requirements.ts";
 import { cleanTestEnvironment } from "./test-environment.ts";
 import { parseShard, partitionShards, readShardDurations } from "./test-suite-shards.ts";
-import type { ShardItem, ShardRequest } from "./test-suite-shards.ts";
+import type { ShardItem, ShardRequest, ShardSeconds } from "./test-suite-shards.ts";
 import {
 	captureVerificationSource,
 	captureVerificationEnvironment,
@@ -826,9 +826,13 @@ function testFiles(command: Command): Array<string> {
 	return command.args.filter((argument) => argument.endsWith(".test.ts"));
 }
 
-function median(values: Iterable<number>): number {
-	const sorted = [...values].sort((left, right) => left - right);
-	return sorted[Math.floor(sorted.length / 2)] ?? 0;
+function median(values: Iterable<ShardSeconds>): ShardSeconds {
+	const recorded = [...values];
+	const middle = (state: keyof ShardSeconds) =>
+		recorded.map((seconds) => seconds[state]).sort((left, right) => left - right)[
+			Math.floor(recorded.length / 2)
+		] ?? 0;
+	return { typical: middle("typical"), rebuild: middle("rebuild") };
 }
 
 /** Split the selected stages' test files, keeping each file-less stage whole. */
@@ -850,9 +854,14 @@ function shardCommands(commands: Array<Command>, request: ShardRequest): Array<C
 						.testWorkers,
 			),
 	);
-	const preparationSeconds = (preparation: string) =>
-		(durations.preparations.get(preparation) ?? fallbackPreparationSeconds) *
-		testProcesses;
+	const preparationSeconds = (preparation: string): ShardSeconds => {
+		const recorded =
+			durations.preparations.get(preparation) ?? fallbackPreparationSeconds;
+		return {
+			typical: recorded.typical * testProcesses,
+			rebuild: recorded.rebuild * testProcesses,
+		};
+	};
 	const items: Array<ShardItem> = commands.flatMap((command, stage) => {
 		const files = testFiles(command);
 		if (files.length === 0) {
