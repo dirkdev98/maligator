@@ -1870,7 +1870,15 @@ static inline u32 mal_stub_hash(const struct MalShape *shape, MalValue key) {
 static inline u32 mal_inherited_stub_hash(
     const struct MalShape *shape, const struct MalObject *prototype, MalValue key
 ) {
-    u64 h = ((u64) (uptr) shape + ((u64) (uptr) prototype << 1) + ((u64) key << 2)) *
+    // Classes declared in sequence get their prototypes, and later their instances'
+    // shapes, at fixed strides, so a plain sum of the shape and a shifted prototype can
+    // be equal for two receivers of one polymorphic site. Two receivers in a set whose
+    // first way is held evict each other from the second way on every call. Rotating
+    // the prototype and key into the other halves of the word keeps small differences
+    // in one address from cancelling those in another.
+    u64 p = (u64) (uptr) prototype;
+    u64 k = (u64) key;
+    u64 h = ((u64) (uptr) shape ^ ((p << 32) | (p >> 32)) ^ ((k << 16) | (k >> 48))) *
         UINT64_C(0x9e3779b97f4a7c15);
     return (u32) (h >> (64 - MAL_INHERITED_STUB_CACHE_BITS));
 }

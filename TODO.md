@@ -459,14 +459,6 @@ Runtime eval may remove source closure without invalidating authority closure.
 
 ## Performance diagnosis and admission
 
-- [ ] Find the address-dependent structure that gives DeltaBlue a second instruction
-      count. Under some address layouts the fixed-run DeltaBlue retires about 63M (0.3%)
-      more instructions with identical GC statistics and perf counters. With ASLR off
-      each binary lands in one mode, and a base that only gained 4 KiB of unused data
-      reaches the high mode in half its ASLR runs, so an instruction gate on DeltaBlue
-      can move without any change on its path. Direct-mapped caches indexed by shape and
-      key addresses are the first suspects; count their misses in both modes.
-
 - [ ] Measure a guarded lookup of `super.leaf` using the current prototype of the
       getter's home object. Compare with a direct inherited read after reparenting
       the home object and after replacing the superclass accessor.
