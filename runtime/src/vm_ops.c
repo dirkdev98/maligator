@@ -1158,7 +1158,7 @@ MalValue mal_vm_op_create_object(MalVm *vm) {
         return MAL_VALUE_UNDEFINED;
     }
     MAL_PERF_COUNT(object_empty_creations);
-    return mal_value_from_object(object);
+    return mal_value_from_ordinary_object(object);
 }
 
 MalValue mal_vm_op_create_object_for_spread(MalVm *vm, MalValue source, u8 trailing_capacity) {
@@ -1176,7 +1176,7 @@ MalValue mal_vm_op_create_object_for_spread(MalVm *vm, MalValue source, u8 trail
         return MAL_VALUE_UNDEFINED;
     }
     MAL_PERF_COUNT(object_empty_creations);
-    return mal_value_from_object(object);
+    return mal_value_from_ordinary_object(object);
 }
 
 MalConstructSlack mal_construct_slack_settled;
@@ -1204,7 +1204,7 @@ MalValue mal_vm_create_base_construct_receiver_slow(
             vm, new_target, MAL_INTRINSIC_OBJECT_PROTOTYPE, &prototype)) {
         return MAL_VALUE_UNDEFINED;
     }
-    return mal_value_from_object(mal_object_new_reserved(
+    return mal_value_from_ordinary_object(mal_object_new_reserved(
         &vm->heap, prototype,
         mal_vm_construct_receiver_reserve(mal_vm_construct_slack(new_target), capacity)));
 }
@@ -1254,7 +1254,7 @@ MalValue mal_vm_materialize_stack_object_fields(
     if (mal_object_finalizes(object)) mal_heap_cell_needs_finalizer(&object->header);
     g_stack_object_materializations++;
     MAL_PERF_COUNT(stack_object_materializations);
-    return mal_value_from_object(object);
+    return mal_value_from_ordinary_object(object);
 }
 
 MalValue mal_vm_create_object_shaped_slow(
@@ -1269,7 +1269,7 @@ MalValue mal_vm_create_object_shaped_slow(
         mal_vm_throw_allocation_error(vm);
         return MAL_VALUE_UNDEFINED;
     }
-    return mal_value_from_object(object);
+    return mal_value_from_ordinary_object(object);
 }
 
 MalValue mal_vm_materialize_record(
@@ -1298,7 +1298,7 @@ MalValue mal_vm_materialize_record(
         return MAL_VALUE_UNDEFINED;
     }
     MAL_PERF_COUNT(record_materializations);
-    return mal_value_from_object(object);
+    return mal_value_from_ordinary_object(object);
 }
 
 void mal_op_create_object(MalCallable *callable, const MalInstruction *instruction) {
@@ -1727,7 +1727,7 @@ MalValue mal_vm_instantiate_literal_template(MalVm *vm, i32 template_offset, i32
                 mal_vm_throw_allocation_error(vm);
                 return MAL_VALUE_UNDEFINED;
             }
-            return mal_value_from_object(object);
+            return mal_value_from_ordinary_object(object);
         }
     }
     MalValue result = mal_value_new_undefined();
@@ -3268,7 +3268,7 @@ static bool mal_vm_try_interp_construct_exact(
 #endif
             return true;
         }
-        this_value = mal_value_from_object(mal_object_new_reserved(
+        this_value = mal_value_from_ordinary_object(mal_object_new_reserved(
             &vm->heap, prototype,
             mal_vm_construct_receiver_reserve(
                 &function_object->construct_slack, function->constructor_slot_reserve)));
@@ -4466,7 +4466,7 @@ static void mal_vm_construct_dispatch(MalVm *vm, MalValue callee, i32 base, i32 
                 free(resolution.owned_args);
                 return;
             }
-            this_value = mal_value_from_object(mal_object_new_reserved(
+            this_value = mal_value_from_ordinary_object(mal_object_new_reserved(
                 &vm->heap, prototype,
                 mal_vm_construct_receiver_reserve(
                     &mal_value_to_function_object(resolution.callee)->construct_slack,
@@ -11720,8 +11720,8 @@ MalValue mal_vm_op_copy_data_properties(
             }
             if (i == source_shape->inline_count) {
                 MalValue result = count == 0
-                    ? mal_value_from_object(mal_object_new(&vm->heap, prototype))
-                    : mal_value_from_object(mal_object_new_shaped(
+                    ? mal_value_from_ordinary_object(mal_object_new(&vm->heap, prototype))
+                    : mal_value_from_ordinary_object(mal_object_new_shaped(
                           &vm->heap, prototype, result_shape, values, count));
                 MAL_PERF_COUNT(copy_data_shaped_hits);
                 MAL_PERF_ADD(copy_data_shaped_slots, count);

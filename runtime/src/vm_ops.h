@@ -5041,7 +5041,8 @@ static inline __attribute__((always_inline)) MalValue mal_vm_op_create_base_cons
         &vm->heap, sizeof(MalObject) + sizeof(void *) + sizeof(MalValue) * capacity,
         MAL_HEAP_OBJECT);
     if (__builtin_expect(cell == nullptr, 0)) {
-        return mal_value_from_object(mal_object_new_reserved(&vm->heap, prototype, capacity));
+        return mal_value_from_ordinary_object(
+            mal_object_new_reserved(&vm->heap, prototype, capacity));
     }
     MalObject *object = (MalObject *) cell;
     mal_heap_copy_payload(object, &(MalObject) {
@@ -5053,7 +5054,7 @@ static inline __attribute__((always_inline)) MalValue mal_vm_op_create_base_cons
     memcpy(object + 1, &prototype, sizeof(prototype));
     mal_object_mark_as_prototype(prototype);
     mal_object_slot_coallocations++;
-    return mal_value_from_object(object);
+    return mal_value_from_ordinary_object(object);
 }
 
 /**
@@ -5106,7 +5107,7 @@ static inline __attribute__((always_inline)) MalValue mal_vm_create_object_shape
         (MalObject *) cell, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]),
         shape, values, count);
     mal_object_slot_coallocations++;
-    return mal_value_from_object((MalObject *) cell);
+    return mal_value_from_ordinary_object((MalObject *) cell);
 }
 
 MalValue mal_vm_op_create_array_sparse(MalVm *vm, i32 length);
