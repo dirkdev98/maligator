@@ -237,8 +237,11 @@ void mal_shape_heap_init(MalHeap *heap) {
 
 bool mal_shape_admit_symbol(MalHeap *heap, MalSymbol *symbol) {
     if (symbol->shape_resident) return true;
-    if (heap->shape_symbol_budget == 0) return false;
-    heap->shape_symbol_budget--;
+    // The intrinsics keep well-known symbols alive regardless, so they spend no budget.
+    if (!symbol->well_known) {
+        if (heap->shape_symbol_budget == 0) return false;
+        heap->shape_symbol_budget--;
+    }
     symbol->shape_resident = true;
     return true;
 }

@@ -111,6 +111,7 @@ tests/native/template-number-length.test.ts
 tests/native/text-buffer.test.ts
 tests/native/tiny-string-cache.test.ts
 tests/native/watched-method-rows.test.ts
+tests/native/well-known-symbol-shapes.test.ts
 tests/native/wide-class-layout.test.ts
 tests/native/rest-forwarding.test.ts
 packages/lint-rules/tests/native/examples.test.ts

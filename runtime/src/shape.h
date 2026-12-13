@@ -157,8 +157,8 @@ MalShape *mal_shape_add_property(MalShape *shape, MalKey key, u8 attrs);
 MalShape *mal_shape_remove_property(MalHeap *heap, MalShape *shape, u32 index);
 
 /**
- * Whether the public symbol `symbol` may key a shape property: it already does, or the
- * heap's symbol budget admits it now. Admission is permanent.
+ * Whether the public symbol `symbol` may key a shape property: it already does, it is
+ * well-known, or the heap's symbol budget admits it now. Admission is permanent.
  */
 bool mal_shape_admit_symbol(MalHeap *heap, MalSymbol *symbol);
 

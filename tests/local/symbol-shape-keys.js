@@ -3,8 +3,8 @@
 // Public symbol-keyed data properties live in shapes like string keys, while
 // reflection keeps the specified [[OwnPropertyKeys]] order: integer indices, then
 // strings, then symbols, each in insertion order. Symbols that cannot join a shape
-// (accessors, hidden ones, those after a table symbol, well-known ones) stay in the
-// overflow table behind every shaped symbol.
+// (accessors, hidden ones, those after a table symbol) stay in the overflow table
+// behind every shaped symbol.
 const results = [];
 
 function same(actual, expected) {
@@ -176,23 +176,6 @@ check(
 		Object.isSealed(sealed) &&
 		sealed[s1] === 3 &&
 		!Reflect.deleteProperty(sealed, s1),
-);
-
-const iterable = { a: 1 };
-iterable[Symbol.iterator] = function* () {
-	yield 1;
-	yield 2;
-};
-const primitive = { a: 1 };
-primitive[Symbol.toPrimitive] = () => 42;
-const tagged = { a: 1 };
-tagged[Symbol.toStringTag] = "Tagged";
-check(
-	"well-known symbols on ordinary objects keep their protocols",
-	same([...iterable], [1, 2]) &&
-		+primitive === 42 &&
-		Object.prototype.toString.call(tagged) === "[object Tagged]" &&
-		same(Object.getOwnPropertySymbols(iterable), [Symbol.iterator]),
 );
 
 function readS1(value) {

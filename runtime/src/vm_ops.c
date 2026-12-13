@@ -6770,8 +6770,8 @@ static bool mal_vm_get_from_prototype_slot(MalVm *vm, MalIntrinsic prototype_slo
     return mal_vm_desc_read(vm, resolution.desc, receiver, out);
 }
 
-// A null name selects @@toPrimitive. Well-known symbols live outside shapes,
-// so a table that has never held a public symbol proves the hook is absent.
+// A null name selects @@toPrimitive. Until an object keeps @@toPrimitive in its
+// shape, a table that has never held a public symbol proves the hook is absent.
 static bool mal_vm_get_primitive_method(
     MalVm *vm, MalValue receiver, const byte *ordinary_name, MalValue *out
 ) {
@@ -6786,9 +6786,14 @@ static bool mal_vm_get_primitive_method(
         if (ordinary_name != nullptr) {
             own = mal_object_get_own_static(vm, object, ordinary_name);
         } else {
-            const MalTable *table = mal_object_overflow(object);
-            if (table == nullptr || !table->public_symbol_keys) continue;
-            own = mal_property_lookup(table, mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_TO_PRIMITIVE));
+            MalKey key = mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_TO_PRIMITIVE);
+            if (mal_value_to_symbol(key.value)->shape_resident) {
+                own = mal_object_get_own(object, key);
+            } else {
+                const MalTable *table = mal_object_overflow(object);
+                if (table == nullptr || !table->public_symbol_keys) continue;
+                own = mal_property_lookup(table, key);
+            }
         }
         if (own.present) return mal_vm_desc_read(vm, own.desc, receiver, out);
     }

@@ -299,16 +299,17 @@ static bool mal_object_symbol_may_be_shaped(MalKey key) {
 /**
  * A new public symbol-keyed data property can join the shape. Own-keys order lists
  * symbols after every string, so only an older table symbol must stay ahead of it.
- * Ordinary additions keep well-known symbols in tables, where protocol and
- * protector fast paths look for them, as do watched and locked built-ins. Admission comes last,
- * since it spends the heap's symbol budget.
+ * Only ordinary objects qualify, since @@hasInstance lookups on functions prove its
+ * absence from their tables alone. Watched and locked built-ins keep their symbols in
+ * tables, where protector fast paths look for them. Admission comes last, since it can
+ * spend the heap's symbol budget.
  */
 static bool mal_object_shapes_symbol(MalObject *object, MalKey key, const MalPropertyDesc *desc) {
     MalSymbol *symbol = mal_value_to_symbol(key.value);
     const MalTable *overflow = mal_object_overflow(object);
     return object->header.type == MAL_HEAP_OBJECT && !object->is_arguments &&
         !object->watched_method_proto && !object->primordial_locked && object->extensible &&
-        !symbol->well_known && mal_object_desc_is_default_data(desc) &&
+        mal_object_desc_is_default_data(desc) &&
         object->shape != mal_shape_dictionary_empty() &&
         (overflow == nullptr || object->overflow_private_only || !overflow->public_symbol_keys) &&
         mal_object_can_add_shaped_property(object) &&
