@@ -120,7 +120,11 @@ is a curated gate, not every native fixture or the full standards corpus; use
 Captures run on CI too. The Primordial catalog workflow commits a refreshed catalog
 after a push to `main` changes the descriptor graph. Dispatch it with `force` when
 authorized to for a change only the macOS runtime installs; see
-[inventory captures](docs/testing.md#inventory-captures).
+[inventory captures](docs/testing.md#inventory-captures). A change that adds a built-in
+method or getter adds its entries to `src/compiler/shared/host-result-contracts.ts` and
+`src/compiler/shared/host-invocation-dispositions.ts` in the same commit. Otherwise the
+catalog refresh records the member without a contract, and the host contract audit
+fails Linux quality on `main`.
 
 Follow [test placement](docs/testing.md#test-placement) when adding tests. Ask if the
 acceptance boundary could reasonably belong in multiple lanes. Slow unit/subprocess
