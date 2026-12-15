@@ -339,6 +339,13 @@ static generated-code size and helper counts do not establish runtime cost.
       copy of a function drops its `Object.values` snapshot. The self-compile has one
       such builtin sort with a callback, so no current workload pays for either yet.
 
+- [ ] Project a constant `at` index from rest parameters and from literals whose
+      elements may be objects. Core could rewrite `xs.at(-1)` on a rest parameter to
+      `xs[xs.length - 1]` and let the existing rest scalarization take over; neither
+      the self-compile nor Express calls `at` on a rest parameter. Virtual state
+      stops `[x, x + 1].at(-1)` at `x + 1`, which may call `valueOf` while cell 0 may
+      hold an object; count such sites before lifting that.
+
 - [ ] Serve call sites with a different argument signature without boxing. Region
       selection gives each function one scalar entry, chosen by call weight, and counts
       a missing argument as boxed. For `function scale(values, k = 1)`, `scale(values, 2)`

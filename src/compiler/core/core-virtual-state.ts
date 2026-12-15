@@ -529,6 +529,19 @@ export const materializeVirtualState: CoreFunctionPass = {
 					!attrs.construct &&
 					attrs.argumentMode === undefined
 				) {
+					// ToIntegerOrInfinity of a constant argument, or undefined when converting it
+					// could throw.
+					const integerArgument = (input: CoreValueId): number | undefined => {
+						const constant = analysis.constant(input, instruction);
+						if (constant?.kind === "undefined") return 0;
+						// Array arguments use ToNumber, which rejects BigInt unlike Number().
+						if (constant === undefined || constant.kind === "bigint") return undefined;
+						const converted = evaluateConstantBuiltin("Number", undefined, [constant]);
+						if (converted.kind !== "value" || converted.value.kind !== "number")
+							return undefined;
+						const number = converted.value.value;
+						return Number.isNaN(number) || number === 0 ? 0 : Math.trunc(number);
+					};
 					if (
 						operation === "Array.prototype.push" &&
 						length + stateArgs.length - 1 <= LIMIT &&
@@ -555,6 +568,25 @@ export const materializeVirtualState: CoreFunctionPass = {
 						}
 						transitions++;
 						continue;
+					}
+					if (operation === "Array.prototype.at") {
+						const relative =
+							stateArgs[1] === undefined ? 0 : integerArgument(stateArgs[1]);
+						const index =
+							relative === undefined || relative >= 0 ? relative : length + relative;
+						const key = String(index);
+						const cell =
+							index === undefined
+								? undefined
+								: index < 0 || index >= length
+									? undefinedCell
+									: (cells.get(key) ?? (absent(key) ? undefinedCell : undefined));
+						if (cell !== undefined) {
+							replacements.set(instruction, cell);
+							transitions++;
+							crossUnrelatedEffects = true;
+							continue;
+						}
 					}
 					if (operation === "Array.prototype.unshift") {
 						const count = stateArgs.length - 1;
@@ -616,17 +648,13 @@ export const materializeVirtualState: CoreFunctionPass = {
 						operation === "Array.prototype.copyWithin"
 					) {
 						const bound = (input: CoreValueId | undefined, fallback: number) => {
-							if (input === undefined) return fallback;
-							const constant = analysis.constant(input, instruction);
-							if (constant?.kind === "undefined") return fallback;
-							// Array bounds use ToNumber, which rejects BigInt unlike Number().
-							if (constant === undefined || constant.kind === "bigint") return undefined;
-							const converted = evaluateConstantBuiltin("Number", undefined, [constant]);
-							if (converted.kind !== "value" || converted.value.kind !== "number")
-								return undefined;
-							const number = converted.value.value;
-							const relative =
-								Number.isNaN(number) || number === 0 ? 0 : Math.trunc(number);
+							if (
+								input === undefined ||
+								analysis.constant(input, instruction)?.kind === "undefined"
+							)
+								return fallback;
+							const relative = integerArgument(input);
+							if (relative === undefined) return undefined;
 							return relative < 0
 								? Math.max(length + relative, 0)
 								: Math.min(relative, length);

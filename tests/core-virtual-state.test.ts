@@ -359,6 +359,17 @@ describe("virtual local state", () => {
 		["const a=[1,,undefined,4]; a.copyWithin(1,0,3); return a[0]*10+a[1];", 11],
 		["const a=[1,2,3]; return a.copyWithin(1,0,2).shift()*100+a[0]*10+a[1];", 112],
 		["const a=[]; a['-1']=7; a.copyWithin(); return a['-1'];", 7],
+		["const a=[1,2]; a.push(3); return a.at(-1)*100+a.at(0)*10+a.at('1.9');", 312],
+		["const a=[4]; a.push(5); return a.at()*10+a.at(null);", 44],
+		["const a=[1,,3]; a.push(4); return (a.at(1)===undefined)*10+a.at(-1);", undefined],
+		[
+			"const a=[1]; a.push(2); return (a.at(2)===undefined)*10+(a.at(-Infinity)===undefined);",
+			undefined,
+		],
+		[
+			"const a=[1,2]; a.push(7); const last=a.at(-1); a.pop(); return last*10+a.length;",
+			72,
+		],
 	] as const)("transfers private array state: %s", (body, expected) => {
 		const inspected = inspectStaticValueFunction(
 			`function probe() { ${body} } globalThis.probe=probe;`,
@@ -375,6 +386,28 @@ describe("virtual local state", () => {
 		);
 		if (expected !== undefined) expect(result).toMatchObject({ value: expected });
 	});
+
+	it("projects a constant at index from a fresh array of computed numbers", () => {
+		const inspected = inspectStaticValueFunction(
+			"function probe(x) { const n = x | 0; return [n, n + 1].at(-1); } globalThis.probe=probe;",
+			"probe",
+		);
+		expect(inspected.structure.allocations).toBe(0);
+		expect(inspected.structure.operations).toHaveLength(0);
+	});
+
+	it.each(["1n", "Symbol.iterator"])(
+		"keeps an at call whose index %s throws on conversion",
+		(index) => {
+			const inspected = inspectStaticValueFunction(
+				`function probe() { const a=[1]; a.push(2); return a.at(${index}); } globalThis.probe=probe;`,
+				"probe",
+			);
+			expect(
+				inspected.core.some((op) => op.attributes.operation === "Array.prototype.at"),
+			).toBe(true);
+		},
+	);
 
 	it("materializes a reversed alias with sparse cells and dynamic child identities", () => {
 		const inspected = inspectStaticValueFunction(
