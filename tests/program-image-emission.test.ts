@@ -4812,8 +4812,14 @@ describe("native update-expression representation", () => {
 	});
 
 	it("enters a Function.prototype.call target's direct entry once the loaded call checks out", () => {
+		// Reading its own binding keeps the target out of cross-call inlining, so the
+		// call still has to enter it.
 		const output = emitLocked(`
-			const target = function target(value) { "use strict"; return this === null ? value : 0; };
+			const target = function target(value) {
+				"use strict";
+				if (value === target) return 0;
+				return this === null ? value : 0;
+			};
 			globalThis.result = target.call(null, 1);
 		`);
 		expect(output).toContain("vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE_CALL]");
