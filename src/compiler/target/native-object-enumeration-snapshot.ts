@@ -4,6 +4,7 @@ import {
 	instructionInputKind,
 } from "../shared/instruction-facts.ts";
 import { stringConstantEquals } from "../shared/string-constant.ts";
+import { bytecodeLoopInstructions } from "./bytecode-loops.ts";
 import { nativeSuspensionIps } from "./lower-native-suspension.ts";
 import type { NativeBodyFacts } from "./native-body-facts.ts";
 import { bytecodeDominates, singleWriters } from "./native-body-facts.ts";
@@ -142,20 +143,22 @@ export function selectNativeObjectEnumerationSnapshots(
 	strings: ReadonlyArray<ReadonlyArray<number>>,
 	unavailable: (ip: number) => boolean,
 ): Array<NativeObjectEnumerationSnapshotPlan> {
-	const fn = native.body,
-		plans: Array<NativeObjectEnumerationSnapshotPlan> = [];
-	if (fn.profileSiteIds !== undefined || fn.instructions.length > 4096) return plans;
+	const fn = native.body;
+	if (fn.profileSiteIds !== undefined || fn.instructions.length > 4096) return [];
 	// A snapshot or a projected entry must be produced again before any read after resume.
 	const suspensions =
 		native.mode === "resumable" ? new Set(nativeSuspensionIps(fn)) : undefined;
 	const named = (index: number, name: string): boolean =>
 		stringConstantEquals(strings[index], name);
 	const maximumPlans = 8;
-	const countsBeforeHandlers: Array<NativeObjectEnumerationSnapshotPlan> = [];
-	let candidates = 0;
+	const maximumCandidates = 16;
+	const candidates: Array<{
+		ip: number;
+		result: number;
+		kind: NativeObjectEnumerationSnapshotPlan["kind"];
+	}> = [];
 	for (const ip of body.callIps) {
 		const call = fn.instructions[ip]!;
-		if (plans.length === maximumPlans) break;
 		if (
 			(call.opcode !== "CALL" && call.opcode !== "CALL_KNOWN") ||
 			call.arguments.length === 0 ||
@@ -214,13 +217,22 @@ export function selectNativeObjectEnumerationSnapshots(
 				break;
 			}
 		}
-		if (kind === undefined) continue;
-		// Rejected escapes also incur a whole-function lifetime analysis.
-		if (candidates++ === 16) break;
+		if (kind !== undefined) candidates.push({ ip, result: call.dst, kind });
+	}
+	// Inlining moves enumeration sites into larger functions. Give repeated
+	// allocations first claim on the bounded lifetime analysis and plan budgets.
+	if (candidates.length > maximumPlans) {
+		const loops = bytecodeLoopInstructions(fn);
+		candidates.sort((left, right) => loops[right.ip]! - loops[left.ip]!);
+	}
+	const plans: Array<NativeObjectEnumerationSnapshotPlan> = [];
+	const countsBeforeHandlers: Array<NativeObjectEnumerationSnapshotPlan> = [];
+	for (const { ip, result, kind } of candidates.slice(0, maximumCandidates)) {
+		if (plans.length === maximumPlans) break;
 		const flow = nativeVirtualValueFlow(
 			fn.instructions,
 			ip,
-			call.dst,
+			result,
 			suspensions,
 			body.handlerTargets,
 			body,
@@ -279,7 +291,7 @@ export function selectNativeObjectEnumerationSnapshots(
 			validateNativeVirtualValue(
 				fn.instructions,
 				ip,
-				call.dst,
+				result,
 				consumers,
 				() => {
 					throw new RangeError("Observed enumeration array");
@@ -325,9 +337,6 @@ export function selectNativeObjectEnumerationSnapshots(
 		});
 	}
 	// Previously eligible regions retain first claim on the per-function budget.
-	if (countsBeforeHandlers.length > 0) {
-		plans.push(...countsBeforeHandlers.slice(0, maximumPlans - plans.length));
-		plans.sort((left, right) => left.callIp - right.callIp);
-	}
-	return plans;
+	plans.push(...countsBeforeHandlers.slice(0, maximumPlans - plans.length));
+	return plans.sort((left, right) => left.callIp - right.callIp);
 }
