@@ -39,7 +39,10 @@ globalThis.run = function run(seed) {
 			(x + bias + 23)
 		);
 	};
+	// Reading its own binding keeps helper out of cross-call inlining, so the graph
+	// keeps three connected direct entries.
 	const helper = function helper(x, bias) {
+		if (bias === helper) return 0;
 		if (x < 0) return leaf(-x, bias) - bias;
 		return leaf(x, bias) + bias;
 	};
