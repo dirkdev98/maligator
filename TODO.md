@@ -417,11 +417,9 @@ static generated-code size and helper counts do not establish runtime cost.
       methods: admitting them everywhere grew it by 2.6%. A 2x cross-call budget
       inlined the two busiest misses with no Express gain and cost 7.6% more code.
 
-- [ ] Extend the guarded construct inline to the class shapes it still refuses. A
-      method call on a derived instance whose body branches after `super()` isn't
-      inlined, because the consumer proof needs one straight path. When two
-      derived instances are alive at once in one loop iteration, one of their
-      receivers is still allocated per iteration.
+- [ ] Carry both receiver proofs when guarded constructs overlap. Constructing
+      two derived instances before consuming either still allocates one receiver
+      per iteration, with direct field reads as well as with method calls.
 
 - [ ] Keep the generic indexed store fallback off the hot path of a dense numeric
       loop region. Once clang inlines `mal_vm_indexed_fast_store_index` into the

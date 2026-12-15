@@ -112,6 +112,65 @@ class DerivedIfElse extends IfElseBase {
 	}
 }
 
+class BranchMethodBase {
+	constructor(index) {
+		this.weight = index;
+	}
+}
+class DerivedBranchMethod extends BranchMethodBase {
+	first = this.weight;
+	second = this.first + 1;
+	constructor(index) {
+		super(index);
+		if (index < 0) throw this.second;
+		if (index & 1) this.value = index * 2;
+		else this.value = 1;
+	}
+	branchTotal() {
+		return this.weight + this.value + this.second;
+	}
+}
+
+class ThrowReceiverBase {
+	constructor(index) {
+		this.weight = index;
+	}
+}
+class DerivedThrowReceiver extends ThrowReceiverBase {
+	constructor(index) {
+		super(index);
+		if (index & 1) {
+			this.value = 4;
+			throw this;
+		}
+		this.value = 2;
+	}
+	throwReceiverTotal() {
+		return this.weight + this.value;
+	}
+}
+
+function ownMeasure() {
+	return this.weight * this.value;
+}
+
+class ShadowedMethodBase {
+	constructor(index) {
+		this.weight = index;
+	}
+}
+class DerivedShadowedMethod extends ShadowedMethodBase {
+	measure = ownMeasure;
+	constructor(index) {
+		super(index);
+		if (index & 1) this.value = 4;
+		else this.value = 2;
+	}
+	measure() {
+		return this.weight + this.value;
+	}
+}
+
 class SwitchBase {
 	constructor(index) {
 		this.weight = (index & 3) + 1;
@@ -429,6 +488,48 @@ function setterFromValueOf(n) {
 function derivedIfElse(n) {
 	let total = 0;
 	for (let i = 0; i < n; i++) total = (total + new DerivedIfElse(i).value) | 0;
+	return total;
+}
+
+function derivedBranchMethod(n, start = 0) {
+	let total = 0;
+	for (let i = start; i < n; i++) total += new DerivedBranchMethod(i).branchTotal();
+	return total;
+}
+
+function derivedMethodFallbacks() {
+	try {
+		derivedBranchMethod(1, -1);
+	} catch (value) {
+		console.log("derived-method-throw", value);
+	}
+	let escaped;
+	Object.defineProperty(BranchMethodBase.prototype, "value", {
+		get() {
+			return this.second * 2;
+		},
+		set() {
+			escaped = this;
+		},
+	});
+	const total = derivedBranchMethod(4);
+	console.log(
+		"derived-method-setter",
+		total,
+		Object.keys(escaped).join(","),
+		escaped.second,
+	);
+}
+
+function derivedThrowReceiver(n) {
+	let total = 0;
+	for (let i = 0; i < n; i++) total += new DerivedThrowReceiver(i).throwReceiverTotal();
+	return total;
+}
+
+function derivedShadowedMethod(n) {
+	let total = 0;
+	for (let i = 0; i < n; i++) total += new DerivedShadowedMethod(i).measure();
 	return total;
 }
 
@@ -762,6 +863,7 @@ const allocationCases = {
 	switch: switching,
 	"with-field": withField,
 	"derived-if-else": derivedIfElse,
+	"derived-branch-method": derivedBranchMethod,
 	"derived-branching-parent": derivedBranchingParent,
 	"derived-linear-after-branching-parent": derivedLinearAfterBranchingParent,
 	"shared-parent": sharedParent,
@@ -782,6 +884,18 @@ if (allocationCases[selected] !== undefined) {
 	console.log("setter-mid-loop", setterMidLoop(count));
 	console.log("setter-from-value-of", setterFromValueOf(count));
 	console.log("derived-if-else", derivedIfElse(count));
+	console.log("derived-branch-method", derivedBranchMethod(count));
+	derivedMethodFallbacks();
+	try {
+		derivedThrowReceiver(2);
+	} catch (receiver) {
+		console.log(
+			"derived-throw-receiver",
+			Object.keys(receiver).join(","),
+			receiver.value,
+		);
+	}
+	console.log("derived-shadowed-method", derivedShadowedMethod(count));
 	console.log("derived-switch", derivedSwitch(count));
 	console.log("derived-keys", derivedKeys(count));
 	console.log("derived-parent-swapped", derivedParentSwapped(count));

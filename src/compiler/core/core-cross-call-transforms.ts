@@ -2642,7 +2642,7 @@ function derivedConstructorConsumers(
 	originalTerminator: CoreInstructionId,
 	instanceMethodHints: CoreInstanceMethodHints,
 ): ConstructorConsumerPlan | undefined {
-	const returned = parts.plan.afterReturn;
+	const returned = stores.derived.deferred?.returnValue ?? parts.plan.afterReturn;
 	const methodProvable =
 		stores.derived.confined &&
 		returned !== undefined &&
@@ -2778,6 +2778,9 @@ interface ConstructorReceiverStores {
  * `entryKeys` order, so each key has one definition that dominates every read.
  */
 interface DeferredReceiverStores {
+	readonly returnValue: CoreValueId;
+	/** Own keys defined before any recorded stores, including class fields. */
+	readonly definedKeys: ReadonlySet<number>;
 	readonly keys: ReadonlyArray<number>;
 	/** Every key a store records on some path, which a path that throws may add. */
 	readonly guardKeys: ReadonlyArray<number>;
@@ -2894,8 +2897,15 @@ function deferredReceiverStores(
 	const receivers = new Set<CoreValueId>(start.receivers);
 	const definedKeys = new Set(start.definedKeys);
 	const guardKeys: Array<number> = [];
-	let returned: { readonly block: CoreBlockId; readonly disturbed: boolean } | undefined;
+	let returned:
+		| {
+				readonly block: CoreBlockId;
+				readonly value: CoreValueId;
+				readonly disturbed: boolean;
+		  }
+		| undefined;
 	let started = false;
+	let initializerBlock = start.block;
 	// Blocks come in reverse postorder, so every predecessor of a block precedes it.
 	for (const { id: block, instructions } of blocks) {
 		started ||= block === start.block;
@@ -2936,7 +2946,7 @@ function deferredReceiverStores(
 				// every path, so it stays a definition that dominates the rest.
 				if (
 					opcode === "defineProperty" &&
-					block === start.block &&
+					block === initializerBlock &&
 					keys.length === 0 &&
 					receivers.has(object!) &&
 					key !== undefined &&
@@ -3006,7 +3016,7 @@ function deferredReceiverStores(
 				(receivers.has(value) && constructorReturnMode(fn, value) !== "receiver")
 			)
 				return undefined;
-			returned = { block, disturbed };
+			returned = { block, value, disturbed };
 		} else if (kind === "jump" || kind === "branch" || kind === "switch") {
 			const edgeStart = fn.kernel.terminatorEdgeStart(terminator);
 			for (let index = 0; index < fn.kernel.terminatorEdgeCount(terminator); index++) {
@@ -3020,6 +3030,7 @@ function deferredReceiverStores(
 					if (receivers.has(fn.kernel.operandAt(argumentStart + offset)))
 						return undefined;
 				const next = fn.kernel.terminatorEdgeBlock(edge);
+				if (kind === "jump" && block === initializerBlock) initializerBlock = next;
 				const list = incoming.get(next) ?? [];
 				if (!list.includes(block)) list.push(block);
 				incoming.set(next, list);
@@ -3029,7 +3040,11 @@ function deferredReceiverStores(
 				receivers.has(fn.kernel.operandAt(fn.kernel.instructionOperandStart(terminator)))
 			)
 				return undefined;
-		} else if (kind !== "throw") return undefined;
+		} else if (
+			kind !== "throw" ||
+			receivers.has(fn.kernel.operandAt(fn.kernel.instructionOperandStart(terminator)))
+		)
+			return undefined;
 		exits.set(block, { keys, disturbed });
 	}
 	if (returned === undefined || stores.size === 0) return undefined;
@@ -3061,6 +3076,8 @@ function deferredReceiverStores(
 		confined: true,
 		disturbedAtEnd: returned.disturbed,
 		deferred: {
+			returnValue: returned.value,
+			definedKeys,
 			keys: Object.freeze([...keys]),
 			guardKeys: Object.freeze(guardKeys),
 			entryKeys,
@@ -3453,7 +3470,7 @@ function branchingDerivedReceiverStores(
 		parent: parentStores,
 		derived,
 		layoutKeys: Object.freeze(layoutKeys),
-		fieldKeys: Object.freeze([...definedKeys, ...derived.deferred.keys]),
+		fieldKeys: Object.freeze([...derived.deferred.definedKeys, ...derived.deferred.keys]),
 	};
 }
 
@@ -3591,7 +3608,11 @@ function guardedConstructorConsumerDuplication(
 						terminator,
 						instanceMethodHints,
 					);
-		return plan?.prefix.length ?? 0;
+		return plan === undefined
+			? 0
+			: plan.prefix.length +
+					(plan.method?.inline.instructions.length ?? 0) +
+					(plan.method === undefined ? 0 : 3);
 	}
 	const layout = scalarConstructorLayout(program, inline);
 	const scalarPlan =

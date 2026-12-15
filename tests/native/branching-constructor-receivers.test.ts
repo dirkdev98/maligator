@@ -74,6 +74,10 @@ describe("class constructors whose bodies branch before storing their fields", (
 		expectFewReceivers("derived-if-else");
 	});
 
+	it("scalar-replaces the receiver when a method reads fields from both arms after super()", () => {
+		expectFewReceivers("derived-branch-method");
+	});
+
 	it("allocates no receiver when a derived class's parent stores a field in either arm", () => {
 		expectFewReceivers("derived-branching-parent");
 	});
@@ -86,7 +90,7 @@ describe("class constructors whose bodies branch before storing their fields", (
 		expectFewReceivers("shared-parent");
 	});
 
-	it("matches Node on both backends, including arms that store different keys or orders, setters installed mid-loop and one of two subclasses of a parent swapped mid-loop", () => {
+	it("matches Node on both backends across prototype changes, escaping receivers and differing field orders", () => {
 		expect(runToStdout(compiled)).toBe(expected);
 		expect(runToStdout(interpreted)).toBe(expected);
 	});
