@@ -74,6 +74,34 @@ function aliased(payload) {
 }
 check(aliased(11), 2);
 
+function directSelfAlias() {
+	const object = { x: 11, y: 0 };
+	object.y = object;
+	object.y.x = 42;
+	return object.x;
+}
+check(directSelfAlias(), 42);
+
+const storeAlias = (target, value) => {
+	target.y = value;
+};
+function arrowSelfAlias() {
+	const object = { x: 11, y: 0 };
+	storeAlias(object, object);
+	object.y.x = 42;
+	return object.x;
+}
+check(arrowSelfAlias(), 42);
+
+function localSelfAlias() {
+	const object = { x: 11, y: 0 };
+	object.y = object;
+	const inner = object.y;
+	inner.x = 42;
+	return object.x;
+}
+check(localSelfAlias(), 42);
+
 function missing() {
 	const write = (o) => {
 		o.y = 1;

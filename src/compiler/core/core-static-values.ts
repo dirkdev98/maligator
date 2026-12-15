@@ -999,10 +999,13 @@ export class CoreStaticValueAnalysis {
 		const payload = (
 			key: StaticPropertyDescription["key"],
 			input: CoreValueId,
-		): StaticMember =>
-			requestedKey !== undefined && requestedKey !== key
+		): StaticMember => {
+			// A data property can expose the receiver through a load outside the SSA alias set.
+			escaped ||= aliases.has(input);
+			return requestedKey !== undefined && requestedKey !== key
 				? { kind: "unknown" }
 				: bind(input, requestedKey !== undefined);
+		};
 		const propertyKey = (
 			input: CoreValueId,
 			consumer: CoreInstructionId,
