@@ -821,6 +821,18 @@ function verifySpecialization(
 		const leaves = selection.bigIntWrapLeaves;
 		const expectedLeaves =
 			candidate?.kind === "numeric-fusion" ? candidate.bigIntWrapLeaves : undefined;
+		const carried = selection.carried;
+		const expectedCarry =
+			candidate?.kind === "numeric-fusion" ? candidate.carried : undefined;
+		if (
+			carried === undefined || expectedCarry === undefined
+				? carried !== expectedCarry
+				: carried === null ||
+					typeof carried !== "object" ||
+					!sameRecord(carried, expectedCarry)
+		) {
+			fail(`${selection.id} has an invalid numeric-fusion carried certificate`);
+		}
 		if (
 			(leaves === undefined) !== (expectedLeaves === undefined) ||
 			(leaves !== undefined &&

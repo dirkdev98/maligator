@@ -1,6 +1,7 @@
 import { COMPILER_VALUE_KIND_BIGINT } from "../shared/compiler-value-kinds.ts";
+import type { CoreControlFlow } from "./core-ir-control-flow.ts";
 import type { CoreValueKindAnalysis } from "./core-ir-value-kinds.ts";
-import type { CoreInstructionId, CoreValueId } from "./core-ir.ts";
+import type { CoreBlockId, CoreInstructionId, CoreValueId } from "./core-ir.ts";
 import type { CoreFunctionStore, CoreProgram } from "./core-store.ts";
 
 /**
@@ -23,6 +24,14 @@ export interface CoreBigIntWrapLeaf {
 	readonly node: CoreInstructionId;
 	readonly position: 0 | 1;
 	readonly definition: CoreInstructionId;
+}
+
+export interface CoreBigIntWrapCarry {
+	readonly node: CoreInstructionId;
+	readonly position: 0 | 1;
+	readonly width: number;
+	readonly signed: boolean;
+	readonly exitBlock?: CoreBlockId;
 }
 
 function operand(fn: CoreFunctionStore, instruction: CoreInstructionId, index: number) {
@@ -175,4 +184,162 @@ export function coreBigIntWrapFinish(
 			(constant) => constant !== undefined && constant >= 0n && constant < MASK_LIMIT,
 		);
 	return mask === undefined ? undefined : { kind: "number" };
+}
+
+/** Certifies that the wrapped result can stay in a native local across the back edge. */
+export function coreBigIntWrapCarry(
+	program: CoreProgram,
+	fn: CoreFunctionStore,
+	chain: ReadonlyArray<CoreInstructionId>,
+	cfg: CoreControlFlow,
+	uses: (
+		value: CoreValueId,
+	) => ReadonlyArray<{ instruction: CoreInstructionId; position: number }>,
+	controlUses: (value: CoreValueId) => ReadonlyArray<CoreBlockId>,
+): CoreBigIntWrapCarry | undefined {
+	if (fn.isGenerator || fn.isAsync) return undefined;
+	const last = chain.at(-2)!;
+	const finish = chain.at(-1)!;
+	const kernel = fn.kernel;
+	const wrap = coreBigIntWrapFinish(
+		program,
+		fn,
+		last,
+		finish,
+		kernel.resultAt(kernel.instructionResultStart(last)),
+	);
+	if (wrap?.kind !== "width") return undefined;
+	const result = kernel.resultAt(kernel.instructionResultStart(finish));
+	if (uses(result).length !== 0) return undefined;
+	const [latch, extraUse] = controlUses(result);
+	if (latch === undefined || extraUse !== undefined) return undefined;
+
+	const edges = cfg.successors[latch] ?? [];
+	const backEdge = edges.find(
+		(edge) =>
+			cfg.edges.kind(edge) === "ordinary" && cfg.edges.arguments(edge).includes(result),
+	);
+	if (backEdge === undefined) return undefined;
+	const header = cfg.edges.to(backEdge);
+	const loop = cfg.loops.find((candidate) => candidate.header === header);
+	const block = fn.instructionBlock(finish);
+	if (
+		loop?.latches.size !== 1 ||
+		!loop.latches.has(latch) ||
+		!loop.blocks.has(block) ||
+		edges.some(
+			(edge) =>
+				edge !== backEdge &&
+				cfg.edges.kind(edge) === "ordinary" &&
+				cfg.edges.to(edge) === header,
+		)
+	)
+		return undefined;
+
+	const parameterIndex = cfg.edges.arguments(backEdge).indexOf(result);
+	const parameter = kernel.blockParameterValue(
+		kernel.blockParameterStart(header) + parameterIndex,
+	);
+	const operationUses = uses(parameter);
+	const insideUses = operationUses.filter(({ instruction }) =>
+		loop.blocks.has(fn.instructionBlock(instruction)),
+	);
+	const control = controlUses(parameter);
+	const leaf = insideUses[0];
+	if (
+		insideUses.length !== 1 ||
+		leaf === undefined ||
+		leaf.instruction === finish ||
+		!chain.includes(leaf.instruction) ||
+		(leaf.position !== 0 && leaf.position !== 1) ||
+		operand(fn, leaf.instruction, leaf.position) !== parameter ||
+		control.some((source) => loop.blocks.has(source))
+	)
+		return undefined;
+
+	const suspensions = fn
+		.opcodeSites()
+		.instructions(
+			["generatorStart", "await", "yield"].map(
+				(opcode) => fn.registry.require(opcode).id,
+			),
+		);
+	if (
+		suspensions.some((instruction) =>
+			loop.blocks.has(fn.instructionBlock(instruction)),
+		) ||
+		[...loop.blocks].some(
+			(member) =>
+				member !== header &&
+				(cfg.predecessors[member] ?? []).some(
+					(edge) => !loop.blocks.has(cfg.edges.from(edge)),
+				),
+		)
+	)
+		return undefined;
+
+	const outside = [
+		...control,
+		...operationUses.map(({ instruction }) => fn.instructionBlock(instruction)),
+	].filter((source) => !loop.blocks.has(source));
+	let exitBlock: CoreBlockId | undefined;
+	if (outside.length > 0) {
+		// The header can exit with its old parameter, so the finish must be in the body.
+		const [exit] = loop.exits;
+		if (block === header || loop.exits.length !== 1 || exit?.from !== header)
+			return undefined;
+		const target = exit.to;
+		if (
+			cfg.predecessors[target]?.length !== 1 ||
+			// The synthetic allocation precedes the target's exception-argument copies.
+			kernel.blockHandlerArgumentCount(target) !== 0 ||
+			outside.some((source) => !cfg.dominates(target, source))
+		)
+			return undefined;
+		exitBlock = target;
+	}
+
+	// Native polls can take declared handlers even where Core proves ordinary operations nonthrowing.
+	for (let index = 0; index < fn.handlerBlockCount; index++) {
+		const source = fn.handlerBlockAt(index);
+		const handler = kernel.blockHandlerBlock(source);
+		if (
+			handler === undefined ||
+			!cfg.reachable.has(source) ||
+			!cfg.reachable.has(handler)
+		)
+			continue;
+		if (handler !== header && loop.blocks.has(handler) && !loop.blocks.has(source))
+			return undefined;
+		if (
+			exitBlock !== undefined &&
+			cfg.dominates(exitBlock, handler) &&
+			!cfg.dominates(exitBlock, source)
+		)
+			return undefined;
+	}
+
+	// A second execution without a header transfer would still see the old parameter.
+	const seen = new Set([header]);
+	const pending: Array<CoreBlockId> = [];
+	const enqueueSuccessors = (from: CoreBlockId): void => {
+		for (const edge of cfg.successors[from] ?? []) pending.push(cfg.edges.to(edge));
+		const handler = kernel.blockHandlerBlock(from);
+		if (handler !== undefined) pending.push(handler);
+	};
+	enqueueSuccessors(block);
+	while (pending.length > 0) {
+		const next = pending.pop()!;
+		if (seen.has(next) || !loop.blocks.has(next)) continue;
+		if (next === block) return undefined;
+		seen.add(next);
+		enqueueSuccessors(next);
+	}
+	return Object.freeze({
+		node: leaf.instruction,
+		position: leaf.position,
+		width: wrap.bits,
+		signed: wrap.signed,
+		...(exitBlock === undefined ? {} : { exitBlock }),
+	});
 }

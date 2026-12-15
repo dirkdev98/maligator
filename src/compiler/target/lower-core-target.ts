@@ -865,6 +865,27 @@ function lowerCoreSpecializations(
 							return { kind, node: binary, position, definition: source };
 						})
 					: undefined;
+			const carry =
+				representation === "bigint-wrap-u64"
+					? coreSpecializationRecipePayloadAt(
+							recipeTable,
+							row,
+							"numeric-fusion",
+							"carried",
+						)
+					: undefined;
+			let carried: Extract<CoreAllocatedRegion, { kind: "numeric-fusion" }>["carried"];
+			if (carry !== undefined) {
+				const { node, exitBlock, ...wrap } = carry;
+				const binary = requireInstruction(node);
+				if (binary.type !== "binary")
+					throw new Error(`Core numeric plan ${id} lost its carried operand`);
+				carried = {
+					...wrap,
+					node: binary,
+					...(exitBlock === undefined ? {} : { exitBlock: requireBlock(exitBlock) }),
+				};
+			}
 			const chain = claims.slice(
 				0,
 				claims.length -
@@ -933,6 +954,7 @@ function lowerCoreSpecializations(
 							: "primitive-number-operands",
 				pairs,
 				...(bigIntWrapLeaves === undefined ? {} : { bigIntWrapLeaves }),
+				...(carried === undefined ? {} : { carried }),
 			});
 			continue;
 		}

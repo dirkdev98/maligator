@@ -248,6 +248,7 @@ import type {
 	NativeRecordParameter,
 	NativeRecordPass,
 	VmGuardPlan,
+	VmBigIntWrapCarry,
 	VmBigIntWrapLeaf,
 	VmRegion,
 	VmRegionAction,
@@ -355,6 +356,10 @@ interface NativeRegionTopology {
 	}>;
 	readonly numericFusionCandidates: ReadonlyArray<NativeNumericFusionCandidate>;
 	readonly bigIntWrapSourceByIp: ReadonlyMap<number, string>;
+	readonly bigIntWrapExitsByIp: ReadonlyMap<
+		number,
+		ReadonlyArray<VmBigIntWrapCarry & { readonly id: number }>
+	>;
 	readonly indexedLengthLoopActionByIp: ReadonlyMap<number, IndexedLengthLoopAction>;
 	readonly nativeStringMethodChainActionByIp: ReadonlyMap<
 		number,
@@ -8818,6 +8823,7 @@ interface NativeNumericFusionAction {
 	/** The chain computes modulo 2^64 for its final width or Number conversion. */
 	readonly wrapping: boolean;
 	readonly bigIntWrapLeaves?: ReadonlyArray<VmBigIntWrapLeaf>;
+	readonly carried?: VmBigIntWrapCarry;
 	/** The pairs in the action's chain. */
 	readonly pairs: number;
 	readonly id: number;
@@ -9120,6 +9126,10 @@ function analyzeNativeRegionTopology(
 	}
 	const numericFusionCandidates: Array<NativeNumericFusionCandidate> = [];
 	const bigIntWrapSourceByIp = new Map<number, string>();
+	const bigIntWrapExitsByIp = new Map<
+		number,
+		Array<VmBigIntWrapCarry & { readonly id: number }>
+	>();
 	for (const action of regionActions) {
 		const region = specializations[action.regionIndex];
 		if (region?.kind !== "numeric-fusion") continue;
@@ -9129,6 +9139,15 @@ function analyzeNativeRegionTopology(
 			if (leaf?.kind !== "number-source" || leaf.definitionIp !== action.ip)
 				throw new Error("Invalid wrapping BigInt source action");
 			bigIntWrapSourceByIp.set(action.ip, `__nf_${region.pairs[0]!.firstIp}_s${index}`);
+			continue;
+		}
+		if (action.role === "materialize") {
+			const carry = region.carried;
+			if (carry?.exitIp !== action.ip)
+				throw new Error("Invalid wrapping BigInt exit action");
+			const exits = bigIntWrapExitsByIp.get(action.ip) ?? [];
+			exits.push({ ...carry, id: region.pairs[0]!.firstIp });
+			bigIntWrapExitsByIp.set(action.ip, exits);
 			continue;
 		}
 		const pair = region.pairs[action.primaryIndex ?? -1];
@@ -9151,6 +9170,7 @@ function analyzeNativeRegionTopology(
 			truncating: region.representation === "binary-pairs-truncating-i32",
 			wrapping,
 			bigIntWrapLeaves: region.bigIntWrapLeaves,
+			carried: region.carried,
 			pairs: region.pairs.length,
 		};
 		numericFusionCandidates.push({
@@ -9376,6 +9396,7 @@ function analyzeNativeRegionTopology(
 		regexpIteratorProjections,
 		numericFusionCandidates,
 		bigIntWrapSourceByIp,
+		bigIntWrapExitsByIp,
 		indexedLengthLoopActionByIp,
 		nativeStringMethodChainActionByIp,
 		nativeBuiltinCollectionCallChainActionByIp,
@@ -9722,10 +9743,12 @@ function emitBody(
 	// An admitted region continues at its exit labels.
 	const jumpTargets =
 		fastPathPlans.numberRecordRegions.length === 0 &&
-		fastPathPlans.numericLoopRegions.length === 0
+		fastPathPlans.numericLoopRegions.length === 0 &&
+		topology.bigIntWrapExitsByIp.size === 0
 			? analysis.jumpTargets
 			: new Set([
 					...analysis.jumpTargets,
+					...topology.bigIntWrapExitsByIp.keys(),
 					...fastPathPlans.numberRecordRegions.map((plan) => plan.exitIp),
 					...fastPathPlans.numericLoopRegions.flatMap((plan) =>
 						plan.exits.map((exit) => exit.targetIp),
@@ -10453,6 +10476,7 @@ function emitBody(
 			const id = fusion.id;
 			if (fusion.wrapping) {
 				lines.push(`u64 __nf_${id}_bits = 0;`);
+				if (fusion.carried !== undefined) lines.push(`u64 __nf_${id}_carried = 0;`);
 				for (const [index, leaf] of (fusion.bigIntWrapLeaves ?? []).entries())
 					if (leaf.kind === "number-source") lines.push(`u64 __nf_${id}_s${index} = 0;`);
 				continue;
@@ -10633,6 +10657,7 @@ function emitBody(
 						nativeIteratorEntryPairVirtualizationActionByIp,
 						nativeArrayPairDestructureActionByIp,
 						numericFusionActionByIp,
+						topology.bigIntWrapExitsByIp,
 						indexedLengthLoopActionByIp,
 						nativeArrayPresenceProjectionActionByIp,
 						pairedArrayLoopActionByIp,
@@ -11407,6 +11432,25 @@ function emitBody(
 						rootContinuationSnapshots!.delete(ip);
 					}
 				}
+			}
+			for (const { id, register, width, signed } of topology.bigIntWrapExitsByIp.get(
+				ip,
+			) ?? []) {
+				// The allocator requests a poll. The next ordinary safepoint publishes the boxed value.
+				const handler = handlerTargets[ip];
+				const throwTarget =
+					handler === undefined
+						? nativeBodyReference(resources, "throwExit")
+						: `L${handler}`;
+				lines.push(
+					`    if (mal_value_is_empty(r${register})) {`,
+					`        MalValue wrapped = mal_value_from_bigint(mal_bigint_from_wrapped(&vm->heap, __nf_${id}_carried, ${width}, ${signed}));`,
+					`        if (MAL_THREW()) goto ${throwTarget};`,
+					`        r${register} = wrapped;`,
+					"    }",
+				);
+				const slot = rootPublication?.slots.get(register);
+				if (slot !== undefined) knownPublishedPrivateRoots.delete(slot);
 			}
 			if (captureEmission?.entry === ip) lines.push(...captureEmission.probeEntries);
 			const flushCapture = captureEmission?.publishCaptures.get(ip);
@@ -14791,6 +14835,10 @@ class NativeInstructionEmission {
 			const bits = (register: number, position: 0 | 1): string => {
 				if (wrap.role === "link" && register === wrap.first.dst)
 					return `__nf_${wrap.id}_bits`;
+				if (wrap.carried?.nodeIp === this.ip && wrap.carried.position === position) {
+					const value = this.boxed(register);
+					return `(mal_value_is_empty(${value}) ? __nf_${wrap.id}_carried : mal_bigint_low_u64(mal_value_to_bigint(${value})))`;
+				}
 				for (const [index, leaf] of (wrap.bigIntWrapLeaves ?? []).entries()) {
 					if (leaf.nodeIp !== this.ip || leaf.position !== position) continue;
 					return leaf.kind === "constant"
@@ -15909,6 +15957,12 @@ class NativeInstructionEmission {
 		if (wrap?.wrapping && wrap.role === "finish") {
 			// Core admits only a constant width of at most 64 or a mask below 2^53.
 			const bits = `__nf_${wrap.id}_bits`;
+			if (wrap.carried !== undefined)
+				return [
+					`__nf_${wrap.id}_carried = ${bits};`,
+					`r${instruction.dst} = MAL_VALUE_EMPTY;`,
+					this.callPoll(),
+				];
 			if (instruction.operation === "Number")
 				return [this.storeNumber(instruction.dst, `(f64) ${bits}`), this.callPoll()];
 			const operand = instruction.arguments[0]!;

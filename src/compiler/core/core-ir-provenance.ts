@@ -7,11 +7,12 @@ import { primordialNodeAt } from "../shared/primordial-catalog.ts";
 import { stringConstantEquals } from "../shared/string-constant.ts";
 import type { CoreAnalysisDefinition } from "./core-analysis-manager.ts";
 import {
+	coreBigIntWrapCarry,
 	coreBigIntWrapFinish,
 	coreBigIntWrapLeaves,
 	coreBigIntWrapNode,
 } from "./core-bigint-wrap.ts";
-import type { CoreBigIntWrapLeaf } from "./core-bigint-wrap.ts";
+import type { CoreBigIntWrapCarry, CoreBigIntWrapLeaf } from "./core-bigint-wrap.ts";
 import type { CoreCompilationContext } from "./core-compilation.ts";
 import {
 	coreForeignBorrows,
@@ -1077,6 +1078,7 @@ export type CoreLocalSpecializationCandidate =
 				| "binary-pairs-truncating-i32"
 				| "bigint-wrap-u64";
 			readonly bigIntWrapLeaves?: ReadonlyArray<CoreBigIntWrapLeaf>;
+			readonly carried?: CoreBigIntWrapCarry;
 	  })
 	| CoreStackObjectCandidate
 	| CoreDenseArrayCandidate
@@ -5167,6 +5169,7 @@ function discoverCandidates(
 			| "binary-pairs-truncating-i32"
 			| "bigint-wrap-u64",
 		bigIntWrapLeaves?: ReadonlyArray<CoreBigIntWrapLeaf>,
+		carried?: CoreBigIntWrapCarry,
 	): void => {
 		const stableInstructions = Object.freeze([
 			...new Set(instructions),
@@ -5181,6 +5184,7 @@ function discoverCandidates(
 				kind: "numeric-fusion",
 				representation,
 				...(bigIntWrapLeaves === undefined ? {} : { bigIntWrapLeaves }),
+				...(carried === undefined ? {} : { carried }),
 				function: functionId,
 				root,
 				instructions: stableInstructions,
@@ -5536,6 +5540,35 @@ function discoverCandidates(
 		} else continue;
 		wrapUsers.set(instruction, user);
 	}
+	let wrapControlUses: Map<CoreValueId, Array<CoreBlockId>> | undefined;
+	const wrapRoot = (value: CoreValueId): CoreValueId => roots.get(value) ?? value;
+	const wrapControlUseBlocks = (value: CoreValueId): ReadonlyArray<CoreBlockId> => {
+		const root = wrapRoot(value);
+		if (!index.controlUses.has(root)) return [];
+		if (wrapControlUses === undefined) {
+			const byValue = new Map<CoreValueId, Array<CoreBlockId>>();
+			const add = (value: CoreValueId, block: CoreBlockId): void => {
+				const key = wrapRoot(value);
+				const blocks = byValue.get(key);
+				if (blocks === undefined) byValue.set(key, [block]);
+				else blocks.push(block);
+			};
+			const kernel = fn.kernel;
+			for (const block of fn.blockIds()) {
+				const terminator = fn.blockTerminator(block);
+				const start = kernel.instructionOperandStart(terminator);
+				const count = kernel.instructionOperandCount(terminator);
+				for (let index = 0; index < count; index++)
+					add(kernel.operandAt(start + index), block);
+				const handlerStart = kernel.blockHandlerArgumentStart(block);
+				const handlerCount = kernel.blockHandlerArgumentCount(block);
+				for (let index = 0; index < handlerCount; index++)
+					add(kernel.handlerArgumentAt(handlerStart + index), block);
+			}
+			wrapControlUses = byValue;
+		}
+		return wrapControlUses.get(root) ?? [];
+	};
 	for (const instruction of wrapUsers.keys()) {
 		if (wrapInteriors.has(instruction)) continue;
 		const chain = [instruction];
@@ -5559,7 +5592,15 @@ function discoverCandidates(
 				index.locationIndices[source]! < index.locationIndices[node]!
 			);
 		});
-		addNumeric(instruction, chain, "bigint-wrap-u64", leaves);
+		const carried = coreBigIntWrapCarry(
+			program,
+			fn,
+			chain,
+			control,
+			(value) => index.uses.get(wrapRoot(value)) ?? [],
+			wrapControlUseBlocks,
+		);
+		addNumeric(instruction, chain, "bigint-wrap-u64", leaves, carried);
 	}
 	const values = Object.freeze(candidates);
 	return Object.freeze({

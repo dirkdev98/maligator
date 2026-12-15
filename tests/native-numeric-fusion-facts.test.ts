@@ -204,7 +204,7 @@ describe("primitive numeric fusion facts", () => {
 		expect(wrapping.map((region) => region.pairs.length).sort()).toEqual([2, 2]);
 	});
 
-	it("keeps the FNV-1a byte conversion and prime in the wrapping chain's low bits", () => {
+	it("carries FNV-1a state in bits and boxes it only when the loop exits", () => {
 		const out = inspectStaticValueFunction(
 			`function hash(bytes) {
 				let state = 14695981039346656037n;
@@ -222,6 +222,9 @@ describe("primitive numeric fusion facts", () => {
 			(region) => region.representation === "bigint-wrap-u64",
 		);
 		if (wrap?.kind !== "numeric-fusion") throw new Error("Missing wrapping fusion");
+		const carry = wrap.carried;
+		if (carry?.exitIp === undefined) throw new Error("Missing carried FNV loop exit");
+		expect(carry).toMatchObject({ width: 64, signed: false });
 		expect(wrap.bigIntWrapLeaves).toMatchObject([
 			{ kind: "number-source" },
 			{ kind: "constant", bits: 1099511628211n },
@@ -241,6 +244,53 @@ describe("primitive numeric fusion facts", () => {
 		expect(conversion?.[3]).toContain("mal_bigint_from_number(");
 		expect(c).toMatch(/__nf_\d+_bits = .* \^ __nf_\d+_s\d+;/);
 		expect(c).toMatch(/__nf_\d+_bits = __nf_\d+_bits \* UINT64_C\(0x100000001b3\);/);
+		const exit = c.slice(c.indexOf(`\nL${carry.exitIp}:;`));
+		expect(exit).toMatch(
+			new RegExp(
+				`^\\nL${carry.exitIp}:;\\s+if \\(mal_value_is_empty\\(r${carry.register}\\)\\) \\{[^}]*mal_bigint_from_wrapped\\(`,
+			),
+		);
+		expect(c.match(/mal_bigint_from_wrapped\(/g)).toHaveLength(1);
+	});
+
+	it.each([
+		[
+			"the loop reads the old state again",
+			"function run(n) { let h = 1n; for (let i = 0; i < n; i++) { if (h === 0n) break; h = BigInt.asUintN(64, h * 5n + 7n); } return h; }",
+		],
+		[
+			"a second exit exposes the state",
+			"function run(n, stop) { let h = 1n; for (let i = 0; i < n; i++) { if (stop(i)) break; h = BigInt.asUintN(64, h * 5n + 7n); } return h; }",
+		],
+		[
+			"an exception can expose the state in a catch block",
+			"function run(n, raise) { let h = 1n; try { for (let i = 0; i < n; i++) { raise(i); h = BigInt.asUintN(64, h * 5n + 7n); } } catch { return h; } return h; }",
+		],
+		[
+			"the function is a generator",
+			"function* run(n) { let h = 1n; for (let i = 0; i < n; i++) h = BigInt.asUintN(64, h * 5n + 7n); yield h; }",
+		],
+		[
+			"the finish has a second consumer",
+			"function run(n, observe) { let h = 1n; for (let i = 0; i < n; i++) { h = BigInt.asUintN(64, h * 5n + 7n); observe(h); } return h; }",
+		],
+		[
+			"the header computes a finish it can discard on exit",
+			"function run(again) { let h = 1n; let next; while ((next = BigInt.asUintN(64, h * 5n + 7n), again())) h = next; return h; }",
+		],
+		[
+			"an inner cycle recomputes the finish before the back edge",
+			"function run(n, again) { let h = 1n; for (let i = 0; i < n; i++) { let next; do { next = BigInt.asUintN(64, h * 5n + 7n); } while (again()); h = next; } return h; }",
+		],
+	] as const)("keeps the wrapping loop boxed when %s", (_reason, source) => {
+		const out = inspectStaticValueFunction(`${source} globalThis.run = run;`, "run", {
+			locked: true,
+		});
+		const wrap = out.native.specializations
+			.filter((region) => region.kind === "numeric-fusion")
+			.find((region) => region.representation === "bigint-wrap-u64");
+		expect(wrap).toBeDefined();
+		expect(wrap?.carried).toBeUndefined();
 	});
 
 	it("keeps a typed entry's valid fusion prefix when a String tail cuts admission", () => {

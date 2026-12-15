@@ -890,7 +890,10 @@ function pendingLocalCandidate(
 													composition: "overlay",
 													...(candidate.bigIntWrapLeaves === undefined
 														? {}
-														: { bigIntWrapLeaves: candidate.bigIntWrapLeaves }),
+														: {
+																bigIntWrapLeaves: candidate.bigIntWrapLeaves,
+																carried: candidate.carried,
+															}),
 												}
 											: candidate.kind === "string-split-cursor"
 												? {

@@ -10,7 +10,7 @@ import {
 } from "../../src/test-harness.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
-it("preserves wrapping BigInt results and conversion order across backends", () => {
+it("preserves wrapping BigInt results, loop state and conversion order across backends", () => {
 	const fixture = "tests/local/bigint-wrap-leaves.js";
 	const expected = nodeReferenceOutput([fixture]);
 	const outDir = mkdtempSync(join(tmpdir(), "mal-bigint-wrap-leaves-"));
@@ -25,15 +25,16 @@ it("preserves wrapping BigInt results and conversion order across backends", () 
 			outDir,
 		});
 		const { runtime, native } = pair.programImage;
-		for (const name of ["hash", "signed", "masked", "pair"]) {
-			const fn = native.functions.find(
+		const functionNamed = (name: string) =>
+			native.functions.find(
 				({ body }) =>
 					String.fromCharCode(
 						...(runtime.stringConstants[body.nameStringIndex] ?? []),
 					) === name,
 			);
+		for (const name of ["hash", "signed", "masked", "pair"]) {
 			expect(
-				fn?.specializations.some(
+				functionNamed(name)?.specializations.some(
 					(region) =>
 						region.kind === "numeric-fusion" &&
 						region.bigIntWrapLeaves?.filter((leaf) => leaf.kind === "number-source")
@@ -41,6 +42,19 @@ it("preserves wrapping BigInt results and conversion order across backends", () 
 				),
 				name,
 			).toBe(true);
+		}
+		for (const [name, width, signed, materializes] of [
+			["lcg", 64, false, true],
+			["nested", 32, false, true],
+			["retryAfterThrow", 17, true, true],
+			["discard", 64, false, false],
+			["signed64", 64, true, true],
+		] as const) {
+			const carry = functionNamed(name)
+				?.specializations.filter((region) => region.kind === "numeric-fusion")
+				.find((region) => region.carried !== undefined)?.carried;
+			expect(carry, name).toMatchObject({ width, signed });
+			expect(carry?.exitIp !== undefined, name).toBe(materializes);
 		}
 		for (const binary of [pair.compiled, pair.interpreted])
 			expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);

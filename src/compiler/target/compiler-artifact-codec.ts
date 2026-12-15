@@ -112,6 +112,7 @@ import {
 	validateNativeRecordCalls,
 	validateNativeLiteralSwitches,
 	validateNativeNumericSortCallback,
+	vmBigIntWrapCarryIsValid,
 	vmBigIntWrapLeavesAreValid,
 	vmBigIntWrapPairIsValid,
 	vmRegionActions,
@@ -127,6 +128,7 @@ import type {
 	NativeInstructionPlan,
 	NativeRecordUses,
 	ProgramImage,
+	VmBigIntWrapCarry,
 	VmBigIntWrapLeaf,
 	VmGuardedBuiltinCall,
 	VmRegisterRepresentation,
@@ -149,7 +151,7 @@ import type {
 /** Host-compiler cache format. This metadata never reaches the VM loader. */
 export const COMPILER_ARTIFACT_MAGIC = 0x434c414d; // "MALC" little-endian
 // Internal artifacts are hard cut-overs: stale cache entries rebuild.
-export const COMPILER_ARTIFACT_VERSION = 518;
+export const COMPILER_ARTIFACT_VERSION = 519;
 
 /** Direct entries of C library bindings, as `binding-unit.ts` names them. */
 const FOREIGN_CALL_SYMBOL = /^mal_ffi_direct\d+_\w+$/;
@@ -3458,6 +3460,16 @@ function writeCompilerArtifact(
 							w.u8(leaf.kind === "constant" ? 0 : 1);
 							if (leaf.kind === "constant") w.u64(leaf.bits);
 						}
+						const carry = region.carried;
+						w.u8(carry === undefined ? 0 : 1);
+						if (carry !== undefined) {
+							w.i32(carry.nodeIp);
+							w.u8(carry.position);
+							w.i32(carry.register);
+							w.u8(carry.width);
+							w.u8(carry.signed ? 1 : 0);
+							w.i32(carry.exitIp ?? -1);
+						}
 					}
 					break;
 				case "regexp-exec-projection":
@@ -3857,7 +3869,7 @@ function validateRegion(
 			validateStackObjectPlanRegion(fn, region);
 			break;
 		case "numeric-fusion":
-			validateNumericFusionRegion(fn, region, bigintConstants);
+			validateNumericFusionRegion(fn, region, bigintConstants, registerRepresentations);
 			break;
 	}
 	if (region.composition !== "overlay") {
@@ -3883,6 +3895,7 @@ function validateNumericFusionRegion(
 	fn: BytecodeFunction,
 	region: Extract<VmRegion, { kind: "numeric-fusion" }>,
 	bigintConstants: ReadonlyArray<bigint>,
+	registerRepresentations: ReadonlyArray<VmRegisterRepresentation>,
 ): void {
 	// A chain's pairs share their link ips: each pair starts where the previous one finished.
 	const payloadIps = [
@@ -3940,6 +3953,7 @@ function validateNumericFusionRegion(
 		region.cost.metadataOperations !== payloadIps.length ||
 		(region.representation === "bigint-wrap-u64") !==
 			(region.bigIntWrapLeaves !== undefined) ||
+		!vmBigIntWrapCarryIsValid(fn, region, registerRepresentations) ||
 		(region.bigIntWrapLeaves !== undefined &&
 			!vmBigIntWrapLeavesAreValid(
 				fn,
@@ -6984,6 +6998,7 @@ function readCompilerArtifact(
 						throw new RangeError("program-image-codec: invalid numeric-fusion guard");
 					}
 					let bigIntWrapLeaves: Array<VmBigIntWrapLeaf> | undefined;
+					let carried: VmBigIntWrapCarry | undefined;
 					if (fusion.representation === "bigint-wrap-u64") {
 						const leafCount = r.count(4);
 						if (leafCount > pairCount + 1)
@@ -7005,6 +7020,29 @@ function readCompilerArtifact(
 									: { ...common, kind: "number-source" },
 							);
 						}
+						const carryTag = r.u8();
+						if (carryTag > 1)
+							throw new RangeError(
+								"program-image-codec: invalid numeric-fusion carry tag",
+							);
+						if (carryTag === 1) {
+							const nodeIp = r.i32();
+							const position = r.u8();
+							const register = r.i32();
+							const width = r.u8();
+							const signed = r.u8();
+							const exitIp = r.i32();
+							if ((position !== 0 && position !== 1) || signed > 1 || exitIp < -1)
+								throw new RangeError("program-image-codec: invalid numeric-fusion carry");
+							carried = {
+								nodeIp,
+								position,
+								register,
+								width,
+								signed: signed === 1,
+								...(exitIp === -1 ? {} : { exitIp }),
+							};
+						}
 					}
 					region = {
 						kind: "numeric-fusion",
@@ -7023,6 +7061,7 @@ function readCompilerArtifact(
 						runtimeGuard: fusion.runtimeGuard,
 						pairs,
 						...(bigIntWrapLeaves === undefined ? {} : { bigIntWrapLeaves }),
+						...(carried === undefined ? {} : { carried }),
 					};
 				} else if (kindTag === 15) {
 					const runtimeGuardTag = r.u8();

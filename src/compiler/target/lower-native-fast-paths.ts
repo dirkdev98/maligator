@@ -5732,6 +5732,18 @@ export function analyzeNativeFastPaths(
 					numericLoopBlocked.add(action.ip);
 					break;
 				}
+				if (
+					region.carried !== undefined &&
+					(action.role === "materialize" ||
+						action.ip === region.carried.nodeIp ||
+						action.ip === region.pairs.at(-1)?.finishIp)
+				) {
+					blocked.add(action.ip);
+					numericLoopBlocked.add(action.ip);
+					snapshotBlocked.add(action.ip);
+					mapEntryBlocked.add(action.ip);
+				}
+				if (action.role === "materialize") break;
 				const pair = region.pairs[action.primaryIndex!]!;
 				if (
 					native.instructions[pair.firstIp]?.kind !== "unsigned-arithmetic" &&

@@ -1,7 +1,7 @@
 import type { CompilerGuardPlan, KnownBuiltinCall } from "../shared/compiler-facts.ts";
 import type { CompilerInstruction } from "../shared/compiler-instruction.ts";
 import type { CompilerIntegerRange } from "../shared/integer-range.ts";
-import type { CoreBigIntWrapLeaf } from "./core-bigint-wrap.ts";
+import type { CoreBigIntWrapCarry, CoreBigIntWrapLeaf } from "./core-bigint-wrap.ts";
 import type { CoreExactCollectionBrand } from "./core-heap-brands.ts";
 import type {
 	CoreBlockId,
@@ -558,6 +558,7 @@ export type CorePlanSpecialization =
 	| CorePlanSpecializationBase<"guarded-direct-call">
 	| (CorePlanSpecializationBase<"numeric-fusion"> & {
 			readonly bigIntWrapLeaves?: ReadonlyArray<CoreBigIntWrapLeaf>;
+			readonly carried?: CoreBigIntWrapCarry;
 	  })
 	| CorePlanStackObjectSpecialization
 	| CorePlanDenseArraySpecialization
@@ -1236,6 +1237,10 @@ export interface CoreAllocatedNumericFusionRegion extends CoreAllocatedRegionEnv
 			{ type: "createBigint" | "callKnown" }
 		>;
 	}>;
+	readonly carried?: Omit<CoreBigIntWrapCarry, "node" | "exitBlock"> & {
+		readonly node: Extract<CompilerInstruction, { type: "binary" }>;
+		readonly exitBlock?: number;
+	};
 }
 
 export interface CoreAllocatedIndexedLengthLoopRegion extends CoreAllocatedRegionEnvelope<

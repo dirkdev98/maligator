@@ -39,12 +39,6 @@ themselves commit the project to optimizing every API.
       consumer, separating conversion, traversal and checksum cost. Preserve
       input-scaling coverage.
 
-- [ ] Keep a loop-carried 64-bit BigInt unboxed between iterations in the
-      `bigint-hash-consumer` FNV-1a loop instead of boxing the wrapped product on every
-      back edge; that box is the loop's one allocation per byte, since `BigInt(byte)`
-      comes from the small-BigInt cache. It needs a 64-bit BigInt representation for
-      phis whose inputs are wrapping results. Wider `BigInt(int32)` leaves still box.
-
 - [ ] Share the last 81 of 466 eval overlay objects between the realms-disabled and
       product-defaults eval runtimes, which a macOS remainder shard rebakes one after
       the other. Those units reach the locked Array species shortcut in

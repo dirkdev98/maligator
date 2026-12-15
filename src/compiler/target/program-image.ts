@@ -886,6 +886,15 @@ export type VmBigIntWrapLeaf = {
 	| { readonly kind: "number-source" }
 );
 
+export interface VmBigIntWrapCarry {
+	readonly nodeIp: number;
+	readonly position: 0 | 1;
+	readonly register: number;
+	readonly width: number;
+	readonly signed: boolean;
+	readonly exitIp?: number;
+}
+
 export type VmNumericFusionRegion = VmRegionEnvelope<
 	"numeric-fusion",
 	"binary-pairs-f64" | "binary-pairs-truncating-i32" | "bigint-wrap-u64",
@@ -902,6 +911,7 @@ export type VmNumericFusionRegion = VmRegionEnvelope<
 		readonly firstUsePosition: 1 | 2;
 	}>;
 	readonly bigIntWrapLeaves?: ReadonlyArray<VmBigIntWrapLeaf>;
+	readonly carried?: VmBigIntWrapCarry;
 };
 
 /** The operand guard each numeric-fusion representation implies. */
@@ -953,6 +963,80 @@ export function vmBigIntWrapPairIsValid(
 		: (finish.operation === "BigInt.asUintN" || finish.operation === "BigInt.asIntN") &&
 				finish.arguments.length === 2 &&
 				finish.arguments[1] === first.dst;
+}
+
+export function vmBigIntWrapCarryIsValid(
+	fn: BytecodeFunction,
+	region: Pick<
+		VmNumericFusionRegion,
+		"pairs" | "bigIntWrapLeaves" | "carried" | "representation"
+	>,
+	reps: ReadonlyArray<VmRegisterRepresentation>,
+): boolean {
+	const carry = region.carried;
+	if (carry === undefined) return true;
+	const { nodeIp, position, register, width, signed, exitIp } = carry;
+	const index = region.pairs.findIndex((pair) => pair.firstIp === nodeIp);
+	const node = fn.instructions[nodeIp];
+	const finishIp = region.pairs.at(-1)?.finishIp ?? -1;
+	const finish = fn.instructions[finishIp];
+	if (
+		region.representation !== "bigint-wrap-u64" ||
+		fn.isAsync ||
+		fn.isGenerator ||
+		index < 0 ||
+		node?.opcode !== "BINARY" ||
+		node.left === node.right ||
+		(position !== 0 && position !== 1) ||
+		(position === 0 ? node.left : node.right) !== register ||
+		(index > 0 && region.pairs[index - 1]!.firstUsePosition === position + 1) ||
+		region.bigIntWrapLeaves?.some(
+			(leaf) => leaf.nodeIp === nodeIp && leaf.position === position,
+		) ||
+		!Number.isInteger(width) ||
+		width < 1 ||
+		width > 64 ||
+		typeof signed !== "boolean" ||
+		finish?.opcode !== "CALL_KNOWN" ||
+		finish.operation !== (signed ? "BigInt.asIntN" : "BigInt.asUintN") ||
+		finish.construct ||
+		finish.argumentMode !== undefined ||
+		finish.arguments.length !== 2 ||
+		reps[register] !== "boxed" ||
+		reps[finish.dst] !== "boxed" ||
+		(exitIp !== undefined &&
+			(!Number.isInteger(exitIp) ||
+				exitIp <= 0 ||
+				exitIp >= fn.instructions.length ||
+				region.pairs.some(
+					(pair) => pair.firstIp === exitIp || pair.finishIp === exitIp,
+				) ||
+				!fn.instructions.some(
+					(op) =>
+						(op.opcode === "JUMP" || op.opcode === "JUMP_IF") && op.targetIp === exitIp,
+				)))
+	)
+		return false;
+	const operand = decodeVmValueOperand(finish.arguments[0]!);
+	if (operand.kind !== "register")
+		return operand.kind === "number" && operand.value === width;
+	const body = analyzeNativeBodyFacts(fn);
+	return fn.instructions.some(
+		(op, ip) =>
+			(op.opcode === "CREATE_NUMBER" || op.opcode === "CREATE_F64") &&
+			op.dst === operand.register &&
+			op.value === width &&
+			nativeVirtualValueFlow(
+				fn.instructions,
+				ip,
+				op.dst,
+				undefined,
+				body.handlerTargets,
+				body,
+			)
+				.get(finishIp)
+				?.must.has(op.dst) === true,
+	);
 }
 
 export function vmBigIntWrapLeavesAreValid(
@@ -1322,6 +1406,8 @@ export function vmRegionActions(
 				for (const [index, leaf] of (region.bigIntWrapLeaves ?? []).entries())
 					if (leaf.kind === "number-source")
 						add(regionIndex, leaf.definitionIp, "source", index);
+				if (region.carried?.exitIp !== undefined)
+					add(regionIndex, region.carried.exitIp, "materialize");
 				break;
 			case "stack-object-plan":
 				for (const [siteIndex, site] of region.sites.entries()) {
@@ -4544,6 +4630,25 @@ function lowerExecutionFunctionToNativePlan(
 					throw coreRegionError(region.kind, "missing leaf constant");
 				return { ...common, kind: leaf.kind, bits: BigInt.asUintN(64, value) };
 			});
+			let carried: VmBigIntWrapCarry | undefined;
+			if (region.carried !== undefined) {
+				const { node, exitBlock, ...wrap } = region.carried;
+				const nodeIp = instructionIndexByTargetInstruction.get(node);
+				const exitIp = exitBlock === undefined ? undefined : blockStartIps.get(exitBlock);
+				const register = node.registers[wrap.position + 1];
+				if (
+					nodeIp === undefined ||
+					register === undefined ||
+					(exitBlock !== undefined && exitIp === undefined)
+				)
+					throw coreRegionError(region.kind, "missing carried operand or exit");
+				carried = {
+					...wrap,
+					nodeIp,
+					register,
+					...(exitIp === undefined ? {} : { exitIp }),
+				};
+			}
 			// A chain's pairs share their link ips: each pair starts where the previous one finished.
 			const payloadIps = [
 				...resolvedPairs.map((pair) => pair.firstIp),
@@ -4587,6 +4692,16 @@ function lowerExecutionFunctionToNativePlan(
 				region.cost.metadataOperations === payloadIps.length &&
 				(region.representation === "bigint-wrap-u64") ===
 					(bigIntWrapLeaves !== undefined) &&
+				vmBigIntWrapCarryIsValid(
+					bytecode,
+					{
+						representation: region.representation,
+						pairs: resolvedPairs,
+						bigIntWrapLeaves,
+						carried,
+					},
+					fn.registerRepresentations,
+				) &&
 				(bigIntWrapLeaves === undefined ||
 					vmBigIntWrapLeavesAreValid(
 						bytecode,
@@ -4659,6 +4774,7 @@ function lowerExecutionFunctionToNativePlan(
 					firstUsePosition: pair.firstUsePosition,
 				})),
 				...(bigIntWrapLeaves === undefined ? {} : { bigIntWrapLeaves }),
+				...(carried === undefined ? {} : { carried }),
 			});
 			continue;
 		}
