@@ -1,4 +1,5 @@
 import { unconfinedDynamicCode } from "../shared/compiler-facts.ts";
+import { compilerPropertyKeyIsArrayIndex } from "../shared/property-key.ts";
 import { coreInitializedCapturedReadMembership } from "./core-compilation.ts";
 import type { CoreCompilationContext } from "./core-compilation.ts";
 import type { CoreEditor } from "./core-editor.ts";
@@ -35,14 +36,23 @@ function* uses(fn: CoreFunctionStore, value: CoreValueId) {
 	}
 }
 
-function memberKey(fn: CoreFunctionStore, at: CoreInstructionId, array: boolean) {
-	if (fn.instructionCode(at) === Op.loadPropertyStatic)
-		return array ? undefined : fn.instructionAttributes(at).stringIndex;
-	const definition = literalDefinition(fn, operand(fn, at, 1));
+function memberKey(
+	program: CoreProgram,
+	fn: CoreFunctionStore,
+	at: CoreInstructionId,
+	array: boolean,
+) {
+	const named = fn.instructionCode(at) === Op.loadPropertyStatic;
+	const definition = named ? at : literalDefinition(fn, operand(fn, at, 1));
 	if (definition === undefined) return undefined;
 	const attrs = fn.instructionAttributes(definition);
-	if (!array && fn.instructionCode(definition) === Op.createString)
-		return attrs.stringIndex;
+	if (named || fn.instructionCode(definition) === Op.createString) {
+		if (typeof attrs.stringIndex !== "number") return undefined;
+		if (!array) return attrs.stringIndex;
+		// `"0"` names element 0, while `"00"` and `"-0"` name ordinary properties.
+		const text = program.stringConstantText(attrs.stringIndex);
+		return compilerPropertyKeyIsArrayIndex(text) ? Number(text) : undefined;
+	}
 	if (
 		array &&
 		fn.instructionCode(definition) === Op.createNumber &&
@@ -122,7 +132,7 @@ function privateMember(
 			if (typeof key === "number") fields.set(key, operand(fn, allocation, index));
 	} else {
 		if (define === undefined) return;
-		const key = memberKey(fn, define, array);
+		const key = memberKey(program, fn, define, array);
 		if (typeof key !== "number") return;
 		if (array) {
 			const length = fn.instructionAttributes(allocation).length;
@@ -176,14 +186,14 @@ function reachesReceiver(
 }
 
 /** Every read of the holder must select the same member for one closure to replace it. */
-function selectedKey(cell: Candidate, array: boolean) {
+function selectedKey(program: CoreProgram, cell: Candidate, array: boolean) {
 	let selected: number | undefined;
 	for (const { fn, at: load } of cell.reads) {
 		for (const { at, position } of uses(fn, literalResult(fn, load))) {
 			const code = fn.instructionCode(at);
 			if (position !== 0 || (code !== Op.loadProperty && code !== Op.loadPropertyStatic))
 				continue;
-			const key = memberKey(fn, at, array);
+			const key = memberKey(program, fn, at, array);
 			if (typeof key !== "number" || (selected !== undefined && key !== selected)) return;
 			selected = key;
 		}
@@ -208,6 +218,7 @@ function startsEmpty(fn: CoreFunctionStore, key: string) {
 }
 
 function projectedReads(
+	program: CoreProgram,
 	cell: Candidate,
 	address: string,
 	member: {
@@ -230,7 +241,7 @@ function projectedReads(
 			if (
 				position === 0 &&
 				(code === Op.loadProperty || code === Op.loadPropertyStatic) &&
-				memberKey(fn, at, member.array) === member.key &&
+				memberKey(program, fn, at, member.array) === member.key &&
 				fn.valueRepresentation(literalResult(fn, at)) === fn.valueRepresentation(receiver)
 			)
 				properties.add(at);
@@ -315,13 +326,14 @@ export function forwardCapturedMembers(
 		if (!cell.reads.length) continue;
 		const member = privateMember(program, cell, readSlots, foreignWrites);
 		if (!member) continue;
-		const selected = selectedKey(cell, member.array);
+		const selected = selectedKey(program, cell, member.array);
 		const field = selected === undefined ? undefined : member.fields.get(selected);
 		const ignoresReceiver =
 			field === undefined ? undefined : memberClosure(program, cell.fn, field);
 		if (selected === undefined || field === undefined || ignoresReceiver === undefined)
 			continue;
 		const reads = projectedReads(
+			program,
 			cell,
 			key,
 			{ array: member.array, key: selected, ignoresReceiver },

@@ -148,3 +148,16 @@ function superArrow() {
 	return () => typeof ops.self()().self;
 }
 console.log(superArrow()());
+
+function makeIndexed(n) {
+	const handlers = [() => n];
+	return () => handlers["0"]();
+}
+globalThis.makeIndexed = makeIndexed;
+console.log(globalThis.makeIndexed(5)(), globalThis.makeIndexed(8)());
+
+function noncanonicalKeys(n) {
+	const handlers = [() => n];
+	return () => `${typeof handlers["00"]} ${typeof handlers["-0"]}`;
+}
+console.log(noncanonicalKeys(1)());
