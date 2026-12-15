@@ -817,6 +817,61 @@ static MalValue mal_builtin_object_get_own_property_descriptor(MalVm *vm, MalVal
     return result;
 }
 
+MalValue mal_builtin_object_get_own_descriptor_value(
+    MalVm *vm, MalValue target, MalValue key_value, bool optional
+) {
+    // ToObject must complete before ToPropertyKey can run user code.
+    if (!mal_value_is_object(target)) {
+        if (mal_value_is_nil(target)) {
+            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot convert undefined or null to object");
+            return MAL_VALUE_UNDEFINED;
+        }
+        target = mal_builtin_object_box_primitive(vm, target);
+        if (mal_value_is_undefined(target)) return MAL_VALUE_UNDEFINED;
+    }
+
+    MalValue roots[] = {target, MAL_VALUE_UNDEFINED};
+    MalRootSpan span;
+    mal_gc_root(&span, roots, countof(roots));
+    MalValue result = MAL_VALUE_UNDEFINED;
+    MalKey key;
+    if (!mal_vm_to_property_query(vm, key_value, &key)) goto done;
+    roots[1] = key.value;
+
+    bool present;
+    MalPropertyDesc desc;
+    if (!mal_builtin_object_get_own(vm, target, key, &present, &desc)) goto done;
+    if (present) {
+        switch (mal_value_heap_type(target)) {
+            case MAL_HEAP_OBJECT:
+            case MAL_HEAP_ARRAY_OBJECT:
+            case MAL_HEAP_ARGUMENTS_OBJECT:
+            case MAL_HEAP_PRIMITIVE_WRAPPER_OBJECT:
+            case MAL_HEAP_TYPED_ARRAY_OBJECT:
+                if ((desc.flags & MAL_PROPERTY_ACCESSOR) == 0) {
+                    result = desc.value;
+                    goto done;
+                }
+                break;
+            default:
+                break;
+        }
+        // Accessors reach Object.prototype with the descriptor as the receiver.
+        roots[0] = mal_builtin_object_descriptor_object(vm, desc);
+    } else if (optional) {
+        // The chain must still distinguish absence from a present nullish value.
+        result = MAL_VALUE_EMPTY;
+        goto done;
+    } else {
+        roots[0] = MAL_VALUE_UNDEFINED;
+    }
+    mal_vm_get_property(vm, roots[0], mal_intrinsic_static_string_key(vm, "value"), &result);
+
+done:
+    mal_gc_unroot(&span);
+    return result;
+}
+
 // Compute target.[[GetOwnProperty]](key) and, when present, CreateDataProperty
 // it onto the descriptors result. Returns false on an abrupt completion.
 static bool mal_builtin_object_descriptors_put(

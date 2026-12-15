@@ -1,5 +1,8 @@
 import { evaluateConstantBuiltin } from "../shared/constant-builtins.ts";
 import { CoreEditor } from "./core-editor.ts";
+import { CORE_CONTROL_FLOW_BUNDLE_ANALYSIS } from "./core-ir-control-flow.ts";
+import type { CoreControlFlow } from "./core-ir-control-flow.ts";
+import { coreInstructionId } from "./core-ir.ts";
 import type { CoreInstructionId, CoreValueId } from "./core-ir.ts";
 import { literalDefinition, literalGraph, literalResult } from "./core-literal-graph.ts";
 import * as Op from "./core-opcode-ids.ts";
@@ -91,17 +94,106 @@ export function coreStaticArraySearchPlan(
 	return { args, elements, fact, includes };
 }
 
+const descriptorOperation = "Object.getOwnPropertyDescriptor";
+
+function descriptorValueRead(
+	program: CoreProgram,
+	fn: CoreFunctionStore,
+	instruction: CoreInstructionId,
+	value: CoreValueId,
+): boolean {
+	const { kernel } = fn;
+	if (fn.instructionCode(instruction) !== Op.loadPropertyStatic) return false;
+	const key = fn.instructionAttributes(instruction).stringIndex;
+	return (
+		kernel.operandAt(kernel.instructionOperandStart(instruction)) === value &&
+		typeof key === "number" &&
+		program.stringConstantText(key) === "value"
+	);
+}
+
+function descriptorValueProjection(
+	program: CoreProgram,
+	fn: CoreFunctionStore,
+	instruction: CoreInstructionId,
+	flow: () => CoreControlFlow,
+) {
+	const { kernel } = fn;
+	if (kernel.instructionOperandCount(instruction) !== 3) return undefined;
+	const attrs = fn.instructionAttributes(instruction);
+	if (attrs.construct || attrs.argumentMode !== undefined) return undefined;
+	const descriptor = kernel.resultAt(kernel.instructionResultStart(instruction));
+	if (kernel.valueHandlerUseCount(descriptor) !== 0) return undefined;
+	let next = fn.instructionNext(instruction);
+	if (next === undefined) return undefined;
+	if (
+		fn.valueUseCount(descriptor) === 1 &&
+		descriptorValueRead(program, fn, next, descriptor)
+	)
+		return { read: next };
+	if (fn.valueUseCount(descriptor) !== 2) return undefined;
+
+	if (fn.instructionCode(next) === Op.createUndefined) next = fn.instructionNext(next);
+	if (next === undefined || fn.instructionCode(next) !== Op.binary) return undefined;
+	const operator = fn.instructionAttributes(next).operator;
+	if (operator !== "==" && operator !== "===") return undefined;
+	const comparison = kernel.instructionOperandStart(next);
+	if (kernel.operandAt(comparison) !== descriptor) return undefined;
+	const nil = kernel.operandAt(comparison + 1);
+	if (
+		kernel.valueDefinitionKind(nil) !== 1 ||
+		fn.instructionCode(coreInstructionId(kernel.valueDefinitionOwner(nil))) !==
+			Op.createUndefined
+	)
+		return undefined;
+
+	const block = fn.instructionBlock(instruction);
+	const branch = fn.blockTerminator(block);
+	const condition = kernel.resultAt(kernel.instructionResultStart(next));
+	if (
+		fn.instructionNext(next) !== branch ||
+		fn.instructionHeader(branch) !== "branch" ||
+		kernel.operandAt(kernel.instructionOperandStart(branch)) !== condition ||
+		fn.valueUseCount(condition) !== 1 ||
+		kernel.valueHandlerUseCount(condition) !== 0
+	)
+		return undefined;
+
+	const readBlock = kernel.terminatorEdgeBlock(kernel.terminatorEdgeStart(branch) + 1);
+	const read = coreInstructionId(fn.blockFirstInstruction(readBlock));
+	if (!descriptorValueRead(program, fn, read, descriptor)) return undefined;
+	const predecessors = flow().predecessors[readBlock];
+	if (predecessors?.length !== 1) return undefined;
+	// The fused read can throw or call a getter. Keep its exception target and
+	// operands when executing it before the optional branch.
+	if (kernel.blockHandlerBlock(block) !== kernel.blockHandlerBlock(readBlock))
+		return undefined;
+	const handlers = kernel.blockHandlerArgumentCount(block);
+	if (handlers !== kernel.blockHandlerArgumentCount(readBlock)) return undefined;
+	for (let index = 0; index < handlers; index++) {
+		if (
+			kernel.handlerArgumentAt(kernel.blockHandlerArgumentStart(block) + index) !==
+			kernel.handlerArgumentAt(kernel.blockHandlerArgumentStart(readBlock) + index)
+		)
+			return undefined;
+	}
+	return { read, missingTest: next };
+}
+
 export const lowerKnownOperationResults: CoreFunctionPass = {
 	name: "lower-known-operation-results",
 	stage: "memory",
 	requiredFunctionOpcodesAny: ["callKnown"],
 	admission: {
-		predicate: "array search, join, or own-key call with a static receiver candidate",
-		hasOpportunity({ program, function: functionId }) {
+		predicate: "array or own-property builtin with an eligible result projection",
+		hasOpportunity({ program, function: functionId, compilationContext }) {
 			const fn = program.function(functionId);
 			return [...fn.instructionIds()].some((instruction) => {
 				if (fn.instructionCode(instruction) !== Op.callKnown) return false;
 				const attributes = fn.instructionAttributes(instruction);
+				const world = compilationContext.facts.world;
+				if (attributes.operation === descriptorOperation)
+					return world.primordialPolicy === "locked" && !world.realms;
 				return (
 					[
 						"Array.prototype.includes",
@@ -118,15 +210,41 @@ export const lowerKnownOperationResults: CoreFunctionPass = {
 			});
 		},
 	},
-	requiredAnalyses: [CORE_STATIC_VALUE_ANALYSIS],
+	requiredAnalyses: [CORE_STATIC_VALUE_ANALYSIS, CORE_CONTROL_FLOW_BUNDLE_ANALYSIS],
 	wakesOn: ["body", "memoryEffects", "facts"],
 	changes: { cfg: false, calls: true, facts: true, representations: false },
 	budget: CORE_O2_PASS_BUDGETS["provenance-escape-scalar-replacement"],
 	run(context) {
-		const { program, item } = context,
+		const { program, item, compilationContext } = context,
 			fn = program.function(item.function);
+		const world = compilationContext.facts.world;
 		const analysis = context.analysis(CORE_STATIC_VALUE_ANALYSIS);
 		for (const instruction of fn.instructionIds()) {
+			if (
+				world.primordialPolicy === "locked" &&
+				!world.realms &&
+				fn.instructionCode(instruction) === Op.callKnown &&
+				fn.instructionAttributes(instruction).operation === descriptorOperation
+			) {
+				const projection = descriptorValueProjection(program, fn, instruction, () =>
+					context.analysis(CORE_CONTROL_FLOW_BUNDLE_ANALYSIS).exceptional(),
+				);
+				if (projection === undefined || context.remainingEdits < 3) continue;
+				const { kernel } = fn;
+				const start = kernel.instructionOperandStart(instruction);
+				const result = kernel.resultAt(kernel.instructionResultStart(instruction));
+				const editor = CoreEditor.open(program, fn.id);
+				editor.replaceInstruction(
+					instruction,
+					"getOwnDescriptorValue",
+					[kernel.operandAt(start + 1), kernel.operandAt(start + 2)],
+					{ attributes: { optional: projection.missingTest !== undefined } },
+				);
+				if (projection.missingTest !== undefined)
+					editor.replaceInstruction(projection.missingTest, "isEmpty", [result]);
+				editor.replaceInstruction(projection.read, "move", [result]);
+				return editor.commit();
+			}
 			const joined = coreStaticArrayJoin(
 				program,
 				fn,

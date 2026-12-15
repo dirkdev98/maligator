@@ -17,7 +17,7 @@
  */
 
 #define WIRE_MAGIC 0x574c414du // "MALW" little-endian
-#define WIRE_VERSION 121u
+#define WIRE_VERSION 122u
 #define WIRE_FLAG_HAS_DEBUG 1u
 #define WIRE_FLAG_MODULE_ENTRY 2u
 
@@ -720,6 +720,13 @@ static void rd_instruction_operands(Rd *r, MalInstruction *o, I32Builder *side_d
             o->as.instantiate_literal_template.dst = rd_i32(r);
             o->as.instantiate_literal_template.template_offset = rd_i32(r);
             o->as.instantiate_literal_template.cache_slot = rd_i32(r);
+            return;
+        case WIRE_GET_OWN_DESCRIPTOR_VALUE:
+            o->opcode = MAL_OP_GET_OWN_DESCRIPTOR_VALUE;
+            o->as.get_own_descriptor_value.dst = rd_i32(r);
+            o->as.get_own_descriptor_value.object = rd_i32(r);
+            o->as.get_own_descriptor_value.key = rd_i32(r);
+            o->as.get_own_descriptor_value.optional = rd_u8(r) != 0;
             return;
         case WIRE_QUERY_STATIC_DATA: {
             o->opcode = MAL_OP_QUERY_STATIC_DATA;
@@ -1749,6 +1756,7 @@ static bool mal_loaded_instruction_writes_register(
         MAL_WRITES_DST(MAL_OP_CREATE_ARRAY_FROM_ITERABLE, create_array_from_iterable);
         MAL_WRITES_DST(MAL_OP_INSTANTIATE_LITERAL_TEMPLATE, instantiate_literal_template);
         MAL_WRITES_DST(MAL_OP_QUERY_STATIC_DATA, query_static_data);
+        MAL_WRITES_DST(MAL_OP_GET_OWN_DESCRIPTOR_VALUE, get_own_descriptor_value);
         MAL_WRITES_DST(MAL_OP_CREATE_MODULE_NAMESPACE, create_module_namespace);
         MAL_WRITES_DST(MAL_OP_CREATE_TEMPLATE_OBJECT, create_template_object);
         MAL_WRITES_DST(MAL_OP_CREATE_UNDEFINED, create_undefined);
@@ -3116,6 +3124,17 @@ MalLoadedRuntimeImage *mal_runtime_image_load_with_host_resolver(
                 }
             } else if (instruction->opcode == MAL_OP_QUERY_STATIC_DATA) {
                 if (!mal_loaded_static_query_valid(def, fn, instruction)) r.ok = false;
+            } else if (instruction->opcode == MAL_OP_GET_OWN_DESCRIPTOR_VALUE) {
+                i32 registers[] = {
+                    instruction->as.get_own_descriptor_value.dst,
+                    instruction->as.get_own_descriptor_value.object,
+                    instruction->as.get_own_descriptor_value.key,
+                };
+                for (usize index = 0; index < countof(registers); index++) {
+                    if (registers[index] < 0 || registers[index] >= fn->register_count) {
+                        r.ok = false;
+                    }
+                }
             } else if (instruction->opcode == MAL_OP_BASE_CONSTRUCT_RESULT) {
                 i32 registers[] = {
                     instruction->as.base_construct_result.dst,

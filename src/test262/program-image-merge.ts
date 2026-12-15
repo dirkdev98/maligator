@@ -662,6 +662,7 @@ function cloneInstruction(
 		case "CONCAT_STRINGS":
 		case "TYPEOF_COMPARE":
 			return { ...instruction };
+		case "GET_OWN_DESCRIPTOR_VALUE":
 		case "LOAD_PROPERTY":
 		case "STORE_PROPERTY":
 		case "BINARY":

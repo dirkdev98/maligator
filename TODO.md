@@ -1181,6 +1181,14 @@ distinct when measuring text work.
       assertion reproduces on `46b5043c` with compiled calls; investigate callee
       identity preservation separately from fresh descriptor initialization.
 
+- [ ] Make a mapped arguments object's own descriptor follow its parameter. After
+      `value += 1` in a sloppy function called with 40,
+      `Object.getOwnPropertyDescriptor(arguments, "0").value` reports 40 where Node
+      reports 41, on both backends and with either primordial policy. An arguments
+      exotic object's [[GetOwnProperty]] reads the mapped binding (ECMAScript
+      10.4.4.1); `tests/local/own-descriptor-value.cjs` can then compare that case
+      against Node instead of against the materialized descriptor.
+
 - [ ] Work class, compound-assignment, super, Proxy, and iterator-helper failures in
       descending shared-root-cause order. Keep each repaired cluster in the curated
       regression manifest.

@@ -300,6 +300,11 @@ typedef struct MalInstruction {
         } query_static_data;
 
         struct {
+            i32 dst, object, key;
+            bool optional;
+        } get_own_descriptor_value;
+
+        struct {
             // Side data: [count, name string indices..., global slots...].
             i32 dst, data_offset, cache_slot;
         } create_module_namespace;

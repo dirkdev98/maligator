@@ -134,3 +134,4 @@ const yieldOpcode = 130;
 export { yieldOpcode as yield };
 export const guardClosureEnvironment = 131;
 export const checkedInt32Add = 132;
+export const getOwnDescriptorValue = 133;

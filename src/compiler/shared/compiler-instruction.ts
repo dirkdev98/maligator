@@ -466,6 +466,11 @@ type CompilerOperation =
 			templateOffset: number;
 	  }
 	| {
+			type: "getOwnDescriptorValue";
+			registers: [number, number, number];
+			optional: boolean;
+	  }
+	| {
 			type: "queryStaticData";
 			registers: [number, number, number];
 			templateOffset: number;

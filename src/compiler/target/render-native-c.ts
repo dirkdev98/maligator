@@ -19877,6 +19877,15 @@ class NativeInstructionEmission {
 					];
 				return [instantiate, this.throwCheck()];
 			}
+			case "GET_OWN_DESCRIPTOR_VALUE": {
+				const result = `descriptor_value_${this.ip}`;
+				return [
+					`MalValue ${result} = ${this.profileCall("property", `mal_builtin_object_get_own_descriptor_value(vm, ${this.boxed(instruction.object)}, ${this.boxed(instruction.key)}, ${instruction.optional})`)};`,
+					this.throwCheck(),
+					`r${instruction.dst} = ${this.callValue(instruction.dst, result)};`,
+					this.callPoll(),
+				];
+			}
 			case "QUERY_STATIC_DATA": {
 				const result = `static_query_result_${this.ip}`;
 				const effects = nativeInstructionEffects(instruction, this.context.facts);

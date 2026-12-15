@@ -51,7 +51,7 @@ import type {
 
 export const WIRE_MAGIC = 0x574c414d; // "MALW" little-endian
 // Runtime wires are hard cut-overs: stale cached buffers must rebuild.
-export const WIRE_VERSION = 121;
+export const WIRE_VERSION = 122;
 
 /** Host install slot payload kinds; runtime/src/vm_load.c reads the same tags. */
 const HOST_SLOT_EMPTY = 0;
@@ -1004,6 +1004,12 @@ function writeInstructionOperands(w: Writer, i: BytecodeInstruction): void {
 			w.i32(i.dst);
 			w.i32(i.templateOffset);
 			w.i32(i.cacheSlot ?? -1);
+			return;
+		case "GET_OWN_DESCRIPTOR_VALUE":
+			w.i32(i.dst);
+			w.i32(i.object);
+			w.i32(i.key);
+			w.u8(i.optional ? 1 : 0);
 			return;
 		case "QUERY_STATIC_DATA":
 			w.i32(i.dst);
@@ -2067,6 +2073,14 @@ function readInstructionOperands(r: Reader): BytecodeInstruction {
 				throw new RangeError("program-image-codec: invalid literal constant slot");
 			return { opcode, dst, templateOffset, ...(cacheSlot < 0 ? {} : { cacheSlot }) };
 		}
+		case "GET_OWN_DESCRIPTOR_VALUE":
+			return {
+				opcode,
+				dst: r.i32(),
+				object: r.i32(),
+				key: r.i32(),
+				optional: r.u8() !== 0,
+			};
 		case "QUERY_STATIC_DATA": {
 			const dst = r.i32(),
 				needle = r.i32(),

@@ -948,6 +948,13 @@ export type BytecodeInstruction =
 			templateOffset: number;
 	  }
 	| {
+			opcode: "GET_OWN_DESCRIPTOR_VALUE";
+			dst: number;
+			object: number;
+			key: number;
+			optional: boolean;
+	  }
+	| {
 			opcode: "QUERY_STATIC_DATA";
 			dst: number;
 			needle: number;
@@ -4604,6 +4611,14 @@ function lowerInstructionToBytecodeInstruction(
 				...(instruction.cacheSlot === undefined
 					? {}
 					: { cacheSlot: instruction.cacheSlot }),
+			};
+		case "getOwnDescriptorValue":
+			return {
+				opcode: "GET_OWN_DESCRIPTOR_VALUE",
+				dst: instruction.registers[0],
+				object: instruction.registers[1],
+				key: instruction.registers[2],
+				optional: instruction.optional,
 			};
 		case "queryStaticData":
 			return {

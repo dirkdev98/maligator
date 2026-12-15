@@ -76,6 +76,10 @@ MalValue mal_builtin_object_prototype_to_string(MalVm *vm, MalValue this_value, 
  * Object.getOwnPropertyDescriptor(s) and Reflect.getOwnPropertyDescriptor.
  */
 MalValue mal_builtin_object_descriptor_object(MalVm *vm, MalPropertyDesc desc);
+/** The optional projection uses MAL_VALUE_EMPTY to let the caller short-circuit. */
+MalValue mal_builtin_object_get_own_descriptor_value(
+    MalVm *vm, MalValue target, MalValue key, bool optional
+);
 
 /** Parsed ToPropertyDescriptor result, including field presence. */
 typedef struct MalPropertyDescriptorParse {

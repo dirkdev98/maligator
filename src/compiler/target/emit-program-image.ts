@@ -4455,6 +4455,8 @@ function emitInstruction(
 			return `{ .opcode = MAL_OP_CREATE_ARRAY_FROM_ITERABLE, .as.create_array_from_iterable = { .dst = ${instruction.dst}, .src = ${instruction.src}, .reserve = ${instruction.reserve}, .data_offset = ${sideDataOffset()} } }`;
 		case "INSTANTIATE_LITERAL_TEMPLATE":
 			return `{ .opcode = MAL_OP_INSTANTIATE_LITERAL_TEMPLATE, .as.instantiate_literal_template = { .dst = ${instruction.dst}, .template_offset = ${instruction.templateOffset}, .cache_slot = ${instruction.cacheSlot ?? -1} } }`;
+		case "GET_OWN_DESCRIPTOR_VALUE":
+			return `{ .opcode = MAL_OP_GET_OWN_DESCRIPTOR_VALUE, .as.get_own_descriptor_value = { .dst = ${instruction.dst}, .object = ${instruction.object}, .key = ${instruction.key}, .optional = ${instruction.optional} } }`;
 		case "QUERY_STATIC_DATA":
 			return `{ .opcode = MAL_OP_QUERY_STATIC_DATA, .as.query_static_data = { .dst = ${instruction.dst}, .needle = ${instruction.needle}, .from_index = ${instruction.fromIndex}, .data_offset = ${sideDataOffset()} } }`;
 		case "CREATE_MODULE_NAMESPACE":

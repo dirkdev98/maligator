@@ -146,6 +146,7 @@ const NO_THROW = new Set<CoreOpcode>([
 const CALLS_USER_CODE = new Set<CoreOpcode>([
 	"preparedStringCompare",
 	"queryStaticData",
+	"getOwnDescriptorValue",
 	"arrayRest",
 	"binary",
 	"call",
@@ -277,6 +278,7 @@ const OPCODE_ACCESSES = {
 		read("shape", { baseOperand: 0 }),
 	],
 	queryStaticData: [read("object-slot"), write("object-slot")],
+	getOwnDescriptorValue: [read("object-slot", { baseOperand: 0 }), write("object-slot")],
 	// The callee is implicit in the activation rather than an SSA operand.
 	generatorStart: [read("prototype")],
 	// Operation-specific refinements narrow this conservative receiver-state envelope.
@@ -590,6 +592,7 @@ function opcodeAccesses(opcode: CoreOpcode): ReadonlyArray<CoreOpcodeAccess> {
 
 const INPUT_ARITIES = {
 	queryStaticData: [2, 2],
+	getOwnDescriptorValue: [2, 2],
 	arrayRest: [1, 1],
 	asyncStart: [0, 0],
 	await: [1, 1],

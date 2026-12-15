@@ -3007,6 +3007,14 @@ void mal_vm_interpret(
             MAL_VM_CASE(INSTANTIATE_LITERAL_TEMPLATE)
                 MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_instantiate_literal_template(frame, instruction));
                 break;
+            MAL_VM_CASE(GET_OWN_DESCRIPTOR_VALUE)
+                MAL_VM_INTERPRETER_SYNCHRONIZED_CALL(
+                    frame->registers[instruction->as.get_own_descriptor_value.dst] =
+                        mal_builtin_object_get_own_descriptor_value(
+                            vm, frame->registers[instruction->as.get_own_descriptor_value.object],
+                            frame->registers[instruction->as.get_own_descriptor_value.key],
+                            instruction->as.get_own_descriptor_value.optional));
+                break;
             MAL_VM_CASE(QUERY_STATIC_DATA)
                 MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_query_static_data(frame, instruction));
                 break;
