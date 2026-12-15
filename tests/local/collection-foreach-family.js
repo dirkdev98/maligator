@@ -12,6 +12,8 @@ function invokeFamily(receiver, alternate, factor) {
 	let current = receiver;
 	for (let round = 0; round < 3; round++) {
 		const result = current.forEach(function familyVisit(value, key, owner) {
+			// Keep the callback out of the Array loop so it exercises the shared transport.
+			if (owner === familyVisit) return 0;
 			const count = arguments.length;
 			const calculated = value * factor + key;
 			log.push([String(calculated), owner === current, count, this === context]);
@@ -26,6 +28,8 @@ function invokeFamily(receiver, alternate, factor) {
 function recordFamily(receiver) {
 	const log = [];
 	receiver.forEach(function record(value, key, owner) {
+		// Keep the shared callback path for boxed values.
+		if (owner === record) return;
 		log.push([
 			typeof value,
 			String(value),
@@ -40,6 +44,8 @@ function recordFamily(receiver) {
 function objectValues(receiver) {
 	let total = 0;
 	receiver.forEach(function objectScore(value, index) {
+		// Keep the shared callback path for object values.
+		if (value === objectScore) return;
 		total += value.score + index * 3;
 		collect();
 	});
