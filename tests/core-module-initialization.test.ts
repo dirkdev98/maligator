@@ -427,6 +427,71 @@ describe("unread module bindings", () => {
 			expect(unread).toEqual({ unused: kept, config: kept });
 		},
 	);
+
+	function namespaceRetention(entry: string, barrel: string) {
+		return inspectOptimized(
+			{
+				"entry.mjs": `import * as ns from "./barrel.mjs"; ${entry}`,
+				"barrel.mjs": barrel,
+				"state.mjs": `export const x = 5, unused = 9;`,
+			},
+			(program) => {
+				const operations = coreFunctions(program).flatMap((fn) => coreOperations(fn));
+				const exportNames = (exports: unknown) =>
+					(exports as ReadonlyArray<{ readonly nameStringIndex: number }>)
+						.map(({ nameStringIndex }) =>
+							String.fromCharCode(...(program.stringConstants[nameStringIndex] ?? [])),
+						)
+						.join(",");
+				return {
+					namespaces: [
+						...new Set(
+							operations.flatMap(({ opcode, attributes }) =>
+								opcode === "createModuleNamespace"
+									? [exportNames(attributes.exports)]
+									: [],
+							),
+						),
+					].sort(),
+					unusedExport: operations.some(
+						({ opcode, attributes }) =>
+							opcode === "createNumber" && attributes.value === 9,
+					),
+				};
+			},
+			"locked",
+			"closed",
+		);
+	}
+
+	it.each([
+		[
+			"drops a namespace whose members all resolve statically",
+			"globalThis.result = ns.x;",
+			[],
+		],
+		["keeps a namespace the program observes", "globalThis.ns = ns;", ["unused,x"]],
+	] as const)("%s", (_name, entry, namespaces) => {
+		expect(namespaceRetention(entry, `export * from "./state.mjs";`)).toEqual({
+			namespaces,
+			unusedExport: namespaces.length > 0,
+		});
+	});
+
+	it("keeps a namespace that a dynamic import resolves to", () => {
+		expect(
+			namespaceRetention(
+				`globalThis.loaded = import("./state.mjs");`,
+				`export * from "./state.mjs";`,
+			),
+		).toMatchObject({ namespaces: ["unused,x"], unusedExport: true });
+	});
+
+	it("keeps a namespace that an observed namespace exports", () => {
+		expect(
+			namespaceRetention("globalThis.ns = ns;", `export * as inner from "./state.mjs";`),
+		).toEqual({ namespaces: ["inner", "unused,x"], unusedExport: true });
+	});
 });
 
 function capturedReaders(source: string, names: ReadonlyArray<string>) {

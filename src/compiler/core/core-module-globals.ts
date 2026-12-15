@@ -426,10 +426,41 @@ function initializedSlotChecks(
 }
 
 /**
+ * The module bindings a namespace object is stored into, when storing is its only use.
+ * Dropping it can leave its cache slot empty, which is safe while only the module's
+ * namespace instructions read the slot: they create the object again, and nothing
+ * observed this one. A slot shared with another image is excluded.
+ */
+function storedNamespaceTargets(
+	fn: CoreFunctionStore,
+	instruction: CoreInstructionId,
+	sharedSlots: ReadonlySet<number>,
+): ReadonlyArray<number> | undefined {
+	const cacheSlot = fn.instructionAttributes(instruction).cacheSlot;
+	if (typeof cacheSlot === "number" && sharedSlots.has(cacheSlot)) return undefined;
+	const value = fn.kernel.resultAt(fn.kernel.instructionResultStart(instruction));
+	if (fn.kernel.valueFirstHandlerUse(value) >= 0) return undefined;
+	const targets: Array<number> = [];
+	for (let use = fn.kernel.valueFirstUse(value); use >= 0; use = fn.kernel.useNext(use)) {
+		const store = fn.kernel.useInstruction(use);
+		const slot = fn.instructionAttributes(store).index;
+		if (
+			fn.instructionCode(store) !== Op.storeGlobal ||
+			fn.kernel.useOperand(use) !== 0 ||
+			typeof slot !== "number"
+		)
+			return undefined;
+		targets.push(slot);
+	}
+	return targets;
+}
+
+/**
  * Drops the stores to module bindings nothing reads, so dead-code elimination can
  * remove the initializers that only fed them. A dead-zone check of an initialized
  * prefix slot reads nothing observable, so it goes with them instead of keeping the
- * binding read.
+ * binding read. So does a namespace object stored only into such bindings, which
+ * also stops reading its exports.
  */
 export function pruneUnreadModuleBindings(compilation: ConstructedCoreCompilation): void {
 	const { program, context } = compilation;
@@ -441,6 +472,21 @@ export function pruneUnreadModuleBindings(compilation: ConstructedCoreCompilatio
 			readonly checks: ReadonlyArray<CoreInstructionId>;
 		}>
 	>();
+	const namespaces: Array<{
+		readonly function: CoreFunctionId;
+		readonly instruction: CoreInstructionId;
+		readonly targets: ReadonlyArray<number>;
+		readonly slots: ReadonlyArray<number>;
+		live: boolean;
+	}> = [];
+	const sharedSlots =
+		context.data.moduleLinks === undefined
+			? new Set(
+					(context.data.sourceBuiltinProviders ?? []).flatMap((provider) =>
+						provider.state.map((entry) => entry.slot),
+					),
+				)
+			: undefined;
 	const unread = coreUnreadModuleBindingSlots(
 		program,
 		context,
@@ -452,6 +498,23 @@ export function pruneUnreadModuleBindings(compilation: ConstructedCoreCompilatio
 				if (fn.instructionCode(instruction) < 0) continue;
 				const opcode = fn.instructionOpcodeName(instruction);
 				if (opcode === "storeGlobal") continue;
+				const targets =
+					sharedSlots !== undefined && opcode === "createModuleNamespace"
+						? storedNamespaceTargets(fn, instruction, sharedSlots)
+						: undefined;
+				if (targets !== undefined) {
+					namespaces.push({
+						function: fn.id,
+						instruction,
+						targets,
+						slots: coreReferencedGlobalSlots(
+							opcode,
+							fn.instructionAttributes(instruction),
+						),
+						live: false,
+					});
+					continue;
+				}
 				const checks = initializedSlotChecks(fn, instruction, initialized);
 				if (checks === undefined) {
 					slots.push(
@@ -470,13 +533,28 @@ export function pruneUnreadModuleBindings(compilation: ConstructedCoreCompilatio
 			return slots;
 		},
 	);
-	if (unread.size === 0) return;
+	// A namespace stored into a read binding reads every export, which can make another
+	// namespace's binding read in turn.
+	for (let changed = true; changed;) {
+		changed = false;
+		for (const namespace of namespaces) {
+			if (namespace.live || namespace.targets.every((slot) => unread.has(slot))) continue;
+			namespace.live = true;
+			changed = true;
+			for (const slot of namespace.slots) unread.delete(slot);
+		}
+	}
+	if (unread.size === 0 && namespaces.every((namespace) => namespace.live)) return;
 	for (const id of program.functionIds()) {
 		const stores = coreUnreadModuleBindingStores(program.function(id), unread);
 		const checked = (probes.get(id) ?? []).filter((probe) => unread.has(probe.slot));
-		if (stores.length === 0 && checked.length === 0) continue;
+		const unused = namespaces.filter(
+			(namespace) => namespace.function === id && !namespace.live,
+		);
+		if (stores.length === 0 && checked.length === 0 && unused.length === 0) continue;
 		const editor = CoreEditor.open(program, id);
 		for (const store of stores) editor.removeInstruction(store);
+		for (const { instruction } of unused) editor.removeInstruction(instruction);
 		for (const { load, checks } of checked) {
 			for (const check of checks) editor.removeInstruction(check);
 			editor.removeInstruction(load);
