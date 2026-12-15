@@ -210,21 +210,32 @@ function storeModeChurn(object, value) {
 	return value;
 }
 
-function stackObjectProbe(value, escape) {
+function stackObjectProbe(value, observe, observer) {
+	const object = { value };
+	if (observe) observer(object);
+	return object.value;
+}
+
+function returnedLiteralProbe(value, escape) {
 	const object = { value };
 	if (escape) return object;
-	return typeof object === "object" ? object.value : 0;
+	return object.value;
 }
 
 globalThis.stackObjectProbe = stackObjectProbe;
+globalThis.returnedLiteralProbe = returnedLiteralProbe;
 
-function runStackObjectProbe(count) {
+function runObjectProbes(count) {
 	let result = 0;
+	let observed;
 	for (let i = 0; i < count; i++) {
-		const value = globalThis.stackObjectProbe(i, i === count - 1);
-		result += typeof value === "object" ? value.value : value;
+		result += globalThis.stackObjectProbe(i, i === count - 1, (object) => {
+			observed = object;
+		});
+		const returned = globalThis.returnedLiteralProbe(i, i === count - 1);
+		result += typeof returned === "object" ? returned.value : returned;
 	}
-	return result;
+	return result + observed.value;
 }
 
 const polymorphicObjects = [
@@ -237,7 +248,7 @@ const churnPrototype = { churn: 2 };
 const churnOwn = { churn: 1 };
 const churnInherited = Object.create(churnPrototype);
 let total = 0;
-total += runStackObjectProbe(8);
+total += runObjectProbes(8);
 for (let i = 0; i < 2000; i++) {
 	const object = objects[i % objects.length];
 	total += object.alpha;
