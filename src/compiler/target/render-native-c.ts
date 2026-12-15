@@ -21925,6 +21925,11 @@ class NativeInstructionEmission {
 			instruction.writable &&
 			instruction.configurable
 		) {
+			if (this.context.compactRunOnce)
+				return [
+					`mal_vm_define_default_data_property(vm, ${this.boxed(instruction.object)}, ${this.boxed(instruction.key)}, ${this.boxed(instruction.value)});`,
+					this.throwCheck(),
+				];
 			const array = `__define_array_${this.ip}`;
 			const index =
 				keyRepresentation === "number" || keyRepresentation === "int32"

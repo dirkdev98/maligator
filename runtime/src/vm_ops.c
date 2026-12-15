@@ -12152,6 +12152,17 @@ void mal_vm_op_define_property(MalVm *vm, MalValue object_value, MalValue key_va
         vm, object_value, key, value, enumerable, writable, configurable);
 }
 
+__attribute__((minsize, noinline)) void mal_vm_define_default_data_property(
+    MalVm *vm, MalValue object, MalValue key, MalValue value
+) {
+    MalArrayObject *array = mal_vm_as_array(object);
+    if (array != nullptr && mal_ops_is_number(key) &&
+        mal_vm_array_try_define_index(array, mal_ops_number_as_f64(key), value)) {
+        return;
+    }
+    mal_vm_op_define_property(vm, object, key, value, true, true, true);
+}
+
 void mal_vm_op_define_property_static(MalVm *vm, MalValue object_value,
                                       i32 string_index, MalValue value,
                                       bool enumerable, bool writable,

@@ -35,15 +35,16 @@ export function coreInitializationFunctions(
 	liveFunctions: ReadonlyArray<CoreFunctionId>,
 ): ReadonlyMap<CoreFunctionId, "once" | "commonjs"> {
 	const initializers = new Map<CoreFunctionId, "once" | "commonjs">();
-	if (context === undefined || !summaries.targets.sourceClosed) return initializers;
-	const roots = onceEntryFunctions(program, context);
-	if (roots.size === 0) return initializers;
-	for (const root of roots) initializers.set(root, "once");
+	if (context === undefined) return initializers;
+	// The module loader owns evaluation bodies even when eval can add callers
+	// elsewhere. Only propagation to ordinary functions needs closed call targets.
+	for (const index of context.data.esmEvaluationFunctionIndices ?? [])
+		initializers.set(coreFunctionId(index), "once");
+	if (!summaries.targets.sourceClosed) return initializers;
+	for (const root of onceEntryFunctions(program, context)) initializers.set(root, "once");
 	// A failed CommonJS evaluation clears the loaded flag and can run again.
 	for (const index of context.data.cjsModuleFunctionIndices)
 		initializers.set(coreFunctionId(index), "commonjs");
-	for (const index of context.data.esmEvaluationFunctionIndices ?? [])
-		initializers.set(coreFunctionId(index), "once");
 	const sites = new Map<CoreFunctionId, CoreIndexedCallSite | null>();
 	for (const caller of liveFunctions) {
 		for (const invocation of summaries.targets.builtinInvocationTargets(caller)) {

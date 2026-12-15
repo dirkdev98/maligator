@@ -5201,6 +5201,9 @@ void mal_vm_op_define_property(MalVm *vm, MalValue object_value, MalValue key_va
                                MalValue value, bool enumerable, bool writable,
                                bool configurable);
 
+/** Keep the dense fast path out of line at one-time initialization sites. */
+void mal_vm_define_default_data_property(MalVm *vm, MalValue object, MalValue key, MalValue value);
+
 /** Define with an already-interned runtime-image string key. */
 void mal_vm_op_define_property_static(MalVm *vm, MalValue object_value,
                                       i32 string_index, MalValue value,
