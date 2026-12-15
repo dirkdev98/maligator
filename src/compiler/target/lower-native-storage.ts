@@ -2128,6 +2128,7 @@ export function validateNativeStorage(
 			(stored.suspension === undefined || suspension === undefined
 				? stored.suspension === suspension
 				: stored.suspension.slotCount === suspension.slotCount &&
+					stored.suspension.retainsReceiver === suspension.retainsReceiver &&
 					sameNumbers(
 						stored.suspension.immediateAwaitCalls,
 						suspension.immediateAwaitCalls,

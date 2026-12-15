@@ -167,6 +167,20 @@ executions, measuring both compiler hosts.
       layout/publication and retain only a runtime win with collector and Apple Silicon
       controls.
 
+- [ ] Give async functions and generators private root registers under precise roots
+      (Wasm). `nativePrivateRootRegisters` excludes resumable functions, so every traced
+      register lives in the shadow frame and each cache hit in `o.a.b.c` before an
+      `await` writes it. Native builds scan their C stacks and already keep these values
+      in locals. Publish incoming private roots before the first suspension allocates
+      its state, treat each resume label as a join with nothing published, and keep
+      borrowed outputs rooted. Count the emitted root stores on a Wasm workload first.
+
+- [ ] Check that a compiled async function or generator keeps a receiver its caller
+      boxed under precise roots. Ordinary functions hold `this_value` in a rooted slot
+      when they read `this` across a safepoint; a resumable function holds it only in its
+      C argument until its frame exists. Reproduce with a sloppy async function called
+      on a primitive that collects before reading `this`.
+
 ## Compiled native output
 
 Use representative compiled workloads to locate executed dispatch, allocation,
@@ -1750,6 +1764,16 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       stack below `main` before the next phase did not release them, so the word sits
       in a frame that stays live across the `await`, such as the job loop or coroutine
       resume. Find that slot, then clear it or make the frame's roots precise.
+
+- [ ] Shade only a resumed coroutine's traced spills while marking. A compiled resume
+      that finds marking active records and clears every snapshot slot, scalars
+      included, after the resume seam already shaded the whole frame, so each restored
+      heap value enters the SATB buffer twice. Record and clear only the slots the
+      suspension plan traces, then stop shading compiled frames at the seam once an
+      audit shows the resume switch removes every edge the frame loses, including
+      async-generator yields and return and throw resumes. The switch keeps its own
+      record because a compiled entry can poll, and start marking, before it runs. Take
+      this up with a workload that resumes many coroutines during marking.
 
 - [ ] Validate native worker capacity under live constrained and nested CPU quotas.
       Synthetic v1/v2 mounted-path and visible-ancestor fixtures pass; hidden

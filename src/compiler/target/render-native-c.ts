@@ -1537,6 +1537,10 @@ interface CoroutineContext {
 	isAsyncFunction: boolean;
 	/** `async function*`: GENERATOR_START-based, but its yields await + settle requests. */
 	isAsyncGenerator: boolean;
+	/** C expression for the receiver a frame created at a suspension keeps. */
+	frameReceiver: string;
+	/** Receiver for a frame created at ASYNC_START, while the body still runs on `this_value`. */
+	eagerFrameReceiver: string;
 }
 
 /**
@@ -7616,6 +7620,7 @@ function emitResumableFunction(
 	// thisSlot is -1: a coroutine is never a derived constructor, and `this` is read
 	// from the this_value parameter (which the resume path is invoked with from the
 	// saved frame), so no mutable this-slot is needed.
+	const frameReceiver = suspension.retainsReceiver ? "this_value" : "MAL_VALUE_UNDEFINED";
 	const profileDecisions: Array<BackendProfileDecision> = [];
 	const registerSlots = new Map(rootRegisters.map((register, slot) => [register, slot]));
 	const inactiveRootMasks = nativeInactiveRootMasks(native.gc.safepoints, registerSlots);
@@ -7631,6 +7636,10 @@ function emitResumableFunction(
 		retainArguments,
 		isAsyncFunction,
 		isAsyncGenerator,
+		frameReceiver,
+		// Until its first await, an eager frame is the receiver's only precise root.
+		eagerFrameReceiver:
+			native.storage!.stackRoots === "conservative" ? frameReceiver : "this_value",
 	};
 	const storage = native.storage!;
 	const expressionStringComparisons = new Map(
@@ -21171,7 +21180,7 @@ class NativeInstructionEmission {
 					return null;
 				}
 				return [
-					`__coro = mal_vm_op_generator_start_compiled(vm, callee, ${this.coro.functionIndex}, this_value, env, ${this.coro.suspension.slotCount}, args, arg_count, ${this.coro.retainArguments}, ${this.ip + 1}, ${this.coro.isAsyncGenerator});`,
+					`__coro = mal_vm_op_generator_start_compiled(vm, callee, ${this.coro.functionIndex}, ${this.coro.frameReceiver}, env, ${this.coro.suspension.slotCount}, args, arg_count, ${this.coro.retainArguments}, ${this.ip + 1}, ${this.coro.isAsyncGenerator});`,
 					`__suspend_slots = __coro->activation.frame.registers;`,
 					...this.suspendSnapshot(),
 					`__gc_slots[${this.coro.selfSlot}] = mal_value_from_object((MalObject *) __coro);`,
@@ -21214,7 +21223,7 @@ class NativeInstructionEmission {
 						? [
 								// Own incoming arguments before calls can reenter the VM.
 								`if (${this.coro.retainArguments}) {`,
-								`  __coro = mal_vm_op_async_suspend_compiled(vm, callee, ${this.coro.functionIndex}, this_value, env, ${this.coro.suspension.slotCount}, args, arg_count, true, __async_result_promise);`,
+								`  __coro = mal_vm_op_async_suspend_compiled(vm, callee, ${this.coro.functionIndex}, ${this.coro.eagerFrameReceiver}, env, ${this.coro.suspension.slotCount}, args, arg_count, true, __async_result_promise);`,
 								`  __gc_slots[${this.coro.selfSlot}] = mal_value_from_heap(&__coro->header);`,
 								`  __suspend_slots = __coro->activation.frame.registers;`,
 								`  args = __coro->activation.frame.arguments;`,
@@ -21234,7 +21243,7 @@ class NativeInstructionEmission {
 					...(this.coro.isAsyncFunction
 						? [
 								`if (__coro == nullptr) {`,
-								`  __coro = mal_vm_op_async_suspend_compiled(vm, callee, ${this.coro.functionIndex}, this_value, env, ${this.coro.suspension.slotCount}, args, arg_count, ${this.coro.retainArguments}, __async_result_promise);`,
+								`  __coro = mal_vm_op_async_suspend_compiled(vm, callee, ${this.coro.functionIndex}, ${this.coro.frameReceiver}, env, ${this.coro.suspension.slotCount}, args, arg_count, ${this.coro.retainArguments}, __async_result_promise);`,
 								`  __gc_slots[${this.coro.selfSlot}] = mal_value_from_heap(&__coro->header);`,
 								`  __suspend_slots = __coro->activation.frame.registers;`,
 								`}`,

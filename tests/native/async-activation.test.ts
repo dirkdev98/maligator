@@ -5,6 +5,7 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
 	buildBackendPairFromOneProgramImage,
+	buildNativeBinary,
 	HOST_MAIN,
 	runToStdout,
 	STRESS_ENV,
@@ -63,4 +64,29 @@ it("observes constructor getters and replacement resolve methods during await", 
 			mutableExpected,
 		);
 	}
+});
+
+it("releases a pending activation's receiver once no resume reads `this`", () => {
+	const binary = buildNativeBinary({
+		fixture: "tests/local/async-receiver-lifetime.mjs",
+		name: "async-receiver-lifetime",
+		mainFile: HOST_MAIN,
+		outDir,
+		config: resolveBuildConfig({ engine: { eval: true } }),
+	});
+	const lifetimes = [
+		"ignores this: released ignored",
+		"reads this before await: released label",
+		"reads this: retained label",
+		"reads this in arrow: retained label",
+		"reads this in eval: retained label",
+		"reads this in catch: retained label",
+		"reads this through super: retained super",
+		"generator ignores this: released ignored",
+		"generator reads this: retained label",
+	];
+	for (const env of [{}, STRESS_ENV])
+		expect(runToStdout(binary, { env: { ...env, MAL_HOST_GC: "1" } })).toBe(
+			`${lifetimes.join("\n")}\n`,
+		);
 });

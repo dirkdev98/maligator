@@ -18,6 +18,13 @@ export interface NativeSuspensionPlan {
 	/** Calls whose result identity is confined to the immediately following await. */
 	readonly immediateAwaitCalls: ReadonlyArray<number>;
 	readonly slotCount: number;
+	/**
+	 * A resumed activation reads `this` from its suspended frame, so the frame keeps the
+	 * receiver only when some resume can reach a `LOAD_THIS`. Arrows and direct eval read
+	 * an implicit binding stored at entry, and a `this` held across a suspension is a
+	 * spilled register.
+	 */
+	readonly retainsReceiver: boolean;
 }
 
 export function nativeSuspensionIps(fn: BytecodeFunction): Array<number> {
@@ -35,7 +42,7 @@ export function lowerNativeSuspension(
 ): NativeSuspensionPlan | undefined {
 	if (native.mode !== "resumable") return undefined;
 	const fn = native.body;
-	if (fn.instructions.length === 0) return suspensionLayout([], []);
+	if (fn.instructions.length === 0) return suspensionLayout([], [], false);
 	const handlers =
 		body?.handlerTargets ??
 		vmExceptionHandlerTargets(fn.instructions.length, fn.handlers);
@@ -117,6 +124,25 @@ export function lowerNativeSuspension(
 	const handlerBlocks = blocks.map(({ start }) =>
 		handlers[start] === undefined ? undefined : blockAt[handlers[start]]!,
 	);
+	const suspensionIps = nativeSuspensionIps(fn);
+	const resumed = new Uint8Array(blocks.length);
+	const resumes = suspensionIps.flatMap((ip) =>
+		ip + 1 < fn.instructions.length ? [blockAt[ip + 1]!] : [],
+	);
+	while (resumes.length > 0) {
+		const block = resumes.pop()!;
+		if (resumed[block] !== 0) continue;
+		resumed[block] = 1;
+		resumes.push(...successors[block]!);
+		const handler = handlerBlocks[block];
+		if (handler !== undefined) resumes.push(handler);
+	}
+	const retainsReceiver = blocks.some(({ start, end }, block) => {
+		if (resumed[block] === 0) return false;
+		for (let ip = start; ip < end; ip++)
+			if (fn.instructions[ip]!.opcode === "LOAD_THIS") return true;
+		return false;
+	});
 	const predecessors: Array<Array<number>> = blocks.map(() => []);
 	for (const [block, targets] of successors.entries()) {
 		for (const target of targets) predecessors[target]!.push(block);
@@ -159,7 +185,7 @@ export function lowerNativeSuspension(
 		]),
 	);
 	const points: Array<NativeSuspensionPoint> = [];
-	for (const ip of nativeSuspensionIps(fn)) {
+	for (const ip of suspensionIps) {
 		const op = fn.instructions[ip]!;
 		const registers = new Set<number>();
 		const block = blockAt[ip]!;
@@ -189,7 +215,7 @@ export function lowerNativeSuspension(
 		const ordered = [...registers].sort((a, b) => a - b);
 		points.push({ instructionIp: ip, registers: ordered });
 	}
-	return suspensionLayout(points, immediateAwaitCalls);
+	return suspensionLayout(points, immediateAwaitCalls, retainsReceiver);
 }
 
 export function compactNativeSuspension(
@@ -203,12 +229,13 @@ export function compactNativeSuspension(
 			(register) => !rematerializedRegisters.has(register),
 		),
 	}));
-	return suspensionLayout(points, plan.immediateAwaitCalls);
+	return suspensionLayout(points, plan.immediateAwaitCalls, plan.retainsReceiver);
 }
 
 function suspensionLayout(
 	points: ReadonlyArray<NativeSuspensionPoint>,
 	immediateAwaitCalls: ReadonlyArray<number>,
+	retainsReceiver: boolean,
 ): NativeSuspensionPlan {
 	const spills = points.reduce(
 		(count, point) => Math.max(count, point.registers.length),
@@ -218,5 +245,6 @@ function suspensionLayout(
 		points,
 		immediateAwaitCalls,
 		slotCount: spills,
+		retainsReceiver,
 	};
 }

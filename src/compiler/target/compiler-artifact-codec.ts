@@ -147,7 +147,7 @@ import type {
 /** Host-compiler cache format. This metadata never reaches the VM loader. */
 export const COMPILER_ARTIFACT_MAGIC = 0x434c414d; // "MALC" little-endian
 // Internal artifacts are hard cut-overs: stale cache entries rebuild.
-export const COMPILER_ARTIFACT_VERSION = 516;
+export const COMPILER_ARTIFACT_VERSION = 517;
 
 /** Direct entries of C library bindings, as `binding-unit.ts` names them. */
 const FOREIGN_CALL_SYMBOL = /^mal_ffi_direct\d+_\w+$/;
@@ -1174,6 +1174,7 @@ function writeNativeStorage(w: Writer, storage: NativeStoragePlan | undefined): 
 		const plan = storage.suspension;
 		w.i32(plan.slotCount);
 		w.i32Array([...plan.immediateAwaitCalls]);
+		w.u8(plan.retainsReceiver ? 1 : 0);
 		w.u32(plan.points.length);
 		for (const point of plan.points) {
 			w.i32(point.instructionIp);
@@ -1905,11 +1906,18 @@ function readNativeStorage(r: Reader): NativeStoragePlan {
 	if (suspensionTag === 1) {
 		const slotCount = r.i32();
 		const immediateAwaitCalls = r.i32Array();
+		const receiverTag = r.u8();
+		if (receiverTag > 1) throw new RangeError("Invalid native suspension receiver tag");
 		const points = Array.from({ length: r.count(2) }, () => ({
 			instructionIp: r.i32(),
 			registers: r.i32Array(),
 		}));
-		suspension = { points, immediateAwaitCalls, slotCount };
+		suspension = {
+			points,
+			immediateAwaitCalls,
+			slotCount,
+			retainsReceiver: receiverTag === 1,
+		};
 	}
 	const directHeapObjectIps = r.i32Array();
 	const stackObjects: Array<NativeStackObjectStoragePlan> = Array.from(

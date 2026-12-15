@@ -193,6 +193,7 @@ describe("native suspension storage", () => {
 			{ ...plan, immediateAwaitCalls: [...plan.immediateAwaitCalls, 0] },
 			{ ...plan, points: plan.points.map((point) => ({ ...point, registers: [] })) },
 			{ ...plan, slotCount: plan.slotCount + 1 },
+			{ ...plan, retainsReceiver: !plan.retainsReceiver },
 			{
 				...plan,
 				points: plan.points.map((point) => ({

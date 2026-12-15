@@ -209,11 +209,21 @@ describe("block suspension liveness", () => {
 	});
 
 	it("keeps empty resumables empty", () => {
-		expect(lowerNativeSuspension(fixture([]))).toEqual({
+		expect(lowerNativeSuspension(fixture([]))).toMatchObject({
 			points: [],
 			immediateAwaitCalls: [],
 			slotCount: 0,
 		});
+	});
+
+	it("keeps the receiver when a resume loops back to a read of this", () => {
+		const native = fixture([
+			{ opcode: "LOAD_THIS", dst: 3 },
+			awaitPoint,
+			{ opcode: "JUMP_IF", cond: 128, targetIp: 0 },
+			{ opcode: "RETURN", value: 3 },
+		]);
+		expect(lowerNativeSuspension(native)!.retainsReceiver).toBe(true);
 	});
 
 	it("confines virtual call results to a single immediate await", () => {
