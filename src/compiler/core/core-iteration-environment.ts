@@ -98,34 +98,55 @@ function iterationCaptureReaders(
 		if (target.metadata.mappedArguments) continue;
 		if (point === "creation" && target.instructionCapacity > MAX_SCOPE_WORK) continue;
 		const reads = new Map<number, Set<number>>();
+		// A closure the reader creates keeps the reader's snapshot as its parent, so its
+		// reads of the iteration scope are the reader's reads.
+		const readers = [target];
+		const seen = new Set<number>([target.id]);
+		let work = 0;
 		let safe = true;
-		for (const block of target.blockIds()) {
-			for (const instruction of target.bodyInstructionIds(block)) {
-				const opcode = target.instructionOpcodeName(instruction);
-				if (
-					opcode === "createFunction" ||
-					observesCaptureEnvironment(target, instruction)
-				) {
-					safe = false;
-					break;
-				}
-				if (opcode !== "loadCaptured" && opcode !== "storeCaptured") continue;
-				const { functionIndex, index } = target.instructionAttributes(instruction);
-				if (typeof functionIndex !== "number" || typeof index !== "number") continue;
-				const scope = scopes.get(functionIndex);
-				if (scope === undefined) continue;
-				if (opcode === "storeCaptured" || index < 0 || index >= scope.slots) {
-					safe = false;
-					break;
-				}
-				let slots = reads.get(scope.id);
-				if (slots === undefined) {
-					slots = new Set();
-					reads.set(scope.id, slots);
-				}
-				slots.add(index);
+		while (safe && readers.length > 0) {
+			const reader = readers.pop()!;
+			if (reader !== target && (work += reader.instructionCapacity) > MAX_SCOPE_WORK) {
+				safe = false;
+				break;
 			}
-			if (!safe) break;
+			for (const block of reader.blockIds()) {
+				for (const instruction of reader.bodyInstructionIds(block)) {
+					const opcode = reader.instructionOpcodeName(instruction);
+					if (observesCaptureEnvironment(reader, instruction)) {
+						safe = false;
+						break;
+					}
+					if (opcode === "createFunction") {
+						const nested = reader.instructionAttributes(instruction).functionIndex;
+						if (typeof nested !== "number" || nested < 0) {
+							safe = false;
+							break;
+						}
+						if (!seen.has(nested)) {
+							seen.add(nested);
+							readers.push(program.function(nested as CoreFunctionId));
+						}
+						continue;
+					}
+					if (opcode !== "loadCaptured" && opcode !== "storeCaptured") continue;
+					const { functionIndex, index } = reader.instructionAttributes(instruction);
+					if (typeof functionIndex !== "number" || typeof index !== "number") continue;
+					const scope = scopes.get(functionIndex);
+					if (scope === undefined) continue;
+					if (opcode === "storeCaptured" || index < 0 || index >= scope.slots) {
+						safe = false;
+						break;
+					}
+					let slots = reads.get(scope.id);
+					if (slots === undefined) {
+						slots = new Set();
+						reads.set(scope.id, slots);
+					}
+					slots.add(index);
+				}
+				if (!safe) break;
+			}
 		}
 		if (!safe) continue;
 		for (const [scope, slots] of reads) {

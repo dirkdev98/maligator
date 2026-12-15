@@ -86,8 +86,8 @@ describe("closed-program iteration bindings", () => {
 		).toEqual([creation!.block]);
 	});
 
-	it.each(["asyncReaders", "generatorReaders"])(
-		"materializes the binding where the suspending reader in %s escapes",
+	it.each(["asyncReaders", "generatorReaders", "nestedReaders"])(
+		"materializes the binding where the escaping reader in %s is created",
 		(name) => {
 			const operations = coreOperations(coreFunctionNamed(optimized, name)!);
 			const creation = operations.find(({ opcode }) => opcode === "createFunction");

@@ -416,6 +416,27 @@ function generatorReaders(count) {
 		});
 	return readers;
 }
+function nestedReaders(count) {
+	const readers = [];
+	for (let i = 0; i < count; i++) readers.push(() => () => i);
+	return readers;
+}
+function nestedWriters(count) {
+	const writers = [];
+	for (let i = 0; i < count; i++) writers.push(() => () => ++i);
+	return writers;
+}
+const nested = nestedReaders(3);
+const writers = nestedWriters(2);
+console.log(
+	"nested readers",
+	nested[2]()(),
+	nested[0]()(),
+	nested[1]()(),
+	writers[0]()(),
+	writers[0]()(),
+	writers[1]()(),
+);
 const interleaved = generatorReaders(3).map((reader) => reader());
 console.log(
 	"generator readers",
