@@ -8,6 +8,7 @@ import {
 } from "../src/compiler/core/core-ir-control-flow.ts";
 import { verifyCoreProgram } from "../src/compiler/core/core-ir-verifier.ts";
 import { coreFunctionId } from "../src/compiler/core/core-ir.ts";
+import type { CoreValueId } from "../src/compiler/core/core-ir.ts";
 import {
 	CORE_CONSTRUCTION_ANNOTATION_PASSES,
 	CORE_CONSTRUCTION_NORMALIZATION_PASSES,
@@ -116,6 +117,26 @@ it.each([
 		body: `${helpers} try { if (!values) return 0; return first(values.length); } catch { return 3; }`,
 		admitted: false,
 	},
+	{
+		name: "const bindings in their dead zone",
+		body: `const second = () => values.length; const first = () => second; if (!values) return 0; return first;`,
+		admitted: true,
+	},
+	{
+		name: "closure passed by one arm of a conditional",
+		body: `const second = () => values.length; const first = () => second; return values ? first : 0;`,
+		admitted: true,
+	},
+	{
+		name: "binding read after the conditional",
+		body: `const second = () => values.length; const first = () => second; const picked = values ? first : 0; globalThis.saved = second; return picked;`,
+		admitted: false,
+	},
+	{
+		name: "conditional repeated in a loop",
+		body: `const second = () => values.length; const first = () => second; for (const value of values) globalThis.saved = value ? first : 0; return 0;`,
+		admitted: false,
+	},
 ])("preserves captured closure admission for $name", ({ body, admitted }) => {
 	const compilation = construct(
 		`function owner(values) { ${body} } globalThis.owner = owner;`,
@@ -144,28 +165,31 @@ it.each([
 	for (const [index, instruction] of allocations.entries())
 		expect(owner.instructionBlock(instruction) !== origins[index]).toBe(admitted);
 	if (admitted) {
-		const earlyReturns = [...owner.blockIds()].filter((block) => {
-			const exit = coreTerminatorInput(owner, owner.blockTerminator(block));
-			if (exit.kind !== "return" || exit.value === undefined) return false;
-			const definition = inspectCoreValueDefinition(owner, exit.value);
+		const zero = (value: CoreValueId) => {
+			const definition = inspectCoreValueDefinition(owner, value);
 			return (
 				definition.kind === "instruction" &&
 				owner.instructionOpcodeName(definition.instruction) === "createNumber" &&
 				owner.instructionAttributes(definition.instruction).value === 0
 			);
+		};
+		const zeroPaths = [...owner.blockIds()].filter((block) => {
+			const exit = coreTerminatorInput(owner, owner.blockTerminator(block));
+			if (exit.kind === "return") return exit.value !== undefined && zero(exit.value);
+			return exit.kind === "jump" && exit.edge.arguments.some(zero);
 		});
-		expect(earlyReturns.length).toBeGreaterThan(0);
+		expect(zeroPaths.length).toBeGreaterThan(0);
 		const flow = buildCoreControlFlow(program, owner.id);
-		const reachesEarlyReturn = new Set(earlyReturns);
-		const pending = [...earlyReturns];
+		const reachesZero = new Set(zeroPaths);
+		const pending = [...zeroPaths];
 		while (pending.length > 0)
 			for (const edge of flow.predecessors[pending.pop()!] ?? []) {
-				if (reachesEarlyReturn.has(flow.edges.from(edge))) continue;
-				reachesEarlyReturn.add(flow.edges.from(edge));
+				if (reachesZero.has(flow.edges.from(edge))) continue;
+				reachesZero.add(flow.edges.from(edge));
 				pending.push(flow.edges.from(edge));
 			}
 		for (const instruction of allocations)
-			expect(reachesEarlyReturn.has(owner.instructionBlock(instruction))).toBe(false);
+			expect(reachesZero.has(owner.instructionBlock(instruction))).toBe(false);
 	}
 	verifyCoreProgram(program);
 });

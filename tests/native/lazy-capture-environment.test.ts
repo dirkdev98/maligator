@@ -58,9 +58,12 @@ describe.each([true, false])("lazy capture environments with eval=%s", (evalEnab
 	it("allocate no environment for calls that return before creating a closure", () => {
 		const eager = field(allocationStats(interpreted), "capture_environments");
 		const lazy = allocationStats(compiled);
-		// The fixture's 2000 disabled logger calls each allocate one environment when eager.
-		expect(eager).toBeGreaterThanOrEqual(2000);
-		expect(field(lazy, "capture_environments")).toBeLessThan(eager - 1900);
+		// The fixture's 2000 disabled logger calls and 2000 skipped picks each allocate one
+		// environment when eager. Sloppy code that run-time eval can reach keeps the picks'
+		// closures where they are written, so only the logger calls skip theirs.
+		const skipped = evalEnabled ? 2000 : 4000;
+		expect(eager).toBeGreaterThanOrEqual(4000);
+		expect(field(lazy, "capture_environments")).toBeLessThan(eager - skipped + 100);
 		expect(field(lazy, "deferred_capture_environments")).toBeGreaterThan(0);
 	});
 });

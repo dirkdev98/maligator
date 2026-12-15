@@ -3,7 +3,14 @@ import type { ConstructedCoreCompilation } from "./core-compilation.ts";
 import { CoreEditor } from "./core-editor.ts";
 import { buildCoreControlFlow, coreTerminatorInput } from "./core-ir-control-flow.ts";
 import { coreFunctionId, coreInstructionId } from "./core-ir.ts";
-import type { CoreBlockId, CoreFunctionId, CoreInstructionId } from "./core-ir.ts";
+import type {
+	CoreBlockId,
+	CoreFunctionId,
+	CoreInstructionId,
+	CoreTerminatorInput,
+	CoreValueId,
+} from "./core-ir.ts";
+import { literalDefinition } from "./core-literal-graph.ts";
 import type { CoreFunctionStore } from "./core-store.ts";
 
 interface Creation {
@@ -36,6 +43,29 @@ function eligibleOwner(fn: CoreFunctionStore): boolean {
 		fn.handlerBlockCount !== 0 ||
 		[...fn.factIds()].length !== 0
 	);
+}
+
+/**
+ * A `let` or `const` binding starts in its dead zone: the entry block stores the empty
+ * marker before any other code runs. That store stays behind when the initialization moves,
+ * so a path that skips the destination leaves the slot exactly as an early return would.
+ */
+function opensDeadZone(
+	fn: CoreFunctionStore,
+	store: CoreInstructionId,
+	initialization: CoreInstructionId,
+): boolean {
+	if (fn.instructionBlock(store) !== fn.entry) return false;
+	const input = literalDefinition(
+		fn,
+		fn.kernel.operandAt(fn.kernel.instructionOperandStart(store)),
+	);
+	if (input === undefined || fn.instructionOpcodeName(input) !== "createEmpty")
+		return false;
+	if (fn.instructionBlock(initialization) !== fn.entry) return true;
+	for (let at = fn.instructionNext(store); at !== undefined; at = fn.instructionNext(at))
+		if (at === initialization) return true;
+	return false;
 }
 
 function candidate(fn: CoreFunctionStore): Candidate | undefined {
@@ -134,12 +164,21 @@ function closureCandidates(fn: CoreFunctionStore): Array<Candidate> {
 	return candidates;
 }
 
+type Destination =
+	| { readonly block: CoreBlockId }
+	| {
+			readonly branch: CoreBlockId;
+			readonly terminator: Extract<CoreTerminatorInput, { kind: "branch" }>;
+			readonly side: "consequent" | "alternate";
+	  };
+
 function destination(
 	fn: CoreFunctionStore,
 	origin: CoreBlockId,
 	demands: ReadonlyArray<CoreInstructionId>,
+	moved: ReadonlySet<CoreInstructionId>,
 	compilation: ConstructedCoreCompilation,
-): CoreBlockId | undefined {
+): Destination | undefined {
 	const flow = buildCoreControlFlow(compilation.program, fn.id);
 	if ((flow.predecessors[fn.entry]?.length ?? 0) !== 0) return undefined;
 	const initial = new Set<CoreBlockId>();
@@ -209,7 +248,48 @@ function destination(
 				selected = target;
 		}
 	}
-	return selected;
+	if (selected !== undefined) return { block: selected };
+	return branchEdge(fn, flow, origin, demands, moved);
+}
+
+/**
+ * A group whose only demand is one arm of a branch, such as a closure that a conditional
+ * expression passes to its join, can be created on that arm's edge. A branch outside every
+ * loop runs at most once per activation, so the group keeps one identity.
+ */
+function branchEdge(
+	fn: CoreFunctionStore,
+	flow: ReturnType<typeof buildCoreControlFlow>,
+	origin: CoreBlockId,
+	demands: ReadonlyArray<CoreInstructionId>,
+	moved: ReadonlySet<CoreInstructionId>,
+): Destination | undefined {
+	const exit = demands[0]!;
+	if (
+		fn.instructionKind(exit) !== "branch" ||
+		!demands.every((demand) => demand === exit)
+	)
+		return undefined;
+	const terminator = coreTerminatorInput(fn, exit);
+	const branch = fn.instructionBlock(exit);
+	if (
+		terminator.kind !== "branch" ||
+		!flow.dominates(origin, branch) ||
+		flow.loops.some((loop) => loop.blocks.has(branch)) ||
+		flow.irreducibleCycles.some((cycle) => cycle.blocks.has(branch))
+	)
+		return undefined;
+	const values = new Set<CoreValueId>();
+	for (const instruction of moved) {
+		const start = fn.kernel.instructionResultStart(instruction);
+		for (let index = 0; index < fn.kernel.instructionResultCount(instruction); index++)
+			values.add(fn.kernel.resultAt(start + index));
+	}
+	if (values.has(terminator.condition)) return undefined;
+	const consequent = terminator.consequent.arguments.some((value) => values.has(value));
+	const alternate = terminator.alternate.arguments.some((value) => values.has(value));
+	if (consequent === alternate) return undefined;
+	return { branch, terminator, side: consequent ? "consequent" : "alternate" };
 }
 
 /** Delay captured allocations past early returns only while no observer can reach them. */
@@ -283,7 +363,8 @@ export function deferCapturedAllocations(
 			if (found === undefined) continue;
 			if (
 				opcode === "storeCaptured" &&
-				(id !== found.owner || instruction !== found.store)
+				(id !== found.owner || instruction !== found.store) &&
+				!(id === found.owner && opensDeadZone(fn, instruction, found.store))
 			)
 				found.valid = false;
 			if (opcode === "loadCaptured") {
@@ -374,12 +455,25 @@ export function deferCapturedAllocations(
 				}
 			}
 			if (!valid || pending.length > 0 || demands.length === 0) continue;
-			const target = destination(fn, origin, demands, compilation);
+			const target = destination(fn, origin, demands, moved, compilation);
 			if (target === undefined) continue;
 			const editor = CoreEditor.open(program, owner);
-			const before = coreInstructionId(fn.kernel.blockFirstInstruction(target));
+			let block: CoreBlockId;
+			let before: CoreInstructionId | undefined;
+			if ("block" in target) {
+				block = target.block;
+				before = coreInstructionId(fn.kernel.blockFirstInstruction(block));
+			} else {
+				const { branch, terminator, side } = target;
+				block = editor.createBlock();
+				editor.setTerminator(block, { kind: "jump", edge: terminator[side] });
+				editor.replaceTerminator(branch, {
+					...terminator,
+					[side]: { block, arguments: [] },
+				});
+			}
 			for (const instruction of [...fn.bodyInstructionIds(origin)])
-				if (moved.has(instruction)) editor.moveInstruction(instruction, target, before);
+				if (moved.has(instruction)) editor.moveInstruction(instruction, block, before);
 			editor.commit();
 			changed += group.length;
 		}

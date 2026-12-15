@@ -160,4 +160,17 @@ function capturedSuffix(enabled, ...values) {
 }
 lines.push(`suffix ${capturedSuffix(false, 1, 2)} ${capturedSuffix(true, 3, 4)()}`);
 
+function pickReader(keep, n) {
+	const work = () => n;
+	const get = () => work;
+	return keep ? get : null;
+}
+let skippedPicks = 0;
+for (let index = 0; index < 2000; index++)
+	skippedPicks += pickReader(false, index) === null ? 1 : 0;
+const picked = pickReader(true, 7);
+lines.push(
+	`picked ${skippedPicks} ${picked()()} ${picked() === picked()} ${pickReader(true, 8)() !== picked()}`,
+);
+
 console.log(lines.join("\n"));
