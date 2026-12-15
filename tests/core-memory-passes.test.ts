@@ -1349,10 +1349,10 @@ describe("Core local memory, provenance, and escape optimization", () => {
 			),
 		).toContain("createObjectShaped");
 	});
-	// An async generator awaits its returned value, an escape these passes do not sink to.
 	it.each([
 		["function*", "yield 0;"],
 		["async function", "await hook();"],
+		["async function*", "await hook();"],
 	])(
 		"materializes private returned fields after %s suspension",
 		(declaration, suspend) => {
@@ -1364,6 +1364,16 @@ describe("Core local memory, provenance, and escape optimization", () => {
 			expect(out.core.some(({ opcode }) => opcode === "createObjectShaped")).toBe(true);
 		},
 	);
+	it("allocates a conditionally returned record only on the path that returns it", () => {
+		const { core } = inspectStaticValueFunction(
+			"function pick(value,flag,hook){const record={value};hook();if(flag)return record;return 0;}globalThis.pick=pick;",
+			"pick",
+		);
+		const allocation = core.find(({ opcode }) => opcode === "createObjectShaped");
+		const hook = core.find(({ opcode }) => opcode === "call");
+		expect(allocation).toBeDefined();
+		expect(allocation!.block).not.toBe(hook!.block);
+	});
 	it.each(["0", "-0", "0x80000000", "Infinity", "NaN"])(
 		"joins integer and floating virtual field writers with initial %s",
 		(initial) => {

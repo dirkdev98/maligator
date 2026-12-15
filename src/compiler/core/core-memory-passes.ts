@@ -1941,15 +1941,25 @@ function effectsPermitRemoval(
 	);
 }
 
-function hasShapedObjectStoreOpportunity(fn: CoreFunctionStore): boolean {
+function hasRootedShapedObjectOpportunity(fn: CoreFunctionStore): boolean {
 	let hasShapedObject = false;
-	let hasStaticStore = false;
+	let hasConsumer = false;
+	let exits = 0;
 	for (const instruction of fn.instructionIds()) {
-		const opcode = fn.instructionCode(instruction) | 0;
-		if (opcode < 0) continue;
-		if (opcode === Op.createObjectShaped) hasShapedObject = true;
-		else if (opcode === Op.storePropertyStatic) hasStaticStore = true;
-		if (hasShapedObject && hasStaticStore) return true;
+		const code = fn.instructionCode(instruction) | 0;
+		if (code === Op.createObjectShaped) hasShapedObject = true;
+		else if (
+			code === Op.storePropertyStatic ||
+			code === Op.loadPropertyStatic ||
+			code === Op.await
+		)
+			hasConsumer = true;
+		else if (
+			code === CORE_TERMINATOR_CODES.return ||
+			code === CORE_TERMINATOR_CODES.throw
+		)
+			exits++;
+		if (hasShapedObject && (hasConsumer || exits > 1)) return true;
 	}
 	return false;
 }
@@ -2007,6 +2017,16 @@ function scalarizeRootedLayout(
 	const stores: Array<RootedScalarAccess> = [];
 	const loads: Array<RootedScalarAccess> = [];
 	const returns = new Map<CoreBlockId, CoreInstructionId>();
+	// An awaited record escapes to the promise machinery like a returned one, so it
+	// is materialized right before its await.
+	const awaits = new Map<
+		CoreBlockId,
+		{ instruction: CoreInstructionId; index: number }
+	>();
+	const dominatedByAllocation = (block: CoreBlockId, locationIndex: number): boolean =>
+		block === allocationBlock
+			? locationIndex > allocationIndex
+			: control.instructionDominatesBlock(allocationBlock, block);
 	let valid = true;
 	for (const block of control.reachable) {
 		const terminator = fn.blockTerminator(block);
@@ -2073,6 +2093,18 @@ function scalarizeRootedLayout(
 			(opcode === Op.move || opcode === Op.throwIfTdz || opcode === Op.rootUse)
 		)
 			continue;
+		if (position === 0 && opcode === Op.await) {
+			if (
+				fn.kernel.blockHandlerBlock(block) !== undefined ||
+				awaits.has(block) ||
+				!dominatedByAllocation(block, locationIndex)
+			) {
+				valid = false;
+				break;
+			}
+			awaits.set(block, { instruction, index: locationIndex });
+			continue;
+		}
 		const stringIndex = fn.instructionAttributes(instruction).stringIndex;
 		const mode =
 			opcode === Op.loadPropertyStatic
@@ -2094,9 +2126,7 @@ function scalarizeRootedLayout(
 		if (
 			key === undefined ||
 			accessValue === undefined ||
-			(block === allocationBlock
-				? locationIndex <= allocationIndex
-				: !control.instructionDominatesBlock(allocationBlock, block))
+			!dominatedByAllocation(block, locationIndex)
 		) {
 			valid = false;
 			break;
@@ -2109,14 +2139,68 @@ function scalarizeRootedLayout(
 			value: accessValue,
 		});
 	}
-	if (!valid || stores.length === 0) return undefined;
+	if (!valid) return undefined;
 	if (new Set(stores.map(({ instruction }) => instruction)).size !== stores.length)
 		return undefined;
 	if (new Set(loads.map(({ instruction }) => instruction)).size !== loads.length)
 		return undefined;
 
-	const blocks = new Set<CoreBlockId>([...stores, ...loads].map(({ block }) => block));
-	for (const block of returns.keys()) blocks.add(block);
+	const accessBlocks = new Set<CoreBlockId>(
+		[...stores, ...loads].map(({ block }) => block),
+	);
+	const useBlocks = new Set([...accessBlocks, ...returns.keys(), ...awaits.keys()]);
+	// The awaited record is the only copy left, so nothing may read or write the
+	// record's fields after its await.
+	for (const [block, site] of awaits) {
+		if (
+			returns.has(block) ||
+			[...stores, ...loads].some(
+				(access) => access.block === block && access.index > site.index,
+			)
+		)
+			return undefined;
+		const seen = new Set<CoreBlockId>();
+		const worklist = (control.successors[block] ?? []).map((edge) =>
+			control.edges.to(edge),
+		);
+		while (worklist.length > 0) {
+			const next = worklist.pop()!;
+			if (seen.has(next)) continue;
+			if (useBlocks.has(next)) return undefined;
+			seen.add(next);
+			for (const edge of control.successors[next] ?? [])
+				worklist.push(control.edges.to(edge));
+		}
+	}
+	// Without an access to remove, a rewrite only moves the allocation to its sites. It
+	// has to take the allocation off some path to an exit: otherwise it just copies the
+	// allocation, and one already in its site's block would be rewritten forever.
+	const siteBlocks = new Set([...returns.keys(), ...awaits.keys()]);
+	if (stores.length === 0 && loads.length === 0) {
+		if (siteBlocks.size === 0 || siteBlocks.has(allocationBlock)) return undefined;
+		const seen = new Set<CoreBlockId>([allocationBlock]);
+		const worklist = [allocationBlock];
+		let avoidsEverySite = false;
+		while (worklist.length > 0 && !avoidsEverySite) {
+			const block = worklist.pop()!;
+			const code = fn.instructionCode(fn.blockTerminator(block));
+			if (
+				code === CORE_TERMINATOR_CODES.return ||
+				(code === CORE_TERMINATOR_CODES.throw &&
+					fn.kernel.blockHandlerBlock(block) === undefined)
+			)
+				avoidsEverySite = true;
+			for (const edge of control.successors[block] ?? []) {
+				const next = control.edges.to(edge);
+				if (seen.has(next) || siteBlocks.has(next)) continue;
+				seen.add(next);
+				worklist.push(next);
+			}
+		}
+		if (!avoidsEverySite) return undefined;
+	}
+
+	const blocks = new Set<CoreBlockId>(useBlocks);
 	const worklist = [...blocks];
 	while (worklist.length > 0 && valid) {
 		const block = worklist.pop()!;
@@ -2166,7 +2250,17 @@ function scalarizeRootedLayout(
 		...layout.initialValues,
 		...stores.map(({ value }) => value),
 	].some((value) => !cannotBeHeldWeakly(value));
-	if (hasWeaklyHoldableOccupant && returns.size === 0) {
+	// The index past which a block no longer needs the fields, unless a successor does.
+	const lastUse = (block: CoreBlockId, length: number): number =>
+		returns.has(block)
+			? length
+			: (awaits.get(block)?.index ??
+				Math.max(
+					-1,
+					...stores.filter((store) => store.block === block).map(({ index }) => index),
+					...loads.filter((load) => load.block === block).map(({ index }) => index),
+				));
+	if (hasWeaklyHoldableOccupant && siteBlocks.size === 0) {
 		const accesses = new Set([
 			...stores.map(({ instruction }) => instruction),
 			...loads.map(({ instruction }) => instruction),
@@ -2174,13 +2268,7 @@ function scalarizeRootedLayout(
 		const hasRelevantSafepoint = [...blocks].some((block) => {
 			const instructions = [...fn.bodyInstructionIds(block)];
 			const start = block === allocationBlock ? allocationIndex + 1 : 0;
-			const lastAccess = returns.has(block)
-				? instructions.length
-				: Math.max(
-						-1,
-						...stores.filter((store) => store.block === block).map(({ index }) => index),
-						...loads.filter((load) => load.block === block).map(({ index }) => index),
-					);
+			const lastAccess = lastUse(block, instructions.length);
 			const liveIntoSuccessor = (control.successors[block] ?? []).some((edge) =>
 				blocks.has(control.edges.to(edge)),
 			);
@@ -2302,13 +2390,7 @@ function scalarizeRootedLayout(
 		entryFields.set(block, new Map(current));
 		const instructions = [...fn.bodyInstructionIds(block)];
 		const start = block === allocationBlock ? allocationIndex + 1 : 0;
-		const lastAccess = returns.has(block)
-			? instructions.length
-			: Math.max(
-					-1,
-					...stores.filter((store) => store.block === block).map(({ index }) => index),
-					...loads.filter((load) => load.block === block).map(({ index }) => index),
-				);
+		const lastAccess = lastUse(block, instructions.length);
 		const liveIntoSuccessor = (control.successors[block] ?? []).some((edge) =>
 			blocks.has(control.edges.to(edge)),
 		);
@@ -2488,6 +2570,20 @@ function scalarizeRootedLayout(
 		).outputs[0]!;
 		editor.replaceTerminator(block, { kind: "return", value: materialized });
 	}
+	for (const [block, site] of awaits) {
+		const current = exitFields.get(block)!;
+		const materialized = editor.insertInstruction(
+			block,
+			site.instruction,
+			"createObjectShaped",
+			layout.keys.map((key) => resolve(current.get(key)!)),
+			{
+				attributes: fn.instructionAttributes(layout.instruction),
+				sourcePosition: fn.instructionSourcePosition(site.instruction),
+			},
+		).outputs[0]!;
+		editor.replaceOperands(site.instruction, [materialized]);
+	}
 	editor.replaceInstruction(layout.instruction, "createUndefined", [], {
 		sourcePosition: fn.instructionSourcePosition(layout.instruction),
 	});
@@ -2500,9 +2596,10 @@ const scalarizeRootedContainedObjects: CoreFunctionPass = {
 	requiredFunctionFeatures: CORE_FUNCTION_HAS_ALLOCATIONS,
 	requiredFunctionOpcodesAny: ["createObjectShaped"],
 	admission: {
-		predicate: "shaped-object allocation with a static own-slot store consumer",
+		predicate:
+			"shaped-object allocation with an own-slot access, an await, or more than one exit",
 		hasOpportunity({ program, function: functionId }) {
-			return hasShapedObjectStoreOpportunity(program.function(functionId));
+			return hasRootedShapedObjectOpportunity(program.function(functionId));
 		},
 	},
 	requiredAnalyses: [CORE_CONTROL_FLOW_BUNDLE_ANALYSIS, CORE_LOCAL_FACT_BUNDLE_ANALYSIS],

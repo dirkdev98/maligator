@@ -339,10 +339,6 @@ static generated-code size and helper counts do not establish runtime cost.
       copy of a function drops its `Object.values` snapshot. The self-compile has one
       such builtin sort with a callback, so no current workload pays for either yet.
 
-- [ ] Sink a returned private record to the `await` an async generator's `return expr`
-      performs. Scalar replacement only materializes at a `return`, so such a record
-      is now allocated with its stores intact, and a returned field read stays boxed.
-
 - [ ] Serve call sites with a different argument signature without boxing. Region
       selection gives each function one scalar entry, chosen by call weight, and counts
       a missing argument as boxed. For `function scale(values, k = 1)`, `scale(values, 2)`
