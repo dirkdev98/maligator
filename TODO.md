@@ -677,8 +677,7 @@ object. Retained loop experiments preserve effects, authoritative state and fall
       from site-based object sizing. Array, Map and Set sizes depend on input.
       About 98% of card barriers see a young owner. Arrays that have never held a heap
       value now skip their element vectors during marking. Root scanning retains shape
-      transition keys. The ordinary object tracer also visits shape keys per object, while
-      the concurrent reader skips them. Earlier estimates put type-driven pretenuring,
+      transition keys, so object tracing visits them only under the verifier. Earlier estimates put type-driven pretenuring,
       pointer-free layouts and barrier elision individually below 0.3%.
 
 - [ ] Keep source built-ins from spending the application's transform budgets.
@@ -952,7 +951,10 @@ distinct when measuring text work.
       environments die young. About half of the self-compiler's function environments
       hold only copyable captures; hoisted function declarations that read a later
       `const` block another 6.7%. Take this up with a workload where environment
-      allocation dominates.
+      allocation dominates. A definition that describes the copied values can also
+      carry a pointer mask, so the GC skips captures proven numeric. On its own, a mask
+      saves one load and compare per numeric slot of closures that mostly die young,
+      and a wrong bit frees a live value.
 
 - [ ] Reduce fresh stream construction cost while preserving first-use and HTTP
       costs. A Readable, Writable, Duplex or PassThrough and its high-water-mark
@@ -1813,14 +1815,6 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       shows lower main-thread GC time without higher process CPU or peak RSS; otherwise
       remove the bit. Nothing outside the collector reads it yet, though a loop over a
       pointer-free vector could skip per-element heap checks.
-- [ ] Measure the cost of tracing shape keys per object with the existing minor drain
-      order. The root scan already retains the keys through shape transitions. Removing
-      the duplicate visits and tracing survivors in windows of 64 cut full self-compile
-      minor pauses 17% across three local pairs, with peak RSS up 5.9%, but the Linux
-      diagnostic showed minor pauses 6.42 to 6.35 s, total GC pauses -0.1 s, wall and
-      CPU within noise and peak RSS 3% lower. Raw Express used 0.25% more instructions
-      and spent 1.4% longer in GC pauses across five local pairs. Price the shape-key
-      visits separately before changing traversal order or adding prefetch.
 - [ ] Decide whether to retain the existing ephemeron pending index using a representative
       weak-cache workload and a no-weak-entry control, recording scan work, total CPU,
       pause time and bounded index memory. Remove or simplify the optimization if it

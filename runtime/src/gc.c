@@ -1979,15 +1979,18 @@ void mal_gc_satb_shade_frame(MalVmFrame *frame) {
 }
 
 /** Common edges of every MalObject-based cell: prototype, inline slots, overflow.
- * The shape tree is malloc-owned, but its property atoms are heap strings, so
- * they are marked here through both owning objects and the heap root scan. */
+ * The shape tree is malloc-owned, but its property atoms are heap strings. Every key
+ * of every shape is an ADD transition key of the heap's tree, which the root scan
+ * marks, so only the verifier visits them per object, to catch a key the tree lost. */
 static void mal_gc_trace_object_common_in(MalGcThreadContext *ctx, MalObject *object) {
     mal_gc_mark_object_in(ctx, mal_object_prototype(object));
     const MalShape *shape = object->shape;
     // A cell found on the stack may have been abandoned before its constructor ran.
     if (shape == nullptr) return;
-    for (u32 i = 0; i < shape->inline_count; ++i) {
-        mal_gc_mark_value_in(ctx, shape->props[i].key);
+    if (ctx->verifying) {
+        for (u32 i = 0; i < shape->inline_count; ++i) {
+            mal_gc_mark_value_in(ctx, shape->props[i].key);
+        }
     }
     const MalValue *fields = mal_object_fields(object);
     if (fields != nullptr) {
