@@ -59,16 +59,23 @@ describe("native SSA property update plans", () => {
 			expect(emitted.emittedInstructions.has(ip)).toBe(true);
 	});
 
-	it("keeps effectful RHS evaluation and incoming branches outside admission", () => {
+	it("keeps effectful RHS evaluation outside admission", () => {
 		expect(
 			compile("value.count += delta()").native.functions[1]!.storage!
 				.propertyNumericUpdates,
 		).toEqual([]);
+	});
+
+	it("rejects an incoming branch into the middle of an update", () => {
 		const original = compile().native.functions[1]!;
 		const plan = original.storage!.propertyNumericUpdates[0]!;
+		const entryJump = original.body.instructions.findIndex(
+			(op) => op.opcode === "JUMP" && op.targetIp === plan.loadIp,
+		);
+		expect(entryJump).toBeGreaterThanOrEqual(0);
 		const body = {
 			...original.body,
-			instructions: original.body.instructions.with(1, {
+			instructions: original.body.instructions.with(entryJump, {
 				opcode: "JUMP",
 				targetIp: plan.operationIp,
 			}),
@@ -88,7 +95,7 @@ describe("native SSA property update plans", () => {
 		expect(native.storage!.propertyNumericUpdates).toEqual([]);
 	});
 
-	it("preserves profile events and rejects adjacent polling edges", () => {
+	it("emits profile events for each claimed update site", () => {
 		const image = compile();
 		const original = image.native.functions[1]!;
 		const profiled = lowerNativeFunctionStorage({
@@ -110,9 +117,14 @@ describe("native SSA property update plans", () => {
 			expect(emitted.source).toContain(
 				`MAL_PROFILE_SITE(vm, ${profiled.body.profileSiteIds![ip]})`,
 			);
-		const instructions = original.body.instructions.toSpliced(3, 0, {
+	});
+
+	it("rejects a property update across a polling jump", () => {
+		const original = compile().native.functions[1]!;
+		const jumpIp = original.storage!.propertyNumericUpdates[0]!.operationIp;
+		const instructions = original.body.instructions.toSpliced(jumpIp, 0, {
 			opcode: "JUMP",
-			targetIp: 4,
+			targetIp: jumpIp + 1,
 		});
 		const body = {
 			...original.body,
@@ -124,31 +136,14 @@ describe("native SSA property update plans", () => {
 			...conservative,
 			gc: {
 				safepoints: conservative.gc.safepoints.filter(
-					(point) => point.instructionIp !== 3,
+					(point) => point.instructionIp !== jumpIp,
 				),
 			},
 		};
 		expect(
 			lowerNativeFunctionStorage(native).storage!.propertyNumericUpdates,
 		).toHaveLength(1);
-		const polling = {
-			...native,
-			gc: {
-				safepoints: [
-					...native.gc.safepoints,
-					{
-						instructionIp: 3,
-						kind: "loop-backedge" as const,
-						rootRegisters: [0, 1, 2, 3, 4, 5],
-						incomingRootRegisters: [0, 1, 2, 3, 4, 5],
-						outgoingRootRegisters: [0, 1, 2, 3, 4, 5],
-					},
-				].sort((a, b) => a.instructionIp - b.instructionIp),
-			},
-		};
-		expect(lowerNativeFunctionStorage(polling).storage!.propertyNumericUpdates).toEqual(
-			[],
-		);
+		expect(conservative.storage!.propertyNumericUpdates).toEqual([]);
 	});
 
 	it("rejects forged ownership, operands, materialization and fallback at serialization", () => {

@@ -219,13 +219,12 @@ describe("native suspension storage", () => {
 	it("retains deliberate outgoing root obligations even without an executable read", () => {
 		const original = compile().native.functions[1]!;
 		const ip = original.storage!.suspension!.points[0]!.instructionIp;
-		const dead = original.body.instructions.find((op) => op.opcode === "LOAD_CALLEE")!;
-		if (dead.opcode !== "LOAD_CALLEE") throw new Error("Missing dead boxed local");
+		const inputRegister = 0;
 		const originalPoint = original.gc.safepoints.find(
 			(site) => site.instructionIp === ip,
 		)!;
 		const add = (values: ReadonlyArray<number>) =>
-			[...new Set([...values, dead.dst])].sort((a, b) => a - b);
+			[...new Set([...values, inputRegister])].sort((a, b) => a - b);
 		const native = lowerNativeFunctionStorage({
 			...original,
 			gc: {
@@ -240,8 +239,10 @@ describe("native suspension storage", () => {
 				),
 			},
 		});
-		expect(original.storage!.suspension!.points[0]!.registers).not.toContain(dead.dst);
-		expect(native.storage!.suspension!.points[0]!.registers).toContain(dead.dst);
+		expect(original.storage!.suspension!.points[0]!.registers).not.toContain(
+			inputRegister,
+		);
+		expect(native.storage!.suspension!.points[0]!.registers).toContain(inputRegister);
 	});
 });
 

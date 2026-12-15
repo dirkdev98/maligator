@@ -73,6 +73,7 @@ export interface CoreTransformCandidate {
 	readonly priorityScore: number;
 	readonly targets: ReadonlyArray<CoreFunctionId>;
 	readonly targetSetKind?: "closed" | "open-hints";
+	readonly constructReturnsObject?: true;
 	readonly loopFrequency?: number;
 	readonly readAccessorRegion?: CoreReadAccessorRegionPlan;
 	readonly factoryProjection?: CoreFactoryProjection;

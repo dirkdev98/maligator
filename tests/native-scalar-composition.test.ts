@@ -802,16 +802,17 @@ describe("existing-proof scalar expression consumers", () => {
 		expect(native.storage!.expressionIps).toContain(producerIp);
 		const restored = deserializeCompilerArtifact(serializeCompilerArtifact(image));
 		expect(restored.native.functions[1]!.storage).toEqual(native.storage);
-		const source = emitCompiledFunction(
-			restored.native.functions[1]!,
-			1,
-			"",
-			false,
-		)!.source;
+		const emitted = emitCompiledFunction(restored.native.functions[1]!, 1, "", false)!;
 		if (operation === "Math.min") {
-			expect(source).toContain("mal_number_round(");
-			expect(source).toContain("mal_number_min_max(");
-			expect(source.match(/mal_number_remainder\(/g)).toHaveLength(1);
+			const entries =
+				emitted.trySymbol === undefined
+					? [emitted.source]
+					: emitted.source.split(`bool ${emitted.trySymbol}(`);
+			for (const source of entries) {
+				expect(source).toContain("mal_number_round(");
+				expect(source).toContain("mal_number_min_max(");
+				expect(source.match(/mal_number_remainder\(/g)).toHaveLength(1);
+			}
 		}
 	});
 });

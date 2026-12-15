@@ -3782,6 +3782,7 @@ function offerFunctionCandidates(
 	analyses: CoreAnalysisManager,
 	summaries: CoreProgramSummaries,
 	service: CoreTransformCandidateService,
+	readValueKinds: () => CoreProgramValueKinds,
 	functionId: CoreFunctionId,
 	instanceMethodHints: CoreInstanceMethodHints,
 	fieldEntryNominees: ReadonlyMap<number, number>,
@@ -4516,6 +4517,13 @@ function offerFunctionCandidates(
 			!readAccessor &&
 			synchronousCallback === undefined &&
 			generatedCodeCost === 0;
+		const constructReturnsObject =
+			!open &&
+			inline?.construction === true &&
+			inline.returnValues.some(
+				(value) => constructorReturnMode(inline.function, value) === "dynamic",
+			) &&
+			readValueKinds().summary(target).returnKind === COMPILER_VALUE_KIND_OBJECT;
 		const offered = service.offer(
 			Object.freeze({
 				kind:
@@ -4558,6 +4566,7 @@ function offerFunctionCandidates(
 				),
 				targets: Object.freeze([target]),
 				...(open ? { targetSetKind: "open-hints" as const } : {}),
+				...(constructReturnsObject ? { constructReturnsObject: true as const } : {}),
 				loopFrequency,
 				...(regionCost === undefined ? {} : { readAccessorRegion: regionCost.plan }),
 				...(inLoop && readAccessor ? { readAccessorLoopEligible: true as const } : {}),
@@ -5434,6 +5443,7 @@ export function discoverCoreCrossCallCandidates(
 	analyses: CoreAnalysisManager,
 	summaries: CoreProgramSummaries,
 	service: CoreTransformCandidateService,
+	readValueKinds: () => CoreProgramValueKinds,
 	liveFunctions: ReadonlySet<CoreFunctionId>,
 	functions: Iterable<CoreFunctionId> = program.functionIds(),
 	readAccessors = true,
@@ -5493,6 +5503,7 @@ export function discoverCoreCrossCallCandidates(
 				analyses,
 				summaries,
 				service,
+				readValueKinds,
 				functionId,
 				instanceMethodHints,
 				fieldEntryNominees,
@@ -6529,7 +6540,9 @@ function applyGuardedInline(
 		let result = returnMode === "receiver" ? thisValue : valueMap.get(value);
 		if (result === undefined)
 			throw new Error("Validated inline return has no caller value");
-		if (returnMode === "dynamic") {
+		// Keep the returned value's identity for field facts when the constructor is
+		// proved to return an object. Receiver creation can still observe new.target.
+		if (returnMode === "dynamic" && candidate.constructReturnsObject !== true) {
 			if (thisValue === undefined)
 				throw new Error("Validated dynamic constructor return has no receiver");
 			result = editor.appendInstruction(
@@ -10312,6 +10325,7 @@ export function runCoreCrossCallTransforms(
 			analyses,
 			summaries,
 			service,
+			readValueKinds,
 			new Set(flow.reachability.liveFunctions),
 			focus,
 			readAccessors,

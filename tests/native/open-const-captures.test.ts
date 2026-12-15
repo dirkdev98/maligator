@@ -50,6 +50,7 @@ describe.each(["conservative", "precise"] as const)(
 			["loop", "retains a separate value for each iteration scope"],
 			["initialization", "preserves effectful initialization and thrown identity"],
 			["self", "preserves an immutable named self binding in sloppy code"],
+			["recursive-self", "recurses through the named expression's own binding"],
 		] as const)("%s: %s", (scenario, _behavior) => {
 			const env = { OPEN_CAPTURE_CASE: scenario };
 			const expected = nodeReferenceOutput([fixture], {

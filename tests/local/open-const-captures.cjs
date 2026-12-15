@@ -127,5 +127,10 @@ if (scenario === "retained") {
 		return read;
 	};
 	results.push(factory()() === factory);
+} else if (scenario === "recursive-self") {
+	const recursive = function recur(remaining) {
+		return remaining === 0 ? recur : recur(remaining - 1);
+	};
+	results.push(recursive(4) === recursive);
 } else throw new Error(`unknown scenario ${scenario}`);
 console.log(JSON.stringify(results));

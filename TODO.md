@@ -614,12 +614,6 @@ object. Retained loop experiments preserve effects, authoritative state and fall
       loop copy without the handler, so keep this for a workload whose nested loops gain
       from canonical analysis beyond what the dense region gives.
 
-- [ ] Give a named function expression its fast entry. Its unused self-binding still
-      emits `LOAD_CALLEE`, which the fast entry declines, so
-      `globalThis.f = function f(a) { return a + 1; }` gets none while the anonymous
-      form does. Drop the dead load in Core or read the callee in the fast entry,
-      whichever keeps the entry ABI unchanged.
-
 - [ ] Give reverse loops (`length - 1` down to `>= 0`, `while (i--)`) a guarded int32
       counter and proven indexed reads once a profile shows their checks cost
       something. Loops advanced on several back edges and bounded by `length` already
@@ -1056,10 +1050,11 @@ distinct when measuring text work.
       actual C/link/size cost; retain only a net compiler/application benefit rather than
       larger budgets.
 
-- [ ] Resolve the root-order and value-kind obligations exposed when removing unused
-      loadCallee, then make genuinely unobserved callee reads discardable at their owning
-      layer. Preserve observable callee/arguments identity and require CommonJS/Express
-      benefit with bounded inlining and compiler cost.
+- [ ] Measure Express and the frozen self-compile now that unused `loadCallee` reads
+      are dropped and named function expressions inline. A CommonJS export loop ran
+      5.6x faster; the uncached compile of `native-root-planner.js` moved within noise
+      under load. Confirm under matched load that the extra inlining and the
+      constructor return-kind proof keep compiler cost flat.
 
 - [ ] Resolve finite method writes through proven closed module slots across instantiation
       and body functions, recording incremental dependencies on every contributing store.

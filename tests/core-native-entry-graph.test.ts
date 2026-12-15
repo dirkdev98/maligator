@@ -270,11 +270,14 @@ describe("connected native entry contracts", () => {
 		const image = compile(`
 			globalThis.run = function run(seed) {
 				const leaf = function leaf(x, bias) { return ${arithmetic}; };
+				// Self-identity checks keep these bodies distinct while the numeric calls stay exact.
 				const helper = function helper(x, bias) {
+					if (x === helper) return 0;
 					if (x < 0) return leaf(-x, bias) - bias;
 					return leaf(x, bias) + bias;
 				};
 				const visitor = function visitor(x, bias) {
+					if (x === visitor) return 0;
 					let sum = 0;
 					for (let j = 0; j < 3; j++) sum += helper(x + j, bias);
 					return sum;
@@ -347,8 +350,17 @@ describe("connected native entry contracts", () => {
 			globalThis.run = function run(seed) {
 				let bias = seed;
 				const leaf = function leaf(x) { return ${arithmetic}; };
-				const helper = function helper(x) { if (x < 0) return leaf(-x); return leaf(x); };
-				const visitor = function visitor(x) { let sum = 0; for (let i = 0; i < 3; i++) sum += helper(x + i); return sum; };
+				const helper = function helper(x) {
+					if (x === helper) return 0;
+					if (x < 0) return leaf(-x);
+					return leaf(x);
+				};
+				const visitor = function visitor(x) {
+					if (x === visitor) return 0;
+					let sum = 0;
+					for (let i = 0; i < 3; i++) sum += helper(x + i);
+					return sum;
+				};
 				globalThis.visitor = visitor;
 				globalThis.setBias = value => { bias = value; };
 				let sum = 0; for (let i = 0; i < 100; i++) sum += visitor(i); return sum;

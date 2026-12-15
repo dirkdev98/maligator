@@ -232,6 +232,7 @@ const DISCARDABLE = new Set<CoreOpcode>([
 	"selectShapeCase",
 	"isEmpty",
 	"loadBoundFunctionSlot",
+	"loadCallee",
 	"loadCaptured",
 	"loadGlobalIndex",
 	"loadGlobal",

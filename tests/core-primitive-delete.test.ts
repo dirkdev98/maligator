@@ -179,10 +179,18 @@ describe("primitive delete facts", () => {
 	it.each(["key", "'field'"])(
 		"refines selected deletion effects for %s while the public body remains general",
 		(argument) => {
+			// A sloppy caller cannot inline a strict delete because the mode controls failures.
 			const all = inspectStaticValueFunctions(
-				`const leaf=function leaf(value,key){return delete value[key];};globalThis.compute=function compute(value,key){return leaf(+value,${argument});};globalThis.keep=leaf;`,
+				`function leaf(value, key) {
+					"use strict";
+					return delete value[key];
+				}
+				globalThis.compute = function compute(value, key) {
+					return leaf(+value, ${argument});
+				};
+				globalThis.keep = leaf;`,
 				["leaf", "compute"],
-				{ locked: false },
+				{ locked: false, script: true },
 			);
 			const leaf = all.get("leaf")!.native;
 			const ip = leaf.body.instructions.findIndex(
