@@ -833,15 +833,13 @@ export function linkModules(
 			continue;
 		}
 		const nsExports: Array<{ name: string; exporter: Binding }> = [];
+		const usageNode = fileByPath.get(modulePath)?.ast ?? program.files[0]?.ast;
 		for (const name of exportNamesOf(modulePath)) {
 			const exporter = resolveExport(modulePath, name);
 			// An ambiguous star-exported name is omitted from the namespace (not an
 			// error): 16.2.1.6.3 GetExportedNames keeps it but ResolveExport → ambiguous.
 			if (exporter && exporter !== "ambiguous") {
 				nsExports.push({ name, exporter });
-				const usageNode =
-					program.files.find((file) => file.path === modulePath)?.ast ??
-					program.files[0]?.ast;
 				if (usageNode) exporter.usageNodes.push(usageNode);
 			}
 		}
