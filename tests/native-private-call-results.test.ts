@@ -86,7 +86,7 @@ describe("ordinary CALL final-output eligibility", () => {
 				opcode: "CREATE_OBJECT_SHAPED",
 				dst: 3,
 				count: 0,
-				keyStringIndices: [],
+				keyIndices: [],
 				valueRegisters: [],
 				shapeCacheIndex: 0,
 			},

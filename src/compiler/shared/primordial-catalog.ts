@@ -62,6 +62,11 @@ export function primordialNode(id: string): PrimordialNode | undefined {
 	return index === undefined ? undefined : primordialNodeAt(index);
 }
 
+export function wellKnownSymbolDescription(index: number): string | undefined {
+	const id = primordialNodeAt(index)?.[0];
+	return id !== undefined && /^%Symbol\.\w+%$/.test(id) ? id.slice(1, -1) : undefined;
+}
+
 /** The node an embedded index names; a removed node's row names none. */
 export function primordialNodeAt(index: number): PrimordialNode | undefined {
 	return getPrimordialCatalog().nodes[index] ?? undefined;

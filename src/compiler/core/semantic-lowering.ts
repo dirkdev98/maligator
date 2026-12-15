@@ -132,6 +132,10 @@ import {
 	NATIVE_STRING_SWITCH_CASE_LIMIT,
 	NATIVE_STRING_SWITCH_CODE_UNIT_LIMIT,
 } from "../shared/native-string-switch.ts";
+import {
+	resolvePrimordialProperty,
+	wellKnownSymbolDescription,
+} from "../shared/primordial-catalog.ts";
 import { compilerPropertyKeyIsArrayIndex } from "../shared/property-key.ts";
 import { coreProgramDataFromSemantic } from "./core-compilation.ts";
 import type {
@@ -14531,52 +14535,83 @@ function compileLiteralTemplate(
 	return destination;
 }
 
-/**
- * If every member is a static, non-index data property (no spread, computed key,
- * accessor, dynamic HomeObject, __proto__, duplicate, or index-like name, and at
- * most MAL_SHAPE_MAX_INLINE_SLOTS of them), return the ordered keys and properties
- * so the literal can be built in one shape; otherwise null. A concise method with
- * neither `super` nor direct eval is an ordinary enumerable data property and does
- * not need the object identity while its function is created.
- */
+interface StaticLiteralSymbolKey {
+	index: number;
+	name: string;
+}
+
+function lockedSymbolKey(
+	program: CoreFrontendContext,
+	fn: CoreFrontendFunction,
+	key: ESTree.Expression | ESTree.PrivateIdentifier,
+): StaticLiteralSymbolKey | undefined {
+	if (
+		program.facts.world.primordialPolicy !== "locked" ||
+		key.type !== "MemberExpression" ||
+		key.object.type !== "Identifier" ||
+		key.object.name !== "Symbol" ||
+		!compilerFactIsWorldInvariant(program.facts.immutableGlobalBindings.get("Symbol")) ||
+		!identifierIsFree(fn, key.object) ||
+		identifierUsesDynamicEnvironment(program, fn, key.object)
+	) {
+		return undefined;
+	}
+	const member = staticMemberKey(key);
+	if (member === undefined) return undefined;
+	const resolution = resolvePrimordialProperty("Symbol", member);
+	const index = resolution?.descriptor[2];
+	if (typeof index !== "number" || resolution?.owner[0] !== "Symbol") return undefined;
+	const description = wellKnownSymbolDescription(index);
+	return description === undefined
+		? undefined
+		: { index: ~index, name: `[${description}]` };
+}
+
+/** A method that can observe its HomeObject needs the object during initialization. */
 function staticObjectShape(
+	program: CoreFrontendContext,
 	fn: CoreFrontendFunction,
 	objectExpression: ESTree.ObjectExpression,
-): { names: Array<string>; properties: Array<ESTree.Property> } | null {
+): {
+	keys: Array<string | StaticLiteralSymbolKey>;
+	properties: Array<ESTree.Property>;
+	hasSymbolKeys: boolean;
+} | null {
 	const properties = objectExpression.properties;
-	if (properties.length < 1 || properties.length > 64) {
-		return null;
-	}
-	const names: Array<string> = [];
+	if (properties.length < 1 || properties.length > 64) return null;
+	const keys: Array<string | StaticLiteralSymbolKey> = [];
 	const shapedProperties: Array<ESTree.Property> = [];
-	const seen = new Set<string>();
+	const seen = new Set<string | number>();
+	let hasSymbolKeys = false;
 	for (const property of properties) {
-		if (property.type !== "Property" || property.kind !== "init") {
-			return null;
-		}
+		if (property.type !== "Property" || property.kind !== "init") return null;
 		if (property.method) {
 			const value = property.value as ESTree.FunctionExpression;
 			if (
 				fn.semanticFile.hasDirectEval.has(value) ||
 				referencesSuper(value.body) ||
 				referencesSuper(value.params)
-			) {
+			)
 				return null;
-			}
 		}
-		const name = staticPropertyName(property);
-		if (name === undefined || name === "__proto__" || seen.has(name)) {
+		const key = property.computed
+			? lockedSymbolKey(program, fn, property.key)
+			: staticPropertyName(property);
+		if (key === undefined) return null;
+		// Canonical array indices live in the overflow table.
+		if (
+			typeof key === "string" &&
+			(key === "__proto__" || compilerPropertyKeyIsArrayIndex(key))
+		)
 			return null;
-		}
-		// Canonical array indices live in the overflow table, not a shape slot.
-		if (compilerPropertyKeyIsArrayIndex(name)) {
-			return null;
-		}
-		seen.add(name);
-		names.push(name);
+		const identity = typeof key === "string" ? key : key.index;
+		if (seen.has(identity)) return null;
+		seen.add(identity);
+		hasSymbolKeys ||= typeof key !== "string";
+		keys.push(key);
 		shapedProperties.push(property);
 	}
-	return { names, properties: shapedProperties };
+	return { keys, properties: shapedProperties, hasSymbolKeys };
 }
 
 /**
@@ -14642,36 +14677,38 @@ function compileObjectExpression(
 	const template = compileLiteralTemplate(program, fn, cursor, objectExpression);
 	if (template !== null) return template;
 
-	const staticShape = staticObjectShape(fn, objectExpression);
+	const staticShape = staticObjectShape(program, fn, objectExpression);
 	if (staticShape !== null) {
-		// Evaluate the values left-to-right (keys are constants, so no key
-		// evaluation), then build the object directly in its final shape.
-		const valueRegisters = staticShape.properties.map((property, i) =>
-			property.method
+		const valueRegisters = staticShape.properties.map((property, i) => {
+			const key = staticShape.keys[i]!;
+			const name = typeof key === "string" ? key : key.name;
+			return property.method
 				? compileObjectMemberFunction(
 						program,
 						fn,
 						cursor,
 						property.value as ESTree.FunctionExpression,
 						undefined,
-						staticShape.names[i],
+						name,
 					)
 				: compileExpression(
 						program,
 						fn,
 						cursor,
 						property.value as ESTree.Expression,
-						staticShape.names[i],
-					),
-		);
-		const destination = nextCoreVariable(fn);
-		cursor.block.emitter.emit({
-			type: "createObjectShaped",
-			registers: [destination, ...valueRegisters],
-			keyStringIndices: staticShape.names.map((name) =>
-				getOrCreateStringConstant(program, name),
-			),
+						name,
+					);
 		});
+		const destination = nextCoreVariable(fn);
+		const keys = staticShape.keys.map((key) =>
+			typeof key === "string" ? getOrCreateStringConstant(program, key) : key.index,
+		);
+		const registers: [number, ...Array<number>] = [destination, ...valueRegisters];
+		cursor.block.emitter.emit(
+			staticShape.hasSymbolKeys
+				? { type: "createObjectWithStaticKeys", registers, keyIndices: keys }
+				: { type: "createObjectShaped", registers, keyStringIndices: keys },
+		);
 		return destination;
 	}
 

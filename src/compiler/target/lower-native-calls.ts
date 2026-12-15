@@ -70,7 +70,7 @@ export function selectNativeCallTransports(
 			if (allocation?.opcode !== "CREATE_OBJECT_SHAPED") continue;
 			for (const pass of site.passes ?? [])
 				passes.set(`${pass.callIp}:${pass.argument}`, {
-					keys: allocation.keyStringIndices,
+					keys: allocation.keyIndices,
 					storage: site.storage,
 				});
 		}
@@ -175,7 +175,7 @@ function selectTransports(
 					if (parameter !== 0) return [];
 					const slot =
 						allocation?.opcode === "CREATE_OBJECT_SHAPED"
-							? allocation.keyStringIndices.indexOf(key)
+							? allocation.keyIndices.indexOf(key)
 							: -1;
 					const source = fieldCall?.valueRepresentations[slot];
 					const target = entry.fieldParameters!.representations[index];

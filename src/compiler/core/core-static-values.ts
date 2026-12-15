@@ -1012,6 +1012,20 @@ export class CoreStaticValueAnalysis {
 			const fact = this.#keyFact(key, consumer);
 			if (fact.kind !== "known") return undefined;
 			const identity = fact.identity;
+			const identities = initial.allocationIdentities;
+			if (identities !== undefined && identities.length > 0) {
+				if (identity?.kind === "intrinsic") {
+					const slot = identities.findIndex((key) =>
+						sameStableSymbolIdentity(identity, key),
+					);
+					if (slot >= 0) return { symbolIdentitySlot: slot };
+				} else if (
+					(identity === undefined || identity.kind === "private-cell") &&
+					identities.some((key) => key.kind === "intrinsic")
+				) {
+					return undefined;
+				}
+			}
 			const canonical = fact.discriminator ?? fact.value;
 			this.statistics.visits += symbolKeys.length;
 			if (this.statistics.visits > this.#limit) return undefined;
@@ -1346,7 +1360,12 @@ export class CoreStaticValueAnalysis {
 						initial.identity.function === this.#fn.id &&
 						!sameStaticIdentity(target.identity, initial.identity) &&
 						this.#fn.kernel.valueDefinitionKind(target.identity.value) === 1 &&
-						["createArray", "createObject", "createObjectShaped"].includes(
+						[
+							"createArray",
+							"createObject",
+							"createObjectShaped",
+							"createObjectWithStaticKeys",
+						].includes(
 							this.#fn.instructionOpcodeName(
 								coreInstructionId(
 									this.#fn.kernel.valueDefinitionOwner(target.identity.value),
@@ -1815,6 +1834,7 @@ export class CoreStaticValueAnalysis {
 			case "loadPrimordial":
 			case "createObject":
 			case "createObjectShaped":
+			case "createObjectWithStaticKeys":
 			case "createArray":
 			case "instantiateLiteralTemplate":
 				return true;
@@ -2042,6 +2062,7 @@ export class CoreStaticValueAnalysis {
 			case "construct":
 			case "createObject":
 			case "createObjectShaped":
+			case "createObjectWithStaticKeys":
 			case "createArray":
 			case "instantiateLiteralTemplate":
 				break;
@@ -2642,6 +2663,7 @@ export class CoreStaticValueAnalysis {
 		if (
 			opcode !== "createObject" &&
 			opcode !== "createObjectShaped" &&
+			opcode !== "createObjectWithStaticKeys" &&
 			opcode !== "createArray" &&
 			opcode !== "instantiateLiteralTemplate"
 		)
@@ -2665,17 +2687,32 @@ export class CoreStaticValueAnalysis {
 		let description: StaticDescriptionId;
 		const allocationIdentities: Array<StaticAllocationIdentity> = [];
 		let brand: "array" | "object";
-		if (opcode === "createObject" || opcode === "createObjectShaped") {
+		if (
+			opcode === "createObject" ||
+			opcode === "createObjectShaped" ||
+			opcode === "createObjectWithStaticKeys"
+		) {
 			brand = "object";
-			const keys = (attributes.keyStringIndices ?? []) as ReadonlyArray<number>;
-			if (opcode === "createObjectShaped" && keys.length !== operands.length)
+			const keys = (attributes.keyIndices ??
+				attributes.keyStringIndices ??
+				[]) as ReadonlyArray<number>;
+			if (opcode !== "createObject" && keys.length !== operands.length)
 				return { kind: "unknown", reason: "unsupported-producer" };
 			this.statistics.visits += keys.length;
 			if (this.statistics.visits > this.#limit)
 				return { kind: "unknown", reason: "work-limit" };
-			const properties: Array<StaticPropertyDescription> = keys.map((keyIndex, index) => {
-				const key = this.string(keyIndex);
-				return {
+			const properties: Array<StaticPropertyDescription> = [];
+			for (const [index, keyIndex] of keys.entries()) {
+				let key: StaticPropertyDescription["key"];
+				if (keyIndex < 0) {
+					const symbol = primordialNodeAt(~keyIndex);
+					if (symbol === undefined) return UNSUPPORTED_PRODUCER;
+					key = { symbolIdentitySlot: allocationIdentities.length };
+					allocationIdentities.push({ kind: "intrinsic", key: symbol[0] });
+				} else {
+					key = this.string(keyIndex);
+				}
+				properties.push({
 					key,
 					enumerable: true,
 					configurable: true,
@@ -2687,8 +2724,8 @@ export class CoreStaticValueAnalysis {
 								? member(operands[index]!)
 								: { kind: "unknown" },
 					},
-				};
-			});
+				});
+			}
 			description = intern.intern({
 				kind: "object",
 				prototype: { kind: "intrinsic", id: "Object.prototype" },

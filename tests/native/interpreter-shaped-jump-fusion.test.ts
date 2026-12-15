@@ -22,7 +22,7 @@ const instructions: Array<BytecodeInstruction> = [
 		opcode: "CREATE_OBJECT_SHAPED",
 		dst: 1,
 		count: 1,
-		keyStringIndices: [0],
+		keyIndices: [0],
 		valueRegisters: [0],
 		shapeCacheIndex: 0,
 	},

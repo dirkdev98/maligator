@@ -56,8 +56,8 @@ describe("shared literal shapes across independent target layouts", () => {
 		expect(functionIndex).toBeGreaterThanOrEqual(0);
 		const portable = allocations(image.runtime.functions[functionIndex]!);
 		const native = allocations(image.native.functions[functionIndex]!.body);
-		expect(native.map((instruction) => instruction.keyStringIndices)).not.toEqual(
-			portable.map((instruction) => instruction.keyStringIndices),
+		expect(native.map((instruction) => instruction.keyIndices)).not.toEqual(
+			portable.map((instruction) => instruction.keyIndices),
 		);
 		const descriptors = image.runtime.precompiledLiteralShapes.filter(
 			(shape) => shape.functionIndex === functionIndex,
@@ -69,7 +69,7 @@ describe("shared literal shapes across independent target layouts", () => {
 					descriptors.find(
 						(shape) => shape.shapeCacheIndex === allocation.shapeCacheIndex,
 					)?.keyStringIndices,
-				).toEqual(allocation.keyStringIndices);
+				).toEqual(allocation.keyIndices);
 			}
 		}
 		const restored = deserializeCompilerArtifact(serializeCompilerArtifact(image));
@@ -107,9 +107,7 @@ describe("shared literal shapes across independent target layouts", () => {
 										? {
 												...instruction,
 												shapeCacheIndex: shapes[0]!.shapeCacheIndex,
-												keyStringIndices: swap
-													? instruction.keyStringIndices
-													: shapes[0]!.keyStringIndices,
+												keyIndices: swap ? instruction.keyIndices : shapes[0]!.keyIndices,
 											}
 										: instruction,
 							),

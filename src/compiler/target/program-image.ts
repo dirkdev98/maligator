@@ -859,7 +859,7 @@ export function stackObjectKeys(
 		case "CREATE_OBJECT":
 			return site.keys === undefined ? [] : undefined;
 		case "CREATE_OBJECT_SHAPED":
-			return site.keys === undefined ? allocation.keyStringIndices : undefined;
+			return site.keys === undefined ? allocation.keyIndices : undefined;
 		case "CALL":
 			return site.keys !== undefined && site.keys.length > 0 ? site.keys : undefined;
 		default:
@@ -2507,10 +2507,8 @@ function validateNativeRecordReturns(
 			if (
 				allocation?.opcode !== "CREATE_OBJECT_SHAPED" ||
 				forwardIps.includes(ip) ||
-				allocation.keyStringIndices.length !== shape.length ||
-				allocation.keyStringIndices.some(
-					(key, index) => key !== results.keys[shape[index]!],
-				)
+				allocation.keyIndices.length !== shape.length ||
+				allocation.keyIndices.some((key, index) => key !== results.keys[shape[index]!])
 			)
 				fail();
 		}
@@ -2592,23 +2590,17 @@ export function validateNativeRecordCalls(
 			allocations.has(site.allocationIp) ||
 			native.mode !== "direct" ||
 			allocation?.opcode !== "CREATE_OBJECT_SHAPED" ||
-			allocation.keyStringIndices.length === 0 ||
-			allocation.keyStringIndices.length > NATIVE_RECORD_FIELD_LIMIT ||
-			new Set(allocation.keyStringIndices).size !== allocation.keyStringIndices.length ||
+			allocation.keyIndices.length === 0 ||
+			allocation.keyIndices.length > NATIVE_RECORD_FIELD_LIMIT ||
+			new Set(allocation.keyIndices).size !== allocation.keyIndices.length ||
 			(site.passes?.length ?? 0) === 0
 		)
 			fail();
 		allocations.add(site.allocationIp);
-		validateNativeRecordStorage(site.storage, allocation.keyStringIndices.length);
-		validateNativeRecordUses(
-			fn,
-			site,
-			allocation.keyStringIndices,
-			fail,
-			exceptionTargets,
-		);
+		validateNativeRecordStorage(site.storage, allocation.keyIndices.length);
+		validateNativeRecordUses(fn, site, allocation.keyIndices, fail, exceptionTargets);
 		sources.push({
-			layout: { keys: allocation.keyStringIndices, storage: site.storage },
+			layout: { keys: allocation.keyIndices, storage: site.storage },
 			uses: site,
 		});
 	}
@@ -2924,17 +2916,14 @@ export function validateNativeFieldCalls(
 				targets.has(selected.functionIndex) ||
 				entry?.fieldParameters === undefined ||
 				entry.fieldParameters.sources.some(
-					({ parameter, key }) =>
-						parameter !== 0 || !allocation.keyStringIndices.includes(key),
+					({ parameter, key }) => parameter !== 0 || !allocation.keyIndices.includes(key),
 				) ||
 				entry.fieldParameters.representations.some(
 					(rep, index) =>
 						rep !== "boxed" &&
 						rep !==
 							site.valueRepresentations[
-								allocation.keyStringIndices.indexOf(
-									entry.fieldParameters!.sources[index]!.key,
-								)
+								allocation.keyIndices.indexOf(entry.fieldParameters!.sources[index]!.key)
 							],
 				) ||
 				plan?.kind !== "call" ||
@@ -2942,7 +2931,7 @@ export function validateNativeFieldCalls(
 					!plan.guardedFunctionIndices?.includes(selected.functionIndex))
 			)
 				throw new RangeError(
-					`Invalid native field entry target ${native.functionIndex}:${site.callIp} -> ${selected.functionIndex}:${selected.entryId}: ${JSON.stringify({ fields: entry?.fieldParameters, keys: allocation.keyStringIndices, plan })}`,
+					`Invalid native field entry target ${native.functionIndex}:${site.callIp} -> ${selected.functionIndex}:${selected.entryId}: ${JSON.stringify({ fields: entry?.fieldParameters, keys: allocation.keyIndices, plan })}`,
 				);
 			targets.add(selected.functionIndex);
 		}

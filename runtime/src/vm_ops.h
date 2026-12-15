@@ -5138,6 +5138,7 @@ MalValue mal_vm_materialize_record(
 MalValue mal_vm_create_object_shaped_slow(
     MalVm *vm, struct MalShape *shape, const MalValue *values, u32 count);
 
+MalShape *mal_vm_mixed_literal_shape(MalVm *vm, const i32 *key_indices, u32 count);
 MalValue mal_vm_create_object_shaped_compact(
     MalVm *vm, struct MalShape **cache, const i32 *key_indices, const MalValue *values, u32 count);
 

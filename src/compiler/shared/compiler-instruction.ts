@@ -437,6 +437,12 @@ type CompilerOperation =
 			keyStringIndices: Array<number>;
 	  }
 	| {
+			type: "createObjectWithStaticKeys";
+			registers: [number, ...Array<number>];
+			// Nonnegative string constants and complemented well-known primordial node indices.
+			keyIndices: Array<number>;
+	  }
+	| {
 			type: "createArray";
 			/** COMPILE-ONLY: a pristine empty Array is immediately followed by an
 			 * exact canonical `[0, length)` indexed fill. Native code may reserve the

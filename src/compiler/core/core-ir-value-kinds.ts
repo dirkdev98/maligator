@@ -395,6 +395,7 @@ function staticOpcodeKind(opcode: number): CompilerValueKindMask | undefined {
 		case Op.copyDataProperties:
 		case Op.forInKeys:
 		case Op.createObject:
+		case Op.createObjectWithStaticKeys:
 		case Op.createObjectShaped:
 		case Op.createModuleNamespace:
 		case Op.createTemplateObject:

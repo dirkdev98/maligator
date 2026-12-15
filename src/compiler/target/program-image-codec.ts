@@ -51,7 +51,7 @@ import type {
 
 export const WIRE_MAGIC = 0x574c414d; // "MALW" little-endian
 // Runtime wires are hard cut-overs: stale cached buffers must rebuild.
-export const WIRE_VERSION = 122;
+export const WIRE_VERSION = 123;
 
 /** Host install slot payload kinds; runtime/src/vm_load.c reads the same tags. */
 const HOST_SLOT_EMPTY = 0;
@@ -979,14 +979,14 @@ function writeInstructionOperands(w: Writer, i: BytecodeInstruction): void {
 			if (
 				i.count < 1 ||
 				i.count > 64 ||
-				i.keyStringIndices.length !== i.count ||
+				i.keyIndices.length !== i.count ||
 				i.valueRegisters.length !== i.count
 			) {
 				throw new RangeError("program-image-codec: invalid shaped object operands");
 			}
 			w.i32(i.dst);
 			w.i32(i.count);
-			w.i32Array(i.keyStringIndices);
+			w.i32Array(i.keyIndices);
 			w.i32Array(i.valueRegisters);
 			w.i32(i.shapeCacheIndex);
 			return;
@@ -2041,14 +2041,14 @@ function readInstructionOperands(r: Reader): BytecodeInstruction {
 				opcode,
 				dst: r.i32(),
 				count: r.i32(),
-				keyStringIndices: r.i32Array(),
+				keyIndices: r.i32Array(),
 				valueRegisters: r.i32Array(),
 				shapeCacheIndex: r.i32(),
 			};
 			if (
 				instruction.count < 1 ||
 				instruction.count > 64 ||
-				instruction.keyStringIndices.length !== instruction.count ||
+				instruction.keyIndices.length !== instruction.count ||
 				instruction.valueRegisters.length !== instruction.count
 			) {
 				throw new RangeError("program-image-codec: invalid shaped object operands");

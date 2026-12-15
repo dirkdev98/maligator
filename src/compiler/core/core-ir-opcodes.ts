@@ -634,6 +634,7 @@ const INPUT_ARITIES = {
 	createBaseConstructReceiver: [1, 1],
 	createObject: [0, 65_535],
 	createObjectShaped: [0, 65_535],
+	createObjectWithStaticKeys: [1, 64],
 	createPrivateName: [0, 0],
 	createPrivateNames: [0, 0],
 	createRestArguments: [0, 0],

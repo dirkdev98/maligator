@@ -1350,6 +1350,31 @@ void mal_op_create_base_construct_receiver(
             (u8) instruction->as.create_base_construct_receiver.constructor_slot_reserve);
 }
 
+MalShape *mal_vm_mixed_literal_shape(MalVm *vm, const i32 *key_indices, u32 count) {
+    MalShape *shape = mal_shape_root(&vm->heap);
+    for (u32 i = 0; i < count; ++i) {
+        i32 index = key_indices[i];
+        MalKey key;
+        if (index >= 0) {
+            key = (MalKey) {
+                .kind = MAL_KEY_STRING, .value = mal_value_from_string(vm->string_constant_atoms[index])
+            };
+        } else {
+            MalValue value = mal_vm_load_primordial(vm, ~index);
+            if (vm->completion.kind == MAL_COMPLETION_THROW) return nullptr;
+            if (!mal_value_is_symbol(value) || !mal_value_to_symbol(value)->well_known) {
+                mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid literal symbol key");
+                return nullptr;
+            }
+            mal_shape_admit_symbol(&vm->heap, mal_value_to_symbol(value));
+            key = (MalKey) {.kind = MAL_KEY_SYMBOL, .value = value};
+        }
+        shape = mal_shape_add_property(
+            shape, key, MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
+    }
+    return shape;
+}
+
 static inline MalShape *mal_vm_literal_shape_from_indices(
     MalVm *vm, MalShape **cache, const i32 *key_indices, u32 count
 ) {
@@ -1386,7 +1411,15 @@ void mal_op_create_object_shaped(MalCallable *callable, const MalInstruction *in
     for (u32 i = 0; i < count; ++i) {
         values[i] = callable->registers[value_registers[i]];
     }
-    MalShape *shape = mal_vm_literal_shape_from_indices(callable->vm, cache, key_indices, count);
+    MalShape *shape = *cache;
+    if (shape == nullptr) {
+        bool mixed = false;
+        for (u32 i = 0; i < count; ++i) mixed |= key_indices[i] < 0;
+        shape = mixed ? mal_vm_mixed_literal_shape(callable->vm, key_indices, count)
+            : mal_vm_literal_shape_from_indices(callable->vm, cache, key_indices, count);
+        if (shape == nullptr) return;
+        *cache = shape;
+    }
     callable->registers[instruction->as.create_object_shaped.dst] =
         mal_vm_create_object_shaped(callable->vm, shape, values, count);
 }

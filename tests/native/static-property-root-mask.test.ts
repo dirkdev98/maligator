@@ -338,7 +338,7 @@ describe("native static-property root-mask publication", () => {
 				}
 				const retained =
 					result.valueRegisters[
-						result.keyStringIndices.findIndex((key) => stringConstant(key) === "retained")
+						result.keyIndices.findIndex((key) => stringConstant(key) === "retained")
 					]!;
 				const loop = native.gc.safepoints.find(
 					(safepoint) =>

@@ -7502,7 +7502,7 @@ function renderRecordCallSlots(
 			throw new Error(
 				`Native record object ${plan.allocationIp} is not an object literal`,
 			);
-		const layout = { keys: allocation.keyStringIndices, storage: plan.storage };
+		const layout = { keys: allocation.keyIndices, storage: plan.storage };
 		const passed = (plan.passes ?? []).filter((pass) => {
 			const parameter = entryOf(pass.callIp)?.recordParameters?.find(
 				(candidate) => candidate.index === pass.argument,
@@ -21797,26 +21797,29 @@ class NativeInstructionEmission {
 			return [`r${instruction.dst} = MAL_VALUE_UNDEFINED;`];
 		}
 		const values = instruction.valueRegisters.map((r) => this.boxed(r)).join(", ");
-		if (stackObjectSite === undefined && this.context.compactRunOnce) {
+		const mixed = instruction.keyIndices.some((key) => key < 0);
+		if (!mixed && stackObjectSite === undefined && this.context.compactRunOnce) {
 			const site = `&${nativeBodyReference(this.context.resources, "literalShapes")}[${instruction.shapeCacheIndex}]`;
-			const keys = this.context.relocation.stringIndexVector(
-				instruction.keyStringIndices,
-			);
+			const keys = this.context.relocation.stringIndexVector(instruction.keyIndices);
 			return [
 				`r${instruction.dst} = ${this.profileCall("allocation", `mal_vm_create_object_shaped_compact(vm, ${site}, ${keys}, (MalValue[]){ ${values} }, ${instruction.count})`)};`,
 				this.throwCheck(),
 			];
 		}
-		// Build the literal's shape once in the VM-owned dense site row and
-		// create the object directly in it — no per-property defines.
-		const keys = instruction.keyStringIndices
-			.map(
-				(ki) => `vm->string_constant_atoms[${this.context.relocation.stringIndex(ki)}]`,
-			)
+		const keys = instruction.keyIndices
+			.map((index) => {
+				if (index < 0) return String(index);
+				const relocated = this.context.relocation.stringIndex(index);
+				return mixed ? relocated : `vm->string_constant_atoms[${relocated}]`;
+			})
 			.join(", ");
+		const createShape = mixed
+			? `mal_vm_mixed_literal_shape(vm, (const i32[]){ ${keys} }, ${instruction.count})`
+			: `mal_shape_from_string_keys(&vm->heap, (MalString *[]){ ${keys} }, ${instruction.count})`;
+		const site = `${nativeBodyReference(this.context.resources, "literalShapes")}[${instruction.shapeCacheIndex}]`;
 		const shape = [
-			`MalShape *__oshape_${this.ip} = ${nativeBodyReference(this.context.resources, "literalShapes")}[${instruction.shapeCacheIndex}];`,
-			`if (__oshape_${this.ip} == nullptr) { __oshape_${this.ip} = mal_shape_from_string_keys(&vm->heap, (MalString *[]){ ${keys} }, ${instruction.count}); ${nativeBodyReference(this.context.resources, "literalShapes")}[${instruction.shapeCacheIndex}] = __oshape_${this.ip}; }`,
+			`MalShape *__oshape_${this.ip} = ${site};`,
+			`if (__oshape_${this.ip} == nullptr) { __oshape_${this.ip} = ${createShape};${mixed ? ` ${this.throwCheck()}` : ""} ${site} = __oshape_${this.ip}; }`,
 		];
 		if (stackObjectSite === undefined) {
 			return [
@@ -22976,10 +22979,10 @@ function emitInstruction(
 		const callee = emission.boxedOperand(instruction.callee);
 		const index = `__field_target_${ip}`;
 		const shape = `__field_shape_${ip}`;
-		const keys = site.allocation.keyStringIndices
+		const keys = site.allocation.keyIndices
 			.map((key) => `vm->string_constant_atoms[${relocation.stringIndex(key)}]`)
 			.join(", ");
-		const values = site.allocation.keyStringIndices
+		const values = site.allocation.keyIndices
 			.map((_, field) =>
 				site.boxedSlots[field] === undefined
 					? site.valueRepresentations[field] === "boolean"

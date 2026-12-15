@@ -60,7 +60,7 @@ const fn: BytecodeFunction = {
 			opcode: "CREATE_OBJECT_SHAPED",
 			dst: 0,
 			count: 1,
-			keyStringIndices: [0],
+			keyIndices: [0],
 			valueRegisters: [0],
 			shapeCacheIndex: 0,
 		},
@@ -841,7 +841,7 @@ describe("wire loader side-data validation", () => {
 					opcode: "CREATE_OBJECT_SHAPED",
 					dst: 1,
 					count: 1,
-					keyStringIndices: [0],
+					keyIndices: [0],
 					valueRegisters: [0],
 					shapeCacheIndex: 0,
 				},
@@ -849,7 +849,7 @@ describe("wire loader side-data validation", () => {
 					opcode: "CREATE_OBJECT_SHAPED",
 					dst: 1,
 					count: 1,
-					keyStringIndices: [0],
+					keyIndices: [0],
 					valueRegisters: [0],
 					shapeCacheIndex: 1,
 				},
@@ -926,7 +926,7 @@ describe("wire loader side-data validation", () => {
 					opcode: "CREATE_OBJECT_SHAPED",
 					dst: 2,
 					count: 2,
-					keyStringIndices: [0, 1],
+					keyIndices: [0, 1],
 					valueRegisters: [0, 0],
 					shapeCacheIndex: 0,
 				},
@@ -1087,7 +1087,7 @@ describe("wire loader side-data validation", () => {
 							opcode: "CREATE_OBJECT_SHAPED",
 							dst: 1,
 							count: 1,
-							keyStringIndices: [1],
+							keyIndices: [1],
 							valueRegisters: [0],
 							shapeCacheIndex: 1,
 						},
@@ -1095,7 +1095,7 @@ describe("wire loader side-data validation", () => {
 							opcode: "CREATE_OBJECT_SHAPED",
 							dst: 2,
 							count: 1,
-							keyStringIndices: [0],
+							keyIndices: [0],
 							valueRegisters: [0],
 							shapeCacheIndex: 0,
 						},
@@ -1139,7 +1139,7 @@ describe("wire loader side-data validation", () => {
 					opcode: "CREATE_OBJECT_SHAPED",
 					dst: 1,
 					count: 1,
-					keyStringIndices: [0],
+					keyIndices: [0],
 					valueRegisters: [0],
 					shapeCacheIndex: 0,
 				},
@@ -1147,7 +1147,7 @@ describe("wire loader side-data validation", () => {
 					opcode: "CREATE_OBJECT_SHAPED",
 					dst: 2,
 					count: 1,
-					keyStringIndices: [0],
+					keyIndices: [0],
 					valueRegisters: [0],
 					shapeCacheIndex: 1,
 				},
@@ -1205,6 +1205,59 @@ describe("wire loader side-data validation", () => {
 			env: environment,
 		});
 		expect(spliced.status, spliced.stderr || spliced.stdout).toBe(0);
+	});
+
+	it("preserves string and symbol literal keys when splicing a runtime image", () => {
+		const entrypoint = path.join(directory, "mixed-literal.js");
+		writeFileSync(
+			entrypoint,
+			`
+			function make(seed) {
+				return { seed, [Symbol.iterator]() { return this.seed; } };
+			}
+			globalThis.make = make;
+			const record = globalThis.make(17);
+			if (record[Symbol.iterator]() !== 17) throw new Error("incorrect literal keys");
+			`,
+		);
+		const { runtime } = compileEntrypoint(entrypoint, {
+			entryGoal: "script",
+			buildConfig: resolveBuildConfig({ engine: { primordials: "locked" } }),
+		});
+		expect(
+			runtime.functions.some(({ instructions }) =>
+				instructions.some(
+					(instruction) =>
+						instruction.opcode === "CREATE_OBJECT_SHAPED" &&
+						instruction.keyIndices.some((index) => index < 0),
+				),
+			),
+		).toBe(true);
+		const basePath = path.join(directory, "mixed-literal-base.malw");
+		const mixedPath = path.join(directory, "mixed-literal.malw");
+		writeFileSync(
+			basePath,
+			serializeRuntimeImage({
+				...definition,
+				enginePolicy: runtime.enginePolicy,
+				functions: [
+					{
+						...fn,
+						literalShapeCount: 0,
+						instructions: [
+							{ opcode: "CREATE_UNDEFINED", dst: 0 },
+							{ opcode: "RETURN", value: 0 },
+						],
+					},
+				],
+				stringConstants: [[0x78]],
+			}),
+		);
+		writeFileSync(mixedPath, serializeRuntimeImage(runtime));
+		const result = spawnSync(driver, ["--splice", basePath, mixedPath], {
+			encoding: "utf8",
+		});
+		expect(result.status, result.stderr || result.stdout).toBe(0);
 	});
 
 	it("rejects snapshot metadata that disagrees with the opcode prefix", () => {

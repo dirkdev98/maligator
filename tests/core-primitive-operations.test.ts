@@ -964,7 +964,7 @@ describe("rejected primitive construction profiles", () => {
 						profile === "loop" ? 1 : profile === "separate-errors" ? 2 : 0;
 					const argumentAllocations = output.fn.instructions.filter((operation) => {
 						if (operation.opcode !== "CREATE_OBJECT_SHAPED") return false;
-						const keys = operation.keyStringIndices;
+						const keys = operation.keyIndices;
 						return (
 							keys.length === 1 &&
 							String.fromCharCode(

@@ -70,7 +70,7 @@ function runtimeFixture(): RuntimeImage {
 			opcode: "CREATE_OBJECT_SHAPED",
 			dst: 3,
 			count: 1,
-			keyStringIndices: [5],
+			keyIndices: [5],
 			valueRegisters: [0],
 			shapeCacheIndex: 0,
 		},
@@ -163,7 +163,7 @@ describe("RuntimeImage constant compaction", () => {
 			opcode: "CREATE_OBJECT_SHAPED",
 			dst: 3,
 			count: 1,
-			keyStringIndices: [0],
+			keyIndices: [0],
 			valueRegisters: [1],
 			shapeCacheIndex: 0,
 		};
@@ -182,7 +182,7 @@ describe("RuntimeImage constant compaction", () => {
 		call.arguments[0] = 7;
 		call.guardedFunctionIndices!.push(4);
 		call.guardedMathCall!.operation = "Math.floor";
-		shaped.keyStringIndices[0] = 7;
+		shaped.keyIndices[0] = 7;
 		shaped.valueRegisters[0] = 7;
 		expect(compacted.runtime.functions[0]).toEqual(original);
 	});
@@ -405,7 +405,7 @@ describe("RuntimeImage constant compaction", () => {
 		});
 		expect(fn.instructions[3]).toMatchObject({
 			opcode: "CREATE_OBJECT_SHAPED",
-			keyStringIndices: [2],
+			keyIndices: [2],
 		});
 		const call = fn.instructions[4]!;
 		if (call.opcode !== "CALL") throw new Error("missing call fixture");

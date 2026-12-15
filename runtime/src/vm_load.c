@@ -17,7 +17,7 @@
  */
 
 #define WIRE_MAGIC 0x574c414du // "MALW" little-endian
-#define WIRE_VERSION 122u
+#define WIRE_VERSION 123u
 #define WIRE_FLAG_HAS_DEBUG 1u
 #define WIRE_FLAG_MODULE_ENTRY 2u
 
@@ -2090,6 +2090,15 @@ static void rd_function(MalLoadedRuntimeImage *L, Rd *r, MalFunction *fn, bool d
                 break;
             }
             literal_shape_seen[index] = true;
+            const i32 *data = side_data.data + instructions[i].as.create_object_shaped.data_offset;
+            for (i32 key = 0; key < data[0]; key++) {
+                i32 selector = data[key + 1];
+                if (selector >= L->runtime_image.string_constant_count ||
+                    (selector < 0 && ~selector >= MAL_KNOWN_PRIMORDIAL_COUNT)) {
+                    r->ok = false;
+                    break;
+                }
+            }
         }
     }
     free(property_cache_seen);

@@ -172,7 +172,7 @@ const instructions: Array<BytecodeInstruction> = [
 		opcode: "CREATE_OBJECT_SHAPED",
 		dst: 10,
 		count: 2,
-		keyStringIndices: [0, 1],
+		keyIndices: [0, 1],
 		valueRegisters: [3, 7],
 		shapeCacheIndex: 0,
 	},
@@ -555,7 +555,7 @@ function stackObjectDefinition(): ProgramImage {
 				opcode: "CREATE_OBJECT_SHAPED",
 				dst: 2,
 				count: 2,
-				keyStringIndices: [0, 1],
+				keyIndices: [0, 1],
 				valueRegisters: [0, 1],
 				shapeCacheIndex: 0,
 			},
@@ -643,7 +643,7 @@ function knownOwnSlotDefinition(): ProgramImage {
 			opcode: "CREATE_OBJECT_SHAPED",
 			dst: 2,
 			count: 2,
-			keyStringIndices: [0, 1],
+			keyIndices: [0, 1],
 			valueRegisters: [0, 1],
 			shapeCacheIndex: 0,
 		},
@@ -651,7 +651,7 @@ function knownOwnSlotDefinition(): ProgramImage {
 			opcode: "CREATE_OBJECT_SHAPED",
 			dst: 2,
 			count: 1,
-			keyStringIndices: [1],
+			keyIndices: [1],
 			valueRegisters: [1],
 			shapeCacheIndex: 1,
 		},
@@ -708,7 +708,7 @@ function shapeCaseDefinition(): ProgramImage {
 			opcode: "CREATE_OBJECT_SHAPED",
 			dst: 2,
 			count: 2,
-			keyStringIndices: [0, 1],
+			keyIndices: [0, 1],
 			valueRegisters: [0, 1],
 			shapeCacheIndex: 0,
 		},
@@ -2897,29 +2897,26 @@ describe("program-image-codec", () => {
 		[65, new Array<number>(65).fill(0), new Array<number>(65).fill(0)],
 		[2, [0], [0, 1]],
 		[2, [0, 1], [0]],
-	])(
-		"rejects invalid shaped object operands",
-		(count, keyStringIndices, valueRegisters) => {
-			const probe = withBytecodeFunctions(definition, [
-				{
-					...mainFn,
-					instructions: [
-						{
-							opcode: "CREATE_OBJECT_SHAPED",
-							dst: 0,
-							count,
-							keyStringIndices,
-							valueRegisters,
-							shapeCacheIndex: 0,
-						},
-					],
-				},
-			]);
-			expect(() => serializeCompilerArtifact(probe)).toThrow(
-				/invalid shaped object operands/,
-			);
-		},
-	);
+	])("rejects invalid shaped object operands", (count, keyIndices, valueRegisters) => {
+		const probe = withBytecodeFunctions(definition, [
+			{
+				...mainFn,
+				instructions: [
+					{
+						opcode: "CREATE_OBJECT_SHAPED",
+						dst: 0,
+						count,
+						keyIndices,
+						valueRegisters,
+						shapeCacheIndex: 0,
+					},
+				],
+			},
+		]);
+		expect(() => serializeCompilerArtifact(probe)).toThrow(
+			/invalid shaped object operands/,
+		);
+	});
 
 	it("rejects a buffer with a bad magic", () => {
 		const buf = serializeCompilerArtifact(definition);

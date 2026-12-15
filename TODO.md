@@ -854,17 +854,6 @@ distinct when measuring text work.
 
 ## Focused performance work
 
-- [ ] Reserve slots for object literals with computed keys. The compiler lowers
-      `{ seed, [Symbol.iterator]() {} }` to an empty `createObject` followed by one
-      define per property, so the second property outgrows the one-slot cell into a RAW
-      sidecar that the sweep must finalize, and every creation also runs ToPropertyKey
-      and SetFunctionName on the locked `Symbol.iterator`. Such a literal costs about
-      1,410 instructions per escaping object against 363 with a string key instead (Bun
-      941 and 132, Node 3,060 and 277). Reserve the literal's property count at creation,
-      or give literals whose computed keys are locked well-known symbols a static shape,
-      so that no bench-v8 suite and neither `bench/javascript*.mjs` workload loses
-      instructions.
-
 - [ ] Measure whether the GC should collect sooner when large string backings
       accumulate on a small live heap. Encoding a 64 KiB Buffer directly into
       Latin-1 cuts allocation from 144.4 to 48.4 MiB across 576 encodes. The

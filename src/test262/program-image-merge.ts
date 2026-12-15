@@ -509,8 +509,8 @@ function cloneInstruction(
 		case "CREATE_OBJECT_SHAPED":
 			return {
 				...instruction,
-				keyStringIndices: instruction.keyStringIndices.map(
-					(index) => index + base.string,
+				keyIndices: instruction.keyIndices.map((index) =>
+					index < 0 ? index : index + base.string,
 				),
 				valueRegisters: [...instruction.valueRegisters],
 			};

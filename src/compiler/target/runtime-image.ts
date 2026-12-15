@@ -67,6 +67,7 @@ import {
 	remapLiteralTemplateConstants,
 	validateStaticQueryTemplate,
 } from "../shared/literal-template-data.ts";
+import { wellKnownSymbolDescription } from "../shared/primordial-catalog.ts";
 import { staticDataQueryKinds } from "../shared/static-data-query.ts";
 import type { StaticDataQueryKind } from "../shared/static-data-query.ts";
 import { isStringCollationPlan } from "../shared/string-collation-plan.ts";
@@ -923,7 +924,8 @@ export type BytecodeInstruction =
 			opcode: "CREATE_OBJECT_SHAPED";
 			dst: number;
 			count: number;
-			keyStringIndices: Array<number>;
+			// Nonnegative string constants and complemented well-known primordial node indices.
+			keyIndices: Array<number>;
 			valueRegisters: Array<number>;
 			shapeCacheIndex: number;
 	  }
@@ -2048,8 +2050,15 @@ function validateVmShapeTable(
 				);
 			}
 			if (
-				instruction.count !== instruction.keyStringIndices.length ||
-				instruction.count !== instruction.valueRegisters.length
+				instruction.count !== instruction.keyIndices.length ||
+				instruction.count !== instruction.valueRegisters.length ||
+				instruction.keyIndices.some(
+					(index) =>
+						index < 0 &&
+						(!Number.isSafeInteger(index) ||
+							index < -0x80000000 ||
+							wellKnownSymbolDescription(~index) === undefined),
+				)
 			) {
 				throw new RangeError("invalid shaped object operands");
 			}
@@ -2060,7 +2069,7 @@ function validateVmShapeTable(
 				descriptor !== undefined &&
 				(descriptor.keyStringIndices.length !== instruction.count ||
 					descriptor.keyStringIndices.some(
-						(key, index) => key !== instruction.keyStringIndices[index],
+						(key, index) => key !== instruction.keyIndices[index],
 					))
 			)
 				throw new RangeError("literal shape descriptor disagrees with allocation");
@@ -2706,6 +2715,7 @@ const RUNTIME_STRING_INDEX_KEYS: ReadonlySet<string> = new Set(
 
 const RUNTIME_STRING_INDEX_ARRAY_KEY_NAMES = [
 	"cookedIndices",
+	"keyIndices",
 	"keyStringIndices",
 	"nameIndices",
 	"nameStringIndices",
@@ -2755,7 +2765,7 @@ function visitRuntimeConstantReferences(
 				if (typeof entry !== "number") {
 					throw new RangeError(`invalid RuntimeImage string index at ${path}[${index}]`);
 				}
-				if (key === "cookedIndices" && entry < 0) continue;
+				if ((key === "cookedIndices" || key === "keyIndices") && entry < 0) continue;
 				noteString(entry, `${path}[${index}]`);
 			}
 			return;
@@ -2819,7 +2829,9 @@ function remapRuntimeConstantReferences(
 	if (Array.isArray(value)) {
 		if (RUNTIME_STRING_INDEX_ARRAY_KEYS.has(key ?? "")) {
 			return value.map((index) =>
-				typeof index === "number" && key === "cookedIndices" && index < 0
+				typeof index === "number" &&
+				(key === "cookedIndices" || key === "keyIndices") &&
+				index < 0
 					? index
 					: remapRuntimeConstantRequired(stringOldToNew, index as number, key!),
 			);
@@ -3089,7 +3101,8 @@ function visitRuntimeConstantIndices(
 		if (RUNTIME_STRING_INDEX_ARRAY_KEYS.has(key ?? "")) {
 			for (const entry of value) {
 				if (typeof entry !== "number") note("string", Number.NaN);
-				else if (key !== "cookedIndices" || entry >= 0) note("string", entry);
+				else if ((key !== "cookedIndices" && key !== "keyIndices") || entry >= 0)
+					note("string", entry);
 			}
 			return;
 		}
@@ -3132,7 +3145,7 @@ type RuntimeConstantFieldKind<Key> = Key extends "bigintIndex"
 		? "template"
 		: Key extends "methodStringIndex"
 			? "optional-string"
-			: Key extends "cookedIndices"
+			: Key extends "cookedIndices" | "keyIndices"
 				? "optional-strings"
 				: Key extends RuntimeArrayStringIndexKey
 					? "strings"
@@ -3153,7 +3166,7 @@ type RuntimeInstructionConstantSchema = {
 const RUNTIME_INSTRUCTION_CONSTANT_SCHEMA = {
 	CREATE_STRING: { stringIndex: "string" },
 	CREATE_BIGINT: { bigintIndex: "bigint" },
-	CREATE_OBJECT_SHAPED: { keyStringIndices: "strings" },
+	CREATE_OBJECT_SHAPED: { keyIndices: "optional-strings" },
 	INSTANTIATE_LITERAL_TEMPLATE: { templateOffset: "template" },
 	QUERY_STATIC_DATA: { templateOffset: "template" },
 	CREATE_MODULE_NAMESPACE: { nameIndices: "strings" },
@@ -3551,7 +3564,7 @@ function buildPropertyCacheLayout(programs: ReadonlyArray<RuntimeImageSource>) {
 }
 
 interface VmKnownShapeOrigin {
-	readonly keyStringIndices: ReadonlyArray<number>;
+	readonly keyIndices: ReadonlyArray<number>;
 	readonly shapeCacheIndex: number;
 }
 
@@ -3594,20 +3607,24 @@ function buildKnownShapeLayout(
 		for (const safepoint of fn.gc.safepoints) {
 			if (
 				safepoint.kind !== "operation" ||
-				safepoint.instruction.type !== "createObjectShaped"
+				(safepoint.instruction.type !== "createObjectShaped" &&
+					safepoint.instruction.type !== "createObjectWithStaticKeys")
 			)
 				continue;
-			const keys = safepoint.instruction.keyStringIndices;
+			const keys =
+				safepoint.instruction.type === "createObjectShaped"
+					? safepoint.instruction.keyStringIndices
+					: safepoint.instruction.keyIndices;
 			const previous = functionOrigins.get(safepoint.coreInstruction);
 			if (
 				previous !== undefined &&
-				(previous.keyStringIndices.length !== keys.length ||
-					previous.keyStringIndices.some((key, index) => key !== keys[index]))
+				(previous.keyIndices.length !== keys.length ||
+					previous.keyIndices.some((key, index) => key !== keys[index]))
 			) {
 				throw new Error("Runtime targets disagree on a shared literal shape");
 			}
 			functionOrigins.set(safepoint.coreInstruction, {
-				keyStringIndices: keys,
+				keyIndices: keys,
 				shapeCacheIndex: -1,
 			});
 		}
@@ -3622,10 +3639,12 @@ function buildKnownShapeLayout(
 			.entries()) {
 			functionOrigins.set(coreInstruction, { ...origin, shapeCacheIndex });
 			if (referencedOrigins.has(`${functionIndex}\0${coreInstruction}`)) {
+				if (origin.keyIndices.some((key) => key < 0))
+					throw new Error("Mixed literal shape reached a string-only slot plan");
 				precompiledLiteralShapes.push({
 					functionIndex,
 					shapeCacheIndex,
-					keyStringIndices: origin.keyStringIndices,
+					keyStringIndices: origin.keyIndices,
 				});
 			}
 		}
@@ -3636,7 +3655,8 @@ function buildKnownShapeLayout(
 		for (const safepoint of fn.gc.safepoints) {
 			if (
 				safepoint.kind !== "operation" ||
-				safepoint.instruction.type !== "createObjectShaped"
+				(safepoint.instruction.type !== "createObjectShaped" &&
+					safepoint.instruction.type !== "createObjectWithStaticKeys")
 			)
 				continue;
 			if (seen.has(safepoint.coreInstruction))
@@ -4342,8 +4362,8 @@ function lowerExecutionFunctionToBytecode(
 						origin === undefined ||
 						!Number.isInteger(slot) ||
 						slot < 0 ||
-						slot >= origin.keyStringIndices.length ||
-						origin.keyStringIndices[slot] !== instruction.stringIndex
+						slot >= origin.keyIndices.length ||
+						origin.keyIndices[slot] !== instruction.stringIndex
 					) {
 						throw new Error(
 							`Invalid known-own-slot access origin ${shapeFunctionIndex}:${shapeInstruction}:${slot}`,
@@ -4580,11 +4600,15 @@ function lowerInstructionToBytecodeInstruction(
 				constructorSlotReserve: instruction.constructorSlotReserve,
 			};
 		case "createObjectShaped":
+		case "createObjectWithStaticKeys":
 			return {
 				opcode: "CREATE_OBJECT_SHAPED",
 				dst: instruction.registers[0],
 				count: instruction.registers.length - 1,
-				keyStringIndices: instruction.keyStringIndices,
+				keyIndices:
+					instruction.type === "createObjectShaped"
+						? instruction.keyStringIndices
+						: instruction.keyIndices,
 				valueRegisters: instruction.registers.slice(1),
 				shapeCacheIndex: -1,
 			};

@@ -1,4 +1,5 @@
 import { unconfinedDynamicCode } from "../shared/compiler-facts.ts";
+import { wellKnownSymbolDescription } from "../shared/primordial-catalog.ts";
 import type { CoreCompilationContext } from "./core-compilation.ts";
 import type { CoreEditor } from "./core-editor.ts";
 import {
@@ -199,7 +200,12 @@ function literalFactory(
 		const value = operands(fn, store)[0]!;
 		const opcode = opcodeOf(fn, value);
 		if (opcode === "createEmpty") continue;
-		if (opcode !== "createObject" && opcode !== "createObjectShaped") return undefined;
+		if (
+			opcode !== "createObject" &&
+			opcode !== "createObjectShaped" &&
+			opcode !== "createObjectWithStaticKeys"
+		)
+			return undefined;
 		if (fn.kernel.valueHandlerUseCount(value) !== 0) return undefined;
 		let defined: CoreInstructionId | undefined;
 		for (const { instruction, position } of uses(fn, value)) {
@@ -208,16 +214,34 @@ function literalFactory(
 				if (cellKey(fn, instruction) !== cell) return undefined;
 				continue;
 			}
-			if (use !== "defineProperty" || position !== 0 || defined !== undefined)
+			if (
+				opcode === "createObjectWithStaticKeys" ||
+				use !== "defineProperty" ||
+				position !== 0 ||
+				defined !== undefined
+			)
 				return undefined;
 			defined = instruction;
 		}
-		if (
+		let methodOperand = 2;
+		if (opcode === "createObjectWithStaticKeys") {
+			defined = definition(fn, value)!;
+			const keys = fn.instructionAttributes(defined).keyIndices as ReadonlyArray<number>;
+			if (
+				keys.length !== 1 ||
+				keys[0]! >= 0 ||
+				wellKnownSymbolDescription(~keys[0]!) !== "Symbol.iterator"
+			)
+				return undefined;
+			methodOperand = 0;
+		} else if (
 			defined === undefined ||
-			fn.instructionBlock(defined) !== fn.instructionBlock(store) ||
 			!isIteratorSymbol(fn, operands(fn, defined)[1]!)
-		)
+		) {
 			return undefined;
+		}
+		const method = operands(fn, defined)[methodOperand]!;
+		if (fn.instructionBlock(defined) !== fn.instructionBlock(store)) return undefined;
 		let ordered = false;
 		for (
 			let at = fn.instructionNext(defined);
@@ -228,7 +252,6 @@ function literalFactory(
 				ordered = true;
 				break;
 			}
-		const method = operands(fn, defined)[2]!;
 		const creation = definition(fn, method);
 		if (
 			!ordered ||
@@ -237,7 +260,7 @@ function literalFactory(
 			fn.kernel.valueHandlerUseCount(method) !== 0 ||
 			uses(fn, method).some(
 				({ instruction, position }) =>
-					!(instruction === defined && position === 2) &&
+					!(instruction === defined && position === methodOperand) &&
 					!(useOpcode(fn, instruction) === "setFunctionName" && position === 0),
 			)
 		)

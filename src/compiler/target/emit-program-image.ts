@@ -47,7 +47,10 @@ import { EMBED_INSTALLER, embeddedAsset } from "../shared/embedded-asset.ts";
 import type { EmbeddedAsset } from "../shared/embedded-asset.ts";
 import { knownOperationFlags } from "../shared/known-operations.ts";
 import { knownOperationIndex } from "../shared/known-operations.ts";
-import { primordialNodeAt } from "../shared/primordial-catalog.ts";
+import {
+	primordialNodeAt,
+	wellKnownSymbolDescription,
+} from "../shared/primordial-catalog.ts";
 import { staticDataQueryTag } from "../shared/static-data-query.ts";
 import type { CoreTargetClassLayout } from "./core-target-ir.ts";
 import {
@@ -900,10 +903,10 @@ function instructionData(fn: RuntimeImage["functions"][number]): {
 				);
 				break;
 			case "CREATE_OBJECT_SHAPED":
-				if (instruction.count !== instruction.keyStringIndices.length) {
+				if (instruction.count !== instruction.keyIndices.length) {
 					throw new Error("instruction side-data count mismatch");
 				}
-				paired(index, instruction.keyStringIndices, instruction.valueRegisters);
+				paired(index, instruction.keyIndices, instruction.valueRegisters);
 				break;
 			case "GUARD_BASE_CONSTRUCTOR_LAYOUT":
 				offsets[index] = data.length;
@@ -3891,6 +3894,14 @@ function fetchStreamDemand(
 					)
 						return "observable";
 				}
+				if (
+					instruction.opcode === "CREATE_OBJECT_SHAPED" &&
+					instruction.keyIndices.some(
+						(key) =>
+							key < 0 && wellKnownSymbolDescription(~key) === "Symbol.asyncIterator",
+					)
+				)
+					usesAsyncIterable = true;
 				let matched = false;
 				visitRuntimeInstructionConstantIndices(instruction, (kind, index) => {
 					if (kind === "string" && observesStream(names[index] ?? "")) matched = true;
@@ -3915,6 +3926,11 @@ function builtinNamesForNativeImage(
 		const staticMember = /^%?(\w+\.\w+)%?$/.exec(path)?.[1];
 		if (staticMember !== undefined) names.add(staticMember);
 	};
+	const retainPrimordial = (index: number) => {
+		const node = primordialNodeAt(index)!;
+		retainPath(node[0]);
+		for (const alias of node[5]) retainPath(alias);
+	};
 	for (const [index, fn] of image.native.functions.entries()) {
 		if (fn.unreachable === true && compiled[index] === null) continue;
 		const body = image.runtime.functions[index]!;
@@ -3922,11 +3938,10 @@ function builtinNamesForNativeImage(
 		for (const instructions of [fn.body.instructions, body.instructions]) {
 			for (const instruction of instructions) {
 				if (instruction.opcode === "CALL_KNOWN") retainPath(instruction.operation);
-				else if (instruction.opcode === "LOAD_PRIMORDIAL") {
-					const node = primordialNodeAt(instruction.nodeIndex)!;
-					retainPath(node[0]);
-					for (const alias of node[5]) retainPath(alias);
-				}
+				else if (instruction.opcode === "LOAD_PRIMORDIAL")
+					retainPrimordial(instruction.nodeIndex);
+				else if (instruction.opcode === "CREATE_OBJECT_SHAPED")
+					for (const key of instruction.keyIndices) if (key < 0) retainPrimordial(~key);
 			}
 		}
 	}

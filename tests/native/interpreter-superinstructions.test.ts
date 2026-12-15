@@ -142,7 +142,7 @@ function propertyTriplet(warm: boolean): Array<BytecodeInstruction> {
 			opcode: "CREATE_OBJECT_SHAPED",
 			dst: 3,
 			count: 3,
-			keyStringIndices: [0, 1, 2],
+			keyIndices: [0, 1, 2],
 			valueRegisters: [0, 1, 2],
 			shapeCacheIndex: 0,
 		},

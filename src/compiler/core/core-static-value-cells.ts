@@ -340,7 +340,12 @@ export class CoreStaticCellIndex {
 				];
 			return tag === 8 || tag === 9;
 		}
-		return ["createObject", "createObjectShaped", "createArray"].includes(opcode);
+		return [
+			"createObject",
+			"createObjectShaped",
+			"createObjectWithStaticKeys",
+			"createArray",
+		].includes(opcode);
 	}
 	#precheck(
 		key: string,

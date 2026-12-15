@@ -676,7 +676,7 @@ describe("Core IR lowering", () => {
 		);
 		expect(source?.opcode).toBe("CREATE_OBJECT_SHAPED");
 		if (source?.opcode !== "CREATE_OBJECT_SHAPED") return;
-		expect(source.keyStringIndices[candidate.slot]).toBe(load.stringIndex);
+		expect(source.keyIndices[candidate.slot]).toBe(load.stringIndex);
 
 		const targetLoad = target.functions
 			.flatMap((fn) => fn.blocks)
@@ -744,7 +744,7 @@ describe("Core IR lowering", () => {
 		);
 		expect(source?.opcode).toBe("CREATE_OBJECT_SHAPED");
 		if (source?.opcode !== "CREATE_OBJECT_SHAPED") return;
-		expect(source.keyStringIndices[candidate.slot]).toBe(store.stringIndex);
+		expect(source.keyIndices[candidate.slot]).toBe(store.stringIndex);
 	});
 
 	it("rejects a malformed selected Core plan at the optimizer boundary", () => {

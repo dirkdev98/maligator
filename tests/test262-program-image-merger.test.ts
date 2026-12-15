@@ -408,7 +408,7 @@ describe("Test262 VM image merger", () => {
 				opcode: "CREATE_OBJECT_SHAPED",
 				dst: 0,
 				count: 1,
-				keyStringIndices: [0],
+				keyIndices: [0],
 				valueRegisters: [1],
 				shapeCacheIndex: 0,
 			},
@@ -572,7 +572,7 @@ describe("Test262 VM image merger", () => {
 		expect(rebased[7]).toMatchObject({ bigintIndex: 1 });
 		expect(rebased[8]).toMatchObject({ templateOffset: 2 });
 		expect(rebased[9]).toMatchObject({
-			keyStringIndices: [2],
+			keyIndices: [2],
 			valueRegisters: [1],
 		});
 		const rebasedBuiltin = rebased.find(

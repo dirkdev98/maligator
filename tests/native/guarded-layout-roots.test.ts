@@ -36,7 +36,7 @@ it("retains private receivers and results through guarded layout hits, GC in get
 		const shape = own.body.instructions.find(
 			(op) =>
 				op.opcode === "CREATE_OBJECT_SHAPED" &&
-				op.keyStringIndices.some((index) => text(index) === "x"),
+				op.keyIndices.some((index) => text(index) === "x"),
 		);
 		if (shape?.opcode !== "CREATE_OBJECT_SHAPED")
 			throw new Error("Missing own-slot shape");
@@ -44,7 +44,7 @@ it("retains private receivers and results through guarded layout hits, GC in get
 			{
 				shapeFunctionIndex: own.functionIndex,
 				shapeCacheIndex: shape.shapeCacheIndex,
-				slot: shape.keyStringIndices.findIndex((index) => text(index) === "x"),
+				slot: shape.keyIndices.findIndex((index) => text(index) === "x"),
 			},
 		];
 		const precompiledLiteralShapes = [...programImage.runtime.precompiledLiteralShapes];
@@ -58,7 +58,7 @@ it("retains private receivers and results through guarded layout hits, GC in get
 			precompiledLiteralShapes.push({
 				functionIndex: own.functionIndex,
 				shapeCacheIndex: shape.shapeCacheIndex,
-				keyStringIndices: shape.keyStringIndices,
+				keyStringIndices: shape.keyIndices,
 			});
 		let changed = 0;
 		const functions = programImage.native.functions.map((fn) => {

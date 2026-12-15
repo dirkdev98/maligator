@@ -1608,7 +1608,7 @@ static void mal_vm_rebase_instruction(
             i32 count = data[0];
             i32 *keys = &data[1];
             for (i32 i = 0; i < count; i++) {
-                keys[i] += string_base; // value_registers are registers — untouched
+                if (keys[i] >= 0) keys[i] += string_base;
             }
             break;
         }
