@@ -389,8 +389,7 @@ export class CoreStaticCellIndex {
 		const pending = new Map<string, CoreStaticValue>();
 		for (const property of new Set([...reads.keys, requestedKey])) {
 			const fact = this.#constantField(analysis, write, property);
-			if (fact === undefined) return undefined;
-			pending.set(property, fact);
+			if (fact !== undefined) pending.set(property, fact);
 		}
 		// Every demanded projection carries the complete descriptor metadata.
 		const [projected] = pending.values();
@@ -406,6 +405,7 @@ export class CoreStaticCellIndex {
 		for (const [property, fact] of pending) properties.set(property, fact);
 		return properties.get(requestedKey);
 	}
+	// Proves one field on its own: a sibling holding an object blocks only its own proof.
 	#constantField(
 		analysis: CoreStaticValueAnalysis,
 		write: CellAccess,

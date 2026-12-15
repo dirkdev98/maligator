@@ -331,6 +331,21 @@ describe("exported records read by importers", () => {
 			);
 		},
 	);
+
+	it("folds a constant field beside an object field", () => {
+		expect(propertyReads("{ n: 5, cache: {} }", "[record.n + 1, record.cache]")).toEqual([
+			"loadPropertyStatic",
+		]);
+	});
+
+	it("keeps a field read where a sibling getter can write it", () => {
+		expect(
+			propertyReads(
+				"{ n: 5, get bump() { this.n = 6; return 0; } }",
+				"record.bump + record.n",
+			),
+		).toEqual(["loadPropertyStatic", "loadPropertyStatic"]);
+	});
 });
 
 function createdFunctionNames(program: CoreProgram): ReadonlyArray<string> {
