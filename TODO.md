@@ -218,14 +218,18 @@ static generated-code size and helper counts do not establish runtime cost.
       Prove the packed ordinary-edge row bound at construction and consume it
       in both full and leaf Array entries.
 
-- [ ] Support typed-array element reads in guarded class accessors and leaf direct
-      entries before converting Core's int32 columns. On the same Core store,
-      changing only the opcode column to a preallocated `Int32Array` raised the
-      kernel's opcode read from 115 to 259 retired instructions and the store's
-      checked opcode read from 144 to 395. The class accessor misses on a typed
-      receiver and the leaf entry falls back to the full method. Preserve the
-      `undefined` result for an invalid index or detached buffer. Reprice the
-      actual readers before measuring growth and frozen self-compile.
+- [ ] Convert Core's int32 columns to `Int32Array` together with typed-array element
+      reads in guarded class accessors and leaf direct entries, and judge the pair
+      on frozen self-compile. On the same Core store, changing only the opcode column
+      to a preallocated `Int32Array` raised the kernel's opcode read from 115 to 259
+      retired instructions and the store's checked opcode read from 144 to 395: the
+      class accessor misses on a typed receiver and the leaf entry falls back to the
+      full method. An unlikely `Int32Array` branch in `mal_class_accessor_element`
+      cut typed accessor reads by 45% (direct) and 62% (checked), but on its own it
+      slowed direct plain-Array accessor reads by 1.58% against a 1.04% same-binary
+      spread, with fewer instructions: clang gives the inlined Array callers a
+      callee-save pair and a larger frame. Preserve the `undefined` result for an
+      invalid index or detached buffer.
 
 - [ ] Widen body entries to the functions still on the ordinary entry: readers of
       `arguments` beyond its length, rest or `new.target` readers,
