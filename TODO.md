@@ -669,6 +669,13 @@ object. Retained loop experiments preserve effects, authoritative state and fall
       each arm to its binding with its own initialization check. Do it when a program
       hits it.
 
+- [ ] Make a dynamic namespace lookup such as `icons[name]` cost about one
+      comparison. A binary search over 400 exports spends most of its 104 ns in the
+      nine ordered string comparisons, against 59 ns in Bun and 152 ns in Node. The
+      key arrives as an interned atom, so an index ordered by atom identity or hash
+      next to the code-unit-ordered export list would make each step an integer
+      comparison.
+
 - [ ] Cut the collector's per-cell costs that type information cannot reach. Earlier
       profiles put GC at 5.7% of native self-compile's instructions and 5.3% of raw
       in-process Express's. With concurrent marking and deferred-owner prefetch, a
