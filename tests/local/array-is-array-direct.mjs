@@ -27,4 +27,21 @@ try {
 } catch (error) {
 	log.push(`${error.constructor.name}: ${error.message.includes("revoked")}`);
 }
+// A repeated test reuses the first result until a call could revoke a proxy.
+function retest(value) {
+	if (!Array.isArray(value)) return false;
+	return Array.isArray(value);
+}
+function retestAcross(value, between) {
+	if (!Array.isArray(value)) return false;
+	between();
+	return Array.isArray(value);
+}
+log.push(values.map(retest).join(","));
+const later = Proxy.revocable([], {});
+try {
+	retestAcross(later.proxy, later.revoke);
+} catch (error) {
+	log.push(`across ${error.constructor.name}`);
+}
 console.log(log.join("\n"));

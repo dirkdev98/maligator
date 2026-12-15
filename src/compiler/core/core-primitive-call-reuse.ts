@@ -10,12 +10,15 @@ import { evaluateConstantBuiltin } from "../shared/constant-builtins.ts";
 import { PORTABLE_CONSTANT_TARGET } from "../shared/constant-evaluator.ts";
 import type { ConstantEvaluationTarget } from "../shared/constant-evaluator.ts";
 import { CoreEditor } from "./core-editor.ts";
+import { CORE_CONTROL_FLOW_BUNDLE_ANALYSIS } from "./core-ir-control-flow.ts";
+import type { CoreControlFlow } from "./core-ir-control-flow.ts";
 import { coreInstructionEffects } from "./core-ir-opcodes.ts";
 import type { CoreInstructionId, CoreValueId } from "./core-ir.ts";
 import { CORE_O2_PASS_BUDGETS } from "./core-optimization-families.ts";
 import type { CoreFunctionPass } from "./core-pass.ts";
 import { CORE_STATIC_VALUE_ANALYSIS } from "./core-static-values.ts";
 import type { CoreStaticValueAnalysis } from "./core-static-values.ts";
+import type { CoreFunctionStore } from "./core-store.ts";
 
 const localeCaseOperations = new Set([
 	"String.prototype.toLocaleLowerCase",
@@ -298,11 +301,59 @@ function canDiscard(
 	return false;
 }
 
+/**
+ * Numbers the spans of a function that no user code, GC point, suspension, loop back
+ * edge or exceptional edge interrupts. A span starts after such an operation, after each
+ * of `openers`, or at a block whose incoming paths end in different spans. A point in
+ * the span an opener starts is therefore reached only through that opener, with nothing
+ * interrupting in between.
+ */
+function uninterruptedSpans(
+	fn: CoreFunctionStore,
+	cfg: CoreControlFlow,
+	openers: ReadonlySet<CoreInstructionId>,
+) {
+	const at = new Map<CoreInstructionId, number>();
+	const after = new Map<CoreInstructionId, number>();
+	const ends = new Map<number, number>();
+	let next = 0;
+	for (const block of cfg.reversePostorder) {
+		const incoming = (cfg.predecessors[block] ?? []).filter((edge) =>
+			cfg.reachable.has(cfg.edges.from(edge)),
+		);
+		const first =
+			incoming[0] === undefined ? undefined : ends.get(cfg.edges.from(incoming[0]));
+		// A back edge's source has no end yet, so a loop header always starts a span.
+		let span =
+			first !== undefined &&
+			incoming.every(
+				(edge) =>
+					cfg.edges.kind(edge) === "ordinary" && ends.get(cfg.edges.from(edge)) === first,
+			)
+				? first
+				: ++next;
+		for (const instruction of fn.bodyInstructionIds(block)) {
+			at.set(instruction, span);
+			const effects = coreInstructionEffects(fn, instruction);
+			if (
+				openers.has(instruction) ||
+				effects.mayGc ||
+				effects.callsUserCode ||
+				effects.maySuspend
+			)
+				span = ++next;
+			after.set(instruction, span);
+		}
+		ends.set(block, span);
+	}
+	return { at, after };
+}
+
 export const reusePrimitiveCallResults: CoreFunctionPass = {
 	name: "reuse-primitive-call-results",
 	stage: "memory",
 	requiredFunctionOpcodesAny: ["callKnown"],
-	requiredAnalyses: [CORE_STATIC_VALUE_ANALYSIS],
+	requiredAnalyses: [CORE_STATIC_VALUE_ANALYSIS, CORE_CONTROL_FLOW_BUNDLE_ANALYSIS],
 	admission: {
 		predicate: "repeated or unused deterministic primitive builtin results",
 		hasOpportunity({ program, function: functionId }) {
@@ -331,7 +382,7 @@ export const reusePrimitiveCallResults: CoreFunctionPass = {
 			return false;
 		},
 	},
-	wakesOn: ["body", "facts"],
+	wakesOn: ["body", "cfg", "facts"],
 	changes: { cfg: false, calls: true, facts: true, representations: false },
 	budget: CORE_O2_PASS_BUDGETS["provenance-escape-scalar-replacement"],
 	run(context) {
@@ -366,6 +417,10 @@ export const reusePrimitiveCallResults: CoreFunctionPass = {
 			}
 			return `v${value}`;
 		};
+		const objectArrayTests: Array<{
+			readonly instruction: CoreInstructionId;
+			readonly value: CoreValueId;
+		}> = [];
 		let visits = 0;
 		for (const block of fn.blockIds()) {
 			if (visits >= 4096 || plans.length * 4 + 4 > context.remainingEdits) break;
@@ -411,6 +466,14 @@ export const reusePrimitiveCallResults: CoreFunctionPass = {
 				}
 				const brands = args.map(brand);
 				if (
+					operation === "Array.isArray" &&
+					args[0] !== undefined &&
+					brands[0] === undefined
+				) {
+					objectArrayTests.push({ instruction, value: args[0] });
+					continue;
+				}
+				if (
 					!predicates.has(operation) &&
 					operation !== "Boolean" &&
 					(brands.some((value) => value === undefined) ||
@@ -438,6 +501,32 @@ export const reusePrimitiveCallResults: CoreFunctionPass = {
 				const previous = available.get(key);
 				if (previous !== undefined) plans.push({ instruction, replacement: previous });
 				else available.set(key, result);
+			}
+		}
+		// IsArray on an object changes only when a proxy in its target chain is revoked,
+		// and revoking takes a call. A repeat in the span an earlier test opens returns
+		// that test's result; a revoked proxy would have made the earlier test throw.
+		if (objectArrayTests.length > 1 && plans.length * 4 + 4 <= context.remainingEdits) {
+			const spans = uninterruptedSpans(
+				fn,
+				context.analysis(CORE_CONTROL_FLOW_BUNDLE_ANALYSIS).exceptional(),
+				new Set(objectArrayTests.map(({ instruction }) => instruction)),
+			);
+			const opened = new Map<string, CoreValueId>();
+			// Spans number points in reverse postorder, so an opener precedes its span.
+			const ordered = objectArrayTests
+				.filter(({ instruction }) => spans.at.has(instruction))
+				.sort(
+					(left, right) =>
+						spans.at.get(left.instruction)! - spans.at.get(right.instruction)!,
+				);
+			for (const { instruction, value } of ordered) {
+				const previous = opened.get(`${value}:${spans.at.get(instruction)}`);
+				if (previous !== undefined) plans.push({ instruction, replacement: previous });
+				opened.set(
+					`${value}:${spans.after.get(instruction)}`,
+					previous ?? fn.kernel.resultAt(fn.kernel.instructionResultStart(instruction)),
+				);
 			}
 		}
 		if (plans.length === 0) return undefined;

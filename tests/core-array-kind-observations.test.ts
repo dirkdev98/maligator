@@ -102,6 +102,27 @@ describe("Array.isArray kind observations", () => {
 		},
 	);
 
+	it.each([
+		[1, "follows a passed test", "if(!Array.isArray(input))return false;"],
+		[1, "follows a failed test", "if(Array.isArray(input))return 1;"],
+		[
+			2,
+			"follows a loop that calls out",
+			"if(!Array.isArray(input))return false;for(let i=0;i<2;i++)flag();",
+		],
+		[2, "follows a call", "if(!Array.isArray(input))return false;flag();"],
+	])("keeps %i Array.isArray call(s) when the repeat %s", (calls, _, prefix) => {
+		const out = inspectStaticValueFunction(
+			`function probe(input,flag){${prefix}return Array.isArray(input);}globalThis.probe=probe;`,
+			"probe",
+		);
+		expect(
+			out.core.filter(
+				(op) => op.opcode === "callKnown" && op.attributes.operation === "Array.isArray",
+			),
+		).toHaveLength(calls);
+	});
+
 	it("retains unknown inputs and mutable builtin dispatch", () => {
 		for (const expression of ["input", "flag ? input : +input"])
 			expect(
