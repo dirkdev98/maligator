@@ -319,7 +319,40 @@ export const resolveKnownOperations: CoreFunctionPass = {
 				args[1] !== undefined
 			) {
 				const base = analysis.queryAt(args[1], instruction);
-				if (base.kind !== "known" || base.canonical === undefined) continue;
+				if (base.kind !== "known") continue;
+				if (
+					base.privateUntilObservation &&
+					base.prototype.kind === "intrinsic" &&
+					base.prototype.id === "Object.prototype" &&
+					base.identity?.kind === "fresh-per-evaluation" &&
+					base.identity.function === fn.id &&
+					fn.kernel.valueDefinitionKind(base.identity.value) === 1
+				) {
+					const origin = base.identity.value;
+					const allocation = coreInstructionId(fn.kernel.valueDefinitionOwner(origin));
+					const producer = fn.instructionOpcodeName(allocation);
+					// Only a query directly after its allocation folds. Between the two, a
+					// suspension can hold the literal's field values through the literal
+					// itself, and folding a later query would drop that holder.
+					if (
+						origin === args[1] &&
+						fn.instructionNext(allocation) === instruction &&
+						(producer === "createObjectShaped" ||
+							(producer === "createObject" &&
+								fn.kernel.instructionOperandCount(allocation) === 0))
+					) {
+						analysis.verify(base, instruction);
+						const prototype = primordialArgument("Object.prototype");
+						plans.push({
+							instruction,
+							opcode: "loadPrimordial",
+							args: prototype.inputs,
+							attributes: prototype.attributes,
+						});
+						continue;
+					}
+				}
+				if (base.canonical === undefined) continue;
 				const node = primordialNode(base.canonical);
 				// Locking an object fixes its prototype. The global object and well-known
 				// symbols also have catalog identities, but lack this object guarantee.
@@ -478,7 +511,7 @@ export const resolveKnownOperations: CoreFunctionPass = {
 				);
 				if (fact.kind === "known" && fact.canonical !== undefined) {
 					const operation = primordialArgument(fact.canonical);
-					const node = primordialNodeAt(operation.attributes?.nodeIndex as number);
+					const node = primordialNodeAt(operation.attributes.nodeIndex);
 					if (node === undefined || (node[2] & 9) === 0) continue;
 					plans.push({
 						instruction,
@@ -595,7 +628,7 @@ export const resolveKnownOperations: CoreFunctionPass = {
 	},
 };
 
-function primordialArgument(operation: string): CoreStaticMemberOperation {
+function primordialArgument(operation: string) {
 	const nodeIndex = getPrimordialCatalog().nodes.findIndex(
 		(node) => node?.[0] === operation,
 	);
@@ -608,5 +641,5 @@ function primordialArgument(operation: string): CoreStaticMemberOperation {
 				...builtinWorldAssumptions(operation, "exact-builtin-proof", true),
 			},
 		},
-	};
+	} satisfies CoreStaticMemberOperation;
 }
