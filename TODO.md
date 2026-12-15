@@ -967,6 +967,25 @@ distinct when measuring text work.
       or cyclic initializers needs a repeated consumer. Preserve closure and
       captured-object identity, TDZ, exceptional initialization and mutation.
 
+- [ ] Split a loop environment that mixes read-only and written bindings, such as
+      `for (let i = 0, hits = 0; i < n; i++) readers.push(() => i * 10 + ++hits)`. The
+      iteration scope is either virtualized or copied as a whole, so the written `hits`
+      keeps `i` in the copied environment too. Keeping `i` in SSA needs a scope whose
+      slots live partly in SSA and partly in the copy. Do it when a workload closes over
+      such a loop head.
+
+- [ ] Forward several members of a private captured holder, such as `ops.add(x)` and
+      `ops.sub(x)` on `const ops = { add, sub }`. Forwarding stores the selected
+      member's closure in the holder's captured slot, so each further member needs a
+      slot of its own, and only the frontend sets a function's captured count. Do it when
+      a workload calls several members of such a holder on a hot path.
+
+- [ ] Defer a captured rest array past an unrelated `try`/`catch`, or in an async
+      function. Deferral skips every owner with a handler block and every async owner.
+      A handler needs proof that its catch cannot reach the array; an async owner has
+      to create the array before its first suspension, while its arguments are still
+      available. Do it when a workload hits either.
+
 - [ ] Give closures a compact capture layout, then extend value copies to closures that
       create other closures. Copies now carry a full environment header and a layout
       pointer, which grows a closure from 48 to 96 bytes. Store the values right after
