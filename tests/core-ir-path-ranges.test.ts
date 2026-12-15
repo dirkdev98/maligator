@@ -765,6 +765,25 @@ describe("Core path-sensitive numeric ranges", () => {
 		expect(binaryOperators(alternate!)).not.toContain("%");
 	});
 
+	it("removes a remainder exposed by scalarizing a merged record read", () => {
+		let probe: CoreFunctionStore | undefined;
+		compileSemanticProgramToProgramImage(
+			analyzeSourceAndRunSemanticAnalysis(
+				`globalThis.probe = function probe(flag, left, right) {
+					const record = flag ? { n: left & 15 } : { n: right & 15 };
+					return record.n % 16;
+				};`,
+				"merged-record-remainder.js",
+			),
+			{
+				afterCoreOptimization(program) {
+					probe = coreFunctionNamed(program, "probe");
+				},
+			},
+		);
+		expect(binaryOperators(probe!)).not.toContain("%");
+	});
+
 	it("drops edge refinements when opposite arms rejoin", () => {
 		const program = new CoreProgram(coreOpcodeRegistry);
 		const builder = new CoreFunctionBuilder(program, { parameterCount: 1 });

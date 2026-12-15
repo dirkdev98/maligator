@@ -1716,11 +1716,12 @@ export const CORE_LOOP_VERSIONING_PASSES: ReadonlyArray<CoreFunctionPass> = [
 
 /**
  * Runs after the proof and memory stages. Their effect refinements and forwarded loads
- * expose repeated expressions and decided branches the control-flow stage could not
- * prove, such as a strict comparison that is only pure once its operand kinds are known.
+ * expose repeated expressions, decided branches, and bounded dividends the first
+ * control-flow stage could not prove.
  */
 export const CORE_LATE_CONTROL_FLOW_PASSES: ReadonlyArray<CoreFunctionPass> = [
 	eliminateDominatedRedundancy,
 	foldDominatedConditions,
 	selectLoopScalarRepresentations,
+	reduceBoundedRemainders,
 ];

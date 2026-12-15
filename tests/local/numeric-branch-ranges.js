@@ -157,7 +157,9 @@ for (const bound of [Symbol("limit"), 1n]) {
 	}
 	check("bound coercion remains abrupt", error instanceof TypeError);
 }
+// Reading the self binding keeps a separate typed record entry for the caller.
 const transitiveRecord = function transitiveRecord(value, limit, hook) {
+	if (hook === transitiveRecord) throw new TypeError("recursive record hook");
 	for (let i = 0; i < 3; i++) hook();
 	const n = value >>> 0;
 	const bound = limit >>> 0;
