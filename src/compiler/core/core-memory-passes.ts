@@ -662,6 +662,203 @@ const foldExactAllocationObservations: CoreFunctionPass = {
 	},
 };
 
+const CONTAINED_INTEGRITY_OPERATIONS = new Set([
+	"Object.freeze",
+	"Object.seal",
+	"Object.preventExtensions",
+]);
+
+function containedIntegrityTransitionCandidates(
+	fn: CoreFunctionStore,
+): Iterable<CoreInstructionId> {
+	const callKnown = fn.registry.get("callKnown")?.id;
+	return callKnown === undefined ? [] : fn.opcodeSites().instructions([callKnown]);
+}
+
+function hasContainedIntegrityTransitionOpportunity(fn: CoreFunctionStore): boolean {
+	for (const instruction of containedIntegrityTransitionCandidates(fn)) {
+		const operation = fn.instructionAttributes(instruction).operation;
+		if (typeof operation === "string" && CONTAINED_INTEGRITY_OPERATIONS.has(operation))
+			return true;
+	}
+	return false;
+}
+
+/**
+ * Removes `Object.freeze`, `Object.seal` and `Object.preventExtensions` on a shaped
+ * literal whose integrity level nothing can observe. On an ordinary object with only
+ * data slots these run no user code and cannot fail. The literal may then only be
+ * read through its own data slots, which keep their values at every integrity level,
+ * and written through them only when the transition leaves them writable. The call's
+ * place roots the weakly holdable values the record held, so that the record itself
+ * can go without shortening their lifetimes.
+ */
+const elideContainedIntegrityTransitions: CoreFunctionPass = {
+	name: "elide-contained-integrity-transitions",
+	stage: "memory",
+	requiredFunctionFeatures: CORE_FUNCTION_HAS_ALLOCATIONS,
+	requiredFunctionOpcodesAny: ["callKnown"],
+	admission: {
+		predicate: "integrity transition of a shaped literal read through its own slots",
+		hasOpportunity({ program, compilationContext, function: functionId }) {
+			return (
+				compilationContext.facts.world.primordialPolicy === "locked" &&
+				!compilationContext.facts.world.realms &&
+				hasContainedIntegrityTransitionOpportunity(program.function(functionId))
+			);
+		},
+	},
+	requiredAnalyses: [CORE_LOCAL_FACT_BUNDLE_ANALYSIS],
+	wakesOn: ["body", "cfg"],
+	changes: { cfg: false, calls: true, facts: true, representations: false },
+	budget: PROVENANCE_BUDGET,
+	run(context) {
+		const { program, compilationContext, item } = context;
+		if (
+			compilationContext.facts.world.primordialPolicy !== "locked" ||
+			compilationContext.facts.world.realms
+		)
+			return undefined;
+		const fn = program.function(item.function);
+		const facts = context.analysis(CORE_LOCAL_FACT_BUNDLE_ANALYSIS);
+		const provenance = facts.provenance;
+		const weaklyHoldable = (value: CoreValueId): boolean =>
+			!provenance.cannotBeHeldWeakly(value) &&
+			!compilerValueKindCannotBeHeldWeakly(facts.valueKinds.kindMask(value));
+		const transitions = new Map<
+			CoreInstructionId,
+			{ readonly allocation: CoreInstructionId; readonly target: CoreValueId }
+		>();
+		const layouts = new Map<CoreInstructionId, CoreNamedAllocationLayout>();
+		const frozen = new Set<CoreInstructionId>();
+		// Each call returns its argument, an alias provenance does not follow.
+		const results = new Map<CoreValueId, CoreInstructionId>();
+		for (const call of containedIntegrityTransitionCandidates(fn)) {
+			const attributes = fn.instructionAttributes(call);
+			const operation = attributes.operation;
+			const known = attributes.knownBuiltinCall as unknown as
+				| KnownBuiltinCall
+				| undefined;
+			const target = instructionOperandAt(fn, call, 1);
+			if (
+				typeof operation !== "string" ||
+				!CONTAINED_INTEGRITY_OPERATIONS.has(operation) ||
+				attributes.construct === true ||
+				attributes.argumentMode !== undefined ||
+				known?.operation !== operation ||
+				!compilerFactIsWorldInvariant(known.identity) ||
+				target === undefined
+			)
+				continue;
+			const layout = provenance.allocationOf(target);
+			if (
+				layout?.kind !== "named-slots" ||
+				fn.instructionOpcode(layout.instruction) !== Op.createObjectShaped
+			)
+				continue;
+			transitions.set(call, { allocation: layout.instruction, target });
+			layouts.set(layout.instruction, layout);
+			if (operation === "Object.freeze") frozen.add(layout.instruction);
+			const result = instructionResultAt(fn, call, 0);
+			if (result !== undefined) results.set(result, layout.instruction);
+		}
+		if (transitions.size === 0) return undefined;
+		const contained = new Set(layouts.keys());
+		const weaklyStored = new Set<CoreInstructionId>();
+		const owner = (value: CoreValueId): CoreInstructionId | undefined => {
+			const allocation =
+				results.get(value) ?? provenance.allocationOf(value)?.instruction;
+			return allocation !== undefined && contained.has(allocation)
+				? allocation
+				: undefined;
+		};
+		for (const value of fn.valueIds()) {
+			if (fn.kernel.valueHandlerUseCount(value) === 0) continue;
+			const allocation = owner(value);
+			if (allocation !== undefined) contained.delete(allocation);
+		}
+		for (const instruction of fn.instructionIds()) {
+			if (contained.size === 0) return undefined;
+			const edgeStart = fn.kernel.terminatorEdgeStart(instruction);
+			for (let index = 0; index < fn.kernel.terminatorEdgeCount(instruction); index++) {
+				const edge = edgeStart + index;
+				const argumentsStart = fn.kernel.terminatorEdgeArgumentStart(edge);
+				const parametersStart = fn.kernel.blockParameterStart(
+					fn.kernel.terminatorEdgeBlock(edge),
+				);
+				for (
+					let argument = 0;
+					argument < fn.kernel.terminatorEdgeArgumentCount(edge);
+					argument++
+				) {
+					const value = fn.kernel.operandAt(argumentsStart + argument);
+					const allocation = owner(value);
+					if (allocation === undefined) continue;
+					const parameter = fn.kernel.blockParameterValue(parametersStart + argument);
+					if (
+						results.has(value) ||
+						provenance.allocationOf(parameter)?.instruction !== allocation
+					)
+						contained.delete(allocation);
+				}
+			}
+			const operandStart = fn.kernel.instructionOperandStart(instruction);
+			for (
+				let position = 0;
+				position < fn.kernel.instructionOperandCount(instruction);
+				position++
+			) {
+				const operand = fn.kernel.operandAt(operandStart + position);
+				const allocation = owner(operand);
+				if (allocation === undefined) continue;
+				if (fn.instructionCode(instruction) < 0) {
+					contained.delete(allocation);
+					continue;
+				}
+				const opcode = fn.instructionOpcode(instruction);
+				const stringIndex = fn.instructionAttributes(instruction).stringIndex;
+				const ownSlot =
+					position === 0 &&
+					typeof stringIndex === "number" &&
+					layouts.get(allocation)!.keys.includes(stringIndex);
+				const allowed =
+					(position === 1 && transitions.get(instruction)?.allocation === allocation) ||
+					opcode === Op.rootUse ||
+					(position === 0 &&
+						!results.has(operand) &&
+						(opcode === Op.move ||
+							(opcode === Op.throwIfTdz &&
+								fn.kernel.instructionResultCount(instruction) === 0))) ||
+					(ownSlot && opcode === Op.loadPropertyStatic) ||
+					(ownSlot && opcode === Op.storePropertyStatic && !frozen.has(allocation));
+				if (!allowed) contained.delete(allocation);
+				else if (opcode === Op.storePropertyStatic) {
+					const stored = instructionOperandAt(fn, instruction, 1);
+					if (stored === undefined || weaklyHoldable(stored))
+						weaklyStored.add(allocation);
+				}
+			}
+		}
+		const editor = CoreEditor.open(program, item.function);
+		for (const [call, { allocation, target }] of transitions) {
+			if (!contained.has(allocation)) continue;
+			const result = instructionResultAt(fn, call, 0);
+			if (result !== undefined) editor.replaceValueUses(result, target);
+			// A weakly holdable stored value need not dominate the call, so keep the record.
+			const retained = weaklyStored.has(allocation)
+				? [target]
+				: [...new Set(layouts.get(allocation)!.initialValues.filter(weaklyHoldable))];
+			if (retained.length > 0)
+				editor.insertInstruction(fn.instructionBlock(call), call, "rootUse", retained, {
+					outputCount: 0,
+					sourcePosition: fn.instructionSourcePosition(call),
+				});
+			removeInstructionAndOwnedProof(editor, fn, call);
+		}
+		return editor.commit();
+	},
+};
+
 const forwardFreshOwnSlotPrefix: CoreFunctionPass = {
 	name: "forward-fresh-own-slot-prefix",
 	stage: "memory",
@@ -3002,6 +3199,7 @@ export const CORE_PROVENANCE_PASSES: ReadonlyArray<CoreFunctionPass> = [
 	lowerKnownOperationResults,
 	lowerLiteralObjectAssign,
 	foldExactAllocationObservations,
+	elideContainedIntegrityTransitions,
 	forwardFreshOwnSlotPrefix,
 	annotateKnownOwnSlots,
 	refineContainedOwnSlotAccesses,
@@ -3039,6 +3237,7 @@ export const CORE_MEMORY_PASSES: ReadonlyArray<CoreFunctionPass> = [
 	lowerKnownOperationResults,
 	lowerLiteralObjectAssign,
 	foldExactAllocationObservations,
+	elideContainedIntegrityTransitions,
 	forwardFreshOwnSlotPrefix,
 	annotateKnownOwnSlots,
 	refineContainedOwnSlotAccesses,

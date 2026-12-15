@@ -53,14 +53,19 @@ describe("known builtin object observations", () => {
 					expect(measured.status, measured.stderr).toBe(0);
 					expect(measured.stdout).toBe(expected);
 					const stats = measured.stderr.match(
-						/\[perf-allocation-stats\] empty_objects=\d+ shaped_objects=\d+ stack_objects=(\d+) stack_materializations=(\d+)/,
+						/\[perf-allocation-stats\] empty_objects=\d+ shaped_objects=(\d+) stack_objects=(\d+) stack_materializations=(\d+)/,
 					)!;
 					expect(stats).not.toBeNull();
-					const objects = Number(stats[1]),
-						materializations = Number(stats[2]);
-					expect(objects).toBeGreaterThan(0);
-					expect(materializations).toBeGreaterThan(0);
-					expect(materializations).toBeLessThan(objects);
+					const [shaped, objects, materializations] = stats.slice(1).map(Number);
+					if (primordials === "locked") {
+						// The fixture calls the selected function this often, one record each.
+						const isolatedCalls = 20;
+						expect(shaped! + objects!).toBeLessThan(isolatedCalls);
+					} else {
+						expect(objects).toBeGreaterThan(0);
+						expect(materializations).toBeGreaterThan(0);
+						expect(materializations).toBeLessThan(objects!);
+					}
 				}
 			}
 		},

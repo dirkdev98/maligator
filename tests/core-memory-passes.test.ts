@@ -1294,6 +1294,61 @@ describe("Core local memory, provenance, and escape optimization", () => {
 		expect(opcodes).not.toContain("createObjectShaped");
 		expect(opcodes).not.toContain("storePropertyStatic");
 	});
+	const integrityOperations = (body: string, options = {}) =>
+		inspectStaticValueFunction(
+			`function compute(value){${body}}globalThis.compute=compute;`,
+			"compute",
+			options,
+		).core.filter(
+			({ opcode, attributes }) =>
+				opcode === "createObjectShaped" ||
+				(opcode === "callKnown" &&
+					["Object.freeze", "Object.seal", "Object.preventExtensions"].includes(
+						attributes.operation as string,
+					)),
+		);
+	it.each([
+		["a frozen literal read once", "return Object.freeze({ x: value, y: 2 }).x;"],
+		[
+			"a frozen record read through an alias",
+			"const record = { x: value, y: 2 }; const frozen = Object.freeze(record); return frozen.x + record.y;",
+		],
+		[
+			"a sealed record written through its own slots",
+			"const record = Object.seal({ x: value, y: 2 }); record.y = 7; return record.x + record.y;",
+		],
+		[
+			"a non-extensible record",
+			"const record = { x: value }; Object.preventExtensions(record); return record.x;",
+		],
+	])("removes the integrity transition and the allocation of %s", (_, body) => {
+		expect(integrityOperations(body)).toEqual([]);
+	});
+	it.each([
+		[
+			"a store after freezing",
+			"const record = Object.freeze({ x: value }); record.x = 1; return record.x;",
+		],
+		[
+			"an escape",
+			"const record = { x: value }; Object.freeze(record); globalThis.sink = record; return record.x;",
+		],
+		["an integrity query", "return Object.isFrozen(Object.freeze({ x: value }));"],
+		["a returned record", "return Object.freeze({ x: value });"],
+		[
+			"a new key on a sealed record",
+			"const record = Object.seal({ x: value }); record.y = 1; return record.x;",
+		],
+	])("keeps the integrity transition a record observes through %s", (_, body) => {
+		expect(integrityOperations(body).map(({ opcode }) => opcode)).toContain("callKnown");
+	});
+	it("keeps a replaceable Object.freeze and its record under mutable primordials", () => {
+		expect(
+			integrityOperations("return Object.freeze({ x: value }).x;", { locked: false }).map(
+				({ opcode }) => opcode,
+			),
+		).toContain("createObjectShaped");
+	});
 	// An async generator awaits its returned value, an escape these passes do not sink to.
 	it.each([
 		["function*", "yield 0;"],

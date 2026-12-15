@@ -55,10 +55,10 @@ describe("known builtin object observation", () => {
 				),
 				{ facts: compilerProgramFactsFromConfig(buildConfig) },
 			);
+			// A locked world removes the integrity transitions that only own-slot reads follow.
 			for (const name of [
-				"freezeRead",
+				...(primordials === "locked" ? [] : ["freezeRead", "sealRead"]),
 				"freezeWrite",
-				"sealRead",
 				"descriptorRead",
 				"assignRead",
 				"builtinAlias",
@@ -123,7 +123,7 @@ describe("known builtin object observation", () => {
 		"const object={x:input,y:2};Object.freeze.apply(null,object);return object.x;",
 		"const object={x:input,y:2};new Map(object);return object.x;",
 		"const object={x:input,y:2,toString:descriptor};globalThis.last=Object.prototype.toLocaleString.call(object);return object.x;",
-		"const object={x:input,y:2};try{Object.freeze(object);}catch(error){return object.x;}return object.y;",
+		"const object={x:input,y:2};try{Object.freeze(object);}catch(error){return object.x;}object.y=3;return object.y;",
 		"let prior;for(let i=0;i<2;i++){const object={x:input,y:2};if(prior)Object.freeze(prior);prior=object;}return prior.x;",
 	])("declines unsupported observer positions or lifetimes: %s", (body) => {
 		const fn = named(compile(body));
@@ -133,7 +133,7 @@ describe("known builtin object observation", () => {
 
 	it("independently rejects forged known call receiver, constructor, spread, and missing observation metadata", () => {
 		const image = compile(
-			"const object={x:input,y:2};if(flag)Object.freeze(object);return object.x+object.y;",
+			"const object={x:input,y:2};if(flag)Object.freeze(object);object.y=3;return object.x+object.y;",
 		);
 		const fn = named(image),
 			site = sites(fn)[0]!;
