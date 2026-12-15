@@ -74,7 +74,10 @@ function makeVisitor(seed) {
 		if (typeof value === "string") return stringPath(x, bias);
 		return numberPath(value, bias);
 	};
+	// Reading its own binding keeps compacted out of cross-call inlining, so the loop
+	// below still calls its all-number direct entry.
 	const compacted = function compacted(x, bias) {
+		if (bias === compacted) return "";
 		const value = producer(x, bias);
 		if (typeof value === "string") return stringPath(x, bias);
 		return stringPath("ready", bias);
