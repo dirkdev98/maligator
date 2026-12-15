@@ -888,24 +888,55 @@ bool mal_vm_own_property_keys(MalVm *vm, MalValue object_value, MalValue *keys_o
     }
     return true;
 }
-/* The export a namespace key names, or -1. An integer-index key names the export
- * spelled as that integer, such as `export { x as "0" }`. */
+static i32 mal_module_namespace_compare_key(
+    MalString *name, MalString *string, const char *digits, usize digit_count
+) {
+    if (string != nullptr && name->storage != MAL_STRING_STORAGE_CONS &&
+            string->storage != MAL_STRING_STORAGE_CONS) {
+        return mal_string_compare(name, string);
+    }
+
+    // Deep ropes can grow a string iterator's stack. Read their units directly
+    // so lookup needs no scratch allocation, including for decimal index keys.
+    usize key_length = string != nullptr ? mal_string_length(string) : digit_count;
+    usize name_length = mal_string_length(name);
+    usize common = name_length < key_length ? name_length : key_length;
+    for (usize i = 0; i < common; i++) {
+        c16 key_unit = string != nullptr ? mal_string_code_unit_at(string, i) : (u8) digits[i];
+        i32 difference = (i32) mal_string_code_unit_at(name, i) - key_unit;
+        if (difference != 0) return difference;
+    }
+    return (name_length > key_length) - (name_length < key_length);
+}
+
+/* An integer-index key names the export spelled as that integer,
+ * such as `export { x as "0" }`. */
 static i32 mal_module_namespace_export_for_key(const MalModuleNamespaceObject *ns, MalKey key) {
-    char digits[11];
+    MalString *string = nullptr;
+    char digits[10];
+    usize digit_count = 0;
     if (key.kind == MAL_KEY_INDEX) {
         u32 index = mal_key_index_value(key);
-        usize length = 0;
-        for (u32 rest = index; length == 0 || rest != 0; rest /= 10) length++;
-        digits[length] = '\0';
-        for (usize at = length; at-- > 0; index /= 10) digits[at] = (char) ('0' + index % 10);
-    } else if (key.kind != MAL_KEY_STRING) {
+        for (u32 rest = index; digit_count == 0 || rest != 0; rest /= 10) digit_count++;
+        for (usize at = digit_count; at-- > 0; index /= 10) digits[at] = (char) ('0' + index % 10);
+    } else if (key.kind == MAL_KEY_STRING) {
+        string = mal_value_to_string(key.value);
+    } else {
         return -1;
     }
-    for (i32 i = 0; i < ns->export_count; i++) {
-        if (key.kind == MAL_KEY_STRING
-                ? mal_string_equals(mal_value_to_string(key.value), ns->exports[i].name)
-                : mal_string_equals_ascii(ns->exports[i].name, digits)) {
-            return i;
+
+    // Namespace producers deduplicate and sort the names by UTF-16 code unit.
+    i32 first = 0;
+    i32 end = ns->export_count;
+    while (first < end) {
+        i32 middle = first + (end - first) / 2;
+        i32 order = mal_module_namespace_compare_key(ns->exports[middle].name, string, digits, digit_count);
+        if (order < 0) {
+            first = middle + 1;
+        } else if (order > 0) {
+            end = middle;
+        } else {
+            return middle;
         }
     }
     return -1;

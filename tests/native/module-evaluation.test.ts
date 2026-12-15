@@ -72,3 +72,43 @@ test("an entry reads a live cyclic export after an early read throws in its owne
 	});
 	expect(runToStdout(executable)).toBe(nodeReferenceOutput([fixture]));
 }, 300_000);
+
+test("dynamic namespace keys find the same exports and descriptors as Node", () => {
+	const fixture = "tests/local/module-evaluation/namespace-lookup.mjs";
+	const pair = buildBackendPairFromOneProgramImage({
+		fixture,
+		name: "namespace-lookup",
+		mainFile: HOST_MAIN,
+	});
+	const env = {
+		NAMESPACE_KEYS: JSON.stringify([
+			"a",
+			"aa",
+			"ab",
+			"b",
+			"é",
+			"😀",
+			"\uE000",
+			"0",
+			"9",
+			"10",
+			"01",
+			0,
+			9,
+			10,
+			"",
+			"aaa",
+			"missing",
+			2,
+			"00",
+			"ê",
+			"😁",
+			"\uFFFF",
+			"f127",
+		]),
+	};
+	const expected = nodeReferenceOutput([fixture], { env: { ...process.env, ...env } });
+	for (const executable of [pair.compiled, pair.interpreted]) {
+		expect(runToStdout(executable, { env })).toBe(expected);
+	}
+}, 300_000);
