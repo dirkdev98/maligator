@@ -76,12 +76,18 @@ function privateMember(
 	)
 		return;
 	const array = fn.instructionCode(allocation) === Op.createArray;
+	const literal = fn.instructionCode(allocation) === Op.createObjectShaped;
 	let define: CoreInstructionId | undefined;
 	for (const { at, position } of uses(fn, object)) {
 		if (position !== 0) return;
 		if (at === store) continue;
 		const code = fn.instructionCode(at);
-		if (code === Op.defineProperty && define === undefined && precedes(fn, at, store)) {
+		if (
+			code === Op.defineProperty &&
+			!literal &&
+			define === undefined &&
+			precedes(fn, at, store)
+		) {
 			define = at;
 			continue;
 		}
@@ -92,6 +98,7 @@ function privateMember(
 		}
 		if (
 			!array &&
+			!literal &&
 			code === Op.loadPropertyStatic &&
 			fn.instructionAttributes(at).stringIndex ===
 				program.stringConstantSlot("prototype", "first") &&
@@ -101,21 +108,34 @@ function privateMember(
 			continue;
 		return;
 	}
-	if (define === undefined) return;
-	const key = memberKey(fn, define, array);
-	if (typeof key !== "number") return;
-	if (array) {
-		const length = fn.instructionAttributes(allocation).length;
-		if (typeof length !== "number" || key >= length) return;
+	const fields = new Map<number, CoreValueId>();
+	if (literal) {
+		// A shaped literal's keys are unique own data slots, each set by one operand.
+		const keys = fn.instructionAttributes(allocation).keyStringIndices;
+		if (!Array.isArray(keys)) return;
+		for (const [index, key] of keys.entries())
+			if (typeof key === "number") fields.set(key, operand(fn, allocation, index));
+	} else {
+		if (define === undefined) return;
+		const key = memberKey(fn, define, array);
+		if (typeof key !== "number") return;
+		if (array) {
+			const length = fn.instructionAttributes(allocation).length;
+			if (typeof length !== "number" || key >= length) return;
+		}
+		fields.set(key, operand(fn, define, 2));
 	}
-	const field = operand(fn, define, 2);
+	return { allocation, define, array, literal, fields };
+}
+
+function memberClosure(program: CoreProgram, fn: CoreFunctionStore, field: CoreValueId) {
 	const created = literalDefinition(fn, field);
 	if (created === undefined || fn.instructionCode(created) !== Op.createFunction) return;
 	const target = program.function(
 		coreFunctionId(fn.instructionAttributes(created).functionIndex as number),
 	);
 	// A method that reads or captures its receiver can expose or mutate the holder.
-	const ignoresReceiver =
+	return (
 		target.metadata.lexicalThis ||
 		(target.metadata.strict &&
 			!target.metadata.isClassConstructor &&
@@ -128,8 +148,24 @@ function privateMember(
 					Op.createFunction,
 					Op.loadSuperProperty,
 					Op.storeSuperProperty,
-				]));
-	return { allocation, define, array, field, key, ignoresReceiver };
+				]))
+	);
+}
+
+/** Every read of the holder must select the same member for one closure to replace it. */
+function selectedKey(cell: Candidate, array: boolean) {
+	let selected: number | undefined;
+	for (const { fn, at: load } of cell.reads) {
+		for (const { at, position } of uses(fn, literalResult(fn, load))) {
+			const code = fn.instructionCode(at);
+			if (position !== 0 || (code !== Op.loadProperty && code !== Op.loadPropertyStatic))
+				continue;
+			const key = memberKey(fn, at, array);
+			if (typeof key !== "number" || (selected !== undefined && key !== selected)) return;
+			selected = key;
+		}
+	}
+	return selected;
 }
 
 function startsEmpty(fn: CoreFunctionStore, key: string) {
@@ -150,8 +186,12 @@ function startsEmpty(fn: CoreFunctionStore, key: string) {
 
 function projectedReads(
 	cell: Candidate,
-	key: string,
-	member: NonNullable<ReturnType<typeof privateMember>>,
+	address: string,
+	member: {
+		readonly array: boolean;
+		readonly key: number;
+		readonly ignoresReceiver: boolean;
+	},
 	initialized: ReadonlySet<string>,
 ) {
 	const reads: Array<Site & { receiver: CoreValueId }> = [];
@@ -180,12 +220,12 @@ function projectedReads(
 			const callee = literalDefinition(fn, operand(fn, call, 0));
 			if (callee === undefined || !properties.has(callee)) return;
 		}
-		const ready = initialized.has(`${fn.id}:${key}`);
+		const ready = initialized.has(`${fn.id}:${address}`);
 		for (const at of properties) {
 			// A lookup on undefined must throw before the call evaluates its arguments.
 			if (
 				!ready &&
-				(!(emptyOnEntry ??= startsEmpty(cell.fn, key)) ||
+				(!(emptyOnEntry ??= startsEmpty(cell.fn, address)) ||
 					!checks.some((check) => precedes(fn, check, at)))
 			)
 				return;
@@ -217,6 +257,7 @@ export function forwardCapturedMembers(
 			const code = fn.instructionCode(value);
 			if (
 				code !== Op.createArray &&
+				code !== Op.createObjectShaped &&
 				(code !== Op.createFunction ||
 					!program.function(
 						coreFunctionId(fn.instructionAttributes(value).functionIndex as number),
@@ -251,10 +292,21 @@ export function forwardCapturedMembers(
 		if (!cell.reads.length) continue;
 		const member = privateMember(program, cell, readSlots, foreignWrites);
 		if (!member) continue;
-		const reads = projectedReads(cell, key, member, initialized);
+		const selected = selectedKey(cell, member.array);
+		const field = selected === undefined ? undefined : member.fields.get(selected);
+		const ignoresReceiver =
+			field === undefined ? undefined : memberClosure(program, cell.fn, field);
+		if (selected === undefined || field === undefined || ignoresReceiver === undefined)
+			continue;
+		const reads = projectedReads(
+			cell,
+			key,
+			{ array: member.array, key: selected, ignoresReceiver },
+			initialized,
+		);
 		if (!reads?.length) continue;
 		const editor = edit(cell.fn.id);
-		editor.replaceInstruction(cell.at, "storeCaptured", [member.field], {
+		editor.replaceInstruction(cell.at, "storeCaptured", [field], {
 			attributes: cell.fn.instructionAttributes(cell.at),
 			sourcePosition: cell.fn.instructionSourcePosition(cell.at),
 		});
@@ -263,9 +315,8 @@ export function forwardCapturedMembers(
 			reader.replaceValueUses(literalResult(fn, at), receiver);
 			removeInstructionAndOwnedProof(reader, fn, at);
 		}
-		if (member.array) {
-			removeInstructionAndOwnedProof(editor, cell.fn, member.define);
+		if (member.array) removeInstructionAndOwnedProof(editor, cell.fn, member.define!);
+		if (member.array || member.literal)
 			removeInstructionAndOwnedProof(editor, cell.fn, member.allocation);
-		}
 	}
 }

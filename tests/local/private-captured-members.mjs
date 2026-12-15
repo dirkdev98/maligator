@@ -92,3 +92,27 @@ function beforeAssignment(use) {
 	return read();
 }
 console.log(beforeAssignment((read) => read()));
+
+function makeOps(n) {
+	const ops = { add: (x) => n + x, sub: (x) => n - x };
+	return (x) => ops.add(x);
+}
+globalThis.makeOps = makeOps;
+console.log(globalThis.makeOps(2)(3), globalThis.makeOps(10)(-4));
+
+function bothMembers(n) {
+	const ops = { plus: (x) => n + x, minus: (x) => n - x };
+	return (x) => [ops.plus(x), ops.minus(x)];
+}
+console.log(bothMembers(5)(1).join("/"));
+
+function receiverMember(base) {
+	const ops = {
+		base,
+		scale(x) {
+			return this.base * x;
+		},
+	};
+	return (x) => ops.scale(x);
+}
+console.log(receiverMember(3)(4));

@@ -30,24 +30,29 @@ it("keeps private member closures directly in their captures and preserves obser
 		const { runtime, native } = pair.programImage;
 		const name = (index: number) =>
 			String.fromCharCode(...(runtime.stringConstants[index] ?? []));
-		const factory = native.functions.find(
-			(fn) => name(fn.body.nameStringIndex) === "makeReader",
-		);
-		expect(factory).toBeDefined();
-		expect(factory!.body.instructions.some((op) => op.opcode === "CREATE_ARRAY")).toBe(
-			false,
-		);
-		expect(
-			native.functions.some((fn) =>
-				fn.body.instructions.some(
-					(op) =>
-						op.opcode.startsWith("LOAD_PROPERTY_STATIC") &&
-						"stringIndex" in op &&
-						typeof op.stringIndex === "number" &&
-						name(op.stringIndex) === "readItem",
+		for (const [factoryName, allocation, member] of [
+			["makeReader", "CREATE_ARRAY", "readItem"],
+			["makeOps", "CREATE_OBJECT_SHAPED", "add"],
+		]) {
+			const factory = native.functions.find(
+				(fn) => name(fn.body.nameStringIndex) === factoryName,
+			);
+			expect(factory).toBeDefined();
+			expect(factory!.body.instructions.some((op) => op.opcode === allocation)).toBe(
+				false,
+			);
+			expect(
+				native.functions.some((fn) =>
+					fn.body.instructions.some(
+						(op) =>
+							op.opcode.startsWith("LOAD_PROPERTY_STATIC") &&
+							"stringIndex" in op &&
+							typeof op.stringIndex === "number" &&
+							name(op.stringIndex) === member,
+					),
 				),
-			),
-		).toBe(false);
+			).toBe(false);
+		}
 	} finally {
 		rmSync(outDir, { recursive: true, force: true });
 	}
