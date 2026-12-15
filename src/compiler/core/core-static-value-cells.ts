@@ -1,3 +1,4 @@
+import type { StaticDescription } from "../shared/static-values.ts";
 import type { CoreAnalysisDefinition } from "./core-analysis-manager.ts";
 import { coreReadsGlobalBindingInitialized } from "./core-compilation.ts";
 import type { CoreCompilationContext } from "./core-compilation.ts";
@@ -37,6 +38,11 @@ interface CellReads {
 	readonly visits: number;
 	readonly exhausted: boolean;
 	charged?: boolean;
+}
+interface CellReadKeys {
+	readonly keys: ReadonlySet<string>;
+	// A computed key may name any own property, or none.
+	readonly computed: boolean;
 }
 function immutablePrimitive(fact: CoreStaticValue): boolean {
 	return (
@@ -378,36 +384,53 @@ export class CoreStaticCellIndex {
 			precheck.reads.some((read) => read.function === write.function)
 		)
 			return undefined;
-		const keys = this.#readKeys(precheck, getAnalysis);
-		if (keys === undefined) return undefined;
-		keys.add(requestedKey);
+		const reads = this.#readKeys(precheck, getAnalysis);
 		const analysis = getAnalysis(write.function);
 		const pending = new Map<string, CoreStaticValue>();
-		for (const property of keys) {
-			const selected = analysis.queryPropertyAt(write.value, property, write.instruction);
-			// Property-result uses need no alias walk only when they cannot expose an object.
-			if (
-				selected?.member.kind !== "constant" ||
-				analysis.descriptionConstant(selected.member.description) === undefined
-			)
-				return undefined;
-			analysis.verifyProperty(selected, write.instruction);
-			const fact = analysis.queryAt(write.value, write.instruction, { property });
-			if (
-				fact.kind !== "known" ||
-				fact.identity?.kind !== "fresh-per-evaluation" ||
-				fact.identity.function !== write.function ||
-				fact.identity.value !== write.value
-			)
-				return undefined;
-			const summary = this.#program.staticDescriptions.summary(fact.description);
-			if (summary.operandSlots.length !== 0 || summary.identitySlots.length !== 0)
-				return undefined;
+		for (const property of new Set([...reads.keys, requestedKey])) {
+			const fact = this.#constantField(analysis, write, property);
+			if (fact === undefined) return undefined;
 			pending.set(property, fact);
 		}
-		if (!this.#charge(precheck)) return undefined;
+		// Every demanded projection carries the complete descriptor metadata.
+		const [projected] = pending.values();
+		if (
+			projected === undefined ||
+			!this.#readsOnlyData(
+				this.#program.staticDescriptions.description(projected.description),
+				reads,
+			) ||
+			!this.#charge(precheck)
+		)
+			return undefined;
 		for (const [property, fact] of pending) properties.set(property, fact);
 		return properties.get(requestedKey);
+	}
+	#constantField(
+		analysis: CoreStaticValueAnalysis,
+		write: CellAccess,
+		property: string,
+	): CoreStaticValue | undefined {
+		const selected = analysis.queryPropertyAt(write.value, property, write.instruction);
+		// Property-result uses need no alias walk only when they cannot expose an object.
+		if (
+			selected?.member.kind !== "constant" ||
+			analysis.descriptionConstant(selected.member.description) === undefined
+		)
+			return undefined;
+		analysis.verifyProperty(selected, write.instruction);
+		const fact = analysis.queryAt(write.value, write.instruction, { property });
+		if (
+			fact.kind !== "known" ||
+			fact.identity?.kind !== "fresh-per-evaluation" ||
+			fact.identity.function !== write.function ||
+			fact.identity.value !== write.value
+		)
+			return undefined;
+		const summary = this.#program.staticDescriptions.summary(fact.description);
+		return summary.operandSlots.length === 0 && summary.identitySlots.length === 0
+			? fact
+			: undefined;
 	}
 	#readOnly(
 		accesses: ReadonlyArray<CellAccess>,
@@ -426,23 +449,41 @@ export class CoreStaticCellIndex {
 		const reads =
 			precheck ?? this.#scanReads(accesses, write, 65536 - this.#proofWork, root);
 		if (!this.#charge(reads) || reads.reads === undefined) return false;
-		const keys = this.#readKeys(reads, getAnalysis);
-		if (keys === undefined) return false;
-		if (keys.size === 0) return true;
+		return this.#readsOnlyData(description, this.#readKeys(reads, getAnalysis));
+	}
+	// A read runs code only through an accessor, which receives the record as its receiver.
+	#readsOnlyData(description: StaticDescription, reads: CellReadKeys): boolean {
+		if (reads.keys.size === 0 && !reads.computed) return true;
 		if (description.kind !== "object" && description.kind !== "array") return false;
-		return [...keys].every(
-			(key) =>
-				(description.kind === "array" && key === "length") ||
-				description.properties.some(
-					(property) => property.key === key && property.descriptor.kind === "data",
-				),
+		const prototype = description.prototype;
+		// A missed key continues to the prototype. Locked Object.prototype and Array.prototype
+		// hold no accessor that writes its receiver.
+		if (
+			this.#context.facts.world.primordialPolicy === "locked" &&
+			description.ownKeysComplete !== false &&
+			description.properties.every((property) => property.descriptor.kind === "data") &&
+			(prototype.kind === "null" ||
+				(prototype.kind === "intrinsic" &&
+					(prototype.id === "Object.prototype" || prototype.id === "Array.prototype")))
+		)
+			return true;
+		return (
+			!reads.computed &&
+			[...reads.keys].every(
+				(key) =>
+					(description.kind === "array" && key === "length") ||
+					description.properties.some(
+						(property) => property.key === key && property.descriptor.kind === "data",
+					),
+			)
 		);
 	}
 	#readKeys(
 		reads: CellReads,
 		getAnalysis: (fn: CoreFunctionId) => CoreStaticValueAnalysis,
-	): Set<string> | undefined {
+	): CellReadKeys {
 		const keys = new Set<string>();
+		let computed = false;
 		for (const read of reads.reads ?? []) {
 			const fn = this.#program.function(read.function),
 				instruction = read.instruction;
@@ -460,10 +501,10 @@ export class CoreStaticCellIndex {
 					: constant.kind === "undefined"
 						? "undefined"
 						: String(constant.value);
-			if (key === undefined) return undefined;
-			keys.add(key);
+			if (key === undefined) computed = true;
+			else keys.add(key);
 		}
-		return keys;
+		return { keys, computed };
 	}
 	#scanReads(
 		accesses: ReadonlyArray<CellAccess>,

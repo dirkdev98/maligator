@@ -297,6 +297,42 @@ describe("module bindings initialized before user code", () => {
 	});
 });
 
+describe("exported records read by importers", () => {
+	function propertyReads(
+		record: string,
+		read: string,
+		primordials: "locked" | "mutable" = "locked",
+	): ReadonlyArray<string> {
+		return readerOpcodes(
+			{
+				"entry.mjs": `import { reader } from "./limits.mjs"; globalThis.reader = reader;`,
+				"limits.mjs": `import { record } from "./state.mjs"; export function reader(key) { return ${read}; }`,
+				"state.mjs": `export const record = ${record};`,
+			},
+			primordials,
+			"closed",
+		).filter((opcode) => opcode.startsWith("loadProperty"));
+	}
+
+	it("folds a fixed field read beside a computed lookup", () => {
+		expect(propertyReads("{ a: 2, b: 3 }", "record.a * 4 + record[key]")).toEqual([
+			"loadProperty",
+		]);
+	});
+
+	it.each([
+		["mutable primordials", "{ a: 2, b: 3 }", "mutable"],
+		["an own getter", "{ a: 2, get b() { return 3; } }", "locked"],
+	] as const)(
+		"keeps a fixed field read where a computed lookup can reach %s",
+		(_name, record, primordials) => {
+			expect(propertyReads(record, "record.a * 4 + record[key]", primordials)).toContain(
+				"loadPropertyStatic",
+			);
+		},
+	);
+});
+
 function createdFunctionNames(program: CoreProgram): ReadonlyArray<string> {
 	const names = new Map(
 		coreFunctions(program).map((fn) => [
