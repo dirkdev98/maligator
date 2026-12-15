@@ -649,6 +649,26 @@ object. Retained loop experiments preserve effects, authoritative state and fall
       current workload has only this guard; Express needs the full object anyway. Fix
       it when a program hits it.
 
+- [ ] Fold a module `let` whose writes all store the same primitive, such as
+      `export let x = 5; if (flag) x = 5;` read as `x + 1` in an importer. The static
+      cell index treats only `const` bindings and immutable self-references as closed,
+      so even a `let` export written once stays a cell load. In a closed program every
+      writer is visible, so the index could own module `let` slots and fold when every
+      non-empty write stores the same immutable primitive. The self-compile's module
+      `let`s are nearly all lazy caches with differing writes; do it when a workload
+      reads such a binding on a hot path.
+
+- [ ] Forward a live module binding across a known call, so `before = n; bump();
+      after = n` folds to 5 and 6 when `bump` assigns `n = 6`. This needs each
+      binding's value on entry to a function and which writers can run before a read,
+      across calls. Do it when a workload shows hot live-binding reads around calls.
+
+- [ ] Resolve a namespace read whose key comes from a small literal set, such as
+      `ns[flag ? "a" : "b"]`. It takes the runtime lookup and keeps the namespace
+      object alive. Rewriting it to `flag ? ns.a : ns.b` in the frontend would resolve
+      each arm to its binding with its own initialization check. Do it when a program
+      hits it.
+
 - [ ] Cut the collector's per-cell costs that type information cannot reach. Earlier
       profiles put GC at 5.7% of native self-compile's instructions and 5.3% of raw
       in-process Express's. With concurrent marking and deferred-owner prefetch, a
