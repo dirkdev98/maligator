@@ -38,11 +38,21 @@ export function removeInstructionsAndOwnedProofs(
 		if (proof !== undefined) proofs.add(proof);
 		editor.removeInstruction(instruction);
 	}
+	removeUnsharedProofs(editor, fn, proofs);
+}
+
+/** Removes the proofs no remaining operation's effect refinement cites, in one scan. */
+export function removeUnsharedProofs(
+	editor: CoreEditor,
+	fn: CoreFunctionStore,
+	proofs: ReadonlySet<CoreFactId>,
+): void {
 	if (proofs.size === 0) return;
+	const orphaned = new Set(proofs);
 	for (const candidate of fn.instructionIds()) {
 		if (fn.instructionKind(candidate) !== "operation") continue;
 		const proof = fn.instructionEffectRefinement(candidate)?.proof;
-		if (proof !== undefined) proofs.delete(proof);
+		if (proof !== undefined) orphaned.delete(proof);
 	}
-	for (const proof of proofs) if (fn.isFactLive(proof)) editor.removeFact(proof);
+	for (const proof of orphaned) if (fn.isFactLive(proof)) editor.removeFact(proof);
 }

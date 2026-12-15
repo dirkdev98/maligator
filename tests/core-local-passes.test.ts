@@ -1303,6 +1303,31 @@ describe("Core local canonicalization", () => {
 		).toBe(true);
 	});
 
+	it.each([
+		[1, "(left >>> 3) >>> 0"],
+		[3, "((left | 0) ^ (right | 0)) >> 32"],
+		[2, "~(left | 0) | 0"],
+		[2, "(left >>> 0) | 0"],
+		[2, "(left | 0) >>> 0"],
+		[2, "(left ^ right) | 0"],
+	])("leaves %i bitwise operation(s) in %s", (count, expression) => {
+		const program = optimizedClosedModule(
+			`function convert(left, right) { return ${expression}; }
+			globalThis.convert = convert;`,
+			"core-repeated-conversions.js",
+		);
+		const fn = coreFunctionNamed(program, "convert")!;
+		const bitwise = [...fn.instructionIds()].filter(
+			(instruction) =>
+				fn.instructionKind(instruction) === "operation" &&
+				["binary", "unary"].includes(fn.instructionOpcodeName(instruction)) &&
+				["|", "&", "^", "<<", ">>", ">>>", "~"].includes(
+					fn.instructionAttributes(instruction).operator as string,
+				),
+		);
+		expect(bitwise).toHaveLength(count);
+	});
+
 	it("eliminates a deep pure graph and private allocation while retaining an unused call", () => {
 		const context = lockedMathContext;
 		const program = new CoreProgram(coreOpcodeRegistry);

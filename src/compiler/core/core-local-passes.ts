@@ -38,6 +38,7 @@ import {
 } from "./core-conditional-value-kinds.ts";
 import type { CoreConditionalValueKinds } from "./core-conditional-value-kinds.ts";
 import { CoreEditor } from "./core-editor.ts";
+import { removeUnsharedProofs } from "./core-effect-proof-edits.ts";
 import { foldFiniteStringConstruction } from "./core-finite-string-construction.ts";
 import { coreFunctionIsCloneable } from "./core-function-clone.ts";
 import { CORE_FUNCTION_HAS_EDGE_ARGUMENTS } from "./core-function-features.ts";
@@ -75,11 +76,13 @@ import {
 	coreBlockId,
 	coreFunctionId,
 	coreInstructionId,
+	coreRepresentationCanWiden,
 } from "./core-ir.ts";
 import type {
 	CoreAttributeValue,
 	CoreBlockId,
 	CoreEdge,
+	CoreFactId,
 	CoreInstructionId,
 	CoreRepresentation,
 	CoreTerminatorInput,
@@ -1741,6 +1744,78 @@ function constructedCollectionReceiver(
 	);
 }
 
+const INT32_RESULT_OPERATORS: ReadonlySet<CoreAttributeValue> = new Set([
+	"|",
+	"&",
+	"^",
+	"<<",
+	">>",
+]);
+
+function definingOperator(
+	fn: CoreFunctionStore,
+	value: CoreValueId,
+): { readonly opcode: number; readonly operator: CoreAttributeValue } | undefined {
+	const definition = definingInstruction(fn, value);
+	if (definition === undefined || fn.instructionCode(definition) < 0) return undefined;
+	return {
+		opcode: fn.instructionOpcode(definition),
+		operator: fn.instructionAttributes(definition).operator,
+	};
+}
+
+function producesInt32(fn: CoreFunctionStore, value: CoreValueId): boolean {
+	const definition = definingOperator(fn, value);
+	return (
+		(definition?.opcode === Op.binary &&
+			INT32_RESULT_OPERATORS.has(definition.operator)) ||
+		(definition?.opcode === Op.unary && definition.operator === "~")
+	);
+}
+
+function producesUint32(fn: CoreFunctionStore, value: CoreValueId): boolean {
+	const definition = definingOperator(fn, value);
+	return definition?.opcode === Op.binary && definition.operator === ">>>";
+}
+
+/**
+ * The operand whose value an instruction returns unchanged once that operand is a
+ * Number: adding -0, multiplying by 1, or a zero shift or zero mask of a value already
+ * in the conversion's range. A Number result of a bitwise operator is an int32, and of
+ * `>>>` a uint32; the shift count only reads its low five bits, which ToInt32 and
+ * ToUint32 share.
+ */
+function numericIdentityOperand(
+	fn: CoreFunctionStore,
+	instruction: CoreInstructionId,
+): CoreValueId | undefined {
+	const opcode = fn.instructionOpcode(instruction) | 0;
+	const attributes = fn.instructionAttributes(instruction);
+	if (opcode !== Op.binary) return undefined;
+	const left = instructionOperand(fn, instruction, 0);
+	const right = instructionOperand(fn, instruction, 1);
+	if (left === undefined || right === undefined) return undefined;
+	const constant = constantForValue(fn, right);
+	if (constant?.kind !== "number") return undefined;
+	const count = constant.value;
+	switch (attributes.operator) {
+		case "+":
+			return Object.is(count, -0) ? left : undefined;
+		case "*":
+			return count === 1 ? left : undefined;
+		case ">>>":
+			return (count & 31) === 0 && producesUint32(fn, left) ? left : undefined;
+		case "<<":
+		case ">>":
+			return (count & 31) === 0 && producesInt32(fn, left) ? left : undefined;
+		case "|":
+		case "^":
+			return (count | 0) === 0 && producesInt32(fn, left) ? left : undefined;
+		default:
+			return undefined;
+	}
+}
+
 function hasNumericAlgebraicOpportunity(fn: CoreFunctionStore): boolean {
 	for (const instruction of fn.instructionIds()) {
 		const opcode = fn.instructionCode(instruction) | 0;
@@ -1750,6 +1825,7 @@ function hasNumericAlgebraicOpportunity(fn: CoreFunctionStore): boolean {
 			fn.instructionAttributes(instruction).operator === "tonumeric"
 		)
 			return true;
+		if (numericIdentityOperand(fn, instruction) !== undefined) return true;
 		if (opcode !== Op.binary) continue;
 		const left = instructionOperand(fn, instruction, 0);
 		const right = instructionOperand(fn, instruction, 1);
@@ -1758,12 +1834,6 @@ function hasNumericAlgebraicOpportunity(fn: CoreFunctionStore): boolean {
 		const leftConstant = constantForValue(fn, left);
 		const rightConstant = constantForValue(fn, right);
 		if (
-			(operator === "+" &&
-				rightConstant?.kind === "number" &&
-				Object.is(rightConstant.value, -0)) ||
-			(operator === "*" &&
-				rightConstant?.kind === "number" &&
-				rightConstant.value === 1) ||
 			(operator === "&" &&
 				((leftConstant?.kind === "number" && leftConstant.value === 0) ||
 					(rightConstant?.kind === "number" && rightConstant.value === 0))) ||
@@ -1795,17 +1865,51 @@ const rewriteNumericIdentities: CoreFunctionPass = {
 		const kinds = context.analysis(CORE_LOCAL_VALUE_KIND_ANALYSIS);
 		const numeric = (value: CoreValueId): boolean => kinds.scalarKind(value) === "number";
 		let editor: CoreEditor | undefined;
+		// The pass also runs after the proof stage, so an edit that drops an effect
+		// refinement leaves its proof for the final sweep.
+		const droppedProofs = new Set<CoreFactId>();
+		const editDroppingRefinement = (instruction: CoreInstructionId): CoreEditor => {
+			const proof = fn.instructionEffectRefinement(instruction)?.proof;
+			if (proof !== undefined) droppedProofs.add(proof);
+			return (editor ??= CoreEditor.open(program, item.function));
+		};
 		const instructionCapacity = fn.instructionCapacity;
 		for (let id = 0; id < instructionCapacity; id++) {
 			const instruction = coreInstructionId(id);
 			if (!fn.isInstructionLive(instruction) || fn.instructionCode(instruction) < 0)
 				continue;
 			const opcode = fn.instructionOpcode(instruction) | 0;
+			const result = instructionResult(fn, instruction, 0);
+			const identity = numericIdentityOperand(fn, instruction);
+			if (result !== undefined && identity !== undefined && numeric(identity)) {
+				const from = fn.valueRepresentation(identity);
+				const to = fn.valueRepresentation(result);
+				if (from === to) {
+					const edit = editDroppingRefinement(instruction);
+					edit.replaceValueUses(result, identity);
+					edit.removeInstruction(instruction);
+					continue;
+				}
+				// A move only widens; unary plus keeps the proven Number while lowering
+				// unboxes it into the scalar result.
+				const move = coreRepresentationCanWiden(from, to);
+				if (move || (from === "boxed" && to === "f64")) {
+					editDroppingRefinement(instruction).replaceInstruction(
+						instruction,
+						move ? "move" : "unary",
+						[identity],
+						{
+							...(move ? {} : { attributes: { operator: "+" } }),
+							sourcePosition: fn.instructionSourcePosition(instruction),
+						},
+					);
+					continue;
+				}
+			}
 			if (opcode !== Op.binary && opcode !== Op.unary) continue;
 			const operator = fn.instructionAttributes(instruction).operator;
 			if (opcode === Op.unary && operator !== "tonumeric") continue;
 			const left = instructionOperand(fn, instruction, 0);
-			const result = instructionResult(fn, instruction, 0);
 			if (left === undefined || result === undefined || !numeric(left)) continue;
 			if (opcode === Op.unary) {
 				// ToNumeric preserves the boxed Number, including its int32 tag.
@@ -1814,56 +1918,41 @@ const rewriteNumericIdentities: CoreFunctionPass = {
 					fn.valueRepresentation(result) !== "boxed"
 				)
 					continue;
-				editor ??= CoreEditor.open(program, item.function);
-				editor.replaceValueUses(result, left);
-				editor.removeInstruction(instruction);
+				const edit = editDroppingRefinement(instruction);
+				edit.replaceValueUses(result, left);
+				edit.removeInstruction(instruction);
 				continue;
 			}
 			const right = instructionOperand(fn, instruction, 1);
 			if (right === undefined || !numeric(right)) continue;
 			const leftConstant = constantForValue(fn, left);
 			const rightConstant = constantForValue(fn, right);
-			let replacement: CoreValueId | undefined;
-			if (
-				operator === "+" &&
-				rightConstant?.kind === "number" &&
-				Object.is(rightConstant.value, -0)
-			) {
-				replacement = left;
-			} else if (
-				operator === "*" &&
-				rightConstant?.kind === "number" &&
-				rightConstant.value === 1
-			) {
-				replacement = left;
-			}
-			if (
-				replacement !== undefined &&
-				fn.valueRepresentation(replacement) === fn.valueRepresentation(result)
-			) {
-				editor ??= CoreEditor.open(program, item.function);
-				editor.replaceValueUses(result, replacement);
-				editor.removeInstruction(instruction);
-				continue;
-			}
 			if (
 				operator === "&" &&
 				((leftConstant?.kind === "number" && leftConstant.value === 0) ||
 					(rightConstant?.kind === "number" && rightConstant.value === 0))
 			) {
-				editor ??= CoreEditor.open(program, item.function);
-				editor.replaceInstruction(instruction, "createNumber", [], {
-					attributes: { value: 0 },
-					sourcePosition: fn.instructionSourcePosition(instruction),
-				});
+				editDroppingRefinement(instruction).replaceInstruction(
+					instruction,
+					"createNumber",
+					[],
+					{
+						attributes: { value: 0 },
+						sourcePosition: fn.instructionSourcePosition(instruction),
+					},
+				);
 				continue;
 			}
 			if (left === right && (operator === "<" || operator === ">")) {
-				editor ??= CoreEditor.open(program, item.function);
-				editor.replaceInstruction(instruction, "createBoolean", [], {
-					attributes: { value: false },
-					sourcePosition: fn.instructionSourcePosition(instruction),
-				});
+				editDroppingRefinement(instruction).replaceInstruction(
+					instruction,
+					"createBoolean",
+					[],
+					{
+						attributes: { value: false },
+						sourcePosition: fn.instructionSourcePosition(instruction),
+					},
+				);
 				continue;
 			}
 			const flipped = flippedComparison(operator);
@@ -1879,6 +1968,7 @@ const rewriteNumericIdentities: CoreFunctionPass = {
 				});
 			}
 		}
+		if (editor !== undefined) removeUnsharedProofs(editor, fn, droppedProofs);
 		return editor?.commit();
 	},
 };
@@ -4315,6 +4405,7 @@ export const CORE_LATE_CANONICALIZATION_PASSES: ReadonlyArray<CoreFunctionPass> 
 	rewriteExactBuiltinCalls,
 	guardPrimordialBindingCalls,
 	foldPrimitiveCoercions,
+	rewriteNumericIdentities,
 	continueGuardedCallArithmetic,
 	afterLateCfgEdits(canonicalizeBlockParameters),
 	afterLateCfgEdits(simplifyBlockParameters),

@@ -65,6 +65,23 @@ for (const [source, expected] of cases) {
 	equal(conversions, 1, source + " conversion count");
 }
 
+// A conversion of a value already in its range returns that value, also once the
+// helpers inline; a conversion to the other signedness still converts.
+function toUint32(input) {
+	return input >>> 0;
+}
+function toInt32(input) {
+	return input | 0;
+}
+for (const [source, expected] of cases) {
+	const value = Number(source);
+	const signed = expected >= 2147483648 ? expected - 4294967296 : expected;
+	equal(toUint32(value >>> 0), expected, source + " repeated unsigned");
+	equal(toInt32(~~value) >> 0, signed, source + " repeated signed");
+	equal(toInt32(value >>> 0), signed, source + " signed of unsigned");
+	equal(toUint32(value | 0), expected, source + " unsigned of signed");
+}
+
 let order = "";
 const left = {
 	valueOf() {
@@ -145,7 +162,7 @@ console.log(
 	"RESULT " +
 		checks +
 		"/" +
-		(cases.length * 6 +
+		(cases.length * 10 +
 			2 +
 			wideCases.length +
 			constantCases.length +
