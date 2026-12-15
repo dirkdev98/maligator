@@ -423,6 +423,16 @@ static generated-code size and helper counts do not establish runtime cost.
       derived instances are alive at once in one loop iteration, one of their
       receivers is still allocated per iteration.
 
+- [ ] Keep the generic indexed store fallback off the hot path of a dense numeric
+      loop region. Once clang inlines `mal_vm_indexed_fast_store_index` into the
+      function holding the region, it can hoist the fallback's prototype-dependency
+      bookkeeping into the loop. A kernel storing `values[i] * k` into an array ran 84
+      more instructions per call (6.87G to 7.54G) after an unrelated change altered
+      clang's inlining, with identical generated C for the loop. Marking the emitted
+      fallback call `noinline` removed about 70% of that in a one-run probe. Measure
+      a cold out-of-line fallback on the dense store kernels and self-compile before
+      keeping it.
+
 ## Interpreted development images
 
 `run`, `test` and `dev` interpret development images, so interpreter dispatch and
