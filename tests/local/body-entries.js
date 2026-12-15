@@ -1,5 +1,5 @@
 // Calls whose target is known (exact functions and class methods resolved through a
-// class layout) enter the callee's body with the declared parameters in registers, and
+// class layout) enter the callee's body with the declared parameters passed directly, and
 // the argument count when the body reads `arguments.length`. Constructions return the
 // completion as is and their caller substitutes `this`. Every case here must behave as
 // an ordinary call or construction does.
@@ -524,7 +524,7 @@ class Patched {
 	}
 }
 
-function entryCases() {
+function entryCases(extraArguments) {
 	function setting(key, value) {
 		if (key === COLD) {
 			checksum += key * 1;
@@ -598,7 +598,7 @@ function entryCases() {
 		return `${arguments.length}:${a}${b}${c}`;
 	}
 
-	function counted4(a, b, c, d) {
+	function counted7(a, b, c, d, e, f, g) {
 		if (a === COLD) {
 			checksum += a * 1;
 			checksum += a * 2;
@@ -631,7 +631,7 @@ function entryCases() {
 			checksum += a * 29;
 			checksum += a * 30;
 		}
-		return `${arguments.length}:${a}${b}${c}${d}`;
+		return `${arguments.length}:${a}|${b}|${c}|${d}|${e}|${f}|${g}`;
 	}
 
 	function restTail(head, ...tail) {
@@ -973,8 +973,8 @@ function entryCases() {
 		setting(),
 		counted3("a"),
 		counted3("a", "b", "c", "d"),
-		counted4("a", "b"),
-		counted4("a", "b", "c", "d", "e"),
+		counted7.length,
+		Reflect.apply(counted7, undefined, extraArguments),
 		restTail("a"),
 		restTail("a", "b", "c"),
 		Primitive("a"),
@@ -1004,7 +1004,7 @@ function entryCases() {
 		shownError(() => new Unbound(6)),
 		shownError(() => new Unbound({ bound: 7 })),
 	];
-	for (const callee of [setting, counted3, counted4, restTail]) {
+	for (const callee of [setting, counted3, counted7, restTail]) {
 		lines.push(callee("g"));
 		lines.push(callee("g", 1, 2, 3, 4));
 		lines.push(callee.call(null, "c", 1));
@@ -1126,7 +1126,8 @@ for (let i = 0; i < 3; i++) {
 	console.log(exactCalls());
 	console.log(methodCalls(shapes));
 }
-for (let i = 0; i < 3; i++) console.log(entryCases());
+for (let i = 0; i < 3; i++)
+	console.log(entryCases(["a", "b", "c", "d", "e", "f", "g", "extra"]));
 console.log(patchedCalls(10));
 console.log(foreignReceivers());
 console.log(stackNames(new Shape(1, 1)));

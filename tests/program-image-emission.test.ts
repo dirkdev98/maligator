@@ -3221,13 +3221,16 @@ describe("emit-program-image instruction packing", () => {
 });
 
 describe("native update-expression representation", () => {
-	function lower(source: string): ProgramImage {
+	function lower(
+		source: string,
+		options?: Parameters<typeof compilePreciseProgramImage>[1],
+	): ProgramImage {
 		const semantic = analyzeSourceAndRunSemanticAnalysis(
 			source,
 			"update-expression-representation.js",
 			parseScript(source, { strict: false }),
 		);
-		return compilePreciseProgramImage(semantic);
+		return compilePreciseProgramImage(semantic, options);
 	}
 
 	function emit(source: string): string {
@@ -3249,6 +3252,28 @@ describe("native update-expression representation", () => {
 		});
 	}
 
+	it("calls the positional body entry of a five-parameter boxed function", () => {
+		const image = lower(
+			`
+				"use strict";
+				const take = function take(a, b, c, d, e) { return [a, b, c, d, e]; };
+				function invoke(a, b, c, d, e) { return take(a, b, c, d, e); }
+				globalThis.invoke = invoke;
+			`,
+			{ coreOptimizationBenchmarkAblation: { family: "inlining-cross-call" } },
+		);
+		const output = emitProgramImage(image, { compiled: true });
+		const body = `mal_body_${namedFunctionIndex(image, "take")}`;
+		expect(output).toMatch(
+			new RegExp(
+				`MalValue ${body}\\(MalVm \\*vm, MalValue this_value(?:, MalValue p\\d+){5}, MalEnv \\*env, MalValue callee\\) \\{`,
+			),
+		);
+		expect(boxedNativeFunction(output, namedFunctionIndex(image, "invoke"))).toContain(
+			`${body}(vm,`,
+		);
+	});
+
 	it("uses available ordinary compiled entries after a function-family guard", () => {
 		const output = emit(`
 			function invoke(value) {
@@ -3265,12 +3290,12 @@ describe("native update-expression representation", () => {
 		expect(output).toContain("mal_vm_call_cached(vm,");
 	});
 
-	it("passes the argument count to the body entries of guarded `arguments.length` readers", () => {
+	it("passes the actual argument count to wide guarded body entries", () => {
 		const output = emit(`
 			function invoke(value) {
 				const target = value
-					? function first(input) { return input + arguments.length; }
-					: function second(input) { return input - arguments.length; };
+					? function first(input, b, c, d, tail) { return [input, tail, arguments.length]; }
+					: function second(input, b, c, d, tail) { return [tail, input, arguments.length]; };
 				return target(value);
 			}
 			globalThis.invoke = invoke;

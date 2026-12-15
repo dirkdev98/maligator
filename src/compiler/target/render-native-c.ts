@@ -1109,10 +1109,12 @@ export const COMPILED_FUNCTION_DECLARATION =
 const NATIVE_ENTRY_ATTRIBUTES = "__attribute__((no_stack_protector)) ";
 
 /**
- * Parameters a body entry takes in registers. Past this, the fixed `vm`, `this_value`,
- * `env` and `callee` push parameters onto the stack on arm64.
+ * Positional operands a body entry takes, counting the argument count when the body
+ * reads it. Past four, arm64 passes them on the stack after the fixed `vm`,
+ * `this_value`, `env` and `callee`; calls with up to eight still beat the ordinary
+ * entry's argument slice there, and larger payloads were not measured.
  */
-const NATIVE_BODY_ENTRY_PARAMETERS = 4;
+const NATIVE_BODY_ENTRY_PARAMETERS = 8;
 
 /**
  * Instructions that read what a body entry does not receive: the argument slice beyond
@@ -1130,7 +1132,7 @@ const BODY_ENTRY_EXCLUDED_OPCODES: ReadonlySet<string> = new Set([
 	"LOAD_NEW_TARGET",
 ]);
 
-/** The register convention of a body entry. */
+/** The positional calling convention of a body entry. */
 export interface NativeBodyEntryShape {
 	readonly parameterCount: number;
 	/** The body reads `arguments.length`, so it also takes the call's argument count. */
@@ -1138,14 +1140,11 @@ export interface NativeBodyEntryShape {
 }
 
 /**
- * The body entry a canonical body can have: its declared parameters in registers behind
- * a frameless adapter (`mal_body_<stem>`). The body never sees the argument slice or
- * `new.target`, so a known-target call can pass exactly the declared parameters, with
- * `undefined` for missing ones, and drop extra arguments; a body that reads only the
- * slice's length takes the count beside them. A construction enters it through the
- * adapter like a call, since the construct caller applies the result rule; class
- * constructors stay on the ordinary entry because `super` and the uninitialized `this`
- * read the construction state.
+ * The body entry (`mal_body_<stem>`) takes the declared parameters positionally.
+ * Known-target calls pad missing parameters with `undefined`, drop extra arguments
+ * and pass the actual count when the body reads `arguments.length`. Constructions
+ * enter through the adapter and apply the construct result rule at the call site.
+ * Class constructors use the ordinary entry for `super` and uninitialized `this`.
  */
 export function nativeBodyEntryShape(
 	native: NativeFunctionPlan,
@@ -1315,7 +1314,7 @@ export interface CompiledFunction extends NativeCallCoverage {
 	trySymbol?: string;
 	tryAbi?: NativeFastTryAbi;
 	/**
-	 * The canonical body's entry taking its declared parameters in registers, which
+	 * The canonical body's entry taking its declared parameters positionally, which
 	 * `symbol` adapts the ordinary calling convention to.
 	 */
 	body?: { readonly symbol: string; readonly shape: NativeBodyEntryShape };
@@ -6035,8 +6034,8 @@ function emitCompiledVariant(
 
 /**
  * The ordinary entry of a function with a body entry: it reads the declared parameters
- * from the argument slice and enters the body as a tail call, keeping no frame of its
- * own. A body never reads `new.target` and its caller applies the construct result
+ * from the argument slice and enters the body without creating a JavaScript frame.
+ * A body never reads `new.target` and its caller applies the construct result
  * rule, so a construction enters it the same way.
  */
 function renderBodyEntryAdapter(
@@ -17299,7 +17298,7 @@ class NativeInstructionEmission {
 	}
 
 	/**
-	 * A call of `target`'s body entry with the declared parameters in registers, when its
+	 * A call of `target`'s body entry with the declared parameters passed directly, when its
 	 * canonical body has one. Missing arguments pass `undefined`; extra ones are already
 	 * evaluated and a body entry never reads the argument slice, at most its length.
 	 */

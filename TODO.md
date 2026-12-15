@@ -227,8 +227,8 @@ static generated-code size and helper counts do not establish runtime cost.
       `undefined` result for an invalid index or detached buffer. Reprice the
       actual readers before measuring growth and frozen self-compile.
 
-- [ ] Widen body entries to the functions still on the ordinary entry: more than four
-      parameters, readers of `arguments` beyond its length, rest or `new.target` readers,
+- [ ] Widen body entries to the functions still on the ordinary entry: readers of
+      `arguments` beyond its length, rest or `new.target` readers,
       generators, async functions, class constructors and functions that already have
       typed direct entries. A rest parameter needs the arguments in memory anyway, and
       Express's `debug(...args)` already defers its array, so a body entry would save it

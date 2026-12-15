@@ -1652,7 +1652,9 @@ function prepareNativeFunctionEmission(
 		for (const target of referenced.targets) {
 			const shape = availability.bodyEntryTargets.get(target);
 			key += availability.directCompiledTargets.has(target)
-				? `${shape === undefined ? "" : nativeBodyEntryShapeKey(shape)}1`
+				? shape === undefined
+					? "1"
+					: `B${nativeBodyEntryShapeKey(shape)}:`
 				: "0";
 		}
 		for (const entry of referenced.entries) {
