@@ -1780,10 +1780,10 @@ function producesUint32(fn: CoreFunctionStore, value: CoreValueId): boolean {
 
 /**
  * The operand whose value an instruction returns unchanged once that operand is a
- * Number: adding -0, multiplying by 1, or a zero shift or zero mask of a value already
- * in the conversion's range. A Number result of a bitwise operator is an int32, and of
- * `>>>` a uint32; the shift count only reads its low five bits, which ToInt32 and
- * ToUint32 share.
+ * Number: adding -0, multiplying by 1, a zero shift or zero mask of a value already
+ * in the conversion's range, and min or max over a single value. A Number result of a
+ * bitwise operator is an int32, and of `>>>` a uint32; the shift count only reads its
+ * low five bits, which ToInt32 and ToUint32 share.
  */
 function numericIdentityOperand(
 	fn: CoreFunctionStore,
@@ -1791,6 +1791,17 @@ function numericIdentityOperand(
 ): CoreValueId | undefined {
 	const opcode = fn.instructionOpcode(instruction) | 0;
 	const attributes = fn.instructionAttributes(instruction);
+	if (opcode === Op.mathBinaryNumber || opcode === Op.callKnown) {
+		if (attributes.operation !== "Math.min" && attributes.operation !== "Math.max")
+			return undefined;
+		if (attributes.construct || attributes.argumentMode !== undefined) return undefined;
+		const operands = copyInstructionOperands(fn, instruction);
+		const arguments_ = opcode === Op.callKnown ? operands.slice(1) : operands;
+		const [first] = arguments_;
+		return first !== undefined && arguments_.every((argument) => argument === first)
+			? first
+			: undefined;
+	}
 	if (opcode !== Op.binary) return undefined;
 	const left = instructionOperand(fn, instruction, 0);
 	const right = instructionOperand(fn, instruction, 1);
@@ -1848,7 +1859,7 @@ function hasNumericAlgebraicOpportunity(fn: CoreFunctionStore): boolean {
 const rewriteNumericIdentities: CoreFunctionPass = {
 	name: "numeric-algebraic-simplification",
 	stage: "canonicalize",
-	requiredFunctionOpcodesAny: ["binary", "unary"],
+	requiredFunctionOpcodesAny: ["binary", "unary", "mathBinaryNumber", "callKnown"],
 	admission: {
 		predicate: "operator with a supported numeric identity or normalization",
 		hasOpportunity({ program, function: functionId }) {

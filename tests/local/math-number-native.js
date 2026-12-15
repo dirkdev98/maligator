@@ -357,3 +357,25 @@ for (const [index, input] of [
 	);
 }
 console.log("round boxed coercions", coercions);
+// Min and max over one Number return it, signed zero and NaN included; an object
+// argument still converts once per occurrence.
+function sameExtremes(value) {
+	const number = +value;
+	const integer = value | 0;
+	return [Math.min(number, number), Math.max(number, number), Math.max(integer, integer)];
+}
+for (const input of [-0, 0, 0 / 0, -(1 / 0), 2.5, -2147483649]) {
+	console.log("min same", render(input), sameExtremes(input).map(render).join(","));
+}
+let extremeCoercions = 0;
+const extremeCounted = {
+	valueOf() {
+		extremeCoercions++;
+		return -0;
+	},
+};
+console.log(
+	"max same object",
+	render(Math.max(extremeCounted, extremeCounted)),
+	extremeCoercions,
+);

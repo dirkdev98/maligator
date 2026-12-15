@@ -1328,6 +1328,28 @@ describe("Core local canonicalization", () => {
 		expect(bitwise).toHaveLength(count);
 	});
 
+	it.each([
+		[0, "const number = +left; return Math.min(number, number);"],
+		[0, "const integer = left | 0; return Math.max(integer, integer);"],
+		[1, "return Math.min(left, left);"],
+		[1, "const number = +left; return Math.max(number, +right);"],
+	])("leaves %i Math.min or Math.max call(s) in %s", (count, body) => {
+		const program = optimizedClosedModule(
+			`function extreme(left, right) { ${body} }
+			globalThis.extreme = extreme;`,
+			"core-same-extremes.js",
+		);
+		const fn = coreFunctionNamed(program, "extreme")!;
+		const extremes = [...fn.instructionIds()].filter(
+			(instruction) =>
+				fn.instructionKind(instruction) === "operation" &&
+				["Math.min", "Math.max"].includes(
+					fn.instructionAttributes(instruction).operation as string,
+				),
+		);
+		expect(extremes).toHaveLength(count);
+	});
+
 	it("eliminates a deep pure graph and private allocation while retaining an unused call", () => {
 		const context = lockedMathContext;
 		const program = new CoreProgram(coreOpcodeRegistry);
