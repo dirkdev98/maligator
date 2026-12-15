@@ -73,6 +73,9 @@ it("releases a pending activation's receiver once no resume reads `this`", () =>
 		mainFile: HOST_MAIN,
 		outDir,
 		config: resolveBuildConfig({ engine: { eval: true } }),
+		// Conservative roots scan a suspended generator's whole fiber stack, where a C
+		// frame can still hold the receiver depending on the compiler's layout.
+		nativeStackRoots: "precise",
 	});
 	const lifetimes = [
 		"ignores this: released ignored",
