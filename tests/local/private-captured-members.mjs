@@ -116,3 +116,35 @@ function receiverMember(base) {
 	return (x) => ops.scale(x);
 }
 console.log(receiverMember(3)(4));
+
+function makeSpawner(n) {
+	const ops = {
+		spawn() {
+			return () => n;
+		},
+	};
+	return () => ops.spawn();
+}
+globalThis.makeSpawner = makeSpawner;
+console.log(globalThis.makeSpawner(4)()(), globalThis.makeSpawner(9)()());
+
+function arrowReceiver(base) {
+	const ops = {
+		base,
+		bind() {
+			return () => this.base;
+		},
+	};
+	return () => ops.bind();
+}
+console.log(arrowReceiver(6)()());
+
+function superArrow() {
+	const ops = {
+		self() {
+			return () => super.valueOf();
+		},
+	};
+	return () => typeof ops.self()().self;
+}
+console.log(superArrow()());

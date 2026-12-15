@@ -4,7 +4,12 @@ import type { CoreCompilationContext } from "./core-compilation.ts";
 import type { CoreEditor } from "./core-editor.ts";
 import { removeInstructionAndOwnedProof } from "./core-effect-proof-edits.ts";
 import { coreFunctionId } from "./core-ir.ts";
-import type { CoreFunctionId, CoreInstructionId, CoreValueId } from "./core-ir.ts";
+import type {
+	CoreFunctionId,
+	CoreInstructionId,
+	CoreOpcodeId,
+	CoreValueId,
+} from "./core-ir.ts";
 import { literalDefinition, literalResult } from "./core-literal-graph.ts";
 import * as Op from "./core-opcode-ids.ts";
 import type { CoreFunctionStore, CoreProgram } from "./core-store.ts";
@@ -134,22 +139,40 @@ function memberClosure(program: CoreProgram, fn: CoreFunctionStore, field: CoreV
 	const target = program.function(
 		coreFunctionId(fn.instructionAttributes(created).functionIndex as number),
 	);
-	// A method that reads or captures its receiver can expose or mutate the holder.
 	return (
 		target.metadata.lexicalThis ||
 		(target.metadata.strict &&
 			!target.metadata.isClassConstructor &&
 			!target.isAsync &&
 			!target.isGenerator &&
-			!target
-				.opcodeSites()
-				.hasAny([
-					Op.loadThis,
-					Op.createFunction,
-					Op.loadSuperProperty,
-					Op.storeSuperProperty,
-				]))
+			!reachesReceiver(program, target, new Set([target.id])))
 	);
+}
+
+/**
+ * A method that reads or captures its receiver can expose or mutate the holder. An arrow
+ * function shares its creator's receiver, so the walk follows nested arrows; any other
+ * nested function has a receiver of its own.
+ */
+function reachesReceiver(
+	program: CoreProgram,
+	fn: CoreFunctionStore,
+	seen: Set<CoreFunctionId>,
+): boolean {
+	const sites = fn.opcodeSites();
+	if (sites.hasAny([Op.loadThis, Op.loadSuperProperty, Op.storeSuperProperty]))
+		return true;
+	for (const at of sites.instructions([Op.loadIntrinsic as CoreOpcodeId]))
+		if (fn.instructionAttributes(at).intrinsic === "__directEval") return true;
+	for (const at of sites.instructions([Op.createFunction as CoreOpcodeId])) {
+		const nested = program.function(
+			coreFunctionId(fn.instructionAttributes(at).functionIndex as number),
+		);
+		if (!nested.metadata.lexicalThis || seen.has(nested.id)) continue;
+		seen.add(nested.id);
+		if (reachesReceiver(program, nested, seen)) return true;
+	}
+	return false;
 }
 
 /** Every read of the holder must select the same member for one closure to replace it. */

@@ -33,6 +33,7 @@ it("keeps private member closures directly in their captures and preserves obser
 		for (const [factoryName, allocation, member] of [
 			["makeReader", "CREATE_ARRAY", "readItem"],
 			["makeOps", "CREATE_OBJECT_SHAPED", "add"],
+			["makeSpawner", "CREATE_OBJECT_SHAPED", "spawn"],
 		]) {
 			const factory = native.functions.find(
 				(fn) => name(fn.body.nameStringIndex) === factoryName,
