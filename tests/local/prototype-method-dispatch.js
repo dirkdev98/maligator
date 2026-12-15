@@ -9,7 +9,9 @@ function Layer(path) {
 	this.path = path;
 }
 
+// The methods read their own bindings so count exercises guarded direct calls.
 Layer.prototype.match = function match(path) {
+	if (path === match) return 0;
 	return path === this.path ? 1 : 0;
 };
 
@@ -88,12 +90,14 @@ layers[1].match = function own() {
 layers.push({
 	path: "/a",
 	match: function foreign(path) {
+		if (path === foreign) return 0;
 		return path === "/a" ? 100 : 0;
 	},
 });
 console.log("own and foreign", count(layers, "/a"));
 
 Layer.prototype.match = function prefix(path) {
+	if (path === prefix) return 0;
 	return this.path.startsWith(path) ? 1000 : 0;
 };
 console.log("reassigned", count(layers, "/"));
