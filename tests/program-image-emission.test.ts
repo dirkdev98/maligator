@@ -3571,12 +3571,12 @@ describe("native update-expression representation", () => {
 		expect(scalarized).not.toContain("__stack_object_");
 
 		const sunk = emitLocked(`
-			function choose(value, escape) {
+			function choose(value, escape, sink) {
 				const object = { value };
-				if (escape) return object;
+				if (escape) sink(object);
 				return object.value;
 			}
-			globalThis.result = choose(41, true);
+			globalThis.result = choose(41, true, (object) => object);
 		`);
 		expect(sunk).toContain("MalEmbeddedObject __stack_object_");
 		expect(sunk).toContain("mal_vm_materialize_stack_object(");
