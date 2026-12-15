@@ -398,7 +398,38 @@ async function* asyncSuspendedHead() {
 	for (let i = yield "head"; i < (await 2); i++) fns.push(() => i);
 	return fns.map((f) => f());
 }
+function asyncReaders(count) {
+	const readers = [];
+	for (let i = 0; i < count; i++)
+		readers.push(async () => {
+			await 0;
+			return i;
+		});
+	return readers;
+}
+function generatorReaders(count) {
+	const readers = [];
+	for (let i = 0; i < count; i++)
+		readers.push(function* () {
+			yield i;
+			yield i * 10;
+		});
+	return readers;
+}
+const interleaved = generatorReaders(3).map((reader) => reader());
+console.log(
+	"generator readers",
+	interleaved[2].next().value,
+	interleaved[0].next().value,
+	interleaved[2].next().value,
+	interleaved[1].next().value,
+	interleaved[0].next().value,
+);
 (async () => {
+	const pending = asyncReaders(3);
+	const late = pending[2]();
+	const early = pending[0]();
+	console.log("async readers", await pending[1](), await early, await late);
 	console.log("awaited heads", JSON.stringify(await awaitedHeads()));
 	const generator = asyncSuspendedHead();
 	await generator.next();

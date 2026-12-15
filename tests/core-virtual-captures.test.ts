@@ -86,6 +86,19 @@ describe("closed-program iteration bindings", () => {
 		).toEqual([creation!.block]);
 	});
 
+	it.each(["asyncReaders", "generatorReaders"])(
+		"materializes the binding where the suspending reader in %s escapes",
+		(name) => {
+			const operations = coreOperations(coreFunctionNamed(optimized, name)!);
+			const creation = operations.find(({ opcode }) => opcode === "createFunction");
+			expect(creation).toBeDefined();
+			expect(operations.filter(({ opcode }) => opcode === "envCopy")).toHaveLength(0);
+			expect(
+				operations.filter(({ opcode }) => opcode === "envPush").map(({ block }) => block),
+			).toEqual([creation!.block]);
+		},
+	);
+
 	it("elides the loop environment after inlining its only observer", () => {
 		const operations = coreOperations(coreFunctionNamed(optimized, "sumLater")!);
 		expect(

@@ -94,7 +94,8 @@ function iterationCaptureReaders(
 		const { functionIndex } = fn.instructionAttributes(creation);
 		if (typeof functionIndex !== "number") continue;
 		const target = program.function(functionIndex as CoreFunctionId);
-		if (target.isAsync || target.isGenerator || target.metadata.mappedArguments) continue;
+		// A suspending reader resumes in its own snapshot, so later iterations cannot reach it.
+		if (target.metadata.mappedArguments) continue;
 		if (point === "creation" && target.instructionCapacity > MAX_SCOPE_WORK) continue;
 		const reads = new Map<number, Set<number>>();
 		let safe = true;
