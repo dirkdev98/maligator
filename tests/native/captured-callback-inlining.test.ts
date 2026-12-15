@@ -225,3 +225,35 @@ it("replays captured loop side exits from the last published iteration", () => {
 		rmSync(outDir, { recursive: true, force: true });
 	}
 }, 600_000);
+
+it("reloads and publishes captured loop cells beyond the carry limit", () => {
+	const fixture = "tests/local/captured-loop-many-cells.mjs";
+	const expected = nodeReferenceOutput([fixture]);
+	const outDir = mkdtempSync(join(tmpdir(), "mal-captured-loop-many-cells-"));
+	try {
+		const pair = buildBackendPairFromOneProgramImage({
+			fixture,
+			name: "captured-loop-many-cells",
+			config: resolveBuildConfig({
+				engine: { primordials: "locked", eval: false, realms: false },
+			}),
+			outDir,
+			environment: { ...process.env, MAL_PERF_STATS: "1" },
+		});
+		const invocation = resolveHarnessExecutionInvocation(pair.compiled);
+		const measured = spawnSync(invocation.executable, invocation.args, {
+			env: { ...process.env, MAL_PERF_STATS: "1" },
+			encoding: "utf8",
+		});
+		expect(measured.status, measured.stderr).toBe(0);
+		expect(measured.stdout).toBe(expected);
+		// Only the two captured loops can account for these probes. Even without bailout,
+		// the five-cell loop has 14 iterations and the eight-cell loop has eight.
+		expect(Number(measured.stderr.match(/\bindexed_hits=(\d+)/)?.[1])).toBeGreaterThan(
+			14,
+		);
+		expect(runToStdout(pair.interpreted)).toBe(expected);
+	} finally {
+		rmSync(outDir, { recursive: true, force: true });
+	}
+}, 600_000);

@@ -16,7 +16,8 @@ import * as Op from "./core-opcode-ids.ts";
 import type { CoreFunctionStore } from "./core-store.ts";
 
 const MAX_TRACE_INSTRUCTIONS = 48;
-const MAX_CAPTURED_CELLS = 4;
+const MAX_CARRIED_CELLS = 4;
+const MAX_SECTION_CELLS = 4;
 const comparisons = new Set(["<", "<=", ">", ">=", "===", "!=="]);
 const arithmetic = new Set(["+", "-", "*"]);
 const numericUnary = new Set(["+", "-", "increment", "decrement"]);
@@ -251,7 +252,10 @@ function planTrace(
 	let integer = true;
 	function finish(): Trace | undefined {
 		const cells = new Map([...slots].filter(([, cell]) => cell.written));
-		if (cells.size > MAX_CAPTURED_CELLS || ![...cells.values()].some((cell) => cell.read))
+		if (
+			(start !== undefined && cells.size > MAX_SECTION_CELLS) ||
+			![...cells.values()].some((cell) => cell.read)
+		)
 			return;
 		return { trace: steps, cells, integer, captureKeys };
 	}
@@ -420,7 +424,9 @@ export function promoteCapturedLoop(
 		return block;
 	};
 	const first = create();
-	const carried = whole ? [...cells].filter(([, cell]) => cell.incoming) : [];
+	const carried = whole
+		? [...cells].filter(([, cell]) => cell.incoming).slice(0, MAX_CARRIED_CELLS)
+		: [];
 	const fastHeader = whole
 		? editor.createBlock(
 				[...headerParameters, ...carried].map(() => ({
@@ -620,10 +626,14 @@ export function promoteCapturedLoop(
 			const existing = scalarCells.get(key) ?? captures.get(key);
 			if (existing !== undefined) value = existing;
 			else {
-				value = append(true, "loadCaptured", [], {
+				const written = cells.has(key);
+				value = append(!written, "loadCaptured", [], {
 					attributes: { functionIndex: a.functionIndex, index: a.index },
 				})[0]!;
-				captures.set(key, value);
+				// The latch publishes a new value for each written cell. An admission
+				// read for the zero-trip header cannot supply the fast header.
+				if (!written) captures.set(key, value);
+				else if (!onEntry) scalarCells.set(key, value);
 			}
 		} else if (op === Op.loadProperty || op === Op.loadPropertyStatic) {
 			const hoist = args.every(pure);
