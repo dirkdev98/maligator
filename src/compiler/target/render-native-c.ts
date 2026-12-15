@@ -120,6 +120,7 @@ import {
 	nativeNumericBuiltinInstruction,
 	lowerNativeFastPaths,
 	nativeFastPathWindows,
+	numberRecordAdmittedView,
 	numberRecordDataflow,
 	numberRecordOrder,
 	numberRecordSuccessors,
@@ -4244,7 +4245,7 @@ function emitNumericLoopRegion(
 }
 
 function emitNumberRecordRegion(
-	fn: BytecodeFunction,
+	source: BytecodeFunction,
 	plan: NativeNumberRecordRegionPlan,
 	reps: ReadonlyArray<VmRegisterRepresentation>,
 	propertyCache: () => string,
@@ -4252,6 +4253,7 @@ function emitNumberRecordRegion(
 	facts: NativeFunctionPlan["facts"],
 ): ReadonlyArray<string> {
 	const members = new Set(plan.claimedIps);
+	const fn = numberRecordAdmittedView(source, members, plan.object);
 	const order = numberRecordOrder(fn, plan.id, plan.exitIp, (ip) => members.has(ip));
 	const flow =
 		order?.length === members.size

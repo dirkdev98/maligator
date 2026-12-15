@@ -319,13 +319,13 @@ static generated-code size and helper counts do not establish runtime cost.
       literal `defineProperty`, boxed binary ops that may call `valueOf`, computed-key
       loads, stores that could hit a setter) lose about 3.7 times more facts.
 
-- [ ] Keep an inlined method's number result unboxed into its caller. An inlined
-      `this.x * 2.5 + this.y` on a class-known receiver boxes its result because the
-      inlined body's result check ends the region before the caller's `s +=`; letting
-      number-record regions admit class-slot fields by their class cell did not help,
-      and sharing one class-receiver check across loads was neutral on self-compile
-      (1,539 of 26,951 class sites reuse a check; most repeated receivers have a call
-      in between that may run JavaScript).
+- [ ] Admit a loop's Number record once instead of on every iteration. In
+      `sum += point.cost()` over one class instance, the inlined arithmetic and the
+      caller's addition share an f64 region, but each iteration repeats the method
+      identity guard, `mal_vm_number_record_begin` and both field reads, so the kernel
+      retires about 150 instructions per call against Node's 34 (49.78 ms against
+      8.34 ms for 10 million calls). The store to `point.x` in the loop body sits
+      outside the region.
 
 - [ ] Keep specializations when inlining resolves their call. A sort whose array
       argument becomes a literal after inlining resolves to the builtin

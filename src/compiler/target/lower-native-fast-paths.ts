@@ -1219,6 +1219,52 @@ function numberRecordInstruction(
 	}
 }
 
+function numberRecordAdmittedCheck(
+	fn: BytecodeFunction,
+	ip: number,
+	object: number,
+): readonly [BytecodeInstruction, BytecodeInstruction] | undefined {
+	const load = fn.instructions[ip - 1];
+	const check = fn.instructions[ip];
+	const branch = fn.instructions[ip + 1];
+	if (
+		load?.opcode !== "LOAD_PROPERTY_STATIC" ||
+		load.object !== object ||
+		check?.opcode !== "TYPEOF_COMPARE" ||
+		check.src !== load.dst ||
+		check.expected !== "number" ||
+		branch?.opcode !== "JUMP_IF" ||
+		branch.cond !== check.dst
+	)
+		return undefined;
+	return [
+		{ opcode: "CREATE_BOOLEAN", dst: check.dst, value: !check.negated },
+		{ opcode: "JUMP", targetIp: check.negated ? ip + 2 : branch.targetIp },
+	];
+}
+
+/** Replay a Number record plan under its entry checks for the fields it reads. */
+export function numberRecordAdmittedView(
+	fn: BytecodeFunction,
+	members: ReadonlySet<number>,
+	object: number,
+): BytecodeFunction {
+	let instructions: Array<BytecodeInstruction> | undefined;
+	for (const ip of members) {
+		if (
+			fn.instructions[ip]?.opcode !== "TYPEOF_COMPARE" ||
+			!members.has(ip - 1) ||
+			!members.has(ip + 1)
+		)
+			continue;
+		const check = numberRecordAdmittedCheck(fn, ip, object);
+		if (check === undefined) continue;
+		instructions ??= [...fn.instructions];
+		[instructions[ip], instructions[ip + 1]] = check;
+	}
+	return instructions === undefined ? fn : { ...fn, instructions };
+}
+
 export function numberRecordSuccessors(
 	instruction: BytecodeInstruction,
 	ip: number,
@@ -1699,6 +1745,7 @@ function numberRecordFields(
 
 function admitNumberRecordRegion(
 	fn: BytecodeFunction,
+	view: BytecodeFunction,
 	startIp: number,
 	order: ReadonlyArray<number>,
 	exitIp: number,
@@ -1722,8 +1769,9 @@ function admitNumberRecordRegion(
 		)
 			return undefined;
 	}
-	const flow = numberRecordDataflow(fn, order, exitIp, representations);
+	const flow = numberRecordDataflow(view, order, exitIp, representations);
 	if (flow === undefined) return undefined;
+	// The exit resumes ordinary code, where subsequent Number tests can fail.
 	const outputs = registersLiveAt(fn, body, exitIp, flow.written);
 	const inputs = new Set(flow.inputs);
 	for (const register of outputs) {
@@ -1771,22 +1819,46 @@ function lowerNumberRecordRegion(
 		representations[first.object] !== "boxed"
 	)
 		return undefined;
-	const admissible = (ip: number) =>
-		!conflicts(ip) && numberRecordInstruction(fn.instructions[ip]!, first.object);
 	const closure = new Set<number>();
 	const exits = new Set<number>();
 	const pending = [startIp];
+	const checks: Array<number> = [];
+	let instructions: Array<BytecodeInstruction> | undefined;
 	while (pending.length > 0) {
 		const ip = pending.pop()!;
 		if (closure.has(ip) || exits.has(ip)) continue;
 		if (ip >= fn.instructions.length) return undefined;
-		if (!admissible(ip) || closure.size >= NUMBER_RECORD_INSTRUCTION_LIMIT) {
+		const op = instructions?.[ip] ?? fn.instructions[ip]!;
+		if (
+			op.opcode === "TYPEOF_COMPARE" &&
+			closure.has(ip - 1) &&
+			!body.jumpTargets.has(ip) &&
+			!body.jumpTargets.has(ip + 1) &&
+			!conflicts(ip) &&
+			!conflicts(ip + 1)
+		) {
+			// Admission establishes the field's Number value before the region runs.
+			// A failed admission still executes the original check and bailout.
+			const check = numberRecordAdmittedCheck(fn, ip, first.object);
+			if (check !== undefined) {
+				instructions ??= [...fn.instructions];
+				[instructions[ip], instructions[ip + 1]] = check;
+				checks.push(ip);
+			}
+		}
+		const admitted = instructions?.[ip] ?? op;
+		if (
+			conflicts(ip) ||
+			!numberRecordInstruction(admitted, first.object) ||
+			closure.size >= NUMBER_RECORD_INSTRUCTION_LIMIT
+		) {
 			exits.add(ip);
 			continue;
 		}
 		closure.add(ip);
-		pending.push(...numberRecordSuccessors(fn.instructions[ip]!, ip));
+		pending.push(...numberRecordSuccessors(admitted, ip));
 	}
+	const view = instructions === undefined ? fn : { ...fn, instructions };
 	if (closure.size < 4) return undefined;
 	// Any member or closure exit can serve as the single exit of a smaller region.
 	const candidates: Array<{
@@ -1796,7 +1868,12 @@ function lowerNumberRecordRegion(
 	}> = [];
 	for (const exitIp of [...closure, ...exits]) {
 		if (exitIp === startIp || exitIp >= fn.instructions.length) continue;
-		const order = numberRecordOrder(fn, startIp, exitIp, (ip) => closure.has(ip));
+		const order = numberRecordOrder(view, startIp, exitIp, (ip) => closure.has(ip));
+		if (
+			order !== undefined &&
+			checks.some((ip) => order.includes(ip) && !order.includes(ip + 1))
+		)
+			continue;
 		const fields =
 			order === undefined ? undefined : numberRecordFields(fn, order, inLoop);
 		if (order !== undefined && fields !== undefined)
@@ -1806,6 +1883,7 @@ function lowerNumberRecordRegion(
 	for (const { order, exitIp, fields } of candidates) {
 		const plan = admitNumberRecordRegion(
 			fn,
+			view,
 			startIp,
 			order,
 			exitIp,
