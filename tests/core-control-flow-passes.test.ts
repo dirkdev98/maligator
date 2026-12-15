@@ -39,6 +39,7 @@ import {
 	inspectCoreInstructionResults,
 	inspectCoreTerminatorPayload,
 	inspectCoreValueDefinition,
+	coreBlocks,
 	coreFunctionNamed,
 	coreOperations,
 } from "./helpers/core-inspection.ts";
@@ -1962,6 +1963,46 @@ describe("Core control-flow analyses and passes", () => {
 			const terminator = inspectCoreTerminatorPayload(fn, fn.blockTerminator(block));
 			if (terminator.kind === "return") expect(terminator.value).toBe(result);
 		}
+	});
+
+	it.each([
+		["===", 1],
+		["!==", 1],
+		["==", 2],
+	] as const)(
+		"tests a repeated %s comparison under its failed branch %i time(s)",
+		(operator, comparisons) => {
+			const program = optimizeSource(`
+			function branch(x, y) {
+				if (x ${operator} 0) return 5;
+				if (y) return x ${operator} 0 ? 1 : 2;
+				return 3;
+			}
+			globalThis.result = branch(globalThis.x, globalThis.y);
+		`);
+			const fn = coreFunctionNamed(program, "branch")!;
+			const tests = coreOperations(fn).filter(
+				({ opcode, attributes }) =>
+					opcode === "binary" && attributes.operator === operator,
+			);
+			expect(tests).toHaveLength(comparisons);
+		},
+	);
+
+	it("takes the decided arm of a repeated test on one condition value", () => {
+		const program = optimizeSource(`
+			function branch(value, y) {
+				if (value) return 5;
+				if (y) return value ? 1 : 2;
+				return 3;
+			}
+			globalThis.result = branch(globalThis.value, globalThis.y);
+		`);
+		const fn = coreFunctionNamed(program, "branch")!;
+		const branches = coreBlocks(fn).filter(
+			({ terminator }) => terminator.kind === "branch",
+		);
+		expect(branches).toHaveLength(2);
 	});
 
 	it("hoists invariants after canonicalizing multiple latches", () => {

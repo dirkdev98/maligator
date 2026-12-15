@@ -3,7 +3,7 @@ import { CoreAnalysisScratchPool } from "./core-analysis-scratch.ts";
 import type { CoreCompilationContext } from "./core-compilation.ts";
 import {
 	CORE_CONTROL_FLOW_PASSES,
-	CORE_LATE_REPRESENTATION_PASSES,
+	CORE_LATE_CONTROL_FLOW_PASSES,
 } from "./core-control-flow-passes.ts";
 import type { CoreEditor } from "./core-editor.ts";
 import { CoreFunctionFeatureIndex } from "./core-function-features.ts";
@@ -209,7 +209,7 @@ export class CoreFunctionOptimizationSession {
 				lateCanonicalizationChanges.push(
 					...this.#passes.runComponent(
 						"control-flow",
-						CORE_LATE_REPRESENTATION_PASSES,
+						CORE_LATE_CONTROL_FLOW_PASSES,
 						lateCanonicalizationChanges,
 						{ seedLocalFromInitialChanges: false },
 					),
@@ -291,7 +291,7 @@ export class CoreFunctionOptimizationSession {
 				);
 				const representationChanges = this.#passes.runComponent(
 					"control-flow",
-					CORE_LATE_REPRESENTATION_PASSES,
+					CORE_LATE_CONTROL_FLOW_PASSES,
 					memoryChanges,
 					{ seedLocalFromInitialChanges: false },
 				);

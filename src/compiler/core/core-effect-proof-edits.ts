@@ -25,3 +25,24 @@ export function removeUnsharedProof(
 	);
 	if (!shared) editor.removeFact(proof);
 }
+
+/** Removes many instructions with one scan for proofs that other instructions still share. */
+export function removeInstructionsAndOwnedProofs(
+	editor: CoreEditor,
+	fn: CoreFunctionStore,
+	instructions: Iterable<CoreInstructionId>,
+): void {
+	const proofs = new Set<CoreFactId>();
+	for (const instruction of instructions) {
+		const proof = fn.instructionEffectRefinement(instruction)?.proof;
+		if (proof !== undefined) proofs.add(proof);
+		editor.removeInstruction(instruction);
+	}
+	if (proofs.size === 0) return;
+	for (const candidate of fn.instructionIds()) {
+		if (fn.instructionKind(candidate) !== "operation") continue;
+		const proof = fn.instructionEffectRefinement(candidate)?.proof;
+		if (proof !== undefined) proofs.delete(proof);
+	}
+	for (const proof of proofs) if (fn.isFactLive(proof)) editor.removeFact(proof);
+}

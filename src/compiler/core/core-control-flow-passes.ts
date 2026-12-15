@@ -1,6 +1,7 @@
 import { compilerIntegerRangeIsInt32 } from "../shared/integer-range.ts";
 import type { CompilerIntegerRange } from "../shared/integer-range.ts";
 import { CoreEditor } from "./core-editor.ts";
+import { removeInstructionsAndOwnedProofs } from "./core-effect-proof-edits.ts";
 import { CORE_FUNCTION_HAS_BACKEDGES } from "./core-function-features.ts";
 import { versionGuardedNumericLoops } from "./core-guarded-loop-versioning.ts";
 import {
@@ -195,15 +196,21 @@ function blockParameterValues(
 function pureExpressionOpcode(
 	fn: CoreFunctionStore,
 	instruction: CoreInstructionId,
+	admitProvenPure = false,
 ): number | undefined {
 	if (fn.instructionCode(instruction) < 0) return undefined;
 	const opcode = fn.instructionOpcode(instruction);
 	const descriptor = fn.registry.byId(opcode);
-	const effects =
-		fn.instructionEffectRefinement(instruction)?.effects ?? descriptor.effects;
+	const refinement = fn.instructionEffectRefinement(instruction);
+	const effects = refinement?.effects ?? descriptor.effects;
 	const resultCount = fn.kernel.instructionResultCount(instruction);
+	// An operator is kept in general because it can coerce, but a refinement that
+	// proves it effect-free, such as a strict comparison, leaves a result that depends
+	// only on its inputs. An allocation still yields a distinct object each time.
+	const provenPure =
+		admitProvenPure && refinement !== undefined && descriptor.allocation === undefined;
 	if (
-		!descriptor.discardable ||
+		!(descriptor.discardable || provenPure) ||
 		descriptor.callTransfer !== undefined ||
 		resultCount !== 1 ||
 		effects.mayThrow ||
@@ -255,7 +262,7 @@ function hasRepeatedPureExpressionAcrossBlocks(fn: CoreFunctionStore): boolean {
 	const firstBlockByOpcode = new Map<number, CoreBlockId>();
 	for (const block of fn.blockIds()) {
 		for (const instruction of fn.bodyInstructionIds(block)) {
-			const opcode = pureExpressionOpcode(fn, instruction);
+			const opcode = pureExpressionOpcode(fn, instruction, true);
 			if (opcode === undefined) continue;
 			const firstBlock = firstBlockByOpcode.get(opcode);
 			if (firstBlock !== undefined && firstBlock !== block) return true;
@@ -381,6 +388,7 @@ function hasRemainderStrengthReductionConsumer(fn: CoreFunctionStore): boolean {
 	return false;
 }
 
+/** Both instructions must already pass the caller's purity predicate. */
 function expressionsEqual(
 	fn: CoreFunctionStore,
 	left: CoreInstructionId,
@@ -388,12 +396,7 @@ function expressionsEqual(
 	leftInputs?: ReadonlyArray<CoreValueId>,
 	rightInputs?: ReadonlyArray<CoreValueId>,
 ): boolean {
-	if (
-		pureExpressionOpcode(fn, left) === undefined ||
-		pureExpressionOpcode(fn, right) === undefined ||
-		!coreInstructionInputsEqual(fn, left, right, leftInputs, rightInputs)
-	)
-		return false;
+	if (!coreInstructionInputsEqual(fn, left, right, leftInputs, rightInputs)) return false;
 	const leftOutput = fn.kernel.resultAt(fn.kernel.instructionResultStart(left));
 	const rightOutput = fn.kernel.resultAt(fn.kernel.instructionResultStart(right));
 	return fn.valueRepresentation(leftOutput) === fn.valueRepresentation(rightOutput);
@@ -821,7 +824,7 @@ const eliminateDominatedRedundancy: CoreFunctionPass = {
 				cursor = fn.kernel.instructionNext(coreInstructionId(cursor))
 			) {
 				const instruction = coreInstructionId(cursor);
-				if (pureExpressionOpcode(fn, instruction) === undefined) continue;
+				if (pureExpressionOpcode(fn, instruction, true) === undefined) continue;
 				const inputStart = fn.kernel.instructionOperandStart(instruction);
 				const inputCount = fn.kernel.instructionOperandCount(instruction);
 				const rooted = new Array<CoreValueId>(inputCount);
@@ -870,6 +873,7 @@ const eliminateDominatedRedundancy: CoreFunctionPass = {
 		}
 		if (replacementCount === 0) return undefined;
 		const editor = CoreEditor.open(program, item.function);
+		const removed: Array<CoreInstructionId> = [];
 		// Keep use-list updates in RPO; their order can affect later candidate selection.
 		for (const block of cfg.reversePostorder) {
 			for (const { instruction, value } of replacements[block] ?? []) {
@@ -877,8 +881,96 @@ const eliminateDominatedRedundancy: CoreFunctionPass = {
 				const result = instructionResult(fn, instruction, 0);
 				if (result === undefined) continue;
 				editor.replaceValueUses(result, value);
-				editor.removeInstruction(instruction);
+				removed.push(instruction);
 			}
+		}
+		removeInstructionsAndOwnedProofs(editor, fn, removed);
+		return editor.commit();
+	},
+};
+
+function branchCondition(
+	fn: CoreFunctionStore,
+	terminator: CoreInstructionId,
+): CoreValueId | undefined {
+	return fn.instructionCode(terminator) === CORE_TERMINATOR_CODES.branch
+		? fn.kernel.operandAt(fn.kernel.instructionOperandStart(terminator))
+		: undefined;
+}
+
+/**
+ * A block whose only way in is one arm of `branch c` runs with the truthiness of c
+ * decided, and so does every block it dominates. A repeated branch on c there, such as
+ * a nested test of a comparison that already failed, takes that arm directly. ToBoolean
+ * has no effects, so any condition value qualifies.
+ */
+const foldDominatedConditions: CoreFunctionPass = {
+	name: "dominated-condition-folding",
+	stage: "control-flow",
+	admission: {
+		predicate: "two branches on one condition value",
+		hasOpportunity({ program, function: functionId }) {
+			const fn = program.function(functionId);
+			const conditions = new Set<CoreValueId>();
+			for (const block of fn.blockIds()) {
+				const condition = branchCondition(fn, fn.blockTerminator(block));
+				if (condition === undefined) continue;
+				if (conditions.has(condition)) return true;
+				conditions.add(condition);
+			}
+			return false;
+		},
+	},
+	requiredAnalyses: [CORE_CONTROL_FLOW_BUNDLE_ANALYSIS],
+	wakesOn: ["body", "cfg", "exceptionFlow"],
+	changes: CONTROL_FLOW_CHANGES,
+	budget: CONTROL_FLOW_BUDGET,
+	run(context) {
+		const { program, item } = context;
+		const fn = program.function(item.function);
+		const cfg = context.analysis(CORE_CONTROL_FLOW_BUNDLE_ANALYSIS).exceptional();
+		const children = new Array<Array<CoreBlockId> | undefined>(fn.blockCapacity);
+		const work: Array<CoreBlockId | { readonly leave: CoreValueId | undefined }> = [];
+		for (const block of cfg.reversePostorder) {
+			const parent = cfg.immediateDominators[block];
+			if (parent === null || parent === undefined) work.push(block);
+			else (children[parent] ??= []).push(block);
+		}
+		const decided = new Map<CoreValueId, boolean>();
+		const folds: Array<{ readonly block: CoreBlockId; readonly taken: boolean }> = [];
+		while (work.length > 0) {
+			const visit = work.pop()!;
+			if (typeof visit === "object") {
+				if (visit.leave !== undefined) decided.delete(visit.leave);
+				continue;
+			}
+			let entered: CoreValueId | undefined;
+			const incoming = cfg.predecessors[visit] ?? [];
+			if (incoming.length === 1 && cfg.edges.kind(incoming[0]!) === "ordinary") {
+				const branch = fn.blockTerminator(cfg.edges.from(incoming[0]!));
+				const condition = branchCondition(fn, branch);
+				if (condition !== undefined && !decided.has(condition)) {
+					const consequent = fn.kernel.terminatorEdgeBlock(
+						fn.kernel.terminatorEdgeStart(branch),
+					);
+					decided.set(condition, consequent === visit);
+					entered = condition;
+				}
+			}
+			const condition = branchCondition(fn, fn.blockTerminator(visit));
+			const taken = condition === undefined ? undefined : decided.get(condition);
+			if (taken !== undefined) folds.push({ block: visit, taken });
+			work.push({ leave: entered });
+			for (const child of children[visit] ?? []) work.push(child);
+		}
+		if (folds.length === 0) return undefined;
+		const editor = CoreEditor.open(program, item.function);
+		for (const { block, taken } of folds) {
+			const terminator = fn.blockTerminator(block);
+			editor.replaceTerminator(block, {
+				kind: "jump",
+				edge: copyTerminatorEdge(fn, terminator, taken ? 0 : 1),
+			});
 		}
 		return editor.commit();
 	},
@@ -1611,6 +1703,7 @@ export const CORE_CONTROL_FLOW_PASSES: ReadonlyArray<CoreFunctionPass> = [
 	hoistLoopInvariants,
 	cacheStablePrivateReads,
 	eliminateDominatedRedundancy,
+	foldDominatedConditions,
 	eliminatePartialRedundancy,
 	selectLoopScalarRepresentations,
 	foldPathComparisons,
@@ -1621,6 +1714,13 @@ export const CORE_LOOP_VERSIONING_PASSES: ReadonlyArray<CoreFunctionPass> = [
 	versionGuardedNumericLoops,
 ];
 
-export const CORE_LATE_REPRESENTATION_PASSES: ReadonlyArray<CoreFunctionPass> = [
+/**
+ * Runs after the proof and memory stages. Their effect refinements and forwarded loads
+ * expose repeated expressions and decided branches the control-flow stage could not
+ * prove, such as a strict comparison that is only pure once its operand kinds are known.
+ */
+export const CORE_LATE_CONTROL_FLOW_PASSES: ReadonlyArray<CoreFunctionPass> = [
+	eliminateDominatedRedundancy,
+	foldDominatedConditions,
 	selectLoopScalarRepresentations,
 ];

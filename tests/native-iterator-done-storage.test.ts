@@ -9,16 +9,7 @@ import {
 } from "../src/compiler/target/lower-native-storage.ts";
 import { inspectStaticValueFunction } from "./helpers/static-values.ts";
 
-function iteratorKernel(
-	profile = false,
-	source = "source",
-	body = "total+=value.amount",
-) {
-	const out = inspectStaticValueFunction(
-		`function iterate(source,gate){let total=0;for(const value of ${source}){gate();${body};}return total;}globalThis.iterate=iterate;`,
-		"iterate",
-		{ profile },
-	);
+function iteratorStep(out: ReturnType<typeof inspectStaticValueFunction>) {
 	const ip = out.native.body.instructions.findIndex(
 		(op) => op.opcode === "ITERATOR_STEP",
 	);
@@ -27,9 +18,32 @@ function iteratorKernel(
 	return { ...out, ip, op };
 }
 
+function iteratorKernel(
+	profile = false,
+	source = "source",
+	body = "total+=value.amount",
+) {
+	return iteratorStep(
+		inspectStaticValueFunction(
+			`function iterate(source,gate){let total=0;for(const value of ${source}){gate();${body};}return total;}globalThis.iterate=iterate;`,
+			"iterate",
+			{ profile },
+		),
+	);
+}
+
+function doneLiveAcrossDefaultCall() {
+	return iteratorStep(
+		inspectStaticValueFunction(
+			"function iterate(source,gate){const [value=gate()]=source;return value;}globalThis.iterate=iterate;",
+			"iterate",
+		),
+	);
+}
+
 describe("native iterator done storage", () => {
 	it("keeps a Boolean done flag outside roots while retaining collected iterator values", () => {
-		const out = iteratorKernel();
+		const out = doneLiveAcrossDefaultCall();
 		expect(out.native.registerRepresentations[out.op.doneDst]).toBe("boxed");
 		expect(
 			out.native.gc.safepoints.some((point) =>
