@@ -17,9 +17,15 @@ import type { CoreFunctionStore } from "./core-store.ts";
 
 const MAX_TRACE_INSTRUCTIONS = 48;
 const MAX_CAPTURED_CELLS = 4;
-const comparisons = new Set(["<", "<=", ">", ">="]);
+const comparisons = new Set(["<", "<=", ">", ">=", "===", "!=="]);
 const arithmetic = new Set(["+", "-", "*"]);
 const numericUnary = new Set(["+", "-", "increment", "decrement"]);
+const otherConstants = new Set([
+	Op.createString,
+	Op.createUndefined,
+	Op.createNull,
+	Op.createBoolean,
+]);
 
 function parameters(fn: CoreFunctionStore, block: CoreBlockId) {
 	const start = fn.kernel.blockParameterStart(block);
@@ -182,6 +188,18 @@ function traceOperation(
 				: "number";
 		case Op.binary:
 			if (typeof a.operator !== "string") return;
+			// Strict equality guards both operands as numbers. Against a constant of another
+			// type that guard fails on every call, so the loop could never stay promoted.
+			if (
+				(a.operator === "===" || a.operator === "!==") &&
+				operands(fn, id).some((value) => {
+					const definition = literalDefinition(fn, value);
+					return (
+						definition !== undefined && otherConstants.has(fn.instructionCode(definition))
+					);
+				})
+			)
+				return;
 			if (a.operator === "+" || comparisons.has(a.operator) || nullishTest(fn, id))
 				return "integer";
 			return arithmetic.has(a.operator) ? "number" : undefined;
@@ -289,20 +307,23 @@ function planTrace(
 			steps.push({ block, next, instructions });
 		} else if (end.kind === "branch") {
 			const condition = literalDefinition(fn, end.condition);
-			if (condition === undefined) return;
+			const consequentInside = loop.blocks.has(end.consequent.block);
+			const alternateInside = loop.blocks.has(end.alternate.block);
 			let nonNull: CoreValueId | undefined;
 			let negated = false;
 			if (start === undefined && block === loop.header) {
-				if (
-					loop.blocks.has(end.alternate.block) ||
-					!loop.blocks.has(end.consequent.block)
-				)
-					return;
-			} else if (!closureGuard(fn.instructionCode(condition))) {
-				const test = nullishTest(fn, condition);
-				if (!test) return;
-				negated = test.negated;
-				nonNull = test.subject;
+				if (condition === undefined || alternateInside || !consequentInside) return;
+			} else if (start === undefined && consequentInside !== alternateInside) {
+				// Replay from the original header to take the exit with this iteration's writes.
+				negated = alternateInside;
+			} else {
+				if (condition === undefined) return;
+				if (!closureGuard(fn.instructionCode(condition))) {
+					const test = nullishTest(fn, condition);
+					if (!test) return;
+					negated = test.negated;
+					nonNull = test.subject;
+				}
 			}
 			next = negated ? end.alternate : end.consequent;
 			steps.push({
@@ -324,13 +345,13 @@ function capturedLoopTrace(
 	loop: CoreNaturalLoop,
 	cfg: CoreControlFlow,
 ): WholeLoop | undefined {
+	const headerExit = loop.exits.find(({ from }) => from === loop.header);
 	if (
 		!loop.canonical ||
 		loop.preheader === undefined ||
 		loop.blocks.size > 12 ||
 		loop.latches.size !== 1 ||
-		loop.exits.length !== 1 ||
-		loop.exits[0]!.from !== loop.header
+		headerExit === undefined
 	)
 		return;
 	const entry = coreTerminatorInput(fn, fn.blockTerminator(loop.preheader));
@@ -349,7 +370,7 @@ function capturedLoopTrace(
 		(!plan.integer && headerParameters.some((v) => fn.valueRepresentation(v) === "i32"))
 	)
 		return;
-	const exit = loop.exits[0]!.to;
+	const exit = headerExit.to;
 	const end = coreTerminatorInput(fn, fn.blockTerminator(exit));
 	const returnValue =
 		end.kind === "return" &&

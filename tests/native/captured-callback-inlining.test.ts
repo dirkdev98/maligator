@@ -194,3 +194,34 @@ it("returns from a promoted captured loop with no iteration before its body admi
 		rmSync(outDir, { recursive: true, force: true });
 	}
 }, 600_000);
+
+it("replays captured loop side exits from the last published iteration", () => {
+	const fixture = "tests/local/captured-loop-side-exits.mjs";
+	const expected = nodeReferenceOutput([fixture]);
+	const outDir = mkdtempSync(join(tmpdir(), "mal-captured-loop-side-exits-"));
+	try {
+		const pair = buildBackendPairFromOneProgramImage({
+			fixture,
+			name: "captured-loop-side-exits",
+			config: resolveBuildConfig({
+				engine: { primordials: "locked", eval: false, realms: false },
+			}),
+			outDir,
+			environment: { ...process.env, MAL_PERF_STATS: "1" },
+		});
+		const invocation = resolveHarnessExecutionInvocation(pair.compiled);
+		const measured = spawnSync(invocation.executable, invocation.args, {
+			env: { ...process.env, MAL_PERF_STATS: "1" },
+			encoding: "utf8",
+		});
+		expect(measured.status, measured.stderr).toBe(0);
+		expect(measured.stdout).toBe(expected);
+		expect(Number(measured.stderr.match(/\bindexed_hits=(\d+)/)?.[1])).toBeGreaterThan(0);
+		expect(runToStdout(pair.interpreted)).toBe(expected);
+		for (const binary of [pair.compiled, pair.interpreted]) {
+			expect(runToStdout(binary, { env: STRESS_ENV, timeoutMs: 60_000 })).toBe(expected);
+		}
+	} finally {
+		rmSync(outDir, { recursive: true, force: true });
+	}
+}, 600_000);
