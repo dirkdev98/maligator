@@ -242,6 +242,7 @@ import type { CoreReadAccessorWork } from "./core-read-accessor-expansion.ts";
 import {
 	CORE_RECORD_OWN_DATA_EFFECT_FACT,
 	coreRecordFieldReads,
+	coreRecordLiteralFields,
 	coreRecordFieldStores,
 	coreRecordAccessInitialFields,
 	coreRecordAccessProducerFields,
@@ -9197,6 +9198,16 @@ function discoverProgramNormalResultFacts(
 	let kinds: CoreProgramValueKindState | undefined;
 	const nativeRecord = (functionId: CoreFunctionId, producer: CoreInstructionId) =>
 		coreHostRecordFields(program, hostContents.get(functionId)?.get(producer));
+	const literalRecord = (fn: CoreFunctionStore, producer: CoreInstructionId) => {
+		if (fn.instructionOpcodeName(producer) !== "createObjectShaped") return undefined;
+		const request = { scope: "function", function: fn.id } as const;
+		const localKinds = analyses.get(CORE_LOCAL_VALUE_KIND_ANALYSIS, request);
+		const ranges = analyses.get(CORE_LOOP_INDUCTION_ANALYSIS, request);
+		return coreRecordLiteralFields(fn, producer, {
+			mask: (value) => localKinds.kindMask(value),
+			integerRange: (value) => ranges.range(value, fn.instructionBlock(producer)),
+		});
+	};
 	const recordRanges = new Map<CoreFunctionId, CoreRecordValueKind>();
 	const demandedRecords: Array<CoreFunctionId> = [];
 	const demandRecord = (target: CoreFunctionId) => {
@@ -9386,6 +9397,7 @@ function discoverProgramNormalResultFacts(
 			const read = reads.get(instruction);
 			if (read === undefined) return coreInstructionResultIntegerRange(fn, instruction);
 			const source = (producer: CoreInstructionId) =>
+				literalRecord(fn, producer) ??
 				nativeRecord(functionId, producer) ??
 				recordResult(flow.targets.site(functionId, producer));
 			const record = coreRecordAccessProducerFields(read, source);
@@ -9759,7 +9771,8 @@ function discoverProgramNormalResultFacts(
 			if (!records.has(producer))
 				records.set(
 					producer,
-					nativeRecord(functionId, producer) ??
+					literalRecord(fn, producer) ??
+						nativeRecord(functionId, producer) ??
 						recordResult(flow.targets.site(functionId, producer)),
 				);
 			return records.get(producer);
@@ -9836,18 +9849,29 @@ function discoverProgramNormalResultFacts(
 				initial === record
 					? normalKind
 					: coreRecordFieldInitialKind(read, initial, COMPILER_VALUE_KIND_TOP);
-			const mask =
-				read.writes === undefined ||
-				normalKind === 0 ||
-				initialKind === COMPILER_VALUE_KIND_TOP
-					? normalKind === 0
-						? 0
-						: initialKind
-					: (kinds ??= readValueKinds())
-							.values(functionId)
-							.latticeMask(
-								fn.kernel.resultAt(fn.kernel.instructionResultStart(instruction)),
-							);
+			const literal = read.producers.some(
+				(producer) => fn.instructionOpcodeName(producer) === "createObjectShaped",
+			);
+			const resultValue = fn.kernel.resultAt(
+				fn.kernel.instructionResultStart(instruction),
+			);
+			let mask = normalKind === 0 ? 0 : initialKind;
+			if (
+				read.writes !== undefined &&
+				normalKind !== 0 &&
+				initialKind !== COMPILER_VALUE_KIND_TOP
+			) {
+				if (literal) {
+					// Program value kinds only demand record payloads with summarized producers.
+					const local = analyses.get(CORE_LOCAL_VALUE_KIND_ANALYSIS, {
+						scope: "function",
+						function: functionId,
+					});
+					for (const { value } of read.writes) mask |= local.kindMask(value);
+				} else {
+					mask = (kinds ??= readValueKinds()).values(functionId).latticeMask(resultValue);
+				}
+			}
 			const integerRange =
 				mask !== COMPILER_VALUE_KIND_NUMBER
 					? undefined
@@ -9861,21 +9885,14 @@ function discoverProgramNormalResultFacts(
 									edge ?? fn.instructionBlock(consumer),
 								),
 						) ?? undefined);
-			const heapBrand =
-				mask === COMPILER_VALUE_KIND_OBJECT
-					? ((read.writes === undefined
-							? (coreRecordFieldInitialHeapBrand(read, initial) ??
-								(kinds ??= readValueKinds())
-									.values(functionId)
-									.heapBrand(
-										fn.kernel.resultAt(fn.kernel.instructionResultStart(instruction)),
-									))
-							: (kinds ??= readValueKinds())
-									.values(functionId)
-									.heapBrand(
-										fn.kernel.resultAt(fn.kernel.instructionResultStart(instruction)),
-									)) ?? undefined)
+			let heapBrand =
+				mask === COMPILER_VALUE_KIND_OBJECT && read.writes === undefined
+					? (coreRecordFieldInitialHeapBrand(read, initial) ?? undefined)
 					: undefined;
+			if (mask === COMPILER_VALUE_KIND_OBJECT && heapBrand === undefined && !literal)
+				heapBrand =
+					(kinds ??= readValueKinds()).values(functionId).heapBrand(resultValue) ??
+					undefined;
 			discovered.set(instruction, {
 				instruction,
 				ownDataKey: record?.some(

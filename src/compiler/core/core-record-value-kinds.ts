@@ -168,6 +168,16 @@ function coreRecordProducer(
 	return completion === "call-completion" || completion === "construct-completion";
 }
 
+function coreRecordAccessProducer(
+	fn: CoreFunctionStore,
+	instruction: CoreInstructionId,
+): boolean {
+	return (
+		fn.instructionOpcode(instruction) === Op.createObjectShaped ||
+		coreRecordProducer(fn, instruction)
+	);
+}
+
 interface CoreRecordFieldWrite {
 	readonly instruction: CoreInstructionId;
 	readonly value: CoreValueId;
@@ -568,6 +578,40 @@ export interface CoreRecordValueQueries {
 	) => CoreCalleeTargets | undefined;
 }
 
+export function coreRecordLiteralFields(
+	fn: CoreFunctionStore,
+	instruction: CoreInstructionId,
+	queries: CoreRecordValueQueries,
+	keys = recordKeys(fn, instruction),
+): ReadonlyArray<CoreRecordFieldKind> | undefined {
+	if (keys === undefined) return undefined;
+	const start = fn.kernel.instructionOperandStart(instruction);
+	return Object.freeze(
+		keys
+			.map((key, index) => {
+				const value = fn.kernel.operandAt(start + index);
+				const mask = queries.mask(value, instruction);
+				const integerRange =
+					mask === COMPILER_VALUE_KIND_NUMBER
+						? queries.integerRange?.(value, instruction)
+						: undefined;
+				const heapBrand =
+					mask === COMPILER_VALUE_KIND_OBJECT
+						? queries.heapBrand?.(value, instruction)
+						: undefined;
+				const calleeTargets = queries.calleeTargets?.(value, instruction);
+				return Object.freeze({
+					key,
+					mask,
+					...(integerRange === undefined ? {} : { integerRange }),
+					...(heapBrand === undefined ? {} : { heapBrand }),
+					...(calleeTargets === undefined ? {} : { calleeTargets }),
+				});
+			})
+			.sort((left, right) => left.key - right.key),
+	);
+}
+
 /** Own data fields on normal return; callers still need a separate mutation/escape proof. */
 export function coreReturnedRecordKinds(
 	fn: CoreFunctionStore,
@@ -621,31 +665,7 @@ export function coreReturnedRecordKinds(
 		if (initial === undefined) return undefined;
 		let fields: CoreRecordValueKind;
 		if (initial.literalKeys !== undefined) {
-			const start = fn.kernel.instructionOperandStart(definition);
-			fields = Object.freeze(
-				initial.literalKeys
-					.map((key, index) => {
-						const value = fn.kernel.operandAt(start + index);
-						const kind = queries.mask(value, definition);
-						const integerRange =
-							kind === COMPILER_VALUE_KIND_NUMBER
-								? queries.integerRange?.(value, definition)
-								: undefined;
-						const heapBrand =
-							kind === COMPILER_VALUE_KIND_OBJECT
-								? queries.heapBrand?.(value, definition)
-								: undefined;
-						const calleeTargets = queries.calleeTargets?.(value, definition);
-						return Object.freeze({
-							key,
-							mask: kind,
-							...(integerRange === undefined ? {} : { integerRange }),
-							...(heapBrand === undefined ? {} : { heapBrand }),
-							...(calleeTargets === undefined ? {} : { calleeTargets }),
-						});
-					})
-					.sort((left, right) => left.key - right.key),
-			);
+			fields = coreRecordLiteralFields(fn, definition, queries, initial.literalKeys);
 		} else {
 			const forwarded = call(definition);
 			if (
@@ -1324,7 +1344,7 @@ function recordAccessPrefixes(
 		}
 		if (!valid || producers.size === 0) continue;
 		for (const [write, dependencies] of ignoredWrites ?? []) {
-			// Only sources covered by the fresh returned-record contract prove disjointness.
+			// Only fresh record producers covered by the access proof establish disjointness.
 			if ([...dependencies].some((source) => !producers.has(source))) {
 				reachingWrites!.add(write);
 				writeAlternatives?.delete(write);
@@ -1480,7 +1500,7 @@ function mergedRecordFieldAccesses(
 					);
 				else {
 					if (
-						!coreRecordProducer(fn, instruction) ||
+						!coreRecordAccessProducer(fn, instruction) ||
 						fn.kernel.instructionResultCount(instruction) !== 1
 					) {
 						valid = false;
@@ -1614,7 +1634,8 @@ function recordFieldAccesses(
 			fn.kernel.instructionResultCount(producer) !== 1
 		)
 			continue;
-		if (!coreRecordProducer(fn, producer)) continue;
+		const literal = fn.instructionOpcode(producer) === Op.createObjectShaped;
+		if (!literal && !coreRecordProducer(fn, producer)) continue;
 		const pending = [fn.kernel.resultAt(fn.kernel.instructionResultStart(producer))];
 		const seen = new Set<CoreValueId>();
 		const reads = new Map<CoreInstructionId, number>();
@@ -1644,10 +1665,16 @@ function recordFieldAccesses(
 					);
 					if (parameter !== undefined && parameter !== null)
 						mergedParameters.add(parameter);
-					barriers.add(instruction);
+					if (!literal) barriers.add(instruction);
 					continue;
 				}
 				const opcode = fn.instructionOpcodeName(instruction);
+				if (opcode === "move") {
+					pending.push(fn.kernel.resultAt(fn.kernel.instructionResultStart(instruction)));
+					continue;
+				}
+				// Local provenance owns direct literal accesses. Only joins need this index.
+				if (literal) continue;
 				const operator = fn.instructionAttributes(instruction).operator;
 				if (
 					[
@@ -1661,10 +1688,6 @@ function recordFieldAccesses(
 					(opcode === "binary" && (operator === "===" || operator === "!=="))
 				)
 					continue;
-				if (opcode === "move") {
-					pending.push(fn.kernel.resultAt(fn.kernel.instructionResultStart(instruction)));
-					continue;
-				}
 				const key = recordPropertyKey(fn, instruction);
 				if (fn.kernel.useOperand(use) !== 0 || key === undefined) {
 					barriers.add(instruction);

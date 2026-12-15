@@ -4,9 +4,9 @@ function check(actual, expected, label) {
 function observe() {
 	globalThis.gc?.();
 }
-const make = function make(value, hook) {
+const make = function make(value, hook, label) {
 	for (let i = 0; i < 3; i++) hook();
-	return { n: value & 255, label: "xx", payload: value };
+	return { n: value & 255, label, payload: value };
 };
 function beforeEscape(value, flag, hook) {
 	const record = flag ? make(value, observe) : make(value + 1, observe);
@@ -61,27 +61,28 @@ function reusedLoop(value, flag, hook) {
 	}
 	return saved;
 }
-function beforeHeapEscape(value, flag, hook) {
-	const record = flag ? make(value, observe) : make(value, observe);
+// Distinct field values keep the merged record read after the factory inlines.
+function beforeHeapEscape(value, alternate, flag, hook) {
+	const record = flag ? make(value, observe) : make(alternate, observe);
 	const saved = record.payload;
 	hook(record);
 	return saved;
 }
 function beforeStringEscape(value, flag, hook) {
-	const record = flag ? make(value, observe) : make(value + 1, observe);
+	const record = flag ? make(value, observe, "xx") : make(value + 1, observe, "yy");
 	const saved = record.label;
 	hook(record);
 	return saved + ":";
 }
-function* suspendedHeap(value, flag, hook) {
-	const record = flag ? make(value, observe) : make(value, observe);
+function* suspendedHeap(value, alternate, flag, hook) {
+	const record = flag ? make(value, observe) : make(alternate, observe);
 	const saved = record.payload;
 	yield "pause";
 	hook(record);
 	return saved;
 }
-async function awaitedHeap(value, flag, hook) {
-	const record = flag ? make(value, observe) : make(value, observe);
+async function awaitedHeap(value, alternate, flag, hook) {
+	const record = flag ? make(value, observe) : make(alternate, observe);
 	const saved = record.payload;
 	await 0;
 	hook(record);
@@ -114,7 +115,11 @@ for (const flag of [false, true]) {
 		check(beforeEscape(value, flag, mutate), expected, "saved Number before escape");
 		check(beforeWrite(value, flag), expected, "saved Number before own write");
 		check(freshLoop(value, flag, mutate), expected * 3, "fresh lifetime on backedge");
-		check(beforeStringEscape(value, flag, mutate), "xx:", "saved String before escape");
+		check(
+			beforeStringEscape(value, flag, mutate),
+			flag ? "xx:" : "yy:",
+			"saved String before escape",
+		);
 	}
 	check(branchEscape(0, flag, mutate), flag ? 0 : 1, "unreached escape branch");
 	check(branchEscape(1, flag, mutate), 0, "reached escape branch");
@@ -125,15 +130,25 @@ for (const flag of [false, true]) {
 		"another allocation cannot reset an older lifetime",
 	);
 	check(reusedLoop(3, flag, mutate), "changed", "reused lifetime on backedge");
-	for (const value of [{ marker: "heap".repeat(100) }, "payload".repeat(100)]) {
-		check(beforeHeapEscape(value, flag, mutate), value, "saved heap value stays rooted");
-		const iterator = suspendedHeap(value, flag, mutate);
+	const heap = { marker: "heap".repeat(100) };
+	const text = "payload".repeat(100);
+	for (const [value, alternate] of [
+		[heap, text],
+		[text, heap],
+	]) {
+		const saved = flag ? value : alternate;
+		check(
+			beforeHeapEscape(value, alternate, flag, mutate),
+			saved,
+			"saved heap value stays rooted",
+		);
+		const iterator = suspendedHeap(value, alternate, flag, mutate);
 		check(iterator.next().value, "pause", "suspended heap checkpoint");
 		observe();
-		check(iterator.next().value, value, "saved heap value survives suspension");
+		check(iterator.next().value, saved, "saved heap value survives suspension");
 		pending.push(
-			awaitedHeap(value, flag, mutate).then((saved) => {
-				check(saved, value, "saved heap value survives await");
+			awaitedHeap(value, alternate, flag, mutate).then((result) => {
+				check(result, saved, "saved heap value survives await");
 			}),
 		);
 	}
