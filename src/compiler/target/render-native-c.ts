@@ -248,6 +248,7 @@ import type {
 	NativeRecordParameter,
 	NativeRecordPass,
 	VmGuardPlan,
+	VmBigIntWrapLeaf,
 	VmRegion,
 	VmRegionAction,
 	VmRegionLicense,
@@ -353,6 +354,7 @@ interface NativeRegionTopology {
 		readonly loads: NativeRegExpIteratorProjectionSite["loads"];
 	}>;
 	readonly numericFusionCandidates: ReadonlyArray<NativeNumericFusionCandidate>;
+	readonly bigIntWrapSourceByIp: ReadonlyMap<number, string>;
 	readonly indexedLengthLoopActionByIp: ReadonlyMap<number, IndexedLengthLoopAction>;
 	readonly nativeStringMethodChainActionByIp: ReadonlyMap<
 		number,
@@ -8815,6 +8817,7 @@ interface NativeNumericFusionAction {
 	readonly truncating: boolean;
 	/** The chain computes modulo 2^64 for its final width or Number conversion. */
 	readonly wrapping: boolean;
+	readonly bigIntWrapLeaves?: ReadonlyArray<VmBigIntWrapLeaf>;
 	/** The pairs in the action's chain. */
 	readonly pairs: number;
 	readonly id: number;
@@ -9116,9 +9119,18 @@ function analyzeNativeRegionTopology(
 		}
 	}
 	const numericFusionCandidates: Array<NativeNumericFusionCandidate> = [];
+	const bigIntWrapSourceByIp = new Map<number, string>();
 	for (const action of regionActions) {
 		const region = specializations[action.regionIndex];
 		if (region?.kind !== "numeric-fusion") continue;
+		if (action.role === "source") {
+			const index = action.primaryIndex ?? -1;
+			const leaf = region.bigIntWrapLeaves?.[index];
+			if (leaf?.kind !== "number-source" || leaf.definitionIp !== action.ip)
+				throw new Error("Invalid wrapping BigInt source action");
+			bigIntWrapSourceByIp.set(action.ip, `__nf_${region.pairs[0]!.firstIp}_s${index}`);
+			continue;
+		}
 		const pair = region.pairs[action.primaryIndex ?? -1];
 		if (pair === undefined || (action.role !== "start" && action.role !== "finish")) {
 			throw new Error("Invalid numeric-fusion action");
@@ -9138,6 +9150,7 @@ function analyzeNativeRegionTopology(
 			first,
 			truncating: region.representation === "binary-pairs-truncating-i32",
 			wrapping,
+			bigIntWrapLeaves: region.bigIntWrapLeaves,
 			pairs: region.pairs.length,
 		};
 		numericFusionCandidates.push({
@@ -9362,6 +9375,7 @@ function analyzeNativeRegionTopology(
 		regexpExecProjections,
 		regexpIteratorProjections,
 		numericFusionCandidates,
+		bigIntWrapSourceByIp,
 		indexedLengthLoopActionByIp,
 		nativeStringMethodChainActionByIp,
 		nativeBuiltinCollectionCallChainActionByIp,
@@ -9798,8 +9812,8 @@ function emitBody(
 		const instruction = fn.instructions[ip];
 		if (incoming.truncating !== start.truncating || instruction?.opcode !== "BINARY")
 			throw new Error("Invalid numeric-fusion region");
-		// A truncating chain carries its sum in its temporaries whatever the representations.
-		if (incoming.truncating) {
+		// Integer and BigInt chains carry their intermediate bits in their temporaries.
+		if (incoming.truncating || incoming.wrapping) {
 			numericFusionActionByIp.set(ip, { ...incoming, role: "link" });
 			chainHeads.set(ip, incoming.id);
 			continue;
@@ -10439,6 +10453,8 @@ function emitBody(
 			const id = fusion.id;
 			if (fusion.wrapping) {
 				lines.push(`u64 __nf_${id}_bits = 0;`);
+				for (const [index, leaf] of (fusion.bigIntWrapLeaves ?? []).entries())
+					if (leaf.kind === "number-source") lines.push(`u64 __nf_${id}_s${index} = 0;`);
 				continue;
 			}
 			if (fusion.truncating) {
@@ -10831,6 +10847,7 @@ function emitBody(
 		nativeIteratorResultVirtualizationAction: undefined,
 		nativeIteratorEntryPairVirtualizationAction: undefined,
 		numericFusionAction: undefined,
+		bigIntWrapSource: undefined,
 		numericFusionShadows: undefined,
 		numericFusionShadowed: false,
 		staticPropertyProjectionAction: undefined,
@@ -11042,6 +11059,7 @@ function emitBody(
 		nativeIteratorEntryPairVirtualizationActionByIp,
 	);
 	registerActions("numericFusionAction", numericFusionActionByIp);
+	registerActions("bigIntWrapSource", topology.bigIntWrapSourceByIp);
 	registerActions("numericFusionShadows", numericFusionShadows);
 	registerActions(
 		"staticPropertyProjectionAction",
@@ -12432,6 +12450,7 @@ interface NativeInstructionActions {
 	readonly nativeIteratorResultVirtualizationAction?: NativeIteratorResultVirtualizationAction;
 	readonly nativeIteratorEntryPairVirtualizationAction?: NativeIteratorEntryPairVirtualizationAction;
 	readonly numericFusionAction?: NativeNumericFusionAction;
+	readonly bigIntWrapSource?: string;
 	/** Boxed registers whose numeric value a fused finish also left in its temporaries. */
 	readonly numericFusionShadows?: ReadonlyMap<number, number>;
 	/** The fused finish here keeps its result in the chain's temporaries for later reads. */
@@ -14769,13 +14788,19 @@ class NativeInstructionEmission {
 			return [this.storeBoolean(dst, String(rangedComparison))];
 		const wrap = this.context.numericFusionAction;
 		if (wrap?.wrapping && (wrap.role === "start" || wrap.role === "link")) {
-			// Other operands are read where they stand; only the chain value stays unboxed.
-			const bits = (register: number): string =>
-				wrap.role === "link" && register === wrap.first.dst
-					? `__nf_${wrap.id}_bits`
-					: `mal_bigint_low_u64(mal_value_to_bigint(${this.boxed(register)}))`;
+			const bits = (register: number, position: 0 | 1): string => {
+				if (wrap.role === "link" && register === wrap.first.dst)
+					return `__nf_${wrap.id}_bits`;
+				for (const [index, leaf] of (wrap.bigIntWrapLeaves ?? []).entries()) {
+					if (leaf.nodeIp !== this.ip || leaf.position !== position) continue;
+					return leaf.kind === "constant"
+						? `UINT64_C(0x${leaf.bits.toString(16)})`
+						: `__nf_${wrap.id}_s${index}`;
+				}
+				return `mal_bigint_low_u64(mal_value_to_bigint(${this.boxed(register)}))`;
+			};
 			this.elideFramePosition();
-			return [`__nf_${wrap.id}_bits = ${bits(left)} ${operator} ${bits(right)};`];
+			return [`__nf_${wrap.id}_bits = ${bits(left, 0)} ${operator} ${bits(right, 1)};`];
 		}
 		if (
 			BIGINT_ARITHMETIC_OPERATORS.has(operator) &&
@@ -20509,6 +20534,33 @@ class NativeInstructionEmission {
 					instruction,
 					this.emitKnownCall(instruction),
 				);
+				const source = this.context.bigIntWrapSource;
+				if (source !== undefined) {
+					if (call === null || this.reps[instruction.dst] !== "boxed")
+						throw new Error("Wrapping BigInt source lacks its ordinary call");
+					const input = instruction.arguments[0]!;
+					const exact = this.exactInt32Operand(input);
+					const clear = `r${instruction.dst} = MAL_VALUE_UNDEFINED;`;
+					if (exact !== undefined) {
+						this.elideFramePosition();
+						return [`${source} = (u64) (i64) (${exact});`, clear, this.callPoll()];
+					}
+					const numeric = this.nativeNumberOperand(input);
+					const guard =
+						numeric === null
+							? `mal_ops_try_bigint_wrap_value(${this.boxedOperand(input)}, &${source})`
+							: `mal_ops_try_bigint_wrap_f64(${numeric}, &${source})`;
+					return [
+						`if (${guard}) {`,
+						`  ${clear}`,
+						`  ${this.callPoll()}`,
+						"} else {",
+						...this.slowPathFramePosition(),
+						...call.map((line) => `  ${line}`),
+						`  ${source} = mal_bigint_low_u64(mal_value_to_bigint(r${instruction.dst}));`,
+						"}",
+					];
+				}
 				const columns = this.context.recordColumnsProducer;
 				return call === null || columns === undefined
 					? call

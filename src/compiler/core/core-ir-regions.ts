@@ -1,6 +1,7 @@
 import type { CompilerGuardPlan, KnownBuiltinCall } from "../shared/compiler-facts.ts";
 import type { CompilerInstruction } from "../shared/compiler-instruction.ts";
 import type { CompilerIntegerRange } from "../shared/integer-range.ts";
+import type { CoreBigIntWrapLeaf } from "./core-bigint-wrap.ts";
 import type { CoreExactCollectionBrand } from "./core-heap-brands.ts";
 import type {
 	CoreBlockId,
@@ -554,7 +555,10 @@ export interface CorePlanStringSplitCursorSpecialization extends CorePlanSpecial
 }
 
 export type CorePlanSpecialization =
-	| CorePlanSpecializationBase<"guarded-direct-call" | "numeric-fusion">
+	| CorePlanSpecializationBase<"guarded-direct-call">
+	| (CorePlanSpecializationBase<"numeric-fusion"> & {
+			readonly bigIntWrapLeaves?: ReadonlyArray<CoreBigIntWrapLeaf>;
+	  })
 	| CorePlanStackObjectSpecialization
 	| CorePlanDenseArraySpecialization
 	| CorePlanStringSplitProjectionSpecialization
@@ -1222,6 +1226,15 @@ export interface CoreAllocatedNumericFusionRegion extends CoreAllocatedRegionEnv
 		readonly first: Extract<CompilerInstruction, { type: "binary" }>;
 		readonly finish: Extract<CompilerInstruction, { type: "binary" | "callKnown" }>;
 		readonly firstUsePosition: 1 | 2;
+	}>;
+	readonly bigIntWrapLeaves?: ReadonlyArray<{
+		readonly kind: CoreBigIntWrapLeaf["kind"];
+		readonly node: Extract<CompilerInstruction, { type: "binary" }>;
+		readonly position: CoreBigIntWrapLeaf["position"];
+		readonly definition: Extract<
+			CompilerInstruction,
+			{ type: "createBigint" | "callKnown" }
+		>;
 	}>;
 }
 

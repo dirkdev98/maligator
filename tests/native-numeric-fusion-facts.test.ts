@@ -204,6 +204,45 @@ describe("primitive numeric fusion facts", () => {
 		expect(wrapping.map((region) => region.pairs.length).sort()).toEqual([2, 2]);
 	});
 
+	it("keeps the FNV-1a byte conversion and prime in the wrapping chain's low bits", () => {
+		const out = inspectStaticValueFunction(
+			`function hash(bytes) {
+				let state = 14695981039346656037n;
+				for (let i = 0; i < bytes.length; i++)
+					state = BigInt.asUintN(64, (state ^ BigInt(bytes[i])) * 1099511628211n);
+				return state;
+			}
+			globalThis.hash = hash;`,
+			"hash",
+			{ locked: true },
+		);
+		const restored = deserializeCompilerArtifact(serializeCompilerArtifact(out.image));
+		const native = restored.native.functions[out.native.functionIndex]!;
+		const wrap = native.specializations.find(
+			(region) => region.representation === "bigint-wrap-u64",
+		);
+		if (wrap?.kind !== "numeric-fusion") throw new Error("Missing wrapping fusion");
+		expect(wrap.bigIntWrapLeaves).toMatchObject([
+			{ kind: "number-source" },
+			{ kind: "constant", bits: 1099511628211n },
+		]);
+		const source = wrap.bigIntWrapLeaves![0]!;
+		expect(wrap.claimedIps).toContain(source.definitionIp);
+		expect(native.body.instructions[source.definitionIp]).toMatchObject({
+			opcode: "CALL_KNOWN",
+			operation: "BigInt",
+		});
+		const c = emitCompiledFunction(native, native.functionIndex, "", false)!.source;
+		const conversion = c.match(
+			/^([ \t]*)if \(mal_ops_try_bigint_wrap_value\([^\n]*\)\) \{([\s\S]*?)^\1\} else \{([\s\S]*?)^\1\}/m,
+		);
+		expect(conversion?.[2]).toMatch(/r\d+ = MAL_VALUE_UNDEFINED;/);
+		expect(conversion?.[2]).not.toContain("mal_bigint_from_number(");
+		expect(conversion?.[3]).toContain("mal_bigint_from_number(");
+		expect(c).toMatch(/__nf_\d+_bits = .* \^ __nf_\d+_s\d+;/);
+		expect(c).toMatch(/__nf_\d+_bits = __nf_\d+_bits \* UINT64_C\(0x100000001b3\);/);
+	});
+
 	it("keeps a typed entry's valid fusion prefix when a String tail cuts admission", () => {
 		const out = inspectStaticValueFunction(
 			"function compute(left,right,other,tail){return ((left+right)*other)+tail;}globalThis.compute=compute;globalThis.result=compute(globalThis.left,globalThis.right,globalThis.other,':');",

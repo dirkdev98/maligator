@@ -818,17 +818,37 @@ function verifySpecialization(
 						),
 					].sort((left, right) => left - right);
 		const wrapping = selection.representation === "bigint-wrap-u64";
+		const leaves = selection.bigIntWrapLeaves;
+		const expectedLeaves =
+			candidate?.kind === "numeric-fusion" ? candidate.bigIntWrapLeaves : undefined;
+		if (
+			(leaves === undefined) !== (expectedLeaves === undefined) ||
+			(leaves !== undefined &&
+				(leaves.length !== expectedLeaves?.length ||
+					leaves.some(
+						(leaf, index) =>
+							leaf === null ||
+							typeof leaf !== "object" ||
+							!sameRecord(leaf, expectedLeaves[index]!),
+					)))
+		) {
+			fail(`${selection.id} has an invalid numeric-fusion leaf certificate`);
+		}
+		const chain = selection.claimedInstructions.slice(
+			0,
+			selection.claimedInstructions.length -
+				(leaves?.filter((leaf) => leaf.kind === "number-source").length ?? 0),
+		);
 		const truncating = selection.representation === "binary-pairs-truncating-i32";
 		// A truncating chain sums until its last instruction truncates the sum to int32.
 		const truncatingOperators = (instruction: CoreInstructionId, index: number) =>
-			(index + 1 === selection.claimedInstructions.length
-				? ["&", "|", "^", "<<", ">>"]
-				: ["+", "-"]
-			).includes(fn.instructionAttributes(instruction).operator as string);
+			(index + 1 === chain.length ? ["&", "|", "^", "<<", ">>"] : ["+", "-"]).includes(
+				fn.instructionAttributes(instruction).operator as string,
+			);
 		if (
 			selection.anchors.length !== 1 ||
-			selection.claimedInstructions.length < 2 ||
-			(truncating && !selection.claimedInstructions.every(truncatingOperators)) ||
+			chain.length < 2 ||
+			(truncating && !chain.every(truncatingOperators)) ||
 			selection.composition !== "overlay" ||
 			(selection.representation !== "binary-pairs-f64" &&
 				selection.representation !== "binary-pairs-truncating-i32" &&
@@ -839,13 +859,13 @@ function verifySpecialization(
 			fail(`${selection.id} has an invalid numeric-fusion certificate`);
 		}
 		const anchor = selection.anchors[0]!;
-		if (selection.claimedInstructions[0] !== anchor) {
+		if (chain[0] !== anchor) {
 			fail(`${selection.id} has no numeric-fusion continuation`);
 		}
 		// Every link but the last starts a pair whose single result the next one finishes.
-		for (let link = 0; link + 1 < selection.claimedInstructions.length; link++) {
-			const first = selection.claimedInstructions[link]!;
-			const finish = selection.claimedInstructions[link + 1]!;
+		for (let link = 0; link + 1 < chain.length; link++) {
+			const first = chain[link]!;
+			const finish = chain[link + 1]!;
 			const operator = fn.instructionAttributes(first).operator;
 			if (
 				fn.instructionKind(first) !== "operation" ||
@@ -871,7 +891,7 @@ function verifySpecialization(
 					finishResultUses++;
 			}
 			// Only the last pair of a wrapping chain finishes at its known consumer.
-			const terminal = link + 2 === selection.claimedInstructions.length;
+			const terminal = link + 2 === chain.length;
 			const finishOperator = fn.instructionAttributes(finish).operator;
 			const finishSupported =
 				wrapping && terminal

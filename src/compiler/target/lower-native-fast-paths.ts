@@ -5727,6 +5727,11 @@ export function analyzeNativeFastPaths(
 				});
 		switch (region.kind) {
 			case "numeric-fusion": {
+				if (action.role === "source") {
+					blocked.add(action.ip);
+					numericLoopBlocked.add(action.ip);
+					break;
+				}
 				const pair = region.pairs[action.primaryIndex!]!;
 				if (
 					native.instructions[pair.firstIp]?.kind !== "unsigned-arithmetic" &&

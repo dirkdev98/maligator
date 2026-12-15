@@ -888,6 +888,9 @@ function pendingLocalCandidate(
 													kind: "numeric-fusion",
 													representation: candidate.representation,
 													composition: "overlay",
+													...(candidate.bigIntWrapLeaves === undefined
+														? {}
+														: { bigIntWrapLeaves: candidate.bigIntWrapLeaves }),
 												}
 											: candidate.kind === "string-split-cursor"
 												? {

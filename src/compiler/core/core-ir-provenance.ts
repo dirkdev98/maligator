@@ -6,7 +6,12 @@ import {
 import { primordialNodeAt } from "../shared/primordial-catalog.ts";
 import { stringConstantEquals } from "../shared/string-constant.ts";
 import type { CoreAnalysisDefinition } from "./core-analysis-manager.ts";
-import { coreBigIntWrapFinish, coreBigIntWrapNode } from "./core-bigint-wrap.ts";
+import {
+	coreBigIntWrapFinish,
+	coreBigIntWrapLeaves,
+	coreBigIntWrapNode,
+} from "./core-bigint-wrap.ts";
+import type { CoreBigIntWrapLeaf } from "./core-bigint-wrap.ts";
 import type { CoreCompilationContext } from "./core-compilation.ts";
 import {
 	coreForeignBorrows,
@@ -1071,6 +1076,7 @@ export type CoreLocalSpecializationCandidate =
 				| "binary-pairs-f64"
 				| "binary-pairs-truncating-i32"
 				| "bigint-wrap-u64";
+			readonly bigIntWrapLeaves?: ReadonlyArray<CoreBigIntWrapLeaf>;
 	  })
 	| CoreStackObjectCandidate
 	| CoreDenseArrayCandidate
@@ -5160,14 +5166,21 @@ function discoverCandidates(
 			| "binary-pairs-f64"
 			| "binary-pairs-truncating-i32"
 			| "bigint-wrap-u64",
+		bigIntWrapLeaves?: ReadonlyArray<CoreBigIntWrapLeaf>,
 	): void => {
-		const stableInstructions = Object.freeze([...new Set(instructions)]);
+		const stableInstructions = Object.freeze([
+			...new Set(instructions),
+			...(bigIntWrapLeaves ?? []).flatMap((leaf) =>
+				leaf.kind === "number-source" ? [leaf.definition] : [],
+			),
+		]);
 		const key = `numeric-fusion:${functionId}:${root}:${stableInstructions.join(",")}`;
 		addCandidate(
 			Object.freeze({
 				key,
 				kind: "numeric-fusion",
 				representation,
+				...(bigIntWrapLeaves === undefined ? {} : { bigIntWrapLeaves }),
 				function: functionId,
 				root,
 				instructions: stableInstructions,
@@ -5534,8 +5547,19 @@ function discoverCandidates(
 			chain.push(next);
 			if (wrapFinishes.has(next)) break;
 		}
-		if (wrapFinishes.has(chain.at(-1)!))
-			addNumeric(instruction, chain, "bigint-wrap-u64");
+		if (!wrapFinishes.has(chain.at(-1)!)) continue;
+		const leaves = coreBigIntWrapLeaves(program, fn, chain, (value, source, node) => {
+			const root = roots.get(value) ?? value;
+			const uses = index.uses.get(root);
+			return (
+				!index.controlUses.has(root) &&
+				uses?.length === 1 &&
+				uses[0]!.instruction === node &&
+				index.locationBlocks[source] === index.locationBlocks[node] &&
+				index.locationIndices[source]! < index.locationIndices[node]!
+			);
+		});
+		addNumeric(instruction, chain, "bigint-wrap-u64", leaves);
 	}
 	const values = Object.freeze(candidates);
 	return Object.freeze({

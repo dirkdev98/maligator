@@ -845,9 +845,34 @@ function lowerCoreSpecializations(
 				recipeRepresentation === "bigint-wrap-u64"
 					? recipeRepresentation
 					: "binary-pairs-f64";
+			const bigIntWrapLeaves =
+				representation === "bigint-wrap-u64"
+					? coreSpecializationRecipePayloadAt(
+							recipeTable,
+							row,
+							"numeric-fusion",
+							"bigIntWrapLeaves",
+						)!.map(({ kind, node, position, definition }) => {
+							const binary = requireInstruction(node);
+							const source = requireInstruction(definition);
+							if (
+								binary.type !== "binary" ||
+								(source.type !== "createBigint" && source.type !== "callKnown") ||
+								(kind === "constant") !== (source.type === "createBigint")
+							) {
+								throw new Error(`Core numeric plan ${id} has an invalid leaf`);
+							}
+							return { kind, node: binary, position, definition: source };
+						})
+					: undefined;
+			const chain = claims.slice(
+				0,
+				claims.length -
+					(bigIntWrapLeaves?.filter((leaf) => leaf.kind === "number-source").length ?? 0),
+			);
 			// A chain lowers to consecutive pairs; each finish but the last starts the next.
-			const pairs = claims.slice(1).map((instruction, link) => {
-				const start = claims[link]!;
+			const pairs = chain.slice(1).map((instruction, link) => {
+				const start = chain[link]!;
 				const result =
 					fn.kernel.instructionResultCount(start) === 0
 						? undefined
@@ -869,7 +894,7 @@ function lowerCoreSpecializations(
 				// Only a wrapping BigInt chain ends at the known call that reads its value; a
 				// call finish has no binary operand position, so the first is recorded.
 				const wrappingFinish =
-					representation === "bigint-wrap-u64" && link + 2 === claims.length;
+					representation === "bigint-wrap-u64" && link + 2 === chain.length;
 				if (
 					first.type !== "binary" ||
 					(lowered.type !== "binary" && lowered.type !== "callKnown") ||
@@ -889,6 +914,7 @@ function lowerCoreSpecializations(
 			}
 			regions.push({
 				...envelope(row),
+				cost: { score: pairs.length, metadataOperations: claims.length },
 				anchors: [loweredAnchor, pairs[0]!.finish],
 				kind: "numeric-fusion",
 				license: {
@@ -906,6 +932,7 @@ function lowerCoreSpecializations(
 							? "bigint-operands"
 							: "primitive-number-operands",
 				pairs,
+				...(bigIntWrapLeaves === undefined ? {} : { bigIntWrapLeaves }),
 			});
 			continue;
 		}

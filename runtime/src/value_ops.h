@@ -217,6 +217,24 @@ static inline f64 mal_ops_number_as_f64(MalValue value) {
         ? mal_value_to_f64(value) : (f64) (i32) (u32) (value & MASK_INT32);
 }
 
+static inline bool mal_ops_try_bigint_wrap_f64(f64 number, u64 *bits) {
+    /* Check the range before the signed cast; NaN fails the same comparisons. */
+    if (!(number > -0x1p63 && number < 0x1p63)) return false;
+    i64 integer = (i64) number;
+    if ((f64) integer != number) return false;
+    *bits = (u64) integer;
+    return true;
+}
+
+static inline bool mal_ops_try_bigint_wrap_value(MalValue value, u64 *bits) {
+    if (mal_value_is_int32(value)) {
+        *bits = (u64) (i64) mal_value_to_i32(value);
+        return true;
+    }
+    return mal_ops_is_number(value) &&
+        mal_ops_try_bigint_wrap_f64(mal_value_to_f64(value), bits);
+}
+
 typedef struct {
     MalValue number;
     MalValue double_value;

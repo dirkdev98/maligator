@@ -18,6 +18,13 @@ export type CoreBigIntWrapFinish =
 	| { readonly kind: "width"; readonly bits: number; readonly signed: boolean }
 	| { readonly kind: "number" };
 
+export interface CoreBigIntWrapLeaf {
+	readonly kind: "constant" | "number-source";
+	readonly node: CoreInstructionId;
+	readonly position: 0 | 1;
+	readonly definition: CoreInstructionId;
+}
+
 function operand(fn: CoreFunctionStore, instruction: CoreInstructionId, index: number) {
 	return fn.kernel.operandAt(fn.kernel.instructionOperandStart(instruction) + index);
 }
@@ -56,6 +63,55 @@ function bigintConstant(
 
 export function coreBigIntWrapOperator(operator: unknown): operator is string {
 	return typeof operator === "string" && WRAP_OPERATORS.has(operator);
+}
+
+/**
+ * The chain operands native code reads without a BigInt box: constants, whose low 64
+ * bits are known, and `BigInt(n)` calls whose only use is their node. Such a call
+ * converts an integral Number straight to bits and runs as before otherwise, so
+ * `singleUseBefore` must also place it ahead of its node in the same block.
+ */
+export function coreBigIntWrapLeaves(
+	program: CoreProgram,
+	fn: CoreFunctionStore,
+	chain: ReadonlyArray<CoreInstructionId>,
+	singleUseBefore: (
+		value: CoreValueId,
+		source: CoreInstructionId,
+		node: CoreInstructionId,
+	) => boolean,
+): ReadonlyArray<CoreBigIntWrapLeaf> {
+	const leaves: Array<CoreBigIntWrapLeaf> = [];
+	let chainValue: CoreValueId | undefined;
+	for (const node of chain.slice(0, -1)) {
+		for (const position of [0, 1] as const) {
+			const value = operand(fn, node, position);
+			if (value === chainValue) continue;
+			const source = definition(fn, value);
+			if (source === undefined) continue;
+			if (bigintConstant(program, fn, value) !== undefined) {
+				leaves.push(
+					Object.freeze({ kind: "constant", node, position, definition: source }),
+				);
+				continue;
+			}
+			if (fn.instructionOpcodeName(source) !== "callKnown") continue;
+			const attrs = fn.instructionAttributes(source);
+			if (
+				attrs.operation === "BigInt" &&
+				!attrs.construct &&
+				attrs.argumentMode === undefined &&
+				fn.kernel.instructionOperandCount(source) === 2 &&
+				singleUseBefore(value, source, node)
+			) {
+				leaves.push(
+					Object.freeze({ kind: "number-source", node, position, definition: source }),
+				);
+			}
+		}
+		chainValue = fn.kernel.resultAt(fn.kernel.instructionResultStart(node));
+	}
+	return Object.freeze(leaves);
 }
 
 /** Whether a binary operation can be computed modulo 2^64 inside a wrapping chain. */

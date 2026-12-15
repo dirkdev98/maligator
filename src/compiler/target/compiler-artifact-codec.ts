@@ -112,6 +112,7 @@ import {
 	validateNativeRecordCalls,
 	validateNativeLiteralSwitches,
 	validateNativeNumericSortCallback,
+	vmBigIntWrapLeavesAreValid,
 	vmBigIntWrapPairIsValid,
 	vmRegionActions,
 	vmRegExpProjectionLoadMatches,
@@ -126,6 +127,7 @@ import type {
 	NativeInstructionPlan,
 	NativeRecordUses,
 	ProgramImage,
+	VmBigIntWrapLeaf,
 	VmGuardedBuiltinCall,
 	VmRegisterRepresentation,
 	VmRegion,
@@ -147,7 +149,7 @@ import type {
 /** Host-compiler cache format. This metadata never reaches the VM loader. */
 export const COMPILER_ARTIFACT_MAGIC = 0x434c414d; // "MALC" little-endian
 // Internal artifacts are hard cut-overs: stale cache entries rebuild.
-export const COMPILER_ARTIFACT_VERSION = 517;
+export const COMPILER_ARTIFACT_VERSION = 518;
 
 /** Direct entries of C library bindings, as `binding-unit.ts` names them. */
 const FOREIGN_CALL_SYMBOL = /^mal_ffi_direct\d+_\w+$/;
@@ -3323,6 +3325,7 @@ function writeCompilerArtifact(
 				region,
 				claimedRegionInstructions,
 				def.stringConstants,
+				def.bigintConstants,
 				native.instructions,
 				native.registerRepresentations,
 			);
@@ -3444,6 +3447,17 @@ function writeCompilerArtifact(
 						w.i32(pair.firstIp);
 						w.i32(pair.finishIp);
 						w.u8(pair.firstUsePosition);
+					}
+					if (region.representation === "bigint-wrap-u64") {
+						const leaves = region.bigIntWrapLeaves!;
+						w.u32(leaves.length);
+						for (const leaf of leaves) {
+							w.i32(leaf.nodeIp);
+							w.u8(leaf.position);
+							w.i32(leaf.definitionIp);
+							w.u8(leaf.kind === "constant" ? 0 : 1);
+							if (leaf.kind === "constant") w.u64(leaf.bits);
+						}
 					}
 					break;
 				case "regexp-exec-projection":
@@ -3781,6 +3795,7 @@ function validateRegion(
 	region: VmRegion,
 	claimed: Set<number>,
 	stringConstants: ReadonlyArray<ReadonlyArray<number>>,
+	bigintConstants: ReadonlyArray<bigint>,
 	nativeInstructions: ReadonlyArray<NativeInstructionPlan | undefined>,
 	registerRepresentations: ReadonlyArray<VmRegisterRepresentation>,
 ): void {
@@ -3842,7 +3857,7 @@ function validateRegion(
 			validateStackObjectPlanRegion(fn, region);
 			break;
 		case "numeric-fusion":
-			validateNumericFusionRegion(fn, region);
+			validateNumericFusionRegion(fn, region, bigintConstants);
 			break;
 	}
 	if (region.composition !== "overlay") {
@@ -3867,11 +3882,15 @@ const NUMERIC_FUSION_TAGS: ReadonlyArray<
 function validateNumericFusionRegion(
 	fn: BytecodeFunction,
 	region: Extract<VmRegion, { kind: "numeric-fusion" }>,
+	bigintConstants: ReadonlyArray<bigint>,
 ): void {
 	// A chain's pairs share their link ips: each pair starts where the previous one finished.
 	const payloadIps = [
 		...region.pairs.map((pair) => pair.firstIp),
 		region.pairs.at(-1)?.finishIp ?? -1,
+		...(region.bigIntWrapLeaves ?? []).flatMap((leaf) =>
+			leaf.kind === "number-source" ? [leaf.definitionIp] : [],
+		),
 	];
 	const startOperators = new Set([
 		"+",
@@ -3919,6 +3938,15 @@ function validateNumericFusionRegion(
 		payloadIps.some((ip) => !region.claimedIps.includes(ip)) ||
 		region.cost.score !== region.pairs.length ||
 		region.cost.metadataOperations !== payloadIps.length ||
+		(region.representation === "bigint-wrap-u64") !==
+			(region.bigIntWrapLeaves !== undefined) ||
+		(region.bigIntWrapLeaves !== undefined &&
+			!vmBigIntWrapLeavesAreValid(
+				fn,
+				region.pairs,
+				region.bigIntWrapLeaves,
+				bigintConstants,
+			)) ||
 		region.pairs.some((pair, index) => {
 			const first = fn.instructions[pair.firstIp];
 			const finish = fn.instructions[pair.finishIp];
@@ -5345,7 +5373,7 @@ function readCompilerArtifact(
 	nativeImage: RuntimeImage,
 	trustedProducer: boolean,
 ): ProgramImage {
-	const { functions, stringConstants } = nativeImage;
+	const { functions, stringConstants, bigintConstants } = nativeImage;
 	const profiling = readCompilerProfiling(r, runtimeImage.functions, functions);
 	const memberNameCount = r.u32();
 	const builtinMemberNames = memberNameCount === 0 ? undefined : ([] as Array<string>);
@@ -6955,6 +6983,29 @@ function readCompilerArtifact(
 					if (fusion === undefined) {
 						throw new RangeError("program-image-codec: invalid numeric-fusion guard");
 					}
+					let bigIntWrapLeaves: Array<VmBigIntWrapLeaf> | undefined;
+					if (fusion.representation === "bigint-wrap-u64") {
+						const leafCount = r.count(4);
+						if (leafCount > pairCount + 1)
+							throw new RangeError(
+								"program-image-codec: invalid numeric-fusion leaf count",
+							);
+						bigIntWrapLeaves = [];
+						for (let index = 0; index < leafCount; index++) {
+							const nodeIp = r.i32();
+							const position = r.u8();
+							const definitionIp = r.i32();
+							const tag = r.u8();
+							if ((position !== 0 && position !== 1) || tag > 1)
+								throw new RangeError("program-image-codec: invalid numeric-fusion leaf");
+							const common = { nodeIp, position, definitionIp } as const;
+							bigIntWrapLeaves.push(
+								tag === 0
+									? { ...common, kind: "constant", bits: r.u64() }
+									: { ...common, kind: "number-source" },
+							);
+						}
+					}
 					region = {
 						kind: "numeric-fusion",
 						license: {
@@ -6971,6 +7022,7 @@ function readCompilerArtifact(
 						cost: { score, metadataOperations },
 						runtimeGuard: fusion.runtimeGuard,
 						pairs,
+						...(bigIntWrapLeaves === undefined ? {} : { bigIntWrapLeaves }),
 					};
 				} else if (kindTag === 15) {
 					const runtimeGuardTag = r.u8();
@@ -7321,6 +7373,7 @@ function readCompilerArtifact(
 					region,
 					claimed,
 					stringConstants,
+					bigintConstants,
 					nativeInstructions,
 					registerRepresentations,
 				);

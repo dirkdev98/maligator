@@ -67,6 +67,7 @@ import type { ExecutionFunction, ExecutionSafepointRoots } from "./execution-ir.
 import { collectCompilerFactFlowReport } from "./fact-flow-report.ts";
 import { lowerNativeFunctionStorage } from "./lower-native-storage.ts";
 import type { NativeStoragePlan } from "./lower-native-storage.ts";
+import { analyzeNativeBodyFacts, nativeBodyLinearFlow } from "./native-body-facts.ts";
 import { nativeGuardedMathArity } from "./native-scalar-operators.ts";
 import { validateNativeStackObject } from "./native-stack-object.ts";
 import { validateNativeStringSpan } from "./native-string-span.ts";
@@ -876,6 +877,15 @@ export function claimedMaterializationIps(
 	return materializations.flatMap(({ ip, kind }) => (kind === "lend" ? [] : [ip]));
 }
 
+export type VmBigIntWrapLeaf = {
+	readonly nodeIp: number;
+	readonly position: 0 | 1;
+	readonly definitionIp: number;
+} & (
+	| { readonly kind: "constant"; readonly bits: bigint }
+	| { readonly kind: "number-source" }
+);
+
 export type VmNumericFusionRegion = VmRegionEnvelope<
 	"numeric-fusion",
 	"binary-pairs-f64" | "binary-pairs-truncating-i32" | "bigint-wrap-u64",
@@ -891,6 +901,7 @@ export type VmNumericFusionRegion = VmRegionEnvelope<
 		readonly finishIp: number;
 		readonly firstUsePosition: 1 | 2;
 	}>;
+	readonly bigIntWrapLeaves?: ReadonlyArray<VmBigIntWrapLeaf>;
 };
 
 /** The operand guard each numeric-fusion representation implies. */
@@ -942,6 +953,77 @@ export function vmBigIntWrapPairIsValid(
 		: (finish.operation === "BigInt.asUintN" || finish.operation === "BigInt.asIntN") &&
 				finish.arguments.length === 2 &&
 				finish.arguments[1] === first.dst;
+}
+
+export function vmBigIntWrapLeavesAreValid(
+	fn: BytecodeFunction,
+	pairs: VmNumericFusionRegion["pairs"],
+	leaves: ReadonlyArray<VmBigIntWrapLeaf>,
+	bigintConstants: ReadonlyArray<bigint>,
+): boolean {
+	if (leaves.length === 0) return true;
+	const body = analyzeNativeBodyFacts(fn);
+	const linear = nativeBodyLinearFlow(fn, body);
+	const nodes = new Map(pairs.map((pair, index) => [pair.firstIp, index]));
+	const positions = new Set<number>();
+	const flows = new Map<number, ReturnType<typeof nativeVirtualValueFlow>>();
+	for (const { kind, nodeIp, position, definitionIp, ...payload } of leaves) {
+		const index = nodes.get(nodeIp);
+		const node = fn.instructions[nodeIp];
+		const definition = fn.instructions[definitionIp];
+		const slot = nodeIp * 2 + position;
+		if (
+			index === undefined ||
+			node?.opcode !== "BINARY" ||
+			(position !== 0 && position !== 1) ||
+			positions.has(slot) ||
+			(index > 0 && pairs[index - 1]!.firstUsePosition === position + 1) ||
+			(definition?.opcode !== "CREATE_BIGINT" && definition?.opcode !== "CALL_KNOWN")
+		)
+			return false;
+		positions.add(slot);
+		const register = position === 0 ? node.left : node.right;
+		if (definition.dst !== register) return false;
+		if (kind === "constant") {
+			if (definition.opcode !== "CREATE_BIGINT" || !("bits" in payload)) return false;
+			const value = bigintConstants[definition.bigintIndex];
+			if (value === undefined || BigInt.asUintN(64, value) !== payload.bits) return false;
+		} else {
+			if (
+				kind !== "number-source" ||
+				definition.opcode !== "CALL_KNOWN" ||
+				definition.operation !== "BigInt" ||
+				definition.construct ||
+				definition.argumentMode !== undefined ||
+				definition.arguments.length !== 1 ||
+				definitionIp >= nodeIp ||
+				node.left === node.right
+			)
+				return false;
+			// A temporary must be initialized on every entry to its consumer, including resumes.
+			for (let ip = definitionIp; ip < nodeIp; ip++)
+				if (linear.next(ip) !== ip + 1) return false;
+		}
+		let flow = flows.get(definitionIp);
+		if (flow === undefined) {
+			flow = nativeVirtualValueFlow(
+				fn.instructions,
+				definitionIp,
+				register,
+				undefined,
+				body.handlerTargets,
+				body,
+			);
+			flows.set(definitionIp, flow);
+		}
+		if (!flow.get(nodeIp)?.must.has(register)) return false;
+		if (kind === "number-source") {
+			for (const [ip, aliases] of flow)
+				if (ip !== nodeIp && body.reads[ip]!.some((read) => aliases.may.has(read)))
+					return false;
+		}
+	}
+	return true;
 }
 
 export type VmIndexedLengthLoopRegion = VmRegionEnvelope<
@@ -1149,6 +1231,7 @@ export type VmRegionActionRole =
 	| "outerStep"
 	| "property"
 	| "range"
+	| "source"
 	| "start"
 	| "step"
 	| "trimCall"
@@ -1236,6 +1319,9 @@ export function vmRegionActions(
 					add(regionIndex, pair.firstIp, "start", pairIndex);
 					add(regionIndex, pair.finishIp, "finish", pairIndex);
 				}
+				for (const [index, leaf] of (region.bigIntWrapLeaves ?? []).entries())
+					if (leaf.kind === "number-source")
+						add(regionIndex, leaf.definitionIp, "source", index);
 				break;
 			case "stack-object-plan":
 				for (const [siteIndex, site] of region.sites.entries()) {
@@ -3478,6 +3564,7 @@ export function lowerVerifiedExecutionToProgramImage(
 						fn,
 						plan,
 						program.core.stringConstants,
+						program.core.bigintConstants,
 						profile ? context.facts.instructionSites : undefined,
 					),
 			},
@@ -3717,6 +3804,7 @@ function lowerExecutionFunctionToNativePlan(
 	fn: ExecutionFunction,
 	runtimePlan: RuntimeFunctionLoweringPlan,
 	stringConstants: ReadonlyArray<ReadonlyArray<number>>,
+	bigintConstants: ReadonlyArray<bigint>,
 	instructionSites: WeakMap<object, { id: string }> | undefined,
 ): NativeFunctionPlan {
 	const { bytecode, blockStartIps, instructionIndexByTargetInstruction } = runtimePlan;
@@ -4440,10 +4528,29 @@ function lowerExecutionFunctionToNativePlan(
 			const resolvedPairs = pairs as Array<
 				(typeof pairs)[number] & { firstIp: number; finishIp: number }
 			>;
+			const bigIntWrapLeaves = region.bigIntWrapLeaves?.map((leaf): VmBigIntWrapLeaf => {
+				const nodeIp = instructionIndexByTargetInstruction.get(leaf.node);
+				const definitionIp = instructionIndexByTargetInstruction.get(leaf.definition);
+				if (nodeIp === undefined || definitionIp === undefined)
+					throw coreRegionError(region.kind, "missing leaf instruction");
+				const common = { nodeIp, position: leaf.position, definitionIp };
+				if (leaf.kind === "number-source") return { ...common, kind: leaf.kind };
+				const definition = instructions[definitionIp];
+				const value =
+					definition?.opcode === "CREATE_BIGINT"
+						? bigintConstants[definition.bigintIndex]
+						: undefined;
+				if (value === undefined)
+					throw coreRegionError(region.kind, "missing leaf constant");
+				return { ...common, kind: leaf.kind, bits: BigInt.asUintN(64, value) };
+			});
 			// A chain's pairs share their link ips: each pair starts where the previous one finished.
 			const payloadIps = [
 				...resolvedPairs.map((pair) => pair.firstIp),
 				resolvedPairs.at(-1)!.finishIp,
+				...(bigIntWrapLeaves ?? []).flatMap((leaf) =>
+					leaf.kind === "number-source" ? [leaf.definitionIp] : [],
+				),
 			];
 			const startOperators = new Set([
 				"+",
@@ -4478,6 +4585,15 @@ function lowerExecutionFunctionToNativePlan(
 				payloadIps.every((ip) => resolvedClaimedIps.includes(ip)) &&
 				region.cost.score === resolvedPairs.length &&
 				region.cost.metadataOperations === payloadIps.length &&
+				(region.representation === "bigint-wrap-u64") ===
+					(bigIntWrapLeaves !== undefined) &&
+				(bigIntWrapLeaves === undefined ||
+					vmBigIntWrapLeavesAreValid(
+						bytecode,
+						resolvedPairs,
+						bigIntWrapLeaves,
+						bigintConstants,
+					)) &&
 				resolvedPairs.every(
 					(pair, index) =>
 						index === 0 || pair.firstIp === resolvedPairs[index - 1]!.finishIp,
@@ -4542,6 +4658,7 @@ function lowerExecutionFunctionToNativePlan(
 					finishIp: pair.finishIp,
 					firstUsePosition: pair.firstUsePosition,
 				})),
+				...(bigIntWrapLeaves === undefined ? {} : { bigIntWrapLeaves }),
 			});
 			continue;
 		}
