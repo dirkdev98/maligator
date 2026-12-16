@@ -1,4 +1,5 @@
 import { knownOperationIndex, knownOperations } from "../shared/known-operations.ts";
+import { coreArrayResultLengthRead } from "./core-array-result-use.ts";
 import type { CoreCompilationContext } from "./core-compilation.ts";
 import type { CoreEditor } from "./core-editor.ts";
 import { CORE_GUARDED_INLINE_FALLBACK_ATTRIBUTE } from "./core-internal-attributes.ts";
@@ -257,13 +258,20 @@ export function expandCoreArrayIterationCall(
 	const originalTerminator = fn.blockTerminator(block);
 	const sourcePosition = fn.instructionSourcePosition(site);
 	const result = fn.kernel.resultAt(fn.kernel.instructionResultStart(site));
+	const lengthRead = filter
+		? coreArrayResultLengthRead(editor.program, fn, site, result)
+		: undefined;
+	const joinedResult =
+		lengthRead === undefined
+			? result
+			: fn.kernel.resultAt(fn.kernel.instructionResultStart(lengthRead));
 	const tail: Array<CoreInstructionId> = [];
 	for (
 		let next = fn.instructionNext(site);
 		next !== undefined && next !== originalTerminator;
 		next = fn.instructionNext(next)
 	)
-		tail.push(next);
+		if (next !== lengthRead) tail.push(next);
 	const fallback = guarded ? editor.createBlock() : undefined;
 	if (callbackGuard !== undefined && fallback === undefined)
 		throw new Error("A callback guard needs the generic call as its fallback");
@@ -290,7 +298,9 @@ export function expandCoreArrayIterationCall(
 	const normalExit = editor.createBlock();
 	const earlyExit =
 		name === "some" || name === "every" || finds ? editor.createBlock() : undefined;
-	const join = editor.createBlock([{ representation: fn.valueRepresentation(result) }]);
+	const join = editor.createBlock([
+		{ representation: fn.valueRepresentation(joinedResult) },
+	]);
 	const blocks = [
 		fallback,
 		...callbackChecks.map((check) => check.block),
@@ -314,7 +324,7 @@ export function expandCoreArrayIterationCall(
 	].filter((created) => created !== undefined);
 	const joined = fn.kernel.blockParameterValue(fn.kernel.blockParameterStart(join));
 	for (const instruction of tail) editor.moveInstruction(instruction, join);
-	editor.replaceValueUses(result, joined);
+	editor.replaceValueUses(joinedResult, joined);
 	editor.setTerminator(join, {
 		...coreTerminatorInput(fn, originalTerminator),
 		sourcePosition: fn.instructionSourcePosition(originalTerminator),
@@ -337,7 +347,11 @@ export function expandCoreArrayIterationCall(
 			sourcePosition,
 			effectRefinement: fn.instructionEffectRefinement(site),
 		});
-	} else editor.removeInstruction(site);
+		if (lengthRead !== undefined) editor.moveInstruction(lengthRead, fallback);
+	} else {
+		if (lengthRead !== undefined) editor.removeInstruction(lengthRead);
+		editor.removeInstruction(site);
+	}
 	const handler = fn.kernel.blockHandlerBlock(block);
 	if (handler !== undefined) {
 		const start = fn.kernel.blockHandlerArgumentStart(block);
@@ -382,7 +396,7 @@ export function expandCoreArrayIterationCall(
 		});
 	const undefinedValue = append(block, "createUndefined").outputs[0]!;
 	if (fallback !== undefined) {
-		jump(fallback, join, [result]);
+		jump(fallback, join, [joinedResult]);
 		let checked = block;
 		for (const check of callbackChecks) {
 			instructionsIntroduced++;
@@ -445,7 +459,7 @@ export function expandCoreArrayIterationCall(
 					append(fast, "loadIntrinsic", [], { intrinsic: "Array" }).outputs[0]!,
 					arrayLength,
 				]).outputs[0]!
-			: filter || flatMap
+			: (filter && lengthRead === undefined) || flatMap
 				? append(fast, "createArray", [], { length: 0 }).outputs[0]!
 				: undefined;
 	const initialIndex = reverse
@@ -582,10 +596,11 @@ export function expandCoreArrayIterationCall(
 			break;
 		case "filter": {
 			branch(invoke, returned, select!, increment, carried);
-			append(select!, "defineProperty", [created!, carried[0]!, element], {
-				enumerable: true,
-				privateArrayStore: "append",
-			});
+			if (created !== undefined)
+				append(select!, "defineProperty", [created, carried[0]!, element], {
+					enumerable: true,
+					privateArrayStore: "append",
+				});
 			const following = append(select!, "binary", [carried[0]!, one], { operator: "+" })
 				.outputs[0]!;
 			jump(select!, increment, [following]);
@@ -645,8 +660,10 @@ export function expandCoreArrayIterationCall(
 		case "forEach":
 			jump(normalExit, join, [undefinedValue]);
 			break;
-		case "map":
 		case "filter":
+			jump(normalExit, join, [created ?? carried[0]!]);
+			break;
+		case "map":
 		case "flatMap":
 			jump(normalExit, join, [created!]);
 			break;
