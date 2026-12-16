@@ -1525,15 +1525,18 @@ function solveCoreValueKinds(
 						promise.firstArgument === undefined
 							? undefined
 							: corePromiseArrayInputs(fn, promise.firstArgument);
-					if (array?.call === instruction) {
-						fulfillmentKinds[output] = array.holes ? COMPILER_VALUE_KIND_UNDEFINED : 0;
-						if (array.elements.length !== 0)
+					const elements =
+						promise.fixedInputs ??
+						(array?.call === instruction ? array.elements : undefined);
+					if (elements !== undefined) {
+						fulfillmentKinds[output] = array?.holes ? COMPILER_VALUE_KIND_UNDEFINED : 0;
+						if (elements.length !== 0)
 							addKindTransfer(
 								transfers,
 								KIND_TRANSFER_PROMISE_AGGREGATE,
 								output,
 								0,
-								array.elements,
+								elements,
 							);
 						return;
 					}

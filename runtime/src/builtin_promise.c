@@ -1496,6 +1496,11 @@ done:
     return ret;
 }
 
+static MalValue mal_promise_race(
+    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count,
+    MalValue new_target, MalValue callee
+);
+
 static MalValue mal_promise_all_fixed(
     MalVm *vm, MalValue constructor, const MalValue *args, i32 arg_count,
     MalValue new_target, MalValue callee
@@ -1510,15 +1515,17 @@ static MalValue mal_promise_all_fixed(
     MalValue result;
     MalRootSpan inputs_span;
     mal_gc_root(&inputs_span, (MalValue *) args, arg_count);
-    bool exact = mal_value_is_native_function_object(target) &&
-        mal_native_function_object_callback(mal_value_to_native_function_object(target)) ==
-            mal_promise_all;
+    MalNativeFunctionCallback callback = mal_value_is_native_function_object(target)
+        ? mal_native_function_object_callback(mal_value_to_native_function_object(target))
+        : nullptr;
+    bool exact = callback == mal_promise_all || callback == mal_promise_race;
 #if MAL_REALMS
     exact = exact && mal_vm_callee_realm(vm, target) == vm->current_realm;
 #endif
+    MalPromiseCombinatorKind kind = callback == mal_promise_race
+        ? MAL_PROMISE_COMBINATOR_RACE : MAL_PROMISE_COMBINATOR_ALL;
     if (!exact || !mal_promise_combinator_try_inputs(
-            vm, constructor, MAL_VALUE_UNDEFINED, inputs, count, MAL_PROMISE_COMBINATOR_ALL,
-            &result)) {
+            vm, constructor, MAL_VALUE_UNDEFINED, inputs, count, kind, &result)) {
         // The captured call target can observe the literal Array on a guard miss.
         MalValue array = mal_value_from_array_object(mal_array_object_new_from_values_slow(
             &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]),

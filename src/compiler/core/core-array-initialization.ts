@@ -66,29 +66,32 @@ function lengthKey(
 	return units !== undefined && String.fromCharCode(...units) === "length";
 }
 
-function observedPromiseAll(
+function observedFixedPromiseMethod(
 	program: CoreProgram,
 	fn: CoreFunctionStore,
 	callee: CoreValueId,
 	receiver: CoreValueId,
-): boolean {
+): "all" | "race" | undefined {
 	if (
 		fn.kernel.valueDefinitionKind(callee) !== 1 ||
 		fn.kernel.valueDefinitionKind(receiver) !== 1
 	)
-		return false;
+		return undefined;
 	const lookup = coreInstructionId(fn.kernel.valueDefinitionOwner(callee));
 	const global = coreInstructionId(fn.kernel.valueDefinitionOwner(receiver));
-	return (
-		fn.instructionOpcode(lookup) === Op.loadPropertyStatic &&
-		operand(fn, lookup, 0) === receiver &&
-		program.stringConstantText(fn.instructionAttributes(lookup).stringIndex as number) ===
-			"all" &&
-		fn.instructionOpcode(global) === Op.loadGlobalProperty &&
+	if (
+		fn.instructionOpcode(lookup) !== Op.loadPropertyStatic ||
+		operand(fn, lookup, 0) !== receiver ||
+		fn.instructionOpcode(global) !== Op.loadGlobalProperty ||
 		program.stringConstantText(
 			fn.instructionAttributes(global).nameStringIndex as number,
-		) === "Promise"
+		) !== "Promise"
+	)
+		return undefined;
+	const name = program.stringConstantText(
+		fn.instructionAttributes(lookup).stringIndex as number,
 	);
+	return name === "all" || name === "race" ? name : undefined;
 }
 
 export const lowerFixedPromiseAll: CoreFunctionPass = {
@@ -124,15 +127,22 @@ export const lowerFixedPromiseAll: CoreFunctionPass = {
 			if (fn.instructionOpcode(allocation) !== Op.createArray) continue;
 			const receiver = operand(fn, instruction, receiverIndex);
 			const callee = opcode === Op.call ? operand(fn, instruction, 0) : undefined;
-			const intrinsic = coreIntrinsicPromiseStaticCall(fn, instruction);
-			if (
-				intrinsic?.operation !== "Promise.all" &&
-				(callee === undefined || !observedPromiseAll(program, fn, callee, receiver))
-			)
-				continue;
+			let method: "all" | "race" | undefined;
+			switch (coreIntrinsicPromiseStaticCall(fn, instruction)?.operation) {
+				case "Promise.all":
+					method = "all";
+					break;
+				case "Promise.race":
+					method = "race";
+					break;
+				default:
+					if (callee !== undefined)
+						method = observedFixedPromiseMethod(program, fn, callee, receiver);
+			}
+			if (method === undefined) continue;
 			const targetIndex =
 				callee === undefined
-					? resolvePrimordialProperty("Promise", "all")?.descriptor[2]
+					? resolvePrimordialProperty("Promise", method)?.descriptor[2]
 					: undefined;
 			if (callee === undefined && typeof targetIndex !== "number") continue;
 			const inputs = corePromiseArrayInputs(fn, array, {

@@ -3,31 +3,29 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
-import { buildNativeBinary, runToStdout, STRESS_ENV } from "../../src/test-harness.ts";
+import {
+	buildBackendPairFromOneProgramImage,
+	runToStdout,
+	STRESS_ENV,
+} from "../../src/test-harness.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/promise-all-fixed.mjs";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-promise-all-fixed-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
-describe("Promise.all with a fixed input literal", () => {
-	let locked: string;
-	let mutable: string;
+describe("Promise combinators with a fixed input literal", () => {
+	const binaries = { locked: [] as Array<string>, mutable: [] as Array<string> };
 	beforeAll(() => {
-		locked = buildNativeBinary({
-			fixture,
-			outDir,
-			name: "promise-all-fixed-locked",
-			config: resolveBuildConfig({ engine: { primordials: "locked" } }),
-			compiled: true,
-		});
-		mutable = buildNativeBinary({
-			fixture,
-			outDir,
-			name: "promise-all-fixed-mutable",
-			config: resolveBuildConfig({ engine: { primordials: "mutable" } }),
-			compiled: true,
-		});
+		for (const primordials of ["locked", "mutable"] as const) {
+			const pair = buildBackendPairFromOneProgramImage({
+				fixture,
+				outDir,
+				name: `promise-all-fixed-${primordials}`,
+				config: resolveBuildConfig({ engine: { primordials } }),
+			});
+			binaries[primordials] = [pair.compiled, pair.interpreted];
+		}
 	});
 
 	it.each([
@@ -44,10 +42,26 @@ describe("Promise.all with a fixed input literal", () => {
 			true,
 		],
 		["calls the method captured before evaluating the array elements", "capture", true],
+		["settles race with the first promise to settle", "race-pending", false],
+		["lets the first queued rejection win race", "race-rejection", false],
+		["leaves a race of no promises pending", "race-empty", false],
+		["assimilates a thenable on the race fallback", "race-thenable", false],
+		["calls the captured race after evaluating one input", "race-capture-one", true],
+		["calls the captured race after evaluating two inputs", "race-capture-two", true],
+		["uses the iterator installed by a race input", "race-iterator", true],
+		["observes hooks enabled during race input evaluation", "race-argument-hooks", false],
+		["observes hooks enabled after race reaction registration", "race-late-hooks", false],
 	] as const)("%s", (_description, scenario, patchesPrimordials) => {
-		const env = { ...process.env, ...STRESS_ENV, MAL_TEST_FIXED_ALL: scenario };
-		const oracle = nodeReferenceOutput([fixture], { env });
-		expect(runToStdout(mutable, { env })).toBe(oracle);
-		if (!patchesPrimordials) expect(runToStdout(locked, { env })).toBe(oracle);
+		const env = { MAL_TEST_FIXED_ALL: scenario };
+		const oracle = nodeReferenceOutput([fixture], { env: { ...process.env, ...env } });
+		const modes = patchesPrimordials
+			? (["mutable"] as const)
+			: (["mutable", "locked"] as const);
+		for (const mode of modes) {
+			for (const binary of binaries[mode]) {
+				expect(runToStdout(binary, { env })).toBe(oracle);
+				expect(runToStdout(binary, { env: { ...env, ...STRESS_ENV } })).toBe(oracle);
+			}
+		}
 	});
 });

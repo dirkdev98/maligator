@@ -35,7 +35,11 @@ export function coreIntrinsicPromiseStaticCall(
 	fn: CoreFunctionStore,
 	instruction: CoreInstructionId,
 ):
-	| { readonly operation: string; readonly firstArgument: CoreValueId | undefined }
+	| {
+			readonly operation: string;
+			readonly firstArgument: CoreValueId | undefined;
+			readonly fixedInputs?: ReadonlyArray<CoreValueId>;
+	  }
 	| undefined {
 	const opcode = fn.instructionOpcode(instruction) | 0;
 	if (opcode !== Op.callKnown && opcode !== Op.call) return undefined;
@@ -48,10 +52,21 @@ export function coreIntrinsicPromiseStaticCall(
 	if (
 		opcode === Op.call &&
 		primordialName(fn, fn.kernel.operandAt(start)) === "__promiseAllFixed" &&
-		fn.kernel.instructionOperandCount(instruction) >= 3 &&
-		primordialName(fn, fn.kernel.operandAt(start + 2)) === "Promise.all"
-	)
-		return { operation: "Promise.all", firstArgument: undefined };
+		fn.kernel.instructionOperandCount(instruction) >= 3
+	) {
+		const target = primordialName(fn, fn.kernel.operandAt(start + 2));
+		if (target === "Promise.all") return { operation: target, firstArgument: undefined };
+		if (target === "Promise.race") {
+			const count = fn.kernel.instructionOperandCount(instruction) - 3;
+			return {
+				operation: target,
+				firstArgument: undefined,
+				fixedInputs: Array.from({ length: count }, (_, index) =>
+					fn.kernel.operandAt(start + index + 3),
+				),
+			};
+		}
+	}
 	const operation =
 		opcode === Op.callKnown
 			? attributes.operation
@@ -357,6 +372,7 @@ export function corePromiseValueIsPrivate(
 				)
 					continue;
 				const staticCall = coreIntrinsicPromiseStaticCall(fn, instruction);
+				if (staticCall?.fixedInputs !== undefined && operand >= 3) continue;
 				if (
 					operand === receiverOffset + 1 &&
 					staticCall?.operation === "Promise.resolve"
