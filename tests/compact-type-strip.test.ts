@@ -834,6 +834,18 @@ const biased = (limit: number): boolean =>
 		expect(() => parseScript(stripped, { strict: true })).not.toThrow();
 	});
 
+	test("preserves a comparison against a property named function", () => {
+		const stripped = strip(
+			`const ordered = (last: Entry, entry: Entry): boolean => last!.function <= entry.function;
+const before = (entry: Entry, limit: number): boolean => entry?.function < limit && limit > 0;
+globalThis.stripResult = \`\${ordered({ function: 1 }, { function: 2 })} \${before({ function: 3 }, 2)}\`;`,
+			"member-function-comparison.ts",
+		);
+
+		expect(() => parseModule(stripped)).not.toThrow();
+		expect(runInNewContext(stripped)).toBe("true false");
+	});
+
 	// Parsing every source file grows with the repository and shares a three-core runner.
 	test("erases every compiler source into parsable JavaScript", () => {
 		const files: Array<string> = [];

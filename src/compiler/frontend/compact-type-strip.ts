@@ -1479,6 +1479,8 @@ function blankGenericSyntax(
 	for (let wi = 0; wi < words.length; wi++) {
 		const word = words[wi]!;
 		if (word.text !== "function") continue;
+		// `entry.function < limit` compares a member; it opens no generic list.
+		if (source[previousCodeIndex(source, code, word.start - 1)] === ".") continue;
 		let i = nextCodeIndex(source, code, word.end);
 		if (source[i] === "*") i = nextCodeIndex(source, code, i + 1);
 		const name = wordAt(source, code, i);
