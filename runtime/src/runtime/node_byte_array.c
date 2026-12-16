@@ -3,38 +3,9 @@
 #include <math.h>
 
 #include "intrinsics.h"
-#include "scalar_bits.h"
+#include "typed_array_conversion.h"
 #include "value_ops.h"
 #include "vm_ops.h"
-
-static f64 mal_byte_array_span_number_at(
-    const MalTypedArraySpan *span, u32 index
-) {
-    u64 bits = mal_typed_array_span_load_bits(span, index);
-    switch (span->kind) {
-        case MAL_TA_INT8:
-            return mal_scalar_i8_from_bits((u8) bits);
-        case MAL_TA_UINT8:
-        case MAL_TA_UINT8_CLAMPED:
-            return (u8) bits;
-        case MAL_TA_INT16:
-            return mal_scalar_i16_from_bits((u16) bits);
-        case MAL_TA_UINT16:
-            return (u16) bits;
-        case MAL_TA_INT32:
-            return mal_scalar_i32_from_bits((u32) bits);
-        case MAL_TA_UINT32:
-            return (u32) bits;
-        case MAL_TA_FLOAT16:
-            return mal_float16_bits_to_f64((u16) bits);
-        case MAL_TA_FLOAT32:
-            return (f64) mal_scalar_f32_from_bits((u32) bits);
-        case MAL_TA_FLOAT64:
-            return mal_scalar_f64_from_bits(bits);
-        default:
-            return 0;
-    }
-}
 
 static bool mal_byte_array_copy_typed_array(
     MalVm *vm, MalTypedArrayObject *output, MalTypedArrayObject *input,
@@ -60,10 +31,7 @@ static bool mal_byte_array_copy_typed_array(
                            "Cannot convert a BigInt typed array to Buffer");
         return false;
     }
-    for (u32 index = 0; index < length; index++) {
-        output_span.data[index] = (byte) mal_ops_number_to_uint_width(
-            mal_byte_array_span_number_at(&input_span, index), 8);
-    }
+    mal_typed_array_span_copy(&output_span, 0, &input_span, 0, length, true);
     return true;
 }
 

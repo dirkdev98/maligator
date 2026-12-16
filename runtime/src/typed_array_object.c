@@ -7,6 +7,7 @@
 #include "heap_bigint.h"
 #include "object_ops.h"
 #include "scalar_bits.h"
+#include "typed_array_conversion.h"
 #include "value_ops.h"
 #include "vm.h"
 #include "vm_ops.h"
@@ -161,6 +162,174 @@ u64 mal_typed_array_span_load_bits(const MalTypedArraySpan *span, u32 index) {
 void mal_typed_array_span_store_bits(const MalTypedArraySpan *span, u32 index, u64 bits) {
     mal_typed_array_store_bits(
         span->data + (usize) index * span->element_size, span->element_size, span->shared, bits);
+}
+
+static u64 mal_ta_number_bits(MalTypedArrayKind kind, f64 number) {
+    switch (kind) {
+        case MAL_TA_INT8:
+        case MAL_TA_UINT8:
+            return mal_ops_number_to_uint_width(number, 8);
+        case MAL_TA_UINT8_CLAMPED:
+            return mal_typed_array_to_uint8_clamp(number);
+        case MAL_TA_INT16:
+        case MAL_TA_UINT16:
+            return mal_ops_number_to_uint_width(number, 16);
+        case MAL_TA_INT32:
+        case MAL_TA_UINT32:
+            return mal_ops_number_to_uint32(number);
+        case MAL_TA_FLOAT32:
+            return mal_scalar_f32_to_bits((f32) number);
+        case MAL_TA_FLOAT16:
+            return mal_float16_f64_to_bits(number);
+        case MAL_TA_FLOAT64:
+            return mal_scalar_f64_to_bits(number);
+        default:
+            return 0;
+    }
+}
+
+typedef void (*MalTaDecodeBlock)(f64 *restrict, const byte *restrict, u32);
+typedef void (*MalTaEncodeBlock)(byte *restrict, const f64 *restrict, u32);
+
+#define MAL_TA_DECODE(name, width, decode) \
+    static void mal_ta_decode_##name(f64 *restrict dst, const byte *restrict src, u32 count) { \
+        for (u32 i = 0; i < count; i++) { \
+            u##width bits = mal_scalar_load_native_u##width(src + (usize) i * sizeof(bits)); \
+            dst[i] = (f64) (decode); \
+        } \
+    }
+MAL_TA_DECODE(i8, 8, mal_scalar_i8_from_bits(bits))
+MAL_TA_DECODE(u8, 8, bits)
+MAL_TA_DECODE(i16, 16, mal_scalar_i16_from_bits(bits))
+MAL_TA_DECODE(u16, 16, bits)
+MAL_TA_DECODE(i32, 32, mal_scalar_i32_from_bits(bits))
+MAL_TA_DECODE(u32, 32, bits)
+MAL_TA_DECODE(f16, 16, mal_float16_bits_to_f64(bits))
+MAL_TA_DECODE(f32, 32, mal_scalar_f32_from_bits(bits))
+#undef MAL_TA_DECODE
+
+static void mal_ta_decode_f64(f64 *restrict dst, const byte *restrict src, u32 count) {
+    memcpy(dst, src, (usize) count * sizeof(*dst));
+}
+
+static const MalTaDecodeBlock mal_ta_decode_blocks[] = {
+    [MAL_TA_INT8] = mal_ta_decode_i8,
+    [MAL_TA_UINT8] = mal_ta_decode_u8,
+    [MAL_TA_UINT8_CLAMPED] = mal_ta_decode_u8,
+    [MAL_TA_INT16] = mal_ta_decode_i16,
+    [MAL_TA_UINT16] = mal_ta_decode_u16,
+    [MAL_TA_INT32] = mal_ta_decode_i32,
+    [MAL_TA_UINT32] = mal_ta_decode_u32,
+    [MAL_TA_FLOAT16] = mal_ta_decode_f16,
+    [MAL_TA_FLOAT32] = mal_ta_decode_f32,
+    [MAL_TA_FLOAT64] = mal_ta_decode_f64,
+};
+
+static inline u32 mal_ta_truncate_number(f64 number) {
+    if (number >= -0x1p63 && number < 0x1p63) {
+        return (u32) (i64) number;
+    }
+    return mal_ops_number_to_uint32(number);
+}
+
+#define MAL_TA_ENCODE(name, width, encode) \
+    static void mal_ta_encode_##name(byte *restrict dst, const f64 *restrict src, u32 count) { \
+        for (u32 i = 0; i < count; i++) { \
+            f64 number = src[i]; \
+            mal_scalar_store_native_u##width(dst + (usize) i * sizeof(u##width), (u##width) (encode)); \
+        } \
+    }
+MAL_TA_ENCODE(u8, 8, mal_ta_truncate_number(number))
+MAL_TA_ENCODE(u16, 16, mal_ta_truncate_number(number))
+MAL_TA_ENCODE(u32, 32, mal_ta_truncate_number(number))
+// Every integer source kind fits exactly in both f64 and i64.
+MAL_TA_ENCODE(integer_u8, 8, (i64) number)
+MAL_TA_ENCODE(integer_u16, 16, (i64) number)
+MAL_TA_ENCODE(integer_u32, 32, (i64) number)
+MAL_TA_ENCODE(clamped, 8, mal_typed_array_to_uint8_clamp(number))
+MAL_TA_ENCODE(f16, 16, mal_float16_f64_to_bits(number))
+MAL_TA_ENCODE(f32, 32, mal_scalar_f32_to_bits((f32) number))
+#undef MAL_TA_ENCODE
+
+static void mal_ta_encode_f64(byte *restrict dst, const f64 *restrict src, u32 count) {
+    memcpy(dst, src, (usize) count * sizeof(*src));
+}
+
+static const MalTaEncodeBlock mal_ta_encode_blocks[][2] = {
+    [MAL_TA_INT8] = {mal_ta_encode_u8, mal_ta_encode_integer_u8},
+    [MAL_TA_UINT8] = {mal_ta_encode_u8, mal_ta_encode_integer_u8},
+    [MAL_TA_UINT8_CLAMPED] = {mal_ta_encode_clamped, mal_ta_encode_clamped},
+    [MAL_TA_INT16] = {mal_ta_encode_u16, mal_ta_encode_integer_u16},
+    [MAL_TA_UINT16] = {mal_ta_encode_u16, mal_ta_encode_integer_u16},
+    [MAL_TA_INT32] = {mal_ta_encode_u32, mal_ta_encode_integer_u32},
+    [MAL_TA_UINT32] = {mal_ta_encode_u32, mal_ta_encode_integer_u32},
+    [MAL_TA_FLOAT16] = {mal_ta_encode_f16, mal_ta_encode_f16},
+    [MAL_TA_FLOAT32] = {mal_ta_encode_f32, mal_ta_encode_f32},
+    [MAL_TA_FLOAT64] = {mal_ta_encode_f64, mal_ta_encode_f64},
+};
+
+// Chunking gives each kind a specialized loop without generating a loop for each pair.
+static void mal_ta_convert_private(
+    byte *dst, MalTypedArrayKind dst_kind, u32 dst_width,
+    const byte *src, MalTypedArrayKind src_kind, u32 src_width, u32 count
+) {
+    if ((src_kind == MAL_TA_UINT8 || src_kind == MAL_TA_UINT8_CLAMPED) &&
+        (dst_kind == MAL_TA_INT16 || dst_kind == MAL_TA_UINT16)) {
+        for (u32 i = 0; i < count; i++) {
+            mal_scalar_store_native_u16(dst + (usize) i * sizeof(u16),
+                mal_scalar_load_native_u8(src + i));
+        }
+        return;
+    }
+    f64 block[128];
+    // MalTypedArrayKind lists every integer kind before the float kinds.
+    bool integer_source = src_kind <= MAL_TA_UINT32;
+    MalTaDecodeBlock decode = mal_ta_decode_blocks[src_kind];
+    MalTaEncodeBlock encode = mal_ta_encode_blocks[dst_kind][integer_source];
+    while (count != 0) {
+        u32 length = count < sizeof(block) / sizeof(*block) ? count : sizeof(block) / sizeof(*block);
+        decode(block, src, length);
+        encode(dst, block, length);
+        src += (usize) length * src_width;
+        dst += (usize) length * dst_width;
+        count -= length;
+    }
+}
+
+void mal_typed_array_span_copy(
+    const MalTypedArraySpan *dst_span, u32 dst_start, const MalTypedArraySpan *src_span,
+    u32 src_start, u32 count, bool distinct_buffers
+) {
+    byte *dst = dst_span->data + (usize) dst_start * dst_span->element_size;
+    const byte *src = src_span->data + (usize) src_start * src_span->element_size;
+    usize src_size = (usize) count * src_span->element_size;
+    bool same_kind = dst_span->kind == src_span->kind;
+    bool bigint = mal_typed_array_is_bigint(src_span->kind);
+    if (same_kind && distinct_buffers) {
+        mal_typed_array_copy_bytes(dst, dst_span->shared, src, src_span->shared, src_size);
+        return;
+    }
+    if (!same_kind && !dst_span->shared && !src_span->shared &&
+        (distinct_buffers || dst >= src + src_size ||
+            src >= dst + (usize) count * dst_span->element_size)) {
+        if (bigint) {
+            memmove(dst, src, src_size);
+        } else {
+            mal_ta_convert_private(dst, dst_span->kind, dst_span->element_size,
+                src, src_span->kind, src_span->element_size, count);
+        }
+        return;
+    }
+    // Species results can observe earlier writes through an alias. Shared
+    // cross-kind copies must also keep the per-element accessors.
+    for (u32 i = 0; i < count; i++) {
+        u64 bits = mal_typed_array_span_load_bits(src_span, src_start + i);
+        if (!bigint) {
+            bits = mal_ta_number_bits(dst_span->kind,
+                mal_typed_array_number_from_bits(src_span->kind, bits));
+        }
+        mal_typed_array_span_store_bits(dst_span, dst_start + i, bits);
+    }
 }
 
 byte *mal_typed_array_dynamic_element_base(const MalTypedArrayObject *array, u32 index) {
