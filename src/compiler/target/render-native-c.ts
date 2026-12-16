@@ -480,21 +480,25 @@ function virtualRestArgumentRoots(
 	native: NativeFunctionPlan,
 	directEntry: NativeDirectEntryPlan | undefined,
 ): NativeVirtualRestRoots | undefined {
-	const allocations = native.body.instructions.flatMap((op, ip) =>
-		op.opcode === "CREATE_REST_ARGUMENTS" &&
-		native.instructions[ip]?.kind === "virtual-packed-rest-array"
-			? [op]
-			: [],
-	);
-	if (allocations.length !== 1) return undefined;
-	const allocation = allocations[0]!;
-	const allocationIp = native.body.instructions.indexOf(allocation);
-	if (
-		native.body.instructions
-			.slice(0, allocationIp)
-			.some((op) => op.opcode !== "CREATE_UNDEFINED")
-	)
-		return undefined;
+	const { instructions } = native.body;
+	let allocation:
+		| Extract<BytecodeInstruction, { opcode: "CREATE_REST_ARGUMENTS" }>
+		| undefined;
+	let allocationIp = -1;
+	for (let ip = 0; ip < instructions.length; ip++) {
+		const op = instructions[ip]!;
+		if (
+			op.opcode === "CREATE_REST_ARGUMENTS" &&
+			native.instructions[ip]?.kind === "virtual-packed-rest-array"
+		) {
+			if (allocation !== undefined) return undefined;
+			allocation = op;
+			allocationIp = ip;
+		} else if (allocation === undefined && op.opcode !== "CREATE_UNDEFINED") {
+			return undefined;
+		}
+	}
+	if (allocation === undefined) return undefined;
 	const representations =
 		directEntry?.argumentRepresentations ?? directEntry?.parameterRepresentations;
 	if (representations !== undefined) {
