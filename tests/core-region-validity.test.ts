@@ -345,6 +345,24 @@ describe("Core plan admission modes", () => {
 		}
 	});
 
+	it("retains distinct split length reads after branch scheduling and wire serialization", () => {
+		const definition = lower(
+			compileSource(
+				`globalThis.width = function width(value, extra) {
+				const parts = value.split(",");
+				return extra ? parts.length + 1 : parts.length;
+			};`,
+				"mutable",
+			),
+		);
+		const restored = deserializeCompilerArtifact(serializeCompilerArtifact(definition));
+		const projection = restored.native.functions.flatMap(({ specializations }) =>
+			specializations.filter((plan) => plan.kind === "string-split-projection"),
+		)[0];
+		expect(projection?.loads.map(({ kind }) => kind)).toEqual(["length", "length"]);
+		expect(new Set(projection?.loads.map(({ ip }) => ip)).size).toBe(2);
+	});
+
 	it("rejects a wire admission anchor outside the region's claims", () => {
 		const definition = lower(compile("locked"));
 		const functionIndex = definition.native.functions.findIndex((fn) =>

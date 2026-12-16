@@ -842,6 +842,8 @@ export type CorePropertyPlacement = "in-place" | "call-fallback";
  */
 export type CoreBuiltinIdentityDecision = "authority-invariant" | "runtime-guarded";
 
+export const CORE_STRING_SPLIT_LENGTH_READ_LIMIT = 8;
+
 /** Closed String#split projected-result certificate after register allocation. */
 export interface CoreAllocatedStringSplitProjectionRegion extends CoreAllocatedRegionEnvelope<
 	"string-split-projection",

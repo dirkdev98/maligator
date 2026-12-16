@@ -6,6 +6,7 @@ import {
 import { primordialNodeAt } from "../shared/primordial-catalog.ts";
 import { stringConstantEquals } from "../shared/string-constant.ts";
 import type { CoreAnalysisDefinition } from "./core-analysis-manager.ts";
+import { corePrivateResultReads } from "./core-array-result-use.ts";
 import {
 	coreBigIntWrapCarry,
 	coreBigIntWrapFinish,
@@ -38,6 +39,7 @@ import type { CoreLoopInductionAnalysis } from "./core-ir-loops.ts";
 import { coreInstructionEffects } from "./core-ir-opcodes.ts";
 import { coreTargetSupportsNumericFusionOperator } from "./core-ir-region-strategies.ts";
 import {
+	CORE_STRING_SPLIT_LENGTH_READ_LIMIT,
 	CORE_STRING_SPAN_METHODS,
 	CORE_STRING_SPAN_RANGE_METHODS,
 	coreStringSpanRangeAcceptsArgumentCount,
@@ -4126,6 +4128,9 @@ export function coreStringSplitProjectionCandidates(
 		)
 			continue;
 		if (property !== undefined) {
+			const attributes = fn.instructionAttributes(property);
+			if (attributes.knownOwnSlot !== undefined || attributes.exactOwnSlot !== undefined)
+				continue;
 			const propertyResult = instructionResult(fn, property, 0)!;
 			const propertyUses = index.uses.get(root(propertyResult)) ?? [];
 			if (
@@ -4136,43 +4141,37 @@ export function coreStringSplitProjectionCandidates(
 				continue;
 		}
 		const result = instructionResult(fn, call, 0)!;
-		const resultRoot = root(result);
-		if (index.controlUses.has(resultRoot)) continue;
+		const reads = corePrivateResultReads(fn, result);
+		if (reads === undefined) continue;
 		const loads: Array<CoreStringSplitProjectionCandidate["loads"][number]> = [];
 		const projectedIndices = new Set<number>();
-		let lengthSeen = false;
+		let lengthCount = 0;
 		let safe = true;
-		for (const use of index.uses.get(resultRoot) ?? []) {
-			const consumer = use.instruction;
-			const opcode = fn.instructionOpcode(consumer) | 0;
-			if (
-				(opcode === Op.move || opcode === Op.throwIfTdz || opcode === Op.rootUse) &&
-				use.position === 0
-			) {
-				continue;
+		for (const read of reads) {
+			const consumer = read.instruction;
+			if (!specializationInstructionDominates(control, index, call, consumer)) {
+				safe = false;
+				break;
 			}
 			if (
-				opcode === Op.loadPropertyStatic &&
-				use.position === 0 &&
-				staticPropertyNamed(program, fn, consumer, "length") &&
-				!lengthSeen &&
-				specializationInstructionDominates(control, index, call, consumer)
+				read.kind === "property" &&
+				lengthCount < CORE_STRING_SPLIT_LENGTH_READ_LIMIT &&
+				stringConstantEquals(program.stringConstants[read.stringIndex], "length")
 			) {
+				const attributes = fn.instructionAttributes(consumer);
+				if (
+					attributes.knownOwnSlot !== undefined ||
+					attributes.exactOwnSlot !== undefined
+				) {
+					safe = false;
+					break;
+				}
 				loads.push({ instruction: consumer, kind: "length" });
-				lengthSeen = true;
+				lengthCount++;
 				continue;
 			}
-			if (
-				opcode === Op.loadProperty &&
-				use.position === 0 &&
-				instructionOperandCount(fn, consumer) === 2 &&
-				specializationInstructionDominates(control, index, call, consumer)
-			) {
-				const key = specializationDefinition(
-					fn,
-					roots,
-					instructionOperand(fn, consumer, 1)!,
-				);
+			if (read.kind === "index") {
+				const key = specializationDefinition(fn, roots, read.key);
 				const projected =
 					key === undefined ? undefined : fn.instructionAttributes(key).value;
 				if (

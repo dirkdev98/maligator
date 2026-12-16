@@ -2,6 +2,11 @@ function fields(value) {
 	return value.split(",").length;
 }
 
+function repeatedFields(value) {
+	const fields = value.split(",");
+	return fields.length + fields.length;
+}
+
 const scenario = process.env.MAL_TEST_SPLIT_LENGTH;
 switch (scenario) {
 	case "string-prototype":
@@ -17,9 +22,10 @@ switch (scenario) {
 			},
 		});
 		const primitiveLength = fields("a,b,");
+		const repeatedLength = repeatedFields("a,b,");
 		const boxedLength = "a,b,".split(Object(",")).length;
 		delete prototype[Symbol.split];
-		console.log(primitiveLength, boxedLength, calls);
+		console.log(primitiveLength, repeatedLength, boxedLength, calls);
 		break;
 	}
 }

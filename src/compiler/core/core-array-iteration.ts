@@ -1,5 +1,9 @@
 import { knownOperationIndex, knownOperations } from "../shared/known-operations.ts";
-import { adjacentCoreArrayResultLengthRead } from "./core-array-result-use.ts";
+import { stringConstantEquals } from "../shared/string-constant.ts";
+import {
+	adjacentCoreArrayResultLengthRead,
+	corePrivateResultReads,
+} from "./core-array-result-use.ts";
 import type { CoreCompilationContext } from "./core-compilation.ts";
 import type { CoreEditor } from "./core-editor.ts";
 import { CORE_GUARDED_INLINE_FALLBACK_ATTRIBUTE } from "./core-internal-attributes.ts";
@@ -215,6 +219,75 @@ export function coreArrayIterationCall(
 	};
 }
 
+function projectFilterLengthRead(
+	fn: CoreFunctionStore,
+	editor: CoreEditor,
+	read: CoreInstructionId,
+	value: CoreValueId,
+	counted: CoreValueId,
+): void {
+	const block = fn.instructionBlock(read);
+	const terminator = fn.blockTerminator(block);
+	const position = fn.instructionSourcePosition(read);
+	const output = fn.kernel.resultAt(fn.kernel.instructionResultStart(read));
+	const fallback = editor.createBlock();
+	const resume = editor.createBlock([{ representation: fn.valueRepresentation(output) }]);
+	const resumed = fn.kernel.blockParameterValue(fn.kernel.blockParameterStart(resume));
+	let next = fn.instructionNext(read);
+	while (next !== undefined && next !== terminator) {
+		const instruction = next;
+		next = fn.instructionNext(instruction);
+		editor.moveInstruction(instruction, resume);
+	}
+	editor.replaceValueUses(output, resumed);
+	editor.moveInstruction(read, fallback);
+	editor.setTerminator(resume, {
+		...coreTerminatorInput(fn, terminator),
+		sourcePosition: fn.instructionSourcePosition(terminator),
+	});
+	editor.removeInstruction(terminator);
+	editor.setTerminator(block, {
+		kind: "branch",
+		condition: counted,
+		consequent: { block: resume, arguments: [value] },
+		alternate: { block: fallback, arguments: [] },
+		sourcePosition: position,
+	});
+	editor.setTerminator(fallback, {
+		kind: "jump",
+		edge: { block: resume, arguments: [output] },
+		sourcePosition: position,
+	});
+}
+
+function filterCountReads(
+	program: CoreProgram,
+	fn: CoreFunctionStore,
+	site: CoreInstructionId,
+	result: CoreValueId,
+): ReadonlyArray<CoreInstructionId> | undefined {
+	const reads = corePrivateResultReads(fn, result);
+	if (reads === undefined || reads.length === 0 || reads.length > 8) return undefined;
+	const blocks = new Set([fn.instructionBlock(site)]);
+	for (const read of reads) {
+		if (
+			read.kind !== "property" ||
+			fn.instructionKind(fn.blockTerminator(read.block)) === "guard" ||
+			!stringConstantEquals(program.stringConstants[read.stringIndex], "length")
+		)
+			return undefined;
+		blocks.add(read.block);
+	}
+	for (const block of blocks)
+		if (fn.kernel.blockHandlerBlock(block) !== undefined) return undefined;
+	if (fn.handlerBlockCount > 64) return undefined;
+	for (let index = 0; index < fn.handlerBlockCount; index++) {
+		const target = fn.kernel.blockHandlerBlock(fn.handlerBlockAt(index));
+		if (target !== undefined && blocks.has(target)) return undefined;
+	}
+	return reads.map(({ instruction }) => instruction);
+}
+
 /*
  * Expands an eligible call into the method's specified loop: `length` is read once,
  * holes are skipped through HasProperty (the find family reads every index), and
@@ -262,6 +335,11 @@ export function expandCoreArrayIterationCall(
 		filter || name === "map"
 			? adjacentCoreArrayResultLengthRead(editor.program, fn, site, result)
 			: undefined;
+	const projections =
+		filter && lengthRead === undefined
+			? filterCountReads(editor.program, fn, site, result)
+			: undefined;
+	const guardedProjection = guarded && projections !== undefined;
 	const joinedResult =
 		lengthRead === undefined
 			? result
@@ -301,6 +379,7 @@ export function expandCoreArrayIterationCall(
 		name === "some" || name === "every" || finds ? editor.createBlock() : undefined;
 	const join = editor.createBlock([
 		{ representation: fn.valueRepresentation(joinedResult) },
+		...(guardedProjection ? [{}] : []),
 	]);
 	const blocks = [
 		fallback,
@@ -397,7 +476,16 @@ export function expandCoreArrayIterationCall(
 		});
 	const undefinedValue = append(block, "createUndefined").outputs[0]!;
 	if (fallback !== undefined) {
-		jump(fallback, join, [joinedResult]);
+		jump(
+			fallback,
+			join,
+			guardedProjection
+				? [
+						joinedResult,
+						append(fallback, "createBoolean", [], { value: false }).outputs[0]!,
+					]
+				: [joinedResult],
+		);
 		let checked = block;
 		for (const check of callbackChecks) {
 			instructionsIntroduced++;
@@ -460,7 +548,7 @@ export function expandCoreArrayIterationCall(
 					append(fast, "loadIntrinsic", [], { intrinsic: "Array" }).outputs[0]!,
 					arrayLength,
 				]).outputs[0]!
-			: (filter && lengthRead === undefined) || flatMap
+			: (filter && lengthRead === undefined && projections === undefined) || flatMap
 				? append(fast, "createArray", [], { length: 0 }).outputs[0]!
 				: undefined;
 	const initialIndex = reverse
@@ -663,7 +751,16 @@ export function expandCoreArrayIterationCall(
 			jump(normalExit, join, [undefinedValue]);
 			break;
 		case "filter":
-			jump(normalExit, join, [created ?? carried[0]!]);
+			jump(
+				normalExit,
+				join,
+				guardedProjection
+					? [
+							carried[0]!,
+							append(normalExit, "createBoolean", [], { value: true }).outputs[0]!,
+						]
+					: [created ?? carried[0]!],
+			);
 			break;
 		case "map":
 			jump(normalExit, join, [created ?? arrayLength]);
@@ -672,9 +769,23 @@ export function expandCoreArrayIterationCall(
 			jump(normalExit, join, [created!]);
 			break;
 	}
+	if (projections !== undefined) {
+		// A custom species can expose a different length on every read. The tag
+		// distinguishes the count from the original call result at each use.
+		const counted = guardedProjection
+			? fn.kernel.blockParameterValue(fn.kernel.blockParameterStart(join) + 1)
+			: undefined;
+		for (const instruction of projections) {
+			if (counted === undefined) {
+				const output = fn.kernel.resultAt(fn.kernel.instructionResultStart(instruction));
+				editor.replaceValueUses(output, joined);
+				editor.removeInstruction(instruction);
+			} else projectFilterLengthRead(fn, editor, instruction, joined, counted);
+		}
+	}
 	return {
 		callback: callback.instruction,
 		instructionsIntroduced,
-		blocksIntroduced: blocks.length,
+		blocksIntroduced: blocks.length + (guardedProjection ? projections.length * 2 : 0),
 	};
 }

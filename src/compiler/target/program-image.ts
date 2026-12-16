@@ -1,6 +1,9 @@
 import type { FfiDirectEntry } from "../../build-config-values.ts";
 import type { CoreModuleInterface } from "../core/core-compilation.ts";
-import { CORE_STRING_METHOD_CHAIN_ARRAY_SEARCHES } from "../core/core-ir-regions.ts";
+import {
+	CORE_STRING_METHOD_CHAIN_ARRAY_SEARCHES,
+	CORE_STRING_SPLIT_LENGTH_READ_LIMIT,
+} from "../core/core-ir-regions.ts";
 import type {
 	CoreBuiltinIdentityDecision,
 	CoreCollectionBuiltinOperation,
@@ -5834,6 +5837,7 @@ function lowerExecutionFunctionToNativePlan(
 					!guard.obligations.includes("fallback") ||
 					!guard.obligations.includes("materialize") ||
 					resolvedAnchors.length !== 2 ||
+					firstLoadIp !== loads[0]?.ip ||
 					propertyIp === undefined ||
 					separatorIp === undefined ||
 					loads.some(
@@ -5988,10 +5992,9 @@ function lowerExecutionFunctionToNativePlan(
 						region.splitIdentity !== "authority-invariant") ||
 					region.separatorStringIndex < 0 ||
 					(stringConstants[region.separatorStringIndex]?.length ?? 0) === 0 ||
-					firstLoadIp !== resolvedLoads[0]?.ip ||
 					resolvedLoads.length === 0 ||
 					elementLoads.length > 8 ||
-					lengthLoads.length > 1 ||
+					lengthLoads.length > CORE_STRING_SPLIT_LENGTH_READ_LIMIT ||
 					new Set(elementLoads.map((load) => load.index)).size !== elementLoads.length ||
 					!operationsValid ||
 					region.cost.metadataOperations !== payloadIps.length ||
@@ -6011,7 +6014,8 @@ function lowerExecutionFunctionToNativePlan(
 						admission,
 					},
 					representation: "projected-elements",
-					anchors: resolvedAnchors,
+					// Mutually exclusive blocks can have different Core and VM order.
+					anchors: [callIp!, resolvedLoads[0]!.ip],
 					claimedIps: resolvedClaimedIps,
 					controlFlow: {
 						ordinaryBlockIps: resolvedOrdinaryBlockIps,

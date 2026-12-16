@@ -9,6 +9,7 @@ import { coreRegionStrategy } from "../core/core-ir-region-strategies.ts";
 import {
 	CORE_STRING_METHOD_CHAIN_OPERATIONS,
 	CORE_STRING_SPAN_RANGE_METHODS,
+	CORE_STRING_SPLIT_LENGTH_READ_LIMIT,
 } from "../core/core-ir-regions.ts";
 import type {
 	CoreCollectionBuiltinOperation,
@@ -151,7 +152,7 @@ import type {
 /** Host-compiler cache format. This metadata never reaches the VM loader. */
 export const COMPILER_ARTIFACT_MAGIC = 0x434c414d; // "MALC" little-endian
 // Internal artifacts are hard cut-overs: stale cache entries rebuild.
-export const COMPILER_ARTIFACT_VERSION = 536;
+export const COMPILER_ARTIFACT_VERSION = 537;
 
 /** Direct entries of C library bindings, as `binding-unit.ts` names them. */
 const FOREIGN_CALL_SYMBOL = /^mal_ffi_direct\d+_\w+$/;
@@ -5154,7 +5155,7 @@ function validateStringSplitProjectionRegion(
 			region.splitIdentity !== "authority-invariant") ||
 		region.loads.length === 0 ||
 		elementLoads.length > 8 ||
-		lengthLoads.length > 1 ||
+		lengthLoads.length > CORE_STRING_SPLIT_LENGTH_READ_LIMIT ||
 		new Set(elementLoads.map((load) => load.index)).size !== elementLoads.length ||
 		new Set(region.loads.map((load) => load.ip)).size !== region.loads.length ||
 		region.loads.some(

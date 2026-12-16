@@ -1,6 +1,57 @@
 import { coreInstructionId } from "./core-ir.ts";
-import type { CoreInstructionId, CoreValueId } from "./core-ir.ts";
+import type { CoreBlockId, CoreInstructionId, CoreValueId } from "./core-ir.ts";
+import * as Op from "./core-opcode-ids.ts";
 import type { CoreFunctionStore, CoreProgram } from "./core-store.ts";
+
+const PRIVATE_RESULT_USE_BUDGET = 64;
+
+type CorePrivateResultRead = {
+	readonly instruction: CoreInstructionId;
+	readonly block: CoreBlockId;
+} & (
+	| { readonly kind: "property"; readonly stringIndex: number }
+	| { readonly kind: "index"; readonly key: CoreValueId }
+);
+
+/**
+ * Follow the SSA result and its identity moves. An edge carrying the object
+ * would require proving the identity at the receiving block parameter.
+ */
+export function corePrivateResultReads(
+	fn: CoreFunctionStore,
+	result: CoreValueId,
+): ReadonlyArray<CorePrivateResultRead> | undefined {
+	const kernel = fn.kernel;
+	const values = [result];
+	const reads: Array<CorePrivateResultRead> = [];
+	let budget = PRIVATE_RESULT_USE_BUDGET;
+	for (let index = 0; index < values.length; index++) {
+		const value = values[index]!;
+		if (kernel.valueHandlerUseCount(value) !== 0) return undefined;
+		for (let use = kernel.valueFirstUse(value); use >= 0; use = kernel.useNext(use)) {
+			if (--budget < 0) return undefined;
+			if (kernel.useLive(use) === 0) continue;
+			const instruction = coreInstructionId(kernel.useInstruction(use));
+			const opcode = fn.instructionCode(instruction);
+			if (kernel.useOperand(use) !== 0 || opcode < 0) return undefined;
+			if (opcode === Op.move) {
+				values.push(kernel.resultAt(kernel.instructionResultStart(instruction)));
+				continue;
+			}
+			if (opcode === Op.throwIfTdz || opcode === Op.rootUse) continue;
+			const block = fn.instructionBlock(instruction);
+			if (opcode === Op.loadPropertyStatic) {
+				const { stringIndex } = fn.instructionAttributes(instruction);
+				if (typeof stringIndex !== "number") return undefined;
+				reads.push({ kind: "property", instruction, block, stringIndex });
+			} else if (opcode === Op.loadProperty) {
+				const key = kernel.operandAt(kernel.instructionOperandStart(instruction) + 1);
+				reads.push({ kind: "index", instruction, block, key });
+			} else return undefined;
+		}
+	}
+	return reads;
+}
 
 /**
  * The producer can project a private array's length once its caller has

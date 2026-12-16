@@ -3,7 +3,11 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
-import { buildNativeBinary, runToStdout } from "../../src/test-harness.ts";
+import {
+	buildBackendPairFromOneProgramImage,
+	runToStdout,
+	STRESS_ENV,
+} from "../../src/test-harness.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/string-split-length.js";
@@ -11,32 +15,45 @@ const protocolFixture = "tests/local/string-split-length-protocol.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-split-length-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
-describe("literal split length", () => {
-	let binary: string;
-	let protocolBinary: string;
-	beforeAll(() => {
-		binary = buildNativeBinary({
-			fixture,
-			outDir,
-			name: "split-length",
-			compiled: true,
-			config: resolveBuildConfig({}),
+describe.each(["locked", "mutable"] as const)(
+	"literal split length with %s primordials",
+	(primordials) => {
+		let binaries: Array<string>;
+		beforeAll(() => {
+			const pair = buildBackendPairFromOneProgramImage({
+				fixture,
+				outDir,
+				name: `split-length-${primordials}`,
+				config: resolveBuildConfig({ engine: { primordials } }),
+			});
+			binaries = [pair.compiled, pair.interpreted];
 		});
-		protocolBinary = buildNativeBinary({
+
+		it.each([
+			["counts empty and trailing fields", "fields"],
+			["counts non-overlapping separators", "non-overlapping"],
+			["calls an overridden split method", "overridden-method"],
+		])("%s", (_description, scenario) => {
+			const env = { ...process.env, MAL_TEST_SPLIT_LENGTH: scenario };
+			const expected = nodeReferenceOutput([fixture], { env });
+			for (const binary of binaries) {
+				expect(runToStdout(binary, { env })).toBe(expected);
+				expect(runToStdout(binary, { env: { ...env, ...STRESS_ENV } })).toBe(expected);
+			}
+		});
+	},
+);
+
+describe("literal split length with mutable protocols", () => {
+	let binaries: Array<string>;
+	beforeAll(() => {
+		const pair = buildBackendPairFromOneProgramImage({
 			fixture: protocolFixture,
 			outDir,
 			name: "split-length-protocol",
-			compiled: true,
+			config: resolveBuildConfig({ engine: { primordials: "mutable", realms: true } }),
 		});
-	});
-
-	it.each([
-		["counts empty and trailing fields", "fields"],
-		["counts non-overlapping separators", "non-overlapping"],
-		["calls an overridden split method", "overridden-method"],
-	])("%s", (_description, scenario) => {
-		const env = { ...process.env, MAL_TEST_SPLIT_LENGTH: scenario };
-		expect(runToStdout(binary, { env })).toBe(nodeReferenceOutput([fixture], { env }));
+		binaries = [pair.compiled, pair.interpreted];
 	});
 
 	it.each([
@@ -50,8 +67,7 @@ describe("literal split length", () => {
 		],
 	])("%s", (_description, scenario) => {
 		const env = { ...process.env, MAL_TEST_SPLIT_LENGTH: scenario };
-		expect(runToStdout(protocolBinary, { env })).toBe(
-			nodeReferenceOutput([protocolFixture], { env }),
-		);
+		const expected = nodeReferenceOutput([protocolFixture], { env });
+		for (const binary of binaries) expect(runToStdout(binary, { env })).toBe(expected);
 	});
 });
