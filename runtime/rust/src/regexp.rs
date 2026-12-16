@@ -308,6 +308,7 @@ struct FastPattern {
     /// Units every match begins with, which a search confined to one position
     /// tests before preparing captures or entering the plan.
     prefix: Box<[FastPrefixUnit]>,
+    byte_prefix: FastBytePrefix,
     /// How far past the match start the plan begins. An anchored plan omits the
     /// leading prefix units outside capture groups, which the prefix test has
     /// already compared.
@@ -327,12 +328,46 @@ struct FastPrefixUnit {
 /// or in a sticky search, so the prefix stays short.
 const FAST_PREFIX_LIMIT: usize = 8;
 
-/// Subject storage the allocation-free plans can scan directly. Plans contain
-/// only ASCII units, so compact Latin-1 bytes compare exactly like their UTF-16
-/// widening and never need a converted copy.
+/// A prefix comparison over up to eight bytes. The mask ignores each unit's
+/// fold bit and any bytes past the prefix.
+#[derive(Debug, Default)]
+struct FastBytePrefix {
+    mask: u64,
+    expected: u64,
+}
+
+impl FastBytePrefix {
+    fn new(units: &[FastPrefixUnit]) -> Self {
+        let mut mask = [0; FAST_PREFIX_LIMIT];
+        let mut expected = [0; FAST_PREFIX_LIMIT];
+        for (index, entry) in units.iter().enumerate() {
+            let Ok(unit) = u8::try_from(entry.unit) else {
+                // A wide-only unit cannot occur in a byte subject.
+                return Self {
+                    mask: 0,
+                    expected: 1,
+                };
+            };
+            mask[index] = !(entry.fold as u8);
+            expected[index] = unit & mask[index];
+        }
+        Self {
+            mask: u64::from_le_bytes(mask),
+            expected: u64::from_le_bytes(expected),
+        }
+    }
+}
+
+/// Subject storage the allocation-free plans can scan directly. Compact Latin-1
+/// inputs match their code units in place without widening the subject.
 trait SubjectUnit: Copy {
     fn code_unit(self) -> u16;
     fn find_unit(subject: &[Self], from: usize, needle: u16) -> Option<usize>;
+
+    #[inline(always)]
+    fn prefix_word(_subject: &[Self]) -> Option<u64> {
+        None
+    }
 }
 
 impl SubjectUnit for u16 {
@@ -374,6 +409,20 @@ impl SubjectUnit for u8 {
     #[inline]
     fn code_unit(self) -> u16 {
         u16::from(self)
+    }
+
+    #[inline(always)]
+    fn prefix_word(subject: &[Self]) -> Option<u64> {
+        if let Some(head) = subject.first_chunk::<8>() {
+            return Some(u64::from_le_bytes(*head));
+        }
+        // Four to seven bytes fit in two overlapping reads that stay in the slice.
+        let head = subject.first_chunk::<4>()?;
+        let tail = subject.last_chunk::<4>()?;
+        Some(
+            u64::from(u32::from_le_bytes(*head))
+                | (u64::from(u32::from_le_bytes(*tail)) << ((subject.len() - 4) * 8)),
+        )
     }
 
     fn find_unit(subject: &[u8], from: usize, needle: u16) -> Option<usize> {
@@ -674,9 +723,18 @@ impl FastPattern {
         } else {
             return false;
         };
-        let Some(units) = subject.get(position..position + self.prefix.len()) else {
+        let Some(units) = subject.get(position..) else {
             return true;
         };
+        if units.len() < self.prefix.len() {
+            return true;
+        }
+        if self.prefix.is_empty() {
+            return false;
+        }
+        if let Some(word) = U::prefix_word(units) {
+            return word & self.byte_prefix.mask != self.byte_prefix.expected;
+        }
         self.prefix
             .iter()
             .zip(units)
@@ -2210,6 +2268,7 @@ fn compile_fast_pattern(units: &[u16], flags: u32) -> Option<FastPattern> {
             program: FastProgram::Tree(nodes.into()),
             first: None,
             prefix: Box::new([]),
+            byte_prefix: FastBytePrefix::default(),
             plan_offset: 0,
         });
     }
@@ -2239,6 +2298,7 @@ fn compile_fast_pattern(units: &[u16], flags: u32) -> Option<FastPattern> {
         program,
         capture_count: parser.capture_count,
         first,
+        byte_prefix: FastBytePrefix::new(&prefix),
         prefix: prefix.into(),
         plan_offset,
     })

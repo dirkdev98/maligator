@@ -70,6 +70,18 @@ const results = {
 		[0, 4, 5, 4, 4],
 	),
 	stickyIgnoreCase: run("ab+c", "iy", ["xABBC", "xabbc", "xabd", "xa"], [1, 0, 1, 1]),
+	stickyMixedPrefixAtSubjectEnd: run(
+		"Ab-cD(x)?",
+		"iy",
+		["zzAB-cD", "zzAb-Cdx", "zzab-CDxy", "zzAB\rCDxyz", "zzAb-c", wide("zzAB-cD")],
+		[2, 2, 2, 2, 2, 2],
+	),
+	widePrefixDoesNotMatchItsLowByte: run("^ab\u0143d", "", [
+		"abCd",
+		"abCd-tail",
+		"ab\u0143d",
+		"ab\u0143d-tail",
+	]),
 	stickyAnchored: run("^ab", "y", ["abab", "abab", "xab"], [0, 2, 0]),
 	globalAnchored: (() => {
 		const re = /^\/a/g;
