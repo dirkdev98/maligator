@@ -255,7 +255,9 @@ describe("known-operation dispatch", () => {
 		["new Map(input).has(input)", "Map.prototype.has"],
 		["new WeakSet().has(input)", "WeakSet.prototype.has"],
 		["new ArrayBuffer(input).slice(0)", "ArrayBuffer.prototype.slice"],
-		["new DataView(input).getInt8(0)", "DataView.prototype.getInt8"],
+		// The dynamic byte offset keeps the call: a one-argument temporary view feeding
+		// a scalar read fuses into a direct buffer load with no method dispatch.
+		["new DataView(input, input).getInt8(0)", "DataView.prototype.getInt8"],
 		["new RegExp(input).test(input)", "RegExp.prototype.test"],
 		["new Error(input).toString()", "Error.prototype.toString"],
 		["new Promise(input).then(input)", "Promise.prototype.then"],
