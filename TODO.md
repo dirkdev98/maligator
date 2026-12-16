@@ -326,12 +326,6 @@ static generated-code size and helper counts do not establish runtime cost.
       8.34 ms for 10 million calls). The store to `point.x` in the loop body sits
       outside the region.
 
-- [ ] Keep specializations when inlining resolves their call. A sort whose array
-      argument becomes a literal after inlining resolves to the builtin
-      `Array.prototype.sort`, which takes no numeric comparator kernel, and an inlined
-      copy of a function drops its `Object.values` snapshot. The self-compile has one
-      such builtin sort with a callback, so no current workload pays for either yet.
-
 - [ ] Project a constant `at` index from rest parameters and from literals whose
       elements may be objects. Core could rewrite `xs.at(-1)` on a rest parameter to
       `xs[xs.length - 1]` and let the existing rest scalarization take over; neither
