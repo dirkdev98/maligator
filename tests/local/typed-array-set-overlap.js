@@ -35,6 +35,46 @@ check(
 	narrowingTarget[2] === 2 && narrowingTarget[3] === 4,
 );
 
+const forwardDisjoint = new ArrayBuffer(16);
+const forwardSource = new Uint8Array(forwardDisjoint, 0, 3);
+const forwardTarget = new Uint16Array(forwardDisjoint, 4, 5);
+forwardSource.set([1, 200, 3]);
+forwardTarget.set(forwardSource, 1);
+check(
+	"disjoint widening uses the target element offset",
+	forwardTarget.join() === "0,1,200,3,0" && forwardSource.join() === "1,200,3",
+);
+
+const backwardDisjoint = new ArrayBuffer(32);
+const backwardSource = new Float32Array(backwardDisjoint, 16, 3);
+const backwardTarget = new Int16Array(backwardDisjoint, 2, 4);
+backwardSource.set([NaN, -4.75, 12.5]);
+backwardTarget.set(backwardSource, 1);
+check(
+	"disjoint narrowing converts NaN and truncates fractions",
+	backwardTarget.join() === "0,0,-4,12",
+);
+
+const adjacent = new ArrayBuffer(12);
+const adjacentSource = new Uint8Array(adjacent, 0, 4);
+const adjacentTarget = new Uint16Array(adjacent, 4, 4);
+adjacentSource.set([4, 5, 6, 7]);
+adjacentTarget.set(adjacentSource);
+check(
+	"adjacent cross-kind ranges preserve all source values",
+	adjacentTarget.join() === "4,5,6,7",
+);
+
+const shared = new SharedArrayBuffer(12);
+const sharedSource = new Uint8Array(shared, 0, 4);
+const sharedTarget = new Uint16Array(shared, 4, 4);
+sharedSource.set([8, 9, 10, 11]);
+sharedTarget.set(sharedSource);
+check(
+	"same shared backing converts cross-kind values",
+	sharedTarget.join() === "8,9,10,11",
+);
+
 const bigintBuffer = new ArrayBuffer(24);
 const bigintSource = new BigInt64Array(bigintBuffer, 0, 2);
 bigintSource.set([1n, 2n]);

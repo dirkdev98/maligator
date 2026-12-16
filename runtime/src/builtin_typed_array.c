@@ -430,10 +430,6 @@ static bool mal_ta_copy_elements(MalVm *vm, MalTypedArrayObject *dst, u32 dst_st
         dst->buffer != src->buffer);
 }
 
-// SetTypedArrayFromTypedArray snapshots a same-buffer source before writing so
-// overlapping target stores cannot affect later source reads. Same-kind copies
-// preserve the exact element bits; cross-kind copies decode from the snapshot
-// and then apply the target kind's conversion.
 static void mal_ta_set_from_same_buffer(
     MalTypedArraySpan *dst_span,
     u32 dst_start,
@@ -452,12 +448,18 @@ static void mal_ta_set_from_same_buffer(
         return;
     }
 
-    byte *snapshot = malloc(snapshot_size);
-    mal_typed_array_copy_bytes(snapshot, false, src_span->data, src_span->shared, snapshot_size);
     MalTypedArraySpan read_span = *src_span;
-    read_span.data = snapshot;
-    read_span.length = count;
-    read_span.shared = false;
+    byte *snapshot = nullptr;
+    usize dst_size = (usize) count * dst_span->element_size;
+    // Disjoint private ranges cannot observe the source snapshot that
+    // SetTypedArrayFromTypedArray specifies.
+    if (src_span->shared ||
+        (dst_at < src_span->data + snapshot_size && src_span->data < dst_at + dst_size)) {
+        snapshot = malloc(snapshot_size);
+        mal_typed_array_copy_bytes(snapshot, false, src_span->data, src_span->shared, snapshot_size);
+        read_span.data = snapshot;
+        read_span.shared = false;
+    }
     bool bigint = mal_typed_array_is_bigint(src_span->kind);
     for (u32 i = 0; i < count; i++) {
         u64 bits = bigint
@@ -466,7 +468,9 @@ static void mal_ta_set_from_same_buffer(
                 mal_ta_span_number_at(&read_span, i));
         mal_typed_array_span_store_bits(dst_span, dst_start + i, bits);
     }
-    free(snapshot);
+    if (snapshot != nullptr) {
+        free(snapshot);
+    }
 }
 
 static MalValue mal_typed_array_construct(MalVm *vm, MalTypedArrayKind kind, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
