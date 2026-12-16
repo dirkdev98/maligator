@@ -12,6 +12,9 @@ export interface NativeSuspensionPoint {
 	// Array position is the persistent slot owned by this suspension point.
 	readonly registers: ReadonlyArray<number>;
 	readonly replayIps?: ReadonlyArray<number>;
+	// Scalar slots can stay populated until the paired await reuses them.
+	readonly skipRestoreSlots?: ReadonlyArray<number>;
+	readonly skipSaveSlots?: ReadonlyArray<number>;
 }
 
 export interface NativeSuspensionPlan {
@@ -303,7 +306,111 @@ export function compactNativeSuspension(
 			...(replayIps.length === 0 ? {} : { replayIps }),
 		};
 	});
-	return suspensionLayout(points, plan.immediateAwaitCalls, plan.retainsReceiver);
+	return suspensionLayout(
+		retainScalarSlots(native, points),
+		plan.immediateAwaitCalls,
+		plan.retainsReceiver,
+	);
+}
+
+function retainScalarSlots(
+	native: NativeFunctionPlan,
+	points: ReadonlyArray<NativeSuspensionPoint>,
+): ReadonlyArray<NativeSuspensionPoint> {
+	const { instructions, handlers } = native.body;
+	if (points.length < 2 || handlers.length !== 0) return points;
+	const successors = instructions.map((op, ip) => {
+		switch (op.opcode) {
+			case "JUMP":
+				return [op.targetIp];
+			case "JUMP_IF":
+				return ip + 1 < instructions.length ? [op.targetIp, ip + 1] : [op.targetIp];
+			case "RETURN":
+			case "THROW":
+			case "TERMINAL_YIELD":
+				return [];
+			default:
+				return ip + 1 < instructions.length ? [ip + 1] : [];
+		}
+	});
+	const predecessors: Array<Array<number>> = instructions.map(() => []);
+	for (const [ip, targets] of successors.entries())
+		for (const target of targets) predecessors[target]!.push(ip);
+	const suspensionIps = new Set(points.map((point) => point.instructionIp));
+	const layout = points.map((point) => ({
+		...point,
+		skipRestoreSlots: [] as Array<number>,
+		skipSaveSlots: [] as Array<number>,
+	}));
+	for (let index = 0; index + 1 < layout.length; index++) {
+		const source = layout[index]!;
+		const target = layout[index + 1]!;
+		if (
+			instructions[source.instructionIp]!.opcode !== "AWAIT" ||
+			instructions[target.instructionIp]!.opcode !== "AWAIT"
+		)
+			continue;
+		const candidates = source.registers.flatMap((register, slot) => {
+			const rep = native.registerRepresentations[register];
+			return (rep === "int32" || rep === "number" || rep === "boolean") &&
+				target.registers[slot] === register
+				? [slot]
+				: [];
+		});
+		if (candidates.length === 0) continue;
+
+		// All executions reaching the second await must enter through this resume.
+		// Other exits may unwind, provided they never need the deferred local.
+		const visited = new Set([source.instructionIp]);
+		const pending = [source.instructionIp + 1];
+		let complete = true;
+		while (pending.length !== 0) {
+			const ip = pending.pop()!;
+			if (visited.has(ip)) continue;
+			visited.add(ip);
+			if (ip === target.instructionIp) continue;
+			const next = successors[ip]!;
+			if (suspensionIps.has(ip) || next.some((successor) => successor <= ip)) {
+				complete = false;
+				break;
+			}
+			pending.push(...next);
+		}
+		if (
+			!complete ||
+			!visited.has(target.instructionIp) ||
+			[...visited].some(
+				(ip) =>
+					ip !== source.instructionIp &&
+					predecessors[ip]!.some((predecessor) => !visited.has(predecessor)),
+			)
+		)
+			continue;
+		const touched = new Set([
+			...vmInstructionWriteRegisters(instructions[source.instructionIp]!),
+			...(source.replayIps ?? []).flatMap((ip) =>
+				vmInstructionReadRegisters(instructions[ip]!),
+			),
+			...vmInstructionReadRegisters(instructions[target.instructionIp]!),
+		]);
+		for (const ip of visited) {
+			if (ip === source.instructionIp || ip === target.instructionIp) continue;
+			for (const register of vmInstructionReadRegisters(instructions[ip]!))
+				touched.add(register);
+			for (const register of vmInstructionWriteRegisters(instructions[ip]!))
+				touched.add(register);
+		}
+		for (const slot of candidates) {
+			if (touched.has(source.registers[slot]!)) continue;
+			source.skipRestoreSlots.push(slot);
+			target.skipSaveSlots.push(slot);
+		}
+	}
+	return layout.map(({ skipRestoreSlots, skipSaveSlots, ...point }) => ({
+		...point,
+		...(skipRestoreSlots.length === 0 ? {} : { skipRestoreSlots }),
+		...(skipSaveSlots.length === 0 ? {} : { skipSaveSlots }),
+	}));
 }
 
 function suspensionLayout(

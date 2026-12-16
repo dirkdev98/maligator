@@ -153,6 +153,34 @@ describe("native suspension storage", () => {
 		expect(native.storage!.definitionInitializedRegisters).toEqual([]);
 	});
 
+	it.each([
+		["retains", "", [0]],
+		["restores", "globalThis.observed = value;", undefined],
+	])(
+		"%s a scalar slot according to the reads between awaits",
+		(_description, observe, retained) => {
+			const image = compileSemanticProgramToProgramImage(
+				analyzeSourceAndRunSemanticAnalysis(
+					`globalThis.compute = async function compute(input) {
+					const value = input | 0;
+					await 0;
+					${observe}
+					await 1;
+					return value;
+				};`,
+					"/await-retained-scalar.js",
+				),
+			);
+			const plan = image.native.functions[1]!.storage!.suspension!;
+			expect(plan.slotCount).toBe(1);
+			expect(plan.points[0]?.skipRestoreSlots).toEqual(retained);
+			expect(plan.points[1]?.skipSaveSlots).toEqual(retained);
+			expect(deserializeCompilerArtifact(serializeCompilerArtifact(image))).toEqual(
+				image,
+			);
+		},
+	);
+
 	it("reuses snapshot slots for locals live at different suspension points", () => {
 		const image = compileSemanticProgramToProgramImage(
 			analyzeSourceAndRunSemanticAnalysis(
@@ -168,6 +196,7 @@ describe("native suspension storage", () => {
 		const union = new Set(plan.points.flatMap((point) => point.registers));
 		expect(union.size).toBeGreaterThan(largest);
 		expect(plan.slotCount).toBe(largest);
+		expect(plan.points.every((point) => point.skipSaveSlots === undefined)).toBe(true);
 		expect(deserializeCompilerArtifact(serializeCompilerArtifact(image))).toEqual(image);
 	});
 

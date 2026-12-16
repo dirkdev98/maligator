@@ -7867,7 +7867,8 @@ function emitResumableFunction(
 			`r${register} = ${unboxedSnapshot(reps[register]!, value)};`;
 		lines.push(`        case ${resumeIp}:`);
 		for (const [slot, register] of point.registers.entries())
-			lines.push(`            ${restore(register, `__suspend_slots[${slot}]`)}`);
+			if (!point.skipRestoreSlots?.includes(slot))
+				lines.push(`            ${restore(register, `__suspend_slots[${slot}]`)}`);
 		for (const ip of point.replayIps ?? []) {
 			const producer = fn.instructions[ip]!;
 			if (producer.opcode !== "BINARY") throw new Error("Invalid scalar replay");
@@ -7890,7 +7891,14 @@ function emitResumableFunction(
 		if (tracedSpills.length > 0)
 			lines.push(
 				`            if (__builtin_expect(vm->isolate->gc_marking_active, 0)) {`,
-				`                mal_coroutine_clear_snapshot(__suspend_slots, ${point.registers.length});`,
+				...(point.skipRestoreSlots === undefined
+					? [
+							`                mal_coroutine_clear_snapshot(__suspend_slots, ${point.registers.length});`,
+						]
+					: tracedSpills.map(
+							(slot) =>
+								`                mal_coroutine_clear_snapshot(__suspend_slots + ${slot}, 1);`,
+						)),
 				`            } else {`,
 				...tracedSpills.map(
 					(slot) => `                __suspend_slots[${slot}] = MAL_VALUE_UNDEFINED;`,
@@ -13683,8 +13691,10 @@ class NativeInstructionEmission {
 		if (point === undefined) throw new Error("Native suspension lacks a spill plan");
 		if (this.coro.suspension.slotCount === 0) return [];
 		// A fresh or restored snapshot has no heap edges in slots about to be written.
-		return point.registers.map(
-			(register, slot) => `__suspend_slots[${slot}] = ${this.boxed(register)};`,
+		return point.registers.flatMap((register, slot) =>
+			point.skipSaveSlots?.includes(slot)
+				? []
+				: [`__suspend_slots[${slot}] = ${this.boxed(register)};`],
 		);
 	}
 

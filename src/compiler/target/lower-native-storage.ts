@@ -2131,6 +2131,14 @@ export function validateNativeStorage(
 							sameNumbers(
 								point.replayIps ?? [],
 								suspension.points[index]!.replayIps ?? [],
+							) &&
+							sameNumbers(
+								point.skipRestoreSlots ?? [],
+								suspension.points[index]!.skipRestoreSlots ?? [],
+							) &&
+							sameNumbers(
+								point.skipSaveSlots ?? [],
+								suspension.points[index]!.skipSaveSlots ?? [],
 							),
 					)) &&
 			stored.literalPropertyDefinitions.length ===
