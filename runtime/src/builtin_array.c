@@ -5273,6 +5273,34 @@ static MalValue mal_builtin_array_keys(MalVm *vm, MalValue this_value, const Mal
     return mal_builtin_array_prototype_iterator(vm, this_value, MAL_ITERATOR_ARRAY_KEYS);
 }
 
+static MalValue mal_builtin_array_keys_spread_count(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 arg_count,
+    MalValue new_target, MalValue callee
+) {
+    (void) new_target;
+    (void) callee;
+    MalValue keys = arg_count > 0 ? args[0] : MAL_VALUE_UNDEFINED;
+    if (mal_value_is_array_object(receiver) && mal_value_is_native_function_object(keys) &&
+        mal_value_to_native_function_object(keys)->callback == mal_builtin_array_keys &&
+        mal_vm_array_iteration_intact(vm) && mal_vm_iterator_lookups_intact(vm)
+#if MAL_REALMS
+        && mal_vm_callee_realm(vm, keys) == vm->current_realm
+#endif
+    ) {
+        // The keys iterator only reads length, so holes and indexed accessors are inert.
+        return mal_ops_number_value((f64) mal_value_to_array_object(receiver)->length);
+    }
+
+    MalCompletion iterator = mal_vm_call_cached_checked(vm, keys, receiver, nullptr, 0);
+    if (iterator.kind != MAL_COMPLETION_NORMAL) {
+        vm->completion = iterator;
+        return MAL_VALUE_UNDEFINED;
+    }
+    MalValue result = mal_builtin_array_from_iterable(vm, iterator.value);
+    if (!mal_value_is_array_object(result)) return result;
+    return mal_ops_number_value((f64) mal_value_to_array_object(result)->length);
+}
+
 static MalValue mal_builtin_array_entries(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) args;
     (void) arg_count;
@@ -6213,6 +6241,15 @@ void mal_builtin_array_install(MalVm *vm) {
             mal_intrinsic_ascii(vm, "__arraySpreadCount"),
             1,
             mal_builtin_array_spread_count
+        )
+    );
+    vm->intrinsics[MAL_INTRINSIC_ARRAY_KEYS_SPREAD_COUNT] = mal_value_from_native_function_object(
+        mal_native_function_object_new_arity(
+            &vm->heap,
+            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+            mal_intrinsic_ascii(vm, "__arrayKeysSpreadCount"),
+            1,
+            mal_builtin_array_keys_spread_count
         )
     );
     mal_builtin_members_define(vm, prototype, MAL_BUILTIN_MEMBER_array_iteration);

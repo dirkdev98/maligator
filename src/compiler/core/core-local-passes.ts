@@ -3238,6 +3238,41 @@ const forwardPositionalArguments: CoreFunctionPass = {
 	},
 };
 
+function privateArrayKeysCall(
+	program: CoreProgram,
+	fn: CoreFunctionStore,
+	spread: CoreInstructionId,
+	source: CoreValueId,
+): { call: CoreInstructionId; callee: CoreValueId; receiver: CoreValueId } | undefined {
+	if (
+		fn.kernel.valueDefinitionKind(source) !== 1 ||
+		fn.valueUseCount(source) !== 1 ||
+		fn.kernel.valueHandlerUseCount(source) !== 0
+	)
+		return undefined;
+	const call = coreInstructionId(fn.kernel.valueDefinitionOwner(source));
+	if (
+		fn.instructionNext(call) !== spread ||
+		fn.instructionCode(call) !== Op.call ||
+		fn.kernel.instructionOperandCount(call) !== 2 ||
+		fn.instructionAttributes(call).argumentMode !== undefined
+	)
+		return undefined;
+	const callee = instructionOperand(fn, call, 0)!;
+	const receiver = instructionOperand(fn, call, 1)!;
+	if (fn.kernel.valueDefinitionKind(callee) !== 1) return undefined;
+	const lookup = coreInstructionId(fn.kernel.valueDefinitionOwner(callee));
+	if (
+		fn.instructionCode(lookup) !== Op.loadPropertyStatic ||
+		instructionOperand(fn, lookup, 0) !== receiver
+	)
+		return undefined;
+	const key = fn.instructionAttributes(lookup).stringIndex;
+	return typeof key === "number" && program.stringConstantText(key) === "keys"
+		? { call, callee, receiver }
+		: undefined;
+}
+
 const countSpreadArray: CoreFunctionPass = {
 	name: "count-spread-array",
 	stage: "canonicalize",
@@ -3262,15 +3297,25 @@ const countSpreadArray: CoreFunctionPass = {
 			editor ??= CoreEditor.open(program, item.function);
 			const block = fn.instructionBlock(spread);
 			const source = fn.kernel.operandAt(fn.kernel.instructionOperandStart(spread));
+			const keys = privateArrayKeysCall(program, fn, spread, source);
 			const helper = editor.insertInstruction(block, spread, "loadIntrinsic", [], {
-				attributes: { intrinsic: "__arraySpreadCount" },
+				attributes: {
+					intrinsic: keys === undefined ? "__arraySpreadCount" : "__arrayKeysSpreadCount",
+				},
 			}).outputs[0]!;
-			const receiver = editor.insertInstruction(block, spread, "createUndefined", [])
-				.outputs[0]!;
-			editor.replaceInstruction(read, "call", [helper, receiver, source], {
-				sourcePosition: fn.instructionSourcePosition(spread),
-			});
+			const receiver =
+				keys?.receiver ??
+				editor.insertInstruction(block, spread, "createUndefined", []).outputs[0]!;
+			editor.replaceInstruction(
+				read,
+				"call",
+				[helper, receiver, keys?.callee ?? source],
+				{
+					sourcePosition: fn.instructionSourcePosition(keys?.call ?? spread),
+				},
+			);
 			editor.removeInstruction(spread);
+			if (keys !== undefined) editor.removeInstruction(keys.call);
 		}
 		return editor?.commit();
 	},
