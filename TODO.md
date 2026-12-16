@@ -533,12 +533,6 @@ Runtime eval may remove source closure without invalidating authority closure.
       exhaustion. Add only counters needed to prove limits and require end-to-end evidence
       before narrowing indexes or growing caches.
 
-- [ ] Update the remaining whole-program captured-slot walks from the program-flow log,
-      as the numeric captured-cell proof does. `coreClosedCapturedValueSlots` (call-target
-      cell sets) and generator fusion's privacy index still visit every function after
-      any body edit, reusing only per-function scans. Neither shows as its own owner in
-      the self-compile owner sample, so price them before changing them.
-
 - [ ] Make the analyses behind `value-kind-observation-folding` and
       `fold-static-property-reads` cheaper. No check without an analysis skips their
       candidates: every equality, `!`, typeof comparison and property read needs value
