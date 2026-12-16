@@ -149,7 +149,10 @@ import {
 } from "./lower-native-storage.ts";
 import type { NativeStringTransformPlan } from "./lower-native-string-transforms.ts";
 import { nativeSuspensionIps } from "./lower-native-suspension.ts";
-import type { NativeSuspensionPlan } from "./lower-native-suspension.ts";
+import type {
+	NativeSuspensionPlan,
+	NativeSuspensionPoint,
+} from "./lower-native-suspension.ts";
 import { analyzeNativeBodyFacts, registerLiveAt } from "./native-body-facts.ts";
 import type { NativeBodyFacts } from "./native-body-facts.ts";
 import { nativeControlFlowContract } from "./native-control-flow.ts";
@@ -1534,6 +1537,7 @@ function nativePositionEntry(
 }
 
 interface CoroutineContext {
+	readonly suspensionByIp: ReadonlyMap<number, NativeSuspensionPoint>;
 	readonly suspension: NativeSuspensionPlan;
 	readonly snapshotTraceMask: string;
 	positionEntry(ip: number): number;
@@ -7609,7 +7613,9 @@ function emitResumableFunction(
 	// arguments live in a separate boxed buffer traced as frame metadata.
 	const snapshotTraceWords = new Uint32Array(Math.ceil(suspension.slotCount / 32));
 	let traceSlotCount = 0;
+	const suspensionByIp = new Map<number, NativeSuspensionPoint>();
 	for (const point of suspension.points) {
+		suspensionByIp.set(point.instructionIp, point);
 		for (const [slot, register] of point.registers.entries()) {
 			if (!snapshotValueMayTrace(reps[register]!)) continue;
 			const word = slot >>> 5;
@@ -7655,6 +7661,7 @@ function emitResumableFunction(
 	const inactiveRootMasks = nativeInactiveRootMasks(native.gc.safepoints, registerSlots);
 	const rootMaskStatements = nativeRootMaskStatements(inactiveRootMasks.values());
 	const coro: CoroutineContext = {
+		suspensionByIp,
 		suspension,
 		snapshotTraceMask,
 		positionEntry: (ip) => {
@@ -7884,9 +7891,7 @@ function emitResumableFunction(
 		}),
 	);
 	for (const resumeIp of resumePoints) {
-		const point = suspension.points.find(
-			(point) => point.instructionIp + 1 === resumeIp,
-		)!;
+		const point = suspensionByIp.get(resumeIp - 1)!;
 		const op = fn.instructions[point.instructionIp]!;
 		const restore = (register: number, value: string) =>
 			`r${register} = ${unboxedSnapshot(reps[register]!, value)};`;
@@ -13710,9 +13715,7 @@ class NativeInstructionEmission {
 
 	suspendSnapshot(): Array<string> {
 		if (this.coro === null) throw new Error("Suspension outside a native coroutine");
-		const point = this.coro.suspension.points.find(
-			(point) => point.instructionIp === this.ip,
-		);
+		const point = this.coro.suspensionByIp.get(this.ip);
 		if (point === undefined) throw new Error("Native suspension lacks a spill plan");
 		if (this.coro.suspension.slotCount === 0) return [];
 		// A fresh or restored snapshot has no heap edges in slots about to be written.
