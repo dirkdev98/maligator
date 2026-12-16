@@ -5369,6 +5369,9 @@ static MalValue mal_builtin_array_keys_spread_count(
         return mal_ops_number_value((f64) mal_value_to_array_object(receiver)->length);
     }
 
+    MalValue map_count;
+    if (mal_builtin_map_keys_count(vm, receiver, keys, &map_count)) return map_count;
+
     MalCompletion iterator = mal_vm_call_cached_checked(vm, keys, receiver, nullptr, 0);
     if (iterator.kind != MAL_COMPLETION_NORMAL) {
         vm->completion = iterator;

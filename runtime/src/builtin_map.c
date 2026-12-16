@@ -778,6 +778,18 @@ static MalValue mal_builtin_map_prototype_keys(MalVm *vm, MalValue this_value, c
     return mal_builtin_map_prototype_iterator(vm, this_value, MAL_ITERATOR_MAP_KEYS);
 }
 
+bool mal_builtin_map_keys_count(MalVm *vm, MalValue receiver, MalValue keys, MalValue *out) {
+    if (!mal_value_is_map_object(receiver) || !mal_value_is_native_function_object(keys) ||
+        mal_value_to_native_function_object(keys)->callback != mal_builtin_map_prototype_keys ||
+        !mal_vm_collection_iteration_intact(vm) || !mal_vm_iterator_lookups_intact(vm)
+#if MAL_REALMS
+        || mal_vm_callee_realm(vm, keys) != vm->current_realm
+#endif
+    ) return false;
+    *out = mal_ops_number_value((f64) mal_map_object_size(mal_value_to_map_object(receiver)));
+    return true;
+}
+
 static MalValue mal_builtin_map_prototype_values(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) args;
     (void) arg_count;

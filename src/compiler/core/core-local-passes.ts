@@ -3241,7 +3241,7 @@ const forwardPositionalArguments: CoreFunctionPass = {
 	},
 };
 
-function privateArrayKeysCall(
+function privateKeysCall(
 	program: CoreProgram,
 	fn: CoreFunctionStore,
 	spread: CoreInstructionId,
@@ -3383,7 +3383,7 @@ const countSpreadArray: CoreFunctionPass = {
 			editor ??= CoreEditor.open(program, item.function);
 			const block = fn.instructionBlock(spread);
 			const source = fn.kernel.operandAt(fn.kernel.instructionOperandStart(spread));
-			const keys = privateArrayKeysCall(program, fn, spread, source);
+			const keys = privateKeysCall(program, fn, spread, source);
 			const helper = editor.insertInstruction(block, spread, "loadIntrinsic", [], {
 				attributes: {
 					intrinsic: keys === undefined ? "__arraySpreadCount" : "__arrayKeysSpreadCount",

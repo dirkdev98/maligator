@@ -9,6 +9,8 @@
  */
 void mal_builtin_map_install(MalVm *vm);
 
+bool mal_builtin_map_keys_count(MalVm *vm, MalValue receiver, MalValue keys, MalValue *out);
+
 MalValue mal_builtin_map_prototype_for_each(
     MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count,
     MalValue new_target, MalValue callee
