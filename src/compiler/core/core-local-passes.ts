@@ -3498,6 +3498,71 @@ const projectDataViewConstructorRead: CoreFunctionPass = {
 	},
 };
 
+const projectTypedArraySubarrayLength: CoreFunctionPass = {
+	name: "project-typed-array-subarray-length",
+	stage: "canonicalize",
+	requiredFunctionOpcodesAny: ["call"],
+	candidates: { dependencies: ["body"], opcodes: ["call"] },
+	requiredAnalyses: [],
+	wakesOn: ["body", "cfg"],
+	changes: LOCAL_CHANGES,
+	budget: LOCAL_BUDGET,
+	run(context) {
+		const { program, item } = context;
+		const fn = program.function(item.function);
+		let editor: CoreEditor | undefined;
+		for (const site of context.instructions()) {
+			const count = fn.kernel.instructionOperandCount(site);
+			if (
+				count < 2 ||
+				count > 4 ||
+				fn.instructionAttributes(site).argumentMode !== undefined
+			)
+				continue;
+			const result = instructionResult(fn, site, 0)!;
+			const read = adjacentCoreTypedArrayResultExtentRead(
+				program,
+				fn,
+				site,
+				result,
+				"length",
+			);
+			if (read === undefined) continue;
+			const method = instructionOperand(fn, site, 0)!;
+			const receiver = instructionOperand(fn, site, 1)!;
+			const lookup = definingInstruction(fn, method);
+			if (
+				lookup === undefined ||
+				fn.instructionCode(lookup) !== Op.loadPropertyStatic ||
+				instructionOperand(fn, lookup, 0) !== receiver
+			)
+				continue;
+			const name = fn.instructionAttributes(lookup).stringIndex;
+			if (typeof name !== "number" || program.stringConstantText(name) !== "subarray")
+				continue;
+
+			editor ??= CoreEditor.open(program, fn.id);
+			const helper = editor.insertInstruction(
+				fn.instructionBlock(site),
+				site,
+				"loadIntrinsic",
+				[],
+				{
+					attributes: { intrinsic: "__typedArraySubarrayLength" },
+				},
+			).outputs[0]!;
+			const indices = Array.from({ length: count - 2 }, (_, index) =>
+				instructionOperand(fn, site, index + 2)!,
+			);
+			editor.replaceInstruction(read, "call", [helper, receiver, method, ...indices], {
+				sourcePosition: fn.instructionSourcePosition(site),
+			});
+			editor.removeInstruction(site);
+		}
+		return editor?.commit();
+	},
+};
+
 const countSpreadArray: CoreFunctionPass = {
 	name: "count-spread-array",
 	stage: "canonicalize",
@@ -4863,6 +4928,7 @@ export const CORE_LOCAL_CANONICALIZATION_PASSES: ReadonlyArray<CoreFunctionPass>
 	spreadArrayLiteralArguments,
 	countSpreadArray,
 	projectPrivateConstructorExtent,
+	projectTypedArraySubarrayLength,
 	countIteratorRest,
 	projectLastElementSlice,
 	scalarizeRestArgumentReads,
