@@ -173,3 +173,6 @@ MalValue mal_known_native_mal_ta_subarray_length(MalVm *vm, MalValue receiver, c
 MalValue mal_known_native_mal_ta_constructor_byte_length(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
     return mal_ta_constructor_byte_length(vm, receiver, args, count, target, callee);
 }
+MalValue mal_known_native_mal_ta_subarray_byte_length(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
+    return mal_ta_subarray_byte_length(vm, receiver, args, count, target, callee);
+}
