@@ -148,6 +148,84 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_ARRAY_KEYS_SPREAD_COUNT%\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_ARRAY_KEYS_SPREAD_COUNT%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_ARRAY_KEYS_SPREAD_COUNT%",
+				"MAL_INTRINSIC_ARRAY_KEYS_SPREAD_COUNT"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_ARRAY_KEYS_SPREAD_COUNT%\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_ARRAY_KEYS_SPREAD_COUNT%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_ARRAY_KEYS_SPREAD_COUNT%",
+				"MAL_INTRINSIC_ARRAY_KEYS_SPREAD_COUNT"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_ARRAY_SLICE_LAST_ELEMENT%\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_ARRAY_SLICE_LAST_ELEMENT%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_ARRAY_SLICE_LAST_ELEMENT%",
+				"MAL_INTRINSIC_ARRAY_SLICE_LAST_ELEMENT"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_ARRAY_SLICE_LAST_ELEMENT%\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_ARRAY_SLICE_LAST_ELEMENT%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_ARRAY_SLICE_LAST_ELEMENT%",
+				"MAL_INTRINSIC_ARRAY_SLICE_LAST_ELEMENT"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_ARRAY_SPREAD_COUNT%\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_ARRAY_SPREAD_COUNT%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_ARRAY_SPREAD_COUNT%",
+				"MAL_INTRINSIC_ARRAY_SPREAD_COUNT"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_ARRAY_SPREAD_COUNT%\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_ARRAY_SPREAD_COUNT%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_ARRAY_SPREAD_COUNT%",
+				"MAL_INTRINSIC_ARRAY_SPREAD_COUNT"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_ASYNC_FUNCTION_CONSTRUCTOR%\",\"length\"]",
 			"owner": "%MAL_INTRINSIC_ASYNC_FUNCTION_CONSTRUCTOR%",
 			"ownerPaths": [
@@ -1485,6 +1563,32 @@
 			"id": "[\"%MAL_INTRINSIC_ITERATOR_HELPER_PROTOTYPE%.return\",\"name\"]",
 			"owner": "%MAL_INTRINSIC_ITERATOR_HELPER_PROTOTYPE%.return",
 			"ownerPaths": ["%MAL_INTRINSIC_ITERATOR_HELPER_PROTOTYPE%.return"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_ITERATOR_REST_COUNT%\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_ITERATOR_REST_COUNT%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_ITERATOR_REST_COUNT%",
+				"MAL_INTRINSIC_ITERATOR_REST_COUNT"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_ITERATOR_REST_COUNT%\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_ITERATOR_REST_COUNT%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_ITERATOR_REST_COUNT%",
+				"MAL_INTRINSIC_ITERATOR_REST_COUNT"
+			],
 			"key": "name",
 			"kind": "data",
 			"operations": [],
@@ -161763,6 +161867,84 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_ARRAY_KEYS_SPREAD_COUNT%\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_ARRAY_KEYS_SPREAD_COUNT%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_ARRAY_KEYS_SPREAD_COUNT%",
+				"MAL_INTRINSIC_ARRAY_KEYS_SPREAD_COUNT"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_ARRAY_KEYS_SPREAD_COUNT%"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_ARRAY_KEYS_SPREAD_COUNT%\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_ARRAY_KEYS_SPREAD_COUNT%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_ARRAY_KEYS_SPREAD_COUNT%",
+				"MAL_INTRINSIC_ARRAY_KEYS_SPREAD_COUNT"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_ARRAY_KEYS_SPREAD_COUNT%"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_ARRAY_SLICE_LAST_ELEMENT%\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_ARRAY_SLICE_LAST_ELEMENT%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_ARRAY_SLICE_LAST_ELEMENT%",
+				"MAL_INTRINSIC_ARRAY_SLICE_LAST_ELEMENT"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_ARRAY_SLICE_LAST_ELEMENT%"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_ARRAY_SLICE_LAST_ELEMENT%\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_ARRAY_SLICE_LAST_ELEMENT%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_ARRAY_SLICE_LAST_ELEMENT%",
+				"MAL_INTRINSIC_ARRAY_SLICE_LAST_ELEMENT"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_ARRAY_SLICE_LAST_ELEMENT%"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_ARRAY_SPREAD_COUNT%\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_ARRAY_SPREAD_COUNT%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_ARRAY_SPREAD_COUNT%",
+				"MAL_INTRINSIC_ARRAY_SPREAD_COUNT"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_ARRAY_SPREAD_COUNT%"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_ARRAY_SPREAD_COUNT%\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_ARRAY_SPREAD_COUNT%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_ARRAY_SPREAD_COUNT%",
+				"MAL_INTRINSIC_ARRAY_SPREAD_COUNT"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_ARRAY_SPREAD_COUNT%"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_ASYNC_FUNCTION_CONSTRUCTOR%\",\"<call>\"]",
 			"owner": "%MAL_INTRINSIC_ASYNC_FUNCTION_CONSTRUCTOR%",
 			"ownerPaths": [
@@ -162554,6 +162736,32 @@
 			"kind": "construct",
 			"operations": ["%MAL_INTRINSIC_ITERATOR_HELPER_PROTOTYPE%.return"],
 			"task": "M-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_ITERATOR_REST_COUNT%\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_ITERATOR_REST_COUNT%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_ITERATOR_REST_COUNT%",
+				"MAL_INTRINSIC_ITERATOR_REST_COUNT"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_ITERATOR_REST_COUNT%"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_ITERATOR_REST_COUNT%\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_ITERATOR_REST_COUNT%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_ITERATOR_REST_COUNT%",
+				"MAL_INTRINSIC_ITERATOR_REST_COUNT"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_ITERATOR_REST_COUNT%"],
+			"task": "N-06",
 			"decisions": []
 		},
 		{
@@ -318688,6 +318896,16 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"[[roots]]\",\"MAL_INTRINSIC_ARRAY_KEYS_SPREAD_COUNT\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "MAL_INTRINSIC_ARRAY_KEYS_SPREAD_COUNT",
+			"kind": "binding",
+			"operations": ["%MAL_INTRINSIC_ARRAY_KEYS_SPREAD_COUNT%"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"[[roots]]\",\"MAL_INTRINSIC_ARRAY_PROTOTYPE\"]",
 			"owner": "[[roots]]",
 			"ownerPaths": ["[[roots]]"],
@@ -318764,6 +318982,26 @@
 			"key": "MAL_INTRINSIC_ARRAY_PROTOTYPE_VALUES",
 			"kind": "binding",
 			"operations": ["Array.prototype.values"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"[[roots]]\",\"MAL_INTRINSIC_ARRAY_SLICE_LAST_ELEMENT\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "MAL_INTRINSIC_ARRAY_SLICE_LAST_ELEMENT",
+			"kind": "binding",
+			"operations": ["%MAL_INTRINSIC_ARRAY_SLICE_LAST_ELEMENT%"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"[[roots]]\",\"MAL_INTRINSIC_ARRAY_SPREAD_COUNT\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "MAL_INTRINSIC_ARRAY_SPREAD_COUNT",
+			"kind": "binding",
+			"operations": ["%MAL_INTRINSIC_ARRAY_SPREAD_COUNT%"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -319874,6 +320112,16 @@
 			"key": "MAL_INTRINSIC_ITERATOR_PROTOTYPE",
 			"kind": "binding",
 			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"[[roots]]\",\"MAL_INTRINSIC_ITERATOR_REST_COUNT\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "MAL_INTRINSIC_ITERATOR_REST_COUNT",
+			"kind": "binding",
+			"operations": ["%MAL_INTRINSIC_ITERATOR_REST_COUNT%"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -333038,6 +333286,18 @@
 			"identities": ["%MAL_INTRINSIC_ARRAY_ITERATOR_PROTOTYPE%.next"]
 		},
 		{
+			"id": "%MAL_INTRINSIC_ARRAY_KEYS_SPREAD_COUNT%",
+			"identities": ["%MAL_INTRINSIC_ARRAY_KEYS_SPREAD_COUNT%"]
+		},
+		{
+			"id": "%MAL_INTRINSIC_ARRAY_SLICE_LAST_ELEMENT%",
+			"identities": ["%MAL_INTRINSIC_ARRAY_SLICE_LAST_ELEMENT%"]
+		},
+		{
+			"id": "%MAL_INTRINSIC_ARRAY_SPREAD_COUNT%",
+			"identities": ["%MAL_INTRINSIC_ARRAY_SPREAD_COUNT%"]
+		},
+		{
 			"id": "%MAL_INTRINSIC_ASYNC_FUNCTION_CONSTRUCTOR%",
 			"identities": ["%MAL_INTRINSIC_ASYNC_FUNCTION_CONSTRUCTOR%"]
 		},
@@ -333158,6 +333418,10 @@
 		{
 			"id": "%MAL_INTRINSIC_ITERATOR_HELPER_PROTOTYPE%.return",
 			"identities": ["%MAL_INTRINSIC_ITERATOR_HELPER_PROTOTYPE%.return"]
+		},
+		{
+			"id": "%MAL_INTRINSIC_ITERATOR_REST_COUNT%",
+			"identities": ["%MAL_INTRINSIC_ITERATOR_REST_COUNT%"]
 		},
 		{
 			"id": "%MAL_INTRINSIC_MAP_ITERATOR_PROTOTYPE%.next",
