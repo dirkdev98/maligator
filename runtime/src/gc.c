@@ -2883,6 +2883,9 @@ static void mal_gc_scan_roots(MalVm *vm) {
     if (measure) g_gc->minor_root_shape_ns += mal_monotonic_now_ns() - lap_ns;
     mal_gc_mark_string(vm->heap.native_function_length_key);
     mal_gc_mark_string(vm->heap.native_function_name_key);
+    for (usize i = 0; i < MAL_WIDE_CODE_UNIT_CACHE_CAPACITY; i++) {
+        mal_gc_mark_string(vm->wide_code_unit_strings[i]);
+    }
     if (vm->tiny_string_cache != nullptr) {
         for (usize i = 0; i < MAL_TINY_STRING_CACHE_CAPACITY; ++i) {
             mal_gc_mark_string(vm->tiny_string_cache[i]);

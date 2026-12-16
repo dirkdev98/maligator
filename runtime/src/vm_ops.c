@@ -12968,7 +12968,7 @@ bool mal_vm_iterator_try_string_cursor_step_full(
             const MalStringIteratorPart *next = &frontier->stack[frontier->count - 1];
             if (next->string->storage >= MAL_STRING_STORAGE_DEPENDENT) return false;
             c16 first = mal_string_flat_code_unit_at(next->string, next->offset);
-            if (first > UINT8_MAX || vm->code_unit_strings[first] == nullptr) return false;
+            if (mal_utf16_is_lead_surrogate(first) || mal_vm_cached_code_unit(vm, first) == nullptr) return false;
             MalStringSegment segment;
             if (!mal_string_cursor_segment(cursor, &segment)) return false;
         }
@@ -12978,8 +12978,8 @@ bool mal_vm_iterator_try_string_cursor_step_full(
         if (string->storage == MAL_STRING_STORAGE_CONS) return false;
         unit = mal_string_code_unit_at(string, (usize) iterator->index);
     }
-    if (unit > UINT8_MAX) return false;
-    MalString *character = vm->code_unit_strings[unit];
+    if (mal_utf16_is_lead_surrogate(unit)) return false;
+    MalString *character = mal_vm_cached_code_unit(vm, unit);
     if (character == nullptr) return false;
     iterator->index++;
     if (cursor != nullptr) {

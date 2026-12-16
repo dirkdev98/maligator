@@ -1014,6 +1014,7 @@ static void mal_vm_init_language_state(MalVm *vm, const MalRuntimeImage *program
         vm->code_unit_strings[i] = nullptr;
     }
 
+    memset(vm->wide_code_unit_strings, 0, sizeof(vm->wide_code_unit_strings));
     memset(vm->builtin_instance_prototypes, 0, sizeof(vm->builtin_instance_prototypes));
     mal_intrinsics_init(vm);
 

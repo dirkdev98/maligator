@@ -344,12 +344,11 @@ MalString *mal_property_atomize_string(MalVm *vm, MalString *string) {
 }
 
 MalString *mal_intrinsic_code_unit(MalVm *vm, c16 code_unit) {
+    MalString *cached = mal_vm_cached_code_unit(vm, code_unit);
+    if (cached != nullptr) return cached;
     if (code_unit > UINT8_MAX) {
-        return mal_string_new_copy(&vm->heap, &code_unit, 1);
-    }
-
-    MalString *cached = vm->code_unit_strings[code_unit];
-    if (cached != nullptr) {
+        cached = mal_string_new_copy(&vm->heap, &code_unit, 1);
+        vm->wide_code_unit_strings[code_unit & (MAL_WIDE_CODE_UNIT_CACHE_CAPACITY - 1)] = cached;
         return cached;
     }
 

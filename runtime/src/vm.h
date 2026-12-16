@@ -19,6 +19,7 @@
 #define MAL_ASYNC_FUNCTION_STATE_POOL_LIMIT 64
 #define MAL_TINY_STRING_CACHE_CAPACITY 256
 #define MAL_SMALL_UINT_STRING_CACHE_CAPACITY 1024
+#define MAL_WIDE_CODE_UNIT_CACHE_CAPACITY 64
 #define MAL_SMALL_BIGINT_CACHE_MIN (-128)
 #define MAL_SMALL_BIGINT_CACHE_CAPACITY 384
 #define MAL_SHAPE_COPY_CACHE_CAPACITY 64
@@ -2589,6 +2590,7 @@ typedef struct MalVm {
      * from character extraction, iteration, RegExp, and string-spread paths.
      */
     MalString *code_unit_strings[256];
+    MalString *wide_code_unit_strings[MAL_WIDE_CODE_UNIT_CACHE_CAPACITY];
     /** Root-locale case conversions of atoms, as atoms; see mal_builtin_string_case_known. */
     struct {
         MalString *input;
@@ -2747,6 +2749,12 @@ typedef struct MalVm {
     MalValue async_resource_key;
     void (*async_hook_emit)(MalVm *, MalAsyncHookEvent, MalValue *, i32);
 } MalVm;
+
+static inline MalString *mal_vm_cached_code_unit(MalVm *vm, c16 unit) {
+    if (unit <= UINT8_MAX) return vm->code_unit_strings[unit];
+    MalString *cached = vm->wide_code_unit_strings[unit & (MAL_WIDE_CODE_UNIT_CACHE_CAPACITY - 1)];
+    return cached != nullptr && mal_string_flat_code_unit_at(cached, 0) == unit ? cached : nullptr;
+}
 
 static inline __attribute__((always_inline)) bool mal_vm_gc_poll_requested(const MalVm *vm) {
     return mal_gc_poll_requested_in(vm->isolate);

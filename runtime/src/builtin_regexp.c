@@ -73,7 +73,7 @@ static MalValue regexp_substring(MalVm *vm, MalString *s, i32 start, i32 end) {
     }
     if (length == 1) {
         c16 unit = mal_string_code_unit_at(s, (usize) start);
-        MalString *cached = unit <= UINT8_MAX ? vm->code_unit_strings[unit] : nullptr;
+        MalString *cached = mal_vm_cached_code_unit(vm, unit);
         return mal_value_from_string(cached != nullptr ? cached : mal_intrinsic_code_unit(vm, unit));
     }
     if (length == 0) return mal_value_from_string(mal_intrinsic_hot_ascii(vm, MAL_HOT_KEY_EMPTY));

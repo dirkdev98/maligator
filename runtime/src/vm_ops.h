@@ -3899,7 +3899,7 @@ static inline MalValue mal_vm_indexed_fast_load_full(MalVm *vm, MalValue object_
             MalString *string = mal_value_to_string(object_value);
             if (index >= 0.0 && index < (f64) mal_string_length(string) && index == (f64) (u32) index) {
                 c16 unit = mal_string_code_unit_at(string, (usize) index);
-                MalString *cached = unit <= UINT8_MAX ? vm->code_unit_strings[unit] : nullptr;
+                MalString *cached = mal_vm_cached_code_unit(vm, unit);
                 return mal_value_from_string(cached != nullptr ? cached : mal_intrinsic_code_unit(vm, unit));
             }
         }
@@ -3981,7 +3981,7 @@ static inline __attribute__((always_inline)) bool mal_vm_string_try_get_index(
         string = string->parent;
     }
     c16 unit = mal_string_flat_code_unit_at(string, position);
-    MalString *character = unit <= UINT8_MAX ? vm->code_unit_strings[unit] : nullptr;
+    MalString *character = mal_vm_cached_code_unit(vm, unit);
     if (character == nullptr) return false;
     *out = mal_value_from_string(character);
     return true;
@@ -4708,7 +4708,7 @@ static inline bool mal_vm_iterator_try_string_cursor_step(
         }
         if (leaf != nullptr) {
             c16 unit = mal_string_flat_code_unit_at(leaf, offset);
-            MalString *character = unit <= UINT8_MAX ? vm->code_unit_strings[unit] : nullptr;
+            MalString *character = mal_utf16_is_lead_surrogate(unit) ? nullptr : mal_vm_cached_code_unit(vm, unit);
             if (character != nullptr) {
                 iterator->index = index + 1;
                 if (cursor != nullptr) {
@@ -4924,7 +4924,7 @@ static inline bool mal_vm_deferred_values_try_step(
             string = string->parent;
         }
         c16 unit = mal_string_flat_code_unit_at(string, offset);
-        MalString *character = unit <= UINT8_MAX ? vm->code_unit_strings[unit] : nullptr;
+        MalString *character = mal_utf16_is_lead_surrogate(unit) ? nullptr : mal_vm_cached_code_unit(vm, unit);
         if (character == nullptr) return false;
         cursor->index = index + 1;
         *value_out = mal_value_from_string(character);

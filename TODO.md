@@ -882,13 +882,6 @@ distinct when measuring text work.
       1,297 instructions against Node's 789 and Bun's 641 after writing capture
       strings directly into the result. Profile the matcher and result property reads.
 
-- [ ] Reuse one-unit strings above 0xFF. `mal_intrinsic_code_unit` caches units up to
-      0xFF only, so `str[i]`, `charAt`, `for...of` and the String iterator allocate a
-      new string for every other BMP character, and a surrogate pair always allocates.
-      No current workload reads non-Latin-1 text by character; the mixed-text pipeline
-      uses `charCodeAt`. Take this up with one that does, and compare a small
-      direct-mapped cache with interning.
-
 - [ ] Resolve the record-route regressions before accepting pure String scan lowering.
       The current same-source ordering experiment rejects moving subject admission ahead
       of builder guards: admitted short copies slowed in every pair. Emission-off parser
