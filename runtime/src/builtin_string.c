@@ -4243,7 +4243,8 @@ static bool mal_builtin_string_split_projection_impl(
     u32 *length_out,
     bool identity_locked
 ) {
-    if (output_count == 0 || output_count > MAL_STRING_SPLIT_PROJECTION_MAX_OUTPUTS ||
+    // Primitive separators bypass the Symbol.split protocol in the builtin.
+    if (output_count > MAL_STRING_SPLIT_PROJECTION_MAX_OUTPUTS ||
         !mal_value_is_string(receiver) || !mal_value_is_string(separator_value) ||
         (!identity_locked &&
          (!mal_value_is_native_function_object(callee) ||

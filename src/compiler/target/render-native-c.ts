@@ -8011,6 +8011,13 @@ interface NativeStringSplitProjectionSite {
 	>;
 }
 
+function splitProjectionSpanArguments(site: NativeStringSplitProjectionSite): string {
+	if (site.elementLoads.length === 0) return "NULL, NULL, NULL, 0";
+	const indices = site.elementLoads.map((load) => load.index).join(", ");
+	const prefix = `__string_split_${site.projection.callIp}`;
+	return `(const u32[]){ ${indices} }, ${prefix}_starts, ${prefix}_ends, ${site.elementLoads.length}`;
+}
+
 interface NativeStringSplitProjectionAction {
 	site: NativeStringSplitProjectionSite;
 	role: "property" | "call" | "element" | "length";
@@ -9068,7 +9075,7 @@ function analyzeNativeRegionTopology(
 				)
 				.sort((left, right) => left.index - right.index);
 			if (
-				elementLoads.length === 0 ||
+				projection.loads.length === 0 ||
 				elementLoads.length > 8 ||
 				seenSplitCalls.has(projection.callIp)
 			) {
@@ -10359,9 +10366,13 @@ function emitBody(
 		lines.push(
 			`bool __string_split_${site.projection.callIp}_fast = false;`,
 			`u32 __string_split_${site.projection.callIp}_length = 0;`,
-			`usize __string_split_${site.projection.callIp}_starts[${site.elementLoads.length}];`,
-			`usize __string_split_${site.projection.callIp}_ends[${site.elementLoads.length}];`,
 		);
+		if (site.elementLoads.length > 0) {
+			lines.push(
+				`usize __string_split_${site.projection.callIp}_starts[${site.elementLoads.length}];`,
+				`usize __string_split_${site.projection.callIp}_ends[${site.elementLoads.length}];`,
+			);
+		}
 	}
 	for (const site of stringSplitCursorSites.values()) {
 		const id = site.callIp;
@@ -17123,14 +17134,14 @@ class NativeInstructionEmission {
 			const { site } = this.context.nativeStringSplitProjectionAction;
 			const projection = site.projection;
 			const fast = `__string_split_${projection.callIp}_fast`;
-			const indices = site.elementLoads.map((load) => load.index).join(", ");
+			const spans = splitProjectionSpanArguments(site);
 
 			return [
 				`__gc_slots[${site.subjectSlot}] = ${this.boxedOperand(instruction.thisValue)};`,
 				...site.elementLoads.map(
 					(_, index) => `__gc_slots[${site.slotsOffset + index}] = MAL_VALUE_UNDEFINED;`,
 				),
-				`${fast} = ${this.profileCall("string", `mal_builtin_string_split_projection_locked(vm, ${this.boxedOperand(instruction.thisValue)}, ${this.boxedOperand(instruction.arguments[0]!)}, (const u32[]){ ${indices} }, __string_split_${projection.callIp}_starts, __string_split_${projection.callIp}_ends, ${site.elementLoads.length}, &__string_split_${projection.callIp}_length)`)};`,
+				`${fast} = ${this.profileCall("string", `mal_builtin_string_split_projection_locked(vm, ${this.boxedOperand(instruction.thisValue)}, ${this.boxedOperand(instruction.arguments[0]!)}, ${spans}, &__string_split_${projection.callIp}_length)`)};`,
 				`if (${fast}) {`,
 				`  r${instruction.dst} = MAL_VALUE_UNDEFINED;`,
 				`} else {`,
@@ -17843,16 +17854,16 @@ class NativeInstructionEmission {
 			const { site, propertyLoad } = this.context.nativeStringSplitProjectionAction;
 			const projection = site.projection;
 			const fast = `__string_split_${projection.callIp}_fast`;
-			const indices = site.elementLoads.map((load) => load.index).join(", ");
+			const spans = splitProjectionSpanArguments(site);
 
 			const project = site.lockedIdentity
 				? this.profileCall(
 						"string",
-						`mal_builtin_string_split_projection_locked(vm, ${this.boxedOperand(instruction.thisValue)}, ${this.boxedOperand(instruction.arguments[0]!)}, (const u32[]){ ${indices} }, __string_split_${projection.callIp}_starts, __string_split_${projection.callIp}_ends, ${site.elementLoads.length}, &__string_split_${projection.callIp}_length)`,
+						`mal_builtin_string_split_projection_locked(vm, ${this.boxedOperand(instruction.thisValue)}, ${this.boxedOperand(instruction.arguments[0]!)}, ${spans}, &__string_split_${projection.callIp}_length)`,
 					)
 				: this.profileCall(
 						"string",
-						`mal_builtin_string_split_projection(vm, ${this.boxedOperand(instruction.callee)}, ${this.boxedOperand(instruction.thisValue)}, ${this.boxedOperand(instruction.arguments[0]!)}, (const u32[]){ ${indices} }, __string_split_${projection.callIp}_starts, __string_split_${projection.callIp}_ends, ${site.elementLoads.length}, &__string_split_${projection.callIp}_length)`,
+						`mal_builtin_string_split_projection(vm, ${this.boxedOperand(instruction.callee)}, ${this.boxedOperand(instruction.thisValue)}, ${this.boxedOperand(instruction.arguments[0]!)}, ${spans}, &__string_split_${projection.callIp}_length)`,
 					);
 			return [
 				`__gc_slots[${site.subjectSlot}] = ${this.boxedOperand(instruction.thisValue)};`,

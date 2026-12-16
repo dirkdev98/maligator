@@ -5978,7 +5978,7 @@ function lowerExecutionFunctionToNativePlan(
 					region.separatorStringIndex < 0 ||
 					(stringConstants[region.separatorStringIndex]?.length ?? 0) === 0 ||
 					firstLoadIp !== resolvedLoads[0]?.ip ||
-					elementLoads.length === 0 ||
+					resolvedLoads.length === 0 ||
 					elementLoads.length > 8 ||
 					lengthLoads.length > 1 ||
 					new Set(elementLoads.map((load) => load.index)).size !== elementLoads.length ||

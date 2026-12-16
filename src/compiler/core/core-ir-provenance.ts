@@ -4197,7 +4197,7 @@ export function coreStringSplitProjectionCandidates(
 			safe = false;
 			break;
 		}
-		if (!safe || projectedIndices.size === 0 || projectedIndices.size > 8) continue;
+		if (!safe || loads.length === 0 || projectedIndices.size > 8) continue;
 		loads.sort(
 			(left, right) =>
 				index.locationBlocks[left.instruction]! -

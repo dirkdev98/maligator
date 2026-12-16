@@ -1,6 +1,20 @@
 import { describe, expect, it } from "vitest";
 import { inspectStaticValueFunction } from "./helpers/static-values.ts";
 
+it("selects a projection for a dynamic split with only a length consumer", () => {
+	const out = inspectStaticValueFunction(
+		`function fields(value) { return value.split(",").length; }
+		globalThis.fields = fields;`,
+		"fields",
+		{ locked: true },
+	);
+	expect(
+		out.native.specializations.flatMap((plan) =>
+			plan.kind === "string-split-projection" ? plan.loads.map(({ kind }) => kind) : [],
+		),
+	).toEqual(["length"]);
+});
+
 describe("split cursor escape proof", () => {
 	it("keeps cursor lowering when only the checksum escapes", () => {
 		const out = inspectStaticValueFunction(
