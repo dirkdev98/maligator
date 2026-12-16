@@ -61,6 +61,38 @@ describe("computed source builtin loading", () => {
 	);
 });
 
+it("reuses the namespace of an argv-selected finite import", () => {
+	const entry = join(outDir, "finite-source-builtin.mjs");
+	writeFileSync(
+		entry,
+		`const load = () => import(process.argv[2] === "test" ? "node:test" : "node:missing-example");
+		try {
+			const selected = await load();
+			console.log(selected === await load(), typeof selected.default);
+		} catch {
+			console.log("rejected");
+		}`,
+	);
+	const pair = buildBackendPairFromOneProgramImage({
+		fixture: entry,
+		name: "finite-source-builtin",
+		outDir,
+		config: resolveBuildConfig({ engine: { eval: false } }),
+	});
+	for (const binary of [pair.compiled, pair.interpreted]) {
+		const { executable, args } = resolveHarnessExecutionInvocation(binary);
+		for (const selection of ["test", "missing"]) {
+			const expected = nodeReferenceOutput([entry, selection]);
+			expect(
+				execFileSync(executable, [...args, selection], {
+					encoding: "utf8",
+					timeout: 20_000,
+				}),
+			).toBe(expected);
+		}
+	}
+});
+
 it("loads a source builtin named only by a Function body", () => {
 	const fixture = join(outDir, "function-source-builtin.mjs");
 	writeFileSync(

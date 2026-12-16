@@ -4,6 +4,10 @@ import * as path from "node:path";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { resolveBuildConfig } from "../src/build-config.ts";
 import { stripCompactTypes } from "../src/compiler/frontend/compact-type-strip.ts";
+import {
+	LITERAL_ONLY_SOURCE_HOST_MODULES,
+	SOURCE_HOST_MODULES,
+} from "../src/compiler/frontend/host-modules.ts";
 import { linkModules } from "../src/compiler/frontend/linker.ts";
 import {
 	buildModuleGraph,
@@ -69,6 +73,30 @@ test("retains a literal source builtin without adding an eager evaluation edge",
 			.get(entry)
 			?.dependencies.some((entry) => entry.resolvedPath === "node:test"),
 	).toBe(false);
+});
+
+test.each([
+	["node:test", ["node:test"]],
+	["node:url", []],
+])(
+	"retains only the source providers needed by a finite import of %s or node:path",
+	(id, providers) => {
+		const file = "finite-computed-import.mjs";
+		write(file, `import(process.argv[2] ? ${JSON.stringify(id)} : "node:path");`);
+		const graph = buildModuleGraph(path.join(root, file), { buildConfig: defaultConfig });
+		expect(graph.sourceBuiltinProviders).toEqual(providers);
+	},
+);
+
+test("retains every generally available source provider for an unbounded import", () => {
+	const file = "unbounded-computed-import.mjs";
+	write(file, "import(process.argv[2]);");
+	const graph = buildModuleGraph(path.join(root, file), { buildConfig: defaultConfig });
+	expect(graph.sourceBuiltinProviders).toEqual(
+		[...SOURCE_HOST_MODULES.keys()].filter(
+			(id) => !LITERAL_ONLY_SOURCE_HOST_MODULES.has(id),
+		),
+	);
 });
 
 test.each([

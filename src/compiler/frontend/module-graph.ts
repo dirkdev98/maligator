@@ -11,7 +11,11 @@ import { PLATFORM_MODULES, lookupPlatformModule } from "../../platform/catalog.t
 import type { Execution } from "../../platform/execution.ts";
 import { executionData } from "../../platform/execution.ts";
 import { EMBED_INSTALLER } from "../shared/embedded-asset.ts";
-import { literalBuiltinModuleCall } from "./builtin-module-loads.ts";
+import {
+	GET_BUILTIN_MODULE,
+	literalBuiltinModuleCall,
+	staticMemberKey,
+} from "./builtin-module-loads.ts";
 import { commonJsRequireCalls } from "./commonjs-require.ts";
 import { stripCompactTypes } from "./compact-type-strip.ts";
 import { moduleCreateRequireDeclarators } from "./create-require.ts";
@@ -1330,13 +1334,36 @@ export function buildModuleGraph(
 				record.dependencies.some(
 					(dependency) =>
 						dependency.resolvedPath === "node:module" ||
-						(dependency.specifier === null && dependency.kind === "dynamic"),
+						(dependency.specifier === null && dependency.kind === "require"),
 				)
 			)
 				loadsBuiltinsByName = true;
 			// Literal names still matter once runtime loading is known: they are the only
 			// way to reach a literal-only source built-in.
-			traverseEstree(record.parsed.ast, (node) => {
+			traverseEstree(record.parsed.ast, (node, { parent }) => {
+				if (node.type === "ImportExpression" && literalString(node.source) === null) {
+					const candidates = finiteImportSpecifiers(node.source);
+					if (candidates === undefined) loadsBuiltinsByName = true;
+					else {
+						// Only retain providers here. Resolution failures and import options
+						// belong to the runtime import, even for an enumerated specifier.
+						for (const specifier of candidates) {
+							const id = canonicalNodeHostModuleId(specifier);
+							if (id === "node:module") loadsBuiltinsByName = true;
+							else if (id !== undefined && SOURCE_HOST_MODULES.has(id)) needed.add(id);
+						}
+					}
+				}
+				if (
+					node.type === "MemberExpression" &&
+					staticMemberKey(node) === GET_BUILTIN_MODULE &&
+					!(
+						parent?.type === "CallExpression" &&
+						parent.callee === node &&
+						literalBuiltinModuleCall(parent) !== undefined
+					)
+				)
+					loadsBuiltinsByName = true;
 				if (node.type !== "CallExpression") return;
 				const specifier = literalBuiltinModuleCall(node);
 				const id =
@@ -2011,6 +2038,24 @@ function literalString(node: ESTree.Node | null | undefined): string | null {
 		return node.value;
 	}
 	return null;
+}
+
+function finiteImportSpecifiers(source: ESTree.Node): Set<string> | undefined {
+	const pending = [source];
+	const specifiers = new Set<string>();
+	// Bound traversal by expression size, including repeated candidates.
+	for (let visited = 0; pending.length > 0; visited++) {
+		if (visited === 32) return undefined;
+		const node = pending.pop()!;
+		if (node.type === "ConditionalExpression") {
+			pending.push(node.consequent, node.alternate);
+			continue;
+		}
+		const specifier = literalString(node);
+		if (specifier === null) return undefined;
+		specifiers.add(specifier);
+	}
+	return specifiers;
 }
 
 type ResolveResult =
