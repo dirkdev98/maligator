@@ -258,9 +258,10 @@ export function expandCoreArrayIterationCall(
 	const originalTerminator = fn.blockTerminator(block);
 	const sourcePosition = fn.instructionSourcePosition(site);
 	const result = fn.kernel.resultAt(fn.kernel.instructionResultStart(site));
-	const lengthRead = filter
-		? coreArrayResultLengthRead(editor.program, fn, site, result)
-		: undefined;
+	const lengthRead =
+		filter || name === "map"
+			? coreArrayResultLengthRead(editor.program, fn, site, result)
+			: undefined;
 	const joinedResult =
 		lengthRead === undefined
 			? result
@@ -454,7 +455,7 @@ export function expandCoreArrayIterationCall(
 	// With the default species, map's ArraySpeciesCreate(O, len) is ArrayCreate(len): the
 	// result has its final length before the first define, and the runtime reserves it.
 	const created =
-		name === "map"
+		name === "map" && lengthRead === undefined
 			? append(fast, "construct", [
 					append(fast, "loadIntrinsic", [], { intrinsic: "Array" }).outputs[0]!,
 					arrayLength,
@@ -588,10 +589,11 @@ export function expandCoreArrayIterationCall(
 			jump(invoke, increment);
 			break;
 		case "map":
-			append(invoke, "defineProperty", [created!, index, returned], {
-				enumerable: true,
-				privateArrayStore: "indexed",
-			});
+			if (created !== undefined)
+				append(invoke, "defineProperty", [created, index, returned], {
+					enumerable: true,
+					privateArrayStore: "indexed",
+				});
 			jump(invoke, increment);
 			break;
 		case "filter": {
@@ -664,6 +666,8 @@ export function expandCoreArrayIterationCall(
 			jump(normalExit, join, [created ?? carried[0]!]);
 			break;
 		case "map":
+			jump(normalExit, join, [created ?? arrayLength]);
+			break;
 		case "flatMap":
 			jump(normalExit, join, [created!]);
 			break;

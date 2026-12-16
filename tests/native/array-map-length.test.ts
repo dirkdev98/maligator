@@ -1,0 +1,43 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { resolveBuildConfig } from "../../src/build-config.ts";
+import {
+	buildBackendPairFromOneProgramImage,
+	runToStdout,
+	STRESS_ENV,
+} from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+
+const fixture = "tests/local/array-map-length.mjs";
+
+describe("map length", () => {
+	const outDir = mkdtempSync(join(tmpdir(), "mal-array-map-length-"));
+	let binaries: Array<string>;
+	beforeAll(() => {
+		const pair = buildBackendPairFromOneProgramImage({
+			fixture,
+			name: "array-map-length",
+			outDir,
+			config: resolveBuildConfig({
+				engine: { primordials: "mutable", realms: true, eval: true },
+			}),
+		});
+		binaries = [pair.compiled, pair.interpreted];
+	});
+	afterAll(() => rmSync(outDir, { recursive: true, force: true }));
+	const scenarios = nodeReferenceOutput([fixture], {
+		env: { ...process.env, MAP_LENGTH_CASE: "list" },
+	})
+		.trim()
+		.split("\n");
+	it.each(scenarios)("preserves %s in a fresh VM", (scenario) => {
+		const env = { MAP_LENGTH_CASE: scenario };
+		const expected = nodeReferenceOutput([fixture], { env: { ...process.env, ...env } });
+		for (const binary of binaries) {
+			expect(runToStdout(binary, { env })).toBe(expected);
+			expect(runToStdout(binary, { env: { ...env, ...STRESS_ENV } })).toBe(expected);
+		}
+	});
+});
