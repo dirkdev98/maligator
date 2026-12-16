@@ -23,13 +23,16 @@ import {
 import type { FrontendArtifactIdentity } from "../frontend-cache.ts";
 import {
 	assertStaticImageBoundary,
+	canLinkSourceBuiltinExports,
 	compiledByWorker,
 	compileLinkedImage,
+	compileLazySourceBuiltinImage,
 	externalModulesOf,
 	findLinkedImage,
 	graphReadsExecution,
 	watchProxyCommand,
 	linkedImageEnvironment,
+	linkedImageRootImport,
 	moduleImageComponents,
 	UnsupportedLinkedImagesError,
 } from "../linked-images.ts";
@@ -452,6 +455,12 @@ export function compileLinkedTestImage(
 	const planning = planningGraph(entries, options, session);
 	phases.graphMs += Date.now() - graphStartedAt;
 	assertDependenciesPrecedeImporters(planning);
+	const linkSourceBuiltinExports = canLinkSourceBuiltinExports(planning);
+	const lazy = compileLazySourceBuiltinImage(environment, planning, {
+		platformSourceRoot: options.platformSourceRoot,
+		parseCache: session.moduleParses,
+		stripTypes: options.stripTypes,
+	});
 
 	const runtimeStartedAt = Date.now();
 	const runtimeGraph = testRuntimeGraph(options, session);
@@ -479,6 +488,7 @@ export function compileLinkedTestImage(
 		phases,
 		worker: options.dependencyWorker,
 		parallelTasks: runtimeTask,
+		externalSourceBuiltinProviders: lazy?.providers,
 	});
 	const runtimeImage = compileImage(environment, "runtime", runtimeGraph, "all");
 	const runtime = runtimeTask.length > 0 ? compiledByWorker(runtimeImage) : runtimeImage;
@@ -502,6 +512,9 @@ export function compileLinkedTestImage(
 		file?: string;
 	}> = [
 		{ kind: "runtime", artifact: runtime },
+		...(lazy === undefined
+			? []
+			: [{ kind: "dependency" as const, artifact: lazy.artifact }]),
 		...dependencies.map((artifact) => ({ kind: "dependency" as const, artifact })),
 	];
 	// One image per module keeps an edit to one module, or another test selection,
@@ -518,8 +531,10 @@ export function compileLinkedTestImage(
 			{
 				...graphOptions(options, session),
 				entryGoal: "module",
-				entrySource: importsOf([component.at(-1)!]),
+				entrySource: linkedImageRootImport(planning, component.at(-1)!),
 				externalModules: externalModulesOf(linked.map(({ artifact }) => artifact)),
+				linkSourceBuiltinExports,
+				externalSourceBuiltinProviders: lazy?.providers,
 			},
 		);
 		phases.graphMs += Date.now() - componentStartedAt;
@@ -535,6 +550,8 @@ export function compileLinkedTestImage(
 		const graph = buildModuleGraph(entry, {
 			...graphOptions(options, session),
 			externalModules: external,
+			linkSourceBuiltinExports,
+			externalSourceBuiltinProviders: lazy?.providers,
 			transformSource: { files: new Set([entry]), transform: wrapTestEntry },
 		});
 		phases.graphMs += Date.now() - entryStartedAt;
@@ -552,6 +569,8 @@ export function compileLinkedTestImage(
 			entryGoal: "module",
 			entrySource: `import { __run } from ${JSON.stringify(TEST_MODULE_ID)};\n${testRunnerSource("__run", entries, options.runner)}`,
 			externalModules: external,
+			linkSourceBuiltinExports,
+			externalSourceBuiltinProviders: lazy?.providers,
 		},
 	);
 	phases.graphMs += Date.now() - runnerStartedAt;

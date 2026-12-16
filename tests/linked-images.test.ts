@@ -84,22 +84,20 @@ describe("module image components", () => {
 		expect(componentNames(file, "entry.mjs", ["a.mjs", "b.mjs"])).toBeUndefined();
 	});
 
-	test("keeps data modules with their importers", () => {
+	test("puts an attributed data module before its importer", () => {
 		const file = project({
 			"entry.mjs": `import text from "./notes.txt" with { type: "text" };\nconsole.log(text);\n`,
 			"notes.txt": "notes\n",
 		});
 		const graph = buildModuleGraph(file("entry.mjs"));
 
-		expect(
-			moduleImageComponents(
-				graph,
-				new Set([...graph.modules.keys()].filter((module) => module.includes("notes"))),
-			),
-		).toBeUndefined();
+		expect(moduleImageComponents(graph, new Set(graph.modules.keys()))).toEqual([
+			[`${file("notes.txt")}?type=text`],
+			[file("entry.mjs")],
+		]);
 	});
 
-	test("keeps a statically imported source built-in with its importers", () => {
+	test("puts a shared source built-in before both importers", () => {
 		const file = project({
 			"entry.mjs": `import "./a.mjs";\nimport "./b.mjs";\n`,
 			"a.mjs": `import { test } from "node:test";\nexport const a = test;\n`,
@@ -118,7 +116,18 @@ describe("module image components", () => {
 						.map((record) => record.path),
 				),
 			),
-		).toBeUndefined();
+		).toEqual([["node:test"], [file("a.mjs")], [file("b.mjs")], [file("entry.mjs")]]);
+	});
+
+	test("keeps a data provider with importers that suspend during initialization", () => {
+		const file = project({
+			"entry.mjs": 'import "./a.mjs"; import "./b.mjs";',
+			"a.mjs": 'import "./data.txt" with { type: "text" }; await Promise.resolve();',
+			"b.mjs": 'import "./data.txt" with { type: "text" };',
+			"data.txt": "sample",
+		});
+		const graph = buildModuleGraph(file("entry.mjs"));
+		expect(moduleImageComponents(graph, new Set(graph.modules.keys()))).toBeUndefined();
 	});
 
 	test("keeps modules joined by a dynamic import in one image", () => {

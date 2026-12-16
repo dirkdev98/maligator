@@ -16,8 +16,14 @@ import {
 	embedModuleDeclaration,
 	isEmbedModule,
 } from "./compiler/frontend/embed-declarations.ts";
-import { SOURCE_HOST_MODULES } from "./compiler/frontend/host-modules.ts";
+import {
+	ESTREE_SKIP,
+	ESTREE_STOP,
+	traverseEstree,
+} from "./compiler/frontend/estree-traversal.ts";
+import { buildModuleGraph } from "./compiler/frontend/module-graph.ts";
 import type {
+	BuildModuleGraphOptions,
 	ExternalModuleInterface,
 	ModuleGraph,
 	ModuleRecord,
@@ -54,6 +60,7 @@ import {
 import { runtimeImageStats } from "./compiler/target/program-image.ts";
 import type { ProgramImage, ProgramImageStats } from "./compiler/target/program-image.ts";
 import type { RuntimeImage, RuntimeModuleLink } from "./compiler/target/runtime-image.ts";
+import { implicitSourceBuiltinProviders } from "./dependency-chunks.ts";
 import {
 	frontendArtifactCacheRoot,
 	frontendArtifactUnchanged,
@@ -248,6 +255,25 @@ export function assertStaticImageBoundary(
 	}
 }
 
+/** A suspended dependency can let later siblings start during its evaluation. */
+export function hasTopLevelAwait(record: ModuleRecord): boolean {
+	if (record.goal !== "module" || record.external !== undefined) return false;
+	return (
+		traverseEstree(record.parsed.ast.body, (node) => {
+			if (node.type === "AwaitExpression") return ESTREE_STOP;
+			if (node.type === "ForOfStatement" && node.await) return ESTREE_STOP;
+			if (node.type === "VariableDeclaration" && node.kind === "await using")
+				return ESTREE_STOP;
+			if (
+				node.type === "FunctionDeclaration" ||
+				node.type === "FunctionExpression" ||
+				node.type === "ArrowFunctionExpression"
+			)
+				return ESTREE_SKIP;
+		}) === ESTREE_STOP
+	);
+}
+
 /**
  * Split `members` into images that together evaluate them in graph order, each
  * after the images it imports from. A component is a run of modules contiguous in
@@ -257,9 +283,8 @@ export function assertStaticImageBoundary(
  * member would reorder a cycle.
  *
  * Undefined when one member reaches another through `require`, `import()` or a
- * deferred import, or loads a computed specifier, or when a data module or a source
- * built-in evaluates among them: every graph that imports one of those compiles its
- * own copy. Only a single image keeps those edges and identities.
+ * deferred import, or loads a computed specifier. These edges can evaluate a target
+ * on demand and need to stay inside the same image.
  */
 export function moduleImageComponents(
 	graph: ModuleGraph,
@@ -268,7 +293,7 @@ export function moduleImageComponents(
 	const staticEdge = (kind: string) => kind === "import" || kind === "export";
 	for (const member of members) {
 		const record = graph.modules.get(member);
-		if (record === undefined || record.importType !== undefined) return undefined;
+		if (record === undefined) return undefined;
 		for (const dependency of record.dependencies) {
 			if (dependency.specifier === null && !staticEdge(dependency.kind)) return undefined;
 			if (dependency.resolvedPath === null || !members.has(dependency.resolvedPath))
@@ -277,7 +302,17 @@ export function moduleImageComponents(
 		}
 	}
 	const order = graph.evaluationOrder.filter((module) => members.has(module));
-	if (order.some((module) => SOURCE_HOST_MODULES.has(module))) return undefined;
+	const sourceProvider = graph.sourceBuiltinProviders?.some((provider) =>
+		members.has(provider),
+	);
+	if (sourceProvider && !canLinkSourceBuiltinExports(graph)) return undefined;
+	// Splitting an image that previously stayed whole must preserve async sibling scheduling.
+	if (
+		(sourceProvider ||
+			order.some((module) => graph.modules.get(module)?.importType !== undefined)) &&
+		order.some((module) => hasTopLevelAwait(graph.modules.get(module)!))
+	)
+		return undefined;
 	const position = new Map(order.map((module, index) => [module, index]));
 	// Post-order places a cycle's members between its first and last position, but
 	// may interleave modules only the cycle reaches; the run covers those too.
@@ -300,6 +335,71 @@ export function moduleImageComponents(
 		component = [];
 	}
 	return components;
+}
+
+export function canLinkSourceBuiltinExports(graph: ModuleGraph): boolean {
+	const providers = new Set(graph.sourceBuiltinProviders);
+	if (providers.size === 0) return true;
+	for (const { dependencies } of graph.modules.values()) {
+		for (const { kind, specifier, resolvedPath } of dependencies) {
+			if (kind === "import" || kind === "export") continue;
+			if (specifier === null || (resolvedPath !== null && providers.has(resolvedPath)))
+				return false;
+		}
+	}
+	return true;
+}
+
+export function linkedImageRootImport(
+	graph: ModuleGraph,
+	module: string,
+	specifier: (file: string) => string = (file) => file,
+): string {
+	const record = graph.modules.get(module);
+	const type = record?.importType;
+	const name = record?.importType === undefined ? module : record.sourcePath!;
+	const attributes = type === undefined ? "" : ` with { type: ${JSON.stringify(type)} }`;
+	return `import ${JSON.stringify(path.isAbsolute(name) ? specifier(name) : name)}${attributes};\n`;
+}
+
+export function compileLazySourceBuiltinImage(
+	environment: LinkedImageEnvironment,
+	graph: ModuleGraph,
+	options: Pick<
+		BuildModuleGraphOptions,
+		"platformSourceRoot" | "parseCache" | "stripTypes"
+	>,
+): { artifact: LinkedImageArtifact; providers: ReadonlySet<string> } | undefined {
+	if (
+		environment.config.engine.eval ||
+		[...graph.modules.values()].some(({ dependencies }) =>
+			dependencies.some(
+				({ kind, specifier }) => kind === "dynamic" && specifier === null,
+			),
+		)
+	)
+		return undefined;
+	const providers = implicitSourceBuiltinProviders(graph);
+	if (providers.size === 0) return undefined;
+	const roots = [...providers].sort();
+	const owner = buildModuleGraph(
+		path.join(
+			environment.root,
+			"roots",
+			`providers-${digest(JSON.stringify(roots))}.mjs`,
+		),
+		{
+			...options,
+			entryGoal: "module",
+			entrySource: "",
+			buildConfig: environment.config,
+			sourceBuiltinProviderRoots: roots,
+		},
+	);
+	return {
+		artifact: compileLinkedImage(environment, "source-providers", owner, undefined),
+		providers,
+	};
 }
 
 /** The module a package-root image publishes for the packages under `directory`. */
@@ -351,6 +451,7 @@ export function linkedImageIdentity(
 					: [...exports].map(located).sort(),
 			entry: located(graph.entry),
 			evaluationOrder: graph.evaluationOrder.map(located),
+			linkSourceBuiltinExports: graph.linkSourceBuiltinExports,
 			modules: [...graph.modules.values()]
 				.map((record) => ({
 					path: located(record.path),

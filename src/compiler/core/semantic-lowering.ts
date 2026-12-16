@@ -1288,6 +1288,7 @@ function finishCoreProgram(program: CoreFrontendContext): ConstructedCoreCompila
 	const linkedBuiltinIds = processReachable(program, initialHostCandidates)
 		? program.linkedBuiltinIds
 		: new Set<string>();
+	const providerRoots = new Set(program.semantic.graph?.sourceBuiltinProviderRoots);
 	const runtimeBuiltinLoader =
 		!inheritsHostComponents &&
 		(runtimeEvalLoader ||
@@ -1303,6 +1304,7 @@ function finishCoreProgram(program: CoreFrontendContext): ConstructedCoreCompila
 			(id) =>
 				program.semantic.graph?.modules.get(id)?.external === undefined &&
 				(runtimeBuiltinLoader ||
+					providerRoots.has(id) ||
 					linkedBuiltinIds.has(id) ||
 					program.compiledModuleInitForPaths.has(id)),
 		)
@@ -2570,12 +2572,16 @@ function coreModuleLinks(program: CoreFrontendContext): CoreModuleLinks | undefi
 	const graph = program.semantic.graph;
 	if (graph === undefined) return undefined;
 	const exported = program.moduleExports;
+	const providers = new Set(graph.sourceBuiltinProviders);
+	if (graph.linkSourceBuiltinExports)
+		for (const file of graph.evaluationOrder) providers.delete(file);
 	const exportedFiles =
 		exported === undefined
 			? []
 			: program.semantic.files.filter(
 					(file) =>
-						!program.semantic.graph?.sourceBuiltinProviders?.includes(file.path) &&
+						graph.modules.get(file.path)?.external === undefined &&
+						!providers.has(file.path) &&
 						(exported === "all" || exported.has(file.path)),
 				);
 	const exports: Array<CoreModuleLink> = [];

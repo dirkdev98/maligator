@@ -1,15 +1,9 @@
 import * as path from "node:path";
 import type { ResolvedBuildConfig } from "./build-config.ts";
 import type { BuildFrontendPhases } from "./build-frontend-cache.ts";
-import {
-	ESTREE_SKIP,
-	ESTREE_STOP,
-	traverseEstree,
-} from "./compiler/frontend/estree-traversal.ts";
 import type {
 	BuildModuleGraphOptions,
 	ModuleGraph,
-	ModuleRecord,
 } from "./compiler/frontend/module-graph.ts";
 import { buildModuleGraph } from "./compiler/frontend/module-graph.ts";
 import type { CompileCorePhase } from "./compiler/pipeline/compile-core.ts";
@@ -29,9 +23,13 @@ import type {
 } from "./frontend-cache.ts";
 import {
 	assertStaticImageBoundary,
+	canLinkSourceBuiltinExports,
+	compileLazySourceBuiltinImage,
 	compileLinkedImage,
 	externalModulesOf,
+	hasTopLevelAwait,
 	linkedImageEnvironment,
+	linkedImageRootImport,
 	moduleImageComponents,
 	UnsupportedLinkedImagesError,
 } from "./linked-images.ts";
@@ -162,25 +160,6 @@ function nativeImage(artifact: LinkedImageArtifact): LinkedNativeImage {
 	return artifact.native;
 }
 
-/** Whether evaluating the module can suspend, which lets later sibling modules start first. */
-function hasTopLevelAwait(record: ModuleRecord): boolean {
-	if (record.goal !== "module" || record.external !== undefined) return false;
-	return (
-		traverseEstree(record.parsed.ast.body, (node) => {
-			if (node.type === "AwaitExpression") return ESTREE_STOP;
-			if (node.type === "ForOfStatement" && node.await) return ESTREE_STOP;
-			if (node.type === "VariableDeclaration" && node.kind === "await using")
-				return ESTREE_STOP;
-			if (
-				node.type === "FunctionDeclaration" ||
-				node.type === "FunctionExpression" ||
-				node.type === "ArrowFunctionExpression"
-			)
-				return ESTREE_SKIP;
-		}) === ESTREE_STOP
-	);
-}
-
 /**
  * Application images a program aims to stay within. Every image adds a fixed compile
  * and publication cost, so one image per module makes clean builds of large
@@ -280,6 +259,7 @@ export function compileBuildFragments(
 		requiredRoots,
 	);
 	const groups = applicationImageGroups(graph);
+	const linkSourceBuiltinExports = canLinkSourceBuiltinExports(graph);
 	if (targets.length === 0 && (groups === undefined || groups.length < 2)) {
 		throw new UnsupportedLinkedImagesError("the graph has no image boundary");
 	}
@@ -293,6 +273,11 @@ export function compileBuildFragments(
 		cacheDirectory: options.cacheDirectory,
 		phases: options.phases,
 		onCompilePhase: options.onCompilePhase,
+	});
+	const lazy = compileLazySourceBuiltinImage(environment, graph, {
+		platformSourceRoot: options.platformSourceRoot,
+		parseCache: options.session.moduleParses,
+		stripTypes: options.stripTypes,
 	});
 	const dependencyArtifacts =
 		targets.length === 0
@@ -313,6 +298,7 @@ export function compileBuildFragments(
 					phases: options.phases,
 					onCompilePhase: options.onCompilePhase,
 					worker: options.dependencyWorker,
+					externalSourceBuiltinProviders: lazy?.providers,
 					reuseOnRebuild: options.target === "runtime",
 				});
 	const external = externalModulesOf(dependencyArtifacts);
@@ -334,9 +320,11 @@ export function compileBuildFragments(
 				parseCache: options.session.moduleParses,
 				entryGoal: "module",
 				entrySource: group.roots
-					.map((root) => `import ${JSON.stringify(root)};\n`)
+					.map((root) => linkedImageRootImport(options.graph, root))
 					.join(""),
 				externalModules: external,
+				linkSourceBuiltinExports,
+				externalSourceBuiltinProviders: lazy?.providers,
 			},
 		);
 		options.phases.graphMs += Date.now() - graphStartedAt;
@@ -356,6 +344,8 @@ export function compileBuildFragments(
 		platformSourceRoot: options.platformSourceRoot,
 		parseCache: options.session.moduleParses,
 		externalModules: external,
+		linkSourceBuiltinExports,
+		externalSourceBuiltinProviders: lazy?.providers,
 	});
 	options.phases.graphMs += Date.now() - graphStartedAt;
 	const applicationArtifact = compileLinkedImage(
@@ -366,6 +356,7 @@ export function compileBuildFragments(
 	);
 	applicationArtifacts.push(applicationArtifact);
 	const images: Array<LinkedImageArtifact> = [
+		...(lazy === undefined ? [] : [lazy.artifact]),
 		...dependencyArtifacts,
 		...applicationArtifacts,
 	];

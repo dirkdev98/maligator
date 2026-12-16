@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildDerivationFromConfig, resolveBuildConfig } from "../../src/build-config.ts";
 import { compileBuildFrontend } from "../../src/build-frontend-cache.ts";
 import { stripCompactTypes } from "../../src/compiler/frontend/compact-type-strip.ts";
+import { deserializeRuntimeImage } from "../../src/compiler/target/program-image-codec.ts";
 import { buildDevelopmentRunner } from "../../src/local-build.ts";
 import { resolveNativeBuildContext } from "../../src/native-build-context.ts";
 import { compileIsolatedTestImage } from "../../src/testing/cache.ts";
@@ -193,6 +194,57 @@ test("sees the live count", () => {
 		expect(result.status, result.stderr || result.stdout).toBe(0);
 		expect(result.stdout).toContain("RUNNER_RESULT 1/0");
 	});
+
+	it.each(["import", "lookup"])(
+		"shares a source builtin reached by %s and data modules across consumer images",
+		(mode) => {
+			const directory = path.join(root, `shared-providers-${mode}`);
+			write(path.join(directory, "data.json"), '{"value":42}');
+			write(path.join(directory, "node_modules/data/data.bin"), "hello");
+			const builtin =
+				mode === "import"
+					? 'import test from "node:test"; export const getBuiltin = () => test;'
+					: 'export const getBuiltin = () => process.getBuiltinModule("node:test");';
+			for (const consumer of ["left", "right"]) {
+				write(
+					path.join(directory, `${consumer}.mjs`),
+					`${builtin}
+export { default as object } from "./data.json" with { type: "json" };
+export { default as bytes } from "./node_modules/data/data.bin" with { type: "bytes" };`,
+				);
+			}
+			const testFile = path.join(directory, "shared.test.mjs");
+			write(
+				testFile,
+				`import { expect, test } from "maligator:test";
+import * as left from "./left.mjs";
+import * as right from "./right.mjs";
+test("shares the owning image's evaluated module exports", () => {
+	expect(left.getBuiltin() === right.getBuiltin()).toBe(true);
+	expect(left.getBuiltin() === process.getBuiltinModule("node:test")).toBe(true);
+	expect(typeof left.getBuiltin()).toBe("function");
+	expect(left.object === right.object).toBe(true);
+	expect(left.object.value).toBe(42);
+	expect(left.bytes === right.bytes).toBe(true);
+	expect(left.bytes[0]).toBe(104);
+});`,
+			);
+			const wirePaths = prepareTestFile(testFile);
+			const images = wirePaths.map((file) => deserializeRuntimeImage(readFileSync(file)));
+			expect(
+				images.flatMap((image) => image.sourceBuiltinProviders.map(({ id }) => id)),
+			).toEqual(["node:test"]);
+			const json = path.join(directory, "data.json");
+			expect(
+				images.filter((image) =>
+					image.moduleLinks?.exports.some(({ module }) => module === json),
+				),
+			).toHaveLength(1);
+			const result = runTestFile(testFile, wirePaths, true);
+			expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+			expect(result.stdout).toContain("RUNNER_RESULT 1/0");
+		},
+	);
 
 	for (const [issue, relativeFixture] of [
 		[31, "tests/fixtures/maligator-test-runner/minimal.test.ts"],

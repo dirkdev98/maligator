@@ -182,6 +182,9 @@ export type ModuleResolutionInput = readonly [key: string, observation: string];
 export interface ModuleGraph {
 	/** Source builtin records available to lazy loaders, outside eager evaluation edges. */
 	sourceBuiltinProviders?: ReadonlyArray<string>;
+	/** Providers this image registers for runtime lookups by other images. */
+	sourceBuiltinProviderRoots?: ReadonlyArray<string>;
+	linkSourceBuiltinExports?: boolean;
 	/** Filesystem decisions that can change resolution without editing a consumed file. */
 	resolutionInputs: ReadonlyArray<ModuleResolutionInput>;
 	workerEntries?: Array<WorkerEntryDeclaration>;
@@ -432,6 +435,12 @@ export interface BuildModuleGraphOptions {
 	dynamicImportCandidates?: ReadonlyArray<string>;
 	/** Installation directory containing the toolchain's matching platform sources. */
 	platformSourceRoot?: string;
+	/** Lazy source built-ins registered by an earlier image. */
+	externalSourceBuiltinProviders?: ReadonlySet<string>;
+	/** Earlier image interfaces include eagerly evaluated source built-ins. */
+	linkSourceBuiltinExports?: boolean;
+	/** Lazy source built-ins owned by this image even if its own entry never loads them. */
+	sourceBuiltinProviderRoots?: ReadonlyArray<string>;
 
 	/**
 	 * CommonJS modules that join the graph without the entry evaluating them. They
@@ -759,8 +768,11 @@ export function buildModuleGraph(
 			);
 		const resolvesLocally = (dependencies: ReadonlyArray<ModuleDependency>) =>
 			!dependencies.some(
-				({ specifier }) =>
-					specifier !== null && options.externalModules?.has(aliased(specifier)) === true,
+				({ specifier, resolvedPath }) =>
+					(resolvedPath !== null &&
+						options.externalModules?.has(resolvedPath) === true) ||
+					(specifier !== null &&
+						options.externalModules?.has(aliased(specifier)) === true),
 			);
 		// Observed before reading, so a concurrent edit can only make the memo stale.
 		const sourceIdentity =
@@ -1015,10 +1027,14 @@ export function buildModuleGraph(
 										? canonicalHostId
 										: aliasedSpecifier;
 									// A toolchain module an earlier image owns keeps its specifier identity.
-									if (!sourceBuiltin && options.externalModules?.has(aliasedSpecifier)) {
+									if (
+										dependency.importType === undefined &&
+										(!sourceBuiltin || options.linkSourceBuiltinExports) &&
+										options.externalModules?.has(moduleSpecifier)
+									) {
 										rejectDataImport();
 										resolvedThroughExternal = true;
-										return [{ ...dependency, resolvedPath: aliasedSpecifier }];
+										return [{ ...dependency, resolvedPath: moduleSpecifier }];
 									}
 									const toolchainModule = virtualModule(moduleSpecifier);
 									if (toolchainModule !== undefined) {
@@ -1246,6 +1262,14 @@ export function buildModuleGraph(
 			if (!resolvedPath || modules.has(resolvedPath)) {
 				continue;
 			}
+			const external =
+				!SOURCE_HOST_MODULES.has(resolvedPath) || options.linkSourceBuiltinExports
+					? options.externalModules?.get(resolvedPath)
+					: undefined;
+			if (external !== undefined) {
+				modules.set(resolvedPath, externalModuleRecord(resolvedPath, external));
+				continue;
+			}
 			if (dependency.importType !== undefined) {
 				const file = resolvedPath.slice(
 					0,
@@ -1261,13 +1285,6 @@ export function buildModuleGraph(
 					parsed: parseWithGoal(source, "module", true),
 					dependencies: [],
 				});
-				continue;
-			}
-			const external = SOURCE_HOST_MODULES.has(resolvedPath)
-				? undefined
-				: options.externalModules?.get(resolvedPath);
-			if (external !== undefined) {
-				modules.set(resolvedPath, externalModuleRecord(resolvedPath, external));
 				continue;
 			}
 			if (isEmbedModule(resolvedPath)) {
@@ -1321,7 +1338,7 @@ export function buildModuleGraph(
 	const loadRuntimeSourceProviders = (): boolean => {
 		if (wasmTarget !== undefined) return false;
 		const count = modules.size;
-		const needed = new Set<string>();
+		const needed = new Set(options.sourceBuiltinProviderRoots);
 		for (const record of modules.values()) {
 			if (
 				record.host !== undefined ||
@@ -1376,7 +1393,12 @@ export function buildModuleGraph(
 			for (const id of SOURCE_HOST_MODULES.keys())
 				if (!LITERAL_ONLY_SOURCE_HOST_MODULES.has(id)) needed.add(id);
 		for (const id of needed) {
-			if (modules.has(id)) continue;
+			if (
+				modules.has(id) ||
+				(options.linkSourceBuiltinExports && options.externalModules?.has(id)) ||
+				options.externalSourceBuiltinProviders?.has(id)
+			)
+				continue;
 			const source = virtualModule(id)!;
 			load(id, source.goal ?? "module", source.source, true);
 		}
@@ -1457,8 +1479,8 @@ export function buildModuleGraph(
 		if (!loaded) break;
 	}
 
-	const sourceBuiltinProviders = [...SOURCE_HOST_MODULES.keys()].filter((id) =>
-		modules.has(id),
+	const sourceBuiltinProviders = [...SOURCE_HOST_MODULES.keys()].filter(
+		(id) => modules.has(id) && modules.get(id)?.external === undefined,
 	);
 	for (const modulePath of staticModuleClosure(modules, entry)) {
 		const loadError = modules.get(modulePath)?.loadError;
@@ -1469,6 +1491,10 @@ export function buildModuleGraph(
 	return {
 		resolutionInputs: [...ctx.observed],
 		sourceBuiltinProviders,
+		...(options.linkSourceBuiltinExports ? { linkSourceBuiltinExports: true } : {}),
+		...(options.sourceBuiltinProviderRoots === undefined
+			? {}
+			: { sourceBuiltinProviderRoots: options.sourceBuiltinProviderRoots }),
 		workerEntries,
 		dynamicImportCandidates: [...declaredCandidates].sort(),
 		entry,

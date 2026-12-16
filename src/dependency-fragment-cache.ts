@@ -25,7 +25,7 @@ import {
 	restoreDependencyChunkPlan,
 	storeDependencyChunkPlan,
 } from "./dependency-chunks.ts";
-import type { DependencyChunk, DependencyChunkPlan } from "./dependency-chunks.ts";
+import type { DependencyChunkPlan } from "./dependency-chunks.ts";
 import {
 	DEPENDENCY_LOCKFILES,
 	frontendDigest,
@@ -36,6 +36,7 @@ import {
 	compileLinkedImage,
 	findLinkedImage,
 	linkedImageEnvironment,
+	linkedImageRootImport,
 	linkedImageIdentity,
 	linkedSourceDigest,
 	packageRootModule,
@@ -80,6 +81,7 @@ export interface DependencyFragmentArtifact extends LinkedImageArtifact {
 export interface CompileDependencyFragmentsOptions {
 	target: LinkedImageTarget;
 	graph: ModuleGraph;
+	externalSourceBuiltinProviders?: ReadonlySet<string>;
 	/** Dependency modules imported from outside `node_modules`. */
 	targets: ReadonlyArray<string>;
 	/** CommonJS targets whose wrappers run on demand through the registry. */
@@ -102,10 +104,12 @@ export interface CompileDependencyFragmentsOptions {
 }
 
 interface DependencyFragmentRequest {
-	schema: 6;
+	schema: 7;
 	target: LinkedImageTarget;
 	targets: Array<string>;
 	requiredRoots: Array<string>;
+	entrySource: string;
+	externalSourceBuiltinProviders?: Array<string>;
 	config: ResolvedBuildConfig;
 	execution?: Execution;
 	platformSourceRoot?: string;
@@ -119,7 +123,7 @@ interface SerializedChunk {
 	/** The island's package root, which a chunk's own modules may not determine. */
 	packageRoot: string | null;
 	members: Array<string>;
-	imports: Array<string>;
+	entrySource: string;
 	requiredRoots: Array<string>;
 	external: Array<[string, ExternalModuleInterface]>;
 }
@@ -133,6 +137,7 @@ interface DependencyUnit {
 	/** The island targets the unit's image publishes. */
 	targets: Array<string>;
 	islandTargets: Array<string>;
+	islandEntrySource: string;
 	chunk?: SerializedChunk;
 	plan?: DependencyChunkPlan;
 }
@@ -211,6 +216,9 @@ function dependencyImageSetPath(
 				requiredRoots: options.targets.filter((target) =>
 					options.requiredRoots?.has(target),
 				),
+				externalSourceBuiltinProviders: [
+					...(options.externalSourceBuiltinProviders ?? []),
+				].sort(),
 				chunking,
 				config: options.config,
 				execution: executionIdentity(options.execution),
@@ -375,34 +383,67 @@ function dependencyIslands(
 function islandGraph(
 	targets: ReadonlyArray<string>,
 	requiredRoots: ReadonlyArray<string>,
+	entrySource: string,
 	options: Pick<
 		CompileDependencyFragmentsOptions,
-		"config" | "execution" | "platformSourceRoot" | "stripTypes" | "session"
+		| "config"
+		| "execution"
+		| "platformSourceRoot"
+		| "stripTypes"
+		| "session"
+		| "externalSourceBuiltinProviders"
 	>,
 ): ModuleGraph {
 	const directory = path.dirname(targets[0]!);
-	const relative = (target: string) => {
-		const specifier = path.relative(directory, target).split(path.sep).join("/");
-		return specifier.startsWith("../") ? specifier : `./${specifier}`;
-	};
-	const required = new Set(requiredRoots);
-	const specifiers = targets.filter((target) => !required.has(target)).map(relative);
 	const entry = path.join(
 		directory,
-		`.maligator-dependency-island-${frontendDigest(JSON.stringify([specifiers, requiredRoots.map(relative)])).slice(0, 24)}.mts`,
+		dependencyEntryName("island", directory, entrySource, requiredRoots),
 	);
 	return buildModuleGraph(entry, {
 		entryGoal: "module",
-		entrySource: specifiers
-			.map((specifier) => `import ${JSON.stringify(specifier)};\n`)
-			.join(""),
+		entrySource,
 		requiredRoots,
+		externalSourceBuiltinProviders: options.externalSourceBuiltinProviders,
 		stripTypes: options.stripTypes,
 		buildConfig: options.config,
 		execution: options.execution,
 		platformSourceRoot: options.platformSourceRoot,
 		parseCache: options.session.moduleParses,
 	});
+}
+
+function relativeDependencySpecifier(directory: string, file: string): string {
+	const specifier = path.relative(directory, file).split(path.sep).join("/");
+	return specifier.startsWith("../") ? specifier : `./${specifier}`;
+}
+
+function dependencyEntryName(
+	kind: string,
+	directory: string,
+	entrySource: string,
+	requiredRoots: ReadonlyArray<string>,
+): string {
+	const key = frontendDigest(
+		JSON.stringify([
+			entrySource,
+			requiredRoots.map((file) => relativeDependencySpecifier(directory, file)),
+		]),
+	);
+	return `.maligator-dependency-${kind}-${key.slice(0, 24)}.mts`;
+}
+
+function dependencyRootImports(
+	graph: ModuleGraph,
+	directory: string,
+	modules: ReadonlyArray<string>,
+): string {
+	return modules
+		.map((module) =>
+			linkedImageRootImport(graph, module, (file) =>
+				relativeDependencySpecifier(directory, file),
+			),
+		)
+		.join("");
 }
 
 /**
@@ -458,31 +499,30 @@ function packageRootGraph(
  * members join as required roots, and earlier chunks' members are external.
  */
 function chunkGraph(
-	chunk: DependencyChunk,
+	chunk: Pick<SerializedChunk, "members" | "entrySource" | "requiredRoots">,
 	external: ReadonlyMap<string, ExternalModuleInterface>,
 	options: Pick<
 		CompileDependencyFragmentsOptions,
-		"config" | "execution" | "platformSourceRoot" | "stripTypes" | "session"
+		| "config"
+		| "execution"
+		| "platformSourceRoot"
+		| "stripTypes"
+		| "session"
+		| "externalSourceBuiltinProviders"
 	>,
 ): ModuleGraph {
 	const members = chunk.members;
 	const directory = path.dirname(members[0]!);
-	const relative = (module: string) => {
-		const specifier = path.relative(directory, module).split(path.sep).join("/");
-		return specifier.startsWith("../") ? specifier : `./${specifier}`;
-	};
-	const specifiers = chunk.imports.map(relative);
 	const entry = path.join(
 		directory,
-		`.maligator-dependency-chunk-${frontendDigest(JSON.stringify([specifiers, chunk.requiredRoots.map(relative)])).slice(0, 24)}.mts`,
+		dependencyEntryName("chunk", directory, chunk.entrySource, chunk.requiredRoots),
 	);
 	const graph = buildModuleGraph(entry, {
 		entryGoal: "module",
-		entrySource: specifiers
-			.map((specifier) => `import ${JSON.stringify(specifier)};\n`)
-			.join(""),
+		entrySource: chunk.entrySource,
 		requiredRoots: chunk.requiredRoots,
 		externalModules: external,
+		externalSourceBuiltinProviders: options.externalSourceBuiltinProviders,
 		stripTypes: options.stripTypes,
 		buildConfig: options.config,
 		execution: options.execution,
@@ -513,6 +553,7 @@ function chunkGraph(
 interface Island {
 	targets: Array<string>;
 	graph: ModuleGraph;
+	entrySource: string;
 	packageRoot: string | undefined;
 }
 
@@ -608,9 +649,10 @@ export function compileDependencyFragmentRequest(
 		| DependencyFragmentRequest
 		| undefined;
 	if (
-		request?.schema !== 6 ||
+		request?.schema !== 7 ||
 		!Array.isArray(request.targets) ||
 		request.targets.length === 0 ||
+		typeof request.entrySource !== "string" ||
 		!Array.isArray(request.requiredRoots)
 	) {
 		throw new Error("invalid dependency fragment worker request");
@@ -629,11 +671,17 @@ export function compileDependencyFragmentRequest(
 		config: request.config,
 		execution: request.execution,
 		platformSourceRoot: request.platformSourceRoot,
+		externalSourceBuiltinProviders: new Set(request.externalSourceBuiltinProviders),
 		stripTypes,
 		session,
 	};
 	if (request.chunk === undefined) {
-		const graph = islandGraph(request.targets, request.requiredRoots, graphOptions);
+		const graph = islandGraph(
+			request.targets,
+			request.requiredRoots,
+			request.entrySource,
+			graphOptions,
+		);
 		compileLinkedImage(
 			environment,
 			ISLAND_KIND,
@@ -684,8 +732,18 @@ export function compileDependencyFragments(
 			const requiredRoots = targets.filter((target) =>
 				options.requiredRoots?.has(target),
 			);
-			const graph = islandGraph(targets, requiredRoots, options);
-			return { targets, graph, packageRoot: islandPackageRoot(options.target, graph) };
+			const entrySource = dependencyRootImports(
+				options.graph,
+				path.dirname(targets[0]!),
+				targets.filter((target) => !options.requiredRoots?.has(target)),
+			);
+			const graph = islandGraph(targets, requiredRoots, entrySource, options);
+			return {
+				targets,
+				graph,
+				entrySource,
+				packageRoot: islandPackageRoot(options.target, graph),
+			};
 		},
 	);
 	const islandUnit = (island: Island): DependencyUnit => ({
@@ -695,6 +753,7 @@ export function compileDependencyFragments(
 		packageRoot: island.packageRoot,
 		targets: island.targets,
 		islandTargets: island.targets,
+		islandEntrySource: island.entrySource,
 	});
 	const islandUnits = islands.map((island): Array<DependencyUnit> => {
 		const plan = chunking
@@ -705,20 +764,26 @@ export function compileDependencyFragments(
 			return plan.chunks.map((chunk, index) => {
 				const external = earlierChunkInterfaces(plan, index);
 				const members = new Set(chunk.members);
+				const request = {
+					packageRoot: island.packageRoot ?? null,
+					members: [...chunk.members],
+					entrySource: dependencyRootImports(
+						island.graph,
+						path.dirname(chunk.members[0]!),
+						chunk.imports,
+					),
+					requiredRoots: [...chunk.requiredRoots],
+					external: [...external],
+				};
 				return {
 					kind: CHUNK_KIND,
-					graph: chunkGraph(chunk, external, options),
+					graph: chunkGraph(request, external, options),
 					exports: members,
 					packageRoot: island.packageRoot,
 					targets: island.targets.filter((target) => members.has(target)),
 					islandTargets: island.targets,
-					chunk: {
-						packageRoot: island.packageRoot ?? null,
-						members: [...chunk.members],
-						imports: [...chunk.imports],
-						requiredRoots: [...chunk.requiredRoots],
-						external: [...external],
-					},
+					islandEntrySource: island.entrySource,
+					chunk: request,
 					plan,
 				};
 			});
@@ -767,12 +832,17 @@ export function compileDependencyFragments(
 		options.phases.workerMs += compileWithWorkers(
 			environment.root,
 			queued.map((unit) => ({
-				schema: 6,
+				schema: 7,
 				target: options.target,
 				targets: unit.islandTargets,
+				entrySource: unit.islandEntrySource,
 				requiredRoots: unit.islandTargets.filter((target) =>
 					options.requiredRoots?.has(target),
 				),
+				externalSourceBuiltinProviders:
+					options.externalSourceBuiltinProviders === undefined
+						? undefined
+						: [...options.externalSourceBuiltinProviders],
 				config: options.config,
 				execution: options.execution,
 				platformSourceRoot: options.platformSourceRoot,
