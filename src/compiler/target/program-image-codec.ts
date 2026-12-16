@@ -312,6 +312,7 @@ export const WIRE_INTRINSICS = [
 	"__arrayPrototypeValues",
 	"__arrayIteratorPrototypeNext",
 	"Float16Array",
+	"__arraySpreadCount",
 ] as const;
 const INTRINSIC_TAG = new Map<string, number>(
 	WIRE_INTRINSICS.map((name, i) => [name, i]),

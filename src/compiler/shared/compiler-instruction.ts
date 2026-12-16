@@ -1668,6 +1668,7 @@ export type CompilerIntrinsic =
 	// Internal flatMap append helper for guarded inlining: flattens a mapped value
 	// one level into the result array being built. Not a user-visible global.
 	| "__arrayFlatMapAppend"
+	| "__arraySpreadCount"
 	// The direct-eval intrinsic (builtin_eval.c). Emitted as the callee of a
 	// direct `eval(...)` call; receives the source + a marshaled scope object.
 	// Not a user-visible global.

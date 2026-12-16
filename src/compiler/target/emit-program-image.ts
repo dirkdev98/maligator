@@ -4912,6 +4912,8 @@ export function emitIntrinsic(
 			return "MAL_INTRINSIC_CJS_REQUIRE";
 		case "__arrayIterationEligible":
 			return "MAL_INTRINSIC_ARRAY_ITERATION_ELIGIBLE";
+		case "__arraySpreadCount":
+			return "MAL_INTRINSIC_ARRAY_SPREAD_COUNT";
 		case "__arrayFlatMapAppend":
 			return "MAL_INTRINSIC_ARRAY_FLAT_MAP_APPEND";
 	}

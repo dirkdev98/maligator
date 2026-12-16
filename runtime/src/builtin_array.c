@@ -1427,6 +1427,27 @@ MalValue mal_builtin_array_from_iterable(MalVm *vm, MalValue source) {
         ? array : mal_builtin_array_build_through_spread(vm, source, nullptr, 0, 0);
 }
 
+static MalValue mal_builtin_array_spread_count(
+    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count,
+    MalValue new_target, MalValue callee
+) {
+    (void) this_value;
+    (void) new_target;
+    (void) callee;
+    MalValue source = arg_count > 0 ? args[0] : MAL_VALUE_UNDEFINED;
+    MalArrayObject *array = mal_builtin_array_clean_dense(vm, source);
+    MalDeferredValuesCursor cursor;
+    if (array != nullptr && !array->dense_maybe_holey &&
+        array->dense_count == array->length &&
+        mal_vm_deferred_array_values_begin(vm, source, &cursor)) {
+        return mal_ops_number_value((f64) array->length);
+    }
+
+    MalValue result = mal_builtin_array_from_iterable(vm, source);
+    if (!mal_value_is_array_object(result)) return result;
+    return mal_ops_number_value((f64) mal_value_to_array_object(result)->length);
+}
+
 MalValue mal_builtin_array_from_spread_literal(
     MalVm *vm, MalValue source, MalValue *prefix, u32 prefix_count, u32 reserve
 ) {
@@ -6183,6 +6204,15 @@ void mal_builtin_array_install(MalVm *vm) {
             mal_intrinsic_ascii(vm, "__arrayFlatMapAppend"),
             2,
             mal_builtin_array_flat_map_append_intrinsic
+        )
+    );
+    vm->intrinsics[MAL_INTRINSIC_ARRAY_SPREAD_COUNT] = mal_value_from_native_function_object(
+        mal_native_function_object_new_arity(
+            &vm->heap,
+            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+            mal_intrinsic_ascii(vm, "__arraySpreadCount"),
+            1,
+            mal_builtin_array_spread_count
         )
     );
     mal_builtin_members_define(vm, prototype, MAL_BUILTIN_MEMBER_array_iteration);

@@ -28,6 +28,7 @@ import {
 	normalizeFactRequirements,
 } from "../shared/fact-implication.ts";
 import { COMPILER_INT32_RANGE } from "../shared/integer-range.ts";
+import { coreArrayResultLengthRead } from "./core-array-result-use.ts";
 import {
 	coreInitializedCapturedReadMembership,
 	coreReadsGlobalBindingInitialized,
@@ -3237,6 +3238,44 @@ const forwardPositionalArguments: CoreFunctionPass = {
 	},
 };
 
+const countSpreadArray: CoreFunctionPass = {
+	name: "count-spread-array",
+	stage: "canonicalize",
+	requiredFunctionOpcodesAny: ["createArrayFromIterable"],
+	requiredAnalyses: [],
+	wakesOn: ["body", "cfg"],
+	changes: LOCAL_CHANGES,
+	budget: LOCAL_BUDGET,
+	run({ program, item }) {
+		const fn = program.function(item.function);
+		let editor: CoreEditor | undefined;
+		for (const spread of [...fn.instructionIds()]) {
+			if (
+				fn.instructionCode(spread) !== Op.createArrayFromIterable ||
+				fn.kernel.instructionOperandCount(spread) !== 1 ||
+				fn.instructionAttributes(spread).reserve
+			)
+				continue;
+			const result = instructionResult(fn, spread, 0)!;
+			const read = coreArrayResultLengthRead(program, fn, spread, result);
+			if (read === undefined) continue;
+			editor ??= CoreEditor.open(program, item.function);
+			const block = fn.instructionBlock(spread);
+			const source = fn.kernel.operandAt(fn.kernel.instructionOperandStart(spread));
+			const helper = editor.insertInstruction(block, spread, "loadIntrinsic", [], {
+				attributes: { intrinsic: "__arraySpreadCount" },
+			}).outputs[0]!;
+			const receiver = editor.insertInstruction(block, spread, "createUndefined", [])
+				.outputs[0]!;
+			editor.replaceInstruction(read, "call", [helper, receiver, source], {
+				sourcePosition: fn.instructionSourcePosition(spread),
+			});
+			editor.removeInstruction(spread);
+		}
+		return editor?.commit();
+	},
+};
+
 // Larger literals keep one allocation rather than widening the call.
 const SPREAD_LITERAL_ELEMENT_LIMIT = 16;
 
@@ -4346,6 +4385,7 @@ export const CORE_LOCAL_CANONICALIZATION_PASSES: ReadonlyArray<CoreFunctionPass>
 	forwardRestArguments,
 	forwardPositionalArguments,
 	spreadArrayLiteralArguments,
+	countSpreadArray,
 	scalarizeRestArgumentReads,
 	scalarizeBoundedRestReads,
 	foldFiniteStringConstruction,
