@@ -12558,15 +12558,6 @@ void mal_op_set_prototype(MalCallable *callable, const MalInstruction *instructi
 // Compiled coroutines (native-backend generators & async).
 // ---------------------------------------------------------------------------
 
-void mal_coroutine_clear_snapshot(MalValue *registers, i32 slot_count) {
-    // The restored values have moved to native locals. Shade the old heap edges
-    // before clearing them; there is no safepoint between the two loops.
-    if (mal_gc_marking_active) {
-        for (i32 slot = 0; slot < slot_count; slot++) mal_gc_satb_record(registers[slot]);
-    }
-    for (i32 slot = 0; slot < slot_count; slot++) registers[slot] = MAL_VALUE_UNDEFINED;
-}
-
 static MalValue *mal_compiled_coroutine_arguments(
     MalVm *vm, const MalValue *arguments, i32 argument_count, bool retain_arguments
 ) {
@@ -12613,7 +12604,7 @@ MalObject *mal_vm_generator_instance_prototype(
 
 MalGeneratorObject *mal_vm_op_generator_start_compiled(
     MalVm *vm, MalValue callee, i32 function_index, MalValue this_value, MalEnv *env,
-    i32 register_count, const MalValue *arguments, i32 argument_count,
+    i32 register_count, const u32 *trace_mask, const MalValue *arguments, i32 argument_count,
     bool retain_arguments, i32 resume_ip, bool is_async_generator) {
     MalValue *owned_arguments = mal_compiled_coroutine_arguments(
         vm, arguments, argument_count, retain_arguments
@@ -12645,7 +12636,7 @@ MalGeneratorObject *mal_vm_op_generator_start_compiled(
         : 0;
     generator->activation.frame.stack_base = -1;
     generator->activation.frame.this_value = this_value;
-    generator->activation.frame.arguments_object = mal_value_new_undefined();
+    generator->activation.frame.compiled_trace_mask = trace_mask;
     generator->activation.frame.callee = callee;
     generator->activation.frame.generator = generator;
     generator->activation.frame.env = env;
@@ -12792,7 +12783,7 @@ void mal_vm_op_async_complete_compiled(
 
 MalAsyncFunctionState *mal_vm_op_async_suspend_compiled(
     MalVm *vm, MalValue callee, i32 function_index, MalValue this_value, MalEnv *env,
-    i32 register_count, const MalValue *arguments, i32 argument_count,
+    i32 register_count, const u32 *trace_mask, const MalValue *arguments, i32 argument_count,
     bool retain_arguments, MalValue promise_value) {
     MalValue *owned_arguments = mal_compiled_coroutine_arguments(
         vm, arguments, argument_count, retain_arguments
@@ -12830,7 +12821,7 @@ MalAsyncFunctionState *mal_vm_op_async_suspend_compiled(
         : 0;
     state->activation.frame.stack_base = -1;
     state->activation.frame.this_value = this_value;
-    state->activation.frame.arguments_object = mal_value_new_undefined();
+    state->activation.frame.compiled_trace_mask = trace_mask;
     state->activation.frame.callee = callee;
     state->activation.frame.async_function = state;
     state->activation.frame.env = env;

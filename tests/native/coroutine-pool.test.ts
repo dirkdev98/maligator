@@ -327,3 +327,15 @@ it("settles queued requests and collects abandoned compact async generators unde
 		"async-generator-snapshot PASS",
 	]);
 });
+
+it("preserves scalar spills and boxed entry values under GC stress", () => {
+	const binary = buildNativeBinary({
+		fixture: "tests/local/coroutine-scalar-slots.mjs",
+		name: "coroutine-scalar-slots",
+		mainFile: HOST_MAIN,
+		outDir,
+	});
+	assertExactLines(runToStdout(binary, { env: { ...hostGc, ...STRESS_ENV } }), [
+		"coroutine-scalar-slots PASS",
+	]);
+});

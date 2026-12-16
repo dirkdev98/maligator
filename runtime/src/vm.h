@@ -3240,7 +3240,12 @@ typedef struct MalVmFrame {
     MalValue *registers;
     MalValue *arguments;
     MalValue this_value;
-    MalValue arguments_object;
+    union {
+        MalValue arguments_object;
+        // Compiled bodies root their arguments object as a local. The static mask
+        // covers every spill state; nullptr means every snapshot slot is traced.
+        const u32 *compiled_trace_mask;
+    };
 
     /**
      * The function object that was called to push this frame (undefined for the

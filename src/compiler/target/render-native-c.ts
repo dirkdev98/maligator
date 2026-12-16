@@ -1535,6 +1535,7 @@ function nativePositionEntry(
 
 interface CoroutineContext {
 	readonly suspension: NativeSuspensionPlan;
+	readonly snapshotTraceMask: string;
 	positionEntry(ip: number): number;
 	/** C expression for the function's index, relocated in an overlay. */
 	functionIndex: string;
@@ -7221,6 +7222,10 @@ function renderReductionAdapter(
 	].join("\n");
 }
 
+function snapshotValueMayTrace(rep: RegisterRep): boolean {
+	return rep !== "int32" && rep !== "number" && rep !== "boolean";
+}
+
 function unboxedSnapshot(rep: RegisterRep, value: string): string {
 	if (rep === "number") return `mal_ops_number_as_f64(${value})`;
 	if (rep === "int32") return `(i32)mal_ops_number_as_f64(${value})`;
@@ -7600,6 +7605,21 @@ function emitResumableFunction(
 	const suspension = native.storage!.suspension;
 	if (suspension === undefined)
 		throw new Error("Resumable native function lacks a suspension plan");
+	// Entry and resume spills share physical slots across states. Retained raw
+	// arguments live in a separate boxed buffer traced as frame metadata.
+	const snapshotTraceWords = new Uint32Array(Math.ceil(suspension.slotCount / 32));
+	let traceSlotCount = 0;
+	for (const point of suspension.points) {
+		for (const [slot, register] of point.registers.entries()) {
+			if (!snapshotValueMayTrace(reps[register]!)) continue;
+			const word = slot >>> 5;
+			const bit = 1 << (slot & 31);
+			if ((snapshotTraceWords[word]! & bit) === 0) traceSlotCount++;
+			snapshotTraceWords[word]! |= bit;
+		}
+	}
+	const snapshotTraceMask =
+		traceSlotCount === suspension.slotCount ? "nullptr" : "__snapshot_trace_mask";
 	const rootRegisters = native.storage!.rootRegisters;
 	const selfSlot = rootRegisters.length;
 	let nextSlot = selfSlot + 1;
@@ -7636,6 +7656,7 @@ function emitResumableFunction(
 	const rootMaskStatements = nativeRootMaskStatements(inactiveRootMasks.values());
 	const coro: CoroutineContext = {
 		suspension,
+		snapshotTraceMask,
 		positionEntry: (ip) => {
 			const pos = fn.positions[ip] ?? -1;
 			return debug === false || pos < 0 ? -1 : nativePositionEntry(debug, index, pos);
@@ -7764,6 +7785,10 @@ function emitResumableFunction(
 		lines.push(
 			`    const MalNativeProgramRelocation *__mal_relocation = ${relocatable.relocation};`,
 		);
+	if (snapshotTraceMask !== "nullptr")
+		lines.push(
+			`    static const u32 ${snapshotTraceMask}[] = { ${Array.from(snapshotTraceWords, (word) => `0x${word.toString(16)}u`).join(", ")} };`,
+		);
 	lines.push(...rootMaskStatements.declarations);
 	lines.push(`    (void) this_value;`);
 	lines.push(`    (void) new_target;`);
@@ -7886,18 +7911,18 @@ function emitResumableFunction(
 			);
 		}
 		const tracedSpills = point.registers.flatMap((register, slot) =>
-			reps[register] === "boxed" || reps[register] === "string" ? [slot] : [],
+			snapshotValueMayTrace(reps[register]!) ? [slot] : [],
 		);
 		if (tracedSpills.length > 0)
 			lines.push(
 				`            if (__builtin_expect(vm->isolate->gc_marking_active, 0)) {`,
 				...(point.skipRestoreSlots === undefined
 					? [
-							`                mal_coroutine_clear_snapshot(__suspend_slots, ${point.registers.length});`,
+							`                mal_coroutine_clear_snapshot(__suspend_slots, ${point.registers.length}, ${snapshotTraceMask});`,
 						]
 					: tracedSpills.map(
 							(slot) =>
-								`                mal_coroutine_clear_snapshot(__suspend_slots + ${slot}, 1);`,
+								`                mal_coroutine_clear_snapshot(__suspend_slots + ${slot}, 1, nullptr);`,
 						)),
 				`            } else {`,
 				...tracedSpills.map(
@@ -21347,7 +21372,7 @@ class NativeInstructionEmission {
 					return null;
 				}
 				return [
-					`__coro = mal_vm_op_generator_start_compiled(vm, callee, ${this.coro.functionIndex}, ${this.coro.frameReceiver}, env, ${this.coro.suspension.slotCount}, args, arg_count, ${this.coro.retainArguments}, ${this.ip + 1}, ${this.coro.isAsyncGenerator});`,
+					`__coro = mal_vm_op_generator_start_compiled(vm, callee, ${this.coro.functionIndex}, ${this.coro.frameReceiver}, env, ${this.coro.suspension.slotCount}, ${this.coro.snapshotTraceMask}, args, arg_count, ${this.coro.retainArguments}, ${this.ip + 1}, ${this.coro.isAsyncGenerator});`,
 					`__suspend_slots = __coro->activation.frame.registers;`,
 					...this.suspendSnapshot(),
 					`__gc_slots[${this.coro.selfSlot}] = mal_value_from_object((MalObject *) __coro);`,
@@ -21390,7 +21415,7 @@ class NativeInstructionEmission {
 						? [
 								// Own incoming arguments before calls can reenter the VM.
 								`if (${this.coro.retainArguments}) {`,
-								`  __coro = mal_vm_op_async_suspend_compiled(vm, callee, ${this.coro.functionIndex}, ${this.coro.eagerFrameReceiver}, env, ${this.coro.suspension.slotCount}, args, arg_count, true, __async_result_promise);`,
+								`  __coro = mal_vm_op_async_suspend_compiled(vm, callee, ${this.coro.functionIndex}, ${this.coro.eagerFrameReceiver}, env, ${this.coro.suspension.slotCount}, ${this.coro.snapshotTraceMask}, args, arg_count, true, __async_result_promise);`,
 								`  __gc_slots[${this.coro.selfSlot}] = mal_value_from_heap(&__coro->header);`,
 								`  __suspend_slots = __coro->activation.frame.registers;`,
 								`  args = __coro->activation.frame.arguments;`,
@@ -21410,7 +21435,7 @@ class NativeInstructionEmission {
 					...(this.coro.isAsyncFunction
 						? [
 								`if (__coro == nullptr) {`,
-								`  __coro = mal_vm_op_async_suspend_compiled(vm, callee, ${this.coro.functionIndex}, ${this.coro.frameReceiver}, env, ${this.coro.suspension.slotCount}, args, arg_count, ${this.coro.retainArguments}, __async_result_promise);`,
+								`  __coro = mal_vm_op_async_suspend_compiled(vm, callee, ${this.coro.functionIndex}, ${this.coro.frameReceiver}, env, ${this.coro.suspension.slotCount}, ${this.coro.snapshotTraceMask}, args, arg_count, ${this.coro.retainArguments}, __async_result_promise);`,
 								`  __gc_slots[${this.coro.selfSlot}] = mal_value_from_heap(&__coro->header);`,
 								`  __suspend_slots = __coro->activation.frame.registers;`,
 								`}`,

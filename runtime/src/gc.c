@@ -1902,6 +1902,34 @@ void mal_gc_satb_record_env(MalEnv *env) {
 
 typedef void (*MalGcFrameValueVisitor)(MalValue value);
 
+static void mal_gc_visit_snapshot_registers(
+    const MalValue *registers, i32 slot_count, const u32 *trace_mask,
+    MalGcFrameValueVisitor visit) {
+    if (trace_mask == nullptr) {
+        for (i32 slot = 0; slot < slot_count; slot++) visit(registers[slot]);
+        return;
+    }
+    for (i32 base = 0; base < slot_count;) {
+        u32 bits = *trace_mask++;
+        i32 remaining = slot_count - base;
+        if (remaining < 32) bits &= (1u << remaining) - 1;
+        while (bits != 0) {
+            visit(registers[base + __builtin_ctz(bits)]);
+            bits &= bits - 1;
+        }
+        base += remaining < 32 ? remaining : 32;
+    }
+}
+
+void mal_coroutine_clear_snapshot(MalValue *registers, i32 slot_count, const u32 *trace_mask) {
+    // The restored values have moved to native locals. Shade the old heap edges
+    // before clearing them; there is no safepoint between the two loops.
+    if (mal_gc_marking_active) {
+        mal_gc_visit_snapshot_registers(registers, slot_count, trace_mask, mal_gc_satb_record);
+    }
+    for (i32 slot = 0; slot < slot_count; slot++) registers[slot] = MAL_VALUE_UNDEFINED;
+}
+
 static bool mal_gc_visit_exact_frame_registers(
     MalVmFrame *frame,
     MalGcFrameValueVisitor visit) {
@@ -1925,13 +1953,13 @@ static void mal_gc_visit_frame_registers(
     if (frame->function == nullptr || frame->registers == nullptr) {
         return;
     }
-    if (!frame->is_compiled && mal_gc_visit_exact_frame_registers(frame, visit)) {
+    if (frame->is_compiled) {
+        mal_gc_visit_snapshot_registers(
+            frame->registers, frame->compiled_register_count, frame->compiled_trace_mask, visit);
         return;
     }
-    for (i32 register_index = 0;
-         register_index < (frame->is_compiled
-             ? frame->compiled_register_count : frame->function->register_count);
-         register_index++) {
+    if (mal_gc_visit_exact_frame_registers(frame, visit)) return;
+    for (i32 register_index = 0; register_index < frame->function->register_count; register_index++) {
         visit(frame->registers[register_index]);
     }
 }
@@ -1942,7 +1970,7 @@ static void mal_gc_trace_frame_metadata_in(MalGcThreadContext *ctx, MalVmFrame *
     if (frame->coroutine != nullptr) mal_gc_shade_in(ctx, frame->coroutine);
     mal_gc_mark_values_in(ctx, frame->arguments, frame->argument_count);
     mal_gc_mark_value_in(ctx, frame->this_value);
-    mal_gc_mark_value_in(ctx, frame->arguments_object);
+    if (!frame->is_compiled) mal_gc_mark_value_in(ctx, frame->arguments_object);
     mal_gc_mark_value_in(ctx, frame->callee);
     mal_gc_mark_value_in(ctx, frame->new_target);
     mal_gc_trace_env_in(ctx, frame->env);
@@ -1972,7 +2000,7 @@ void mal_gc_satb_shade_frame(MalVmFrame *frame) {
         }
     }
     mal_gc_satb_record(frame->this_value);
-    mal_gc_satb_record(frame->arguments_object);
+    if (!frame->is_compiled) mal_gc_satb_record(frame->arguments_object);
     mal_gc_satb_record(frame->callee);
     mal_gc_satb_record(frame->new_target);
     mal_gc_satb_record_env(frame->env);

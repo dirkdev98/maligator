@@ -6268,14 +6268,14 @@ void mal_op_merge_data_properties(MalCallable *callable, const MalInstruction *i
 // ---------------------------------------------------------------------------
 
 // Replacing suspended heap edges must retain the marker's previous snapshot.
-void mal_coroutine_clear_snapshot(MalValue *registers, i32 slot_count);
+void mal_coroutine_clear_snapshot(MalValue *registers, i32 slot_count, const u32 *trace_mask);
 
 // GENERATOR_START: build the generator instance (prototype from callee.prototype,
 // else the intrinsic generator/async-generator prototype) and allocate its snapshot.
 // The caller publishes the live locals before returning the suspended generator.
 MalGeneratorObject *mal_vm_op_generator_start_compiled(
     MalVm *vm, MalValue callee, i32 function_index, MalValue this_value, MalEnv *env,
-    i32 register_count, const MalValue *arguments, i32 argument_count,
+    i32 register_count, const u32 *trace_mask, const MalValue *arguments, i32 argument_count,
     bool retain_arguments, i32 resume_ip, bool is_async_generator);
 
 /** Resolve the instance prototype used when a generator activation starts. */
@@ -6313,7 +6313,7 @@ void mal_vm_op_async_complete_compiled(
 /** Materialize the activation only when its first await needs persistent storage. */
 MalAsyncFunctionState *mal_vm_op_async_suspend_compiled(
     MalVm *vm, MalValue callee, i32 function_index, MalValue this_value, MalEnv *env,
-    i32 register_count, const MalValue *arguments, i32 argument_count,
+    i32 register_count, const u32 *trace_mask, const MalValue *arguments, i32 argument_count,
     bool retain_arguments, MalValue promise);
 
 // AWAIT (compiled): record the resume registers, resume point, and env on the
