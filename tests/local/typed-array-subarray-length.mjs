@@ -164,18 +164,34 @@ const cases = {
 		}
 	},
 	"uses the resized extents of a length-tracking view"() {
-		const buffer = new ArrayBuffer(8, { maxByteLength: 20 });
-		const view = new Uint16Array(buffer);
-		console.log(...rangeExtents(view, 2, undefined));
-		buffer.resize(12);
-		console.log(...rangeExtents(view, 2, undefined));
+		const buffer = new ArrayBuffer(9, { maxByteLength: 20 });
+		const view = new Uint16Array(buffer, 2);
+		for (const size of [9, 13, 2]) {
+			buffer.resize(size);
+			console.log(
+				rangeByteLength(view, 1, undefined),
+				...rangeExtents(view, 1, undefined),
+				...rangeExtents(view, -3, 4),
+			);
+		}
 	},
 	"uses the current bounds of a fixed view over a resizable buffer"() {
 		const buffer = new ArrayBuffer(16, { maxByteLength: 20 });
 		const view = new Uint16Array(buffer, 2, 4);
-		console.log(...rangeExtents(view, 0, 3));
-		buffer.resize(2);
-		console.log(...rangeExtents(view, 0, 3));
+		for (const size of [16, 9, 10]) {
+			buffer.resize(size);
+			console.log(rangeByteLength(view, 0, 3), ...rangeExtents(view, 0, 3));
+		}
+	},
+	"throws when a resizable buffer shrinks below the view offset"() {
+		const buffer = new ArrayBuffer(8, { maxByteLength: 16 });
+		const view = new Uint16Array(buffer, 4);
+		buffer.resize(3);
+		try {
+			console.log(...rangeExtents(view, 0, undefined));
+		} catch (error) {
+			console.log(error.name);
+		}
 	},
 	"reads fixed and growable shared buffer extents"() {
 		const fixed = new Uint16Array(new SharedArrayBuffer(12));

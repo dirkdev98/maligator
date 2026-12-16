@@ -728,12 +728,18 @@ static inline __attribute__((always_inline)) bool mal_ta_try_subarray_extent(
         (mal_value_is_int32(end) || mal_value_is_undefined(end))) {
         MalTypedArrayObject *array = mal_value_to_typed_array_object(receiver);
         const MalArrayBufferObject *buffer = array->buffer;
-        // A fixed view of a fixed buffer stays in bounds until detachment.
-        if (!array->length_tracking && !buffer->detached && !buffer->resizable && !buffer->shared &&
-            mal_ta_default_species(vm, array) &&
+        if (!buffer->detached && mal_ta_default_species(vm, array) &&
             (!read_length || mal_ta_result_extent_intact(vm, array->kind, false)) &&
             (!read_byte_length || mal_ta_result_extent_intact(vm, array->kind, true))) {
             u32 length = array->length;
+            if (!array->fixed_element_bounds) {
+                // Primitive bounds and intact builtins leave no opportunity to resize
+                // between clipping and the result reads, except from another agent.
+                u32 current_length;
+                if ((buffer->shared && buffer->resizable) ||
+                    !mal_typed_array_object_extent(array, &current_length)) return false;
+                length = current_length;
+            }
             u32 begin = mal_value_is_undefined(start)
                 ? 0 : (u32) mal_ops_number_clamp_relative(mal_value_to_i32(start), length);
             u32 final = mal_value_is_undefined(end)
