@@ -418,6 +418,7 @@ type CompilerOperation =
 			// Remaining inputs are finite-region Number guards.
 			registers: [number, ...Array<number>];
 			slotReserve?: number;
+			hasComputedLiteralKeys?: true;
 	  }
 	| {
 			type: "createBaseConstructReceiver";

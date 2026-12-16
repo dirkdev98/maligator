@@ -14736,6 +14736,11 @@ function compileObjectExpression(
 		type: "createObject",
 		registers: spreadSource === undefined ? [object] : [object, spreadSource],
 		...(spreadSource === undefined ? {} : { slotReserve }),
+		...(objectExpression.properties.some(
+			(property) => property.type === "Property" && property.computed,
+		)
+			? { hasComputedLiteralKeys: true }
+			: {}),
 	});
 
 	// If any method/accessor references `super`, the object literal is the

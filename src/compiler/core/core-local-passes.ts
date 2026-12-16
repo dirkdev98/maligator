@@ -3276,6 +3276,89 @@ function privateArrayKeysCall(
 		: undefined;
 }
 
+const foldFreshObjectKeyCount: CoreFunctionPass = {
+	name: "fold-fresh-object-key-count",
+	stage: "canonicalize",
+	requiredFunctionOpcodesAny: ["callKnown"],
+	candidates: { dependencies: ["body"], opcodes: ["callKnown"] },
+	requiredAnalyses: [],
+	wakesOn: ["body", "cfg"],
+	changes: LOCAL_CHANGES,
+	budget: LOCAL_BUDGET,
+	run(context) {
+		const { program, item } = context;
+		const fn = program.function(item.function);
+		for (const call of context.instructions()) {
+			if (
+				fn.instructionCode(call) !== Op.callKnown ||
+				fn.instructionAttributes(call).operation !== "Object.keys" ||
+				fn.kernel.instructionOperandCount(call) !== 2
+			)
+				continue;
+			const result = instructionResult(fn, call, 0)!;
+			const read = adjacentCoreArrayResultLengthRead(program, fn, call, result);
+			if (read === undefined) continue;
+			const object = instructionOperand(fn, call, 1)!;
+			const allocation = definingInstruction(fn, object);
+			if (
+				allocation === undefined ||
+				fn.instructionBlock(allocation) !== fn.instructionBlock(call) ||
+				fn.kernel.valueHandlerUseCount(object) !== 0
+			)
+				continue;
+			const opcode = fn.instructionCode(allocation);
+			const definitions: Array<CoreInstructionId> = [];
+			let count: number;
+			if (opcode === Op.createObjectShaped) {
+				const keys = fn.instructionAttributes(allocation).keyStringIndices;
+				if (!Array.isArray(keys) || fn.valueUseCount(object) !== 1) continue;
+				count = new Set(keys).size;
+			} else if (
+				opcode === Op.createObject &&
+				fn.kernel.instructionOperandCount(allocation) === 0 &&
+				fn.instructionAttributes(allocation).hasComputedLiteralKeys !== true
+			) {
+				const keys = new Set<string>();
+				let site = fn.instructionNext(allocation);
+				for (; site !== undefined && site !== call; site = fn.instructionNext(site)) {
+					if (instructionOperand(fn, site, 0) !== object) continue;
+					const operation = fn.instructionCode(site);
+					const attributes = fn.instructionAttributes(site);
+					if (operation === Op.setPrototype && attributes.literal === true) {
+						definitions.push(site);
+						continue;
+					}
+					if (
+						(operation !== Op.defineProperty && operation !== Op.defineAccessor) ||
+						attributes.enumerable !== true
+					)
+						break;
+					const key = constantForValue(fn, instructionOperand(fn, site, 1)!);
+					if (key?.kind === "string") keys.add(program.stringConstantText(key.index));
+					else if (key?.kind === "number") keys.add(String(key.value));
+					else break;
+					definitions.push(site);
+				}
+				// Every use must be an initialization or the proven keys call.
+				if (site !== call || fn.valueUseCount(object) !== definitions.length + 1)
+					continue;
+				count = keys.size;
+			} else {
+				continue;
+			}
+			const editor = CoreEditor.open(program, item.function);
+			editor.replaceInstruction(read, "createNumber", [], {
+				attributes: { value: count },
+			});
+			editor.removeInstruction(call);
+			for (const definition of definitions) editor.removeInstruction(definition);
+			editor.removeInstruction(allocation);
+			return editor.commit();
+		}
+		return undefined;
+	},
+};
+
 const countSpreadArray: CoreFunctionPass = {
 	name: "count-spread-array",
 	stage: "canonicalize",
@@ -4647,6 +4730,7 @@ export const CORE_LOCAL_CANONICALIZATION_PASSES: ReadonlyArray<CoreFunctionPass>
 	foldFiniteStringConstruction,
 	fusePrimitiveStringConcatenations,
 	rewriteExactBuiltinCalls,
+	foldFreshObjectKeyCount,
 	guardPrimordialBindingCalls,
 	foldPrimitiveCoercions,
 	rewriteNumericIdentities,
