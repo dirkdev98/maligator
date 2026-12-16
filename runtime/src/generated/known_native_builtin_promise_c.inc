@@ -41,3 +41,6 @@ MalValue mal_known_native_mal_promise_try(MalVm *vm, MalValue receiver, const Ma
 MalValue mal_known_native_mal_promise_with_resolvers(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
     return mal_promise_with_resolvers(vm, receiver, args, count, target, callee);
 }
+MalValue mal_known_native_mal_promise_all_fixed(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
+    return mal_promise_all_fixed(vm, receiver, args, count, target, callee);
+}

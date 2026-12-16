@@ -62,3 +62,6 @@ MalValue mal_known_native_mal_builtin_weak_map_prototype_has(MalVm *vm, MalValue
 MalValue mal_known_native_mal_builtin_weak_map_prototype_set(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
     return mal_builtin_weak_map_prototype_set(vm, receiver, args, count, target, callee);
 }
+MalValue mal_known_native_mal_builtin_collection_constructor_size(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
+    return mal_builtin_collection_constructor_size(vm, receiver, args, count, target, callee);
+}

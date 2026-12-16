@@ -577,6 +577,32 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_COLLECTION_CONSTRUCTOR_SIZE%\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_COLLECTION_CONSTRUCTOR_SIZE%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_COLLECTION_CONSTRUCTOR_SIZE%",
+				"MAL_INTRINSIC_COLLECTION_CONSTRUCTOR_SIZE"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_COLLECTION_CONSTRUCTOR_SIZE%\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_COLLECTION_CONSTRUCTOR_SIZE%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_COLLECTION_CONSTRUCTOR_SIZE%",
+				"MAL_INTRINSIC_COLLECTION_CONSTRUCTOR_SIZE"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_CONFIGURE_DEFERRED_NAMESPACE%\",\"length\"]",
 			"owner": "%MAL_INTRINSIC_CONFIGURE_DEFERRED_NAMESPACE%",
 			"ownerPaths": [
@@ -77834,6 +77860,32 @@
 			"ownerPaths": [
 				"%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdDecompressSync",
 				"mal_host_install_node_zlib:zstdDecompressSync"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_PROMISE_ALL_FIXED%\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_PROMISE_ALL_FIXED%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_PROMISE_ALL_FIXED%",
+				"MAL_INTRINSIC_PROMISE_ALL_FIXED"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_PROMISE_ALL_FIXED%\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_PROMISE_ALL_FIXED%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_PROMISE_ALL_FIXED%",
+				"MAL_INTRINSIC_PROMISE_ALL_FIXED"
 			],
 			"key": "name",
 			"kind": "data",
@@ -162131,6 +162183,32 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_COLLECTION_CONSTRUCTOR_SIZE%\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_COLLECTION_CONSTRUCTOR_SIZE%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_COLLECTION_CONSTRUCTOR_SIZE%",
+				"MAL_INTRINSIC_COLLECTION_CONSTRUCTOR_SIZE"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_COLLECTION_CONSTRUCTOR_SIZE%"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_COLLECTION_CONSTRUCTOR_SIZE%\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_COLLECTION_CONSTRUCTOR_SIZE%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_COLLECTION_CONSTRUCTOR_SIZE%",
+				"MAL_INTRINSIC_COLLECTION_CONSTRUCTOR_SIZE"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_COLLECTION_CONSTRUCTOR_SIZE%"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_CONFIGURE_DEFERRED_NAMESPACE%\",\"<call>\"]",
 			"owner": "%MAL_INTRINSIC_CONFIGURE_DEFERRED_NAMESPACE%",
 			"ownerPaths": [
@@ -199533,6 +199611,32 @@
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdDecompressSync"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_PROMISE_ALL_FIXED%\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_PROMISE_ALL_FIXED%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_PROMISE_ALL_FIXED%",
+				"MAL_INTRINSIC_PROMISE_ALL_FIXED"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_PROMISE_ALL_FIXED%"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_PROMISE_ALL_FIXED%\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_PROMISE_ALL_FIXED%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_PROMISE_ALL_FIXED%",
+				"MAL_INTRINSIC_PROMISE_ALL_FIXED"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_PROMISE_ALL_FIXED%"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -319216,6 +319320,16 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"[[roots]]\",\"MAL_INTRINSIC_COLLECTION_CONSTRUCTOR_SIZE\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "MAL_INTRINSIC_COLLECTION_CONSTRUCTOR_SIZE",
+			"kind": "binding",
+			"operations": ["%MAL_INTRINSIC_COLLECTION_CONSTRUCTOR_SIZE%"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"[[roots]]\",\"MAL_INTRINSIC_CONFIGURE_DEFERRED_NAMESPACE\"]",
 			"owner": "[[roots]]",
 			"ownerPaths": ["[[roots]]"],
@@ -320832,6 +320946,16 @@
 			"key": "MAL_INTRINSIC_PARSE_INT",
 			"kind": "binding",
 			"operations": ["parseInt"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"[[roots]]\",\"MAL_INTRINSIC_PROMISE_ALL_FIXED\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "MAL_INTRINSIC_PROMISE_ALL_FIXED",
+			"kind": "binding",
+			"operations": ["%MAL_INTRINSIC_PROMISE_ALL_FIXED%"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -333330,6 +333454,10 @@
 			"identities": ["%MAL_INTRINSIC_CJS_REQUIRE%"]
 		},
 		{
+			"id": "%MAL_INTRINSIC_COLLECTION_CONSTRUCTOR_SIZE%",
+			"identities": ["%MAL_INTRINSIC_COLLECTION_CONSTRUCTOR_SIZE%"]
+		},
+		{
 			"id": "%MAL_INTRINSIC_CONFIGURE_DEFERRED_NAMESPACE%",
 			"identities": ["%MAL_INTRINSIC_CONFIGURE_DEFERRED_NAMESPACE%"]
 		},
@@ -338157,6 +338285,10 @@
 		{
 			"id": "%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdDecompressSync",
 			"identities": ["%MAL_INTRINSIC_NODE_ZLIB_MODULE%.zstdDecompressSync"]
+		},
+		{
+			"id": "%MAL_INTRINSIC_PROMISE_ALL_FIXED%",
+			"identities": ["%MAL_INTRINSIC_PROMISE_ALL_FIXED%"]
 		},
 		{
 			"id": "%MAL_INTRINSIC_REGEXP_STRING_ITERATOR_PROTOTYPE%.next",
