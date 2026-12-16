@@ -45,6 +45,13 @@ export function coreIntrinsicPromiseStaticCall(
 	const receiverIndex = opcode === Op.callKnown ? 0 : 1;
 	const receiver = fn.kernel.operandAt(start + receiverIndex);
 	if (primordialName(fn, receiver) !== "Promise") return undefined;
+	if (
+		opcode === Op.call &&
+		primordialName(fn, fn.kernel.operandAt(start)) === "__promiseAllFixed" &&
+		fn.kernel.instructionOperandCount(instruction) >= 3 &&
+		primordialName(fn, fn.kernel.operandAt(start + 2)) === "Promise.all"
+	)
+		return { operation: "Promise.all", firstArgument: undefined };
 	const operation =
 		opcode === Op.callKnown
 			? attributes.operation
@@ -68,11 +75,13 @@ const ARRAY_AGGREGATES = new Set([
 export function corePromiseArrayInputs(
 	fn: CoreFunctionStore,
 	array: CoreValueId,
+	selectedCall?: { readonly instruction: CoreInstructionId; readonly operand: number },
 ):
 	| {
 			readonly call: CoreInstructionId;
 			readonly elements: ReadonlyArray<CoreValueId>;
 			readonly holes: boolean;
+			readonly definitions?: ReadonlyArray<CoreInstructionId>;
 	  }
 	| undefined {
 	if (
@@ -92,11 +101,17 @@ export function corePromiseArrayInputs(
 		const instruction = fn.kernel.useInstruction(use);
 		if (fn.instructionCode(instruction) < 0 || fn.instructionBlock(instruction) !== block)
 			return undefined;
-		const aggregate = coreIntrinsicPromiseStaticCall(fn, instruction);
+		const aggregate =
+			selectedCall === undefined
+				? coreIntrinsicPromiseStaticCall(fn, instruction)
+				: undefined;
 		if (
-			aggregate !== undefined &&
-			ARRAY_AGGREGATES.has(aggregate.operation) &&
-			aggregate.firstArgument === array
+			(selectedCall !== undefined &&
+				instruction === selectedCall.instruction &&
+				fn.kernel.useOperand(use) === selectedCall.operand) ||
+			(aggregate !== undefined &&
+				ARRAY_AGGREGATES.has(aggregate.operation) &&
+				aggregate.firstArgument === array)
 		) {
 			if (call !== undefined) return undefined;
 			call = instruction;
@@ -125,6 +140,7 @@ export function corePromiseArrayInputs(
 	}
 	if (call === undefined) return undefined;
 	const elements = new Map<number, CoreValueId>();
+	const definitions: Array<CoreInstructionId> | undefined = selectedCall && [];
 	let budget = 256;
 	for (
 		let next = fn.instructionNext(allocation);
@@ -134,10 +150,16 @@ export function corePromiseArrayInputs(
 		if (--budget < 0) return undefined;
 		if (next === call)
 			return writes.size === 0
-				? { call, elements: [...elements.values()], holes: elements.size < length }
+				? {
+						call,
+						elements: [...elements.values()],
+						holes: elements.size < length,
+						definitions,
+					}
 				: undefined;
 		const write = writes.get(next);
 		if (write === undefined) continue;
+		definitions?.push(next);
 		elements.set(write.key, write.value);
 		writes.delete(next);
 	}

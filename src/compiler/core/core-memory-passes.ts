@@ -5,6 +5,7 @@ import {
 import { encodeInstructionEffects } from "../shared/instruction-facts.ts";
 import {
 	foldLiteralArrayLengths,
+	lowerFixedPromiseAll,
 	prepareFreshArrayValues,
 } from "./core-array-initialization.ts";
 import { CORE_CONDITIONAL_VALUE_KIND_ANALYSIS } from "./core-conditional-value-kinds.ts";
@@ -3289,6 +3290,7 @@ export const CORE_PROVENANCE_PASSES: ReadonlyArray<CoreFunctionPass> = [
 	eliminatePrimitiveWrappers,
 	lowerPrimitiveOperations,
 	reusePrimitiveCallResults,
+	lowerFixedPromiseAll,
 	prepareFreshArrayValues,
 	foldLiteralArrayLengths,
 	materializeVirtualState,
@@ -3327,6 +3329,7 @@ export const CORE_MEMORY_PASSES: ReadonlyArray<CoreFunctionPass> = [
 	eliminatePrimitiveWrappers,
 	lowerPrimitiveOperations,
 	reusePrimitiveCallResults,
+	lowerFixedPromiseAll,
 	prepareFreshArrayValues,
 	foldLiteralArrayLengths,
 	materializeVirtualState,

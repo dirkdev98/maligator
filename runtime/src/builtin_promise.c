@@ -1343,27 +1343,26 @@ void mal_promise_combinator_continue(
  * Promise.all primitives occupy the same FIFO job positions as their fulfilled wrappers.
  * With hooks active, the generic path creates the observable wrapper and dependent promises.
  */
-static bool mal_promise_combinator_try_dense(
-    MalVm *vm, MalValue constructor, const MalValue *args, i32 arg_count,
+static bool mal_promise_combinator_try_inputs(
+    MalVm *vm, MalValue constructor, MalValue array, const MalValue *inputs, u32 count,
     MalPromiseCombinatorKind kind, MalValue *result
 ) {
     if (constructor != vm->intrinsics[MAL_INTRINSIC_PROMISE_CONSTRUCTOR] ||
-        !mal_vm_watched_methods_intact(vm) || mal_promise_combinator_hooks_possible(vm) ||
-        arg_count < 1 || !mal_value_is_array_object(args[0])) return false;
-    MalArrayObject *source = mal_value_to_array_object(args[0]);
-    u32 count = source->length;
-    if (source->dense_count < count ||
-        (count > 0 && source->elements == nullptr)) return false;
+        !mal_vm_watched_methods_intact(vm) || mal_promise_combinator_hooks_possible(vm)) return false;
     for (u32 index = 0; index < count; index++) {
-        MalValue input = source->elements[index];
+        MalValue input = inputs[index];
         if (kind == MAL_PROMISE_COMBINATOR_ALL && !mal_value_is_object(input) &&
             !mal_value_is_array_hole(input)) continue;
         if (!mal_promise_is_canonical_intrinsic(vm, input, constructor)) return false;
     }
     MalDeferredValuesCursor cursor;
-    if (!mal_vm_deferred_array_values_begin(vm, args[0], &cursor)) return false;
+    if (mal_value_is_undefined(array)) {
+        if (!mal_vm_array_iteration_intact(vm)) return false;
+    } else if (!mal_vm_deferred_array_values_begin(vm, array, &cursor)) {
+        return false;
+    }
 
-    MalValue roots[4] = {args[0], MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    MalValue roots[4] = {array, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
     MalRootSpan span;
     mal_gc_root(&span, roots, countof(roots));
     roots[1] = mal_value_from_promise_object(mal_promise_object_new(
@@ -1390,7 +1389,7 @@ static bool mal_promise_combinator_try_dense(
         roots[3] = mal_value_from_heap((MalHeapHeader *) mal_promise_combinator_state_new(
             vm, roots[1], roots[2], count, kind));
         for (u32 index = 0; index < count; index++) {
-            MalValue input = source->elements[index];
+            MalValue input = inputs[index];
             if (!mal_value_is_object(input)) {
                 mal_vm_enqueue_promise_combinator_job(
                     vm, roots[3], index, constructor, false, input);
@@ -1411,6 +1410,18 @@ static bool mal_promise_combinator_try_dense(
     *result = roots[1];
     mal_gc_unroot(&span);
     return true;
+}
+
+static bool mal_promise_combinator_try_dense(
+    MalVm *vm, MalValue constructor, const MalValue *args, i32 arg_count,
+    MalPromiseCombinatorKind kind, MalValue *result
+) {
+    if (arg_count < 1 || !mal_value_is_array_object(args[0])) return false;
+    MalArrayObject *source = mal_value_to_array_object(args[0]);
+    u32 count = source->length;
+    if (source->dense_count < count || (count > 0 && source->elements == nullptr)) return false;
+    return mal_promise_combinator_try_inputs(
+        vm, constructor, args[0], source->elements, count, kind, result);
 }
 
 static MalValue mal_promise_all(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
@@ -1489,6 +1500,42 @@ done:
     mal_gc_unroot(&vc_span);
     mal_gc_unroot(&ctx_span);
     return ret;
+}
+
+static MalValue mal_promise_all_fixed(
+    MalVm *vm, MalValue constructor, const MalValue *args, i32 arg_count,
+    MalValue new_target, MalValue callee
+) {
+    (void) new_target;
+    (void) callee;
+
+    if (arg_count < 1) return MAL_VALUE_UNDEFINED;
+    MalValue target = args[0];
+    const MalValue *inputs = args + 1;
+    u32 count = (u32) (arg_count - 1);
+    MalValue result;
+    MalRootSpan inputs_span;
+    mal_gc_root(&inputs_span, (MalValue *) args, arg_count);
+    bool exact = mal_value_is_native_function_object(target) &&
+        mal_native_function_object_callback(mal_value_to_native_function_object(target)) ==
+            mal_promise_all;
+#if MAL_REALMS
+    exact = exact && mal_vm_callee_realm(vm, target) == vm->current_realm;
+#endif
+    if (!exact || !mal_promise_combinator_try_inputs(
+            vm, constructor, MAL_VALUE_UNDEFINED, inputs, count, MAL_PROMISE_COMBINATOR_ALL,
+            &result)) {
+        // The captured call target can observe the literal Array on a guard miss.
+        MalValue array = mal_value_from_array_object(mal_array_object_new_from_values_slow(
+            &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]),
+            inputs, count));
+        MalRootSpan array_span;
+        mal_gc_root(&array_span, &array, 1);
+        result = mal_vm_call_value(vm, target, constructor, &array, 1).value;
+        mal_gc_unroot(&array_span);
+    }
+    mal_gc_unroot(&inputs_span);
+    return result;
 }
 
 static MalValue mal_promise_race(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
@@ -2303,6 +2350,10 @@ void mal_builtin_promise_install(MalVm *vm) {
 
     mal_builtin_members_define(vm, (MalObject *) constructor, MAL_BUILTIN_MEMBER_promise_members_2);
     mal_intrinsic_define_species(vm, (MalObject *) constructor);
+    vm->intrinsics[MAL_INTRINSIC_PROMISE_ALL_FIXED] = mal_value_from_native_function_object(
+        mal_native_function_object_new_arity(
+            &vm->heap, mal_promise_function_prototype(vm),
+            mal_intrinsic_ascii(vm, "__promiseAllFixed"), 1, mal_promise_all_fixed));
 }
 
 #include "generated/known_native_builtin_promise_c.inc"

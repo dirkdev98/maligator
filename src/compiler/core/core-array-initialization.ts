@@ -1,5 +1,6 @@
 import { ARRAY_INITIALIZATION_LIMITS } from "../shared/array-initialization.ts";
 import { compilerFactIsWorldInvariant } from "../shared/compiler-facts.ts";
+import { resolvePrimordialProperty } from "../shared/primordial-catalog.ts";
 import { CoreEditor } from "./core-editor.ts";
 import { CORE_FUNCTION_HAS_ALLOCATIONS } from "./core-function-features.ts";
 import {
@@ -15,6 +16,10 @@ import type { CoreInstructionId, CoreValueId } from "./core-ir.ts";
 import * as Op from "./core-opcode-ids.ts";
 import { CORE_O2_PASS_BUDGETS } from "./core-optimization-families.ts";
 import type { CoreFunctionPass } from "./core-pass.ts";
+import {
+	coreIntrinsicPromiseStaticCall,
+	corePromiseArrayInputs,
+} from "./core-promise-facts.ts";
 import type { CoreFunctionStore, CoreProgram } from "./core-store.ts";
 
 const IMMUTABLE_LITERALS = new Set([
@@ -60,6 +65,130 @@ function lengthKey(
 	const units = typeof index === "number" ? program.stringConstants[index] : undefined;
 	return units !== undefined && String.fromCharCode(...units) === "length";
 }
+
+function observedPromiseAll(
+	program: CoreProgram,
+	fn: CoreFunctionStore,
+	callee: CoreValueId,
+	receiver: CoreValueId,
+): boolean {
+	if (
+		fn.kernel.valueDefinitionKind(callee) !== 1 ||
+		fn.kernel.valueDefinitionKind(receiver) !== 1
+	)
+		return false;
+	const lookup = coreInstructionId(fn.kernel.valueDefinitionOwner(callee));
+	const global = coreInstructionId(fn.kernel.valueDefinitionOwner(receiver));
+	return (
+		fn.instructionOpcode(lookup) === Op.loadPropertyStatic &&
+		operand(fn, lookup, 0) === receiver &&
+		program.stringConstantText(fn.instructionAttributes(lookup).stringIndex as number) ===
+			"all" &&
+		fn.instructionOpcode(global) === Op.loadGlobalProperty &&
+		program.stringConstantText(
+			fn.instructionAttributes(global).nameStringIndex as number,
+		) === "Promise"
+	);
+}
+
+export const lowerFixedPromiseAll: CoreFunctionPass = {
+	name: "lower-fixed-promise-all",
+	stage: "memory",
+	requiredFunctionFeatures: CORE_FUNCTION_HAS_ALLOCATIONS,
+	requiredFunctionOpcodesAny: ["call", "callKnown"],
+	candidates: { dependencies: ["body"], opcodes: ["call", "callKnown"] },
+	requiredAnalyses: [],
+	wakesOn: ["body", "cfg", "facts"],
+	changes: { cfg: false, calls: true, facts: true, representations: false },
+	budget: CORE_O2_PASS_BUDGETS["provenance-escape-scalar-replacement"],
+	run(context) {
+		const { program, item } = context;
+		const fn = program.function(item.function);
+		let editor: CoreEditor | undefined;
+		let edits = 0;
+		for (const instruction of context.instructions()) {
+			const opcode = fn.instructionOpcode(instruction);
+			if (opcode !== Op.call && opcode !== Op.callKnown) continue;
+			const attributes = fn.instructionAttributes(instruction);
+			const receiverIndex = opcode === Op.call ? 1 : 0;
+			const arrayIndex = receiverIndex + 1;
+			if (
+				attributes.construct ||
+				attributes.argumentMode !== undefined ||
+				fn.kernel.instructionOperandCount(instruction) !== arrayIndex + 1
+			)
+				continue;
+			const array = operand(fn, instruction, arrayIndex);
+			if (fn.kernel.valueDefinitionKind(array) !== 1) continue;
+			const allocation = coreInstructionId(fn.kernel.valueDefinitionOwner(array));
+			if (fn.instructionOpcode(allocation) !== Op.createArray) continue;
+			const receiver = operand(fn, instruction, receiverIndex);
+			const callee = opcode === Op.call ? operand(fn, instruction, 0) : undefined;
+			const intrinsic = coreIntrinsicPromiseStaticCall(fn, instruction);
+			if (
+				intrinsic?.operation !== "Promise.all" &&
+				(callee === undefined || !observedPromiseAll(program, fn, callee, receiver))
+			)
+				continue;
+			const targetIndex =
+				callee === undefined
+					? resolvePrimordialProperty("Promise", "all")?.descriptor[2]
+					: undefined;
+			if (callee === undefined && typeof targetIndex !== "number") continue;
+			const inputs = corePromiseArrayInputs(fn, array, {
+				instruction,
+				operand: arrayIndex,
+			});
+			const definitions = inputs?.definitions;
+			if (
+				inputs === undefined ||
+				inputs.holes ||
+				definitions === undefined ||
+				!definitions.every((definition, index) => {
+					const flags = fn.instructionAttributes(definition);
+					return (
+						fn.instructionOpcode(definition) === Op.defineProperty &&
+						flags.enumerable === true &&
+						flags.writable !== false &&
+						flags.configurable !== false &&
+						numericIndex(fn, operand(fn, definition, 1)) === index
+					);
+				})
+			)
+				continue;
+			if (edits + definitions.length + 4 > context.remainingEdits) {
+				context.deferForBudget();
+				break;
+			}
+			editor ??= CoreEditor.open(program, fn.id);
+			const block = fn.instructionBlock(instruction);
+			const sourcePosition = fn.instructionSourcePosition(instruction);
+			const target =
+				callee ??
+				editor.insertInstruction(block, instruction, "loadPrimordial", [], {
+					attributes: {
+						nodeIndex: targetIndex,
+						worldAssumptions: attributes.worldAssumptions,
+					},
+					sourcePosition,
+				}).outputs[0]!;
+			const fixed = editor.insertInstruction(block, instruction, "loadIntrinsic", [], {
+				attributes: { intrinsic: "__promiseAllFixed" },
+				sourcePosition,
+			}).outputs[0]!;
+			editor.replaceInstruction(instruction, "call", [
+				fixed,
+				receiver,
+				target,
+				...inputs.elements,
+			]);
+			for (const definition of definitions) editor.removeInstruction(definition);
+			editor.removeInstruction(allocation);
+			edits += definitions.length + 4;
+		}
+		return editor?.commit();
+	},
+};
 
 export const prepareFreshArrayValues: CoreFunctionPass = {
 	name: "prepare-fresh-array-values",
