@@ -2,31 +2,47 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, test } from "vitest";
+import { afterAll, beforeAll, expect, test } from "vitest";
 import {
 	buildNativeBinary,
 	resolveHarnessExecutionInvocation,
 	scaledNativeRunTimeoutMs,
 } from "../../src/test-harness.ts";
 
-test("posts to the original name when serialization closes the sender", () => {
-	const outDir = mkdtempSync(join(tmpdir(), "mal-broadcast-dispatch-"));
-	try {
-		const binary = buildNativeBinary({
-			fixture: "tests/local/node-broadcast-dispatch/main.mjs",
-			name: "node-broadcast-dispatch",
-			outDir,
-			compiled: true,
-		});
-		const invocation = resolveHarnessExecutionInvocation(binary);
-		const result = spawnSync(invocation.executable, invocation.args, {
-			encoding: "utf8",
-			timeout: scaledNativeRunTimeoutMs(60_000),
-		});
-		if (result.error !== undefined) throw result.error;
-		expect(result.status, result.stderr).toBe(0);
-		expect(result.stdout).toBe("posted during close\n");
-	} finally {
-		rmSync(outDir, { recursive: true, force: true });
-	}
+let outDir: string | undefined;
+let binary: string;
+
+beforeAll(() => {
+	outDir = mkdtempSync(join(tmpdir(), "mal-broadcast-dispatch-"));
+	binary = buildNativeBinary({
+		fixture: "tests/local/node-broadcast-dispatch/main.mjs",
+		name: "node-broadcast-dispatch",
+		outDir,
+		compiled: true,
+	});
 }, 300_000);
+
+afterAll(() => {
+	if (outDir !== undefined) rmSync(outDir, { recursive: true, force: true });
+});
+
+function dispatch(caseName: string): string {
+	const invocation = resolveHarnessExecutionInvocation(binary);
+	const result = spawnSync(invocation.executable, [...invocation.args, caseName], {
+		encoding: "utf8",
+		timeout: scaledNativeRunTimeoutMs(60_000),
+	});
+	if (result.error !== undefined) throw result.error;
+	expect(result.status, result.stderr).toBe(0);
+	return result.stdout.trim();
+}
+
+test("posts to the original name when serialization closes the sender", () => {
+	expect(dispatch("sender-close")).toBe("posted during close");
+}, 120_000);
+
+test("dispatches worker broadcasts in creation order and skips closed destinations", () => {
+	expect(dispatch("worker-order")).toBe(
+		"first:older first:older first:one last:one first:two last:two",
+	);
+}, 120_000);

@@ -140,6 +140,11 @@ typedef struct Message {
     CompactMessageKind compact;
 } Message;
 
+typedef struct BroadcastDelivery {
+    Message message;
+    Channel *target;
+} BroadcastDelivery;
+
 static_assert(sizeof(Message) <= MAL_SERIALIZE_USER_DATA_BYTES, "a port message fits in its snapshot");
 
 #define COMPACT_BLOCK_BYTES 1024u
@@ -220,9 +225,11 @@ struct Owner {
     MalReactor *reactor;
     Endpoint *ready_head;
     Endpoint *ready_tail;
+    Message *broadcast_head;
+    Message *broadcast_tail;
+    bool broadcast_turn;
     WorkerThread *events_head;
-    // Set under `mutex` whenever the ready chain or the event list gains an entry, and
-    // cleared under it once both are empty. The drain reads it without the lock, so a
+    // Set under `mutex` while the mailbox has queued work. The drain reads it without the lock, so a
     // receiver that keeps up with its posters does not take their lock between messages.
     // Every setter wakes the reactor afterwards, and the event loop drains again after
     // a wake, so a set that the drain missed is seen on the next turn.
@@ -1117,6 +1124,8 @@ typedef struct Listeners {
     u32 cap;
 } Listeners;
 
+typedef struct BroadcastMember BroadcastMember;
+
 typedef struct PortRecord {
     struct PortRecord *next;
     MalValue wrapper;
@@ -1126,8 +1135,10 @@ typedef struct PortRecord {
     MalValue forward;
     // BroadcastChannel name; undefined for MessagePorts.
     MalValue name;
-    byte *broadcast_name;
+    c16 *broadcast_name;
     usize broadcast_name_length;
+    u64 broadcast_name_hash;
+    BroadcastMember *broadcast_member;
     Endpoint *endpoint; // null once closed or transferred away
     PostingPolicy posting_policy;
     Listeners listeners;
@@ -1356,7 +1367,7 @@ static void port_trace(void *native) {
 }
 
 static void port_record_release(PortRecord *port);
-static void broadcast_leave(Channel *channel);
+static void broadcast_leave(BroadcastMember *member);
 
 // Give the undelivered inbox back to the front of the shared queue before the endpoint
 // leaves this isolate, so a transferred port carries its messages in order and the
@@ -1400,7 +1411,7 @@ static void port_finalize(void *native) {
         port_return_inbox(port);
         Endpoint *endpoint = port->endpoint;
         port->endpoint = nullptr;
-        if (port->broadcast) broadcast_leave(endpoint->channel);
+        if (port->broadcast) broadcast_leave(port->broadcast_member);
         endpoint_bind(endpoint, nullptr);
         channel_close(endpoint->channel);
         channel_release(endpoint->channel);
@@ -2972,51 +2983,120 @@ static MalValue receive_message_on_port(MalVm *vm, MalValue receiver, const MalV
     return result;
 }
 
-// Process-wide BroadcastChannel membership in creation order. Each member keeps the
-// receive side (side[0]) of its own channel; the registry owns the side[1] handle.
-// Lock order: registry, then channel, then owner.
-typedef struct BroadcastMember {
-    struct BroadcastMember *next;
+// Each bucket keeps destinations in registration order. Membership owns side[1];
+// a post retains each selected channel before releasing the registry lock.
+typedef struct BroadcastBucket BroadcastBucket;
+
+struct BroadcastMember {
+    BroadcastMember *next;
+    BroadcastMember *previous;
+    BroadcastBucket *bucket;
     Channel *channel;
+    const c16 *name;
+};
+
+struct BroadcastBucket {
+    BroadcastBucket *next;
+    BroadcastMember *head;
+    BroadcastMember *tail;
+    u64 hash;
     usize name_length;
-    const byte *name;
-} BroadcastMember;
+};
 
 static pthread_mutex_t g_broadcast_mutex = PTHREAD_MUTEX_INITIALIZER;
-static BroadcastMember *g_broadcast_head;
-static BroadcastMember *g_broadcast_tail;
+static BroadcastBucket **g_broadcast_buckets;
+static usize g_broadcast_capacity;
+static usize g_broadcast_count;
 
-static bool broadcast_join(Channel *channel, const byte *name, usize name_length) {
-    BroadcastMember *member = malloc(sizeof(BroadcastMember));
-    if (member == nullptr) return false;
-    member->next = nullptr;
-    member->channel = channel;
-    member->name_length = name_length;
-    member->name = name;
-    pthread_mutex_lock(&g_broadcast_mutex);
-    if (g_broadcast_tail != nullptr) g_broadcast_tail->next = member;
-    else g_broadcast_head = member;
-    g_broadcast_tail = member;
-    pthread_mutex_unlock(&g_broadcast_mutex);
+static BroadcastBucket **broadcast_bucket_link(u64 hash, const c16 *name, usize length) {
+    BroadcastBucket **link = &g_broadcast_buckets[hash & (g_broadcast_capacity - 1)];
+    while (*link != nullptr) {
+        BroadcastBucket *bucket = *link;
+        if (bucket->hash == hash && bucket->name_length == length &&
+            memcmp(bucket->head->name, name, length * sizeof(c16)) == 0) break;
+        link = &bucket->next;
+    }
+    return link;
+}
+
+static bool broadcast_grow(void) {
+    usize capacity = g_broadcast_capacity == 0 ? 16 : g_broadcast_capacity * 2;
+    if (capacity > SIZE_MAX / sizeof(BroadcastBucket *)) return false;
+    BroadcastBucket **buckets = calloc(capacity, sizeof(BroadcastBucket *));
+    if (buckets == nullptr) return false;
+    for (usize i = 0; i < g_broadcast_capacity; i++) {
+        BroadcastBucket *bucket = g_broadcast_buckets[i];
+        while (bucket != nullptr) {
+            BroadcastBucket *next = bucket->next;
+            usize slot = bucket->hash & (capacity - 1);
+            bucket->next = buckets[slot];
+            buckets[slot] = bucket;
+            bucket = next;
+        }
+    }
+    free(g_broadcast_buckets);
+    g_broadcast_buckets = buckets;
+    g_broadcast_capacity = capacity;
     return true;
 }
 
-static void broadcast_leave(Channel *channel) {
-    BroadcastMember *found = nullptr;
+static BroadcastMember *broadcast_join(Channel *channel, const c16 *name, usize length, u64 hash) {
+    BroadcastMember *member = malloc(sizeof(BroadcastMember));
+    if (member == nullptr) return nullptr;
+
     pthread_mutex_lock(&g_broadcast_mutex);
-    BroadcastMember *previous = nullptr;
-    for (BroadcastMember *member = g_broadcast_head; member != nullptr; previous = member, member = member->next) {
-        if (member->channel != channel) continue;
-        if (previous != nullptr) previous->next = member->next;
-        else g_broadcast_head = member->next;
-        if (g_broadcast_tail == member) g_broadcast_tail = previous;
-        found = member;
-        break;
+    if (g_broadcast_capacity == 0 && !broadcast_grow()) goto fail;
+    BroadcastBucket **link = broadcast_bucket_link(hash, name, length);
+    BroadcastBucket *bucket = *link;
+    if (bucket == nullptr) {
+        if (g_broadcast_count >= g_broadcast_capacity) {
+            if (!broadcast_grow()) goto fail;
+            link = broadcast_bucket_link(hash, name, length);
+        }
+        bucket = calloc(1, sizeof(BroadcastBucket));
+        if (bucket == nullptr) goto fail;
+        bucket->hash = hash;
+        bucket->name_length = length;
+        *link = bucket;
+        g_broadcast_count++;
+    }
+    *member = (BroadcastMember) {
+        .previous = bucket->tail, .bucket = bucket, .channel = channel, .name = name,
+    };
+    if (bucket->tail != nullptr) bucket->tail->next = member;
+    else bucket->head = member;
+    bucket->tail = member;
+    pthread_mutex_unlock(&g_broadcast_mutex);
+    return member;
+
+fail:
+    pthread_mutex_unlock(&g_broadcast_mutex);
+    free(member);
+    return nullptr;
+}
+
+static void broadcast_leave(BroadcastMember *member) {
+    if (member == nullptr) return;
+    pthread_mutex_lock(&g_broadcast_mutex);
+    BroadcastBucket *bucket = member->bucket;
+    if (bucket->head == member && bucket->tail == member) {
+        BroadcastBucket **link = broadcast_bucket_link(bucket->hash, member->name, bucket->name_length);
+        *link = bucket->next;
+        free(bucket);
+        if (--g_broadcast_count == 0) {
+            free(g_broadcast_buckets);
+            g_broadcast_buckets = nullptr;
+            g_broadcast_capacity = 0;
+        }
+    } else {
+        if (member->previous != nullptr) member->previous->next = member->next;
+        else bucket->head = member->next;
+        if (member->next != nullptr) member->next->previous = member->previous;
+        else bucket->tail = member->previous;
     }
     pthread_mutex_unlock(&g_broadcast_mutex);
-    if (found == nullptr) return;
-    channel_release(found->channel);
-    free(found);
+    channel_release(member->channel);
+    free(member);
 }
 
 static PortRecord *this_broadcast(MalVm *vm, MalValue receiver) {
@@ -3051,36 +3131,48 @@ static MalValue broadcast_construct(MalVm *vm, MalValue receiver, const MalValue
         if (!get_named(vm, roots[0], "prototype", &roots[3])) goto done;
         if (mal_value_is_object(roots[3])) roots[2] = roots[3];
     }
-    usize length = 0;
-    byte *bytes = mal_string_to_utf8(mal_value_to_string(roots[1]), &length);
-    Channel *channel = bytes == nullptr ? nullptr
-        : channel_new(WORKERS_NODE_MAX_MESSAGES, WORKERS_NODE_MAX_BYTES,
-            WORKERS_NODE_MAX_BYTES, POST_NODE);
-    if (channel == nullptr || !broadcast_join(channel, bytes, length)) {
-        free(bytes);
-        if (channel != nullptr) {
-            channel_release(channel);
-            channel_release(channel);
-        }
+    name = mal_value_to_string(roots[1]);
+    usize length = mal_string_length(name);
+    // DOMString preserves lone surrogates, which UTF-8 conversion would collapse.
+    c16 *encoded = calloc(length == 0 ? 1 : length, sizeof(c16));
+    if (encoded == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        goto done;
+    }
+    mal_string_copy_range_to(name, 0, length, encoded);
+    u64 hash = mal_string_hash(name);
+    Channel *channel = channel_new(WORKERS_NODE_MAX_MESSAGES, WORKERS_NODE_MAX_BYTES,
+        WORKERS_NODE_MAX_BYTES, POST_NODE);
+    if (channel == nullptr) {
+        free(encoded);
         mal_vm_throw_allocation_error(vm);
         goto done;
     }
     roots[3] = port_wrapper_new(vm, &channel->side[0]);
     if (thrown(vm)) {
-        broadcast_leave(channel);
         channel_release(channel);
-        free(bytes);
+        channel_release(channel);
+        free(encoded);
         goto done;
     }
     mal_object_set_prototype_pointer(mal_value_to_object(roots[3]), mal_value_to_object(roots[2]));
     PortRecord *port = receiver_record(roots[3]);
     port->broadcast = true;
-    port->broadcast_name = bytes;
+    port->broadcast_name = encoded;
     port->broadcast_name_length = length;
+    port->broadcast_name_hash = hash;
     mal_value_to_event_target_object(roots[3])->native_ops = &g_broadcast_ops;
     port_edge_store(port, &port->name, roots[1]);
     // Node starts and refs the handle at construction by listening for 'message'.
     port_start(vm, port);
+    // A visible recipient already has an owner to queue its tasks on.
+    port->broadcast_member = broadcast_join(channel, encoded, length, hash);
+    if (port->broadcast_member == nullptr) {
+        channel_release(channel);
+        port_close_record(vm, port);
+        mal_vm_throw_allocation_error(vm);
+        goto done;
+    }
     result = roots[3];
 done:
     mal_gc_unroot(&root);
@@ -3099,32 +3191,46 @@ static MalValue broadcast_close(MalVm *vm, MalValue receiver, const MalValue *ar
     (void) args; (void) argc; (void) new_target; (void) callee;
     PortRecord *port = this_broadcast(vm, receiver);
     if (port == nullptr || !broadcast_open(port)) return mal_value_new_undefined();
-    broadcast_leave(port->endpoint->channel);
+    broadcast_leave(port->broadcast_member);
+    port->broadcast_member = nullptr;
     port_close_record(vm, port);
     return mal_value_new_undefined();
 }
 
-static void broadcast_deliver(Channel *channel, SharedPayload *payload, u64 bytes, AdmitResult *failure) {
-    Endpoint *receiver = &channel->side[0];
-    AdmitResult admit = endpoint_reserve(receiver);
-    if (admit == ADMIT_OK) admit = endpoint_admit_bytes(receiver, bytes);
-    Message *message = admit == ADMIT_OK ? calloc(1, sizeof(Message)) : nullptr;
-    if (message == nullptr) {
-        if (admit == ADMIT_OK) {
-            endpoint_cancel_admitted(receiver, bytes);
-            admit = ADMIT_PROCESS_FULL;
-        }
-        // A member that closed meanwhile simply misses the message.
-        if (admit != ADMIT_CLOSED && *failure == ADMIT_OK) *failure = admit;
-        return;
+static bool broadcast_queue(Channel *channel, SharedPayload *payload) {
+    Endpoint *endpoint = &channel->side[0];
+    short_lock(&channel->mutex);
+    Owner *owner = endpoint->owner;
+    if (channel->closed || owner == nullptr) {
+        pthread_mutex_unlock(&channel->mutex);
+        return true;
     }
-    atomic_fetch_add_explicit(&payload->refcount, 1, memory_order_relaxed);
-    message->value = payload->value;
-    message->shared = payload;
-    message->bytes = bytes;
-    message->ticket = atomic_fetch_add_explicit(&g_next_ticket, 1, memory_order_relaxed);
-    message->sender = nullptr;
-    endpoint_publish(receiver, message);
+    short_lock(&owner->mutex);
+    bool ok = true;
+    if (owner->reactor != nullptr) {
+        BroadcastDelivery *delivery = calloc(1, sizeof(BroadcastDelivery));
+        if (delivery != nullptr) {
+            channel_retain(channel);
+            atomic_fetch_add_explicit(&payload->refcount, 1, memory_order_relaxed);
+            delivery->target = channel;
+            Message *message = &delivery->message;
+            message->value = payload->value;
+            message->shared = payload;
+            endpoint->count++;
+            // One task per destination in the owner's FIFO, regardless of earlier
+            // posts that queued different sets of recipients.
+            if (owner->broadcast_tail != nullptr) owner->broadcast_tail->next = message;
+            else owner->broadcast_head = message;
+            owner->broadcast_tail = message;
+            atomic_store_explicit(&owner->has_work, true, memory_order_seq_cst);
+            mal_reactor_wake(owner->reactor);
+        } else {
+            ok = false;
+        }
+    }
+    pthread_mutex_unlock(&owner->mutex);
+    pthread_mutex_unlock(&channel->mutex);
+    return ok;
 }
 
 static MalValue broadcast_post_message(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
@@ -3163,18 +3269,21 @@ static MalValue broadcast_post_message(MalVm *vm, MalValue receiver, const MalVa
     }
     atomic_init(&payload->refcount, 1);
     payload->value = snapshot;
-    u64 bytes = mal_serialized_value_size(snapshot);
     // A getter may have closed this channel; the post still reaches the others.
     Channel *self = port->endpoint != nullptr ? port->endpoint->channel : nullptr;
-    const byte *name = port->broadcast_name;
-    usize name_length = port->broadcast_name_length;
     Channel **targets = nullptr;
     usize count = 0;
     pthread_mutex_lock(&g_broadcast_mutex);
+    BroadcastBucket *bucket = nullptr;
+    if (port->broadcast_member != nullptr) {
+        bucket = port->broadcast_member->bucket;
+    } else if (g_broadcast_count != 0) {
+        bucket = *broadcast_bucket_link(port->broadcast_name_hash,
+            port->broadcast_name, port->broadcast_name_length);
+    }
     usize cap = 0;
-    for (BroadcastMember *member = g_broadcast_head; member != nullptr; member = member->next) {
-        if (member->channel == self || member->name_length != name_length ||
-            memcmp(member->name, name, name_length) != 0) continue;
+    for (BroadcastMember *member = bucket == nullptr ? nullptr : bucket->head; member != nullptr; member = member->next) {
+        if (member->channel == self) continue;
         if (count == cap) {
             cap = cap == 0 ? 4 : cap * 2;
             Channel **grown = realloc(targets, cap * sizeof(Channel *));
@@ -3185,14 +3294,14 @@ static MalValue broadcast_post_message(MalVm *vm, MalValue receiver, const MalVa
         targets[count++] = member->channel;
     }
     pthread_mutex_unlock(&g_broadcast_mutex);
-    AdmitResult failure = ADMIT_OK;
+    bool failed = false;
     for (usize i = 0; i < count; i++) {
-        broadcast_deliver(targets[i], payload, bytes, &failure);
+        if (!broadcast_queue(targets[i], payload)) failed = true;
         channel_release(targets[i]);
     }
     free(targets);
     shared_payload_release(payload);
-    if (failure != ADMIT_OK) throw_admission_error(vm, failure);
+    if (failed) mal_vm_throw_allocation_error(vm);
     return mal_value_new_undefined();
 }
 
@@ -3780,7 +3889,7 @@ static bool worker_has_pending_messages(WorkerRecord *worker) {
 
 // One received message to its port's listeners, or to the stream transfer ops.
 static void port_deliver(MalVm *vm, PortRecord *port, Message *message) {
-    // A closed BroadcastChannel has already dropped its listeners (Node io.js close()).
+    // Closing a BroadcastChannel cancels its pending message deliveries.
     if (port->broadcast && port->closing) {
         message_free(message);
         return;
@@ -3967,15 +4076,42 @@ static bool workers_drain(MalVm *vm) {
         short_lock(&owner->mutex);
     }
     Endpoint *endpoint = owner->ready_head;
-    if (endpoint != nullptr) {
+    Message *broadcast = nullptr;
+    if (owner->broadcast_head != nullptr && (endpoint == nullptr || owner->broadcast_turn)) {
+        broadcast = owner->broadcast_head;
+        owner->broadcast_head = broadcast->next;
+        if (owner->broadcast_head == nullptr) owner->broadcast_tail = nullptr;
+        owner->broadcast_turn = false;
+        endpoint = nullptr;
+    } else if (endpoint != nullptr) {
         owner->ready_head = endpoint->ready_next;
         if (owner->ready_head == nullptr) owner->ready_tail = nullptr;
         endpoint->ready_queued = false;
+        owner->broadcast_turn = true;
     }
-    if (owner->ready_head == nullptr && owner->events_head == nullptr) {
+    if (owner->ready_head == nullptr && owner->events_head == nullptr && owner->broadcast_head == nullptr) {
         atomic_store_explicit(&owner->has_work, false, memory_order_seq_cst);
     }
     pthread_mutex_unlock(&owner->mutex);
+    if (broadcast != nullptr) {
+        Channel *target = ((BroadcastDelivery *) broadcast)->target;
+        Endpoint *destination = &target->side[0];
+        short_lock(&target->mutex);
+        destination->count--;
+        bool closed = target->closed;
+        pthread_mutex_unlock(&target->mutex);
+        if (!closed) {
+            PortRecord *port = iso->ports;
+            while (port != nullptr && port->endpoint != destination) port = port->next;
+            if (port != nullptr) {
+                port_deliver(vm, port, broadcast);
+                broadcast = nullptr;
+            }
+        }
+        if (broadcast != nullptr) message_free(broadcast);
+        channel_release(target);
+        return true;
+    }
     if (endpoint == nullptr) return inbox_deliver(vm, iso);
     Channel *channel = endpoint->channel;
     PortRecord *port = iso->ports;
@@ -3994,8 +4130,6 @@ static bool workers_drain(MalVm *vm) {
     }
     // A bounded endpoint's queue stays shared until delivery: its messages hold
     // admission capacity, and _discard and _forward take them from the shared queue.
-    // BroadcastChannel receivers keep one task per post and destination, so instances
-    // in one isolate interleave in post order (HTML), which a batch would not.
     short_lock(&channel->mutex);
     Message *message = endpoint_pop_locked(endpoint);
     if (message != nullptr && (endpoint->count > 0 || endpoint->close_pending)) {
@@ -5035,6 +5169,8 @@ void mal_workers_shutdown(MalVm *vm) {
     owner->reactor = nullptr;
     Endpoint *ready = owner->ready_head;
     WorkerThread *events = owner->events_head;
+    Message *broadcast = owner->broadcast_head;
+    owner->broadcast_head = owner->broadcast_tail = nullptr;
     owner->ready_head = owner->ready_tail = nullptr;
     owner->events_head = nullptr;
     pthread_mutex_unlock(&owner->mutex);
@@ -5043,6 +5179,13 @@ void mal_workers_shutdown(MalVm *vm) {
         ready->ready_queued = false;
         channel_release(ready->channel);
         ready = next;
+    }
+    while (broadcast != nullptr) {
+        Message *next = broadcast->next;
+        Channel *target = ((BroadcastDelivery *) broadcast)->target;
+        message_free(broadcast);
+        channel_release(target);
+        broadcast = next;
     }
     while (events != nullptr) {
         WorkerThread *next = events->event_next;
@@ -5063,7 +5206,7 @@ void mal_workers_shutdown(MalVm *vm) {
         if (port->endpoint != nullptr) {
             port_return_inbox(port);
             Channel *channel = port->endpoint->channel;
-            if (port->broadcast) broadcast_leave(channel);
+            if (port->broadcast) broadcast_leave(port->broadcast_member);
             channel_close(channel);
             endpoint_bind(port->endpoint, nullptr);
             channel_release(channel);
