@@ -982,6 +982,39 @@ MAL_DEFINE_BUILTIN_MEMBER_GROUP(map_members_3, MAL_MAP_MEMBERS_3)
 MAL_DEFINE_BUILTIN_MEMBER_GROUP(map_members_4, MAL_MAP_MEMBERS_4)
 #undef MAL_MAP_MEMBERS_4
 
+static MalValue mal_builtin_collection_constructor_size(
+    MalVm *vm, MalValue constructor, const MalValue *args, i32 arg_count,
+    MalValue new_target, MalValue callee
+) {
+    (void) new_target;
+    (void) callee;
+    MalValue source = arg_count > 0 ? args[0] : MAL_VALUE_UNDEFINED;
+    if (constructor == vm->intrinsics[MAL_INTRINSIC_MAP_CONSTRUCTOR] &&
+        mal_value_is_map_object(source) && mal_vm_watched_methods_intact(vm) &&
+        mal_vm_collection_iteration_intact(vm)) {
+        MalObject *map = mal_value_to_object(source);
+        // The source must use the protected entries iterator of this realm.
+        if (mal_object_prototype(map) == mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_MAP_PROTOTYPE]) &&
+            (map->storage_kind == MAL_OBJECT_DEFERRED ||
+             !mal_object_get_own(map, mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_ITERATOR)).present)) {
+            return mal_value_from_i32((i32) mal_map_object_size(mal_value_to_map_object(source)));
+        }
+    }
+
+    MalCompletion constructed = mal_vm_construct_value(vm, constructor, args, arg_count);
+    if (constructed.kind != MAL_COMPLETION_NORMAL) {
+        vm->completion = constructed;
+        return MAL_VALUE_UNDEFINED;
+    }
+    MalRootSpan span;
+    mal_gc_root(&span, &constructed.value, 1);
+    MalValue size = MAL_VALUE_UNDEFINED;
+    mal_vm_get_property(vm, constructed.value,
+        mal_intrinsic_static_string_key(vm, "size"), &size);
+    mal_gc_unroot(&span);
+    return size;
+}
+
 void mal_builtin_map_install(MalVm *vm) {
     MalObject *prototype = mal_builtin_map_scaffold(
         vm,
@@ -1011,6 +1044,15 @@ void mal_builtin_map_install(MalVm *vm) {
     mal_object_define_own(prototype, mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_ITERATOR), &iterator_desc);
 
     mal_builtin_map_define_size(vm, prototype, mal_builtin_map_prototype_size_getter);
+    vm->intrinsics[MAL_INTRINSIC_COLLECTION_CONSTRUCTOR_SIZE] = mal_value_from_native_function_object(
+        mal_native_function_object_new_arity(
+            &vm->heap,
+            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+            mal_intrinsic_ascii(vm, "__collectionConstructorSize"),
+            1,
+            mal_builtin_collection_constructor_size
+        )
+    );
     mal_intrinsic_define_species(vm, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_MAP_CONSTRUCTOR]));
 
     MalObject *weak_prototype = mal_builtin_map_scaffold(

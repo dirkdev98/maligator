@@ -1674,6 +1674,7 @@ export type CompilerIntrinsic =
 	| "__arrayKeysSpreadCount"
 	| "__iteratorRestCount"
 	| "__arraySliceLastElement"
+	| "__collectionConstructorSize"
 	// The direct-eval intrinsic (builtin_eval.c). Emitted as the callee of a
 	// direct `eval(...)` call; receives the source + a marshaled scope object.
 	// Not a user-visible global.

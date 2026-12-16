@@ -12,6 +12,16 @@ export function coreArrayResultLengthRead(
 	result: CoreValueId,
 	initialization?: CoreInstructionId,
 ): CoreInstructionId | undefined {
+	return privateResultPropertyRead(program, fn, result, "length", initialization);
+}
+
+function privateResultPropertyRead(
+	program: CoreProgram,
+	fn: CoreFunctionStore,
+	result: CoreValueId,
+	property: "length" | "size",
+	initialization?: CoreInstructionId,
+): CoreInstructionId | undefined {
 	if (
 		fn.valueUseCount(result) !== (initialization === undefined ? 1 : 2) ||
 		fn.kernel.valueHandlerUseCount(result) !== 0
@@ -35,7 +45,7 @@ export function coreArrayResultLengthRead(
 	)
 		return undefined;
 	const key = fn.instructionAttributes(read).stringIndex;
-	return typeof key === "number" && program.stringConstantText(key) === "length"
+	return typeof key === "number" && program.stringConstantText(key) === property
 		? read
 		: undefined;
 }
@@ -47,5 +57,15 @@ export function adjacentCoreArrayResultLengthRead(
 	result: CoreValueId,
 ): CoreInstructionId | undefined {
 	const read = coreArrayResultLengthRead(program, fn, result);
+	return read === fn.instructionNext(producer) ? read : undefined;
+}
+
+export function adjacentCoreCollectionResultSizeRead(
+	program: CoreProgram,
+	fn: CoreFunctionStore,
+	producer: CoreInstructionId,
+	result: CoreValueId,
+): CoreInstructionId | undefined {
+	const read = privateResultPropertyRead(program, fn, result, "size");
 	return read === fn.instructionNext(producer) ? read : undefined;
 }

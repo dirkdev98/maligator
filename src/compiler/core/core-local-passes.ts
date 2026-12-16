@@ -30,6 +30,7 @@ import {
 import { COMPILER_INT32_RANGE } from "../shared/integer-range.ts";
 import {
 	adjacentCoreArrayResultLengthRead,
+	adjacentCoreCollectionResultSizeRead,
 	coreArrayResultLengthRead,
 } from "./core-array-result-use.ts";
 import {
@@ -3359,6 +3360,55 @@ const foldFreshObjectKeyCount: CoreFunctionPass = {
 	},
 };
 
+const projectCollectionConstructorSize: CoreFunctionPass = {
+	name: "project-collection-constructor-size",
+	stage: "canonicalize",
+	requiredFunctionOpcodesAny: ["construct", "callKnown"],
+	candidates: { dependencies: ["body"], opcodes: ["construct", "callKnown"] },
+	requiredAnalyses: [],
+	wakesOn: ["body", "cfg"],
+	changes: LOCAL_CHANGES,
+	budget: LOCAL_BUDGET,
+	run(context) {
+		const { program, item } = context;
+		const fn = program.function(item.function);
+		let editor: CoreEditor | undefined;
+		for (const site of context.instructions()) {
+			const opcode = fn.instructionCode(site);
+			if (opcode !== Op.construct && opcode !== Op.callKnown) continue;
+			const attributes = fn.instructionAttributes(site);
+			if (
+				(opcode === Op.callKnown && attributes.construct !== true) ||
+				fn.kernel.instructionOperandCount(site) !== 2 ||
+				attributes.argumentMode !== undefined
+			)
+				continue;
+			const result = instructionResult(fn, site, 0)!;
+			const read = adjacentCoreCollectionResultSizeRead(program, fn, site, result);
+			if (read === undefined) continue;
+			const constructor = instructionOperand(fn, site, 0)!;
+			const namespace = builtinNamespaceHint(program, fn, constructor, (value) => value);
+			if (namespace !== "Map") continue;
+			const source = instructionOperand(fn, site, 1)!;
+			editor ??= CoreEditor.open(program, item.function);
+			const helper = editor.insertInstruction(
+				fn.instructionBlock(site),
+				site,
+				"loadIntrinsic",
+				[],
+				{
+					attributes: { intrinsic: "__collectionConstructorSize" },
+				},
+			).outputs[0]!;
+			editor.replaceInstruction(read, "call", [helper, constructor, source], {
+				sourcePosition: fn.instructionSourcePosition(site),
+			});
+			editor.removeInstruction(site);
+		}
+		return editor?.commit();
+	},
+};
+
 const countSpreadArray: CoreFunctionPass = {
 	name: "count-spread-array",
 	stage: "canonicalize",
@@ -4723,6 +4773,7 @@ export const CORE_LOCAL_CANONICALIZATION_PASSES: ReadonlyArray<CoreFunctionPass>
 	forwardPositionalArguments,
 	spreadArrayLiteralArguments,
 	countSpreadArray,
+	projectCollectionConstructorSize,
 	countIteratorRest,
 	projectLastElementSlice,
 	scalarizeRestArgumentReads,
