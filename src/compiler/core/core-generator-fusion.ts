@@ -8,7 +8,7 @@ import {
 } from "../shared/compiler-value-kinds.ts";
 import { coreCalleeTargetsSingleFunction } from "./core-callee-targets.ts";
 import { coreClosedCapturedValueSlots } from "./core-compilation.ts";
-import type { CoreCompilationContext } from "./core-compilation.ts";
+import type { CoreCapturedSlotRef, CoreCompilationContext } from "./core-compilation.ts";
 import type { CoreEditor } from "./core-editor.ts";
 import {
 	emitGuardedIterationInstruction,
@@ -25,7 +25,7 @@ import { buildCoreControlFlow, coreTerminatorInput } from "./core-ir-control-flo
 import type { CoreControlFlow } from "./core-ir-control-flow.ts";
 import type { CoreProgramSummaries } from "./core-ir-summaries.ts";
 import { analyzeCoreValueKinds } from "./core-ir-value-kinds.ts";
-import { coreInstructionId } from "./core-ir.ts";
+import { coreFunctionId, coreInstructionId } from "./core-ir.ts";
 import type {
 	CoreAttributeValue,
 	CoreBlockId,
@@ -36,7 +36,7 @@ import type {
 	CoreTerminatorInput,
 	CoreValueId,
 } from "./core-ir.ts";
-import { coreFunctionVersionsAreCurrent } from "./core-store.ts";
+import { CORE_PROGRAM_FLOW_BODY, coreFunctionVersionsAreCurrent } from "./core-store.ts";
 import type {
 	CoreFunctionStore,
 	CoreFunctionVersions,
@@ -521,7 +521,8 @@ function referencesOf(fn: CoreFunctionStore): FunctionReferences {
  * proof visits only its generator's own aliases. A private cell is one every reader
  * of which is a Core load: a private module slot, or a captured cell outside any
  * mapped arguments object. CommonJS top-level bindings are captured cells of the
- * module wrapper, so they are as private as an ES module's slots.
+ * module wrapper, so they are as private as an ES module's slots. Buckets are
+ * refreshed in place and describe the program until the next index query.
  */
 export interface PrivacyIndex {
 	readonly versions: string;
@@ -529,18 +530,67 @@ export interface PrivacyIndex {
 	readonly privateCells: ReadonlySet<string>;
 	readonly creations: ReadonlyMap<unknown, ReadonlyArray<Alias>>;
 	readonly loads: ReadonlyMap<string, ReadonlyArray<Alias>>;
-	readonly stores: ReadonlyMap<
-		string,
-		ReadonlyArray<{
-			readonly function: CoreFunctionId;
-			readonly instruction: CoreInstructionId;
-		}>
-	>;
+	readonly stores: ReadonlyMap<string, ReadonlyArray<PrivacyStore>>;
 	/** Proof results per generator under `targets`, which they also depend on. */
 	readonly proofs: WeakMap<object, Map<CoreFunctionId, boolean>>;
 }
 
-const privacyIndexes = new WeakMap<CoreProgram, PrivacyIndex>();
+interface PrivacyIndexState {
+	readonly generation: number;
+	readonly capacity: number;
+	readonly revision: number;
+	readonly captured: ReadonlyArray<CoreCapturedSlotRef>;
+	readonly capturedKeys: ReadonlySet<string>;
+	readonly provisional: ReadonlySet<CoreFunctionId>;
+	readonly references: Map<CoreFunctionId, FunctionReferences>;
+	readonly creations: Map<unknown, Array<Alias>>;
+	readonly loads: Map<string, Array<Alias>>;
+	readonly stores: Map<string, Array<PrivacyStore>>;
+	readonly index: PrivacyIndex;
+}
+
+interface PrivacyStore {
+	readonly function: CoreFunctionId;
+	readonly instruction: CoreInstructionId;
+}
+
+const privacyIndexes = new WeakMap<CoreProgram, PrivacyIndexState>();
+
+function removePrivacyReferences<
+	Key,
+	Entry extends { readonly function: CoreFunctionId },
+>(buckets: Map<Key, Array<Entry>>, keys: Iterable<Key>, id: CoreFunctionId): void {
+	for (const key of keys) {
+		const bucket = buckets.get(key);
+		if (bucket === undefined) continue;
+		const first = bucket.findIndex((entry) => entry.function === id);
+		if (first === -1) continue;
+		let end = first + 1;
+		while (bucket[end]?.function === id) end++;
+		if (first === 0 && end === bucket.length) buckets.delete(key);
+		else bucket.splice(first, end - first);
+	}
+}
+
+function addPrivacyReference<Key, Entry extends { readonly function: CoreFunctionId }>(
+	buckets: Map<Key, Array<Entry>>,
+	key: Key,
+	entry: Entry,
+): void {
+	const bucket = buckets.get(key);
+	if (bucket === undefined) {
+		buckets.set(key, [entry]);
+	} else if (bucket[bucket.length - 1]!.function <= entry.function) {
+		bucket.push(entry);
+	} else {
+		// Alias traversal has a work bound. Keep the same order as a fresh scan.
+		bucket.splice(
+			bucket.findIndex((other) => other.function > entry.function),
+			0,
+			entry,
+		);
+	}
+}
 
 /**
  * What the index and the cached proofs read: function bodies, and through the
@@ -565,11 +615,114 @@ export function privacyIndex(
 	].join(":");
 	const cached = privacyIndexes.get(program);
 	if (
-		program.editingFunctions.size === 0 &&
-		cached?.versions === versions &&
-		cached.context === context
+		cached?.index.versions === versions &&
+		cached.index.context === context &&
+		cached.capacity === program.functionCapacity &&
+		cached.provisional.size === 0 &&
+		program.editingFunctions.size === 0
 	)
-		return cached;
+		return cached.index;
+
+	const captured = coreClosedCapturedValueSlots(program, context);
+	let previous = cached;
+	if (previous?.generation !== program.generation || previous.index.context !== context)
+		previous = undefined;
+	const previousKeys = previous?.capturedKeys;
+	const capturedKeys =
+		previous !== undefined && previous.captured === captured
+			? previous.capturedKeys
+			: new Set(captured.map(({ owner, index }) => `captured:${owner}:${index}`));
+	if (
+		previousKeys !== undefined &&
+		capturedKeys !== previousKeys &&
+		(capturedKeys.size !== previousKeys.size ||
+			[...capturedKeys].some((cell) => !previousKeys.has(cell)))
+	) {
+		// Previously excluded references were never bucketed. Rebuild when cells
+		// enter or leave the private set so neither readers nor writers can go missing.
+		previous = undefined;
+	}
+
+	const privateCells =
+		previous?.index.privateCells ?? privateCellKeys(context, capturedKeys);
+	const references =
+		previous?.references ?? new Map<CoreFunctionId, FunctionReferences>();
+	const creations = previous?.creations ?? new Map<unknown, Array<Alias>>();
+	const loads = previous?.loads ?? new Map<string, Array<Alias>>();
+	const stores = previous?.stores ?? new Map<string, Array<PrivacyStore>>();
+	// The edit log omits changes until commit, so revisit these functions after close.
+	const provisional = new Set(program.editingFunctions);
+	const changed = new Set(previous?.provisional);
+	for (const id of provisional) changed.add(id);
+	for (
+		let revision = previous?.revision ?? program.programFlowRevision;
+		revision < program.programFlowRevision;
+		revision++
+	)
+		if ((program.programFlowDomainMaskAt(revision) & CORE_PROGRAM_FLOW_BODY) !== 0)
+			changed.add(program.programFlowFunctionAt(revision));
+	for (
+		let id = previous?.capacity ?? program.functionCapacity;
+		id < program.functionCapacity;
+		id++
+	)
+		changed.add(coreFunctionId(id));
+
+	for (const id of previous === undefined ? program.functionIds() : changed) {
+		const old = references.get(id);
+		const next = program.hasFunction(id) ? referencesOf(program.function(id)) : undefined;
+		if (old === next) continue;
+		if (old !== undefined) {
+			removePrivacyReferences(
+				creations,
+				new Set(old.creations.map(({ target }) => target)),
+				id,
+			);
+			removePrivacyReferences(loads, new Set(old.loads.map(({ cell }) => cell)), id);
+			removePrivacyReferences(stores, new Set(old.stores.map(({ cell }) => cell)), id);
+			references.delete(id);
+		}
+		if (next === undefined) continue;
+		references.set(id, next);
+		for (const { target, value } of next.creations)
+			addPrivacyReference(creations, target, { function: id, value });
+		for (const { cell, value } of next.loads)
+			if (privateCells.has(cell))
+				addPrivacyReference(loads, cell, { function: id, value });
+		for (const { cell, instruction } of next.stores)
+			if (privateCells.has(cell))
+				addPrivacyReference(stores, cell, { function: id, instruction });
+	}
+	const index: PrivacyIndex = {
+		versions,
+		context,
+		privateCells,
+		creations,
+		loads,
+		stores,
+		// A body or value-kind edit can break a proof without changing any references.
+		proofs: new WeakMap(),
+	};
+	privacyIndexes.set(program, {
+		generation: program.generation,
+		capacity: program.functionCapacity,
+		revision: program.programFlowRevision,
+		captured,
+		capturedKeys,
+		provisional,
+		references,
+		creations,
+		loads,
+		stores,
+		index,
+	});
+	return index;
+}
+
+function privateCellKeys(
+	context: CoreCompilationContext,
+	captured: ReadonlySet<string>,
+): ReadonlySet<string> {
 	const privateCells = new Set<string>();
 	const links = new Set(
 		[
@@ -585,45 +738,8 @@ export function privacyIndex(
 		...(context.data.moduleLexicalSlots ?? []).map(({ slot }) => slot),
 	])
 		if (!links.has(slot)) privateCells.add(`global:${slot}`);
-	for (const { owner, index } of coreClosedCapturedValueSlots(program, context))
-		privateCells.add(`captured:${owner}:${index}`);
-	const creations = new Map<unknown, Array<Alias>>(),
-		loads = new Map<string, Array<Alias>>(),
-		stores = new Map<
-			string,
-			Array<{ function: CoreFunctionId; instruction: CoreInstructionId }>
-		>();
-	for (const id of program.functionIds()) {
-		const references = referencesOf(program.function(id));
-		for (const { target, value } of references.creations) {
-			const group = creations.get(target);
-			if (group === undefined) creations.set(target, [{ function: id, value }]);
-			else group.push({ function: id, value });
-		}
-		for (const { cell, value } of references.loads) {
-			if (!privateCells.has(cell)) continue;
-			const group = loads.get(cell);
-			if (group === undefined) loads.set(cell, [{ function: id, value }]);
-			else group.push({ function: id, value });
-		}
-		for (const { cell, instruction } of references.stores) {
-			if (!privateCells.has(cell)) continue;
-			const group = stores.get(cell);
-			if (group === undefined) stores.set(cell, [{ function: id, instruction }]);
-			else group.push({ function: id, instruction });
-		}
-	}
-	const index: PrivacyIndex = {
-		versions,
-		context,
-		privateCells,
-		creations,
-		loads,
-		stores,
-		proofs: new WeakMap<object, Map<CoreFunctionId, boolean>>(),
-	};
-	if (program.editingFunctions.size === 0) privacyIndexes.set(program, index);
-	return index;
+	for (const cell of captured) privateCells.add(cell);
+	return privateCells;
 }
 
 const publishedFunctionSets = new WeakMap<
