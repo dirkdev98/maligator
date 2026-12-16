@@ -19,6 +19,8 @@ MalValue mal_builtin_weak_set_add_holdable_key(MalValue receiver, MalValue key);
  */
 void mal_builtin_set_install(MalVm *vm);
 
+bool mal_builtin_set_dense_distinct_count(MalVm *vm, MalValue source, MalValue *out);
+
 MalValue mal_builtin_set_prototype_for_each(
     MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count,
     MalValue new_target, MalValue callee

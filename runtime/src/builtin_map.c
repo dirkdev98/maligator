@@ -1001,6 +1001,13 @@ static MalValue mal_builtin_collection_constructor_size(
         }
     }
 
+    MalValue distinct_count;
+    if (constructor == vm->intrinsics[MAL_INTRINSIC_SET_CONSTRUCTOR] &&
+        mal_vm_watched_methods_intact(vm) &&
+        mal_builtin_set_dense_distinct_count(vm, source, &distinct_count)) {
+        return distinct_count;
+    }
+
     MalCompletion constructed = mal_vm_construct_value(vm, constructor, args, arg_count);
     if (constructed.kind != MAL_COMPLETION_NORMAL) {
         vm->completion = constructed;

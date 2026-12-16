@@ -34,6 +34,30 @@ static MalValue mal_builtin_weak_set_prototype_add(
     MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count,
     MalValue new_target, MalValue callee);
 
+bool mal_builtin_set_dense_distinct_count(MalVm *vm, MalValue source, MalValue *out) {
+    if (!mal_value_is_array_object(source)) return false;
+    const MalArrayObject *array = mal_value_to_array_object(source);
+    enum { DISTINCT_LIMIT = 16 };
+    if (array->length > DISTINCT_LIMIT || array->dense_deopted ||
+        array->dense_maybe_holey || array->dense_count != array->length) return false;
+    MalDeferredValuesCursor cursor;
+    if (!mal_vm_deferred_array_values_begin(vm, source, &cursor)) return false;
+
+    // Canonical keys use the same equality as Set storage, and no comparison runs JS.
+    MalValue unique[DISTINCT_LIMIT];
+    u32 count = 0;
+    for (u32 i = 0; i < array->length; i++) {
+        MalValue key = array->elements[i];
+        if (mal_value_is_object(key)) return false;
+        key = mal_collection_canonical_value(key);
+        u32 index = 0;
+        while (index < count && !mal_key_value_equals(unique[index], key)) index++;
+        if (index == count) unique[count++] = key;
+    }
+    *out = mal_value_from_i32((i32) count);
+    return true;
+}
+
 static MalValue mal_builtin_set_construct(
     MalVm *vm,
     MalValue new_target,

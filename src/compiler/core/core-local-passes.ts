@@ -3388,7 +3388,7 @@ const projectCollectionConstructorSize: CoreFunctionPass = {
 			if (read === undefined) continue;
 			const constructor = instructionOperand(fn, site, 0)!;
 			const namespace = builtinNamespaceHint(program, fn, constructor, (value) => value);
-			if (namespace !== "Map") continue;
+			if (namespace !== "Map" && namespace !== "Set") continue;
 			const source = instructionOperand(fn, site, 1)!;
 			editor ??= CoreEditor.open(program, item.function);
 			const helper = editor.insertInstruction(
