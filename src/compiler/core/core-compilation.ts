@@ -6,7 +6,9 @@ import type { SemanticProgram } from "../frontend/semantic-analysis.ts";
 import type { SourceCallSite } from "../frontend/source-function-origins.ts";
 import type { CompilerProgramFacts } from "../shared/compiler-facts.ts";
 import type { VerifiedCoreOptimizationPlan } from "./core-ir-regions.ts";
-import type { CoreProgram, SealedCoreProgram } from "./core-ir.ts";
+import { coreFunctionId } from "./core-ir.ts";
+import type { CoreFunctionId, CoreProgram, SealedCoreProgram } from "./core-ir.ts";
+import { CORE_PROGRAM_FLOW_BODY } from "./core-store.ts";
 import type { CoreFunctionStore } from "./core-store.ts";
 
 /** A captured cell: its function index or negative per-iteration scope id, plus slot. */
@@ -338,72 +340,167 @@ export interface CoreCompilation {
 	readonly plan: VerifiedCoreOptimizationPlan;
 }
 
-/** Captured cells whose complete write graph is visible to Core. */
-interface CapturedSlotScan {
-	readonly bodyVersion: number;
-	readonly slots: ReadonlyArray<CoreCapturedSlotRef>;
+interface CapturedSlotContribution {
+	readonly mapped: ReadonlyArray<number>;
+	readonly slots: ReadonlyMap<string, CoreCapturedSlotRef>;
 }
 
-// Program-flow solves rerun this after every edit; unchanged bodies keep their scan.
-const capturedSlotScans = new WeakMap<CoreFunctionStore, CapturedSlotScan>();
+function capturedSlotKey({ owner, index }: CoreCapturedSlotRef): string {
+	return `${owner}:${index}`;
+}
 
-function capturedSlotsOf(fn: CoreFunctionStore): ReadonlyArray<CoreCapturedSlotRef> {
-	// An open editor's edits move no version until it commits.
-	const bodyVersion = fn.hasActiveEditor ? undefined : fn.version("body");
+const capturedSlotScans = new WeakMap<
+	CoreFunctionStore,
+	{ readonly version: number; readonly contribution: CapturedSlotContribution }
+>();
+
+function capturedSlotsOf(fn: CoreFunctionStore): CapturedSlotContribution {
+	const version = fn.hasActiveEditor ? undefined : fn.version("body");
 	const cached = capturedSlotScans.get(fn);
-	if (bodyVersion !== undefined && cached?.bodyVersion === bodyVersion)
-		return cached.slots;
-	const slots: Array<CoreCapturedSlotRef> = [];
+	if (version !== undefined && cached?.version === version) return cached.contribution;
+	const slots = new Map<string, CoreCapturedSlotRef>();
 	for (const instruction of fn.instructionIds()) {
-		const header = fn.instructionHeader(instruction);
-		if (typeof header === "string") continue;
-		const opcode = header.opcode;
+		if (fn.instructionKind(instruction) !== "operation") continue;
+		const opcode = fn.instructionOpcodeName(instruction);
 		if (opcode !== "loadCaptured" && opcode !== "storeCaptured") continue;
 		const attributes = fn.instructionAttributes(instruction);
 		const owner = attributes.functionIndex;
 		const index = attributes.index;
-		if (typeof owner === "number" && typeof index === "number")
-			slots.push({ owner, index });
+		if (typeof owner === "number" && typeof index === "number") {
+			const slot = { owner, index };
+			slots.set(capturedSlotKey(slot), slot);
+		}
 	}
-	if (bodyVersion !== undefined) capturedSlotScans.set(fn, { bodyVersion, slots });
-	return slots;
+	const contribution = { mapped: fn.metadata.mappedArgumentSlots, slots };
+	if (version !== undefined) capturedSlotScans.set(fn, { version, contribution });
+	return contribution;
 }
+
+class ClosedCapturedSlots {
+	readonly #contributions = new Map<CoreFunctionId, CapturedSlotContribution>();
+	readonly #references = new Map<string, Map<CoreFunctionId, number>>();
+	readonly #mapped = new Set<string>();
+	#provisional = new Set<CoreFunctionId>();
+	#revision = 0;
+	#capacity = 0;
+	#result: ReadonlyArray<CoreCapturedSlotRef> | undefined;
+
+	readonly generation: number;
+	readonly source: ReadonlyArray<CoreCapturedSlotRef>;
+
+	constructor(program: CoreProgram, source: ReadonlyArray<CoreCapturedSlotRef>) {
+		this.generation = program.generation;
+		this.source = source;
+		this.#revision = program.programFlowRevision;
+	}
+
+	#update(program: CoreProgram, id: CoreFunctionId): void {
+		const previous = this.#contributions.get(id);
+		const next = program.hasFunction(id)
+			? capturedSlotsOf(program.function(id))
+			: undefined;
+		if (previous === undefined && (next?.slots.size ?? 0) === 0 && !next?.mapped.length)
+			return;
+		// Body edits also include metadata-only changes to mapped argument slots.
+		if (
+			previous !== undefined &&
+			next !== undefined &&
+			previous.mapped.length === next.mapped.length &&
+			previous.mapped.every((slot, index) => slot === next.mapped[index]) &&
+			previous.slots.size === next.slots.size
+		) {
+			const keys = next.slots.keys();
+			if ([...previous.slots.keys()].every((key) => key === keys.next().value)) return;
+		}
+		this.#result = undefined;
+		for (const index of previous?.mapped ?? []) this.#mapped.delete(`${id}:${index}`);
+		for (const key of previous?.slots.keys() ?? []) {
+			const users = this.#references.get(key)!;
+			users.delete(id);
+			if (users.size === 0) this.#references.delete(key);
+		}
+		this.#contributions.delete(id);
+		if (next === undefined) return;
+		this.#contributions.set(id, next);
+		for (const index of next.mapped) this.#mapped.add(`${id}:${index}`);
+		let position = 0;
+		for (const key of next.slots.keys()) {
+			const users = this.#references.get(key) ?? new Map<CoreFunctionId, number>();
+			users.set(id, position++);
+			this.#references.set(key, users);
+		}
+	}
+
+	read(program: CoreProgram): ReadonlyArray<CoreCapturedSlotRef> {
+		if (
+			this.#revision === program.programFlowRevision &&
+			this.#capacity === program.functionCapacity &&
+			this.#provisional.size === 0 &&
+			program.editingFunctions.size === 0
+		)
+			return (this.#result ??= this.#orderedSlots());
+		// Rescan an open editor on every read and once more after it closes.
+		const changed = this.#provisional;
+		this.#provisional = new Set(program.editingFunctions);
+		for (const id of this.#provisional) changed.add(id);
+		for (
+			let revision = this.#revision;
+			revision < program.programFlowRevision;
+			revision++
+		)
+			if ((program.programFlowDomainMaskAt(revision) & CORE_PROGRAM_FLOW_BODY) !== 0)
+				changed.add(program.programFlowFunctionAt(revision));
+		for (let id = this.#capacity; id < program.functionCapacity; id++)
+			changed.add(coreFunctionId(id));
+		for (const id of changed) this.#update(program, id);
+		this.#revision = program.programFlowRevision;
+		this.#capacity = program.functionCapacity;
+		return (this.#result ??= this.#orderedSlots());
+	}
+
+	#orderedSlots(): ReadonlyArray<CoreCapturedSlotRef> {
+		const retained = this.source.filter(
+			(slot) => !this.#mapped.has(capturedSlotKey(slot)),
+		);
+		const seen = new Set(retained.map(capturedSlotKey));
+		const additional: Array<{
+			id: CoreFunctionId;
+			position: number;
+			slot: CoreCapturedSlotRef;
+		}> = [];
+		// Preserve the first occurrence in function and instruction order, even after
+		// deleting one of several references to the same cell.
+		for (const [key, users] of this.#references) {
+			if (seen.has(key) || this.#mapped.has(key)) continue;
+			let first: CoreFunctionId | undefined;
+			for (const id of users.keys()) if (first === undefined || id < first) first = id;
+			additional.push({
+				id: first!,
+				position: users.get(first!)!,
+				slot: this.#contributions.get(first!)!.slots.get(key)!,
+			});
+		}
+		additional.sort((a, b) => a.id - b.id || a.position - b.position);
+		for (const { slot } of additional) retained.push(slot);
+		return retained;
+	}
+}
+
+const emptyCapturedSlots: ReadonlyArray<CoreCapturedSlotRef> = [];
+const closedCapturedSlots = new WeakMap<CoreProgram, ClosedCapturedSlots>();
 
 export function coreClosedCapturedValueSlots(
 	program: CoreProgram,
 	context: CoreCompilationContext | undefined,
 ): ReadonlyArray<CoreCapturedSlotRef> {
-	const slots = (context?.data.sourceImmutableCapturedSlots ?? []).map((slot) => ({
-		...slot,
-	}));
-	if (context?.facts.closure.sourceClosure.kind !== "known") return slots;
-	const mapped = new Map<number, Set<number>>();
-	for (const functionId of program.functionIds()) {
-		const fn = program.function(functionId);
-		for (const index of fn.metadata.mappedArgumentSlots) {
-			const indices = mapped.get(functionId) ?? new Set<number>();
-			indices.add(index);
-			mapped.set(functionId, indices);
-		}
+	const source = context?.data.sourceImmutableCapturedSlots ?? emptyCapturedSlots;
+	if (context?.facts.closure.sourceClosure.kind !== "known") return source;
+	let index = closedCapturedSlots.get(program);
+	if (index?.generation !== program.generation || index.source !== source) {
+		index = new ClosedCapturedSlots(program, source);
+		closedCapturedSlots.set(program, index);
 	}
-	const retained = slots.filter((slot) => !mapped.get(slot.owner)?.has(slot.index));
-	const seen = new Map<number, Set<number>>();
-	for (const slot of retained) {
-		const indices = seen.get(slot.owner) ?? new Set<number>();
-		indices.add(slot.index);
-		seen.set(slot.owner, indices);
-	}
-	for (const functionId of program.functionIds()) {
-		for (const slot of capturedSlotsOf(program.function(functionId))) {
-			if (mapped.get(slot.owner)?.has(slot.index)) continue;
-			const indices = seen.get(slot.owner) ?? new Set<number>();
-			if (indices.has(slot.index)) continue;
-			indices.add(slot.index);
-			seen.set(slot.owner, indices);
-			retained.push(slot);
-		}
-	}
-	return retained;
+	return index.read(program);
 }
 
 /** Normalize the only semantic-program fields retained after frontend lowering. */
