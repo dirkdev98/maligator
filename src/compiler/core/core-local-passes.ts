@@ -28,7 +28,10 @@ import {
 	normalizeFactRequirements,
 } from "../shared/fact-implication.ts";
 import { COMPILER_INT32_RANGE } from "../shared/integer-range.ts";
-import { coreArrayResultLengthRead } from "./core-array-result-use.ts";
+import {
+	adjacentCoreArrayResultLengthRead,
+	coreArrayResultLengthRead,
+} from "./core-array-result-use.ts";
 import {
 	coreInitializedCapturedReadMembership,
 	coreReadsGlobalBindingInitialized,
@@ -3292,7 +3295,7 @@ const countSpreadArray: CoreFunctionPass = {
 			)
 				continue;
 			const result = instructionResult(fn, spread, 0)!;
-			const read = coreArrayResultLengthRead(program, fn, spread, result);
+			const read = adjacentCoreArrayResultLengthRead(program, fn, spread, result);
 			if (read === undefined) continue;
 			editor ??= CoreEditor.open(program, item.function);
 			const block = fn.instructionBlock(spread);
@@ -3318,6 +3321,147 @@ const countSpreadArray: CoreFunctionPass = {
 			if (keys !== undefined) editor.removeInstruction(keys.call);
 		}
 		return editor?.commit();
+	},
+};
+
+const countIteratorRest: CoreFunctionPass = {
+	name: "count-iterator-rest",
+	stage: "canonicalize",
+	requiredFunctionOpcodesAny: ["iteratorStep"],
+	requiredAnalyses: [],
+	wakesOn: ["body", "cfg"],
+	changes: LOCAL_CHANGES,
+	budget: LOCAL_BUDGET,
+	run({ program, item }) {
+		const fn = program.function(item.function);
+		let control: ReturnType<typeof buildCoreControlFlow> | undefined;
+		for (const allocation of fn.instructionIds()) {
+			if (
+				fn.instructionCode(allocation) !== Op.createArray ||
+				fn.instructionAttributes(allocation).length !== 0
+			)
+				continue;
+			const result = instructionResult(fn, allocation, 0)!;
+			if (fn.valueUseCount(result) !== 2) continue;
+			const start = fn.instructionBlock(allocation);
+			const entry = coreTerminatorInput(fn, fn.blockTerminator(start));
+			if (entry.kind !== "jump" || entry.edge.arguments.length !== 1) continue;
+			const zero = constantForValue(fn, entry.edge.arguments[0]!);
+			if (zero?.kind !== "number" || zero.value !== 0) continue;
+			const header = entry.edge.block;
+			const [step, ...headerTail] = fn.bodyInstructionIds(header);
+			if (
+				step === undefined ||
+				headerTail.length > 0 ||
+				fn.instructionCode(step) !== Op.iteratorStep
+			)
+				continue;
+			const branch = coreTerminatorInput(fn, fn.blockTerminator(header));
+			if (
+				branch.kind !== "branch" ||
+				branch.condition !== instructionResult(fn, step, 1) ||
+				branch.alternate.arguments.length !== 0 ||
+				branch.consequent.arguments.length !== 0
+			)
+				continue;
+			const body = branch.alternate.block;
+			const exit = branch.consequent.block;
+			if (new Set([start, header, body, exit]).size !== 4) continue;
+			const [store, increase, ...bodyTail] = fn.bodyInstructionIds(body);
+			const index = fn.kernel.blockParameterValue(fn.kernel.blockParameterStart(header));
+			const value = instructionResult(fn, step, 0)!;
+			if (
+				store === undefined ||
+				increase === undefined ||
+				bodyTail.length > 0 ||
+				fn.instructionCode(store) !== Op.defineProperty ||
+				instructionOperand(fn, store, 0) !== result ||
+				instructionOperand(fn, store, 1) !== index ||
+				instructionOperand(fn, store, 2) !== value ||
+				fn.instructionCode(increase) !== Op.binary ||
+				fn.instructionAttributes(increase).operator !== "+" ||
+				instructionOperand(fn, increase, 0) !== index
+			)
+				continue;
+			const one = constantForValue(fn, instructionOperand(fn, increase, 1)!);
+			const back = coreTerminatorInput(fn, fn.blockTerminator(body));
+			if (
+				one?.kind !== "number" ||
+				one.value !== 1 ||
+				back.kind !== "jump" ||
+				back.edge.block !== header ||
+				back.edge.arguments[0] !== instructionResult(fn, increase, 0)
+			)
+				continue;
+			const read = coreArrayResultLengthRead(program, fn, result, store);
+			if (
+				read === undefined ||
+				fn.instructionBlock(read) !== exit ||
+				[start, header, body].some(
+					(block) => fn.kernel.blockHandlerBlock(block) !== undefined,
+				)
+			)
+				continue;
+			control ??= buildCoreControlFlow(program, fn.id);
+			if (
+				control.predecessors[header]?.length !== 2 ||
+				control.predecessors[body]?.length !== 1 ||
+				control.predecessors[exit]?.length !== 1 ||
+				[index, value, branch.condition, instructionResult(fn, increase, 0)!].some(
+					(id, position) =>
+						fn.valueUseCount(id) !== (position === 0 ? 2 : 1) ||
+						fn.kernel.valueHandlerUseCount(id) !== 0,
+				)
+			)
+				continue;
+			// The drain moves to the preheader. Its iterator operands must be
+			// available there, and the intervening setup must be effect free.
+			const iterator = instructionOperand(fn, step, 0)!;
+			const next = instructionOperand(fn, step, 1)!;
+			const terminator = fn.blockTerminator(start);
+			const between: Array<CoreInstructionId> = [];
+			for (
+				let after = fn.instructionNext(allocation);
+				after !== undefined && after !== terminator;
+				after = fn.instructionNext(after)
+			)
+				between.push(after);
+			if (
+				between.some(
+					(instruction) =>
+						!["createNumber", "createI32", "createF64"].includes(
+							fn.instructionOpcodeName(instruction),
+						),
+				)
+			)
+				continue;
+
+			const editor = CoreEditor.open(program, fn.id);
+			const helper = editor.insertInstruction(start, terminator, "loadIntrinsic", [], {
+				attributes: { intrinsic: "__iteratorRestCount" },
+			}).outputs[0]!;
+			const receiver = editor.insertInstruction(start, terminator, "createUndefined", [])
+				.outputs[0]!;
+			const count = editor.insertInstruction(
+				start,
+				terminator,
+				"call",
+				[helper, receiver, iterator, next],
+				{
+					sourcePosition: fn.instructionSourcePosition(step),
+				},
+			).outputs[0]!;
+			editor.replaceInstruction(read, "move", [count], {
+				sourcePosition: fn.instructionSourcePosition(read),
+			});
+			editor.removeInstruction(terminator);
+			editor.setTerminator(start, { kind: "jump", edge: branch.consequent });
+			editor.removeBlock(body);
+			editor.removeBlock(header);
+			editor.removeInstruction(allocation);
+			return editor.commit();
+		}
+		return undefined;
 	},
 };
 
@@ -4431,6 +4575,7 @@ export const CORE_LOCAL_CANONICALIZATION_PASSES: ReadonlyArray<CoreFunctionPass>
 	forwardPositionalArguments,
 	spreadArrayLiteralArguments,
 	countSpreadArray,
+	countIteratorRest,
 	scalarizeRestArgumentReads,
 	scalarizeBoundedRestReads,
 	foldFiniteStringConstruction,

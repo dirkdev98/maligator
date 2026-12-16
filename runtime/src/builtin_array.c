@@ -1448,6 +1448,49 @@ static MalValue mal_builtin_array_spread_count(
     return mal_ops_number_value((f64) mal_value_to_array_object(result)->length);
 }
 
+static MalValue mal_builtin_iterator_rest_count(
+    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count,
+    MalValue new_target, MalValue callee
+) {
+    (void) this_value;
+    (void) new_target;
+    (void) callee;
+    if (arg_count < 2) return MAL_VALUE_UNDEFINED;
+
+    MalIteratorRecord record = {.iterator = args[0], .next_method = args[1]};
+    MalIteratorObject *cursor = mal_vm_iterator_protocol_cursor(
+        &record, MAL_ITERATOR_CURSOR_ARRAY_VALUES);
+    if (cursor != nullptr && mal_vm_array_iteration_intact(vm)) {
+        MalArrayObject *array = mal_builtin_array_clean_dense(vm, cursor->target);
+        if (array != nullptr && !array->dense_maybe_holey && array->dense_count == array->length) {
+            u32 count = 0;
+            if (!cursor->done && cursor->index < array->length) {
+                count = array->length - (u32) cursor->index;
+                cursor->index = array->length;
+            }
+            cursor->done = true;
+            return mal_ops_number_value((f64) count);
+        }
+    }
+
+    // IteratorStepValue observes the value getter even though only the count escapes.
+    MalRootSpan record_span;
+    mal_gc_root(&record_span, &record.iterator, 2);
+    mal_gc_native_rooted_begin(vm);
+    u32 count = 0;
+    for (;;) {
+        bool done;
+        MalValue value;
+        if (!mal_vm_iterator_step_fast(vm, &record, &value, &done) || done) break;
+        // Array index 2^32 - 1 is an ordinary property and stops growing length.
+        if (count < UINT32_MAX) count++;
+    }
+    mal_gc_native_rooted_end(vm);
+    mal_gc_unroot(&record_span);
+    return vm->completion.kind == MAL_COMPLETION_THROW
+        ? MAL_VALUE_UNDEFINED : mal_ops_number_value((f64) count);
+}
+
 MalValue mal_builtin_array_from_spread_literal(
     MalVm *vm, MalValue source, MalValue *prefix, u32 prefix_count, u32 reserve
 ) {
@@ -6250,6 +6293,15 @@ void mal_builtin_array_install(MalVm *vm) {
             mal_intrinsic_ascii(vm, "__arrayKeysSpreadCount"),
             1,
             mal_builtin_array_keys_spread_count
+        )
+    );
+    vm->intrinsics[MAL_INTRINSIC_ITERATOR_REST_COUNT] = mal_value_from_native_function_object(
+        mal_native_function_object_new_arity(
+            &vm->heap,
+            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+            mal_intrinsic_ascii(vm, "__iteratorRestCount"),
+            2,
+            mal_builtin_iterator_rest_count
         )
     );
     mal_builtin_members_define(vm, prototype, MAL_BUILTIN_MEMBER_array_iteration);

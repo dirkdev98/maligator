@@ -1,5 +1,5 @@
 import { knownOperationIndex, knownOperations } from "../shared/known-operations.ts";
-import { coreArrayResultLengthRead } from "./core-array-result-use.ts";
+import { adjacentCoreArrayResultLengthRead } from "./core-array-result-use.ts";
 import type { CoreCompilationContext } from "./core-compilation.ts";
 import type { CoreEditor } from "./core-editor.ts";
 import { CORE_GUARDED_INLINE_FALLBACK_ATTRIBUTE } from "./core-internal-attributes.ts";
@@ -260,7 +260,7 @@ export function expandCoreArrayIterationCall(
 	const result = fn.kernel.resultAt(fn.kernel.instructionResultStart(site));
 	const lengthRead =
 		filter || name === "map"
-			? coreArrayResultLengthRead(editor.program, fn, site, result)
+			? adjacentCoreArrayResultLengthRead(editor.program, fn, site, result)
 			: undefined;
 	const joinedResult =
 		lengthRead === undefined
