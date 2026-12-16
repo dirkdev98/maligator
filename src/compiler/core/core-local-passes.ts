@@ -31,6 +31,7 @@ import { COMPILER_INT32_RANGE } from "../shared/integer-range.ts";
 import {
 	adjacentCoreArrayResultLengthRead,
 	adjacentCoreCollectionResultSizeRead,
+	adjacentCoreTypedArrayResultExtentRead,
 	coreArrayResultLengthRead,
 } from "./core-array-result-use.ts";
 import {
@@ -3360,8 +3361,8 @@ const foldFreshObjectKeyCount: CoreFunctionPass = {
 	},
 };
 
-const projectCollectionConstructorSize: CoreFunctionPass = {
-	name: "project-collection-constructor-size",
+const projectPrivateConstructorExtent: CoreFunctionPass = {
+	name: "project-private-constructor-extent",
 	stage: "canonicalize",
 	requiredFunctionOpcodesAny: ["construct", "callKnown"],
 	candidates: { dependencies: ["body"], opcodes: ["construct", "callKnown"] },
@@ -3384,11 +3385,23 @@ const projectCollectionConstructorSize: CoreFunctionPass = {
 			)
 				continue;
 			const result = instructionResult(fn, site, 0)!;
-			const read = adjacentCoreCollectionResultSizeRead(program, fn, site, result);
+			const sizeRead = adjacentCoreCollectionResultSizeRead(program, fn, site, result);
+			const read =
+				sizeRead ??
+				adjacentCoreTypedArrayResultExtentRead(program, fn, site, result, "byteLength");
 			if (read === undefined) continue;
 			const constructor = instructionOperand(fn, site, 0)!;
 			const namespace = builtinNamespaceHint(program, fn, constructor, (value) => value);
-			if (namespace !== "Map" && namespace !== "Set") continue;
+			if (
+				sizeRead === undefined
+					? namespace !== "Uint8Array"
+					: namespace !== "Map" && namespace !== "Set"
+			)
+				continue;
+			const intrinsic =
+				sizeRead === undefined
+					? "__uint8ArrayConstructorByteLength"
+					: "__collectionConstructorSize";
 			const source = instructionOperand(fn, site, 1)!;
 			editor ??= CoreEditor.open(program, item.function);
 			const helper = editor.insertInstruction(
@@ -3397,7 +3410,7 @@ const projectCollectionConstructorSize: CoreFunctionPass = {
 				"loadIntrinsic",
 				[],
 				{
-					attributes: { intrinsic: "__collectionConstructorSize" },
+					attributes: { intrinsic },
 				},
 			).outputs[0]!;
 			editor.replaceInstruction(read, "call", [helper, constructor, source], {
@@ -4773,7 +4786,7 @@ export const CORE_LOCAL_CANONICALIZATION_PASSES: ReadonlyArray<CoreFunctionPass>
 	forwardPositionalArguments,
 	spreadArrayLiteralArguments,
 	countSpreadArray,
-	projectCollectionConstructorSize,
+	projectPrivateConstructorExtent,
 	countIteratorRest,
 	projectLastElementSlice,
 	scalarizeRestArgumentReads,

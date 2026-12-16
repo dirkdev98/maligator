@@ -771,6 +771,58 @@ bool mal_builtin_typed_array_is_byte_length_getter(MalValue getter) {
         mal_native_function_object_callback(mal_value_to_native_function_object(getter)) == mal_ta_get_byte_length;
 }
 
+// A private result starts directly on its kind's prototype. The watched
+// chain can answer without a lookup while its installed identities hold.
+static bool mal_ta_result_extent_intact(
+    MalVm *vm, MalTypedArrayKind kind, bool byte_length
+) {
+    if (mal_vm_watched_methods_intact(vm)) return true;
+    MalObject *prototype = mal_ta_kind_prototype(vm, kind);
+    MalObject *base = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_TYPED_ARRAY_PROTOTYPE]);
+    MalKey key = mal_intrinsic_static_string_key(vm, byte_length ? "byteLength" : "length");
+    if (mal_object_prototype(prototype) != base || mal_object_get_own(prototype, key).present) {
+        return false;
+    }
+    MalPropertyLookup lookup = mal_object_get_own(base, key);
+    return lookup.present && (lookup.desc.flags & MAL_PROPERTY_ACCESSOR) &&
+        (byte_length ? mal_builtin_typed_array_is_byte_length_getter(lookup.desc.getter)
+                     : mal_builtin_typed_array_is_length_getter(lookup.desc.getter));
+}
+
+static MalValue mal_ta_read_result_extent(
+    MalVm *vm, MalCompletion result, const byte *name
+) {
+    if (result.kind != MAL_COMPLETION_NORMAL) {
+        vm->completion = result;
+        return MAL_VALUE_UNDEFINED;
+    }
+    MalRootSpan root;
+    mal_gc_root(&root, &result.value, 1);
+    MalValue extent = MAL_VALUE_UNDEFINED;
+    mal_vm_get_property(vm, result.value, mal_intrinsic_static_string_key(vm, name), &extent);
+    mal_gc_unroot(&root);
+    return extent;
+}
+
+static MalValue mal_ta_constructor_byte_length(
+    MalVm *vm, MalValue constructor, const MalValue *args, i32 arg_count,
+    MalValue new_target, MalValue callee
+) {
+    (void) new_target;
+    (void) callee;
+    if (arg_count == 1 &&
+        constructor == vm->intrinsics[MAL_INTRINSIC_TYPED_ARRAY_UINT8_CONSTRUCTOR] &&
+        mal_value_is_array_buffer_object(args[0])) {
+        const MalArrayBufferObject *buffer = mal_value_to_array_buffer_object(args[0]);
+        if (!buffer->detached && !buffer->resizable && !buffer->shared &&
+            mal_ta_result_extent_intact(vm, MAL_TA_UINT8, true)) {
+            return mal_value_from_u32(buffer->byte_length);
+        }
+    }
+    return mal_ta_read_result_extent(
+        vm, mal_vm_construct_value(vm, constructor, args, arg_count), "byteLength");
+}
+
 static MalValue mal_ta_get_byte_offset(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) args;
     (void) arg_count;
@@ -3244,6 +3296,11 @@ void mal_builtin_typed_array_install(MalVm *vm) {
         // Each concrete constructor inherits from %TypedArray%.
         mal_object_set_prototype((MalObject *) constructor, (MalObject *) ta_constructor);
     }
+
+    vm->intrinsics[MAL_INTRINSIC_UINT8_ARRAY_CONSTRUCTOR_BYTE_LENGTH] =
+        mal_value_from_native_function_object(mal_native_function_object_new_arity(
+            &vm->heap, function_prototype, mal_intrinsic_ascii(vm, "__uint8ArrayConstructorByteLength"),
+            1, mal_ta_constructor_byte_length));
 
     // Uint8Array base64/hex (Uint8Array-to/from-base64 proposal): statics on the
     // Uint8Array constructor and methods on Uint8Array.prototype.

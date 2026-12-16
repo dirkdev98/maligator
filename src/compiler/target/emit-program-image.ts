@@ -4914,6 +4914,8 @@ export function emitIntrinsic(
 			return "MAL_INTRINSIC_PROMISE_ALL_FIXED";
 		case "__arrayIterationEligible":
 			return "MAL_INTRINSIC_ARRAY_ITERATION_ELIGIBLE";
+		case "__uint8ArrayConstructorByteLength":
+			return "MAL_INTRINSIC_UINT8_ARRAY_CONSTRUCTOR_BYTE_LENGTH";
 		case "__collectionConstructorSize":
 			return "MAL_INTRINSIC_COLLECTION_CONSTRUCTOR_SIZE";
 		case "__arraySliceLastElement":

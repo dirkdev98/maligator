@@ -19,7 +19,7 @@ function privateResultPropertyRead(
 	program: CoreProgram,
 	fn: CoreFunctionStore,
 	result: CoreValueId,
-	property: "length" | "size",
+	property: "length" | "size" | "byteLength",
 	initialization?: CoreInstructionId,
 ): CoreInstructionId | undefined {
 	if (
@@ -67,5 +67,16 @@ export function adjacentCoreCollectionResultSizeRead(
 	result: CoreValueId,
 ): CoreInstructionId | undefined {
 	const read = privateResultPropertyRead(program, fn, result, "size");
+	return read === fn.instructionNext(producer) ? read : undefined;
+}
+
+export function adjacentCoreTypedArrayResultExtentRead(
+	program: CoreProgram,
+	fn: CoreFunctionStore,
+	producer: CoreInstructionId,
+	result: CoreValueId,
+	property: "byteLength" | "length",
+): CoreInstructionId | undefined {
+	const read = privateResultPropertyRead(program, fn, result, property);
 	return read === fn.instructionNext(producer) ? read : undefined;
 }

@@ -242,6 +242,7 @@ static const i32 wire_intrinsics[] = {
     MAL_INTRINSIC_ARRAY_SLICE_LAST_ELEMENT,
     MAL_INTRINSIC_COLLECTION_CONSTRUCTOR_SIZE,
     MAL_INTRINSIC_PROMISE_ALL_FIXED,
+    MAL_INTRINSIC_UINT8_ARRAY_CONSTRUCTOR_BYTE_LENGTH,
 };
 
 // ---- owned arena (chained calloc'd blocks; pointers stay stable, one free) ----

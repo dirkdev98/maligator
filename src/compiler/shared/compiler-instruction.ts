@@ -1702,4 +1702,5 @@ export type CompilerIntrinsic =
 	// iterator a fused loop would hold for a replaced `return`. Not user-visible globals.
 	| "__generatorPrototypeNext"
 	| "__arrayPrototypeValues"
-	| "__arrayIteratorPrototypeNext";
+	| "__arrayIteratorPrototypeNext"
+	| "__uint8ArrayConstructorByteLength";
