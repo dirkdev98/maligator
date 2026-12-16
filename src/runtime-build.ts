@@ -7,6 +7,7 @@ import {
 	readFileSync,
 	rmSync,
 	statSync,
+	writeFileSync,
 } from "node:fs";
 import * as path from "node:path";
 import { performance } from "node:perf_hooks";
@@ -31,6 +32,11 @@ import {
 } from "./c-declaration-slice.ts";
 import type { PreludeDeclarations } from "./c-declaration-slice.ts";
 import { ensureCompilerArtifacts } from "./compiler-bake.ts";
+import {
+	packPrimordialCatalogPayload,
+	primordialCatalogCompatibility,
+	primordialCatalogPayload,
+} from "./compiler/shared/primordial-catalog-contract.ts";
 import { hashDirectoryTrees, hashDirectoryTreesCached } from "./file-tree.ts";
 import type { NativeBuildContext } from "./native-build-context.ts";
 import { normalizeRuntimeBuildArgument } from "./native-cache-identity.ts";
@@ -65,7 +71,7 @@ import { clangMajorVersion, toolArguments } from "./toolchain.ts";
 
 const RUNTIME_OBJECT_PRODUCER = artifactProducer("runtime-object", 3, "cc");
 const RUNTIME_ARCHIVE_PRODUCER = artifactProducer("runtime-archive", 6, "ar");
-const EVAL_COMPONENT_PRODUCER = artifactProducer("eval-component", 1, "ar");
+const EVAL_COMPONENT_PRODUCER = artifactProducer("eval-component", 2, "ar");
 
 function runtimeSourceSnapshot(
 	runtimeDirectory: string,
@@ -223,6 +229,7 @@ interface RuntimeLayout {
 }
 
 interface EvalComponentLayout extends RuntimeLayout {
+	catalog: string;
 	sources: Array<RuntimeSource>;
 }
 
@@ -233,6 +240,7 @@ interface RuntimeSource {
 	layerDirectory: string;
 	logicalPath: string;
 	includeArguments?: Array<string>;
+	compileFlags?: Array<string>;
 	objectStage?: "compiler-overlay-object";
 }
 
@@ -341,6 +349,9 @@ function evalComponentLayout(
 	if ((nativeDigest === undefined) !== (nativeSources.length === 0)) {
 		throw new Error("native compiler manifest is missing its source set or digest");
 	}
+	const payload = primordialCatalogPayload();
+	const catalogData = packPrimordialCatalogPayload(payload);
+	const catalogDigest = artifactDigest(catalogData);
 	const componentDirectory = path.join(context.runtimeDirectory, "src", "eval");
 	const sources: Array<RuntimeSource> = [
 		{
@@ -349,6 +360,13 @@ function evalComponentLayout(
 			layer: "eval",
 			layerDirectory: componentDirectory,
 			logicalPath: path.posix.join("<runtime>", "src", "eval", "eval_component.c"),
+			compileFlags: [
+				`-DMAL_EVAL_CATALOG_COMPATIBILITY="${primordialCatalogCompatibility(payload)}"`,
+				`-DMAL_COMPILER_WIRE="${compiler.wirePath}"`,
+				...(nativeDigest === undefined
+					? []
+					: [`-DMAL_COMPILER_WIRE_DIGEST="${compiler.wireDigest}"`]),
+			],
 		},
 		...nativeSources.map((source) => ({
 			name: path.basename(source),
@@ -361,21 +379,17 @@ function evalComponentLayout(
 	];
 	return {
 		...runtime,
-		flags: [
-			...runtime.flags,
-			`-DMAL_COMPILER_WIRE="${compiler.wirePath}"`,
-			...(nativeDigest === undefined
-				? []
-				: [
-						"-DMAL_COMPILER_NATIVE=1",
-						`-DMAL_COMPILER_WIRE_DIGEST="${compiler.wireDigest}"`,
-					]),
-		],
+		flags:
+			nativeDigest === undefined
+				? runtime.flags
+				: [...runtime.flags, "-DMAL_COMPILER_NATIVE=1"],
+		catalog: catalogData,
 		sources,
 		// The runtime key covers the component's own source, the flags and the tools.
 		cacheKey: artifactActionKey(EVAL_COMPONENT_PRODUCER, {
 			runtime: runtime.cacheKey,
 			compilerWireDigest: compiler.wireDigest,
+			catalogDigest,
 			compilerNativeDigest: nativeDigest,
 		}),
 	};
@@ -558,6 +572,7 @@ function projectRuntimeSources(
 			args: toolArguments(context.toolchain.tools.cc, [
 				"-std=c2x",
 				...runtimeSourceCompileFlags(context, layout, source),
+				...(source.compileFlags ?? []),
 				...sourceIncludeArguments(layout, source),
 				"-E",
 				...(compileArgumentsEmitDebugInfo(layout.flags) ? [] : ["-P"]),
@@ -784,10 +799,20 @@ function buildEvalComponent(
 	mkdirSync(workRoot, { recursive: true });
 	const temporaryDirectory = mkdtempSync(path.join(workRoot, "eval-"));
 	try {
+		const catalogPath = path.join(temporaryDirectory, "primordial-catalog.json");
+		writeFileSync(catalogPath, layout.catalog);
+		const sources = layout.sources.map((source) =>
+			source.compileFlags === undefined
+				? source
+				: {
+						...source,
+						compileFlags: [...source.compileFlags, `-DMAL_EVAL_CATALOG="${catalogPath}"`],
+					},
+		);
 		const objects = ensureRuntimeObjects(
 			context,
 			layout,
-			layout.sources,
+			sources,
 			path.join(temporaryDirectory, "compiled"),
 			verbose,
 		);

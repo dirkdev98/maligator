@@ -16,6 +16,12 @@ import * as path from "node:path";
 import { fileIdentity, settledFileIdentity } from "./artifact-store.ts";
 import { maligatorCacheDirectory } from "./cache-root.ts";
 import { compilerParserIdentity } from "./compiler-parser-identity.ts";
+import {
+	evalCompilerEntrypoint,
+	primordialCatalogCompatibility,
+	primordialCatalogPayload,
+} from "./compiler/shared/primordial-catalog-contract.ts";
+import { primordialCatalogModule } from "./compiler/shared/primordial-catalog-transport.ts";
 import { emitRelocatableNativeOverlayTranslationUnits } from "./compiler/target/emit-program-image.ts";
 import { lowerNativeOverlayStorage } from "./compiler/target/lower-native-storage.ts";
 import { serializeRuntimeImage } from "./compiler/target/program-image-codec.ts";
@@ -68,7 +74,7 @@ export type CompilerBakeInput =
 	  });
 
 interface SourceManifest {
-	schema: 2;
+	schema: 3;
 	sourceKey: string;
 	outputDigest: string;
 	native?: {
@@ -118,6 +124,7 @@ function compilerSourceHash(
 	sourceDirectory: string,
 	entrypoint: string,
 	producer: string | undefined,
+	catalogCompatibility: string | undefined,
 ): string {
 	if (!isWithin(sourceDirectory, entrypoint)) {
 		throw new Error(`compiler entrypoint is outside source directory: ${entrypoint}`);
@@ -139,6 +146,9 @@ function compilerSourceHash(
 			TYPE_STRIPPER_MODULE,
 			COMPILER_HOST_OPTIONS_MODULE,
 			COMPILER_PARSER_CLONE_MODULE,
+			...(catalogCompatibility === undefined
+				? []
+				: ["compiler/shared/primordial-catalog-contract.ts"]),
 			...(relativeProducer === undefined ? [] : [relativeProducer]),
 		],
 		// Hidden so cache pruning, which keeps only the newest wires, never counts it as one.
@@ -164,14 +174,20 @@ function compilerSourceHash(
 	return hash(
 		"sha256",
 		[
-			"compiler-source-files-v1\0",
+			"compiler-source-files-v2\0",
+			catalogCompatibility ?? "",
+			"\0",
 			JSON.stringify(compilerParserIdentity(sourceDirectory)),
 			"entrypoint\0",
 			relativeEntrypoint,
 			"\0",
 			...producerIdentity,
 			packageScopes,
-			...cone.flatMap(([file, digest]) => [file, "\0", digest, "\0"]),
+			...cone.flatMap(([file, digest]) =>
+				catalogCompatibility !== undefined && file === primordialCatalogModule
+					? []
+					: [file, "\0", digest, "\0"],
+			),
 		].join(""),
 		"hex",
 	);
@@ -180,13 +196,17 @@ function compilerSourceHash(
 function compilerNativeSourceKey(
 	sourceDirectory: string,
 	sourceIdentity: string,
+	usesExternalCatalog: boolean,
 ): string {
+	const catalogPath = path.join(sourceDirectory, primordialCatalogModule);
 	return hashDirectoryTrees({
 		root: sourceDirectory,
 		directories: [path.join(sourceDirectory, "compiler")],
-		include: (entry) => isCompilerSource(entry.name),
+		include: (entry) =>
+			isCompilerSource(entry.name) &&
+			(!usesExternalCatalog || path.join(entry.parentPath, entry.name) !== catalogPath),
 		prefix: [
-			"compiler-native-overlay-v4\0",
+			"compiler-native-overlay-v5\0",
 			String(COMPILER_NATIVE_FUNCTION_CODE_UNITS),
 			"\0",
 			String(COMPILER_NATIVE_TRANSLATION_UNIT_TARGET_CODE_UNITS),
@@ -205,7 +225,7 @@ function compilerSourceArtifactKey(
 	return hash(
 		"sha256",
 		[
-			"compiler-source-artifacts-v2",
+			"compiler-source-artifacts-v3",
 			nativeKey === undefined ? "portable-wire" : "native-overlay",
 			sourceIdentity,
 			nativeKey ?? "",
@@ -249,7 +269,7 @@ function sourceManifest(root: string, sourceKey: string): SourceManifest | undef
 			readFileSync(path.join(cacheDirectory(root, sourceKey), SOURCE_MANIFEST), "utf-8"),
 		) as Partial<SourceManifest>;
 		if (
-			manifest.schema === 2 &&
+			manifest.schema === 3 &&
 			manifest.sourceKey === sourceKey &&
 			typeof manifest.outputDigest === "string" &&
 			fileDigest(cachedWire(root, sourceKey)) === manifest.outputDigest
@@ -352,6 +372,7 @@ function ensureSourceArtifacts(
 	bake: () => Uint8Array,
 	bakeProgram: (() => ProgramImage) | undefined,
 	nativeKey: string | undefined,
+	catalogCompatibility: string | undefined,
 ): CompilerArtifacts {
 	const wirePath = cachedWire(root, sourceKey);
 	const directory = cacheDirectory(root, sourceKey);
@@ -379,17 +400,22 @@ function ensureSourceArtifacts(
 		};
 	}
 
+	const bakeWire = (bytes: Uint8Array): Uint8Array => {
+		requireNonemptyWire(bytes);
+		return catalogCompatibility === undefined
+			? bytes
+			: Buffer.concat([Buffer.from(catalogCompatibility, "ascii"), bytes]);
+	};
 	let bytes: Uint8Array;
 	let native: SourceManifest["native"];
 	if (bakeProgram === undefined) {
-		bytes = bake();
+		bytes = bakeWire(bake());
 	} else {
 		if (nativeKey === undefined) {
 			throw new Error("native compiler bake requires a native cache identity");
 		}
 		const image = lowerNativeOverlayStorage(bakeProgram());
-		bytes = serializeRuntimeImage(image.runtime);
-		requireNonemptyWire(bytes);
+		bytes = bakeWire(serializeRuntimeImage(image.runtime));
 		const outputDigest = hash("sha256", bytes, "hex");
 		if (current !== undefined && current.outputDigest !== outputDigest) {
 			throw new Error(
@@ -415,7 +441,7 @@ function ensureSourceArtifacts(
 	requireNonemptyWire(bytes);
 	const outputDigest = hash("sha256", bytes, "hex");
 	publishFile(directory, path.basename(wirePath), bytes);
-	const manifest: SourceManifest = { schema: 2, sourceKey, outputDigest, ...{ native } };
+	const manifest: SourceManifest = { schema: 3, sourceKey, outputDigest, ...{ native } };
 	if (native === undefined) delete manifest.native;
 	publishFile(directory, SOURCE_MANIFEST, `${JSON.stringify(manifest)}\n`);
 	const published = sourceManifest(root, sourceKey);
@@ -474,11 +500,32 @@ export function ensureCompilerArtifacts(input: CompilerBakeInput): CompilerArtif
 	if (producer !== undefined && !isWithin(sourceDirectory, producer)) {
 		throw new Error(`compiler wire producer is outside source directory: ${producer}`);
 	}
-	const sourceIdentity = compilerSourceHash(root, sourceDirectory, entrypoint, producer);
+	const catalogCompatibility =
+		path.relative(sourceDirectory, entrypoint) === evalCompilerEntrypoint
+			? primordialCatalogCompatibility(primordialCatalogPayload())
+			: undefined;
+	const sourceIdentity = compilerSourceHash(
+		root,
+		sourceDirectory,
+		entrypoint,
+		producer,
+		catalogCompatibility,
+	);
 	const nativeKey =
 		input.bakeProgram === undefined
 			? undefined
-			: compilerNativeSourceKey(sourceDirectory, sourceIdentity);
+			: compilerNativeSourceKey(
+					sourceDirectory,
+					sourceIdentity,
+					catalogCompatibility !== undefined,
+				);
 	const sourceKey = compilerSourceArtifactKey(sourceIdentity, nativeKey);
-	return ensureSourceArtifacts(root, sourceKey, input.bake, input.bakeProgram, nativeKey);
+	return ensureSourceArtifacts(
+		root,
+		sourceKey,
+		input.bake,
+		input.bakeProgram,
+		nativeKey,
+		catalogCompatibility,
+	);
 }

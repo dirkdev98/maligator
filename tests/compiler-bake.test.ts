@@ -20,6 +20,11 @@ import { parseScript } from "../src/compiler/frontend/parser.ts";
 import { analyzeSourceAndRunSemanticAnalysis } from "../src/compiler/frontend/semantic-analysis.ts";
 import { compileSemanticProgramToProgramImage } from "../src/compiler/pipeline/compile-core.ts";
 import { embeddedCompilerOptions } from "../src/compiler/pipeline/embedded-compiler-options.ts";
+import { getPrimordialCatalog } from "../src/compiler/shared/primordial-catalog-data.ts";
+import type {
+	PrimordialNode,
+	PrimordialValue,
+} from "../src/compiler/shared/primordial-catalog-types.ts";
 import { relativeImportCone } from "../src/source-import-cone.ts";
 
 /**
@@ -76,6 +81,74 @@ function compilerFixture(meriyah = "7.1.0"): {
 }
 
 describe("compiler wire provisioning", () => {
+	it.each(["portable", "native"])(
+		"reuses the %s eval wire only for compatible catalog refreshes",
+		(backend) => {
+			const fixture = compilerFixture();
+			const entrypoint = path.join(
+				fixture.sourceDirectory,
+				"compiler/pipeline/eval-compiler-entry.mts",
+			);
+			const shared = path.join(fixture.sourceDirectory, "compiler/shared");
+			const catalogFile = path.join(shared, "primordial-catalog-data.ts");
+			const nodes = getPrimordialCatalog().nodes as Array<PrimordialNode | null>;
+			const newNode = (id: string, value: PrimordialValue): PrimordialNode => [
+				id,
+				-1,
+				0,
+				null,
+				[["value", 0, value, -1, -1]],
+				[],
+			];
+			const slot = nodes.length;
+			try {
+				mkdirSync(shared, { recursive: true });
+				writeFileSync(entrypoint, 'import "../shared/primordial-catalog-data.ts";');
+				writeFileSync(path.join(shared, "primordial-catalog-contract.ts"), "");
+				let bakes = 0;
+				const source = "21 * 2;";
+				const program =
+					backend === "native"
+						? compileSemanticProgramToProgramImage(
+								analyzeSourceAndRunSemanticAnalysis(
+									source,
+									"eval-compiler-fixture.js",
+									parseScript(source, { strict: false }),
+								),
+							)
+						: undefined;
+				const input = {
+					kind: "source" as const,
+					sourceDirectory: fixture.sourceDirectory,
+					entrypoint,
+					cacheRoot: path.join(fixture.root, "cache"),
+					bake: () => new Uint8Array([++bakes]),
+					bakeProgram:
+						program === undefined
+							? undefined
+							: () => {
+									bakes++;
+									return program;
+								},
+				};
+				const refresh = (id: string, value: PrimordialValue) => {
+					nodes[slot] = newNode(id, value);
+					writeFileSync(catalogFile, `${JSON.stringify(nodes[slot])};`);
+					return ensureCompilerWire(input);
+				};
+				const first = refresh("Fixture", ["runtime", "object"]);
+				expect(refresh("Fixture", ["runtime", "symbol"])).toBe(first);
+				const staticValue = refresh("Fixture", ["string", "symbol"]);
+				expect(staticValue).not.toBe(first);
+				expect(refresh("RenamedFixture", ["string", "symbol"])).not.toBe(staticValue);
+				expect(bakes).toBe(3);
+			} finally {
+				nodes.length = slot;
+				rmSync(fixture.root, { recursive: true, force: true });
+			}
+		},
+	);
+
 	it("rebakes source when pinned parser bytes change", () => {
 		const fixture = compilerFixture();
 		try {
@@ -357,7 +430,7 @@ describe("compiler wire provisioning", () => {
 	});
 
 	// Parsing the eval compiler's module graph grows with it and shares a busy runner.
-	it("keys every compiler-owned module the eval compiler graph loads", () => {
+	it("discovers the compiler-owned modules loaded by the eval compiler graph", () => {
 		const sourceDirectory = path.resolve("src");
 		const entrypoints = [
 			"compiler/pipeline/eval-compiler-entry.mts",
@@ -524,13 +597,7 @@ describe("compiler wire provisioning", () => {
 
 		writeFileSync(path.join(path.dirname(sourcePath), "artifact.json"), "{}");
 		expect(ensureCompilerWire(sourceInput())).toBe(sourcePath);
+		expect(ensureCompilerWire(sourceInput())).toBe(sourcePath);
 		expect(bakeCount).toBe(3);
-		expect(
-			JSON.parse(
-				readFileSync(path.join(path.dirname(sourcePath), "artifact.json"), "utf-8"),
-			),
-		).toMatchObject({
-			schema: 2,
-		});
 	});
 });

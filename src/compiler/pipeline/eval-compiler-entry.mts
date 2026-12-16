@@ -1,8 +1,10 @@
-// The embedded module entry returns this compiler export directly to the VM.
+// The embedded module entry returns an initializer directly to the VM.
 // Private transport lets initialization work with a hardened application global.
 // Compiled sources retain debug positions for dynamically created stack frames.
 
 import { canonicalNodeHostModuleId, HOST_MODULES } from "../frontend/host-modules.ts";
+import { installPrimordialCatalog } from "../shared/primordial-catalog-transport.ts";
+import type { PrimordialCatalogPayload } from "../shared/primordial-catalog-transport.ts";
 import {
 	compilePreparedSourceToBuffer,
 	prepareSourceForCompilation,
@@ -108,7 +110,15 @@ function retainCompilation(
 	cache[0] = entry;
 }
 
-export function __compile(
+export function installEvalCompiler(
+	payload: string,
+	bindings: PrimordialCatalogPayload[1],
+): typeof __compile {
+	installPrimordialCatalog(payload, bindings);
+	return __compile;
+}
+
+function __compile(
 	source: string,
 	direct?: boolean,
 	callerStrict?: boolean,
