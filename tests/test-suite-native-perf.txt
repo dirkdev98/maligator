@@ -60,6 +60,7 @@ tests/native/interpreter-property-ic.test.ts
 tests/native/interpreter-strict-equality.test.ts
 tests/native/interpreter-superinstructions.test.ts
 tests/native/iterator-next-direct-calls.test.ts
+tests/native/iterator-result-properties.test.ts
 tests/native/json-late-fallback.test.ts
 tests/native/json-stringify-scratch.test.ts
 tests/native/json-text-kinds.test.ts
