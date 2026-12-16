@@ -1705,4 +1705,5 @@ export type CompilerIntrinsic =
 	| "__arrayIteratorPrototypeNext"
 	| "__dataViewConstructorRead"
 	| "__uint8ArrayConstructorByteLength"
+	| "__typedArraySubarrayByteLength"
 	| "__typedArraySubarrayLength";

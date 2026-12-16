@@ -3522,14 +3522,18 @@ const projectTypedArraySubarrayLength: CoreFunctionPass = {
 			)
 				continue;
 			const result = instructionResult(fn, site, 0)!;
-			const read = adjacentCoreTypedArrayResultExtentRead(
-				program,
-				fn,
-				site,
-				result,
-				"length",
-			);
-			if (read === undefined) continue;
+			const read = fn.instructionNext(site);
+			if (read === undefined || fn.instructionCode(read) !== Op.loadPropertyStatic)
+				continue;
+			const key = fn.instructionAttributes(read).stringIndex;
+			const property =
+				typeof key === "number" ? program.stringConstantText(key) : undefined;
+			if (property !== "length" && property !== "byteLength") continue;
+			if (
+				adjacentCoreTypedArrayResultExtentRead(program, fn, site, result, property) !==
+				read
+			)
+				continue;
 			const method = instructionOperand(fn, site, 0)!;
 			const receiver = instructionOperand(fn, site, 1)!;
 			const lookup = definingInstruction(fn, method);
@@ -3550,7 +3554,12 @@ const projectTypedArraySubarrayLength: CoreFunctionPass = {
 				"loadIntrinsic",
 				[],
 				{
-					attributes: { intrinsic: "__typedArraySubarrayLength" },
+					attributes: {
+						intrinsic:
+							property === "byteLength"
+								? "__typedArraySubarrayByteLength"
+								: "__typedArraySubarrayLength",
+					},
 				},
 			).outputs[0]!;
 			const indices = Array.from({ length: count - 2 }, (_, index) =>

@@ -8,6 +8,10 @@ function rangeLength(view, start, end) {
 	return view.subarray(start, end).length;
 }
 
+function rangeByteLength(view, start, end) {
+	return view.subarray(start, end).byteLength;
+}
+
 const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype);
 
 const cases = {
@@ -21,6 +25,17 @@ const cases = {
 	},
 	"defaults undefined indices"() {
 		console.log(rangeLength(new Uint8Array(8), undefined, undefined));
+	},
+	"converts the clipped range to bytes by element kind"() {
+		for (const View of [Uint8Array, Uint16Array, Float32Array, BigUint64Array]) {
+			const view = new View(8);
+			console.log(
+				rangeByteLength(view, 2, 20),
+				rangeByteLength(view, -5, -2),
+				rangeByteLength(view, 5, 2),
+				rangeByteLength(view, undefined, undefined),
+			);
+		}
 	},
 	"throws on a detached backing buffer"() {
 		const view = new Uint8Array(8);
@@ -94,7 +109,106 @@ const cases = {
 				throw new Error("Buffer subarray does not use species");
 			},
 		});
-		console.log(suffixLength(buffer, 3));
+		console.log(suffixLength(buffer, 3), rangeByteLength(buffer, -4, -1));
+	},
+	"throws when a byte range's buffer is detached by a bound"() {
+		const view = new Uint16Array(8);
+		function detach() {
+			console.log("detach");
+			view.buffer.transfer();
+			return 1;
+		}
+		try {
+			console.log(view.subarray(detach(), 5).byteLength);
+		} catch (error) {
+			console.log(error.name);
+		}
+	},
+	"uses the resized byte extent of a length-tracking view"() {
+		const buffer = new ArrayBuffer(8, { maxByteLength: 20 });
+		const view = new Uint16Array(buffer);
+		console.log(rangeByteLength(view, 2, undefined));
+		buffer.resize(12);
+		console.log(rangeByteLength(view, 2, undefined));
+	},
+	"uses the current bounds of a fixed view over a resizable buffer"() {
+		const buffer = new ArrayBuffer(16, { maxByteLength: 20 });
+		const view = new Uint16Array(buffer, 2, 4);
+		console.log(rangeByteLength(view, 0, 3));
+		buffer.resize(2);
+		console.log(rangeByteLength(view, 0, 3));
+	},
+	"reads fixed and growable shared buffer extents"() {
+		const fixed = new Uint16Array(new SharedArrayBuffer(12));
+		const buffer = new SharedArrayBuffer(8, { maxByteLength: 20 });
+		const tracking = new Uint16Array(buffer);
+		console.log(rangeByteLength(fixed, 1, 9), rangeByteLength(tracking, 2, undefined));
+		buffer.grow(12);
+		console.log(rangeByteLength(tracking, 2, undefined));
+	},
+	"reads the result through a replacement byteLength getter"() {
+		Object.defineProperty(Uint16Array.prototype, "byteLength", {
+			get() {
+				console.log("getter", this.byteOffset, this.length);
+				return 42;
+			},
+		});
+		console.log(rangeByteLength(new Uint16Array(8), 2, 5));
+	},
+	"passes evaluated bounds and reads byteLength on the captured method's result"() {
+		const view = new Uint16Array(8);
+		let start = 1;
+		Object.defineProperty(view, "subarray", {
+			configurable: true,
+			get() {
+				console.log("lookup");
+				return function (lo, hi) {
+					console.log("call", this === view, arguments.length, lo, hi);
+					return {
+						get byteLength() {
+							console.log("read");
+							return 42;
+						},
+					};
+				};
+			},
+		});
+		function nextStart() {
+			Object.defineProperty(view, "subarray", {
+				value: () => ({ byteLength: -1 }),
+			});
+			return start++;
+		}
+		console.log(view.subarray(nextStart(), 5).byteLength, start);
+		console.log(rangeByteLength(view, 1, 5));
+	},
+	"observes a custom species getter installed by a bound"() {
+		const view = new Uint16Array(8);
+		let start = 1;
+		function nextStart() {
+			view.constructor = {
+				get [Symbol.species]() {
+					console.log("species getter");
+					return class extends Uint32Array {
+						constructor(buffer, offset, length) {
+							console.log(buffer === view.buffer, offset, length);
+							super(1);
+						}
+					};
+				},
+			};
+			return start++;
+		}
+		console.log(view.subarray(nextStart(), 5).byteLength, start);
+	},
+	"preserves alignment errors from the species constructor"() {
+		const view = new Uint16Array(8);
+		view.constructor = { [Symbol.species]: Uint32Array };
+		try {
+			console.log(rangeByteLength(view, 1, 2));
+		} catch (error) {
+			console.log(error.name);
+		}
 	},
 };
 

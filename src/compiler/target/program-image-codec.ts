@@ -321,6 +321,7 @@ export const WIRE_INTRINSICS = [
 	"__uint8ArrayConstructorByteLength",
 	"__dataViewConstructorRead",
 	"__typedArraySubarrayLength",
+	"__typedArraySubarrayByteLength",
 ] as const;
 const INTRINSIC_TAG = new Map<string, number>(
 	WIRE_INTRINSICS.map((name, i) => [name, i]),
