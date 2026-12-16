@@ -6,7 +6,10 @@ import {
 	serializeCompilerArtifact,
 } from "../src/compiler/target/compiler-artifact-codec.ts";
 import { lowerNativeFunctionStorage } from "../src/compiler/target/lower-native-storage.ts";
-import { lowerNativeSuspension } from "../src/compiler/target/lower-native-suspension.ts";
+import {
+	compactNativeSuspension,
+	lowerNativeSuspension,
+} from "../src/compiler/target/lower-native-suspension.ts";
 import { emitCompiledFunction } from "../src/compiler/target/render-native-c.ts";
 
 function compile(prefix = "async function", transfer = "await gate") {
@@ -51,6 +54,58 @@ describe("native suspension storage", () => {
 			if (afterResume >= 0) expect(saved).not.toContain(local);
 		}
 		expect(deserializeCompilerArtifact(serializeCompilerArtifact(image))).toEqual(image);
+	});
+
+	it("replays Number arithmetic from the saved coercion result", () => {
+		const image = compileSemanticProgramToProgramImage(
+			analyzeSourceAndRunSemanticAnalysis(
+				`globalThis.compute = async function compute(input) {
+					const i = input | 0, half = i * 0.5, next = i + 1;
+					await 0;
+					return i + half + next;
+				};`,
+				"/await-replay.js",
+			),
+		);
+		const native = image.native.functions[1]!;
+		const plan = native.storage!.suspension!;
+		const point = plan.points[0]!;
+		expect(plan.slotCount).toBe(1);
+		expect(point.replayIps?.map((ip) => native.body.instructions[ip])).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ opcode: "BINARY", operator: "*" }),
+				expect.objectContaining({ opcode: "BINARY", operator: "+" }),
+			]),
+		);
+		expect(deserializeCompilerArtifact(serializeCompilerArtifact(image))).toEqual(image);
+	});
+
+	it("keeps a spill when an operand slot has a newer definition at await", () => {
+		const native = compile().native.functions[1]!;
+		const withOverwrite = {
+			...native,
+			registerRepresentations: ["int32", "int32", "number", "boxed", "boxed", "number"],
+			body: {
+				...native.body,
+				registerCount: 6,
+				instructions: [
+					{ opcode: "CREATE_NUMBER", dst: 1, value: 1 },
+					{ opcode: "BINARY", dst: 2, left: 0, right: 1, operator: "+" },
+					{ opcode: "CREATE_NUMBER", dst: 0, value: 42 },
+					{ opcode: "AWAIT", valueDst: 3, modeDst: 4, awaitedSrc: 1 },
+					{ opcode: "BINARY", dst: 5, left: 0, right: 2, operator: "+" },
+					{ opcode: "RETURN", value: 5 },
+				],
+			},
+			gc: { safepoints: [] },
+		} satisfies typeof native;
+		const plan = compactNativeSuspension(
+			withOverwrite,
+			lowerNativeSuspension(withOverwrite),
+			[0],
+		)!;
+		expect(plan.slotCount).toBe(2);
+		expect(plan.points[0]?.replayIps).toBeUndefined();
 	});
 
 	it("couples a retained constant producer with its required suspension spill", () => {

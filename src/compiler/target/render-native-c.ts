@@ -7850,6 +7850,14 @@ function emitResumableFunction(
 		lines.push(`        ${line}`);
 	}
 	lines.push(`        switch (resume_state->activation.frame.instruction_pointer) {`);
+	const constantNumbers = new Map(
+		storage.rematerializedConstantIps.flatMap((ip) => {
+			const op = fn.instructions[ip]!;
+			return op.opcode === "CREATE_F64" || op.opcode === "CREATE_NUMBER"
+				? [[op.dst, cF64Literal(op.value)] as const]
+				: [];
+		}),
+	);
 	for (const resumeIp of resumePoints) {
 		const point = suspension.points.find(
 			(point) => point.instructionIp + 1 === resumeIp,
@@ -7860,6 +7868,16 @@ function emitResumableFunction(
 		lines.push(`        case ${resumeIp}:`);
 		for (const [slot, register] of point.registers.entries())
 			lines.push(`            ${restore(register, `__suspend_slots[${slot}]`)}`);
+		for (const ip of point.replayIps ?? []) {
+			const producer = fn.instructions[ip]!;
+			if (producer.opcode !== "BINARY") throw new Error("Invalid scalar replay");
+			const number = (register: number) =>
+				constantNumbers.get(register) ?? `(f64) r${register}`;
+			// Widen before arithmetic: an int32 operand can produce an out-of-range Number.
+			lines.push(
+				`            r${producer.dst} = ${number(producer.left)} ${producer.operator} ${number(producer.right)};`,
+			);
+		}
 		if (op.opcode === "YIELD" || op.opcode === "AWAIT") {
 			lines.push(`            ${restore(op.valueDst, "__resume_value")}`);
 			lines.push(

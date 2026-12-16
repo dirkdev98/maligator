@@ -11,6 +11,7 @@ export interface NativeSuspensionPoint {
 	readonly instructionIp: number;
 	// Array position is the persistent slot owned by this suspension point.
 	readonly registers: ReadonlyArray<number>;
+	readonly replayIps?: ReadonlyArray<number>;
 }
 
 export interface NativeSuspensionPlan {
@@ -219,16 +220,89 @@ export function lowerNativeSuspension(
 }
 
 export function compactNativeSuspension(
+	native: NativeFunctionPlan,
 	plan: NativeSuspensionPlan | undefined,
-	rematerializedRegisters: ReadonlySet<number>,
+	rematerializedConstantIps: ReadonlyArray<number>,
 ): NativeSuspensionPlan | undefined {
 	if (plan === undefined) return undefined;
-	const points = plan.points.map((point) => ({
-		...point,
-		registers: point.registers.filter(
-			(register) => !rematerializedRegisters.has(register),
+	const { instructions, handlers } = native.body;
+	const constants = new Map<number, number>();
+	for (const ip of rematerializedConstantIps) {
+		const op = instructions[ip]!;
+		if (!("dst" in op)) throw new Error("Rematerialized constant lacks a destination");
+		constants.set(op.dst, ip);
+	}
+	const jumpTargets = new Set(
+		instructions.flatMap((op) =>
+			op.opcode === "JUMP" || op.opcode === "JUMP_IF" ? [op.targetIp] : [],
 		),
-	}));
+	);
+	const points = plan.points.map((point) => {
+		const registers = new Set(
+			point.registers.filter((register) => !constants.has(register)),
+		);
+		const replayIps: Array<number> = [];
+		if (handlers.length === 0 && instructions[point.instructionIp]!.opcode === "AWAIT") {
+			const writes = new Map<number, number>();
+			// A straight-line producer must execute before this await on every incoming path.
+			for (let ip = point.instructionIp; ip > 0 && !jumpTargets.has(ip);) {
+				const op = instructions[--ip]!;
+				if (
+					op.opcode === "AWAIT" ||
+					op.opcode === "YIELD" ||
+					op.opcode === "GENERATOR_START" ||
+					op.opcode === "JUMP" ||
+					op.opcode === "JUMP_IF" ||
+					op.opcode === "RETURN" ||
+					op.opcode === "THROW" ||
+					op.opcode === "TERMINAL_YIELD"
+				)
+					break;
+				for (const register of vmInstructionWriteRegisters(op))
+					if (!writes.has(register)) writes.set(register, ip);
+			}
+			const required = new Set<number>();
+			for (const [register, ip] of writes) {
+				const op = instructions[ip]!;
+				if (
+					!registers.has(register) ||
+					required.has(register) ||
+					native.registerRepresentations[register] !== "number" ||
+					op.opcode !== "BINARY" ||
+					(op.operator !== "+" && op.operator !== "-" && op.operator !== "*")
+				)
+					continue;
+				const operands = [op.left, op.right];
+				if (
+					!operands.every((operand) => {
+						const constantIp = constants.get(operand);
+						if (constantIp !== undefined) {
+							const constant = instructions[constantIp]!;
+							return (
+								constant.opcode === "CREATE_F64" || constant.opcode === "CREATE_NUMBER"
+							);
+						}
+						const rep = native.registerRepresentations[operand];
+						return (
+							(rep === "int32" || rep === "number") &&
+							registers.has(operand) &&
+							(writes.get(operand) ?? -1) < ip
+						);
+					})
+				)
+					continue;
+				// Pin the inputs in the snapshot so replay never depends on another recipe.
+				for (const operand of operands) required.add(operand);
+				registers.delete(register);
+				replayIps.push(ip);
+			}
+		}
+		return {
+			...point,
+			registers: [...registers],
+			...(replayIps.length === 0 ? {} : { replayIps }),
+		};
+	});
 	return suspensionLayout(points, plan.immediateAwaitCalls, plan.retainsReceiver);
 }
 

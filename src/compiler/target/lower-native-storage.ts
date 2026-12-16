@@ -1645,15 +1645,9 @@ function lowerStorage(
 		callTransports,
 		callbackTransports: selectNativeCallbackTransports(native, entries),
 		suspension: compactNativeSuspension(
+			native,
 			suspension,
-			new Set(
-				scalar.rematerializedConstantIps.map((ip) => {
-					const op = fn.instructions[ip]!;
-					if (!("dst" in op))
-						throw new Error("Rematerialized constant lacks a destination");
-					return op.dst;
-				}),
-			),
+			scalar.rematerializedConstantIps,
 		),
 		directHeapObjectIps,
 		stackObjects: selectNativeStackObjectStorage(native, new Set(directHeapObjectIps)),
@@ -2093,13 +2087,9 @@ export function validateNativeStorage(
 			stored === undefined
 				? undefined
 				: compactNativeSuspension(
+						native,
 						baseSuspension,
-						new Set(
-							stored.rematerializedConstantIps.flatMap((ip) => {
-								const op = native.body.instructions[ip];
-								return op !== undefined && "dst" in op ? [op.dst] : [];
-							}),
-						),
+						stored.rematerializedConstantIps,
 					);
 		return (
 			stored !== undefined &&
@@ -2137,7 +2127,11 @@ export function validateNativeStorage(
 					stored.suspension.points.every(
 						(point, index) =>
 							point.instructionIp === suspension.points[index]!.instructionIp &&
-							sameNumbers(point.registers, suspension.points[index]!.registers),
+							sameNumbers(point.registers, suspension.points[index]!.registers) &&
+							sameNumbers(
+								point.replayIps ?? [],
+								suspension.points[index]!.replayIps ?? [],
+							),
 					)) &&
 			stored.literalPropertyDefinitions.length ===
 				selected.literalPropertyDefinitions.length &&
