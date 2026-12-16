@@ -543,12 +543,11 @@ one test process.
 Native global setup and Test262 runtime preparation can use the full budget.
 Serial WPT and self-hosted checks can also use the full build
 allocation. Cargo compiles Rust tests before running the Rust test pool.
-Native global setup prepares the shared eval compiler and Rust dependencies before
-timed fixture builds. It also prepares the instrumented runtime when a selected file
-is listed in `tests/test-suite-native-perf.txt`. Keep the manifest in sync with tests
-that use the default internal feature profile and `MAL_PERF_STATS=1`. A unit audit
-checks builds that pass literal default harness options. Review preparation for
-explicit configurations, dynamic options, and profile builds separately.
+Native global setup prepares the shared eval compiler and default harness runtime
+before timed fixture builds. It prepares both the ordinary runtime and the
+`MAL_PERF_STATS=1` variant so a test can enable counters regardless of shard
+composition. If the lane already enables counters, setup prepares the instrumented
+variant once. The smoke lane skips native prewarming.
 `MAL_BUILD_JOBS` and `CARGO_BUILD_JOBS` can lower a build pool further; neither can
 raise it above the inherited allocation. Resource controls survive canonical
 environment cleaning without retaining ambient runtime modes.

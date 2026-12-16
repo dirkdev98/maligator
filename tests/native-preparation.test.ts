@@ -11,12 +11,12 @@ import { normalizeNativeFeatures, perfStatsDefines } from "../src/build-flags.ts
 import { resolveNativeBuildContext } from "../src/native-build-context.ts";
 import type { NativeBuildContextOptions } from "../src/native-build-context.ts";
 import { ensureNativeArtifacts } from "../src/runtime-build.ts";
-import type { BuildOptions } from "../src/test-harness.ts";
 import {
 	defaultProductEvalConfig,
 	owningArgumentForwardingEvalConfig,
 	preparedNativeEvalConfig,
 } from "./helpers/native-eval-config.ts";
+import { nativeShardPreparations } from "./helpers/native-preparations.ts";
 import { setup } from "./native/setup.ts";
 
 vi.mock("../src/native-build-context.ts", () => ({
@@ -57,95 +57,6 @@ const nativeTestSources = readdirSync("tests/native", {
 			true,
 		),
 	);
-
-function implicitInstrumentedConsumers(): Array<{ file: string }> {
-	const overrides = new Set<keyof BuildOptions>([
-		"config",
-		"evalEnabled",
-		"realmsEnabled",
-		"intlEnabled",
-		"intlFeatures",
-		"regexpEnabled",
-		"temporalEnabled",
-		"profileEnabled",
-		"production",
-		"compilerBake",
-		"cacheDirectory",
-	]);
-	const builders = new Map([
-		["buildNativeBinary", 0],
-		["buildNativeBinaryResult", 0],
-		["buildNativeProgramImage", 1],
-		["buildNativeProgramImageResult", 1],
-		["buildBackendPairFromOneProgramImage", 0],
-	]);
-	const consumers: Array<{ file: string }> = [];
-	for (const source of nativeTestSources) {
-		const imported = new Map<string, number>();
-		for (const statement of source.statements) {
-			if (
-				!ts.isImportDeclaration(statement) ||
-				!ts.isStringLiteral(statement.moduleSpecifier) ||
-				!statement.moduleSpecifier.text.endsWith("/test-harness.ts")
-			)
-				continue;
-			const bindings = statement.importClause?.namedBindings;
-			if (bindings === undefined || !ts.isNamedImports(bindings)) continue;
-			for (const binding of bindings.elements) {
-				const index = builders.get((binding.propertyName ?? binding.name).text);
-				if (index !== undefined) imported.set(binding.name.text, index);
-			}
-		}
-		let usesInstrumentation = false;
-		// Importing native modules would execute their process and temporary-directory setup.
-		const visit = (expression: ts.Node): void => {
-			if (ts.isCallExpression(expression) && ts.isIdentifier(expression.expression)) {
-				const index = imported.get(expression.expression.text);
-				const options = index === undefined ? undefined : expression.arguments[index];
-				if (options !== undefined && ts.isObjectLiteralExpression(options)) {
-					const properties = new Map<string, ts.Expression>();
-					let implicit = true;
-					for (const property of options.properties) {
-						if (
-							(ts.isPropertyAssignment(property) ||
-								ts.isShorthandPropertyAssignment(property)) &&
-							(ts.isIdentifier(property.name) || ts.isStringLiteral(property.name))
-						) {
-							const name = property.name.text;
-							if (overrides.has(name as keyof BuildOptions)) implicit = false;
-							properties.set(
-								name,
-								ts.isPropertyAssignment(property) ? property.initializer : property.name,
-							);
-						} else {
-							implicit = false;
-						}
-					}
-					const environment = properties.get("environment");
-					if (
-						implicit &&
-						environment !== undefined &&
-						ts.isObjectLiteralExpression(environment) &&
-						environment.properties.some(
-							(property, index) =>
-								!environment.properties.slice(index + 1).some(ts.isSpreadAssignment) &&
-								ts.isPropertyAssignment(property) &&
-								(ts.isIdentifier(property.name) || ts.isStringLiteral(property.name)) &&
-								property.name.text === "MAL_PERF_STATS" &&
-								ts.isStringLiteral(property.initializer) &&
-								property.initializer.text === "1",
-						)
-					)
-						usesInstrumentation = true;
-				}
-			}
-			ts.forEachChild(expression, visit);
-		};
-		visit(source);
-		if (usesInstrumentation) consumers.push({ file: source.fileName });
-	}
-	return consumers;
-}
 
 function option(object: ts.Node | undefined, name: string): ts.Expression | undefined {
 	if (object === undefined || !ts.isObjectLiteralExpression(object)) return undefined;
@@ -268,37 +179,36 @@ describe("native runtime preparation", () => {
 
 	afterEach(() => vi.unstubAllEnvs());
 
-	it.each(implicitInstrumentedConsumers())(
-		"prepares the selected instrumented profile for $file before hooks",
-		({ file }) => {
-			setup(selectedProject(file));
-			const contexts = preparedContexts().filter(
-				(context) =>
-					context.features?.primordialsLocked === false &&
-					context.features.realmsEnabled === true,
-			);
-			expect(contexts).toHaveLength(2);
-			expect(contexts.map((context) => perfStatsDefines(context.environment))).toEqual([
-				[],
-				["-DMAL_PERF_STATS=1"],
-			]);
-			for (const [index, context] of contexts.entries()) {
-				expect(context.features).toMatchObject({
-					evalEnabled: true,
-					realmsEnabled: true,
-					intlEnabled: true,
-					temporalEnabled: true,
-					usesHost: true,
-					profileEnabled: false,
-				});
-				expect(context.environment).toMatchObject({
-					MAL_BUILD_JOBS: "4",
-					CARGO_BUILD_JOBS: "4",
-				});
-				expect(ensureNativeArtifacts).toHaveBeenNthCalledWith(index + 1, context);
-			}
-		},
-	);
+	it("prepares both default runtime variants for a single native file", () => {
+		setup(selectedProject("uncatalogued-fixture.test.ts"));
+		const contexts = preparedContexts();
+		expect(contexts.map((context) => perfStatsDefines(context.environment))).toEqual([
+			[],
+			["-DMAL_PERF_STATS=1"],
+		]);
+		for (const context of contexts) {
+			expect(context.features).toMatchObject({
+				evalEnabled: true,
+				realmsEnabled: true,
+				intlEnabled: true,
+				temporalEnabled: true,
+				usesHost: true,
+				profileEnabled: false,
+				primordialsLocked: false,
+			});
+			expect(context.environment).toMatchObject({
+				MAL_BUILD_JOBS: "4",
+				CARGO_BUILD_JOBS: "4",
+			});
+			expect(ensureNativeArtifacts).toHaveBeenCalledWith(context);
+		}
+	});
+
+	it("charges a shard for the stats preparation of any selected native file", () => {
+		expect(
+			nativeShardPreparations(process.cwd(), "tests/native/uncatalogued-fixture.test.ts"),
+		).toContain("perf-stats");
+	});
 
 	it.each(declaredEvalConsumers())(
 		"prepares the declared eval flavors for $file",
@@ -379,22 +289,6 @@ describe("native runtime preparation", () => {
 			expect(ensureNativeArtifacts).toHaveBeenCalledWith(locked[0]);
 		},
 	);
-
-	it.each([
-		"gc.test.ts",
-		"object-spread-shaped.test.ts",
-		"profile.test.ts",
-		"interpreter-dense-array.test.ts",
-		"worker-pool-private-ref.test.ts",
-		"worker-child-signals.test.ts",
-	])("keeps %s outside default instrumented preparation", (file) => {
-		setup(selectedProject(file));
-		const contexts = preparedContexts();
-		expect(contexts).toHaveLength(1);
-		expect(contexts.map((context) => perfStatsDefines(context.environment))).toEqual([
-			[],
-		]);
-	});
 
 	it("does not change the inherited runtime mode or worker allocation", () => {
 		vi.stubEnv("MAL_UBSAN", "1");

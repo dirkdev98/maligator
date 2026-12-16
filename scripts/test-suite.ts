@@ -876,7 +876,10 @@ function shardCommands(commands: Array<Command>, request: ShardRequest): Array<C
 		return files.map((file) => ({
 			id: `${stage}:${file}`,
 			seconds: durations.files.get(file) ?? fallbackSeconds,
-			preparations: isNativeTest(file) ? nativeShardPreparations(root, file) : [],
+			preparations:
+				command.env?.MAL_NATIVE_PREWARM !== "0" && isNativeTest(file)
+					? nativeShardPreparations(root, file)
+					: [],
 		}));
 	});
 	const selected = new Set(

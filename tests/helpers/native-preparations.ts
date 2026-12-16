@@ -1,10 +1,8 @@
-import { readFileSync } from "node:fs";
 import * as path from "node:path";
 
 const optionalPreparations = [
 	"realms-disabled",
 	"locked-realms",
-	"perf-stats",
 	"locked-perf-stats",
 	"product-eval-defaults",
 	"ffi-resource-arrays",
@@ -12,7 +10,7 @@ const optionalPreparations = [
 ] as const;
 
 type OptionalNativePreparation = (typeof optionalPreparations)[number];
-type NativePreparation = "default-eval" | OptionalNativePreparation;
+type NativePreparation = "default-eval" | "perf-stats" | OptionalNativePreparation;
 
 const argumentPerfConsumers = [
 	"arguments-alias",
@@ -21,9 +19,7 @@ const argumentPerfConsumers = [
 	"arguments-slice-copy",
 ];
 
-const consumers: Readonly<
-	Record<Exclude<OptionalNativePreparation, "perf-stats">, ReadonlySet<string>>
-> = {
+const consumers: Readonly<Record<OptionalNativePreparation, ReadonlySet<string>>> = {
 	"realms-disabled": new Set([
 		"bigint-arbitrary",
 		"bounded-inline",
@@ -78,34 +74,6 @@ const consumers: Readonly<
 	]),
 };
 
-const instrumentedEvalConsumers = new Set([
-	"exact-callback-lifetime",
-	"forwarded-from-mapper",
-	"forwarded-group-by",
-	"forwarded-iterator-terminal",
-	"forwarded-json-callback",
-	"forwarded-sort-callback",
-	"functional-replacer-callback",
-	"owned-realm-callback",
-	"retained-iterator-callback",
-]);
-
-const perfManifests = new Map<string, ReadonlySet<string>>();
-
-function perfTests(root: string): ReadonlySet<string> {
-	let tests = perfManifests.get(root);
-	if (tests === undefined) {
-		tests = new Set(
-			readFileSync(path.join(root, "tests/test-suite-native-perf.txt"), "utf8")
-				.split("\n")
-				.map((line) => line.trim())
-				.filter((line) => line.length > 0 && !line.startsWith("#")),
-		);
-		perfManifests.set(root, tests);
-	}
-	return tests;
-}
-
 function relativeTestFile(root: string, file: string): string {
 	return path.relative(root, path.resolve(root, file)).split(path.sep).join("/");
 }
@@ -114,7 +82,7 @@ function nativeTestName(file: string): string | undefined {
 	return file.match(/^tests\/native\/(.+)\.test\.ts$/)?.[1];
 }
 
-/** The optional preparations one test file makes native global setup build. */
+/** Preparations with a recorded shard cost for one selected native test file. */
 export function nativeShardPreparations(root: string, file: string): Array<string> {
 	return selectedNativePreparations(root, [file]).filter(
 		(preparation) => preparation !== "default-eval",
@@ -125,15 +93,15 @@ export function selectedNativePreparations(
 	root: string,
 	files: ReadonlyArray<string>,
 ): Array<NativePreparation> {
-	const relative = files.map((file) => relativeTestFile(root, file));
-	const names = relative.map(nativeTestName).filter((name) => name !== undefined);
+	const names = files
+		.map((file) => nativeTestName(relativeTestFile(root, file)))
+		.filter((name) => name !== undefined);
 	return [
 		"default-eval",
+		// Stats can be enabled by any default-profile build, including through helpers.
+		"perf-stats",
 		...optionalPreparations.filter((preparation) =>
-			preparation === "perf-stats"
-				? relative.some((file) => perfTests(root).has(file)) ||
-					names.some((name) => instrumentedEvalConsumers.has(name))
-				: names.some((name) => consumers[preparation].has(name)),
+			names.some((name) => consumers[preparation].has(name)),
 		),
 	];
 }

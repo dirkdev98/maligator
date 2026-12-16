@@ -196,6 +196,3 @@ test fixtures:
 npm run test:unit -- packages/lint-rules/tests
 npm run test:native -- packages/lint-rules/tests/native
 ```
-
-A native test that reads `MAL_PERF_STATS` counters belongs in
-`tests/test-suite-native-perf.txt`, so the stats runtime is built before the test.
