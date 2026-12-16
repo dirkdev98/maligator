@@ -134,3 +134,15 @@ MalValue mal_known_native_mal_builtin_array_values(MalVm *vm, MalValue receiver,
 MalValue mal_known_native_mal_builtin_array_with(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
     return mal_builtin_array_with(vm, receiver, args, count, target, callee);
 }
+MalValue mal_known_native_mal_builtin_array_keys_spread_count(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
+    return mal_builtin_array_keys_spread_count(vm, receiver, args, count, target, callee);
+}
+MalValue mal_known_native_mal_builtin_array_slice_last_element(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
+    return mal_builtin_array_slice_last_element(vm, receiver, args, count, target, callee);
+}
+MalValue mal_known_native_mal_builtin_array_spread_count(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
+    return mal_builtin_array_spread_count(vm, receiver, args, count, target, callee);
+}
+MalValue mal_known_native_mal_builtin_iterator_rest_count(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
+    return mal_builtin_iterator_rest_count(vm, receiver, args, count, target, callee);
+}
