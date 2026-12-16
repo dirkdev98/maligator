@@ -1,6 +1,10 @@
 #pragma once
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+
+typedef struct RowFlags { bool flags[3]; } RowFlags;
+RowFlags row_flags(void);
 
 typedef int Row[3];
 typedef struct __attribute__((aligned(64))) Cell { const int value; int writable; } Cell;

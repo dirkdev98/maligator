@@ -63,6 +63,7 @@ import {
 	cells_make,
 	makeCellsAsync,
 	tags_make,
+	row_flags,
 	makeTagsAsync,
 	rows_freed,
 	rows_taken,
@@ -593,4 +594,9 @@ await notifyCharRowsAsync(0, (values) => {
 	charsRecovered = values?.[0] === "one";
 });
 check(charsRecovered, "bounded text failure leaves later groups usable");
+const { flags } = row_flags();
+check(
+	flags.length === 3 && flags[0] === true && flags[1] === false && flags[2] === true,
+	"fixed boolean fields preserve their length and boolean values",
+);
 console.log("array rows passed");

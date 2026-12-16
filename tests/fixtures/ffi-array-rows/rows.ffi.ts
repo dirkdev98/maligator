@@ -10,6 +10,7 @@ export default {
 		TaggedCell: { shape: { tag: "kind", cases: { "1": ["payload.integer"] } } },
 	},
 	functions: {
+		row_flags: {},
 		char_rows_sum: {
 			params: { values: { array: { length: "count", element: { string: true } } } },
 			async: "sumCharRowsAsync",

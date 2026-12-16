@@ -7,6 +7,7 @@
 static int taken;
 static int freed;
 static int destroyed;
+RowFlags row_flags(void) { return (RowFlags){{true, false, true}}; }
 RowToken row_token_make(int id) { return (RowToken){id, id + 1}; }
 void row_token_destroy(RowToken value) { (void)value; destroyed++; }
 int row_token_destroyed(void) { return destroyed; }

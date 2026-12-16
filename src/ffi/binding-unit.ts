@@ -1219,6 +1219,10 @@ class BindingWriter {
 		lent: boolean | string,
 		results?: string,
 	): Array<string> {
+		if (!this.#allocates(value))
+			return [
+				`if (!mal_ffi_push_element(vm, ${array}, ${index}, ${this.write(value, expression, lent)})) goto mal_done;`,
+			];
 		const element = this.#fresh("element");
 		const roots = this.#fresh("roots");
 		const stored = this.#fresh("stored");
