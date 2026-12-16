@@ -827,43 +827,58 @@ export function linkModules(
 		return [...names].sort();
 	};
 
-	// --- Phase C: resolve `import * as ns` namespaces ---
-	for (const modulePath of exportsByModule.keys()) {
-		if (goalOf(modulePath) === "cjs") {
-			continue;
-		}
-		const nsExports: Array<{ name: string; exporter: Binding }> = [];
-		const usageNode = fileByPath.get(modulePath)?.ast ?? program.files[0]?.ast;
-		for (const name of exportNamesOf(modulePath)) {
-			const exporter = resolveExport(modulePath, name);
-			// An ambiguous star-exported name is omitted from the namespace (not an
-			// error): 16.2.1.6.3 GetExportedNames keeps it but ResolveExport → ambiguous.
-			if (exporter && exporter !== "ambiguous") {
-				nsExports.push({ name, exporter });
-				if (usageNode) exporter.usageNodes.push(usageNode);
+	// Namespace objects share sorted resolutions, but each importer retains its
+	// own usage edges so dead-code elimination keeps the live exporter slots.
+	const resolvedNamespaces = new Map<
+		string,
+		Array<{ name: string; exporter: Binding }>
+	>();
+	const deferredNamespaces = new Map<
+		string,
+		Array<{ name: string; exporter: Binding }>
+	>();
+	const namespaceFor = (modulePath: string, deferred = false) => {
+		let exports = resolvedNamespaces.get(modulePath);
+		if (exports === undefined) {
+			exports = [];
+			for (const name of exportNamesOf(modulePath)) {
+				const exporter = resolveExport(modulePath, name);
+				// GetModuleNamespace omits names whose star resolution is ambiguous.
+				if (exporter && exporter !== "ambiguous") exports.push({ name, exporter });
 			}
+			Object.freeze(exports);
+			resolvedNamespaces.set(modulePath, exports);
 		}
-		linkage.moduleNamespaces.set(modulePath, nsExports);
+		if (!deferred) return exports;
+		let view = deferredNamespaces.get(modulePath);
+		if (view === undefined) {
+			view = exports.some(({ name }) => name === "then")
+				? exports.filter(({ name }) => name !== "then")
+				: exports;
+			Object.freeze(view);
+			deferredNamespaces.set(modulePath, view);
+		}
+		return view;
+	};
+
+	for (const modulePath of exportsByModule.keys()) {
+		if (goalOf(modulePath) === "cjs") continue;
+		const exports = namespaceFor(modulePath);
+		const usageNode = fileByPath.get(modulePath)?.ast ?? program.files[0]?.ast;
+		if (usageNode) {
+			for (const { exporter } of exports) exporter.usageNodes.push(usageNode);
+		}
+		linkage.moduleNamespaces.set(modulePath, exports);
 	}
 
 	for (const { file, binding, module, deferred } of namespaceToResolve) {
-		const nsExports: Array<{ name: string; exporter: Binding }> = [];
-		for (const name of exportNamesOf(module)) {
-			if (deferred && name === "then") continue;
-			const exporter = resolveExport(module, name);
-			if (exporter && exporter !== "ambiguous") {
-				nsExports.push({ name, exporter });
-				// The namespace's getters read each exporter's slot directly (no
-				// usage node), so mark the exporter used or the exporting module's
-				// dead-code elimination would drop an exported-but-otherwise-unused
-				// function.
-				if (binding.declarationNode) {
-					exporter.usageNodes.push(binding.declarationNode);
-				}
-			}
+		const exports = namespaceFor(module, deferred);
+		if (binding.declarationNode) {
+			for (const { exporter } of exports)
+				exporter.usageNodes.push(binding.declarationNode);
 		}
 		const list = linkage.namespaceImports.get(file.path) ?? [];
-		list.push({ binding, module, deferred, exports: nsExports });
+		list.push({ binding, module, deferred, exports });
 		linkage.namespaceImports.set(file.path, list);
 	}
 

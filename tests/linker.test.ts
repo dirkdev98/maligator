@@ -178,6 +178,42 @@ test("resolves a namespace import to the module's (sorted) exports", () => {
 	]);
 });
 
+test("resolves live namespace exports independently of importer and import phase", () => {
+	const importers = Array.from({ length: 16 }, (_, index) => ({
+		name: `importer-${index}.mjs`,
+		deferred: index % 2 === 0,
+	}));
+	const root = tree({
+		"main.mjs": importers.map(({ name }) => `import "./${name}";`).join("\n"),
+		"barrel.mjs": `export * from "./a.mjs"; export * from "./b.mjs";`,
+		"a.mjs": `export let value = 1; export function then() {} export const clash = 1;`,
+		"b.mjs": `export const clash = 2;`,
+		...Object.fromEntries(
+			importers.map(({ name, deferred }) => [
+				name,
+				`import ${deferred ? "defer " : ""}* as ns from "./barrel.mjs"; globalThis.sink = ns;`,
+			]),
+		),
+	});
+	const program = loadEntrypointAndRunSemanticAnalysis(path.join(root, "main.mjs"));
+	const linkage = linkModules(program);
+	const source = fileFor(program, path.join(root, "a.mjs"));
+	const value = topBinding(source, "value");
+	const then = topBinding(source, "then");
+	for (const { name, deferred } of importers) {
+		const [namespace] = linkage.namespaceImports.get(path.join(root, name))!;
+		expect(namespace!.exports.map((entry) => entry.name)).toEqual(
+			deferred ? ["value"] : ["then", "value"],
+		);
+		expect(namespace!.exports.find((entry) => entry.name === "value")?.exporter).toBe(
+			value,
+		);
+		const declaration = namespace!.binding.declarationNode;
+		expect(value.usageNodes).toContain(declaration);
+		expect(then.usageNodes.includes(declaration!)).toBe(!deferred);
+	}
+});
+
 test("records ESM imports from a CommonJS module instead of aliasing them", () => {
 	const root = tree({
 		"lib.cjs": `exports.greet = "hi";\nmodule.exports.extra = 7;\n`,
