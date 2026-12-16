@@ -4920,6 +4920,8 @@ export function emitIntrinsic(
 			return "MAL_INTRINSIC_TYPED_ARRAY_SUBARRAY_LENGTH";
 		case "__typedArraySubarrayByteLength":
 			return "MAL_INTRINSIC_TYPED_ARRAY_SUBARRAY_BYTE_LENGTH";
+		case "__tryTypedArraySubarrayExtents":
+			return "MAL_INTRINSIC_TRY_TYPED_ARRAY_SUBARRAY_EXTENTS";
 		case "__uint8ArrayConstructorByteLength":
 			return "MAL_INTRINSIC_UINT8_ARRAY_CONSTRUCTOR_BYTE_LENGTH";
 		case "__collectionConstructorSize":

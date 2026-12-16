@@ -714,11 +714,11 @@ static MalValue mal_ta_constructor_byte_length(
         vm, mal_vm_construct_value(vm, constructor, args, arg_count), "byteLength");
 }
 
-// Let each entry fold its getter and scale into the same range calculation.
-static inline __attribute__((always_inline)) MalValue mal_ta_subarray_extent(
-    MalVm *vm, MalValue receiver, const MalValue *args, i32 arg_count, bool byte_length
+// Constant read flags keep each single-extent entry on its original checks.
+static inline __attribute__((always_inline)) bool mal_ta_try_subarray_extent(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 arg_count,
+    bool read_length, bool read_byte_length, u32 *extent
 ) {
-    if (arg_count < 1) return MAL_VALUE_UNDEFINED;
     MalValue method = args[0];
     MalValue start = arg_count > 1 ? args[1] : MAL_VALUE_UNDEFINED;
     MalValue end = arg_count > 2 ? args[2] : MAL_VALUE_UNDEFINED;
@@ -731,19 +731,33 @@ static inline __attribute__((always_inline)) MalValue mal_ta_subarray_extent(
         // A fixed view of a fixed buffer stays in bounds until detachment.
         if (!array->length_tracking && !buffer->detached && !buffer->resizable && !buffer->shared &&
             mal_ta_default_species(vm, array) &&
-            mal_ta_result_extent_intact(vm, array->kind, byte_length)) {
+            (!read_length || mal_ta_result_extent_intact(vm, array->kind, false)) &&
+            (!read_byte_length || mal_ta_result_extent_intact(vm, array->kind, true))) {
             u32 length = array->length;
             u32 begin = mal_value_is_undefined(start)
                 ? 0 : (u32) mal_ops_number_clamp_relative(mal_value_to_i32(start), length);
             u32 final = mal_value_is_undefined(end)
                 ? length : (u32) mal_ops_number_clamp_relative(mal_value_to_i32(end), length);
-            u32 extent = final > begin ? final - begin : 0;
-            if (byte_length) extent *= mal_typed_array_element_size(array->kind);
-            return mal_value_from_u32(extent);
+            *extent = final > begin ? final - begin : 0;
+            return true;
         }
     }
+    return false;
+}
+
+static inline __attribute__((always_inline)) MalValue mal_ta_subarray_extent(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 arg_count, bool byte_length
+) {
+    if (arg_count < 1) return MAL_VALUE_UNDEFINED;
+    u32 extent;
+    if (mal_ta_try_subarray_extent(vm, receiver, args, arg_count, !byte_length, byte_length, &extent)) {
+        if (byte_length) {
+            extent *= mal_typed_array_element_size(mal_value_to_typed_array_object(receiver)->kind);
+        }
+        return mal_value_from_u32(extent);
+    }
     return mal_ta_read_result_extent(
-        vm, mal_vm_call_value(vm, method, receiver, args + 1, arg_count - 1),
+        vm, mal_vm_call_value(vm, args[0], receiver, args + 1, arg_count - 1),
         byte_length ? "byteLength" : "length");
 }
 
@@ -763,6 +777,24 @@ static MalValue mal_ta_subarray_byte_length(
     (void) new_target;
     (void) callee;
     return mal_ta_subarray_extent(vm, receiver, args, arg_count, true);
+}
+
+static MalValue mal_ta_try_subarray_extents(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 arg_count,
+    MalValue new_target, MalValue callee
+) {
+    (void) new_target;
+    (void) callee;
+    u32 extent;
+    if (arg_count < 1 ||
+        !mal_ta_try_subarray_extent(vm, receiver, args, arg_count, true, true, &extent) ||
+        extent > (UINT32_MAX >> 2)) {
+        return MAL_VALUE_UNDEFINED;
+    }
+    // Keep both extents in one scalar across the native call boundary. The
+    // clipped element count leaves two bits for log2 of the element width.
+    u32 width = mal_typed_array_element_size(mal_value_to_typed_array_object(receiver)->kind);
+    return mal_value_from_u32((extent << 2) | (u32) __builtin_ctz(width));
 }
 
 static MalValue mal_ta_get_byte_offset(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
@@ -3213,6 +3245,10 @@ void mal_builtin_typed_array_install(MalVm *vm) {
         mal_value_from_native_function_object(mal_native_function_object_new_arity(
             &vm->heap, function_prototype, mal_intrinsic_ascii(vm, "__typedArraySubarrayByteLength"),
             1, mal_ta_subarray_byte_length));
+    vm->intrinsics[MAL_INTRINSIC_TRY_TYPED_ARRAY_SUBARRAY_EXTENTS] =
+        mal_value_from_native_function_object(mal_native_function_object_new_arity(
+            &vm->heap, function_prototype, mal_intrinsic_ascii(vm, "__tryTypedArraySubarrayExtents"),
+            1, mal_ta_try_subarray_extents));
     MalPropertyLookup array_to_string = mal_object_get_own(
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]),
         mal_intrinsic_string_key(vm, "toString"));

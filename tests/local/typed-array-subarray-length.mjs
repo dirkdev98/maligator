@@ -12,6 +12,20 @@ function rangeByteLength(view, start, end) {
 	return view.subarray(start, end).byteLength;
 }
 
+function rangeExtents(view, start, end) {
+	const part = view.subarray(start, end);
+	const length = part.length;
+	const byteLength = part.byteLength;
+	return [length, byteLength];
+}
+
+function rangeExtentsBytesFirst(view, start, end) {
+	const part = view.subarray(start, end);
+	const byteLength = part.byteLength;
+	const length = part.length;
+	return [byteLength, length];
+}
+
 const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype);
 
 const cases = {
@@ -34,6 +48,18 @@ const cases = {
 				rangeByteLength(view, -5, -2),
 				rangeByteLength(view, 5, 2),
 				rangeByteLength(view, undefined, undefined),
+			);
+		}
+	},
+	"reads both extents of the same clipped range in either order"() {
+		for (const View of [Uint8Array, Uint16Array, Float32Array, BigUint64Array]) {
+			const view = new View(8);
+			console.log(
+				...rangeExtents(view, 2, 20),
+				...rangeExtents(view, -5, -2),
+				...rangeExtents(view, 5, 2),
+				...rangeExtents(view, undefined, undefined),
+				...rangeExtentsBytesFirst(view, 2, 5),
 			);
 		}
 	},
@@ -109,7 +135,7 @@ const cases = {
 				throw new Error("Buffer subarray does not use species");
 			},
 		});
-		console.log(suffixLength(buffer, 3), rangeByteLength(buffer, -4, -1));
+		console.log(suffixLength(buffer, 3), ...rangeExtents(buffer, -4, -1));
 	},
 	"throws when a byte range's buffer is detached by a bound"() {
 		const view = new Uint16Array(8);
@@ -124,27 +150,40 @@ const cases = {
 			console.log(error.name);
 		}
 	},
-	"uses the resized byte extent of a length-tracking view"() {
+	"throws before reading either extent when a bound detaches the buffer"() {
+		const view = new Uint16Array(8);
+		function detach() {
+			console.log("detach");
+			view.buffer.transfer();
+			return 1;
+		}
+		try {
+			console.log(rangeExtents(view, detach(), 5));
+		} catch (error) {
+			console.log(error.name);
+		}
+	},
+	"uses the resized extents of a length-tracking view"() {
 		const buffer = new ArrayBuffer(8, { maxByteLength: 20 });
 		const view = new Uint16Array(buffer);
-		console.log(rangeByteLength(view, 2, undefined));
+		console.log(...rangeExtents(view, 2, undefined));
 		buffer.resize(12);
-		console.log(rangeByteLength(view, 2, undefined));
+		console.log(...rangeExtents(view, 2, undefined));
 	},
 	"uses the current bounds of a fixed view over a resizable buffer"() {
 		const buffer = new ArrayBuffer(16, { maxByteLength: 20 });
 		const view = new Uint16Array(buffer, 2, 4);
-		console.log(rangeByteLength(view, 0, 3));
+		console.log(...rangeExtents(view, 0, 3));
 		buffer.resize(2);
-		console.log(rangeByteLength(view, 0, 3));
+		console.log(...rangeExtents(view, 0, 3));
 	},
 	"reads fixed and growable shared buffer extents"() {
 		const fixed = new Uint16Array(new SharedArrayBuffer(12));
 		const buffer = new SharedArrayBuffer(8, { maxByteLength: 20 });
 		const tracking = new Uint16Array(buffer);
-		console.log(rangeByteLength(fixed, 1, 9), rangeByteLength(tracking, 2, undefined));
+		console.log(...rangeExtents(fixed, 1, 9), ...rangeExtents(tracking, 2, undefined));
 		buffer.grow(12);
-		console.log(rangeByteLength(tracking, 2, undefined));
+		console.log(...rangeExtents(tracking, 2, undefined));
 	},
 	"reads the result through a replacement byteLength getter"() {
 		Object.defineProperty(Uint16Array.prototype, "byteLength", {
@@ -205,13 +244,114 @@ const cases = {
 		const view = new Uint16Array(8);
 		view.constructor = { [Symbol.species]: Uint32Array };
 		try {
-			console.log(rangeByteLength(view, 1, 2));
+			console.log(rangeExtents(view, 1, 2));
 		} catch (error) {
 			console.log(error.name);
 		}
 	},
+	"reads changing species result getters at their original sites"() {
+		const view = new Uint16Array(8);
+		view.constructor = {
+			[Symbol.species]: class extends Uint32Array {
+				constructor(buffer, offset, length) {
+					super(buffer, offset, length);
+					console.log("species", offset, length);
+				}
+				get length() {
+					Object.defineProperty(this, "byteLength", {
+						get() {
+							console.log("new byteLength");
+							return 42;
+						},
+					});
+					return 1;
+				}
+				get byteLength() {
+					Object.defineProperty(this, "length", {
+						get() {
+							console.log("new length");
+							return 37;
+						},
+					});
+					return 4;
+				}
+			},
+		};
+		console.log(...rangeExtents(view, 2, 5), ...rangeExtentsBytesFirst(view, 2, 5));
+	},
+	"runs the captured replacement method once with evaluated bounds"() {
+		const view = new Uint16Array(8);
+		Object.defineProperty(view, "subarray", {
+			configurable: true,
+			get() {
+				console.log("lookup");
+				return function (...args) {
+					console.log("call", this === view, args.length, ...args);
+					return {
+						get length() {
+							console.log("length");
+							return 4;
+						},
+						get byteLength() {
+							console.log("byteLength");
+							return 42;
+						},
+					};
+				};
+			},
+		});
+		function start() {
+			console.log("start");
+			Object.defineProperty(view, "subarray", {
+				value: () => ({ length: 1, byteLength: 8 }),
+			});
+			return 2;
+		}
+		const part = view.subarray(start(), 5);
+		const length = part.length;
+		const byteLength = part.byteLength;
+		console.log(length, byteLength, ...rangeExtents(view, 2, 5));
+	},
+	"reads each changed prototype getter independently"() {
+		const view = new Uint16Array(8);
+		Object.defineProperty(Uint16Array.prototype, "length", {
+			get() {
+				console.log("length", this.byteOffset);
+				return 41;
+			},
+		});
+		console.log(...rangeExtents(view, 2, 5));
+		Object.defineProperty(Uint16Array.prototype, "byteLength", {
+			get() {
+				console.log("byteLength", this.byteOffset);
+				return 42;
+			},
+		});
+		console.log(...rangeExtentsBytesFirst(view, 2, 5));
+	},
+	"observes a prototype change between extent reads"() {
+		const view = new Uint16Array(8);
+		const part = view.subarray(2, 5);
+		const length = part.length;
+		Object.defineProperty(Uint16Array.prototype, "byteLength", { value: 42 });
+		console.log(length, part.byteLength);
+	},
 };
 
+const mutatesPrimordials = new Set([
+	"calls a replacement length getter",
+	"calls the resolved subarray with the original receiver and arguments",
+	"coerces start before end and reads length after both",
+	"reads the result through a replacement byteLength getter",
+	"reads each changed prototype getter independently",
+	"observes a prototype change between extent reads",
+]);
 const scenario = process.env.MAL_VIEW_EXTENT_CASE;
 if (scenario === "list") console.log(Object.keys(cases).join("\n"));
+else if (scenario === "list-locked")
+	console.log(
+		Object.keys(cases)
+			.filter((name) => !mutatesPrimordials.has(name))
+			.join("\n"),
+	);
 else cases[scenario]();

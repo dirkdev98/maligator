@@ -32,6 +32,7 @@ import { COMPILER_INT32_RANGE } from "../shared/integer-range.ts";
 import {
 	adjacentCoreArrayResultLengthRead,
 	adjacentCoreCollectionResultSizeRead,
+	adjacentCoreTypedArrayResultExtentPair,
 	adjacentCoreTypedArrayResultExtentRead,
 	coreArrayResultLengthRead,
 	corePrivateResultMethodCall,
@@ -50,7 +51,7 @@ import { removeUnsharedProofs } from "./core-effect-proof-edits.ts";
 import { foldFiniteStringConstruction } from "./core-finite-string-construction.ts";
 import { coreFunctionIsCloneable } from "./core-function-clone.ts";
 import { CORE_FUNCTION_HAS_EDGE_ARGUMENTS } from "./core-function-features.ts";
-import { splitGuardedCall } from "./core-function-prototype-call.ts";
+import { coreGuardableCall, splitGuardedCall } from "./core-function-prototype-call.ts";
 import { continueGuardedCallArithmetic } from "./core-guarded-continuations.ts";
 import { corePrefersScriptMethod } from "./core-instance-method-hints.ts";
 import { removeCoreInstructions } from "./core-instruction-removal.ts";
@@ -3500,6 +3501,105 @@ const projectDataViewConstructorRead: CoreFunctionPass = {
 	},
 };
 
+function projectSubarrayExtentPair(
+	fn: CoreFunctionStore,
+	editor: CoreEditor,
+	site: CoreInstructionId,
+	reads: NonNullable<ReturnType<typeof adjacentCoreTypedArrayResultExtentPair>>,
+): void {
+	const block = fn.instructionBlock(site);
+	const terminator = fn.blockTerminator(block);
+	const position = fn.instructionSourcePosition(site);
+	const operands = copyInstructionOperands(fn, site);
+	const [method, receiver] = operands;
+	const lengthResult = instructionResult(fn, reads.length, 0)!;
+	const bytesResult = instructionResult(fn, reads.byteLength, 0)!;
+	const fallback = editor.createBlock();
+	const fast = editor.createBlock();
+	const resume = editor.createBlock([
+		{ representation: fn.valueRepresentation(lengthResult) },
+		{ representation: fn.valueRepresentation(bytesResult) },
+	]);
+	const parameters = fn.kernel.blockParameterStart(resume);
+	for (
+		let next = fn.instructionNext(reads.last);
+		next !== undefined && next !== terminator;
+	) {
+		const instruction = next;
+		next = fn.instructionNext(instruction);
+		editor.moveInstruction(instruction, resume);
+	}
+	editor.replaceValueUses(lengthResult, fn.kernel.blockParameterValue(parameters));
+	editor.replaceValueUses(bytesResult, fn.kernel.blockParameterValue(parameters + 1));
+	editor.setTerminator(resume, {
+		...coreTerminatorInput(fn, terminator),
+		sourcePosition: fn.instructionSourcePosition(terminator),
+	});
+	editor.removeInstruction(terminator);
+
+	const first = fn.instructionNext(site)!;
+	editor.moveInstruction(site, fallback);
+	editor.replaceInstruction(site, "call", operands, {
+		attributes: {
+			...fn.instructionAttributes(site),
+			[CORE_GUARDED_INLINE_FALLBACK_ATTRIBUTE]: true,
+		},
+		sourcePosition: position,
+		effectRefinement: fn.instructionEffectRefinement(site),
+	});
+	editor.moveInstruction(first, fallback);
+	editor.moveInstruction(reads.last, fallback);
+	editor.setTerminator(fallback, {
+		kind: "jump",
+		edge: { block: resume, arguments: [lengthResult, bytesResult] },
+		sourcePosition: position,
+	});
+
+	const append = (
+		destination: CoreBlockId,
+		opcode: string,
+		inputs: ReadonlyArray<CoreValueId>,
+		attributes?: Readonly<Record<string, CoreAttributeValue>>,
+	) =>
+		editor.appendInstruction(destination, opcode, inputs, {
+			attributes,
+			sourcePosition: position,
+		}).outputs[0]!;
+	const helper = append(block, "loadIntrinsic", [], {
+		intrinsic: "__tryTypedArraySubarrayExtents",
+	});
+	const packed = append(block, "call", [
+		helper,
+		receiver!,
+		method!,
+		...operands.slice(2),
+	]);
+	const matched = append(block, "typeofCompare", [packed], {
+		expected: "undefined",
+		negated: true,
+	});
+	editor.setTerminator(block, {
+		kind: "branch",
+		condition: matched,
+		consequent: { block: fast, arguments: [] },
+		alternate: { block: fallback, arguments: [] },
+		sourcePosition: position,
+	});
+
+	const two = append(fast, "createNumber", [], { value: 2 });
+	const three = append(fast, "createNumber", [], { value: 3 });
+	const zero = append(fast, "createNumber", [], { value: 0 });
+	const length = append(fast, "binary", [packed, two], { operator: ">>>" });
+	const shift = append(fast, "binary", [packed, three], { operator: "&" });
+	const signedBytes = append(fast, "binary", [length, shift], { operator: "<<" });
+	const byteLength = append(fast, "binary", [signedBytes, zero], { operator: ">>>" });
+	editor.setTerminator(fast, {
+		kind: "jump",
+		edge: { block: resume, arguments: [length, byteLength] },
+		sourcePosition: position,
+	});
+}
+
 const projectTypedArraySubarrayLength: CoreFunctionPass = {
 	name: "project-typed-array-subarray-length",
 	stage: "canonicalize",
@@ -3529,11 +3629,9 @@ const projectTypedArraySubarrayLength: CoreFunctionPass = {
 			const property =
 				typeof key === "number" ? program.stringConstantText(key) : undefined;
 			if (property !== "length" && property !== "byteLength") continue;
-			if (
-				adjacentCoreTypedArrayResultExtentRead(program, fn, site, result, property) !==
-				read
-			)
-				continue;
+			const single =
+				adjacentCoreTypedArrayResultExtentRead(program, fn, site, result, property) ===
+				read;
 			const method = instructionOperand(fn, site, 0)!;
 			const receiver = instructionOperand(fn, site, 1)!;
 			const lookup = definingInstruction(fn, method);
@@ -3547,6 +3645,18 @@ const projectTypedArraySubarrayLength: CoreFunctionPass = {
 			if (typeof name !== "number" || program.stringConstantText(name) !== "subarray")
 				continue;
 
+			if (!single) {
+				if (
+					!coreGuardableCall(fn, site) ||
+					fn.kernel.blockHandlerBlock(fn.instructionBlock(site)) !== undefined
+				)
+					continue;
+				const reads = adjacentCoreTypedArrayResultExtentPair(program, fn, site, result);
+				if (reads === undefined) continue;
+				editor ??= CoreEditor.open(program, fn.id);
+				projectSubarrayExtentPair(fn, editor, site, reads);
+				continue;
+			}
 			editor ??= CoreEditor.open(program, fn.id);
 			const helper = editor.insertInstruction(
 				fn.instructionBlock(site),

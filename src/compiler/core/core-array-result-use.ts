@@ -132,6 +132,47 @@ export function adjacentCoreTypedArrayResultExtentRead(
 	return read === fn.instructionNext(producer) ? read : undefined;
 }
 
+export function adjacentCoreTypedArrayResultExtentPair(
+	program: CoreProgram,
+	fn: CoreFunctionStore,
+	producer: CoreInstructionId,
+	result: CoreValueId,
+):
+	| { length: CoreInstructionId; byteLength: CoreInstructionId; last: CoreInstructionId }
+	| undefined {
+	if (fn.valueUseCount(result) !== 2) return undefined;
+	const first = fn.instructionNext(producer);
+	const last = first === undefined ? undefined : fn.instructionNext(first);
+	if (
+		first === undefined ||
+		last === undefined ||
+		fn.instructionCode(first) !== Op.loadPropertyStatic ||
+		fn.instructionCode(last) !== Op.loadPropertyStatic
+	)
+		return undefined;
+	const reads = corePrivateResultReads(fn, result);
+	if (reads?.length !== 2) return undefined;
+	let length: CoreInstructionId | undefined;
+	let byteLength: CoreInstructionId | undefined;
+	for (const read of reads) {
+		if (
+			read.kind !== "property" ||
+			(read.instruction !== first && read.instruction !== last)
+		)
+			return undefined;
+		const attributes = fn.instructionAttributes(read.instruction);
+		if (attributes.knownOwnSlot !== undefined || attributes.exactOwnSlot !== undefined)
+			return undefined;
+		const name = program.stringConstantText(read.stringIndex);
+		if (name === "length") length = read.instruction;
+		if (name === "byteLength") byteLength = read.instruction;
+	}
+	// Any intervening operation could change a getter on the result's prototype.
+	return length === undefined || byteLength === undefined
+		? undefined
+		: { length, byteLength, last };
+}
+
 export function corePrivateResultMethodCall(
 	fn: CoreFunctionStore,
 	producer: CoreInstructionId,
