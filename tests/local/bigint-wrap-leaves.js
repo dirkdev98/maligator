@@ -121,6 +121,65 @@ function observeFinish(count, observe) {
 	return state;
 }
 
+async function hashBeforeAwait(bytes) {
+	let state = 14695981039346656037n;
+	for (let i = 0; i < bytes.length; i++)
+		state = BigInt.asUintN(64, (state ^ BigInt(bytes[i])) * 1099511628211n);
+	await 0;
+	return state;
+}
+
+async function hashAcrossAwait(bytes) {
+	let state = 14695981039346656037n;
+	for (let i = 0; i < bytes.length; i++) {
+		state = BigInt.asUintN(64, (state ^ BigInt(bytes[i])) * 1099511628211n);
+		await 0;
+	}
+	return state;
+}
+
+async function wrapWithHandler(values) {
+	let state = 1n;
+	try {
+		for (let i = 0; i < values.length; i++)
+			state = BigInt.asIntN(17, state * -19n + BigInt(values[i]));
+	} catch {
+		return state;
+	}
+	await 0;
+	return state;
+}
+
+async function wrapUntilReturn(count, stop) {
+	let state = 1n;
+	for (let i = 0; i < count; i++) {
+		if (i === stop) return state;
+		state = BigInt.asUintN(64, state * 5n + 7n);
+	}
+	await 0;
+	return state;
+}
+
+async function throwAfterLoop(count, shouldThrow) {
+	let value = -1n;
+	for (let i = 0; i < count; i++) value = BigInt.asUintN(32, value * 7n + 11n);
+	try {
+		if (shouldThrow) throw 0;
+	} catch {
+		value ^= 3n;
+	}
+	await 0;
+	return value;
+}
+
+async function wrapAfterResume(count) {
+	await 0;
+	let state = 9223372036854775807n;
+	for (let i = 0; i < count; i++) state = BigInt.asIntN(64, state + 2n);
+	await 0;
+	return state;
+}
+
 const bytes = new Uint8Array([0, 255, 7, 128, 1, 200]);
 console.log(hash(bytes));
 for (const value of [
@@ -182,3 +241,19 @@ console.log(
 	String(observeFinish(4, (value) => observed.push(String(value)))),
 	observed.join(","),
 );
+
+console.log(
+	String(await hashBeforeAwait(new Uint8Array())),
+	String(await hashBeforeAwait(bytes)),
+);
+console.log(String(await hashAcrossAwait(bytes)));
+console.log(
+	String(await wrapWithHandler([1, 2, 0.25])),
+	String(await wrapWithHandler([1, 2, 3])),
+);
+console.log(String(await wrapUntilReturn(5, 3)), String(await wrapUntilReturn(5, -1)));
+console.log(
+	String(await throwAfterLoop(4, true)),
+	String(await throwAfterLoop(4, false)),
+);
+console.log(String(await wrapAfterResume(0)), String(await wrapAfterResume(4)));

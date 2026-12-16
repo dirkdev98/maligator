@@ -70,7 +70,13 @@ import type { ExecutionFunction, ExecutionSafepointRoots } from "./execution-ir.
 import { collectCompilerFactFlowReport } from "./fact-flow-report.ts";
 import { lowerNativeFunctionStorage } from "./lower-native-storage.ts";
 import type { NativeStoragePlan } from "./lower-native-storage.ts";
-import { analyzeNativeBodyFacts, nativeBodyLinearFlow } from "./native-body-facts.ts";
+import {
+	analyzeNativeBodyFacts,
+	bytecodePredecessors,
+	nativeBodyLinearFlow,
+	registerLiveAt,
+} from "./native-body-facts.ts";
+import type { NativeBodyFacts } from "./native-body-facts.ts";
 import { nativeGuardedMathArity } from "./native-scalar-operators.ts";
 import { validateNativeStackObject } from "./native-stack-object.ts";
 import { validateNativeStringSpan } from "./native-string-span.ts";
@@ -969,6 +975,86 @@ export function vmBigIntWrapPairIsValid(
 				finish.arguments[1] === first.dst;
 }
 
+function vmAsyncBigIntWrapCarryIsValid(
+	fn: BytecodeFunction,
+	body: NativeBodyFacts,
+	finishIp: number,
+	result: number,
+	{ nodeIp, register, exitIp }: VmBigIntWrapCarry,
+): boolean {
+	if (
+		exitIp === undefined ||
+		body.externalEntries.has(exitIp) ||
+		bytecodePredecessors(fn, body, exitIp).length !== 1
+	)
+		return false;
+
+	// Stop at the materialization edge. The ordinary loop cannot leave the native
+	// invocation or suspend before it reaches that edge.
+	const reached = new Set([exitIp]);
+	const pending = [nodeIp];
+	while (pending.length > 0) {
+		const ip = pending.pop()!;
+		if (reached.has(ip)) continue;
+		reached.add(ip);
+		const instruction = fn.instructions[ip];
+		if (
+			instruction === undefined ||
+			instruction.opcode === "AWAIT" ||
+			instruction.opcode === "YIELD" ||
+			instruction.opcode === "GENERATOR_START" ||
+			instruction.opcode === "TERMINAL_YIELD" ||
+			instruction.opcode === "RETURN" ||
+			instruction.opcode === "THROW" ||
+			instruction.opcode === "LOAD_UNDECLARED"
+		)
+			return false;
+		if (instruction.opcode === "JUMP" || instruction.opcode === "JUMP_IF")
+			pending.push(instruction.targetIp);
+		if (instruction.opcode !== "JUMP") pending.push(ip + 1);
+	}
+
+	// The lowered back edge transports the empty sentinel through MOVE. Only the
+	// carry input may read it, and the synthetic exit write must precede suspension.
+	const exit = fn.instructions[exitIp];
+	const boxed =
+		exit?.opcode === "MOVE" && exit.src === register ? [register, exit.dst] : [register];
+	const flow = nativeVirtualValueFlow(
+		fn.instructions,
+		finishIp,
+		result,
+		undefined,
+		body.handlerTargets,
+		body,
+		new Map([[exitIp, boxed]]),
+	);
+	if (
+		!flow.get(nodeIp)?.unmaterialized.has(register) ||
+		!flow.get(exitIp)?.unmaterialized.has(register)
+	)
+		return false;
+	for (const [ip, { unmaterialized, expired }] of flow) {
+		const instruction = fn.instructions[ip]!;
+		const exposed = (alias: number) => alias !== register || ip !== exitIp;
+		if (
+			body.reads[ip]!.some(
+				(alias) =>
+					expired.has(alias) ||
+					(unmaterialized.has(alias) &&
+						exposed(alias) &&
+						instruction.opcode !== "MOVE" &&
+						!(ip === nodeIp && alias === register)),
+			) ||
+			(instruction.opcode === "AWAIT" &&
+				[...unmaterialized].some(
+					(alias) => exposed(alias) && registerLiveAt(fn, body, ip + 1, alias),
+				))
+		)
+			return false;
+	}
+	return true;
+}
+
 export function vmBigIntWrapCarryIsValid(
 	fn: BytecodeFunction,
 	region: Pick<
@@ -986,7 +1072,6 @@ export function vmBigIntWrapCarryIsValid(
 	const finish = fn.instructions[finishIp];
 	if (
 		region.representation !== "bigint-wrap-u64" ||
-		fn.isAsync ||
 		fn.isGenerator ||
 		index < 0 ||
 		node?.opcode !== "BINARY" ||
@@ -1022,9 +1107,16 @@ export function vmBigIntWrapCarryIsValid(
 	)
 		return false;
 	const operand = decodeVmValueOperand(finish.arguments[0]!);
-	if (operand.kind !== "register")
-		return operand.kind === "number" && operand.value === width;
+	if (
+		operand.kind !== "register" &&
+		(operand.kind !== "number" || operand.value !== width)
+	)
+		return false;
+	if (operand.kind === "number" && !fn.isAsync) return true;
 	const body = analyzeNativeBodyFacts(fn);
+	if (fn.isAsync && !vmAsyncBigIntWrapCarryIsValid(fn, body, finishIp, finish.dst, carry))
+		return false;
+	if (operand.kind === "number") return true;
 	return fn.instructions.some(
 		(op, ip) =>
 			(op.opcode === "CREATE_NUMBER" || op.opcode === "CREATE_F64") &&

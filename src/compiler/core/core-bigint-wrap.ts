@@ -197,7 +197,7 @@ export function coreBigIntWrapCarry(
 	) => ReadonlyArray<{ instruction: CoreInstructionId; position: number }>,
 	controlUses: (value: CoreValueId) => ReadonlyArray<CoreBlockId>,
 ): CoreBigIntWrapCarry | undefined {
-	if (fn.isGenerator || fn.isAsync) return undefined;
+	if (fn.isGenerator) return undefined;
 	const last = chain.at(-2)!;
 	const finish = chain.at(-1)!;
 	const kernel = fn.kernel;
@@ -283,7 +283,8 @@ export function coreBigIntWrapCarry(
 		...operationUses.map(({ instruction }) => fn.instructionBlock(instruction)),
 	].filter((source) => !loop.blocks.has(source));
 	let exitBlock: CoreBlockId | undefined;
-	if (outside.length > 0) {
+	// Resumable code needs a dedicated boundary for invocation-local carry state.
+	if (fn.isAsync || outside.length > 0) {
 		// The header can exit with its old parameter, so the finish must be in the body.
 		const [exit] = loop.exits;
 		if (block === header || loop.exits.length !== 1 || exit?.from !== header)
