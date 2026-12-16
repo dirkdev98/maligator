@@ -1,5 +1,6 @@
 import {
 	builtinOperations,
+	DATA_VIEW_ACCESSOR_TYPES,
 	builtinOperationDescriptor,
 	builtinNormalResultKinds,
 	exactBuiltinCallDescriptor,
@@ -33,6 +34,7 @@ import {
 	adjacentCoreCollectionResultSizeRead,
 	adjacentCoreTypedArrayResultExtentRead,
 	coreArrayResultLengthRead,
+	corePrivateResultMethodCall,
 } from "./core-array-result-use.ts";
 import {
 	coreInitializedCapturedReadMembership,
@@ -3422,6 +3424,80 @@ const projectPrivateConstructorExtent: CoreFunctionPass = {
 	},
 };
 
+const projectDataViewConstructorRead: CoreFunctionPass = {
+	name: "project-data-view-constructor-read",
+	stage: "canonicalize",
+	requiredFunctionOpcodesAny: ["construct"],
+	candidates: { dependencies: ["body"], opcodes: ["construct"] },
+	requiredAnalyses: [CORE_LOCAL_VALUE_KIND_ANALYSIS],
+	wakesOn: ["body", "cfg"],
+	changes: LOCAL_CHANGES,
+	budget: LOCAL_BUDGET,
+	run(context) {
+		const { program, item } = context;
+		const fn = program.function(item.function);
+		let editor: CoreEditor | undefined;
+		let kinds: CoreValueKindAnalysis | undefined;
+		for (const site of context.instructions()) {
+			if (
+				fn.instructionAttributes(site).argumentMode !== undefined ||
+				fn.kernel.instructionOperandCount(site) !== 2
+			)
+				continue;
+			const constructor = instructionOperand(fn, site, 0)!;
+			if (builtinNamespaceHint(program, fn, constructor, (value) => value) !== "DataView")
+				continue;
+			const result = instructionResult(fn, site, 0)!;
+			const use = corePrivateResultMethodCall(fn, site, result, (argument) => {
+				if (
+					fn.instructionCode(argument) !== Op.binary ||
+					fn.instructionAttributes(argument).operator !== "&"
+				)
+					return false;
+				kinds ??= context.analysis(CORE_LOCAL_VALUE_KIND_ANALYSIS);
+				return copyInstructionOperands(fn, argument).every(
+					(value) => kinds!.scalarKind(value) === "number",
+				);
+			});
+			if (use === undefined) continue;
+			const { lookup, call } = use;
+			const count = fn.kernel.instructionOperandCount(call);
+			if (fn.instructionAttributes(call).argumentMode !== undefined || count > 4)
+				continue;
+			const key = fn.instructionAttributes(lookup).stringIndex;
+			if (typeof key !== "number") continue;
+			const method = program.stringConstantText(key);
+			const accessor = DATA_VIEW_ACCESSOR_TYPES.findIndex(
+				(type) => method === `get${type}`,
+			);
+			if (accessor < 0) continue;
+			const offset = instructionOperand(fn, call, 2);
+			if (offset !== undefined) {
+				kinds ??= context.analysis(CORE_LOCAL_VALUE_KIND_ANALYSIS);
+				if (kinds.exactScalar(offset) !== "int32") continue;
+			}
+			const block = fn.instructionBlock(call);
+			editor ??= CoreEditor.open(program, item.function);
+			const helper = editor.insertInstruction(block, call, "loadIntrinsic", [], {
+				attributes: { intrinsic: "__dataViewConstructorRead" },
+			}).outputs[0]!;
+			const kind = editor.insertInstruction(block, call, "createNumber", [], {
+				attributes: { value: accessor },
+			}).outputs[0]!;
+			const args = copyInstructionOperands(fn, call).slice(2);
+			editor.replaceInstruction(
+				call,
+				"call",
+				[helper, constructor, instructionOperand(fn, site, 1)!, kind, ...args],
+				{ sourcePosition: fn.instructionSourcePosition(site) },
+			);
+			editor.removeInstruction(lookup);
+			editor.removeInstruction(site);
+		}
+		return editor?.commit();
+	},
+};
+
 const countSpreadArray: CoreFunctionPass = {
 	name: "count-spread-array",
 	stage: "canonicalize",
@@ -4793,6 +4869,7 @@ export const CORE_LOCAL_CANONICALIZATION_PASSES: ReadonlyArray<CoreFunctionPass>
 	scalarizeBoundedRestReads,
 	foldFiniteStringConstruction,
 	fusePrimitiveStringConcatenations,
+	projectDataViewConstructorRead,
 	rewriteExactBuiltinCalls,
 	foldFreshObjectKeyCount,
 	guardPrimordialBindingCalls,

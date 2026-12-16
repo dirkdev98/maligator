@@ -80,3 +80,51 @@ export function adjacentCoreTypedArrayResultExtentRead(
 	const read = privateResultPropertyRead(program, fn, result, property);
 	return read === fn.instructionNext(producer) ? read : undefined;
 }
+
+export function corePrivateResultMethodCall(
+	fn: CoreFunctionStore,
+	producer: CoreInstructionId,
+	result: CoreValueId,
+	canMoveAcross: (site: CoreInstructionId) => boolean,
+): { lookup: CoreInstructionId; call: CoreInstructionId } | undefined {
+	if (fn.valueUseCount(result) !== 2 || fn.kernel.valueHandlerUseCount(result) !== 0)
+		return undefined;
+	const lookup = fn.instructionNext(producer);
+	if (
+		lookup === undefined ||
+		fn.instructionOpcodeName(lookup) !== "loadPropertyStatic" ||
+		fn.kernel.operandAt(fn.kernel.instructionOperandStart(lookup)) !== result
+	)
+		return undefined;
+	const callee = fn.kernel.resultAt(fn.kernel.instructionResultStart(lookup));
+	if (fn.valueUseCount(callee) !== 1 || fn.kernel.valueHandlerUseCount(callee) !== 0)
+		return undefined;
+	// Construction and method lookup must precede any observable argument evaluation.
+	for (
+		let site = fn.instructionNext(lookup);
+		site !== undefined;
+		site = fn.instructionNext(site)
+	) {
+		const operands = fn.kernel.instructionOperandStart(site);
+		if (
+			fn.instructionOpcodeName(site) === "call" &&
+			fn.kernel.operandAt(operands) === callee &&
+			fn.kernel.operandAt(operands + 1) === result
+		)
+			return { lookup, call: site };
+		const effects =
+			fn.instructionEffectRefinement(site)?.effects ??
+			fn.registry.byId(fn.instructionOpcode(site)).effects;
+		if (
+			(effects.mayThrow ||
+				effects.maySuspend ||
+				effects.mayGc ||
+				effects.callsUserCode ||
+				effects.reads.length !== 0 ||
+				effects.writes.length !== 0) &&
+			!canMoveAcross(site)
+		)
+			return undefined;
+	}
+	return undefined;
+}
