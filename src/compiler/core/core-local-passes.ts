@@ -3245,7 +3245,7 @@ const forwardPositionalArguments: CoreFunctionPass = {
 	},
 };
 
-function privateKeysCall(
+function privateIteratorMethodCall(
 	program: CoreProgram,
 	fn: CoreFunctionStore,
 	spread: CoreInstructionId,
@@ -3275,7 +3275,9 @@ function privateKeysCall(
 	)
 		return undefined;
 	const key = fn.instructionAttributes(lookup).stringIndex;
-	return typeof key === "number" && program.stringConstantText(key) === "keys"
+	if (typeof key !== "number") return undefined;
+	const name = program.stringConstantText(key);
+	return name === "keys" || name === "values" || name === "entries"
 		? { call, callee, receiver }
 		: undefined;
 }
@@ -3587,25 +3589,26 @@ const countSpreadArray: CoreFunctionPass = {
 			editor ??= CoreEditor.open(program, item.function);
 			const block = fn.instructionBlock(spread);
 			const source = fn.kernel.operandAt(fn.kernel.instructionOperandStart(spread));
-			const keys = privateKeysCall(program, fn, spread, source);
+			const iterator = privateIteratorMethodCall(program, fn, spread, source);
 			const helper = editor.insertInstruction(block, spread, "loadIntrinsic", [], {
 				attributes: {
-					intrinsic: keys === undefined ? "__arraySpreadCount" : "__arrayKeysSpreadCount",
+					intrinsic:
+						iterator === undefined ? "__arraySpreadCount" : "__arrayKeysSpreadCount",
 				},
 			}).outputs[0]!;
 			const receiver =
-				keys?.receiver ??
+				iterator?.receiver ??
 				editor.insertInstruction(block, spread, "createUndefined", []).outputs[0]!;
 			editor.replaceInstruction(
 				read,
 				"call",
-				[helper, receiver, keys?.callee ?? source],
+				[helper, receiver, iterator?.callee ?? source],
 				{
-					sourcePosition: fn.instructionSourcePosition(keys?.call ?? spread),
+					sourcePosition: fn.instructionSourcePosition(iterator?.call ?? spread),
 				},
 			);
 			editor.removeInstruction(spread);
-			if (keys !== undefined) editor.removeInstruction(keys.call);
+			if (iterator !== undefined) editor.removeInstruction(iterator.call);
 		}
 		return editor?.commit();
 	},

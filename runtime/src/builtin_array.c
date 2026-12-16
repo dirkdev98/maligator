@@ -5357,12 +5357,12 @@ static MalValue mal_builtin_array_keys_spread_count(
 ) {
     (void) new_target;
     (void) callee;
-    MalValue keys = arg_count > 0 ? args[0] : MAL_VALUE_UNDEFINED;
-    if (mal_value_is_array_object(receiver) && mal_value_is_native_function_object(keys) &&
-        mal_value_to_native_function_object(keys)->callback == mal_builtin_array_keys &&
+    MalValue method = arg_count > 0 ? args[0] : MAL_VALUE_UNDEFINED;
+    if (mal_value_is_array_object(receiver) && mal_value_is_native_function_object(method) &&
+        mal_value_to_native_function_object(method)->callback == mal_builtin_array_keys &&
         mal_vm_array_iteration_intact(vm) && mal_vm_iterator_lookups_intact(vm)
 #if MAL_REALMS
-        && mal_vm_callee_realm(vm, keys) == vm->current_realm
+        && mal_vm_callee_realm(vm, method) == vm->current_realm
 #endif
     ) {
         // The keys iterator only reads length, so holes and indexed accessors are inert.
@@ -5370,9 +5370,9 @@ static MalValue mal_builtin_array_keys_spread_count(
     }
 
     MalValue map_count;
-    if (mal_builtin_map_keys_count(vm, receiver, keys, &map_count)) return map_count;
+    if (mal_builtin_map_iterator_count(vm, receiver, method, &map_count)) return map_count;
 
-    MalCompletion iterator = mal_vm_call_cached_checked(vm, keys, receiver, nullptr, 0);
+    MalCompletion iterator = mal_vm_call_cached_checked(vm, method, receiver, nullptr, 0);
     if (iterator.kind != MAL_COMPLETION_NORMAL) {
         vm->completion = iterator;
         return MAL_VALUE_UNDEFINED;
