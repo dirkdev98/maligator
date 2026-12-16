@@ -2062,7 +2062,9 @@ static bool event_target_emit(MalVm *vm, MalValue target, const char *name, MalV
     i32 count = et->count;
     if (count == 0) return true;
     // Slots 0 and 1 keep target and event alive: a handleEvent getter runs JS between calls.
-    MalValue *callbacks = malloc(((usize) count + 2) * sizeof(MalValue));
+    MalValue inline_callbacks[2 + 4];
+    usize slots = (usize) count + 2;
+    MalValue *callbacks = slots <= countof(inline_callbacks) ? inline_callbacks : malloc(slots * sizeof(MalValue));
     if (callbacks == nullptr) return true;
     callbacks[0] = target;
     callbacks[1] = event;
@@ -2093,7 +2095,7 @@ static bool event_target_emit(MalVm *vm, MalValue target, const char *name, MalV
         ok = !thrown(vm);
     }
     mal_gc_unroot(&root);
-    free(callbacks);
+    if (callbacks != inline_callbacks) free(callbacks);
     return ok;
 }
 

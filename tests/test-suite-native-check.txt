@@ -164,6 +164,7 @@ tests/native/node-stream-transform-backpressure.test.ts
 tests/native/node-stream-prototype-pipe-resume.test.ts
 tests/native/node-events.test.ts
 tests/native/worker-events.test.ts
+tests/native/worker-event-target-snapshot.test.ts
 tests/native/worker-listener-compaction.test.ts
 tests/native/worker-child-signals.test.ts
 tests/native/workers-runtime.test.ts
