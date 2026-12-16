@@ -89,6 +89,8 @@ void mal_promise_append_combinator_reaction(
 
 /** Allocate a pending promise with the given [[Prototype]]. */
 MalPromiseObject *mal_promise_object_new(MalHeap *heap, MalObject *prototype);
+// Restores a dependent that was logically created before Promise hooks were active.
+MalPromiseObject *mal_promise_object_new_unobserved(MalHeap *heap, MalObject *prototype);
 MalPromiseObject *mal_promise_object_new_child(MalHeap *heap, MalObject *prototype, MalValue parent);
 
 /**

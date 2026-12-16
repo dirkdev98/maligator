@@ -11,6 +11,7 @@
 #include "gc.h"
 #include "generator_object.h"
 #include "perf_stats.h"
+#include "promise_object.h"
 #include "value_ops.h"
 #include "vm.h"
 
@@ -522,6 +523,23 @@ static void mal_vm_settle_reaction_capability(
         vm, is_reject ? cap_reject : cap_resolve, argument);
 }
 
+static __attribute__((cold, noinline)) MalValue mal_vm_restore_promise_dependent(
+    MalVm *vm, MalValue constructor
+) {
+#if MAL_REALMS
+    MalRealm *saved_realm = vm->current_realm;
+    mal_vm_realm_switch_to(vm, mal_vm_callee_realm(vm, constructor));
+#else
+    (void) constructor;
+#endif
+    MalValue promise = mal_value_from_promise_object(mal_promise_object_new_unobserved(
+        &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_PROMISE_PROTOTYPE])));
+#if MAL_REALMS
+    mal_vm_realm_switch_to(vm, saved_realm);
+#endif
+    return promise;
+}
+
 /* False when the callback threw and there is no dependent promise to reject. */
 static bool mal_vm_run_reaction_job(MalVm *vm, MalJob *job) {
     MalCompletion result;
@@ -534,9 +552,15 @@ static bool mal_vm_run_reaction_job(MalVm *vm, MalJob *job) {
             &job->as.reaction.argument,
             1
         );
+        if (__builtin_expect(vm->async_hook_flags != 0, 0) &&
+            mal_value_is_empty(job->as.reaction.cap_resolve)) {
+            job->as.reaction.cap_resolve =
+                mal_vm_restore_promise_dependent(vm, job->as.reaction.cap_reject);
+        }
         if (result.kind == MAL_COMPLETION_THROW &&
-            mal_value_is_undefined(job->as.reaction.cap_resolve) &&
-            mal_value_is_undefined(job->as.reaction.cap_reject)) {
+            (mal_value_is_empty(job->as.reaction.cap_resolve) ||
+             (mal_value_is_undefined(job->as.reaction.cap_resolve) &&
+              mal_value_is_undefined(job->as.reaction.cap_reject)))) {
             vm->completion = result;
             return false;
         }
@@ -760,6 +784,10 @@ static inline __attribute__((always_inline)) bool mal_vm_run_promise_job(MalVm *
     MalAsyncResourceScope scope;
     bool entered = false;
     if (__builtin_expect((vm->async_hook_flags & MAL_ASYNC_PROMISE_CONTEXT) != 0, 0)) {
+        if (reaction && mal_value_is_empty(job->as.reaction.cap_resolve)) {
+            job->as.reaction.cap_resolve =
+                mal_vm_restore_promise_dependent(vm, job->as.reaction.cap_reject);
+        }
         MalValue target = mal_promise_capability_target(
             reaction ? job->as.reaction.cap_resolve : job->as.thenable.resolve_fn);
         if (mal_value_is_promise_object(target)) {
@@ -781,6 +809,48 @@ static inline __attribute__((always_inline)) bool mal_vm_run_promise_job(MalVm *
         if (mal_value_is_promise_object(target)) mal_async_promise_emit(vm, target, HOOK_AFTER);
     }
     return completed;
+}
+
+static inline void mal_vm_run_combinator_job(MalVm *vm, MalJob *job) {
+#if MAL_REALMS
+    MalRealm *saved_realm = vm->current_realm;
+    mal_vm_realm_switch_to(vm, mal_vm_callee_realm(vm, job->as.reaction.cap_reject));
+#endif
+    MalAsyncResourceScope scope;
+    MalRootSpan root;
+    MalValue dependent = MAL_VALUE_UNDEFINED;
+    bool entered = __builtin_expect((vm->async_hook_flags & MAL_ASYNC_PROMISE_CONTEXT) != 0, 0);
+    vm->completion = mal_completion_normal();
+    if (entered) {
+        dependent = mal_vm_restore_promise_dependent(vm, job->as.reaction.cap_reject);
+        mal_gc_root(&root, &dependent, 1);
+        mal_async_resource_enter(vm, &scope, dependent);
+    }
+    if (!entered || vm->completion.kind != MAL_COMPLETION_THROW) {
+        mal_promise_combinator_continue(
+            vm, job->as.reaction.handler,
+            (u32) mal_ops_number_as_f64(job->as.reaction.cap_resolve),
+            job->is_reject, job->as.reaction.argument);
+        if (entered) {
+            mal_promise_fulfill(vm, mal_value_to_promise_object(dependent), MAL_VALUE_UNDEFINED);
+        } else if (__builtin_expect(vm->async_hook_flags != 0, 0)) {
+            dependent = mal_vm_restore_promise_dependent(vm, job->as.reaction.cap_reject);
+            mal_gc_root(&root, &dependent, 1);
+            mal_promise_fulfill(vm, mal_value_to_promise_object(dependent), MAL_VALUE_UNDEFINED);
+            if (vm->completion.kind != MAL_COMPLETION_THROW &&
+                (vm->async_hook_flags & (1u << HOOK_AFTER)) != 0) {
+                mal_async_promise_emit(vm, dependent, HOOK_AFTER);
+            }
+            mal_gc_unroot(&root);
+        }
+    }
+    if (entered) {
+        mal_async_resource_leave(vm, &scope);
+        mal_gc_unroot(&root);
+    }
+#if MAL_REALMS
+    mal_vm_realm_switch_to(vm, saved_realm);
+#endif
 }
 
 /* Generated code polls only at loop back-edges, so work that advances one job at a
@@ -815,22 +885,9 @@ static void mal_vm_drain_queue(MalVm *vm, MalJobQueue *queue) {
             case MAL_JOB_PROMISE_REACTION:
                 completed = mal_vm_run_promise_job(vm, job, true);
                 break;
-            case MAL_JOB_PROMISE_COMBINATOR: {
-#if MAL_REALMS
-                MalRealm *saved_realm = vm->current_realm;
-                mal_vm_realm_switch_to(
-                    vm, mal_vm_callee_realm(vm, job->as.reaction.cap_reject));
-#endif
-                vm->completion = mal_completion_normal();
-                mal_promise_combinator_continue(
-                    vm, job->as.reaction.handler,
-                    (u32) mal_ops_number_as_f64(job->as.reaction.cap_resolve),
-                    job->is_reject, job->as.reaction.argument);
-#if MAL_REALMS
-                mal_vm_realm_switch_to(vm, saved_realm);
-#endif
+            case MAL_JOB_PROMISE_COMBINATOR:
+                mal_vm_run_combinator_job(vm, job);
                 break;
-            }
             case MAL_JOB_PROMISE_RESOLVE_THENABLE:
                 completed = mal_vm_run_promise_job(vm, job, false);
                 break;

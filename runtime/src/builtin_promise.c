@@ -1115,12 +1115,6 @@ static MalValue mal_promise_reject_abrupt(MalVm *vm, MalValue cap_reject, MalVal
     return cap_promise;
 }
 
-static bool mal_promise_combinator_hooks_possible(MalVm *vm) {
-    // Hooks enabled after admission can still observe queued dependent reactions.
-    return vm->async_hook_flags != 0 || vm->async_promise_hooks_available ||
-        vm->node_builtin_loader != nullptr;
-}
-
 /** Invoke nextPromise.then(onFulfilled, onRejected). When discard_safe is true,
  * both runtime-owned handlers are proven to complete normally with undefined,
  * so a canonical current-realm Promise needs neither the protected intrinsic
@@ -1135,7 +1129,7 @@ static bool mal_promise_invoke_then(
     MalValue roots[4] = {promise, on_fulfilled, on_rejected, mal_value_new_undefined()};
     MalRootSpan span;
     mal_gc_root(&span, roots, 4);
-    if (discard_safe && !mal_promise_combinator_hooks_possible(vm)) {
+    if (discard_safe && vm->async_hook_flags == 0) {
         if (mal_promise_is_canonical_intrinsic(
                 vm,
                 roots[0],
@@ -1145,8 +1139,8 @@ static bool mal_promise_invoke_then(
                 roots[0],
                 roots[1],
                 roots[2],
-                mal_value_new_undefined(),
-                mal_value_new_undefined());
+                MAL_VALUE_EMPTY,
+                vm->intrinsics[MAL_INTRINSIC_PROMISE_CONSTRUCTOR]);
             MAL_PERF_COUNT(promise_discarded_dependent_registrations);
             mal_gc_unroot(&span);
             return true;
@@ -1348,7 +1342,7 @@ static bool mal_promise_combinator_try_inputs(
     MalPromiseCombinatorKind kind, MalValue *result
 ) {
     if (constructor != vm->intrinsics[MAL_INTRINSIC_PROMISE_CONSTRUCTOR] ||
-        !mal_vm_watched_methods_intact(vm) || mal_promise_combinator_hooks_possible(vm)) return false;
+        !mal_vm_watched_methods_intact(vm) || vm->async_hook_flags != 0) return false;
     for (u32 index = 0; index < count; index++) {
         MalValue input = inputs[index];
         if (kind == MAL_PROMISE_COMBINATOR_ALL && !mal_value_is_object(input) &&

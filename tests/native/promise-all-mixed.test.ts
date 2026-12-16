@@ -51,6 +51,8 @@ describe("Promise.all with mixed inputs", () => {
 	it.each([
 		["reports promise initialization to enabled async hooks", "promise-init"],
 		["reports queued reactions to async hooks enabled after the call", "late-hooks"],
+		["settles typed reaction promises exposed to late hooks", "late-typed-hooks"],
+		["settles generic reaction promises exposed to late hooks", "late-generic-hooks"],
 	])("%s", (_description, scenario) => {
 		const env = { ...process.env, ...STRESS_ENV, MAL_TEST_PROMISE_ALL: scenario };
 		expect(runToStdout(hooks, { env })).toBe(nodeReferenceOutput([hookFixture], { env }));

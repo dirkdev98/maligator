@@ -237,9 +237,18 @@ fulfilled(
 	(values) => values[0] === 2 && values[1] === 3,
 );
 
+// The thenable keeps this call off the typed combinator path, which admits only
+// canonical promises and primitives and never registers dependents to discard.
 fulfilled(
 	"Promise.all intrinsic discarded dependents",
-	Promise.all([Promise.resolve(4), 5]),
+	Promise.all([
+		Promise.resolve(4),
+		{
+			then(resolve) {
+				resolve(5);
+			},
+		},
+	]),
 	(values) => values[0] === 4 && values[1] === 5,
 );
 fulfilled(

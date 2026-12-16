@@ -18,7 +18,7 @@ MalPromiseCombinatorState *mal_promise_combinator_state_new(
     return state;
 }
 
-static MalPromiseObject *mal_promise_alloc(MalHeap *heap, MalObject *prototype) {
+MalPromiseObject *mal_promise_object_new_unobserved(MalHeap *heap, MalObject *prototype) {
     MalPromiseObject *promise = mal_heap_alloc(heap, sizeof(MalPromiseObject), MAL_HEAP_PROMISE_OBJECT);
     mal_object_init_deferred(heap, &promise->object, prototype);
     promise->state = MAL_PROMISE_PENDING;
@@ -35,7 +35,7 @@ static MalPromiseObject *mal_promise_alloc(MalHeap *heap, MalObject *prototype) 
 static __attribute__((cold, noinline)) MalPromiseObject *mal_promise_alloc_observed(
     MalHeap *heap, MalObject *prototype, MalValue parent
 ) {
-    MalPromiseObject *promise = mal_promise_alloc(heap, prototype);
+    MalPromiseObject *promise = mal_promise_object_new_unobserved(heap, prototype);
     mal_async_promise_init(mal_vm_from_heap(heap), mal_value_from_promise_object(promise), parent);
     return promise;
 }
@@ -43,13 +43,13 @@ static __attribute__((cold, noinline)) MalPromiseObject *mal_promise_alloc_obser
 MalPromiseObject *mal_promise_object_new_child(MalHeap *heap, MalObject *prototype, MalValue parent) {
     if (mal_vm_from_heap(heap)->async_hook_flags & MAL_ASYNC_PROMISE_INIT)
         return mal_promise_alloc_observed(heap, prototype, parent);
-    return mal_promise_alloc(heap, prototype);
+    return mal_promise_object_new_unobserved(heap, prototype);
 }
 
 MalPromiseObject *mal_promise_object_new(MalHeap *heap, MalObject *prototype) {
     if (mal_vm_from_heap(heap)->async_hook_flags & MAL_ASYNC_PROMISE_INIT)
         return mal_promise_alloc_observed(heap, prototype, MAL_VALUE_UNDEFINED);
-    return mal_promise_alloc(heap, prototype);
+    return mal_promise_object_new_unobserved(heap, prototype);
 }
 
 static void mal_promise_append_job(MalPromiseObject *promise, MalJob *job) {

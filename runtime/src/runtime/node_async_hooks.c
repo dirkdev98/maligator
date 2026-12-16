@@ -1028,12 +1028,6 @@ void mal_host_install_node_async_hooks(
     MalVm *vm, const MalHostInstallSlot *slots, i32 count,
     const MalHostLaunchContext *launch) {
     (void) launch;
-    for (i32 i = 0; i < count; i++) {
-        if (strcmp(slots[i].name, "createHook") == 0 || strcmp(slots[i].name, "default") == 0) {
-            vm->async_promise_hooks_available = true;
-            break;
-        }
-    }
     if (mal_node_module_install_cached(vm, "node:async_hooks", slots, count)) return;
     enum {
         MODULE,

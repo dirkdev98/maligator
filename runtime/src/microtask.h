@@ -45,7 +45,7 @@ typedef struct MalJob {
         /** Promise reaction or typed continuation payload. */
         struct {
             MalValue handler;
-            /* Callable pair, empty capability, or direct Promise/constructor pair. */
+            /* An empty resolve tag retains the constructor for a deferred dependent. */
             MalValue cap_resolve;
             MalValue cap_reject;
             /** A pending ordinary reaction keeps its rejection handler here. */
