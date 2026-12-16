@@ -77,3 +77,6 @@ MalValue mal_known_native_mal_dv_set_uint32(MalVm *vm, MalValue receiver, const 
 MalValue mal_known_native_mal_dv_set_uint8(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
     return mal_dv_set_uint8(vm, receiver, args, count, target, callee);
 }
+MalValue mal_known_native_mal_builtin_data_view_constructor_read(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
+    return mal_builtin_data_view_constructor_read(vm, receiver, args, count, target, callee);
+}

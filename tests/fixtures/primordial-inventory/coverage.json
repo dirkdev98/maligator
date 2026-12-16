@@ -681,6 +681,32 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_DATA_VIEW_CONSTRUCTOR_READ%\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_DATA_VIEW_CONSTRUCTOR_READ%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_DATA_VIEW_CONSTRUCTOR_READ%",
+				"MAL_INTRINSIC_DATA_VIEW_CONSTRUCTOR_READ"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_DATA_VIEW_CONSTRUCTOR_READ%\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_DATA_VIEW_CONSTRUCTOR_READ%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_DATA_VIEW_CONSTRUCTOR_READ%",
+				"MAL_INTRINSIC_DATA_VIEW_CONSTRUCTOR_READ"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_DIRECT_EVAL%\",\"length\"]",
 			"owner": "%MAL_INTRINSIC_DIRECT_EVAL%",
 			"ownerPaths": ["%MAL_INTRINSIC_DIRECT_EVAL%", "MAL_INTRINSIC_DIRECT_EVAL"],
@@ -78071,6 +78097,58 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_TYPED_ARRAY_SUBARRAY_LENGTH%\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_TYPED_ARRAY_SUBARRAY_LENGTH%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_TYPED_ARRAY_SUBARRAY_LENGTH%",
+				"MAL_INTRINSIC_TYPED_ARRAY_SUBARRAY_LENGTH"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_TYPED_ARRAY_SUBARRAY_LENGTH%\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_TYPED_ARRAY_SUBARRAY_LENGTH%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_TYPED_ARRAY_SUBARRAY_LENGTH%",
+				"MAL_INTRINSIC_TYPED_ARRAY_SUBARRAY_LENGTH"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_UINT8_ARRAY_CONSTRUCTOR_BYTE_LENGTH%\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_UINT8_ARRAY_CONSTRUCTOR_BYTE_LENGTH%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_UINT8_ARRAY_CONSTRUCTOR_BYTE_LENGTH%",
+				"MAL_INTRINSIC_UINT8_ARRAY_CONSTRUCTOR_BYTE_LENGTH"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_UINT8_ARRAY_CONSTRUCTOR_BYTE_LENGTH%\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_UINT8_ARRAY_CONSTRUCTOR_BYTE_LENGTH%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_UINT8_ARRAY_CONSTRUCTOR_BYTE_LENGTH%",
+				"MAL_INTRINSIC_UINT8_ARRAY_CONSTRUCTOR_BYTE_LENGTH"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_URL_SEARCH_PARAMS_ITERATOR_PROTOTYPE%\",\"next\"]",
 			"owner": "%MAL_INTRINSIC_URL_SEARCH_PARAMS_ITERATOR_PROTOTYPE%",
 			"ownerPaths": [
@@ -90869,7 +90947,10 @@
 		{
 			"id": "[\"Int8Array.prototype.[[Prototype]].subarray\",\"length\"]",
 			"owner": "Int8Array.prototype.[[Prototype]].subarray",
-			"ownerPaths": ["Int8Array.prototype.[[Prototype]].subarray"],
+			"ownerPaths": [
+				"Int8Array.prototype.[[Prototype]].subarray",
+				"MAL_INTRINSIC_TYPED_ARRAY_PROTOTYPE_SUBARRAY"
+			],
 			"key": "length",
 			"kind": "data",
 			"operations": [],
@@ -90879,7 +90960,10 @@
 		{
 			"id": "[\"Int8Array.prototype.[[Prototype]].subarray\",\"name\"]",
 			"owner": "Int8Array.prototype.[[Prototype]].subarray",
-			"ownerPaths": ["Int8Array.prototype.[[Prototype]].subarray"],
+			"ownerPaths": [
+				"Int8Array.prototype.[[Prototype]].subarray",
+				"MAL_INTRINSIC_TYPED_ARRAY_PROTOTYPE_SUBARRAY"
+			],
 			"key": "name",
 			"kind": "data",
 			"operations": [],
@@ -162287,6 +162371,32 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_DATA_VIEW_CONSTRUCTOR_READ%\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_DATA_VIEW_CONSTRUCTOR_READ%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_DATA_VIEW_CONSTRUCTOR_READ%",
+				"MAL_INTRINSIC_DATA_VIEW_CONSTRUCTOR_READ"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_DATA_VIEW_CONSTRUCTOR_READ%"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_DATA_VIEW_CONSTRUCTOR_READ%\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_DATA_VIEW_CONSTRUCTOR_READ%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_DATA_VIEW_CONSTRUCTOR_READ%",
+				"MAL_INTRINSIC_DATA_VIEW_CONSTRUCTOR_READ"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_DATA_VIEW_CONSTRUCTOR_READ%"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_DIRECT_EVAL%\",\"<call>\"]",
 			"owner": "%MAL_INTRINSIC_DIRECT_EVAL%",
 			"ownerPaths": ["%MAL_INTRINSIC_DIRECT_EVAL%", "MAL_INTRINSIC_DIRECT_EVAL"],
@@ -199701,6 +199811,58 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_TYPED_ARRAY_SUBARRAY_LENGTH%\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_TYPED_ARRAY_SUBARRAY_LENGTH%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_TYPED_ARRAY_SUBARRAY_LENGTH%",
+				"MAL_INTRINSIC_TYPED_ARRAY_SUBARRAY_LENGTH"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_TYPED_ARRAY_SUBARRAY_LENGTH%"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_TYPED_ARRAY_SUBARRAY_LENGTH%\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_TYPED_ARRAY_SUBARRAY_LENGTH%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_TYPED_ARRAY_SUBARRAY_LENGTH%",
+				"MAL_INTRINSIC_TYPED_ARRAY_SUBARRAY_LENGTH"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_TYPED_ARRAY_SUBARRAY_LENGTH%"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_UINT8_ARRAY_CONSTRUCTOR_BYTE_LENGTH%\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_UINT8_ARRAY_CONSTRUCTOR_BYTE_LENGTH%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_UINT8_ARRAY_CONSTRUCTOR_BYTE_LENGTH%",
+				"MAL_INTRINSIC_UINT8_ARRAY_CONSTRUCTOR_BYTE_LENGTH"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_UINT8_ARRAY_CONSTRUCTOR_BYTE_LENGTH%"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_UINT8_ARRAY_CONSTRUCTOR_BYTE_LENGTH%\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_UINT8_ARRAY_CONSTRUCTOR_BYTE_LENGTH%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_UINT8_ARRAY_CONSTRUCTOR_BYTE_LENGTH%",
+				"MAL_INTRINSIC_UINT8_ARRAY_CONSTRUCTOR_BYTE_LENGTH"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_UINT8_ARRAY_CONSTRUCTOR_BYTE_LENGTH%"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_URL_SEARCH_PARAMS_ITERATOR_PROTOTYPE%.next\",\"<call>\"]",
 			"owner": "%MAL_INTRINSIC_URL_SEARCH_PARAMS_ITERATOR_PROTOTYPE%.next",
 			"ownerPaths": ["%MAL_INTRINSIC_URL_SEARCH_PARAMS_ITERATOR_PROTOTYPE%.next"],
@@ -212906,7 +213068,10 @@
 		{
 			"id": "[\"Int8Array.prototype.[[Prototype]].subarray\",\"<call>\"]",
 			"owner": "Int8Array.prototype.[[Prototype]].subarray",
-			"ownerPaths": ["Int8Array.prototype.[[Prototype]].subarray"],
+			"ownerPaths": [
+				"Int8Array.prototype.[[Prototype]].subarray",
+				"MAL_INTRINSIC_TYPED_ARRAY_PROTOTYPE_SUBARRAY"
+			],
 			"key": "<call>",
 			"kind": "call",
 			"operations": ["Int8Array.prototype.[[Prototype]].subarray"],
@@ -212916,7 +213081,10 @@
 		{
 			"id": "[\"Int8Array.prototype.[[Prototype]].subarray\",\"<construct>\"]",
 			"owner": "Int8Array.prototype.[[Prototype]].subarray",
-			"ownerPaths": ["Int8Array.prototype.[[Prototype]].subarray"],
+			"ownerPaths": [
+				"Int8Array.prototype.[[Prototype]].subarray",
+				"MAL_INTRINSIC_TYPED_ARRAY_PROTOTYPE_SUBARRAY"
+			],
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": ["Int8Array.prototype.[[Prototype]].subarray"],
@@ -319420,6 +319588,16 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"[[roots]]\",\"MAL_INTRINSIC_DATA_VIEW_CONSTRUCTOR_READ\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "MAL_INTRINSIC_DATA_VIEW_CONSTRUCTOR_READ",
+			"kind": "binding",
+			"operations": ["%MAL_INTRINSIC_DATA_VIEW_CONSTRUCTOR_READ%"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"[[roots]]\",\"MAL_INTRINSIC_DATA_VIEW_PROTOTYPE\"]",
 			"owner": "[[roots]]",
 			"ownerPaths": ["[[roots]]"],
@@ -321970,6 +322148,26 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"[[roots]]\",\"MAL_INTRINSIC_TYPED_ARRAY_PROTOTYPE_SUBARRAY\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "MAL_INTRINSIC_TYPED_ARRAY_PROTOTYPE_SUBARRAY",
+			"kind": "binding",
+			"operations": ["Int8Array.prototype.[[Prototype]].subarray"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"[[roots]]\",\"MAL_INTRINSIC_TYPED_ARRAY_SUBARRAY_LENGTH\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "MAL_INTRINSIC_TYPED_ARRAY_SUBARRAY_LENGTH",
+			"kind": "binding",
+			"operations": ["%MAL_INTRINSIC_TYPED_ARRAY_SUBARRAY_LENGTH%"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"[[roots]]\",\"MAL_INTRINSIC_TYPED_ARRAY_UINT16_CONSTRUCTOR\"]",
 			"owner": "[[roots]]",
 			"ownerPaths": ["[[roots]]"],
@@ -322066,6 +322264,16 @@
 			"key": "MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE",
 			"kind": "binding",
 			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"[[roots]]\",\"MAL_INTRINSIC_UINT8_ARRAY_CONSTRUCTOR_BYTE_LENGTH\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "MAL_INTRINSIC_UINT8_ARRAY_CONSTRUCTOR_BYTE_LENGTH",
+			"kind": "binding",
+			"operations": ["%MAL_INTRINSIC_UINT8_ARRAY_CONSTRUCTOR_BYTE_LENGTH%"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -333470,6 +333678,10 @@
 			"identities": ["%MAL_INTRINSIC_CREATE_IMPORT_META_RESOLVE%"]
 		},
 		{
+			"id": "%MAL_INTRINSIC_DATA_VIEW_CONSTRUCTOR_READ%",
+			"identities": ["%MAL_INTRINSIC_DATA_VIEW_CONSTRUCTOR_READ%"]
+		},
+		{
 			"id": "%MAL_INTRINSIC_DIRECT_EVAL%",
 			"identities": ["%MAL_INTRINSIC_DIRECT_EVAL%"]
 		},
@@ -338301,6 +338513,14 @@
 		{
 			"id": "%MAL_INTRINSIC_STRING_ITERATOR_PROTOTYPE%.next",
 			"identities": ["%MAL_INTRINSIC_STRING_ITERATOR_PROTOTYPE%.next"]
+		},
+		{
+			"id": "%MAL_INTRINSIC_TYPED_ARRAY_SUBARRAY_LENGTH%",
+			"identities": ["%MAL_INTRINSIC_TYPED_ARRAY_SUBARRAY_LENGTH%"]
+		},
+		{
+			"id": "%MAL_INTRINSIC_UINT8_ARRAY_CONSTRUCTOR_BYTE_LENGTH%",
+			"identities": ["%MAL_INTRINSIC_UINT8_ARRAY_CONSTRUCTOR_BYTE_LENGTH%"]
 		},
 		{
 			"id": "%MAL_INTRINSIC_URL_SEARCH_PARAMS_ITERATOR_PROTOTYPE%.next",
