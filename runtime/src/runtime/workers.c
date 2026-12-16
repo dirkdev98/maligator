@@ -2025,16 +2025,22 @@ static bool listeners_emit(MalVm *vm, Listeners *listeners, MalValue receiver, c
     MalValue *callbacks = count <= countof(inline_callbacks) ? inline_callbacks : malloc(count * sizeof(MalValue));
     if (callbacks == nullptr) return true;
     u32 n = 0;
-    for (u32 i = 0; i < listeners->count;) {
+    u32 kept = 0;
+    // Keep survivor order for later emissions and barrier each removed edge before reusing its slot.
+    for (u32 i = 0; i < listeners->count; i++) {
         Listener *listener = &listeners->items[i];
-        if (!listener_type_is(listener->type, name)) {
-            i++;
-            continue;
+        if (listener_type_is(listener->type, name)) {
+            callbacks[n++] = listener->callback;
+            if (listener->once) {
+                mal_gc_write_barrier(listener->type);
+                mal_gc_write_barrier(listener->callback);
+                continue;
+            }
         }
-        callbacks[n++] = listener->callback;
-        if (listener->once) listeners_remove_at(listeners, i);
-        else i++;
+        if (kept != i) listeners->items[kept] = *listener;
+        kept++;
     }
+    listeners->count = kept;
     MalRootSpan root;
     mal_gc_root(&root, callbacks, n);
     bool ok = true;
