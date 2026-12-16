@@ -1193,52 +1193,61 @@ class BindingWriter {
 			...fill,
 			"else {",
 			`\t${target} = mal_ffi_new_dense_array(vm, (int32_t) (${count}));`,
-			`\tfor (int32_t ${index} = 0; !mal_ffi_threw(vm) && ${index} < (int32_t) (${count}); ${index}++) {`,
 			...(value.of.kind === "array"
-				? this.#produceElement(
-						value.of,
-						`(${expression})[${index}]`,
-						target,
-						index,
-						true,
-					).map((line) => `\t\t${line}`)
+				? [
+						"\tif (mal_ffi_threw(vm)) goto mal_done;",
+						...this.#produceArrayElements(
+							value.of,
+							`(${expression})[${index}]`,
+							target,
+							index,
+							`(int32_t) (${count})`,
+							true,
+						).map((line) => `\t${line}`),
+					]
 				: [
+						`\tfor (int32_t ${index} = 0; !mal_ffi_threw(vm) && ${index} < (int32_t) (${count}); ${index}++) {`,
 						`\t\tmal_ffi_push_element(vm, ${target}, ${index}, ${this.write(value.of, `(${expression})[${index}]`, true)});`,
+						"\t}",
 					]),
-			"\t}",
 			"}",
 			"if (mal_ffi_threw(vm)) goto mal_done;",
 		];
 	}
 
-	#produceElement(
+	#produceArrayElements(
 		value: JsResult,
 		expression: string,
 		array: string,
 		index: string,
+		limit: string,
 		lent: boolean | string,
 		results?: string,
 	): Array<string> {
+		const loop = `for (int32_t ${index} = 0; ${index} < ${limit}; ${index}++) {`;
 		if (!this.#allocates(value))
 			return [
-				`if (!mal_ffi_push_element(vm, ${array}, ${index}, ${this.write(value, expression, lent)})) goto mal_done;`,
+				loop,
+				`\tif (!mal_ffi_push_element(vm, ${array}, ${index}, ${this.write(value, expression, lent)})) goto mal_done;`,
+				"}",
 			];
 		const element = this.#fresh("element");
 		const roots = this.#fresh("roots");
-		const stored = this.#fresh("stored");
+		const unroot = `mal_ffi_unroot(&${roots});`;
+		// Recursive conversions retire inner slots before unwinding this one.
+		const failed = `{ ${unroot} goto mal_done; }`;
 		return [
 			`MalValue ${element} = mal_ffi_undefined();`,
 			`MalFfiRoots ${roots};`,
 			`mal_ffi_root(&${roots}, &${element}, 1);`,
-			...this.#produce(value, expression, element, lent, results).map((line) =>
-				line.replaceAll(
-					"goto mal_done;",
-					`{ mal_ffi_unroot(&${roots}); goto mal_done; }`,
-				),
+			loop,
+			...this.#produce(value, expression, element, lent, results).map(
+				(line) => `\t${line.replaceAll("goto mal_done;", failed)}`,
 			),
-			`bool ${stored} = mal_ffi_push_element(vm, ${array}, ${index}, ${element});`,
-			`mal_ffi_unroot(&${roots});`,
-			`if (!${stored}) goto mal_done;`,
+			`\tif (!mal_ffi_push_element(vm, ${array}, ${index}, ${element})) ${failed}`,
+			`\t${element} = mal_ffi_undefined();`,
+			"}",
+			unroot,
 		];
 	}
 
@@ -1281,16 +1290,15 @@ class BindingWriter {
 		return [
 			`${target} = mal_ffi_new_dense_array(vm, ${value.length});`,
 			"if (mal_ffi_threw(vm)) goto mal_done;",
-			`for (int32_t ${index} = 0; ${index} < ${value.length}; ${index}++) {`,
-			...this.#produceElement(
+			...this.#produceArrayElements(
 				value.of,
 				`${expression}[${index}]`,
 				target,
 				index,
+				String(value.length),
 				lent,
 				results,
-			).map((line) => `\t${line}`),
-			"}",
+			),
 		];
 	}
 
@@ -2399,20 +2407,26 @@ class BindingWriter {
 				`\t\tMalValue ${array} = mal_ffi_new_dense_array(vm, (int32_t) (${count}));`,
 				`\t\tMalFfiRoots ${roots};`,
 				`\t\tmal_ffi_root(&${roots}, &${array}, 1);`,
-				`\t\tfor (int32_t ${index} = 0; !mal_ffi_threw(vm) && ${index} < (int32_t) (${count}); ${index}++) {`,
 				...(value.of.kind === "array"
-					? this.#produceElement(
-							value.of,
-							`(${expression})[${index}]`,
-							array,
-							index,
-							false,
-							results,
-						).map((line) => `\t\t\t${line.replaceAll("goto mal_done;", `goto ${done};`)}`)
+					? [
+							`\t\tif (mal_ffi_threw(vm)) goto ${done};`,
+							...this.#produceArrayElements(
+								value.of,
+								`(${expression})[${index}]`,
+								array,
+								index,
+								`(int32_t) (${count})`,
+								false,
+								results,
+							).map(
+								(line) => `\t\t${line.replaceAll("goto mal_done;", `goto ${done};`)}`,
+							),
+						]
 					: [
+							`\t\tfor (int32_t ${index} = 0; !mal_ffi_threw(vm) && ${index} < (int32_t) (${count}); ${index}++) {`,
 							`\t\t\tmal_ffi_push_element(vm, ${array}, ${index}, ${results !== undefined && value.of.kind === "handle" ? `mal_ffi_result_handle(vm, ${results}, &mal_ffi_library, &mal_ffi_type_${value.of.name}, (void *) ((${expression})[${index}]), ${value.of.ownership.kind === "owned"}, ${value.of.fresh === true})` : this.write(value.of, `(${expression})[${index}]`, false, undefined, results)});`,
+							"\t\t}",
 						]),
-				"\t\t}",
 				...(value.of.kind === "array" ? [`${done}:;`] : []),
 				`\t\tmal_ffi_unroot(&${roots});`,
 				`\t\t${target} = ${array};`,
