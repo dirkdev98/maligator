@@ -1103,13 +1103,13 @@ class SessionCore {
 					break;
 				}
 				case EVENT_PING:
-					this.owner.emit("ping", Buffer.from(events.subarray(start, start + length)));
+					this.owner.emit("ping", Buffer.copyBytesFrom(events, start, length));
 					break;
 				case EVENT_PING_ACK:
-					this.onPingAck(Buffer.from(events.subarray(start, start + length)));
+					this.onPingAck(Buffer.copyBytesFrom(events, start, length));
 					break;
 				case EVENT_GOAWAY:
-					this.onGoaway(extra, id, Buffer.from(events.subarray(start, start + length)));
+					this.onGoaway(extra, id, Buffer.copyBytesFrom(events, start, length));
 					break;
 				case EVENT_WINDOW:
 					break;
