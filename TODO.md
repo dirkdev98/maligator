@@ -709,15 +709,6 @@ object. Retained loop experiments preserve effects, authoritative state and fall
       transition keys, so object tracing visits them only under the verifier. Earlier estimates put type-driven pretenuring,
       pointer-free layouts and barrier elision individually below 0.3%.
 
-- [ ] Keep source built-ins from spending the application's transform budgets.
-      Cross-call and specialization budgets are program-wide, so a large source
-      built-in competes with the application for them. Importing `node:http2` into
-      `tests/local/local-class-members.mjs` raises the cross-call candidates from 35
-      to 265, and `counters` loses all three guarded method inlines to
-      `generated-code-cost`. Rank candidates in an on-demand provider below the
-      application's loops, or give provider modules their own budget, and measure
-      on a real HTTP/2 client.
-
 - [ ] Keep guarded constructs of small constructors off the shared inline budget. A
       direct eval anywhere makes every global binding assignable, so `new C()`
       through a global needs a guarded inline from the cross-call generated-code

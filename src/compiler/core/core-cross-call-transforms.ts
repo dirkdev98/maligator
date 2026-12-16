@@ -10130,6 +10130,17 @@ export function runCoreCrossCallTransforms(
 	const service =
 		candidateService ??
 		new CoreTransformCandidateService(phaseLimits, true, callerBudgetContext);
+	const providers = analyses.compilationContext.data.sourceBuiltinProviders;
+	const providerSources = providers?.length
+		? new Set(providers.map(({ id }) => id))
+		: undefined;
+	// Source builtin module IDs are the source paths of their functions, including clones.
+	const isProviderCaller =
+		providerSources === undefined
+			? undefined
+			: (caller: CoreFunctionId) =>
+					providerSources.has(program.function(caller).metadata.sourcePath);
+	service.reserveApplicationBudget(isProviderCaller);
 	const budgetBaseline = service.statistics();
 	const accessorWork: CoreReadAccessorWork | undefined = collectAccessorWork
 		? {
@@ -10317,6 +10328,7 @@ export function runCoreCrossCallTransforms(
 				true,
 				callerBudgetContext,
 			);
+			roundService.reserveApplicationBudget(isProviderCaller);
 			const live = new Set(flow.reachability.liveFunctions);
 			const changed = [
 				...specializeCoreCallbackArguments(

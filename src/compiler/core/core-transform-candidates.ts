@@ -342,6 +342,10 @@ function popCandidate(heap: Array<RankedCandidate>): RankedCandidate | undefined
 	return first;
 }
 
+// Source providers may spend at most half of each program budget. Application
+// callers can use any capacity the providers leave available.
+const PROVIDER_BUDGET_DIVISOR = 2;
+
 export class CoreTransformCandidateService {
 	readonly #limits: CoreTransformBudgetLimits;
 	readonly #fairScheduling: boolean;
@@ -375,6 +379,10 @@ export class CoreTransformCandidateService {
 	#generatedCode = 0;
 	#cloneGeneratedCode = 0;
 	#compilerWork = 0;
+	#isProviderCaller: ((caller: CoreFunctionId) => boolean) | undefined;
+	#providerGeneratedCode = 0;
+	#providerCloneGeneratedCode = 0;
+	#providerCompilerWork = 0;
 
 	constructor(
 		limits: CoreTransformBudgetLimits = coreProgramTransformBudgets("cross-call", 0),
@@ -384,6 +392,12 @@ export class CoreTransformCandidateService {
 		this.#limits = limits;
 		this.#fairScheduling = fairScheduling;
 		this.#callerBudgetContext = callerBudgetContext;
+	}
+
+	reserveApplicationBudget(
+		isProviderCaller: ((caller: CoreFunctionId) => boolean) | undefined,
+	): void {
+		this.#isProviderCaller = isProviderCaller;
 	}
 
 	orderDiscovery<Opportunity extends CoreTransformDiscoveryOpportunity>(
@@ -619,6 +633,11 @@ export class CoreTransformCandidateService {
 	): CoreTransformDeclineReason | undefined {
 		if (candidate.unsupportedReason !== undefined) return candidate.unsupportedReason;
 		const active = this.#activeLimits(limits);
+		const provider = this.#isProviderCaller?.(candidate.caller);
+		const clone = candidate.cloneSpecialization === true;
+		const providerGeneratedCode = clone
+			? this.#providerCloneGeneratedCode
+			: this.#providerGeneratedCode;
 		const features = this.#readCallerFeatures(candidate.caller);
 		const caller = this.#caller.get(candidate.caller) ?? {
 			expansions: 0,
@@ -642,11 +661,12 @@ export class CoreTransformCandidateService {
 					"perCallerGeneratedCode",
 					active.perCallerGeneratedCode,
 				) ||
-			(candidate.cloneSpecialization === true
-				? this.#cloneGeneratedCode
-				: this.#generatedCode) +
+			(clone ? this.#cloneGeneratedCode : this.#generatedCode) +
 				candidate.generatedCodeCost >
-				active.programGeneratedCode
+				active.programGeneratedCode ||
+			(provider &&
+				providerGeneratedCode + candidate.generatedCodeCost >
+					Math.floor(active.programGeneratedCode / PROVIDER_BUDGET_DIVISOR))
 		)
 			return "generated-code-cost";
 		if (
@@ -656,7 +676,10 @@ export class CoreTransformCandidateService {
 					"perCallerCompilerWork",
 					active.perCallerCompilerWork,
 				) ||
-			this.#compilerWork + candidate.compilerWorkCost > active.programCompilerWork
+			this.#compilerWork + candidate.compilerWorkCost > active.programCompilerWork ||
+			(provider &&
+				this.#providerCompilerWork + candidate.compilerWorkCost >
+					Math.floor(active.programCompilerWork / PROVIDER_BUDGET_DIVISOR))
 		)
 			return "compiler-work-cost";
 		return undefined;
@@ -683,6 +706,7 @@ export class CoreTransformCandidateService {
 		chargesCaller: boolean,
 	): CoreTransformDeclineReason | undefined {
 		const active = this.#limits;
+		const provider = this.#isProviderCaller?.(cost.caller);
 		const caller = this.#caller.get(cost.caller);
 		const features = this.#readCallerFeatures(cost.caller);
 		if (
@@ -692,7 +716,10 @@ export class CoreTransformCandidateService {
 					"perCallerGeneratedCode",
 					active.perCallerGeneratedCode,
 				) ||
-			this.#generatedCode + cost.generatedCodeCost > active.programGeneratedCode
+			this.#generatedCode + cost.generatedCodeCost > active.programGeneratedCode ||
+			(provider &&
+				this.#providerGeneratedCode + cost.generatedCodeCost >
+					Math.floor(active.programGeneratedCode / PROVIDER_BUDGET_DIVISOR))
 		)
 			return "generated-code-cost";
 		const spent = caller?.compilerWork ?? 0;
@@ -708,7 +735,10 @@ export class CoreTransformCandidateService {
 			: cost.compilerWorkCost <= callerLimit && spent < callerLimit;
 		if (
 			!callerFits ||
-			this.#compilerWork + cost.compilerWorkCost > active.programCompilerWork
+			this.#compilerWork + cost.compilerWorkCost > active.programCompilerWork ||
+			(provider &&
+				this.#providerCompilerWork + cost.compilerWorkCost >
+					Math.floor(active.programCompilerWork / PROVIDER_BUDGET_DIVISOR))
 		)
 			return "compiler-work-cost";
 		return undefined;
@@ -716,6 +746,8 @@ export class CoreTransformCandidateService {
 
 	recordScan(cost: CoreTransformDiscoveryCost): void {
 		this.#compilerWork += cost.compilerWorkCost;
+		if (this.#isProviderCaller?.(cost.caller))
+			this.#providerCompilerWork += cost.compilerWorkCost;
 	}
 
 	recordDiscovery(cost: CoreTransformDiscoveryCost): void {
@@ -726,7 +758,7 @@ export class CoreTransformCandidateService {
 		};
 		caller.compilerWork += cost.compilerWorkCost;
 		this.#caller.set(cost.caller, caller);
-		this.#compilerWork += cost.compilerWorkCost;
+		this.recordScan(cost);
 	}
 
 	recordApplied(candidate: CoreTransformCandidate): void {
@@ -750,6 +782,12 @@ export class CoreTransformCandidateService {
 			this.#cloneGeneratedCode += candidate.generatedCodeCost;
 		else this.#generatedCode += candidate.generatedCodeCost;
 		this.#compilerWork += candidate.compilerWorkCost;
+		if (this.#isProviderCaller?.(candidate.caller)) {
+			if (candidate.cloneSpecialization === true)
+				this.#providerCloneGeneratedCode += candidate.generatedCodeCost;
+			else this.#providerGeneratedCode += candidate.generatedCodeCost;
+			this.#providerCompilerWork += candidate.compilerWorkCost;
+		}
 		this.#applied++;
 		this.#appliedByKind[candidate.kind]++;
 		if (
@@ -766,6 +804,8 @@ export class CoreTransformCandidateService {
 			throw new RangeError("Native entry was not provisionally admitted");
 		this.#caller.get(candidate.caller)!.generatedCode -= candidate.generatedCodeCost;
 		this.#generatedCode -= candidate.generatedCodeCost;
+		if (this.#isProviderCaller?.(candidate.caller))
+			this.#providerGeneratedCode -= candidate.generatedCodeCost;
 		this.#applied--;
 		this.#appliedByKind[candidate.kind]--;
 		this.recordDeclined("unreferenced-entry");
