@@ -249,8 +249,14 @@ describe("dependency images across project locations", () => {
 		const second = run("second-location");
 
 		expect(first.output).toEqual(installedAt("first"));
-		expect(second.fragments).toEqual({ hits: 2, misses: 2 });
 		expect(second.output).toEqual(installedAt("second-location"));
+		// Only the application and package-root images depend on the installation path.
+		const locationSpecificImages = 2;
+		expect(first.fragments!.hits).toBe(0);
+		expect(second.fragments).toEqual({
+			hits: first.fragments!.misses - locationSpecificImages,
+			misses: locationSpecificImages,
+		});
 	}, 120_000);
 });
 
