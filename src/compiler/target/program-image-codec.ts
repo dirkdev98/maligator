@@ -315,6 +315,7 @@ export const WIRE_INTRINSICS = [
 	"__arraySpreadCount",
 	"__arrayKeysSpreadCount",
 	"__iteratorRestCount",
+	"__arraySliceLastElement",
 ] as const;
 const INTRINSIC_TAG = new Map<string, number>(
 	WIRE_INTRINSICS.map((name, i) => [name, i]),

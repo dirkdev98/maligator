@@ -4912,6 +4912,8 @@ export function emitIntrinsic(
 			return "MAL_INTRINSIC_CJS_REQUIRE";
 		case "__arrayIterationEligible":
 			return "MAL_INTRINSIC_ARRAY_ITERATION_ELIGIBLE";
+		case "__arraySliceLastElement":
+			return "MAL_INTRINSIC_ARRAY_SLICE_LAST_ELEMENT";
 		case "__iteratorRestCount":
 			return "MAL_INTRINSIC_ITERATOR_REST_COUNT";
 		case "__arrayKeysSpreadCount":

@@ -3465,6 +3465,71 @@ const countIteratorRest: CoreFunctionPass = {
 	},
 };
 
+const projectLastElementSlice: CoreFunctionPass = {
+	name: "project-last-element-slice",
+	stage: "canonicalize",
+	requiredFunctionOpcodesAny: ["call"],
+	requiredAnalyses: [],
+	wakesOn: ["body", "cfg"],
+	changes: LOCAL_CHANGES,
+	budget: LOCAL_BUDGET,
+	run({ program, item }) {
+		const fn = program.function(item.function);
+		let editor: CoreEditor | undefined;
+		for (const site of [...fn.instructionIds()]) {
+			if (
+				fn.instructionCode(site) !== Op.call ||
+				fn.kernel.instructionOperandCount(site) !== 3 ||
+				fn.instructionAttributes(site).argumentMode !== undefined
+			)
+				continue;
+			const callee = instructionOperand(fn, site, 0)!;
+			const receiver = instructionOperand(fn, site, 1)!;
+			const lookup = definingInstruction(fn, callee);
+			if (
+				lookup === undefined ||
+				fn.instructionCode(lookup) !== Op.loadPropertyStatic ||
+				instructionOperand(fn, lookup, 0) !== receiver
+			)
+				continue;
+			const name = fn.instructionAttributes(lookup).stringIndex;
+			if (typeof name !== "number" || program.stringConstantText(name) !== "slice")
+				continue;
+			const start = constantForValue(fn, instructionOperand(fn, site, 2)!);
+			if (start?.kind !== "number" || start.value !== -1) continue;
+			const result = instructionResult(fn, site, 0)!;
+			if (fn.valueUseCount(result) !== 1 || fn.kernel.valueHandlerUseCount(result) !== 0)
+				continue;
+			let read = fn.instructionNext(site);
+			if (read !== undefined && fn.instructionCode(read) === Op.createNumber)
+				read = fn.instructionNext(read);
+			if (
+				read === undefined ||
+				fn.instructionCode(read) !== Op.loadProperty ||
+				instructionOperand(fn, read, 0) !== result
+			)
+				continue;
+			const key = constantForValue(fn, instructionOperand(fn, read, 1)!);
+			if (key?.kind !== "number" || key.value !== 0) continue;
+			editor ??= CoreEditor.open(program, fn.id);
+			const helper = editor.insertInstruction(
+				fn.instructionBlock(site),
+				site,
+				"loadIntrinsic",
+				[],
+				{
+					attributes: { intrinsic: "__arraySliceLastElement" },
+				},
+			).outputs[0]!;
+			editor.replaceInstruction(read, "call", [helper, receiver, callee], {
+				sourcePosition: fn.instructionSourcePosition(site),
+			});
+			editor.removeInstruction(site);
+		}
+		return editor?.commit();
+	},
+};
+
 // Larger literals keep one allocation rather than widening the call.
 const SPREAD_LITERAL_ELEMENT_LIMIT = 16;
 
@@ -4576,6 +4641,7 @@ export const CORE_LOCAL_CANONICALIZATION_PASSES: ReadonlyArray<CoreFunctionPass>
 	spreadArrayLiteralArguments,
 	countSpreadArray,
 	countIteratorRest,
+	projectLastElementSlice,
 	scalarizeRestArgumentReads,
 	scalarizeBoundedRestReads,
 	foldFiniteStringConstruction,

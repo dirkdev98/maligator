@@ -4912,6 +4912,41 @@ done:
     return ret;
 }
 
+static MalValue mal_builtin_array_slice_last_element(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 arg_count,
+    MalValue new_target, MalValue callee
+) {
+    (void) new_target;
+    (void) callee;
+    MalValue slice = arg_count > 0 ? args[0] : MAL_VALUE_UNDEFINED;
+    if (mal_value_is_native_function_object(slice) &&
+        mal_value_to_native_function_object(slice)->callback == mal_builtin_array_slice
+#if MAL_REALMS
+        && mal_vm_callee_realm(vm, slice) == vm->current_realm
+#endif
+    ) {
+        MalArrayObject *array = mal_builtin_array_clean_dense(vm, receiver);
+        MalValue item;
+        if (array != nullptr && array->length != 0 &&
+            mal_builtin_array_default_species(vm, receiver) &&
+            mal_array_object_dense_get(array, array->length - 1, &item)) {
+            return item;
+        }
+    }
+
+    MalValue start = mal_value_from_i32(-1);
+    MalCompletion result = mal_vm_call_cached_checked(vm, slice, receiver, &start, 1);
+    if (result.kind != MAL_COMPLETION_NORMAL) {
+        vm->completion = result;
+        return MAL_VALUE_UNDEFINED;
+    }
+    MalRootSpan result_span;
+    mal_gc_root(&result_span, &result.value, 1);
+    MalValue item = mal_vm_op_load_property(vm, result.value, mal_value_from_i32(0));
+    mal_gc_unroot(&result_span);
+    return item;
+}
+
 static MalValue mal_builtin_array_to_spliced(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     if (!mal_builtin_array_to_object(vm, &this_value)) {
         return mal_value_new_undefined();
@@ -6302,6 +6337,15 @@ void mal_builtin_array_install(MalVm *vm) {
             mal_intrinsic_ascii(vm, "__iteratorRestCount"),
             2,
             mal_builtin_iterator_rest_count
+        )
+    );
+    vm->intrinsics[MAL_INTRINSIC_ARRAY_SLICE_LAST_ELEMENT] = mal_value_from_native_function_object(
+        mal_native_function_object_new_arity(
+            &vm->heap,
+            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+            mal_intrinsic_ascii(vm, "__arraySliceLastElement"),
+            1,
+            mal_builtin_array_slice_last_element
         )
     );
     mal_builtin_members_define(vm, prototype, MAL_BUILTIN_MEMBER_array_iteration);
