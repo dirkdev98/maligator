@@ -4462,6 +4462,20 @@ export function coreStringSpanCandidates(
 			});
 		}
 		if (!safe || consumers.size > 16) continue;
+		if (rangeOperation === "charAt") {
+			const read = [...consumers.values()].find((site) => site.kind === "charCodeAtCall");
+			if (read === undefined) continue;
+			const knownRead = fn.instructionOpcode(read.instruction) === Op.callKnown;
+			const position = instructionOperand(fn, read.instruction, knownRead ? 1 : 2);
+			if (
+				consumers.size !== (knownRead ? 1 : 2) ||
+				(!knownRead &&
+					![...consumers.values()].some((site) => site.kind === "charCodeAtProperty")) ||
+				position === undefined ||
+				literalArrayIndex(fn, root(position)) !== 0
+			)
+				continue;
+		}
 		const sites = [...consumers.values()].sort((a, b) => a.instruction - b.instruction);
 		const instructions = Object.freeze([
 			...(property === undefined ? [] : [property]),

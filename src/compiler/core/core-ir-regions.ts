@@ -162,6 +162,7 @@ export const CORE_STRING_SPAN_RANGE_METHODS = [
 	"trimRight",
 	"toString",
 	"valueOf",
+	"charAt",
 ] as const;
 export type CoreStringSpanRangeOperation =
 	(typeof CORE_STRING_SPAN_RANGE_METHODS)[number];
@@ -170,6 +171,7 @@ export function coreStringSpanRangeAcceptsArgumentCount(
 	operation: CoreStringSpanRangeOperation,
 	count: number,
 ): boolean {
+	if (operation === "charAt") return count <= 1;
 	return (
 		count <= 2 ||
 		operation.startsWith("trim") ||

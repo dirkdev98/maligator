@@ -52,9 +52,9 @@ export function selectNativeSpanContinuations(
 			region.kind === "string-method-chain" ? [region.propertyIp, region.callIp] : [],
 		),
 	);
-	const children = native.specializations.filter(
-		(region) => region.kind === "string-span",
-	);
+	const children = native.specializations
+		.filter((region) => region.kind === "string-span")
+		.filter((region) => region.rangeOperation !== "charAt");
 	type Child = { callIp: number; propertyIp: number; depth: number };
 	const childCalls = new Map<number, Child>(
 		children.map((region) => [region.callIp, { ...region, depth: 1 }]),
@@ -133,6 +133,7 @@ export function selectNativeSpanContinuations(
 			}
 			if (
 				operation !== undefined &&
+				operation !== "charAt" &&
 				coreStringSpanRangeAcceptsArgumentCount(operation, call.arguments.length)
 			)
 				sources.push({

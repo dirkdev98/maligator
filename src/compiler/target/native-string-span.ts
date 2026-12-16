@@ -163,6 +163,24 @@ export function validateNativeStringSpan(
 	)
 		fail();
 	const consumers = new Map(region.consumers.map((consumer) => [consumer.ip, consumer]));
+	if (region.rangeOperation === "charAt") {
+		const read = region.consumers.find(({ kind }) => kind === "charCodeAtCall");
+		const propertyRead = region.consumers.find(
+			({ kind }) => kind === "charCodeAtProperty",
+		);
+		const call = read === undefined ? undefined : instructions[read.ip];
+		const load = propertyRead === undefined ? undefined : instructions[propertyRead.ip];
+		if (
+			(call?.opcode !== "CALL" && call?.opcode !== "CALL_KNOWN") ||
+			call.arguments.length !== 1 ||
+			(call.opcode === "CALL"
+				? region.consumers.length !== 2 ||
+					!isStaticPropertyLoad(load) ||
+					load.dst !== call.callee
+				: region.consumers.length !== 1)
+		)
+			fail();
+	}
 	const payload = new Set(
 		[region.propertyIp, region.callIp, ...consumers.keys()].filter((ip) => ip >= 0),
 	);

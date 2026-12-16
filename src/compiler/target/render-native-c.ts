@@ -1060,19 +1060,20 @@ const STRING_RANGE_KERNELS: Readonly<Record<string, string>> = {
 	"String.prototype.substr": "SUBSTR",
 };
 
-const STRING_SPAN_RANGE_KERNELS: Readonly<Record<CoreStringSpanRangeOperation, string>> =
-	{
-		slice: "SLICE",
-		substring: "SUBSTRING",
-		substr: "SUBSTR",
-		trim: "TRIM",
-		trimStart: "TRIM_START",
-		trimEnd: "TRIM_END",
-		trimLeft: "TRIM_START",
-		trimRight: "TRIM_END",
-		toString: "TO_STRING",
-		valueOf: "VALUE_OF",
-	};
+const STRING_SPAN_RANGE_KERNELS: Readonly<
+	Record<Exclude<CoreStringSpanRangeOperation, "charAt">, string>
+> = {
+	slice: "SLICE",
+	substring: "SUBSTRING",
+	substr: "SUBSTR",
+	trim: "TRIM",
+	trimStart: "TRIM_START",
+	trimEnd: "TRIM_END",
+	trimLeft: "TRIM_START",
+	trimRight: "TRIM_END",
+	toString: "TO_STRING",
+	valueOf: "VALUE_OF",
+};
 
 /** Guarded call sites by operation, naming the runtime's MalStringGuardedMethod. */
 const STRING_GUARDED_METHODS: Readonly<Record<string, string>> = {
@@ -10421,11 +10422,14 @@ function emitBody(
 	}
 	for (const site of stringSpanSites.values()) {
 		const id = site.producerIp;
-		lines.push(
-			`bool __string_span_${id}_active = false;`,
-			`usize __string_span_${id}_start = 0;`,
-			`usize __string_span_${id}_end = 0;`,
-		);
+		lines.push(`bool __string_span_${id}_active = false;`);
+		if (site.span?.rangeOperation === "charAt")
+			lines.push(`MalValue __string_span_${id}_unit = MAL_VALUE_UNDEFINED;`);
+		else
+			lines.push(
+				`usize __string_span_${id}_start = 0;`,
+				`usize __string_span_${id}_end = 0;`,
+			);
 	}
 	for (const action of indexedLengthLoopActionByIp.values()) {
 		if (action.role !== "load") continue;
@@ -21481,6 +21485,27 @@ class NativeInstructionEmission {
 					instruction.arguments[index] === undefined
 						? "MAL_VALUE_UNDEFINED"
 						: this.boxedOperand(instruction.arguments[index]);
+				if (operation === "charAt") {
+					// Only primitive coercion can run before the second lookup is known safe.
+					const position = instruction.arguments[0];
+					const number =
+						position === undefined ? "0.0" : this.nativeNumberOperand(position);
+					const index = `${prefix}_index`;
+					const primitive =
+						number === null
+							? ` && mal_ops_try_primitive_to_number(${argument(0)}, &${index})`
+							: "";
+					return [
+						`f64 ${index} = ${number ?? "0.0"};`,
+						`${prefix}_active = MAL_PRIMORDIALS_LOCKED && mal_value_is_string(${receiver})${primitive};`,
+						`if (${prefix}_active) {`,
+						`  ${prefix}_unit = mal_builtin_string_char_code_at_number(${receiver}, ${index});`,
+						`  r${instruction.dst} = MAL_VALUE_UNDEFINED;`,
+						`} else {`,
+						...ordinary.map((line) => `  ${line}`),
+						`}`,
+					];
+				}
 				return [
 					`${materialized} = MAL_VALUE_UNDEFINED;`,
 					`${source} = MAL_VALUE_UNDEFINED;`,
@@ -21534,6 +21559,52 @@ class NativeInstructionEmission {
 				];
 			}
 			if (consumer === undefined) throw new Error("String-span action has no consumer");
+			if (span?.rangeOperation === "charAt") {
+				if (
+					role === "charCodeAtProperty" &&
+					instruction.opcode === "LOAD_PROPERTY_STATIC"
+				) {
+					return [
+						`if (${prefix}_active) {`,
+						`  r${instruction.dst} = MAL_VALUE_UNDEFINED;`,
+						`} else {`,
+						...ordinary.map((line) => `  ${line}`),
+						`}`,
+					];
+				}
+				if (
+					role === "charCodeAtCall" &&
+					(instruction.opcode === "CALL" || instruction.opcode === "CALL_KNOWN")
+				) {
+					const position = instruction.arguments[0];
+					const number =
+						position === undefined ? "0.0" : this.nativeNumberOperand(position);
+					const unit = `${prefix}_unit`;
+					const zero =
+						number === null
+							? `mal_ops_is_number(${this.boxedOperand(position!)}) && mal_ops_number_as_f64(${this.boxedOperand(position!)}) == 0.0`
+							: `${number} == 0.0`;
+					const fallback = this.knownNativeCall(
+						"String.prototype.charCodeAt",
+						`mal_value_from_string(mal_value_is_int32(${unit}) ? mal_intrinsic_code_unit(vm, (c16) mal_value_to_i32(${unit})) : mal_intrinsic_ascii(vm, ""))`,
+						instruction.arguments.map(this.boxedOperand.bind(this)),
+					);
+					return [
+						`if (${prefix}_active) {`,
+						`  if (${zero}) {`,
+						`    r${instruction.dst} = ${this.callValue(instruction.dst, unit)};`,
+						`  } else {`,
+						`    MalValue result = ${fallback};`,
+						`    ${this.throwCheck()}`,
+						`    r${instruction.dst} = ${this.callValue(instruction.dst, "result")};`,
+						`  }`,
+						`} else {`,
+						...ordinary.map((line) => `  ${line}`),
+						`}`,
+					];
+				}
+				throw new Error("Unexpected charAt span consumer");
+			}
 			const materialize = materializeSpan(site, consumer.value);
 			let guard = `${prefix}_active`;
 			const declarations: Array<string> = [];
