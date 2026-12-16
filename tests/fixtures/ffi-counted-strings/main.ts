@@ -69,6 +69,33 @@ check(text_calls() === beforeNul, "legacy NUL rejection precedes C");
 const heapLatin1 = Buffer.alloc(4096, 0xe9).toString("latin1");
 check(text_legacy(heapLatin1) === 8192, "heap Latin-1 is terminated after expansion");
 check(text_view(heapLatin1) === heapLatin1, "heap Latin-1 preserves every expanded byte");
+for (const [units, firstHigh] of [
+	[255, 127],
+	[258, 255],
+	[258, 256],
+	[258, 257],
+	[255, 255],
+	[256, 256],
+] as const) {
+	const input = Buffer.alloc(units, 0x78).fill(0xe9, firstHigh).toString("latin1");
+	check(
+		text_view(input) === input,
+		"counted UTF-8 keeps the ASCII prefix and Latin-1 suffix",
+	);
+	check(
+		text_legacy(input) === 2 * units - firstHigh,
+		"the C string ends after the UTF-8 suffix",
+	);
+}
+for (const nulIndex of [17, 119, 190]) {
+	const units = Buffer.alloc(255, 0x78).fill(0xe9, 127);
+	units[nulIndex] = 0;
+	const input = units.toString("latin1");
+	const calls = text_calls();
+	rejects(() => text_legacy(input), TypeError);
+	check(text_calls() === calls, "a NUL in either segment rejects before calling C");
+	check(text_view(input) === input, "counted UTF-8 retains a NUL in either segment");
+}
 const beforeOverflow = text_calls();
 rejects(() => text_narrow("é".repeat(128)), RangeError);
 check(text_calls() === beforeOverflow, "byte count overflow precedes C");

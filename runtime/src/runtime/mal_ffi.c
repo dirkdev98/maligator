@@ -135,6 +135,30 @@ bool mal_ffi_to_uint64(
     return true;
 }
 
+typedef u8 MalFfiAsciiBlock __attribute__((vector_size(16)));
+
+static usize ffi_copy_ascii_prefix(const u8 *units, usize count, char *out, bool *nul) {
+    usize index = 0;
+    MalFfiAsciiBlock minimum = (MalFfiAsciiBlock) {0} + (u8) 1;
+    // Keep long ASCII inputs on wide loads and stores despite the early exit.
+    MalFfiAsciiBlock block[4];
+    for (; count - index >= sizeof(block); index += sizeof(block)) {
+        memcpy(block, units + index, sizeof(block));
+        if (__builtin_reduce_max(block[0] | block[1] | block[2] | block[3]) >= 0x80) break;
+        MalFfiAsciiBlock first = __builtin_elementwise_min(block[0], block[1]);
+        MalFfiAsciiBlock second = __builtin_elementwise_min(block[2], block[3]);
+        minimum = __builtin_elementwise_min(minimum, __builtin_elementwise_min(first, second));
+        memcpy(out + index, block, sizeof(block));
+    }
+    bool zero = __builtin_reduce_min(minimum) == 0;
+    for (; index < count && units[index] < 0x80; index++) {
+        zero |= units[index] == 0;
+        out[index] = (char) units[index];
+    }
+    *nul = zero;
+    return index;
+}
+
 /** Latin-1 into UTF-8, expanding each high byte to two; `out` holds twice `count` bytes. */
 static __attribute__((noinline)) usize ffi_latin1_to_utf8(const u8 *units, usize count, u8 *out) {
     usize written = 0;
@@ -230,31 +254,24 @@ bool mal_ffi_to_string(
     bool encoded = false;
     bool nul = false;
     if (flat_latin1) {
-        // A flat ASCII string is its own UTF-8: one byte-wide pass copies it and checks
-        // for high bytes and NULs. Latin-1 then expands each high byte to two.
         const u8 *units_flat = string->storage == MAL_STRING_STORAGE_INLINE
             ? mal_string_inline_latin1(string) : string->latin1_units;
-        u8 high = 0;
-        u8 zero = 0;
-        for (usize index = 0; index < units; index++) {
-            u8 unit = units_flat[index];
-            high |= unit;
-            zero |= unit == 0;
-            data[index] = (char) unit;
-        }
-        nul = zero != 0;
-        if (high < 0x80) {
-            length = units;
-        } else {
+        length = ffi_copy_ascii_prefix(units_flat, units, data, &nul);
+        encoded = length == units;
+        if (!encoded) {
             if (units > (capacity - 1) / 2) {
                 // A heap buffer already has the full bound. Here units fit inline.
                 data = malloc(units * 2 + 1);
                 if (data == nullptr) return mal_ffi_out_of_memory(vm);
+                // The ownership flag shares storage with the inline prefix.
+                memcpy(data, out->inline_data, length);
                 out->borrowed = false;
             }
-            length = ffi_latin1_to_utf8(units_flat, units, (u8 *) data);
+            const u8 *suffix = units_flat + length;
+            usize suffix_units = units - length;
+            nul = nul || memchr(suffix, 0, suffix_units) != nullptr;
+            length += ffi_latin1_to_utf8(suffix, suffix_units, (u8 *) data + length);
         }
-        encoded = high < 0x80;
         flat = false;
     }
     if (flat) {
