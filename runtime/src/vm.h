@@ -2410,6 +2410,7 @@ typedef struct MalVm {
     bool node_v8_expose_gc;
     /** Enabled JS callbacks and the Promise observation owed through the next checkpoint. */
     u8 async_hook_flags;
+    bool async_promise_hooks_available;
 
     /** Kept indirect so literal CommonJS graphs can omit the dynamic builtin registry. */
     MalValue (*node_builtin_loader)(struct MalVm *vm, MalString *name);

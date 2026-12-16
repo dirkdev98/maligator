@@ -1115,6 +1115,12 @@ static MalValue mal_promise_reject_abrupt(MalVm *vm, MalValue cap_reject, MalVal
     return cap_promise;
 }
 
+static bool mal_promise_combinator_hooks_possible(MalVm *vm) {
+    // Hooks enabled after admission can still observe queued dependent reactions.
+    return vm->async_hook_flags != 0 || vm->async_promise_hooks_available ||
+        vm->node_builtin_loader != nullptr;
+}
+
 /** Invoke nextPromise.then(onFulfilled, onRejected). When discard_safe is true,
  * both runtime-owned handlers are proven to complete normally with undefined,
  * so a canonical current-realm Promise needs neither the protected intrinsic
@@ -1129,7 +1135,7 @@ static bool mal_promise_invoke_then(
     MalValue roots[4] = {promise, on_fulfilled, on_rejected, mal_value_new_undefined()};
     MalRootSpan span;
     mal_gc_root(&span, roots, 4);
-    if (discard_safe) {
+    if (discard_safe && !mal_promise_combinator_hooks_possible(vm)) {
         if (mal_promise_is_canonical_intrinsic(
                 vm,
                 roots[0],
@@ -1333,24 +1339,26 @@ void mal_promise_combinator_continue(
 }
 
 /**
- * Dense canonical inputs can register every occurrence without invoking JavaScript.
- * Protectors retain Array iteration, PromiseResolve, then and species observations;
- * later reactions retain their FIFO positions and recheck final resolution effects.
+ * Protectors retain Array iteration, PromiseResolve, then and species observations.
+ * Promise.all primitives occupy the same FIFO job positions as their fulfilled wrappers.
+ * With hooks active, the generic path creates the observable wrapper and dependent promises.
  */
 static bool mal_promise_combinator_try_dense(
     MalVm *vm, MalValue constructor, const MalValue *args, i32 arg_count,
     MalPromiseCombinatorKind kind, MalValue *result
 ) {
     if (constructor != vm->intrinsics[MAL_INTRINSIC_PROMISE_CONSTRUCTOR] ||
-        !mal_vm_watched_methods_intact(vm) || arg_count < 1 ||
-        !mal_value_is_array_object(args[0])) return false;
+        !mal_vm_watched_methods_intact(vm) || mal_promise_combinator_hooks_possible(vm) ||
+        arg_count < 1 || !mal_value_is_array_object(args[0])) return false;
     MalArrayObject *source = mal_value_to_array_object(args[0]);
     u32 count = source->length;
     if (source->dense_count < count ||
         (count > 0 && source->elements == nullptr)) return false;
     for (u32 index = 0; index < count; index++) {
-        if (!mal_promise_is_canonical_intrinsic(
-                vm, source->elements[index], constructor)) return false;
+        MalValue input = source->elements[index];
+        if (kind == MAL_PROMISE_COMBINATOR_ALL && !mal_value_is_object(input) &&
+            !mal_value_is_array_hole(input)) continue;
+        if (!mal_promise_is_canonical_intrinsic(vm, input, constructor)) return false;
     }
     MalDeferredValuesCursor cursor;
     if (!mal_vm_deferred_array_values_begin(vm, args[0], &cursor)) return false;
@@ -1382,7 +1390,13 @@ static bool mal_promise_combinator_try_dense(
         roots[3] = mal_value_from_heap((MalHeapHeader *) mal_promise_combinator_state_new(
             vm, roots[1], roots[2], count, kind));
         for (u32 index = 0; index < count; index++) {
-            MalPromiseObject *promise = mal_value_to_promise_object(source->elements[index]);
+            MalValue input = source->elements[index];
+            if (!mal_value_is_object(input)) {
+                mal_vm_enqueue_promise_combinator_job(
+                    vm, roots[3], index, constructor, false, input);
+                continue;
+            }
+            MalPromiseObject *promise = mal_value_to_promise_object(input);
             mal_promise_mark_handled(vm, promise);
             if (promise->state == MAL_PROMISE_PENDING) {
                 mal_promise_append_combinator_reaction(vm, promise, roots[3], index, constructor);
