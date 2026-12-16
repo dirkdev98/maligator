@@ -1126,6 +1126,8 @@ typedef struct PortRecord {
     MalValue forward;
     // BroadcastChannel name; undefined for MessagePorts.
     MalValue name;
+    byte *broadcast_name;
+    usize broadcast_name_length;
     Endpoint *endpoint; // null once closed or transferred away
     PostingPolicy posting_policy;
     Listeners listeners;
@@ -2220,6 +2222,7 @@ static bool port_dispatch(MalVm *vm, PortRecord *port, const char *name, MalValu
 static void port_record_release(PortRecord *port) {
     if (--port->refs != 0) return;
     free(port->listeners.items);
+    free(port->broadcast_name);
     free(port);
 }
 
@@ -2976,7 +2979,7 @@ typedef struct BroadcastMember {
     struct BroadcastMember *next;
     Channel *channel;
     usize name_length;
-    char name[];
+    const byte *name;
 } BroadcastMember;
 
 static pthread_mutex_t g_broadcast_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -2984,13 +2987,12 @@ static BroadcastMember *g_broadcast_head;
 static BroadcastMember *g_broadcast_tail;
 
 static bool broadcast_join(Channel *channel, const byte *name, usize name_length) {
-    BroadcastMember *member = malloc(sizeof(BroadcastMember) + name_length + 1);
+    BroadcastMember *member = malloc(sizeof(BroadcastMember));
     if (member == nullptr) return false;
     member->next = nullptr;
     member->channel = channel;
     member->name_length = name_length;
-    memcpy(member->name, name, name_length);
-    member->name[name_length] = '\0';
+    member->name = name;
     pthread_mutex_lock(&g_broadcast_mutex);
     if (g_broadcast_tail != nullptr) g_broadcast_tail->next = member;
     else g_broadcast_head = member;
@@ -3050,7 +3052,7 @@ static MalValue broadcast_construct(MalVm *vm, MalValue receiver, const MalValue
         if (mal_value_is_object(roots[3])) roots[2] = roots[3];
     }
     usize length = 0;
-    byte *bytes = mal_string_to_utf8(name, &length);
+    byte *bytes = mal_string_to_utf8(mal_value_to_string(roots[1]), &length);
     Channel *channel = bytes == nullptr ? nullptr
         : channel_new(WORKERS_NODE_MAX_MESSAGES, WORKERS_NODE_MAX_BYTES,
             WORKERS_NODE_MAX_BYTES, POST_NODE);
@@ -3063,16 +3065,18 @@ static MalValue broadcast_construct(MalVm *vm, MalValue receiver, const MalValue
         mal_vm_throw_allocation_error(vm);
         goto done;
     }
-    free(bytes);
     roots[3] = port_wrapper_new(vm, &channel->side[0]);
     if (thrown(vm)) {
         broadcast_leave(channel);
         channel_release(channel);
+        free(bytes);
         goto done;
     }
     mal_object_set_prototype_pointer(mal_value_to_object(roots[3]), mal_value_to_object(roots[2]));
     PortRecord *port = receiver_record(roots[3]);
     port->broadcast = true;
+    port->broadcast_name = bytes;
+    port->broadcast_name_length = length;
     mal_value_to_event_target_object(roots[3])->native_ops = &g_broadcast_ops;
     port_edge_store(port, &port->name, roots[1]);
     // Node starts and refs the handle at construction by listening for 'message'.
@@ -3162,29 +3166,25 @@ static MalValue broadcast_post_message(MalVm *vm, MalValue receiver, const MalVa
     u64 bytes = mal_serialized_value_size(snapshot);
     // A getter may have closed this channel; the post still reaches the others.
     Channel *self = port->endpoint != nullptr ? port->endpoint->channel : nullptr;
-    PortRecord *sender = receiver_record(receiver);
-    usize name_length = 0;
-    byte *name = mal_string_to_utf8(mal_value_to_string(sender->name), &name_length);
+    const byte *name = port->broadcast_name;
+    usize name_length = port->broadcast_name_length;
     Channel **targets = nullptr;
     usize count = 0;
-    if (name != nullptr) {
-        pthread_mutex_lock(&g_broadcast_mutex);
-        usize cap = 0;
-        for (BroadcastMember *member = g_broadcast_head; member != nullptr; member = member->next) {
-            if (member->channel == self || member->name_length != name_length ||
-                memcmp(member->name, name, name_length) != 0) continue;
-            if (count == cap) {
-                cap = cap == 0 ? 4 : cap * 2;
-                Channel **grown = realloc(targets, cap * sizeof(Channel *));
-                if (grown == nullptr) break;
-                targets = grown;
-            }
-            channel_retain(member->channel);
-            targets[count++] = member->channel;
+    pthread_mutex_lock(&g_broadcast_mutex);
+    usize cap = 0;
+    for (BroadcastMember *member = g_broadcast_head; member != nullptr; member = member->next) {
+        if (member->channel == self || member->name_length != name_length ||
+            memcmp(member->name, name, name_length) != 0) continue;
+        if (count == cap) {
+            cap = cap == 0 ? 4 : cap * 2;
+            Channel **grown = realloc(targets, cap * sizeof(Channel *));
+            if (grown == nullptr) break;
+            targets = grown;
         }
-        pthread_mutex_unlock(&g_broadcast_mutex);
+        channel_retain(member->channel);
+        targets[count++] = member->channel;
     }
-    free(name);
+    pthread_mutex_unlock(&g_broadcast_mutex);
     AdmitResult failure = ADMIT_OK;
     for (usize i = 0; i < count; i++) {
         broadcast_deliver(targets[i], payload, bytes, &failure);
