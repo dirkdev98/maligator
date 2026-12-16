@@ -152,7 +152,7 @@ import type {
 /** Host-compiler cache format. This metadata never reaches the VM loader. */
 export const COMPILER_ARTIFACT_MAGIC = 0x434c414d; // "MALC" little-endian
 // Internal artifacts are hard cut-overs: stale cache entries rebuild.
-export const COMPILER_ARTIFACT_VERSION = 537;
+export const COMPILER_ARTIFACT_VERSION = 538;
 
 /** Direct entries of C library bindings, as `binding-unit.ts` names them. */
 const FOREIGN_CALL_SYMBOL = /^mal_ffi_direct\d+_\w+$/;
@@ -1061,7 +1061,21 @@ function writeNativeStorage(w: Writer, storage: NativeStoragePlan | undefined): 
 	}
 	w.u32(storage.numericLoopRegions.length);
 	for (const plan of storage.numericLoopRegions) {
-		w.u8(plan.kind === "integer" ? 0 : plan.kind === "fixed-numeric" ? 1 : 2);
+		switch (plan.kind) {
+			case "integer":
+				w.u8(0);
+				break;
+			case "fixed-numeric":
+				w.u8(1);
+				break;
+			case "array-iteration":
+				w.u8(2);
+				break;
+			case "number-record":
+				w.u8(3);
+				w.i32(plan.storeIp);
+				break;
+		}
 		if (plan.kind === "array-iteration") {
 			w.i32(plan.initializeIp);
 			w.i32(plan.iterator);
@@ -1694,10 +1708,16 @@ function readNativeStorage(r: Reader): NativeStoragePlan {
 	// The integer variant carries only the kind tag before the shared fields.
 	for (let i = 0, count = r.count(13); i < count; i++) {
 		const kindTag = r.u8();
-		if (kindTag > 2) throw new RangeError("Invalid native numeric loop kind");
-		const storage =
+		if (kindTag > 3) throw new RangeError("Invalid native numeric loop kind");
+		const simpleStorage =
 			kindTag === 0
 				? { kind: "integer" as const }
+				: kindTag === 3
+					? { kind: "number-record" as const, storeIp: r.i32() }
+					: undefined;
+		const storage =
+			simpleStorage !== undefined
+				? simpleStorage
 				: kindTag === 2
 					? (() => {
 							const initializeIp = r.i32(),
@@ -1818,7 +1838,9 @@ function readNativeStorage(r: Reader): NativeStoragePlan {
 										...(lentOnly === 1 ? { lentOnly: true as const } : {}),
 										...(expectedTag === 0
 											? {}
-											: { expectedKind: numericTypedArrayKindFromTag(expectedTag - 1) }),
+											: {
+													expectedKind: numericTypedArrayKindFromTag(expectedTag - 1),
+												}),
 									};
 								}),
 							};

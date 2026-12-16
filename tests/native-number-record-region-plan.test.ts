@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { resolveBuildConfig } from "../src/build-config.ts";
 import { analyzeSourceAndRunSemanticAnalysis } from "../src/compiler/frontend/semantic-analysis.ts";
 import { compileSemanticProgramToProgramImage } from "../src/compiler/pipeline/compile-core.ts";
+import { compileEntrypoint } from "../src/compiler/pipeline/compile-program.ts";
 import { compilerProgramFactsFromConfig } from "../src/compiler/shared/compiler-facts.ts";
 import {
 	deserializeCompilerArtifact,
@@ -235,6 +236,42 @@ describe("native number record regions", () => {
 			expect(plan!.claimedIps).not.toContain(ip);
 			expect(plan!.claimedIps).not.toContain(target);
 		}
+	});
+
+	it("verifies the store in a loop-wide Number record admission after serialization", () => {
+		const image = compileEntrypoint("tests/local/inlined-number-result.mjs");
+		const index = image.native.functions.findIndex(
+			({ body }) =>
+				String.fromCharCode(
+					...(image.runtime.stringConstants[body.nameStringIndex] ?? []),
+				) === "sumCosts",
+		);
+		const owner = image.native.functions[index]!;
+		const loops = owner.storage!.numericLoopRegions;
+		const slot = loops.findIndex(({ kind }) => kind === "number-record");
+		const loop = loops[slot];
+		expect(loop?.kind).toBe("number-record");
+		if (loop?.kind !== "number-record") throw new Error("Missing Number record loop");
+		expect(
+			deserializeCompilerArtifact(serializeCompilerArtifact(image)).native.functions[
+				index
+			]!.storage!.numericLoopRegions[slot],
+		).toEqual(loop);
+		expect(() =>
+			serializeCompilerArtifact({
+				...image,
+				native: {
+					...image.native,
+					functions: image.native.functions.with(index, {
+						...owner,
+						storage: {
+							...owner.storage!,
+							numericLoopRegions: loops.with(slot, { ...loop, storeIp: loop.entryIp }),
+						},
+					}),
+				},
+			}),
+		).toThrow(/invalid or stale storage plan/);
 	});
 
 	it("keeps two-field reads outside a loop on the projected path", () => {

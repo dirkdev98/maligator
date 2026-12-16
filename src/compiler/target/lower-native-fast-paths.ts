@@ -265,6 +265,11 @@ export type NativeNumericLoopRegionPlan = NativeNumericLoopRegionBase &
 	(
 		| { readonly kind: "integer" }
 		| {
+				/** One invariant receiver whose own Number fields the entry admits. */
+				readonly kind: "number-record";
+				readonly storeIp: number;
+		  }
+		| {
 				/** A for-of over an Array whose deferred cursor the header steps. */
 				readonly kind: "array-iteration";
 				readonly initializeIp: number;
@@ -1226,12 +1231,24 @@ function numberRecordAdmittedCheck(
 ): readonly [BytecodeInstruction, BytecodeInstruction] | undefined {
 	const load = fn.instructions[ip - 1];
 	const check = fn.instructions[ip];
-	const branch = fn.instructions[ip + 1];
 	if (
 		load?.opcode !== "LOAD_PROPERTY_STATIC" ||
 		load.object !== object ||
 		check?.opcode !== "TYPEOF_COMPARE" ||
-		check.src !== load.dst ||
+		check.src !== load.dst
+	)
+		return undefined;
+	return numberRecordAssumeNumber(fn, ip);
+}
+
+function numberRecordAssumeNumber(
+	fn: BytecodeFunction,
+	ip: number,
+): readonly [BytecodeInstruction, BytecodeInstruction] | undefined {
+	const check = fn.instructions[ip];
+	const branch = fn.instructions[ip + 1];
+	if (
+		check?.opcode !== "TYPEOF_COMPARE" ||
 		check.expected !== "number" ||
 		branch?.opcode !== "JUMP_IF" ||
 		branch.cond !== check.dst
@@ -1392,6 +1409,7 @@ export function numberRecordDataflow(
 	entry: {
 		readonly loads: ReadonlySet<number>;
 		readonly guards: ReadonlySet<number>;
+		readonly numberChecks?: ReadonlyMap<number, number>;
 	} = { loads: new Set(), guards: new Set() },
 	// Moves a loop region performs on the frame registers themselves.
 	frameCopies: ReadonlySet<number> = new Set(),
@@ -1625,7 +1643,9 @@ export function numberRecordDataflow(
 				default:
 					admitted = instruction.opcode === "JUMP";
 			}
-		if (!admitted) return undefined;
+		const checkedNumber = entry.numberChecks?.get(ip);
+		if (!admitted || (checkedNumber !== undefined && !read(checkedNumber, "number")))
+			return undefined;
 		const after = new Set(before);
 		const entryLoad =
 			((instruction.opcode === "LOAD_GLOBAL" ||
@@ -1741,6 +1761,40 @@ function numberRecordFields(
 		if (!builtin && ((!inLoop && accesses <= 4) || !arithmetic)) return undefined;
 	}
 	return Object.freeze([...fields.values()]);
+}
+
+export function numericLoopNumberRecordFields(
+	fn: BytecodeFunction,
+	ips: ReadonlyArray<number>,
+	entryLoads: ReadonlySet<number>,
+): NativeNumberRecordRegionPlan["fields"] | undefined {
+	return numberRecordFields(
+		fn,
+		ips.filter((ip) => !entryLoads.has(ip)),
+		true,
+	);
+}
+
+/** The scalar dataflow must prove every Number test this view assumes. */
+export function numericLoopNumberRecordView(
+	fn: BytecodeFunction,
+	members: ReadonlySet<number>,
+) {
+	let instructions: Array<BytecodeInstruction> | undefined;
+	const numberChecks = new Map<number, number>();
+	for (const ip of members) {
+		const op = fn.instructions[ip]!;
+		if (op.opcode !== "TYPEOF_COMPARE" || !members.has(ip + 1)) continue;
+		const assumed = numberRecordAssumeNumber(fn, ip);
+		if (assumed === undefined) continue;
+		instructions ??= [...fn.instructions];
+		[instructions[ip], instructions[ip + 1]] = assumed;
+		numberChecks.set(ip, op.src);
+	}
+	return {
+		fn: instructions === undefined ? fn : { ...fn, instructions },
+		numberChecks,
+	};
 }
 
 function admitNumberRecordRegion(
@@ -4082,7 +4136,12 @@ function fixedNumericLoopStorage(
  * A region may replace an existing property specialization only when its own
  * entry or element guards cover that operation.
  */
-type NumericLoopLoadUse = "entry-load" | "record-field" | "int32-element" | undefined;
+type NumericLoopLoadUse =
+	| "entry-load"
+	| "record-field"
+	| "number-record-field"
+	| "int32-element"
+	| undefined;
 
 function numericLoopLoadUse(
 	fn: BytecodeFunction,
@@ -4498,8 +4557,86 @@ function recordIterationEntryLoads(
 		: new Set(loads);
 }
 
-function lowerNumericLoopRegion(
+function numericLoopNumberRecordCandidate(
 	fn: BytecodeFunction,
+	shape: NativeNumericLoopShape,
+	body: NativeBodyFacts,
+	representations: ReadonlyArray<VmRegisterRepresentation>,
+	invariantLoadCandidates: ReadonlySet<number>,
+	strings: ReadonlyArray<ReadonlyArray<number>>,
+) {
+	if (shape.inner.size !== 0) return undefined;
+	const stores = shape.order.filter(
+		(ip) => fn.instructions[ip]!.opcode === "STORE_PROPERTY_STATIC",
+	);
+	if (stores.length !== 1) return undefined;
+	const storeIp = stores[0]!;
+	const store = fn.instructions[storeIp] as StaticPropertyStore;
+	if (representations[store.object] !== "boxed") return undefined;
+
+	const guards = shape.order.filter(
+		(ip) => fn.instructions[ip]!.opcode === "GUARD_FUNCTION_INDEX",
+	);
+	if (guards.length !== 1) return undefined;
+	const guardIp = guards[0]!;
+	const guard = fn.instructions[guardIp] as Extract<
+		BytecodeInstruction,
+		{ opcode: "GUARD_FUNCTION_INDEX" }
+	>;
+	const methods = shape.order.filter((ip) => {
+		const op = fn.instructions[ip]!;
+		return op.opcode === "LOAD_PROPERTY_STATIC" && op.dst === guard.callee;
+	});
+	if (methods.length !== 1) return undefined;
+	const methodIp = methods[0]!;
+	const method = fn.instructions[methodIp] as StaticPropertyLoad;
+	if (
+		method.object !== store.object ||
+		!invariantLoadCandidates.has(methodIp) ||
+		!bytecodeDominates(fn, body, storeIp, methodIp) ||
+		!bytecodeDominates(fn, body, methodIp, guardIp)
+	)
+		return undefined;
+
+	const storeKey = strings[store.stringIndex];
+	if (storeKey === undefined || stringConstantIsArrayIndex(storeKey)) return undefined;
+	const sameStoreKey = (stringIndex: number) => {
+		const key = strings[stringIndex];
+		return (
+			key?.length === storeKey.length &&
+			key.every((unit, index) => unit === storeKey[index])
+		);
+	};
+	if (sameStoreKey(method.stringIndex)) return undefined;
+	let readsStoredField = false;
+	for (const ip of shape.order) {
+		const op = fn.instructions[ip]!;
+		if (op.opcode !== "LOAD_PROPERTY_STATIC" || ip === methodIp) continue;
+		if (
+			op.object !== store.object ||
+			!invariantLoadCandidates.has(ip) ||
+			op.stringIndex === method.stringIndex
+		)
+			return undefined;
+		if (sameStoreKey(op.stringIndex)) {
+			if (
+				op.stringIndex !== store.stringIndex ||
+				!bytecodeDominates(fn, body, storeIp, ip)
+			)
+				return undefined;
+			readsStoredField = true;
+		}
+	}
+	if (!readsStoredField) return undefined;
+	const view = numericLoopNumberRecordView(fn, shape.members);
+	// No edge may enter the rewritten branch with a different condition.
+	if ([...view.numberChecks.keys()].some((ip) => body.jumpTargets.has(ip + 1)))
+		return undefined;
+	return { storeIp, methodIp, object: store.object, view };
+}
+
+function lowerNumericLoopRegion(
+	source: BytecodeFunction,
 	header: number,
 	representations: ReadonlyArray<VmRegisterRepresentation>,
 	body: NativeBodyFacts,
@@ -4514,18 +4651,19 @@ function lowerNumericLoopRegion(
 	// Guarded calls `fn` presents as known calls, by their callee registers.
 	builtinCallCandidates: ReadonlyMap<number, { readonly callee: number }>,
 	facts: NativeFunctionPlan["facts"],
+	recordKeys: ReadonlyArray<ReadonlyArray<number>> | undefined,
 ): NativeNumericLoopRegionPlan | undefined {
-	const first = fn.instructions[header];
+	const first = source.instructions[header];
 	// A for-of nested in another's body first copies the outer close handler's state.
 	let stepIp = header;
-	while (fn.instructions[stepIp]?.opcode === "MOVE") stepIp++;
+	while (source.instructions[stepIp]?.opcode === "MOVE") stepIp++;
 	const cursor =
-		fn.instructions[stepIp]?.opcode === "ITERATOR_STEP"
+		source.instructions[stepIp]?.opcode === "ITERATOR_STEP"
 			? cursorSteps.get(stepIp)
 			: undefined;
 	if (cursor !== undefined)
 		return lowerArrayIterationRegion(
-			fn,
+			source,
 			header,
 			stepIp,
 			representations,
@@ -4551,25 +4689,59 @@ function lowerNumericLoopRegion(
 		conflicts(header, undefined)
 	)
 		return undefined;
-	const loop = numericLoopShape(fn, body, header, true, true);
+	const loop = numericLoopShape(source, body, header, true, true);
 	if (loop === undefined) return undefined;
+	const numberRecord =
+		recordKeys === undefined
+			? undefined
+			: numericLoopNumberRecordCandidate(
+					source,
+					loop,
+					body,
+					representations,
+					invariantLoadCandidates,
+					recordKeys,
+				);
+	const fn = numberRecord?.view.fn ?? source;
 	const methods = numericLoopCallMethods(fn, loop.order, codeUnitReads, dataViewCalls);
 	const guarded = numericLoopGuardedShape(
 		fn,
 		body,
 		loop,
 		representations,
-		numericLoopInvariantLoadCandidates(
-			fn,
-			loop,
-			invariantLoadCandidates,
-			methods,
-			foreignCalls,
-		),
+		numberRecord !== undefined
+			? new Set([numberRecord.methodIp])
+			: numericLoopInvariantLoadCandidates(
+					fn,
+					loop,
+					invariantLoadCandidates,
+					methods,
+					foreignCalls,
+				),
 	);
 	if (guarded === undefined) return undefined;
 	const { shape, bindings } = guarded;
 	if (conflicts(shape.entryIp, undefined)) return undefined;
+	if (numberRecord !== undefined) {
+		// In the guarded copy the only write is an admitted own data slot.
+		// No coercion, setter, or call can change the receiver or its prototype.
+		if (
+			bindings.loads.size !== 1 ||
+			!bindings.loads.has(numberRecord.methodIp) ||
+			bindings.guards.size !== 1 ||
+			shape.order.some((ip) => {
+				const op = fn.instructions[ip]!;
+				return (
+					!bindings.loads.has(ip) &&
+					!bindings.guards.has(ip) &&
+					(!numberRecordInstruction(op, numberRecord.object) ||
+						nativeNumericBuiltinInstruction(op) !== undefined)
+				);
+			}) ||
+			(numericLoopNumberRecordFields(fn, shape.order, bindings.loads)?.length ?? 0) < 2
+		)
+			return undefined;
+	}
 	const builtinCalls = numericLoopBuiltinCalls(
 		fn,
 		shape.order,
@@ -4578,17 +4750,20 @@ function lowerNumericLoopRegion(
 		builtinCallCandidates,
 	);
 	if (builtinCalls === undefined) return undefined;
-	const storage = fixedNumericLoopStorage(
-		fn,
-		shape,
-		body,
-		lengthLoads,
-		codeUnitReads,
-		dataViewCalls,
-		foreignCalls,
-		bindings,
-		facts,
-	);
+	const storage =
+		numberRecord !== undefined
+			? undefined
+			: fixedNumericLoopStorage(
+					fn,
+					shape,
+					body,
+					lengthLoads,
+					codeUnitReads,
+					dataViewCalls,
+					foreignCalls,
+					bindings,
+					facts,
+				);
 	if (
 		storage?.views.some(
 			({ object }) =>
@@ -4601,10 +4776,14 @@ function lowerNumericLoopRegion(
 		shape.order.some((ip) => {
 			const opcode = fn.instructions[ip]!.opcode;
 			const use =
-				storage?.int32PrefixLength !== undefined &&
-				(opcode === "LOAD_PROPERTY" || opcode === "STORE_PROPERTY")
-					? "int32-element"
-					: numericLoopLoadUse(fn, ip, bindings.loads, records);
+				numberRecord !== undefined &&
+				(opcode === "LOAD_PROPERTY_STATIC" || opcode === "STORE_PROPERTY_STATIC") &&
+				!bindings.loads.has(ip)
+					? "number-record-field"
+					: storage?.int32PrefixLength !== undefined &&
+						  (opcode === "LOAD_PROPERTY" || opcode === "STORE_PROPERTY")
+						? "int32-element"
+						: numericLoopLoadUse(fn, ip, bindings.loads, records);
 			return conflicts(ip, use);
 		}) ||
 		(storage === undefined &&
@@ -4612,24 +4791,24 @@ function lowerNumericLoopRegion(
 			!numericLoopBindingInstruction(fn, header, bindings))
 	)
 		return undefined;
-	// An invariant load's value is boxed, so outside a region everything computed from it is.
+	// Scalar loops need a profitable operation or a binding they keep unboxed.
 	if (
-		(storage === undefined &&
-			shape.order.some(
-				(ip) =>
-					!integerLoopInstruction(fn.instructions[ip]!) &&
-					!numericLoopBindingInstruction(fn, ip, bindings),
-			)) ||
-		(storage === undefined &&
-			bindings.loads.size === 0 &&
-			!shape.order.some((ip) => {
-				const instruction = fn.instructions[ip]!;
-				return (
-					(instruction.opcode === "BINARY" &&
-						INTEGER_LOOP_PROFITABLE_OPERATORS.has(instruction.operator)) ||
-					nativeNumericBuiltinInstruction(instruction) !== undefined
-				);
-			}))
+		numberRecord === undefined &&
+		storage === undefined &&
+		(shape.order.some(
+			(ip) =>
+				!integerLoopInstruction(fn.instructions[ip]!) &&
+				!numericLoopBindingInstruction(fn, ip, bindings),
+		) ||
+			(bindings.loads.size === 0 &&
+				!shape.order.some((ip) => {
+					const instruction = fn.instructions[ip]!;
+					return (
+						(instruction.opcode === "BINARY" &&
+							INTEGER_LOOP_PROFITABLE_OPERATORS.has(instruction.operator)) ||
+						nativeNumericBuiltinInstruction(instruction) !== undefined
+					);
+				})))
 	)
 		return undefined;
 	const passed = numericLoopPassedGuards(fn, bindings.guards);
@@ -4641,13 +4820,17 @@ function lowerNumericLoopRegion(
 	// An inner back edge polls by leaving at its header, since the iteration's stores
 	// already happened and a restart would repeat them.
 	const exitIps = [...targets, ...shape.inner.keys()].sort((a, b) => a - b);
-	const elided = numericLoopElidedMoves(fn, body, shape, passed, exitIps);
+	// The scalar proof still reads the operands of replaced type checks.
+	const elided =
+		numberRecord === undefined
+			? numericLoopElidedMoves(fn, body, shape, passed, exitIps)
+			: new Set<number>();
 	const flow = numberRecordDataflow(
 		numericLoopElidedView(fn, elided),
 		shape.order,
 		-1,
 		representations,
-		storage !== undefined,
+		storage !== undefined || numberRecord !== undefined,
 		storage?.views.some((view) => view.text === true) === true
 			? codeUnitReads
 			: undefined,
@@ -4660,7 +4843,9 @@ function lowerNumericLoopRegion(
 			]),
 		),
 		bindings.slots,
-		bindings,
+		numberRecord === undefined
+			? bindings
+			: { ...bindings, numberChecks: numberRecord.view.numberChecks },
 	);
 	if (flow === undefined) return undefined;
 	const inputs = new Set(flow.inputs);
@@ -4723,9 +4908,11 @@ function lowerNumericLoopRegion(
 	if (shape.inner.size > 0 && records.size > 0) return undefined;
 	const claimedIps = [...shape.members, shape.entryIp].sort((a, b) => a - b);
 	return Object.freeze({
-		...(storage === undefined
-			? { kind: "integer" as const }
-			: { kind: "fixed-numeric" as const, ...storage }),
+		...(numberRecord !== undefined
+			? { kind: "number-record" as const, storeIp: numberRecord.storeIp }
+			: storage === undefined
+				? { kind: "integer" as const }
+				: { kind: "fixed-numeric" as const, ...storage }),
 		id: header,
 		entryIp: shape.entryIp,
 		inputs: Object.freeze([...inputs].sort((a, b) => a - b)),
@@ -6087,6 +6274,12 @@ export function analyzeNativeFastPaths(
 									use === "record-field" &&
 									plan?.kind === "class-layout" &&
 									plan.site.kind === "slot"
+								) &&
+								!(
+									use === "number-record-field" &&
+									(kind === "exact-own-slot" ||
+										kind === "known-own-data" ||
+										(plan?.kind === "class-layout" && plan.site.kind === "slot"))
 								))
 						);
 					},
@@ -6099,6 +6292,7 @@ export function analyzeNativeFastPaths(
 					invariantLoadCandidates,
 					builtinCalls,
 					native.facts,
+					native.mode === "direct" ? stringConstants : undefined,
 				);
 				// numericLoopShape treats resume and handler labels as independent entries.
 				// Coroutine frames do not allocate record-column storage for the loop.

@@ -3196,6 +3196,28 @@ static inline __attribute__((always_inline)) bool mal_vm_number_record_begin(
     return true;
 }
 
+/** Resolve a loop's own data slot without needing an earlier load or store at its site. */
+static inline bool mal_vm_number_record_own_field(
+    const MalNumberRecord *record, MalValue key, bool writable,
+    MalNumberRecordField *field, f64 *value
+) {
+    MAL_PERF_COUNT(number_record_field_checks);
+    if (record->object->header.type != MAL_HEAP_OBJECT ||
+        mal_object_has_public_overflow(record->object)) {
+        return false;
+    }
+    i32 found = mal_shape_find(record->shape, mal_key_from_value(key), MAL_SHAPE_FIND_GET_OWN);
+    if (found < 0) return false;
+    const MalShapeProp *prop = &record->shape->props[found];
+    if ((prop->attrs & MAL_PROPERTY_ACCESSOR) ||
+        (writable && !(prop->attrs & MAL_PROPERTY_WRITABLE)) ||
+        prop->slot > UINT8_MAX) {
+        return false;
+    }
+    *field = (MalNumberRecordField) {.slot = (u8) prop->slot};
+    return mal_ops_try_number_as_f64(((const MalValue *) record->fields)[prop->slot], value);
+}
+
 /** A shape-mode row proves an own data field, and a store row also proves it writable. */
 static inline __attribute__((always_inline)) bool mal_vm_number_record_field_value(
     const MalNumberRecord *record, const MalInlineCache *ic, MalShapeSnapshot *snapshot,

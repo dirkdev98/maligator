@@ -1983,6 +1983,8 @@ export function validateNativeStorage(
 			const expected = selected[index]!;
 			return (
 				plan.kind === expected.kind &&
+				(plan.kind !== "number-record" ||
+					(expected.kind === "number-record" && plan.storeIp === expected.storeIp)) &&
 				(plan.kind !== "array-iteration" ||
 					(expected.kind === "array-iteration" &&
 						plan.initializeIp === expected.initializeIp &&

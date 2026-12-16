@@ -113,6 +113,8 @@ import {
 	numericLoopEntryCheck,
 	numericLoopFrameCopies,
 	numericLoopHasTerminalStore,
+	numericLoopNumberRecordFields,
+	numericLoopNumberRecordView,
 	numericLoopPassedGuards,
 	numericLoopRegionSuccessors,
 	numericLoopSupportsCheckedIntegers,
@@ -2500,6 +2502,7 @@ interface NumericLoopRegionContext {
 	readonly source: BytecodeFunction;
 	readonly reps: ReadonlyArray<VmRegisterRepresentation>;
 	readonly propertyCache: () => string;
+	readonly propertyKey: (index: number) => string;
 	/** The C statement that performs the entry load or callee check at an instruction. */
 	readonly entryLoad: (ip: number) => string;
 	/** The C lvalue of a global slot. */
@@ -2532,11 +2535,16 @@ function numericLoopRegionAnalysis(
 	plan: NativeNumericLoopRegionPlan,
 ) {
 	const builtin = numericLoopRegionBuiltinCalls(source, plan, nativeInstructions);
-	const fn = numericLoopElidedView(builtin.fn, plan.elided);
 	const members = new Set(plan.claimedIps.filter((ip) => ip !== plan.entryIp));
+	const record =
+		plan.kind === "number-record"
+			? numericLoopNumberRecordView(builtin.fn, members)
+			: undefined;
+	const fn = numericLoopElidedView(record?.fn ?? builtin.fn, plan.elided);
 	const entry = {
 		loads: new Set(plan.invariantLoads ?? []),
 		guards: new Set(plan.calleeGuards ?? []),
+		numberChecks: record?.numberChecks,
 	};
 	// The last check of each dispatch chain holds throughout once the entry required one
 	// of the chain's checks, so its branch always takes the target.
@@ -3077,7 +3085,30 @@ function emitNumericLoopRegion(
 		(int32Prefix !== undefined ||
 			plan.views.every((view) => !view.writable) ||
 			numericLoopHasTerminalStore(fn, plan.id, order));
-	const records = new Set(plan.kind !== "integer" ? (plan.records ?? []) : []);
+	const records = new Set(
+		plan.kind === "array-iteration" || plan.kind === "fixed-numeric"
+			? (plan.records ?? [])
+			: [],
+	);
+	const recordFields = new Map<number, number>();
+	const recordDeclarations: Array<string> = [];
+	if (plan.kind === "number-record") {
+		const store = fn.instructions[plan.storeIp]!;
+		const fields = numericLoopNumberRecordFields(fn, order, entry.loads);
+		if (store.opcode !== "STORE_PROPERTY_STATIC" || fields === undefined)
+			throw new Error("Invalid Number record loop fields");
+		recordDeclarations.push(`  MalNumberRecord ${id}_record;`);
+		guards.push(`mal_vm_number_record_begin(${r(store.object)}, true, &${id}_record)`);
+		for (const [index, { stringIndex, stored }] of fields.entries()) {
+			recordFields.set(stringIndex, index);
+			recordDeclarations.push(
+				`  MalNumberRecordField ${id}_field${index}; f64 ${id}_value${index};`,
+			);
+			guards.push(
+				`mal_vm_number_record_own_field(&${id}_record, ${context.propertyKey(stringIndex)}, ${stored}, &${id}_field${index}, &${id}_value${index})`,
+			);
+		}
+	}
 	// The class cells a record field read's layout plan guards on.
 	const classSlots = (ip: number): ReadonlyArray<ClassLayoutCandidate> => {
 		const op = fn.instructions[ip]!;
@@ -3606,6 +3637,11 @@ function emitNumericLoopRegion(
 			case "LOAD_PROPERTY_STATIC_ARRAY_LENGTH":
 				// Admission already proved the method its code unit read ignores.
 				if (callMethods.has(ip) || entry.loads.has(ip)) return "";
+				if (plan.kind === "number-record" && op.opcode === "LOAD_PROPERTY_STATIC") {
+					const field = recordFields.get(op.stringIndex);
+					if (field === undefined) throw new Error("Unadmitted Number record loop load");
+					return `${local(op.dst)} = ${id}_value${field};`;
+				}
 				if (op.opcode === "LOAD_PROPERTY_STATIC" && records.has(op.object)) {
 					const row = `${propertyCache()}[${op.icIndex}]`;
 					const cached = [
@@ -3625,6 +3661,12 @@ function emitNumericLoopRegion(
 				if (boundObject === undefined || op.object !== boundObject)
 					throw new Error("Invalid numeric loop length load");
 				return `${local(op.dst)} = (${integral.has(op.dst) ? "i64" : "f64"}) ${id}_${textObjects.has(op.object) ? "s" : mode === "array" ? "a" : "v"}${op.object}.length;`;
+			case "STORE_PROPERTY_STATIC": {
+				const field = recordFields.get(op.stringIndex);
+				if (plan.kind !== "number-record" || field === undefined || ip !== plan.storeIp)
+					throw new Error("Unadmitted Number record loop store");
+				return `${id}_value${field} = ${num(op.value)}; mal_vm_number_record_store(&${id}_record, ${id}_field${field}, ${id}_value${field});`;
+			}
 			case "CALL": {
 				const foreign = foreignCalls.get(ip);
 				if (foreign !== undefined) {
@@ -4004,6 +4046,9 @@ function emitNumericLoopRegion(
 			);
 		};
 		const lines = [
+			...(plan.kind === "number-record"
+				? [`    mal_vm_number_record_admitted(&${id}_record);`]
+				: []),
 			// Inner declarations shadow the shared locals that hold doubles elsewhere.
 			...[...integral]
 				.filter((register) => !baseIntegral.has(register))
@@ -4220,6 +4265,7 @@ function emitNumericLoopRegion(
 	return [
 		"{",
 		...entryStatements,
+		...recordDeclarations,
 		...slotLoads,
 		...textViews.map((view) => `  MalStringUnitSpan ${id}_s${view.object} = {0};`),
 		...elementViews.flatMap((view) => [
@@ -11293,6 +11339,8 @@ function emitBody(
 		debug !== false && debug.captureSourceMap ? [] : undefined;
 	// Separate the loop so V8 optimizes it independently of preparation and finalization.
 	const bodyRegionContext: NumericLoopRegionContext = {
+		propertyKey: (index) =>
+			`mal_value_from_string(vm->string_constant_atoms[${relocation.stringIndex(index)}])`,
 		source: fn,
 		reps,
 		propertyCache: () => nativeBodyReference(resources, "propertyCache"),
