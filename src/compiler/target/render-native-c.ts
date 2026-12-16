@@ -19315,6 +19315,10 @@ class NativeInstructionEmission {
 		instruction: Extract<BytecodeInstruction, { opcode: "UNARY" }>,
 	): Array<string> | null {
 		const { dst, src, operator } = instruction;
+		if (operator === "stringLength" && this.reps[src] === "int32") {
+			this.elideFramePosition();
+			return [this.storeNumber(dst, `(f64) mal_number_int32_decimal_length(r${src})`)];
+		}
 		if (operator === "tostring" && this.operandIsString(src))
 			return [`r${dst} = ${this.boxed(src)};`];
 		const effects = nativeInstructionEffects(instruction, this.context.facts);

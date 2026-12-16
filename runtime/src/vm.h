@@ -177,6 +177,7 @@ typedef enum MalUnaryOp {
     MAL_UNARY_INCREMENT,
     MAL_UNARY_DECREMENT,
     MAL_UNARY_TO_STRING,
+    MAL_UNARY_STRING_LENGTH,
 } MalUnaryOp;
 
 typedef enum MalTypeofResult {

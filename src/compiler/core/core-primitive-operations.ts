@@ -433,6 +433,7 @@ export const lowerPrimitiveOperations: CoreFunctionPass = {
 			inputs: ReadonlyArray<CoreValueId>;
 			payload: PrimitiveWrapperPayload;
 		}> = [];
+		const discardedStringConversions: Array<CoreInstructionId> = [];
 		let sequenceEdits = 0;
 		for (const instruction of context.instructions()) {
 			if (plans.length * 4 + sequenceEdits + 4 > context.remainingEdits) break;
@@ -447,13 +448,54 @@ export const lowerPrimitiveOperations: CoreFunctionPass = {
 			if (fn.instructionCode(instruction) === Op.loadPropertyStatic) {
 				const attributes = fn.instructionAttributes(instruction);
 				if (
-					attributes.primitiveStringLength ||
 					attributes.exactArrayLength ||
 					analysis.string(attributes.stringIndex as number) !== "length"
 				)
 					continue;
-				const input = fn.kernel.operandAt(fn.kernel.instructionOperandStart(instruction)),
-					fact = analysis.queryAt(input, instruction);
+				const input = fn.kernel.operandAt(fn.kernel.instructionOperandStart(instruction));
+				if (
+					fn.kernel.valueDefinitionKind(input) === 1 &&
+					fn.kernel.valueUseCount(input) === 1 &&
+					fn.kernel.valueHandlerUseCount(input) === 0
+				) {
+					const conversion = coreInstructionId(fn.kernel.valueDefinitionOwner(input));
+					const opcode = fn.instructionOpcode(conversion);
+					const producer = fn.instructionAttributes(conversion);
+					const offset =
+						opcode === Op.unary && producer.operator === "tostring"
+							? 0
+							: opcode === Op.callKnown &&
+								  producer.operation === "String" &&
+								  !producer.construct &&
+								  producer.argumentMode === undefined &&
+								  fn.kernel.instructionOperandCount(conversion) >= 2
+								? 1
+								: undefined;
+					if (offset !== undefined) {
+						const number = fn.kernel.operandAt(
+							fn.kernel.instructionOperandStart(conversion) + offset,
+						);
+						if (
+							(kinds ??= context.analysis(CORE_LOCAL_VALUE_KIND_ANALYSIS)).exactScalar(
+								number,
+							) === "int32"
+						) {
+							plans.push({
+								instruction,
+								operation: {
+									opcode: "unary",
+									inputs: [number],
+									attributes: { operator: "stringLength" },
+								},
+							});
+							discardedStringConversions.push(conversion);
+							sequenceEdits++;
+							continue;
+						}
+					}
+				}
+				if (attributes.primitiveStringLength) continue;
+				const fact = analysis.queryAt(input, instruction);
 				// An exact Array brand rules out a Proxy, and an Array's `length` is a
 				// non-configurable own data property that no prototype or accessor can intercept.
 				if (
@@ -1631,7 +1673,12 @@ export const lowerPrimitiveOperations: CoreFunctionPass = {
 				attributes: operation.attributes,
 			});
 		}
-		const replaced = new Set(plans.map((plan) => plan.instruction));
+		for (const conversion of discardedStringConversions)
+			editor.removeInstruction(conversion);
+		const replaced = new Set([
+			...discardedStringConversions,
+			...plans.map((plan) => plan.instruction),
+		]);
 		for (const plan of parameterPlans) {
 			if (replaced.has(plan.instruction)) continue;
 			const inputs = [...plan.inputs];

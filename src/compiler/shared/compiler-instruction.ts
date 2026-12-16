@@ -23,6 +23,7 @@ export const COMPILER_UNARY_OPERATORS = [
 	"increment",
 	"decrement",
 	"tostring",
+	"stringLength",
 ] as const;
 
 /**

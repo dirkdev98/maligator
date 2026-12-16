@@ -17,7 +17,7 @@
  */
 
 #define WIRE_MAGIC 0x574c414du // "MALW" little-endian
-#define WIRE_VERSION 123u
+#define WIRE_VERSION 124u
 #define WIRE_FLAG_HAS_DEBUG 1u
 #define WIRE_FLAG_MODULE_ENTRY 2u
 
@@ -47,6 +47,7 @@ static const MalBinaryOp wire_binops[] = {
 static const MalUnaryOp wire_unops[] = {
     MAL_UNARY_NOT, MAL_UNARY_NEGATE, MAL_UNARY_PLUS, MAL_UNARY_BIT_NOT, MAL_UNARY_TYPEOF,
     MAL_UNARY_TO_NUMERIC, MAL_UNARY_INCREMENT, MAL_UNARY_DECREMENT, MAL_UNARY_TO_STRING,
+    MAL_UNARY_STRING_LENGTH,
 };
 
 /* Wire tags mirror VM_MATH_*_NUMBER_OPERATIONS in program-image.ts. */

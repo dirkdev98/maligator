@@ -174,6 +174,7 @@ export function compilerOperatorFixedResultKind(
 	if (opcode === "unary") {
 		switch (operator) {
 			case "+":
+			case "stringLength":
 				return COMPILER_VALUE_KIND_NUMBER;
 			case "!":
 				return COMPILER_VALUE_KIND_BOOLEAN;

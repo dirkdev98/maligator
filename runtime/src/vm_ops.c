@@ -6563,12 +6563,19 @@ MalValue mal_vm_unary_op(MalVm *vm, MalUnaryOp op, MalValue value) {
                 return mal_bigint_operations()->unary(vm, op, value);
             }
             return mal_ops_bit_xor(value, mal_value_from_i32(-1));
+        case MAL_UNARY_STRING_LENGTH:
+            if (mal_value_is_int32(value)) {
+                return mal_value_from_i32((i32) mal_number_int32_decimal_length(mal_value_to_i32(value)));
+            }
+            [[fallthrough]];
         case MAL_UNARY_TO_STRING: {
             MalString *string;
             if (!mal_vm_to_string(vm, value, &string)) {
                 return mal_value_new_undefined();
             }
-            return mal_value_from_string(string);
+            return op == MAL_UNARY_STRING_LENGTH
+                ? mal_value_from_i32((i32) mal_string_length(string))
+                : mal_value_from_string(string);
         }
         case MAL_UNARY_TYPEOF:
             return mal_vm_typeof_string(vm, value);
