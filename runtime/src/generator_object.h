@@ -133,19 +133,28 @@ struct MalAsyncGeneratorRequest {
 };
 
 /**
- * Allocate a suspended synchronous generator. A nonempty inline snapshot
- * starts immediately after the object and lives until its cell is collected.
+ * Allocate a suspended synchronous generator. Compact snapshots live in its cell.
  */
-MalGeneratorObject *mal_generator_object_new(MalHeap *heap, MalObject *prototype, i32 inline_register_count);
+MalGeneratorObject *mal_generator_object_new(MalHeap *heap, MalObject *prototype, i32 register_count);
 
-/** Allocate a generator object with coallocated async-only state. */
+/** Allocate a generator with coallocated async state and room for a compact snapshot. */
 MalGeneratorObject *mal_generator_object_new_async(
-    MalHeap *heap, MalObject *prototype);
+    MalHeap *heap, MalObject *prototype, i32 register_count);
+
+static inline const MalValue *mal_generator_inline_registers(const MalGeneratorObject *generator) {
+    return generator->activation.is_async_generator
+        ? (const MalValue *) (generator->activation.async_data + 1)
+        : (const MalValue *) (generator + 1);
+}
+
+static inline bool mal_generator_owns_register_buffer(const MalGeneratorObject *generator) {
+    const MalValue *registers = generator->activation.frame.registers;
+    return registers != nullptr && registers != mal_generator_inline_registers(generator);
+}
 
 static inline bool mal_generator_owns_frame_buffers(const MalGeneratorObject *generator) {
-    const MalVmFrame *frame = &generator->activation.frame;
-    return (frame->registers != nullptr && frame->registers != (const MalValue *) (generator + 1)) ||
-        frame->arguments != nullptr;
+    return mal_generator_owns_register_buffer(generator) ||
+        generator->activation.frame.arguments != nullptr;
 }
 
 /** A suspended frame or a queued request now holds storage the finalizer releases. */

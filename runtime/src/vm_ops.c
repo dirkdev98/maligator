@@ -12625,15 +12625,11 @@ MalGeneratorObject *mal_vm_op_generator_start_compiled(
     MalObject *generator_prototype = mal_vm_generator_instance_prototype(
         vm, callee, is_async_generator);
 
-    // A compact snapshot can die with the generator without keeping a separate
-    // pooled allocation and its finalizer live. Bound the extra cell space.
-    i32 inline_count = !is_async_generator && (usize) register_count <=
-        (256 - sizeof(MalGeneratorObject)) / sizeof(MalValue) ? register_count : 0;
     MalGeneratorObject *generator = is_async_generator
-        ? mal_generator_object_new_async(&vm->heap, generator_prototype)
-        : mal_generator_object_new(&vm->heap, generator_prototype, inline_count);
+        ? mal_generator_object_new_async(&vm->heap, generator_prototype, register_count)
+        : mal_generator_object_new(&vm->heap, generator_prototype, register_count);
 
-    if (register_count > 0 && inline_count == 0) {
+    if (register_count > 0 && generator->activation.frame.registers == nullptr) {
         generator->activation.frame.registers = mal_vm_alloc_coroutine_buffer(vm, register_count);
     }
     generator->activation.frame.vm = vm;

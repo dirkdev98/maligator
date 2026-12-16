@@ -6,9 +6,19 @@
 #include "heap.h"
 
 static MalGeneratorObject *mal_generator_object_alloc(
-    MalHeap *heap, MalObject *prototype, bool with_async_data, i32 inline_register_count) {
-    usize alloc_size = sizeof(MalGeneratorObject) +
-        (with_async_data ? sizeof(MalGeneratorAsyncData) : (usize) inline_register_count * sizeof(MalValue));
+    MalHeap *heap, MalObject *prototype, bool with_async_data, i32 register_count) {
+    usize snapshot_offset = sizeof(MalGeneratorObject);
+    if (with_async_data) {
+        snapshot_offset += sizeof(MalGeneratorAsyncData);
+        snapshot_offset = (snapshot_offset + alignof(MalValue) - 1) & ~(usize) (alignof(MalValue) - 1);
+    }
+    static_assert(alignof(MalGeneratorObject) >= alignof(MalValue) &&
+                  alignof(MalValue) >= alignof(MalGeneratorAsyncData),
+                  "generator tail storage requires compatible alignment");
+    // A compact snapshot may use the 256-byte cell class without needing a pooled buffer.
+    i32 inline_count = (usize) register_count <= (256 - snapshot_offset) / sizeof(MalValue)
+        ? register_count : 0;
+    usize alloc_size = snapshot_offset + (usize) inline_count * sizeof(MalValue);
     // Every traced field is initialized before publication or another allocation.
     MalGeneratorObject *generator = mal_heap_alloc_uninitialized(
         heap, alloc_size, MAL_HEAP_GENERATOR_OBJECT);
@@ -32,14 +42,16 @@ static MalGeneratorObject *mal_generator_object_alloc(
     generator->activation.resume_mode_register = -1;
     generator->activation.yielded_value = mal_value_new_undefined();
     generator->activation.async_data = nullptr;
-    generator->activation.is_async_generator = false;
+    generator->activation.is_async_generator = with_async_data;
     generator->activation.agen_running = false;
     generator->activation.terminal_yield_pending = false;
     generator->activation.yielded_result = false;
     generator->activation.await_yields = false;
 
     if (with_async_data) {
-        generator->activation.async_data = (MalGeneratorAsyncData *) (generator + 1);
+        // Pad before the metadata so its end is the snapshot address on every target.
+        generator->activation.async_data = (MalGeneratorAsyncData *)
+            ((byte *) generator + snapshot_offset - sizeof(MalGeneratorAsyncData));
         *generator->activation.async_data = (MalGeneratorAsyncData) {
             .awaited_by = nullptr,
             .queue_head = nullptr,
@@ -50,24 +62,21 @@ static MalGeneratorObject *mal_generator_object_alloc(
         };
     }
 
-    return generator;
-}
-
-MalGeneratorObject *mal_generator_object_new(MalHeap *heap, MalObject *prototype, i32 inline_register_count) {
-    MalGeneratorObject *generator = mal_generator_object_alloc(heap, prototype, false, inline_register_count);
-    if (inline_register_count > 0) {
-        MalValue *registers = (MalValue *) (generator + 1);
-        for (i32 i = 0; i < inline_register_count; i++) registers[i] = MAL_VALUE_UNDEFINED;
+    if (inline_count > 0) {
+        MalValue *registers = (MalValue *) ((byte *) generator + snapshot_offset);
+        for (i32 i = 0; i < inline_count; i++) registers[i] = MAL_VALUE_UNDEFINED;
         generator->activation.frame.registers = registers;
     }
     return generator;
 }
 
+MalGeneratorObject *mal_generator_object_new(MalHeap *heap, MalObject *prototype, i32 register_count) {
+    return mal_generator_object_alloc(heap, prototype, false, register_count);
+}
+
 MalGeneratorObject *mal_generator_object_new_async(
-    MalHeap *heap, MalObject *prototype) {
-    MalGeneratorObject *generator = mal_generator_object_alloc(heap, prototype, true, 0);
-    generator->activation.is_async_generator = true;
-    return generator;
+    MalHeap *heap, MalObject *prototype, i32 register_count) {
+    return mal_generator_object_alloc(heap, prototype, true, register_count);
 }
 
 void mal_generator_release_frame(MalVm *vm, MalGeneratorObject *generator) {
@@ -79,7 +88,7 @@ void mal_generator_release_frame(MalVm *vm, MalGeneratorObject *generator) {
         frame->function = &vm->live_runtime_image.functions[frame->function_index];
         mal_gc_satb_shade_frame(frame);
     }
-    if (frame->registers != (MalValue *) (generator + 1)) {
+    if (mal_generator_owns_register_buffer(generator)) {
         mal_vm_release_shaded_coroutine_buffer(vm, frame->registers);
     }
     mal_vm_release_shaded_coroutine_buffer(vm, frame->arguments);

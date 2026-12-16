@@ -286,8 +286,10 @@ describe("pooled suspendable-frame support", () => {
 		expect(stats.reuses).toBeGreaterThanOrEqual(32);
 	});
 
-	it("reuses compiled frames and preserves queued async-generator requests", () => {
-		assertBoundedPool(runWithStats(compiled));
+	it("preserves queued async-generator requests without pooling compact snapshots", () => {
+		const stats = runWithStats(compiled);
+		// The fixture also requests oversized argument buffers, which bypass the pool.
+		expect(stats.requests).toBe(stats.dropped);
 	});
 
 	it("preserves compiled support nodes under GC stress", () => {
@@ -309,4 +311,19 @@ describe("pooled suspendable-frame support", () => {
 			expected,
 		);
 	});
+});
+
+it("settles queued requests and collects abandoned compact async generators under GC stress", () => {
+	const fixture = "tests/local/async-generator-snapshot.mjs";
+	const binary = buildNativeBinary({
+		fixture,
+		name: "async-generator-snapshot",
+		mainFile: HOST_MAIN,
+		toolchainBridge: false,
+		production: true,
+		outDir,
+	});
+	assertExactLines(runToStdout(binary, { env: { ...hostGc, ...STRESS_ENV } }), [
+		"async-generator-snapshot PASS",
+	]);
 });
