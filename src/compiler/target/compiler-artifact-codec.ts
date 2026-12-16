@@ -151,7 +151,7 @@ import type {
 /** Host-compiler cache format. This metadata never reaches the VM loader. */
 export const COMPILER_ARTIFACT_MAGIC = 0x434c414d; // "MALC" little-endian
 // Internal artifacts are hard cut-overs: stale cache entries rebuild.
-export const COMPILER_ARTIFACT_VERSION = 523;
+export const COMPILER_ARTIFACT_VERSION = 524;
 
 /** Direct entries of C library bindings, as `binding-unit.ts` names them. */
 const FOREIGN_CALL_SYMBOL = /^mal_ffi_direct\d+_\w+$/;
@@ -350,6 +350,7 @@ const TAGGED_GUARDED_BUILTIN_OPERATIONS = [
 	"String.prototype.substr",
 	...VM_GUARDED_BUILTIN_OPERATIONS.filter((operation) => operation.startsWith("Math.")),
 	"RegExp.prototype.exec",
+	"String.prototype.match",
 	...VM_GUARDED_BUILTIN_OPERATIONS.filter(
 		(operation) =>
 			operation.startsWith("Array.prototype.") && operation !== "Array.prototype.push",
@@ -4672,9 +4673,14 @@ function validateRegExpExecProjectionRegion(
 				call.argumentMode === undefined &&
 				region.propertyIp === -1
 			: property?.opcode === "LOAD_PROPERTY_STATIC" &&
-				String.fromCharCode(...(stringConstants[property.stringIndex] ?? [])) ===
-					"exec" &&
-				callPlan?.guardedBuiltinCall?.operation === "RegExp.prototype.exec" &&
+				((callPlan?.guardedBuiltinCall?.operation === "RegExp.prototype.exec" &&
+					String.fromCharCode(...(stringConstants[property.stringIndex] ?? [])) ===
+						"exec") ||
+					(region.loads.length === 0 &&
+						region.nullChecks.length > 0 &&
+						callPlan?.guardedBuiltinCall?.operation === "String.prototype.match" &&
+						String.fromCharCode(...(stringConstants[property.stringIndex] ?? [])) ===
+							"match")) &&
 				property.dst === call.callee &&
 				property.object === call.thisValue) &&
 		// Encoding invariant, not a placement decision: reverse-postorder layout emits a

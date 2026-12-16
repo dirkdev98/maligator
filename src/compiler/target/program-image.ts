@@ -160,6 +160,7 @@ export const VM_GUARDED_BUILTIN_OPERATIONS = [
 	"Math.min",
 	"Math.max",
 	"RegExp.prototype.exec",
+	"String.prototype.match",
 	"Array.prototype.forEach",
 	"Map.prototype.forEach",
 	"Set.prototype.forEach",
@@ -5229,8 +5230,18 @@ function lowerExecutionFunctionToNativePlan(
 							!loweredCall.construct &&
 							loweredCall.argumentMode === undefined &&
 							resolvedPropertyIp === -1
-						: guardedBuiltinCallOf(loweredCall)?.operation === "RegExp.prototype.exec" &&
-							staticPropertyMatches(loweredProperty, loweredCall.thisValue, "exec") &&
+						: ((guardedBuiltinCallOf(loweredCall)?.operation ===
+								"RegExp.prototype.exec" &&
+								staticPropertyMatches(loweredProperty, loweredCall.thisValue, "exec")) ||
+								(loads.length === 0 &&
+									resolvedNullChecks.length > 0 &&
+									guardedBuiltinCallOf(loweredCall)?.operation ===
+										"String.prototype.match" &&
+									staticPropertyMatches(
+										loweredProperty,
+										loweredCall.thisValue,
+										"match",
+									))) &&
 							loweredProperty.dst === loweredCall.callee);
 
 				for (const check of resolvedNullChecks) {

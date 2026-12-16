@@ -86,6 +86,10 @@ MalValue mal_regexp_exec_call(
 );
 
 /** Preserve the captured call while projecting a result observed only as null. */
+MalValue mal_string_match_result_projection(
+    MalVm *vm, MalValue callee, MalValue string, MalValue regexp
+);
+
 MalValue mal_regexp_exec_result_projection(
     MalVm *vm, MalValue callee, MalValue regexp, MalValue string
 );

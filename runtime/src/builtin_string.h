@@ -172,6 +172,7 @@ static inline __attribute__((always_inline)) MalValue mal_builtin_string_char_co
 
 /** Identifies a callee as the unreplaced `String.prototype.charCodeAt`. */
 extern const MalNativeFunctionCallback mal_builtin_string_char_code_at_callback;
+extern const MalNativeFunctionCallback mal_builtin_string_match_callback;
 
 // Hits cannot allocate or reenter; misses leave output untouched without coercion.
 bool mal_builtin_string_char_code_at_try(

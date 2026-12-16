@@ -1457,7 +1457,7 @@ function verifySpecialization(
 				methodIdentity,
 				true,
 				regexp.builtinCall,
-				"RegExp.prototype.exec",
+				candidate.operation,
 			)
 		) {
 			fail(`${selection.id} has an invalid RegExp.exec projection certificate`);

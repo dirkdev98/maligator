@@ -495,7 +495,7 @@ function pendingLocalCandidate(
 				: candidate.kind === "regexp-exec-projection"
 					? builtinPlanProof(
 							context,
-							"RegExp.prototype.exec",
+							candidate.operation,
 							kind,
 							candidate.function,
 							candidate.call,

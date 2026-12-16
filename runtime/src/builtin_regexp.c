@@ -10,6 +10,7 @@
 #include "array_object.h"
 #include "builtin_iterator.h"
 #include "builtin_object.h"
+#include "builtin_string.h"
 #include "checked_size.h"
 #include "ecma_whitespace.h"
 #include "function_object.h"
@@ -4485,6 +4486,43 @@ int mal_regexp_try_exact_iterator_capture_projection(
     return ok ? 1 : -1;
 }
 
+
+MalValue mal_string_match_result_projection(
+    MalVm *vm, MalValue callee, MalValue string, MalValue regexp
+) {
+    MalRegExpObject *canonical;
+    i64 last_index;
+    if (mal_value_is_native_function_object(callee) &&
+        mal_native_function_object_callback(mal_value_to_native_function_object(callee)) ==
+            mal_builtin_string_match_callback &&
+        mal_value_is_string(string) &&
+        regexp_canonical_instance(vm, regexp, &canonical) &&
+        (canonical->flag_bits & (MAL_REGEXP_JS_GLOBAL | MAL_REGEXP_JS_STICKY)) == 0 &&
+        regexp_plain_last_index(vm, regexp, &last_index)) {
+        MalObject *prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_REGEXP_PROTOTYPE]);
+        MalPropertyLookup lookup = mal_object_get_own(
+            prototype, mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_MATCH));
+        if (lookup.present && (lookup.desc.flags & MAL_PROPERTY_ACCESSOR) == 0 &&
+            mal_value_is_native_function_object(lookup.desc.value) &&
+            mal_native_function_object_callback(
+                mal_value_to_native_function_object(lookup.desc.value)) == regexp_proto_match
+#if MAL_REALMS
+            && mal_vm_callee_realm(vm, callee) == vm->current_realm
+            && mal_vm_callee_realm(vm, lookup.desc.value) == vm->current_realm
+#endif
+        ) {
+            MalValue result = regexp_builtin_exec_at(
+                vm, canonical, regexp, mal_value_to_string(string),
+                REGEXP_BUILTIN_EXEC_MATCH_ONLY, last_index, nullptr);
+            if (!regexp_threw(vm) && mal_value_is_boolean(result)) {
+                MAL_PERF_COUNT(regexp_exec_result_elisions);
+            }
+            return result;
+        }
+    }
+    MalValue args[] = {regexp};
+    return mal_vm_call_cached_value(vm, callee, string, args, 1);
+}
 
 MalValue mal_regexp_exec_result_projection(
     MalVm *vm, MalValue callee, MalValue regexp, MalValue string

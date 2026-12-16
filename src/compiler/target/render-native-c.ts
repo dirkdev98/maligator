@@ -17789,12 +17789,16 @@ class NativeInstructionEmission {
 			const { site, propertyLoad } = this.context.nativeRegExpExecProjectionAction;
 			const projection = site.projection;
 			if (site.loads.length === 0) {
+				const project =
+					callPlan?.guardedBuiltinCall?.operation === "String.prototype.match"
+						? "mal_string_match_result_projection"
+						: "mal_regexp_exec_result_projection";
 				const callee =
 					propertyLoad === undefined
 						? this.boxedOperand(instruction.callee)
 						: `mal_vm_load_primordial(vm, ${knownOperations()[knownOperationIndex("RegExp.prototype.exec")!]!.node})`;
 				return [
-					`r${instruction.dst} = ${this.profileCall("regexp", `mal_regexp_exec_result_projection(vm, ${callee}, ${this.boxedOperand(instruction.thisValue)}, ${this.boxedOperand(instruction.arguments[0]!)})`)};`,
+					`r${instruction.dst} = ${this.profileCall("regexp", `${project}(vm, ${callee}, ${this.boxedOperand(instruction.thisValue)}, ${this.boxedOperand(instruction.arguments[0]!)})`)};`,
 					this.throwCheck(),
 					this.callPoll(),
 				];

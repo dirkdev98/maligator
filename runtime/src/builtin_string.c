@@ -3692,6 +3692,8 @@ static MalValue mal_builtin_string_prototype_match(MalVm *vm, MalValue this_valu
     return mal_builtin_string_match_like(vm, this_value, arg_count >= 1 ? args[0] : mal_value_new_undefined(), MAL_INTRINSIC_SYMBOL_MATCH);
 }
 
+const MalNativeFunctionCallback mal_builtin_string_match_callback = mal_builtin_string_prototype_match;
+
 static MalValue mal_builtin_string_prototype_search(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) new_target;
     (void) callee;

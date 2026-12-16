@@ -922,6 +922,7 @@ export interface CoreStringSpanCandidate extends CoreLocalSpecializationCandidat
 }
 
 export interface CoreRegExpExecProjectionCandidate extends CoreLocalSpecializationCandidateBase<"regexp-exec-projection"> {
+	readonly operation: "RegExp.prototype.exec" | "String.prototype.match";
 	readonly property?: CoreInstructionId;
 	readonly call: CoreInstructionId;
 	readonly resultValues: ReadonlyArray<CoreValueId>;
@@ -4550,9 +4551,10 @@ export function coreRegExpExecProjectionCandidates(
 		const property = knownCall
 			? undefined
 			: specializationDefinition(fn, roots, instructionOperand(fn, call, 0)!);
+		const match = staticPropertyNamed(program, fn, property, "match");
 		if (
 			!knownCall &&
-			(!staticPropertyNamed(program, fn, property, "exec") ||
+			((!match && !staticPropertyNamed(program, fn, property, "exec")) ||
 				instructionOperandCount(fn, property) !== 1 ||
 				instructionResultCount(fn, property) !== 1 ||
 				root(instructionOperand(fn, property, 0)!) !==
@@ -4698,7 +4700,12 @@ export function coreRegExpExecProjectionCandidates(
 			safe = false;
 			break;
 		}
-		if (!safe || loads.length > 8) continue;
+		if (
+			!safe ||
+			loads.length > 8 ||
+			(match && (loads.length !== 0 || nullChecks.length === 0))
+		)
+			continue;
 
 		for (const load of loads) {
 			if (load.selector.kind !== "capture" && load.selector.kind !== "named-capture")
@@ -4862,7 +4869,7 @@ export function coreRegExpExecProjectionCandidates(
 		const construct = specializationDefinition(
 			fn,
 			roots,
-			instructionOperand(fn, call, knownCall ? 0 : 1)!,
+			instructionOperand(fn, call, match ? 2 : knownCall ? 0 : 1)!,
 		);
 		if (
 			construct !== undefined &&
@@ -4881,7 +4888,7 @@ export function coreRegExpExecProjectionCandidates(
 				instructionOperand(fn, construct, 0)!,
 			);
 			if (
-				receiverUses.length === (knownCall ? 1 : 2) &&
+				receiverUses.length === (knownCall || match ? 1 : 2) &&
 				receiverUses.every(
 					({ instruction }) => instruction === property || instruction === call,
 				) &&
@@ -4900,9 +4907,38 @@ export function coreRegExpExecProjectionCandidates(
 				) &&
 				specializationInstructionDominates(control, index, construct, call)
 			) {
+				if (match) {
+					const literal = (position: number): ReadonlyArray<number> | undefined => {
+						const value = instructionOperand(fn, construct, position);
+						const definition =
+							value === undefined
+								? undefined
+								: specializationDefinition(fn, roots, value);
+						if (
+							definition === undefined ||
+							fn.instructionOpcode(definition) !== Op.createString
+						)
+							return undefined;
+						const stringIndex = fn.instructionAttributes(definition).stringIndex;
+						return typeof stringIndex === "number"
+							? program.stringConstants[stringIndex]
+							: undefined;
+					};
+					const flags = literal(2);
+					if (
+						literal(1) === undefined ||
+						flags === undefined ||
+						flags.includes("g".charCodeAt(0)) ||
+						flags.includes("y".charCodeAt(0))
+					)
+						continue;
+				}
 				lockedLiteral = { constructorIntrinsic, construct };
 			}
 		}
+
+		if (match && lockedLiteral === undefined) continue;
+		if (match) lockedLiteral = undefined;
 
 		const claimed = new Set<CoreInstructionId>(
 			property === undefined ? [call] : [property, call],
@@ -4953,6 +4989,7 @@ export function coreRegExpExecProjectionCandidates(
 			Object.freeze({
 				key,
 				kind: "regexp-exec-projection",
+				operation: match ? "String.prototype.match" : "RegExp.prototype.exec",
 				function: fn.id,
 				root: call,
 				property,
