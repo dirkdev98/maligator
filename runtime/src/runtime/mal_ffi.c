@@ -194,7 +194,6 @@ bool mal_ffi_to_string(
         return ffi_fail(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, site, nullable ? "a string or null" : "a string");
     }
     const MalString *string = mal_value_to_string(value);
-    // A UTF-16 code unit encodes to at most three bytes; a pair's four cover two units.
     usize units = mal_string_length(string);
     if ((flags & MAL_FFI_STRING_BORROW) != 0 && string->storage == MAL_STRING_STORAGE_PREPARED_UTF8
         && (string->ffi_utf8_state & 1) == 0) {
@@ -213,20 +212,24 @@ bool mal_ffi_to_string(
         out->borrowed = true;
         return true;
     }
+    bool flat = units != 0 && string->storage < MAL_STRING_STORAGE_DEPENDENT;
+    bool flat_latin1 = flat && string->latin1;
     char *data = out->inline_data;
     usize capacity = sizeof(out->inline_data);
     // ASCII can fit inline even when UTF-8's worst-case expansion would require a heap copy.
     if (units >= capacity) {
-        data = units > (SIZE_MAX - 1) / 3 ? nullptr : malloc(units * 3 + 1);
+        usize max_units = flat_latin1 ? (SIZE_MAX - 1) / 2 : (SIZE_MAX - 1) / 3;
+        usize bytes_per_unit = flat_latin1 ? 2 : 3;
+        if (units > max_units) return mal_ffi_out_of_memory(vm);
+        capacity = units * bytes_per_unit + 1;
+        data = malloc(capacity);
         if (data == nullptr) return mal_ffi_out_of_memory(vm);
         out->borrowed = false;
-        capacity = units * 3 + 1;
     }
     usize length = 0;
     bool encoded = false;
     bool nul = false;
-    bool flat = units != 0 && string->storage < MAL_STRING_STORAGE_DEPENDENT;
-    if (flat && string->latin1) {
+    if (flat_latin1) {
         // A flat ASCII string is its own UTF-8: one byte-wide pass copies it and checks
         // for high bytes and NULs. Latin-1 then expands each high byte to two.
         const u8 *units_flat = string->storage == MAL_STRING_STORAGE_INLINE
@@ -243,16 +246,11 @@ bool mal_ffi_to_string(
         if (high < 0x80) {
             length = units;
         } else {
-            if (units * 2 >= capacity) {
-                char *grown = malloc(units * 2 + 1);
-                if (grown == nullptr) {
-                    if (data != out->inline_data) free(data);
-                    return mal_ffi_out_of_memory(vm);
-                }
-                if (data != out->inline_data) free(data);
-                data = grown;
+            if (units > (capacity - 1) / 2) {
+                // A heap buffer already has the full bound. Here units fit inline.
+                data = malloc(units * 2 + 1);
+                if (data == nullptr) return mal_ffi_out_of_memory(vm);
                 out->borrowed = false;
-                capacity = units * 2 + 1;
             }
             length = ffi_latin1_to_utf8(units_flat, units, (u8 *) data);
         }

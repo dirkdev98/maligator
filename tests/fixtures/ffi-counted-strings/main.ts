@@ -1,4 +1,5 @@
 /* oxlint-disable no-console -- The fixture reports native conversion behavior. */
+import { Buffer } from "node:buffer";
 import {
 	text_length,
 	text_nullable,
@@ -65,6 +66,9 @@ const beforeNul = text_calls();
 rejects(() => text_legacy("a\0b"), TypeError);
 rejects(() => text_legacy(`${"x".repeat(127)}\0`), TypeError);
 check(text_calls() === beforeNul, "legacy NUL rejection precedes C");
+const heapLatin1 = Buffer.alloc(4096, 0xe9).toString("latin1");
+check(text_legacy(heapLatin1) === 8192, "heap Latin-1 is terminated after expansion");
+check(text_view(heapLatin1) === heapLatin1, "heap Latin-1 preserves every expanded byte");
 const beforeOverflow = text_calls();
 rejects(() => text_narrow("é".repeat(128)), RangeError);
 check(text_calls() === beforeOverflow, "byte count overflow precedes C");
