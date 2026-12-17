@@ -4902,14 +4902,8 @@ static inline __attribute__((always_inline)) bool mal_vm_deferred_iterable_value
         mal_vm_deferred_iterable_values_begin_slow(vm, source, cursor);
 }
 
-/**
- * Non-calling %ArrayIteratorPrototype%.next, %StringIteratorPrototype%.next or
- * %SetIteratorPrototype%.next over a deferred cursor. Length and the absence of
- * inherited indexed properties must be checked afresh because the loop body can
- * change them. A Map entry and the last step of a Set allocate or compact, so they
- * take the full step.
- */
-static inline bool mal_vm_deferred_values_try_step(
+/** A Map entry and the last step of a Set allocate or compact, so they take the full step. */
+static inline __attribute__((noinline)) bool mal_vm_deferred_non_array_values_try_step(
     MalVm *vm, MalValue source, MalDeferredValuesCursor *cursor,
     MalValue *value_out, bool *done_out
 ) {
@@ -4932,28 +4926,40 @@ static inline bool mal_vm_deferred_values_try_step(
         *done_out = false;
         return true;
     }
-    if (cursor->string) {
-        const MalString *string = mal_value_to_string(source);
-        if (cursor->done || index >= string->length) {
-            cursor->done = true;
-            *value_out = mal_value_new_undefined();
-            *done_out = true;
-            return true;
-        }
-        usize offset = (usize) index;
-        if (string->storage == MAL_STRING_STORAGE_DEPENDENT) {
-            offset += string->slice_offset;
-            string = string->parent;
-        }
-        c16 unit = mal_string_flat_code_unit_at(string, offset);
-        MalString *character = mal_utf16_is_lead_surrogate(unit) ? nullptr : mal_vm_cached_code_unit(vm, unit);
-        if (character == nullptr) return false;
-        cursor->index = index + 1;
-        *value_out = mal_value_from_string(character);
-        *done_out = false;
+    const MalString *string = mal_value_to_string(source);
+    if (cursor->done || index >= string->length) {
+        cursor->done = true;
+        *value_out = mal_value_new_undefined();
+        *done_out = true;
         return true;
     }
+    usize offset = (usize) index;
+    if (string->storage == MAL_STRING_STORAGE_DEPENDENT) {
+        offset += string->slice_offset;
+        string = string->parent;
+    }
+    c16 unit = mal_string_flat_code_unit_at(string, offset);
+    MalString *character = mal_utf16_is_lead_surrogate(unit) ? nullptr : mal_vm_cached_code_unit(vm, unit);
+    if (character == nullptr) return false;
+    cursor->index = index + 1;
+    *value_out = mal_value_from_string(character);
+    *done_out = false;
+    return true;
+}
+
+/**
+ * Admission captured the intrinsic next method. The loop body can still change
+ * Array length, storage and inherited indexed properties between steps.
+ */
+static inline __attribute__((always_inline)) bool mal_vm_deferred_values_try_step(
+    MalVm *vm, MalValue source, MalDeferredValuesCursor *cursor,
+    MalValue *value_out, bool *done_out
+) {
+    if (__builtin_expect(cursor->collection || cursor->string, 0)) {
+        return mal_vm_deferred_non_array_values_try_step(vm, source, cursor, value_out, done_out);
+    }
     MalArrayObject *array = (MalArrayObject *) mal_value_to_heap(source);
+    u64 index = cursor->index;
     if (cursor->done || index >= array->length) {
         cursor->done = true;
         *value_out = mal_value_new_undefined();
