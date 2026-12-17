@@ -18,6 +18,7 @@ import type {
 	CoreInstrumentationMode,
 	CoreOptimizationReport,
 } from "../src/compiler/core/core-optimization-report.ts";
+import { CorePrimaryTrace } from "../src/compiler/core/core-primary-trace.ts";
 import { compileEntrypoint } from "../src/compiler/pipeline/compile-program.ts";
 import { emitProgramTranslationUnits } from "../src/compiler/target/emit-program-image.ts";
 import { serializeRuntimeImage } from "../src/compiler/target/program-image-codec.ts";
@@ -53,6 +54,20 @@ const coreOptimizationBenchmarkAblation =
 	ablationValue === undefined
 		? undefined
 		: { family: ablationValue as CoreOptimizationBenchmarkAblation["family"] };
+
+const primaryTracePath = process.env.MAL_CORE_PRIMARY_TRACE;
+const primaryTrace =
+	primaryTracePath === undefined || primaryTracePath === ""
+		? undefined
+		: (() => {
+				const origin = process.hrtime.bigint();
+				return new CorePrimaryTrace({
+					// Native Maligator reports Node compatibility versions but no V8.
+					host: typeof process.versions.v8 === "string" ? "node" : "maligator",
+					clock: "process.hrtime.bigint",
+					now: () => Number(process.hrtime.bigint() - origin),
+				});
+			})();
 
 const config = resolveBuildConfig({});
 
@@ -105,6 +120,7 @@ const image = compileEntrypoint(path.resolve(inputPath), {
 	buildConfig: config,
 	coreInstrumentation: instrumentation,
 	coreOptimizationBenchmarkAblation,
+	corePrimaryTrace: primaryTrace,
 	afterCoreOptimization(_program, _context, report) {
 		optimizationReport = report;
 	},
@@ -130,6 +146,13 @@ measure("writeMs", () => {
 		);
 	}
 });
+// Written after the outputs and outside the measured phases, so they stay comparable.
+if (primaryTrace !== undefined) {
+	writeSourceChunks(
+		path.resolve(primaryTracePath!),
+		primaryTrace.lines().map((line) => `${line}\n`),
+	);
+}
 
 console.log(
 	JSON.stringify({
