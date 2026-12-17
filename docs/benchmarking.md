@@ -506,9 +506,23 @@ node scripts/bench-quick.ts --baseline REF --candidate HEAD --workload self-comp
 
 `self-compile-node` needs no native toolchain. Both modes freeze the same baseline
 input, alternate fresh processes, and check every output against its revision's
-oracle. The native mode builds production compilers once. Git exports retain their
-exact source identity without creating worktrees. Preparation, oracles and warmups
-count against the budget; reports and exports remain under the requested output.
+Node oracle. Each child records its exit status and separate digests for the
+ordered C units, wire image, normalized diagnostics, and optimizer decisions with
+timings removed. Use the same immutable ref for both arms to measure A/A noise
+with one compiler per host.
+
+Read `manifest.json` for the frozen inputs, driver and revision identities,
+toolchain, PGO, child environment, host limits, and cache policy. The timed child
+invokes the compiler directly with fresh input and output state. The production
+compiler build can reuse native build artifacts. Each sample records wall time,
+user and system CPU time, and peak RSS. macOS also records retired instructions
+and cycles when available. Diagnostic native children collect the runtime's
+owner-isolate GC exit statistics after ordinary timing.
+
+Add `--core-trace` to request an untimed primary Core trace per distinct revision
+after timing. The manifest records the requested path and whether the driver wrote
+it. Preparation, oracles, warmups, and diagnostics count against the budget.
+Reports and exports stay under the requested output.
 
 ## Focused compiler execution experiments
 

@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
 	copyFileSync,
@@ -7,11 +8,14 @@ import {
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { resolveBuildConfig } from "../src/build-config.ts";
 import { pinnedClangProfile } from "../src/clang-profile-pins.ts";
 import { stripCompactTypes } from "../src/compiler/frontend/compact-type-strip.ts";
 import type { ProgramProfileRequest } from "../src/native-profile.ts";
+import { parseMacPowerActivity } from "./agent-environment.ts";
+import { cleanTestEnvironment } from "./test-environment.ts";
 
 export const SELF_COMPILE_CONFIG = resolveBuildConfig({
 	engine: { eval: false, realms: false, regexp: true, intl: { enabled: false } },
@@ -47,6 +51,155 @@ export function digestSelfCompileOutput(
 		digest.update(source);
 	}
 	return digest.digest("hex");
+}
+
+function sha256(value: string | Buffer): string {
+	return createHash("sha256").update(value).digest("hex");
+}
+
+export function digestSelfCompileArtifacts(
+	directory: string,
+	stdout: string,
+	stderr: string,
+	paths: ReadonlyArray<readonly [string, string]>,
+) {
+	const units = readdirSync(directory)
+		.filter((file) => file.endsWith(".c"))
+		.sort();
+	if (units.length === 0) throw new Error(`no C units in ${directory}`);
+	const wire = readFileSync(path.join(directory, "self-compile.malw"));
+	const { optimizer } = JSON.parse(stdout) as { optimizer?: unknown };
+	if (optimizer === null || typeof optimizer !== "object" || Array.isArray(optimizer))
+		throw new Error(`missing optimizer report for ${directory}`);
+	const diagnostics = paths
+		.reduce((text, [from, to]) => text.replaceAll(from, to), stderr)
+		.split(/\r?\n/)
+		.filter((line) => !line.startsWith("[gc-stats] "))
+		.join("\n")
+		.trimEnd();
+	return {
+		cUnits: sha256(
+			JSON.stringify(
+				units.map((file) => [file, sha256(readFileSync(path.join(directory, file)))]),
+			),
+		),
+		wire: sha256(wire),
+		diagnostics: sha256(diagnostics),
+		optimizationDecisions: sha256(
+			JSON.stringify(optimizer, (key, value: unknown) =>
+				/(?:Ms|Ns)$/.test(key) && typeof value === "number" ? undefined : value,
+			),
+		),
+	};
+}
+
+export function selfCompileEnvironment(): NodeJS.ProcessEnv {
+	// Record exactly what is passed to the compiler without inheriting session credentials.
+	const inherited = Object.fromEntries(
+		["PATH", "HOME", "TMPDIR", "TMP", "TEMP"].flatMap((key) => {
+			const value = process.env[key];
+			return value === undefined ? [] : [[key, value]];
+		}),
+	);
+	return cleanTestEnvironment(
+		{ LC_ALL: "C", MAL_CORE_INSTRUMENTATION: "off" },
+		inherited,
+	);
+}
+
+function optionalCommand(executable: string, args: Array<string>): string | null {
+	const result = spawnSync(executable, args, {
+		encoding: "utf8",
+		timeout: 5000,
+		env: { ...process.env, LC_ALL: "C" },
+	});
+	return result.status === 0 ? result.stdout.trim() : null;
+}
+
+function optionalText(file: string): string | null {
+	try {
+		return readFileSync(file, "utf8").trim();
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code !== "ENOENT" && code !== "EACCES") throw error;
+		return null;
+	}
+}
+
+export function selfCompileHost() {
+	const mac = process.platform === "darwin";
+	const macHardware = mac
+		? optionalCommand("/usr/sbin/sysctl", [
+				"-n",
+				"hw.model",
+				"machdep.cpu.brand_string",
+				"hw.physicalcpu",
+			])?.split("\n")
+		: undefined;
+	const cpuTopology = mac ? null : optionalCommand("lscpu", ["-p=socket,core"]);
+	const power = mac ? optionalCommand("/usr/bin/pmset", ["-g", "batt"]) : null;
+	const cgroupPath = mac
+		? undefined
+		: optionalText("/proc/self/cgroup")?.match(/^0::(.*)$/m)?.[1];
+	const cgroupLimits: Array<{
+		group: string;
+		cpuMax: string | null;
+		memoryMax: string | null;
+	}> = [];
+	if (cgroupPath !== undefined) {
+		const mount = "/sys/fs/cgroup";
+		for (
+			let group = path.resolve("/", cgroupPath.slice(1));
+			;
+			group = path.dirname(group)
+		) {
+			const cpuMax = optionalText(path.join(mount, group, "cpu.max"));
+			const memoryMax = optionalText(path.join(mount, group, "memory.max"));
+			if (cpuMax !== null || memoryMax !== null)
+				cgroupLimits.push({ group, cpuMax, memoryMax });
+			if (group === "/") break;
+		}
+	}
+	return {
+		hardware: {
+			model:
+				macHardware?.[0] ??
+				(mac ? null : optionalText("/sys/devices/virtual/dmi/id/product_name")),
+			cpu: macHardware?.[1] ?? os.cpus()[0]?.model ?? null,
+			physicalCores: mac
+				? Number(macHardware?.[2]) || null
+				: cpuTopology === null
+					? null
+					: new Set(cpuTopology.split("\n").filter((line) => /^\d+,\d+$/.test(line)))
+							.size || null,
+			logicalCores: os.cpus().length,
+			memoryBytes: os.totalmem(),
+		},
+		os: {
+			platform: process.platform,
+			arch: process.arch,
+			release: os.release(),
+			version: os.version(),
+		},
+		power: power === null ? { source: "unknown" } : parseMacPowerActivity(power),
+		limits: {
+			affinity: mac
+				? { policy: "unenforced" }
+				: {
+						policy: "inherited",
+						cpus:
+							optionalText("/proc/self/status")?.match(
+								/^Cpus_allowed_list:\s+(.*)$/m,
+							)?.[1] ?? null,
+					},
+			cpuQuota: mac ? { policy: "unenforced" } : { policy: "inherited" },
+			memoryCeiling: {
+				policy: "inherited",
+				addressSpaceKiB: optionalCommand("/bin/sh", ["-c", "ulimit -v"]),
+			},
+			cgroupLimits,
+		},
+	};
 }
 
 /** Static counts of root publication and runtime work spelled in emitted C. */

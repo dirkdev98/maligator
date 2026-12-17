@@ -11,7 +11,9 @@ import {
 	readFileSync,
 	readdirSync,
 	readlinkSync,
+	realpathSync,
 	renameSync,
+	rmSync,
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
@@ -20,10 +22,15 @@ import * as path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { MaligatorBuildConfig } from "../src/build-config.ts";
 import { createCacheLease } from "../src/cache-management.ts";
-import { pinnedClangProfile } from "../src/clang-profile-pins.ts";
+import { pinnedClangProfile, readClangProfilePin } from "../src/clang-profile-pins.ts";
 import { requireToolchain } from "../src/toolchain.ts";
 import { parseGcStats } from "./runtime-gap.ts";
-import { prepareSelfCompileSource } from "./self-compile-workload.ts";
+import {
+	digestSelfCompileArtifacts,
+	prepareSelfCompileSource,
+	selfCompileEnvironment,
+	selfCompileHost,
+} from "./self-compile-workload.ts";
 import { cleanTestEnvironment } from "./test-environment.ts";
 import { verificationSourceDigest } from "./verification-source.ts";
 
@@ -38,6 +45,7 @@ interface Options {
 	output: string;
 	prepareOnly: boolean;
 	prepared?: string;
+	coreTrace: boolean;
 	plan: boolean;
 }
 interface Sample {
@@ -47,6 +55,66 @@ interface Sample {
 	cpuMs: number;
 	peakRssBytes: number;
 	digest: string;
+}
+
+type SelfCompileDigests = ReturnType<typeof digestSelfCompileArtifacts>;
+interface SelfCompileSample extends Sample {
+	exitCode: number | null;
+	signal: NodeJS.Signals | null;
+	userCpuMs: number;
+	systemCpuMs: number;
+	retiredInstructions: number | null;
+	cycles: number | null;
+	gcStats: Readonly<Record<string, number>> | null;
+	digests: SelfCompileDigests | null;
+	outputError?: string;
+}
+
+interface SelfCompileManifest {
+	schema: 1;
+	options: Options;
+	input: {
+		root: string;
+		entry: string;
+		digest: string;
+		files: Record<string, string>;
+		nodeModules: string;
+	};
+	revisions: Record<
+		Revision,
+		{
+			root: string;
+			commit: string;
+			digest: string;
+			lockfile: string;
+			driver: { path: string; digest: string };
+			pgo: {
+				pin: ReturnType<typeof readClangProfilePin>;
+				path: string;
+				digest: string;
+			} | null;
+			executable: string;
+		}
+	>;
+	sameRevision: boolean;
+	environment: NodeJS.ProcessEnv;
+	nativeBuild: { configuration: MaligatorBuildConfig; jobs: string | null } | null;
+	host: ReturnType<typeof selfCompileHost>;
+	toolchain: {
+		node: { path: string; version: string };
+		cc: ReturnType<typeof identity>["host"]["compiler"];
+		zig: ReturnType<typeof identity>["host"]["zig"];
+		fingerprint: string | null;
+	};
+	cache: {
+		process: "fresh";
+		frontendReuse: false;
+		artifactReuse: false;
+		entrypoint: "compileEntrypoint";
+		nativeBuildCache: "allowed" | "not-used";
+		warmupsPerArm: 1;
+	};
+	traces: Partial<Record<Revision, { path: string; produced: boolean }>>;
 }
 interface GcResourceSample extends Sample {
 	iterations: number;
@@ -87,6 +155,7 @@ const HELP = `Usage: npm run bench:quick -- --baseline REF|CHECKOUT [options]
   --output DIRECTORY         new evidence directory (default: .cache/bench-quick/<timestamp>)
   --prepare-only             build reusable app-batch artifacts without measuring
   --prepared DIRECTORY       use matching app-batch preparation
+  --core-trace               request an untimed Core trace per self-compile revision
   --plan=json                describe work without writing, building, or acquiring a lease
 
 compiler-app compiles one frozen Express application graph to C using each Node-hosted
@@ -121,6 +190,7 @@ function options(args: Array<string>): Options | undefined {
 		output: path.join(root, ".cache/bench-quick", `${Date.now()}-${process.pid}`),
 		prepareOnly: false,
 		prepared: undefined,
+		coreTrace: false,
 		plan: false,
 	};
 	while (args.length > 0) {
@@ -131,6 +201,10 @@ function options(args: Array<string>): Options | undefined {
 		}
 		if (argument === "--prepare-only") {
 			value.prepareOnly = true;
+			continue;
+		}
+		if (argument === "--core-trace") {
+			value.coreTrace = true;
 			continue;
 		}
 		const next = args.shift();
@@ -169,6 +243,8 @@ function options(args: Array<string>): Options | undefined {
 		throw new Error("reusable preparation requires app-batch");
 	if (value.prepared !== undefined && value.prepareOnly)
 		throw new Error("--prepared and --prepare-only cannot be combined");
+	if (value.coreTrace && !value.workload.startsWith("self-compile"))
+		throw new Error("--core-trace requires a self-compile workload");
 	return value;
 }
 
@@ -197,8 +273,12 @@ export function exportSource(ref: string, destination: string): string {
 	const commit = command("git", ["rev-parse", `${ref}^{commit}`], root).trim();
 	mkdirSync(destination, { recursive: true });
 	const archive = `${destination}.tar`;
-	command("git", ["archive", "--format=tar", `--output=${archive}`, commit], root);
-	command("tar", ["-xf", archive, "-C", destination]);
+	try {
+		command("git", ["archive", "--format=tar", `--output=${archive}`, commit], root);
+		command("tar", ["-xf", archive, "-C", destination]);
+	} finally {
+		rmSync(archive, { force: true });
+	}
 	const entries = command("git", ["ls-tree", "-r", "--name-only", "-z", commit], root)
 		.split("\0")
 		.filter(Boolean)
@@ -248,7 +328,7 @@ function sourceIdentity(directory: string) {
 		lockfile: digest(readFileSync(path.join(directory, "package-lock.json"))),
 	};
 }
-function files(directory: string): Record<string, string> {
+function files(directory: string, dependencyLink?: string): Record<string, string> {
 	const entries: Record<string, string> = {};
 	const visit = (relative: string) => {
 		for (const name of readdirSync(path.join(directory, relative)).sort()) {
@@ -256,6 +336,7 @@ function files(directory: string): Record<string, string> {
 				continue;
 			const file = path.join(relative, name);
 			const absolute = path.join(directory, file);
+			if (absolute === dependencyLink) continue;
 			const stat = lstatSync(absolute);
 			if (stat.isDirectory()) visit(file);
 			else if (stat.isFile()) entries[file] = digest(readFileSync(absolute));
@@ -285,7 +366,7 @@ function identity(value: Options) {
 				value.workload === "app-batch"
 					? batchFixture
 					: value.workload.startsWith("self-compile")
-						? path.join(root, "bench/self-compile.mts")
+						? path.join(value.baseline, "bench/self-compile.mts")
 						: compilerWorker,
 			),
 		),
@@ -296,6 +377,7 @@ function identity(value: Options) {
 			cpu: os.cpus()[0]?.model,
 			parallelism: os.availableParallelism(),
 			compiler: toolchain?.tools.cc ?? null,
+			zig: toolchain?.tools.zig ?? null,
 			rust: toolchain?.tools.rustc ?? null,
 			toolchain: toolchain?.fingerprint ?? null,
 		},
@@ -321,6 +403,11 @@ async function run(value: Options): Promise<void> {
 	mkdirSync(value.output, { recursive: true });
 	const started = performance.now();
 	const deadline = started + value.budgetSeconds * 1000;
+	const requestedOptions = { ...value };
+	const selfCompile = value.workload.startsWith("self-compile");
+	const nativeSelfCompile = value.workload === "self-compile";
+	const compilerEnvironment = selfCompile ? selfCompileEnvironment() : undefined;
+	const revisions = ["baseline", "candidate"] as const;
 	const pairs: Array<{ baseline: Sample; candidate: Sample }> = [];
 	const samples: Array<Sample> = [];
 	const gcResources: Array<GcResourceSample> = [];
@@ -339,6 +426,10 @@ async function run(value: Options): Promise<void> {
 	let inputDigest: string | undefined;
 	let oracle: string | undefined;
 	const revisionOracles: Partial<Record<Revision, string>> = {};
+	const selfCompileOracles: Partial<Record<Revision, SelfCompileSample>> = {};
+	const selfCompileDiagnostics: Array<SelfCompileSample> = [];
+	let manifest: SelfCompileManifest | undefined;
+	const saveManifest = () => save(path.join(value.output, "manifest.json"), manifest);
 	let active: (() => void) | undefined;
 	let interruption: string | undefined;
 	const median = (values: Array<number>) => {
@@ -371,6 +462,7 @@ async function run(value: Options): Promise<void> {
 			oracle,
 			gcResourceOracles,
 			revisionOracles,
+			...(selfCompile ? { selfCompileOracles, selfCompileDiagnostics } : {}),
 			elapsedMs: performance.now() - started,
 			phases,
 			samples,
@@ -432,20 +524,32 @@ async function run(value: Options): Promise<void> {
 		mkdirSync(directory);
 		const stdout = path.join(directory, "stdout.log");
 		const stderr = path.join(directory, "stderr.log");
+		const timeLog = path.join(directory, "time.log");
 		const out = openSync(stdout, "w");
 		const err = openSync(stderr, "w");
+		const recordExit = selfCompile && timed;
 		const begin = performance.now();
 		console.log(`${label}: ${executable} ${args.join(" ")}`);
+		let exit: { exitCode: number | null; signal: NodeJS.Signals | null };
 		try {
-			await new Promise<void>((resolve, reject) => {
+			exit = await new Promise<typeof exit>((resolve, reject) => {
 				const child = spawn(
 					timed ? "/usr/bin/time" : executable,
 					timed
-						? [process.platform === "darwin" ? "-lp" : "-v", executable, ...args]
+						? [
+								process.platform === "darwin" ? "-l" : "-v",
+								"-o",
+								timeLog,
+								executable,
+								...args,
+							]
 						: args,
 					{
 						cwd,
-						env: { ...cleanTestEnvironment(), ...extraEnv },
+						env: {
+							...(recordExit ? compilerEnvironment : cleanTestEnvironment()),
+							...extraEnv,
+						},
 						stdio: ["ignore", out, err],
 						detached: true,
 					},
@@ -477,10 +581,11 @@ async function run(value: Options): Promise<void> {
 				});
 				child.once("close", (code, signal) => {
 					done();
-					if (interruption !== undefined) reject(new Error(interruption));
+					if (recordExit) resolve({ exitCode: code, signal });
+					else if (interruption !== undefined) reject(new Error(interruption));
 					else if (code !== 0)
 						reject(new Error(`${label} exited ${code ?? signal}; see ${stderr}`));
-					else resolve();
+					else resolve({ exitCode: code, signal });
 				});
 			});
 		} finally {
@@ -488,7 +593,7 @@ async function run(value: Options): Promise<void> {
 			closeSync(err);
 		}
 		const wallMs = performance.now() - begin;
-		const resource = readFileSync(stderr, "utf8");
+		const resource = timed && existsSync(timeLog) ? readFileSync(timeLog, "utf8") : "";
 		const rss =
 			process.platform === "darwin"
 				? resource.match(/^\s*(\d+)\s+maximum resident set size\s*$/m)?.[1]
@@ -499,11 +604,22 @@ async function run(value: Options): Promise<void> {
 				: resource.match(
 						/User time \(seconds\):\s*([0-9.]+)[\s\S]*?System time \(seconds\):\s*([0-9.]+)/,
 					);
-		if (timed && rss === undefined) throw new Error(`${label} omitted peak RSS`);
-		if (timed && cpu === null) throw new Error(`${label} omitted process CPU time`);
+		if (timed && exit.exitCode === 0 && rss === undefined)
+			throw new Error(`${label} omitted peak RSS`);
+		if (timed && exit.exitCode === 0 && cpu === null)
+			throw new Error(`${label} omitted process CPU time`);
+		const userCpuMs = Number(cpu?.[1] ?? 0) * 1000;
+		const systemCpuMs = Number(cpu?.[2] ?? 0) * 1000;
+		const retired = resource.match(/^\s*(\d+)\s+instructions retired\s*$/m)?.[1];
+		const cycles = resource.match(/^\s*(\d+)\s+cycles elapsed\s*$/m)?.[1];
 		return {
+			...exit,
 			wallMs,
-			cpuMs: cpu === null ? 0 : (Number(cpu[1]) + Number(cpu[2])) * 1000,
+			cpuMs: userCpuMs + systemCpuMs,
+			userCpuMs,
+			systemCpuMs,
+			retiredInstructions: retired === undefined ? null : Number(retired),
+			cycles: cycles === undefined ? null : Number(cycles),
 			peakRssBytes: Number(rss ?? 0) * (process.platform === "linux" ? 1024 : 1),
 			stdout,
 			stderr,
@@ -531,6 +647,8 @@ async function run(value: Options): Promise<void> {
 				value.baseline,
 				path.join(value.output, "baseline-source"),
 			);
+		if (selfCompile && requestedOptions.baseline === requestedOptions.candidate)
+			value.candidate = value.baseline;
 		if (!existsSync(value.candidate))
 			value.candidate = exportSource(
 				value.candidate,
@@ -539,6 +657,13 @@ async function run(value: Options): Promise<void> {
 		runIdentity = identity(value);
 		checkBudget();
 		const preparation = value.prepared ?? path.join(value.output, "prepared");
+		const frozenRoot = path.join(preparation, "source");
+		const frozenDependencies = path.join(frozenRoot, "node_modules");
+		const preparationFiles = () =>
+			files(preparation, selfCompile ? frozenDependencies : undefined);
+		const sameRevision =
+			selfCompile && isDeepStrictEqual(runIdentity.baseline, runIdentity.candidate);
+		const measuredRevisions = sameRevision ? (["baseline"] as const) : revisions;
 		let target = path.join(preparation, "app-batch.mts");
 		const input = path.join(preparation, "input.json");
 		const binaries: Record<Revision, string> = { baseline: "", candidate: "" };
@@ -574,7 +699,63 @@ async function run(value: Options): Promise<void> {
 					target = path.join(preparation, "express/app.js");
 				} else {
 					if (value.workload === "app-batch") copyFileSync(batchFixture, target);
-					else target = prepareSelfCompileSource(preparation, value.baseline);
+					else {
+						target = prepareSelfCompileSource(frozenRoot, value.baseline);
+						const frozenInputs = files(frozenRoot);
+						inputDigest = digest(JSON.stringify(frozenInputs));
+						const revisionManifest = (revision: Revision) => {
+							const checkout = value[sameRevision ? "baseline" : revision];
+							const driver = path.join(checkout, "bench/self-compile.mts");
+							return {
+								...runIdentity![revision],
+								root: checkout,
+								driver: { path: driver, digest: digest(readFileSync(driver)) },
+								pgo: null,
+								executable: process.execPath,
+							};
+						};
+						manifest = {
+							schema: 1,
+							options: requestedOptions,
+							input: {
+								root: frozenRoot,
+								entry: target,
+								digest: inputDigest,
+								files: frozenInputs,
+								nodeModules: realpathSync(frozenDependencies),
+							},
+							revisions: {
+								baseline: revisionManifest("baseline"),
+								candidate: revisionManifest("candidate"),
+							},
+							sameRevision,
+							environment: compilerEnvironment!,
+							nativeBuild: nativeSelfCompile
+								? {
+										configuration: SELF_COMPILE_BUILD_CONFIG,
+										jobs: process.env.MAL_BUILD_JOBS ?? null,
+									}
+								: null,
+							host: selfCompileHost(),
+							toolchain: {
+								node: { path: realpathSync(process.execPath), version: process.version },
+								cc: runIdentity!.host.compiler,
+								zig: runIdentity!.host.zig,
+								fingerprint: runIdentity!.host.toolchain,
+							},
+							cache: {
+								process: "fresh",
+								frontendReuse: false,
+								artifactReuse: false,
+								entrypoint: "compileEntrypoint",
+								nativeBuildCache: nativeSelfCompile ? "allowed" : "not-used",
+								warmupsPerArm: 1,
+							},
+							traces: {},
+						};
+						console.log(`manifest: ${path.join(value.output, "manifest.json")}`);
+						saveManifest();
+					}
 					writeFileSync(
 						path.join(preparation, "maligator.build.mts"),
 						`export default ${JSON.stringify(
@@ -596,21 +777,20 @@ async function run(value: Options): Promise<void> {
 							),
 						);
 					}
-					for (const revision of ["baseline", "candidate"] as const) {
+					for (const revision of measuredRevisions) {
 						if (value.workload === "self-compile-node") continue;
 						const artifact = path.join(preparation, revision);
 						// Each revision builds with the self-compile profile it pins, if any.
-						const profile =
-							value.workload === "self-compile"
-								? pinnedClangProfile(value[revision], "self-compile")
-								: undefined;
+						const profile = nativeSelfCompile
+							? pinnedClangProfile(value[revision], "self-compile")
+							: undefined;
 						await execute(
 							`build-${revision}`,
 							process.execPath,
 							[
 								path.join(value[revision], "src/index.ts"),
 								"build",
-								value.workload === "self-compile"
+								nativeSelfCompile
 									? path.join(value[revision], "bench/self-compile.mts")
 									: target,
 								"--production",
@@ -622,18 +802,47 @@ async function run(value: Options): Promise<void> {
 							],
 							value[revision],
 						);
-						const manifest = JSON.parse(
+						const artifactManifest = JSON.parse(
 							readFileSync(path.join(artifact, "artifact.json"), "utf8"),
 						) as { name: string; production: boolean };
-						if (manifest.production !== true || !/^[A-Za-z0-9_.-]+$/.test(manifest.name))
+						if (
+							artifactManifest.production !== true ||
+							!/^[A-Za-z0-9_.-]+$/.test(artifactManifest.name)
+						)
 							throw new Error("expected a production build artifact");
-						binaries[revision] = path.join(revision, "bin", manifest.name);
+						binaries[revision] = path.join(revision, "bin", artifactManifest.name);
+						if (manifest !== undefined) {
+							const entry = manifest.revisions[revision];
+							entry.executable = path.join(preparation, binaries[revision]);
+							if (profile !== undefined) {
+								entry.pgo = {
+									pin: readClangProfilePin(value[revision], "self-compile"),
+									path: profile,
+									digest: digest(readFileSync(profile)),
+								};
+							}
+							if (sameRevision) manifest.revisions.candidate = entry;
+							saveManifest();
+						}
 					}
 				}
 			}
 		});
-		const frozenFiles = files(preparation);
-		inputDigest =
+		const frozenFiles = preparationFiles();
+		if (
+			manifest !== undefined &&
+			!isDeepStrictEqual(manifest.input.files, files(frozenRoot))
+		)
+			throw new Error("frozen self-compile input changed during preparation");
+		const verifyPreparation = () => {
+			if (
+				!isDeepStrictEqual(frozenFiles, preparationFiles()) ||
+				(manifest !== undefined &&
+					manifest.input.nodeModules !== realpathSync(frozenDependencies))
+			)
+				throw new Error("workload or prepared artifacts changed during execution");
+		};
+		inputDigest ??=
 			value.workload === "app-batch"
 				? digest(
 						JSON.stringify({
@@ -643,6 +852,74 @@ async function run(value: Options): Promise<void> {
 						}),
 					)
 				: digest(JSON.stringify(frozenFiles));
+		const selfCompileSample = async (
+			label: string,
+			revision: Revision,
+			native = nativeSelfCompile,
+			env: Record<string, string> = {},
+		): Promise<SelfCompileSample> => {
+			const entry = manifest!.revisions[revision];
+			const output = path.join(value.output, label, "output");
+			const { stdout, stderr, ...measured } = await execute(
+				label,
+				native ? entry.executable : process.execPath,
+				native ? [target, output] : [entry.driver.path, target, output],
+				native ? preparation : entry.root,
+				true,
+				env,
+			);
+			const diagnosticText = readFileSync(stderr, "utf8");
+			let digests: SelfCompileDigests | null = null;
+			let outputError: string | undefined;
+			if (measured.exitCode === 0) {
+				try {
+					digests = digestSelfCompileArtifacts(
+						output,
+						readFileSync(stdout, "utf8"),
+						diagnosticText,
+						[
+							[output, "<output>"],
+							[frozenRoot, "<input>"],
+							[entry.root, "<compiler>"],
+						],
+					);
+				} catch (failure) {
+					outputError = failure instanceof Error ? failure.message : String(failure);
+				}
+			}
+			return {
+				...measured,
+				label,
+				revision,
+				digests,
+				digest: digests === null ? "" : digest(JSON.stringify(digests)),
+				gcStats: parseGcStats(diagnosticText) ?? null,
+				outputError,
+			};
+		};
+		const validateSelfCompile = (
+			sample: SelfCompileSample,
+			reference?: SelfCompileSample,
+		) => {
+			if (interruption !== undefined) throw new Error(interruption);
+			if (sample.exitCode !== 0)
+				throw new Error(
+					`${sample.label} exited ${sample.exitCode ?? sample.signal}; see stderr.log`,
+				);
+			if (sample.digests === null)
+				throw new Error(`${sample.label}: ${sample.outputError}`);
+			if (reference?.digests === undefined || reference.digests === null) return;
+			const expected = reference.digests;
+			const observed = sample.digests;
+			const differences = (
+				Object.keys(expected) as Array<keyof SelfCompileDigests>
+			).filter((key) => expected[key] !== observed[key]);
+			if (differences.length > 0) {
+				throw new Error(
+					`${sample.label} output differs from the ${sample.revision} frozen reference (${differences.join(", ")}); timing is not accepted`,
+				);
+			}
+		};
 		const sample = async (label: string, revision: Revision): Promise<Sample> => {
 			const output = path.join(value.output, label, "output");
 			const measured =
@@ -654,29 +931,13 @@ async function run(value: Options): Promise<void> {
 							value[revision],
 							true,
 						)
-					: value.workload === "app-batch"
-						? await execute(
-								label,
-								path.join(preparation, binaries[revision]),
-								[input, String(ITERATIONS)],
-								preparation,
-								true,
-							)
-						: value.workload === "self-compile-node"
-							? await execute(
-									label,
-									process.execPath,
-									[path.join(value[revision], "bench/self-compile.mts"), target, output],
-									value[revision],
-									true,
-								)
-							: await execute(
-									label,
-									path.join(preparation, binaries[revision]),
-									[target, output],
-									preparation,
-									true,
-								);
+					: await execute(
+							label,
+							path.join(preparation, binaries[revision]),
+							[input, String(ITERATIONS)],
+							preparation,
+							true,
+						);
 			return {
 				label,
 				revision,
@@ -688,17 +949,6 @@ async function run(value: Options): Promise<void> {
 						? digest(readFileSync(measured.stdout))
 						: digest(JSON.stringify(files(output))),
 			};
-		};
-		const nodeSelfCompileOracle = async (revision: Revision): Promise<string> => {
-			const label = `node-oracle-${revision}`;
-			const output = path.join(value.output, label, "output");
-			await execute(
-				label,
-				process.execPath,
-				[path.join(value[revision], "bench/self-compile.mts"), target, output],
-				value[revision],
-			);
-			return digest(JSON.stringify(files(output)));
 		};
 		const nodeBatchOracle = async (
 			iterations: number,
@@ -729,9 +979,21 @@ async function run(value: Options): Promise<void> {
 		};
 		await inPhase("oracle", async () => {
 			if (oracle !== undefined) return;
-			if (value.workload.startsWith("self-compile")) {
-				revisionOracles.baseline = await nodeSelfCompileOracle("baseline");
-				revisionOracles.candidate = await nodeSelfCompileOracle("candidate");
+			if (selfCompile) {
+				for (const revision of measuredRevisions) {
+					const reference = await selfCompileSample(
+						`node-oracle-${revision}`,
+						revision,
+						false,
+					);
+					selfCompileOracles[revision] = reference;
+					validateSelfCompile(reference);
+					revisionOracles[revision] = reference.digest;
+				}
+				if (sameRevision) {
+					selfCompileOracles.candidate = selfCompileOracles.baseline;
+					revisionOracles.candidate = revisionOracles.baseline;
+				}
 				oracle = digest(JSON.stringify(revisionOracles));
 			} else if (value.workload === "compiler-app") {
 				oracle = (await sample("oracle", "baseline")).digest;
@@ -761,6 +1023,13 @@ async function run(value: Options): Promise<void> {
 			revision: Revision,
 			establishRevisionOracle = false,
 		) => {
+			if (selfCompile) {
+				const result = await selfCompileSample(label, revision);
+				samples.push(result);
+				persist();
+				validateSelfCompile(result, selfCompileOracles[revision]);
+				return result;
+			}
 			const result = await sample(label, revision);
 			samples.push(result);
 			if (revisionOracles[revision] === undefined && establishRevisionOracle)
@@ -794,8 +1063,7 @@ async function run(value: Options): Promise<void> {
 			checkBudget();
 			if (!isDeepStrictEqual(runIdentity, identity(value)))
 				throw new Error("source or host identity changed during ordinary timing");
-			if (!isDeepStrictEqual(frozenFiles, files(preparation)))
-				throw new Error("workload or prepared artifacts changed during ordinary timing");
+			verifyPreparation();
 			ordinaryComplete = true;
 			persist();
 			save(path.join(value.output, "ordinary-report.json"), {
@@ -804,6 +1072,45 @@ async function run(value: Options): Promise<void> {
 				complete: true,
 				stage: "ordinary-complete",
 			});
+			if (nativeSelfCompile) {
+				await inPhase("self-compile-gc", async () => {
+					for (const revision of measuredRevisions) {
+						const result = await selfCompileSample(
+							`gc-resource-${revision}`,
+							revision,
+							true,
+							{
+								MAL_GC_STATS: "1",
+							},
+						);
+						selfCompileDiagnostics.push(result);
+						validateSelfCompile(result, selfCompileOracles[revision]);
+						if (result.gcStats?.collections === undefined)
+							throw new Error(`${result.label} omitted GC collection statistics`);
+					}
+				});
+			}
+			if (value.coreTrace) {
+				await inPhase("self-compile-trace", async () => {
+					for (const revision of measuredRevisions) {
+						const label = `core-trace-${revision}`;
+						const trace = {
+							path: path.join(value.output, label, "primary.ndjson"),
+							produced: false,
+						};
+						manifest!.traces[revision] = trace;
+						if (sameRevision) manifest!.traces.candidate = trace;
+						saveManifest();
+						const result = await selfCompileSample(label, revision, nativeSelfCompile, {
+							MAL_CORE_PRIMARY_TRACE: trace.path,
+						});
+						selfCompileDiagnostics.push(result);
+						trace.produced = existsSync(trace.path);
+						saveManifest();
+						validateSelfCompile(result, selfCompileOracles[revision]);
+					}
+				});
+			}
 			if (value.workload === "app-batch") {
 				gcResourcesStatus = "running";
 				await inPhase("gc-resources", async () => {
@@ -861,8 +1168,7 @@ async function run(value: Options): Promise<void> {
 		checkBudget();
 		if (!isDeepStrictEqual(runIdentity, identity(value)))
 			throw new Error("source or host identity changed during the run");
-		if (!isDeepStrictEqual(frozenFiles, files(preparation)))
-			throw new Error("workload or prepared artifacts changed during execution");
+		verifyPreparation();
 		complete = true;
 		status = "complete";
 		stage = "complete";
@@ -899,7 +1205,7 @@ if (import.meta.main) {
 										? "freeze the baseline compiler graph; Node-hosted compilation only"
 										: value.workload === "app-batch"
 											? "freeze dataset and build two production binaries once"
-											: "freeze the baseline compiler graph and build two self-hosted compilers once"
+											: "freeze the baseline compiler graph and build a self-hosted compiler per distinct revision"
 								: "verify matching prepared artifacts",
 							value.workload.startsWith("self-compile")
 								? "revision-specific Node output oracles"
@@ -915,6 +1221,12 @@ if (import.meta.main) {
 													"one 2000-iteration Node oracle after timing",
 													"one separate GC resource sample per revision at 200 and 2000 iterations",
 												]
+											: []),
+										...(value.workload === "self-compile"
+											? ["one separate native GC resource sample per distinct revision"]
+											: []),
+										...(value.coreTrace
+											? ["one untimed primary Core trace request per distinct revision"]
 											: []),
 									]),
 						],

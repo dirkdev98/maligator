@@ -1,4 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
 	chmodSync,
 	existsSync,
@@ -18,6 +19,7 @@ function fixture(
 		| "none"
 		| "output"
 		| "self-compile-output"
+		| "self-compile-wire"
 		| "timeout"
 		| "app"
 		| "app-long-output" = "none",
@@ -39,28 +41,33 @@ if (${JSON.stringify(failure === "app-long-output" && label === "candidate")} &&
 } else process.stdout.write(result.stdout);
 if (process.env.MAL_GC_STATS === '1') process.stderr.write('[gc-stats] collections=' + Math.ceil(iterations / 100) + '\\n');
 `;
-		const selfCompileBinary = `#!/usr/bin/env node
+		const selfCompileProgram = (native: boolean) => `
 import { mkdirSync, writeFileSync } from 'node:fs';
 import * as path from 'node:path';
 const output = process.argv[3];
 mkdirSync(output, { recursive: true });
 writeFileSync(path.join(output, 'self-compile-output.c'), ${JSON.stringify(
-			failure === "self-compile-output" && label === "candidate"
+			native && failure === "self-compile-output" && label === "candidate"
 				? "deterministic native miscompile"
 				: `${label} node output`,
 		)});
+writeFileSync(path.join(output, 'self-compile.malw'), ${JSON.stringify(
+			native && failure === "self-compile-wire" && label === "candidate"
+				? "changed candidate wire"
+				: `${label} wire`,
+		)});
+const instrumentation = process.env.MAL_CORE_INSTRUMENTATION;
+console.log(JSON.stringify({ optimizer: { instrumentation, selected: 1, elapsedMs: ${native ? 10 : 20} } }));
+console.error('warning for ' + output);
+if (process.env.MAL_GC_STATS === '1') console.error('[gc-stats] collections=7 allocated_bytes=100');
+if (process.env.MAL_CORE_PRIMARY_TRACE) writeFileSync(process.env.MAL_CORE_PRIMARY_TRACE, instrumentation);
 `;
+		const selfCompileBinary = `#!/usr/bin/env node\n${selfCompileProgram(true)}`;
 		const files = {
 			"package.json": '{"type":"module"}',
 			"package-lock.json": '{"lockfileVersion":3}',
 			".gitignore": "node_modules/\n.cache/\n",
-			"bench/self-compile.mts": `
-import { mkdirSync, writeFileSync } from 'node:fs';
-import * as path from 'node:path';
-const output = process.argv[3];
-mkdirSync(output, { recursive: true });
-writeFileSync(path.join(output, 'self-compile-output.c'), ${JSON.stringify(`${label} node output`)});
-`,
+			"bench/self-compile.mts": selfCompileProgram(false),
 			"src/index.ts": `
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import * as path from 'node:path';
@@ -131,6 +138,7 @@ exit 1
 		chmodSync(executable, 0o755);
 	}
 	const output = path.join(root, "result");
+	const ambientTrace = path.join(root, "ambient-trace.ndjson");
 	const run = (...extra: Array<string>) =>
 		spawnSync(
 			process.execPath,
@@ -153,6 +161,8 @@ exit 1
 					...process.env,
 					CC: "cc",
 					PATH: `${tools}${path.delimiter}${process.env.PATH}`,
+					MAL_CORE_PRIMARY_TRACE: ambientTrace,
+					MAL_CORE_INSTRUMENTATION: "phases",
 				},
 			},
 		);
@@ -172,12 +182,24 @@ exit 1
 				oracleDigest: string;
 				instrumentation: string;
 			}>;
-			samples: Array<{ label: string; cpuMs: number; peakRssBytes: number }>;
+			samples: Array<{
+				label: string;
+				cpuMs: number;
+				peakRssBytes: number;
+				exitCode?: number;
+				digests?: {
+					cUnits: string;
+					wire: string;
+					diagnostics: string;
+					optimizationDecisions: string;
+				};
+			}>;
+			selfCompileOracles?: Record<string, { digests: { cUnits: string; wire: string } }>;
 			summary?: { pairs: number; baselineMedianCpuMs: number };
 			pairs: Array<unknown>;
 			error?: string;
 		};
-	return { baseline, candidate, output, run, report };
+	return { baseline, candidate, output, ambientTrace, run, report };
 }
 
 it("plans explicit quick work without preparing sources or writing output", () => {
@@ -198,10 +220,11 @@ it("plans one prepared self-hosted compiler pair loop without diagnostic repetit
 	expect(JSON.parse(result.stdout)).toMatchObject({
 		workload: "self-compile",
 		work: [
-			"freeze the baseline compiler graph and build two self-hosted compilers once",
+			"freeze the baseline compiler graph and build a self-hosted compiler per distinct revision",
 			"revision-specific Node output oracles",
 			"one warmup per revision",
 			"2 alternating pairs with output validation",
+			"one separate native GC resource sample per distinct revision",
 		],
 	});
 	expect(existsSync(test.output)).toBe(false);
@@ -348,6 +371,90 @@ it("rejects a deterministic native self-compile miscompile against its revision'
 			"utf8",
 		),
 	).toBe("deterministic native miscompile");
+});
+
+it("rejects a wire mismatch when the native C units match the Node oracle", () => {
+	const test = fixture("self-compile-wire");
+	const result = test.run(
+		"--workload",
+		"self-compile",
+		"--pairs",
+		"1",
+		"--budget-seconds",
+		"20",
+	);
+	expect(result.status, result.stderr).toBe(2);
+	const report = test.report();
+	expect(report.error).toContain(
+		"warm-candidate output differs from the candidate frozen reference (wire)",
+	);
+	const candidate = report.samples.find((sample) => sample.label === "warm-candidate");
+	expect(candidate?.exitCode).toBe(0);
+	expect(candidate?.digests?.cUnits).toBe(
+		report.selfCompileOracles?.candidate?.digests.cUnits,
+	);
+	expect(candidate?.digests?.wire).not.toBe(
+		report.selfCompileOracles?.candidate?.digests.wire,
+	);
+	expect(report.pairs).toEqual([]);
+});
+
+it("records the frozen inputs and effective environment of a self-compile A/A run", () => {
+	const test = fixture();
+	const result = test.run(
+		"--candidate",
+		test.baseline,
+		"--workload",
+		"self-compile-node",
+		"--core-trace",
+		"--pairs",
+		"1",
+		"--budget-seconds",
+		"20",
+	);
+	expect(result.status, result.stderr).toBe(0);
+	const manifest = JSON.parse(
+		readFileSync(path.join(test.output, "manifest.json"), "utf8"),
+	) as {
+		input: { entry: string };
+		revisions: Record<string, { driver: { path: string; digest: string } }>;
+		traces: Record<string, { path: string; produced: boolean }>;
+	};
+	const entryDigest = createHash("sha256")
+		.update(readFileSync(manifest.input.entry))
+		.digest("hex");
+	expect(manifest).toMatchObject({
+		schema: 1,
+		sameRevision: true,
+		input: {
+			root: path.dirname(path.dirname(manifest.input.entry)),
+			digest: test.report().inputDigest,
+			files: { "bench/self-compile.mts": entryDigest },
+		},
+		revisions: {
+			baseline: {
+				driver: {
+					path: path.join(test.baseline, "bench/self-compile.mts"),
+					digest: entryDigest,
+				},
+			},
+		},
+		environment: { MAL_CORE_INSTRUMENTATION: "off" },
+		cache: { process: "fresh", frontendReuse: false, artifactReuse: false },
+	});
+	expect(manifest.revisions.candidate).toEqual(manifest.revisions.baseline);
+	expect(existsSync(test.ambientTrace)).toBe(false);
+	expect(manifest.traces.baseline).toEqual({
+		path: path.join(test.output, "core-trace-baseline", "primary.ndjson"),
+		produced: true,
+	});
+	expect(readFileSync(manifest.traces.baseline!.path, "utf8")).toBe("off");
+	expect(test.report().samples.map((sample) => sample.label)).toEqual([
+		"warm-baseline",
+		"warm-candidate",
+		"pair-0-baseline",
+		"pair-0-candidate",
+	]);
 });
 
 it("compares both compiler revisions on frozen baseline input, preserving alternating pairs and peak RSS", () => {
