@@ -18,13 +18,21 @@ interface TraceRecord {
 	readonly [field: string]: unknown;
 }
 
-function compileTraced(source: string): {
+function compileTraced(
+	source: string,
+	probe = false,
+): {
 	readonly records: ReadonlyArray<TraceRecord>;
 	readonly functionIds: ReadonlyArray<CoreFunctionId>;
 	readonly image: Uint8Array;
 } {
 	let clock = 0;
-	const trace = new CorePrimaryTrace({ host: "node", clock: "test", now: () => clock++ });
+	const trace = new CorePrimaryTrace({
+		host: "node",
+		clock: "test",
+		now: () => clock++,
+		probe,
+	});
 	let functionIds: ReadonlyArray<CoreFunctionId> = [];
 	const image = compileSemanticProgramToProgramImage(
 		analyzeSourceAndRunSemanticAnalysis(source, "/entry.js"),
@@ -83,13 +91,44 @@ describe("Core primary-loop trace", () => {
 		});
 	});
 
-	it("compiles the same program image with the trace on", () => {
-		const untraced = serializeRuntimeImage(
-			compileSemanticProgramToProgramImage(
-				analyzeSourceAndRunSemanticAnalysis(SHARED_SETTINGS, "/entry.js"),
-			).runtime,
-			{ debugInfo: false },
+	it.each([false, true])(
+		"compiles the same program image with the trace on (probe %s)",
+		(probe) => {
+			const untraced = serializeRuntimeImage(
+				compileSemanticProgramToProgramImage(
+					analyzeSourceAndRunSemanticAnalysis(SHARED_SETTINGS, "/entry.js"),
+				).runtime,
+				{ debugInfo: false },
+			);
+			expect(compileTraced(SHARED_SETTINGS, probe).image).toEqual(untraced);
+		},
+	);
+
+	it("names every function whose loads a cell query's precheck scans", () => {
+		const { records } = compileTraced(SHARED_SETTINGS);
+		const sessions = recordsOfKind(records, "session");
+		const idOf = (name: string) =>
+			sessions.find((session) => session.name === name)!.function;
+		const reader = sessions.find((session) => session.name === "readLimit")!;
+		const query = recordsOfKind(records, "query").find(
+			(record) => record.session === reader.ordinal,
+		)!;
+		expect(query.readerIds).toEqual(
+			expect.arrayContaining([idOf("readLimit"), idOf("readLabel")]),
 		);
-		expect(compileTraced(SHARED_SETTINGS).image).toEqual(untraced);
+	});
+
+	it("declares the writer of a cell before the session that reads it runs", () => {
+		const { records } = compileTraced(SHARED_SETTINGS, true);
+		const reader = recordsOfKind(records, "session").find(
+			(session) => session.name === "readLimit",
+		)!;
+		const writers = recordsOfKind(records, "query")
+			.filter((query) => query.session === reader.ordinal)
+			.flatMap((query) => query.writers as Array<number>);
+		expect(writers).not.toHaveLength(0);
+		expect((reader.probe as { declared: Array<number> }).declared).toEqual(
+			expect.arrayContaining(writers),
+		);
 	});
 });

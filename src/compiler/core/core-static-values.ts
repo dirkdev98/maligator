@@ -28,7 +28,10 @@ import type {
 	StaticPrototype,
 	StaticUnknownOwnKeys,
 } from "../shared/static-values.ts";
-import type { CoreAnalysisDefinition } from "./core-analysis-manager.ts";
+import type {
+	CoreAnalysisComputation,
+	CoreAnalysisDefinition,
+} from "./core-analysis-manager.ts";
 import type { CoreCompilationContext } from "./core-compilation.ts";
 import { CORE_CONTROL_FLOW_BUNDLE_ANALYSIS } from "./core-ir-control-flow.ts";
 import type { CoreControlFlow } from "./core-ir-control-flow.ts";
@@ -50,6 +53,7 @@ import { coreStaticArrayCopyResult } from "./core-static-array-copies.ts";
 import { coreStaticFreshArrayResult } from "./core-static-fresh-arrays.ts";
 import { coreStaticStringResult } from "./core-static-string-results.ts";
 import { CORE_STATIC_CELL_INDEX } from "./core-static-value-cells.ts";
+import type { CoreStaticCellIndex } from "./core-static-value-cells.ts";
 import type {
 	CoreChangeDomain,
 	CoreFunctionStore,
@@ -3004,16 +3008,20 @@ export class CoreStaticValueAnalysis {
 	}
 }
 
-export const CORE_STATIC_VALUE_ANALYSIS: CoreAnalysisDefinition<CoreStaticValueAnalysis> =
-	{
-		key: "static-value-descriptions",
+function staticValueAnalysis(
+	key: string,
+	cellIndex: (input: CoreAnalysisComputation) => CoreStaticCellIndex,
+): CoreAnalysisDefinition<CoreStaticValueAnalysis> {
+	const definition: CoreAnalysisDefinition<CoreStaticValueAnalysis> = {
+		key,
 		scope: "function",
 		functionDependencies: CORE_STATIC_VALUE_FUNCTION_DEPENDENCIES,
 		programDependencies: CORE_STATIC_VALUE_PROGRAM_DEPENDENCIES,
-		compute({ program, context, request, get }) {
+		compute(input) {
+			const { program, context, request, get } = input;
 			if (request.scope !== "function")
 				throw new Error("Expected function static-value analysis");
-			const cells = get(CORE_STATIC_CELL_INDEX, { scope: "program" });
+			const cells = cellIndex(input);
 			const fn = program.function(request.function);
 			return new CoreStaticValueAnalysis(
 				program,
@@ -3032,7 +3040,7 @@ export const CORE_STATIC_VALUE_ANALYSIS: CoreAnalysisDefinition<CoreStaticValueA
 							value,
 							consumer,
 							(functionId) =>
-								get(CORE_STATIC_VALUE_ANALYSIS, {
+								get(definition, {
 									scope: "function",
 									function: functionId,
 								}),
@@ -3048,3 +3056,21 @@ export const CORE_STATIC_VALUE_ANALYSIS: CoreAnalysisDefinition<CoreStaticValueA
 			);
 		},
 	};
+	return definition;
+}
+
+export const CORE_STATIC_VALUE_ANALYSIS = staticValueAnalysis(
+	"static-value-descriptions",
+	({ get }) => get(CORE_STATIC_CELL_INDEX, { scope: "program" }),
+);
+
+/**
+ * The static-value analysis over a caller's own cell index, so the primary trace's probe
+ * can prove facts without touching the program's shared index, its memos or its budgets.
+ */
+export function coreStaticValueAnalysisOver(
+	key: string,
+	cells: CoreStaticCellIndex,
+): CoreAnalysisDefinition<CoreStaticValueAnalysis> {
+	return staticValueAnalysis(key, () => cells);
+}

@@ -2350,6 +2350,43 @@ export function analyzeCoreCapturedCellKinds(
 	return proof.proven.cells;
 }
 
+/** Proven captured-cell kinds as packed cells, as a reader's `loadKind` sees them. */
+export interface CoreCapturedCellKindSnapshot {
+	readonly numbers: ReadonlySet<number>;
+	readonly strings: ReadonlySet<number>;
+	readonly int32: ReadonlySet<number>;
+}
+
+/**
+ * A captured-cell kind proof of its own that follows the program like the shared one.
+ * The primary trace's stale-answer probe refreshes it at session boundaries, which leaves
+ * the shared proof, and so every session's own rescans, as the compile left them.
+ * Undefined when the context proves no captured-cell kinds.
+ */
+export function coreCapturedCellKindProbe(
+	program: CoreProgram,
+	context: CoreCompilationContext,
+): (() => CoreCapturedCellKindSnapshot) | undefined {
+	if (context.facts.closure.sourceClosure.kind !== "known") return undefined;
+	const initializedReads = initializedCapturedReads(context);
+	if (initializedReads === undefined) return undefined;
+	let proof: CapturedCellKindProof | undefined;
+	return () => {
+		if (proof?.generation === program.generation)
+			refreshCapturedCellKindProof(program, proof);
+		else proof = scanCapturedCellKindProof(program, initializedReads);
+		return proof.proven;
+	};
+}
+
+/** The packed captured cells `fn` loads, named as `coreCapturedCellKindProbe` names them. */
+export function coreLoadedCapturedCells(fn: CoreFunctionStore): Array<number> {
+	return fn
+		.opcodeSites()
+		.instructions([Op.loadCaptured as CoreOpcodeId])
+		.map((instruction) => capturedCell(fn, instruction));
+}
+
 function scanCapturedCellKindProof(
 	program: CoreProgram,
 	initializedReads: InitializedCapturedReads,

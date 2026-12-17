@@ -189,6 +189,31 @@ function lexicalWriterIndex(
 	return index;
 }
 
+const lexicalSlotSets = new WeakMap<
+	NonNullable<CoreCompilationContext["data"]["moduleLexicalSlots"]>,
+	ReadonlySet<number>
+>();
+
+/**
+ * The module lexical slots `fn` assigns a value: all that the evaluator-private slot proof
+ * reads from a function other than the evaluator. The primary trace's stale-answer probe
+ * compares them before and after a session.
+ */
+export function coreAssignedLexicalSlots(
+	context: CoreCompilationContext,
+	fn: CoreFunctionStore,
+): ReadonlyArray<number> {
+	const entries = context.data.moduleLexicalSlots;
+	if (entries === undefined) return [];
+	let slots = lexicalSlotSets.get(entries);
+	if (slots === undefined)
+		lexicalSlotSets.set(entries, (slots = new Set(entries.map(({ slot }) => slot))));
+	const lexical = slots;
+	return globalWrites(fn).flatMap((write) =>
+		!write.empty && lexical.has(write.slot) ? [write.slot] : [],
+	);
+}
+
 /** The lexical slots of evaluator `id` that no other function assigns a value. */
 function coreEvaluatorPrivateSlots(
 	program: CoreProgram,

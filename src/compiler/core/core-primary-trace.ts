@@ -1,5 +1,6 @@
 import type { CoreFunctionId } from "./core-ir.ts";
 import type { CoreOptimizationPhase } from "./core-optimization-report.ts";
+import type { CorePrimaryProbeRecord } from "./core-primary-probe.ts";
 import type { CoreProgram } from "./core-store.ts";
 
 /** The five phases of a primary session, in execution order. */
@@ -22,6 +23,19 @@ export interface CorePrimaryTraceOptions {
 	readonly clock: string;
 	/** Monotonic nanoseconds. The driver supplies it so Core needs no host clock API. */
 	readonly now: () => number;
+	/**
+	 * Measure per session which consults of its function other sessions could answer
+	 * differently from its pre-session state (`CorePrimaryStaleProbe`). It proves every
+	 * closed cell the function touches again at both session boundaries, outside the
+	 * session's clock; the compile's output stays that of an untraced compile.
+	 */
+	readonly probe?: boolean;
+}
+
+/** Hooks the optimizer installs when the trace asks for the stale-answer probe. */
+export interface CorePrimarySessionProbe {
+	begin(functionId: CoreFunctionId): void;
+	end(functionId: CoreFunctionId): CorePrimaryProbeRecord;
 }
 
 /**
@@ -53,7 +67,8 @@ export interface CoreStaticCellQueryObservation {
 	readonly result: CoreStaticCellQueryResult;
 	readonly answer: Exclude<CoreStaticCellQueryResult, "memo-hit">;
 	readonly writers: ReadonlyArray<CoreFunctionId>;
-	readonly readers: number;
+	/** Functions whose loads of the cell its TDZ precheck and read-only proof scan. */
+	readonly readers: ReadonlyArray<CoreFunctionId>;
 	readonly analyzed: ReadonlyArray<CoreFunctionId>;
 	readonly revision: number;
 	readonly dataVersion: number;
@@ -110,6 +125,8 @@ class PrimarySession {
 	first: (SerialEvent & { readonly reason: CorePrimarySerialReason }) | undefined;
 	publishedRevisions = 0;
 	publishedMask = 0;
+	consultsCapturedKinds = false;
+	consultsValueKinds = false;
 	changeSets = 0;
 	edits = 0;
 	local = 0;
@@ -161,7 +178,11 @@ function storageSize(program: CoreProgram, functionId: CoreFunctionId): StorageS
 export class CorePrimaryTrace {
 	readonly host: CorePrimaryTraceHost;
 	readonly clock: string;
+	readonly probesStaleAnswers: boolean;
 	readonly #now: () => number;
+	#probe: CorePrimarySessionProbe | undefined;
+	// Probe work is not session work: its lookups, reads and interned descriptions go unrecorded.
+	#probing = 0;
 	readonly #events: Array<object> = [];
 	#program: CoreProgram | undefined;
 	#ordinals: Int32Array = new Int32Array(0);
@@ -192,6 +213,7 @@ export class CorePrimaryTrace {
 	constructor(options: CorePrimaryTraceOptions) {
 		this.host = options.host;
 		this.clock = options.clock;
+		this.probesStaleAnswers = options.probe === true;
 		this.#now = options.now;
 	}
 
@@ -211,9 +233,16 @@ export class CorePrimaryTrace {
 		});
 	}
 
-	beginLoop(program: CoreProgram, functions: ReadonlyArray<CoreFunctionId>): void {
+	beginLoop(
+		program: CoreProgram,
+		functions: ReadonlyArray<CoreFunctionId>,
+		probe?: CorePrimarySessionProbe,
+	): void {
 		if (this.#program !== undefined) throw new Error("Core primary trace already runs");
+		if (this.probesStaleAnswers !== (probe !== undefined))
+			throw new Error("Core primary trace probe does not match its options");
 		this.#program = program;
+		this.#probe = probe;
 		this.#functions = functions.length;
 		const capacity = program.functionCapacity;
 		this.#ordinals = new Int32Array(capacity).fill(-1);
@@ -233,6 +262,8 @@ export class CorePrimaryTrace {
 
 	beginSession(functionId: CoreFunctionId): void {
 		const program = this.#program!;
+		const probe = this.#probe;
+		if (probe !== undefined) this.#probed(() => probe.begin(functionId));
 		const ordinal = this.#sessions.length;
 		this.#session = new PrimarySession(
 			ordinal,
@@ -247,6 +278,10 @@ export class CorePrimaryTrace {
 		const session = this.#session!;
 		const program = this.#program!;
 		const endedAt = this.#now();
+		const after = storageSize(program, session.function);
+		const probe = this.#probe;
+		const probed =
+			probe === undefined ? undefined : this.#probed(() => probe.end(session.function));
 		const reads = session.reads.map((functionId, index) => {
 			const via = session.readVia[index]!;
 			return {
@@ -264,7 +299,7 @@ export class CorePrimaryTrace {
 			ordinal: session.ordinal,
 			function: session.function,
 			name: null,
-			size: { before: session.before, after: storageSize(program, session.function) },
+			size: { before: session.before, after },
 			phaseNs: session.phaseNs,
 			totalNs: endedAt - session.startedAt,
 			changeSets: session.changeSets,
@@ -288,6 +323,25 @@ export class CorePrimaryTrace {
 			localLimitHits: session.localLimitHits,
 			firstSerial: session.first ?? null,
 			serial,
+			...(probed === undefined
+				? {}
+				: {
+						probe: {
+							changedCells: probed.changedCells,
+							changedCapturedKinds: probed.changedCapturedKinds,
+							consultsCapturedKinds: session.consultsCapturedKinds,
+							loadedCapturedCells: session.consultsCapturedKinds
+								? probed.loadedCapturedCells
+								: [],
+							changedLexicalSlots: probed.changedLexicalSlots,
+							consultsValueKinds: session.consultsValueKinds,
+							lexicalSlots: session.consultsValueKinds ? probed.lexicalSlots : [],
+							declared: probed.declared,
+							declaredOrdinals: probed.declared.map((functionId) =>
+								this.#ordinal(functionId),
+							),
+						},
+					}),
 		});
 		this.#session = undefined;
 		this.#phase = -1;
@@ -327,6 +381,7 @@ export class CorePrimaryTrace {
 
 	/** Records a lookup of another function's store, analysis or body. */
 	read(functionId: CoreFunctionId): void {
+		if (this.#probing > 0) return;
 		this.#lookups++;
 		const session = this.#session;
 		if (session === undefined || functionId === session.function) return;
@@ -363,6 +418,10 @@ export class CorePrimaryTrace {
 	enterAnalysis(key: string): string | null {
 		const outer = this.#analysis;
 		this.#analysis = key;
+		if (this.#probing === 0 && this.#session !== undefined) {
+			if (key === "captured-cell-kinds") this.#session.consultsCapturedKinds = true;
+			else if (key === "local-value-kinds") this.#session.consultsValueKinds = true;
+		}
 		return outer;
 	}
 
@@ -371,7 +430,7 @@ export class CorePrimaryTrace {
 	}
 
 	readFunctionIds(): void {
-		this.#session?.programReads.add("function-ids");
+		if (this.#probing === 0) this.#session?.programReads.add("function-ids");
 	}
 
 	functionCreated(functionId: CoreFunctionId): void {
@@ -412,12 +471,13 @@ export class CorePrimaryTrace {
 	}
 
 	localLimitHit(): void {
+		if (this.#probing > 0) return;
 		this.#localLimitHits++;
 		if (this.#session !== undefined) this.#session.localLimitHits++;
 	}
 
 	localQuery(): void {
-		if (this.#session !== undefined) this.#session.local++;
+		if (this.#session !== undefined && this.#probing === 0) this.#session.local++;
 	}
 
 	/** Starts shared static-cell work; returns its start time for `leaveShared`. */
@@ -483,7 +543,9 @@ export class CorePrimaryTrace {
 			answer: observation.answer,
 			writers: observation.writers,
 			writerOrdinals: observation.writers.map((writer) => this.#ordinal(writer)),
-			readers: observation.readers,
+			readers: observation.readers.length,
+			readerIds: observation.readers,
+			readerOrdinals: observation.readers.map((reader) => this.#ordinal(reader)),
 			analyzed: observation.analyzed,
 			revision: observation.revision,
 			dataVersion: observation.dataVersion,
@@ -585,6 +647,17 @@ export class CorePrimaryTrace {
 				session,
 				seq,
 			});
+		}
+	}
+
+	#probed<Result>(run: () => Result): Result {
+		this.#probing++;
+		try {
+			return run();
+		} finally {
+			this.#probing--;
+			// The probe interns descriptions for its own proofs; they are not a session's appends.
+			this.#descriptions = this.#program?.staticDescriptionCount ?? this.#descriptions;
 		}
 	}
 

@@ -66,6 +66,8 @@ const primaryTrace =
 					host: typeof process.versions.v8 === "string" ? "node" : "maligator",
 					clock: "process.hrtime.bigint",
 					now: () => Number(process.hrtime.bigint() - origin),
+					// MAL_CORE_PRIMARY_PROBE=1 adds the stale-answer probe; its compile is slower.
+					probe: process.env.MAL_CORE_PRIMARY_PROBE === "1",
 				});
 			})();
 

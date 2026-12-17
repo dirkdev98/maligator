@@ -57,6 +57,31 @@ function immutablePrimitive(fact: CoreStaticValue): boolean {
 		)
 	);
 }
+// What `#stored` hands every reader of a proved fact, as comparable text: the writer's
+// SSA ids and allocation bindings never reach a reader.
+function answerText(fact: CoreStaticValue): string {
+	const symbolIdentity =
+		fact.brand === "symbol" &&
+		(fact.identity?.kind === "intrinsic" || fact.identity?.kind === "symbol-registry");
+	return JSON.stringify(
+		{
+			...fact,
+			value: undefined,
+			discriminator: undefined,
+			identity: symbolIdentity
+				? fact.identity
+				: fact.identity !== undefined || fact.brand === "symbol"
+					? "cell"
+					: undefined,
+			state: fact.state === "immutable-value" ? "immutable-value" : "stored-instance",
+			construction: undefined,
+			privateUntilObservation: undefined,
+			operands: undefined,
+			allocationIdentities: undefined,
+		},
+		(_, value: unknown) => (typeof value === "bigint" ? `${value}n` : value),
+	);
+}
 function cellKey(
 	fn: CoreFunctionStore,
 	instruction: CoreInstructionId,
@@ -105,8 +130,18 @@ function hasInitializationCheck(
 	return false;
 }
 
+/** Options of a private index, which the primary trace's stale-answer probe owns. */
+export interface CoreStaticCellIndexOptions {
+	/** Each shared visit budget; the probe's index never refuses work. */
+	readonly budget: number;
+	/** Whether the program's primary trace records this index's queries and refreshes. */
+	readonly traced: boolean;
+}
+
 export class CoreStaticCellIndex {
 	readonly #program: CoreProgram;
+	readonly #budget: number;
+	readonly #traced: boolean;
 	readonly #closed: Set<string>;
 	readonly #initialized: ReadonlySet<string>;
 	readonly #initializedReads: ReadonlySet<string>;
@@ -127,9 +162,18 @@ export class CoreStaticCellIndex {
 	#proofRevision: object = {};
 	#dataVersion = -1;
 	#proofWork = 0;
-	constructor(program: CoreProgram, context: CoreCompilationContext) {
+	constructor(
+		program: CoreProgram,
+		context: CoreCompilationContext,
+		options: CoreStaticCellIndexOptions = {
+			budget: CORE_STATIC_CELL_BUDGET,
+			traced: true,
+		},
+	) {
 		this.#program = program;
 		this.#context = context;
+		this.#budget = options.budget;
+		this.#traced = options.traced;
 		this.#closed = new Set([
 			...context.data.singleAssignmentGlobalSlots.map((slot) => `global:${slot}`),
 			...context.data.sourceImmutableCapturedSlots.map(
@@ -149,11 +193,14 @@ export class CoreStaticCellIndex {
 		this.#refresh();
 		return this.#proofRevision;
 	}
+	#trace(): CorePrimaryTrace | undefined {
+		return this.#traced ? this.#program.primaryTrace : undefined;
+	}
 	contains(fn: CoreFunctionStore, load: CoreInstructionId): boolean {
 		const key = cellKey(fn, load);
 		if (key !== undefined && this.#closed.has(key)) return true;
 		// Callers ask before querying, so this is where reads are rejected locally.
-		this.#program.primaryTrace?.localQuery();
+		this.#trace()?.localQuery();
 		return false;
 	}
 	#refresh(): void {
@@ -176,7 +223,7 @@ export class CoreStaticCellIndex {
 		const dataChanged = this.#dataVersion !== dataVersion;
 		this.#revision = this.#program.programFlowRevision;
 		if (dirty.size === 0 && !dataChanged) return;
-		const trace = this.#program.primaryTrace;
+		const trace = this.#trace();
 		const startedAt = trace === undefined ? 0 : trace.enterShared();
 		const cleared = {
 			facts: this.#facts.size,
@@ -184,10 +231,7 @@ export class CoreStaticCellIndex {
 			properties: this.#properties.size,
 		};
 		this.#dataVersion = dataVersion;
-		this.#proofRevision = {};
-		this.#facts.clear();
-		this.#prechecks.clear();
-		this.#properties.clear();
+		this.#forget();
 		let rescanned = 0;
 		for (const functionId of dirty) {
 			for (const key of this.#functions.get(functionId)?.keys() ?? [])
@@ -242,7 +286,7 @@ export class CoreStaticCellIndex {
 		control: () => CoreControlFlow,
 		requestedKey?: string,
 	): CoreStaticValue | undefined {
-		const trace = this.#program.primaryTrace;
+		const trace = this.#trace();
 		return trace === undefined
 			? this.#query(fn, load, value, consumer, getAnalysis, control, requestedKey)
 			: this.#tracedQuery(
@@ -297,19 +341,15 @@ export class CoreStaticCellIndex {
 		);
 		const precheckRefused = this.#precheckRefusals !== refusalsBefore;
 		let answer: Exclude<CoreStaticCellQueryResult, "memo-hit">;
-		if (proofBefore >= CORE_STATIC_CELL_BUDGET) answer = "denied-proof-budget";
+		if (proofBefore >= this.#budget) answer = "denied-proof-budget";
 		else if (result !== undefined) answer = "proved";
 		else if (this.#facts.get(key) !== undefined || !this.#facts.has(key))
 			answer = "tdz-reject";
-		else if (
-			this.#proofWork > CORE_STATIC_CELL_BUDGET &&
-			proofBefore <= CORE_STATIC_CELL_BUDGET
-		)
+		else if (this.#proofWork > this.#budget && proofBefore <= this.#budget)
 			answer = "denied-proof-budget";
 		else if (
 			precheckRefused ||
-			(this.#precheckWork > CORE_STATIC_CELL_BUDGET &&
-				precheckBefore <= CORE_STATIC_CELL_BUDGET)
+			(this.#precheckWork > this.#budget && precheckBefore <= this.#budget)
 		)
 			answer = "denied-precheck-budget";
 		else answer = "absent";
@@ -318,10 +358,10 @@ export class CoreStaticCellIndex {
 			(requestedKey !== undefined && !hadProperties && this.#properties.has(key)) ||
 			(answer === "tdz-reject" && !this.#facts.has(key));
 		const writers: Array<CoreFunctionId> = [];
-		let readers = 0;
+		const readers: Array<CoreFunctionId> = [];
 		for (const [functionId, accesses] of this.#cells.get(key) ?? []) {
 			if (accesses.some((access) => access.write)) writers.push(functionId);
-			if (accesses.some((access) => !access.write)) readers++;
+			if (accesses.some((access) => !access.write)) readers.push(functionId);
 		}
 		trace.query(startedAt, {
 			op: requestedKey === undefined ? "cell" : "property",
@@ -357,7 +397,7 @@ export class CoreStaticCellIndex {
 		const key = cellKey(fn, load);
 		if (key === undefined || !this.#closed.has(key)) return undefined;
 		this.#refresh();
-		if (this.#proofWork >= CORE_STATIC_CELL_BUDGET) return undefined;
+		if (this.#proofWork >= this.#budget) return undefined;
 		const initializedBeforeRead = (): boolean =>
 			(this.#initialized.has(key) &&
 				!(
@@ -391,21 +431,7 @@ export class CoreStaticCellIndex {
 				// A different activation's initializer cannot prove this read has left the TDZ.
 				if (!checkedInitialization) return undefined;
 			}
-			this.#facts.set(key, undefined);
-			if (writes.length === 1) {
-				const write = writes[0]!,
-					analysis = getAnalysis(write.function);
-				const precheck = this.#precheck(key, accesses, write);
-				if (precheck !== undefined && precheck.reads === undefined) return undefined;
-				const fact = analysis.queryAt(write.value, write.instruction);
-				if (
-					fact.kind === "known" &&
-					fact.operands.length === 0 &&
-					(fact.allocationIdentities?.length ?? 0) === 0 &&
-					this.#readOnly(accesses, write, fact, getAnalysis, precheck)
-				)
-					this.#facts.set(key, { fact, write });
-			}
+			this.#prove(key, accesses, writes, getAnalysis);
 		}
 		const proof = this.#facts.get(key);
 		if (proof === undefined) return undefined;
@@ -428,6 +454,112 @@ export class CoreStaticCellIndex {
 		if (!initialized) initialized = checkedInitialization ?? initializedBeforeRead();
 		if (!initialized) return undefined;
 		return this.#stored(source, fn, load, value, key);
+	}
+	// Memoizes the reader-independent proof of `key`: its single write's fact, if every
+	// access only reads data from it.
+	#prove(
+		key: string,
+		accesses: ReadonlyArray<CellAccess>,
+		writes: ReadonlyArray<CellAccess>,
+		getAnalysis: (fn: CoreFunctionId) => CoreStaticValueAnalysis,
+	): void {
+		this.#facts.set(key, undefined);
+		if (writes.length !== 1) return;
+		const write = writes[0]!,
+			analysis = getAnalysis(write.function);
+		const precheck = this.#precheck(key, accesses, write);
+		if (precheck !== undefined && precheck.reads === undefined) return;
+		const fact = analysis.queryAt(write.value, write.instruction);
+		if (
+			fact.kind === "known" &&
+			fact.operands.length === 0 &&
+			(fact.allocationIdentities?.length ?? 0) === 0 &&
+			this.#readOnly(accesses, write, fact, getAnalysis, precheck)
+		)
+			this.#facts.set(key, { fact, write });
+	}
+	#forget(): void {
+		this.#proofRevision = {};
+		this.#facts.clear();
+		this.#prechecks.clear();
+		this.#properties.clear();
+	}
+	/** Closed cells `functionId` loads or stores in its current body. */
+	keysOf(functionId: CoreFunctionId): ReadonlyArray<string> {
+		this.#refresh();
+		return [...(this.#functions.get(functionId)?.keys() ?? [])];
+	}
+	/** Functions that store to closed cell `key`. */
+	writersOf(key: string): ReadonlyArray<CoreFunctionId> {
+		this.#refresh();
+		const writers: Array<CoreFunctionId> = [];
+		for (const [functionId, accesses] of this.#cells.get(key) ?? [])
+			if (accesses.some((access) => access.write)) writers.push(functionId);
+		return writers;
+	}
+	/** The function whose closure the single write of closed cell `key` stores, if any. */
+	writtenFunction(key: string): CoreFunctionId | undefined {
+		this.#refresh();
+		let found: CoreFunctionId | undefined;
+		for (const [functionId, accesses] of this.#cells.get(key) ?? [])
+			for (const access of accesses) {
+				if (!access.write) continue;
+				if (found !== undefined) return undefined;
+				const fn = this.#program.function(functionId);
+				if (fn.kernel.valueDefinitionKind(access.value) !== 1) return undefined;
+				const definition = coreInstructionId(
+					fn.kernel.valueDefinitionOwner(access.value),
+				);
+				if (fn.instructionOpcode(definition) !== Op.createFunction) return undefined;
+				const target = fn.instructionAttributes(definition).functionIndex;
+				if (
+					typeof target !== "number" ||
+					target < 0 ||
+					!this.#program.hasFunction(target as CoreFunctionId)
+				)
+					return undefined;
+				found = target as CoreFunctionId;
+			}
+		return found;
+	}
+	/**
+	 * Everything about closed cell `key` that a query passes to a reader beyond the
+	 * reader's own body: who writes it, the proved fact or its absence, and the property
+	 * facts a reader can request, which the keys its readers load bound. Two states with
+	 * the same text give every reader the same answer while no budget binds. `without`
+	 * leaves one function's accesses out, as before that function touched the cell.
+	 */
+	sharedAnswer(
+		key: string,
+		getAnalysis: (fn: CoreFunctionId) => CoreStaticValueAnalysis,
+		without?: CoreFunctionId,
+	): string {
+		this.#refresh();
+		const cell = this.#cells.get(key);
+		const detached = without === undefined ? undefined : cell?.get(without);
+		if (detached !== undefined) {
+			cell!.delete(without!);
+			this.#forget();
+		}
+		try {
+			const accesses = [...(cell?.values() ?? [])].flat(),
+				writes = accesses.filter((access) => access.write);
+			if (writes.length !== 1) return `${writes.length} writes`;
+			const writer = `writer ${writes[0]!.function}`;
+			if (!this.#facts.has(key)) this.#prove(key, accesses, writes, getAnalysis);
+			const proof = this.#facts.get(key);
+			if (proof !== undefined) return `${writer}; fact ${answerText(proof.fact)}`;
+			const properties = this.#propertyMap(key, undefined, getAnalysis);
+			let text = `${writer}; absent`;
+			for (const property of [...properties.keys()].sort())
+				text += `; ${property} ${answerText(properties.get(property)!)}`;
+			return text;
+		} finally {
+			if (detached !== undefined) {
+				cell!.set(without!, detached);
+				this.#forget();
+			}
+		}
 	}
 	#stored(
 		source: CoreStaticValue,
@@ -488,15 +620,11 @@ export class CoreStaticCellIndex {
 		if (cached !== undefined) return cached;
 		// Primitive cells can escape safely; only definite allocations may be rejected early.
 		if (!this.#allocation(write)) return undefined;
-		if (this.#precheckWork >= CORE_STATIC_CELL_BUDGET) {
+		if (this.#precheckWork >= this.#budget) {
 			this.#precheckRefusals++;
 			return undefined;
 		}
-		const result = this.#scanReads(
-			accesses,
-			write,
-			CORE_STATIC_CELL_BUDGET - this.#precheckWork,
-		);
+		const result = this.#scanReads(accesses, write, this.#budget - this.#precheckWork);
 		this.#precheckWork += result.visits;
 		if (result.exhausted) return undefined;
 		this.#prechecks.set(key, result);
@@ -507,20 +635,28 @@ export class CoreStaticCellIndex {
 			this.#proofWork += reads.visits;
 			reads.charged = true;
 		}
-		return !reads.exhausted && this.#proofWork <= CORE_STATIC_CELL_BUDGET;
+		return !reads.exhausted && this.#proofWork <= this.#budget;
 	}
 	#property(
 		key: string,
 		requestedKey: string,
 		getAnalysis: (fn: CoreFunctionId) => CoreStaticValueAnalysis,
 	): CoreStaticValue | undefined {
+		return this.#propertyMap(key, requestedKey, getAnalysis).get(requestedKey);
+	}
+	// The first request fixes the map for the revision: its key joins the readers' keys.
+	#propertyMap(
+		key: string,
+		requestedKey: string | undefined,
+		getAnalysis: (fn: CoreFunctionId) => CoreStaticValueAnalysis,
+	): ReadonlyMap<string, CoreStaticValue> {
 		const cached = this.#properties.get(key);
-		if (cached !== undefined) return cached.get(requestedKey);
+		if (cached !== undefined) return cached;
 		const properties = new Map<string, CoreStaticValue>();
 		this.#properties.set(key, properties);
 		const accesses = [...(this.#cells.get(key)?.values() ?? [])].flat();
 		const writes = accesses.filter((access) => access.write);
-		if (writes.length !== 1) return undefined;
+		if (writes.length !== 1) return properties;
 		const write = writes[0]!;
 		const precheck = this.#precheck(key, accesses, write);
 		// Reads in the initializer activation may predate the final descriptors or expose aliases.
@@ -528,11 +664,13 @@ export class CoreStaticCellIndex {
 			precheck?.reads === undefined ||
 			precheck.reads.some((read) => read.function === write.function)
 		)
-			return undefined;
+			return properties;
 		const reads = this.#readKeys(precheck, getAnalysis);
 		const analysis = getAnalysis(write.function);
 		const pending = new Map<string, CoreStaticValue>();
-		for (const property of new Set([...reads.keys, requestedKey])) {
+		const demanded = new Set(reads.keys);
+		if (requestedKey !== undefined) demanded.add(requestedKey);
+		for (const property of demanded) {
 			const fact = this.#constantField(analysis, write, property);
 			if (fact !== undefined) pending.set(property, fact);
 		}
@@ -546,9 +684,9 @@ export class CoreStaticCellIndex {
 			) ||
 			!this.#charge(precheck)
 		)
-			return undefined;
+			return properties;
 		for (const [property, fact] of pending) properties.set(property, fact);
-		return properties.get(requestedKey);
+		return properties;
 	}
 	// Proves one field on its own: a sibling holding an object blocks only its own proof.
 	#constantField(
@@ -592,8 +730,7 @@ export class CoreStaticCellIndex {
 				? fact.identity.value
 				: write.value;
 		const reads =
-			precheck ??
-			this.#scanReads(accesses, write, CORE_STATIC_CELL_BUDGET - this.#proofWork, root);
+			precheck ?? this.#scanReads(accesses, write, this.#budget - this.#proofWork, root);
 		if (!this.#charge(reads) || reads.reads === undefined) return false;
 		return this.#readsOnlyData(description, this.#readKeys(reads, getAnalysis));
 	}

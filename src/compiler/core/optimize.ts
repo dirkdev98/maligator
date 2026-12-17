@@ -54,6 +54,7 @@ import {
 	pruneUnusedPlatformAliases,
 } from "./core-platform-constants.ts";
 import { pruneUnusedPlatformModuleInitializers } from "./core-platform-modules.ts";
+import { CorePrimaryStaleProbe } from "./core-primary-probe.ts";
 import { CORE_PRIMARY_PHASES } from "./core-primary-trace.ts";
 import type { CorePrimaryTrace } from "./core-primary-trace.ts";
 import { analyzeCorePrivateFields } from "./core-private-field-analysis.ts";
@@ -333,7 +334,13 @@ export function optimizeCore(
 			optimizePrimary(functionId, runFunctionPhase);
 	} else {
 		// Fix the order first: the trace numbers sessions and their reads by it.
-		trace.beginLoop(compilation.program, [...compilation.program.functionIds()]);
+		trace.beginLoop(
+			compilation.program,
+			[...compilation.program.functionIds()],
+			trace.probesStaleAnswers
+				? new CorePrimaryStaleProbe(compilation.program, compilation.context)
+				: undefined,
+		);
 		try {
 			const runTracedPhase: CoreFunctionOptimizationPhaseRunner = (phase, run) =>
 				trace.phase(phase, () => runFunctionPhase(phase, run));
