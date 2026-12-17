@@ -631,6 +631,22 @@ runs must match Node on the same prepared input, outside the timed interval.
 Failed runs retain their scratch directory for diagnosis. Profile runs are diagnostics;
 use the matched experiment workflow above for performance conclusions.
 
+To judge whether workers could shorten the primary optimization loop, record a
+primary trace by passing `MAL_CORE_PRIMARY_TRACE=<absolute path>` to
+`bench/self-compile.mts`, then replay it against an uninstrumented serial reference:
+
+```sh
+npm run bench:primary-replay -- trace.ndjson --reference-wall-ms 77548 --reference-phases-ms 3324,1769,1424,5594,1658
+```
+
+The replay scales the trace's session times to the reference's five primary phase
+times. It compares one to four participants for each worker model and schedule,
+computes lower bounds and a sensitivity table, and decides stop, hold or proceed
+against 5% of the reference wall time. Every cost is a named parameter, set with
+`--set name=value`. The replay is deterministic and writes `replay.json` and
+`replay.txt` under `.cache/core-primary-replay/`. Trace timings are diagnostic;
+take the reference from uninstrumented serial runs.
+
 ## DX performance exercise
 
 `npm run bench:dx -- <maligator-binary>` creates an isolated representative

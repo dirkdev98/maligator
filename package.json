@@ -30,6 +30,7 @@
 		"bench:ffi": "node ./scripts/bench-ffi.ts",
 		"bench:performance": "node ./scripts/performance.ts",
 		"bench:policy": "node ./scripts/policy-search.ts",
+		"bench:primary-replay": "node ./scripts/core-primary-replay.ts",
 		"bench:profile-overhead": "node ./scripts/profile-overhead.ts",
 		"bench:quick": "node ./scripts/bench-quick.ts",
 		"bench:self-compile-experiment": "node ./scripts/self-compile-experiment.ts",
