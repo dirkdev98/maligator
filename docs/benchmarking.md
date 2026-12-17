@@ -647,6 +647,13 @@ against 5% of the reference wall time. Every cost is a named parameter, set with
 `replay.txt` under `.cache/core-primary-replay/`. Trace timings are diagnostic;
 take the reference from uninstrumented serial runs.
 
+To see how far an input edit reaches through the primary loop, trace the same
+frozen input before and after the edit and compare the traces with
+`npm run bench:primary-trace-diff`. It matches sessions by source name and
+occurrence, so shifted Core ids still pair, and reports changed session work,
+refreshes, static-cell answers and, given the driver reports and C directories,
+changed optimizer decisions and emitted units. Run `--help` for its inputs.
+
 ## DX performance exercise
 
 `npm run bench:dx -- <maligator-binary>` creates an isolated representative
