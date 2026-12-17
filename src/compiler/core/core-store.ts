@@ -48,6 +48,7 @@ import type {
 	CoreTerminatorPayload,
 	CoreValueId,
 } from "./core-ir.ts";
+import type { CorePrimaryTrace } from "./core-primary-trace.ts";
 import type { CoreStaticCellIndex } from "./core-static-value-cells.ts";
 import type { CoreStaticValueExclusions } from "./core-static-values.ts";
 
@@ -2885,6 +2886,22 @@ export class CoreProgram {
 	get staticDescriptions(): StaticDescriptionInterner {
 		return (this.#staticDescriptions ??= new StaticDescriptionInterner());
 	}
+
+	/** Interned descriptions so far, without creating the interner. */
+	get staticDescriptionCount(): number {
+		return this.#staticDescriptions?.size ?? 0;
+	}
+
+	#primaryTrace: CorePrimaryTrace | undefined;
+
+	/** The primary-loop trace while one records; see `CorePrimaryTrace`. */
+	get primaryTrace(): CorePrimaryTrace | undefined {
+		return this.#primaryTrace;
+	}
+
+	_attachPrimaryTrace(trace: CorePrimaryTrace | undefined): void {
+		this.#primaryTrace = trace;
+	}
 	readonly #functions: Array<CoreFunctionStore | undefined> = [];
 	#generation = 0;
 	readonly #editing = new Set<CoreFunctionId>();
@@ -3061,6 +3078,7 @@ export class CoreProgram {
 	}
 
 	functionIds(): Iterable<CoreFunctionId> {
+		this.#primaryTrace?.readFunctionIds();
 		return new CoreSlotCursor<CoreFunctionId>(undefined, this.#functions);
 	}
 
@@ -3072,6 +3090,8 @@ export class CoreProgram {
 	function(id: CoreFunctionId): CoreFunctionStore {
 		const fn = this.#functions[id];
 		if (fn === undefined || fn.id !== id) throw new Error(`Unknown Core function ${id}`);
+		// Every cross-function dependency of a primary session passes through here.
+		if (this.#primaryTrace !== undefined) this.#primaryTrace.read(id);
 		return fn;
 	}
 
@@ -3148,6 +3168,7 @@ export class CoreProgram {
 		const id = coreFunctionId(this.#functions.length);
 		const fn = new CoreFunctionStore(mutation, this, id, options);
 		this.#functions.push(fn);
+		this.#primaryTrace?.functionCreated(id);
 		return fn;
 	}
 
@@ -3156,6 +3177,7 @@ export class CoreProgram {
 		if (this.#sealed) throw new Error("Core program is sealed");
 		this.#setData(data);
 		this.#versions.data++;
+		this.#primaryTrace?.programDataReplaced();
 	}
 
 	_appendLiteralTemplate(
@@ -3186,12 +3208,14 @@ export class CoreProgram {
 			templateOffset = this.#literalTemplateData.length;
 			this.#literalTemplateData = freezeCoreData([...this.#literalTemplateData, ...data]);
 			this.#literalTemplates.set(key, templateOffset);
+			this.#primaryTrace?.appended("literal-templates");
 		}
 		if (!cache) return { templateOffset };
 		let cacheSlot = this.#literalPoolSlots.get(templateOffset);
 		if (cacheSlot === undefined) {
 			cacheSlot = this.#globalCount++;
 			this.#literalPoolSlots.set(templateOffset, cacheSlot);
+			this.#primaryTrace?.appended("global-slots");
 		}
 		return { templateOffset, cacheSlot };
 	}
@@ -3211,6 +3235,7 @@ export class CoreProgram {
 			for (let offset = 0; offset < values.length; offset++)
 				this.#indexStringConstant(start + offset);
 		}
+		this.#primaryTrace?.appended("string-constants");
 		return start;
 	}
 
@@ -3227,6 +3252,7 @@ export class CoreProgram {
 				this.#bigintConstantSlots.set(String(value), start + offset);
 			}
 		}
+		this.#primaryTrace?.appended("bigint-constants");
 		return start;
 	}
 
@@ -3241,6 +3267,7 @@ export class CoreProgram {
 		const start = table.length;
 		for (const position of positions.map(snapshotSourcePosition)) table.push(position);
 		this.#sourcePositions = undefined;
+		this.#primaryTrace?.appended("source-positions");
 		return start;
 	}
 
@@ -3250,6 +3277,7 @@ export class CoreProgram {
 	): void {
 		this.#requireMutation(mutation);
 		for (const domain of domains) this.#versions[domain]++;
+		this.#primaryTrace?.programVersionsBumped(domains);
 	}
 
 	/** Functions whose editor has not committed yet, so the program-flow log omits their edits. */
@@ -3281,6 +3309,7 @@ export class CoreProgram {
 		}
 		this.#programFlowFunctions.push(functionId);
 		this.#programFlowDomainMasks.push(mask);
+		this.#primaryTrace?.functionChanged(functionId, mask);
 	}
 
 	#wireData(data: CoreProgramDataTables): void {

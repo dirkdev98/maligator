@@ -275,11 +275,15 @@ export class CoreFunctionPassScheduler {
 				enqueueChanges(changes, seed.seedLocalFromInitialChanges !== false);
 			}
 		}
+		const trace = this.#program.primaryTrace;
 		while (queueIndex < queue.length || deferredIndex < deferred.length) {
 			const key =
 				queueIndex < queue.length ? queue[queueIndex++]! : deferred[deferredIndex++]!;
 			status[key] = 0;
 			this.#report.recordQueuePop();
+			trace?.pass(
+				key === localKey ? this.#localOptimizationReportName : passes[key]!.name,
+			);
 			if (key === localKey) {
 				const pending = pendingLocal;
 				pendingLocal = undefined;
@@ -303,6 +307,7 @@ export class CoreFunctionPassScheduler {
 				const changes = result.changes;
 				if (changes === undefined || changes.edits === 0) continue;
 				appliedChanges.push(changes);
+				trace?.changeSet(changes.edits);
 				if (this.#verification === "per-pass") {
 					verifyCoreChangeSet(this.#program, changes, {
 						stage,
@@ -374,6 +379,7 @@ export class CoreFunctionPassScheduler {
 			this.#report.recordBudget(1, edits);
 			if (changes === undefined || edits === 0) continue;
 			appliedChanges.push(changes);
+			trace?.changeSet(edits);
 			this.#validateChanges(pass, changes);
 			if (this.#verification === "per-pass") {
 				verifyCoreChangeSet(this.#program, changes, {
@@ -384,6 +390,7 @@ export class CoreFunctionPassScheduler {
 			}
 			enqueueChanges(changes);
 		}
+		trace?.pass(null);
 		return appliedChanges;
 	}
 

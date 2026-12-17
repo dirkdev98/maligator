@@ -11,6 +11,11 @@ import type {
 	CoreValueId,
 } from "./core-ir.ts";
 import * as Op from "./core-opcode-ids.ts";
+import { CORE_STATIC_CELL_BUDGET } from "./core-primary-trace.ts";
+import type {
+	CorePrimaryTrace,
+	CoreStaticCellQueryResult,
+} from "./core-primary-trace.ts";
 import type { CoreStaticValue, CoreStaticValueAnalysis } from "./core-static-values.ts";
 import type { CoreFunctionStore, CoreProgram } from "./core-store.ts";
 import {
@@ -116,6 +121,8 @@ export class CoreStaticCellIndex {
 	readonly #prechecks = new Map<string, CellReads>();
 	readonly #properties = new Map<string, Map<string, CoreStaticValue>>();
 	#precheckWork = 0;
+	// Counted for the primary trace: a refusal leaves the work counter unchanged.
+	#precheckRefusals = 0;
 	#revision = -1;
 	#proofRevision: object = {};
 	#dataVersion = -1;
@@ -144,7 +151,10 @@ export class CoreStaticCellIndex {
 	}
 	contains(fn: CoreFunctionStore, load: CoreInstructionId): boolean {
 		const key = cellKey(fn, load);
-		return key !== undefined && this.#closed.has(key);
+		if (key !== undefined && this.#closed.has(key)) return true;
+		// Callers ask before querying, so this is where reads are rejected locally.
+		this.#program.primaryTrace?.localQuery();
+		return false;
 	}
 	#refresh(): void {
 		if (
@@ -166,17 +176,26 @@ export class CoreStaticCellIndex {
 		const dataChanged = this.#dataVersion !== dataVersion;
 		this.#revision = this.#program.programFlowRevision;
 		if (dirty.size === 0 && !dataChanged) return;
+		const trace = this.#program.primaryTrace;
+		const startedAt = trace === undefined ? 0 : trace.enterShared();
+		const cleared = {
+			facts: this.#facts.size,
+			prechecks: this.#prechecks.size,
+			properties: this.#properties.size,
+		};
 		this.#dataVersion = dataVersion;
 		this.#proofRevision = {};
 		this.#facts.clear();
 		this.#prechecks.clear();
 		this.#properties.clear();
+		let rescanned = 0;
 		for (const functionId of dirty) {
 			for (const key of this.#functions.get(functionId)?.keys() ?? [])
 				this.#cells.get(key)?.delete(functionId);
 			this.#functions.delete(functionId);
 			this.#reboundScopes.delete(functionId);
 			if (!this.#program.hasFunction(functionId)) continue;
+			rescanned++;
 			const fn = this.#program.function(functionId),
 				found = new Map<string, Array<CellAccess>>();
 			let reboundScopes: Set<number> | undefined;
@@ -212,6 +231,7 @@ export class CoreStaticCellIndex {
 				this.#cells.set(key, cell);
 			}
 		}
+		trace?.refresh(startedAt, { dirty: [...dirty], dataChanged, cleared, rescanned });
 	}
 	query(
 		fn: CoreFunctionStore,
@@ -222,10 +242,122 @@ export class CoreStaticCellIndex {
 		control: () => CoreControlFlow,
 		requestedKey?: string,
 	): CoreStaticValue | undefined {
+		const trace = this.#program.primaryTrace;
+		return trace === undefined
+			? this.#query(fn, load, value, consumer, getAnalysis, control, requestedKey)
+			: this.#tracedQuery(
+					trace,
+					fn,
+					load,
+					value,
+					consumer,
+					getAnalysis,
+					control,
+					requestedKey,
+				);
+	}
+	// Classifies the answer from the memo tables and budgets around an unchanged query.
+	#tracedQuery(
+		trace: CorePrimaryTrace,
+		fn: CoreFunctionStore,
+		load: CoreInstructionId,
+		value: CoreValueId,
+		consumer: CoreInstructionId,
+		getAnalysis: (fn: CoreFunctionId) => CoreStaticValueAnalysis,
+		control: () => CoreControlFlow,
+		requestedKey: string | undefined,
+	): CoreStaticValue | undefined {
+		const key = cellKey(fn, load);
+		if (key === undefined || !this.#closed.has(key)) {
+			trace.localQuery();
+			return undefined;
+		}
+		const startedAt = trace.enterShared();
+		this.#refresh();
+		const proofBefore = this.#proofWork,
+			precheckBefore = this.#precheckWork,
+			refusalsBefore = this.#precheckRefusals,
+			factsBefore = this.#facts.size,
+			prechecksBefore = this.#prechecks.size,
+			propertiesBefore = this.#properties.size,
+			hadFacts = this.#facts.has(key),
+			hadProperties = this.#properties.has(key);
+		const analyzed: Array<CoreFunctionId> = [];
+		const result = this.#query(
+			fn,
+			load,
+			value,
+			consumer,
+			(functionId) => {
+				if (!analyzed.includes(functionId)) analyzed.push(functionId);
+				return getAnalysis(functionId);
+			},
+			control,
+			requestedKey,
+		);
+		const precheckRefused = this.#precheckRefusals !== refusalsBefore;
+		let answer: Exclude<CoreStaticCellQueryResult, "memo-hit">;
+		if (proofBefore >= CORE_STATIC_CELL_BUDGET) answer = "denied-proof-budget";
+		else if (result !== undefined) answer = "proved";
+		else if (this.#facts.get(key) !== undefined || !this.#facts.has(key))
+			answer = "tdz-reject";
+		else if (
+			this.#proofWork > CORE_STATIC_CELL_BUDGET &&
+			proofBefore <= CORE_STATIC_CELL_BUDGET
+		)
+			answer = "denied-proof-budget";
+		else if (
+			precheckRefused ||
+			(this.#precheckWork > CORE_STATIC_CELL_BUDGET &&
+				precheckBefore <= CORE_STATIC_CELL_BUDGET)
+		)
+			answer = "denied-precheck-budget";
+		else answer = "absent";
+		const computed =
+			(!hadFacts && this.#facts.has(key)) ||
+			(requestedKey !== undefined && !hadProperties && this.#properties.has(key)) ||
+			(answer === "tdz-reject" && !this.#facts.has(key));
+		const writers: Array<CoreFunctionId> = [];
+		let readers = 0;
+		for (const [functionId, accesses] of this.#cells.get(key) ?? []) {
+			if (accesses.some((access) => access.write)) writers.push(functionId);
+			if (accesses.some((access) => !access.write)) readers++;
+		}
+		trace.query(startedAt, {
+			op: requestedKey === undefined ? "cell" : "property",
+			key,
+			requested: requestedKey,
+			result: computed || answer === "denied-proof-budget" ? answer : "memo-hit",
+			answer,
+			writers,
+			readers,
+			analyzed,
+			revision: this.#revision,
+			dataVersion: this.#dataVersion,
+			proof: [proofBefore, this.#proofWork],
+			precheck: [precheckBefore, this.#precheckWork],
+			precheckRefused,
+			memo: {
+				facts: this.#facts.size - factsBefore,
+				prechecks: this.#prechecks.size - prechecksBefore,
+				properties: this.#properties.size - propertiesBefore,
+			},
+		});
+		return result;
+	}
+	#query(
+		fn: CoreFunctionStore,
+		load: CoreInstructionId,
+		value: CoreValueId,
+		consumer: CoreInstructionId,
+		getAnalysis: (fn: CoreFunctionId) => CoreStaticValueAnalysis,
+		control: () => CoreControlFlow,
+		requestedKey: string | undefined,
+	): CoreStaticValue | undefined {
 		const key = cellKey(fn, load);
 		if (key === undefined || !this.#closed.has(key)) return undefined;
 		this.#refresh();
-		if (this.#proofWork >= 65536) return undefined;
+		if (this.#proofWork >= CORE_STATIC_CELL_BUDGET) return undefined;
 		const initializedBeforeRead = (): boolean =>
 			(this.#initialized.has(key) &&
 				!(
@@ -355,8 +487,16 @@ export class CoreStaticCellIndex {
 		const cached = this.#prechecks.get(key);
 		if (cached !== undefined) return cached;
 		// Primitive cells can escape safely; only definite allocations may be rejected early.
-		if (!this.#allocation(write) || this.#precheckWork >= 65536) return undefined;
-		const result = this.#scanReads(accesses, write, 65536 - this.#precheckWork);
+		if (!this.#allocation(write)) return undefined;
+		if (this.#precheckWork >= CORE_STATIC_CELL_BUDGET) {
+			this.#precheckRefusals++;
+			return undefined;
+		}
+		const result = this.#scanReads(
+			accesses,
+			write,
+			CORE_STATIC_CELL_BUDGET - this.#precheckWork,
+		);
 		this.#precheckWork += result.visits;
 		if (result.exhausted) return undefined;
 		this.#prechecks.set(key, result);
@@ -367,7 +507,7 @@ export class CoreStaticCellIndex {
 			this.#proofWork += reads.visits;
 			reads.charged = true;
 		}
-		return !reads.exhausted && this.#proofWork <= 65536;
+		return !reads.exhausted && this.#proofWork <= CORE_STATIC_CELL_BUDGET;
 	}
 	#property(
 		key: string,
@@ -452,7 +592,8 @@ export class CoreStaticCellIndex {
 				? fact.identity.value
 				: write.value;
 		const reads =
-			precheck ?? this.#scanReads(accesses, write, 65536 - this.#proofWork, root);
+			precheck ??
+			this.#scanReads(accesses, write, CORE_STATIC_CELL_BUDGET - this.#proofWork, root);
 		if (!this.#charge(reads) || reads.reads === undefined) return false;
 		return this.#readsOnlyData(description, this.#readKeys(reads, getAnalysis));
 	}

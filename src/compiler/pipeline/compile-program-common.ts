@@ -24,6 +24,7 @@ export interface CompileEntrypointOptions extends BuildModuleGraphOptions {
 	coreVerification?: CompileCoreOptions["coreVerification"];
 	coreInstrumentation?: CompileCoreOptions["coreInstrumentation"];
 	coreOptimizationBenchmarkAblation?: CompileCoreOptions["coreOptimizationBenchmarkAblation"];
+	corePrimaryTrace?: CompileCoreOptions["corePrimaryTrace"];
 	afterCoreOptimization?: CompileCoreOptions["afterCoreOptimization"];
 	runPhase?: <T>(phase: CompileEntrypointPhase, run: () => T) => T;
 	onDiagnostic?: (diagnostic: CompilerDiagnostic) => void;

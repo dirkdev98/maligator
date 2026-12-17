@@ -80,6 +80,7 @@ function compileEntrypointCore<Product>(
 			coreVerification: options.coreVerification,
 			coreInstrumentation: options.coreInstrumentation,
 			coreOptimizationBenchmarkAblation: options.coreOptimizationBenchmarkAblation,
+			corePrimaryTrace: options.corePrimaryTrace,
 			afterCoreOptimization: options.afterCoreOptimization,
 			runPhase,
 		},

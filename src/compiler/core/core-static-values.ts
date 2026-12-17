@@ -673,6 +673,12 @@ export class CoreStaticValueAnalysis {
 		return this.#query(value);
 	}
 
+	// This function's own limit, which the primary trace counts apart from the shared budgets.
+	#workLimit(): CoreStaticValueResult {
+		this.#program.primaryTrace?.localLimitHit();
+		return { kind: "unknown", reason: "work-limit" };
+	}
+
 	#query(value: CoreValueId, requestedKey?: string): CoreStaticValueResult {
 		this.assertCurrent();
 		this.#refreshCells();
@@ -700,6 +706,7 @@ export class CoreStaticValueAnalysis {
 		}
 		if (this.statistics.visits >= this.#limit || this.#visiting.size >= 128) {
 			this.statistics.budgetBailouts++;
+			if (this.statistics.visits >= this.#limit) return this.#workLimit();
 			return { kind: "unknown", reason: "work-limit" };
 		}
 		this.statistics.visits++;
@@ -941,8 +948,7 @@ export class CoreStaticValueAnalysis {
 		const path: Array<CoreBlockId> = [endBlock];
 		const cfg = this.#cfg();
 		while (path[path.length - 1] !== startBlock) {
-			if (++this.statistics.visits > this.#limit)
-				return { kind: "unknown", reason: "work-limit" };
+			if (++this.statistics.visits > this.#limit) return this.#workLimit();
 			const predecessors = cfg.predecessors[path[path.length - 1]!] ?? [];
 			const edge = predecessors[0];
 			if (
@@ -956,8 +962,7 @@ export class CoreStaticValueAnalysis {
 		}
 		path.reverse();
 		this.statistics.visits += description.properties.length;
-		if (this.statistics.visits > this.#limit)
-			return { kind: "unknown", reason: "work-limit" };
+		if (this.statistics.visits > this.#limit) return this.#workLimit();
 		const propertyMap = new Map(
 			description.properties.map((property) => [
 				staticPropertyKey(property.key),
@@ -1031,7 +1036,10 @@ export class CoreStaticValueAnalysis {
 			}
 			const canonical = fact.discriminator ?? fact.value;
 			this.statistics.visits += symbolKeys.length;
-			if (this.statistics.visits > this.#limit) return undefined;
+			if (this.statistics.visits > this.#limit) {
+				this.#workLimit();
+				return undefined;
+			}
 			const prior = symbolKeys.find(
 				(entry) =>
 					entry.value === canonical || sameStableSymbolIdentity(entry.identity, identity),
@@ -1082,8 +1090,7 @@ export class CoreStaticValueAnalysis {
 							? Number(key)
 							: Infinity;
 					this.statistics.visits += propertyMap.size;
-					if (this.statistics.visits > this.#limit)
-						return { kind: "unknown", reason: "work-limit" };
+					if (this.statistics.visits > this.#limit) return this.#workLimit();
 					const properties = [...propertyMap.values()];
 					properties.sort(
 						(a, b) =>
@@ -1106,8 +1113,7 @@ export class CoreStaticValueAnalysis {
 						}),
 					};
 				}
-				if (++this.statistics.visits > this.#limit)
-					return { kind: "unknown", reason: "work-limit" };
+				if (++this.statistics.visits > this.#limit) return this.#workLimit();
 				if (this.#fn.instructionCode(instruction) < 0) continue;
 				const opcode = this.#fn.instructionOpcodeName(instruction),
 					args = this.#arguments(instruction);
@@ -1205,8 +1211,7 @@ export class CoreStaticValueAnalysis {
 						}
 						length = constant.value;
 						this.statistics.visits += propertyMap.size;
-						if (this.statistics.visits > this.#limit)
-							return { kind: "unknown", reason: "work-limit" };
+						if (this.statistics.visits > this.#limit) return this.#workLimit();
 						for (const [id, property] of propertyMap) {
 							if (
 								typeof property.key === "string" &&
@@ -1602,8 +1607,7 @@ export class CoreStaticValueAnalysis {
 					: 1),
 			0,
 		);
-		if (this.statistics.visits > this.#limit)
-			return { kind: "unknown", reason: "work-limit" };
+		if (this.statistics.visits > this.#limit) return this.#workLimit();
 		const propertyMaps = descriptions.map(
 			(description) =>
 				new Map(
@@ -2702,8 +2706,7 @@ export class CoreStaticValueAnalysis {
 			if (opcode !== "createObject" && keys.length !== operands.length)
 				return { kind: "unknown", reason: "unsupported-producer" };
 			this.statistics.visits += keys.length;
-			if (this.statistics.visits > this.#limit)
-				return { kind: "unknown", reason: "work-limit" };
+			if (this.statistics.visits > this.#limit) return this.#workLimit();
 			const properties: Array<StaticPropertyDescription> = [];
 			for (const [index, keyIndex] of keys.entries()) {
 				let key: StaticPropertyDescription["key"];

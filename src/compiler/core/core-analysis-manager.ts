@@ -163,6 +163,21 @@ export class CoreAnalysisManager {
 		definition: CoreAnalysisDefinition<Result>,
 		request: CoreAnalysisRequest,
 	): Result {
+		const trace = this.#program.primaryTrace;
+		if (trace === undefined) return this.#get(definition, request);
+		// Attributes the cross-function reads of this analysis, cached or computed.
+		const outer = trace.enterAnalysis(definition.key);
+		try {
+			return this.#get(definition, request);
+		} finally {
+			trace.leaveAnalysis(outer);
+		}
+	}
+
+	#get<Result>(
+		definition: CoreAnalysisDefinition<Result>,
+		request: CoreAnalysisRequest,
+	): Result {
 		if (this.#program.generation !== this.#generation) {
 			throw new Error(
 				`Core analysis manager belongs to retired generation ${this.#generation}`,

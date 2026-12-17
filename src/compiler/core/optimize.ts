@@ -29,6 +29,7 @@ import { buildCoreOptimizationPlan } from "./core-ir-region-selection.ts";
 import { verifyCoreOptimizationPlan } from "./core-ir-region-validity.ts";
 import { verifyCoreProgram } from "./core-ir-verifier.ts";
 import type { CoreVerificationProfile } from "./core-ir-verifier.ts";
+import type { CoreFunctionId } from "./core-ir.ts";
 import { liftLocalCaptureArguments } from "./core-local-capture-arguments.ts";
 import {
 	CORE_CONSTRUCTION_ANNOTATION_PASSES,
@@ -53,6 +54,8 @@ import {
 	pruneUnusedPlatformAliases,
 } from "./core-platform-constants.ts";
 import { pruneUnusedPlatformModuleInitializers } from "./core-platform-modules.ts";
+import { CORE_PRIMARY_PHASES } from "./core-primary-trace.ts";
+import type { CorePrimaryTrace } from "./core-primary-trace.ts";
 import { analyzeCorePrivateFields } from "./core-private-field-analysis.ts";
 import { installCorePrivateFieldFacts } from "./core-private-field-facts.ts";
 import { CORE_PROGRAM_FLOW_ANALYSIS } from "./core-program-flow-analysis.ts";
@@ -71,6 +74,8 @@ export interface OptimizeCoreOptions {
 	readonly mode?: "development" | "full";
 	readonly instrumentation?: CoreInstrumentationMode;
 	readonly benchmarkAblation?: CoreOptimizationBenchmarkAblation;
+	/** Records the primary loop; see `CorePrimaryTrace`. */
+	readonly primaryTrace?: CorePrimaryTrace;
 }
 
 interface CoreOptimizerWorkProfile {
@@ -106,6 +111,8 @@ export function optimizeCore(
 	compilation: ConstructedCoreCompilation,
 	options: OptimizeCoreOptions = {},
 ): OptimizedCoreResult {
+	const trace = options.primaryTrace;
+	trace?.optimizerStarted();
 	specializeCorePlatformConstants(compilation);
 	specializeCoreForeignCalls(compilation);
 	specializeCoreHostResults(compilation);
@@ -305,7 +312,10 @@ export function optimizeCore(
 			);
 		}
 	};
-	for (const functionId of compilation.program.functionIds()) {
+	const optimizePrimary = (
+		functionId: CoreFunctionId,
+		runPhase: CoreFunctionOptimizationPhaseRunner,
+	): void =>
 		new CoreFunctionOptimizationSession(
 			compilation.program,
 			compilation.context,
@@ -317,17 +327,27 @@ export function optimizeCore(
 				optionalMaxRunsPerWorkItem: profile.optionalMaxRunsPerWorkItem,
 				benchmarkAblation: ablatedPassFamily,
 			},
-		).optimizePrimary(runFunctionPhase);
+		).optimizePrimary(runPhase);
+	if (trace === undefined) {
+		for (const functionId of compilation.program.functionIds())
+			optimizePrimary(functionId, runFunctionPhase);
+	} else {
+		// Fix the order first: the trace numbers sessions and their reads by it.
+		trace.beginLoop(compilation.program, [...compilation.program.functionIds()]);
+		try {
+			const runTracedPhase: CoreFunctionOptimizationPhaseRunner = (phase, run) =>
+				trace.phase(phase, () => runFunctionPhase(phase, run));
+			for (const functionId of compilation.program.functionIds()) {
+				trace.beginSession(functionId);
+				optimizePrimary(functionId, runTracedPhase);
+				trace.endSession();
+			}
+		} finally {
+			trace.endLoop();
+		}
 	}
-	for (const phase of [
-		"post-barrier-local-optimization",
-		"advanced-cfg-optimization",
-		"proof-and-representation-optimization",
-		"memory-and-provenance-optimization",
-		"late-local-cleanup",
-	] as const) {
+	for (const phase of CORE_PRIMARY_PHASES)
 		reportBuilder.recordPhase(phase, functionPhaseTimes.get(phase) ?? 0);
-	}
 	const accessorExposure =
 		ablatedFamily !== "class-read-accessors" && ablatedFamily !== "inlining-cross-call"
 			? new CoreAccessorCallExposure(compilation.program)
@@ -607,6 +627,7 @@ export function optimizeCore(
 		plan: verifiedPlan,
 	});
 	const report = reportBuilder.finish(program, verifiedPlan);
+	trace?.optimizerFinished(program);
 	if (reportBuilder.collectsCounters) {
 		for (const functionId of compilation.program.functionIds()) {
 			compilation.program.function(functionId).configureUseTraversalStatistics(false);
