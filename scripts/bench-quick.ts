@@ -50,6 +50,7 @@ interface Options {
 	prepareOnly: boolean;
 	prepared?: string;
 	coreTrace: boolean;
+	coreProbe: boolean;
 	freezeInput?: string;
 	frozenInput?: string;
 	selfCompileCase: SelfCompileWorkload;
@@ -128,7 +129,7 @@ interface SelfCompileManifest {
 		nativeBuildCache: "allowed" | "not-used";
 		warmupsPerArm: 1;
 	};
-	traces: Partial<Record<Revision, { path: string; produced: boolean }>>;
+	traces: Partial<Record<Revision, { path: string; produced: boolean; probe?: string }>>;
 }
 interface GcResourceSample extends Sample {
 	iterations: number;
@@ -170,6 +171,7 @@ const HELP = `Usage: npm run bench:quick -- --baseline REF|CHECKOUT [options]
   --prepare-only             build reusable app-batch artifacts without measuring
   --prepared DIRECTORY       use matching app-batch preparation
   --core-trace               request a diagnostic primary Core trace
+  --core-probe               also record a separate stale-answer probe trace on Node
   --freeze-input DIRECTORY   prepare the shared self-compile workload set and exit
   --frozen-input DIRECTORY   use the absolute root from --freeze-input
   --self-compile-case NAME   tiny|many-independent|one-dominant|closure-heavy|self-compile
@@ -210,6 +212,7 @@ function options(args: Array<string>): Options | undefined {
 		prepareOnly: false,
 		prepared: undefined,
 		coreTrace: false,
+		coreProbe: false,
 		freezeInput: undefined,
 		frozenInput: undefined,
 		selfCompileCase: "self-compile",
@@ -229,6 +232,11 @@ function options(args: Array<string>): Options | undefined {
 		}
 		if (argument === "--core-trace") {
 			value.coreTrace = true;
+			continue;
+		}
+		if (argument === "--core-probe") {
+			value.coreTrace = true;
+			value.coreProbe = true;
 			continue;
 		}
 		const next = args.shift();
@@ -286,7 +294,9 @@ function options(args: Array<string>): Options | undefined {
 		throw new Error("frozen inputs and primary traces require a self-compile workload");
 	if (
 		value.frozenInput === undefined &&
-		(value.installedCompiler !== undefined || value.selfCompileCase !== "self-compile")
+		(value.coreProbe ||
+			value.installedCompiler !== undefined ||
+			value.selfCompileCase !== "self-compile")
 	)
 		throw new Error("workload selection and installed builds require --frozen-input");
 	if (
@@ -294,6 +304,10 @@ function options(args: Array<string>): Options | undefined {
 		(value.frozenInput !== undefined || value.coreTrace)
 	)
 		throw new Error("--freeze-input is a preparation-only command");
+	if (value.coreProbe && value.workload !== "self-compile-node")
+		throw new Error("the stale-answer probe requires self-compile-node");
+	if (value.nativeCacheDir !== undefined && value.installedCompiler === undefined)
+		throw new Error("--native-cache-dir requires --installed-compiler");
 	if (value.installedCompiler !== undefined && value.coreTrace)
 		throw new Error("installed build measurement runs separately from tracing");
 	return value;
@@ -1256,9 +1270,13 @@ async function run(value: Options): Promise<void> {
 				await inPhase("self-compile-trace", async () => {
 					for (const revision of measuredRevisions) {
 						const label = `core-trace-${revision}`;
+						const probeLabel = `core-probe-${revision}`;
 						const trace = {
 							path: path.join(value.output, label, "primary.ndjson"),
 							produced: false,
+							probe: value.coreProbe
+								? path.join(value.output, probeLabel, "primary.ndjson")
+								: undefined,
 						};
 						manifest!.traces[revision] = trace;
 						if (sameRevision) manifest!.traces.candidate = trace;
@@ -1272,6 +1290,16 @@ async function run(value: Options): Promise<void> {
 						validateSelfCompile(result, selfCompileOracles[revision]);
 						if (frozenInput !== undefined && !trace.produced)
 							throw new Error(`${label} omitted its primary trace`);
+						if (trace.probe !== undefined) {
+							const probe = await selfCompileSample(probeLabel, revision, false, {
+								MAL_CORE_PRIMARY_TRACE: trace.probe,
+								MAL_CORE_PRIMARY_PROBE: "1",
+							});
+							selfCompileDiagnostics.push(probe);
+							validateSelfCompile(probe, selfCompileOracles[revision]);
+							if (!existsSync(trace.probe))
+								throw new Error(`${probeLabel} omitted its primary trace`);
+						}
 					}
 				});
 			}
@@ -1374,6 +1402,9 @@ function planWork(value: Options): Array<string> {
 				? ["one separate native GC resource sample per distinct revision"]
 				: []),
 			...(value.coreTrace ? ["one primary Core trace per measured revision"] : []),
+			...(value.coreProbe
+				? ["one separate stale-answer probe per measured revision"]
+				: []),
 		];
 	}
 	return [
