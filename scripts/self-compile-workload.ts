@@ -2,14 +2,25 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
 	copyFileSync,
+	cpSync,
+	lstatSync,
 	mkdirSync,
+	mkdtempSync,
 	readFileSync,
 	readdirSync,
+	realpathSync,
+	renameSync,
+	rmSync,
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import {
+	dominantFunction,
+	independentFunctions,
+} from "../bench/core-primary-workloads/generate.mts";
 import { resolveBuildConfig } from "../src/build-config.ts";
 import { pinnedClangProfile } from "../src/clang-profile-pins.ts";
 import { stripCompactTypes } from "../src/compiler/frontend/compact-type-strip.ts";
@@ -276,4 +287,165 @@ export function prepareSelfCompileSource(
 		"dir",
 	);
 	return path.join(root, "bench/self-compile.mts");
+}
+
+export const SELF_COMPILE_WORKLOADS = {
+	tiny: "cases/tiny.mjs",
+	"many-independent": "cases/many-independent.mjs",
+	"one-dominant": "cases/one-dominant.mjs",
+	"closure-heavy": "cases/closure-heavy.mjs",
+	"self-compile": "bench/self-compile.mts",
+} as const;
+
+export type SelfCompileWorkload = keyof typeof SELF_COMPILE_WORKLOADS;
+
+interface FrozenSelfCompileInput {
+	readonly schema: 1;
+	readonly root: string;
+	readonly sourceRevision: string;
+	readonly entries: typeof SELF_COMPILE_WORKLOADS;
+	readonly digests: {
+		readonly source: string;
+		readonly dependencies: string;
+		readonly generated: string;
+	};
+}
+
+function digestTree(directory: string): string {
+	const files = new Array<readonly [string, string]>();
+	const visit = (relative: string): void => {
+		const absolute = path.join(directory, relative);
+		const stat = lstatSync(absolute);
+		if (stat.isDirectory()) {
+			for (const name of readdirSync(absolute).sort()) visit(path.join(relative, name));
+		} else if (stat.isFile()) {
+			files.push([relative, sha256(readFileSync(absolute))]);
+		} else {
+			throw new Error(`frozen self-compile input contains a non-file: ${absolute}`);
+		}
+	};
+	visit("");
+	return sha256(JSON.stringify(files));
+}
+
+function frozenInputDigests(directory: string): FrozenSelfCompileInput["digests"] {
+	return {
+		source: digestTree(path.join(directory, "original")),
+		dependencies: digestTree(path.join(directory, "program/node_modules")),
+		generated: sha256(
+			JSON.stringify(
+				readdirSync(path.join(directory, "program"))
+					.sort()
+					.filter((name) => name !== "node_modules")
+					.map((name) => [name, digestTree(path.join(directory, "program", name))]),
+			),
+		),
+	};
+}
+
+function freezeDependencies(sourceRoot: string, destination: string): void {
+	const lockfile = readFileSync(path.join(sourceRoot, "package-lock.json"));
+	const { packages = {} } = JSON.parse(lockfile.toString("utf8")) as {
+		packages?: Record<string, { dev?: boolean; optional?: boolean; version?: string }>;
+	};
+	mkdirSync(destination, { recursive: true });
+	writeFileSync(path.join(destination, ".frozen-package-lock.json"), lockfile);
+	for (const [location, entry] of Object.entries(packages)) {
+		if (!location.startsWith("node_modules/") || entry.dev === true) continue;
+		if (location.split("/").includes(".."))
+			throw new Error(`invalid dependency location: ${location}`);
+		const installed = path.join(sourceRoot, location);
+		const present = lstatSync(installed, { throwIfNoEntry: false });
+		if (present === undefined && entry.optional === true) continue;
+		const { version } = JSON.parse(
+			readFileSync(path.join(installed, "package.json"), "utf8"),
+		) as { version?: string };
+		if (version !== entry.version)
+			throw new Error(`installed dependency differs from the lockfile: ${location}`);
+		const frozen = path.join(path.dirname(destination), location);
+		cpSync(installed, frozen, {
+			recursive: true,
+			dereference: true,
+			filter: (file) => file === installed || path.basename(file) !== "node_modules",
+		});
+	}
+}
+
+export function freezeSelfCompileInput(
+	destination: string,
+	sourceRoot: string,
+	sourceRevision: string,
+): FrozenSelfCompileInput {
+	const parent = path.dirname(destination);
+	mkdirSync(parent, { recursive: true });
+	const root = path.join(realpathSync(parent), path.basename(destination));
+	if (lstatSync(root, { throwIfNoEntry: false }) !== undefined)
+		throw new Error(`frozen self-compile input already exists: ${root}`);
+	const staging = mkdtempSync(path.join(parent, ".freeze-self-compile-"));
+	try {
+		const program = path.join(staging, "program");
+		const original = path.join(staging, "original");
+		const fixtures = path.resolve(import.meta.dirname, "../bench/core-primary-workloads");
+		const sourceDriver = path.join(sourceRoot, "bench/self-compile.mts");
+		mkdirSync(original);
+		cpSync(path.join(sourceRoot, "src"), path.join(original, "src"), { recursive: true });
+		copyFileSync(sourceDriver, path.join(original, "self-compile.mts"));
+		cpSync(fixtures, path.join(original, "cases"), { recursive: true });
+
+		// Resolve module paths at the final root during each compile. Type stripping and
+		// fixture generation finish before any timed process sees that root.
+		mkdirSync(path.join(program, "bench"), { recursive: true });
+		copyStrippedTree(path.join(original, "src"), path.join(program, "src"));
+		writeFileSync(
+			path.join(program, SELF_COMPILE_WORKLOADS["self-compile"]),
+			stripCompactTypes(
+				readFileSync(path.join(original, "self-compile.mts"), "utf8"),
+				sourceDriver,
+			),
+		);
+		writeFileSync(path.join(program, "package.json"), '{"type":"module"}\n');
+		mkdirSync(path.join(program, "cases"));
+		for (const file of ["tiny.mjs", "closure-heavy.mjs"])
+			copyFileSync(path.join(original, "cases", file), path.join(program, "cases", file));
+		writeFileSync(
+			path.join(program, SELF_COMPILE_WORKLOADS["many-independent"]),
+			independentFunctions(),
+		);
+		writeFileSync(
+			path.join(program, SELF_COMPILE_WORKLOADS["one-dominant"]),
+			dominantFunction(),
+		);
+		freezeDependencies(sourceRoot, path.join(program, "node_modules"));
+		const input: FrozenSelfCompileInput = {
+			schema: 1,
+			root,
+			sourceRevision,
+			entries: SELF_COMPILE_WORKLOADS,
+			digests: frozenInputDigests(staging),
+		};
+		writeFileSync(
+			path.join(staging, "manifest.json"),
+			`${JSON.stringify(input, null, 2)}\n`,
+		);
+		renameSync(staging, root);
+		return input;
+	} finally {
+		rmSync(staging, { recursive: true, force: true });
+	}
+}
+
+export function readFrozenSelfCompileInput(directory: string): FrozenSelfCompileInput {
+	const input = JSON.parse(
+		readFileSync(path.join(directory, "manifest.json"), "utf8"),
+	) as FrozenSelfCompileInput;
+	if (input.schema !== 1 || input.root !== realpathSync(directory))
+		throw new Error(
+			"frozen self-compile input must be used at its original absolute root",
+		);
+	if (
+		!isDeepStrictEqual(input.entries, SELF_COMPILE_WORKLOADS) ||
+		!isDeepStrictEqual(input.digests, frozenInputDigests(directory))
+	)
+		throw new Error("frozen self-compile input digests changed");
+	return input;
 }
