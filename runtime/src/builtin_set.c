@@ -139,8 +139,8 @@ static MalValue mal_builtin_set_construct(
         mal_vm_callee_realm(vm, roots[1]) == vm->current_realm;
 #endif
     bool direct_adder = direct_set_adder || direct_weak_adder;
-    MalDeferredValuesCursor array_cursor;
-    if (direct_adder && mal_vm_deferred_array_values_begin(vm, args[0], &array_cursor)) {
+    MalDeferredValuesCursor deferred_cursor;
+    if (direct_adder && mal_vm_deferred_array_values_begin(vm, args[0], &deferred_cursor)) {
         record.iterator = args[0];
         MalArrayObject *array = mal_value_to_array_object(record.iterator);
         if (weak) (void) mal_weak_set_object_reserve(weak_set, array->length);
@@ -163,7 +163,7 @@ static MalValue mal_builtin_set_construct(
         while (true) {
             bool done;
             if (!mal_vm_deferred_values_step(
-                    vm, record.iterator, &array_cursor, &roots[2], &done)) {
+                    vm, record.iterator, &deferred_cursor, &roots[2], &done)) {
                 goto done;
             }
             if (done) {
@@ -174,13 +174,31 @@ static MalValue mal_builtin_set_construct(
                 if (mal_value_is_undefined(mal_builtin_weak_set_add_key(
                         vm, set_value, roots[2]))) {
                     // An element getter can install return and observe the cursor on this error.
-                    mal_vm_deferred_values_close(vm, record.iterator, &array_cursor, false);
+                    mal_vm_deferred_values_close(vm, record.iterator, &deferred_cursor, false);
                     goto done;
                 }
             } else {
                 mal_set_object_add(set, roots[2]);
             }
         }
+    }
+    if (direct_set_adder && mal_value_is_set_object(args[0]) &&
+        mal_vm_deferred_iterable_values_begin_slow(vm, args[0], &deferred_cursor)) {
+        record.iterator = args[0];
+        const MalSetObject *source = mal_value_to_set_object(record.iterator);
+        usize size = mal_set_object_size(source);
+        if (size != 0) {
+            (void) mal_set_object_reserve(set, size);
+            // The intrinsic adder cannot run script or change the source during the copy.
+            MalSetIter members;
+            mal_set_iter_init(&members, source->entries);
+            while (mal_set_iter_next(&members, &roots[2])) {
+                mal_perf_collection_iteration_step(source);
+                mal_set_object_add_canonical(set, roots[2]);
+            }
+        }
+        ret = roots[0];
+        goto done;
     }
     if (!mal_vm_get_iterator(vm, args[0], &record)) {
         goto done;
