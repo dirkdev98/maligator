@@ -25,9 +25,13 @@ import { createCacheLease } from "../src/cache-management.ts";
 import { pinnedClangProfile, readClangProfilePin } from "../src/clang-profile-pins.ts";
 import { requireToolchain } from "../src/toolchain.ts";
 import { parseGcStats } from "./runtime-gap.ts";
+import type { SelfCompileWorkload } from "./self-compile-workload.ts";
 import {
 	digestSelfCompileArtifacts,
+	freezeSelfCompileInput,
 	prepareSelfCompileSource,
+	readFrozenSelfCompileInput,
+	SELF_COMPILE_WORKLOADS,
 	selfCompileEnvironment,
 	selfCompileHost,
 } from "./self-compile-workload.ts";
@@ -46,6 +50,11 @@ interface Options {
 	prepareOnly: boolean;
 	prepared?: string;
 	coreTrace: boolean;
+	freezeInput?: string;
+	frozenInput?: string;
+	selfCompileCase: SelfCompileWorkload;
+	installedCompiler?: string;
+	nativeCacheDir?: string;
 	plan: boolean;
 }
 interface Sample {
@@ -77,8 +86,9 @@ interface SelfCompileManifest {
 		root: string;
 		entry: string;
 		digest: string;
-		files: Record<string, string>;
+		files?: Record<string, string>;
 		nodeModules: string;
+		frozen?: ReturnType<typeof readFrozenSelfCompileInput>;
 	};
 	revisions: Record<
 		Revision,
@@ -94,11 +104,15 @@ interface SelfCompileManifest {
 				digest: string;
 			} | null;
 			executable: string;
+			executableDigest: string;
 		}
 	>;
 	sameRevision: boolean;
 	environment: NodeJS.ProcessEnv;
-	nativeBuild: { configuration: MaligatorBuildConfig; jobs: string | null } | null;
+	nativeBuild: {
+		configuration: MaligatorBuildConfig;
+		jobs: string | null;
+	} | null;
 	host: ReturnType<typeof selfCompileHost>;
 	toolchain: {
 		node: { path: string; version: string };
@@ -155,7 +169,12 @@ const HELP = `Usage: npm run bench:quick -- --baseline REF|CHECKOUT [options]
   --output DIRECTORY         new evidence directory (default: .cache/bench-quick/<timestamp>)
   --prepare-only             build reusable app-batch artifacts without measuring
   --prepared DIRECTORY       use matching app-batch preparation
-  --core-trace               request an untimed Core trace per self-compile revision
+  --core-trace               request a diagnostic primary Core trace
+  --freeze-input DIRECTORY   prepare the shared self-compile workload set and exit
+  --frozen-input DIRECTORY   use the absolute root from --freeze-input
+  --self-compile-case NAME   tiny|many-independent|one-dominant|closure-heavy|self-compile
+  --installed-compiler FILE  measure the installed CLI's source-to-linked-executable build
+  --native-cache-dir DIR     use an explicit Maligator cache for the installed build
   --plan=json                describe work without writing, building, or acquiring a lease
 
 compiler-app compiles one frozen Express application graph to C using each Node-hosted
@@ -191,6 +210,11 @@ function options(args: Array<string>): Options | undefined {
 		prepareOnly: false,
 		prepared: undefined,
 		coreTrace: false,
+		freezeInput: undefined,
+		frozenInput: undefined,
+		selfCompileCase: "self-compile",
+		installedCompiler: undefined,
+		nativeCacheDir: undefined,
 		plan: false,
 	};
 	while (args.length > 0) {
@@ -215,6 +239,16 @@ function options(args: Array<string>): Options | undefined {
 			value.candidate = existsSync(next) ? path.resolve(next) : next;
 		else if (argument === "--output") value.output = path.resolve(next);
 		else if (argument === "--prepared") value.prepared = path.resolve(next);
+		else if (argument === "--freeze-input") value.freezeInput = path.resolve(next);
+		else if (argument === "--frozen-input") value.frozenInput = path.resolve(next);
+		else if (argument === "--installed-compiler")
+			value.installedCompiler = path.resolve(next);
+		else if (argument === "--native-cache-dir") value.nativeCacheDir = path.resolve(next);
+		else if (
+			argument === "--self-compile-case" &&
+			Object.hasOwn(SELF_COMPILE_WORKLOADS, next)
+		)
+			value.selfCompileCase = next as SelfCompileWorkload;
 		else if (
 			argument === "--workload" &&
 			(next === "compiler-app" ||
@@ -243,8 +277,25 @@ function options(args: Array<string>): Options | undefined {
 		throw new Error("reusable preparation requires app-batch");
 	if (value.prepared !== undefined && value.prepareOnly)
 		throw new Error("--prepared and --prepare-only cannot be combined");
-	if (value.coreTrace && !value.workload.startsWith("self-compile"))
-		throw new Error("--core-trace requires a self-compile workload");
+	if (
+		(value.coreTrace ||
+			value.freezeInput !== undefined ||
+			value.frozenInput !== undefined) &&
+		!value.workload.startsWith("self-compile")
+	)
+		throw new Error("frozen inputs and primary traces require a self-compile workload");
+	if (
+		value.frozenInput === undefined &&
+		(value.installedCompiler !== undefined || value.selfCompileCase !== "self-compile")
+	)
+		throw new Error("workload selection and installed builds require --frozen-input");
+	if (
+		value.freezeInput !== undefined &&
+		(value.frozenInput !== undefined || value.coreTrace)
+	)
+		throw new Error("--freeze-input is a preparation-only command");
+	if (value.installedCompiler !== undefined && value.coreTrace)
+		throw new Error("installed build measurement runs separately from tracing");
 	return value;
 }
 
@@ -425,6 +476,8 @@ async function run(value: Options): Promise<void> {
 	let prepared: Prepared | undefined;
 	let inputDigest: string | undefined;
 	let oracle: string | undefined;
+	let frozenInput: ReturnType<typeof readFrozenSelfCompileInput> | undefined;
+	let installedBuild: unknown;
 	const revisionOracles: Partial<Record<Revision, string>> = {};
 	const selfCompileOracles: Partial<Record<Revision, SelfCompileSample>> = {};
 	const selfCompileDiagnostics: Array<SelfCompileSample> = [];
@@ -462,6 +515,8 @@ async function run(value: Options): Promise<void> {
 			oracle,
 			gcResourceOracles,
 			revisionOracles,
+			frozenInput,
+			installedBuild,
 			...(selfCompile ? { selfCompileOracles, selfCompileDiagnostics } : {}),
 			elapsedMs: performance.now() - started,
 			phases,
@@ -474,11 +529,14 @@ async function run(value: Options): Promise<void> {
 			},
 			cacheState:
 				"fresh processes after one warmup per revision; native cache hits remain visible in build logs",
-			evidence: value.prepareOnly
-				? "preparation only; no performance samples"
-				: value.pairs < 2
-					? "single-pair screening only; no baseline update"
-					: "family evidence; portfolio completion is required for acceptance",
+			evidence:
+				value.prepareOnly || value.freezeInput !== undefined
+					? "preparation only"
+					: value.installedCompiler !== undefined
+						? "single observation"
+						: value.pairs < 2
+							? "single-pair screening only; no baseline update"
+							: "family evidence; portfolio completion is required for acceptance",
 			summary:
 				pairs.length === 0
 					? null
@@ -517,7 +575,7 @@ async function run(value: Options): Promise<void> {
 		args: Array<string>,
 		cwd: string,
 		timed = false,
-		extraEnv: Record<string, string> = {},
+		extraEnv: NodeJS.ProcessEnv = {},
 	) => {
 		checkBudget();
 		const directory = path.join(value.output, label);
@@ -528,8 +586,8 @@ async function run(value: Options): Promise<void> {
 		const out = openSync(stdout, "w");
 		const err = openSync(stderr, "w");
 		const recordExit = selfCompile && timed;
-		const begin = performance.now();
 		console.log(`${label}: ${executable} ${args.join(" ")}`);
+		const begin = performance.now();
 		let exit: { exitCode: number | null; signal: NodeJS.Signals | null };
 		try {
 			exit = await new Promise<typeof exit>((resolve, reject) => {
@@ -625,7 +683,7 @@ async function run(value: Options): Promise<void> {
 			stderr,
 		};
 	};
-	const inPhase = async <T>(name: string, action: () => Promise<T>): Promise<T> => {
+	const inPhase = async <T>(name: string, action: () => T | Promise<T>): Promise<T> => {
 		stage = name;
 		persist();
 		const begin = performance.now();
@@ -647,6 +705,21 @@ async function run(value: Options): Promise<void> {
 				value.baseline,
 				path.join(value.output, "baseline-source"),
 			);
+		if (value.freezeInput !== undefined) {
+			frozenInput = await inPhase("freeze-input", () =>
+				freezeSelfCompileInput(
+					value.freezeInput!,
+					value.baseline,
+					sourceIdentity(value.baseline).commit,
+				),
+			);
+			if (exportedSources.has(value.baseline))
+				rmSync(value.baseline, { recursive: true, force: true });
+			console.log(`frozen input: ${path.join(frozenInput.root, "manifest.json")}`);
+			complete = true;
+			status = stage = "complete";
+			return;
+		}
 		if (selfCompile && requestedOptions.baseline === requestedOptions.candidate)
 			value.candidate = value.baseline;
 		if (!existsSync(value.candidate))
@@ -657,13 +730,21 @@ async function run(value: Options): Promise<void> {
 		runIdentity = identity(value);
 		checkBudget();
 		const preparation = value.prepared ?? path.join(value.output, "prepared");
-		const frozenRoot = path.join(preparation, "source");
+		if (value.frozenInput !== undefined)
+			frozenInput = readFrozenSelfCompileInput(value.frozenInput);
+		const frozenRoot =
+			frozenInput === undefined
+				? path.join(preparation, "source")
+				: path.join(frozenInput.root, "program");
 		const frozenDependencies = path.join(frozenRoot, "node_modules");
 		const preparationFiles = () =>
 			files(preparation, selfCompile ? frozenDependencies : undefined);
 		const sameRevision =
 			selfCompile && isDeepStrictEqual(runIdentity.baseline, runIdentity.candidate);
 		const measuredRevisions = sameRevision ? (["baseline"] as const) : revisions;
+		const nodeExecutableDigest = selfCompile
+			? digest(readFileSync(process.execPath))
+			: "";
 		let target = path.join(preparation, "app-batch.mts");
 		const input = path.join(preparation, "input.json");
 		const binaries: Record<Revision, string> = { baseline: "", candidate: "" };
@@ -700,9 +781,13 @@ async function run(value: Options): Promise<void> {
 				} else {
 					if (value.workload === "app-batch") copyFileSync(batchFixture, target);
 					else {
-						target = prepareSelfCompileSource(frozenRoot, value.baseline);
-						const frozenInputs = files(frozenRoot);
-						inputDigest = digest(JSON.stringify(frozenInputs));
+						target =
+							frozenInput === undefined
+								? prepareSelfCompileSource(frozenRoot, value.baseline)
+								: path.join(frozenRoot, frozenInput.entries[value.selfCompileCase]);
+						const frozenInputs =
+							frozenInput === undefined ? files(frozenRoot) : undefined;
+						inputDigest = digest(JSON.stringify(frozenInput ?? frozenInputs));
 						const revisionManifest = (revision: Revision) => {
 							const checkout = value[sameRevision ? "baseline" : revision];
 							const driver = path.join(checkout, "bench/self-compile.mts");
@@ -712,6 +797,7 @@ async function run(value: Options): Promise<void> {
 								driver: { path: driver, digest: digest(readFileSync(driver)) },
 								pgo: null,
 								executable: process.execPath,
+								executableDigest: nodeExecutableDigest,
 							};
 						};
 						manifest = {
@@ -723,6 +809,7 @@ async function run(value: Options): Promise<void> {
 								digest: inputDigest,
 								files: frozenInputs,
 								nodeModules: realpathSync(frozenDependencies),
+								frozen: frozenInput,
 							},
 							revisions: {
 								baseline: revisionManifest("baseline"),
@@ -778,7 +865,11 @@ async function run(value: Options): Promise<void> {
 						);
 					}
 					for (const revision of measuredRevisions) {
-						if (value.workload === "self-compile-node") continue;
+						if (
+							value.workload === "self-compile-node" ||
+							value.installedCompiler !== undefined
+						)
+							continue;
 						const artifact = path.join(preparation, revision);
 						// Each revision builds with the self-compile profile it pins, if any.
 						const profile = nativeSelfCompile
@@ -814,6 +905,7 @@ async function run(value: Options): Promise<void> {
 						if (manifest !== undefined) {
 							const entry = manifest.revisions[revision];
 							entry.executable = path.join(preparation, binaries[revision]);
+							entry.executableDigest = digest(readFileSync(entry.executable));
 							if (profile !== undefined) {
 								entry.pgo = {
 									pin: readClangProfilePin(value[revision], "self-compile"),
@@ -821,7 +913,9 @@ async function run(value: Options): Promise<void> {
 									digest: digest(readFileSync(profile)),
 								};
 							}
-							if (sameRevision) manifest.revisions.candidate = entry;
+							if (sameRevision)
+								manifest.revisions[revision === "baseline" ? "candidate" : "baseline"] =
+									entry;
 							saveManifest();
 						}
 					}
@@ -830,11 +924,16 @@ async function run(value: Options): Promise<void> {
 		});
 		const frozenFiles = preparationFiles();
 		if (
-			manifest !== undefined &&
+			manifest?.input.files !== undefined &&
 			!isDeepStrictEqual(manifest.input.files, files(frozenRoot))
 		)
 			throw new Error("frozen self-compile input changed during preparation");
 		const verifyPreparation = () => {
+			if (
+				frozenInput !== undefined &&
+				!isDeepStrictEqual(frozenInput, readFrozenSelfCompileInput(frozenInput.root))
+			)
+				throw new Error("frozen self-compile manifest changed during execution");
 			if (
 				!isDeepStrictEqual(frozenFiles, preparationFiles()) ||
 				(manifest !== undefined &&
@@ -852,6 +951,73 @@ async function run(value: Options): Promise<void> {
 						}),
 					)
 				: digest(JSON.stringify(frozenFiles));
+		if (value.installedCompiler !== undefined) {
+			await inPhase("installed-build", async () => {
+				const executable = realpathSync(value.installedCompiler!);
+				const config = path.join(preparation, "maligator.build.mts");
+				const artifact = path.join(value.output, "installed-artifact");
+				const compiler = {
+					path: executable,
+					digest: digest(readFileSync(executable)),
+					version: command(executable, ["--version"]),
+				};
+				const build = {
+					compiler,
+					configDigest: digest(readFileSync(config)),
+					cache: value.nativeCacheDir ?? "default",
+				};
+				const args = [
+					"build",
+					target,
+					"--production",
+					"--config",
+					config,
+					"--artifact",
+					artifact,
+					...(process.env.MAL_BUILD_JOBS === undefined
+						? []
+						: ["--compile-concurrency", process.env.MAL_BUILD_JOBS]),
+				];
+				const measured = await execute(
+					"installed-build",
+					executable,
+					args,
+					path.join(value.output, "installed-build"),
+					true,
+					{
+						MAL_SELF_COMPILE_EVIDENCE: undefined,
+						MALIGATOR_CACHE_DIR: value.nativeCacheDir,
+					},
+				);
+				installedBuild = { ...build, args, ...measured };
+				if (measured.exitCode !== 0)
+					throw new Error(
+						`installed build exited ${measured.exitCode ?? measured.signal}; see stderr.log`,
+					);
+				const { name } = JSON.parse(
+					readFileSync(path.join(artifact, "artifact.json"), "utf8"),
+				) as { name?: string };
+				if (
+					name === undefined ||
+					!/^[A-Za-z0-9_.-]+$/.test(name) ||
+					name === "." ||
+					name === ".."
+				)
+					throw new Error("installed build omitted an artifact executable");
+				const binary = path.join(artifact, "bin", name);
+				installedBuild = {
+					...build,
+					args,
+					...measured,
+					binary,
+					binaryDigest: digest(readFileSync(binary)),
+				};
+			});
+			verifyPreparation();
+			complete = true;
+			status = stage = "complete";
+			return;
+		}
 		const selfCompileSample = async (
 			label: string,
 			revision: Revision,
@@ -864,7 +1030,7 @@ async function run(value: Options): Promise<void> {
 				label,
 				native ? entry.executable : process.execPath,
 				native ? [target, output] : [entry.driver.path, target, output],
-				native ? preparation : entry.root,
+				frozenInput === undefined ? (native ? preparation : entry.root) : frozenRoot,
 				true,
 				env,
 			);
@@ -873,16 +1039,12 @@ async function run(value: Options): Promise<void> {
 			let outputError: string | undefined;
 			if (measured.exitCode === 0) {
 				try {
-					digests = digestSelfCompileArtifacts(
-						output,
-						readFileSync(stdout, "utf8"),
-						diagnosticText,
-						[
-							[output, "<output>"],
-							[frozenRoot, "<input>"],
-							[entry.root, "<compiler>"],
-						],
-					);
+					const driverReport = readFileSync(stdout, "utf8");
+					digests = digestSelfCompileArtifacts(output, driverReport, diagnosticText, [
+						[output, "<output>"],
+						[frozenRoot, "<input>"],
+						[entry.root, "<compiler>"],
+					]);
 				} catch (failure) {
 					outputError = failure instanceof Error ? failure.message : String(failure);
 				}
@@ -1108,6 +1270,8 @@ async function run(value: Options): Promise<void> {
 						trace.produced = existsSync(trace.path);
 						saveManifest();
 						validateSelfCompile(result, selfCompileOracles[revision]);
+						if (frozenInput !== undefined && !trace.produced)
+							throw new Error(`${label} omitted its primary trace`);
 					}
 				});
 			}
@@ -1189,6 +1353,65 @@ async function run(value: Options): Promise<void> {
 	}
 }
 
+function planWork(value: Options): Array<string> {
+	if (value.freezeInput !== undefined)
+		return ["freeze the source, dependencies, and generated inputs at one absolute root"];
+	if (value.installedCompiler !== undefined)
+		return [
+			"verify the frozen input",
+			"time the installed compiler from source through linking",
+		];
+	if (value.frozenInput !== undefined) {
+		return [
+			`verify the frozen ${value.selfCompileCase} input`,
+			...(value.workload === "self-compile"
+				? ["build a production native driver per measured revision"]
+				: []),
+			"revision-specific Node output oracles",
+			"one warmup per revision",
+			`${value.pairs} alternating pairs with output validation`,
+			...(value.workload === "self-compile"
+				? ["one separate native GC resource sample per distinct revision"]
+				: []),
+			...(value.coreTrace ? ["one primary Core trace per measured revision"] : []),
+		];
+	}
+	return [
+		value.prepared !== undefined
+			? "verify matching prepared artifacts"
+			: {
+					"compiler-app": "freeze one Express graph; no native compiler build",
+					"self-compile-node":
+						"freeze the baseline compiler graph; Node-hosted compilation only",
+					"app-batch": "freeze dataset and build two production binaries once",
+					"self-compile":
+						"freeze the baseline compiler graph and build a self-hosted compiler per distinct revision",
+				}[value.workload],
+		value.workload.startsWith("self-compile")
+			? "revision-specific Node output oracles"
+			: "output oracle",
+		...(value.prepareOnly
+			? []
+			: [
+					"one warmup per revision",
+					`${value.pairs} alternating pairs with output validation`,
+					...(value.workload === "app-batch"
+						? [
+								"save ordinary evidence before diagnostics",
+								"one 2000-iteration Node oracle after timing",
+								"one separate GC resource sample per revision at 200 and 2000 iterations",
+							]
+						: []),
+					...(value.workload === "self-compile"
+						? ["one separate native GC resource sample per distinct revision"]
+						: []),
+					...(value.coreTrace
+						? ["one untimed primary Core trace request per distinct revision"]
+						: []),
+				]),
+	];
+}
+
 if (import.meta.main) {
 	try {
 		const value = options(process.argv.slice(2));
@@ -1197,43 +1420,13 @@ if (import.meta.main) {
 				JSON.stringify(
 					{
 						...value,
-						work: [
-							value.prepared === undefined
-								? value.workload === "compiler-app"
-									? "freeze one Express graph; no native compiler build"
-									: value.workload === "self-compile-node"
-										? "freeze the baseline compiler graph; Node-hosted compilation only"
-										: value.workload === "app-batch"
-											? "freeze dataset and build two production binaries once"
-											: "freeze the baseline compiler graph and build a self-hosted compiler per distinct revision"
-								: "verify matching prepared artifacts",
-							value.workload.startsWith("self-compile")
-								? "revision-specific Node output oracles"
-								: "output oracle",
-							...(value.prepareOnly
-								? []
-								: [
-										"one warmup per revision",
-										`${value.pairs} alternating pairs with output validation`,
-										...(value.workload === "app-batch"
-											? [
-													"save ordinary evidence before diagnostics",
-													"one 2000-iteration Node oracle after timing",
-													"one separate GC resource sample per revision at 200 and 2000 iterations",
-												]
-											: []),
-										...(value.workload === "self-compile"
-											? ["one separate native GC resource sample per distinct revision"]
-											: []),
-										...(value.coreTrace
-											? ["one untimed primary Core trace request per distinct revision"]
-											: []),
-									]),
-						],
+						work: planWork(value),
 						evidence:
-							value.pairs < 2
-								? "single-pair screening only"
-								: "family evidence; portfolio completion required",
+							value.installedCompiler !== undefined
+								? "single observation"
+								: value.pairs < 2
+									? "single-pair screening only"
+									: "family evidence; portfolio completion required",
 						budgetIncludesPreparation: true,
 					},
 					null,
