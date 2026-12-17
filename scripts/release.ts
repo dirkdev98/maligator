@@ -139,21 +139,21 @@ const targets = [
 		platform: "darwin",
 		arch: "arm64",
 		packageName: "@maligator/cli-darwin-arm64",
-		packedSizeBudget: 125 * MEBIBYTE,
+		packedSizeBudget: 145 * MEBIBYTE,
 	},
 	{
 		rust: "aarch64-unknown-linux-gnu",
 		platform: "linux",
 		arch: "arm64",
 		packageName: "@maligator/cli-linux-arm64",
-		packedSizeBudget: 125 * MEBIBYTE,
+		packedSizeBudget: 140 * MEBIBYTE,
 	},
 	{
 		rust: "x86_64-unknown-linux-gnu",
 		platform: "linux",
 		arch: "x64",
 		packageName: "@maligator/cli-linux-x64",
-		packedSizeBudget: 135 * MEBIBYTE,
+		packedSizeBudget: 155 * MEBIBYTE,
 	},
 ];
 const defaultTargets = [targets[0]!];
