@@ -524,6 +524,60 @@ after timing. The manifest records the requested path and whether the driver wro
 it. Preparation, oracles, warmups, and diagnostics count against the budget.
 Reports and exports stay under the requested output.
 
+## Frozen primary workload set
+
+Freeze the input once before recording the serial oracle. Keep that directory at
+its original absolute path. The path is part of the emitted C and wire image.
+
+```sh
+npm run bench:quick -- --baseline INPUT_REF --workload self-compile-node --freeze-input .cache/primary-input
+npm run bench:quick -- --baseline SERIAL_REF --workload self-compile-node --frozen-input .cache/primary-input --record-serial-oracle --core-probe --output .cache/primary-oracle
+npm run bench:quick -- --baseline SERIAL_REF --candidate CANDIDATE_REF --workload self-compile --frozen-input .cache/primary-input --serial-oracle .cache/primary-oracle/oracle.json --serial-once --output .cache/primary-native
+```
+
+Select `--self-compile-case tiny`, `many-independent`, `one-dominant`, or
+`closure-heavy` on both capture and reproduction to use a smaller graph.
+The two generated CFG cases distribute the same kind of work over different
+numbers of functions. The closure app exercises shared captured state. Every
+case uses the self-compile driver's `compileEntrypoint` path.
+
+The input manifest digests the source snapshot, installed dependency bytes and
+generated inputs separately. The run manifest records the compiler source, driver
+script and executable identities, build settings, toolchain and environment.
+Each fresh process runs through C and wire output and shutdown. Hashing the
+emitted files and checking the oracle happen after the process exits.
+
+A serial oracle belongs to one workload at one frozen root. The explicit oracle
+checks the C unit bytes in emission order, wire bytes, diagnostics, optimization
+decisions and process exit. Use `--serial-once` for one reproduction on either host
+or omit it to check every arm of a paired run against the same oracle. For a single
+native reproduction, `--native-driver /path/to/driver` reuses a driver built earlier
+and records its executable digest.
+
+`--core-probe` adds a timing trace and a separate stale-answer probe on Node.
+Use the uninstrumented run's wall time for replay. If an independent five-phase
+sample is unavailable, estimate its primary time by applying the traced
+five-phase share of Core time to the uninstrumented `optimizeCoreMs`.
+
+```sh
+npm run bench:primary-trace-verify -- .cache/primary-oracle/core-trace-baseline/primary.ndjson --run .cache/primary-oracle/core-trace-baseline/stdout.log
+npm run bench:primary-replay -- TRACE.ndjson --probe PROBE.ndjson --reference-wall-ms WALL --reference-primary-ms PRIMARY
+```
+
+The verifier reads the driver's function count, phase visits, host, execution
+mode and reuse policy alongside the trace. Phase visits distinguish a skipped
+phase from a phase that finishes within one clock tick. Dispatcher sessions report the completing worker
+(`worker: null` for owner work) and `reuse: "miss"` or `"hit"`. Worker records carry
+`id`, `usefulSessions` and `usefulNs` from completed worker sessions.
+
+Measure the installed CLI's source-to-linked-executable time with its own command.
+The report records it under `installedBuild`. Pass `--native-cache-dir` pointing
+to a new directory to measure a build with fresh Maligator caches.
+
+```sh
+npm run bench:quick -- --baseline SERIAL_REF --workload self-compile --frozen-input .cache/primary-input --installed-compiler /path/to/maligator --output .cache/primary-installed
+```
+
 ## Focused compiler execution experiments
 
 For a small compiler or runtime execution experiment, preserve a compiler before

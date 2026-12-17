@@ -24,6 +24,8 @@ import type { MaligatorBuildConfig } from "../src/build-config.ts";
 import { createCacheLease } from "../src/cache-management.ts";
 import { pinnedClangProfile, readClangProfilePin } from "../src/clang-profile-pins.ts";
 import { requireToolchain } from "../src/toolchain.ts";
+import type { PrimaryRun } from "./core-primary-trace-verify.ts";
+import { readPrimaryRun, verifyPrimaryTrace } from "./core-primary-trace-verify.ts";
 import { parseGcStats } from "./runtime-gap.ts";
 import type { SelfCompileWorkload } from "./self-compile-workload.ts";
 import {
@@ -81,6 +83,7 @@ interface SelfCompileSample extends Sample {
 	cycles: number | null;
 	gcStats: Readonly<Record<string, number>> | null;
 	digests: SelfCompileDigests | null;
+	primary?: PrimaryRun;
 	outputError?: string;
 }
 
@@ -1139,10 +1142,23 @@ async function run(value: Options): Promise<void> {
 			);
 			const diagnosticText = readFileSync(stderr, "utf8");
 			let digests: SelfCompileDigests | null = null;
+			let primary: PrimaryRun | undefined;
 			let outputError: string | undefined;
 			if (measured.exitCode === 0) {
 				try {
 					const driverReport = readFileSync(stdout, "utf8");
+					if (frozenInput !== undefined) {
+						primary = readPrimaryRun(driverReport);
+						if (primary.host !== (native ? "maligator" : "node"))
+							throw new Error("driver execution evidence reports the wrong host");
+						if (
+							value.serialOnce &&
+							(primary.mode !== "serial" || primary.reuse !== "forced-miss")
+						)
+							throw new Error(
+								"serial reproduction requires serial execution and forced reuse misses",
+							);
+					}
 					digests = digestSelfCompileArtifacts(
 						output,
 						driverReport,
@@ -1163,6 +1179,7 @@ async function run(value: Options): Promise<void> {
 				label,
 				revision,
 				digests,
+				primary,
 				digest: digests === null ? "" : digest(JSON.stringify(digests)),
 				gcStats: parseGcStats(diagnosticText) ?? null,
 				outputError,
@@ -1439,8 +1456,13 @@ async function run(value: Options): Promise<void> {
 						trace.produced = existsSync(trace.path);
 						saveManifest();
 						validateSelfCompile(result, selfCompileOracles[revision]);
-						if (frozenInput !== undefined && !trace.produced)
-							throw new Error(`${label} omitted its primary trace`);
+						if (frozenInput !== undefined) {
+							if (!trace.produced) throw new Error(`${label} omitted its primary trace`);
+							verifyPrimaryTrace(
+								readFileSync(trace.path, "utf8"),
+								readFileSync(path.join(value.output, label, "stdout.log"), "utf8"),
+							);
+						}
 						if (trace.probe !== undefined) {
 							const probe = await selfCompileSample(probeLabel, revision, false, {
 								MAL_CORE_PRIMARY_TRACE: trace.probe,
@@ -1450,6 +1472,10 @@ async function run(value: Options): Promise<void> {
 							validateSelfCompile(probe, selfCompileOracles[revision]);
 							if (!existsSync(trace.probe))
 								throw new Error(`${probeLabel} omitted its primary trace`);
+							verifyPrimaryTrace(
+								readFileSync(trace.probe, "utf8"),
+								readFileSync(path.join(value.output, probeLabel, "stdout.log"), "utf8"),
+							);
 						}
 					}
 				});

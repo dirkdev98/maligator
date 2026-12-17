@@ -32,6 +32,7 @@
 		"bench:policy": "node ./scripts/policy-search.ts",
 		"bench:primary-replay": "node ./scripts/core-primary-replay.ts",
 		"bench:primary-trace-diff": "node ./scripts/core-primary-trace-diff.ts",
+		"bench:primary-trace-verify": "node ./scripts/core-primary-trace-verify.ts",
 		"bench:profile-overhead": "node ./scripts/profile-overhead.ts",
 		"bench:quick": "node ./scripts/bench-quick.ts",
 		"bench:self-compile-experiment": "node ./scripts/self-compile-experiment.ts",
