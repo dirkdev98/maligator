@@ -1088,13 +1088,53 @@ function buildControlFlowBundle(
 	});
 }
 
+const sharedControlFlowScratch = new CoreAnalysisScratchPool();
+
+class SharedControlFlowBundle {
+	// Owner timing follows the session that asked last; direct callers keep it.
+	runOwner: CoreOptimizationOwnerRunner;
+	readonly bundle: CoreControlFlowBundle;
+
+	constructor(fn: CoreFunctionStore, runOwner: CoreOptimizationOwnerRunner) {
+		this.runOwner = runOwner;
+		this.bundle = buildControlFlowBundle(fn, sharedControlFlowScratch, (owner, run) =>
+			this.runOwner(owner, run),
+		);
+	}
+}
+
+// Sessions, program-level analyses and direct callers each used to build their own
+// bundle, so half of all structural CFGs repeated a version already built for the
+// function. A bundle revalidates every lazy view against the function's versions, which
+// only editor commits and generation copies advance, so one bundle per function store
+// serves them all. A new dense generation has new stores and therefore new bundles.
+const sharedControlFlowBundles = new WeakMap<
+	CoreFunctionStore,
+	SharedControlFlowBundle
+>();
+
+function sharedControlFlowBundle(
+	fn: CoreFunctionStore,
+	runOwner?: CoreOptimizationOwnerRunner,
+): CoreControlFlowBundle {
+	// Versions advance at commit, so a view built mid-edit would describe uncommitted
+	// blocks under the committed version.
+	if (fn.hasActiveEditor)
+		return buildControlFlowBundle(fn, new CoreAnalysisScratchPool(), runOwner);
+	let shared = sharedControlFlowBundles.get(fn);
+	if (shared === undefined) {
+		shared = new SharedControlFlowBundle(fn, runOwner ?? runWithoutOwner);
+		sharedControlFlowBundles.set(fn, shared);
+	} else if (runOwner !== undefined) shared.runOwner = runOwner;
+	return shared.bundle;
+}
+
 export function buildCoreControlFlow(
 	program: CoreProgram,
 	functionId: CoreFunctionId,
 	options: BuildCoreControlFlowOptions = {},
 ): CoreControlFlow {
-	const fn = program.function(functionId);
-	const bundle = buildControlFlowBundle(fn, new CoreAnalysisScratchPool());
+	const bundle = sharedControlFlowBundle(program.function(functionId));
 	return options.exceptions === false ? bundle.ordinary() : bundle.exceptional();
 }
 
@@ -1102,15 +1142,11 @@ export const CORE_CONTROL_FLOW_BUNDLE_ANALYSIS: CoreAnalysisDefinition<CoreContr
 	{
 		key: "control-flow-bundle",
 		scope: "function",
-		// The stable session bundle invalidates its lazy views by function revision.
+		// The shared bundle invalidates its lazy views by function revision.
 		functionDependencies: [],
-		compute({ program, request, scratch, runOwner }) {
+		compute({ program, request, runOwner }) {
 			if (request.scope !== "function") throw new Error("Expected function analysis");
-			return buildControlFlowBundle(
-				program.function(request.function),
-				scratch,
-				runOwner,
-			);
+			return sharedControlFlowBundle(program.function(request.function), runOwner);
 		},
 	};
 

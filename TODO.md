@@ -547,13 +547,21 @@ Runtime eval may remove source closure without invalidating authority closure.
       own whole-program passes, and each value-kind solve rebuilds its dependency
       graph, SCCs and promise callbacks from every call site.
 
-- [ ] Maintain the structural CFG across edits instead of rebuilding it. On the
-      frozen Node self-compile, functions build about 143k ordinary and exceptional
-      structural CFGs (about 0.9 s, plus 0.55 s of control flows), and the per-block
-      successor and predecessor arrays are the largest group of scavenge survivors
-      (2.2 of 12.3 GB sampled). Only 7.7% of CFG commits change edge arguments alone,
-      so reuse needs editors that patch the adjacency, or a CSR adjacency they can
-      patch; the adjacency arrays have about 160 readers.
+- [ ] Maintain the structural CFG across edits instead of rebuilding it. With one
+      control-flow bundle per function store, the frozen Node self-compile still
+      builds about 62k ordinary and 21k exceptional structural CFGs, one per `cfg` or
+      `exceptionFlow` version. Block-parameter edits bump `cfg` although ordinary
+      edges don't read parameters, so splitting that domain could drop more builds
+      once the passes that wake on `cfg` are audited. Only 7.7% of CFG commits change
+      edge arguments alone, so reuse needs editors that patch the adjacency, or a CSR
+      adjacency they can patch; the adjacency arrays have about 160 readers.
+
+- [ ] Cut per-call `Set` churn on native. The self-compile allocates 25.8M `Set`s
+      and 11.5M `Map`s, and the native deferred sweep frees 14M `Set`s holding
+      1.74 GB of owned storage. Move-chain walkers (`moveRoot`,
+      `movedValueDefinition`, `coreDirectPrimordial`, `coreDirectCreatedFunction`,
+      `movedDefinition`) allocate a visited `Set` per call, about 4.4M in total, which
+      a bounded walk avoids. On Node they cost about 150 ms, so measure on native.
 
 - [ ] Keep Core function store columns in typed arrays. The columns are growable JS
       arrays that scavenges copy and promote: 1.3 of 12.3 GB sampled survivors on the
