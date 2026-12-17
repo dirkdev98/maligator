@@ -875,3 +875,4 @@ MalValue mal_known_native_mal_builtin_data_view_constructor_read(MalVm *vm, MalV
 MalValue mal_known_native_mal_ta_subarray_length(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee);
 MalValue mal_known_native_mal_ta_constructor_byte_length(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee);
 MalValue mal_known_native_mal_ta_subarray_byte_length(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee);
+MalValue mal_known_native_mal_ta_try_subarray_extents(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee);

@@ -78097,6 +78097,32 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_TRY_TYPED_ARRAY_SUBARRAY_EXTENTS%\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_TRY_TYPED_ARRAY_SUBARRAY_EXTENTS%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_TRY_TYPED_ARRAY_SUBARRAY_EXTENTS%",
+				"MAL_INTRINSIC_TRY_TYPED_ARRAY_SUBARRAY_EXTENTS"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_TRY_TYPED_ARRAY_SUBARRAY_EXTENTS%\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_TRY_TYPED_ARRAY_SUBARRAY_EXTENTS%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_TRY_TYPED_ARRAY_SUBARRAY_EXTENTS%",
+				"MAL_INTRINSIC_TRY_TYPED_ARRAY_SUBARRAY_EXTENTS"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_TYPED_ARRAY_SUBARRAY_BYTE_LENGTH%\",\"length\"]",
 			"owner": "%MAL_INTRINSIC_TYPED_ARRAY_SUBARRAY_BYTE_LENGTH%",
 			"ownerPaths": [
@@ -199834,6 +199860,32 @@
 			"kind": "construct",
 			"operations": ["%MAL_INTRINSIC_STRING_ITERATOR_PROTOTYPE%.next"],
 			"task": "M-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_TRY_TYPED_ARRAY_SUBARRAY_EXTENTS%\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_TRY_TYPED_ARRAY_SUBARRAY_EXTENTS%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_TRY_TYPED_ARRAY_SUBARRAY_EXTENTS%",
+				"MAL_INTRINSIC_TRY_TYPED_ARRAY_SUBARRAY_EXTENTS"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_TRY_TYPED_ARRAY_SUBARRAY_EXTENTS%"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_TRY_TYPED_ARRAY_SUBARRAY_EXTENTS%\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_TRY_TYPED_ARRAY_SUBARRAY_EXTENTS%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_TRY_TYPED_ARRAY_SUBARRAY_EXTENTS%",
+				"MAL_INTRINSIC_TRY_TYPED_ARRAY_SUBARRAY_EXTENTS"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_TRY_TYPED_ARRAY_SUBARRAY_EXTENTS%"],
+			"task": "N-06",
 			"decisions": []
 		},
 		{
@@ -321990,6 +322042,16 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"[[roots]]\",\"MAL_INTRINSIC_TRY_TYPED_ARRAY_SUBARRAY_EXTENTS\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "MAL_INTRINSIC_TRY_TYPED_ARRAY_SUBARRAY_EXTENTS",
+			"kind": "binding",
+			"operations": ["%MAL_INTRINSIC_TRY_TYPED_ARRAY_SUBARRAY_EXTENTS%"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"[[roots]]\",\"MAL_INTRINSIC_TYPED_ARRAY_BIGINT64_CONSTRUCTOR\"]",
 			"owner": "[[roots]]",
 			"ownerPaths": ["[[roots]]"],
@@ -338575,6 +338637,10 @@
 		{
 			"id": "%MAL_INTRINSIC_STRING_ITERATOR_PROTOTYPE%.next",
 			"identities": ["%MAL_INTRINSIC_STRING_ITERATOR_PROTOTYPE%.next"]
+		},
+		{
+			"id": "%MAL_INTRINSIC_TRY_TYPED_ARRAY_SUBARRAY_EXTENTS%",
+			"identities": ["%MAL_INTRINSIC_TRY_TYPED_ARRAY_SUBARRAY_EXTENTS%"]
 		},
 		{
 			"id": "%MAL_INTRINSIC_TYPED_ARRAY_SUBARRAY_BYTE_LENGTH%",
