@@ -21,10 +21,18 @@ interface SyntheticSession {
 	readonly serial?: string;
 	readonly localRejections?: number;
 	readonly cellQueryWriter?: number;
+	/** Probe record: closed cells whose answer this session changed. */
+	readonly changedCells?: ReadonlyArray<string>;
+	/** Probe record: earlier ordinals the pre-session body names. */
+	readonly declared?: ReadonlyArray<number>;
 }
 
 /** Builds a schema 1 trace whose function ids differ from the ordinals. */
-function traceText(sessions: ReadonlyArray<SyntheticSession>, gapNs = 0): string {
+function traceText(
+	sessions: ReadonlyArray<SyntheticSession>,
+	gapNs = 0,
+	probed = false,
+): string {
 	const primaryNs = sessions.reduce((sum, session) => sum + session.ns, 0) + gapNs;
 	const lines: Array<object> = [
 		{
@@ -66,6 +74,20 @@ function traceText(sessions: ReadonlyArray<SyntheticSession>, gapNs = 0): string
 			sharedNs: 0,
 			firstSerial: event === null ? null : { reason: session.serial, ...event },
 			serial: event === null ? {} : { [session.serial!]: event },
+			...(probed
+				? {
+						probe: {
+							changedCells: session.changedCells ?? [],
+							changedCapturedKinds: [],
+							consultsCapturedKinds: false,
+							loadedCapturedCells: [],
+							changedLexicalSlots: [],
+							consultsValueKinds: false,
+							lexicalSlots: [],
+							declaredOrdinals: session.declared ?? [],
+						},
+					}
+				: {}),
 		});
 	});
 	lines.push({
@@ -163,3 +185,59 @@ it.each([
 		expect(bound).toMatchObject(expected);
 	},
 );
+
+/**
+ * A long first session, then a writer and three readers of cells it may change. Workers
+ * start while the first session runs, so the readers are dispatched before the writer
+ * commits.
+ */
+function writerAndReaders(
+	writer: Partial<SyntheticSession>,
+	reader: Partial<SyntheticSession> = {},
+): string {
+	return traceText(
+		[
+			{ ns: 400e6 },
+			{ ns: 10e6, ...writer },
+			...[2, 3, 4].map((): SyntheticSession => ({
+				ns: 10e6,
+				cellQueryWriter: 1,
+				...reader,
+			})),
+		],
+		0,
+		true,
+	);
+}
+
+function retriesAtFour(text: string, model: string): number {
+	const report = replayPrimaryTrace(
+		parsePrimaryTrace(text),
+		referenceFor(text),
+		DEFAULT_PARAMETERS,
+		{
+			sensitivity: false,
+		},
+	);
+	return report.runs.find(
+		(run) =>
+			run.model === model &&
+			run.schedule === "largest-ready-first" &&
+			run.participants === 4,
+	)!.result.retries;
+}
+
+it("reruns only the sessions whose queried cell a session in their window changed", () => {
+	const text = writerAndReaders({ changedCells: ["global:3"] });
+	expect(retriesAtFour(text, "B-retry-bound")).toBe(3);
+	expect(retriesAtFour(text, "B-retry")).toBe(1);
+});
+
+it("lets B-declared wait for a declared writer instead of rerunning its readers", () => {
+	const text = writerAndReaders(
+		{ changedCells: ["global:2", "global:3", "global:4"] },
+		{ declared: [1] },
+	);
+	expect(retriesAtFour(text, "B-retry")).toBe(3);
+	expect(retriesAtFour(text, "B-declared")).toBe(0);
+});

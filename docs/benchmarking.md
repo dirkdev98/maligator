@@ -647,6 +647,13 @@ against 5% of the reference wall time. Every cost is a named parameter, set with
 `replay.txt` under `.cache/core-primary-replay/`. Trace timings are diagnostic;
 take the reference from uninstrumented serial runs.
 
+Without more data the replay must treat every consult of a function inside a
+worker's window as possibly stale. Set `MAL_CORE_PRIMARY_PROBE=1` together with the
+trace to record, around each session, which shared cell answers, captured-cell
+kinds and lexical slot writers it changed, and pass that trace with `--probe` so
+retries count only consults that really change. The probe runs its own analyses,
+so it costs time and memory but leaves the output unchanged.
+
 To see how far an input edit reaches through the primary loop, trace the same
 frozen input before and after the edit and compare the traces with
 `npm run bench:primary-trace-diff`. It matches sessions by source name and

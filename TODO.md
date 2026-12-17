@@ -572,18 +572,14 @@ Runtime eval may remove source closure without invalidating authority closure.
       CPU from 3.32% to 2.08%. If the shard still runs near the budget, attribute
       the remaining time across the generated-object build before splitting units.
 
-- [ ] Settle the primary-worker hold. `npm run bench:primary-replay` on the
-      ca869175b native trace reaches 2.42 s of the 3.877 s (5%) target with
-      defensible costs, while facts from committed state bound the saving at
-      5.94 s. Answer each session's static-cell queries and other-function analysis
-      reads at lagged dispatch points (j-4, j-32, j-256), count the answers that
-      differ from serial including proved values, and compute declared dependency
-      supersets in the same probe. Rerun the replay with
-      `--set retryShare=<measured share>`; upper-bound retries pass below 71.6%.
-
-- [ ] Record TDZ precheck reader ids on static-cell queries in the primary trace,
-      so the replay can separate index rescans from precheck dependencies
-      (B-retry moves between 1.93 s and 2.99 s on that distinction).
+- [ ] Pilot primary workers on the self-compile. At four participants the replay
+      saves 9.20 s of 77.55 s when a worker session reruns only if a session in its
+      window changed what it consults (22 of 3,408 possibly stale sessions at
+      lookahead 256), and 7.62 s when sessions wait for the functions their body
+      names; the 5% target is 3.88 s. Validate at commit by comparing what
+      `CorePrimaryStaleProbe` compares (shared cell answers, captured-cell kinds,
+      lexical slot writers), keep the lookahead at 32 or more (lookahead 4 saves
+      3.77 s), and measure the pilot against the uninstrumented serial run.
 
 ## Iteration and loop regions
 

@@ -14,12 +14,14 @@ import {
 
 const help = `usage: npm run bench:primary-replay -- <trace.ndjson> --reference-wall-ms MS
          (--reference-phases-ms A,B,C,D,E | --reference-primary-ms MS)
-         [--reference-label TEXT] [--set name=value ...] [--output DIR]
+         [--reference-label TEXT] [--probe PROBE.ndjson] [--set name=value ...] [--output DIR]
 
 Replays a Core primary-loop trace (bench/self-compile.mts with MAL_CORE_PRIMARY_TRACE)
 with one to four participants and decides whether primary workers can save 5% of the
 serial self-compile wall time. The trace's session times are scaled to the reference's
 primary phase times; every cost is a named parameter (--set) and appears in the output.
+--probe takes the measured stale answers and declared dependencies from a trace of the
+same compile recorded with MAL_CORE_PRIMARY_PROBE=1, whose own times are not used.
 Writes replay.json and replay.txt to DIR (default .cache/core-primary-replay/<trace>).`;
 
 // Mirrors CELL_PROOF_CHANGES in core-static-value-cells.ts: the commit domains whose
@@ -35,7 +37,9 @@ export type ReplayModel =
 	| "A"
 	| "A-merge"
 	| "B-wait"
+	| "B-declared"
 	| "B-retry"
+	| "B-retry-bound"
 	| "B-estimated"
 	| "B-no-retry";
 export type ReplaySchedule = "fixed-groups" | "largest-ready-first" | "dynamic-batches";
@@ -44,7 +48,9 @@ export const REPLAY_MODELS: ReadonlyArray<ReplayModel> = [
 	"A",
 	"A-merge",
 	"B-wait",
+	"B-declared",
 	"B-retry",
+	"B-retry-bound",
 	"B-estimated",
 	"B-no-retry",
 ];
@@ -60,8 +66,12 @@ const MODEL_NOTES: Record<ReplayModel, string> = {
 		"model A, but a session whose only serial reason is shared-append runs on a worker and merges its appends at commit",
 	"B-wait":
 		"facts known at dispatch; a session is dispatched only after its recorded relevant dependencies commit (optimistic: the dispatcher cannot know recorded reads in advance)",
+	"B-declared":
+		"facts known at dispatch; a session is dispatched once every earlier function its pre-session body names has committed, and a measured stale answer from any other function reruns it on the owner (needs a probe trace)",
 	"B-retry":
-		"facts known at dispatch, dispatched speculatively; every possibly stale answer fails validation and reruns on the owner (upper bound on retries)",
+		"facts known at dispatch, dispatched speculatively; a session whose consult the probe measured as stale at its dispatch point reruns on the owner (without a probe trace, as B-retry-bound)",
+	"B-retry-bound":
+		"as B-retry, but every possibly stale answer fails validation: a recorded dependency changed while the session ran ahead (upper bound on retries from recorded reads)",
 	"B-estimated":
 		"as B-retry, but a cell or data change only invalidates sessions that query a key whose recorded answer class ever changes in the loop; direct reads keep the upper bound (an estimate, not a bound: proved values are not recorded)",
 	"B-no-retry":
@@ -152,7 +162,7 @@ const PARAMETER_NOTES: Record<keyof ReplayParameters, string> = {
 	rescanDependencies:
 		"1 counts functions the session's own static-cell refresh rescanned as cell dependencies (upper bound); 0 drops them unless they wrote or were analyzed for a query, which can miss a TDZ precheck reader rescanned in the same session",
 	retryShare:
-		"share of possibly stale B-retry sessions that fail validation, picked by a fixed hash of the ordinal",
+		"share of possibly stale B-retry-bound sessions that fail validation, picked by a fixed hash of the ordinal",
 	serialTolerance:
 		"largest share of the loop allowed outside session times in the serial reproduction",
 };
@@ -192,6 +202,34 @@ export interface PrimaryTraceSession {
 	readonly rescanDependencies: ReadonlyArray<number>;
 	/** Earlier sessions whose functions the session read outside the cell index. */
 	readonly directDependencies: ReadonlyArray<number>;
+	/**
+	 * As `directDependencies`, without the reads the probe measures: the captured-cell kind
+	 * proof and the module lexical writers that local value kinds consult.
+	 */
+	readonly uncheckedDirectDependencies: ReadonlyArray<number>;
+	/** Closed cells the session queried past the local rejection. */
+	readonly queriedCells: ReadonlyArray<string>;
+	/** Earlier sessions whose functions read a cell the session queried (TDZ precheck scans). */
+	readonly readerDependencies: ReadonlyArray<number>;
+	readonly probe: PrimaryTraceProbe | undefined;
+}
+
+/** What the stale-answer probe (MAL_CORE_PRIMARY_PROBE) recorded for one session. */
+export interface PrimaryTraceProbe {
+	/** Closed cells whose answer for any reader differs before and after the session. */
+	readonly changedCells: ReadonlyArray<string>;
+	/** Captured cells whose proven kind differs before and after the session. */
+	readonly changedCapturedKinds: ReadonlyArray<number>;
+	readonly consultsCapturedKinds: boolean;
+	/** Captured cells the session's body loads, when it consults their kinds. */
+	readonly loadedCapturedCells: ReadonlyArray<number>;
+	/** Module lexical slots the session starts or stops assigning a value. */
+	readonly changedLexicalSlots: ReadonlyArray<number>;
+	readonly consultsValueKinds: boolean;
+	/** Module lexical slots the session's body references, when it consults value kinds. */
+	readonly lexicalSlots: ReadonlyArray<number>;
+	/** Earlier sessions whose functions the pre-session body names. */
+	readonly declaredDependencies: ReadonlyArray<number>;
 }
 
 export interface PrimaryTrace {
@@ -206,6 +244,8 @@ export interface PrimaryTrace {
 	readonly budgets: Readonly<
 		Record<"proof" | "precheck", { visits: number; limit: number }>
 	>;
+	/** Every session carries probe data. */
+	readonly probed: boolean;
 }
 
 interface SessionRecord {
@@ -219,12 +259,23 @@ interface SessionRecord {
 		function: number;
 		ordinal: number | null;
 		via: "direct" | "cell" | "both";
+		source?: string | null;
 	}>;
 	sharedWriteCounts: Record<string, number>;
 	published: { mask: number; versions: Array<string> };
 	sharedNs: number;
 	firstSerial: { reason: string; atNs: number } | null;
 	serial: Record<string, unknown>;
+	probe?: {
+		changedCells: Array<string>;
+		changedCapturedKinds: Array<number>;
+		consultsCapturedKinds: boolean;
+		loadedCapturedCells: Array<number>;
+		changedLexicalSlots: Array<number>;
+		consultsValueKinds: boolean;
+		lexicalSlots: Array<number>;
+		declaredOrdinals: Array<number | null>;
+	};
 }
 
 interface QueryRecord {
@@ -233,13 +284,16 @@ interface QueryRecord {
 	key: string;
 	requested: string | null;
 	writerOrdinals: Array<number | null>;
+	readerOrdinals?: Array<number | null>;
 	analyzed: Array<number>;
 	answer: string;
 }
 
 interface SessionQueries {
 	readonly keys: Set<string>;
+	readonly cells: Set<string>;
 	readonly writers: Set<number>;
+	readonly readers: Set<number>;
 	readonly analyzed: Set<number>;
 }
 
@@ -273,10 +327,19 @@ export function parsePrimaryTrace(text: string): PrimaryTrace {
 				if (entry === undefined)
 					queries.set(
 						query.session,
-						(entry = { keys: new Set(), writers: new Set(), analyzed: new Set() }),
+						(entry = {
+							keys: new Set(),
+							cells: new Set(),
+							writers: new Set(),
+							readers: new Set(),
+							analyzed: new Set(),
+						}),
 					);
 				const key = `${query.op}\0${query.key}\0${query.requested ?? ""}`;
 				entry.keys.add(key);
+				entry.cells.add(query.key);
+				for (const reader of query.readerOrdinals ?? [])
+					if (reader !== null) entry.readers.add(reader);
 				const seen = answers.get(key);
 				if (seen === undefined) answers.set(key, query.answer);
 				else if (seen !== query.answer) changing.add(key);
@@ -323,6 +386,7 @@ export function parsePrimaryTrace(text: string): PrimaryTrace {
 		const cell: Array<number> = [];
 		const rescan: Array<number> = [];
 		const direct: Array<number> = [];
+		const unchecked: Array<number> = [];
 		let directReadFunctions = 0;
 		for (const read of record.reads) {
 			if (read.via !== "cell") directReadFunctions++;
@@ -334,7 +398,14 @@ export function parsePrimaryTrace(text: string): PrimaryTrace {
 					? rescan
 					: cell
 				).push(read.ordinal);
-			if (read.via !== "cell") direct.push(read.ordinal);
+			if (read.via !== "cell") {
+				direct.push(read.ordinal);
+				if (
+					read.source !== "analysis:captured-cell-kinds" &&
+					read.source !== "analysis:local-value-kinds"
+				)
+					unchecked.push(read.ordinal);
+			}
 		}
 		if (sessionQueries !== undefined) {
 			cell.push(...sessionQueries.writers);
@@ -373,9 +444,61 @@ export function parsePrimaryTrace(text: string): PrimaryTrace {
 			cellDependencies: earlier(cell),
 			rescanDependencies: earlier(rescan),
 			directDependencies: earlier(direct),
+			uncheckedDirectDependencies: earlier(unchecked),
+			queriedCells: [...(sessionQueries?.cells ?? [])].sort(),
+			readerDependencies: earlier(sessionQueries?.readers ?? []),
+			probe:
+				record.probe === undefined
+					? undefined
+					: {
+							changedCells: record.probe.changedCells,
+							changedCapturedKinds: record.probe.changedCapturedKinds,
+							consultsCapturedKinds: record.probe.consultsCapturedKinds,
+							loadedCapturedCells: record.probe.loadedCapturedCells,
+							changedLexicalSlots: record.probe.changedLexicalSlots,
+							consultsValueKinds: record.probe.consultsValueKinds,
+							lexicalSlots: record.probe.lexicalSlots,
+							declaredDependencies: earlier(
+								record.probe.declaredOrdinals.filter(
+									(ordinal): ordinal is number => ordinal !== null,
+								),
+							),
+						},
 		};
 	});
-	return { host: header.host, phases: header.phases, loop, sessions, budgets };
+	return {
+		host: header.host,
+		phases: header.phases,
+		loop,
+		sessions,
+		budgets,
+		probed:
+			sessions.length > 0 && sessions.every((session) => session.probe !== undefined),
+	};
+}
+
+/**
+ * Takes the probe's measurements from `probe`, a trace of the same compile recorded with
+ * MAL_CORE_PRIMARY_PROBE, into `timing`, whose session times and recorded reads stay. The
+ * compile is deterministic, so both traces must agree on every session's function and
+ * queried cells.
+ */
+export function withProbe(timing: PrimaryTrace, probe: PrimaryTrace): PrimaryTrace {
+	if (!probe.probed) throw new Error("the probe trace has no probe records");
+	if (probe.sessions.length !== timing.sessions.length)
+		throw new Error(
+			`the probe trace has ${probe.sessions.length} sessions, the timing trace ${timing.sessions.length}`,
+		);
+	const sessions = timing.sessions.map((session, ordinal) => {
+		const probed = probe.sessions[ordinal]!;
+		if (
+			probed.function !== session.function ||
+			probed.queriedCells.join("\0") !== session.queriedCells.join("\0")
+		)
+			throw new Error(`session ${ordinal} differs between the timing and probe traces`);
+		return { ...session, probe: probed.probe };
+	});
+	return { ...timing, sessions, probed: true };
 }
 
 /** Converts trace nanoseconds to reference nanoseconds, per phase where the reference has phases. */
@@ -555,6 +678,7 @@ function dependencies(
 	latest: Int32Array;
 	latestBy: Record<StaleCause, Int32Array>;
 	latestEstimated: Int32Array;
+	measured: MeasuredDependencies | undefined;
 } {
 	const n = trace.sessions.length;
 	const all: Array<Array<number>> = [];
@@ -597,7 +721,105 @@ function dependencies(
 		latestEstimated[j] = session.changingKeys > 0 ? latest[j] : latestBy.direct[j]!;
 		if (session.publishesData) dataPublisher = j;
 	}
-	return { all, latest, latestBy, latestEstimated };
+	return {
+		all,
+		latest,
+		latestBy,
+		latestEstimated,
+		measured: trace.probed ? measuredDependencies(trace, parameters) : undefined,
+	};
+}
+
+interface MeasuredDependencies {
+	/** Latest earlier session whose change makes one of the session's consults stale. */
+	readonly latest: Int32Array;
+	readonly latestBy: Record<MeasuredCause, Int32Array>;
+	/** As `latest`, over the sessions the pre-session body does not name. */
+	readonly latestUndeclared: Int32Array;
+	/** Latest earlier session the pre-session body names. */
+	readonly latestDeclared: Int32Array;
+	/** Every earlier session whose change makes a consult stale. */
+	readonly causes: ReadonlyArray<ReadonlyArray<number>>;
+}
+
+const MEASURED_CAUSES = ["cell", "kinds", "lexical", "direct"] as const;
+type MeasuredCause = (typeof MEASURED_CAUSES)[number];
+
+/**
+ * Stale consults from the probe. A worker dispatched at commit position c sees every
+ * function in [c, k) before its session, so a consult of session k is stale exactly when
+ * a session in that window changed what the consult reads: the answer of a closed cell k
+ * queried, the proven kind of a captured cell k loads while consulting those kinds, or
+ * the writers of a module lexical slot k references while its value kinds ask whether
+ * another function assigns it. Other reads of other functions keep the recorded-read
+ * bound. Program data versions only grow append-only tables that no unchanged body can
+ * reference, so they make no consult stale on their own.
+ */
+function measuredDependencies(
+	trace: PrimaryTrace,
+	parameters: ReplayParameters,
+): MeasuredDependencies {
+	const n = trace.sessions.length;
+	const latest = new Int32Array(n).fill(-1);
+	const latestUndeclared = new Int32Array(n).fill(-1);
+	const latestDeclared = new Int32Array(n).fill(-1);
+	const latestBy = {
+		cell: new Int32Array(n).fill(-1),
+		kinds: new Int32Array(n).fill(-1),
+		lexical: new Int32Array(n).fill(-1),
+		direct: new Int32Array(n).fill(-1),
+	};
+	const causes: Array<Array<number>> = [];
+	const cellChanges = new Map<string, Array<number>>();
+	const kindChanges = new Map<number, Array<number>>();
+	const lexicalChanges = new Map<number, Array<number>>();
+	for (const session of trace.sessions) {
+		const j = session.ordinal;
+		const probe = session.probe!;
+		const found = new Set<number>();
+		const note = (cause: MeasuredCause, ordinal: number) => {
+			found.add(ordinal);
+			latestBy[cause][j] = Math.max(latestBy[cause][j]!, ordinal);
+		};
+		for (const key of session.queriedCells)
+			for (const ordinal of cellChanges.get(key) ?? []) note("cell", ordinal);
+		if (probe.consultsCapturedKinds)
+			for (const cell of probe.loadedCapturedCells)
+				for (const ordinal of kindChanges.get(cell) ?? []) note("kinds", ordinal);
+		if (probe.consultsValueKinds)
+			for (const slot of probe.lexicalSlots)
+				for (const ordinal of lexicalChanges.get(slot) ?? []) note("lexical", ordinal);
+		for (const ordinal of session.uncheckedDirectDependencies)
+			if (
+				(trace.sessions[ordinal]!.publishedMask & parameters.directReadChangeMask) !==
+				0
+			)
+				note("direct", ordinal);
+		const declared = new Set(probe.declaredDependencies);
+		for (const ordinal of found) {
+			latest[j] = Math.max(latest[j]!, ordinal);
+			if (!declared.has(ordinal))
+				latestUndeclared[j] = Math.max(latestUndeclared[j]!, ordinal);
+		}
+		latestDeclared[j] = probe.declaredDependencies.at(-1) ?? -1;
+		causes.push([...found].sort((left, right) => left - right));
+		for (const key of probe.changedCells) {
+			const changes = cellChanges.get(key);
+			if (changes === undefined) cellChanges.set(key, [j]);
+			else changes.push(j);
+		}
+		for (const cell of probe.changedCapturedKinds) {
+			const changes = kindChanges.get(cell);
+			if (changes === undefined) kindChanges.set(cell, [j]);
+			else changes.push(j);
+		}
+		for (const slot of probe.changedLexicalSlots) {
+			const changes = lexicalChanges.get(slot);
+			if (changes === undefined) lexicalChanges.set(slot, [j]);
+			else changes.push(j);
+		}
+	}
+	return { latest, latestBy, latestUndeclared, latestDeclared, causes };
 }
 
 interface SimSession {
@@ -613,8 +835,15 @@ interface SimSession {
 	readonly commitLocal: number;
 	readonly glue: number;
 	readonly facts: number;
+	/** The model dispatches or retries against changes up to this session. */
 	readonly latestDependency: number;
 	readonly latestBy: Readonly<Record<StaleCause, number>>;
+	/** Latest change of a recorded dependency (the possibly stale bound). */
+	readonly latestRecorded: number;
+	/** Latest measured stale cause; the recorded bound without a probe. */
+	readonly latestMeasured: number;
+	/** B-declared dispatches only after this session commits. */
+	readonly latestDeclared: number;
 }
 
 let cachedDependencies:
@@ -636,7 +865,12 @@ function prepareSessions(
 	stretch: number,
 ): Array<SimSession> {
 	const commute = budgetsCommute(trace);
-	const { latest, latestBy, latestEstimated } = dependenciesFor(trace, parameters);
+	const { latest, latestBy, latestEstimated, measured } = dependenciesFor(
+		trace,
+		parameters,
+	);
+	if (model === "B-declared" && measured === undefined)
+		throw new Error("model B-declared needs a probe trace");
 	const estimated = model === "B-estimated";
 	const modelB = model.startsWith("B");
 	return trace.sessions.map((session) => {
@@ -674,7 +908,15 @@ function prepareSessions(
 				? -1
 				: estimated
 					? latestEstimated[session.ordinal]!
-					: latest[session.ordinal]!,
+					: model === "B-declared"
+						? measured!.latestUndeclared[session.ordinal]!
+						: model === "B-retry" && measured !== undefined
+							? measured.latest[session.ordinal]!
+							: latest[session.ordinal]!,
+			latestRecorded: modelB ? latest[session.ordinal]! : -1,
+			latestMeasured: !modelB ? -1 : (measured?.latest ?? latest)[session.ordinal]!,
+			latestDeclared:
+				model === "B-declared" ? measured!.latestDeclared[session.ordinal]! : -1,
 			latestBy: {
 				cell:
 					modelB && (!estimated || session.changingKeys > 0)
@@ -711,6 +953,10 @@ export interface ScheduleResult {
 	readonly possiblyStale: number;
 	/** Possibly stale sessions per cause; a session can have several. */
 	readonly staleCauses: Readonly<Record<StaleCause, number>>;
+	/** Speculative sessions with a measured stale consult (possibly stale without a probe). */
+	readonly measuredStale: number;
+	/** Measured stale sessions that the recorded reads do not mark possibly stale. */
+	readonly measuredOutsideBound: number;
 	readonly retries: number;
 	readonly wastedNs: number;
 	readonly maxStaged: number;
@@ -764,14 +1010,21 @@ function simulate(
 		packetFacts: 0,
 		possiblyStale: 0,
 		staleCauses: { cell: 0, direct: 0, data: 0 },
+		measuredStale: 0,
+		measuredOutsideBound: 0,
 		retries: 0,
 		wastedNs: 0,
 		maxStaged: 0,
 	};
 	const speculative =
-		model === "B-retry" || model === "B-estimated" || model === "B-no-retry";
-	const retries = model === "B-retry" || model === "B-estimated";
+		model === "B-retry" ||
+		model === "B-retry-bound" ||
+		model === "B-declared" ||
+		model === "B-estimated" ||
+		model === "B-no-retry";
+	const retries = speculative && model !== "B-no-retry";
 	const waitsForDependencies = model === "B-wait";
+	const waitsForDeclared = model === "B-declared";
 	const groups =
 		schedule === "fixed-groups" ? fixedGroups(sessions, participants) : undefined;
 	const groupNext = new Int32Array(participants);
@@ -786,7 +1039,8 @@ function simulate(
 		status[j] === UNSTARTED &&
 		j !== c &&
 		!sessions[j]!.owner &&
-		(!waitsForDependencies || sessions[j]!.latestDependency < c);
+		(!waitsForDependencies || sessions[j]!.latestDependency < c) &&
+		(!waitsForDeclared || sessions[j]!.latestDeclared < c);
 	const inWindow = (j: number) => j < c + parameters.lookahead;
 	const advanceFront = () => {
 		if (front < c) front = c;
@@ -845,12 +1099,20 @@ function simulate(
 	const commit = (j: number, cost: number) => {
 		const session = sessions[j]!;
 		const stale = speculative && dispatchedAt[j]! <= session.latestDependency;
-		if (stale) {
+		if (speculative && dispatchedAt[j]! <= session.latestRecorded) {
 			counts.possiblyStale++;
 			for (const cause of STALE_CAUSES)
 				if (dispatchedAt[j]! <= session.latestBy[cause]) counts.staleCauses[cause]++;
 		}
-		if (stale && retries && (model !== "B-retry" || retried(j, parameters.retryShare))) {
+		if (speculative && dispatchedAt[j]! <= session.latestMeasured) {
+			counts.measuredStale++;
+			if (dispatchedAt[j]! > session.latestRecorded) counts.measuredOutsideBound++;
+		}
+		if (
+			stale &&
+			retries &&
+			(model !== "B-retry-bound" || retried(j, parameters.retryShare))
+		) {
 			const validation = parameters.validationNsPerFact * session.facts;
 			counts.retries++;
 			counts.wastedNs += onWorker[j] === 1 ? session.workerWork : session.work;
@@ -966,6 +1228,38 @@ function fixedGroups(
 		done += session.work;
 	}
 	return groups;
+}
+
+export interface ProbeSummary {
+	/** Sessions whose own change altered what another session's consult can read. */
+	readonly changingSessions: {
+		readonly cells: number;
+		readonly kinds: number;
+		readonly lexical: number;
+	};
+	/** Sessions with any earlier stale cause, per cause; a session can have several. */
+	readonly sessionsWithCause: Readonly<Record<MeasuredCause | "any", number>>;
+	readonly declared: {
+		/** Earlier sessions named by pre-session bodies, summed over sessions. */
+		readonly declaredTotal: number;
+		/** Earlier sessions recorded as read (cell, rescan, direct and precheck readers). */
+		readonly recordedTotal: number;
+		/** Share of recorded earlier dependencies that are declared. */
+		readonly recordedCovered: number;
+		/** Share of measured stale causes that are declared. */
+		readonly causesCovered: number;
+	};
+	/** B-retry-bound's best windowed schedule at four participants, per lookahead. */
+	readonly staleShares: ReadonlyArray<{
+		readonly lookahead: number;
+		readonly schedule: ReplaySchedule;
+		readonly possiblyStale: number;
+		readonly measuredStale: number;
+		readonly measuredOutsideBound: number;
+		/** Measured stale sessions among the possibly stale ones. */
+		readonly share: number;
+		readonly savings: Readonly<Partial<Record<ReplayModel, number>>>;
+	}>;
 }
 
 export interface LowerBound {
@@ -1103,6 +1397,8 @@ export interface ReplayReport {
 		};
 		readonly ownerAnswerNs: number;
 	};
+	/** Measured stale answers and declared dependencies; present with a probe trace. */
+	readonly probe?: ProbeSummary;
 	readonly bounds: Record<
 		string,
 		LowerBound & { readonly participants: number; readonly savingNs: number }
@@ -1135,8 +1431,17 @@ export interface ReplayReport {
 }
 
 // Models whose costed schedule may admit a pilot. B-wait knows the recorded reads before
-// dispatch and B-no-retry assumes no stale answer, so both only bound what B could reach.
-const DEFENSIBLE_MODELS: ReadonlyArray<ReplayModel> = ["A", "A-merge", "B-retry"];
+// dispatch, B-estimated guesses which answers change and B-no-retry assumes none does, so
+// they only bound what B could reach. B-retry and B-declared count as defensible only with
+// a probe trace, whose measured stale consults say which validations would fail.
+const DEFENSIBLE_MODELS: ReadonlyArray<ReplayModel> = [
+	"A",
+	"A-merge",
+	"B-retry",
+	"B-declared",
+	"B-retry-bound",
+];
+const PROBE_LOOKAHEADS: ReadonlyArray<number> = [4, 32, 256];
 const SENSITIVITY: ReadonlyArray<
 	readonly [keyof ReplayParameters, ReadonlyArray<number>]
 > = [
@@ -1161,7 +1466,9 @@ const SENSITIVITY: ReadonlyArray<
 const SENSITIVITY_MODELS: ReadonlyArray<ReplayModel> = [
 	"A-merge",
 	"B-wait",
+	"B-declared",
 	"B-retry",
+	"B-retry-bound",
 	"B-estimated",
 	"B-no-retry",
 ];
@@ -1230,8 +1537,11 @@ export function replayPrimaryTrace(
 			result,
 		};
 	};
+	const models = REPLAY_MODELS.filter(
+		(model) => trace.probed || (model !== "B-declared" && model !== "B-retry"),
+	);
 	const runs: Array<ReplayRun> = [];
-	for (const model of REPLAY_MODELS)
+	for (const model of models)
 		for (const schedule of REPLAY_SCHEDULES)
 			for (let participants = 1; participants <= 4; participants++)
 				runs.push(run(model, schedule, participants, parameters));
@@ -1343,7 +1653,7 @@ export function replayPrimaryTrace(
 		return { model: best!.model, schedule: best!.schedule, savingNs: best!.savingNs };
 	};
 	const bestDefensible = pick(DEFENSIBLE_MODELS);
-	const bestOptimistic = pick(REPLAY_MODELS);
+	const bestOptimistic = pick(models);
 	const neededNs = 0.05 * reference.wallNs;
 	const optimisticSavingNs = bounds["B-oracle/4"]!.savingNs;
 	const committedFactsSavingNs = bounds["B-committed/4"]!.savingNs;
@@ -1352,7 +1662,7 @@ export function replayPrimaryTrace(
 	const disputed = new Set<string>();
 	if (options.sensitivity !== false) {
 		const bestSchedule = new Map<ReplayModel, ReplaySchedule>();
-		for (const model of SENSITIVITY_MODELS) {
+		for (const model of SENSITIVITY_MODELS.filter((model) => models.includes(model))) {
 			let best: ReplayRun | undefined;
 			for (const candidate of runs)
 				if (
@@ -1368,7 +1678,7 @@ export function replayPrimaryTrace(
 			for (const value of values) {
 				const chosen = { ...parameters, [parameter]: value };
 				const savings: Record<string, number> = {};
-				for (const model of SENSITIVITY_MODELS) {
+				for (const model of bestSchedule.keys()) {
 					const schedule = bestSchedule.get(model)!;
 					const saving = run(model, schedule, 4, chosen).savingNs;
 					savings[`${model}/${schedule}`] = saving;
@@ -1387,12 +1697,12 @@ export function replayPrimaryTrace(
 			}
 	}
 
-	// Savings fall as the share grows, so bisection finds where B-retry stops reaching 5%.
+	// Savings fall as the share grows, so bisection finds where B-retry-bound stops reaching 5%.
 	const retryPasses = (share: number) =>
 		REPLAY_SCHEDULES.some(
 			(schedule) =>
-				run("B-retry", schedule, 4, { ...parameters, retryShare: share }).savingNs >=
-				neededNs,
+				run("B-retry-bound", schedule, 4, { ...parameters, retryShare: share })
+					.savingNs >= neededNs,
 		);
 	let breakEvenRetryShare: number | null = null;
 	if (retryPasses(1)) breakEvenRetryShare = 1;
@@ -1405,6 +1715,87 @@ export function replayPrimaryTrace(
 			else high = middle;
 		}
 		breakEvenRetryShare = low;
+	}
+
+	let probe: ProbeSummary | undefined;
+	if (deps.measured !== undefined) {
+		const measured = deps.measured;
+		const sessionsWithCause = { cell: 0, kinds: 0, lexical: 0, direct: 0, any: 0 };
+		for (const session of sessions) {
+			const j = session.ordinal;
+			for (const cause of MEASURED_CAUSES)
+				if (measured.latestBy[cause][j]! >= 0) sessionsWithCause[cause]++;
+			if (measured.latest[j]! >= 0) sessionsWithCause.any++;
+		}
+		let declaredTotal = 0;
+		let recordedTotal = 0;
+		let recordedDeclared = 0;
+		let causesTotal = 0;
+		let causesDeclared = 0;
+		for (const session of sessions) {
+			const declared = new Set(session.probe!.declaredDependencies);
+			declaredTotal += declared.size;
+			const recorded = new Set([
+				...session.cellDependencies,
+				...session.rescanDependencies,
+				...session.directDependencies,
+				...session.readerDependencies,
+			]);
+			recordedTotal += recorded.size;
+			for (const ordinal of recorded) if (declared.has(ordinal)) recordedDeclared++;
+			for (const ordinal of measured.causes[session.ordinal]!) {
+				causesTotal++;
+				if (declared.has(ordinal)) causesDeclared++;
+			}
+		}
+		// Fixed groups ignore the lookahead, so they cannot show its effect.
+		const windowed = REPLAY_SCHEDULES.filter((schedule) => schedule !== "fixed-groups");
+		const staleShares = PROBE_LOOKAHEADS.map((lookahead) => {
+			const chosen = { ...parameters, lookahead };
+			let bound: ReplayRun | undefined;
+			for (const schedule of windowed) {
+				const candidate = run("B-retry-bound", schedule, 4, chosen);
+				if (bound === undefined || candidate.savingNs > bound.savingNs) bound = candidate;
+			}
+			const savings: Partial<Record<ReplayModel, number>> = {};
+			for (const model of ["B-retry", "B-declared", "B-retry-bound"] as const)
+				savings[model] = Math.max(
+					...windowed.map((schedule) => run(model, schedule, 4, chosen).savingNs),
+				);
+			return {
+				lookahead,
+				schedule: bound!.schedule,
+				possiblyStale: bound!.result.possiblyStale,
+				measuredStale: bound!.result.measuredStale,
+				measuredOutsideBound: bound!.result.measuredOutsideBound,
+				share:
+					bound!.result.possiblyStale === 0
+						? 0
+						: (bound!.result.measuredStale - bound!.result.measuredOutsideBound) /
+							bound!.result.possiblyStale,
+				savings,
+			};
+		});
+		probe = {
+			changingSessions: {
+				cells: sessions.filter((session) => session.probe!.changedCells.length > 0)
+					.length,
+				kinds: sessions.filter(
+					(session) => session.probe!.changedCapturedKinds.length > 0,
+				).length,
+				lexical: sessions.filter(
+					(session) => session.probe!.changedLexicalSlots.length > 0,
+				).length,
+			},
+			sessionsWithCause,
+			declared: {
+				declaredTotal,
+				recordedTotal,
+				recordedCovered: recordedTotal === 0 ? 1 : recordedDeclared / recordedTotal,
+				causesCovered: causesTotal === 0 ? 1 : causesDeclared / causesTotal,
+			},
+			staleShares,
+		};
 	}
 
 	const decision: ReplayReport["verdict"]["decision"] =
@@ -1464,6 +1855,7 @@ export function replayPrimaryTrace(
 				sessions.reduce((total, session) => total + session.sharedNs, 0) *
 				scaled.overallFactor,
 		},
+		...(probe === undefined ? {} : { probe }),
 		bounds,
 		runs,
 		sensitivity,
@@ -1526,6 +1918,21 @@ export function formatReplayReport(report: ReplayReport): string {
 			`  ${name.padEnd(12)} ${row.join("  ")}  [chain ${s(terms.chainNs)}, owner ${s(terms.ownerNs)}, largest ${ms(terms.largestNs)} ms]`,
 		);
 	}
+	const probe = report.probe;
+	if (probe !== undefined) {
+		const causes = probe.sessionsWithCause;
+		lines.push(
+			"",
+			"stale answers (probe): a consult is stale when a session between its dispatch point and its turn changed what it reads",
+			`  sessions changing a closed cell answer ${probe.changingSessions.cells}, a captured-cell kind ${probe.changingSessions.kinds}, a module lexical slot's writers ${probe.changingSessions.lexical}`,
+			`  sessions with an earlier stale cause ${causes.any} (cell ${causes.cell}, kinds ${causes.kinds}, lexical ${causes.lexical}, unchecked direct reads ${causes.direct})`,
+			`  declared dependencies ${probe.declared.declaredTotal} vs recorded ${probe.declared.recordedTotal} (${(probe.declared.declaredTotal / Math.max(1, probe.declared.recordedTotal)).toFixed(2)}x); declared cover ${pct(probe.declared.recordedCovered)} of recorded and ${pct(probe.declared.causesCovered)} of stale causes`,
+		);
+		for (const row of probe.staleShares)
+			lines.push(
+				`  lookahead ${String(row.lookahead).padStart(3)}: B-retry-bound ${row.schedule} marks ${row.possiblyStale} possibly stale, ${row.measuredStale} measured stale (${row.measuredOutsideBound} outside the bound), share ${pct(row.share)}; best saving B-retry ${s(row.savings["B-retry"]!)} s, B-declared ${s(row.savings["B-declared"]!)} s, B-retry-bound ${s(row.savings["B-retry-bound"]!)} s`,
+			);
+	}
 	lines.push(
 		"",
 		"0.2.3 costed schedules, saving s at 1/2/3/4 participants (share of wall at 4):",
@@ -1535,9 +1942,10 @@ export function formatReplayReport(report: ReplayReport): string {
 			const row = report.runs.filter(
 				(candidate) => candidate.model === model && candidate.schedule === schedule,
 			);
+			if (row.length === 0) continue;
 			const four = row.find((candidate) => candidate.participants === 4)!;
 			lines.push(
-				`  ${model.padEnd(11)} ${schedule.padEnd(20)} ${row.map((candidate) => s(candidate.savingNs).padStart(6)).join(" ")}  ${pct(four.savingShareOfWall).padStart(6)}  stretch ${four.stretch.toFixed(3)}, stale ${four.result.possiblyStale} (cell ${four.result.staleCauses.cell}, direct ${four.result.staleCauses.direct}, data ${four.result.staleCauses.data}), retries ${four.result.retries}, owner idle ${ms(four.result.owner.idleNs)} ms, prep ${ms(four.result.owner.prepNs)} ms`,
+				`  ${model.padEnd(11)} ${schedule.padEnd(20)} ${row.map((candidate) => s(candidate.savingNs).padStart(6)).join(" ")}  ${pct(four.savingShareOfWall).padStart(6)}  stretch ${four.stretch.toFixed(3)}, stale ${four.result.possiblyStale} (cell ${four.result.staleCauses.cell}, direct ${four.result.staleCauses.direct}, data ${four.result.staleCauses.data}), measured ${four.result.measuredStale}, retries ${four.result.retries}, owner idle ${ms(four.result.owner.idleNs)} ms, prep ${ms(four.result.owner.prepNs)} ms`,
 			);
 		}
 	if (report.sensitivity.length > 0) {
@@ -1557,7 +1965,7 @@ export function formatReplayReport(report: ReplayReport): string {
 	lines.push(
 		verdict.breakEvenRetryShare === null
 			? "  B-retry misses 5% even without retries"
-			: `  B-retry reaches 5% while at most ${pct(verdict.breakEvenRetryShare)} of possibly stale sessions fail validation`,
+			: `  B-retry-bound reaches 5% while at most ${pct(verdict.breakEvenRetryShare)} of possibly stale sessions fail validation`,
 	);
 	if (verdict.disputed.length > 0)
 		lines.push(`  disputed: ${verdict.disputed.join("; ")}`);
@@ -1579,6 +1987,7 @@ function main(): void {
 			"reference-phases-ms": { type: "string" },
 			"reference-primary-ms": { type: "string" },
 			"reference-label": { type: "string", default: "reference" },
+			probe: { type: "string" },
 			set: { type: "string", multiple: true, default: [] },
 			output: { type: "string" },
 			help: { type: "boolean", short: "h" },
@@ -1613,7 +2022,14 @@ function main(): void {
 		parameters[name] = Number(value);
 	}
 	const tracePath = path.resolve(positionals[0]!);
-	const trace = parsePrimaryTrace(readFileSync(tracePath, "utf8"));
+	const timing = parsePrimaryTrace(readFileSync(tracePath, "utf8"));
+	const trace =
+		values.probe === undefined
+			? timing
+			: withProbe(
+					timing,
+					parsePrimaryTrace(readFileSync(path.resolve(values.probe), "utf8")),
+				);
 	const report = replayPrimaryTrace(
 		trace,
 		{
