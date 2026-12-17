@@ -1,6 +1,8 @@
+import { hash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { resolveBuildConfig } from "../src/build-config.ts";
+import type { CoreFunctionId } from "../src/compiler/core/core-ir.ts";
 import {
 	CORE_OPTIMIZATION_BENCHMARK_ABLATIONS,
 	type CoreOptimizationBenchmarkAblation,
@@ -16,9 +18,16 @@ import type {
 } from "../src/compiler/core/core-optimization-owners.ts";
 import type {
 	CoreInstrumentationMode,
+	CoreOptimizationPhase,
 	CoreOptimizationReport,
 } from "../src/compiler/core/core-optimization-report.ts";
-import { CorePrimaryTrace } from "../src/compiler/core/core-primary-trace.ts";
+import type { CorePrimarySessionProbe } from "../src/compiler/core/core-primary-trace.ts";
+import {
+	CORE_PRIMARY_PHASES,
+	CorePrimaryTrace,
+} from "../src/compiler/core/core-primary-trace.ts";
+import { projectCoreSpecializationRecipes } from "../src/compiler/core/core-specialization-recipes.ts";
+import type { CoreProgram } from "../src/compiler/core/core-store.ts";
 import { compileEntrypoint } from "../src/compiler/pipeline/compile-program.ts";
 import { emitProgramTranslationUnits } from "../src/compiler/target/emit-program-image.ts";
 import { serializeRuntimeImage } from "../src/compiler/target/program-image-codec.ts";
@@ -55,15 +64,50 @@ const coreOptimizationBenchmarkAblation =
 		? undefined
 		: { family: ablationValue as CoreOptimizationBenchmarkAblation["family"] };
 
+class SelfCompilePrimaryTrace extends CorePrimaryTrace {
+	functionCount = 0;
+	readonly phaseVisits: Array<number> = [];
+	#visits = 0;
+
+	override beginLoop(
+		program: CoreProgram,
+		functions: ReadonlyArray<CoreFunctionId>,
+		probe?: CorePrimarySessionProbe,
+	): void {
+		// Construction can leave work that creates more functions before the primary loop.
+		this.functionCount = program.functionCapacity;
+		super.beginLoop(program, functions, probe);
+	}
+
+	override beginSession(functionId: CoreFunctionId): void {
+		this.#visits = 0;
+		super.beginSession(functionId);
+	}
+
+	override phase<Result>(phase: CoreOptimizationPhase, run: () => Result): Result {
+		// Native clock ticks can span a whole phase, so elapsed time cannot prove it ran.
+		if (CORE_PRIMARY_PHASES[this.#visits] !== phase)
+			throw new Error(`unexpected primary phase ${phase}`);
+		this.#visits++;
+		return super.phase(phase, run);
+	}
+
+	override endSession(): void {
+		super.endSession();
+		this.phaseVisits.push(this.#visits);
+	}
+}
+
+const host = typeof process.versions.v8 === "string" ? "node" : "maligator";
 const primaryTracePath = process.env.MAL_CORE_PRIMARY_TRACE;
+const recordEvidence = process.env.MAL_SELF_COMPILE_EVIDENCE === "1";
 const primaryTrace =
 	primaryTracePath === undefined || primaryTracePath === ""
 		? undefined
 		: (() => {
 				const origin = process.hrtime.bigint();
-				return new CorePrimaryTrace({
-					// Native Maligator reports Node compatibility versions but no V8.
-					host: typeof process.versions.v8 === "string" ? "node" : "maligator",
+				return new SelfCompilePrimaryTrace({
+					host,
 					clock: "process.hrtime.bigint",
 					now: () => Number(process.hrtime.bigint() - origin),
 					// MAL_CORE_PRIMARY_PROBE=1 adds the stale-answer probe; its compile is slower.
@@ -117,14 +161,27 @@ const compilePhases = {
 	"execution to image": "executionToImageMs",
 } as const;
 let optimizationReport: CoreOptimizationReport | undefined;
+let decisions: string | undefined;
 const image = compileEntrypoint(path.resolve(inputPath), {
 	stripTypes: (source) => source,
 	buildConfig: config,
 	coreInstrumentation: instrumentation,
 	coreOptimizationBenchmarkAblation,
 	corePrimaryTrace: primaryTrace,
-	afterCoreOptimization(_program, _context, report) {
+	afterCoreOptimization(_program, _context, report, plan) {
 		optimizationReport = report;
+		if (recordEvidence) {
+			// The serial plan exists even with Core instrumentation off.
+			decisions = hash(
+				"sha256",
+				JSON.stringify(
+					{ ...plan, recipes: projectCoreSpecializationRecipes(plan.recipes) },
+					(key, value: unknown) =>
+						/(?:Ms|Ns)$/.test(key) && typeof value === "number" ? undefined : value,
+				),
+				"hex",
+			);
+		}
 	},
 	runPhase: (phase, run) => measure(compilePhases[phase], run),
 });
@@ -159,6 +216,19 @@ if (primaryTrace !== undefined) {
 console.log(
 	JSON.stringify({
 		units: units.length,
+		...(recordEvidence
+			? {
+					unitOrder: units.map((unit) => `self-compile-${unit.id}.c`),
+					decisions,
+					primary: {
+						host,
+						mode: "serial",
+						reuse: "forced-miss",
+						functions: primaryTrace?.functionCount,
+						phaseVisits: primaryTrace?.phaseVisits,
+					},
+				}
+			: {}),
 		wireBytes,
 		codeUnits: units.reduce((total, unit) => total + unit.sourceCodeUnits, 0),
 		phases,
