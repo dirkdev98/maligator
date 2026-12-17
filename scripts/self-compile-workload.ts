@@ -73,13 +73,26 @@ export function digestSelfCompileArtifacts(
 	stdout: string,
 	stderr: string,
 	paths: ReadonlyArray<readonly [string, string]>,
+	requireEvidence = false,
 ) {
-	const units = readdirSync(directory)
+	const files = readdirSync(directory)
 		.filter((file) => file.endsWith(".c"))
 		.sort();
+	const { optimizer, unitOrder, decisions } = JSON.parse(stdout) as {
+		optimizer?: unknown;
+		unitOrder?: Array<string>;
+		decisions?: string;
+	};
+	const units = unitOrder ?? files;
+	if (
+		(requireEvidence &&
+			(unitOrder === undefined || !/^[0-9a-f]{64}$/.test(decisions ?? ""))) ||
+		!Array.isArray(units) ||
+		!isDeepStrictEqual([...units].sort(), files)
+	)
+		throw new Error(`missing or invalid compiler evidence for ${directory}`);
 	if (units.length === 0) throw new Error(`no C units in ${directory}`);
 	const wire = readFileSync(path.join(directory, "self-compile.malw"));
-	const { optimizer } = JSON.parse(stdout) as { optimizer?: unknown };
 	if (optimizer === null || typeof optimizer !== "object" || Array.isArray(optimizer))
 		throw new Error(`missing optimizer report for ${directory}`);
 	const diagnostics = paths
@@ -97,8 +110,10 @@ export function digestSelfCompileArtifacts(
 		wire: sha256(wire),
 		diagnostics: sha256(diagnostics),
 		optimizationDecisions: sha256(
-			JSON.stringify(optimizer, (key, value: unknown) =>
-				/(?:Ms|Ns)$/.test(key) && typeof value === "number" ? undefined : value,
+			JSON.stringify(
+				decisions === undefined ? optimizer : { optimizer, decisions },
+				(key, value: unknown) =>
+					/(?:Ms|Ns)$/.test(key) && typeof value === "number" ? undefined : value,
 			),
 		),
 	};

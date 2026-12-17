@@ -54,6 +54,10 @@ interface Options {
 	freezeInput?: string;
 	frozenInput?: string;
 	selfCompileCase: SelfCompileWorkload;
+	recordSerialOracle: boolean;
+	serialOracle?: string;
+	serialOnce: boolean;
+	nativeDriver?: string;
 	installedCompiler?: string;
 	nativeCacheDir?: string;
 	plan: boolean;
@@ -78,6 +82,14 @@ interface SelfCompileSample extends Sample {
 	gcStats: Readonly<Record<string, number>> | null;
 	digests: SelfCompileDigests | null;
 	outputError?: string;
+}
+
+interface SerialOracle {
+	schema: 1;
+	host: "node";
+	compiler: SelfCompileManifest["revisions"][Revision];
+	input: { root: string; entry: string; digest: string };
+	sample: SelfCompileSample;
 }
 
 interface SelfCompileManifest {
@@ -126,8 +138,8 @@ interface SelfCompileManifest {
 		frontendReuse: false;
 		artifactReuse: false;
 		entrypoint: "compileEntrypoint";
-		nativeBuildCache: "allowed" | "not-used";
-		warmupsPerArm: 1;
+		nativeBuildCache: "allowed" | "not-used" | "external-driver";
+		warmupsPerArm: 0 | 1;
 	};
 	traces: Partial<Record<Revision, { path: string; produced: boolean; probe?: string }>>;
 }
@@ -175,6 +187,10 @@ const HELP = `Usage: npm run bench:quick -- --baseline REF|CHECKOUT [options]
   --freeze-input DIRECTORY   prepare the shared self-compile workload set and exit
   --frozen-input DIRECTORY   use the absolute root from --freeze-input
   --self-compile-case NAME   tiny|many-independent|one-dominant|closure-heavy|self-compile
+  --record-serial-oracle     write oracle.json from one uninstrumented baseline Node run
+  --serial-oracle FILE       check all samples against this pre-recorded Node oracle
+  --serial-once              reproduce the oracle once with the candidate driver
+  --native-driver FILE       reuse an explicit native driver for one reproduction
   --installed-compiler FILE  measure the installed CLI's source-to-linked-executable build
   --native-cache-dir DIR     use an explicit Maligator cache for the installed build
   --plan=json                describe work without writing, building, or acquiring a lease
@@ -216,6 +232,10 @@ function options(args: Array<string>): Options | undefined {
 		freezeInput: undefined,
 		frozenInput: undefined,
 		selfCompileCase: "self-compile",
+		recordSerialOracle: false,
+		serialOracle: undefined,
+		serialOnce: false,
+		nativeDriver: undefined,
 		installedCompiler: undefined,
 		nativeCacheDir: undefined,
 		plan: false,
@@ -239,6 +259,15 @@ function options(args: Array<string>): Options | undefined {
 			value.coreProbe = true;
 			continue;
 		}
+		if (argument === "--record-serial-oracle") {
+			value.recordSerialOracle = true;
+			value.serialOnce = true;
+			continue;
+		}
+		if (argument === "--serial-once") {
+			value.serialOnce = true;
+			continue;
+		}
 		const next = args.shift();
 		if (next === undefined || next.startsWith("--")) throw new Error(HELP);
 		if (argument === "--baseline")
@@ -249,6 +278,8 @@ function options(args: Array<string>): Options | undefined {
 		else if (argument === "--prepared") value.prepared = path.resolve(next);
 		else if (argument === "--freeze-input") value.freezeInput = path.resolve(next);
 		else if (argument === "--frozen-input") value.frozenInput = path.resolve(next);
+		else if (argument === "--serial-oracle") value.serialOracle = path.resolve(next);
+		else if (argument === "--native-driver") value.nativeDriver = path.resolve(next);
 		else if (argument === "--installed-compiler")
 			value.installedCompiler = path.resolve(next);
 		else if (argument === "--native-cache-dir") value.nativeCacheDir = path.resolve(next);
@@ -295,21 +326,48 @@ function options(args: Array<string>): Options | undefined {
 	if (
 		value.frozenInput === undefined &&
 		(value.coreProbe ||
+			value.serialOnce ||
+			value.serialOracle !== undefined ||
 			value.installedCompiler !== undefined ||
+			value.nativeDriver !== undefined ||
 			value.selfCompileCase !== "self-compile")
 	)
-		throw new Error("workload selection and installed builds require --frozen-input");
+		throw new Error(
+			"serial parity, workload selection, and installed builds require --frozen-input",
+		);
 	if (
 		value.freezeInput !== undefined &&
 		(value.frozenInput !== undefined || value.coreTrace)
 	)
 		throw new Error("--freeze-input is a preparation-only command");
-	if (value.coreProbe && value.workload !== "self-compile-node")
-		throw new Error("the stale-answer probe requires self-compile-node");
+	if (value.frozenInput !== undefined) {
+		const operations =
+			Number(value.recordSerialOracle) +
+			Number(value.serialOracle !== undefined) +
+			Number(value.installedCompiler !== undefined);
+		if (operations !== 1)
+			throw new Error(
+				"select --record-serial-oracle, --serial-oracle, or --installed-compiler",
+			);
+	}
+	if (
+		(value.recordSerialOracle || value.coreProbe) &&
+		value.workload !== "self-compile-node"
+	)
+		throw new Error(
+			"oracle capture and the stale-answer probe require self-compile-node",
+		);
 	if (value.nativeCacheDir !== undefined && value.installedCompiler === undefined)
 		throw new Error("--native-cache-dir requires --installed-compiler");
-	if (value.installedCompiler !== undefined && value.coreTrace)
-		throw new Error("installed build measurement runs separately from tracing");
+	if (value.installedCompiler !== undefined && (value.serialOnce || value.coreTrace))
+		throw new Error(
+			"installed build measurement runs separately from driver reproduction and tracing",
+		);
+	if (
+		value.nativeDriver !== undefined &&
+		(value.workload !== "self-compile" || !value.serialOnce)
+	)
+		throw new Error("--native-driver requires a single native reproduction");
 	return value;
 }
 
@@ -471,7 +529,12 @@ async function run(value: Options): Promise<void> {
 	const requestedOptions = { ...value };
 	const selfCompile = value.workload.startsWith("self-compile");
 	const nativeSelfCompile = value.workload === "self-compile";
-	const compilerEnvironment = selfCompile ? selfCompileEnvironment() : undefined;
+	const compilerEnvironment = selfCompile
+		? {
+				...selfCompileEnvironment(),
+				...(value.frozenInput === undefined ? {} : { MAL_SELF_COMPILE_EVIDENCE: "1" }),
+			}
+		: undefined;
 	const revisions = ["baseline", "candidate"] as const;
 	const pairs: Array<{ baseline: Sample; candidate: Sample }> = [];
 	const samples: Array<Sample> = [];
@@ -490,6 +553,7 @@ async function run(value: Options): Promise<void> {
 	let prepared: Prepared | undefined;
 	let inputDigest: string | undefined;
 	let oracle: string | undefined;
+	let serialOracle: SerialOracle | undefined;
 	let frozenInput: ReturnType<typeof readFrozenSelfCompileInput> | undefined;
 	let installedBuild: unknown;
 	const revisionOracles: Partial<Record<Revision, string>> = {};
@@ -529,6 +593,7 @@ async function run(value: Options): Promise<void> {
 			oracle,
 			gcResourceOracles,
 			revisionOracles,
+			serialOracle,
 			frozenInput,
 			installedBuild,
 			...(selfCompile ? { selfCompileOracles, selfCompileDiagnostics } : {}),
@@ -541,12 +606,13 @@ async function run(value: Options): Promise<void> {
 				reused: value.prepared !== undefined,
 				originalCostMs: prepared?.preparationMs,
 			},
-			cacheState:
-				"fresh processes after one warmup per revision; native cache hits remain visible in build logs",
+			cacheState: value.serialOnce
+				? "one fresh compiler process; native driver construction is separate"
+				: "fresh processes after one warmup per revision; native cache hits remain visible in build logs",
 			evidence:
 				value.prepareOnly || value.freezeInput !== undefined
 					? "preparation only"
-					: value.installedCompiler !== undefined
+					: value.serialOnce || value.installedCompiler !== undefined
 						? "single observation"
 						: value.pairs < 2
 							? "single-pair screening only; no baseline update"
@@ -755,7 +821,11 @@ async function run(value: Options): Promise<void> {
 			files(preparation, selfCompile ? frozenDependencies : undefined);
 		const sameRevision =
 			selfCompile && isDeepStrictEqual(runIdentity.baseline, runIdentity.candidate);
-		const measuredRevisions = sameRevision ? (["baseline"] as const) : revisions;
+		const measuredRevisions = value.serialOnce
+			? ([value.recordSerialOracle ? "baseline" : "candidate"] as const)
+			: sameRevision
+				? (["baseline"] as const)
+				: revisions;
 		const nodeExecutableDigest = selfCompile
 			? digest(readFileSync(process.execPath))
 			: "";
@@ -831,12 +901,13 @@ async function run(value: Options): Promise<void> {
 							},
 							sameRevision,
 							environment: compilerEnvironment!,
-							nativeBuild: nativeSelfCompile
-								? {
-										configuration: SELF_COMPILE_BUILD_CONFIG,
-										jobs: process.env.MAL_BUILD_JOBS ?? null,
-									}
-								: null,
+							nativeBuild:
+								nativeSelfCompile && value.nativeDriver === undefined
+									? {
+											configuration: SELF_COMPILE_BUILD_CONFIG,
+											jobs: process.env.MAL_BUILD_JOBS ?? null,
+										}
+									: null,
 							host: selfCompileHost(),
 							toolchain: {
 								node: { path: realpathSync(process.execPath), version: process.version },
@@ -849,8 +920,13 @@ async function run(value: Options): Promise<void> {
 								frontendReuse: false,
 								artifactReuse: false,
 								entrypoint: "compileEntrypoint",
-								nativeBuildCache: nativeSelfCompile ? "allowed" : "not-used",
-								warmupsPerArm: 1,
+								nativeBuildCache:
+									value.nativeDriver !== undefined
+										? "external-driver"
+										: nativeSelfCompile
+											? "allowed"
+											: "not-used",
+								warmupsPerArm: value.serialOnce ? 0 : 1,
 							},
 							traces: {},
 						};
@@ -884,6 +960,13 @@ async function run(value: Options): Promise<void> {
 							value.installedCompiler !== undefined
 						)
 							continue;
+						if (value.nativeDriver !== undefined) {
+							const entry = manifest!.revisions[revision];
+							entry.executable = realpathSync(value.nativeDriver);
+							entry.executableDigest = digest(readFileSync(entry.executable));
+							saveManifest();
+							continue;
+						}
 						const artifact = path.join(preparation, revision);
 						// Each revision builds with the self-compile profile it pins, if any.
 						const profile = nativeSelfCompile
@@ -948,6 +1031,12 @@ async function run(value: Options): Promise<void> {
 				!isDeepStrictEqual(frozenInput, readFrozenSelfCompileInput(frozenInput.root))
 			)
 				throw new Error("frozen self-compile manifest changed during execution");
+			if (
+				value.nativeDriver !== undefined &&
+				manifest!.revisions.candidate.executableDigest !==
+					digest(readFileSync(value.nativeDriver))
+			)
+				throw new Error("supplied native driver changed during execution");
 			if (
 				!isDeepStrictEqual(frozenFiles, preparationFiles()) ||
 				(manifest !== undefined &&
@@ -1054,11 +1143,17 @@ async function run(value: Options): Promise<void> {
 			if (measured.exitCode === 0) {
 				try {
 					const driverReport = readFileSync(stdout, "utf8");
-					digests = digestSelfCompileArtifacts(output, driverReport, diagnosticText, [
-						[output, "<output>"],
-						[frozenRoot, "<input>"],
-						[entry.root, "<compiler>"],
-					]);
+					digests = digestSelfCompileArtifacts(
+						output,
+						driverReport,
+						diagnosticText,
+						[
+							[output, "<output>"],
+							[frozenRoot, "<input>"],
+							[entry.root, "<compiler>"],
+						],
+						frozenInput !== undefined,
+					);
 				} catch (failure) {
 					outputError = failure instanceof Error ? failure.message : String(failure);
 				}
@@ -1084,15 +1179,16 @@ async function run(value: Options): Promise<void> {
 				);
 			if (sample.digests === null)
 				throw new Error(`${sample.label}: ${sample.outputError}`);
-			if (reference?.digests === undefined || reference.digests === null) return;
-			const expected = reference.digests;
+			if (reference === undefined) return;
 			const observed = sample.digests;
 			const differences = (
-				Object.keys(expected) as Array<keyof SelfCompileDigests>
-			).filter((key) => expected[key] !== observed[key]);
+				Object.keys(observed) as Array<keyof SelfCompileDigests>
+			).filter((key) => reference.digests?.[key] !== observed[key]);
+			if (sample.exitCode !== reference.exitCode || sample.signal !== reference.signal)
+				throw new Error(`${sample.label} exit differs from the frozen Node oracle`);
 			if (differences.length > 0) {
 				throw new Error(
-					`${sample.label} output differs from the ${sample.revision} frozen reference (${differences.join(", ")}); timing is not accepted`,
+					`${sample.label} output differs from the ${serialOracle === undefined ? sample.revision : "serial Node"} frozen reference (${differences.join(", ")}); timing is not accepted`,
 				);
 			}
 		};
@@ -1155,6 +1251,54 @@ async function run(value: Options): Promise<void> {
 		};
 		await inPhase("oracle", async () => {
 			if (oracle !== undefined) return;
+			if (value.serialOracle !== undefined || value.recordSerialOracle) {
+				const input = { root: frozenInput!.root, entry: target, digest: inputDigest! };
+				if (value.recordSerialOracle) {
+					const reference = await selfCompileSample(
+						"node-oracle-baseline",
+						"baseline",
+						false,
+					);
+					validateSelfCompile(reference);
+					verifyPreparation();
+					serialOracle = {
+						schema: 1,
+						host: "node",
+						input,
+						compiler: manifest!.revisions.baseline,
+						sample: reference,
+					};
+					const file = path.join(value.output, "oracle.json");
+					writeFileSync(file, `${JSON.stringify(serialOracle, null, 2)}\n`, {
+						flag: "wx",
+					});
+					console.log(`serial oracle: ${file}`);
+				} else {
+					serialOracle = JSON.parse(
+						readFileSync(value.serialOracle!, "utf8"),
+					) as SerialOracle;
+					if (
+						serialOracle.schema !== 1 ||
+						serialOracle.host !== "node" ||
+						!isDeepStrictEqual(serialOracle.input, input)
+					)
+						throw new Error(
+							"serial Node oracle belongs to a different absolute input or workload",
+						);
+					validateSelfCompile(serialOracle.sample);
+					if (
+						serialOracle.sample.digest !==
+						digest(JSON.stringify(serialOracle.sample.digests))
+					)
+						throw new Error("invalid serial Node oracle digest");
+				}
+				oracle = serialOracle.sample.digest;
+				for (const revision of revisions) {
+					selfCompileOracles[revision] = serialOracle.sample;
+					revisionOracles[revision] = oracle;
+				}
+				return;
+			}
 			if (selfCompile) {
 				for (const revision of measuredRevisions) {
 					const reference = await selfCompileSample(
@@ -1218,24 +1362,31 @@ async function run(value: Options): Promise<void> {
 			return result;
 		};
 		if (!value.prepareOnly) {
-			await inPhase("warmup", async () => {
-				await checked("warm-baseline", "baseline");
-				await checked("warm-candidate", "candidate", value.workload === "compiler-app");
-			});
-			await inPhase("measurement", async () => {
-				for (let index = 0; index < value.pairs; index++) {
-					const order: Array<Revision> =
-						index % 2 === 0 ? ["baseline", "candidate"] : ["candidate", "baseline"];
-					const results: Partial<Record<Revision, Sample>> = {};
-					for (const revision of order)
-						results[revision] = await checked(`pair-${index}-${revision}`, revision);
-					pairs.push({
-						baseline: results.baseline!,
-						candidate: results.candidate!,
-					});
-					persist();
-				}
-			});
+			if (value.serialOnce) {
+				await inPhase("reproduction", async () => {
+					if (value.recordSerialOracle) samples.push(serialOracle!.sample);
+					else await checked("serial-candidate", "candidate");
+				});
+			} else {
+				await inPhase("warmup", async () => {
+					await checked("warm-baseline", "baseline");
+					await checked("warm-candidate", "candidate", value.workload === "compiler-app");
+				});
+				await inPhase("measurement", async () => {
+					for (let index = 0; index < value.pairs; index++) {
+						const order: Array<Revision> =
+							index % 2 === 0 ? ["baseline", "candidate"] : ["candidate", "baseline"];
+						const results: Partial<Record<Revision, Sample>> = {};
+						for (const revision of order)
+							results[revision] = await checked(`pair-${index}-${revision}`, revision);
+						pairs.push({
+							baseline: results.baseline!,
+							candidate: results.candidate!,
+						});
+						persist();
+					}
+				});
+			}
 			checkBudget();
 			if (!isDeepStrictEqual(runIdentity, identity(value)))
 				throw new Error("source or host identity changed during ordinary timing");
@@ -1248,7 +1399,7 @@ async function run(value: Options): Promise<void> {
 				complete: true,
 				stage: "ordinary-complete",
 			});
-			if (nativeSelfCompile) {
+			if (nativeSelfCompile && !value.serialOnce) {
 				await inPhase("self-compile-gc", async () => {
 					for (const revision of measuredRevisions) {
 						const result = await selfCompileSample(
@@ -1392,15 +1543,25 @@ function planWork(value: Options): Array<string> {
 	if (value.frozenInput !== undefined) {
 		return [
 			`verify the frozen ${value.selfCompileCase} input`,
-			...(value.workload === "self-compile"
-				? ["build a production native driver per measured revision"]
-				: []),
-			"revision-specific Node output oracles",
-			"one warmup per revision",
-			`${value.pairs} alternating pairs with output validation`,
-			...(value.workload === "self-compile"
-				? ["one separate native GC resource sample per distinct revision"]
-				: []),
+			...(value.nativeDriver !== undefined
+				? ["reuse the explicit native driver"]
+				: value.workload === "self-compile"
+					? ["build a production native driver per measured revision"]
+					: []),
+			...(value.recordSerialOracle
+				? ["record one uninstrumented Node reference as the serial oracle"]
+				: value.serialOnce
+					? [
+							"check one uninstrumented candidate process against the frozen serial oracle",
+						]
+					: [
+							"load the frozen serial oracle for every sample",
+							"one warmup per revision",
+							`${value.pairs} alternating pairs with output validation`,
+							...(value.workload === "self-compile"
+								? ["one separate native GC resource sample per distinct revision"]
+								: []),
+						]),
 			...(value.coreTrace ? ["one primary Core trace per measured revision"] : []),
 			...(value.coreProbe
 				? ["one separate stale-answer probe per measured revision"]
@@ -1453,7 +1614,7 @@ if (import.meta.main) {
 						...value,
 						work: planWork(value),
 						evidence:
-							value.installedCompiler !== undefined
+							value.serialOnce || value.installedCompiler !== undefined
 								? "single observation"
 								: value.pairs < 2
 									? "single-pair screening only"

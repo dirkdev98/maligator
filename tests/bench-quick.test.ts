@@ -12,6 +12,7 @@ import {
 import * as os from "node:os";
 import * as path from "node:path";
 import { expect, it, onTestFinished } from "vitest";
+import { digestSelfCompileArtifacts } from "../scripts/self-compile-workload.ts";
 
 const script = path.resolve("scripts/bench-quick.ts");
 function fixture(
@@ -20,6 +21,7 @@ function fixture(
 		| "output"
 		| "self-compile-output"
 		| "self-compile-wire"
+		| "shared-wire-mutation"
 		| "timeout"
 		| "app"
 		| "app-long-output" = "none",
@@ -49,15 +51,28 @@ mkdirSync(output, { recursive: true });
 writeFileSync(path.join(output, 'self-compile-output.c'), ${JSON.stringify(
 			native && failure === "self-compile-output" && label === "candidate"
 				? "deterministic native miscompile"
-				: `${label} node output`,
+				: failure === "shared-wire-mutation"
+					? "same C output"
+					: `${label} node output`,
 		)});
 writeFileSync(path.join(output, 'self-compile.malw'), ${JSON.stringify(
-			native && failure === "self-compile-wire" && label === "candidate"
-				? "changed candidate wire"
-				: `${label} wire`,
+			failure === "shared-wire-mutation"
+				? label === "candidate"
+					? "wire X"
+					: "wire A"
+				: native && failure === "self-compile-wire" && label === "candidate"
+					? "changed candidate wire"
+					: `${label} wire`,
 		)});
 const instrumentation = process.env.MAL_CORE_INSTRUMENTATION;
-console.log(JSON.stringify({ optimizer: { instrumentation, selected: 1, elapsedMs: ${native ? 10 : 20} } }));
+console.log(JSON.stringify({
+  optimizer: { instrumentation, selected: 1, elapsedMs: ${native ? 10 : 20} },
+  ...(process.env.MAL_SELF_COMPILE_EVIDENCE === '1' ? {
+    unitOrder: ['self-compile-output.c'],
+    decisions: '${"d".repeat(64)}',
+    primary: { host: '${native ? "maligator" : "node"}', functions: 1, mode: 'serial', reuse: 'forced-miss' },
+  } : {}),
+}));
 console.error('warning for ' + output);
 if (process.env.MAL_GC_STATS === '1') console.error('[gc-stats] collections=7 allocated_bytes=100');
 if (process.env.MAL_CORE_PRIMARY_TRACE) writeFileSync(process.env.MAL_CORE_PRIMARY_TRACE, instrumentation);
@@ -514,4 +529,92 @@ it("stops at the total budget and retains complete pairs plus partial evidence",
 		summary: { pairs: 1 },
 	});
 	expect(test.report().samples).toHaveLength(5);
+});
+
+it("rejects the same wire-byte mutation in both hosts against the frozen serial oracle", () => {
+	const test = fixture("shared-wire-mutation");
+	const frozen = `${test.output}-input`;
+	const freeze = test.run("--workload", "self-compile-node", "--freeze-input", frozen);
+	expect(freeze.status, freeze.stderr).toBe(0);
+	const oracleOutput = `${test.output}-oracle`;
+	const capture = test.run(
+		"--workload",
+		"self-compile-node",
+		"--frozen-input",
+		frozen,
+		"--record-serial-oracle",
+		"--self-compile-case",
+		"tiny",
+		"--output",
+		oracleOutput,
+	);
+	expect(capture.status, capture.stderr).toBe(0);
+	const oracle = path.join(oracleOutput, "oracle.json");
+	const original = readFileSync(oracle);
+	for (const workload of ["self-compile-node", "self-compile"]) {
+		const output = `${test.output}-${workload}`;
+		const result = test.run(
+			"--workload",
+			workload,
+			"--frozen-input",
+			frozen,
+			"--serial-oracle",
+			oracle,
+			"--serial-once",
+			"--self-compile-case",
+			"tiny",
+			"--output",
+			output,
+		);
+		expect(result.status, result.stderr).toBe(2);
+		expect(result.stderr).toMatch(
+			/differs from the serial Node frozen reference \(wire\)/,
+		);
+		expect(
+			readFileSync(
+				path.join(output, "serial-candidate/output/self-compile.malw"),
+				"utf8",
+			),
+		).toBe("wire X");
+	}
+	expect(readFileSync(oracle)).toEqual(original);
+});
+
+it("rejects byte changes to a shared frozen input before invoking the driver", () => {
+	const test = fixture();
+	const frozen = `${test.output}-input`;
+	const freeze = test.run("--workload", "self-compile-node", "--freeze-input", frozen);
+	expect(freeze.status, freeze.stderr).toBe(0);
+	writeFileSync(path.join(frozen, "program/cases/tiny.mjs"), "console.log(2);");
+	const result = test.run(
+		"--workload",
+		"self-compile-node",
+		"--frozen-input",
+		frozen,
+		"--record-serial-oracle",
+		"--output",
+		`${test.output}-oracle`,
+	);
+	expect(result.status, result.stderr).toBe(2);
+	expect(result.stderr).toContain("frozen self-compile input digests changed");
+});
+
+it("distinguishes a reordered C unit list from the same C bytes", () => {
+	const output = mkdtempSync(path.join(os.tmpdir(), "mal-self-compile-output-"));
+	onTestFinished(() => rmSync(output, { recursive: true, force: true }));
+	writeFileSync(path.join(output, "a.c"), "int a;");
+	writeFileSync(path.join(output, "b.c"), "int b;");
+	writeFileSync(path.join(output, "self-compile.malw"), "wire");
+	const digests = (unitOrder: Array<string>) =>
+		digestSelfCompileArtifacts(
+			output,
+			JSON.stringify({ unitOrder, optimizer: {}, decisions: "d".repeat(64) }),
+			"",
+			[],
+			true,
+		);
+	const ordinary = digests(["a.c", "b.c"]);
+	const reordered = digests(["b.c", "a.c"]);
+	expect(reordered.cUnits).not.toBe(ordinary.cUnits);
+	expect(reordered.wire).toBe(ordinary.wire);
 });
