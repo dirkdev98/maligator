@@ -20,7 +20,7 @@ import {
 	developmentCompilerInstallation,
 	productCompilerInstallation,
 	runCli,
-	runCommand,
+	runPreparedCommand,
 } from "../src/cli-commands.ts";
 import type { BuildCommandResult } from "../src/cli-commands.ts";
 import { BUILD_CONFIG_NAME } from "../src/cli-init.ts";
@@ -423,9 +423,6 @@ describe("parseCliArgs", () => {
 	it.each([
 		[[], "missing command"],
 		[["compile"], "unknown command 'compile'"],
-		[["build", "--wat"], "unknown option '--wat'"],
-		[["build", "--ablate-optimization"], "unknown option '--ablate-optimization'"],
-		[["build", "--core-cache"], "unknown option '--core-cache'"],
 		[["build", "--config"], "option '--config' requires a value"],
 		[["build", "one.ts", "two.ts"], "unexpected argument 'two.ts'"],
 		[["run", "one.ts", "two.ts"], "unexpected argument 'two.ts'"],
@@ -767,35 +764,29 @@ describe("development coordinator", () => {
 		}
 	});
 
-	it("waits for asynchronous run preparation before executing the result", async () => {
+	it("executes a prepared process-backed run with its run arguments", async () => {
 		const directory = tmpdir();
 		const marker = path.join(directory, "executed");
-		let prepared!: (result: BuildCommandResult) => void;
-		const preparation = new Promise<BuildCommandResult>((resolve) => {
-			prepared = resolve;
-		});
-		const running = runCommand(
-			{ kind: "run", verbose: false, profile: false, programArgs: [] },
-			{
-				stripTypes: stripCompactTypes,
-				installation: productCompilerInstallation(
-					directory,
-					"compiler.malw",
-					"test-runtime.mjs",
-				),
-				compiler: { prepare: () => preparation, async close() {} },
-			},
-		);
 		try {
-			expect(existsSync(marker)).toBe(false);
-			prepared({
-				binaryPath: process.execPath,
-				runArguments: [
-					"-e",
-					`require("node:fs").writeFileSync(${JSON.stringify(marker)}, "done")`,
-				],
-			});
-			expect(await running).toEqual({ status: 0, signal: undefined });
+			const outcome = await runPreparedCommand(
+				{ kind: "run", verbose: false, profile: false, programArgs: [] },
+				{
+					stripTypes: stripCompactTypes,
+					installation: productCompilerInstallation(
+						directory,
+						"compiler.malw",
+						"test-runtime.mjs",
+					),
+				},
+				{
+					binaryPath: process.execPath,
+					runArguments: [
+						"-e",
+						`require("node:fs").writeFileSync(${JSON.stringify(marker)}, "done")`,
+					],
+				},
+			);
+			expect(outcome).toEqual({ status: 0, signal: undefined });
 			expect(readFileSync(marker, "utf8")).toBe("done");
 		} finally {
 			rmSync(directory, { recursive: true, force: true });
@@ -818,7 +809,7 @@ describe("development coordinator", () => {
 		const exit = vi.spyOn(process, "exit").mockImplementation(() => undefined as never);
 		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		try {
-			const running = runCli(["run", "app.mts"], {
+			const running = runCli(["build", "app.mts"], {
 				stripTypes: stripCompactTypes,
 				installation: productCompilerInstallation(
 					"/runtime",

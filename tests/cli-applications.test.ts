@@ -12,7 +12,7 @@ import {
 	devCommand,
 	prepareCommand,
 	productCompilerInstallation,
-	runCommand,
+	runPreparedCommand,
 } from "../src/cli-commands.ts";
 import type { BuildCommandResult } from "../src/cli-commands.ts";
 import type { CompilationOptions } from "../src/compiler-service.ts";
@@ -405,7 +405,7 @@ describe("CLI application images", () => {
 	it("waits for evaluation and joined exit, preserves argv, and releases even completed images", async () => {
 		const images = imageHarness();
 		const image = descriptor("/app.mts");
-		const run = runCommand(
+		const run = runPreparedCommand(
 			{
 				kind: "run",
 				verbose: false,
@@ -419,13 +419,9 @@ describe("CLI application images", () => {
 					"/compiler.malw",
 					"/test.mjs",
 				),
-				compiler: {
-					prepare: () =>
-						Promise.resolve({ binaryPath: "/maligator", applicationImage: image }),
-					close: () => Promise.resolve(),
-				},
 				applications: images.host,
 			},
+			{ binaryPath: "/maligator", applicationImage: image },
 		);
 		const launch = await images.launches.next();
 		expect(launch.options.argv).toEqual([
@@ -462,7 +458,7 @@ describe("CLI application images", () => {
 			hasResult: false,
 		};
 		const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
-		const run = runCommand(
+		const run = runPreparedCommand(
 			{ kind: "run", verbose: false, profile: false, programArgs: [] },
 			{
 				stripTypes: stripCompactTypes,
@@ -471,13 +467,9 @@ describe("CLI application images", () => {
 					"/compiler.malw",
 					"/test.mjs",
 				),
-				compiler: {
-					prepare: () =>
-						Promise.resolve({ binaryPath: "/maligator", applicationImage: image }),
-					close: () => Promise.resolve(),
-				},
 				applications: images.host,
 			},
+			{ binaryPath: "/maligator", applicationImage: image },
 		);
 		try {
 			const launch = await images.launches.next();
@@ -497,7 +489,7 @@ describe("CLI application images", () => {
 	it("joins and releases the image even if terminate reports a failure", async () => {
 		const images = imageHarness();
 		const image = descriptor("/app.mts");
-		const run = runCommand(
+		const run = runPreparedCommand(
 			{ kind: "run", verbose: false, profile: false, programArgs: [] },
 			{
 				stripTypes: stripCompactTypes,
@@ -506,13 +498,9 @@ describe("CLI application images", () => {
 					"/compiler.malw",
 					"/test.mjs",
 				),
-				compiler: {
-					prepare: () =>
-						Promise.resolve({ binaryPath: "/maligator", applicationImage: image }),
-					close: () => Promise.resolve(),
-				},
 				applications: images.host,
 			},
+			{ binaryPath: "/maligator", applicationImage: image },
 		);
 		const assertion = expect(run).rejects.toThrow("termination failed");
 		const launch = await images.launches.next();

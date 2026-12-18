@@ -1523,10 +1523,12 @@ export async function runCommand(
 	command: RunCommand,
 	context: CommandContext,
 ): Promise<ApplicationRunOutcome> {
-	const result =
-		context.compiler === undefined
-			? prepareCommand(command, context, true)
-			: await context.compiler.prepare(command, { compact: true });
+	// A one-shot run prepares on this isolate even when the CLI offers a compiler
+	// service: the CLI has already evaluated the compiler graph here, while the
+	// service would start a worker isolate that initializes the runtime and evaluates
+	// the same graph again before even a cache hit can return. A run has no session
+	// or cancellation for that worker to serve.
+	const result = prepareCommand(command, context, true);
 	const producers = new CommandProducers("run", writeStderr);
 	try {
 		await producers.prepare(result.embedDeclarations ?? []);
@@ -1539,7 +1541,8 @@ export async function runCommand(
 	}
 }
 
-async function runPreparedCommand(
+/** Execute a prepared `run` result: in a loaded application image, or as a process. */
+export async function runPreparedCommand(
 	command: RunCommand,
 	context: CommandContext,
 	result: BuildCommandResult,
