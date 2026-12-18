@@ -25,6 +25,7 @@ const mal = (
 			_spawnDevelopmentProcess(executablePath: string, args: Array<string>): number;
 			_killDevelopmentProcess(handle: number, force: boolean): void;
 			_developmentProcessStatus(handle: number): number | undefined;
+			_releaseMemory(): number;
 		};
 	}
 ).mal;
@@ -82,6 +83,9 @@ await runCli(process.argv.slice(2), {
 		capabilities().parallelism,
 	),
 	applications: createApplicationImageHost(mal),
+	releaseMemory: () => {
+		mal._releaseMemory();
+	},
 	developmentProcesses: {
 		spawn: (executablePath, args) => mal._spawnDevelopmentProcess(executablePath, args),
 		kill: (handle, force) =>

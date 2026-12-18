@@ -208,6 +208,12 @@ export interface CommandContext {
 	onFfiDependencies?: (paths: ReadonlyArray<string>) => void;
 	checkpoint?: () => void;
 	onCompilationPhase?: (event: CompilationPhase) => void;
+	/**
+	 * Collect this isolate's garbage now and return its free memory to the OS. A host
+	 * whose engine shrinks an idle heap by itself, like V8's memory reducer, leaves
+	 * it out.
+	 */
+	releaseMemory?: () => void;
 }
 
 function declarationFileHeader(file: string): string {
@@ -1532,6 +1538,10 @@ export async function runCommand(
 	const producers = new CommandProducers("run", writeStderr);
 	try {
 		await producers.prepare(result.embedDeclarations ?? []);
+		// This isolate allocates almost nothing while it waits on the application, so
+		// no automatic collection would reclaim the compile's garbage, and the process
+		// would hold its compile peak for the application's whole life.
+		context.releaseMemory?.();
 		return await runPreparedCommand(command, context, result);
 	} catch (error) {
 		if (error instanceof BuildConfigError) commandError(`error: ${error.message}`);
