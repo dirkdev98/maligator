@@ -524,12 +524,14 @@ describe("Maligator cache management", () => {
 		}
 	});
 
-	it("prunes Rust target families independently", () => {
+	it("keeps the two most recent Rust targets beside more recent compiler work", () => {
 		const root = cacheRoot();
 		const old = artifact(root, "work/rust", "old-target", 100, 10);
 		const recent = [
-			artifact(root, "work/rust", "recent-a", 100, 1),
-			artifact(root, "work/rust", "recent-b", 100, 0),
+			artifact(root, "work/rust", "recent-a", 100, 2),
+			artifact(root, "work/rust-tests", "recent-b", 100, 1),
+			artifact(root, "work/selfhost-frontend", "compiler-a", 100, 0),
+			artifact(root, "work/selfhost-frontend", "compiler-b", 100, 0),
 		];
 
 		const result = pruneMaligatorCache({
