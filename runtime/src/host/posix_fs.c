@@ -826,6 +826,24 @@ int mal_posix_fs_mkdir(const char *path, bool recursive) {
     return mal_posix_fs_mkdir_mode(path, recursive, 0777, nullptr);
 }
 
+/* mkdir one prefix of a recursive mkdir. An existing directory counts as success; an
+ * existing non-directory is EEXIST for the final component and ENOTDIR above it. */
+static int posix_mkdir_prefix(char *buf, usize end, usize len, mode_t mode, bool *created) {
+    char saved = buf[end];
+    buf[end] = '\0';
+    int err = 0;
+    *created = mkdir(buf, mode) == 0;
+    if (!*created) {
+        err = errno;
+        struct stat st;
+        if (err == EEXIST && stat(buf, &st) != 0) err = errno;
+        else if (err == EEXIST && S_ISDIR(st.st_mode)) err = 0;
+        else if (err == EEXIST && end < len) err = ENOTDIR;
+    }
+    buf[end] = saved;
+    return err;
+}
+
 int mal_posix_fs_mkdir_mode(const char *path, bool recursive, u32 mode, char **out_first_created) {
     if (!recursive) {
         if (mkdir(path, (mode_t) mode) != 0) {
@@ -846,40 +864,42 @@ int mal_posix_fs_mkdir_mode(const char *path, bool recursive, u32 mode, char **o
     while (len > 1 && buf[len - 1] == '/') {
         buf[--len] = '\0';
     }
-    // Create each prefix in turn. EEXIST is success only when that prefix really
-    // is a directory; accepting a regular file would incorrectly make the final
-    // component of mkdirSync(file, { recursive: true }) succeed.
+    // Like Node, try the whole path first and walk up only past missing ancestors. The
+    // parent usually exists, and probing every prefix from the root instead costs a
+    // failed mkdir and a stat per existing ancestor.
+    usize end = len;
+    bool created = false;
+    int err;
+    for (;;) {
+        err = posix_mkdir_prefix(buf, end, len, (mode_t) mode, &created);
+        if (err != ENOENT) break;
+        usize parent = end;
+        while (parent > 0 && buf[parent - 1] != '/') parent--;
+        while (parent > 1 && buf[parent - 1] == '/') parent--;
+        if (parent == 0 || parent >= end) break;
+        end = parent;
+    }
     char *first_created = nullptr;
-    for (usize i = 1; i <= len; i++) {
-        if (buf[i] == '/' || buf[i] == '\0') {
-            char saved = buf[i];
-            buf[i] = '\0';
-            if (mkdir(buf, (mode_t) mode) != 0) {
-                int err = errno;
-                struct stat st;
-                if (err == EEXIST && stat(buf, &st) != 0) {
-                    err = errno;
-                } else if (err == EEXIST && S_ISDIR(st.st_mode)) {
-                    buf[i] = saved;
-                    continue;
-                } else if (err == EEXIST && saved == '/') {
-                    err = ENOTDIR;
-                }
-                free(first_created);
-                free(buf);
-                return err;
-            }
-            if (first_created == nullptr && out_first_created != nullptr) {
-                first_created = strdup(buf);
-                if (first_created == nullptr) {
-                    free(buf);
-                    return ENOMEM;
-                }
-            }
-            buf[i] = saved;
+    if (err == 0 && created && out_first_created != nullptr) {
+        first_created = strndup(buf, end);
+        if (first_created == nullptr) err = ENOMEM;
+    }
+    while (err == 0 && end < len) {
+        usize next = end;
+        while (next < len && buf[next] == '/') next++;
+        while (next < len && buf[next] != '/') next++;
+        err = posix_mkdir_prefix(buf, next, len, (mode_t) mode, &created);
+        if (err == 0 && created && first_created == nullptr && out_first_created != nullptr) {
+            first_created = strndup(buf, next);
+            if (first_created == nullptr) err = ENOMEM;
         }
+        end = next;
     }
     free(buf);
+    if (err != 0) {
+        free(first_created);
+        return err;
+    }
     if (out_first_created != nullptr) *out_first_created = first_created;
     return 0;
 }
