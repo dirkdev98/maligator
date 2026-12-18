@@ -549,6 +549,16 @@ Runtime eval may remove source closure without invalidating authority closure.
       largest owner cost), then send attempts to workers with their symbolic function
       record and the committed functions their cell proofs read.
 
+- [ ] Keep the bodies cell proofs read on primary workers. Attempts read 5,500 other
+      functions (58 MB); shipping them per attempt costs about 42 s of native owner
+      packing. Install them at worker setup (0.82 s owner encode, 1.20 s decode per
+      worker, native) and refresh the 3,890 that commit in the loop before a later read
+      by forwarding the result bytes workers return. Send the attempt's own record by
+      structured clone (1.49 s owner over all sessions, native) or a trusted codec mode
+      without checksum and extent checks (codec v1: 2.67 s). With these costs the
+      four-participant replay saves 5.43 s on the lighter native run and 1.5 s on the
+      loaded one, against the 4.01 s gate.
+
 - [ ] Persist the input revision and effects of a primary session around its symbolic
       function record. Canonicalize retired instruction storage and relocate staged
       table writes and projected descriptions. At the ordered join, recheck reads and

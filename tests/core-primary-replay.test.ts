@@ -6,6 +6,7 @@ import {
 	lowerBound,
 	parsePrimaryTrace,
 	readPrimaryAheadCosts,
+	readReplayTransferCosts,
 	replayPrimaryAhead,
 	replayPrimaryTrace,
 } from "../scripts/core-primary-replay.ts";
@@ -354,7 +355,7 @@ it("lets B-declared wait for a declared writer instead of rerunning its readers"
 });
 
 /** Three run-ahead attempts; the middle one consumed a stale read and fell back. */
-function staleAttemptReplay() {
+function staleAttemptReplay(transfer?: Parameters<typeof replayPrimaryAhead>[4]) {
 	const text = traceText([{ ns: 3e6 }, { ns: 3e6 }, { ns: 3e6 }]);
 	const measurements = readPrimaryAheadCosts(
 		JSON.stringify({
@@ -390,6 +391,7 @@ function staleAttemptReplay() {
 			ownerSetupNs: 0,
 			workerSetupNs: 0,
 		},
+		transfer,
 	);
 	return report;
 }
@@ -406,6 +408,41 @@ it("prices and retries a run-ahead attempt that consumed a stale read", () => {
 		wastedNs: 95,
 		owner: { rerunNs: 3e6, commitNs: 80, prepNs: 30 },
 	});
+});
+
+it("charges measured transfer costs in place of the per-instruction price", () => {
+	const transfer = readReplayTransferCosts(
+		JSON.stringify({
+			sessions: [0, 1, 2].map((ordinal) => ({
+				ordinal,
+				ownerInNs: 1_000,
+				workerInNs: 0,
+				workerOutNs: 0,
+				ownerOutNs: 10_000,
+			})),
+		}),
+	);
+	const dynamic = (report: ReturnType<typeof staleAttemptReplay>) =>
+		report.runs.find(
+			(run) => run.participants === 4 && run.schedule === "dynamic-batches",
+		)!.result;
+	const before = dynamic(staleAttemptReplay());
+	const after = dynamic(staleAttemptReplay(transfer));
+	expect(after.workerSessions).toBeGreaterThan(0);
+	expect(after.owner.prepNs - before.owner.prepNs).toBe(1_000 * after.workerSessions);
+	expect(after.owner.commitNs - before.owner.commitNs).toBe(
+		10_000 * after.workerSessions,
+	);
+});
+
+it("rejects transfer costs with a negative or missing side", () => {
+	expect(() =>
+		readReplayTransferCosts(
+			JSON.stringify({
+				sessions: [{ ordinal: 0, ownerInNs: -1, workerInNs: 0, workerOutNs: 0 }],
+			}),
+		),
+	).toThrow("mismatched transfer cost at ordinal 0");
 });
 
 it("runs a fallen-back attempt on the owner at its turn under dependency-aware dispatch", () => {

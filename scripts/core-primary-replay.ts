@@ -16,7 +16,7 @@ import {
 const help = `usage: npm run bench:primary-replay -- <trace.ndjson> --reference-wall-ms MS
          (--reference-phases-ms A,B,C,D,E | --reference-primary-ms MS)
          [--reference-label TEXT] [--probe PROBE.ndjson | --ahead-costs DRIVER.json]
-         [--set name=value ...] [--output DIR]
+         [--transfer-costs COSTS.json] [--set name=value ...] [--output DIR]
 
 Replays a Core primary-loop trace (bench/self-compile.mts with MAL_CORE_PRIMARY_TRACE)
 with one to four participants and decides whether primary workers can save 5% of the
@@ -26,6 +26,9 @@ primary phase times; every cost is a named parameter (--set) and appears in the 
 same compile recorded with MAL_CORE_PRIMARY_PROBE=1, whose own times are not used.
 --ahead-costs prices the recorded ahead snapshot, charges discarded work, and uses the
 reported lookahead. Use stdout from a parity-checked --primary-ahead --primary-costs run.
+--transfer-costs replaces transferNsPerInstruction in an --ahead-costs replay with
+measured per-session packing, transfer and unpacking on each side, as
+scripts/core-record-transport.ts writes them with --transfer-costs.
 Writes replay.json and replay.txt to DIR (default .cache/core-primary-replay/<trace>).`;
 
 // Mirrors CELL_PROOF_CHANGES in core-static-value-cells.ts: the commit domains whose
@@ -1635,16 +1638,51 @@ function simulateWithStretch(
 const AHEAD_DEPENDENCY_AWARE =
 	"dynamic with known outcomes: a session whose recorded attempt fell back waits for its turn and runs on the owner (a dispatch fallback needs an owner query; a validation or publication fallback read a function still in flight), and the most expensive committed attempt in the window goes first";
 
+/** Measured transport of one session's input and result, per side, in nanoseconds. */
+export interface ReplayTransferCost {
+	readonly ordinal: number;
+	readonly ownerInNs: number;
+	readonly workerInNs: number;
+	readonly workerOutNs: number;
+	readonly ownerOutNs: number;
+}
+
+export function readReplayTransferCosts(text: string): Array<ReplayTransferCost> {
+	const parsed: unknown = JSON.parse(text);
+	const sessions =
+		typeof parsed === "object" && parsed !== null && "sessions" in parsed
+			? parsed.sessions
+			: undefined;
+	if (!Array.isArray(sessions)) throw new Error("transfer costs need a sessions array");
+	return sessions.map((session: Record<string, unknown>, ordinal) => {
+		const costs = [
+			session.ownerInNs,
+			session.workerInNs,
+			session.workerOutNs,
+			session.ownerOutNs,
+		];
+		if (
+			session.ordinal !== ordinal ||
+			costs.some((cost) => typeof cost !== "number" || !Number.isFinite(cost) || cost < 0)
+		)
+			throw new Error(`mismatched transfer cost at ordinal ${ordinal}`);
+		return session as unknown as ReplayTransferCost;
+	});
+}
+
 export function replayPrimaryAhead(
 	trace: PrimaryTrace,
 	reference: SerialReference,
 	measured: PrimaryAheadCosts,
 	parameters: ReplayParameters = DEFAULT_PARAMETERS,
+	transfer?: ReadonlyArray<ReplayTransferCost>,
 ) {
 	if (trace.host !== measured.host || trace.sessions.length !== measured.sessions.length)
 		throw new Error(
 			"run-ahead costs and serial trace must cover the same host and sessions",
 		);
+	if (transfer !== undefined && transfer.length !== trace.sessions.length)
+		throw new Error("transfer costs and serial trace must cover the same sessions");
 	const chosen = { ...parameters, lookahead: measured.lookahead };
 	checkSerialReproduction(trace, chosen);
 	const scaled = scaling(trace, reference);
@@ -1693,10 +1731,18 @@ export function replayPrimaryAhead(
 				(total, count) => total + count,
 				0,
 			);
-			const transferIn = parameters.transferNsPerInstruction * session.instructionsBefore;
-			const transferOut = hasResult
-				? parameters.transferNsPerInstruction * session.instructionsAfter
-				: 0;
+			const moved = transfer?.[ordinal];
+			const transferIn =
+				moved?.ownerInNs ??
+				parameters.transferNsPerInstruction * session.instructionsBefore;
+			const transferOut = !hasResult
+				? 0
+				: (moved?.ownerOutNs ??
+					parameters.transferNsPerInstruction * session.instructionsAfter);
+			const workerTransfer =
+				moved === undefined
+					? transferIn + transferOut
+					: moved.workerInNs + (hasResult ? moved.workerOutNs : 0);
 			const retryValidation = sample.validationNs + sample.commitNs;
 			return {
 				ordinal,
@@ -1711,7 +1757,7 @@ export function replayPrimaryAhead(
 					sample.projectionNs +
 					transferIn +
 					parameters.factNs * facts,
-				workerExtra: transferIn + transferOut,
+				workerExtra: workerTransfer,
 				commitLocal: retryValidation + scaled.glueNs,
 				commitRemote: retryValidation + transferOut + scaled.glueNs,
 				glue: scaled.glueNs,
@@ -1758,6 +1804,7 @@ export function replayPrimaryAhead(
 			"dependency-aware": AHEAD_DEPENDENCY_AWARE,
 		},
 		host: measured.host,
+		measuredTransfer: transfer !== undefined,
 		loopNs: scaled.serialLoopNs,
 		sessions: measured.sessions.length,
 		eligible,
@@ -1780,7 +1827,7 @@ function formatPrimaryAheadReplay(report: PrimaryAheadReplayReport): string {
 		`Reference wall ${seconds(report.reference.wallNs)} s, primary loop ${seconds(report.loopNs)} s`,
 		`Committed ${report.eligible} of ${report.sessions} attempts, with ${seconds(report.eligibleNs)} s of serial work`,
 		...Object.entries(report.fallbacks).map(([reason, count]) => `  ${reason} ${count}`),
-		"Each replayed attempt uses the recorded dispatch snapshot and outcomes. Costs include measured dispatch, owner proof preparation, validation, publication and failed attempts. Packet packing, transfer and contention use the replay parameters.",
+		`Each replayed attempt uses the recorded dispatch snapshot and outcomes. Costs include measured dispatch, owner proof preparation, validation, publication and failed attempts. ${report.measuredTransfer ? "Packing, transfer and unpacking are measured per session; facts" : "Packet packing, transfer"} and contention use the replay parameters.`,
 		"Schedules (each dispatches inside the lookahead window; the owner commits in order):",
 		...REPLAY_SCHEDULES.map((schedule) => `  ${schedule}: ${report.schedules[schedule]}`),
 		"Four participants:",
@@ -2313,6 +2360,7 @@ function main(): void {
 			"reference-label": { type: "string", default: "reference" },
 			probe: { type: "string" },
 			"ahead-costs": { type: "string" },
+			"transfer-costs": { type: "string" },
 			set: { type: "string", multiple: true, default: [] },
 			output: { type: "string" },
 			help: { type: "boolean", short: "h" },
@@ -2365,6 +2413,9 @@ function main(): void {
 	const aheadPath = values["ahead-costs"];
 	if (aheadPath !== undefined && values.probe !== undefined)
 		throw new Error("--ahead-costs uses measured outcomes in place of --probe");
+	const transferPath = values["transfer-costs"];
+	if (transferPath !== undefined && aheadPath === undefined)
+		throw new Error("--transfer-costs prices an --ahead-costs replay");
 	const report =
 		aheadPath === undefined
 			? replayPrimaryTrace(trace, reference, costs)
@@ -2373,6 +2424,9 @@ function main(): void {
 					reference,
 					readPrimaryAheadCosts(readFileSync(path.resolve(aheadPath), "utf8")),
 					costs,
+					transferPath === undefined
+						? undefined
+						: readReplayTransferCosts(readFileSync(path.resolve(transferPath), "utf8")),
 				);
 	const output = path.resolve(
 		values.output ??
