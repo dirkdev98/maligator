@@ -854,13 +854,16 @@ describe("retained test application images", () => {
 			},
 		};
 		const output = vi.spyOn(console, "log").mockImplementation(() => {});
+		const session = createTestApplicationSession(command, context);
 		try {
-			await executeTestCommand(command, context, resolveBuildConfig({}), undefined, {
+			await executeTestCommand(command, context, resolveBuildConfig({}), session, {
 				isCurrent: () => false,
 			});
 			expect(output).not.toHaveBeenCalled();
+			session.close();
 			expect(applications.releases).toBe(1);
 		} finally {
+			session.close();
 			output.mockRestore();
 			rmSync(directory, { recursive: true, force: true });
 		}

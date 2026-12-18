@@ -458,15 +458,21 @@ export async function executeTestCommand(
 			groups.push({ files: entries, compiled });
 		};
 
+		// A one-shot shared-suite compile runs on this isolate, which has already
+		// evaluated the compiler graph; a compiler worker would evaluate it again. File
+		// isolation keeps the worker, as its per-file compiles took longer in wall time
+		// here, and so does a watch session, whose isolate stays free to cancel a compile
+		// that its changes supersede.
+		const compiler = retained === undefined && !isolated ? undefined : context.compiler;
 		const compile = async (input: TestCompilationInput) =>
 			applicationSession.prepare(input, async (request, artifactScope) => {
 				controls.signal?.throwIfAborted();
 				const prepared =
-					context.compiler?.prepareTests === undefined
+					compiler?.prepareTests === undefined
 						? withCacheArtifactScope(artifactScope, () =>
 								prepareTestApplication(request, retainedContext),
 							)
-						: await context.compiler.prepareTests(request, {
+						: await compiler.prepareTests(request, {
 								artifactScope,
 								concurrency: compileConcurrency,
 								signal: controls.signal,
