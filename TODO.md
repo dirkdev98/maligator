@@ -479,12 +479,19 @@ compilation both contribute to developer-loop latency.
       chunk plans and chunk graphs without a checkpoint, and `planDependencyChunks`
       alone takes about 160 ms for the largest island. Gate: 100 ms in every phase.
 
-- [ ] Cut the cold dependency compile. Dependency workers retire 108 of the 122 B
-      instructions a cold DX `run` and its workers retire: 21 images on 2 lanes,
-      2.4 to 12 B each. The CLI's own count, which `bench:dx` reports, is 13.5 B.
-      Find what each image compiles that others compile too, such as implicit
-      source built-in providers, before changing the chunk split. Gate: cold
-      `run` and `dev` tree instructions -5%, counting worker processes.
+- [ ] Cut the cold dependency compile in Core. After the resolver fix, a cold DX `run`
+      retires 81 B (CLI 9.4 B, 12 dependency images 71.9 B). Images compile only their
+      own modules, with no shared providers, about 50 M fixed per image, and no
+      repeated work worth 5% in the image split. Optimize Core IR is 46.8 B, 58% of
+      the tree, at 20-40 M per function. valibot and drizzle-orm are 37.7 B, and the
+      app imports a handful of their exports. A shim re-exporting three valibot names
+      still costs 12.7 of 12.8 B, because unread module-scope functions are compiled.
+      Either drop unread module-scope functions from dependency images, so an image
+      compiles what its importers can reach (keyed by the imported names), or make the
+      development primary loop cheaper per function. Smaller and repeated: workers
+      parse every module the CLI already parsed (2.1 B), and chunk planning runs
+      semantic analysis over each island (2.0 B). Gate: cold `run` and `dev` tree
+      -5%, warm `run` and the leaf edit within 1%.
 
 - [ ] Remove the remaining module-evaluation work from native CLI startup.
       `maligator --version` retires about 104 M instructions. Lazy opcode tables
