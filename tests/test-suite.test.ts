@@ -401,12 +401,16 @@ describe("test suite planner", () => {
 		};
 		const [stage] = plan.stages;
 		expect(stage!.files.length).toBeGreaterThan(1);
-		const testWorkers = Math.min(plan.workers, 2);
-		const childBuildJobs = Math.floor(plan.workers / testWorkers);
+		const [testWorkers, childBuildJobs, sharedBuildJobs] = (
+			{ 1: [1, 1, 0], 2: [2, 1, 0], 3: [2, 1, 1] } as Record<
+				number,
+				[number, number, number]
+			>
+		)[plan.workers]!;
 		expect(stage!.workers).toEqual({
 			testWorkers,
 			childBuildJobs,
-			sharedBuildJobs: plan.workers - testWorkers * childBuildJobs,
+			sharedBuildJobs,
 			preparationBuildJobs: plan.workers,
 		});
 		expect(stage!.environment).toMatchObject({
@@ -550,11 +554,15 @@ describe("test suite planner", () => {
 				}>;
 			};
 			expect(plan.workers).toBe(Math.min(workers, os.availableParallelism()));
-			expect(plan.smokeBudget).toEqual({
-				nominalWorkers: 4,
-				warmMs: Math.ceil((20_000 * 4) / Math.min(plan.workers, 4)),
-				coldMs: Math.ceil((900_000 * 4) / Math.min(plan.workers, 4)),
-			});
+			const [warmMs, coldMs] = (
+				{
+					1: [80_000, 3_600_000],
+					2: [40_000, 1_800_000],
+					3: [26_667, 1_200_000],
+					4: [20_000, 900_000],
+				} as Record<number, [number, number]>
+			)[plan.workers]!;
+			expect(plan.smokeBudget).toEqual({ nominalWorkers: 4, warmMs, coldMs });
 			for (const stage of plan.stages) {
 				expect(stage.environment.MALIGATOR_WORKERS).toBe(String(plan.workers));
 				expect(stage.environment.MAL_TEST_WORKERS).toBe(
