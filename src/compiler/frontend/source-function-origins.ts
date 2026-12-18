@@ -1,3 +1,4 @@
+import { hash } from "node:crypto";
 import type { ESTree } from "meriyah";
 import { forEachEstreeChild } from "./estree-traversal.ts";
 import type {
@@ -52,9 +53,16 @@ export type SourceRecordOrigin =
 	| {
 			readonly status: "known";
 			readonly key: string;
+			/** The key this declaration had while no sibling shared its role. */
+			readonly ambiguousKey?: string;
 			readonly contents: string;
 			readonly start: number;
 			readonly end: number;
+			/**
+			 * Spans of the fields of a method's class, by their unique static or instance
+			 * key. A constructor inlines field initializers outside its own span.
+			 */
+			readonly fields?: ReadonlyMap<string, readonly [start: number, end: number]>;
 	  }
 	| {
 			readonly status: "unknown";
@@ -107,8 +115,12 @@ interface NameNode {
 	readonly role: Role;
 	readonly recordRole?: Role;
 	readonly container: NameNode | undefined;
+	/** The declaration's own source span, which tells record siblings apart by text. */
+	readonly span?: readonly [start: number, end: number];
 	path?: ReadonlyArray<Role>;
 	recordPath?: ReadonlyArray<Role>;
+	/** The text-free path that siblings sharing this declaration's role made ambiguous. */
+	recordAmbiguousPath?: ReadonlyArray<Role>;
 	recordFailure?: string;
 }
 
@@ -128,12 +140,15 @@ interface FunctionDraft {
 	readonly async: boolean;
 	readonly generator: boolean;
 	readonly classSource?: string;
+	readonly classContext?: ClassContext;
 	origin?: SourceFunctionOrigin;
 }
 
 interface ClassContext {
 	readonly name: NameNode;
 	readonly source: string | undefined;
+	/** Field spans by key; a key two fields share maps to `null`. */
+	readonly fields: Map<string, readonly [start: number, end: number] | null>;
 }
 
 function isFunction(node: ESTree.Node): node is SourceFunction {
@@ -378,26 +393,86 @@ function resolveNames(names: ReadonlyArray<NameNode>): void {
 	}
 }
 
-function resolveRecordNames(names: ReadonlyArray<NameNode>): void {
-	const byContainer = new Map<NameNode | undefined, Map<string, Array<NameNode>>>();
-	for (const name of names) {
-		let roles = byContainer.get(name.container);
-		if (roles === undefined)
-			byContainer.set(name.container, (roles = new Map<string, Array<NameNode>>()));
-		const key = JSON.stringify(name.recordRole);
-		let siblings = roles.get(key);
-		if (siblings === undefined) roles.set(key, (siblings = []));
-		siblings.push(name);
-	}
+/**
+ * Record names must keep naming the same declaration after unrelated edits; an
+ * ordinal among siblings would shift onto another function when one is inserted.
+ * A role that is named and unique among its siblings is the whole name, which
+ * survives edits of the function's own body. An unnamed role, or one its siblings
+ * share, adds a digest of the declaration's own text: edits elsewhere never move
+ * it, while editing that text renames the function and its nested declarations.
+ * Only identical copies, with the same role and text, add their order among
+ * themselves. That ordinal moves when an edit adds, removes or reorders a copy in
+ * the same container and then pairs a record with another copy of the same text;
+ * any reference in which the copies differ is part of the record and its revision.
+ */
+function resolveRecordNames(names: ReadonlyArray<NameNode>, contents: string): void {
+	const count = (
+		counts: Map<NameNode | undefined, Map<string, number>>,
+		name: NameNode,
+		role: Role,
+	): void => {
+		let siblings = counts.get(name.container);
+		if (siblings === undefined)
+			counts.set(name.container, (siblings = new Map<string, number>()));
+		const key = JSON.stringify(role);
+		siblings.set(key, (siblings.get(key) ?? 0) + 1);
+	};
+	const repeated = (
+		counts: Map<NameNode | undefined, Map<string, number>>,
+		name: NameNode,
+		role: Role,
+	): boolean => counts.get(name.container)!.get(JSON.stringify(role))! > 1;
+	const roles = new Map<NameNode | undefined, Map<string, number>>();
+	for (const name of names) count(roles, name, name.recordRole!);
+	const elements = new Map<NameNode, Role | undefined>();
+	const texts = new Map<NameNode | undefined, Map<string, number>>();
 	for (const name of names) {
 		const role = name.recordRole!;
-		const siblings = byContainer.get(name.container)!.get(JSON.stringify(role))!;
-		const failure = name.container?.recordFailure;
-		name.recordPath = [...(name.container?.recordPath ?? []), role];
-		if (failure !== undefined) name.recordFailure = failure;
-		else if (siblings.length !== 1) name.recordFailure = "ambiguous-origin";
-		else if (!recordRoleIsNamed(role)) name.recordFailure = "unknown-declaration-role";
+		let element: Role | undefined = role;
+		if (repeated(roles, name, role) || !recordRoleIsNamed(role))
+			element =
+				name.span === undefined
+					? undefined
+					: [
+							...role,
+							[
+								"text",
+								hash("sha256", contents.slice(name.span[0], name.span[1]), "base64url"),
+							],
+						];
+		elements.set(name, element);
+		if (element !== undefined) count(texts, name, element);
 	}
+	const copies = new Map<NameNode | undefined, Map<string, number>>();
+	// Pre-order: every container has its path and failure before its members.
+	for (const name of names) {
+		const role = name.recordRole!;
+		let element = elements.get(name);
+		if (element !== undefined && repeated(texts, name, element)) {
+			let seen = copies.get(name.container);
+			if (seen === undefined)
+				copies.set(name.container, (seen = new Map<string, number>()));
+			const key = JSON.stringify(element);
+			const ordinal = seen.get(key) ?? 0;
+			seen.set(key, ordinal + 1);
+			element = [...element, ["copy", ordinal]];
+		}
+		const containerPath = name.container?.recordPath ?? [];
+		name.recordPath = [...containerPath, element ?? role];
+		if (repeated(roles, name, role)) name.recordAmbiguousPath = [...containerPath, role];
+		const failure =
+			name.container?.recordFailure ??
+			(element === undefined ? "missing-source-span" : undefined);
+		if (failure !== undefined) name.recordFailure = failure;
+	}
+}
+
+function uniqueFields(
+	fields: ReadonlyMap<string, readonly [start: number, end: number] | null>,
+): ReadonlyMap<string, readonly [start: number, end: number]> {
+	const unique = new Map<string, readonly [start: number, end: number]>();
+	for (const [key, span] of fields) if (span !== null) unique.set(key, span);
+	return unique;
 }
 
 function recordRoleIsNamed(role: Role): boolean {
@@ -417,6 +492,64 @@ function recordRoleIsNamed(role: Role): boolean {
 		default:
 			return true;
 	}
+}
+
+/**
+ * Names a block, loop, catch or switch scope inside its function the way record
+ * names tell siblings apart: by its own text, then by its order among identical
+ * copies. An offset would shift onto another scope when an edit inserts code above.
+ */
+function recordBlockScopeElements(
+	scopes: ReadonlyArray<Scope>,
+	contents: string,
+	offsets: ReadonlyArray<number>,
+	owners: ReadonlyMap<ESTree.Node, FunctionDraft | undefined>,
+): ReadonlyMap<Scope, Role> {
+	const groups = new Map<
+		FunctionDraft | undefined,
+		Map<string, Array<{ scope: Scope; start: number }>>
+	>();
+	for (const scope of scopes) {
+		const node = scope.node;
+		const owner = owners.get(node);
+		if (
+			node.type === "Program" ||
+			node.type === "ClassDeclaration" ||
+			node.type === "ClassExpression" ||
+			node === owner?.node ||
+			node === owner?.node.body
+		)
+			continue;
+		const start = sourceOffset(offsets, node.loc?.start);
+		const end = sourceOffset(offsets, node.loc?.end);
+		if (start === undefined || end === undefined) continue;
+		const key = JSON.stringify([
+			node.type,
+			["text", hash("sha256", contents.slice(start, end), "base64url")],
+		]);
+		let byText = groups.get(owner);
+		if (byText === undefined)
+			groups.set(
+				owner,
+				(byText = new Map<string, Array<{ scope: Scope; start: number }>>()),
+			);
+		let group = byText.get(key);
+		if (group === undefined) byText.set(key, (group = []));
+		group.push({ scope, start });
+	}
+	const elements = new Map<Scope, Role>();
+	for (const byText of groups.values())
+		for (const [key, group] of byText) {
+			const element = JSON.parse(key) as Role;
+			group.sort((left, right) => left.start - right.start);
+			group.forEach(({ scope }, ordinal) =>
+				elements.set(
+					scope,
+					group.length === 1 ? element : [...element, ["copy", ordinal]],
+				),
+			);
+		}
+	return elements;
 }
 
 export function sourceLineOffsets(contents: string): ReadonlyArray<number> {
@@ -561,6 +694,7 @@ export function collectSourceFunctionOrigins(
 					role: nameRole(stack),
 					recordRole: recordReferences ? nameRole(stack, true) : undefined,
 					container,
+					...(start === undefined || end === undefined ? {} : { span: [start, end] }),
 				};
 				names.push(container);
 				if (recordReferences)
@@ -578,13 +712,17 @@ export function collectSourceFunctionOrigins(
 						start === undefined || end === undefined
 							? undefined
 							: source.contents.slice(start, end),
+					fields: new Map(),
 				};
 			}
 			if (isFunction(node)) {
+				const start = sourceOffset(offsets, node.loc?.start);
+				const end = sourceOffset(offsets, node.loc?.end);
 				container = {
 					role: nameRole(stack),
 					recordRole: recordReferences ? nameRole(stack, true) : undefined,
 					container,
+					...(start === undefined || end === undefined ? {} : { span: [start, end] }),
 				};
 				names.push(container);
 				owner = {
@@ -592,8 +730,8 @@ export function collectSourceFunctionOrigins(
 					name: container,
 					parent: owner,
 					node,
-					start: sourceOffset(offsets, node.loc?.start),
-					end: sourceOffset(offsets, node.loc?.end),
+					start,
+					end,
 					strict:
 						(node.body === null || node.body === undefined
 							? undefined
@@ -606,8 +744,26 @@ export function collectSourceFunctionOrigins(
 					async: node.async === true,
 					generator: node.type !== "ArrowFunctionExpression" && node.generator === true,
 					classSource: classContext?.source,
+					...(stack.at(-2)?.type === "MethodDefinition" ? { classContext } : {}),
 				};
 				functions.set(node, owner);
+			}
+			if (
+				recordReferences &&
+				node.type === "PropertyDefinition" &&
+				classContext !== undefined &&
+				stack.at(-2)?.type === "ClassBody"
+			) {
+				const name = recordPropertyName(node.key, node.computed);
+				const start = sourceOffset(offsets, node.loc?.start);
+				const end = sourceOffset(offsets, node.loc?.end);
+				if (name !== undefined && start !== undefined && end !== undefined) {
+					const key = JSON.stringify([node.static ? "static" : "instance", name]);
+					classContext.fields.set(
+						key,
+						classContext.fields.has(key) ? null : [start, end],
+					);
+				}
 			}
 			if (scopeNodes.has(node)) {
 				owners.set(node, owner);
@@ -660,10 +816,13 @@ export function collectSourceFunctionOrigins(
 		};
 		visit(file.ast, undefined, undefined, undefined);
 		if (profile) resolveNames(names);
-		if (recordReferences) resolveRecordNames(names);
+		if (recordReferences) resolveRecordNames(names, source.contents);
 	}
 
 	for (const { file, source, offsets, owners, classes } of scopes) {
+		const blockElements = recordReferences
+			? recordBlockScopeElements(file.scopes, source.contents, offsets, owners)
+			: undefined;
 		for (const scope of file.scopes) {
 			const owner = owners.get(scope.node);
 			const classContext = classes.get(scope.node);
@@ -708,7 +867,9 @@ export function collectSourceFunctionOrigins(
 						const key = JSON.stringify([
 							source.moduleKey,
 							container?.recordPath ?? [["module"]],
-							typeof scopeRole === "string" ? scopeRole : scope.node.type,
+							typeof scopeRole === "string"
+								? scopeRole
+								: (blockElements!.get(scope) ?? scope.node.type),
 							binding.name,
 							binding.kind,
 							binding.implicit ?? null,
@@ -855,12 +1016,21 @@ export function collectSourceFunctionOrigins(
 			if (draft.name.recordFailure !== undefined) return reject(draft.name.recordFailure);
 			if (draft.start === undefined || draft.end === undefined)
 				return reject("missing-source-span");
+			const ambiguous = draft.name.recordAmbiguousPath;
 			return {
 				status: "known",
 				key,
+				...(ambiguous === undefined
+					? {}
+					: {
+							ambiguousKey: JSON.stringify([draft.source.moduleKey, ambiguous, variant]),
+						}),
 				contents: draft.source.contents,
 				start: draft.start,
 				end: draft.end,
+				...(fn?.classContext === undefined
+					? {}
+					: { fields: uniqueFields(fn.classContext.fields) }),
 			};
 		},
 		bindingKey(binding) {

@@ -48,9 +48,22 @@ function construct(
 		}
 		throw new Error(`Missing fixture function ${name}`);
 	};
+	const findSource = (text: string) => {
+		const matches = [...program.functionIds()].filter((id) => {
+			const origin = capturedReferences.functions.get(id);
+			return (
+				origin?.status === "known" &&
+				origin.key.endsWith('"body"]') &&
+				origin.contents.slice(origin.start, origin.end) === text
+			);
+		});
+		if (matches.length === 0) throw new Error(`Missing fixture function ${text}`);
+		return matches.map((id) => program.function(id));
+	};
 	return {
 		program,
 		find,
+		findSource,
 		get symbols() {
 			return new CoreFunctionRecordSymbols(program, capturedReferences);
 		},
@@ -58,6 +71,27 @@ function construct(
 }
 
 type Fixture = ReturnType<typeof construct>;
+
+/** Saves the `copy`th function with source `text` and restores it into `edited`. */
+function restoreEdited(before: Fixture, edited: Fixture, text: string, copy = 0) {
+	const saved = encodeCoreSymbolicFunctionRecord(
+		before.symbols,
+		before.findSource(text)[copy]!.functionRecord(),
+		revisionInputs,
+	);
+	if (saved.kind !== "encoded") throw new Error(JSON.stringify(saved));
+	const fresh = edited.findSource(text)[copy]!;
+	const restored = restoreCoreSymbolicFunctionRecord(
+		edited.symbols,
+		saved.bytes,
+		revisionInputs,
+	);
+	if (restored.kind !== "restored") throw new Error(JSON.stringify(restored));
+	return {
+		rebuilt: edited.program.rebuildFunctionRecord(restored.record).functionRecord(),
+		fresh: fresh.functionRecord(),
+	};
+}
 
 function encode(fixture: Fixture, name: string) {
 	const result = encodeCoreSymbolicFunctionRecord(
@@ -298,6 +332,62 @@ test("rejects a declaration that has two candidates in the current lexical owner
 		reference: "function",
 		reason: "ambiguous-origin",
 	});
+});
+
+test("rebuilds an unnamed callback after a sibling callback takes the same role", () => {
+	const callback = "(x) => x + 1";
+	const before = construct(
+		`globalThis.keep = function run(list) { return (list ?? []).map(${callback}); };`,
+	);
+	const edited = construct(
+		`globalThis.keep = function run(list) {
+			if (list === null) return (list ?? []).map((x) => x * 3);
+			return (list ?? []).map(${callback});
+		};`,
+	);
+	const { rebuilt, fresh } = restoreEdited(before, edited, callback);
+	expect(rebuilt).toStrictEqual(fresh);
+});
+
+test("rebuilds the later of two identical callbacks after an unrelated edit", () => {
+	const callback = "(x) => x.id";
+	const source = `globalThis.keep = function ids(rows) {
+		const out = [];
+		out.push(rows.map(${callback}));
+		out.push(rows.map(${callback}));
+		return out;
+	};`;
+	const edited = construct(`globalThis.added = () => "first";
+${source}`);
+	const { rebuilt, fresh } = restoreEdited(construct(source), edited, callback, 1);
+	expect(rebuilt).toStrictEqual(fresh);
+});
+
+test("rebuilds a closure over a loop binding when another loop declares the same name", () => {
+	const source = `globalThis.keep = function collect(rows) {
+		const readers = [];
+		for (const row of rows) readers.push(() => row.left);
+		for (const row of rows) readers.push(() => row.right);
+		return readers;
+	};`;
+	const edited = construct(`globalThis.added = () => "first";
+${source}`);
+	const { rebuilt, fresh } = restoreEdited(construct(source), edited, "() => row.right");
+	expect(rebuilt).toStrictEqual(fresh);
+});
+
+test("rebuilds a constructor's inlined field initializer after a member is added above the field", () => {
+	const source = `class Cache {
+		entries = new Map();
+		constructor(limit) { this.limit = limit; }
+	}
+	globalThis.keep = Cache;`;
+	const edited = construct(
+		source.replace("entries =", "describe() { return 'cache'; } entries ="),
+	);
+	const constructor = "(limit) { this.limit = limit; }";
+	const { rebuilt, fresh } = restoreEdited(construct(source), edited, constructor);
+	expect(rebuilt).toStrictEqual(fresh);
 });
 
 test.each([

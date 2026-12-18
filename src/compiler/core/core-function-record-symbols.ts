@@ -104,7 +104,16 @@ class ReferenceNames {
 	}
 }
 
-type PositionFrame = number | readonly [offset: number, origin: string];
+/**
+ * An offset into the declaration of the record's function or of an inlined one
+ * named by its origin. A constructor inlines its class's field initializers, so
+ * its frame can instead count from the start of a field named by its key, which
+ * edits elsewhere in the class leave in place.
+ */
+type PositionFrame =
+	| number
+	| readonly [offset: number, origin: string]
+	| readonly [offset: number, origin: string | null, field: string];
 
 function positionKey(position: CoreSourcePosition): string {
 	return JSON.stringify([
@@ -123,10 +132,14 @@ function positionFrames(key: string, field: string): ReadonlyArray<PositionFrame
 		if (indexIsValid(frame) && frame >= 0) continue;
 		if (
 			!Array.isArray(frame) ||
-			frame.length !== 2 ||
 			!indexIsValid(frame[0]) ||
 			frame[0] < 0 ||
-			typeof frame[1] !== "string"
+			!(
+				(frame.length === 2 && typeof frame[1] === "string") ||
+				(frame.length === 3 &&
+					(frame[1] === null || typeof frame[1] === "string") &&
+					typeof frame[2] === "string")
+			)
 		)
 			rejectCoreRecordReference("source-position", field, "invalid-position-frame", key);
 	}
@@ -202,6 +215,9 @@ export class CoreFunctionRecordSymbols {
 		for (const origin of references.functions.values()) {
 			if (origin.status === "unknown" && origin.key !== undefined)
 				this.#functions.block(origin.key, origin.reason);
+			// A record saved before a sibling took the same role names neither sibling.
+			else if (origin.status === "known" && origin.ambiguousKey !== undefined)
+				this.#functions.block(origin.ambiguousKey, "ambiguous-origin");
 		}
 		this.#globals = new ReferenceNames("global", references.globals);
 		this.#calls = new ReferenceNames("source-call", references.calls);
@@ -275,13 +291,17 @@ export class CoreFunctionRecordSymbols {
 			const start = starts[position.line - 1];
 			const end = starts[position.line] ?? owner.contents.length + 1;
 			const offset = start === undefined ? -1 : start + position.column;
+			const own = offset >= owner.start && offset <= owner.end;
+			let anchor: readonly [key: string, start: number] | undefined;
+			if (!own)
+				for (const [key, span] of owner.fields ?? [])
+					if (offset >= span[0] && offset <= span[1]) anchor = [key, span[0]];
 			if (
 				start === undefined ||
 				!indexIsValid(position.column) ||
 				position.column < 0 ||
 				offset >= end ||
-				offset < owner.start ||
-				offset > owner.end
+				(!own && anchor === undefined)
 			)
 				rejectCoreRecordReference(
 					"source-position",
@@ -294,10 +314,11 @@ export class CoreFunctionRecordSymbols {
 				position.callerPosId !== undefined
 			)
 				rejectCoreRecordReference("source-position", field, "invalid-caller", current);
-			const relative = offset - owner.start;
-			frames.push(
-				position.inlinedFunctionIndex === undefined ? relative : [relative, owner.key],
-			);
+			const inlined = position.inlinedFunctionIndex !== undefined;
+			if (own) {
+				const relative = offset - owner.start;
+				frames.push(inlined ? [relative, owner.key] : relative);
+			} else frames.push([offset - anchor![1], inlined ? owner.key : null, anchor![0]]);
 			current = position.callerPosId;
 		}
 		return JSON.stringify(frames);
@@ -308,16 +329,21 @@ export class CoreFunctionRecordSymbols {
 		let callerPosId: number | undefined;
 		for (let index = frames.length - 1; index >= 0; index--) {
 			const frame = frames[index]!;
-			const inlined = typeof frame !== "number";
-			const offset = inlined ? frame[0] : frame;
-			const id = inlined ? this.#functions.index(frame[1], field) : root;
+			const origin = typeof frame === "number" ? null : frame[1];
+			const inlined = origin !== null;
+			const offset = typeof frame === "number" ? frame : frame[0];
+			const id = inlined ? this.#functions.index(origin, field) : root;
 			if (!inlined && callerPosId !== undefined)
 				rejectCoreRecordReference("source-position", field, "invalid-caller", key);
-			const origin = this.functionOrigin(id, field);
-			const absolute = origin.start + offset;
-			if (absolute > origin.end)
+			const declaration = this.functionOrigin(id, field);
+			const span =
+				typeof frame !== "number" && frame.length === 3
+					? declaration.fields?.get(frame[2])
+					: [declaration.start, declaration.end];
+			const absolute = span === undefined ? -1 : span[0] + offset;
+			if (span === undefined || absolute > span[1])
 				rejectCoreRecordReference("source-position", field, "outside-declaration", key);
-			const starts = this.#lines(origin.contents);
+			const starts = this.#lines(declaration.contents);
 			let first = 0;
 			let last = starts.length;
 			while (first + 1 < last) {
