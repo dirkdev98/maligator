@@ -6,7 +6,6 @@ import {
 	openSync,
 	readdirSync,
 	readFileSync,
-	rmSync,
 	statSync,
 	writeFileSync,
 } from "node:fs";
@@ -64,6 +63,7 @@ import type {
 import { nativeBuildJobs, runIndependentCommands } from "./native-command.ts";
 import { executionIdentity } from "./platform/execution.ts";
 import type { Execution } from "./platform/execution.ts";
+import { removeAtProcessEnd, removeBeforeProcessEnd } from "./process-scratch.ts";
 
 const DEPENDENCY_FRAGMENT_FAMILY = "dependency-fragments";
 const ISLAND_KIND = "dependency-island";
@@ -650,6 +650,7 @@ function compileWithWorkers(
 	const requestRoot = path.join(root, "requests");
 	mkdirSync(requestRoot, { recursive: true });
 	const batch = mkdtempSync(path.join(requestRoot, "batch-"));
+	removeAtProcessEnd(batch);
 	try {
 		const width = String(requests.length).length;
 		requests.forEach((request, index) => {
@@ -670,7 +671,7 @@ function compileWithWorkers(
 			{ cwd: process.cwd(), env: process.env, verbose: false, jobs },
 		);
 	} finally {
-		rmSync(batch, { recursive: true, force: true });
+		removeBeforeProcessEnd(batch);
 	}
 	return Date.now() - startedAt;
 }

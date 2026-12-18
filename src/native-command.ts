@@ -8,6 +8,7 @@ import {
 	openSync,
 	readFileSync,
 	rmSync,
+	writeFileSync,
 } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -16,6 +17,19 @@ import { buildWorkerCount, workerCount } from "./worker-budget.ts";
 
 const DEFAULT_NATIVE_BUILD_JOBS = 8;
 const waitBuffer = new Int32Array(new SharedArrayBuffer(4));
+const INTERRUPTING_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+
+let signalCheckpoint: (() => void) | undefined;
+
+/**
+ * Lets synchronous waits for child processes act on this process's signals.
+ * `checkpoint` delivers pending signals to their listeners, which an isolate
+ * otherwise sees only between event-loop turns that such a wait holds. Without
+ * one, a wait blocks until its children exit.
+ */
+export function deliverSignalsWhileWaiting(checkpoint: (() => void) | undefined): void {
+	signalCheckpoint = checkpoint;
+}
 
 export interface NativeCommandOptions {
 	cwd?: string;
@@ -75,15 +89,19 @@ function runCommandWithFileOutput(
 	try {
 		// Node's pipe limit can kill the compiler or a coordinator with active lanes.
 		// Files preserve diagnostics and let every child finish before cleanup.
-		const stdout = options.stdout === "capture" ? capture(stdoutPath) : "inherit";
-		const stderr = options.stderr === "capture" ? capture(stderrPath) : "inherit";
 		try {
-			execFileSync(tool, [...args], {
-				cwd: options.cwd,
-				env: options.env,
-				stdio: ["pipe", stdout, stderr],
-				input: options.input,
-			});
+			if (signalCheckpoint === undefined) {
+				const stdout = options.stdout === "capture" ? capture(stdoutPath) : "inherit";
+				const stderr = options.stderr === "capture" ? capture(stderrPath) : "inherit";
+				execFileSync(tool, [...args], {
+					cwd: options.cwd,
+					env: options.env,
+					stdio: ["pipe", stdout, stderr],
+					input: options.input,
+				});
+			} else {
+				waitForCommand(tool, args, options, directory, signalCheckpoint);
+			}
 		} catch (error) {
 			if (error instanceof Error) {
 				const stdout = options.stdout === "capture" ? readFileSync(stdoutPath) : null;
@@ -98,6 +116,99 @@ function runCommandWithFileOutput(
 	} finally {
 		for (const descriptor of descriptors) closeSync(descriptor);
 		rmSync(directory, { recursive: true, force: true });
+	}
+}
+
+/**
+ * Runs one command while delivering this process's signals every 20 ms. The command
+ * runs in a process group of its own, so an interrupting signal stops all of its
+ * descendants, such as a batch's worker processes. The signal is then raised again
+ * and stays pending while a listener such as the process scratch cleanup defers it,
+ * so the caller ends by it once the synchronous compile has unwound.
+ */
+function waitForCommand(
+	tool: string,
+	args: ReadonlyArray<string>,
+	options: Pick<NativeCommandOptions, "cwd" | "env"> & {
+		input?: string;
+		stdout: "capture" | "inherit";
+		stderr: "capture" | "inherit";
+	},
+	directory: string,
+	checkpoint: () => void,
+): void {
+	const statusPath = path.join(directory, "status");
+	let redirects = " < /dev/null";
+	if (options.input !== undefined) {
+		const inputPath = path.join(directory, "stdin");
+		writeFileSync(inputPath, options.input);
+		redirects = ` < ${shellQuote(inputPath)}`;
+	}
+	// Captured output exists even when an interrupt stops the shell before it opens it.
+	for (const stream of ["stdout", "stderr"] as const) {
+		if (options[stream] !== "capture") continue;
+		const file = path.join(directory, stream);
+		writeFileSync(file, "");
+		redirects += ` ${stream === "stdout" ? ">" : "2>"} ${shellQuote(file)}`;
+	}
+	const child = spawn(
+		"/bin/sh",
+		[
+			"-c",
+			`${shellCommand({ tool, args })}${redirects}\necho "$?" > ${shellQuote(statusPath)}`,
+		],
+		{
+			cwd: options.cwd,
+			env: options.env,
+			stdio: ["ignore", "inherit", "inherit"],
+			detached: true,
+		},
+	);
+	child.on("error", () => {});
+	if (child.pid === undefined) throw new Error(`failed to start ${tool}`);
+	const group = child.pid;
+	let interrupted: NodeJS.Signals | undefined;
+	const interrupt = (signal: NodeJS.Signals) => {
+		interrupted ??= signal;
+	};
+	for (const signal of INTERRUPTING_SIGNALS) process.on(signal, interrupt);
+	let status: string | undefined;
+	try {
+		for (;;) {
+			checkpoint();
+			if (interrupted !== undefined) break;
+			status = exitStatus(statusPath);
+			if (status !== undefined) break;
+			Atomics.wait(waitBuffer, 0, 0, 20);
+		}
+	} finally {
+		for (const signal of INTERRUPTING_SIGNALS) process.removeListener(signal, interrupt);
+		if (status === undefined) {
+			try {
+				process.kill(-group, "SIGKILL");
+			} catch {
+				// The whole group already exited.
+			}
+		}
+	}
+	if (interrupted !== undefined) {
+		process.kill(process.pid, interrupted);
+		throw new Error(`${tool} was stopped by ${interrupted}`);
+	}
+	if (status !== "0") {
+		throw Object.assign(new Error(`Command failed: ${[tool, ...args].join(" ")}`), {
+			status: Number(status),
+		});
+	}
+}
+
+/** A wrapper shell's recorded exit status; the newline marks a complete write. */
+function exitStatus(file: string): string | undefined {
+	try {
+		const text = readFileSync(file, "utf8");
+		return text.endsWith("\n") ? text.trim() : undefined;
+	} catch {
+		return undefined;
 	}
 }
 
@@ -404,26 +515,17 @@ echo "$?" > ${shellQuote(statusPath)}`,
 		cleanup();
 		throw new Error(`failed to start ${tool}`);
 	}
-	// The newline completes the status, so a partly written file reads as running.
-	const exitStatus = (): string | undefined => {
-		try {
-			const text = readFileSync(statusPath, "utf8");
-			return text.endsWith("\n") ? text.trim() : undefined;
-		} catch {
-			return undefined;
-		}
-	};
 	let waited = false;
 	return {
-		exited: () => waited || exitStatus() !== undefined,
+		exited: () => waited || exitStatus(statusPath) !== undefined,
 		wait: () => {
 			if (waited) throw new Error(`${tool} was already waited for`);
 			waited = true;
 			try {
-				let status = exitStatus();
+				let status = exitStatus(statusPath);
 				while (status === undefined) {
 					Atomics.wait(waitBuffer, 0, 0, 20);
-					status = exitStatus();
+					status = exitStatus(statusPath);
 				}
 				const measurement =
 					reportPath === undefined ? undefined : readResourceReport(reportPath, tool);

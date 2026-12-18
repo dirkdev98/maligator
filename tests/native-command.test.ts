@@ -1,5 +1,7 @@
+import { spawnSync } from "node:child_process";
 import {
 	closeSync,
+	existsSync,
 	mkdtempSync,
 	openSync,
 	readdirSync,
@@ -11,6 +13,7 @@ import * as path from "node:path";
 import { expect, test, vi } from "vitest";
 import type { NativeBuildContext } from "../src/native-build-context.ts";
 import {
+	deliverSignalsWhileWaiting,
 	runIndependentCommands,
 	runNativeCommand,
 	runNativeCommands,
@@ -23,6 +26,34 @@ function shell(script: string) {
 
 /** What isolated native build checks leave on PATH for the scheduler itself. */
 const emptyPath = { PATH: "" };
+
+/** Whether `pid` is gone within `ms`; a killed orphan stays a zombie until reaped. */
+function exitsWithin(pid: number, ms: number): boolean {
+	const deadline = performance.now() + ms;
+	const pause = new Int32Array(new SharedArrayBuffer(4));
+	for (;;) {
+		try {
+			process.kill(pid, 0);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === "ESRCH") return true;
+			throw error;
+		}
+		if (performance.now() > deadline) return false;
+		Atomics.wait(pause, 0, 0, 20);
+	}
+}
+
+/** How the caller waits for its children: the CLI delivers signals while it waits. */
+const waits = ["blocking", "signal-delivering"] as const;
+
+function waitingAs(wait: (typeof waits)[number], run: () => void): void {
+	deliverSignalsWhileWaiting(wait === "blocking" ? undefined : () => {});
+	try {
+		run();
+	} finally {
+		deliverSignalsWhileWaiting(undefined);
+	}
+}
 
 function inDirectory(run: (directory: string) => void): void {
 	const directory = mkdtempSync(path.join(os.tmpdir(), "mal-native-command-"));
@@ -68,18 +99,39 @@ test("starts a queued command in whichever slot frees first", () => {
 	});
 });
 
-test("a failing command fails the batch with its exit status", () => {
+test("a signal delivered during a batch stops its commands and ends the process by it", () => {
 	inDirectory((directory) => {
-		const commands = [shell(":"), shell("exit 3"), shell(":")];
+		// Node delivers signals only between event-loop turns, so the checkpoint
+		// emits SIGTERM itself, as the native CLI's checkpoint delivers a pending one,
+		// once both running commands have recorded their process IDs.
+		const script = `
+			import { existsSync } from "node:fs";
+			import { deliverSignalsWhileWaiting, runIndependentCommands } from ${JSON.stringify(path.resolve("src/native-command.ts"))};
+			let delivered = false;
+			deliverSignalsWhileWaiting(() => {
+				if (delivered || !existsSync("first.pid") || !existsSync("second.pid")) return;
+				delivered = true;
+				process.emit("SIGTERM", "SIGTERM");
+			});
+			const sleeper = (name) => ({ tool: "/bin/sh", args: ["-c", \`echo $$ > \${name}.pid; exec /bin/sleep 30\`] });
+			runIndependentCommands(
+				[sleeper("first"), sleeper("second"), { tool: "/bin/sh", args: ["-c", ": > third.ran"] }],
+				{ cwd: process.cwd(), jobs: 2, verbose: false },
+			);
+		`;
+		const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+			cwd: directory,
+			encoding: "utf8",
+			timeout: 20_000,
+			killSignal: "SIGKILL",
+		});
 
-		expect(() =>
-			runIndependentCommands(commands, {
-				cwd: directory,
-				env: emptyPath,
-				jobs: 2,
-				verbose: false,
-			}),
-		).toThrow(expect.objectContaining({ status: 3 }));
+		expect(result.signal, result.stderr).toBe("SIGTERM");
+		for (const name of ["first", "second"]) {
+			const pid = Number(readFileSync(path.join(directory, `${name}.pid`), "utf8"));
+			expect(exitsWithin(pid, 2_000)).toBe(true);
+		}
+		expect(existsSync(path.join(directory, "third.ran"))).toBe(false);
 	});
 });
 
@@ -108,28 +160,32 @@ test.each([1, 2])(
 	},
 );
 
-test.each([
-	[1, 1],
-	[1, 2],
-	[2, 1],
-	[2, 2],
-])(
-	"large output on descriptor %i does not interrupt queued commands with %i jobs",
-	(fd, jobs) => {
+test.each(
+	[
+		[1, 1],
+		[1, 2],
+		[2, 1],
+		[2, 2],
+	].flatMap(([fd, jobs]) => waits.map((wait) => [fd!, jobs!, wait] as const)),
+)(
+	"large output on descriptor %i does not interrupt queued commands with %i jobs, %s",
+	(fd, jobs, wait) => {
 		inDirectory((directory) => {
-			runIndependentCommands(
-				[
-					{
-						tool: process.execPath,
-						args: [
-							"-e",
-							`require("node:fs").writeSync(${fd}, Buffer.alloc(2 * 1024 * 1024, "x"))`,
-						],
-					},
-					shell(":"),
-					shell("printf complete > completed"),
-				],
-				{ cwd: directory, env: emptyPath, jobs, verbose: false },
+			waitingAs(wait, () =>
+				runIndependentCommands(
+					[
+						{
+							tool: process.execPath,
+							args: [
+								"-e",
+								`require("node:fs").writeSync(${fd}, Buffer.alloc(2 * 1024 * 1024, "x"))`,
+							],
+						},
+						shell(":"),
+						shell("printf complete > completed"),
+					],
+					{ cwd: directory, env: emptyPath, jobs, verbose: false },
+				),
 			);
 
 			expect(readFileSync(path.join(directory, "completed"), "utf8")).toBe("complete");
@@ -137,31 +193,36 @@ test.each([
 	},
 );
 
-test.each([1, 2])("large failure diagnostics preserve status with %i jobs", (jobs) => {
-	const diagnostic = "diagnostic\n".repeat(128 * 1024);
-	let failure: unknown;
-	try {
-		runIndependentCommands(
-			[
-				{
-					tool: process.execPath,
-					args: [
-						"-e",
-						'require("node:fs").writeSync(2, "diagnostic\\n".repeat(128 * 1024)); process.exit(7)',
+test.each([1, 2].flatMap((jobs) => waits.map((wait) => [jobs, wait] as const)))(
+	"large failure diagnostics preserve status with %i jobs, %s",
+	(jobs, wait) => {
+		const diagnostic = "diagnostic\n".repeat(128 * 1024);
+		let failure: unknown;
+		try {
+			waitingAs(wait, () =>
+				runIndependentCommands(
+					[
+						{
+							tool: process.execPath,
+							args: [
+								"-e",
+								'require("node:fs").writeSync(2, "diagnostic\\n".repeat(128 * 1024)); process.exit(7)',
+							],
+						},
+						shell(":"),
 					],
-				},
-				shell(":"),
-			],
-			{ env: emptyPath, jobs, verbose: false },
-		);
-	} catch (error) {
-		failure = error;
-	}
-	expect(failure).toMatchObject({ status: 7 });
-	const stderr = (failure as { stderr: Buffer }).stderr;
-	expect(Buffer.isBuffer(stderr)).toBe(true);
-	expect(stderr.equals(Buffer.from(diagnostic))).toBe(true);
-});
+					{ env: emptyPath, jobs, verbose: false },
+				),
+			);
+		} catch (error) {
+			failure = error;
+		}
+		expect(failure).toMatchObject({ status: 7 });
+		const stderr = (failure as { stderr: Buffer }).stderr;
+		expect(Buffer.isBuffer(stderr)).toBe(true);
+		expect(stderr.equals(Buffer.from(diagnostic))).toBe(true);
+	},
+);
 
 test.each([
 	[1, false],

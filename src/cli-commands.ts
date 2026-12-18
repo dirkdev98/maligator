@@ -139,7 +139,7 @@ import {
 	nativeToolchainOptions,
 	resolveNativeBuildContext,
 } from "./native-build-context.ts";
-import { nativeBuildJobs } from "./native-command.ts";
+import { deliverSignalsWhileWaiting, nativeBuildJobs } from "./native-command.ts";
 import { resolveNativeHostFeatures } from "./native-host-components.ts";
 import { nativeSourcePath } from "./native-source-path.ts";
 import {
@@ -2857,6 +2857,7 @@ export async function runCli(
 	let cacheLease: ReturnType<typeof createCacheLease> | undefined;
 	let exitCode: number | undefined;
 	let exitSignal: NodeJS.Signals | undefined;
+	deliverSignalsWhileWaiting(context.checkpoint);
 	try {
 		if (args[0] === "--maligator-internal-dependency-fragments") {
 			if (args.length !== 2) {
@@ -3004,10 +3005,10 @@ export async function runCli(
 			if (result.exitCode !== 0) exitCode = result.exitCode;
 		}
 	} catch (error) {
-		// A terminal Ctrl-C also reaches the compiler's child processes, so an in-process
-		// compile can fail on the interrupted child before this isolate's turn delivers
-		// the signal. Let a pending signal end the command instead of reporting that
-		// failure.
+		// An in-process compile fails with the signal still pending when a signal
+		// interrupts its wait for child processes, or when a terminal Ctrl-C reaches those
+		// children first. Let the pending signal end the command instead of reporting
+		// that failure.
 		context.checkpoint?.();
 		if (error instanceof CliUsageError) {
 			writeStderr(`error: ${error.message}`);
