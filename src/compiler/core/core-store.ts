@@ -8,6 +8,8 @@ import {
 	CoreFunctionKernel,
 } from "./core-function-kernel.ts";
 import { CoreFunctionOpcodeSites } from "./core-function-opcode-sites.ts";
+import { checkCoreFunctionRecordExtents } from "./core-function-record.ts";
+import type { CoreFunctionRecord } from "./core-function-record.ts";
 import {
 	CoreInstructionChainCursor,
 	CoreLiveIdCursor,
@@ -733,6 +735,7 @@ export class CoreFunctionStore {
 		options: CoreFunctionOptions,
 		generation = program.generation,
 		storage?: CoreFunctionStore,
+		record?: CoreFunctionRecord,
 	) {
 		this.#requireMutation(mutation);
 		this.#program = program;
@@ -747,11 +750,13 @@ export class CoreFunctionStore {
 			options.parameterCount ?? 0,
 			"Core parameter count",
 		);
-		this.#metadata = freezeMetadata({
-			...defaultMetadata(this.#parameterCount),
-			...options.metadata,
-			mappedArgumentSlots: [...(options.metadata?.mappedArgumentSlots ?? [])],
-		});
+		this.#metadata =
+			record?.metadata ??
+			freezeMetadata({
+				...defaultMetadata(this.#parameterCount),
+				...options.metadata,
+				mappedArgumentSlots: [...(options.metadata?.mappedArgumentSlots ?? [])],
+			});
 		if (storage !== undefined) {
 			this.#parameters = storage.#parameters;
 			this.#entry = storage.#entry;
@@ -828,6 +833,100 @@ export class CoreFunctionStore {
 			for (const domain of FUNCTION_DOMAINS)
 				this.#versions[domain] = storage.#versions[domain] + 1;
 			this.#featureVersion = storage.#featureVersion + 1;
+		}
+		if (record !== undefined) {
+			this.#entry = record.entry;
+			this.#bodyEntry = record.bodyEntry;
+			this.#liveBlocks = record.counts.blocks;
+			this.#liveInstructions = record.counts.instructions;
+			this.#liveInstructionResults = record.counts.values - record.counts.blockParameters;
+			this.#liveOperands = record.counts.operands;
+			this.#liveBlockParameters = record.counts.blockParameters;
+			this.#liveTerminatorEdges = record.counts.terminatorEdges;
+			this.#liveTerminatorArguments = record.counts.terminatorArguments;
+			this.#liveHandlerArguments = record.counts.handlerArguments;
+			this.#liveFacts = record.counts.facts;
+			this.#liveEffectRefinements = record.counts.effectRefinements;
+			this.#liveUseVisits = record.liveUseVisits;
+			this.#deadUseSkips = record.deadUseSkips;
+			this.#trackUseTraversal = record.trackUseTraversal;
+			for (const domain of FUNCTION_DOMAINS)
+				this.#versions[domain] = record.versions[domain];
+			this.#featureVersion = record.featureVersion;
+			this.#parameters = record.columns.parameters.slice();
+			this.#blockLive = record.columns.blockLive.slice();
+			this.#blockFirstInstruction = record.columns.blockFirstInstruction.slice();
+			this.#blockLastInstruction = record.columns.blockLastInstruction.slice();
+			this.#blockParameterStart = record.columns.blockParameterStart.slice();
+			this.#blockParameterCount = record.columns.blockParameterCount.slice();
+			this.#blockHandlerBlock = record.columns.blockHandlerBlock.slice();
+			this.#blockHandlerArgumentStart = record.columns.blockHandlerArgumentStart.slice();
+			this.#blockHandlerArgumentCount = record.columns.blockHandlerArgumentCount.slice();
+			this.#handlerBlocks = record.columns.handlerBlocks.slice();
+			this.#handlerBlockIndexes = record.columns.handlerBlockIndexes.slice();
+			this.#blockParameterValues = record.columns.blockParameterValues.slice();
+			this.#blockParameterRoles = record.columns.blockParameterRoles.slice();
+			this.#handlerArguments = record.columns.handlerArguments.slice();
+			this.#handlerArgumentBlock = record.columns.handlerArgumentBlock.slice();
+			this.#handlerArgumentPreviousUse =
+				record.columns.handlerArgumentPreviousUse.slice();
+			this.#handlerArgumentNextUse = record.columns.handlerArgumentNextUse.slice();
+			this.#instructionOpcode = record.columns.instructionOpcode.slice();
+			this.#instructionBlock = record.columns.instructionBlock.slice();
+			this.#instructionPrevious = record.columns.instructionPrevious.slice();
+			this.#instructionNext = record.columns.instructionNext.slice();
+			this.#instructionOperandStart = record.columns.instructionOperandStart.slice();
+			this.#instructionOperandCount = record.columns.instructionOperandCount.slice();
+			this.#instructionResultStart = record.columns.instructionResultStart.slice();
+			this.#instructionResultCount = record.columns.instructionResultCount.slice();
+			this.#instructionSourcePosition = record.columns.instructionSourcePosition.slice();
+			this.#instructionEffectRefinementRef =
+				record.columns.instructionEffectRefinementRef.slice();
+			this.#instructionTerminatorEdgeStart =
+				record.columns.instructionTerminatorEdgeStart.slice();
+			this.#instructionTerminatorEdgeCount =
+				record.columns.instructionTerminatorEdgeCount.slice();
+			this.#instructionTerminatorFact = record.columns.instructionTerminatorFact.slice();
+			this.#operands = record.columns.operands.slice();
+			this.#operandUses = record.columns.operandUses.slice();
+			this.#results = record.columns.results.slice();
+			this.#terminatorEdgeBlock = record.columns.terminatorEdgeBlock.slice();
+			this.#terminatorEdgeArgumentStart =
+				record.columns.terminatorEdgeArgumentStart.slice();
+			this.#terminatorEdgeArgumentCount =
+				record.columns.terminatorEdgeArgumentCount.slice();
+			this.#valueLive = record.columns.valueLive.slice();
+			this.#valueRepresentation = record.columns.valueRepresentation.slice();
+			this.#valueDefinitionKind = record.columns.valueDefinitionKind.slice();
+			this.#valueDefinitionOwner = record.columns.valueDefinitionOwner.slice();
+			this.#valueDefinitionIndex = record.columns.valueDefinitionIndex.slice();
+			this.#valueFirstUse = record.columns.valueFirstUse.slice();
+			this.#valueUseCount = record.columns.valueUseCount.slice();
+			this.#valueFirstHandlerUse = record.columns.valueFirstHandlerUse.slice();
+			this.#valueHandlerUseCount = record.columns.valueHandlerUseCount.slice();
+			this.#useLive = record.columns.useLive.slice();
+			this.#useValue = record.columns.useValue.slice();
+			this.#useInstruction = record.columns.useInstruction.slice();
+			this.#useOperand = record.columns.useOperand.slice();
+			this.#usePrevious = record.columns.usePrevious.slice();
+			this.#useNext = record.columns.useNext.slice();
+			this.#freeUses = record.columns.freeUses.slice();
+			this.#instructionPayload = record.columns.instructionPayload.slice();
+			this.#terminatorEdgeCaseValue = record.columns.terminatorEdgeCaseValue.slice();
+			this.#facts = record.columns.facts.slice();
+			this.#effectRefinements = record.columns.effectRefinements.slice();
+			this.#blockParameterFreeBySize = record.freeRanges.blockParameterFreeBySize.map(
+				(starts) => starts?.slice(),
+			);
+			this.#handlerArgumentFreeBySize = record.freeRanges.handlerArgumentFreeBySize.map(
+				(starts) => starts?.slice(),
+			);
+			this.#operandFreeBySize = record.freeRanges.operandFreeBySize.map((starts) =>
+				starts?.slice(),
+			);
+			this.#terminatorEdgeFreeBySize = record.freeRanges.terminatorEdgeFreeBySize.map(
+				(starts) => starts?.slice(),
+			);
 		}
 		this.kernel = new CoreFunctionKernel(
 			{
@@ -1341,6 +1440,93 @@ export class CoreFunctionStore {
 			handlerArguments: this.#liveHandlerArguments,
 			facts: this.#liveFacts,
 			effectRefinements: this.#liveEffectRefinements,
+		};
+	}
+
+	/** Borrow an editable function's storage between editors. */
+	functionRecord(): CoreFunctionRecord {
+		if (this.#activeEditor || this.#sealed || this.#retired || !this.finished)
+			throw new Error(`Cannot record unavailable Core function ${this.id}`);
+		return {
+			kind: "core-function",
+			function: this.id,
+			generation: this.generation,
+			entry: this.entry,
+			bodyEntry: this.#bodyEntry,
+			isGenerator: this.#isGenerator,
+			isAsync: this.#isAsync,
+			parameterCount: this.#parameterCount,
+			metadata: this.#metadata,
+			versions: this.versions,
+			featureVersion: this.#featureVersion,
+			counts: this.liveStorageCounts(),
+			liveUseVisits: this.#liveUseVisits,
+			deadUseSkips: this.#deadUseSkips,
+			trackUseTraversal: this.#trackUseTraversal,
+			columns: {
+				parameters: this.#parameters,
+				blockLive: this.#blockLive,
+				blockFirstInstruction: this.#blockFirstInstruction,
+				blockLastInstruction: this.#blockLastInstruction,
+				blockParameterStart: this.#blockParameterStart,
+				blockParameterCount: this.#blockParameterCount,
+				blockHandlerBlock: this.#blockHandlerBlock,
+				blockHandlerArgumentStart: this.#blockHandlerArgumentStart,
+				blockHandlerArgumentCount: this.#blockHandlerArgumentCount,
+				handlerBlocks: this.#handlerBlocks,
+				handlerBlockIndexes: this.#handlerBlockIndexes,
+				blockParameterValues: this.#blockParameterValues,
+				blockParameterRoles: this.#blockParameterRoles,
+				handlerArguments: this.#handlerArguments,
+				handlerArgumentBlock: this.#handlerArgumentBlock,
+				handlerArgumentPreviousUse: this.#handlerArgumentPreviousUse,
+				handlerArgumentNextUse: this.#handlerArgumentNextUse,
+				instructionOpcode: this.#instructionOpcode,
+				instructionBlock: this.#instructionBlock,
+				instructionPrevious: this.#instructionPrevious,
+				instructionNext: this.#instructionNext,
+				instructionOperandStart: this.#instructionOperandStart,
+				instructionOperandCount: this.#instructionOperandCount,
+				instructionResultStart: this.#instructionResultStart,
+				instructionResultCount: this.#instructionResultCount,
+				instructionSourcePosition: this.#instructionSourcePosition,
+				instructionEffectRefinementRef: this.#instructionEffectRefinementRef,
+				instructionTerminatorEdgeStart: this.#instructionTerminatorEdgeStart,
+				instructionTerminatorEdgeCount: this.#instructionTerminatorEdgeCount,
+				instructionTerminatorFact: this.#instructionTerminatorFact,
+				operands: this.#operands,
+				operandUses: this.#operandUses,
+				results: this.#results,
+				terminatorEdgeBlock: this.#terminatorEdgeBlock,
+				terminatorEdgeArgumentStart: this.#terminatorEdgeArgumentStart,
+				terminatorEdgeArgumentCount: this.#terminatorEdgeArgumentCount,
+				valueLive: this.#valueLive,
+				valueRepresentation: this.#valueRepresentation,
+				valueDefinitionKind: this.#valueDefinitionKind,
+				valueDefinitionOwner: this.#valueDefinitionOwner,
+				valueDefinitionIndex: this.#valueDefinitionIndex,
+				valueFirstUse: this.#valueFirstUse,
+				valueUseCount: this.#valueUseCount,
+				valueFirstHandlerUse: this.#valueFirstHandlerUse,
+				valueHandlerUseCount: this.#valueHandlerUseCount,
+				useLive: this.#useLive,
+				useValue: this.#useValue,
+				useInstruction: this.#useInstruction,
+				useOperand: this.#useOperand,
+				usePrevious: this.#usePrevious,
+				useNext: this.#useNext,
+				freeUses: this.#freeUses,
+				instructionPayload: this.#instructionPayload,
+				terminatorEdgeCaseValue: this.#terminatorEdgeCaseValue,
+				facts: this.#facts,
+				effectRefinements: this.#effectRefinements,
+			},
+			freeRanges: {
+				blockParameterFreeBySize: this.#blockParameterFreeBySize,
+				handlerArgumentFreeBySize: this.#handlerArgumentFreeBySize,
+				operandFreeBySize: this.#operandFreeBySize,
+				terminatorEdgeFreeBySize: this.#terminatorEdgeFreeBySize,
+			},
 		};
 	}
 
@@ -3093,6 +3279,22 @@ export class CoreProgram {
 		// Every cross-function dependency of a primary session passes through here.
 		if (this.#primaryTrace !== undefined) this.#primaryTrace.read(id);
 		return fn;
+	}
+
+	/** Rebuild mutable columns and the kernel for this program's registry and tables. */
+	rebuildFunctionRecord(record: CoreFunctionRecord): CoreFunctionStore {
+		if (record.kind !== "core-function" || record.generation !== this.#generation)
+			throw new Error("Core function record belongs to a different generation");
+		checkCoreFunctionRecordExtents(record);
+		return new CoreFunctionStore(
+			CORE_STORE_MUTATION,
+			this,
+			record.function,
+			record,
+			record.generation,
+			undefined,
+			record,
+		);
 	}
 
 	_openEditor(functionId: CoreFunctionId): CoreEditor {
