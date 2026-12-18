@@ -4,6 +4,8 @@ import {
 	checkSerialReproduction,
 	lowerBound,
 	parsePrimaryTrace,
+	readPrimaryAheadCosts,
+	replayPrimaryAhead,
 	replayPrimaryTrace,
 } from "../scripts/core-primary-replay.ts";
 import type { SerialReference } from "../scripts/core-primary-replay.ts";
@@ -240,4 +242,102 @@ it("lets B-declared wait for a declared writer instead of rerunning its readers"
 	);
 	expect(retriesAtFour(text, "B-retry")).toBe(3);
 	expect(retriesAtFour(text, "B-declared")).toBe(0);
+});
+
+it("prices and retries a run-ahead attempt that consumed a stale read", () => {
+	const text = traceText([{ ns: 3e6 }, { ns: 3e6 }, { ns: 3e6 }]);
+	const measurements = readPrimaryAheadCosts(
+		JSON.stringify({
+			primary: { host: "node", isolation: "ahead:4" },
+			primaryCosts: {
+				sessions: [0, 1, 2].map((ordinal) => ({
+					ordinal,
+					function: ordinal + 100,
+					dispatchedAfter: -1,
+					outcome: ordinal === 1 ? "retried" : "committed",
+					fallbackStage: ordinal === 1 ? "validation" : undefined,
+					fallbackReasons: ordinal === 1 ? ["static-cell-budget"] : [],
+					dispatchNs: 10,
+					projectionNs: 5,
+					runNs: 100,
+					validationNs: 30,
+					commitNs: ordinal === 1 ? 0 : 20,
+					projectedReads: { "static-cell": 1 },
+				})),
+			},
+		}),
+	);
+	const report = replayPrimaryAhead(
+		parsePrimaryTrace(text),
+		referenceFor(text),
+		measurements,
+		{
+			...DEFAULT_PARAMETERS,
+			bandwidthSlowdownPerParticipant: 0,
+			batchNs: 0,
+			factNs: 0,
+			transferNsPerInstruction: 0,
+			ownerSetupNs: 0,
+			workerSetupNs: 0,
+		},
+	);
+	const run = report.runs.find(
+		(run) => run.participants === 4 && run.schedule === "dynamic-batches",
+	)!;
+	expect(report.eligibleNs).toBe(6e6);
+	expect(report.fallbacks).toEqual({ "static-cell-budget": 1 });
+	expect(run.result).toMatchObject({
+		retries: 1,
+		wastedNs: 95,
+		owner: { rerunNs: 3e6, commitNs: 80, prepNs: 30 },
+	});
+});
+
+it("rejects cost samples that name a different function from the serial trace", () => {
+	const text = traceText([{ ns: 100 }]);
+	const measurements = readPrimaryAheadCosts(
+		JSON.stringify({
+			primary: { host: "node", isolation: "ahead:4" },
+			primaryCosts: { sessions: [{ ordinal: 0, function: 999 }] },
+		}),
+	);
+	expect(() =>
+		replayPrimaryAhead(parsePrimaryTrace(text), referenceFor(text), measurements),
+	).toThrow("mismatched run-ahead record at ordinal 0");
+});
+
+it("keeps fixed replay groups inside the measured dispatch window", () => {
+	const text = traceText(Array.from({ length: 32 }, () => ({ ns: 1e6 })));
+	const lookahead = 4;
+	const measurements = readPrimaryAheadCosts(
+		JSON.stringify({
+			primary: { host: "node", isolation: `ahead:${lookahead}` },
+			primaryCosts: {
+				sessions: Array.from({ length: 32 }, (_, ordinal) => ({
+					ordinal,
+					function: ordinal + 100,
+					dispatchedAfter: Math.max(-1, ordinal - lookahead),
+					outcome: "committed",
+					fallbackReasons: [],
+					dispatchNs: 10,
+					projectionNs: 5,
+					runNs: 1e6,
+					validationNs: 30,
+					commitNs: 20,
+					projectedReads: {},
+				})),
+			},
+		}),
+	);
+	const report = replayPrimaryAhead(
+		parsePrimaryTrace(text),
+		referenceFor(text),
+		measurements,
+		{ ...DEFAULT_PARAMETERS, workerSetupNs: 0, ownerSetupNs: 0 },
+	);
+	const fixed = report.runs.find(
+		(run) => run.participants === 4 && run.schedule === "fixed-groups",
+	)!;
+	expect(fixed.result.workerSessions).toBeGreaterThan(0);
+	expect(fixed.result.maxStaged).toBeLessThanOrEqual(lookahead);
 });

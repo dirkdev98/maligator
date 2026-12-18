@@ -708,6 +708,17 @@ kinds and lexical slot writers it changed, and pass that trace with `--probe` so
 retries count only consults that really change. The probe runs its own analyses,
 so it costs time and memory but leaves the output unchanged.
 
+The isolated primary path measures worker costs and staleness on one thread.
+`MAL_CORE_PRIMARY_ISOLATION=inline` runs each session on a private store rebuilt
+from its function record, stages its program writes and publishes them at its
+serial turn. `MAL_CORE_PRIMARY_ISOLATION=ahead:N` starts each attempt N turns early
+against projected committed answers, revalidates every recorded read at its turn
+and reruns the session serially on a mismatch. Output must match serial in every
+mode. `bench:quick` selects the candidate arm's mode with `--primary-inline` or
+`--primary-ahead N` and records per-session costs with `--primary-costs`; pass that
+run's driver output to the replay with `--ahead-costs` to price the measured
+attempts instead of the modeled ones.
+
 To see how far an input edit reaches through the primary loop, trace the same
 frozen input before and after the edit and compare the traces with
 `npm run bench:primary-trace-diff`. It matches sessions by source name and

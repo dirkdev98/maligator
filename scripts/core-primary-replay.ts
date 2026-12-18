@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { parseArgs } from "node:util";
+import type { CorePrimarySessionMeasurement } from "../src/compiler/core/core-primary-execution.ts";
 import {
 	CORE_PRIMARY_PHASES,
 	CORE_STATIC_CELL_BUDGET,
@@ -14,7 +15,8 @@ import {
 
 const help = `usage: npm run bench:primary-replay -- <trace.ndjson> --reference-wall-ms MS
          (--reference-phases-ms A,B,C,D,E | --reference-primary-ms MS)
-         [--reference-label TEXT] [--probe PROBE.ndjson] [--set name=value ...] [--output DIR]
+         [--reference-label TEXT] [--probe PROBE.ndjson | --ahead-costs DRIVER.json]
+         [--set name=value ...] [--output DIR]
 
 Replays a Core primary-loop trace (bench/self-compile.mts with MAL_CORE_PRIMARY_TRACE)
 with one to four participants and decides whether primary workers can save 5% of the
@@ -22,6 +24,8 @@ serial self-compile wall time. The trace's session times are scaled to the refer
 primary phase times; every cost is a named parameter (--set) and appears in the output.
 --probe takes the measured stale answers and declared dependencies from a trace of the
 same compile recorded with MAL_CORE_PRIMARY_PROBE=1, whose own times are not used.
+--ahead-costs prices the recorded ahead snapshot, charges discarded work, and uses the
+reported lookahead. Use stdout from a parity-checked --primary-ahead --primary-costs run.
 Writes replay.json and replay.txt to DIR (default .cache/core-primary-replay/<trace>).`;
 
 // Mirrors CELL_PROOF_CHANGES in core-static-value-cells.ts: the commit domains whose
@@ -829,6 +833,9 @@ interface SimSession {
 	readonly work: number;
 	/** Worker part when the owner answers the shared queries while preparing the packet. */
 	readonly workerWork: number;
+	readonly sideWork: number;
+	readonly retryValidation: number;
+	readonly retryValidationRemote: number;
 	readonly prep: number;
 	readonly workerExtra: number;
 	readonly commitRemote: number;
@@ -889,6 +896,9 @@ function prepareSessions(
 			owner,
 			work,
 			workerWork: work - shared,
+			sideWork: work,
+			retryValidation: validation,
+			retryValidationRemote: validation,
 			prep:
 				parameters.dispatchNs +
 				transfer * session.instructionsBefore +
@@ -1065,7 +1075,7 @@ function simulate(
 				work < parameters.batchTargetNs
 			) {
 				const j = group[index]!;
-				if (!ready(j) || sessions[j]!.work > fitsNs) break;
+				if (!inWindow(j) || !ready(j) || sessions[j]!.sideWork > fitsNs) break;
 				batch.push(j);
 				work += sessions[j]!.work;
 				index++;
@@ -1078,7 +1088,7 @@ function simulate(
 			for (let j = front; j < n && inWindow(j); j++)
 				if (
 					ready(j) &&
-					sessions[j]!.work <= fitsNs &&
+					sessions[j]!.sideWork <= fitsNs &&
 					(best < 0 || sessions[j]!.work > sessions[best]!.work)
 				)
 					best = j;
@@ -1090,7 +1100,7 @@ function simulate(
 			j < n && inWindow(j) && batch.length < limit && work < parameters.batchTargetNs;
 			j++
 		)
-			if (ready(j) && sessions[j]!.work <= fitsNs) {
+			if (ready(j) && sessions[j]!.sideWork <= fitsNs) {
 				batch.push(j);
 				work += sessions[j]!.work;
 			}
@@ -1113,9 +1123,10 @@ function simulate(
 			retries &&
 			(model !== "B-retry-bound" || retried(j, parameters.retryShare))
 		) {
-			const validation = parameters.validationNsPerFact * session.facts;
+			const validation =
+				onWorker[j] === 1 ? session.retryValidationRemote : session.retryValidation;
 			counts.retries++;
-			counts.wastedNs += onWorker[j] === 1 ? session.workerWork : session.work;
+			counts.wastedNs += onWorker[j] === 1 ? session.workerWork : session.sideWork;
 			owner.commitNs += validation;
 			owner.rerunNs += session.work + session.glue;
 			t += validation + session.work + session.glue;
@@ -1192,9 +1203,9 @@ function simulate(
 			const j = side[0]!;
 			status[j] = RUNNING;
 			dispatchedAt[j] = c;
-			t += sessions[j]!.work;
+			t += sessions[j]!.sideWork;
 			finishAt[j] = t;
-			owner.sideNs += sessions[j]!.work;
+			owner.sideNs += sessions[j]!.sideWork;
 			counts.ownerSideSessions++;
 			staged++;
 			counts.maxStaged = Math.max(counts.maxStaged, staged);
@@ -1473,6 +1484,205 @@ const SENSITIVITY_MODELS: ReadonlyArray<ReplayModel> = [
 	"B-no-retry",
 ];
 
+interface PrimaryAheadCosts {
+	readonly host: string;
+	readonly lookahead: number;
+	readonly sessions: ReadonlyArray<CorePrimarySessionMeasurement>;
+}
+
+export function readPrimaryAheadCosts(text: string): PrimaryAheadCosts {
+	const parsed = JSON.parse(text) as {
+		primary?: { readonly host?: string; readonly isolation?: string };
+		primaryCosts?: { readonly sessions?: ReadonlyArray<CorePrimarySessionMeasurement> };
+	};
+	const mode = parsed.primary?.isolation ?? "";
+	const lookahead = Number(mode.slice("ahead:".length));
+	const sessions = parsed.primaryCosts?.sessions;
+	if (
+		!mode.startsWith("ahead:") ||
+		!Number.isSafeInteger(lookahead) ||
+		lookahead <= 0 ||
+		typeof parsed.primary?.host !== "string" ||
+		!Array.isArray(sessions) ||
+		sessions.length === 0
+	)
+		throw new Error("expected Core run-ahead session costs");
+	return { host: parsed.primary.host, lookahead, sessions };
+}
+
+function simulateWithStretch(
+	prepare: (stretch: number) => ReadonlyArray<SimSession>,
+	participants: number,
+	schedule: ReplaySchedule,
+	model: ReplayModel,
+	parameters: ReplayParameters,
+): { stretch: number; result: ScheduleResult } {
+	// Concurrency stretches work, and the stretched work changes average concurrency.
+	let stretch = concurrencyStretch(participants, parameters);
+	let result = simulate(prepare(stretch), participants, schedule, model, parameters);
+	for (let step = 0; step < 6; step++) {
+		const busy =
+			result.makespanNs -
+			result.owner.idleNs +
+			result.workerBusyNs.reduce((total, ns) => total + ns, 0);
+		const next = concurrencyStretch(busy / result.makespanNs, parameters);
+		if (Math.abs(next - stretch) < 1e-3) break;
+		stretch = next;
+		result = simulate(prepare(stretch), participants, schedule, model, parameters);
+	}
+	return { stretch, result };
+}
+
+export function replayPrimaryAhead(
+	trace: PrimaryTrace,
+	reference: SerialReference,
+	measured: PrimaryAheadCosts,
+	parameters: ReplayParameters = DEFAULT_PARAMETERS,
+) {
+	if (trace.host !== measured.host || trace.sessions.length !== measured.sessions.length)
+		throw new Error(
+			"run-ahead costs and serial trace must cover the same host and sessions",
+		);
+	const chosen = { ...parameters, lookahead: measured.lookahead };
+	checkSerialReproduction(trace, chosen);
+	const scaled = scaling(trace, reference);
+	let eligibleNs = 0;
+	let eligible = 0;
+	const fallbacks: Record<string, number> = {};
+	for (const [ordinal, session] of measured.sessions.entries()) {
+		const reasons = session.fallbackReasons;
+		if (
+			session.ordinal !== ordinal ||
+			session.function !== trace.sessions[ordinal]!.function ||
+			session.dispatchedAfter !== Math.max(-1, ordinal - measured.lookahead) ||
+			(session.outcome !== "committed" && session.outcome !== "retried") ||
+			(session.outcome === "committed") !== (session.fallbackStage === undefined) ||
+			[
+				session.dispatchNs,
+				session.runNs,
+				session.projectionNs,
+				session.validationNs,
+				session.commitNs,
+			].some((value) => !Number.isFinite(value) || value < 0) ||
+			session.projectionNs > session.runNs ||
+			session.projectedReads === undefined ||
+			Object.values(session.projectedReads).some(
+				(count) => !Number.isSafeInteger(count) || count < 0,
+			) ||
+			!Array.isArray(reasons) ||
+			reasons.some((reason) => typeof reason !== "string")
+		)
+			throw new Error(`mismatched run-ahead record at ordinal ${ordinal}`);
+		if (session.outcome === "committed") {
+			eligible++;
+			eligibleNs += scaled.sessionNs[ordinal]!;
+		}
+		for (const cause of session.fallbackReasons)
+			fallbacks[cause] = (fallbacks[cause] ?? 0) + 1;
+	}
+
+	const prepare = (stretch: number) =>
+		trace.sessions.map((session): SimSession => {
+			const ordinal = session.ordinal;
+			const sample = measured.sessions[ordinal]!;
+			const retry = sample.outcome === "retried";
+			const hasResult = sample.fallbackStage !== "dispatch";
+			const facts = Object.values(sample.projectedReads).reduce(
+				(total, count) => total + count,
+				0,
+			);
+			const transferIn = parameters.transferNsPerInstruction * session.instructionsBefore;
+			const transferOut = hasResult
+				? parameters.transferNsPerInstruction * session.instructionsAfter
+				: 0;
+			const retryValidation = sample.validationNs + sample.commitNs;
+			return {
+				ordinal,
+				owner: false,
+				work: scaled.sessionNs[ordinal]! * stretch,
+				workerWork: (sample.runNs - sample.projectionNs) * stretch,
+				sideWork: sample.dispatchNs + sample.runNs * stretch,
+				retryValidation,
+				retryValidationRemote: retryValidation + transferOut,
+				prep:
+					sample.dispatchNs +
+					sample.projectionNs +
+					transferIn +
+					parameters.factNs * facts,
+				workerExtra: transferIn + transferOut,
+				commitLocal: retryValidation + scaled.glueNs,
+				commitRemote: retryValidation + transferOut + scaled.glueNs,
+				glue: scaled.glueNs,
+				facts,
+				// A scheduled attempt uses the snapshot taken at its recorded dispatch boundary.
+				// Admission may decide to run the head directly, or schedule that held attempt.
+				latestDependency: retry ? ordinal - 1 : -1,
+				latestRecorded: sample.fallbackStage === "validation" ? ordinal - 1 : -1,
+				latestMeasured: sample.fallbackStage === "validation" ? ordinal - 1 : -1,
+				latestDeclared: -1,
+				latestBy: { cell: -1, direct: -1, data: -1 },
+			};
+		});
+	const runs = [];
+	for (const participants of [1, 2, 3, 4]) {
+		for (const schedule of REPLAY_SCHEDULES) {
+			const { stretch, result } = simulateWithStretch(
+				prepare,
+				participants,
+				schedule,
+				"B-retry",
+				chosen,
+			);
+			runs.push({
+				participants,
+				schedule,
+				stretch,
+				result,
+				savingNs: scaled.serialLoopNs - result.makespanNs,
+			});
+		}
+	}
+	const four = runs.filter((run) => run.participants === 4);
+	const best = four.reduce((left, right) =>
+		left.savingNs >= right.savingNs ? left : right,
+	);
+	const neededNs = 0.05 * reference.wallNs;
+	return {
+		reference,
+		parameters: chosen,
+		host: measured.host,
+		loopNs: scaled.serialLoopNs,
+		sessions: measured.sessions.length,
+		eligible,
+		eligibleNs,
+		fallbacks,
+		runs,
+		neededNs,
+		best,
+		passes: best.savingNs >= neededNs,
+	};
+}
+
+type PrimaryAheadReplayReport = ReturnType<typeof replayPrimaryAhead>;
+
+function formatPrimaryAheadReplay(report: PrimaryAheadReplayReport): string {
+	const seconds = (ns: number) => (ns / 1e9).toFixed(3);
+	return [
+		`${report.host} reference ${report.reference.label}, lookahead ${report.parameters.lookahead}`,
+		`Reference wall ${seconds(report.reference.wallNs)} s, primary loop ${seconds(report.loopNs)} s`,
+		`Committed ${report.eligible} of ${report.sessions} attempts, with ${seconds(report.eligibleNs)} s of serial work`,
+		...Object.entries(report.fallbacks).map(([reason, count]) => `  ${reason} ${count}`),
+		"Each replayed attempt uses the recorded dispatch snapshot and outcomes. Costs include measured dispatch, owner proof preparation, validation, publication and failed attempts. Packet packing, transfer and contention use the replay parameters.",
+		...report.runs
+			.filter((run) => run.participants === 4)
+			.map(
+				(run) =>
+					`  ${run.schedule} saves ${seconds(run.savingNs)} s, with ${run.result.retries} reruns`,
+			),
+		`Four participants ${report.passes ? "reach" : "miss"} 5% (${seconds(report.neededNs)} s)`,
+	].join("\n");
+}
+
 function percentile(sorted: ReadonlyArray<number>, share: number): number {
 	return sorted.length === 0
 		? 0
@@ -1499,32 +1709,13 @@ export function replayPrimaryTrace(
 		participants: number,
 		chosen: ReplayParameters,
 	): ReplayRun => {
-		// The stretch follows the schedule's average concurrency, which the stretch changes
-		// in turn; a few fixed-point steps settle it to well under a percent.
-		let stretch = concurrencyStretch(participants, chosen);
-		let result = simulate(
-			prepareSessions(trace, scaled, chosen, model, stretch),
+		const { stretch, result } = simulateWithStretch(
+			(stretch) => prepareSessions(trace, scaled, chosen, model, stretch),
 			participants,
 			schedule,
 			model,
 			chosen,
 		);
-		for (let step = 0; step < 6; step++) {
-			const busy =
-				result.makespanNs -
-				result.owner.idleNs +
-				result.workerBusyNs.reduce((total, ns) => total + ns, 0);
-			const next = concurrencyStretch(busy / result.makespanNs, chosen);
-			if (Math.abs(next - stretch) < 1e-3) break;
-			stretch = next;
-			result = simulate(
-				prepareSessions(trace, scaled, chosen, model, stretch),
-				participants,
-				schedule,
-				model,
-				chosen,
-			);
-		}
 		const savingNs = scaled.serialLoopNs - result.makespanNs;
 		return {
 			model,
@@ -1988,6 +2179,7 @@ function main(): void {
 			"reference-primary-ms": { type: "string" },
 			"reference-label": { type: "string", default: "reference" },
 			probe: { type: "string" },
+			"ahead-costs": { type: "string" },
 			set: { type: "string", multiple: true, default: [] },
 			output: { type: "string" },
 			help: { type: "boolean", short: "h" },
@@ -2030,16 +2222,25 @@ function main(): void {
 					timing,
 					parsePrimaryTrace(readFileSync(path.resolve(values.probe), "utf8")),
 				);
-	const report = replayPrimaryTrace(
-		trace,
-		{
-			label: values["reference-label"],
-			wallNs: wallMs! * 1e6,
-			phaseNs: phases?.map((phase) => phase * 1e6),
-			primaryNs: primaryMs * 1e6,
-		},
-		parameters as unknown as ReplayParameters,
-	);
+	const reference = {
+		label: values["reference-label"],
+		wallNs: wallMs! * 1e6,
+		phaseNs: phases?.map((phase) => phase * 1e6),
+		primaryNs: primaryMs * 1e6,
+	};
+	const costs = parameters as unknown as ReplayParameters;
+	const aheadPath = values["ahead-costs"];
+	if (aheadPath !== undefined && values.probe !== undefined)
+		throw new Error("--ahead-costs uses measured outcomes in place of --probe");
+	const report =
+		aheadPath === undefined
+			? replayPrimaryTrace(trace, reference, costs)
+			: replayPrimaryAhead(
+					trace,
+					reference,
+					readPrimaryAheadCosts(readFileSync(path.resolve(aheadPath), "utf8")),
+					costs,
+				);
 	const output = path.resolve(
 		values.output ??
 			path.join(
@@ -2049,7 +2250,10 @@ function main(): void {
 			),
 	);
 	mkdirSync(output, { recursive: true });
-	const text = formatReplayReport(report);
+	const text =
+		"eligibleNs" in report
+			? formatPrimaryAheadReplay(report)
+			: formatReplayReport(report);
 	writeFileSync(
 		path.join(output, "replay.json"),
 		`${JSON.stringify(report, null, "\t")}\n`,

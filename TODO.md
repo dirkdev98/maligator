@@ -596,28 +596,6 @@ Runtime eval may remove source closure without invalidating authority closure.
       CPU from 3.32% to 2.08%. If the shard still runs near the budget, attribute
       the remaining time across the generated-object build before splitting units.
 
-- [ ] Pilot primary workers on the self-compile. At four participants the replay
-      saves 9.20 s of 77.55 s when a worker session reruns only if a session in its
-      window changed what it consults (22 of 3,408 possibly stale sessions at
-      lookahead 256), and 7.62 s when sessions wait for the functions their body
-      names; the 5% target is 3.88 s. Validate at commit by comparing what
-      `CorePrimaryStaleProbe` compares (shared cell answers, captured-cell kinds,
-      lexical slot writers), keep the lookahead at 32 or more (lookahead 4 saves
-      3.77 s), and measure the pilot against the uninstrumented serial run.
-
-- [ ] Isolate the primary session's shared proofs. With staged program writes, 91.8%
-      of inline self-compile sessions (90% of loop time) reach the owner only through
-      shared proofs and exclusion witnesses, and 4.1% also read other functions
-      directly: witness access in 95% of sessions, program-flow revision reads in 57%,
-      static-cell queries in 48% and captured-cell kinds in 40%. Project exact
-      static-cell, captured-kind, global-slot and private-field answers, including
-      negative ones, and the direct reads. Keep effectful witness state and both visit
-      budgets on the owner, revalidate each use against earlier turns and local edits,
-      and rerun the five phases when a proof or a symbolic ID can't be reused. Staged
-      commits cost about 380 µs per session natively with relocation and validation,
-      so reprice the replay with measured validation, publication and transfer costs
-      before opening workers at the 5% gate.
-
 ## Iteration and loop regions
 
 An existing iterator cursor is not, by itself, permission to delete its language
