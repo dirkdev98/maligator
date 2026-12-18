@@ -1197,15 +1197,11 @@ distinct when measuring text work.
       runtime loading of targets outside the static graph. Preserve top-level-await
       sibling scheduling and fulfillment/rejection order.
 
-- [ ] Give a module one instance per real file, as Node does. The resolver keys
-      modules by the path it walked; only `import.meta.resolve` results go through
-      `realpath`. Node's CommonJS and ES module resolvers both resolve links to real
-      paths unless `--preserve-symlinks` is set, so a package reached through two
-      links (pnpm's layout, `npm link`, workspaces) is one instance in Node and
-      several in a Maligator build. Before `82917e220` a `node_modules/node_modules`
-      self-link loaded 149 of the DX app's files under up to 9 paths each. Decide the
-      identity rule against Node's, with a fixture that reaches one package through
-      two links.
+- [ ] Check a project's own files before its packages in `dependenciesUnchanged`.
+      Modules are keyed by their real path, so linked package files now sort before
+      the project's and a leaf edit finds its changed file 1 to 5 ms later on the DX
+      app. Keep a change that brings the DX leaf edit back within 1% with identical
+      output.
 
 - [ ] Implement import-defer syntax and semantics. Integrate it with linking,
       evaluation state, cycles, and failure propagation.
