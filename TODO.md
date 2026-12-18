@@ -456,6 +456,25 @@ compilation both contribute to developer-loop latency.
       brings the partition to +2% cold and +1% warm without changing what an edit
       recompiles.
 
+- [ ] Remove the remaining per-isolate startup work from native CLI commands. A
+      one-shot `maligator test` (`prepareTests`) and a development `build` still start
+      a compiler worker isolate (about 0.13 B instructions on a warm DX run) to prepare
+      what the CLI isolate could. Every isolate also atomizes all 28,018 image string
+      constants at `mal_vm_init`, about 32 M instructions, mostly FNV hashing that
+      precomputed hashes in `MAL_STRING_ROW` would remove. Eager compiler tables cost
+      about 40 M of the 76 M module evaluation, led by `host-result-contracts.ts` at
+      about 22 M. None reaches 10% of a warm `run` alone; measure them together against
+      a 5% gate on warm `run` and `--version` (Bun's bare startup is 0.080 B against
+      Maligator's 0.164 B).
+
+- [ ] Release the compile heap before a long-running `maligator run` application
+      starts. After a cold compile the CLI process stays at its peak, 347 MB against
+      104 MB after a warm start, for the application's lifetime, because nothing
+      collects the prepare session's garbage or returns its pages while the CLI
+      isolate only waits. Collect once `prepareCommand` returns and let the heap
+      return free blocks; gate on steady RSS of the DX `dev-app.mts` server under
+      `run`, with cold and warm `run` instructions within 1%.
+
 - [ ] Release the cache artifact pins of a native `run`. Every warm `maligator run`
       leaves one `<pid>-<uuid>` directory per image artifact under `.artifact-pins-v1`
       until cache maintenance sees the process is gone, and the next run creates fresh
