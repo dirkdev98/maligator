@@ -834,6 +834,10 @@ Reports and the shared build cache remain outside that disposable directory.
 Each native test file owns nested scratch for temporary files and default harness
 outputs. Cleanup runs after that file's teardown, so completed files do not accumulate
 storage throughout a shard. `--keep-artifacts` retains these directories too.
+Artifact stores inside the runner's temporary directory check staged bytes against a
+per-store limit before writing. Set `MAL_TEST_CACHE_MAX_BYTES` to change the default
+4 GiB limit for fixtures that build larger caches. The shared build cache has its own
+maintenance budget.
 
 ## Cache ownership
 

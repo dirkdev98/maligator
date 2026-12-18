@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
-import { readVerifiedArtifact } from "./artifact-store.ts";
-import { pinCacheArtifact, publishCacheManifest } from "./cache-management.ts";
+import { publishCacheManifest, readVerifiedArtifact } from "./artifact-store.ts";
+import { pinCacheArtifact } from "./cache-management.ts";
 import { maligatorCacheDirectory } from "./cache-root.ts";
 import type { WorkerEntryDeclaration } from "./compiler/frontend/worker-entries.ts";
 import { developmentWorkerManifest } from "./compiler/pipeline/compile-worker-images.ts";

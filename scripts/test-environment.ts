@@ -11,6 +11,17 @@ const ambientRuntimeVariables = new Set([
 ]);
 const ambientRuntimePrefixes = ["DYLD_", "LD_", "MALLOC_", "Malloc"];
 
+/** Limit artifact stores fixtures create inside the runner's disposable directory. */
+export function privateTestCacheEnvironment(
+	root: string,
+	source: NodeJS.ProcessEnv,
+): NodeJS.ProcessEnv {
+	return {
+		MAL_TEST_CACHE_ROOT: root,
+		MAL_TEST_CACHE_MAX_BYTES: source.MAL_TEST_CACHE_MAX_BYTES ?? String(4 * 1024 ** 3),
+	};
+}
+
 export function cleanTestEnvironment(
 	overrides: NodeJS.ProcessEnv = {},
 	source: NodeJS.ProcessEnv = process.env,
@@ -23,6 +34,8 @@ export function cleanTestEnvironment(
 					name === "MAL_SHARED_BUILD_JOBS" ||
 					name === "MAL_SHARED_BUILD_SLOTS" ||
 					name === "MAL_SANITIZER_WORKERS" ||
+					name === "MAL_TEST_CACHE_ROOT" ||
+					name === "MAL_TEST_CACHE_MAX_BYTES" ||
 					// Live-service opt-ins describe the host, not the runtime under test.
 					name.startsWith("MAL_POSTGRES_")) &&
 				(!name.startsWith("T262_") ||

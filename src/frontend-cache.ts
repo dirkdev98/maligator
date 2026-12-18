@@ -7,6 +7,7 @@ import {
 	artifactRevisionRejected,
 	fileIdentity,
 	withArtifactFileLock,
+	writeCacheArtifact,
 } from "./artifact-store.ts";
 import { writeFileAtomically } from "./atomic-file.ts";
 import {
@@ -425,7 +426,12 @@ export class FrontendCompilationSession {
 				parses: { ...current?.parses, ...learned.parses },
 				loads: { ...current?.loads, ...learned.loads },
 			} satisfies ModuleParseManifest;
-			writeFileAtomically(file, `${JSON.stringify(manifest)}\n`);
+			const contents = `${JSON.stringify(manifest)}\n`;
+			writeCacheArtifact(
+				path.dirname(path.dirname(file)),
+				Buffer.byteLength(contents),
+				() => writeFileAtomically(file, contents),
+			);
 		}
 	}
 
@@ -448,7 +454,13 @@ export class FrontendCompilationSession {
 			...this.#digestManifest,
 			files: { ...current?.files, ...this.#digestManifest.files },
 		};
-		writeFileAtomically(this.#digestManifestPath, `${JSON.stringify(manifest)}\n`);
+		const file = this.#digestManifestPath;
+		const contents = `${JSON.stringify(manifest)}\n`;
+		writeCacheArtifact(
+			path.dirname(path.dirname(file)),
+			Buffer.byteLength(contents),
+			() => writeFileAtomically(file, contents),
+		);
 		this.#digestManifest = manifest;
 		this.#digestManifestDirty = false;
 	}
@@ -521,7 +533,9 @@ function publishFrontendArtifact(
 			// Directory damage is the one case a rename cannot replace.
 			if (previous?.isDirectory() === true)
 				rmSync(file, { recursive: true, force: true });
-			writeFileAtomically(file, contents);
+			const cacheRoot =
+				path.basename(root) === FRONTEND_ARTIFACT_DIRECTORY ? path.dirname(root) : root;
+			writeCacheArtifact(cacheRoot, size, () => writeFileAtomically(file, contents));
 			const published = artifactIdentityAt(digest, file, false);
 			if (published?.size !== size)
 				throw new Error(`frontend artifact publication failed: ${file}`);

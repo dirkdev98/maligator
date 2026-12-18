@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { maligatorCacheBaseDirectory } from "../src/cache-root.ts";
+import { privateTestCacheEnvironment } from "./test-environment.ts";
 
 function stopTestProcesses(child: ChildProcess, signal: NodeJS.Signals): void {
 	if (child.pid === undefined) return;
@@ -73,6 +74,7 @@ export async function runTestProcess(
 			detached: process.platform !== "win32",
 			env: {
 				...options.environment,
+				...privateTestCacheEnvironment(temporary, options.environment),
 				MAL_TEST_KEEP_ARTIFACTS: options.keepArtifacts === true ? "1" : undefined,
 				// A nested run replaces any pool it inherited with its own, or with none.
 				MAL_SHARED_BUILD_JOBS: slots === undefined ? undefined : String(sharedBuildJobs),

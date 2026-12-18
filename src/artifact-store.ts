@@ -21,12 +21,15 @@ import {
 } from "node:fs";
 import type { Stats } from "node:fs";
 import * as path from "node:path";
+import { writeFileAtomically } from "./atomic-file.ts";
 import {
 	ARTIFACT_STORE_DIRECTORY,
+	assertPrivateTestCacheSpace,
 	pinCacheArtifact,
-	publishCacheManifest,
+	privateTestCacheLimit,
 	recordCacheGrowth,
 	touchCacheEntry,
+	withCachePublicationPins,
 } from "./cache-management.ts";
 import { processIsAlive } from "./process-state.ts";
 import { MALIGATOR_VERSION } from "./version.ts";
@@ -304,6 +307,29 @@ export function withArtifactFileLock<T>(lock: string, publish: () => T): T {
 	}
 }
 
+/** Reserve the unpublished copy's bytes before a write to a private fixture store. */
+export function writeCacheArtifact<T>(root: string, bytes: number, write: () => T): T {
+	const limit = privateTestCacheLimit(root);
+	if (limit === undefined) return write();
+	return withArtifactFileLock(path.join(root, ".private-test-cache-quota"), () => {
+		assertPrivateTestCacheSpace(root, bytes, limit);
+		return write();
+	});
+}
+
+export function publishCacheManifest(
+	root: string,
+	file: string,
+	edges: ReadonlyArray<string>,
+	contents: string,
+): void {
+	withCachePublicationPins(root, file, edges, () =>
+		writeCacheArtifact(root, Buffer.byteLength(contents), () =>
+			writeFileAtomically(file, contents),
+		),
+	);
+}
+
 /**
  * Writes the blob for `digest` from `source`, or leaves a blob that became valid while
  * this process waited. The lock is named by the digest because the action lock cannot
@@ -322,7 +348,7 @@ function publishBlob(root: string, digest: string, source: string, size: number)
 			// A rename cannot replace a directory, and no reader accepts one as a blob.
 			if (previous?.isDirectory() === true)
 				rmSync(blob, { recursive: true, force: true });
-			publishFileAtomically(source, blob, size);
+			writeCacheArtifact(root, size, () => publishFileAtomically(source, blob, size));
 			const growth = size - (previous?.isFile() === true ? previous.size : 0);
 			if (growth > 0) recordCacheGrowth(root, growth);
 		},

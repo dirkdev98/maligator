@@ -166,6 +166,34 @@ const blobDamage = [
 ];
 
 describe("layered artifact store", () => {
+	it("refuses an over-budget private publication while restoring the previous action", () => {
+		const privateDirectory = mkdtempSync(path.join(os.tmpdir(), "mal-private-store-"));
+		vi.stubEnv("MAL_TEST_CACHE_ROOT", privateDirectory);
+		vi.stubEnv("MAL_TEST_CACHE_MAX_BYTES", "2048");
+		try {
+			const root = path.join(privateDirectory, "cache");
+			const file = path.join(privateDirectory, "source");
+			const producer = artifactProducer("fixture", 1, "test");
+			const first = artifactActionKey(producer, "first");
+			const second = artifactActionKey(producer, "second");
+			const payload = Buffer.alloc(1024, "a");
+			const output = [{ name: "payload", file }];
+			writeFileSync(file, payload);
+			publishArtifactAction(root, "fixture", producer, first, output);
+			writeFileSync(file, Buffer.alloc(payload.length, "b"));
+			expect(() =>
+				publishArtifactAction(root, "fixture", producer, second, output),
+			).toThrow(/within its 2048-byte limit/);
+			expect(readArtifactAction(root, "fixture", producer, second)).toBeUndefined();
+			const cached = readArtifactAction(root, "fixture", producer, first);
+			expect(cached).toBeDefined();
+			expect(readFileSync(artifactOutput(cached!, "payload").path)).toEqual(payload);
+		} finally {
+			vi.unstubAllEnvs();
+			rmSync(privateDirectory, { recursive: true, force: true });
+		}
+	});
+
 	it.each([
 		{ name: "small", size: 12 },
 		{ name: "clone-sized", size: CLONED_BYTES },

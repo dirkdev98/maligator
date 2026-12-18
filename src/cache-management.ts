@@ -644,11 +644,11 @@ export function pinCacheArtifact(root: string, file: string): boolean {
  * next inventory. A sweep that missed the manifest must see its publication pins,
  * even if the publisher has exited by the time the sweep gets to those paths.
  */
-export function publishCacheManifest(
+export function withCachePublicationPins(
 	root: string,
 	file: string,
 	edges: ReadonlyArray<string>,
-	contents: string,
+	publish: () => void,
 ): void {
 	const name = `${process.pid}-${randomUUID()}`;
 	const markers: Array<string> = [];
@@ -662,7 +662,7 @@ export function publishCacheManifest(
 					ARTIFACT_PUBLICATIONS,
 				),
 			);
-		writeFileAtomically(file, contents);
+		publish();
 	} finally {
 		const sweeping = existsSync(path.join(root, PRUNE_LOCK));
 		for (const marker of markers) {
@@ -670,6 +670,36 @@ export function publishCacheManifest(
 			else rmSync(marker, { recursive: true, force: true });
 		}
 	}
+}
+
+/** Limit private test fixture stores that live under their runner's disposable root. */
+export function privateTestCacheLimit(root: string): number | undefined {
+	const testRoot = process.env.MAL_TEST_CACHE_ROOT;
+	const configured = process.env.MAL_TEST_CACHE_MAX_BYTES;
+	if (testRoot === undefined || configured === undefined) return undefined;
+	const relative = path.relative(testRoot, root);
+	if (
+		relative === ".." ||
+		relative.startsWith(`..${path.sep}`) ||
+		path.isAbsolute(relative)
+	)
+		return undefined;
+	const limit = Number(configured);
+	if (!Number.isSafeInteger(limit) || limit <= 0)
+		throw new RangeError("MAL_TEST_CACHE_MAX_BYTES must be a positive integer");
+	return limit;
+}
+
+/** Check staged-file headroom while holding the private store's publication lock. */
+export function assertPrivateTestCacheSpace(
+	root: string,
+	bytes: number,
+	limit: number,
+): void {
+	if (bytes > limit || treeSize(root) + bytes > limit)
+		throw new Error(
+			`private test cache at '${root}' cannot stage ${bytes} bytes within its ${limit}-byte limit`,
+		);
 }
 
 function pinEntries(directory: string): Array<string> {

@@ -1,9 +1,8 @@
 import { readFileSync } from "node:fs";
 import * as path from "node:path";
-import { readVerifiedArtifact } from "./artifact-store.ts";
+import { publishCacheManifest, readVerifiedArtifact } from "./artifact-store.ts";
 import type { ResolvedBuildConfig } from "./build-config.ts";
 import { assertEvalPolicy, assertRegexpPolicy } from "./build-config.ts";
-import { publishCacheManifest } from "./cache-management.ts";
 import { maligatorCacheDirectory } from "./cache-root.ts";
 import {
 	compilerConfigurationIdentity,

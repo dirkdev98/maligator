@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import * as path from "node:path";
 import {
 	ArtifactReadError,
+	publishCacheManifest,
 	readVerifiedArtifact,
 	verifyArtifactFile,
 } from "./artifact-store.ts";
@@ -10,7 +11,7 @@ import type { ResolvedBuildConfig } from "./build-config.ts";
 import { assertEvalPolicy, assertRegexpPolicy } from "./build-config.ts";
 import { compileBuildFragments } from "./build-fragment-cache.ts";
 import type { CompiledBuildFragments } from "./build-fragment-cache.ts";
-import { BUILD_FRONTEND_DIRECTORY, publishCacheManifest } from "./cache-management.ts";
+import { BUILD_FRONTEND_DIRECTORY } from "./cache-management.ts";
 import { maligatorCacheDirectory } from "./cache-root.ts";
 import {
 	compilerConfigurationIdentity,
