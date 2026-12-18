@@ -2284,8 +2284,8 @@ function resolveEmbedRequest(
 		const { packageName, subpath } = splitBareSpecifier(specifier);
 		let packageDir: string | undefined;
 		for (let dir = path.dirname(importerPath); ;) {
-			const candidate = path.join(dir, "node_modules", packageName);
-			if (isDirectory(candidate, ctx)) {
+			const candidate = packageLookupDirectory(dir, packageName);
+			if (candidate !== undefined && isDirectory(candidate, ctx)) {
 				packageDir = candidate;
 				break;
 			}
@@ -2444,6 +2444,20 @@ function lookupPackageScope(dir: string, ctx: ResolveContext): string | null {
 }
 
 /**
+ * Where a package walk looks for `packageName` from `dir`. A directory named
+ * `node_modules` gets no lookup of its own, as in Node's CommonJS `NODE_MODULES_PATHS`
+ * and in Bun for both module kinds. No installer writes `node_modules/node_modules`,
+ * so only a link back into the tree can fill it, and following one would give the
+ * package a second path and its dependents a second instance. Node's ES module
+ * resolver does look there, but it then resolves links to real paths.
+ */
+function packageLookupDirectory(dir: string, packageName: string): string | undefined {
+	return path.basename(dir) === "node_modules"
+		? undefined
+		: path.join(dir, "node_modules", packageName);
+}
+
+/**
  * Resolve a bare specifier (`pkg` or `pkg/subpath`, scoped or not): a package
  * importing its own name through `exports` first, then `node_modules` upward from the
  * importing directory.
@@ -2477,8 +2491,8 @@ function resolveBareSpecifier(
 
 	let dir = importerDir;
 	for (;;) {
-		const packageDir = path.join(dir, "node_modules", packageName);
-		if (isDirectory(packageDir, ctx)) {
+		const packageDir = packageLookupDirectory(dir, packageName);
+		if (packageDir !== undefined && isDirectory(packageDir, ctx)) {
 			const pkg = readPackageJson(path.join(packageDir, "package.json"), ctx);
 			if (pkg?.exports !== undefined && pkg.exports !== null) {
 				const resolved = resolveExports(

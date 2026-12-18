@@ -1063,6 +1063,43 @@ test("resolves wildcard package exports", () => {
 	);
 });
 
+test.each([
+	["import", "index.mjs", 'import "linked-only";\n'],
+	["require", "index.cjs", 'require("linked-only");\n'],
+])(
+	"a package's %s does not find a package only under node_modules/node_modules",
+	(kind, file, source) => {
+		const directory = `link-walk-${kind}`;
+		write(`${directory}/node_modules/node_modules/linked-only/index.js`, "");
+		write(`${directory}/node_modules/consumer/${file}`, source);
+		write(`${directory}/entry.mjs`, `import "consumer/${file}";\n`);
+
+		expect(() => buildModuleGraph(path.join(root, directory, "entry.mjs"))).toThrow(
+			/cannot find package 'linked-only'/,
+		);
+	},
+);
+
+test("a package inside node_modules finds its nested and sibling dependencies", () => {
+	write("sibling-walk/node_modules/sibling/index.js", "");
+	write("sibling-walk/node_modules/consumer/node_modules/nested/index.js", "");
+	write(
+		"sibling-walk/node_modules/consumer/index.mjs",
+		'import "nested";\nimport "sibling";\n',
+	);
+	write("sibling-walk/entry.mjs", 'import "consumer";\n');
+
+	const graph = buildModuleGraph(path.join(root, "sibling-walk/entry.mjs"));
+	expect(
+		depSummary(graph, "sibling-walk/node_modules/consumer/index.mjs").map(
+			(dependency) => dependency.resolved,
+		),
+	).toEqual([
+		"sibling-walk/node_modules/consumer/node_modules/nested/index.js",
+		"sibling-walk/node_modules/sibling/index.js",
+	]);
+});
+
 function resolvedDependency(entry: string): string {
 	const graph = buildModuleGraph(path.join(root, entry));
 	return path.relative(
