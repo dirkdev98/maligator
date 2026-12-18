@@ -27,6 +27,7 @@ import {
 	compileLazySourceBuiltinImage,
 	compileLinkedImage,
 	externalModulesOf,
+	lazySourceBuiltinProviders,
 	linkedImageEnvironment,
 	linkedImageRootImport,
 	moduleImageComponents,
@@ -191,6 +192,7 @@ interface ApplicationImageGroup {
  */
 function applicationImageGroups(
 	graph: ModuleGraph,
+	lazyProviders: ReadonlySet<string>,
 ): Array<ApplicationImageGroup> | undefined {
 	const members = new Set(
 		[...graph.modules.values()]
@@ -198,6 +200,7 @@ function applicationImageGroups(
 				(record) =>
 					record.host === undefined &&
 					record.external === undefined &&
+					!lazyProviders.has(record.path) &&
 					!isExternalModule(record.path),
 			)
 			.map((record) => record.path),
@@ -257,7 +260,10 @@ export function compileBuildFragments(
 		(modulePath) => !isExternalModule(modulePath),
 		requiredRoots,
 	);
-	const groups = applicationImageGroups(graph);
+	// An implicit provider registered by the leading image does not participate in
+	// application evaluation or require an eager source-builtin link.
+	const lazyProviders = lazySourceBuiltinProviders(graph, options.config);
+	const groups = applicationImageGroups(graph, lazyProviders);
 	const linkSourceBuiltinExports = canLinkSourceBuiltinExports(graph);
 	if (targets.length === 0 && (groups === undefined || groups.length < 2)) {
 		throw new UnsupportedLinkedImagesError("the graph has no image boundary");
@@ -273,11 +279,16 @@ export function compileBuildFragments(
 		phases: options.phases,
 		onCompilePhase: options.onCompilePhase,
 	});
-	const lazy = compileLazySourceBuiltinImage(environment, graph, {
-		platformSourceRoot: options.platformSourceRoot,
-		parseCache: options.session.moduleParses,
-		stripTypes: options.stripTypes,
-	});
+	const lazy = compileLazySourceBuiltinImage(
+		environment,
+		graph,
+		{
+			platformSourceRoot: options.platformSourceRoot,
+			parseCache: options.session.moduleParses,
+			stripTypes: options.stripTypes,
+		},
+		lazyProviders,
+	);
 	const dependencyArtifacts =
 		targets.length === 0
 			? []

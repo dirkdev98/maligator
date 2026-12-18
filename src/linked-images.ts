@@ -346,6 +346,23 @@ export function linkedImageRootImport(
 	return `import ${JSON.stringify(path.isAbsolute(name) ? specifier(name) : name)}${attributes};\n`;
 }
 
+/** Providers that can register before other images and still evaluate lazily. */
+export function lazySourceBuiltinProviders(
+	graph: ModuleGraph,
+	config: ResolvedBuildConfig,
+): ReadonlySet<string> {
+	if (
+		config.engine.eval ||
+		[...graph.modules.values()].some(({ dependencies }) =>
+			dependencies.some(
+				({ kind, specifier }) => kind === "dynamic" && specifier === null,
+			),
+		)
+	)
+		return new Set();
+	return implicitSourceBuiltinProviders(graph);
+}
+
 export function compileLazySourceBuiltinImage(
 	environment: LinkedImageEnvironment,
 	graph: ModuleGraph,
@@ -353,17 +370,8 @@ export function compileLazySourceBuiltinImage(
 		BuildModuleGraphOptions,
 		"platformSourceRoot" | "parseCache" | "stripTypes"
 	>,
+	providers = lazySourceBuiltinProviders(graph, environment.config),
 ): { artifact: LinkedImageArtifact; providers: ReadonlySet<string> } | undefined {
-	if (
-		environment.config.engine.eval ||
-		[...graph.modules.values()].some(({ dependencies }) =>
-			dependencies.some(
-				({ kind, specifier }) => kind === "dynamic" && specifier === null,
-			),
-		)
-	)
-		return undefined;
-	const providers = implicitSourceBuiltinProviders(graph);
 	if (providers.size === 0) return undefined;
 	const roots = [...providers].sort();
 	const owner = buildModuleGraph(

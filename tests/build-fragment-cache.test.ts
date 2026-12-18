@@ -89,6 +89,42 @@ describe("interpreted application images", () => {
 		expect(edited.wires).not.toEqual(original.wires);
 	});
 
+	it.each([
+		["prefix.mjs", 'export const prefix = "the answer ";'],
+		["suffix.mjs", 'export const suffix = ".";'],
+		["shout.mjs", "export const shout = (text) => text.toUpperCase() + '!';"],
+	])(
+		"reuses the importer when %s changes alongside a package with a computed require",
+		(leaf, source) => {
+			const { write, compile } = project({
+				...layered,
+				"entry.mjs": `
+					import { answer } from "answer";
+					import { label } from "./label.mjs";
+					import { shout } from "./shout.mjs";
+					import { suffix } from "./suffix.mjs";
+					console.log(shout(label(answer)) + suffix);
+				`,
+				"shout.mjs": "export const shout = (text) => text.toUpperCase();",
+				"suffix.mjs": 'export const suffix = "!";',
+				"node_modules/answer/package.json": '{"exports":"./index.cjs"}',
+				"node_modules/answer/index.cjs": `
+					exports.load = (name) => require(name);
+					exports.answer = typeof process.getBuiltinModule("node:test").test === "function" ? 42 : 0;
+				`,
+			});
+			const original = compile();
+
+			write(leaf, source);
+			const edited = compile();
+
+			expect(edited.fragmentArtifacts?.misses).toBe(1);
+			expect(edited.runtimeArtifacts.at(-1)!.digest).toBe(
+				original.runtimeArtifacts.at(-1)!.digest,
+			);
+		},
+	);
+
 	it("reuses resolved dependency images across sessions on a project-only edit", () => {
 		const { write, compile, pruneDependencyReferences } = project(layered);
 		compile();
