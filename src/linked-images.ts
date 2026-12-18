@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import * as path from "node:path";
+import { readVerifiedArtifact } from "./artifact-store.ts";
 import { writeFileAtomically } from "./atomic-file.ts";
 import type { ResolvedBuildConfig } from "./build-config.ts";
 import { assertEvalPolicy, assertRegexpPolicy } from "./build-config.ts";
@@ -499,10 +500,10 @@ function storedNativeImage(
 		compilerArtifact,
 		get programImage() {
 			if (programImage !== undefined) return programImage;
-			const compilerWire = new Uint8Array(readFileSync(compilerArtifact.path));
-			if (digest(compilerWire) !== compilerArtifact.digest) {
-				throw new Error(`corrupt linked image: ${compilerArtifact.path}`);
-			}
+			const compilerWire = readVerifiedArtifact(
+				compilerArtifact.path,
+				compilerArtifact.digest,
+			);
 			programImage = deserializeCompilerArtifact(compilerWire, { trustedProducer: true });
 			return programImage;
 		},
@@ -581,11 +582,7 @@ function readReference(
 }
 
 function storedWire(artifact: FrontendArtifactIdentity): Uint8Array {
-	const wire = new Uint8Array(readFileSync(artifact.path));
-	if (digest(wire) !== artifact.digest) {
-		throw new Error(`corrupt linked image: ${artifact.path}`);
-	}
-	return wire;
+	return readVerifiedArtifact(artifact.path, artifact.digest);
 }
 
 function storedImage(reference: LinkedImageReference): LinkedImageArtifact {

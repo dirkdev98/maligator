@@ -16,6 +16,7 @@ import {
 } from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { ARTIFACT_STORE_DIRECTORY } from "../src/cache-management.ts";
 import { maligatorCacheDirectory } from "../src/cache-root.ts";
 
 const usage = `usage: node scripts/ci-native-cache.ts import DIRECTORY [--shared]
@@ -379,6 +380,7 @@ export function importSnapshot(
 	root: string,
 	part: "shared" | "line" = "line",
 ): void {
+	const store = path.join(root, ARTIFACT_STORE_DIRECTORY);
 	const imported: Array<Entry> = [];
 	for (const entry of readEntries(directory)) {
 		const valid = entry.outputs.every((output) =>
@@ -389,12 +391,12 @@ export function importSnapshot(
 			continue;
 		}
 		for (const output of entry.outputs) {
-			const destination = blob(root, output.digest);
+			const destination = blob(store, output.digest);
 			if (!validBlob(destination, output.digest, output.size)) {
 				copyAtomically(blob(directory, output.digest), destination);
 			}
 		}
-		const manifest = path.join(root, entry.manifest);
+		const manifest = path.join(store, entry.manifest);
 		copyAtomically(path.join(directory, entry.manifest), manifest);
 		const lastUse = new Date(entry.mtimeMs);
 		utimesSync(manifest, lastUse, lastUse);
@@ -521,7 +523,8 @@ export function exportSnapshot(
 	const leftToShared = (key: string) =>
 		part === "line" && withoutShared?.has(key) === true;
 	const used = (mtimeMs: number) => usedSinceMs === undefined || mtimeMs >= usedSinceMs;
-	const allEntries = readEntries(root);
+	const store = path.join(root, ARTIFACT_STORE_DIRECTORY);
+	const allEntries = readEntries(store);
 	// An archive hit bypasses its object lookups. A later source edit needs those
 	// objects even when the archive and its members travel in different snapshots.
 	const memberUse = new Map<string, number>();
@@ -559,7 +562,7 @@ export function exportSnapshot(
 	) => {
 		for (const entry of selected) {
 			if (entry.lastUseMs < cutoff || bytes + entry.bytes > maxBytes) continue;
-			const sources = entry.outputs.map((output) => blob(root, output.digest));
+			const sources = entry.outputs.map((output) => blob(store, output.digest));
 			if (
 				sources.some(
 					(source, index) =>
@@ -573,7 +576,7 @@ export function exportSnapshot(
 				copyAtomically(source, blob(directory, entry.outputs[index]!.digest), true);
 			}
 			const manifest = path.join(directory, entry.manifest);
-			copyAtomically(path.join(root, entry.manifest), manifest);
+			copyAtomically(path.join(store, entry.manifest), manifest);
 			const lastUse = new Date(entry.lastUseMs);
 			utimesSync(manifest, lastUse, lastUse);
 			exported.push(entry);

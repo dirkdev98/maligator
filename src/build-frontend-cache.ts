@@ -1,10 +1,17 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import * as path from "node:path";
+import {
+	ArtifactReadError,
+	readVerifiedArtifact,
+	verifyArtifactFile,
+} from "./artifact-store.ts";
 import { embedDeclarationsOf, embedDeclarationsOfWires } from "./assets.ts";
 import { writeFileAtomically } from "./atomic-file.ts";
 import type { ResolvedBuildConfig } from "./build-config.ts";
 import { assertEvalPolicy, assertRegexpPolicy } from "./build-config.ts";
 import { compileBuildFragments } from "./build-fragment-cache.ts";
+import type { CompiledBuildFragments } from "./build-fragment-cache.ts";
+import { BUILD_FRONTEND_DIRECTORY } from "./cache-management.ts";
 import { maligatorCacheDirectory } from "./cache-root.ts";
 import {
 	compilerConfigurationIdentity,
@@ -46,11 +53,11 @@ import type {
 import type { CompileEntrypointOptions } from "./compiler/pipeline/compile-program-common.ts";
 import { compileWorkerImages } from "./compiler/pipeline/compile-worker-images.ts";
 import type { CompiledWorkerImage } from "./compiler/pipeline/compile-worker-images.ts";
-import { validateRootResolutionInputs } from "./compiler/root-compilation.ts";
-import type {
-	StartRootCompilation,
+import {
 	validateRootInputs,
+	validateRootResolutionInputs,
 } from "./compiler/root-compilation.ts";
+import type { StartRootCompilation } from "./compiler/root-compilation.ts";
 import type { CompilerDiagnostic } from "./compiler/shared/compiler-diagnostics.ts";
 import {
 	compilerProgramFactsFromConfig,
@@ -75,6 +82,7 @@ import type { RuntimeImage } from "./compiler/target/runtime-image.ts";
 import type { DependencyFragmentWorker } from "./dependency-fragment-cache.ts";
 import {
 	frontendArtifactCacheRoot,
+	frontendArtifactIdentity,
 	frontendCompilerArtifactIdentity,
 	frontendCompilerArtifactPath,
 	frontendDigest as digest,
@@ -99,11 +107,11 @@ import {
 } from "./worker-image-cache.ts";
 import type { WorkerImageArtifact } from "./worker-image-cache.ts";
 
-const BUILD_FRONTEND_CACHE_SCHEMA = 16;
+const BUILD_FRONTEND_CACHE_SCHEMA = 17;
 const BUILD_FRONTEND_PIPELINE_VERSION = 9;
 const BUILD_FRONTEND_CACHE_DIRECTORY = path.join(
 	maligatorCacheDirectory(),
-	"build-frontend",
+	BUILD_FRONTEND_DIRECTORY,
 );
 const platformSourceModules = new Map(SOURCE_HOST_MODULES);
 const platformSourceFiles = new Set(SOURCE_HOST_MODULES.values());
@@ -315,48 +323,10 @@ function dependenciesUnchanged(
 	});
 }
 
-function artifactIdentity(
-	digest: string,
-	artifactRoot: string,
-): BuildFrontendArtifactIdentity | undefined {
-	try {
-		const stats = statSync(frontendWirePath(digest, artifactRoot));
-		if (!stats.isFile()) return undefined;
-		return {
-			digest,
-			size: stats.size,
-			mtimeMs: stats.mtimeMs,
-			ctimeMs: stats.ctimeMs,
-			ino: stats.ino,
-			dev: stats.dev,
-		};
-	} catch {
-		return undefined;
-	}
-}
-
-function artifactsUnchanged(
-	artifacts: Array<BuildFrontendArtifactIdentity>,
-	artifactRoot: string,
-): boolean {
-	return artifacts.every((artifact) => {
-		const current = artifactIdentity(artifact.digest, artifactRoot);
-		return (
-			current !== undefined &&
-			current.size === artifact.size &&
-			current.mtimeMs === artifact.mtimeMs &&
-			current.ctimeMs === artifact.ctimeMs &&
-			current.ino === artifact.ino &&
-			current.dev === artifact.dev
-		);
-	});
-}
-
-function compilerArtifactUnchanged(
+function artifactUnchanged(
 	artifact: BuildFrontendArtifactIdentity,
-	artifactRoot: string,
+	current: BuildFrontendArtifactIdentity | undefined,
 ): boolean {
-	const current = frontendCompilerArtifactIdentity(artifact.digest, artifactRoot);
 	return (
 		current !== undefined &&
 		current.size === artifact.size &&
@@ -390,19 +360,16 @@ function validImageStats(value: unknown): value is ProgramImageStats {
 	);
 }
 
-function materializedArtifacts(
+function artifactFiles(
 	artifacts: Array<BuildFrontendArtifactIdentity>,
-	artifactRoot: string,
-): Array<Uint8Array> {
-	return artifacts.map((artifact) => {
-		const wire = new Uint8Array(
-			readFileSync(frontendWirePath(artifact.digest, artifactRoot)),
-		);
-		if (digest(wire) !== artifact.digest) {
-			throw new Error(`frontend artifact digest mismatch: ${artifact.digest}`);
-		}
-		return wire;
-	});
+	pathOf: (digest: string, root: string) => string,
+	root: string,
+): Array<BuildFrontendArtifact> {
+	return artifacts.map(({ digest, size }) => ({
+		digest,
+		size,
+		path: pathOf(digest, root),
+	}));
 }
 
 function nativeImageIdentity(
@@ -459,24 +426,7 @@ function loadCached(
 	session: FrontendCompilationSession,
 	platformSourceRoot: string,
 	relocatable: boolean,
-):
-	| {
-			workerImages: ReadonlyArray<CompiledWorkerImage>;
-			embedDeclarations: Array<EmbedDeclaration>;
-			programImage: ProgramImage;
-			nativeHostInstalls?: CompiledBuildFrontend["nativeHostInstalls"];
-			nativeImageIdentity?: string;
-			wire: Uint8Array;
-			wires: Array<Uint8Array>;
-			runtimeArtifacts: Array<BuildFrontendArtifact>;
-			fragmentCompilerArtifacts?: Array<BuildFrontendArtifact>;
-			imageStats: ProgramImageStats;
-			dependencies: Array<BuildDependencyIdentity>;
-			diagnostics: Array<CompilerDiagnostic>;
-			optimizationDetails?: CompiledBuildFrontend["optimizationDetails"];
-			closure: ProgramClosureCertificate;
-	  }
-	| undefined {
+): BuildFrontendManifest | undefined {
 	const manifest = readManifest(manifestPath(root, entrypoint, identity));
 	if (
 		manifest?.schema !== BUILD_FRONTEND_CACHE_SCHEMA ||
@@ -493,7 +443,13 @@ function loadCached(
 		!manifest.runtimeArtifacts.every(validArtifactIdentity) ||
 		(manifest.compilerArtifact !== undefined &&
 			(!validArtifactIdentity(manifest.compilerArtifact) ||
-				!compilerArtifactUnchanged(manifest.compilerArtifact, artifactRoot))) ||
+				!artifactUnchanged(
+					manifest.compilerArtifact,
+					frontendCompilerArtifactIdentity(
+						manifest.compilerArtifact.digest,
+						artifactRoot,
+					),
+				))) ||
 		!workerImageArtifactsUnchanged(manifest.workerArtifacts, artifactRoot) ||
 		!Array.isArray(manifest.embedDeclarations) ||
 		!manifest.embedDeclarations.every(
@@ -526,87 +482,196 @@ function loadCached(
 		!Array.isArray(manifest.dependencies) ||
 		!Array.isArray(manifest.resolutionInputs) ||
 		!manifest.resolutionInputs.every(moduleResolutionInputUnchanged) ||
-		!artifactsUnchanged(manifest.runtimeArtifacts, artifactRoot) ||
+		!manifest.runtimeArtifacts.every((artifact) =>
+			artifactUnchanged(
+				artifact,
+				frontendArtifactIdentity(artifact.digest, artifactRoot),
+			),
+		) ||
 		(manifest.fragmentCompilerArtifacts !== undefined &&
 			(!Array.isArray(manifest.fragmentCompilerArtifacts) ||
 				manifest.fragmentCompilerArtifacts.length !== manifest.runtimeArtifacts.length ||
 				!manifest.fragmentCompilerArtifacts.every(
 					(artifact) =>
 						validArtifactIdentity(artifact) &&
-						compilerArtifactUnchanged(artifact, artifactRoot),
+						artifactUnchanged(
+							artifact,
+							frontendCompilerArtifactIdentity(artifact.digest, artifactRoot),
+						),
 				))) ||
 		!dependenciesUnchanged(manifest.dependencies, session, platformSourceRoot)
 	) {
 		return undefined;
 	}
-	try {
-		let runtimeWires: Array<Uint8Array> | undefined;
-		let compilerWire: Uint8Array | undefined;
-		let programImage: ProgramImage | undefined;
-		const loadRuntimeWires = () =>
-			(runtimeWires ??= materializedArtifacts(manifest.runtimeArtifacts, artifactRoot));
-		const loadCompilerArtifact = () => {
-			if (compilerWire !== undefined) return compilerWire;
-			const compilerArtifact = manifest.compilerArtifact;
-			if (compilerArtifact === undefined) throw interpretedFrontendError();
-			compilerWire = new Uint8Array(
-				readFileSync(frontendCompilerArtifactPath(compilerArtifact.digest, artifactRoot)),
+	return manifest;
+}
+
+function restoreFrontend(
+	manifest: BuildFrontendManifest,
+	artifactRoot: string,
+	timing: Pick<CompiledBuildFrontend, "frontendMs" | "phases" | "fileDigests">,
+	recompile: () => CompiledBuildFrontend,
+): CompiledBuildFrontend {
+	let fresh: CompiledBuildFrontend | undefined;
+	const consume = <T>(
+		read: () => T,
+		fromFresh: (result: CompiledBuildFrontend) => T,
+	): T => {
+		if (fresh !== undefined) return fromFresh(fresh);
+		try {
+			return read();
+		} catch (error) {
+			if (!(error instanceof ArtifactReadError)) throw error;
+			fresh = recompile();
+			return fromFresh(fresh);
+		}
+	};
+
+	const runtime = artifactFiles(
+		manifest.runtimeArtifacts,
+		frontendWirePath,
+		artifactRoot,
+	);
+	const fragments =
+		manifest.fragmentCompilerArtifacts === undefined
+			? undefined
+			: artifactFiles(
+					manifest.fragmentCompilerArtifacts,
+					frontendCompilerArtifactPath,
+					artifactRoot,
+				);
+	const workers = restoreWorkerImages(manifest.workerArtifacts, artifactRoot);
+	const workerImages = workers.map((worker, index): CompiledWorkerImage => ({
+		id: worker.id,
+		entry: worker.entry,
+		get wire() {
+			return consume(
+				() => worker.wire,
+				(result) => result.workerImages[index]!.wire,
 			);
-			if (digest(compilerWire) !== compilerArtifact.digest) {
-				throw new Error("frontend compiler artifact digest mismatch");
-			}
-			return compilerWire;
-		};
-		const loadProgramImage = () =>
-			(programImage ??= deserializeCompilerArtifact(loadCompilerArtifact(), {
-				trustedProducer: true,
-			}));
-		return {
-			closure: programClosureCertificate(
-				manifest.closure.scope,
-				manifest.closure.roots,
-				manifest.closure.openings,
-			),
-			workerImages: restoreWorkerImages(manifest.workerArtifacts, artifactRoot),
-			embedDeclarations: manifest.embedDeclarations,
-			nativeHostInstalls: manifest.nativeHostInstalls,
-			nativeImageIdentity: nativeImageIdentity(
-				manifest.compilerArtifact,
-				manifest.workerArtifacts,
-			),
-			get programImage() {
-				return loadProgramImage();
-			},
-			get wire() {
-				return loadRuntimeWires().at(-1)!;
-			},
-			get wires() {
-				return loadRuntimeWires();
-			},
-			runtimeArtifacts: manifest.runtimeArtifacts.map((artifact) => ({
-				digest: artifact.digest,
-				path: frontendWirePath(artifact.digest, artifactRoot),
-				size: artifact.size,
-			})),
-			...(manifest.fragmentCompilerArtifacts === undefined
-				? {}
-				: {
-						fragmentCompilerArtifacts: manifest.fragmentCompilerArtifacts.map(
-							(artifact) => ({
-								digest: artifact.digest,
-								path: frontendCompilerArtifactPath(artifact.digest, artifactRoot),
-								size: artifact.size,
-							}),
+		},
+		get image() {
+			return consume(
+				() => worker.image,
+				(result) => result.workerImages[index]!.image,
+			);
+		},
+	}));
+	let wires: Array<Uint8Array> | undefined;
+	let programImage: ProgramImage | undefined;
+	const runtimeWires = () =>
+		(wires ??= runtime.map(({ path, digest }) => readVerifiedArtifact(path, digest)));
+	const compiler = manifest.compilerArtifact;
+	const nativeIdentity = nativeImageIdentity(compiler, manifest.workerArtifacts);
+
+	// Paths are read by external consumers, including the native runner and Clang.
+	// Verify them before returning the descriptor, even when nobody asks for a Buffer.
+	const verifiedFiles = new Set<Array<BuildFrontendArtifact>>();
+	const verifyPaths = (
+		files: Array<BuildFrontendArtifact>,
+	): Array<BuildFrontendArtifact> => {
+		if (!verifiedFiles.has(files)) {
+			for (const { path, digest } of files) verifyArtifactFile(path, digest);
+			verifiedFiles.add(files);
+		}
+		return files;
+	};
+	return {
+		get workerImages() {
+			return fresh?.workerImages ?? workerImages;
+		},
+		embedDeclarations: manifest.embedDeclarations,
+		nativeHostInstalls: manifest.nativeHostInstalls,
+		get nativeImageIdentity() {
+			return fresh?.nativeImageIdentity ?? nativeIdentity;
+		},
+		get programImage() {
+			if (compiler === undefined) throw interpretedFrontendError();
+			return consume(
+				() =>
+					(programImage ??= deserializeCompilerArtifact(
+						readVerifiedArtifact(
+							frontendCompilerArtifactPath(compiler.digest, artifactRoot),
+							compiler.digest,
 						),
-					}),
-			imageStats: manifest.imageStats,
-			dependencies: manifest.dependencies,
-			diagnostics: manifest.diagnostics,
-			optimizationDetails: manifest.optimizationDetails,
-		};
-	} catch {
-		return undefined;
+						{ trustedProducer: true },
+					)),
+				(result) => result.programImage,
+			);
+		},
+		get wire() {
+			return consume(
+				() => runtimeWires().at(-1)!,
+				(result) => result.wire,
+			);
+		},
+		get wires() {
+			return consume(
+				() => (runtime.length > 1 ? runtimeWires() : undefined),
+				(result) => result.wires,
+			);
+		},
+		get cache() {
+			return fresh?.cache ?? "hit";
+		},
+		get frontendMs() {
+			return timing.frontendMs + (fresh?.frontendMs ?? 0);
+		},
+		get phases() {
+			return fresh?.phases ?? timing.phases;
+		},
+		dependencies: manifest.dependencies.map((dependency) => dependency.path),
+		get moduleParses() {
+			return fresh?.moduleParses ?? { hits: 0, misses: 0 };
+		},
+		get fileDigests() {
+			return fresh?.fileDigests ?? timing.fileDigests;
+		},
+		get runtimeArtifacts() {
+			return consume(
+				() => (wires === undefined ? verifyPaths(runtime) : runtime),
+				(result) => result.runtimeArtifacts,
+			);
+		},
+		get fragmentCompilerArtifacts() {
+			return consume(
+				() => (fragments === undefined ? undefined : verifyPaths(fragments)),
+				(result) => result.fragmentCompilerArtifacts,
+			);
+		},
+		imageStats: manifest.imageStats,
+		diagnostics: manifest.diagnostics,
+		optimizationDetails: manifest.optimizationDetails,
+		closure: programClosureCertificate(
+			manifest.closure.scope,
+			manifest.closure.roots,
+			manifest.closure.openings,
+		),
+	};
+}
+
+function verifyReusedFragments(fragments: CompiledBuildFragments): void {
+	if (fragments.artifactHits === 0) return;
+	const files = [...fragments.runtimeArtifacts];
+	if (fragments.native !== undefined)
+		files.push(
+			fragments.native.compilerArtifact,
+			...fragments.native.fragmentCompilerArtifacts,
+		);
+	const verified = new Set<string>();
+	let failure: ArtifactReadError | undefined;
+	for (const { path, digest } of files) {
+		if (verified.has(path)) continue;
+		verified.add(path);
+		try {
+			verifyArtifactFile(path, digest);
+		} catch (error) {
+			if (!(error instanceof ArtifactReadError)) throw error;
+			failure ??= error;
+		}
 	}
+	// A single rebuild can replace every rejected fragment in this result.
+	if (failure !== undefined) throw failure;
 }
 
 interface GraphDependencyInputs {
@@ -717,29 +782,42 @@ type PreparedBuildFrontend =
 			): CompiledBuildFrontend;
 	  };
 
+interface BuildFrontendControls {
+	signal?: AbortSignal;
+	beforePublication?: () => void;
+}
+
+function finishSerialFrontend(
+	prepared: PreparedBuildFrontend,
+	beforePublication?: () => void,
+): CompiledBuildFrontend {
+	if (prepared.kind === "cached") return prepared.value;
+	prepared.compileMain();
+	const workers = prepared.compileWorkers();
+	beforePublication?.();
+	return prepared.publish(workers);
+}
+
 /** Cache misses synchronously compile the owner and each worker root in declaration order. */
 export function compileBuildFrontend(
 	options: CompileBuildFrontendOptions,
 ): CompiledBuildFrontend {
-	const prepared = prepareBuildFrontend(options);
-	if (prepared.kind === "cached") return prepared.value;
-	prepared.compileMain();
-	return prepared.publish(prepared.compileWorkers());
+	return finishSerialFrontend(prepareBuildFrontend(options));
 }
 
 export async function compileBuildFrontendAsync(
 	options: CompileBuildFrontendOptions,
 	compiler: BuildRootCompiler,
-	controls: { concurrency: number; signal?: AbortSignal; beforePublication?: () => void },
+	controls: BuildFrontendControls & { concurrency: number },
 ): Promise<CompiledBuildFrontend> {
 	controls.signal?.throwIfAborted();
+	const prepared = prepareBuildFrontend(options, controls);
 	if (
 		controls.concurrency <= 1 ||
 		options.stripTypes !== stripCompactTypes ||
 		options.optimization !== "full"
 	)
-		return compileBuildFrontend(options);
-	const prepared = prepareBuildFrontend(options);
+		return finishSerialFrontend(prepared);
 	if (prepared.kind === "cached") return prepared.value;
 	prepared.prepareMain();
 	if ((prepared.graph.workerEntries?.length ?? 0) === 0) {
@@ -801,6 +879,8 @@ export async function compileBuildFrontendAsync(
 
 function prepareBuildFrontend(
 	options: CompileBuildFrontendOptions,
+	controls?: BuildFrontendControls,
+	skipLookup = false,
 ): PreparedBuildFrontend {
 	const startedAt = Date.now();
 	const phases: BuildFrontendPhases = {
@@ -833,7 +913,7 @@ function prepareBuildFrontend(
 		};
 	};
 
-	if (!forceCompile) {
+	if (!forceCompile && !skipLookup) {
 		const validationStartedAt = Date.now();
 		const cached = loadCached(
 			root,
@@ -848,39 +928,34 @@ function prepareBuildFrontend(
 		);
 		phases.validationMs = Date.now() - validationStartedAt;
 		if (cached !== undefined) {
-			session.flush();
-			return {
-				kind: "cached",
-				value: {
-					workerImages: cached.workerImages,
-					embedDeclarations: cached.embedDeclarations,
-					nativeHostInstalls: cached.nativeHostInstalls,
-					nativeImageIdentity: cached.nativeImageIdentity,
-					get programImage() {
-						return cached.programImage;
-					},
-					get wire() {
-						return cached.wire;
-					},
-					get wires() {
-						return cached.runtimeArtifacts.length > 1 ? cached.wires : undefined;
-					},
-					cache: "hit",
-					closure: cached.closure,
-					frontendMs: Date.now() - startedAt,
-					phases,
-					dependencies: cached.dependencies.map((dependency) => dependency.path),
-					moduleParses: { hits: 0, misses: 0 },
-					fileDigests: fileDigestStats(),
-					runtimeArtifacts: cached.runtimeArtifacts,
-					...(cached.fragmentCompilerArtifacts === undefined
-						? {}
-						: { fragmentCompilerArtifacts: cached.fragmentCompilerArtifacts }),
-					imageStats: cached.imageStats,
-					diagnostics: cached.diagnostics,
-					optimizationDetails: cached.optimizationDetails,
-				},
+			const validateGeneration = () => {
+				controls?.signal?.throwIfAborted();
+				validateRootInputs(cached.dependencies);
+				validateRootResolutionInputs(cached.resolutionInputs);
 			};
+			let value: CompiledBuildFrontend | undefined;
+			const timing = { frontendMs: 0, phases, fileDigests: fileDigestStats() };
+			try {
+				value = restoreFrontend(cached, artifactRoot, timing, () => {
+					// Consumers include synchronous getters, so recovery compiles on
+					// the owner and keeps the inputs whose metadata it already returned.
+					validateGeneration();
+					return finishSerialFrontend(
+						prepareBuildFrontend({ ...options, session }, controls, true),
+						() => {
+							validateGeneration();
+							controls?.beforePublication?.();
+						},
+					);
+				});
+			} catch {
+				// A parseable manifest can still contain an invalid closure certificate.
+			}
+			if (value !== undefined) {
+				session.flush();
+				timing.frontendMs = Date.now() - startedAt;
+				return { kind: "cached", value };
+			}
 		}
 	}
 
@@ -997,21 +1072,33 @@ function prepareBuildFrontend(
 			fragmentFallback = "worker roots use independent whole-program images";
 		if (!hasWorkers && fragmentsApply && !forceCompile) {
 			try {
-				const fragments = compileBuildFragments({
-					target: options.interpreted === true ? "runtime" : "native",
-					graph: currentGraph(),
-					config: options.config,
-					execution: options.execution,
-					platformSourceRoot,
-					facts,
-					stripTypes: options.stripTypes,
-					stripperIdentity: options.stripperIdentity,
-					cacheDirectory: options.cacheDirectory,
-					session,
-					phases,
-					onCompilePhase: options.onCompilePhase,
-					dependencyWorker: options.dependencyWorker,
-				});
+				const compileFragments = () => {
+					const fragments = compileBuildFragments({
+						target: options.interpreted === true ? "runtime" : "native",
+						graph: currentGraph(),
+						config: options.config,
+						execution: options.execution,
+						platformSourceRoot,
+						facts,
+						stripTypes: options.stripTypes,
+						stripperIdentity: options.stripperIdentity,
+						cacheDirectory: options.cacheDirectory,
+						session,
+						phases,
+						onCompilePhase: options.onCompilePhase,
+						dependencyWorker: options.dependencyWorker,
+					});
+					verifyReusedFragments(fragments);
+					return fragments;
+				};
+				let fragments: CompiledBuildFragments;
+				try {
+					fragments = compileFragments();
+				} catch (error) {
+					if (!(error instanceof ArtifactReadError)) throw error;
+					controls?.signal?.throwIfAborted();
+					fragments = compileFragments();
+				}
 				const native = fragments.native;
 				if (native !== undefined) loadProgramImage = () => native.programImage;
 				imageStats = fragments.imageStats;

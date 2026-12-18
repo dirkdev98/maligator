@@ -859,8 +859,12 @@ explicitly.
 Maintenance runs beside other commands, including long-running `dev` and `run`
 processes in other projects. It never removes an entry used in the last hour (ten
 minutes on a nearly full volume) or scratch that belongs to a running process, and a
-read that races a removal sees an ordinary cache miss. Linked binaries are the
-exception: each native test links its own, about 100 MB, and a source change makes a
+read that races removal before it pins a path sees a cache miss. Artifact-store blobs,
+frontend images, and worker manifests live in versioned directories outside older
+sweepers' managed families. Lookups pin the paths they return through process exit
+because the compiler can pass them to a linker or runner. Pruning skips pinned bytes
+and reclaims them after the reader exits when the budget and retention rules allow.
+Linked binaries use a shorter recency window: each native test links its own, about 100 MB, and a source change makes a
 tree's earlier ones unreachable, so maintenance evicts them least recently used first,
 before other actions, once they have been unused for two minutes. Rerunning a test
 file soon after keeps its binaries; relinking one costs about half a second. A process

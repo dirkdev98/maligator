@@ -1,7 +1,19 @@
 import { hash } from "node:crypto";
-import { readFileSync, statSync } from "node:fs";
+import { lstatSync, readFileSync, rmSync, statSync } from "node:fs";
 import * as path from "node:path";
+import {
+	acceptVerifiedArtifact,
+	artifactFileDigest,
+	artifactRevisionRejected,
+	fileIdentity,
+	withArtifactFileLock,
+} from "./artifact-store.ts";
 import { writeFileAtomically } from "./atomic-file.ts";
+import {
+	FRONTEND_ARTIFACT_DIRECTORY,
+	pinCacheArtifact,
+	recordCacheGrowth,
+} from "./cache-management.ts";
 import { maligatorCacheDirectory } from "./cache-root.ts";
 import { compilerProducerIdentity } from "./compiler-cache-identity.ts";
 import { ModuleParseCache } from "./compiler/frontend/module-graph.ts";
@@ -12,7 +24,10 @@ import type {
 
 const MODULE_PARSE_SCHEMA = 2;
 
-export const FRONTEND_CACHE_DIRECTORY = path.join(maligatorCacheDirectory(), "frontend");
+export const FRONTEND_CACHE_DIRECTORY = path.join(
+	maligatorCacheDirectory(),
+	FRONTEND_ARTIFACT_DIRECTORY,
+);
 export const DEPENDENCY_LOCKFILES = [
 	"bun.lock",
 	"bun.lockb",
@@ -171,10 +186,12 @@ export function frontendCompilerArtifactPath(
 function artifactIdentityAt(
 	digest: string,
 	file: string,
+	checkRejected = true,
 ): FrontendArtifactIdentity | undefined {
 	try {
-		const stats = statSync(file);
+		const stats = lstatSync(file);
 		if (!stats.isFile()) return undefined;
+		if (checkRejected && artifactRevisionRejected(file, stats)) return undefined;
 		return {
 			digest,
 			path: file,
@@ -193,14 +210,16 @@ export function frontendArtifactIdentity(
 	digest: string,
 	root = FRONTEND_CACHE_DIRECTORY,
 ): FrontendArtifactIdentity | undefined {
-	return artifactIdentityAt(digest, frontendWirePath(digest, root));
+	const file = frontendWirePath(digest, root);
+	return pinFrontendArtifact(root, file) ? artifactIdentityAt(digest, file) : undefined;
 }
 
 export function frontendCompilerArtifactIdentity(
 	digest: string,
 	root = FRONTEND_CACHE_DIRECTORY,
 ): FrontendArtifactIdentity | undefined {
-	return artifactIdentityAt(digest, frontendCompilerArtifactPath(digest, root));
+	const file = frontendCompilerArtifactPath(digest, root);
+	return pinFrontendArtifact(root, file) ? artifactIdentityAt(digest, file) : undefined;
 }
 
 function artifactUnchanged(
@@ -444,37 +463,75 @@ export class FrontendCompilationSession {
 export function frontendArtifactCacheRoot(override?: string): string {
 	return override === undefined
 		? path.resolve(FRONTEND_CACHE_DIRECTORY)
-		: path.resolve(override, "frontend");
+		: path.resolve(override, FRONTEND_ARTIFACT_DIRECTORY);
 }
 
-function validArtifact(file: string, expectedDigest: string): boolean {
-	try {
-		return frontendDigest(readFileSync(file)) === expectedDigest;
-	} catch {
-		return false;
-	}
+function pinFrontendArtifact(root: string, file: string): boolean {
+	return (
+		path.basename(root) !== FRONTEND_ARTIFACT_DIRECTORY ||
+		pinCacheArtifact(path.dirname(root), file)
+	);
+}
+
+function verifiedExistingArtifact(
+	file: string,
+	digest: string,
+	size: number,
+): FrontendArtifactIdentity | undefined {
+	const stats = lstatSync(file, { throwIfNoEntry: false });
+	if (stats?.isFile() !== true || stats.size !== size || (stats.mode & 0o444) === 0)
+		return undefined;
+	if (artifactFileDigest(file) !== digest) return undefined;
+	const current = lstatSync(file);
+	if (fileIdentity(stats) !== fileIdentity(current))
+		throw new Error(`frontend artifact changed while checking publication: ${file}`);
+	acceptVerifiedArtifact(file);
+	return {
+		digest,
+		path: file,
+		size,
+		mtimeMs: current.mtimeMs,
+		ctimeMs: current.ctimeMs,
+		ino: current.ino,
+		dev: current.dev,
+	};
 }
 
 function publishFrontendArtifact(
+	root: string,
 	contents: Uint8Array,
 	file: string,
 	digest: string,
 ): FrontendArtifactIdentity {
-	const existing = artifactIdentityAt(digest, file);
-	if (existing?.size === contents.byteLength && validArtifact(file, digest))
-		return existing;
+	if (!pinFrontendArtifact(root, file))
+		throw new Error(`unable to pin frontend artifact: ${file}`);
+	const size = contents.byteLength;
 	try {
-		writeFileAtomically(file, contents);
-	} catch (error) {
-		const code = (error as NodeJS.ErrnoException).code;
-		if (code !== "EEXIST" || !validArtifact(file, digest)) throw error;
+		const existing = verifiedExistingArtifact(file, digest, size);
+		if (existing !== undefined) return existing;
+	} catch {
+		// Check under the lock before deciding whether the bytes need replacement.
 	}
-	// The completed rename already published the bytes that named this artifact.
-	const published = artifactIdentityAt(digest, file);
-	if (published?.size !== contents.byteLength) {
-		throw new Error(`frontend artifact publication failed: ${file}`);
-	}
-	return published;
+	return withArtifactFileLock(
+		path.join(root, ".locks", path.relative(root, file)),
+		() => {
+			const repaired = verifiedExistingArtifact(file, digest, size);
+			if (repaired !== undefined) return repaired;
+			const previous = lstatSync(file, { throwIfNoEntry: false });
+			// Directory damage is the one case a rename cannot replace.
+			if (previous?.isDirectory() === true)
+				rmSync(file, { recursive: true, force: true });
+			writeFileAtomically(file, contents);
+			const published = artifactIdentityAt(digest, file, false);
+			if (published?.size !== size)
+				throw new Error(`frontend artifact publication failed: ${file}`);
+			acceptVerifiedArtifact(file);
+			const growth = size - (previous?.isFile() === true ? previous.size : 0);
+			if (growth > 0 && path.basename(root) === FRONTEND_ARTIFACT_DIRECTORY)
+				recordCacheGrowth(path.dirname(root), growth);
+			return published;
+		},
+	);
 }
 
 /** Publish a runtime-only MALW image into the frontend artifact store. */
@@ -483,7 +540,7 @@ export function publishFrontendWire(
 	root = FRONTEND_CACHE_DIRECTORY,
 ): FrontendArtifactIdentity {
 	const digest = frontendDigest(wire);
-	return publishFrontendArtifact(wire, frontendWirePath(digest, root), digest);
+	return publishFrontendArtifact(root, wire, frontendWirePath(digest, root), digest);
 }
 
 export function cacheFrontendWire(
@@ -500,6 +557,7 @@ export function publishFrontendCompilerArtifact(
 ): FrontendArtifactIdentity {
 	const digest = frontendDigest(artifact);
 	return publishFrontendArtifact(
+		root,
 		artifact,
 		frontendCompilerArtifactPath(digest, root),
 		digest,

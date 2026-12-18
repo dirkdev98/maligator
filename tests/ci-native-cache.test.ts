@@ -17,6 +17,7 @@ import {
 	importSnapshot,
 	snapshotContents,
 } from "../scripts/ci-native-cache.ts";
+import { ARTIFACT_STORE_DIRECTORY } from "../src/cache-management.ts";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -62,14 +63,15 @@ function publishAction(
 	lastUsedMs: number,
 	inputActions?: Array<string>,
 ): string {
+	const store = path.join(root, ARTIFACT_STORE_DIRECTORY);
 	const content = Buffer.alloc(bytes, name);
 	const digest = createHash("sha256").update(content).digest("hex");
-	mkdirSync(path.dirname(blobPath(root, digest)), { recursive: true });
-	writeFileSync(blobPath(root, digest), content);
+	mkdirSync(path.dirname(blobPath(store, digest)), { recursive: true });
+	writeFileSync(blobPath(store, digest), content);
 	const manifest = path.join("actions", stage, "producer", `${name}.json`);
-	mkdirSync(path.dirname(path.join(root, manifest)), { recursive: true });
+	mkdirSync(path.dirname(path.join(store, manifest)), { recursive: true });
 	writeFileSync(
-		path.join(root, manifest),
+		path.join(store, manifest),
 		JSON.stringify({
 			inputActions,
 			createdAt: lastUsedMs,
@@ -77,7 +79,7 @@ function publishAction(
 		}),
 	);
 	const lastUse = new Date(lastUsedMs);
-	utimesSync(path.join(root, manifest), lastUse, lastUse);
+	utimesSync(path.join(store, manifest), lastUse, lastUse);
 	return manifest;
 }
 
@@ -91,20 +93,28 @@ describe("CI native cache snapshots", () => {
 
 		exportSnapshot(snapshot, root);
 
-		const sourceBlob = statSync(blobPath(root, digest));
+		const sourceBlob = statSync(
+			blobPath(path.join(root, ARTIFACT_STORE_DIRECTORY), digest),
+		);
 		const snapshotBlob = statSync(blobPath(snapshot, digest));
 		expect([snapshotBlob.dev, snapshotBlob.ino]).toEqual([
 			sourceBlob.dev,
 			sourceBlob.ino,
 		]);
 		utimesSync(path.join(snapshot, action), new Date(), new Date());
-		expect(statSync(path.join(root, action)).mtimeMs).toBe(lastUsedMs);
+		expect(statSync(path.join(root, ARTIFACT_STORE_DIRECTORY, action)).mtimeMs).toBe(
+			lastUsedMs,
+		);
 		rmSync(root, { recursive: true });
 
 		const restored = path.join(directory, "restored");
 		importSnapshot(snapshot, restored);
-		expect(readFileSync(blobPath(restored, digest))).toEqual(Buffer.alloc(100, "object"));
-		expect(snapshotContents(restored)).toEqual(new Set([action]));
+		expect(
+			readFileSync(blobPath(path.join(restored, ARTIFACT_STORE_DIRECTORY), digest)),
+		).toEqual(Buffer.alloc(100, "object"));
+		expect(snapshotContents(path.join(restored, ARTIFACT_STORE_DIRECTORY))).toEqual(
+			new Set([action]),
+		);
 	});
 
 	it("keeps costlier stages ahead of newer fixture objects within the cap", () => {
@@ -319,7 +329,11 @@ describe("CI native cache snapshots", () => {
 		const root = path.join(directory, "cache");
 		const now = Date.now();
 		const binary = publishAction(root, "product-cli-binary", "cli", 100, now - 2_000);
-		utimesSync(path.join(root, binary), new Date(now), new Date(now));
+		utimesSync(
+			path.join(root, ARTIFACT_STORE_DIRECTORY, binary),
+			new Date(now),
+			new Date(now),
+		);
 		const entry = path.join("thinlto", "0123abcd", "llvmcache-runtime");
 		mkdirSync(path.dirname(path.join(root, entry)), { recursive: true });
 		writeFileSync(path.join(root, entry), "linker cache");
@@ -331,7 +345,7 @@ describe("CI native cache snapshots", () => {
 		const restored = path.join(directory, "restored");
 		importSnapshot(snapshot, restored);
 
-		expect(existsSync(path.join(restored, binary))).toBe(true);
+		expect(existsSync(path.join(restored, ARTIFACT_STORE_DIRECTORY, binary))).toBe(true);
 		expect(readFileSync(path.join(restored, entry), "utf8")).toBe("linker cache");
 	});
 
@@ -387,9 +401,15 @@ describe("CI native cache snapshots", () => {
 		const restored = path.join(directory, "restored");
 		importSnapshot(snapshot, restored);
 
-		expect(statSync(path.join(restored, kept)).mtimeMs).toBe(lastUsedMs);
-		expect(existsSync(path.join(restored, corrupt))).toBe(false);
-		expect(existsSync(blobPath(restored, corruptDigest))).toBe(false);
+		expect(statSync(path.join(restored, ARTIFACT_STORE_DIRECTORY, kept)).mtimeMs).toBe(
+			lastUsedMs,
+		);
+		expect(existsSync(path.join(restored, ARTIFACT_STORE_DIRECTORY, corrupt))).toBe(
+			false,
+		);
+		expect(
+			existsSync(blobPath(path.join(restored, ARTIFACT_STORE_DIRECTORY), corruptDigest)),
+		).toBe(false);
 	});
 
 	it("keeps only a lane's shared stages and bakes in its shared snapshot", () => {
@@ -443,7 +463,9 @@ describe("CI native cache snapshots", () => {
 
 		const root = path.join(directory, "cache");
 		importSnapshot(shared, root, "shared");
-		expect(snapshotContents(root)).toContain(commonEval);
+		expect(snapshotContents(path.join(root, ARTIFACT_STORE_DIRECTORY))).toContain(
+			commonEval,
+		);
 		const variant = publishAction(root, "runtime-archive", "sanitized", 10, now);
 		const variantEval = publishAction(root, "eval-component", "variant-eval", 10, now);
 		const variantBake = publishBake(root, "b", now);

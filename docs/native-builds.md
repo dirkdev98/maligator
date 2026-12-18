@@ -270,16 +270,16 @@ Wasm builds compile only the configured features.
 Maligator keeps reusable inputs separate from project outputs:
 
 ```text
-<user-cache>/maligator/v1/actions/       producer/action result manifests
-<user-cache>/maligator/v1/blobs/sha256/  immutable content-addressed outputs
-<user-cache>/maligator/v1/frontend/      serialized VM definitions
-<user-cache>/maligator/v1/thinlto/       the linker's ThinLTO code generation cache
-<user-cache>/maligator/v1/toolchains/    tool identity and capability probes
-<user-cache>/maligator/v1/work/          disposable compiler/Cargo scratch
-<user-cache>/maligator/v1/zig/local/     Zig cross-build objects and manifests
-<user-cache>/maligator/v1/zig/global/    Zig's shared runtime and libraries
-<project>/.cache/mal-build/development/  generated C and development executables
-<project>/.cache/mal-build/production/   generated C and production executables
+<user-cache>/maligator/v1/artifact-store-v2/actions/     producer/action result manifests
+<user-cache>/maligator/v1/artifact-store-v2/blobs/sha256/immutable content-addressed outputs
+<user-cache>/maligator/v1/frontend-v2/                   serialized VM and compiler images
+<user-cache>/maligator/v1/thinlto/                       the linker's ThinLTO code generation cache
+<user-cache>/maligator/v1/toolchains/                    tool identity and capability probes
+<user-cache>/maligator/v1/work/                          disposable compiler/Cargo scratch
+<user-cache>/maligator/v1/zig/local/                     Zig cross-build objects and manifests
+<user-cache>/maligator/v1/zig/global/                    Zig's shared runtime and libraries
+<project>/.cache/mal-build/development/                  generated C and development executables
+<project>/.cache/mal-build/production/                   generated C and production executables
 ```
 
 The user cache follows the platform convention (`~/Library/Caches` on macOS,
@@ -302,7 +302,8 @@ the files. Returned images remain usable after the compilation closes.
 
 Normal builds restore cached VM definitions before generated-C emission, skipping
 unchanged graph, semantic, optimization, allocation, and lowering work while
-preserving native-code metadata. Cache validation includes the resolver's file-kind
+preserving native-code metadata. The frontend verifies file contents when the
+build needs an image and recompiles if that check fails. Cache validation includes the resolver's file-kind
 and package-identity observations, so newly preferred paths invalidate a warm build
 without reparsing an unchanged graph. Owner and worker observations must still agree
 when compiled images are published. An ordinary production build can reuse emitted

@@ -1,6 +1,8 @@
-import { randomUUID } from "node:crypto";
-import { readFileSync, mkdirSync, writeFileSync, renameSync, rmSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
+import { readVerifiedArtifact } from "./artifact-store.ts";
+import { writeFileAtomically } from "./atomic-file.ts";
+import { pinCacheArtifact } from "./cache-management.ts";
 import { maligatorCacheDirectory } from "./cache-root.ts";
 import type { WorkerEntryDeclaration } from "./compiler/frontend/worker-entries.ts";
 import { developmentWorkerManifest } from "./compiler/pipeline/compile-worker-images.ts";
@@ -11,16 +13,15 @@ import {
 } from "./compiler/target/compiler-artifact-codec.ts";
 import type { ProgramImage } from "./compiler/target/program-image.ts";
 import {
-	cacheFrontendCompilerArtifact,
 	cacheFrontendWire,
 	frontendArtifactCacheRoot,
-	frontendArtifactIdentity,
 	frontendArtifactUnchanged,
-	frontendCompilerArtifactIdentity,
 	frontendCompilerArtifactUnchanged,
 	frontendCompilerArtifactPath,
 	frontendDigest,
 	frontendWirePath,
+	publishFrontendCompilerArtifact,
+	publishFrontendWire,
 } from "./frontend-cache.ts";
 import type { FrontendArtifactIdentity } from "./frontend-cache.ts";
 
@@ -36,16 +37,11 @@ export function cacheWorkerImages(
 	artifactRoot: string,
 ): Array<WorkerImageArtifact> {
 	return workers.map((worker) => {
-		cacheFrontendWire(worker.wire, artifactRoot);
-		const runtime = frontendArtifactIdentity(frontendDigest(worker.wire), artifactRoot);
-		const compilerWire = serializeCompilerArtifact(worker.image);
-		cacheFrontendCompilerArtifact(compilerWire, artifactRoot);
-		const compiler = frontendCompilerArtifactIdentity(
-			frontendDigest(compilerWire),
+		const runtime = publishFrontendWire(worker.wire, artifactRoot);
+		const compiler = publishFrontendCompilerArtifact(
+			serializeCompilerArtifact(worker.image),
 			artifactRoot,
 		);
-		if (runtime === undefined || compiler === undefined)
-			throw new Error("worker image artifacts missing after publication");
 		return { id: worker.id, entry: worker.entry, runtime, compiler };
 	});
 }
@@ -91,22 +87,17 @@ export function restoreWorkerImages(
 			entry: record.entry,
 			get wire() {
 				if (wire !== undefined) return wire;
-				const bytes = new Uint8Array(
-					readFileSync(frontendWirePath(record.runtime.digest, artifactRoot)),
-				);
-				if (frontendDigest(bytes) !== record.runtime.digest)
-					throw new Error("worker runtime image digest mismatch");
-				return (wire = bytes);
+				return (wire = readVerifiedArtifact(
+					frontendWirePath(record.runtime.digest, artifactRoot),
+					record.runtime.digest,
+				));
 			},
 			get image() {
 				if (image !== undefined) return image;
-				const bytes = new Uint8Array(
-					readFileSync(
-						frontendCompilerArtifactPath(record.compiler.digest, artifactRoot),
-					),
+				const bytes = readVerifiedArtifact(
+					frontendCompilerArtifactPath(record.compiler.digest, artifactRoot),
+					record.compiler.digest,
 				);
-				if (frontendDigest(bytes) !== record.compiler.digest)
-					throw new Error("worker compiler image digest mismatch");
 				return (image = deserializeCompilerArtifact(bytes, { trustedProducer: true }));
 			},
 		};
@@ -124,19 +115,14 @@ export function cacheDevelopmentWorkerManifest(
 		cacheFrontendWire(wire, artifactRoot),
 	);
 	const source = `${JSON.stringify(manifest)}\n`;
-	const directory = path.join(
-		maligatorCacheDirectory(cacheDirectory),
+	const file = path.join(
+		artifactRoot,
 		"worker-manifests",
+		`${frontendDigest(source)}.json`,
 	);
-	mkdirSync(directory, { recursive: true });
-	const file = path.join(directory, `${frontendDigest(source)}.json`);
-	const temporary = `${file}.tmp-${randomUUID()}`;
-	try {
-		writeFileSync(temporary, source);
-		renameSync(temporary, file);
-	} finally {
-		rmSync(temporary, { force: true });
-	}
+	if (!pinCacheArtifact(maligatorCacheDirectory(cacheDirectory), file))
+		throw new Error(`unable to pin worker manifest: ${file}`);
+	writeFileAtomically(file, source);
 	return file;
 }
 

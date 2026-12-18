@@ -18,9 +18,11 @@ import {
 	BuildCompilationSession,
 	compileBuildFrontend,
 } from "../src/build-frontend-cache.ts";
+import type { CompiledBuildFrontend } from "../src/build-frontend-cache.ts";
 import { stripCompactTypes } from "../src/compiler/frontend/compact-type-strip.ts";
 import { emitProgramTranslationUnits } from "../src/compiler/target/emit-program-image.ts";
 import { deserializeRuntimeImage } from "../src/compiler/target/program-image-codec.ts";
+import { frontendArtifactCacheRoot } from "../src/frontend-cache.ts";
 
 function temporaryDirectory(): string {
 	return mkdtempSync(path.join(tmpdir(), "mal-build-frontend-cache-"));
@@ -81,6 +83,11 @@ function frontendManifests(cacheDirectory: string): Array<string> {
 	);
 }
 
+function storedFileStats(file: string) {
+	const { size, mtimeMs, ctimeMs, ino, dev } = statSync(file);
+	return { size, mtimeMs, ctimeMs, ino, dev };
+}
+
 // Root reads files regardless of their permissions.
 const unprivileged = process.getuid?.() !== 0;
 
@@ -91,6 +98,13 @@ const artifactDamage = [
 			writeFileSync(file, Buffer.concat([readFileSync(file), Buffer.from([0])])),
 	},
 	{ damage: "no file", apply: (file: string) => rmSync(file) },
+	{
+		damage: "a directory in its place",
+		apply: (file: string) => {
+			rmSync(file);
+			mkdirSync(file);
+		},
+	},
 	...(unprivileged
 		? [{ damage: "no read permission", apply: (file: string) => chmodSync(file, 0) }]
 		: []),
@@ -433,6 +447,119 @@ describe("normal build frontend cache", () => {
 				const repaired = compile(entrypoint, cacheDirectory);
 				expect(repaired.cache).toBe("miss");
 				expect(repaired.wire).toEqual(cold.wire);
+				expect(compile(entrypoint, cacheDirectory).cache).toBe("hit");
+			} finally {
+				rmSync(root, { recursive: true, force: true });
+			}
+		},
+	);
+
+	it.each([
+		{
+			kind: "runtime wire bytes",
+			target: (frontend: CompiledBuildFrontend) => frontend.runtimeArtifacts[0]!.path,
+			read: (frontend: CompiledBuildFrontend) => frontend.wire,
+		},
+		{
+			kind: "runtime wire paths",
+			target: (frontend: CompiledBuildFrontend) => frontend.runtimeArtifacts[0]!.path,
+			read: (frontend: CompiledBuildFrontend) =>
+				readFileSync(frontend.runtimeArtifacts[0]!.path),
+		},
+		{
+			kind: "compiler fragment paths",
+			target: (frontend: CompiledBuildFrontend) =>
+				frontend.fragmentCompilerArtifacts![0]!.path,
+			read: (frontend: CompiledBuildFrontend) =>
+				readFileSync(frontend.fragmentCompilerArtifacts![0]!.path),
+		},
+	])("recomputes when corruption is discovered reading $kind", ({ target, read }) => {
+		const root = temporaryDirectory();
+		try {
+			const cacheDirectory = path.join(root, "cache");
+			const entrypoint = path.join(root, "entry.mjs");
+			write(entrypoint, "console.log('cached frontend');\n");
+			const original = compile(entrypoint, cacheDirectory);
+			const expected = read(original);
+			const cached = compile(entrypoint, cacheDirectory);
+			expect(cached.cache).toBe("hit");
+			const file = target(original);
+			writeFileSync(file, Buffer.alloc(statSync(file).size));
+
+			expect(read(cached)).toEqual(expected);
+			expect(cached.cache).toBe("miss");
+			expect(compile(entrypoint, cacheDirectory).cache).toBe("hit");
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("recomputes a compiler image whose recorded stat still matches when its bytes are read", () => {
+		const root = temporaryDirectory();
+		try {
+			const cacheDirectory = path.join(root, "cache");
+			const entrypoint = path.join(root, "entry.mjs");
+			write(entrypoint, "console.log('cached compiler image');\n");
+			const original = compile(entrypoint, cacheDirectory);
+			const [file] = frontendManifests(cacheDirectory);
+			const { path: artifact, size } = original.fragmentCompilerArtifacts![0]!;
+			writeFileSync(artifact, Buffer.alloc(size));
+			const stats = storedFileStats(artifact);
+			const manifest = JSON.parse(readFileSync(file!, "utf8")) as {
+				compilerArtifact: object;
+				fragmentCompilerArtifacts: Array<object>;
+			};
+			// Model corruption below the filesystem layer, where all recorded stats still match.
+			for (const identity of [
+				manifest.compilerArtifact,
+				...manifest.fragmentCompilerArtifacts,
+			])
+				Object.assign(identity, stats);
+			writeFileSync(file!, JSON.stringify(manifest));
+
+			const cached = compile(entrypoint, cacheDirectory);
+			expect(cached.wire).toEqual(original.wire);
+			expect(cached.cache).toBe("hit");
+			expect(cached.programImage.runtime).toEqual(original.programImage.runtime);
+			expect(cached.cache).toBe("miss");
+			expect(compile(entrypoint, cacheDirectory).cache).toBe("hit");
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it.each(["runtime", "compiler"] as const)(
+		"recomputes when a cached worker's %s image is corrupt at consumption",
+		(kind) => {
+			const root = temporaryDirectory();
+			try {
+				const cacheDirectory = path.join(root, "cache");
+				const entrypoint = path.join(root, "entry.mjs");
+				write(
+					entrypoint,
+					`
+					import { Worker } from "node:worker_threads";
+					new Worker(new URL("./worker.mjs", import.meta.url));
+				`,
+				);
+				write(path.join(root, "worker.mjs"), "console.log('cached worker');\n");
+				const original = compile(entrypoint, cacheDirectory);
+				const read = (frontend: CompiledBuildFrontend) => {
+					const worker = frontend.workerImages[0]!;
+					return kind === "runtime" ? worker.wire : worker.image.runtime;
+				};
+				const expected = read(original);
+				const [manifest] = frontendManifests(cacheDirectory);
+				const { workerArtifacts } = JSON.parse(readFileSync(manifest!, "utf8")) as {
+					workerArtifacts: Array<Record<typeof kind, { path: string; size: number }>>;
+				};
+				const cached = compile(entrypoint, cacheDirectory);
+				expect(cached.cache).toBe("hit");
+				const { path: file, size } = workerArtifacts[0]![kind];
+				writeFileSync(file, Buffer.alloc(size));
+
+				expect(read(cached)).toEqual(expected);
+				expect(cached.cache).toBe("miss");
 				expect(compile(entrypoint, cacheDirectory).cache).toBe("hit");
 			} finally {
 				rmSync(root, { recursive: true, force: true });
@@ -950,6 +1077,51 @@ console.log(message, blob.length);
 		expect(changedDependency.wires![1]).toEqual(changed.wires![1]);
 	});
 
+	it("rebuilds a corrupt dependency fragment when the application changes", () => {
+		const root = temporaryDirectory();
+		try {
+			const cacheDirectory = path.join(root, "cache");
+			const entrypoint = interpretedPackageProject(root, "module.exports = 42;\n");
+			const original = compileInterpretedProject(entrypoint, cacheDirectory);
+			const { path: fragment, size } = original.runtimeArtifacts.at(-2)!;
+			const expected = original.wires!.at(-2);
+			writeFileSync(fragment, Buffer.alloc(size));
+			const stats = storedFileStats(fragment);
+			const dependencies = path.join(cacheDirectory, "dependency-fragments");
+			let altered = 0;
+			for (const name of readdirSync(dependencies, {
+				recursive: true,
+				encoding: "utf8",
+			})) {
+				if (!name.endsWith(".json")) continue;
+				const file = path.join(dependencies, name);
+				const source = readFileSync(file, "utf8");
+				const previous = altered;
+				const record = JSON.stringify(JSON.parse(source), (_key, value: unknown) => {
+					if (
+						typeof value !== "object" ||
+						value === null ||
+						!("path" in value) ||
+						value.path !== fragment
+					)
+						return value;
+					// Preserve the expected digest while modelling silent damage.
+					altered++;
+					return { ...value, ...stats };
+				});
+				if (altered !== previous) writeFileSync(file, record);
+			}
+			expect(altered).toBeGreaterThan(0);
+			write(entrypoint, 'import located from "located"; console.log(located + 1);\n');
+
+			const repaired = compileInterpretedProject(entrypoint, cacheDirectory);
+			expect(repaired.wires!.at(-2)).toEqual(expected);
+			expect(compileInterpretedProject(entrypoint, cacheDirectory).cache).toBe("hit");
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	it("keeps dependency fragments for an unforced build after a forced whole-image compile", () => {
 		const root = temporaryDirectory();
 		const entrypoint = path.join(root, "entry.mjs");
@@ -1203,7 +1375,10 @@ console.log(message, blob.length);
 			optimization: "development" as const,
 			relocatable: true,
 		};
-		const compilerArtifacts = path.join(cacheDirectory, "frontend/compiler-artifacts");
+		const compilerArtifacts = path.join(
+			frontendArtifactCacheRoot(cacheDirectory),
+			"compiler-artifacts",
+		);
 
 		const interpreted = compileBuildFrontend({ ...options, interpreted: true });
 		expect(interpreted.fragmentArtifacts).toEqual({ hits: 0, misses: 3 });

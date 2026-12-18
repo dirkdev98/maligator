@@ -744,17 +744,6 @@ object. Retained loop experiments preserve effects, authoritative state and fall
       native-C, interpreter, or runtime contracts inconsistent. Callback invocation
       semantics are owned by the callback work above, not a second descriptor set.
 
-- [ ] Fence frontend artifact repair like artifact-store blobs: a digest lock, a
-      recheck under it and a rename over the old file. `publishFrontendArtifact` takes
-      no lock, so a transient read can invalidate the identities other entries
-      recorded, and it cannot replace a directory sitting at an artifact path.
-
-- [ ] Turn a frontend artifact's consumption-time digest mismatch into a recompute.
-      The lookup compares stat identities and hashes bytes only when a consumer reads
-      them, so damage that keeps the stat identity fails that read with an error
-      instead of a miss. Verifying lazily read artifacts in the lookup is the
-      alternative if a warm-hit measurement shows the hash is cheap enough.
-
 ## Compiler measurement and diagnostics
 
 - [ ] Fill accounting gaps for the selected optimization in existing reports: ordinary

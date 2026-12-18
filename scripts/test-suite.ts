@@ -10,6 +10,10 @@ import {
 	writeFileSync,
 } from "node:fs";
 import * as path from "node:path";
+import {
+	ARTIFACT_STORE_DIRECTORY,
+	FRONTEND_ARTIFACT_DIRECTORY,
+} from "../src/cache-management.ts";
 import { maligatorCacheDirectory } from "../src/cache-root.ts";
 import { CommandProgress, formatCommandDuration } from "../src/command-progress.ts";
 import { hashDirectoryTreesCached } from "../src/file-tree.ts";
@@ -1101,14 +1105,14 @@ const coldSmokeRun =
 	previousSmokeIdentity !== smokeIdentity ||
 	[
 		path.join(sharedCache, "compiler-wire"),
-		path.join(sharedCache, "actions", "runtime-archive"),
-		path.join(sharedCache, "actions", "rust-library"),
-		path.join(sharedCache, "actions", "generated-object"),
-		path.join(sharedCache, "actions", "linked-binary"),
+		path.join(sharedCache, ARTIFACT_STORE_DIRECTORY, "actions", "runtime-archive"),
+		path.join(sharedCache, ARTIFACT_STORE_DIRECTORY, "actions", "rust-library"),
+		path.join(sharedCache, ARTIFACT_STORE_DIRECTORY, "actions", "generated-object"),
+		path.join(sharedCache, ARTIFACT_STORE_DIRECTORY, "actions", "linked-binary"),
 		path.join(sharedCache, "test262-program-images"),
-		path.join(sharedCache, "frontend", "artifacts"),
+		path.join(sharedCache, FRONTEND_ARTIFACT_DIRECTORY, "artifacts"),
 		path.join(TEST262_METADATA.path, ".git"),
-		path.join(sharedCache, "actions", "test262-input-index"),
+		path.join(sharedCache, ARTIFACT_STORE_DIRECTORY, "actions", "test262-input-index"),
 	].some((entry) => !existsSync(entry));
 // Cumulative gates must finish when earlier benchmark work evicts an exact artifact
 // while leaving the coarse cache roots that the standalone warm probe can inspect.
