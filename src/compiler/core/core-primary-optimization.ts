@@ -178,6 +178,14 @@ export function runCorePrimaryLoop(
 				if (settlement.applied) {
 					for (const [phase, elapsed] of attempt!.times)
 						phaseTimes.set(phase, (phaseTimes.get(phase) ?? 0) + elapsed);
+					// The committed counts are serial's: the join recounted work it redid.
+					const corrections = attempt!.reads.operationCorrections;
+					if (ownerOperations !== undefined && corrections.size > 0) {
+						const corrected = new Map(ownerOperations);
+						for (const [kind, delta] of corrections)
+							corrected.set(kind, (corrected.get(kind) ?? 0) + delta);
+						ownerOperations = corrected;
+					}
 				} else {
 					ownerTrace?.beginOwnerOperations(id);
 					const retryStartedAt = now();
@@ -206,6 +214,8 @@ export function runCorePrimaryLoop(
 					runNs: attempt?.runNs ?? ownerRunNs,
 					projectionNs: attempt?.reads.projectionNs ?? 0,
 					validationNs: settlement.validationNs,
+					recheckNs: attempt?.reads.recheckNs ?? 0,
+					rechecks: attempt?.reads.rechecks ?? 0,
 					commitNs: settlement.commitNs,
 					retryNs: isolate ? ownerRunNs : 0,
 					totalNs: (attempt?.totalNs ?? 0) + now() - commitStartedAt,

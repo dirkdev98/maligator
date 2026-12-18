@@ -47,6 +47,27 @@ const SOURCE = `
 	globalThis.entries = [read, inspect, first, second, third];
 `;
 
+// Earlier turns here change cell proofs that later attempts recorded, so the join recheck
+// still sends some attempt back to rerun.
+const RERUN_SOURCE = `
+	const settings = { limit: 3, label: "field" };
+	function outer(extra) {
+		const box = { size: settings.limit, extra };
+		return () => box.size + settings.limit;
+	}
+	function read(extra) { return settings.limit + extra; }
+	async function* inspect(next) {
+		try {
+			yield await next(settings.label);
+			return read(4);
+		} catch (error) {
+			yield error;
+		}
+	}
+	function first(value) { return value; }
+	globalThis.entries = [outer, read, inspect, first];
+`;
+
 function compile(
 	execution?: CorePrimaryExecutionOptions,
 	instrumentation?: CoreInstrumentationMode,
@@ -92,13 +113,17 @@ it("reruns a discarded primary session at its serial turn", () => {
 
 it("records the blockers of every rerun attempt without changing the image", () => {
 	const samples: Array<CorePrimarySessionMeasurement> = [];
-	const ahead = compile({
-		mode: "ahead",
-		lookahead: 4,
-		diagnose: true,
-		onSession: (sample) => samples.push(sample),
-	});
-	expect(ahead).toEqual(compile());
+	const ahead = compile(
+		{
+			mode: "ahead",
+			lookahead: 4,
+			diagnose: true,
+			onSession: (sample) => samples.push(sample),
+		},
+		undefined,
+		RERUN_SOURCE,
+	);
+	expect(ahead).toEqual(compile(undefined, undefined, RERUN_SOURCE));
 	expect(samples.some(({ outcome }) => outcome === "retried")).toBe(true);
 	for (const { outcome, blockers, fallbackReasons } of samples) {
 		const reasons = blockers?.map(({ reason }) => reason) ?? [];

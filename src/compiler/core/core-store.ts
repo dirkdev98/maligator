@@ -1059,27 +1059,50 @@ export class CoreFunctionStore {
 			const revision = witness?.revision;
 			const reused = witness?.context === context ? witness : undefined;
 			const fork = reused?.fork() ?? create();
+			const replayable = reads.inCellProof && reads.replayable === this.id;
 			const unchanged = () =>
 				program._primaryCommittedFunction(this.id) === this &&
 				this.#staticValueExclusions === witness &&
 				witness?.revision === revision;
+			// The join's replay of a changed function rebuilt its witness from the committed one.
+			const replayed = () =>
+				reads.usedInSession(key) ? undefined : reads.witnessReplay(this.id);
 			return {
 				value: fork,
 				effect: {
 					validate: () =>
-						unchanged()
+						unchanged() || (replayable && !reads.usedInSession(key))
 							? undefined
 							: reads.usedInSession(key)
 								? "witness"
 								: "static-cell-witness",
-					isCurrent: unchanged,
+					isCurrent: () => {
+						const replay = replayed();
+						if (replay === undefined) return unchanged();
+						const current = program._primaryCommittedFunction(this.id);
+						return (
+							current === replay.store &&
+							current.#staticValueExclusions === replay.base &&
+							current.#staticValueExclusions?.revision === replay.baseRevision
+						);
+					},
 					publish: () => {
-						if (reused === undefined || fork.revision !== revision)
-							this.#staticValueExclusions = fork;
+						const replay = replayed();
+						if (replay === undefined) {
+							if (reused === undefined || fork.revision !== revision)
+								this.#staticValueExclusions = fork;
+						} else if (replay.install)
+							(replay.store as CoreFunctionStore).#staticValueExclusions =
+								replay.witness as CoreStaticValueExclusions;
 					},
 				},
 			};
 		});
+	}
+
+	/** The committed exclusion witness, read by a join replay without creating one. */
+	_staticValueWitness(): CoreStaticValueExclusions | undefined {
+		return this.#staticValueExclusions;
 	}
 
 	excludesStaticValue(context: CoreCompilationContext, value: CoreValueId): boolean {
@@ -3146,6 +3169,7 @@ interface CorePrimaryFunctionTurn {
 export class CoreProgram {
 	readonly registry: CoreOpcodeRegistry;
 	#staticDescriptions: StaticDescriptionInterner | undefined;
+	#descriptionOverlay: StaticDescriptionInterner | undefined;
 	readonly #staticCellIndexes = new WeakMap<
 		CoreCompilationContext,
 		{ generation: number; index: CoreStaticCellIndex }
@@ -3165,8 +3189,29 @@ export class CoreProgram {
 
 	get staticDescriptions(): StaticDescriptionInterner {
 		return this.#primaryTurn === undefined
-			? (this.#staticDescriptions ??= new StaticDescriptionInterner())
+			? (this.#descriptionOverlay ??
+					(this.#staticDescriptions ??= new StaticDescriptionInterner()))
 			: this.#primaryTurn.writes.descriptions;
+	}
+
+	/**
+	 * Runs `read` on the owner with descriptions interned into a discarded overlay, so a
+	 * join replay leaves the committed table as serial would find it.
+	 */
+	_withDescriptionOverlay<Result>(
+		read: (descriptions: StaticDescriptionInterner) => Result,
+	): Result {
+		if (this.#primaryTurn !== undefined || this.#descriptionOverlay !== undefined)
+			throw new Error("Core description overlays belong to the owner's join");
+		const overlay = new StaticDescriptionInterner(
+			(this.#staticDescriptions ??= new StaticDescriptionInterner()),
+		);
+		this.#descriptionOverlay = overlay;
+		try {
+			return read(overlay);
+		} finally {
+			this.#descriptionOverlay = undefined;
+		}
 	}
 
 	/** Interned descriptions so far, without creating the interner. */
@@ -3470,7 +3515,8 @@ export class CoreProgram {
 		if (this.#primaryTrace !== undefined) this.#primaryTrace.read(id);
 		const turn = this.#primaryTurn;
 		const reads = turn?.reads;
-		if (reads !== undefined && fn !== turn?.working) {
+		// A replayable read of this function is rechecked by its replay at the join.
+		if (reads !== undefined && fn !== turn?.working && reads.replayable !== id) {
 			const key = String(id);
 			const kind = reads.inCellProof ? "static-cell-function" : "cross-function";
 			if (!reads.has(kind, key)) {

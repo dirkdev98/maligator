@@ -1,8 +1,15 @@
-import type { StaticDescription, StaticDescriptionId } from "../shared/static-values.ts";
+import type {
+	StaticDescription,
+	StaticDescriptionId,
+	StaticDescriptionInterner,
+} from "../shared/static-values.ts";
+import { CoreAnalysisManager } from "./core-analysis-manager.ts";
 import type { CoreAnalysisDefinition } from "./core-analysis-manager.ts";
 import { coreReadsGlobalBindingInitialized } from "./core-compilation.ts";
 import type { CoreCompilationContext } from "./core-compilation.ts";
+import { CORE_CONTROL_FLOW_BUNDLE_ANALYSIS } from "./core-ir-control-flow.ts";
 import type { CoreControlFlow } from "./core-ir-control-flow.ts";
+import { CORE_LOCAL_MEMORY_VERSIONS_ANALYSIS } from "./core-ir-memory.ts";
 import { coreInstructionId, coreOpcodeId } from "./core-ir.ts";
 import type {
 	CoreFunctionId,
@@ -11,24 +18,35 @@ import type {
 	CoreValueId,
 } from "./core-ir.ts";
 import * as Op from "./core-opcode-ids.ts";
+import { CoreOptimizationReportBuilder } from "./core-optimization-report.ts";
 import type { CorePrimaryTableRelocation } from "./core-primary-program-writes.ts";
 import type {
 	CorePrimaryFallback,
 	CorePrimaryReadEffect,
 	CorePrimaryReads,
+	CorePrimaryWitnessReplay,
 } from "./core-primary-reads.ts";
 import { CORE_STATIC_CELL_BUDGET } from "./core-primary-trace.ts";
 import type {
 	CorePrimaryTrace,
 	CoreStaticCellQueryResult,
 } from "./core-primary-trace.ts";
-import type { CoreStaticValue, CoreStaticValueAnalysis } from "./core-static-values.ts";
-import type { CoreFunctionStore, CoreProgram } from "./core-store.ts";
+import {
+	CoreStaticValueAnalysis,
+	CoreStaticValueExclusions,
+} from "./core-static-values.ts";
+import type { CoreStaticValue } from "./core-static-values.ts";
+import type {
+	CoreFunctionStore,
+	CoreFunctionVersions,
+	CoreProgram,
+} from "./core-store.ts";
 import {
 	CORE_PROGRAM_FLOW_BODY,
 	CORE_PROGRAM_FLOW_CFG,
 	CORE_PROGRAM_FLOW_EXCEPTION,
 	CORE_PROGRAM_FLOW_MEMORY,
+	coreFunctionVersionsAreCurrent,
 } from "./core-store.ts";
 
 // Result bounds and lowering hints cannot change descriptors, aliases, or initialization order.
@@ -44,9 +62,14 @@ interface CellAccess {
 	readonly value: CoreValueId;
 	readonly write: boolean;
 }
+type CellRead = Pick<CellAccess, "function" | "instruction">;
 interface CellReads {
-	readonly reads: ReadonlyArray<Pick<CellAccess, "function" | "instruction">> | undefined;
-	readonly visits: number;
+	// Consumers derive only a key set and writer membership from these, so a join recheck
+	// may put them in serial order.
+	readonly reads: Array<CellRead> | undefined;
+	// A join recheck sets the visits its walk took on the committed bodies, which later
+	// charges of a memoized result must use.
+	visits: number;
 	readonly exhausted: boolean;
 	charged?: boolean;
 }
@@ -66,14 +89,22 @@ interface CellScan {
 interface CellVersion {
 	// A store to the cell changed; every proof depends on its single write.
 	writes: number;
-	// A load changed; only proofs that walk the readers' uses depend on these.
-	reads: number;
-	// A function moved within the cell's access order, which a rejected scan's visits follow.
+	// Any function's accesses were rescanned, which can change what a use walk visits.
 	order: number;
 }
-interface CellUse extends CellVersion {
-	readsUsed: boolean;
-	ordered: boolean;
+type CellCounter = "precheck" | "proof";
+type CellAnalyses = (fn: CoreFunctionId) => CoreStaticValueAnalysis;
+/** A proof's read of one function's facts or body, which a join can repeat on another. */
+type CellForeignRead<Result> = (
+	facts: () => CoreStaticValueAnalysis,
+	store: () => CoreFunctionStore,
+) => Result;
+interface CellStep {
+	readonly visits: number;
+	readonly outcome: "done" | "rejected" | "exhausted";
+}
+interface CellOwnStep extends CellStep {
+	readonly reads: ReadonlyArray<CoreInstructionId>;
 }
 interface CellTable<Value> {
 	has(key: string): boolean;
@@ -96,16 +127,171 @@ interface CellProofState {
 	accesses(key: string): ReadonlyArray<CellAccess>;
 	accessesOf(key: string, fn: CoreFunctionId): ReadonlyArray<CellAccess> | undefined;
 	reboundScopes(fn: CoreFunctionId): ReadonlySet<number> | undefined;
+	/** The store a use walk or a read-key derivation reads for `fn`. */
+	walked(fn: CoreFunctionId): CoreFunctionStore;
+	/** Starts recording a use walk that the join may repeat on the committed state. */
+	walk(
+		key: string,
+		write: CellAccess,
+		root: CoreValueId,
+		counter: CellCounter,
+	): CellWalk | undefined;
+	/** The recorded walk that produced `reads`, if this state recorded one. */
+	walkOf(reads: CellReads): CellWalk | undefined;
+	/**
+	 * Reads `fn`'s facts or body for a proof. An attempt journals a read of another
+	 * function, so the join can replay it on the committed function.
+	 */
+	foreign<Result>(
+		fn: CoreFunctionId,
+		getAnalysis: CellAnalyses,
+		read: CellForeignRead<Result>,
+	): Result;
 	isCharged(reads: CellReads): boolean;
 	charge(reads: CellReads): void;
 	/** The proof work total must stay at or under the limit when this state replays. */
 	requireProof(total: number): void;
 	requirePrecheck(total: number): void;
-	/** A scan walks the uses of `key`'s loads. */
-	readsMatter(key: string): void;
-	/** A rejected scan's visits depend on the order of `key`'s accesses. */
-	orderMatters(key: string): void;
+	/** A limit check denied work because a counter had reached the budget. */
+	refused(): void;
 	exhausted(key: string): void;
+}
+
+/**
+ * One use walk of a private attempt, with what the join needs to walk it again in serial
+ * order: the working function's steps, which the join cannot repeat once the session has
+ * edited on, and the committed stores the other steps read.
+ */
+class CellWalk {
+	readonly key: string;
+	readonly write: CellAccess;
+	readonly root: CoreValueId;
+	readonly counter: CellCounter;
+	// The attempt's work on `counter` before this walk, past the committed value at dispatch.
+	readonly offset: number;
+	// The working function's accesses when the attempt had rescanned it; serial order puts
+	// them last. Otherwise the walk read its committed accesses in place.
+	readonly rescanned: boolean;
+	readonly own: ReadonlyArray<CellAccess> | undefined;
+	readonly steps = new Map<CoreInstructionId, CellOwnStep>();
+	readonly foreign = new Map<
+		CoreFunctionId,
+		{ readonly store: CoreFunctionStore; readonly versions: CoreFunctionVersions }
+	>();
+	// Each read's key as the attempt derived it; `undefined` for a computed key.
+	readonly keys = new Map<string, string | undefined>();
+	derived: CellReadKeys | undefined;
+	result: CellReads | undefined;
+	readonly #working: CoreFunctionId;
+	readonly #walkOf: Map<CellReads, CellWalk>;
+
+	constructor(
+		key: string,
+		write: CellAccess,
+		root: CoreValueId,
+		counter: CellCounter,
+		offset: number,
+		working: CoreFunctionId,
+		own: ReadonlyArray<CellAccess> | undefined | false,
+		walkOf: Map<CellReads, CellWalk>,
+	) {
+		this.key = key;
+		this.write = write;
+		this.root = root;
+		this.counter = counter;
+		this.offset = offset;
+		this.#working = working;
+		this.rescanned = own !== false;
+		this.own = own === false ? undefined : own;
+		this.#walkOf = walkOf;
+	}
+
+	/** Records one access's step: the working function's in full, another's store. */
+	step(
+		access: CellAccess,
+		store: CoreFunctionStore,
+		step: CellStep,
+		reads: ReadonlyArray<CellRead>,
+		from: number,
+	): void {
+		if (access.function === this.#working) {
+			const own: Array<CoreInstructionId> = [];
+			for (let index = from; index < reads.length; index++)
+				own.push(reads[index]!.instruction);
+			this.steps.set(access.instruction, { ...step, reads: own });
+		} else if (!this.foreign.has(access.function))
+			this.foreign.set(access.function, { store, versions: store.versions });
+	}
+
+	finish(result: CellReads): void {
+		this.result = result;
+		this.#walkOf.set(result, this);
+	}
+}
+
+/**
+ * Every read an attempt's proofs made of one other function's analysis or body, with the
+ * committed store and witness they read. While both stay, the reads stand. Otherwise the
+ * join replays them on the committed function, which serial would have read, and they
+ * stand when every result is the same.
+ */
+class CellForeign {
+	readonly id: CoreFunctionId;
+	readonly store: CoreFunctionStore;
+	readonly versions: CoreFunctionVersions;
+	readonly witness: CoreStaticValueExclusions | undefined;
+	readonly witnessRevision: number | undefined;
+	readonly reads: Array<{
+		readonly read: CellForeignRead<unknown>;
+		readonly result: string;
+	}> = [];
+	// A cell query ran inside one of the reads, so its effects cannot be replayed alone.
+	nested = false;
+
+	constructor(id: CoreFunctionId, store: CoreFunctionStore) {
+		this.id = id;
+		this.store = store;
+		this.versions = store.versions;
+		this.witness = store._staticValueWitness();
+		this.witnessRevision = this.witness?.revision;
+	}
+}
+
+class CellReplayRefused extends Error {}
+
+// Comparable text of a read's result. Description IDs become their content: the attempt
+// numbers descriptions it interned past the table it was dispatched with, so an ID alone
+// can name different content at the join. Bigint constants have no JSON form of their own.
+function resultText(result: unknown, descriptions: StaticDescriptionInterner): string {
+	return result === undefined
+		? "undefined"
+		: JSON.stringify(result, (key, value: unknown) =>
+				typeof value === "bigint"
+					? `${value}n`
+					: key === "description" && typeof value === "number"
+						? descriptions.description(value as StaticDescriptionId)
+						: value,
+			);
+}
+
+function readId(read: CellRead): string {
+	return `${read.function}:${read.instruction}`;
+}
+
+function sameReads(
+	left: ReadonlyArray<CellRead>,
+	right: ReadonlyArray<CellRead>,
+): boolean {
+	if (left.length !== right.length) return false;
+	const order = (a: CellRead, b: CellRead) =>
+		a.function - b.function || a.instruction - b.instruction;
+	const sortedLeft = [...left].sort(order);
+	const sortedRight = [...right].sort(order);
+	return sortedLeft.every(
+		(read, index) =>
+			read.function === sortedRight[index]!.function &&
+			read.instruction === sortedRight[index]!.instruction,
+	);
 }
 
 function immutablePrimitive(fact: CoreStaticValue): boolean {
@@ -222,6 +408,7 @@ function sameScopes(
 }
 
 class SharedCells implements CellProofState {
+	readonly #program: CoreProgram;
 	readonly functions = new Map<
 		CoreFunctionId,
 		ReadonlyMap<string, ReadonlyArray<CellAccess>>
@@ -243,6 +430,10 @@ class SharedCells implements CellProofState {
 	// Per-cell change counts. Kept from the first private attempt on, so serial pays nothing.
 	versions: Map<string, CellVersion> | undefined;
 
+	constructor(program: CoreProgram) {
+		this.#program = program;
+	}
+
 	accesses(key: string): ReadonlyArray<CellAccess> {
 		return [...(this.cells.get(key)?.values() ?? [])].flat();
 	}
@@ -251,6 +442,25 @@ class SharedCells implements CellProofState {
 	}
 	reboundScopes(fn: CoreFunctionId): ReadonlySet<number> | undefined {
 		return this.rebound.get(fn);
+	}
+	walked(fn: CoreFunctionId): CoreFunctionStore {
+		return this.#program.function(fn);
+	}
+	walk(): undefined {
+		return undefined;
+	}
+	walkOf(): undefined {
+		return undefined;
+	}
+	foreign<Result>(
+		fn: CoreFunctionId,
+		getAnalysis: CellAnalyses,
+		read: CellForeignRead<Result>,
+	): Result {
+		return read(
+			() => getAnalysis(fn),
+			() => this.#program.function(fn),
+		);
 	}
 	isCharged(reads: CellReads): boolean {
 		return reads.charged === true;
@@ -261,8 +471,7 @@ class SharedCells implements CellProofState {
 	}
 	requireProof(): void {}
 	requirePrecheck(): void {}
-	readsMatter(): void {}
-	orderMatters(): void {}
+	refused(): void {}
 	exhausted(): void {}
 
 	forget(): void {
@@ -274,7 +483,7 @@ class SharedCells implements CellProofState {
 	}
 
 	version(key: string): Readonly<CellVersion> {
-		return this.versions?.get(key) ?? { writes: 0, reads: 0, order: 0 };
+		return this.versions?.get(key) ?? { writes: 0, order: 0 };
 	}
 
 	/** Replaces `functionId`'s accesses; serial order puts a rescanned function last. */
@@ -310,15 +519,11 @@ class SharedCells implements CellProofState {
 		const versions = this.versions;
 		if (versions === undefined) return;
 		let version = versions.get(key);
-		if (version === undefined)
-			versions.set(key, (version = { writes: 0, reads: 0, order: 0 }));
+		if (version === undefined) versions.set(key, (version = { writes: 0, order: 0 }));
 		version.order++;
 		const writes = (access: CellAccess) => access.write;
-		const reads = (access: CellAccess) => !access.write;
 		if (!sameAccesses((before ?? []).filter(writes), (after ?? []).filter(writes)))
 			version.writes++;
-		if (!sameAccesses((before ?? []).filter(reads), (after ?? []).filter(reads)))
-			version.reads++;
 	}
 }
 
@@ -367,15 +572,18 @@ class AttemptTable<Value> implements CellTable<Value> {
  * A held attempt cannot know whether earlier turns will clear the memo before its serial
  * turn. With turns pending it assumes they will, which serial does after nearly every
  * body edit, and the join checks that the committed memo indeed lacks every entry it
- * looked up. At the join, a cell's writers must be unchanged for every proof, its readers
- * only for proofs that walked their uses, and its access order only for a rejected walk,
- * whose visits stop where the rejection was found. Every limit check must come out the
- * same on the committed counters. Publication then leaves the shared state exactly as the
- * serial turn would.
+ * looked up. At the join, every proved cell must keep its accesses. The proofs' reads of
+ * other functions whose committed body or witness changed are replayed there and must
+ * give the same results. A use walk whose cell was rescanned, or whose other functions
+ * changed, is walked again over the committed accesses in serial order and must find the
+ * same outcome, reads and read keys; its visits replace the attempt's in the counters and
+ * the memo. Every limit check must come out the same on the committed counters.
+ * Publication then leaves the shared state exactly as the serial turn would.
  */
 class CellAttempt implements CellProofState {
 	readonly shared: SharedCells;
 	readonly working: CoreFunctionStore;
+	readonly #program: CoreProgram;
 	readonly #reads: CorePrimaryReads;
 	readonly #budget: number;
 	readonly #baseMemo: boolean;
@@ -389,12 +597,19 @@ class CellAttempt implements CellProofState {
 	readonly properties: AttemptTable<Map<string, CoreStaticValue>>;
 	readonly #charged = new Set<CellReads>();
 	readonly #lookups = new Map<string, () => boolean>();
-	readonly #cells = new Map<string, CellUse>();
+	readonly #cells = new Map<string, Readonly<CellVersion>>();
 	readonly #rebound = new Map<CoreFunctionId, ReadonlySet<number> | undefined>();
+	readonly #walks: Array<CellWalk> = [];
+	readonly #walkOf = new Map<CellReads, CellWalk>();
+	readonly #foreign = new Map<CoreFunctionId, CellForeign>();
 	#sharedRevisionUsed = false;
 	#needProof = 0;
 	#needPrecheck = 0;
 	#validatedAt = -1;
+	#validation: CorePrimaryFallback | undefined;
+	#refused = false;
+	// What the join's walks on committed bodies add to the attempt's own counter work.
+	#shift: Record<CellCounter, number> = { precheck: 0, proof: 0 };
 	proofWork: number;
 	precheckWork: number;
 	precheckRefusals: number;
@@ -408,11 +623,13 @@ class CellAttempt implements CellProofState {
 
 	constructor(
 		shared: SharedCells,
+		program: CoreProgram,
 		working: CoreFunctionStore,
 		reads: CorePrimaryReads,
 		budget: number,
 	) {
 		this.shared = shared;
+		this.#program = program;
 		this.working = working;
 		this.#reads = reads;
 		this.#budget = budget;
@@ -463,14 +680,8 @@ class CellAttempt implements CellProofState {
 		this.properties.clear();
 	}
 
-	#consume(key: string): CellUse {
-		let seen = this.#cells.get(key);
-		if (seen === undefined)
-			this.#cells.set(
-				key,
-				(seen = { ...this.shared.version(key), readsUsed: false, ordered: false }),
-			);
-		return seen;
+	#consume(key: string): void {
+		if (!this.#cells.has(key)) this.#cells.set(key, { ...this.shared.version(key) });
 	}
 
 	accesses(key: string): ReadonlyArray<CellAccess> {
@@ -495,6 +706,68 @@ class CellAttempt implements CellProofState {
 		if (!this.#rebound.has(fn)) this.#rebound.set(fn, scopes);
 		return scopes;
 	}
+	// Reads the dispatch-time store without recording a dependency: the walk that reads it
+	// records the store, and the join walks it again when it changed.
+	walked(fn: CoreFunctionId): CoreFunctionStore {
+		if (fn === this.working.id) return this.working;
+		const store = this.#program._primaryCommittedFunction(fn);
+		if (store === undefined) throw new Error(`Unknown Core function ${fn}`);
+		return store;
+	}
+	walk(
+		key: string,
+		write: CellAccess,
+		root: CoreValueId,
+		counter: CellCounter,
+	): CellWalk {
+		const walk = new CellWalk(
+			key,
+			write,
+			root,
+			counter,
+			counter === "precheck"
+				? this.precheckWork - this.#startPrecheck
+				: this.proofWork - this.#startProof,
+			this.working.id,
+			this.scan === undefined ? false : this.scan.found.get(key),
+			this.#walkOf,
+		);
+		this.#walks.push(walk);
+		return walk;
+	}
+	walkOf(reads: CellReads): CellWalk | undefined {
+		return this.#walkOf.get(reads);
+	}
+	foreign<Result>(
+		fn: CoreFunctionId,
+		getAnalysis: CellAnalyses,
+		read: CellForeignRead<Result>,
+	): Result {
+		if (fn === this.working.id)
+			return read(
+				() => getAnalysis(fn),
+				() => this.working,
+			);
+		let journal = this.#foreign.get(fn);
+		if (journal === undefined)
+			this.#foreign.set(fn, (journal = new CellForeign(fn, this.walked(fn))));
+		const store = journal.store;
+		const result = this.#reads.withinReplayable(fn, () =>
+			read(
+				() => getAnalysis(fn),
+				() => store,
+			),
+		);
+		journal.reads.push({
+			read,
+			result: resultText(result, this.#program.staticDescriptions),
+		});
+		return result;
+	}
+	/** A cell query ran inside a replayable read of `fn`. */
+	nestedIn(fn: CoreFunctionId): void {
+		this.#foreign.get(fn)!.nested = true;
+	}
 	isCharged(reads: CellReads): boolean {
 		return reads.charged === true || this.#charged.has(reads);
 	}
@@ -508,11 +781,8 @@ class CellAttempt implements CellProofState {
 	requirePrecheck(total: number): void {
 		this.#needPrecheck = Math.max(this.#needPrecheck, total - this.#startPrecheck);
 	}
-	readsMatter(key: string): void {
-		this.#consume(key).readsUsed = true;
-	}
-	orderMatters(key: string): void {
-		this.#consume(key).ordered = true;
+	refused(): void {
+		this.#refused = true;
 	}
 	exhausted(key: string): void {
 		// Committed counters can only be higher, so the replay would stop at another visit.
@@ -521,21 +791,18 @@ class CellAttempt implements CellProofState {
 
 	/** Revalidates against the shared state the owner refreshed for this turn. */
 	validate(): CorePrimaryFallback | undefined {
+		this.#validatedAt = this.shared.mutations;
+		return (this.#validation = this.#validate());
+	}
+
+	#validate(): CorePrimaryFallback | undefined {
 		const shared = this.shared;
-		this.#validatedAt = shared.mutations;
 		if (this.#sharedRevisionUsed && shared.proofRevision !== this.#baseProofRevision)
 			return "static-cell-revision";
 		for (const isCurrent of this.#lookups.values())
 			if (!isCurrent()) return "static-cell";
-		for (const [key, seen] of this.#cells) {
-			const version = shared.version(key);
-			if (
-				version.writes !== seen.writes ||
-				(seen.readsUsed && version.reads !== seen.reads) ||
-				(seen.ordered && version.order !== seen.order)
-			)
-				return "static-cell-scan";
-		}
+		for (const [key, seen] of this.#cells)
+			if (shared.version(key).writes !== seen.writes) return "static-cell-scan";
 		for (const [fn, scopes] of this.#rebound)
 			if (!sameScopes(shared.rebound.get(fn), scopes)) return "static-cell-scan";
 		for (const reads of this.#charged)
@@ -546,6 +813,95 @@ class CellAttempt implements CellProofState {
 		)
 			return "static-cell-budget";
 		return undefined;
+	}
+
+	/**
+	 * Repeats, on the committed state, every foreign read and use walk whose inputs changed.
+	 * A walk may take other visits than the attempt's when it finds the same reads; serial
+	 * would then have charged those visits from that walk on. `rewalk` gets the most that
+	 * earlier walks raised its counter by, so its limit is at most serial's. Limit checks
+	 * that passed must still pass with every raise; checks that refused stay refused only
+	 * while no walk lowered a counter.
+	 */
+	recheck(
+		replay: (journal: CellForeign) => boolean,
+		rewalk: (walk: CellWalk, raised: number) => number | undefined,
+	): CorePrimaryFallback | undefined {
+		// The records name writes and uses of the scan `validate` accepted; a diagnosing join
+		// still asks after a failed validation, when the committed bodies may lack them.
+		if (this.#validation !== undefined) return undefined;
+		for (const journal of this.#foreign.values()) {
+			if (this.#foreignIsCurrent(journal)) continue;
+			this.#reads.rechecks++;
+			if (!replay(journal)) return "static-cell-replay";
+		}
+		const shift = { precheck: 0, proof: 0 };
+		const raised = { precheck: 0, proof: 0 };
+		let lowered = false;
+		const visits = new Map<CellReads, number>();
+		for (const walk of this.#walks) {
+			const result = walk.result;
+			// An exhausted walk already stopped the attempt.
+			if (result === undefined || result.exhausted || this.#walkIsCurrent(walk)) continue;
+			this.#reads.rechecks++;
+			const walked = rewalk(walk, raised[walk.counter]);
+			if (walked === undefined) return "static-cell-walk";
+			const delta = walked - result.visits;
+			if (delta === 0) continue;
+			visits.set(result, walked);
+			// Precheck visits count when walked; any walk's visits count for proof once charged.
+			const counters: Array<CellCounter> = [];
+			if (walk.counter === "precheck") counters.push("precheck");
+			if (this.#charged.has(result)) counters.push("proof");
+			for (const counter of counters) {
+				shift[counter] += delta;
+				if (delta > 0) raised[counter] += delta;
+				else lowered = true;
+			}
+		}
+		if (visits.size === 0) return undefined;
+		const shared = this.shared;
+		if (
+			(lowered && this.#refused) ||
+			shared.proofWork + this.#needProof + raised.proof > this.#budget ||
+			shared.precheckWork + this.#needPrecheck + raised.precheck > this.#budget
+		)
+			return "static-cell-walk";
+		for (const [result, walked] of visits) result.visits = walked;
+		this.#shift = shift;
+		this.#reads.correctOperation("static-cell-precheck-visits", shift.precheck);
+		this.#reads.correctOperation("static-cell-proof-visits", shift.proof);
+		return undefined;
+	}
+
+	#foreignIsCurrent(journal: CellForeign): boolean {
+		const current = this.#program._primaryCommittedFunction(journal.id);
+		return (
+			current === journal.store &&
+			coreFunctionVersionsAreCurrent(current, journal.versions) &&
+			current._staticValueWitness() === journal.witness &&
+			journal.witness?.revision === journal.witnessRevision
+		);
+	}
+
+	/** Hands a rebuilt witness for `fn` to the witness fork's publication. */
+	replayWitness(fn: CoreFunctionId, replay: CorePrimaryWitnessReplay): void {
+		this.#reads.replayWitness(fn, replay);
+	}
+
+	#walkIsCurrent(walk: CellWalk): boolean {
+		if (this.shared.version(walk.key).order !== this.#cells.get(walk.key)?.order)
+			return false;
+		for (const [id, { store, versions }] of walk.foreign) {
+			const current = this.#program._primaryCommittedFunction(id);
+			if (
+				current === undefined ||
+				current.generation !== store.generation ||
+				!coreFunctionVersionsAreCurrent(current, versions)
+			)
+				return false;
+		}
+		return true;
 	}
 
 	isCurrent(): boolean {
@@ -579,8 +935,8 @@ class CellAttempt implements CellProofState {
 	/** Replays the attempt right after its journal joined the committed program flow. */
 	publish(): void {
 		const shared = this.shared;
-		shared.proofWork += this.proofWork - this.#startProof;
-		shared.precheckWork += this.precheckWork - this.#startPrecheck;
+		shared.proofWork += this.proofWork - this.#startProof + this.#shift.proof;
+		shared.precheckWork += this.precheckWork - this.#startPrecheck + this.#shift.precheck;
 		shared.precheckRefusals += this.precheckRefusals - this.#startRefusals;
 		for (const reads of this.#charged) reads.charged = true;
 		if (this.scan !== undefined) shared.setScan(this.working.id, this.scan);
@@ -638,7 +994,7 @@ export class CoreStaticCellIndex {
 	readonly #initialized: ReadonlySet<string>;
 	readonly #initializedReads: ReadonlySet<string>;
 	readonly #context: CoreCompilationContext;
-	readonly #shared = new SharedCells();
+	readonly #shared: SharedCells;
 	readonly #effect = `static-cells:${nextIndex++}`;
 	#attemptDepth = 0;
 	constructor(
@@ -650,6 +1006,7 @@ export class CoreStaticCellIndex {
 		},
 	) {
 		this.#program = program;
+		this.#shared = new SharedCells(program);
 		this.#context = context;
 		this.#budget = options.budget;
 		this.#traced = options.traced;
@@ -690,6 +1047,7 @@ export class CoreStaticCellIndex {
 			shared.versions ??= new Map();
 			const attempt = new CellAttempt(
 				shared,
+				program,
 				program.primaryWorkingFunction!,
 				reads,
 				this.#budget,
@@ -699,6 +1057,11 @@ export class CoreStaticCellIndex {
 					this.#refresh();
 					return attempt.validate();
 				},
+				recheck: () =>
+					attempt.recheck(
+						(journal) => this.#replay(attempt, journal),
+						(walk, raised) => this.#rewalk(attempt, walk, raised),
+					),
 				relocate: (relocation) => attempt.relocate(relocation),
 				isCurrent: () => attempt.isCurrent(),
 				publish: () => attempt.publish(),
@@ -788,6 +1151,8 @@ export class CoreStaticCellIndex {
 			const key = cellKey(fn, load);
 			if (key === undefined || !this.#closed.has(key)) return undefined;
 			const attempt = this.#attempt()!;
+			const replayable = reads.replayable;
+			if (replayable !== undefined) attempt.nestedIn(replayable);
 			const proofBefore = attempt.proofWork;
 			const precheckBefore = attempt.precheckWork;
 			this.#attemptDepth++;
@@ -943,8 +1308,11 @@ export class CoreStaticCellIndex {
 		if (key === undefined || !this.#closed.has(key)) return undefined;
 		if (state === this.#shared) this.#refresh();
 		else this.#refreshAttempt(state as CellAttempt);
-		// Exhaustion is permanent, so a denial needs no check at the replay.
-		if (state.proofWork >= this.#budget) return undefined;
+		// Exhaustion is permanent, so a denial needs no check unless a join walk lowers it.
+		if (state.proofWork >= this.#budget) {
+			state.refused();
+			return undefined;
+		}
 		state.requireProof(state.proofWork + 1);
 
 		const initializedBeforeRead = (): boolean =>
@@ -1016,15 +1384,21 @@ export class CoreStaticCellIndex {
 	): void {
 		state.facts.set(key, undefined);
 		if (writes.length !== 1) return;
-		const write = writes[0]!,
-			analysis = getAnalysis(write.function);
-		const precheck = this.#precheck(state, key, accesses, write);
+		const write = writes[0]!;
+		const precheck = this.#precheck(state, key, accesses, write, getAnalysis);
 		if (precheck !== undefined && precheck.reads === undefined) return;
-		const fact = analysis.queryAt(write.value, write.instruction);
+		// Only a fact needs the writer's analysis; a rejected precheck leaves it unread. The
+		// proof reads nothing more of a fact it cannot use, so a replay compares only that.
+		const fact = state.foreign(write.function, getAnalysis, (facts) => {
+			const fact = facts().queryAt(write.value, write.instruction);
+			return fact.kind === "known" &&
+				fact.operands.length === 0 &&
+				(fact.allocationIdentities?.length ?? 0) === 0
+				? fact
+				: undefined;
+		});
 		if (
-			fact.kind === "known" &&
-			fact.operands.length === 0 &&
-			(fact.allocationIdentities?.length ?? 0) === 0 &&
+			fact !== undefined &&
 			this.#readOnly(state, key, accesses, write, fact, getAnalysis, precheck)
 		)
 			state.facts.set(key, { fact, write });
@@ -1139,8 +1513,7 @@ export class CoreStaticCellIndex {
 			allocationIdentities: [],
 		};
 	}
-	#allocation(write: CellAccess): boolean {
-		const fn = this.#program.function(write.function);
+	#allocation(fn: CoreFunctionStore, write: CellAccess): boolean {
 		if (fn.kernel.valueDefinitionKind(write.value) !== 1) return false;
 		const instruction = coreInstructionId(fn.kernel.valueDefinitionOwner(write.value));
 		const opcode = fn.instructionOpcodeName(instruction);
@@ -1163,23 +1536,24 @@ export class CoreStaticCellIndex {
 		key: string,
 		accesses: ReadonlyArray<CellAccess>,
 		write: CellAccess,
+		getAnalysis: CellAnalyses,
 	): CellReads | undefined {
 		const cached = state.prechecks.get(key);
 		if (cached !== undefined) return cached;
 		// Primitive cells can escape safely; only definite allocations may be rejected early.
-		if (!this.#allocation(write)) return undefined;
+		if (
+			!state.foreign(write.function, getAnalysis, (_, store) =>
+				this.#allocation(store(), write),
+			)
+		)
+			return undefined;
 		if (state.precheckWork >= this.#budget) {
 			state.precheckRefusals++;
+			state.refused();
 			return undefined;
 		}
 		state.requirePrecheck(state.precheckWork + 1);
-		const result = this.#scanReads(
-			state,
-			key,
-			accesses,
-			write,
-			this.#budget - state.precheckWork,
-		);
+		const result = this.#scanReads(state, key, accesses, write, "precheck");
 		state.precheckWork += result.visits;
 		if (result.exhausted) return undefined;
 		state.requirePrecheck(state.precheckWork);
@@ -1188,7 +1562,11 @@ export class CoreStaticCellIndex {
 	}
 	#charge(state: CellProofState, reads: CellReads): boolean {
 		if (!state.isCharged(reads)) state.charge(reads);
-		if (reads.exhausted || state.proofWork > this.#budget) return false;
+		if (reads.exhausted) return false;
+		if (state.proofWork > this.#budget) {
+			state.refused();
+			return false;
+		}
 		state.requireProof(state.proofWork);
 		return true;
 	}
@@ -1215,20 +1593,21 @@ export class CoreStaticCellIndex {
 		const writes = accesses.filter((access) => access.write);
 		if (writes.length !== 1) return properties;
 		const write = writes[0]!;
-		const precheck = this.#precheck(state, key, accesses, write);
+		const precheck = this.#precheck(state, key, accesses, write, getAnalysis);
 		// Reads in the initializer activation may predate the final descriptors or expose aliases.
 		if (
 			precheck?.reads === undefined ||
 			precheck.reads.some((read) => read.function === write.function)
 		)
 			return properties;
-		const reads = this.#readKeys(precheck, getAnalysis);
-		const analysis = getAnalysis(write.function);
+		const reads = this.#readKeys(state, precheck, getAnalysis);
 		const pending = new Map<string, CoreStaticValue>();
 		const demanded = new Set(reads.keys);
 		if (requestedKey !== undefined) demanded.add(requestedKey);
 		for (const property of demanded) {
-			const fact = this.#constantField(analysis, write, property);
+			const fact = state.foreign(write.function, getAnalysis, (facts) =>
+				this.#constantField(facts(), write, property),
+			);
 			if (fact !== undefined) pending.set(property, fact);
 		}
 		// Every demanded projection carries the complete descriptor metadata.
@@ -1288,11 +1667,9 @@ export class CoreStaticCellIndex {
 			fact.identity.function === write.function
 				? fact.identity.value
 				: write.value;
-		const reads =
-			precheck ??
-			this.#scanReads(state, key, accesses, write, this.#budget - state.proofWork, root);
+		const reads = precheck ?? this.#scanReads(state, key, accesses, write, "proof", root);
 		if (!this.#charge(state, reads) || reads.reads === undefined) return false;
-		return this.#readsOnlyData(description, this.#readKeys(reads, getAnalysis));
+		return this.#readsOnlyData(description, this.#readKeys(state, reads, getAnalysis));
 	}
 	// A read runs code only through an accessor, which receives the record as its receiver.
 	#readsOnlyData(description: StaticDescription, reads: CellReadKeys): boolean {
@@ -1322,115 +1699,337 @@ export class CoreStaticCellIndex {
 		);
 	}
 	#readKeys(
+		state: CellProofState,
 		reads: CellReads,
 		getAnalysis: (fn: CoreFunctionId) => CoreStaticValueAnalysis,
 	): CellReadKeys {
+		const walk = state.walkOf(reads);
 		const keys = new Set<string>();
 		let computed = false;
 		for (const read of reads.reads ?? []) {
-			const fn = this.#program.function(read.function),
-				instruction = read.instruction;
-			const analysis = getAnalysis(fn.id);
-			const isStatic = fn.instructionOpcode(instruction) === Op.loadPropertyStatic;
-			const constant = isStatic
-				? undefined
-				: analysis.constant(
-						fn.kernel.operandAt(fn.kernel.instructionOperandStart(instruction) + 1),
-					);
-			const key = isStatic
-				? analysis.string(fn.instructionAttributes(instruction).stringIndex as number)
-				: constant === undefined
-					? undefined
-					: constant.kind === "undefined"
-						? "undefined"
-						: String(constant.value);
+			// The join rechecks the reads of an attempt's own walk together with that walk.
+			const fn =
+				walk === undefined
+					? this.#program.function(read.function)
+					: state.walked(read.function);
+			const key = this.#readKey(state, fn, read.instruction, getAnalysis);
+			walk?.keys.set(readId(read), key);
 			if (key === undefined) computed = true;
 			else keys.add(key);
 		}
-		return { keys, computed };
+		const result = { keys, computed };
+		if (walk !== undefined) walk.derived = result;
+		return result;
+	}
+	// A static key needs no analysis of its reader, so the proof depends on none of its facts.
+	#readKey(
+		state: CellProofState,
+		fn: CoreFunctionStore,
+		instruction: CoreInstructionId,
+		getAnalysis: CellAnalyses,
+	): string | undefined {
+		if (fn.instructionOpcode(instruction) === Op.loadPropertyStatic)
+			return this.#program.stringConstantText(
+				fn.instructionAttributes(instruction).stringIndex as number,
+			);
+		const constant = state.foreign(fn.id, getAnalysis, (facts, store) => {
+			const reader = store();
+			return facts().constant(
+				reader.kernel.operandAt(reader.kernel.instructionOperandStart(instruction) + 1),
+			);
+		});
+		return constant === undefined
+			? undefined
+			: constant.kind === "undefined"
+				? "undefined"
+				: String(constant.value);
 	}
 	#scanReads(
 		state: CellProofState,
 		key: string,
 		accesses: ReadonlyArray<CellAccess>,
 		write: CellAccess,
-		limit: number,
+		counter: CellCounter,
 		root = write.value,
 	): CellReads {
-		state.readsMatter(key);
-		const reads: Array<Pick<CellAccess, "function" | "instruction">> = [];
+		const limit =
+			this.#budget - (counter === "precheck" ? state.precheckWork : state.proofWork);
+		const walk = state.walk(key, write, root, counter);
+		const reads: Array<CellRead> = [];
 		let visits = 0;
-		const rejected = (exhausted = false): CellReads => {
-			state.orderMatters(key);
-			if (exhausted) state.exhausted(key);
-			return { reads: undefined, visits, exhausted };
-		};
-
+		let result: CellReads | undefined;
 		for (const access of accesses) {
-			const fn = this.#program.function(access.function),
-				pending = access === write ? [root, access.value] : [access.value],
-				seen = new Set<CoreValueId>();
-			const initializers = new Set<CoreInstructionId>();
-			if (access === write) {
-				for (const instruction of fn.instructionIds(
-					fn.instructionBlock(write.instruction),
-				)) {
-					if (instruction === write.instruction) break;
-					initializers.add(instruction);
-				}
-			}
-			while (pending.length > 0) {
-				const value = pending.pop()!;
-				if (seen.has(value)) continue;
-				seen.add(value);
-				if (fn.kernel.valueFirstHandlerUse(value) >= 0) return rejected();
-				for (
-					let use = fn.kernel.valueFirstUse(value);
-					use >= 0;
-					use = fn.kernel.useNext(use)
-				) {
-					if (++visits > limit) return rejected(true);
-					const instruction = fn.kernel.useInstruction(use),
-						operand = fn.kernel.useOperand(use);
-					if (access.function === write.function && instruction === write.instruction)
-						continue;
-					if (fn.instructionCode(instruction) < 0) return rejected();
-					const opcode = fn.instructionOpcodeName(instruction);
-					if (opcode === "move") {
-						pending.push(
-							fn.kernel.resultAt(fn.kernel.instructionResultStart(instruction)),
-						);
-						continue;
-					}
-					if (
-						opcode === "throwIfTdz" ||
-						opcode === "typeofCompare" ||
-						(opcode === "unary" &&
-							fn.instructionAttributes(instruction).operator === "typeof") ||
-						(opcode === "binary" &&
-							["===", "!=="].includes(
-								fn.instructionAttributes(instruction).operator as string,
-							))
-					)
-						continue;
-					if (
-						initializers.has(instruction) &&
-						operand === 0 &&
-						["defineProperty", "defineAccessor", "setPrototype"].includes(opcode)
-					)
-						continue;
-					if (["loadPropertyStatic", "loadProperty"].includes(opcode) && operand === 0) {
-						reads.push({
-							function: fn.id,
-							instruction,
-						});
-						continue;
-					}
-					return rejected();
-				}
+			const fn = state.walked(access.function);
+			const from = reads.length;
+			const step = this.#walkAccess(fn, access, write, root, reads, limit - visits);
+			visits += step.visits;
+			walk?.step(access, fn, step, reads, from);
+			if (step.outcome !== "done") {
+				const exhausted = step.outcome === "exhausted";
+				if (exhausted) state.exhausted(key);
+				result = { reads: undefined, visits, exhausted };
+				break;
 			}
 		}
-		return { reads, visits, exhausted: false };
+		result ??= { reads, visits, exhausted: false };
+		walk?.finish(result);
+		return result;
+	}
+	// Walks the uses of one access in `fn` for at most `limit` visits, appending its reads.
+	#walkAccess(
+		fn: CoreFunctionStore,
+		access: CellAccess,
+		write: CellAccess,
+		root: CoreValueId,
+		reads: Array<CellRead>,
+		limit: number,
+	): CellStep {
+		const pending = access === write ? [root, access.value] : [access.value],
+			seen = new Set<CoreValueId>();
+		const initializers = new Set<CoreInstructionId>();
+		if (access === write) {
+			for (const instruction of fn.instructionIds(
+				fn.instructionBlock(write.instruction),
+			)) {
+				if (instruction === write.instruction) break;
+				initializers.add(instruction);
+			}
+		}
+		let visits = 0;
+		while (pending.length > 0) {
+			const value = pending.pop()!;
+			if (seen.has(value)) continue;
+			seen.add(value);
+			if (fn.kernel.valueFirstHandlerUse(value) >= 0)
+				return { visits, outcome: "rejected" };
+			for (
+				let use = fn.kernel.valueFirstUse(value);
+				use >= 0;
+				use = fn.kernel.useNext(use)
+			) {
+				if (++visits > limit) return { visits, outcome: "exhausted" };
+				const instruction = fn.kernel.useInstruction(use),
+					operand = fn.kernel.useOperand(use);
+				if (access.function === write.function && instruction === write.instruction)
+					continue;
+				if (fn.instructionCode(instruction) < 0) return { visits, outcome: "rejected" };
+				const opcode = fn.instructionOpcodeName(instruction);
+				if (opcode === "move") {
+					pending.push(fn.kernel.resultAt(fn.kernel.instructionResultStart(instruction)));
+					continue;
+				}
+				if (
+					opcode === "throwIfTdz" ||
+					opcode === "typeofCompare" ||
+					(opcode === "unary" &&
+						fn.instructionAttributes(instruction).operator === "typeof") ||
+					(opcode === "binary" &&
+						["===", "!=="].includes(
+							fn.instructionAttributes(instruction).operator as string,
+						))
+				)
+					continue;
+				if (
+					initializers.has(instruction) &&
+					operand === 0 &&
+					["defineProperty", "defineAccessor", "setPrototype"].includes(opcode)
+				)
+					continue;
+				if (["loadPropertyStatic", "loadProperty"].includes(opcode) && operand === 0) {
+					reads.push({ function: fn.id, instruction });
+					continue;
+				}
+				return { visits, outcome: "rejected" };
+			}
+		}
+		return { visits, outcome: "done" };
+	}
+	/**
+	 * Replays `journal`'s reads on the committed function with a fresh analysis that forks
+	 * its committed witness, as serial would read it at this turn. A read that would run a
+	 * cell query is refused, since its memo and budget effects would need a replay of their
+	 * own. When every result matches, publication installs the replay's witness. The
+	 * descriptions it interned are dropped: the attempt publishes its own, which hold the
+	 * same content for everything a result refers to, and description IDs order nothing.
+	 */
+	#replay(attempt: CellAttempt, journal: CellForeign): boolean {
+		const program = this.#program;
+		if (journal.nested || !program.hasFunction(journal.id)) return false;
+		const store = program.function(journal.id);
+		const base = store._staticValueWitness();
+		const context = this.#context;
+		const witness =
+			base?.context === context ? base.fork() : new CoreStaticValueExclusions(context);
+		let analysis: CoreStaticValueAnalysis | undefined;
+		const facts = () => (analysis ??= this.#replayAnalysis(store, witness));
+		const matches = program._withDescriptionOverlay((descriptions) => {
+			try {
+				for (const { read, result } of journal.reads)
+					if (
+						resultText(
+							read(facts, () => store),
+							descriptions,
+						) !== result
+					)
+						return false;
+				return true;
+			} catch (error) {
+				if (error instanceof CellReplayRefused) return false;
+				throw error;
+			}
+		});
+		if (!matches) return false;
+		if (analysis !== undefined)
+			attempt.replayWitness(journal.id, {
+				store,
+				base,
+				baseRevision: base?.revision,
+				witness,
+				install: base?.context !== context || witness.revision !== base.revision,
+			});
+		return true;
+	}
+	#replayManager: CoreAnalysisManager | undefined;
+	// Mirrors the static-value analysis a session builds, over a cell index that refuses.
+	#replayAnalysis(
+		store: CoreFunctionStore,
+		witness: CoreStaticValueExclusions,
+	): CoreStaticValueAnalysis {
+		const program = this.#program;
+		const context = this.#context;
+		const manager = (this.#replayManager ??= new CoreAnalysisManager(
+			program,
+			context,
+			new CoreOptimizationReportBuilder(program, "off"),
+		));
+		const request = { scope: "function", function: store.id } as const;
+		return new CoreStaticValueAnalysis(
+			program,
+			store,
+			() => manager.get(CORE_CONTROL_FLOW_BUNDLE_ANALYSIS, request).exceptional(),
+			65536,
+			context,
+			() => manager.get(CORE_LOCAL_MEMORY_VERSIONS_ANALYSIS, request),
+			{
+				contains: (fn, load) => {
+					const key = cellKey(fn, load);
+					return key !== undefined && this.#closed.has(key);
+				},
+				revision: () => this.revision,
+				query: () => {
+					throw new CellReplayRefused();
+				},
+			},
+			witness,
+		);
+	}
+	/**
+	 * Walks `walk` again over the committed accesses in serial order, within the limit the
+	 * committed counters leave it after `raised` more work. Serial repeats the working
+	 * function's recorded steps while every earlier answer matched, so only other functions
+	 * are walked on their committed bodies. The walk holds when its outcome, reads and read
+	 * keys match; its reads then take serial order, so the published memo is the one serial
+	 * leaves, and it returns the visits serial would charge.
+	 */
+	#rewalk(attempt: CellAttempt, walk: CellWalk, raised: number): number | undefined {
+		const shared = this.#shared;
+		const program = this.#program;
+		const own = attempt.working.id;
+		const accesses: Array<CellAccess> = [];
+		for (const [functionId, found] of shared.cells.get(walk.key) ?? [])
+			if (!walk.rescanned || functionId !== own) accesses.push(...found);
+		if (walk.own !== undefined) accesses.push(...walk.own);
+		const recorded = walk.write;
+		const write = accesses.find(
+			(access) =>
+				access.write &&
+				access.function === recorded.function &&
+				access.instruction === recorded.instruction &&
+				access.value === recorded.value,
+		);
+		if (write === undefined) return undefined;
+		const limit =
+			this.#budget -
+			walk.offset -
+			raised -
+			(walk.counter === "precheck" ? shared.precheckWork : shared.proofWork);
+		const reads: Array<CellRead> = [];
+		let visits = 0;
+		let outcome: CellStep["outcome"] = "done";
+		for (const access of accesses) {
+			let step: CellStep;
+			if (access.function === own) {
+				const ownStep = walk.steps.get(access.instruction);
+				if (ownStep === undefined) return undefined;
+				// A shorter limit stops the same walk at its first visit past it.
+				if (ownStep.visits > limit - visits)
+					step = { visits: limit - visits + 1, outcome: "exhausted" };
+				else {
+					step = ownStep;
+					for (const instruction of ownStep.reads)
+						reads.push({ function: own, instruction });
+				}
+			} else
+				step = this.#walkAccess(
+					program.function(access.function),
+					access,
+					write,
+					walk.root,
+					reads,
+					limit - visits,
+				);
+			visits += step.visits;
+			if (step.outcome !== "done") {
+				outcome = step.outcome;
+				break;
+			}
+		}
+		const result = walk.result!;
+		if (
+			outcome === "exhausted" ||
+			(outcome === "rejected") !== (result.reads === undefined)
+		)
+			return undefined;
+		if (result.reads === undefined) return visits;
+		if (!sameReads(result.reads, reads)) return undefined;
+		if (walk.derived !== undefined && !this.#sameKeys(walk, reads, own)) return undefined;
+		result.reads.splice(0, result.reads.length, ...reads);
+		return visits;
+	}
+	#sameKeys(
+		walk: CellWalk,
+		reads: ReadonlyArray<CellRead>,
+		own: CoreFunctionId,
+	): boolean {
+		const derived = walk.derived!;
+		const keys = new Set<string>();
+		let computed = false;
+		for (const read of reads) {
+			const fn =
+				read.function === own ? undefined : this.#program.function(read.function);
+			let key: string | undefined;
+			if (
+				fn !== undefined &&
+				fn.instructionOpcode(read.instruction) === Op.loadPropertyStatic
+			)
+				key = this.#program.stringConstantText(
+					fn.instructionAttributes(read.instruction).stringIndex as number,
+				);
+			else {
+				// A computed key came from its reader's analysis, which the attempt recorded
+				// as a read of the reader's whole function.
+				const id = readId(read);
+				if (!walk.keys.has(id)) return false;
+				key = walk.keys.get(id);
+			}
+			if (key === undefined) computed = true;
+			else keys.add(key);
+		}
+		return (
+			computed === derived.computed &&
+			keys.size === derived.keys.size &&
+			[...keys].every((key) => derived.keys.has(key))
+		);
 	}
 }
 

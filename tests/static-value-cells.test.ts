@@ -217,13 +217,25 @@ function projectCell(
 		undefined,
 		new CorePrimaryReads({ pending: held }),
 	);
+	let rejected: ReadonlyArray<string> = [];
 	return {
 		answer,
-		prepare: () => program._preparePrimaryFunctionCommit(turn, working.functionRecord()),
+		prepare: () =>
+			program._preparePrimaryFunctionCommit(
+				turn,
+				working.functionRecord(),
+				undefined,
+				(failures) => {
+					rejected = failures;
+				},
+			),
+		get rejected() {
+			return rejected;
+		},
 	};
 }
 
-function addObjectCell(program: CoreProgram, slot: number, escaping: boolean): CellRead {
+function addObjectCell(program: CoreProgram, slot: number, escaping: boolean) {
 	const writer = new CoreFunctionBuilder(program);
 	const start = writer.createBlock();
 	const [number] = writer.appendInstruction(start, "createNumber", [], {
@@ -236,7 +248,10 @@ function addObjectCell(program: CoreProgram, slot: number, escaping: boolean): C
 		attributes: { index: slot },
 	});
 	writer.setTerminator(start, { kind: "return", value: number! });
-	writer.finish(start);
+	const writerId = writer.finish(start).function;
+	const settingsAt = coreInstructionId(
+		program.function(writerId).kernel.valueDefinitionOwner(settings!),
+	);
 
 	const reader = new CoreFunctionBuilder(program);
 	const entry = reader.createBlock();
@@ -252,9 +267,41 @@ function addObjectCell(program: CoreProgram, slot: number, escaping: boolean): C
 	return {
 		functionId,
 		loaded: loaded!,
+		// The writer's committed turn: an unrelated edit, or a new value for field `x`.
+		editWriter(x?: number) {
+			const edit = CoreEditor.open(program, writerId);
+			const [created] = edit.appendInstruction(start, "createNumber", [], {
+				attributes: { value: x ?? 2 },
+			}).outputs;
+			if (x !== undefined) edit.replaceOperands(settingsAt, [created!]);
+			edit.commit();
+		},
 		consumer: coreInstructionId(
 			program.function(functionId).kernel.valueDefinitionOwner(value!),
 		),
+	};
+}
+
+// Another reader of `slot`'s field `x`, and the edits a committed turn can make to it.
+function addFieldReader(program: CoreProgram, slot: number) {
+	const reader = new CoreFunctionBuilder(program);
+	const entry = reader.createBlock();
+	const [loaded] = reader.appendInstruction(entry, "loadGlobal", [], {
+		attributes: { index: slot },
+	});
+	reader.appendInstruction(entry, "throwIfTdz", [loaded!]);
+	const [value] = reader.appendInstruction(entry, "loadPropertyStatic", [loaded!], {
+		attributes: { stringIndex: 0 },
+	});
+	reader.setTerminator(entry, { kind: "return", value: value! });
+	const functionId = reader.finish(entry).function;
+	return (change: "unrelated" | "check" | "escape") => {
+		const edit = CoreEditor.open(program, functionId);
+		if (change === "unrelated")
+			edit.appendInstruction(entry, "createNumber", [], { attributes: { value: 2 } });
+		else if (change === "check") edit.appendInstruction(entry, "throwIfTdz", [loaded!]);
+		else edit.replaceTerminator(entry, { kind: "return", value: loaded! });
+		edit.commit();
 	};
 }
 
@@ -468,6 +515,122 @@ describe("projected static cells", () => {
 			expect(f.serial(f.escape, "x")).toEqual(twin.serial(twin.escape, "x"));
 		},
 	);
+
+	it.each([5, 6, 7])(
+		"commits a held proof after another reader's edit leaves its walk as it was at limit %i",
+		(budget) => {
+			const f = budgetFixture(budget),
+				twin = budgetFixture(budget);
+			const edit = addFieldReader(f.program, 2),
+				twinEdit = addFieldReader(twin.program, 2);
+			const held = projectCell(
+				f.program,
+				f.privateRead,
+				() => readCell(f.program, f.index, f.privateRead, "x"),
+				true,
+			);
+			edit("unrelated");
+			twinEdit("unrelated");
+			const expected = twin.serial(twin.privateRead, "x");
+			expect(expected.answer?.kind).toBe("known");
+			expect(held.answer).toEqual(expected.answer);
+			expect(held.prepare()?.()).toBe(true);
+			expect(f.serial(f.escape, "x")).toEqual(twin.serial(twin.escape, "x"));
+			expect(f.serial(f.privateRead, "x")).toEqual(twin.serial(twin.privateRead, "x"));
+		},
+	);
+
+	it("reruns a held proof after another reader's edit lets the cell escape", () => {
+		const f = budgetFixture(1 << 16);
+		const edit = addFieldReader(f.program, 2);
+		const held = projectCell(
+			f.program,
+			f.privateRead,
+			() => readCell(f.program, f.index, f.privateRead, "x"),
+			true,
+		);
+		expect(held.answer?.kind).toBe("known");
+		edit("escape");
+		expect(held.prepare()).toBeUndefined();
+		expect(held.rejected).toEqual(["static-cell-walk"]);
+		expect(f.serial(f.privateRead, "x").answer).toBeUndefined();
+	});
+
+	it.each([6, 7, 8])(
+		"commits a held proof with serial's charge after another reader's new use at limit %i",
+		(budget) => {
+			const f = budgetFixture(budget),
+				twin = budgetFixture(budget);
+			const edit = addFieldReader(f.program, 2),
+				twinEdit = addFieldReader(twin.program, 2);
+			const held = projectCell(
+				f.program,
+				f.privateRead,
+				() => readCell(f.program, f.index, f.privateRead, "x"),
+				true,
+			);
+			edit("check");
+			twinEdit("check");
+			expect(held.answer).toEqual(twin.serial(twin.privateRead, "x").answer);
+			expect(held.prepare()?.()).toBe(true);
+			expect(f.serial(f.escape, "x")).toEqual(twin.serial(twin.escape, "x"));
+			expect(f.serial(f.privateRead, "x")).toEqual(twin.serial(twin.privateRead, "x"));
+		},
+	);
+
+	it("reruns a held proof after another reader's new use takes its walk past the limit", () => {
+		const f = budgetFixture(5);
+		const edit = addFieldReader(f.program, 2);
+		const held = projectCell(
+			f.program,
+			f.privateRead,
+			() => readCell(f.program, f.index, f.privateRead, "x"),
+			true,
+		);
+		expect(held.answer?.kind).toBe("known");
+		edit("check");
+		expect(held.prepare()).toBeUndefined();
+		expect(held.rejected).toEqual(["static-cell-walk"]);
+		expect(f.serial(f.privateRead, "x").answer).toBeUndefined();
+	});
+
+	it.each([5, 6, 7])(
+		"commits a held proof after its writer's edit leaves the written fact as it was at limit %i",
+		(budget) => {
+			const f = budgetFixture(budget),
+				twin = budgetFixture(budget);
+			const held = projectCell(
+				f.program,
+				f.privateRead,
+				() => readCell(f.program, f.index, f.privateRead, "x"),
+				true,
+			);
+			f.privateRead.editWriter();
+			twin.privateRead.editWriter();
+			const expected = twin.serial(twin.privateRead, "x");
+			expect(expected.answer?.kind).toBe("known");
+			expect(held.answer).toEqual(expected.answer);
+			expect(held.prepare()?.()).toBe(true);
+			expect(f.serial(f.escape, "x")).toEqual(twin.serial(twin.escape, "x"));
+			expect(f.serial(f.privateRead, "x")).toEqual(twin.serial(twin.privateRead, "x"));
+		},
+	);
+
+	it("reruns a held proof after its writer's edit changes the written fact", () => {
+		const f = budgetFixture(1 << 16),
+			twin = budgetFixture(1 << 16);
+		const held = projectCell(
+			f.program,
+			f.privateRead,
+			() => readCell(f.program, f.index, f.privateRead, "x"),
+			true,
+		);
+		f.privateRead.editWriter(8);
+		twin.privateRead.editWriter(8);
+		expect(held.prepare()).toBeUndefined();
+		expect(held.rejected).toEqual(["static-cell-replay"]);
+		expect(f.serial(f.privateRead, "x")).toEqual(twin.serial(twin.privateRead, "x"));
+	});
 
 	it("rechecks the proof limit when an earlier reader spends the last visit", () => {
 		const f = budgetFixture(3);

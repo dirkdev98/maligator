@@ -21,6 +21,9 @@ export interface CorePrimarySessionMeasurement {
 	readonly runNs: number;
 	readonly projectionNs: number;
 	readonly validationNs: number;
+	/** The part of `validationNs` the join spent recomputing proof parts. */
+	readonly recheckNs: number;
+	readonly rechecks: number;
 	readonly commitNs: number;
 	readonly retryNs: number;
 	readonly totalNs: number;

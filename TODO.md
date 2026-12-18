@@ -539,15 +539,15 @@ Runtime eval may remove source closure without invalidating authority closure.
       exhaustion. Add only counters needed to prove limits and require end-to-end evidence
       before narrowing indexes or growing caches.
 
-- [ ] Recheck static-cell answers at the run-ahead join instead of rerunning the
-      session. At lookahead 32 the frozen self-compile commits 8,526 of 12,593
-      run-ahead attempts; 3,954 of the 4,067 fallbacks fail only because a function,
-      exclusion witness or cell access their static-cell proof walked committed inside
-      the window. Re-walk those proofs against the committed state in serial order,
-      recompute their visit charges, and commit when every answer and refusal matches.
-      The four-participant replay of a native run saves 1.291 s with largest-ready-first
-      today and 5.904 s with those sessions committed, against the 4.010 s gate
-      (indicative, loaded laptop). Reconsider primary workers once it lands.
+- [ ] Reopen the primary worker pilot. With the join recheck, lookahead-32 run-ahead
+      commits 12,304 of 12,593 frozen self-compile attempts, holding 17.0 s of the
+      17.6 s native-priced session time. The four-participant replay of two native runs,
+      recheck cost included, saves 4.13 s (heavy load) and 8.11 s (lighter load) with
+      largest-ready-first against the 4.01 s gate, and 2.12 s and 6.83 s with dynamic
+      batches (indicative, loaded laptop). Confirm the margin with interleaved native
+      runs on an idle machine, cut owner publication (163 to 329 µs per turn, the
+      largest owner cost), then send attempts to workers with their symbolic function
+      record and the committed functions their cell proofs read.
 
 - [ ] Persist the input revision and effects of a primary session around its symbolic
       function record. Canonicalize retired instruction storage and relocate staged

@@ -1,3 +1,4 @@
+import type { CoreFunctionId } from "./core-ir.ts";
 import type { CorePrimaryTableRelocation } from "./core-primary-program-writes.ts";
 
 export type CorePrimaryReadKind =
@@ -23,7 +24,9 @@ export type CorePrimaryFallback =
 	| "invalid-record"
 	| "numeric-id"
 	| "program-write"
+	| "static-cell-replay"
 	| "static-cell-scan"
+	| "static-cell-walk"
 	| "table-lookup"
 	| "unprojected-capture-slots";
 
@@ -44,6 +47,12 @@ export class CorePrimaryOwnerOnly extends Error {
 export interface CorePrimaryReadEffect {
 	validate(): CorePrimaryFallback | undefined;
 	/**
+	 * Owner work that settles, against the committed state, what `validate` could only
+	 * flag as changed. It runs once every effect validated, and only while nothing else
+	 * failed, unless the attempt diagnoses.
+	 */
+	recheck?(): CorePrimaryFallback | undefined;
+	/**
 	 * Rewrites staged table IDs to their committed numbers before publication changes any
 	 * owner state, so a failure leaves nothing half published.
 	 */
@@ -51,6 +60,19 @@ export interface CorePrimaryReadEffect {
 	/** Whether nothing the validation checked has changed since. */
 	isCurrent(): boolean;
 	publish(): void;
+}
+
+/**
+ * The exclusion witness a join replay rebuilt for another function: a fork of `base`,
+ * that function's committed witness at the join, extended as serial would extend it.
+ */
+export interface CorePrimaryWitnessReplay {
+	readonly store: object;
+	readonly base: object | undefined;
+	readonly baseRevision: number | undefined;
+	readonly witness: object;
+	/** Whether serial would leave `witness` installed, rather than `base`. */
+	readonly install: boolean;
 }
 
 export interface CorePrimaryReadsOptions {
@@ -75,10 +97,18 @@ export class CorePrimaryReads {
 	// Effects the session used outside static-cell proofs.
 	readonly #sessionEffects = new Set<string>();
 	#cellProofDepth = 0;
+	readonly #replayable: Array<CoreFunctionId> = [];
+	readonly #witnessReplays = new Map<CoreFunctionId, CorePrimaryWitnessReplay>();
 	readonly pending: boolean;
 	readonly diagnose: boolean;
 	projectionNs = 0;
 	ownerNs = 0;
+	/** Owner time the join spent in effect rechecks; validation cost includes it. */
+	recheckNs = 0;
+	/** Proof parts the join had to recompute on the committed state. */
+	rechecks = 0;
+	/** What the join's recheck changed in the attempt's owner operation counts. */
+	readonly operationCorrections = new Map<string, number>();
 
 	constructor(options: CorePrimaryReadsOptions = {}) {
 		this.#now = options.now;
@@ -150,6 +180,42 @@ export class CorePrimaryReads {
 		return this.#cellProofDepth > 0;
 	}
 
+	/**
+	 * Runs a static-cell proof's read of function `fn`, which the join can replay on the
+	 * committed function. Reads of `fn` itself inside it record no dependency, and an
+	 * exclusion witness it forks for `fn` defers to that replay.
+	 */
+	withinReplayable<Result>(fn: CoreFunctionId, read: () => Result): Result {
+		this.#replayable.push(fn);
+		try {
+			return read();
+		} finally {
+			this.#replayable.pop();
+		}
+	}
+
+	/** The function the innermost replayable read covers. */
+	get replayable(): CoreFunctionId | undefined {
+		return this.#replayable.at(-1);
+	}
+
+	replayWitness(fn: CoreFunctionId, replay: CorePrimaryWitnessReplay): void {
+		this.#witnessReplays.set(fn, replay);
+	}
+
+	/** The witness a join replay rebuilt for `fn`, which publication installs instead. */
+	witnessReplay(fn: CoreFunctionId): CorePrimaryWitnessReplay | undefined {
+		return this.#witnessReplays.get(fn);
+	}
+
+	correctOperation(kind: string, delta: number): void {
+		if (delta !== 0)
+			this.operationCorrections.set(
+				kind,
+				(this.operationCorrections.get(kind) ?? 0) + delta,
+			);
+	}
+
 	/** Whether the session used effect `key` outside static-cell proofs. */
 	usedInSession(key: string): boolean {
 		return this.#sessionEffects.has(key);
@@ -201,6 +267,13 @@ export class CorePrimaryReads {
 			const failure = effect.validate();
 			if (failure !== undefined && !stale.includes(failure)) stale.push(failure);
 		}
+		if (stale.length > 0 && !this.diagnose) return stale;
+		const start = this.#now?.();
+		for (const { effect } of this.#effects.values()) {
+			const failure = effect.recheck?.();
+			if (failure !== undefined && !stale.includes(failure)) stale.push(failure);
+		}
+		if (start !== undefined) this.recheckNs += this.#now!() - start;
 		return stale;
 	}
 
