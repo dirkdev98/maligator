@@ -5,6 +5,7 @@ import {
 	closeSync,
 	constants,
 	copyFileSync,
+	lstatSync,
 	mkdirSync,
 	openSync,
 	readFileSync,
@@ -210,6 +211,37 @@ export function copyPrivately(source: string, destination: string, size: number)
 	copyFileSync(source, destination, constants.COPYFILE_FICLONE);
 }
 
+const BLOB_LOCK_WAIT_MS = 10 * 60 * 1000;
+
+/**
+ * Writes the blob for `digest` from `source`, or leaves a blob that became valid while
+ * this process waited. The lock is named by the digest because the action lock cannot
+ * fence a blob that other actions and stages share. Under it the blob is checked again,
+ * so concurrent publishers write it once, and then replaced by a rename, so a reader
+ * opens either the complete old file or the complete new one and never finds the path
+ * empty. Every read validates its blobs, so publication trusts the copy it just hashed.
+ */
+function publishBlob(root: string, digest: string, source: string, size: number): void {
+	const blob = artifactBlobPath(root, digest);
+	const release = acquireStoreLock(
+		path.join(root, "locks", path.relative(root, blob)),
+		BLOB_LOCK_WAIT_MS,
+	);
+	if (release === undefined)
+		throw new Error(`timed out waiting to publish artifact blob ${digest}`);
+	try {
+		if (validBlob(blob, digest, size)) return;
+		const previous = lstatSync(blob, { throwIfNoEntry: false });
+		// A rename cannot replace a directory, and no reader accepts one as a blob.
+		if (previous?.isDirectory() === true) rmSync(blob, { recursive: true, force: true });
+		publishFileAtomically(source, blob, size);
+		const growth = size - (previous?.isFile() === true ? previous.size : 0);
+		if (growth > 0) recordCacheGrowth(root, growth);
+	} finally {
+		release();
+	}
+}
+
 function publishFileAtomically(source: string, destination: string, size: number): void {
 	const directory = path.dirname(destination);
 	mkdirSync(directory, { recursive: true });
@@ -292,12 +324,8 @@ export function publishArtifactAction(
 			throw new Error(`artifact output is not a file: ${publication.file}`);
 		const digest = artifactFileDigest(publication.file);
 		const blob = artifactBlobPath(root, digest);
-		// Every read validates its blobs, so publication trusts the copy it just hashed.
-		if (!validBlob(blob, digest, stats.size)) {
-			rmSync(blob, { force: true });
-			publishFileAtomically(publication.file, blob, stats.size);
-			recordCacheGrowth(root, stats.size);
-		}
+		if (!validBlob(blob, digest, stats.size))
+			publishBlob(root, digest, publication.file, stats.size);
 		return {
 			name: publication.name,
 			digest,
@@ -349,22 +377,10 @@ interface ActionLockOwner {
 }
 
 /**
- * Takes the action's lock and returns its release, or undefined when another live
- * process holds it and `waitMs` passes first. A lock whose owner died is taken over.
+ * Takes the lock directory `lock` and returns its release, or undefined when another
+ * live process holds it and `waitMs` passes first. A lock whose owner died is taken over.
  */
-function acquireArtifactActionLock(
-	root: string,
-	stage: string,
-	producer: string,
-	action: string,
-	waitMs: number,
-): (() => void) | undefined {
-	const manifest = actionManifestPath(root, stage, producer, action);
-	const lock = path.join(
-		root,
-		"locks",
-		path.relative(path.join(root, "actions"), manifest),
-	);
+function acquireStoreLock(lock: string, waitMs: number): (() => void) | undefined {
 	const startedAt = Date.now();
 	mkdirSync(path.dirname(lock), { recursive: true });
 	for (;;) {
@@ -416,6 +432,16 @@ function acquireArtifactActionLock(
 	}
 }
 
+function actionLockPath(
+	root: string,
+	stage: string,
+	producer: string,
+	action: string,
+): string {
+	const manifest = actionManifestPath(root, stage, producer, action);
+	return path.join(root, "locks", path.relative(path.join(root, "actions"), manifest));
+}
+
 /** Takes the action's lock only if no live process holds it, and returns its release. */
 export function tryArtifactActionLock(
 	root: string,
@@ -423,7 +449,7 @@ export function tryArtifactActionLock(
 	producer: string,
 	action: string,
 ): (() => void) | undefined {
-	return acquireArtifactActionLock(root, stage, producer, action, 0);
+	return acquireStoreLock(actionLockPath(root, stage, producer, action), 0);
 }
 
 export function withArtifactActionLock<T>(
@@ -434,7 +460,10 @@ export function withArtifactActionLock<T>(
 	build: () => T,
 	timeoutMs = 10 * 60 * 1000,
 ): T {
-	const release = acquireArtifactActionLock(root, stage, producer, action, timeoutMs);
+	const release = acquireStoreLock(
+		actionLockPath(root, stage, producer, action),
+		timeoutMs,
+	);
 	if (release === undefined) {
 		throw new Error(`timed out waiting for artifact action ${stage}:${action}`);
 	}

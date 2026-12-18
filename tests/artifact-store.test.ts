@@ -1,15 +1,21 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import type * as childProcess from "node:child_process";
+import { once } from "node:events";
 import {
 	chmodSync,
+	closeSync,
 	existsSync,
+	mkdirSync,
 	mkdtempSync,
+	openSync,
 	readFileSync,
+	readSync,
 	rmSync,
 	statSync,
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
+import type * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -39,12 +45,98 @@ vi.mock("node:child_process", async (importOriginal) => {
 	return { ...actual, spawnSync };
 });
 
+const fileCopy = vi.hoisted(() => ({
+	beforeCopy: undefined as ((destination: string) => void) | undefined,
+}));
+
+// Lets a test act while a publication is still copying bytes into the store.
+vi.mock("node:fs", async (importOriginal) => {
+	const actual = await importOriginal<typeof fs>();
+	const copyFileSync = ((source, destination, mode) => {
+		fileCopy.beforeCopy?.(String(destination));
+		actual.copyFileSync(source, destination, mode);
+	}) as typeof actual.copyFileSync;
+	return { ...actual, copyFileSync };
+});
+
 // Large enough that macOS publishes and restores the bytes as APFS clones.
 const CLONED_BYTES = 8 * 1024 ** 2;
 
 function cachedBytes(size: number): Buffer {
 	return Buffer.alloc(size, "cached bytes ");
 }
+
+const GOOD = "good bytes";
+const pause = new Int32Array(new SharedArrayBuffer(4));
+
+function waitSynchronously(ready: () => boolean, timeoutMs: number): void {
+	const deadline = Date.now() + timeoutMs;
+	while (!ready()) {
+		if (Date.now() > deadline) throw new Error("timed out waiting for a condition");
+		Atomics.wait(pause, 0, 0, 10);
+	}
+}
+
+/** Publishes `GOOD` as the `object` output of the example action named by `input`. */
+function publishExample(root: string, input: string) {
+	const source = path.join(root, `${input}.source`);
+	writeFileSync(source, GOOD);
+	const producer = artifactProducer("example", 1, "implementation");
+	const action = artifactActionKey(producer, { input });
+	const publications = [{ name: "object", file: source }];
+	const published = publishArtifactAction(
+		root,
+		"example",
+		producer,
+		action,
+		publications,
+	);
+	return {
+		source,
+		blob: artifactOutput(published, "object").path,
+		read: () => readArtifactAction(root, "example", producer, action),
+		republish: () =>
+			publishArtifactAction(root, "example", producer, action, publications),
+	};
+}
+
+function readOutput(action: ReturnType<typeof readArtifactAction>): string {
+	expect(action).toBeDefined();
+	return readFileSync(artifactOutput(action!, "object").path, "utf8");
+}
+
+const unprivileged = process.getuid?.() !== 0;
+
+const blobDamage = [
+	{
+		damage: "a wrong length",
+		apply: (blob: string) => writeFileSync(blob, `${GOOD} and more`),
+	},
+	{
+		damage: "other bytes of the same length",
+		apply: (blob: string) => writeFileSync(blob, "evil bytes"),
+	},
+	{
+		damage: "other bytes of the same length and its old modification time",
+		apply: (blob: string) => {
+			const before = statSync(blob);
+			writeFileSync(blob, "evil bytes");
+			utimesSync(blob, before.atime, before.mtime);
+		},
+	},
+	{ damage: "no file", apply: (blob: string) => rmSync(blob) },
+	{
+		damage: "a directory in its place",
+		apply: (blob: string) => {
+			rmSync(blob);
+			mkdirSync(blob);
+		},
+	},
+	// Root reads files regardless of their permissions.
+	...(unprivileged
+		? [{ damage: "no read permission", apply: (blob: string) => chmodSync(blob, 0) }]
+		: []),
+];
 
 describe("layered artifact store", () => {
 	it.each([
@@ -153,6 +245,93 @@ describe("layered artifact store", () => {
 			expect(readFileSync(artifactOutput(rebuilt!, "object").path, "utf8")).toBe("good");
 		},
 	);
+
+	it.each(blobDamage)("republishing replaces a blob with $damage", ({ apply }) => {
+		const root = mkdtempSync(path.join(os.tmpdir(), "maligator-repaired-blob-"));
+		try {
+			const example = publishExample(root, "repaired");
+			apply(example.blob);
+
+			example.republish();
+			expect(readOutput(example.read())).toBe(GOOD);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("replaces a damaged blob by rename, so a reader sees the old file or the new one", () => {
+		const root = mkdtempSync(path.join(os.tmpdir(), "maligator-blob-rename-"));
+		const example = publishExample(root, "renamed");
+		writeFileSync(example.blob, "evil bytes");
+		const opened = openSync(example.blob, "r");
+		let duringCopy: string | undefined;
+		fileCopy.beforeCopy = () => {
+			duringCopy = readFileSync(example.blob, "utf8");
+		};
+		try {
+			example.republish();
+			const old = Buffer.alloc(GOOD.length);
+			readSync(opened, old, 0, old.length, 0);
+
+			expect(duringCopy).toBe("evil bytes");
+			expect(old.toString()).toBe("evil bytes");
+			expect(readFileSync(example.blob, "utf8")).toBe(GOOD);
+		} finally {
+			fileCopy.beforeCopy = undefined;
+			closeSync(opened);
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("writes a damaged blob once when another action publishes the same bytes meanwhile", async () => {
+		const root = mkdtempSync(path.join(os.tmpdir(), "maligator-blob-race-"));
+		try {
+			const first = publishExample(root, "first");
+			writeFileSync(first.blob, "evil bytes");
+			const started = path.join(root, "second-started");
+			let second: Promise<[number | null]> | undefined;
+			let stderr = "";
+			let duringRepair: string | undefined;
+			fileCopy.beforeCopy = () => {
+				fileCopy.beforeCopy = undefined;
+				const child = spawn(
+					process.execPath,
+					[
+						"--input-type=module",
+						"--eval",
+						`import { writeFileSync } from "node:fs";
+						import { artifactActionKey, artifactProducer, publishArtifactAction } from ${JSON.stringify(pathToFileURL(path.join(import.meta.dirname, "../src/artifact-store.ts")).href)};
+						const [root, source, started] = process.argv.slice(1);
+						const producer = artifactProducer("example", 1, "implementation");
+						const action = artifactActionKey(producer, { input: "second" });
+						writeFileSync(started, "");
+						publishArtifactAction(root, "example", producer, action, [{ name: "object", file: source }]);`,
+						root,
+						first.source,
+						started,
+					],
+					{ stdio: ["ignore", "ignore", "pipe"] },
+				);
+				child.stderr.on("data", (chunk) => (stderr += chunk));
+				second = once(child, "exit") as Promise<[number | null]>;
+				waitSynchronously(() => existsSync(started), 30_000);
+				// Long enough for the second publisher to find the damaged blob and wait.
+				Atomics.wait(pause, 0, 0, 500);
+				duringRepair = readFileSync(first.blob, "utf8");
+			};
+			first.republish();
+			const repaired = statSync(first.blob).ino;
+			const [status] = await second!;
+
+			expect(status, stderr).toBe(0);
+			expect(duringRepair).toBe("evil bytes");
+			expect(statSync(first.blob).ino).toBe(repaired);
+			expect(readOutput(first.read())).toBe(GOOD);
+		} finally {
+			fileCopy.beforeCopy = undefined;
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
 
 	it.each([
 		{
