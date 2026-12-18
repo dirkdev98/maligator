@@ -180,9 +180,11 @@ export function createPool<Module>(
 	let shutdownResolve: (() => void) | undefined;
 	let shutdownReject: ((reason: unknown) => void) | undefined;
 	let shuttingDown = false;
+	let retiring = false;
 
 	function updateReferences() {
-		const desired = referenced && (!ready || jobs.size > 0);
+		// Exiting workers keep the owner alive, or its loop could end before close() settles.
+		const desired = referenced && (!ready || jobs.size > 0 || retiring);
 		if (workerHandlesReferenced === desired) return;
 		for (const worker of workers) {
 			if (desired) refWorker.call(worker.handle);
@@ -225,7 +227,21 @@ export function createPool<Module>(
 		shuttingDown = true;
 		queue.port1.close();
 		queue.port2.close();
-		void Promise.all(workers.map((worker) => worker.handle.terminate())).then(
+		// A terminated worker skips its `exit` listeners, which own cleanup such as removing
+		// the scratch and cache pins it registered. A drained pool has only idle workers,
+		// so closing their ports lets each exit the way `process.exit()` does instead.
+		const graceful = state === "closing" && ready;
+		if (graceful) {
+			retiring = true;
+			updateReferences();
+		}
+		void Promise.all(
+			workers.map((worker) => {
+				if (!graceful) return worker.handle.terminate();
+				worker.handle.port.close();
+				return worker.handle.closed;
+			}),
+		).then(
 			() => {
 				state = "closed";
 				shutdownResolve!();

@@ -180,7 +180,7 @@ declare module "maligator:workers" {
 			args: Iterable<TaskArgs<Module[Key]>> | AsyncIterable<TaskArgs<Module[Key]>>,
 			options?: MapOptions<TaskArgs<Module[Key]>>,
 		): AsyncIterable<TaskValue<Module[Key]>>;
-		/** Stops admission, drains accepted tasks, then joins every worker. Idempotent. */
+		/** Stops admission, drains accepted tasks, then ends every worker as `process.exit()` would, running its `exit` listeners, and joins it. Idempotent. */
 		close(): Promise<void>;
 		/** Rejects outstanding tasks with AbortError; joins workers after running tasks cooperate and settle. */
 		terminate(): Promise<void>;

@@ -41,6 +41,10 @@ function watchCancellation(): void {
 }
 watchCancellation();
 
+// The pool closes this port once it has drained, so exit like a process would: unlike
+// termination, that runs the task module's `exit` listeners.
+port.addEventListener("close", () => process.exit(), { once: true });
+
 port.on("message", async (request) => {
 	if (active) throw new Error("Task executor received overlapping work");
 	active = true;
