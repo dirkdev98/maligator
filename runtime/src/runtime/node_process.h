@@ -31,3 +31,12 @@
  */
 void mal_host_install_process(
     MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch);
+
+/*
+ * Runs the `process` listeners of one pending OS signal now, exactly as the event
+ * loop's next turn would, and reports whether a signal was pending. A signal with
+ * listeners otherwise waits for the event loop, so an isolate that runs long
+ * synchronous work calls this at its own safe points to stay interruptible. A
+ * no-op on worker isolates, which never own signals.
+ */
+bool mal_process_deliver_pending_signal(MalVm *vm);

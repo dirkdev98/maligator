@@ -22,6 +22,7 @@
 #include "host.h"
 #include "host_registry.h"
 #include "intrinsics.h"
+#include "node_process.h"
 #include "object.h"
 #include "posix_fs.h"
 #include "posix_process.h"
@@ -421,6 +422,19 @@ static MalValue mal_dev_release_memory(
     return mal_value_from_f64((f64) mal_gc_release_memory(vm));
 }
 
+static MalValue mal_dev_deliver_pending_signals(
+    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) self;
+    (void) args;
+    (void) argc;
+    (void) nt;
+    (void) callee;
+    while (vm->completion.kind != MAL_COMPLETION_THROW
+           && mal_process_deliver_pending_signal(vm)) {
+    }
+    return mal_value_new_undefined();
+}
+
 static void mal_install_development_api(MalVm *vm, MalObject *mal) {
     mal_workers_install_application_api(vm, mal);
     mal_intrinsic_define_method_n(vm, mal, (const byte *) "_registerWorkerManifest", 1, mal_test_register_worker_manifest);
@@ -438,6 +452,8 @@ static void mal_install_development_api(MalVm *vm, MalObject *mal) {
         vm, mal, (const byte *) "_waitDevelopmentChange", 2, mal_dev_wait_change);
     mal_intrinsic_define_method_n(
         vm, mal, (const byte *) "_releaseMemory", 0, mal_dev_release_memory);
+    mal_intrinsic_define_method_n(
+        vm, mal, (const byte *) "_deliverPendingSignals", 0, mal_dev_deliver_pending_signals);
 }
 #endif
 

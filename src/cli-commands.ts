@@ -206,6 +206,10 @@ export interface CommandContext {
 	applications?: ApplicationImageHost;
 	testApplications?: TestApplicationHost;
 	onFfiDependencies?: (paths: ReadonlyArray<string>) => void;
+	/**
+	 * Called between compile phases, where a synchronous compile can be cancelled or
+	 * let its isolate handle pending work. It may throw to cancel the compile.
+	 */
 	checkpoint?: () => void;
 	onCompilationPhase?: (event: CompilationPhase) => void;
 	/**
@@ -1542,6 +1546,9 @@ export async function runCommand(
 		// no automatic collection would reclaim the compile's garbage, and the process
 		// would hold its compile peak for the application's whole life.
 		context.releaseMemory?.();
+		// The last point a signal from the compile or the release can stop the run
+		// before its application starts.
+		context.checkpoint?.();
 		return await runPreparedCommand(command, context, result);
 	} catch (error) {
 		if (error instanceof BuildConfigError) commandError(`error: ${error.message}`);
@@ -2997,6 +3004,11 @@ export async function runCli(
 			if (result.exitCode !== 0) exitCode = result.exitCode;
 		}
 	} catch (error) {
+		// A terminal Ctrl-C also reaches the compiler's child processes, so an in-process
+		// compile can fail on the interrupted child before this isolate's turn delivers
+		// the signal. Let a pending signal end the command instead of reporting that
+		// failure.
+		context.checkpoint?.();
 		if (error instanceof CliUsageError) {
 			writeStderr(`error: ${error.message}`);
 			writeStderr(

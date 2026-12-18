@@ -1029,7 +1029,7 @@ static void mal_process_listeners_changed(MalVm *vm, MalValue receiver, void *ow
 
 /* Macrotask source: deliver at most one flagged signal per turn so microtasks
  * drain between deliveries, like any other macrotask. */
-static bool mal_process_drain_signals(MalVm *vm) {
+bool mal_process_deliver_pending_signal(MalVm *vm) {
     MalHost *host = mal_host(vm);
     if (host == nullptr || mal_workers_is_worker()) return false;
     for (int i = 0; i < MAL_HOST_SIGNAL_COUNT; i++) {
@@ -1813,7 +1813,8 @@ void mal_host_install_process(
             .changed = mal_process_listeners_changed,
         };
         mal_node_events_watch_changes(&hook);
-        mal_host_register_macrotask_drain(mal_process_drain_signals, nullptr, MAL_HOST_DRAIN_PRIORITY);
+        mal_host_register_macrotask_drain(
+            mal_process_deliver_pending_signal, nullptr, MAL_HOST_DRAIN_PRIORITY);
         mal_host_register_idle_notify(mal_process_emit_before_exit);
         mal_host_register_exit_notify(mal_process_finish);
         mal_process_hooks_registered = true;

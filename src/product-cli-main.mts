@@ -26,6 +26,7 @@ const mal = (
 			_killDevelopmentProcess(handle: number, force: boolean): void;
 			_developmentProcessStatus(handle: number): number | undefined;
 			_releaseMemory(): number;
+			_deliverPendingSignals(): void;
 		};
 	}
 ).mal;
@@ -83,6 +84,12 @@ await runCli(process.argv.slice(2), {
 		capabilities().parallelism,
 	),
 	applications: createApplicationImageHost(mal),
+	// Signals reach this isolate's listeners only between event-loop turns, and a
+	// one-shot command compiles here synchronously; without delivery at its phase
+	// boundaries, Ctrl-C would wait for the whole compile.
+	checkpoint: () => {
+		mal._deliverPendingSignals();
+	},
 	releaseMemory: () => {
 		mal._releaseMemory();
 	},
