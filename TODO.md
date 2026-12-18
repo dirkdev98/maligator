@@ -590,7 +590,9 @@ Runtime eval may remove source closure without invalidating authority closure.
       facts, recipes and entry ABI rows, give closures and layouts stable identities
       before native target construction, and measure cold overhead and the full
       linked-build saving, including an edit that moves IDs. Lowering adds about
-      6.0 s of reusable work.
+      6.0 s of reusable work. Once reuse lands, extend `npm run fuzz -- edits` to
+      compare emitted C between warm and empty-cache CLI builds, across a restarted
+      process and a damaged render record.
 
 - [ ] Make the analyses behind `value-kind-observation-folding` and
       `fold-static-property-reads` cheaper. No check without an analysis skips their
