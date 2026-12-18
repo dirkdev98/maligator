@@ -49,7 +49,19 @@ import {
 	hostModuleInvocationUnavailable,
 	hostStaticInvocationUnavailable,
 } from "../src/compiler/shared/host-invocation-dispositions.ts";
-import {
+import { hostContracts } from "../src/compiler/shared/host-result-contracts.ts";
+import type {
+	HostObjectKind,
+	HostResultContract,
+} from "../src/compiler/shared/host-result-contracts.ts";
+import { compilerIntegerRangeIsValid } from "../src/compiler/shared/integer-range.ts";
+import { getPrimordialCatalog } from "../src/compiler/shared/primordial-catalog-data.ts";
+import { primordialNode } from "../src/compiler/shared/primordial-catalog.ts";
+import { PLATFORM_MODULES } from "../src/platform/catalog.ts";
+import { coreFunctionNamed, coreOperations } from "./helpers/core-inspection.ts";
+import { programAnalysisContext } from "./helpers/core-program-analysis.ts";
+
+const {
 	BUFFER_STRING_ENCODINGS,
 	CAPTURED_HOST_RESULTS,
 	GLOBAL_HOST_FUNCTION_RESULTS,
@@ -67,17 +79,7 @@ import {
 	GLOBAL_HOST_CONSTRUCTORS,
 	GLOBAL_HOST_ABSTRACT_CONSTRUCTORS,
 	HOST_OBJECT_RESULTS,
-} from "../src/compiler/shared/host-result-contracts.ts";
-import type {
-	HostObjectKind,
-	HostResultContract,
-} from "../src/compiler/shared/host-result-contracts.ts";
-import { compilerIntegerRangeIsValid } from "../src/compiler/shared/integer-range.ts";
-import { getPrimordialCatalog } from "../src/compiler/shared/primordial-catalog-data.ts";
-import { primordialNode } from "../src/compiler/shared/primordial-catalog.ts";
-import { PLATFORM_MODULES } from "../src/platform/catalog.ts";
-import { coreFunctionNamed, coreOperations } from "./helpers/core-inspection.ts";
-import { programAnalysisContext } from "./helpers/core-program-analysis.ts";
+} = hostContracts();
 
 const namedImports = `
 	import { readFileSync as readSync } from "node:fs";

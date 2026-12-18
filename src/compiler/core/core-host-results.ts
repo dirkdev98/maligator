@@ -12,24 +12,13 @@ import {
 	hostModuleInvocation,
 } from "../shared/host-invocation-contracts.ts";
 import {
-	BUFFER_STRING_ENCODINGS,
 	builtinInputContract,
 	diskDirectoryEntryContent,
 	dnsAddressContent,
 	dnsTtlAddressContent,
-	DNS_RESOLUTION_RESULTS,
 	hostNamedRecordContents,
 	nodeDirectoryEntryContent,
-	CAPTURED_HOST_RESULTS,
-	PLATFORM_SOURCE_EXPORTS,
-	PLATFORM_SOURCE_STATICS,
-	PLATFORM_OBJECT_RESULTS,
-	EMBEDDED_ASSET_RESULTS,
-	GLOBAL_HOST_FUNCTION_RESULTS,
-	GLOBAL_HOST_NAMESPACE_RESULTS,
-	HOST_OBJECT_RESULTS,
-	HOST_RESULT_CONTRACTS,
-	NODE_TEST_EXPORT_TARGETS,
+	hostContracts,
 } from "../shared/host-result-contracts.ts";
 import type {
 	HostObjectKind,
@@ -94,7 +83,7 @@ export function coreHostResultSlots(context: CoreCompilationContext): CoreHostSl
 	const slots = new Map<number, CoreHostSlot>();
 	const deferred = coreDeferredHostSlots(data);
 	for (const candidate of context.data.hostInstallCandidates) {
-		const contracts = HOST_RESULT_CONTRACTS.get(candidate.installer);
+		const contracts = hostContracts().HOST_RESULT_CONTRACTS.get(candidate.installer);
 		if (contracts === undefined && candidate.installer !== EMBED_INSTALLER) continue;
 		for (const installed of candidate.exports) {
 			if (deferred.has(installed.slot)) continue;
@@ -174,13 +163,13 @@ function catalogCallableContract(
 ): HostResultContract | undefined {
 	const node = coreHostCapturedValue(program, fn, producer, slots, 5);
 	if (node === undefined || (!allowData && (node[2] & 2) === 0)) return undefined;
-	const captured = CAPTURED_HOST_RESULTS.get(node[0]);
+	const captured = hostContracts().CAPTURED_HOST_RESULTS.get(node[0]);
 	for (const alias of node[5]) {
 		const separator = alias.indexOf(":");
 		if (!alias.startsWith("mal_host_install_")) continue;
 		const installer = alias.slice(0, separator);
 		const name = alias.slice(separator + 1);
-		const installed = HOST_RESULT_CONTRACTS.get(installer)?.get(name);
+		const installed = hostContracts().HOST_RESULT_CONTRACTS.get(installer)?.get(name);
 		if (installed === undefined) continue;
 		const result = captured ?? installed;
 		const invocation = hostModuleInvocation(installer, name);
@@ -249,7 +238,7 @@ export function coreHostCapturedPromisifiedValue(
 	const custom = resolvePrimordialProperty(target[0], {
 		symbol: PROMISIFY_CUSTOM,
 	})?.value;
-	return custom !== undefined && CAPTURED_HOST_RESULTS.has(custom[0])
+	return custom !== undefined && hostContracts().CAPTURED_HOST_RESULTS.has(custom[0])
 		? custom
 		: undefined;
 }
@@ -365,7 +354,9 @@ function assetMember(
 		hostSlotContract(fn, receiver, slots) ??
 		coreHostDirectCallContract(program, fn, receiver, slots, budget - 1);
 	const asset = contract?.kind === "return" ? contract.value.assetHandle : undefined;
-	return asset === undefined ? undefined : EMBEDDED_ASSET_RESULTS[asset][kind].get(key);
+	return asset === undefined
+		? undefined
+		: hostContracts().EMBEDDED_ASSET_RESULTS[asset][kind].get(key);
 }
 
 export function coreHostDirectCallContract(
@@ -444,7 +435,7 @@ export function corePlatformSourceResult(
 	const owner = sourceFunction(callee);
 	if (owner !== undefined) {
 		const { platform, name } = owner;
-		const contract = PLATFORM_SOURCE_EXPORTS.get(platform)?.get(name);
+		const contract = hostContracts().PLATFORM_SOURCE_EXPORTS.get(platform)?.get(name);
 		if (contract !== undefined && (opcode === Op.call || name === "FileSystemError"))
 			return contract;
 		if (opcode === Op.construct && platform === "maligator:fs") {
@@ -537,7 +528,10 @@ export function corePlatformSourceResult(
 			const result =
 				owner === undefined
 					? undefined
-					: PLATFORM_SOURCE_STATICS.get(owner.platform)?.get(owner.name)?.get(key);
+					: hostContracts()
+							.PLATFORM_SOURCE_STATICS.get(owner.platform)
+							?.get(owner.name)
+							?.get(key);
 			if (result !== undefined) return result;
 		}
 		const awaited =
@@ -564,7 +558,7 @@ export function corePlatformSourceResult(
 		const brand = result?.kind === expected ? result.value.platformObject : undefined;
 		return brand === undefined
 			? undefined
-			: PLATFORM_OBJECT_RESULTS[brand][kind].get(key);
+			: hostContracts().PLATFORM_OBJECT_RESULTS[brand][kind].get(key);
 	}
 }
 
@@ -589,7 +583,9 @@ function nodeTestSourceBindings(program: CoreProgram, context: CoreCompilationCo
 						? name.slice(2)
 						: undefined;
 			const target =
-				exported === undefined ? undefined : NODE_TEST_EXPORT_TARGETS.get(exported);
+				exported === undefined
+					? undefined
+					: hostContracts().NODE_TEST_EXPORT_TARGETS.get(exported);
 			if (target !== undefined) slots.set(slot, target);
 		}
 	}
@@ -731,17 +727,12 @@ function capturedGetter(
 	slots: CoreHostSlots,
 ) {
 	const key = coreHostPropertyName(program, fn, instruction);
-	if (key === undefined || !CAPTURED_GETTERS.has(key)) return undefined;
+	if (key === undefined || !hostMemberNames().capturedGetters.has(key)) return undefined;
 	const getter = coreHostCapturedProperty(program, fn, instruction, slots, 5)?.getter;
-	return getter === undefined ? undefined : CAPTURED_HOST_RESULTS.get(getter[0]);
+	return getter === undefined
+		? undefined
+		: hostContracts().CAPTURED_HOST_RESULTS.get(getter[0]);
 }
-
-const CAPTURED_GETTERS = new Set(
-	[...CAPTURED_HOST_RESULTS.keys()].flatMap((path) => {
-		const suffix = path.match(/\.([^.]+)<get>$/);
-		return suffix?.[1] ? [suffix[1]] : [];
-	}),
-);
 
 interface CoreHostValueFacts extends CoreNormalResultFacts {
 	readonly hostObject?: HostObjectKind;
@@ -753,8 +744,6 @@ interface CoreHostCompletion {
 	readonly fulfilled?: CoreHostValueFacts;
 }
 
-const numericHostMembers = new Set<string>();
-const hostContentsMembers = new Set<string>();
 const contentsSelectors = new Set<NonNullable<HostValueContract["selector"]>["kind"]>([
 	"compression-info",
 	"directory-entries",
@@ -774,38 +763,65 @@ function hasHostContents(value: HostValueContract): boolean {
 		(value.selector !== undefined && contentsSelectors.has(value.selector.kind))
 	);
 }
-for (const definitions of [
-	...HOST_RESULT_CONTRACTS.values(),
-	...Object.values(HOST_OBJECT_RESULTS.methods),
-	...Object.values(HOST_OBJECT_RESULTS.properties),
-	...Object.values(HOST_OBJECT_RESULTS.statics),
-	...Object.values(HOST_OBJECT_RESULTS.staticProperties),
-	...GLOBAL_HOST_NAMESPACE_RESULTS.values(),
-	GLOBAL_HOST_FUNCTION_RESULTS,
-	...Object.values(EMBEDDED_ASSET_RESULTS).map(({ properties }) => properties),
-	...Object.values(PLATFORM_OBJECT_RESULTS).flatMap(({ properties, methods }) => [
-		properties,
-		methods,
-	]),
-]) {
-	for (const [name, contract] of definitions) {
+// Member-name sets derived from the host contracts, built with them on first use.
+function buildHostMemberNames() {
+	const {
+		CAPTURED_HOST_RESULTS,
+		HOST_RESULT_CONTRACTS,
+		EMBEDDED_ASSET_RESULTS,
+		PLATFORM_OBJECT_RESULTS,
+		GLOBAL_HOST_FUNCTION_RESULTS,
+		GLOBAL_HOST_NAMESPACE_RESULTS,
+		HOST_OBJECT_RESULTS,
+	} = hostContracts();
+	const capturedGetters = new Set(
+		[...CAPTURED_HOST_RESULTS.keys()].flatMap((path) => {
+			const suffix = path.match(/\.([^.]+)<get>$/);
+			return suffix?.[1] ? [suffix[1]] : [];
+		}),
+	);
+	const numericHostMembers = new Set<string>();
+	const hostContentsMembers = new Set<string>();
+	for (const definitions of [
+		...HOST_RESULT_CONTRACTS.values(),
+		...Object.values(HOST_OBJECT_RESULTS.methods),
+		...Object.values(HOST_OBJECT_RESULTS.properties),
+		...Object.values(HOST_OBJECT_RESULTS.statics),
+		...Object.values(HOST_OBJECT_RESULTS.staticProperties),
+		...GLOBAL_HOST_NAMESPACE_RESULTS.values(),
+		GLOBAL_HOST_FUNCTION_RESULTS,
+		...Object.values(EMBEDDED_ASSET_RESULTS).map(({ properties }) => properties),
+		...Object.values(PLATFORM_OBJECT_RESULTS).flatMap(({ properties, methods }) => [
+			properties,
+			methods,
+		]),
+	]) {
+		for (const [name, contract] of definitions) {
+			if ("value" in contract && hasHostContents(contract.value))
+				hostContentsMembers.add(name);
+			if (
+				contract.kind === "return" &&
+				((contract.value.mask === COMPILER_VALUE_KIND_NUMBER &&
+					contract.value.integerRange !== undefined) ||
+					contract.value.selector?.kind === "random-int")
+			)
+				numericHostMembers.add(name);
+		}
+	}
+	for (const [path, contract] of CAPTURED_HOST_RESULTS) {
+		const name = path.slice(path.lastIndexOf(".") + 1).replace(/<get>$/, "");
 		if ("value" in contract && hasHostContents(contract.value))
 			hostContentsMembers.add(name);
-		if (
-			contract.kind === "return" &&
-			((contract.value.mask === COMPILER_VALUE_KIND_NUMBER &&
-				contract.value.integerRange !== undefined) ||
-				contract.value.selector?.kind === "random-int")
-		)
-			numericHostMembers.add(name);
+		if (contract.kind !== "return" || contract.value.integerRange === undefined) continue;
+		numericHostMembers.add(name);
 	}
+	return { capturedGetters, numericHostMembers, hostContentsMembers };
 }
-for (const [path, contract] of CAPTURED_HOST_RESULTS) {
-	const name = path.slice(path.lastIndexOf(".") + 1).replace(/<get>$/, "");
-	if ("value" in contract && hasHostContents(contract.value))
-		hostContentsMembers.add(name);
-	if (contract.kind !== "return" || contract.value.integerRange === undefined) continue;
-	numericHostMembers.add(name);
+
+let hostMemberNameSets: ReturnType<typeof buildHostMemberNames> | undefined;
+
+function hostMemberNames(): ReturnType<typeof buildHostMemberNames> {
+	return (hostMemberNameSets ??= buildHostMemberNames());
 }
 
 export function coreHostImmediateRangeCandidate(
@@ -821,15 +837,15 @@ export function coreHostImmediateRangeCandidate(
 		if (producer === undefined) return false;
 		const global = coreHostGlobalName(program, fn, callee);
 		const name = global ?? coreHostPropertyName(program, fn, producer);
-		return name !== undefined && numericHostMembers.has(name);
+		return name !== undefined && hostMemberNames().numericHostMembers.has(name);
 	}
 	if (opcode !== Op.loadProperty && opcode !== Op.loadPropertyStatic) return false;
 	const name = coreHostPropertyName(program, fn, instruction);
-	return name !== undefined && numericHostMembers.has(name);
+	return name !== undefined && hostMemberNames().numericHostMembers.has(name);
 }
 
 export function coreHostContentsCandidate(name: string): boolean {
-	return hostContentsMembers.has(name);
+	return hostMemberNames().hostContentsMembers.has(name);
 }
 
 export function coreHostCompletion(
@@ -1039,7 +1055,7 @@ export function coreHostCompletion(
 			}
 			case "dns-resolve": {
 				const type = primitive();
-				const resolved = DNS_RESOLUTION_RESULTS.get(
+				const resolved = hostContracts().DNS_RESOLUTION_RESULTS.get(
 					type === undefined ? "A" : String(type),
 				);
 				if (resolved?.kind === "fulfill") return valueFacts(resolved.value);
@@ -1114,7 +1130,7 @@ export function coreHostCompletion(
 				const encoding = primitive();
 				if (encoding !== UNKNOWN_LITERAL)
 					return typeof encoding === "string" &&
-						BUFFER_STRING_ENCODINGS.has(encoding.toLowerCase())
+						hostContracts().BUFFER_STRING_ENCODINGS.has(encoding.toLowerCase())
 						? string
 						: buffer;
 				break;
@@ -1197,7 +1213,7 @@ export function coreHostCompletion(
 						: stableOptionValue(program, fn, opts, locked, "stdio", false);
 				const text =
 					(typeof encoding === "string" &&
-						BUFFER_STRING_ENCODINGS.has(encoding.toLowerCase())) ||
+						hostContracts().BUFFER_STRING_ENCODINGS.has(encoding.toLowerCase())) ||
 					(async && (encoding === undefined || encoding === null));
 				if (async)
 					return {

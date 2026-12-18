@@ -7,23 +7,9 @@ import {
 	hostMemberInvocation,
 	hostModuleInvocation,
 } from "../shared/host-invocation-contracts.ts";
-import {
-	PLATFORM_OBJECT_RESULTS,
-	PLATFORM_SOURCE_EXPORTS,
-	PLATFORM_SOURCE_STATICS,
-	CAPTURED_HOST_RESULTS,
-	NODE_FILE_HANDLE_RESULTS,
-	GLOBAL_HOST_CONSTRUCTORS,
-	GLOBAL_HOST_ABSTRACT_CONSTRUCTORS,
-	GLOBAL_HOST_FUNCTION_RESULTS,
-	GLOBAL_HOST_NAMESPACE_RESULTS,
-	GLOBAL_HOST_OBJECT_BRANDS,
-	HOST_INDEXED_RESULTS,
-	HOST_OBJECT_RESULTS,
-	HOST_RESULT_CONTRACTS,
-	builtinInputContract,
-} from "../shared/host-result-contracts.ts";
+import { builtinInputContract, hostContracts } from "../shared/host-result-contracts.ts";
 import type {
+	HostContracts,
 	HostResultContract,
 	HostObjectKind,
 } from "../shared/host-result-contracts.ts";
@@ -57,76 +43,117 @@ import {
 } from "./core-promise-facts.ts";
 import type { CoreFunctionStore, CoreProgram } from "./core-store.ts";
 
-type GlobalHostConstructor = (typeof GLOBAL_HOST_CONSTRUCTORS)[number];
-const GLOBAL_HOST_CONSTRUCTOR_NAMES = new Set<string>(GLOBAL_HOST_CONSTRUCTORS);
-const PROTECTED_GLOBALS = new Set<string>([
-	...GLOBAL_HOST_CONSTRUCTORS,
-	...GLOBAL_HOST_ABSTRACT_CONSTRUCTORS.keys(),
-	...GLOBAL_HOST_FUNCTION_RESULTS.keys(),
-	...GLOBAL_HOST_NAMESPACE_RESULTS.keys(),
-	...GLOBAL_HOST_OBJECT_BRANDS.keys(),
-	"fetch",
-	"globalThis",
-	"__proto__",
-]);
-const HOST_OBJECT_SOURCE_NAMES = new RegExp(
-	`\\b(?:${[...PROTECTED_GLOBALS].filter((name) => name !== "globalThis" && name !== "console" && name !== "__proto__").join("|")}|fs|maligator:(?:http|workers|test)|node:sqlite|(?:node:)?(?:stream|zlib|async_hooks|events|timers/promises|url|net|http|https|tls|dgram|child_process|readline|perf_hooks|diagnostics_channel|dns|tty|assert|vm|console|module|punycode|v8|test)|basename|StringDecoder|MIMEType|MIMEParams)\\b`,
-);
-for (const name of [
-	"Object",
-	"Reflect",
-	"JSON",
-	"Promise",
-	"Array",
-	"Symbol",
-	"WeakMap",
-	"Map",
-	"Set",
-	"Number",
-	"Atomics",
-])
-	PROTECTED_GLOBALS.add(name);
-const PROTECTED_PROPERTIES = new Set([
-	...PROTECTED_GLOBALS,
-	"prototype",
-	"promises",
-	"posix",
-	"win32",
-	"ucs2",
-	"startupSnapshot",
-	"custom",
-	"report",
-	"stdout",
-	"stderr",
-	...[...CAPTURED_HOST_RESULTS.keys()].map((path) =>
-		path.slice(path.lastIndexOf(".") + 1).replace(/<get>$/, ""),
-	),
-	...[...HOST_RESULT_CONTRACTS.values()].flatMap((exports) => [...exports.keys()]),
-	...[...GLOBAL_HOST_NAMESPACE_RESULTS.values()].flatMap((exports) => [
-		...exports.keys(),
-	]),
-	"then",
-	"catch",
-	"finally",
-	"constructor",
-	...Object.values(HOST_OBJECT_RESULTS.methods).flatMap((members) => [...members.keys()]),
-	...Object.values(HOST_OBJECT_RESULTS.properties).flatMap((members) => [
-		...members.keys(),
-	]),
-	...Object.values(HOST_OBJECT_RESULTS.statics).flatMap((members) => [...members.keys()]),
-	...Object.values(HOST_OBJECT_RESULTS.staticProperties).flatMap((members) => [
-		...members.keys(),
-	]),
-	...NODE_FILE_HANDLE_RESULTS.methods.keys(),
-	...NODE_FILE_HANDLE_RESULTS.properties.keys(),
-	...Object.values(PLATFORM_OBJECT_RESULTS).flatMap(({ methods, properties }) => [
-		...methods.keys(),
-		...properties.keys(),
-	]),
-	...[...PLATFORM_SOURCE_STATICS.values()].flatMap((functions) =>
-		[...functions.values()].flatMap((methods) => [...methods.keys()]),
-	),
-]);
+type GlobalHostConstructor = HostContracts["GLOBAL_HOST_CONSTRUCTORS"][number];
+
+// Name tables derived from the host contracts, built with them on first use.
+function buildHostObjectNames() {
+	const {
+		NODE_FILE_HANDLE_RESULTS,
+		CAPTURED_HOST_RESULTS,
+		HOST_RESULT_CONTRACTS,
+		PLATFORM_SOURCE_STATICS,
+		PLATFORM_OBJECT_RESULTS,
+		GLOBAL_HOST_OBJECT_BRANDS,
+		GLOBAL_HOST_FUNCTION_RESULTS,
+		GLOBAL_HOST_NAMESPACE_RESULTS,
+		GLOBAL_HOST_CONSTRUCTORS,
+		GLOBAL_HOST_ABSTRACT_CONSTRUCTORS,
+		HOST_OBJECT_RESULTS,
+	} = hostContracts();
+	const GLOBAL_HOST_CONSTRUCTOR_NAMES = new Set<string>(GLOBAL_HOST_CONSTRUCTORS);
+	const PROTECTED_GLOBALS = new Set<string>([
+		...GLOBAL_HOST_CONSTRUCTORS,
+		...GLOBAL_HOST_ABSTRACT_CONSTRUCTORS.keys(),
+		...GLOBAL_HOST_FUNCTION_RESULTS.keys(),
+		...GLOBAL_HOST_NAMESPACE_RESULTS.keys(),
+		...GLOBAL_HOST_OBJECT_BRANDS.keys(),
+		"fetch",
+		"globalThis",
+		"__proto__",
+	]);
+	const HOST_OBJECT_SOURCE_NAMES = new RegExp(
+		`\\b(?:${[...PROTECTED_GLOBALS].filter((name) => name !== "globalThis" && name !== "console" && name !== "__proto__").join("|")}|fs|maligator:(?:http|workers|test)|node:sqlite|(?:node:)?(?:stream|zlib|async_hooks|events|timers/promises|url|net|http|https|tls|dgram|child_process|readline|perf_hooks|diagnostics_channel|dns|tty|assert|vm|console|module|punycode|v8|test)|basename|StringDecoder|MIMEType|MIMEParams)\\b`,
+	);
+	for (const name of [
+		"Object",
+		"Reflect",
+		"JSON",
+		"Promise",
+		"Array",
+		"Symbol",
+		"WeakMap",
+		"Map",
+		"Set",
+		"Number",
+		"Atomics",
+	])
+		PROTECTED_GLOBALS.add(name);
+	const PROTECTED_PROPERTIES = new Set([
+		...PROTECTED_GLOBALS,
+		"prototype",
+		"promises",
+		"posix",
+		"win32",
+		"ucs2",
+		"startupSnapshot",
+		"custom",
+		"report",
+		"stdout",
+		"stderr",
+		...[...CAPTURED_HOST_RESULTS.keys()].map((path) =>
+			path.slice(path.lastIndexOf(".") + 1).replace(/<get>$/, ""),
+		),
+		...[...HOST_RESULT_CONTRACTS.values()].flatMap((exports) => [...exports.keys()]),
+		...[...GLOBAL_HOST_NAMESPACE_RESULTS.values()].flatMap((exports) => [
+			...exports.keys(),
+		]),
+		"then",
+		"catch",
+		"finally",
+		"constructor",
+		...Object.values(HOST_OBJECT_RESULTS.methods).flatMap((members) => [
+			...members.keys(),
+		]),
+		...Object.values(HOST_OBJECT_RESULTS.properties).flatMap((members) => [
+			...members.keys(),
+		]),
+		...Object.values(HOST_OBJECT_RESULTS.statics).flatMap((members) => [
+			...members.keys(),
+		]),
+		...Object.values(HOST_OBJECT_RESULTS.staticProperties).flatMap((members) => [
+			...members.keys(),
+		]),
+		...NODE_FILE_HANDLE_RESULTS.methods.keys(),
+		...NODE_FILE_HANDLE_RESULTS.properties.keys(),
+		...Object.values(PLATFORM_OBJECT_RESULTS).flatMap(({ methods, properties }) => [
+			...methods.keys(),
+			...properties.keys(),
+		]),
+		...[...PLATFORM_SOURCE_STATICS.values()].flatMap((functions) =>
+			[...functions.values()].flatMap((methods) => [...methods.keys()]),
+		),
+	]);
+	const CALLBACK_RECEIVER_MEMBERS = new Set(
+		CALLBACK_RECEIVERS.flatMap((kind) => [
+			...HOST_OBJECT_RESULTS.methods[kind].keys(),
+			...(HOST_OBJECT_RESULTS.properties[kind]?.keys() ?? []),
+		]),
+	);
+	return {
+		GLOBAL_HOST_CONSTRUCTOR_NAMES,
+		PROTECTED_GLOBALS,
+		HOST_OBJECT_SOURCE_NAMES,
+		PROTECTED_PROPERTIES,
+		CALLBACK_RECEIVER_MEMBERS,
+	};
+}
+
+let hostObjectNameTables: ReturnType<typeof buildHostObjectNames> | undefined;
+
+function hostObjectNames(): ReturnType<typeof buildHostObjectNames> {
+	return (hostObjectNameTables ??= buildHostObjectNames());
+}
+
 const MODULE_EVALUATORS = new Set([
 	"__evaluateModule",
 	"__evaluateModuleAsync",
@@ -205,12 +232,6 @@ const CALLBACK_RECEIVERS = [
 	"PerformanceObserverEntryList",
 	"NodeTestContext",
 ] as const;
-const CALLBACK_RECEIVER_MEMBERS = new Set(
-	CALLBACK_RECEIVERS.flatMap((kind) => [
-		...HOST_OBJECT_RESULTS.methods[kind].keys(),
-		...(HOST_OBJECT_RESULTS.properties[kind]?.keys() ?? []),
-	]),
-);
 export type CoreHostCallbackReceivers = ReadonlyMap<
 	CoreFunctionId,
 	ReadonlyMap<CoreValueId, HostObjectKind>
@@ -325,7 +346,7 @@ function hostConstructor(
 			: coreHostSlotValue(program, fn, value, slots)?.hostConstructor;
 	if (captured !== undefined) return captured;
 	const name = coreHostGlobalName(program, fn, value);
-	return name !== undefined && GLOBAL_HOST_CONSTRUCTOR_NAMES.has(name)
+	return name !== undefined && hostObjectNames().GLOBAL_HOST_CONSTRUCTOR_NAMES.has(name)
 		? (name as GlobalHostConstructor)
 		: undefined;
 }
@@ -346,7 +367,9 @@ function hostReceiver(
 	if (producer === undefined) return undefined;
 	const global = coreHostGlobalName(program, fn, value);
 	const globalBrand =
-		global === undefined ? undefined : GLOBAL_HOST_OBJECT_BRANDS.get(global);
+		global === undefined
+			? undefined
+			: hostContracts().GLOBAL_HOST_OBJECT_BRANDS.get(global);
 	if (globalBrand !== undefined) return globalBrand;
 	const installed =
 		slots === undefined ? undefined : coreHostSlotValue(program, fn, value, slots);
@@ -411,7 +434,7 @@ export function coreHostObjectResult(
 		const callee = fn.kernel.operandAt(start);
 		const brand = hostConstructor(program, fn, callee, slots);
 		return brand === undefined
-			? GLOBAL_HOST_ABSTRACT_CONSTRUCTORS.get(
+			? hostContracts().GLOBAL_HOST_ABSTRACT_CONSTRUCTORS.get(
 					coreHostGlobalName(program, fn, callee) ?? "",
 				)
 			: {
@@ -427,7 +450,9 @@ export function coreHostObjectResult(
 		if (name !== undefined) {
 			const constructor = hostConstructor(program, fn, receiver, slots);
 			if (constructor !== undefined)
-				return HOST_OBJECT_RESULTS.staticProperties[constructor]?.get(name);
+				return hostContracts().HOST_OBJECT_RESULTS.staticProperties[constructor]?.get(
+					name,
+				);
 		}
 		const brand = hostReceiver(
 			program,
@@ -439,7 +464,7 @@ export function coreHostObjectResult(
 			platformResult,
 		);
 		if (brand === undefined) return undefined;
-		const element = HOST_INDEXED_RESULTS.get(brand);
+		const element = hostContracts().HOST_INDEXED_RESULTS.get(brand);
 		if (
 			element !== undefined &&
 			fn.valueUseCount(receiver) === 1 &&
@@ -448,7 +473,7 @@ export function coreHostObjectResult(
 		)
 			return element;
 		if (name === undefined) return undefined;
-		const result = HOST_OBJECT_RESULTS.properties[brand]?.get(name);
+		const result = hostContracts().HOST_OBJECT_RESULTS.properties[brand]?.get(name);
 		const invocation = hostGetterInvocation(brand, name);
 		return result === undefined || invocation === undefined
 			? result
@@ -456,11 +481,11 @@ export function coreHostObjectResult(
 	}
 	const callee = fn.kernel.operandAt(start);
 	const global = coreHostGlobalName(program, fn, callee);
-	if (global === "fetch") return HOST_OBJECT_RESULTS.fetch;
+	if (global === "fetch") return hostContracts().HOST_OBJECT_RESULTS.fetch;
 	if (global !== undefined) {
 		const result =
-			GLOBAL_HOST_FUNCTION_RESULTS.get(global) ??
-			GLOBAL_HOST_ABSTRACT_CONSTRUCTORS.get(global);
+			hostContracts().GLOBAL_HOST_FUNCTION_RESULTS.get(global) ??
+			hostContracts().GLOBAL_HOST_ABSTRACT_CONSTRUCTORS.get(global);
 		const invocation = hostGlobalInvocation(global);
 		return result === undefined || invocation === undefined
 			? result
@@ -477,7 +502,7 @@ export function coreHostObjectResult(
 	const namespace =
 		globalReceiver === undefined
 			? undefined
-			: GLOBAL_HOST_NAMESPACE_RESULTS.get(globalReceiver);
+			: hostContracts().GLOBAL_HOST_NAMESPACE_RESULTS.get(globalReceiver);
 	if (namespace !== undefined) {
 		const result = namespace.get(method);
 		const invocation =
@@ -494,7 +519,9 @@ export function coreHostObjectResult(
 		hostReceiver(program, fn, receiver, slots, budget - 1, parameters, platformResult);
 	if (brand === undefined) return undefined;
 	const members =
-		constructor === undefined ? HOST_OBJECT_RESULTS.methods : HOST_OBJECT_RESULTS.statics;
+		constructor === undefined
+			? hostContracts().HOST_OBJECT_RESULTS.methods
+			: hostContracts().HOST_OBJECT_RESULTS.statics;
 	const result = members[brand]?.get(method);
 	const invocation = hostMemberInvocation(brand, method, constructor !== undefined);
 	return result === undefined || invocation === undefined
@@ -517,7 +544,8 @@ export function coreHostCallbackMemberCandidate(
 				: undefined;
 	if (load === undefined) return false;
 	const name = coreHostPropertyName(program, fn, load);
-	if (name === undefined || !CALLBACK_RECEIVER_MEMBERS.has(name)) return false;
+	if (name === undefined || !hostObjectNames().CALLBACK_RECEIVER_MEMBERS.has(name))
+		return false;
 	const receiver = fn.kernel.operandAt(fn.kernel.instructionOperandStart(load));
 	for (let index = 0; index < fn.parameterCount; index++) {
 		if (receiver === fn.kernel.functionParameter(index)) return true;
@@ -730,10 +758,12 @@ export function coreHostMemberIdentitiesAreStable(
 				!program.hasFunction(coreFunctionId(functionIndex)) ||
 				program.function(coreFunctionId(functionIndex)).metadata
 					.canonicalPlatformSource !== id ||
-				!PLATFORM_SOURCE_EXPORTS.has(id),
+				!hostContracts().PLATFORM_SOURCE_EXPORTS.has(id),
 		) ||
 		(!data.hostInstallCandidates.some(({ exports }) => exports.length !== 0) &&
-			!data.sourceFiles.some(({ contents }) => HOST_OBJECT_SOURCE_NAMES.test(contents)))
+			!data.sourceFiles.some(({ contents }) =>
+				hostObjectNames().HOST_OBJECT_SOURCE_NAMES.test(contents),
+			))
 	)
 		return false;
 	const slots = coreHostResultSlots(context);
@@ -801,7 +831,10 @@ export function coreHostMemberIdentitiesAreStable(
 			// Packaged platform routines initialize private state. A copy of an
 			// application operation still needs its own mutation proof.
 			const platform = fn.metadata.canonicalPlatformSource;
-			if (platform !== undefined && PLATFORM_SOURCE_EXPORTS.has(platform)) {
+			if (
+				platform !== undefined &&
+				hostContracts().PLATFORM_SOURCE_EXPORTS.has(platform)
+			) {
 				const position = fn.instructionSourcePosition(instruction);
 				const inlined =
 					position === undefined
@@ -886,9 +919,11 @@ export function coreHostMemberIdentitiesAreStable(
 					(receiver !== undefined &&
 						fn.instructionOpcode(receiver) === Op.loadIntrinsic &&
 						fn.instructionAttributes(receiver).intrinsic === "globalThis");
-				return (global ? PROTECTED_GLOBALS : PROTECTED_PROPERTIES).has(
-					program.stringConstantText(index),
-				);
+				return (
+					global
+						? hostObjectNames().PROTECTED_GLOBALS
+						: hostObjectNames().PROTECTED_PROPERTIES
+				).has(program.stringConstantText(index));
 			};
 			if (
 				opcode === Op.storeGlobalProperty ||

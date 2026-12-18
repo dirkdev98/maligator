@@ -21,7 +21,7 @@ import {
 import {
 	builtinInputContract,
 	hostHasInputContractMember,
-	PLATFORM_SOURCE_EXPORTS,
+	hostContracts,
 } from "../shared/host-result-contracts.ts";
 import type {
 	HostInitialContents,
@@ -1124,7 +1124,7 @@ function inlineTarget(
 	const platform = fn.metadata.canonicalPlatformSource;
 	if (platform !== undefined) {
 		const name = program.stringConstantText(fn.metadata.nameStringIndex);
-		const contract = PLATFORM_SOURCE_EXPORTS.get(platform)?.get(name);
+		const contract = hostContracts().PLATFORM_SOURCE_EXPORTS.get(platform)?.get(name);
 		// The installer-backed result identifies its receiver across internal branches.
 		if (contract?.kind === "return" && contract.value.platformObject !== undefined)
 			return undefined;
