@@ -195,7 +195,7 @@ const HELP = `Usage: npm run bench:quick -- --baseline REF|CHECKOUT [options]
   --primary-inline           run the candidate primary loop on private function stores
   --primary-costs            collect per-session primary costs for both arms
   --primary-verify-records   compare each candidate input record after reconstruction
-  --primary-discard-every N  rerun every nth owner-operation-free candidate attempt
+  --primary-discard-every N  rerun every nth candidate attempt free of shared owner operations
   --freeze-input DIRECTORY   prepare the shared self-compile workload set and exit
   --frozen-input DIRECTORY   use the absolute root from --freeze-input
   --self-compile-case NAME   tiny|many-independent|one-dominant|closure-heavy|self-compile
@@ -1232,7 +1232,12 @@ async function run(value: Options): Promise<void> {
 								primaryCosts?: {
 									primaryNs?: number;
 									allocatedBytes?: number;
-									sessions?: Array<{ outcome?: string }>;
+									sessions?: Array<{
+										outcome?: string;
+										stageNs?: number;
+										relocateNs?: number;
+										stagedOperations?: Record<string, number>;
+									}>;
 								};
 							};
 							if (primaryReport?.isolation !== (inline ? "inline" : "serial"))
@@ -1253,9 +1258,15 @@ async function run(value: Options): Promise<void> {
 									!Array.isArray(primaryCosts.sessions) ||
 									primaryCosts.sessions.length === 0 ||
 									(inline &&
-										primaryCosts.sessions.every(
-											({ outcome }) => outcome !== "committed" && outcome !== "discarded",
-										)))
+										(!primaryCosts.sessions.some(
+											({ outcome }) => outcome === "committed" || outcome === "discarded",
+										) ||
+											primaryCosts.sessions.some(
+												({ stageNs, relocateNs, stagedOperations }) =>
+													typeof stageNs !== "number" ||
+													typeof relocateNs !== "number" ||
+													stagedOperations === undefined,
+											))))
 							)
 								throw new Error("driver omitted primary session measurements");
 						}
