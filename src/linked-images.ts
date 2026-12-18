@@ -17,11 +17,6 @@ import {
 	embedModuleDeclaration,
 	isEmbedModule,
 } from "./compiler/frontend/embed-declarations.ts";
-import {
-	ESTREE_SKIP,
-	ESTREE_STOP,
-	traverseEstree,
-} from "./compiler/frontend/estree-traversal.ts";
 import { buildModuleGraph } from "./compiler/frontend/module-graph.ts";
 import type {
 	BuildModuleGraphOptions,
@@ -263,25 +258,6 @@ export function assertStaticImageBoundary(
 	}
 }
 
-/** A suspended dependency can let later siblings start during its evaluation. */
-export function hasTopLevelAwait(record: ModuleRecord): boolean {
-	if (record.goal !== "module" || record.external !== undefined) return false;
-	return (
-		traverseEstree(record.parsed.ast.body, (node) => {
-			if (node.type === "AwaitExpression") return ESTREE_STOP;
-			if (node.type === "ForOfStatement" && node.await) return ESTREE_STOP;
-			if (node.type === "VariableDeclaration" && node.kind === "await using")
-				return ESTREE_STOP;
-			if (
-				node.type === "FunctionDeclaration" ||
-				node.type === "FunctionExpression" ||
-				node.type === "ArrowFunctionExpression"
-			)
-				return ESTREE_SKIP;
-		}) === ESTREE_STOP
-	);
-}
-
 /**
  * Split `members` into images that together evaluate them in graph order, each
  * after the images it imports from. A component is a run of modules contiguous in
@@ -318,7 +294,7 @@ export function moduleImageComponents(
 	if (
 		(sourceProvider ||
 			order.some((module) => graph.modules.get(module)?.importType !== undefined)) &&
-		order.some((module) => hasTopLevelAwait(graph.modules.get(module)!))
+		order.some((module) => graph.modules.get(module)!.parsed.hasTopLevelAwait)
 	)
 		return undefined;
 	const position = new Map(order.map((module, index) => [module, index]));

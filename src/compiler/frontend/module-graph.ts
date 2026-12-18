@@ -131,7 +131,9 @@ export interface ModuleRecord {
 	path: string;
 	goal: ModuleGoal;
 	source: string;
-	parsed: Pick<SemanticFile, "type" | "strict" | "ast">;
+	parsed: Pick<SemanticFile, "type" | "strict" | "ast"> & {
+		hasTopLevelAwait?: true;
+	};
 	dependencies: Array<ModuleDependency>;
 	/** The module's build-time import.meta.resolve results, including literal package misses. */
 	importMetaResolutions?: ReadonlyArray<ImportMetaResolution>;
@@ -233,6 +235,7 @@ export interface PersistedModuleParse extends ModuleSyntaxFacts {
 	sourceDigest: string;
 	type: ModuleRecord["parsed"]["type"];
 	strict: boolean;
+	hasTopLevelAwait?: true;
 }
 
 /**
@@ -244,6 +247,7 @@ export interface PersistedModuleLoad {
 	sourcePath?: string;
 	type: ModuleRecord["parsed"]["type"];
 	strict: boolean;
+	hasTopLevelAwait?: true;
 	dependencies: Array<ModuleDependency>;
 	sourceBuiltinUsage?: SourceBuiltinUsage;
 	importMetaResolutions?: Array<ImportMetaResolution>;
@@ -374,6 +378,7 @@ export class ModuleParseCache {
 				parsed: {
 					type: persisted.type,
 					strict: persisted.strict,
+					hasTopLevelAwait: persisted.hasTopLevelAwait,
 					get ast() {
 						return (ast ??= compute().parsed.ast);
 					},
@@ -397,6 +402,7 @@ export class ModuleParseCache {
 				sourceDigest,
 				type: result.parsed.type,
 				strict: result.parsed.strict,
+				hasTopLevelAwait: result.parsed.hasTopLevelAwait,
 				dependencies: result.dependencies,
 				sourceBuiltinUsage: result.sourceBuiltinUsage,
 			});
@@ -621,6 +627,8 @@ export function buildModuleGraph(
 		path.resolve(sourceRoot) === path.resolve(toolchainSourceRoot);
 	const catalogFiles = platformCatalogFiles(sourceRoot);
 	const workerTransfer = path.resolve(sourceRoot, "workers/transfer.ts");
+	const customStripper =
+		options.stripTypes !== undefined && options.stripTypes !== stripCompactTypes;
 	// A transform may change any module's parse input, so its walks memoize nothing.
 	const memoIdentity =
 		options.parseCache === undefined || options.embedLogicalPath !== undefined
@@ -765,10 +773,16 @@ export function buildModuleGraph(
 					? "module"
 					: "cjs";
 
+		// A custom stripper can change the parsed source while the raw source is unchanged.
 		const memoKey =
 			memoIdentity === undefined ||
 			filePath === entry ||
-			options.transformSource?.files.has(filePath) === true
+			options.transformSource?.files.has(filePath) === true ||
+			(customStripper &&
+				!SOURCE_HOST_MODULES.has(filePath) &&
+				TS_EXTENSIONS.has(
+					path.extname(catalogSources.get(filePath)?.sourcePath ?? filePath),
+				))
 				? undefined
 				: `${memoIdentity}\0${requestedGoal}\0${filePath}`;
 		const memo =
@@ -843,6 +857,7 @@ export function buildModuleGraph(
 								parsed: {
 									type: restored.type,
 									strict: restored.strict,
+									hasTopLevelAwait: restored.hasTopLevelAwait,
 									get ast() {
 										const goal = settledGoal(restored.type);
 										return (ast ??= parseWithGoal(
@@ -893,8 +908,10 @@ export function buildModuleGraph(
 									(filePath === entry ? (options.entryStrict ?? true) : true);
 								const parse = () => {
 									try {
-										const parsed = parseWithGoal(parseSource, goal, strict);
-										return { parsed, ...extractModuleSyntax(parsed, goal) };
+										return extractModuleSyntax(
+											parseWithGoal(parseSource, goal, strict),
+											goal,
+										);
 									} catch (error) {
 										if (error instanceof SyntaxError) {
 											const parseError = isParseError(error) ? error : undefined;
@@ -1256,6 +1273,7 @@ export function buildModuleGraph(
 					...(sourcePath === undefined ? {} : { sourcePath }),
 					type: parsed.type,
 					strict: parsed.strict,
+					hasTopLevelAwait: parsed.hasTopLevelAwait,
 					dependencies: dependencies.map((dependency) => ({ ...dependency })),
 					sourceBuiltinUsage,
 					...(importMetaScope === undefined ? {} : { importMetaScope }),
@@ -1779,14 +1797,26 @@ function requireErrorIsCatchable(
 	return false;
 }
 
-/**
- * Collect dependency syntax and runtime builtin uses in one pass so graph walks
- * can choose providers without materializing the AST of a cached module.
- */
+function isModuleEvaluation(
+	parent: ESTree.Node | null,
+	parents: ReadonlyMap<ESTree.Node, ESTree.Node>,
+): boolean {
+	for (let ancestor = parent ?? undefined; ancestor; ancestor = parents.get(ancestor)) {
+		if (
+			ancestor.type === "FunctionDeclaration" ||
+			ancestor.type === "FunctionExpression" ||
+			ancestor.type === "ArrowFunctionExpression"
+		)
+			return false;
+	}
+	return true;
+}
+
+/** Collect the syntax needed to plan images without materializing cached ASTs. */
 function extractModuleSyntax(
 	parsed: ModuleRecord["parsed"],
 	goal: ModuleGoal,
-): ModuleSyntaxFacts {
+): ParsedModuleSyntax {
 	const dependencies: Array<ExtractedDependency> = [];
 	const parents = new Map<ESTree.Node, ESTree.Node>();
 	const { ast } = parsed;
@@ -1805,6 +1835,19 @@ function extractModuleSyntax(
 	traverseEstree(ast.body, (node, { parent }) => {
 		if (parent) parents.set(node, parent);
 		switch (node.type) {
+			case "AwaitExpression":
+			case "ForOfStatement":
+			case "VariableDeclaration":
+				if (
+					goal === "module" &&
+					!parsed.hasTopLevelAwait &&
+					(node.type === "AwaitExpression" ||
+						(node.type === "ForOfStatement" && node.await) ||
+						(node.type === "VariableDeclaration" && node.kind === "await using")) &&
+					isModuleEvaluation(parent, parents)
+				)
+					parsed.hasTopLevelAwait = true;
+				break;
 			case "MetaProperty":
 				if (
 					isImportMeta(node) &&
@@ -1916,6 +1959,7 @@ function extractModuleSyntax(
 	});
 	if (observesResolver) dependencies.push({ kind: "import-meta-scope", specifier: null });
 	return {
+		parsed,
 		dependencies,
 		...(loadsBuiltinsByName || builtinLiterals !== undefined
 			? {

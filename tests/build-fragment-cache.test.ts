@@ -49,7 +49,7 @@ function project(files: Record<string, string>) {
 			overrides: Partial<
 				Pick<
 					CompileBuildFrontendOptions,
-					"session" | "config" | "stripperIdentity" | "entrypoint"
+					"session" | "config" | "stripTypes" | "stripperIdentity" | "entrypoint"
 				>
 			> = {},
 		) =>
@@ -222,6 +222,87 @@ describe("interpreted application images", () => {
 		);
 
 		expect(compile({ entrypoint }).runtimeArtifacts).toHaveLength(1);
+	});
+
+	it.each(["retained", "persisted"] as const)(
+		"keeps a suspending dependency with the application after a leaf edit with %s loads",
+		(cache) => {
+			const { write, compile } = project({
+				...layered,
+				"node_modules/answer/index.js":
+					"export const answer = 42; export const ready = async () => await 0;",
+			});
+			const options = {
+				session: cache === "retained" ? new FrontendCompilationSession() : undefined,
+			};
+			expect(compile(options).runtimeArtifacts.length).toBeGreaterThan(1);
+
+			const dependency = write(
+				"node_modules/answer/index.js",
+				"export const answer = 42; { await 0; }",
+			);
+			options.session?.invalidate(dependency);
+			expect(compile(options).runtimeArtifacts).toHaveLength(1);
+
+			const leaf = write("prefix.mjs", 'export const prefix = "result ";');
+			options.session?.invalidate(leaf);
+			expect(compile(options).runtimeArtifacts).toHaveLength(1);
+
+			write("node_modules/answer/index.js", "export const answer = 42;");
+			options.session?.invalidate(dependency);
+			expect(compile(options).runtimeArtifacts.length).toBeGreaterThan(1);
+		},
+	);
+
+	it.each([
+		{ syntax: "for await", code: "for await (const _ of [42]) {}" },
+		{ syntax: "await using", code: "await using resource = null;" },
+	])("keeps dependencies that suspend in $syntax with the application", ({ code }) => {
+		const { write, compile } = project({
+			...layered,
+			"node_modules/answer/index.js": `export const answer = 42; { ${code} }`,
+		});
+		expect(compile().runtimeArtifacts).toHaveLength(1);
+
+		write("prefix.mjs", 'export const prefix = "result ";');
+		expect(compile().runtimeArtifacts).toHaveLength(1);
+	});
+
+	it("keeps a suspending dependency with the application when resolution changes", () => {
+		const { compile } = project({
+			...layered,
+			"node_modules/answer/index.js": "export const answer = 42; await 0;",
+		});
+		expect(compile().runtimeArtifacts).toHaveLength(1);
+
+		// Different resolution conditions reuse the syntax facts but have a separate load key.
+		const config = resolveBuildConfig({ modules: { conditions: ["preview"] } });
+		expect(compile({ config }).runtimeArtifacts).toHaveLength(1);
+	});
+
+	it("plans a typed dependency from the current stripper output", () => {
+		const { compile } = project({
+			...layered,
+			"node_modules/answer/package.json": '{"type":"module","exports":"./index.mts"}',
+			"node_modules/answer/index.mts": "export const answer: number = 42; /* end */",
+		});
+		const session = new FrontendCompilationSession();
+		expect(
+			compile({
+				session,
+				stripTypes: (source, file) => stripCompactTypes(source, file),
+				stripperIdentity: "plain",
+			}).runtimeArtifacts.length,
+		).toBeGreaterThan(1);
+
+		expect(
+			compile({
+				session,
+				stripTypes: (source, file) =>
+					stripCompactTypes(source, file).replace("/* end */", "await 0;"),
+				stripperIdentity: "suspending",
+			}).runtimeArtifacts,
+		).toHaveLength(1);
 	});
 
 	it("reuses the dependency images of a CommonJS application on an entry edit", () => {

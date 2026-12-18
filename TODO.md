@@ -574,6 +574,14 @@ Runtime eval may remove source closure without invalidating authority closure.
       cross-call transforms still rerun. On the DX app's leaf edit the primary loop is
       only 4% of the rebuild.
 
+- [ ] Reduce full-file scans during `dev` leaf edits. On the DX app, polling (25 ms,
+      0.57 B instructions) and the publication checks (40 ms, 0.60 B) take about a
+      third of a 312 ms leaf-edit restart. Price one shared stat pass for watched-file
+      and compiled-dependency checks at each publication boundary, and narrow polling
+      when the watcher supplies changed paths. Keep detection across atomic
+      replacement, coalesced notifications and edits during application evaluation,
+      and measure instructions through the served revision.
+
 - [ ] Reuse lowered functions and rendered C across `build` processes of large
       programs. After a one-function edit of the frozen Node self-compile, backend
       lowering (12.2 s) and C emission (8.9 s) rerun in full although 749 of 750 C

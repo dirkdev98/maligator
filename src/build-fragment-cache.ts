@@ -27,7 +27,6 @@ import {
 	compileLazySourceBuiltinImage,
 	compileLinkedImage,
 	externalModulesOf,
-	hasTopLevelAwait,
 	linkedImageEnvironment,
 	linkedImageRootImport,
 	moduleImageComponents,
@@ -132,7 +131,7 @@ function commonJsDependencyRoots(
 export function assertDependenciesPrecedeImporters(graph: ModuleGraph): void {
 	for (const record of graph.modules.values()) {
 		if (!isExternalModule(record.path) || record.external !== undefined) continue;
-		if (hasTopLevelAwait(record)) {
+		if (record.parsed.hasTopLevelAwait) {
 			throw new UnsupportedLinkedImagesError(
 				"a dependency with top-level await must evaluate alongside its importing graph",
 			);
@@ -206,7 +205,7 @@ function applicationImageGroups(
 	const components = moduleImageComponents(graph, members);
 	if (components === undefined) return undefined;
 	const suspends = components.findIndex((component) =>
-		component.some((module) => hasTopLevelAwait(graph.modules.get(module)!)),
+		component.some((module) => graph.modules.get(module)!.parsed.hasTopLevelAwait),
 	);
 	// A power of two changes only when the application doubles, and then keeps half
 	// of the boundaries in place.
