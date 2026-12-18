@@ -5,16 +5,20 @@ type FileChange =
 	| { file: string; remove: true }
 	| { file: string; link: string };
 
+export type EditStripper = "compact" | "custom" | "suspending";
+
 export interface ProjectEdit {
 	name: string;
 	change?: FileChange;
 	conditions?: Array<string>;
 	upgraded?: true;
+	stripper?: EditStripper;
 	damage?: "manifest" | "wire";
 	duplicate?: boolean;
 }
 
 export const editEntrypoint = "case.mjs";
+export const editTypedLeaf = "leaf.ts";
 
 export function editProject(seed: number) {
 	let state = seed + 0x9e3779b9;
@@ -41,7 +45,6 @@ export function editProject(seed: number) {
 		});
 	const baseChoice = plain(x);
 	const suspension = `${packagePath}/suspension.js`;
-	const leaf = "leaf.ts";
 	const body = (value: number) =>
 		`export function leaf(value: number): number { return value + ${value}; }\n`;
 	const binding = (writer: boolean) => `export let current = ${initial};
@@ -61,12 +64,10 @@ export function attemptMutation() { Array.prototype.push = () => 0; }
 	const relativeTarget = "shadow.mjs";
 
 	const initialFiles = sources({
-		source: `import choice from "choices";
+		source: `import { choice, linked, shadow } from "./resolve-imports.mjs";
 import "choices/suspension";
-import linked from "linked";
-import shadow from "./shadow";
 import extra from "./observe-import.mjs";
-import { leaf } from "./leaf.ts";
+import { leaf } from "./${editTypedLeaf}";
 import { current, update } from "./state.mjs";
 import { calculate } from "./calculate.mjs";
 import { readBuiltin } from "./builtin.mjs";
@@ -77,7 +78,11 @@ console.log(JSON.stringify([choice, linked, shadow, extra, leaf(bridge(current))
 `,
 		files: {
 			"package.json": '{"type":"module"}\n',
-			[leaf]: body(x),
+			[editTypedLeaf]: body(x),
+			"resolve-imports.mjs": `export { default as choice } from "choices";
+export { default as linked } from "linked";
+export { default as shadow } from "./shadow";
+`,
 			"state.mjs": binding(false),
 			"calculate.mjs": closure(true),
 			"bridge.cjs": `module.exports = value => value + ${increment};\n`,
@@ -105,14 +110,14 @@ console.log(JSON.stringify([choice, linked, shadow, extra, leaf(bridge(current))
 		change: { file, source },
 	});
 	const revisit = (kind: string, offset: number) =>
-		write(`edit-leaf-with-${kind}`, leaf, body(next + offset));
+		write(`edit-leaf-with-${kind}`, editTypedLeaf, body(next + offset));
 	const suspend = (kind: string, statement: string, offset: number) => [
 		write(`add-${kind}`, suspension, `${statement}\n`),
 		revisit(kind, offset),
 		write(`remove-${kind}`, suspension, ""),
 	];
 	const blocks: Array<Array<ProjectEdit>> = [
-		[write("independent-body", leaf, body(next))],
+		[write("independent-body", editTypedLeaf, body(next))],
 		[
 			write("add-import", sideImport, withImport),
 			write("remove-import", sideImport, withoutImport),
@@ -172,9 +177,9 @@ console.log(JSON.stringify([choice, linked, shadow, extra, leaf(bridge(current))
 			{ name: "restore-resolution-conditions", conditions: [] },
 		],
 		[
-			write("round-trip-a", leaf, body(x)),
-			write("round-trip-b", leaf, body(next + 1)),
-			write("round-trip-restore-a", leaf, body(x)),
+			write("round-trip-a", editTypedLeaf, body(x)),
+			write("round-trip-b", editTypedLeaf, body(next + 1)),
+			write("round-trip-restore-a", editTypedLeaf, body(x)),
 		],
 		[{ name: "upgrade-frontend", upgraded: true }],
 	];
@@ -186,9 +191,12 @@ console.log(JSON.stringify([choice, linked, shadow, extra, leaf(bridge(current))
 		initialFiles,
 		initialLink: link("first"),
 		edits: [
-			write("unchanged-save", leaf, body(x)),
+			write("unchanged-save", editTypedLeaf, body(x)),
 			{ name: "damage-cache-record", damage: draw(2) === 0 ? "wire" : "manifest" },
 			...blocks.flat(),
+			{ name: "use-custom-type-stripper", stripper: "custom" },
+			{ name: "change-custom-type-stripper", stripper: "suspending" },
+			{ name: "restore-compact-type-stripper", stripper: "compact" },
 		] satisfies Array<ProjectEdit>,
 	};
 }

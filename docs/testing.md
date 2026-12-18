@@ -1155,8 +1155,9 @@ development wire runner passed to `--wire-runner PATH`.
 The edits cover module and package resolution, changes to shared bindings and
 closures, top-level suspension, lazy built-in loading, source locations, errors,
 and damaged cache records. An upgrade changes the frontend identity used by the
-image caches. The focused unit test exercises the frontend comparisons without
-starting the native runner.
+image caches. The lane also changes a custom TypeScript stripper's output while
+its input file stays unchanged. The focused unit test exercises the frontend
+comparisons without starting the native runner.
 
 The output directory under `.cache/fuzz` contains a JSONL record per seed and a
 summary. A batch increments the seed after each sequence and stops at the first

@@ -11,6 +11,9 @@ const smokeEdits = new Set([
 	"retarget-symlink",
 	"change-resolution-conditions",
 	"restore-resolution-conditions",
+	"use-custom-type-stripper",
+	"change-custom-type-stripper",
+	"restore-compact-type-stripper",
 ]);
 
 test.each([42, 419, 0x7d80ec38])(

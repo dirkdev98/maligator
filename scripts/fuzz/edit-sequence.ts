@@ -31,8 +31,8 @@ import {
 } from "../../src/compiler/frontend/compact-type-strip.ts";
 import type { CompilerDiagnostic } from "../../src/compiler/shared/compiler-diagnostics.ts";
 import { FrontendCompilationSession } from "../../src/frontend-cache.ts";
-import { editEntrypoint, editProject } from "./edit-project.ts";
-import type { ProjectEdit } from "./edit-project.ts";
+import { editEntrypoint, editProject, editTypedLeaf } from "./edit-project.ts";
+import type { EditStripper, ProjectEdit } from "./edit-project.ts";
 
 type FileChange = NonNullable<ProjectEdit["change"]>;
 
@@ -41,6 +41,7 @@ interface BuildRequest {
 	cacheDirectory: string;
 	conditions: Array<string>;
 	upgraded: boolean;
+	stripper: EditStripper;
 	runner?: string;
 }
 
@@ -102,7 +103,20 @@ function observeBuild(
 	request: BuildRequest,
 	session?: FrontendCompilationSession,
 ): Outcome {
-	const { entrypoint, cacheDirectory, conditions, upgraded, runner } = request;
+	const { entrypoint, cacheDirectory, conditions, upgraded, stripper, runner } = request;
+	const identity = upgraded
+		? TYPE_STRIPPER_IDENTITY
+		: `${TYPE_STRIPPER_IDENTITY}:edits-prior-release`;
+	const typedLeaf = join(dirname(entrypoint), editTypedLeaf);
+	const stripTypes =
+		stripper === "compact"
+			? stripCompactTypes
+			: (source: string, file: string) => {
+					const stripped = stripCompactTypes(source, file);
+					return stripper === "suspending" && file === typedLeaf
+						? `${stripped}\nawait 0;\n`
+						: stripped;
+				};
 	const scope = createCacheArtifactScope(cacheDirectory);
 	try {
 		return withCacheArtifactScope(scope, (): Outcome => {
@@ -112,10 +126,8 @@ function observeBuild(
 				const built = compileBuildFrontend({
 					entrypoint,
 					config: editBuildConfig(conditions),
-					stripTypes: stripCompactTypes,
-					stripperIdentity: upgraded
-						? TYPE_STRIPPER_IDENTITY
-						: `${TYPE_STRIPPER_IDENTITY}:edits-prior-release`,
+					stripTypes,
+					stripperIdentity: stripper === "compact" ? identity : `${identity}:${stripper}`,
 					cacheDirectory,
 					session,
 					optimization: "development",
@@ -279,6 +291,7 @@ export function runEditSequence(seed: number, options: EditSequenceOptions = {})
 	const coverage: Record<string, number> = {};
 	let conditions: Array<string> = [];
 	let upgraded = false;
+	let stripper: EditStripper = "compact";
 	let duplicate = false;
 	let previous: Outcome = { kind: "compile-error", diagnostic: "" };
 	try {
@@ -296,6 +309,7 @@ export function runEditSequence(seed: number, options: EditSequenceOptions = {})
 			}
 			conditions = edit.conditions ?? conditions;
 			upgraded = edit.upgraded ?? upgraded;
+			stripper = edit.stripper ?? stripper;
 			duplicate = edit.duplicate ?? duplicate;
 			const damaged = edit.damage && damageRecord(cacheDirectory, edit.damage, previous);
 			const freshTurn = step / (options.freshEvery ?? Infinity);
@@ -305,6 +319,7 @@ export function runEditSequence(seed: number, options: EditSequenceOptions = {})
 				cacheDirectory,
 				conditions,
 				upgraded,
+				stripper,
 				runner: options.runner,
 			};
 			// Alternate between checking prior records after an edit and restoring a
