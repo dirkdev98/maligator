@@ -582,18 +582,21 @@ Runtime eval may remove source closure without invalidating authority closure.
       replacement, coalesced notifications and edits during application evaluation,
       and measure instructions through the served revision.
 
-- [ ] Reuse lowered functions and rendered C across `build` processes of large
-      programs. After a one-function edit of the frozen Node self-compile, backend
-      lowering (12.2 s) and C emission (8.9 s) rerun in full although 749 of 750 C
-      units come out byte-identical. A render memo keyed by each function's local
-      plan, validated by every shared-table read it recorded and replaying fast-entry
-      lookups, hit 12,185 of 12,188 renders with byte parity and cut C emission from
-      8.0 to 4.8 s, but encoding the keys cost 3.0 s of that. It only works within
-      one process, and no CLI path emits C twice in one process, so it needs a disk
-      store: a raw V8 pack of the records is 242 MB, so keep references into the
-      previous generated C instead of copies, and derive keys from cheaper inputs
-      than a JSON encoding of the plan. Lowering adds about 6.0 s of per-function
-      work among matching inputs before validation and replay.
+- [ ] Reuse native lowering and rendered C across `build` processes of large
+      programs. After a one-function edit of the frozen Node self-compile, lowering
+      and C emission rerun in full although 735 of 736 C units come out
+      byte-identical. A disk store of render records, validated by every table read
+      the renderer made and pointing into the previous generated C, reused 12,156 of
+      12,188 renders and saved 3.1 s of a 63 s compiler lane, but its per-plan keys
+      add 1.4 s (+2.6% to +3.3% instructions) to every cold build. Keying by each
+      function's VM definition bytes hashes in 14 ms but admits stale plans: two
+      callers of the edited comparator keep equal bytes and table reads while their
+      prepared Core facts change, and recording those facts too projects +2.0% on a
+      cold build. Snapshot post-optimization Core functions with their selected
+      facts, recipes and entry ABI rows, give closures and layouts stable identities
+      before native target construction, and measure cold overhead and the full
+      linked-build saving, including an edit that moves IDs. Lowering adds about
+      6.0 s of reusable work.
 
 - [ ] Make the analyses behind `value-kind-observation-folding` and
       `fold-static-property-reads` cheaper. No check without an analysis skips their
