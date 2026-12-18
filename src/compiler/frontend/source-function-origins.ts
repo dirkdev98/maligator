@@ -43,12 +43,48 @@ export type SourceFunctionOrigin =
 export interface SourceFunctionOriginOptions {
 	/** Unique resolved-module keys from the build owner; physical paths are the fallback. */
 	readonly moduleKeys?: ReadonlyMap<string, string>;
+	/** Capture declaration and storage correspondence while the frontend still owns the bindings. */
+	readonly recordReferences?: (references: SourceRecordReferences) => void;
+	readonly profile?: boolean;
+}
+
+export type SourceRecordOrigin =
+	| {
+			readonly status: "known";
+			readonly key: string;
+			readonly contents: string;
+			readonly start: number;
+			readonly end: number;
+	  }
+	| {
+			readonly status: "unknown";
+			readonly reason: string;
+			readonly key?: string;
+	  };
+
+export interface SourceRecordReferences {
+	readonly functions: ReadonlyMap<number, SourceRecordOrigin>;
+	readonly globals: ReadonlyMap<number, string>;
+	readonly captured: ReadonlyMap<number, ReadonlyMap<number, string>>;
+	readonly captureScopes: ReadonlyMap<number, string>;
+	readonly commonJSModules: ReadonlyMap<number, string>;
+	readonly calls: ReadonlyMap<number, string>;
 }
 
 export interface SourceFunctionOrigins {
 	get(file: SemanticFile, node: ESTree.Node): SourceFunctionOrigin | undefined;
 	call(file: SemanticFile, node: ESTree.Node): number | undefined;
 	callSites(): ReadonlyArray<SourceCallSite>;
+	recordOrigin(
+		file: SemanticFile,
+		node: ESTree.Node,
+		variant?: string,
+	): SourceRecordOrigin;
+	bindingKey(binding: Binding): string | undefined;
+	classKey(node: ESTree.Node): string | undefined;
+	moduleKey(path: string): string | undefined;
+	callKey(file: SemanticFile, node: ESTree.Node): string | undefined;
+	recordCalls(): ReadonlyMap<number, string>;
 }
 
 export interface SourceCallSite {
@@ -69,8 +105,11 @@ export interface SourceCallSite {
  */
 interface NameNode {
 	readonly role: Role;
+	readonly recordRole?: Role;
 	readonly container: NameNode | undefined;
 	path?: ReadonlyArray<Role>;
+	recordPath?: ReadonlyArray<Role>;
+	recordFailure?: string;
 }
 
 type Role = ReadonlyArray<unknown>;
@@ -84,6 +123,7 @@ interface FunctionDraft {
 	readonly end: number | undefined;
 	readonly strict: boolean;
 	dynamic: boolean;
+	recordDynamic?: boolean;
 	readonly references: Set<Binding>;
 	readonly async: boolean;
 	readonly generator: boolean;
@@ -136,6 +176,47 @@ function propertyName(key: ESTree.Node | null, computed: boolean): string | unde
 	return undefined;
 }
 
+function recordAccessPath(node: ESTree.Node): Role | undefined {
+	switch (node.type) {
+		case "Identifier":
+			return ["identifier", node.name];
+		case "ThisExpression":
+		case "Super":
+			return [node.type];
+		case "MemberExpression": {
+			const base = recordAccessPath(node.object);
+			const key = recordPropertyName(node.property, node.computed);
+			return base === undefined || key === undefined ? undefined : ["member", base, key];
+		}
+		case "CallExpression":
+		case "NewExpression": {
+			const callee = recordAccessPath(node.callee);
+			return callee === undefined ? undefined : [node.type, callee];
+		}
+		case "ChainExpression":
+			return recordAccessPath(node.expression);
+		default:
+			return undefined;
+	}
+}
+
+function recordPropertyName(
+	key: ESTree.Node | null,
+	computed: boolean,
+): Role | undefined {
+	if (key === null) return undefined;
+	if (!computed && key.type === "PrivateIdentifier") return ["private", key.name];
+	if (!computed && key.type === "Identifier") return ["public", key.name];
+	if (
+		key.type === "Literal" &&
+		(typeof key.value === "string" || typeof key.value === "number")
+	)
+		return ["public", String(key.value)];
+	if (!computed) return undefined;
+	const path = recordAccessPath(key);
+	return path === undefined ? undefined : ["computed", path];
+}
+
 /**
  * Where the expression at `stack[index]` sits, described by its syntactic
  * position: the binding, assignment target, property, element or call argument
@@ -144,6 +225,7 @@ function propertyName(key: ESTree.Node | null, computed: boolean): string | unde
 function positionRole(
 	stack: ReadonlyArray<ESTree.Node>,
 	index: number,
+	record = false,
 ): Role | undefined {
 	const node = stack[index]!;
 	const parent = stack[index - 1];
@@ -154,35 +236,69 @@ function positionRole(
 				: undefined;
 		case "AssignmentExpression":
 			return parent.right === node && parent.operator === "="
-				? ["assignment", accessPath(parent.left) ?? null]
+				? [
+						"assignment",
+						(record ? recordAccessPath(parent.left) : accessPath(parent.left)) ?? null,
+					]
 				: undefined;
 		case "Property":
 			return parent.value === node
 				? [
 						"property",
 						parent.method ? "method" : parent.kind,
-						propertyName(parent.key, parent.computed) ?? null,
-						positionRole(stack, index - 2) ?? null,
+						(record
+							? recordPropertyName(parent.key, parent.computed)
+							: propertyName(parent.key, parent.computed)) ?? null,
+						positionRole(stack, index - 2, record) ?? null,
 					]
 				: undefined;
 		case "ArrayExpression":
 			return [
 				"element",
 				parent.elements.indexOf(node as ESTree.Expression),
-				positionRole(stack, index - 1) ?? null,
+				positionRole(stack, index - 1, record) ?? null,
 			];
 		case "CallExpression":
 		case "NewExpression": {
 			const argument = parent.arguments.indexOf(node as ESTree.Expression);
 			return argument < 0
-				? undefined
+				? record && parent.callee === node
+					? ["invoked", parent.type, positionRole(stack, index - 1, record) ?? null]
+					: undefined
 				: [
 						"argument",
 						parent.type === "NewExpression" ? "new" : "call",
-						accessPath(parent.callee) ?? null,
+						(record ? recordAccessPath(parent.callee) : accessPath(parent.callee)) ??
+							null,
 						argument,
+						...(record ? [positionRole(stack, index - 1, record) ?? null] : []),
 					];
 		}
+		case "MemberExpression":
+			return record && parent.object === node
+				? [
+						"receiver",
+						recordPropertyName(parent.property, parent.computed) ?? null,
+						positionRole(stack, index - 1, record) ?? null,
+					]
+				: undefined;
+		case "ConditionalExpression":
+			return record && node !== parent.test
+				? [
+						"conditional",
+						node === parent.consequent ? "consequent" : "alternate",
+						positionRole(stack, index - 1, record) ?? null,
+					]
+				: undefined;
+		case "LogicalExpression":
+			return record
+				? [
+						"logical",
+						parent.operator,
+						node === parent.left ? "left" : "right",
+						positionRole(stack, index - 1, record) ?? null,
+					]
+				: undefined;
 		case "ReturnStatement":
 			return ["return"];
 		case "ArrowFunctionExpression":
@@ -193,7 +309,7 @@ function positionRole(
 }
 
 /** The role of the function or class at the top of `stack` within its container. */
-function nameRole(stack: ReadonlyArray<ESTree.Node>): Role {
+function nameRole(stack: ReadonlyArray<ESTree.Node>, record = false): Role {
 	const index = stack.length - 1;
 	const node = stack[index]!;
 	const parent = stack[index - 1];
@@ -203,6 +319,14 @@ function nameRole(stack: ReadonlyArray<ESTree.Node>): Role {
 		return ["class", node.id.name];
 	if (parent?.type === "MethodDefinition" && parent.value === node) {
 		const key = parent.key;
+		if (record)
+			return [
+				"method",
+				parent.static ? "static" : "instance",
+				parent.kind,
+				"key",
+				recordPropertyName(key, parent.computed) ?? null,
+			];
 		return key !== null &&
 			!parent.computed &&
 			(key.type === "Identifier" || key.type === "PrivateIdentifier")
@@ -219,7 +343,9 @@ function nameRole(stack: ReadonlyArray<ESTree.Node>): Role {
 		return [
 			"field",
 			parent.static ? "static" : "instance",
-			propertyName(parent.key, parent.computed) ?? null,
+			(record
+				? recordPropertyName(parent.key, parent.computed)
+				: propertyName(parent.key, parent.computed)) ?? null,
 		];
 	if (parent?.type === "VariableDeclarator" && parent.id.type === "Identifier")
 		return ["binding", parent.id.name];
@@ -228,7 +354,7 @@ function nameRole(stack: ReadonlyArray<ESTree.Node>): Role {
 		return ["expression", node.id.name];
 	if (node.type === "ClassExpression" && node.id !== null)
 		return ["class-expression", node.id.name];
-	return positionRole(stack, index) ?? ["anonymous"];
+	return positionRole(stack, index, record) ?? ["anonymous"];
 }
 
 /**
@@ -252,7 +378,48 @@ function resolveNames(names: ReadonlyArray<NameNode>): void {
 	}
 }
 
-function lineOffsets(contents: string): ReadonlyArray<number> {
+function resolveRecordNames(names: ReadonlyArray<NameNode>): void {
+	const byContainer = new Map<NameNode | undefined, Map<string, Array<NameNode>>>();
+	for (const name of names) {
+		let roles = byContainer.get(name.container);
+		if (roles === undefined)
+			byContainer.set(name.container, (roles = new Map<string, Array<NameNode>>()));
+		const key = JSON.stringify(name.recordRole);
+		let siblings = roles.get(key);
+		if (siblings === undefined) roles.set(key, (siblings = []));
+		siblings.push(name);
+	}
+	for (const name of names) {
+		const role = name.recordRole!;
+		const siblings = byContainer.get(name.container)!.get(JSON.stringify(role))!;
+		const failure = name.container?.recordFailure;
+		name.recordPath = [...(name.container?.recordPath ?? []), role];
+		if (failure !== undefined) name.recordFailure = failure;
+		else if (siblings.length !== 1) name.recordFailure = "ambiguous-origin";
+		else if (!recordRoleIsNamed(role)) name.recordFailure = "unknown-declaration-role";
+	}
+}
+
+function recordRoleIsNamed(role: Role): boolean {
+	switch (role[0]) {
+		case "anonymous":
+			return false;
+		case "assignment":
+			return role[1] !== null;
+		case "receiver":
+			return role[1] !== null;
+		case "field":
+		case "property":
+		case "argument":
+			return role[2] !== null;
+		case "method":
+			return role[4] !== null;
+		default:
+			return true;
+	}
+}
+
+export function sourceLineOffsets(contents: string): ReadonlyArray<number> {
 	const offsets = [0];
 	for (let index = 0; index < contents.length; index++) {
 		const code = contents.charCodeAt(index);
@@ -286,6 +453,24 @@ export function collectSourceFunctionOrigins(
 	options: SourceFunctionOriginOptions,
 ): SourceFunctionOrigins {
 	const drafts = new Map<SemanticFile, Map<ESTree.Node, FunctionDraft>>();
+	const recordReferences = options.recordReferences !== undefined;
+	const profile = options.profile !== false;
+	const recordModules = new Map<string, string>();
+	const ambiguousModules = new Set<string>();
+	const recordLineOffsets = new Map<SemanticFile, ReadonlyArray<number>>();
+	const recordClasses = new Map<
+		ESTree.Node,
+		{
+			source: SourceSnapshot;
+			name: NameNode;
+			parent: FunctionDraft | undefined;
+			start: number | undefined;
+			end: number | undefined;
+			recordDynamic: boolean;
+		}
+	>();
+	const recordBindings = new Map<Binding, string>();
+	const bindingsByKey = new Map<string, Binding | null>();
 	const bindingRecords = new Map<
 		Binding,
 		{
@@ -318,9 +503,12 @@ export function collectSourceFunctionOrigins(
 		const supplied = options.moduleKeys?.get(file.path);
 		const moduleKey = supplied ?? file.path;
 		if (moduleKey.length === 0 || moduleKeys.has(moduleKey)) {
-			throw new Error("Source origins require unique nonempty resolved-module keys");
+			if (profile)
+				throw new Error("Source origins require unique nonempty resolved-module keys");
+			ambiguousModules.add(moduleKey);
 		}
 		moduleKeys.add(moduleKey);
+		if (recordReferences) recordModules.set(file.path, moduleKey);
 		const source: SourceSnapshot = Object.freeze({
 			contents: file.contents,
 			moduleKey,
@@ -328,7 +516,8 @@ export function collectSourceFunctionOrigins(
 			goal: file.type,
 			commonjs: file.commonjs === true,
 		});
-		const offsets = lineOffsets(source.contents);
+		const offsets = sourceLineOffsets(source.contents);
+		if (recordReferences) recordLineOffsets.set(file, offsets);
 		const functions = new Map<ESTree.Node, FunctionDraft>();
 		const owners = new Map<ESTree.Node, FunctionDraft | undefined>();
 		const classes = new Map<ESTree.Node, ClassContext | undefined>();
@@ -341,7 +530,12 @@ export function collectSourceFunctionOrigins(
 		// module, whose wrapper function exists only after lowering.
 		const moduleBody: FunctionDraft = {
 			source,
-			name: { role: ["module"], container: undefined, path: [["module"]] },
+			name: {
+				role: ["module"],
+				container: undefined,
+				path: [["module"]],
+				recordPath: [["module"]],
+			},
 			parent: undefined,
 			node: file.ast,
 			start: 0,
@@ -363,8 +557,21 @@ export function collectSourceFunctionOrigins(
 			if (node.type === "ClassDeclaration" || node.type === "ClassExpression") {
 				const start = sourceOffset(offsets, node.loc?.start);
 				const end = sourceOffset(offsets, node.loc?.end);
-				container = { role: nameRole(stack), container };
+				container = {
+					role: nameRole(stack),
+					recordRole: recordReferences ? nameRole(stack, true) : undefined,
+					container,
+				};
 				names.push(container);
+				if (recordReferences)
+					recordClasses.set(node, {
+						source,
+						name: container,
+						parent: owner,
+						start,
+						end,
+						recordDynamic: stack.some((ancestor) => ancestor.type === "WithStatement"),
+					});
 				classContext = {
 					name: container,
 					source:
@@ -374,7 +581,11 @@ export function collectSourceFunctionOrigins(
 				};
 			}
 			if (isFunction(node)) {
-				container = { role: nameRole(stack), container };
+				container = {
+					role: nameRole(stack),
+					recordRole: recordReferences ? nameRole(stack, true) : undefined,
+					container,
+				};
 				names.push(container);
 				owner = {
 					source,
@@ -388,6 +599,9 @@ export function collectSourceFunctionOrigins(
 							? undefined
 							: file.nodeToScope.get(node.body)?.strict) ?? file.strict,
 					dynamic: file.evalDirect === true || file.hasDirectEval.has(node),
+					recordDynamic:
+						recordReferences &&
+						stack.some((ancestor) => ancestor.type === "WithStatement"),
 					references: new Set(),
 					async: node.async === true,
 					generator: node.type !== "ArrowFunctionExpression" && node.generator === true,
@@ -434,8 +648,10 @@ export function collectSourceFunctionOrigins(
 				if (owner === undefined) moduleBody.dynamic = true;
 				for (let fn = owner; fn !== undefined; fn = fn.parent) fn.dynamic = true;
 			}
+			if (recordReferences && node.type === "WithStatement")
+				(owner ?? moduleBody).recordDynamic = true;
 			const binding = file.nodeToBinding.get(node);
-			if (binding !== undefined) {
+			if (profile && binding !== undefined) {
 				moduleBody.references.add(binding);
 				for (let fn = owner; fn !== undefined; fn = fn.parent) fn.references.add(binding);
 			}
@@ -443,7 +659,8 @@ export function collectSourceFunctionOrigins(
 			stack.pop();
 		};
 		visit(file.ast, undefined, undefined, undefined);
-		resolveNames(names);
+		if (profile) resolveNames(names);
+		if (recordReferences) resolveRecordNames(names);
 	}
 
 	for (const { file, source, offsets, owners, classes } of scopes) {
@@ -461,7 +678,7 @@ export function collectSourceFunctionOrigins(
 							: scope.node.type === "ClassDeclaration" && classContext !== undefined
 								? [
 										"class",
-										JSON.stringify([source.moduleKey, ...classContext.name.path!]),
+										JSON.stringify([source.moduleKey, ...(classContext.name.path ?? [])]),
 									]
 								: offset === undefined
 									? undefined
@@ -472,42 +689,79 @@ export function collectSourceFunctionOrigins(
 				if (parent.dynamic === true) dynamic = true;
 			}
 			for (const binding of scope.bindings) {
-				bindingRecords.set(binding, {
-					file,
-					owner,
-					portability: source.portability,
-					key:
-						knownOwner && binding.imported !== true
-							? JSON.stringify([
-									source.moduleKey,
-									source.portability,
-									source.goal,
-									source.commonjs,
-									owner === undefined
-										? null
-										: JSON.stringify([source.moduleKey, ...owner.name.path!]),
-									scopeRole,
-									binding.name,
-									binding.kind,
-									binding.implicit ?? null,
-									binding.undeclared === true,
-									binding.immutableSelfReference === true,
-									dynamic,
-								])
-							: undefined,
-				});
+				if (
+					recordReferences &&
+					!ambiguousModules.has(source.moduleKey) &&
+					!dynamic &&
+					knownOwner &&
+					!binding.imported
+				) {
+					const container =
+						scope.node.type === "ClassDeclaration" ||
+						scope.node.type === "ClassExpression"
+							? classContext?.name
+							: owner?.name;
+					if (
+						container === undefined ||
+						(container.recordPath !== undefined && container.recordFailure === undefined)
+					) {
+						const key = JSON.stringify([
+							source.moduleKey,
+							container?.recordPath ?? [["module"]],
+							typeof scopeRole === "string" ? scopeRole : scope.node.type,
+							binding.name,
+							binding.kind,
+							binding.implicit ?? null,
+							binding.immutableSelfReference === true,
+						]);
+						const previous = bindingsByKey.get(key);
+						if (previous === undefined || previous === binding) {
+							bindingsByKey.set(key, binding);
+							recordBindings.set(binding, key);
+						} else {
+							bindingsByKey.set(key, null);
+						}
+					}
+				}
+				if (profile)
+					bindingRecords.set(binding, {
+						file,
+						owner,
+						portability: source.portability,
+						key:
+							knownOwner && binding.imported !== true
+								? JSON.stringify([
+										source.moduleKey,
+										source.portability,
+										source.goal,
+										source.commonjs,
+										owner === undefined
+											? null
+											: JSON.stringify([source.moduleKey, ...owner.name.path!]),
+										scopeRole,
+										binding.name,
+										binding.kind,
+										binding.implicit ?? null,
+										binding.undeclared === true,
+										binding.immutableSelfReference === true,
+										dynamic,
+									])
+								: undefined,
+					});
 			}
 		}
 	}
 
 	const result: SourceFunctionOrigins = {
 		call(file, node) {
+			if (!profile) return undefined;
 			const id = callIds.get(node);
 			if (id === undefined || calls[id]!.file !== file) return undefined;
 			calls[id]!.lowered = true;
 			return id;
 		},
 		callSites() {
+			if (!profile) return [];
 			return Object.freeze(
 				calls.map((call) =>
 					Object.freeze({
@@ -527,6 +781,7 @@ export function collectSourceFunctionOrigins(
 			);
 		},
 		get(file, node) {
+			if (!profile) return undefined;
 			const draft = drafts.get(file)?.get(node);
 			if (draft === undefined) return undefined;
 			if (draft.origin !== undefined) return draft.origin;
@@ -575,6 +830,84 @@ export function collectSourceFunctionOrigins(
 			});
 			draft.origin = origin;
 			return origin;
+		},
+		recordOrigin(file, node, variant = "body") {
+			const fn = drafts.get(file)?.get(node);
+			const draft = fn ?? recordClasses.get(node);
+			const roles = draft?.name.recordPath;
+			if (
+				draft === undefined ||
+				roles === undefined ||
+				draft.source.moduleKey !== recordModules.get(file.path)
+			)
+				return { status: "unknown", reason: "unmapped-owner" };
+			const key = JSON.stringify([draft.source.moduleKey, roles, variant]);
+			const reject = (reason: string): SourceRecordOrigin => ({
+				status: "unknown",
+				reason,
+				key,
+			});
+			if (ambiguousModules.has(draft.source.moduleKey)) return reject("ambiguous-module");
+			if (draft.recordDynamic) return reject("dynamic-scope");
+			for (let parent = fn ?? draft.parent; parent; parent = parent.parent) {
+				if (parent.dynamic || parent.recordDynamic) return reject("dynamic-scope");
+			}
+			if (draft.name.recordFailure !== undefined) return reject(draft.name.recordFailure);
+			if (draft.start === undefined || draft.end === undefined)
+				return reject("missing-source-span");
+			return {
+				status: "known",
+				key,
+				contents: draft.source.contents,
+				start: draft.start,
+				end: draft.end,
+			};
+		},
+		bindingKey(binding) {
+			const key = recordBindings.get(binding);
+			return key !== undefined && bindingsByKey.get(key) === binding ? key : undefined;
+		},
+		classKey(node) {
+			const entry = recordClasses.get(node);
+			const roles = entry?.name.recordPath;
+			return entry === undefined ||
+				ambiguousModules.has(entry.source.moduleKey) ||
+				roles === undefined ||
+				entry.name.recordFailure !== undefined
+				? undefined
+				: JSON.stringify([entry.source.moduleKey, roles]);
+		},
+		moduleKey(path) {
+			const key = recordModules.get(path) ?? options.moduleKeys?.get(path);
+			return key === undefined || ambiguousModules.has(key) ? undefined : key;
+		},
+		callKey(file, node) {
+			const id = callIds.get(node);
+			if (id === undefined) return undefined;
+			const site = calls[id]!;
+			if (site.file !== file) return undefined;
+			const owner = result.recordOrigin(file, site.owner?.node ?? file.ast);
+			if (owner.status !== "known") return undefined;
+			const start = node.loc?.start;
+			const end = node.loc?.end;
+			if (start === undefined || end === undefined) return undefined;
+			const offsets = recordLineOffsets.get(file);
+			if (offsets === undefined) return undefined;
+			const first = sourceOffset(offsets, start);
+			const last = sourceOffset(offsets, end);
+			return first === undefined || last === undefined
+				? undefined
+				: JSON.stringify([owner.key, site.kind, first - owner.start, last - owner.start]);
+		},
+		recordCalls() {
+			const resultCalls = new Map<number, string>();
+			for (let id = 0; id < calls.length; id++) {
+				const site = calls[id]!;
+				if (!site.lowered) continue;
+				const key = result.callKey(site.file, site.node);
+				if (key !== undefined) resultCalls.set(id, key);
+			}
+			return resultCalls;
 		},
 	};
 	return result;
