@@ -443,6 +443,24 @@ static generated-code size and helper counts do not establish runtime cost.
 `run`, `test` and `dev` interpret development images, so interpreter dispatch and
 compilation both contribute to developer-loop latency.
 
+- [ ] Cut the fixed cost of an extra development application image. The DX fixture's
+      hash partition compiles eight more images than one whole-application image:
+      +6.1% `run` cold, +5.9% `dev` cold, +2.3% `run` hot and +2.8% `dev` cached
+      instructions. Cold growth is mostly `optimize core ir`, because every image gets
+      the full development budgets; a proportional cross-call budget below 1,024 live
+      instructions removes 40% of it, while also scaling the specialization budget
+      drops the iterator cursor plans small development programs rely on. Warm, each
+      extra image costs about 1.8 M instructions per run: 0.95 M creating a pin
+      directory per artifact, 0.34 M checking the wire digest in JavaScript and 0.42 M
+      reading, hashing again and decoding it in `applications.load`. Keep a change that
+      brings the partition to +2% cold and +1% warm without changing what an edit
+      recompiles.
+
+- [ ] Release the cache artifact pins of a native `run`. Every warm `maligator run`
+      leaves one `<pid>-<uuid>` directory per image artifact under `.artifact-pins-v1`
+      until cache maintenance sees the process is gone, and the next run creates fresh
+      ones at about 0.75 M instructions per `mkdir`.
+
 - [ ] Hoist pure loop-invariant constants in interpreted development images using existing
       Core loop facts and valid intrinsic identities. Keep fewer dispatches only when
       interpreted JavaScript and development runs improve after compilation, frame size
