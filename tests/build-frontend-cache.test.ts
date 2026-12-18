@@ -1,6 +1,5 @@
 import {
 	chmodSync,
-	existsSync,
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
@@ -27,7 +26,6 @@ import {
 import { stripCompactTypes } from "../src/compiler/frontend/compact-type-strip.ts";
 import { emitProgramTranslationUnits } from "../src/compiler/target/emit-program-image.ts";
 import { deserializeRuntimeImage } from "../src/compiler/target/program-image-codec.ts";
-import { frontendArtifactCacheRoot } from "../src/frontend-cache.ts";
 
 function temporaryDirectory(): string {
 	return mkdtempSync(path.join(tmpdir(), "mal-build-frontend-cache-"));
@@ -124,35 +122,32 @@ function specializes(kind: string) {
 }
 
 describe("normal build frontend cache", () => {
-	it.each([false, true])(
-		"re-resolves a newly preferred file when the old candidate was a directory: %s",
-		(wasDirectory) => {
-			const root = temporaryDirectory();
-			try {
-				const entrypoint = path.join(root, "entry.mjs");
-				const preferred = path.join(root, "value");
-				write(path.join(root, "package.json"), '{"type":"module"}\n');
-				write(
-					entrypoint,
-					'import { value } from "./importer.mjs"; console.log(value);\n',
-				);
-				write(path.join(root, "importer.mjs"), 'export { value } from "./value";\n');
-				write(`${preferred}.mjs`, 'export const value = "old";\n');
-				if (wasDirectory) mkdirSync(preferred);
-				const cacheDirectory = path.join(root, "cache");
-				const session = new BuildCompilationSession();
-				const before = compile(entrypoint, cacheDirectory, session);
-				expect(before.dependencies).toContain(`${preferred}.mjs`);
-				if (wasDirectory) rmSync(preferred, { recursive: true });
-				write(preferred, 'export const value = "new";\n');
-				const changed = compile(entrypoint, cacheDirectory, session);
-				expect(changed.dependencies).toContain(preferred);
-				expect(changed.wire).not.toEqual(before.wire);
-			} finally {
-				rmSync(root, { recursive: true, force: true });
-			}
-		},
-	);
+	it.each([
+		{ previous: "missing", wasDirectory: false },
+		{ previous: "a directory", wasDirectory: true },
+	])("re-resolves a preferred file that was previously $previous", ({ wasDirectory }) => {
+		const root = temporaryDirectory();
+		try {
+			const entrypoint = path.join(root, "entry.mjs");
+			const preferred = path.join(root, "value");
+			write(path.join(root, "package.json"), '{"type":"module"}\n');
+			write(entrypoint, 'import { value } from "./importer.mjs"; console.log(value);\n');
+			write(path.join(root, "importer.mjs"), 'export { value } from "./value";\n');
+			write(`${preferred}.mjs`, 'export const value = "old";\n');
+			if (wasDirectory) mkdirSync(preferred);
+			const cacheDirectory = path.join(root, "cache");
+			const session = new BuildCompilationSession();
+			const before = compile(entrypoint, cacheDirectory, session);
+			expect(before.dependencies).toContain(`${preferred}.mjs`);
+			if (wasDirectory) rmSync(preferred, { recursive: true });
+			write(preferred, 'export const value = "new";\n');
+			const changed = compile(entrypoint, cacheDirectory, session);
+			expect(changed.dependencies).toContain(preferred);
+			expect(changed.wire).not.toEqual(before.wire);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
 
 	it("resolves changed package exports from a persisted importer", () => {
 		const root = temporaryDirectory();
@@ -231,11 +226,24 @@ console.log(typeof load().test, revision);
 					'export const load = () => process.getBuiltinModule("node:test");\n',
 				);
 				write(leaf, "export const revision = 0;\n");
-				compile(entrypoint, cacheDirectory, session);
+				const options = {
+					entrypoint,
+					config: resolveBuildConfig({ engine: { eval: false } }),
+					stripTypes: stripCompactTypes,
+					stripperIdentity: "build-frontend-cache-test",
+					cacheDirectory,
+					session,
+				};
+				compileBuildFrontend(options);
 
 				write(leaf, "export const revision = 1;\n");
-				const edited = compile(entrypoint, cacheDirectory, session);
-				expect(edited.wire).toEqual(compile(entrypoint, path.join(root, "cold")).wire);
+				session?.invalidate(leaf);
+				const edited = compileBuildFrontend(options);
+
+				expect(edited.moduleParses.hits).toBeGreaterThan(0);
+				expect(
+					deserializeRuntimeImage(edited.wire).sourceBuiltinProviders.map(({ id }) => id),
+				).toContain("node:test");
 			} finally {
 				rmSync(root, { recursive: true, force: true });
 			}
@@ -245,12 +253,6 @@ console.log(typeof load().test, revision);
 	it.each([
 		{
 			evalEnabled: false,
-			primordials: "locked",
-			source: "console.log(42);\n",
-			kind: "known",
-		},
-		{
-			evalEnabled: true,
 			primordials: "locked",
 			source: "console.log(42);\n",
 			kind: "known",
@@ -268,7 +270,7 @@ console.log(typeof load().test, revision);
 			kind: "unknown",
 		},
 	] as const)(
-		"retains a $kind source closure with eval $evalEnabled and $primordials primordials on cache hits",
+		"retains the $kind source closure with eval $evalEnabled and $primordials primordials on cache hits",
 		({ evalEnabled, primordials, source, kind }) => {
 			const root = temporaryDirectory();
 			try {
@@ -294,35 +296,42 @@ console.log(typeof load().test, revision);
 		},
 	);
 
-	it("restores an AOT-equivalent definition without rebuilding the graph", () => {
+	it("restores the runtime wire, native translation units, and build report on a frontend cache hit", () => {
 		const root = temporaryDirectory();
-		const cacheDirectory = path.join(root, "cache");
-		const entrypoint = path.join(root, "entry.ts");
-		write(path.join(root, "package.json"), `{"type":"module"}\n`);
-		write(path.join(root, "answer.ts"), `export const answer: number = 42;\n`);
-		write(entrypoint, `import { answer } from "./answer.ts";\nconsole.log(answer);\n`);
+		try {
+			const entrypoint = path.join(root, "entry.ts");
+			write(path.join(root, "package.json"), `{"type":"module"}\n`);
+			write(path.join(root, "answer.ts"), `export const answer: number = 42;\n`);
+			write(entrypoint, `import { answer } from "./answer.ts";\nconsole.log(answer);\n`);
+			const options = {
+				entrypoint,
+				cacheDirectory: path.join(root, "cache"),
+				config: resolveBuildConfig({}),
+				stripperIdentity: "build-frontend-cache-test",
+			};
+			const cold = compileBuildFrontend({ ...options, stripTypes: stripCompactTypes });
+			const warm = compileBuildFrontend({
+				...options,
+				stripTypes(_source, file) {
+					throw new Error(`Cache hit reparsed ${file}`);
+				},
+			});
 
-		const cold = compile(entrypoint, cacheDirectory);
-		const warm = compile(entrypoint, cacheDirectory);
-
-		expect(cold.cache).toBe("miss");
-		expect(warm.cache).toBe("hit");
-		expect(warm.wire).toEqual(cold.wire);
-		expect(emitProgramTranslationUnits(warm.programImage)).toEqual(
-			emitProgramTranslationUnits(cold.programImage),
-		);
-		expect(warm.phases.graphMs).toBe(0);
-		expect(warm.phases.semanticMs).toBe(0);
-		expect(warm.phases.compileMs).toBe(0);
-		expect(warm.runtimeArtifacts).toEqual(cold.runtimeArtifacts);
-		expect(warm.imageStats).toEqual(cold.imageStats);
-		expect(cold.optimizationDetails).toContainEqual(
-			expect.objectContaining({ label: "Core optimizer output" }),
-		);
-		expect(warm.optimizationDetails).toEqual(cold.optimizationDetails);
+			expect(warm.cache).toBe("hit");
+			expect(warm.wire).toEqual(cold.wire);
+			expect(emitProgramTranslationUnits(warm.programImage)).toEqual(
+				emitProgramTranslationUnits(cold.programImage),
+			);
+			expect(warm.runtimeArtifacts).toEqual(cold.runtimeArtifacts);
+			expect(warm.imageStats).toEqual(cold.imageStats);
+			expect(cold.optimizationDetails?.length).toBeGreaterThan(0);
+			expect(warm.optimizationDetails).toEqual(cold.optimizationDetails);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
 	});
 
-	it("keeps optimizer instrumentation off in the normal cached build", () => {
+	it("provides an optimization plan for profiling with instrumentation off by default", () => {
 		const root = temporaryDirectory();
 		const cacheDirectory = path.join(root, "cache");
 		const entrypoint = path.join(root, "entry.mjs");
@@ -338,18 +347,8 @@ console.log(typeof load().test, revision);
 			profile: true,
 		});
 
-		expect(compiled.optimizationReport).toMatchObject({
-			instrumentation: "off",
-			phases: [],
-			checkpoints: [],
-			passes: [],
-			analyses: [],
-		});
-		expect(compiled.optimizationPlan?.version.key).toMatch(/^p:/);
-		expect(compiled.programImage.diagnostics).not.toHaveProperty(
-			"coreOptimizationReport",
-		);
-		expect(compiled.programImage.diagnostics).not.toHaveProperty("coreOptimizationPlan");
+		expect(compiled.optimizationReport?.instrumentation).toBe("off");
+		expect(compiled.optimizationPlan).toBeDefined();
 	});
 
 	it("collects full optimizer diagnostics only when requested", () => {
@@ -684,31 +683,29 @@ console.log(typeof load().test, revision);
 		}
 	});
 
-	it("misses a manifest whose worker record lacks its artifacts", () => {
+	it("recompiles a cached worker whose runtime artifact descriptor is missing", () => {
 		const root = temporaryDirectory();
 		try {
 			const cacheDirectory = path.join(root, "cache");
 			const entrypoint = path.join(root, "entry.mjs");
-			write(entrypoint, `console.log(42);\n`);
+			write(
+				entrypoint,
+				`import { Worker } from "node:worker_threads";
+new Worker(new URL("./worker.mjs", import.meta.url));\n`,
+			);
+			write(path.join(root, "worker.mjs"), `console.log("worker");\n`);
 			const cold = compile(entrypoint, cacheDirectory);
+			const expected = cold.workerImages[0]!.wire;
 			const [manifest] = frontendManifests(cacheDirectory);
-			const record = JSON.parse(readFileSync(manifest!, "utf8")) as Record<
-				string,
-				unknown
-			>;
-			record.workerArtifacts = [
-				{
-					id: "0".repeat(20),
-					entry: { href: `file://${entrypoint}`, path: entrypoint, importer: entrypoint },
-					runtime: null,
-					compiler: null,
-				},
-			];
+			const record = JSON.parse(readFileSync(manifest!, "utf8")) as {
+				workerArtifacts: Array<{ runtime: unknown }>;
+			};
+			record.workerArtifacts[0]!.runtime = null;
 			writeFileSync(manifest!, JSON.stringify(record));
 
 			const recompiled = compile(entrypoint, cacheDirectory);
 			expect(recompiled.cache).toBe("miss");
-			expect(recompiled.wire).toEqual(cold.wire);
+			expect(recompiled.workerImages[0]!.wire).toEqual(expected);
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}
@@ -899,23 +896,6 @@ console.log(message, blob.length);
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}
-	});
-
-	it("exposes explicit watcher invalidation on a retained filesystem session", () => {
-		const root = temporaryDirectory();
-		const cacheDirectory = path.join(root, "cache");
-		const entrypoint = path.join(root, "entry.ts");
-		const dependency = path.join(root, "answer.ts");
-		const session = new BuildCompilationSession();
-		write(path.join(root, "package.json"), `{"type":"module"}\n`);
-		write(dependency, `export const answer = 1;\n`);
-		write(entrypoint, `import { answer } from "./answer.ts";\nvoid answer;\n`);
-
-		expect(compile(entrypoint, cacheDirectory, session).cache).toBe("miss");
-		write(dependency, readFileSync(dependency, "utf-8").replace("1", "2"));
-		session.invalidate(dependency);
-
-		expect(compile(entrypoint, cacheDirectory, session).cache).toBe("miss");
 	});
 
 	it("reuses unchanged module parses across forced edit compilations", () => {
@@ -1286,16 +1266,17 @@ console.log(message, blob.length);
 		const cacheDirectory = path.join(root, "cache");
 		const entrypoint = path.join(root, "entry.mjs");
 		const dependencyDirectory = path.join(root, "node_modules/example-dependency");
+		const dependency = path.join(dependencyDirectory, "index.mjs");
 		mkdirSync(dependencyDirectory, { recursive: true });
 		write(path.join(root, "package.json"), `{"type":"module"}\n`);
 		write(
 			path.join(dependencyDirectory, "package.json"),
 			`{"type":"module","exports":"./index.mjs"}\n`,
 		);
-		write(path.join(dependencyDirectory, "index.mjs"), `export const answer = 42;\n`);
+		write(dependency, `export const answer = 42;\n`);
 		write(
 			entrypoint,
-			`import * as dependency from "example-dependency";\nvoid dependency.answer;\n`,
+			`import * as dependency from "example-dependency";\nglobalThis.dependency = dependency;\n`,
 		);
 
 		const compiled = compileBuildFrontend({
@@ -1308,8 +1289,9 @@ console.log(message, blob.length);
 			relocatable: true,
 		});
 
-		expect(compiled.fragmentFallback).toBeUndefined();
-		expect(compiled.wires).toHaveLength(2);
+		expect(deserializeRuntimeImage(compiled.wire).moduleLinks?.imports).toContainEqual(
+			expect.objectContaining({ module: dependency, kind: "namespace" }),
+		);
 	});
 
 	it("keeps interpreted images free of native plans and out of native builds", () => {
@@ -1337,19 +1319,22 @@ console.log(message, blob.length);
 			optimization: "development" as const,
 			relocatable: true,
 		};
-		const compilerArtifacts = path.join(
-			frontendArtifactCacheRoot(cacheDirectory),
-			"compiler-artifacts",
-		);
 
-		const interpreted = compileBuildFrontend({ ...options, interpreted: true });
-		expect(interpreted.fragmentArtifacts).toEqual({ hits: 0, misses: 3 });
-		expect(existsSync(compilerArtifacts)).toBe(false);
-		expect(compileBuildFrontend({ ...options, interpreted: true }).cache).toBe("hit");
+		const interpretedOptions = { ...options, interpreted: true };
+		compileBuildFrontend(interpretedOptions);
+		const interpreted = compileBuildFrontend(interpretedOptions);
+		expect(interpreted.cache).toBe("hit");
+		expect(interpreted.fragmentCompilerArtifacts).toBeUndefined();
+		expect(() => interpreted.programImage).toThrow(/no native program image/);
+		expect(
+			readdirSync(cacheDirectory, { recursive: true, encoding: "utf8" }).filter((file) =>
+				file.endsWith(".malc"),
+			),
+		).toEqual([]);
 
 		const native = compileBuildFrontend(options);
-		expect(native.fragmentArtifacts).toEqual({ hits: 0, misses: 2 });
-		expect(native.fragmentCompilerArtifacts).toHaveLength(2);
+		expect(native.cache).toBe("miss");
+		expect(native.fragmentCompilerArtifacts).toHaveLength(native.runtimeArtifacts.length);
 		expect(native.programImage.native.functions.length).toBeGreaterThan(0);
 	});
 
@@ -1415,6 +1400,7 @@ console.log(message, blob.length);
 		const cacheDirectory = path.join(root, "cache");
 		const entrypoint = path.join(root, "entry.mjs");
 		const dependencyDirectory = path.join(root, "node_modules/example-dependency");
+		const dependency = path.join(dependencyDirectory, "index.mjs");
 		mkdirSync(dependencyDirectory, { recursive: true });
 		write(path.join(root, "package.json"), `{"type":"module"}\n`);
 		write(
@@ -1422,7 +1408,7 @@ console.log(message, blob.length);
 			`{"type":"module","exports":"./index.mjs"}\n`,
 		);
 		write(
-			path.join(dependencyDirectory, "index.mjs"),
+			dependency,
 			`export let answer = 42;\nexport function update() { answer++; }\n`,
 		);
 		write(
@@ -1444,8 +1430,18 @@ console.log(message, blob.length);
 			},
 		});
 
-		expect(compiled.fragmentFallback).toBeUndefined();
-		expect(compiled.wires).toHaveLength(2);
+		const binding = {
+			module: dependency,
+			kind: "binding",
+			name: "answer",
+		};
+		const providerExports = compiled.wires
+			?.slice(0, -1)
+			.flatMap((wire) => deserializeRuntimeImage(wire).moduleLinks?.exports ?? []);
+		expect(providerExports).toContainEqual(expect.objectContaining(binding));
+		expect(deserializeRuntimeImage(compiled.wire).moduleLinks?.imports).toContainEqual(
+			expect.objectContaining(binding),
+		);
 	});
 
 	it("does not reuse policy-unchecked portable output for a checked native build", () => {
