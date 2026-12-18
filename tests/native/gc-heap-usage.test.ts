@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { buildNativeBinary, runToStdout } from "../../src/test-harness.ts";
 
 describe("heap usage diagnostics", () => {
-	it("accounts RAW ownership, bounded warm reserves, reuse and major trimming", () => {
+	it("accounts RAW ownership, warm reserves, reuse, major trimming and released blocks", () => {
 		const binary = buildNativeBinary({
 			fixture: "tests/local/fibertest_stub.js",
 			name: "gc-heap-usage",

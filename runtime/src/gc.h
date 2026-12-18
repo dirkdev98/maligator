@@ -172,6 +172,11 @@ i32 mal_gc_swap_stress_interval(i32 interval);
  * Invoked explicitly (the gc() host hook); never from the allocator. */
 void mal_gc_collect(MalVm *vm);
 
+/* Collect fully, then return every free heap block to the OS (see
+ * mal_heap_release_free_blocks). For an isolate that leaves an allocation-heavy phase
+ * and mostly waits afterwards. Returns the bytes released. */
+usize mal_gc_release_memory(MalVm *vm);
+
 /* Complete an in-flight cycle, or the finalizers a minor deferred, before the mutator
  * idles; never starts a new cycle. Returns whether it did any work. */
 bool mal_gc_finish_pending_cycle(MalVm *vm);

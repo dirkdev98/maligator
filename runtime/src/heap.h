@@ -342,6 +342,7 @@ typedef struct MalHeapUsage {
     usize raw_warm_block_bytes;
     usize bump_free_bytes;
     usize recycled_block_bytes;
+    usize decommitted_block_bytes;
     usize unclaimed_chunk_bytes;
     usize chunk_mapped_bytes;
 } MalHeapUsage;
@@ -680,6 +681,15 @@ void mal_heap_begin_major(MalHeap *heap);
  */
 void mal_heap_free(MalHeap *heap);
 MalHeapUsage mal_heap_usage(const MalHeap *heap);
+
+/**
+ * Return every free block's pages to the OS, so they leave the resident set and not
+ * only the physical footprint as a major's page return does. A block that is reused
+ * later costs fresh page faults, so call this when the isolate's allocation rate is
+ * about to drop, after a full collection. Does nothing while a sweep is in progress.
+ * Returns the bytes released.
+ */
+usize mal_heap_release_free_blocks(MalHeap *heap);
 
 /** Allocated cells by heap type and size class, for the MAL_HEAP_CENSUS diagnostic.
  * Slot MAL_GC_NUM_SIZE_CLASSES holds large-object-space allocations. RAW buffers

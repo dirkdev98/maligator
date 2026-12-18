@@ -87,7 +87,16 @@ struct MalGcChunk {
     usize block_count;   /* CHUNK_SIZE / BLOCK_SIZE */
     struct MalGcChunk *next;
     u64 sweep_epoch;
+    /* Bit i: block i is free and its pages, header included, went back to the OS.
+     * Walkers test this before touching a block, so they never fault its pages in. */
+    u64 decommitted;
 };
+
+static_assert(MAL_GC_CHUNK_SIZE / MAL_GC_BLOCK_SIZE == 64, "one decommit bit per block");
+
+static inline bool mal_gc_chunk_block_decommitted(const MalGcChunk *chunk, usize index) {
+    return (chunk->decommitted >> index) & 1u;
+}
 
 struct MalGcLarge {
     struct MalGcLarge *next;
@@ -251,6 +260,7 @@ static MalGcChunk *mal_gc_new_chunk(MalHeap *heap) {
     chunk->block_count = MAL_GC_CHUNK_SIZE / MAL_GC_BLOCK_SIZE;
     chunk->next_block = 0;
     chunk->sweep_epoch = heap->sweeping ? heap->sweep_epoch : 0;
+    chunk->decommitted = 0;
     if (!mal_gc_index_chunk(heap, chunk)) {
         free(chunk);
         munmap(mmap_base, mmap_size);
@@ -279,13 +289,35 @@ static void mal_gc_raw_partial_unlink(MalHeap *heap, MalGcBlock *block) {
 static int mal_gc_advise_block_payload(MalGcBlock *block, int advice);
 #endif
 
+/* Take the lowest-addressed block mal_heap_release_free_blocks returned, if any. Its
+ * header no longer links it anywhere, so only its chunk's mask finds it. The scan
+ * runs only once the chunks have no fresh block left, in place of mapping a new one.
+ * The block's sweep state is that of a block carved at its position: behind the
+ * cursor once the sweep has passed it. */
+static u8 *mal_gc_take_decommitted_block(MalHeap *heap, u64 *sweep_epoch) {
+    for (usize position = 0; position < heap->chunk_count; position++) {
+        MalGcChunk *chunk = heap->chunk_index[position];
+        if (chunk->decommitted == 0) continue;
+        usize index = (usize) __builtin_ctzll(chunk->decommitted);
+        chunk->decommitted &= chunk->decommitted - 1;
+        *sweep_epoch = heap->sweeping && chunk == heap->sweep_chunk && index < heap->sweep_block
+            ? heap->sweep_epoch
+            : chunk->sweep_epoch;
+        return (u8 *) chunk->base + index * MAL_GC_BLOCK_SIZE;
+    }
+    return nullptr;
+}
+
 static MalGcBlock *mal_gc_new_block(MalHeap *heap, u16 size_class, u8 kind) {
     MalGcChunk *chunk = nullptr;
+    u8 *recommitted = nullptr;
+    u64 recommitted_epoch = 0;
     if (heap->free_blocks == nullptr) {
         chunk = heap->chunks;
         if (chunk == nullptr || chunk->next_block >= chunk->block_count) {
-            chunk = mal_gc_new_chunk(heap);
-            if (chunk == nullptr) {
+            recommitted = mal_gc_take_decommitted_block(heap, &recommitted_epoch);
+            if (recommitted == nullptr) chunk = mal_gc_new_chunk(heap);
+            if (recommitted == nullptr && chunk == nullptr) {
                 // Idle reserves must not turn recoverable allocation pressure into OOM.
                 mal_gc_trim_empty_raw_blocks(heap);
                 if (heap->free_blocks == nullptr) return nullptr;
@@ -295,7 +327,10 @@ static MalGcBlock *mal_gc_new_block(MalHeap *heap, u16 size_class, u8 kind) {
     MalGcBlock *recycled = heap->free_blocks;
     u8 *block_base;
     u64 sweep_epoch;
-    if (recycled != nullptr) {
+    if (recommitted != nullptr) {
+        block_base = recommitted;
+        sweep_epoch = recommitted_epoch;
+    } else if (recycled != nullptr) {
         heap->free_blocks = recycled->next_free;
         block_base = (u8 *) recycled;
         sweep_epoch = recycled->sweep_epoch;
@@ -886,7 +921,10 @@ MalHeapUsage mal_heap_usage(const MalHeap *heap) {
         usage.chunk_mapped_bytes += chunk->mmap_size;
         usage.unclaimed_chunk_bytes +=
             (chunk->block_count - chunk->next_block) * MAL_GC_BLOCK_SIZE;
+        usage.decommitted_block_bytes +=
+            (usize) __builtin_popcountll(chunk->decommitted) * MAL_GC_BLOCK_SIZE;
         for (usize index = 0; index < chunk->next_block; ++index) {
+            if (mal_gc_chunk_block_decommitted(chunk, index)) continue;
             const MalGcBlock *block =
                 (const MalGcBlock *) ((const u8 *) chunk->base + index * MAL_GC_BLOCK_SIZE);
             if (block->recycled) continue;
@@ -942,6 +980,7 @@ void mal_heap_census(const MalHeap *heap, MalHeapCensus *census) {
     memcpy(census->class_cell_size, g_class_cell_size, sizeof(census->class_cell_size));
     for (const MalGcChunk *chunk = heap->chunks; chunk != nullptr; chunk = chunk->next) {
         for (usize index = 0; index < chunk->next_block; ++index) {
+            if (mal_gc_chunk_block_decommitted(chunk, index)) continue;
             const MalGcBlock *block =
                 (const MalGcBlock *) ((const u8 *) chunk->base + index * MAL_GC_BLOCK_SIZE);
             if (block->recycled) continue;
@@ -1258,6 +1297,77 @@ static void mal_gc_return_free_block_pages(MalHeap *heap) {
     }
 }
 
+/* Darwin keeps advised pages in the resident set: MADV_FREE_REUSABLE only drops them
+ * from the physical footprint, and MADV_DONTNEED and MADV_ZERO leave them resident.
+ * Only a fresh mapping over the range releases them; a failed overwrite keeps the old
+ * one. Linux releases private anonymous pages on MADV_DONTNEED. */
+static bool mal_gc_decommit_range(u8 *start, usize bytes) {
+#if defined(__APPLE__)
+    return mmap(start, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0) ==
+        (void *) start;
+#elif defined(__linux__)
+    return madvise(start, bytes, MADV_DONTNEED) == 0;
+#else
+    (void) start;
+    (void) bytes;
+    return false;
+#endif
+}
+
+/* The block's chunk's position in the address-sorted chunk index. */
+static usize mal_gc_block_chunk_position(const MalHeap *heap, const MalGcBlock *block) {
+    uptr address = (uptr) block;
+    usize low = 0;
+    usize high = heap->chunk_count;
+    while (low < high) {
+        usize middle = low + (high - low) / 2;
+        if (heap->chunk_bases[middle] <= address) low = middle + 1;
+        else high = middle;
+    }
+    if (low == 0 || address - heap->chunk_bases[low - 1] >= MAL_GC_CHUNK_SIZE) abort();
+    return low - 1;
+}
+
+usize mal_heap_release_free_blocks(MalHeap *heap) {
+    if (heap->sweeping || heap->free_blocks == nullptr) return 0;
+    // Collect each chunk's free blocks into a mask first, so runs of adjacent blocks
+    // go back with one call; the free list's order follows the sweep, not addresses.
+    u64 *pending = calloc(heap->chunk_count, sizeof(u64));
+    if (pending == nullptr) return 0;
+    for (MalGcBlock *block = heap->free_blocks; block != nullptr; block = block->next_free) {
+        usize position = mal_gc_block_chunk_position(heap, block);
+        usize index = ((uptr) block - heap->chunk_bases[position]) / MAL_GC_BLOCK_SIZE;
+        pending[position] |= (u64) 1 << index;
+    }
+    MalGcBlock *kept = nullptr;
+    usize released = 0;
+    for (usize position = 0; position < heap->chunk_count; position++) {
+        MalGcChunk *chunk = heap->chunk_index[position];
+        u64 rest = pending[position];
+        while (rest != 0) {
+            usize first = (usize) __builtin_ctzll(rest);
+            usize end = first;
+            while (end < 64 && ((rest >> end) & 1u)) end++;
+            u64 run = (end == 64 ? ~(u64) 0 : ((u64) 1 << end) - 1) & ~(((u64) 1 << first) - 1);
+            rest &= ~run;
+            u8 *start = (u8 *) chunk->base + first * MAL_GC_BLOCK_SIZE;
+            if (mal_gc_decommit_range(start, (end - first) * MAL_GC_BLOCK_SIZE)) {
+                chunk->decommitted |= run;
+                released += (end - first) * MAL_GC_BLOCK_SIZE;
+                continue;
+            }
+            for (usize index = first; index < end; index++) {
+                MalGcBlock *block = (MalGcBlock *) (start + (index - first) * MAL_GC_BLOCK_SIZE);
+                block->next_free = kept;
+                kept = block;
+            }
+        }
+    }
+    free(pending);
+    heap->free_blocks = kept;
+    return released;
+}
+
 static void mal_gc_trim_empty_raw_blocks(MalHeap *heap) {
     for (usize size_class = 0; size_class < MAL_GC_NUM_SIZE_CLASSES; size_class++) {
         MalGcBlock *block = heap->raw_blocks[size_class];
@@ -1491,6 +1601,7 @@ void mal_heap_sweep(MalHeap *heap, MalHeapFinalizeFn finalize) {
 
     for (MalGcChunk *chunk = heap->chunks; chunk != nullptr; chunk = chunk->next) {
         for (usize block_index = 0; block_index < chunk->next_block; ++block_index) {
+            if (mal_gc_chunk_block_decommitted(chunk, block_index)) continue;
             MalGcBlock *block = (MalGcBlock *) ((u8 *) chunk->base + block_index * MAL_GC_BLOCK_SIZE);
             mal_heap_sweep_block(heap, block, finalize, &live_bytes);
         }
@@ -1610,6 +1721,7 @@ void mal_heap_sweep_begin(MalHeap *heap) {
         for (MalGcChunk *chunk = heap->chunks; chunk != nullptr; chunk = chunk->next) {
             chunk->sweep_epoch = 0;
             for (usize index = 0; index < chunk->next_block; index++) {
+                if (mal_gc_chunk_block_decommitted(chunk, index)) continue;
                 MalGcBlock *block =
                     (MalGcBlock *) ((u8 *) chunk->base + index * MAL_GC_BLOCK_SIZE);
                 block->sweep_epoch = 0;
@@ -1647,10 +1759,10 @@ bool mal_heap_sweep_step(MalHeap *heap, MalHeapFinalizeFn finalize, usize max_bl
             if (swept >= max_blocks) {
                 return false; // budget spent; more blocks remain
             }
-            MalGcBlock *block =
-                (MalGcBlock *) ((u8 *) chunk->base + heap->sweep_block * MAL_GC_BLOCK_SIZE);
-            heap->sweep_block++;
+            usize index = heap->sweep_block++;
             swept++;
+            if (mal_gc_chunk_block_decommitted(chunk, index)) continue;
+            MalGcBlock *block = (MalGcBlock *) ((u8 *) chunk->base + index * MAL_GC_BLOCK_SIZE);
             if (block->kind != MAL_GC_BLOCK_CELL || block->recycled) {
                 block->sweep_epoch = heap->sweep_epoch;
                 continue;
@@ -1681,6 +1793,7 @@ void mal_heap_walk_cells(MalHeap *heap, MalHeapFinalizeFn visit) {
     mal_heap_retire_cursors(heap);
     for (MalGcChunk *chunk = heap->chunks; chunk != nullptr; chunk = chunk->next) {
         for (usize block_index = 0; block_index < chunk->next_block; ++block_index) {
+            if (mal_gc_chunk_block_decommitted(chunk, block_index)) continue;
             MalGcBlock *block = (MalGcBlock *) ((u8 *) chunk->base + block_index * MAL_GC_BLOCK_SIZE);
             if (block->kind != MAL_GC_BLOCK_CELL || block->recycled) {
                 continue;
@@ -1704,6 +1817,7 @@ void mal_heap_finalize_all(MalHeap *heap, MalHeapFinalizeFn finalize) {
     mal_heap_retire_cursors(heap);
     for (MalGcChunk *chunk = heap->chunks; chunk != nullptr; chunk = chunk->next) {
         for (usize block_index = 0; block_index < chunk->next_block; ++block_index) {
+            if (mal_gc_chunk_block_decommitted(chunk, block_index)) continue;
             MalGcBlock *block = (MalGcBlock *) ((u8 *) chunk->base + block_index * MAL_GC_BLOCK_SIZE);
             if (block->kind != MAL_GC_BLOCK_CELL || block->recycled) {
                 continue;
@@ -1994,7 +2108,8 @@ MalHeapHeader *mal_heap_cell_index_find(const MalHeapCellIndex *index, uptr addr
         if (low > 0 && address - heap->chunk_bases[low - 1] < MAL_GC_CHUNK_SIZE) {
             const MalGcChunk *chunk = heap->chunk_index[low - 1];
             usize block_index = (address - (uptr) chunk->base) / MAL_GC_BLOCK_SIZE;
-            if (block_index >= chunk->next_block) return nullptr;
+            if (block_index >= chunk->next_block ||
+                mal_gc_chunk_block_decommitted(chunk, block_index)) return nullptr;
             const MalGcBlock *block =
                 (const MalGcBlock *) ((u8 *) chunk->base + block_index * MAL_GC_BLOCK_SIZE);
             if (block->kind != MAL_GC_BLOCK_CELL || block->recycled) return nullptr;

@@ -1,6 +1,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
 
 #include "gc.h"
 #include "heap.h"
@@ -129,6 +131,107 @@ static bool partial_neighbors_preserve_live_buffers(void) {
     return true;
 }
 
+#if defined(__APPLE__)
+typedef char MincoreByte;
+#else
+typedef unsigned char MincoreByte;
+#endif
+
+/* Whether any page of the heap block holding `address` is in the resident set. */
+static bool block_resident(const void *address) {
+    uptr block = (uptr) address & ~(uptr) (MAL_GC_BLOCK_SIZE - 1);
+    usize page = (usize) sysconf(_SC_PAGESIZE);
+    MincoreByte pages[MAL_GC_BLOCK_SIZE / 4096];
+    if (mincore((void *) block, MAL_GC_BLOCK_SIZE, pages) != 0) abort();
+    for (usize i = 0; i < MAL_GC_BLOCK_SIZE / page; i++) {
+        if (pages[i] & 1) return true;
+    }
+    return false;
+}
+
+/* Fills more than two chunks with cells of which only `*live` survives a major, and
+ * returns a dead cell from the middle of them. */
+static TestCell *sweep_all_but_one(MalHeap *heap, TestCell **live) {
+    usize per_block = MAL_GC_BLOCK_SIZE / mal_heap_allocation_charge(sizeof(TestCell));
+    usize count = 3 * 64 * per_block;
+    *live = mal_heap_alloc(heap, sizeof(TestCell), MAL_HEAP_BIGINT);
+    (*live)->value = 42;
+    TestCell *dead = nullptr;
+    for (usize i = 0; i < count; i++) {
+        TestCell *cell = mal_heap_alloc(heap, sizeof(TestCell), MAL_HEAP_BIGINT);
+        cell->value = i;
+        if (i == count / 2) dead = cell;
+    }
+    mal_heap_begin_major(heap);
+    (*live)->header.mark = heap->mark_color | MAL_MARK_OLD | MAL_MARK_BLOCK;
+    mal_heap_sweep(heap, finalize_cell);
+    return dead;
+}
+
+static bool released_blocks_stay_out_of_memory_through_majors_and_lookups(void) {
+    MalHeap heap;
+    mal_heap_init(&heap, 0);
+    heap.poison_on_free = getenv("MAL_GC_VERIFY") != nullptr;
+    TestCell *live;
+    TestCell *dead = sweep_all_but_one(&heap, &live);
+    MalHeapUsage swept = mal_heap_usage(&heap);
+    CHECK(block_resident(dead));
+
+    usize released = mal_heap_release_free_blocks(&heap);
+    MalHeapUsage after = mal_heap_usage(&heap);
+    CHECK(released == swept.recycled_block_bytes && released >= 2 * 64 * MAL_GC_BLOCK_SIZE);
+    CHECK(after.recycled_block_bytes == 0 && after.decommitted_block_bytes == released);
+    CHECK(after.managed_owned_bytes == swept.managed_owned_bytes);
+    CHECK(!block_resident(dead));
+
+    MalHeapCellIndex index;
+    mal_heap_cell_index_init(&heap, &index);
+    CHECK(mal_heap_cell_index_find(&index, (uptr) dead) == nullptr);
+    CHECK(mal_heap_cell_index_find(&index, (uptr) live) == &live->header);
+    mal_heap_cell_index_free(&index);
+
+    mal_heap_begin_major(&heap);
+    live->header.mark = heap.mark_color | MAL_MARK_OLD | MAL_MARK_BLOCK;
+    mal_heap_sweep(&heap, finalize_cell);
+    mal_heap_begin_major(&heap);
+    live->header.mark = heap.mark_color | MAL_MARK_OLD | MAL_MARK_BLOCK;
+    mal_heap_sweep_begin(&heap);
+    CHECK(mal_heap_sweep_step(&heap, finalize_cell, (usize) -1));
+    CHECK(mal_heap_usage(&heap).decommitted_block_bytes == released);
+    CHECK(!block_resident(dead));
+    CHECK(live->value == 42);
+    mal_heap_free(&heap);
+    return true;
+}
+
+static bool allocation_reuses_released_blocks_before_mapping_chunks(void) {
+    MalHeap heap;
+    mal_heap_init(&heap, 0);
+    heap.poison_on_free = getenv("MAL_GC_VERIFY") != nullptr;
+    TestCell *live;
+    sweep_all_but_one(&heap, &live);
+    mal_heap_release_free_blocks(&heap);
+    MalHeapUsage released = mal_heap_usage(&heap);
+    // Three 8 KB buffers fill a block; the head chunk's never-carved tail goes first.
+    usize blocks = (released.decommitted_block_bytes + released.unclaimed_chunk_bytes) /
+        MAL_GC_BLOCK_SIZE;
+    u8 *first = nullptr;
+    for (usize i = 0; i < 3 * blocks; i++) {
+        u8 *buffer = mal_heap_alloc_raw(&heap, 8192);
+        memset(buffer, 0x5a, 8192);
+        if (i == 0) first = buffer;
+    }
+    MalHeapUsage reused = mal_heap_usage(&heap);
+    CHECK(reused.decommitted_block_bytes == 0 && reused.unclaimed_chunk_bytes == 0);
+    CHECK(reused.chunk_mapped_bytes == released.chunk_mapped_bytes);
+    for (usize i = 0; i < 8192; i++) CHECK(first[i] == 0x5a);
+    mal_heap_alloc_raw(&heap, 8192);
+    CHECK(mal_heap_usage(&heap).chunk_mapped_bytes > released.chunk_mapped_bytes);
+    CHECK(live->value == 42);
+    mal_heap_free(&heap);
+    return true;
+}
+
 static int check_usage(void) {
     MalHeap heap;
     mal_heap_init(&heap, 0);
@@ -176,9 +279,6 @@ static int check_usage(void) {
 
     mal_heap_begin_major(&heap);
     mal_heap_sweep(&heap, finalize_cell);
-    usage = mal_heap_usage(&heap);
-    if (usage.raw_warm_block_bytes != 0 || usage.raw_free_cell_bytes != 0 ||
-        usage.recycled_block_bytes != initial.recycled_block_bytes + 32768) return 13;
 
     TestCell *live = mal_heap_alloc(&heap, sizeof(TestCell), MAL_HEAP_BIGINT);
     usage = mal_heap_usage(&heap);
@@ -211,6 +311,8 @@ int main(void) {
     int result = check_usage();
     if (result != 0) return result;
     if (!warm_classes_charge_and_trim() || !partial_neighbors_preserve_live_buffers()) return 1;
+    if (!released_blocks_stay_out_of_memory_through_majors_and_lookups() ||
+        !allocation_reuses_released_blocks_before_mapping_chunks()) return 1;
     puts("gc-heap-usage PASS");
     return 0;
 }

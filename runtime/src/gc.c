@@ -4397,14 +4397,16 @@ static void mal_gc_memory_sample(MalVm *vm, const char *moment, bool major) {
         "survivor_baseline_bytes=%zu managed_owned_bytes=%zu raw_owned_bytes=%zu "
         "managed_large_bytes=%zu managed_free_cell_bytes=%zu raw_free_cell_bytes=%zu "
         "raw_warm_block_bytes=%zu bump_free_bytes=%zu recycled_block_bytes=%zu "
-        "unclaimed_chunk_bytes=%zu chunk_mapped_bytes=%zu array_buffer_bytes=%zu "
+        "decommitted_block_bytes=%zu unclaimed_chunk_bytes=%zu chunk_mapped_bytes=%zu "
+        "array_buffer_bytes=%zu "
         "snapshot_reserved_bytes=%zu process_reserved_bytes=%zu nursery_max_bytes=%zu\n",
         (unsigned long long) g_gc->memory_sample, moment, major ? "major" : "minor",
         (int) g_gc->phase, moment[0] == 'a' && major && g_gc->phase == MAL_GC_PHASE_IDLE,
         vm->heap.live_bytes, usage.managed_owned_bytes, usage.raw_owned_bytes,
         usage.managed_large_bytes, usage.managed_free_cell_bytes, usage.raw_free_cell_bytes,
         usage.raw_warm_block_bytes, usage.bump_free_bytes, usage.recycled_block_bytes,
-        usage.unclaimed_chunk_bytes, usage.chunk_mapped_bytes, current.array_buffer_bytes,
+        usage.decommitted_block_bytes, usage.unclaimed_chunk_bytes, usage.chunk_mapped_bytes,
+        current.array_buffer_bytes,
         snapshots, mal_gc_process_bytes(), g_gc->nursery_max_bytes);
 }
 
@@ -5198,6 +5200,16 @@ void mal_gc_collect(MalVm *vm) {
     if (g_gc_vm != vm) abort();
     mal_gc_expect_explicit_collections(vm);
     mal_gc_pause_with_native_roots(vm, mal_gc_collect_pause);
+}
+
+usize mal_gc_release_memory(MalVm *vm) {
+    if (g_gc_vm != vm) abort();
+    // A one-off request: unlike mal_gc_collect it leaves the per-task stack clearing
+    // that prompt explicit collections need off, and clears the stale frames below
+    // this call once, so they cannot retain the garbage it is meant to return.
+    mal_gc_clear_unused_native_stack();
+    mal_gc_pause_with_native_roots(vm, mal_gc_collect_pause);
+    return mal_heap_release_free_blocks(&vm->heap);
 }
 
 /* Advance an in-flight cycle by one step, or (if idle) decide whether a collection

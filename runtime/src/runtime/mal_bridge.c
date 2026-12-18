@@ -411,6 +411,16 @@ static MalValue mal_profile_phase_end(
 #endif
 
 #if MAL_DEVELOPMENT_API
+static MalValue mal_dev_release_memory(
+    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) self;
+    (void) args;
+    (void) argc;
+    (void) nt;
+    (void) callee;
+    return mal_value_from_f64((f64) mal_gc_release_memory(vm));
+}
+
 static void mal_install_development_api(MalVm *vm, MalObject *mal) {
     mal_workers_install_application_api(vm, mal);
     mal_intrinsic_define_method_n(vm, mal, (const byte *) "_registerWorkerManifest", 1, mal_test_register_worker_manifest);
@@ -426,6 +436,8 @@ static void mal_install_development_api(MalVm *vm, MalObject *mal) {
         vm, mal, (const byte *) "_developmentProcessStatus", 1, mal_dev_process_status);
     mal_intrinsic_define_method_n(
         vm, mal, (const byte *) "_waitDevelopmentChange", 2, mal_dev_wait_change);
+    mal_intrinsic_define_method_n(
+        vm, mal, (const byte *) "_releaseMemory", 0, mal_dev_release_memory);
 }
 #endif
 
