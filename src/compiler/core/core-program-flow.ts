@@ -529,6 +529,24 @@ interface CoreValueKindCachedFlowSlice {
 	readonly slice: CoreValueKindFlowSlice;
 }
 
+function sameValueKindCallbackDependencies(
+	left: CoreValueKindCachedFlowSlice["callbacks"],
+	right: CoreValueKindCachedFlowSlice["callbacks"],
+): boolean {
+	if (left === right) return true;
+	if (left === undefined || right === undefined || left.size !== right.size) return false;
+	for (const [value, { functions }] of left) {
+		const other = right.get(value)?.functions;
+		if (
+			other === undefined ||
+			functions.length !== other.length ||
+			functions.some((callee, index) => callee !== other[index])
+		)
+			return false;
+	}
+	return true;
+}
+
 const MAXIMUM_VALUE_KIND_SLICE_WORDS = 1 << 20;
 
 /**
@@ -3567,10 +3585,13 @@ export class CoreProgramFlowEngine {
 				cached?.fn === fn &&
 				cached.featureVersion === fn.featureVersion &&
 				cached.sites === sites &&
-				cached.callbacks === callbacks &&
-				cached.recordReads === recordReads
-			)
+				cached.recordReads === recordReads &&
+				sameValueKindCallbackDependencies(cached.callbacks, callbacks)
+			) {
+				if (cached.callbacks !== callbacks)
+					flowSlices.set(functionId, { ...cached, callbacks });
 				return cached.slice;
+			}
 			const slice = coreValueKindFlowSlice(
 				fn,
 				controlFlow(functionId),
