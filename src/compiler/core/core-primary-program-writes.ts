@@ -273,6 +273,8 @@ export class CorePrimaryProgramWrites {
 	 * resolves to the same number, including identities retained by shared proofs.
 	 */
 	prepare(
+		baseTables: CoreProgramTables,
+		baseDescriptions: StaticDescriptionInterner | undefined,
 		hasFunction: (index: number) => boolean,
 	): CorePrimaryPreparedWrites | undefined {
 		let tables: CoreProgramTables | undefined;
@@ -285,7 +287,7 @@ export class CorePrimaryProgramWrites {
 					changes.push(operation);
 					break;
 				case "string-slot": {
-					const actual = (tables ?? this.#baseTables).stringConstantSlot(
+					const actual = (tables ?? baseTables).stringConstantSlot(
 						operation.text,
 						operation.occurrence,
 					);
@@ -293,9 +295,7 @@ export class CorePrimaryProgramWrites {
 					break;
 				}
 				case "bigint-slot": {
-					const actual = (tables ?? this.#baseTables).bigintConstantSlot(
-						operation.decimal,
-					);
+					const actual = (tables ?? baseTables).bigintConstantSlot(operation.decimal);
 					if (actual !== operation.slot) return undefined;
 					break;
 				}
@@ -303,7 +303,7 @@ export class CorePrimaryProgramWrites {
 					for (const value of operation.values)
 						for (const unit of value)
 							checkCorePrimaryTableIndex(unit, 0x10000, "string code unit");
-					tables ??= this.#baseTables.fork();
+					tables ??= baseTables.fork();
 					if (tables.appendStringConstants(operation.values) !== operation.start)
 						return undefined;
 					break;
@@ -311,17 +311,17 @@ export class CorePrimaryProgramWrites {
 					for (const value of operation.values)
 						if (typeof value !== "bigint")
 							throw new Error("Invalid Core primary BigInt constant");
-					tables ??= this.#baseTables.fork();
+					tables ??= baseTables.fork();
 					if (tables.appendBigintConstants(operation.values) !== operation.start)
 						return undefined;
 					break;
 				case "positions":
-					tables ??= this.#baseTables.fork();
+					tables ??= baseTables.fork();
 					if (tables.appendSourcePositions(operation.values) !== operation.start)
 						return undefined;
 					break;
 				case "template": {
-					tables ??= this.#baseTables.fork();
+					tables ??= baseTables.fork();
 					const words = [...operation.words];
 					const segment = scanLiteralTemplateSegment(words, 0, "Core primary template");
 					if (segment.endOffset !== words.length)
@@ -347,14 +347,14 @@ export class CorePrimaryProgramWrites {
 					break;
 				}
 				case "description":
-					descriptions ??= new StaticDescriptionInterner(this.#baseDescriptions);
+					descriptions ??= new StaticDescriptionInterner(baseDescriptions);
 					if (descriptions.intern(operation.value) !== operation.id) return undefined;
 					break;
 			}
 		}
 		if (tables !== undefined) {
 			for (
-				let index = this.#baseTables.sourcePositionCount;
+				let index = baseTables.sourcePositionCount;
 				index < tables.sourcePositionCount;
 				index++
 			) {

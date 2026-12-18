@@ -452,9 +452,24 @@ export class CoreStaticValueExclusions {
 	readonly context: CoreCompilationContext;
 	readonly #dependencies: Array<StaticValueExclusion | undefined> = [];
 	readonly #slotLoads = new Set<CoreValueId>();
+	#revision = 0;
 
 	constructor(context: CoreCompilationContext) {
 		this.context = context;
+	}
+
+	get revision(): number {
+		return this.#revision;
+	}
+
+	fork(): CoreStaticValueExclusions {
+		const copy = new CoreStaticValueExclusions(this.context);
+		copy.#revision = this.#revision;
+		copy.#dependencies.length = this.#dependencies.length;
+		for (const value of this.#dependencies.keys())
+			copy.#dependencies[value] = this.#dependencies[value];
+		for (const value of this.#slotLoads) copy.#slotLoads.add(value);
+		return copy;
 	}
 
 	has(value: CoreValueId): boolean {
@@ -469,6 +484,7 @@ export class CoreStaticValueExclusions {
 			!this.has(dependency)
 		)
 			return false;
+		if (this.#dependencies[value] !== dependency) this.#revision++;
 		this.#dependencies[value] = dependency;
 		if (dependency === UNWRITTEN_SLOT) this.#slotLoads.add(value);
 		return true;
@@ -487,6 +503,7 @@ export class CoreStaticValueExclusions {
 
 	invalidateValue(fn: CoreFunctionStore, value: CoreValueId): void {
 		if (this.#dependencies[value] === undefined) return;
+		this.#revision++;
 		this.#dependencies[value] = undefined;
 		// A rejection follows at most one operand. The store's existing use chains
 		// supply its reverse edges when an edit reopens that operand.

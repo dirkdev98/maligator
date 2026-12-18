@@ -9,6 +9,7 @@ import type {
 	CoreValueId,
 } from "./core-ir.ts";
 import * as Op from "./core-opcode-ids.ts";
+import { CorePrimaryOwnerOnly } from "./core-primary-reads.ts";
 import type { CoreFunctionStore, CoreProgram } from "./core-store.ts";
 import {
 	CORE_PROGRAM_FLOW_BODY,
@@ -118,6 +119,38 @@ export class CoreModulePrivateNameIndex {
 
 	validSlot(slot: number): boolean {
 		if (!this.#evaluators.has(slot)) return false;
+		const program = this.#program;
+		const local = program.primaryWorkingFunction;
+		if (local === undefined) return this.#validSlot(slot);
+
+		const hasWriter = (fn: CoreFunctionStore) =>
+			fn
+				.opcodeSites()
+				.instructions([Op.storeGlobal as CoreOpcodeId])
+				.some((instruction) => fn.instructionAttributes(instruction).index === slot);
+		const valid = program._withPrimaryCommittedState(() => this.#validSlot(slot));
+		if (
+			local.hasActiveEditor ||
+			program._primaryLocalFlowChanged(
+				CORE_PROGRAM_FLOW_BODY | CORE_PROGRAM_FLOW_CFG | CORE_PROGRAM_FLOW_EXCEPTION,
+			)
+		) {
+			if (
+				this.#evaluators.get(slot) === local.id ||
+				this.#writers.get(slot)?.has(local.id) ||
+				hasWriter(local)
+			)
+				throw new CorePrimaryOwnerOnly("private-name", String(slot));
+		}
+		program.primaryReads!.record(
+			"private-name",
+			String(slot),
+			() => this.#validSlot(slot) === valid,
+		);
+		return valid;
+	}
+
+	#validSlot(slot: number): boolean {
 		this.#refresh();
 		const cached = this.#valid.get(slot);
 		if (cached !== undefined) return cached;

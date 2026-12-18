@@ -8,6 +8,7 @@ import type { CompilerProgramFacts } from "../shared/compiler-facts.ts";
 import type { VerifiedCoreOptimizationPlan } from "./core-ir-regions.ts";
 import { coreFunctionId } from "./core-ir.ts";
 import type { CoreFunctionId, CoreProgram, SealedCoreProgram } from "./core-ir.ts";
+import { CorePrimaryOwnerOnly } from "./core-primary-reads.ts";
 import { CORE_PROGRAM_FLOW_BODY } from "./core-store.ts";
 import type { CoreFunctionStore } from "./core-store.ts";
 
@@ -495,6 +496,8 @@ export function coreClosedCapturedValueSlots(
 ): ReadonlyArray<CoreCapturedSlotRef> {
 	const source = context?.data.sourceImmutableCapturedSlots ?? emptyCapturedSlots;
 	if (context?.facts.closure.sourceClosure.kind !== "known") return source;
+	if (program.primaryReads !== undefined)
+		throw new CorePrimaryOwnerOnly("unprojected-capture-slots", "closed captured slots");
 	let index = closedCapturedSlots.get(program);
 	if (index?.generation !== program.generation || index.source !== source) {
 		index = new ClosedCapturedSlots(program, source);

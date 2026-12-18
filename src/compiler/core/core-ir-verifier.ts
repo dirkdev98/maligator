@@ -1866,10 +1866,11 @@ export function verifyCoreFunction(
 	program: CoreProgram,
 	functionId: CoreFunctionId,
 	context?: CoreVerificationContext,
+	world?: WorldFacts,
 ): void {
 	withContext(
 		context === undefined ? undefined : { ...context, functionIndex: functionId },
-		() => verifyFunction(program, functionId),
+		() => verifyFunction(program, functionId, world),
 	);
 }
 

@@ -2336,6 +2336,16 @@ export function analyzeCoreCapturedCellKinds(
 	if (context.facts.closure.sourceClosure.kind !== "known") return NO_CAPTURED_CELL_KINDS;
 	const initializedReads = initializedCapturedReads(context);
 	if (initializedReads === undefined) return NO_CAPTURED_CELL_KINDS;
+	const local = program.primaryWorkingFunction;
+	if (local !== undefined)
+		return projectCapturedCellKinds(program, initializedReads, local);
+	return sharedCapturedCellKindProof(program, initializedReads).proven.cells;
+}
+
+function sharedCapturedCellKindProof(
+	program: CoreProgram,
+	initializedReads: InitializedCapturedReads,
+): CapturedCellKindProof {
 	let proof = capturedCellKindProofs.get(program);
 	if (
 		proof?.generation === program.generation &&
@@ -2347,7 +2357,65 @@ export function analyzeCoreCapturedCellKinds(
 		capturedCellKindProofs.set(program, proof);
 	}
 	if (debugEnabled) checkCapturedCellKindProof(program, proof);
-	return proof.proven.cells;
+	return proof;
+}
+
+function projectCapturedCellKinds(
+	program: CoreProgram,
+	initializedReads: InitializedCapturedReads,
+	local: CoreFunctionStore,
+): CoreCapturedCellKinds {
+	const reads = program.primaryReads!;
+	const scope = reads.scope();
+	const localContribution = capturedKindContribution(local, initializedReads);
+	const projected = (proof: CapturedCellKindProof): ProvenCapturedCellKinds => {
+		const previous = proof.contributions.get(local.id) ?? NO_CAPTURED_KIND_CONTRIBUTION;
+		if (sameCapturedKindContribution(previous, localContribution)) return proof.proven;
+		const contributions = [];
+		for (const [id, contribution] of proof.contributions)
+			if (id !== local.id) contributions.push(contribution);
+		contributions.push(localContribution);
+		return proveCapturedCellKinds(contributions, initializedReads);
+	};
+	const snapshot = program._withPrimaryCommittedState(() =>
+		projected(sharedCapturedCellKindProof(program, initializedReads)),
+	);
+	let validated: ProvenCapturedCellKinds | undefined;
+	const current = () =>
+		(validated ??= projected(sharedCapturedCellKindProof(program, initializedReads)));
+	const answer = (proof: ProvenCapturedCellKinds, cell: CapturedCell) =>
+		proof.numbers.has(cell)
+			? COMPILER_VALUE_KIND_NUMBER
+			: proof.strings.has(cell)
+				? COMPILER_VALUE_KIND_STRING
+				: undefined;
+	const initialized = (fn: CoreFunctionStore, load: CoreInstructionId) =>
+		fn.instructionOpcode(load) === Op.loadCaptured &&
+		capturedLoadInitialized(fn, load, initializedReads);
+	return {
+		loadKind(fn, load) {
+			if (!initialized(fn, load)) return undefined;
+			const cell = capturedCell(fn, load);
+			const result = answer(snapshot, cell);
+			reads.record(
+				"captured-kind",
+				`${scope}:kind:${cell}`,
+				() => answer(current(), cell) === result,
+			);
+			return result;
+		},
+		loadInt32(fn, load) {
+			if (!initialized(fn, load)) return false;
+			const cell = capturedCell(fn, load);
+			const result = snapshot.int32.has(cell);
+			reads.record(
+				"captured-kind",
+				`${scope}:int32:${cell}`,
+				() => current().int32.has(cell) === result,
+			);
+			return result;
+		},
+	};
 }
 
 /** Proven captured-cell kinds as packed cells, as a reader's `loadKind` sees them. */

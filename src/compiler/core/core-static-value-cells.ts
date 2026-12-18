@@ -11,6 +11,7 @@ import type {
 	CoreValueId,
 } from "./core-ir.ts";
 import * as Op from "./core-opcode-ids.ts";
+import { CorePrimaryOwnerOnly } from "./core-primary-reads.ts";
 import { CORE_STATIC_CELL_BUDGET } from "./core-primary-trace.ts";
 import type {
 	CorePrimaryTrace,
@@ -190,7 +191,33 @@ export class CoreStaticCellIndex {
 		);
 	}
 	get revision(): object {
+		if (this.#traced && this.#program.primaryReads !== undefined)
+			return this.#projectRevision();
 		this.#refresh();
+		return this.#proofRevision;
+	}
+
+	#projectRevision(): object {
+		const program = this.#program;
+		const reads = program.primaryReads!;
+		if (
+			program._primaryLocalFlowChanged(CELL_PROOF_CHANGES) ||
+			program.programVersion("data") !== program.primaryCommittedDataVersion
+		)
+			throw new CorePrimaryOwnerOnly("static-cell-local-edit", "proof revision");
+		if (!reads.has("static-cell-revision", "memo")) {
+			const revision = this.#revision;
+			const proofRevision = this.#proofRevision;
+			const dataVersion = this.#dataVersion;
+			const isCurrent = () =>
+				revision >= 0 &&
+				proofRevision === this.#proofRevision &&
+				dataVersion === program.primaryCommittedDataVersion &&
+				!program._primaryCommittedFlowChangedSince(revision, CELL_PROOF_CHANGES);
+			if (!isCurrent())
+				throw new CorePrimaryOwnerOnly("static-cell-refresh", "proof revision");
+			reads.record("static-cell-revision", "memo", isCurrent);
+		}
 		return this.#proofRevision;
 	}
 	#trace(): CorePrimaryTrace | undefined {
@@ -286,6 +313,17 @@ export class CoreStaticCellIndex {
 		control: () => CoreControlFlow,
 		requestedKey?: string,
 	): CoreStaticValue | undefined {
+		if (this.#traced && this.#program.primaryReads !== undefined)
+			return this.#query(
+				fn,
+				load,
+				value,
+				consumer,
+				getAnalysis,
+				control,
+				requestedKey,
+				true,
+			);
 		const trace = this.#trace();
 		return trace === undefined
 			? this.#query(fn, load, value, consumer, getAnalysis, control, requestedKey)
@@ -393,11 +431,27 @@ export class CoreStaticCellIndex {
 		getAnalysis: (fn: CoreFunctionId) => CoreStaticValueAnalysis,
 		control: () => CoreControlFlow,
 		requestedKey: string | undefined,
+		projected = false,
 	): CoreStaticValue | undefined {
 		const key = cellKey(fn, load);
 		if (key === undefined || !this.#closed.has(key)) return undefined;
-		this.#refresh();
-		if (this.#proofWork >= this.#budget) return undefined;
+		if (projected) this.#projectRevision();
+		else this.#refresh();
+		const denied = this.#proofWork >= this.#budget;
+		const reads = projected ? this.#program.primaryReads! : undefined;
+		const query = projected
+			? JSON.stringify([key, requestedKey ?? null, fn.id, load, value, consumer])
+			: "";
+		reads?.record(
+			"static-cell-budget",
+			"proof-visit-limit",
+			() => this.#proofWork >= this.#budget === denied,
+		);
+		if (denied) {
+			reads?.record("static-cell", query, () => true);
+			return undefined;
+		}
+
 		const initializedBeforeRead = (): boolean =>
 			(this.#initialized.has(key) &&
 				!(
@@ -419,7 +473,19 @@ export class CoreStaticCellIndex {
 		if (requestedKey !== undefined && this.#facts.get(key) === undefined) {
 			checkedInitialization = initializedBeforeRead();
 			if (checkedInitialization) {
-				const property = this.#property(key, requestedKey, getAnalysis);
+				const properties = this.#properties.get(key);
+				if (projected && properties === undefined)
+					throw new CorePrimaryOwnerOnly("static-cell-memo-miss", query);
+				const property =
+					properties === undefined
+						? this.#property(key, requestedKey, getAnalysis)
+						: properties.get(requestedKey);
+				if (projected)
+					reads!.record(
+						"static-cell",
+						`property:${query}`,
+						() => this.#properties.get(key) === properties,
+					);
 				if (property !== undefined) return this.#stored(property, fn, load, value, key);
 			}
 		}
@@ -429,10 +495,15 @@ export class CoreStaticCellIndex {
 			if (writes.length === 1 && writes[0]!.function !== fn.id) {
 				checkedInitialization = initializedBeforeRead();
 				// A different activation's initializer cannot prove this read has left the TDZ.
-				if (!checkedInitialization) return undefined;
+				if (!checkedInitialization) {
+					if (reads !== undefined) this.#recordProjectedFact(key, query);
+					return undefined;
+				}
 			}
+			if (projected) throw new CorePrimaryOwnerOnly("static-cell-memo-miss", query);
 			this.#prove(key, accesses, writes, getAnalysis);
 		}
+		if (reads !== undefined) this.#recordProjectedFact(key, query);
 		const proof = this.#facts.get(key);
 		if (proof === undefined) return undefined;
 		const source = proof.fact;
@@ -455,6 +526,16 @@ export class CoreStaticCellIndex {
 		if (!initialized) return undefined;
 		return this.#stored(source, fn, load, value, key);
 	}
+	#recordProjectedFact(key: string, query: string): void {
+		const fact = this.#facts.get(key);
+		const present = this.#facts.has(key);
+		this.#program.primaryReads!.record(
+			"static-cell",
+			query,
+			() => this.#facts.has(key) === present && this.#facts.get(key) === fact,
+		);
+	}
+
 	// Memoizes the reader-independent proof of `key`: its single write's fact, if every
 	// access only reads data from it.
 	#prove(

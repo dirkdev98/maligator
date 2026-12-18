@@ -5,6 +5,16 @@ import { buildCoreControlFlow } from "../src/compiler/core/core-ir-control-flow.
 import { analyzeCoreMemoryVersions } from "../src/compiler/core/core-ir-memory.ts";
 import { coreOpcodeRegistry } from "../src/compiler/core/core-ir-opcodes.ts";
 import { CORE_NO_EFFECTS, coreInstructionId } from "../src/compiler/core/core-ir.ts";
+import type {
+	CoreFunctionId,
+	CoreInstructionId,
+	CoreValueId,
+} from "../src/compiler/core/core-ir.ts";
+import {
+	CorePrimaryOwnerOnly,
+	CorePrimaryReads,
+} from "../src/compiler/core/core-primary-reads.ts";
+import { CorePrimaryTrace } from "../src/compiler/core/core-primary-trace.ts";
 import { CoreStaticCellIndex } from "../src/compiler/core/core-static-value-cells.ts";
 import { CoreStaticValueAnalysis } from "../src/compiler/core/core-static-values.ts";
 import { CoreProgram } from "../src/compiler/core/core-store.ts";
@@ -20,9 +30,9 @@ type Scenario =
 	| "alias-write"
 	| "self"
 	| "early-getter";
-function fixture(scenario: Scenario, closed = true) {
+function fixture(scenario: Scenario, closed = true, globalCount = 1) {
 	const program = new CoreProgram(coreOpcodeRegistry, {
-		globalCount: 1,
+		globalCount,
 		stringConstants: [[120], [121], [115, 101, 108, 102]],
 	});
 	const context = {
@@ -150,6 +160,7 @@ function fixture(scenario: Scenario, closed = true) {
 	);
 	return {
 		program,
+		context,
 		index,
 		writerFn,
 		readerFn,
@@ -160,6 +171,243 @@ function fixture(scenario: Scenario, closed = true) {
 		consumer: coreInstructionId(readerFn.kernel.valueDefinitionOwner(read!)),
 	};
 }
+
+interface CellRead {
+	readonly functionId: CoreFunctionId;
+	readonly loaded: CoreValueId;
+	readonly consumer: CoreInstructionId;
+}
+
+function readCell(
+	program: CoreProgram,
+	index: CoreStaticCellIndex,
+	read: CellRead,
+	property?: string,
+) {
+	const fn = program.function(read.functionId);
+	return index.query(
+		fn,
+		coreInstructionId(fn.kernel.valueDefinitionOwner(read.loaded)),
+		read.loaded,
+		read.consumer,
+		(id) =>
+			new CoreStaticValueAnalysis(program, program.function(id), () =>
+				buildCoreControlFlow(program, id),
+			),
+		() => buildCoreControlFlow(program, fn.id),
+		property,
+	);
+}
+
+function projectCell(
+	program: CoreProgram,
+	read: CellRead,
+	query: () => ReturnType<typeof readCell>,
+) {
+	const committed = program.function(read.functionId);
+	const input = committed.functionRecord();
+	const working = program.rebuildFunctionRecord(input, committed, true);
+	let answer: ReturnType<typeof readCell>;
+	const turn = program._withPrimaryFunction(
+		committed,
+		working,
+		input,
+		() => {
+			answer = query();
+		},
+		undefined,
+		new CorePrimaryReads(),
+	);
+	return {
+		answer,
+		prepare: () => program._preparePrimaryFunctionCommit(turn, working.functionRecord()),
+	};
+}
+
+function addObjectCell(program: CoreProgram, slot: number, escaping: boolean): CellRead {
+	const writer = new CoreFunctionBuilder(program);
+	const start = writer.createBlock();
+	const [number] = writer.appendInstruction(start, "createNumber", [], {
+		attributes: { value: 7 },
+	});
+	const [settings] = writer.appendInstruction(start, "createObjectShaped", [number!], {
+		attributes: { keyStringIndices: [0] },
+	});
+	writer.appendInstruction(start, "storeGlobal", [settings!], {
+		attributes: { index: slot },
+	});
+	writer.setTerminator(start, { kind: "return", value: number! });
+	writer.finish(start);
+
+	const reader = new CoreFunctionBuilder(program);
+	const entry = reader.createBlock();
+	const [loaded] = reader.appendInstruction(entry, "loadGlobal", [], {
+		attributes: { index: slot },
+	});
+	reader.appendInstruction(entry, "throwIfTdz", [loaded!]);
+	const [value] = reader.appendInstruction(entry, "loadPropertyStatic", [loaded!], {
+		attributes: { stringIndex: 0 },
+	});
+	reader.setTerminator(entry, { kind: "return", value: escaping ? loaded! : value! });
+	const functionId = reader.finish(entry).function;
+	return {
+		functionId,
+		loaded: loaded!,
+		consumer: coreInstructionId(
+			program.function(functionId).kernel.valueDefinitionOwner(value!),
+		),
+	};
+}
+
+function budgetFixture(budget: number) {
+	const f = fixture("primitive", true, 3);
+	const { program } = f;
+	const memo = { ...f, functionId: f.readerFn.id };
+	const escape = addObjectCell(program, 1, true);
+	const privateRead = addObjectCell(program, 2, false);
+	const index = new CoreStaticCellIndex(
+		program,
+		{
+			...f.context,
+			data: { ...f.context.data, singleAssignmentGlobalSlots: [0, 1, 2] },
+		},
+		{ budget, traced: true },
+	);
+	const trace = new CorePrimaryTrace({
+		host: "node",
+		clock: "test",
+		now: () => 0,
+		ownerOperationsOnly: true,
+	});
+	trace.beginLoop(program, [...program.functionIds()]);
+	function serial(read: CellRead, property?: string) {
+		trace.beginOwnerOperations(read.functionId);
+		const answer = readCell(program, index, read, property);
+		const operations = trace.endOwnerOperations();
+		return {
+			answer,
+			precheck: operations.get("static-cell-precheck-visits") ?? 0,
+			proof: operations.get("static-cell-proof-visits") ?? 0,
+			precheckMemoized: operations.has("static-cell-memo:prechecks"),
+		};
+	}
+	return { program, serial, memo, escape, privateRead, index };
+}
+
+describe("projected static cells", () => {
+	it.each(["private", "escape"] as const)(
+		"reuses a committed %s cell answer",
+		(scenario) => {
+			const f = fixture(scenario);
+			const read = { ...f, functionId: f.readerFn.id };
+			const query = () => readCell(f.program, f.index, read, "x");
+			const expected = query();
+			expect(expected?.kind).toBe(scenario === "private" ? "known" : undefined);
+			const projected = projectCell(f.program, read, query);
+			expect(projected.answer).toEqual(expected);
+			expect(projected.prepare()?.()).toBe(true);
+		},
+	);
+
+	it("rejects a held settings answer when another function makes the const escape", () => {
+		const f = fixture("private");
+		const read = { ...f, functionId: f.readerFn.id };
+		const query = () => readCell(f.program, f.index, read, "x");
+		expect(query()?.kind).toBe("known");
+		const projected = projectCell(f.program, read, query);
+		expect(projected.answer?.kind).toBe("known");
+		const edit = CoreEditor.open(f.program, f.writerFn.id);
+		const escape = edit.appendInstruction(f.entry, "loadGlobal", [], {
+			attributes: { index: 0 },
+		}).outputs[0]!;
+		edit.replaceTerminator(f.entry, { kind: "return", value: escape });
+		edit.commit();
+		expect(projected.prepare()).toBeUndefined();
+		expect(query()).toBeUndefined();
+	});
+
+	it("requires an owner refresh after the private function edits its own writer", () => {
+		const f = fixture("private");
+		const read = { ...f, functionId: f.readerFn.id };
+		const query = () => readCell(f.program, f.index, read, "x");
+		expect(query()?.kind).toBe("known");
+		const projected = () =>
+			projectCell(f.program, read, () => {
+				const edit = CoreEditor.open(f.program, f.readerFn.id);
+				edit.appendInstruction(f.readEntry, "storeGlobal", [f.loaded], {
+					attributes: { index: 0 },
+				});
+				edit.commit();
+				try {
+					return query();
+				} catch (error) {
+					expect(error).toBeInstanceOf(CorePrimaryOwnerOnly);
+					expect(error).toMatchObject({ reason: "static-cell-local-edit" });
+					throw error;
+				}
+			});
+		expect(projected).toThrow(CorePrimaryOwnerOnly);
+		expect(query()?.kind).toBe("known");
+	});
+
+	it("rechecks the proof limit when an earlier reader spends the last visit", () => {
+		const f = budgetFixture(3);
+		expect(f.serial(f.memo)).toMatchObject({
+			answer: { kind: "known" },
+			precheck: 0,
+			proof: 0,
+		});
+		const held = projectCell(f.program, f.memo, () =>
+			readCell(f.program, f.index, f.memo),
+		);
+		expect(held.answer?.kind).toBe("known");
+		expect(f.serial(f.privateRead, "x")).toMatchObject({
+			answer: { kind: "known" },
+			precheck: 3,
+			proof: 3,
+		});
+		expect(held.prepare()).toBeUndefined();
+		const denied = projectCell(f.program, f.memo, () =>
+			readCell(f.program, f.index, f.memo),
+		);
+		expect(denied.answer).toBeUndefined();
+		expect(f.serial(f.memo)).toMatchObject({ answer: undefined, precheck: 0, proof: 0 });
+		expect(denied.prepare()?.()).toBe(true);
+	});
+
+	it.each([4, 5])(
+		"keeps the same remaining precheck work after a projected hit at limit %i",
+		(budget) => {
+			const f = budgetFixture(budget);
+			const serial = budgetFixture(budget);
+			expect(f.serial(f.memo)).toEqual(serial.serial(serial.memo));
+			expect(f.serial(f.escape, "x")).toMatchObject({
+				answer: undefined,
+				precheck: 2,
+				proof: 0,
+			});
+			expect(serial.serial(serial.escape, "x")).toMatchObject({
+				answer: undefined,
+				precheck: 2,
+				proof: 0,
+			});
+			const held = projectCell(f.program, f.memo, () =>
+				readCell(f.program, f.index, f.memo),
+			);
+			expect(held.answer?.kind).toBe("known");
+			expect(held.prepare()?.()).toBe(true);
+			expect(serial.serial(serial.memo)).toMatchObject({ precheck: 0, proof: 0 });
+			const after = f.serial(f.privateRead, "x");
+			expect(after).toEqual(serial.serial(serial.privateRead, "x"));
+			expect(after).toMatchObject({
+				answer: { kind: "known" },
+				precheck: 3,
+				proof: 3,
+				precheckMemoized: budget === 5,
+			});
+		},
+	);
+});
 
 describe("demanded private-cell contents", () => {
 	it.each([

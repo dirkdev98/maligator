@@ -14,6 +14,7 @@ import type {
 	CoreValueId,
 } from "./core-ir.ts";
 import * as Op from "./core-opcode-ids.ts";
+import { CorePrimaryOwnerOnly } from "./core-primary-reads.ts";
 import { CORE_PROGRAM_FLOW_BODY } from "./core-store.ts";
 import type { CoreFunctionStore, CoreProgram } from "./core-store.ts";
 
@@ -232,7 +233,21 @@ function coreEvaluatorPrivateSlots(
 	if (owned === undefined) return [];
 	// Other functions may instantiate the TDZ, but cannot assign the binding.
 	const writers = lexicalWriterIndex(program, entries);
-	return owned.filter((slot) => !writers.assignedElsewhere(slot, id));
+	const reads = program.primaryReads;
+	if (reads === undefined)
+		return owned.filter((slot) => !writers.assignedElsewhere(slot, id));
+	const local = program.primaryWorkingFunction!;
+	if (
+		local.id !== id &&
+		(local.hasActiveEditor || program._primaryLocalFlowChanged(CORE_PROGRAM_FLOW_BODY))
+	)
+		throw new CorePrimaryOwnerOnly("global-slot-writer", String(id));
+	return owned.filter((slot) => {
+		const read = () => writers.assignedElsewhere(slot, id);
+		const assigned = program._withPrimaryCommittedState(read);
+		reads.record("global-slot-writer", `${id}:${slot}`, () => read() === assigned);
+		return !assigned;
+	});
 }
 
 /**

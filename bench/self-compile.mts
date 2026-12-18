@@ -107,9 +107,17 @@ class SelfCompilePrimaryTrace extends CorePrimaryTrace {
 const host = typeof process.versions.v8 === "string" ? "node" : "maligator";
 const primaryTracePath = process.env.MAL_CORE_PRIMARY_TRACE;
 const recordEvidence = process.env.MAL_SELF_COMPILE_EVIDENCE === "1";
-const primaryMode = process.env.MAL_CORE_PRIMARY_ISOLATION ?? "serial";
-if (primaryMode !== "serial" && primaryMode !== "inline")
-	throw new Error(`unknown Core primary isolation mode ${primaryMode}`);
+const primaryIsolation = process.env.MAL_CORE_PRIMARY_ISOLATION ?? "serial";
+const lookahead = primaryIsolation.startsWith("ahead:")
+	? Number(primaryIsolation.slice("ahead:".length))
+	: undefined;
+const primaryMode = lookahead === undefined ? primaryIsolation : "ahead";
+if (
+	(primaryMode !== "serial" && primaryMode !== "inline" && primaryMode !== "ahead") ||
+	(primaryMode === "ahead" &&
+		(lookahead === undefined || !Number.isSafeInteger(lookahead) || lookahead <= 0))
+)
+	throw new Error(`unknown Core primary isolation mode ${primaryIsolation}`);
 const discardEveryValue = process.env.MAL_CORE_PRIMARY_DISCARD_EVERY;
 const discardEvery =
 	discardEveryValue === undefined ? undefined : Number(discardEveryValue);
@@ -119,12 +127,13 @@ const primaryMeasurements: Array<CorePrimarySessionMeasurement> = [];
 let primaryNs: number | undefined;
 let primaryRecordsVerified = 0;
 const primaryClockOrigin =
-	primaryMode === "inline" || measurePrimary ? process.hrtime.bigint() : 0n;
+	primaryMode !== "serial" || measurePrimary ? process.hrtime.bigint() : 0n;
 const primaryExecution: CorePrimaryExecutionOptions | undefined =
 	primaryMode === "serial" && !measurePrimary
 		? undefined
 		: {
 				mode: primaryMode,
+				lookahead,
 				discardEvery,
 				now: () => Number(process.hrtime.bigint() - primaryClockOrigin),
 				onSession: measurePrimary
@@ -144,7 +153,7 @@ const primaryExecution: CorePrimaryExecutionOptions | undefined =
 					: undefined,
 			};
 if (primaryMode === "serial" && (verifyRecords || discardEvery !== undefined))
-	throw new Error("Core primary discard and record checking require inline mode");
+	throw new Error("Core primary discard and record checking require primary isolation");
 
 function heapAllocatedBytes(): number | undefined {
 	if (host === "maligator") return readCoreOptimizationRuntimeCounters()?.allocatedBytes;
@@ -284,7 +293,7 @@ console.log(
 					primary: {
 						host,
 						mode: "serial",
-						isolation: primaryMode,
+						isolation: primaryIsolation,
 						recordsVerified: verifyRecords ? primaryRecordsVerified : undefined,
 						reuse: "forced-miss",
 						functions: primaryTrace?.functionCount,

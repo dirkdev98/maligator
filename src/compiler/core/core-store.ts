@@ -53,6 +53,8 @@ import type {
 	CoreValueId,
 } from "./core-ir.ts";
 import { CorePrimaryProgramWrites } from "./core-primary-program-writes.ts";
+import { CorePrimaryOwnerOnly } from "./core-primary-reads.ts";
+import type { CorePrimaryFallback, CorePrimaryReads } from "./core-primary-reads.ts";
 import type { CorePrimaryTrace } from "./core-primary-trace.ts";
 import { CoreProgramTables, decodeCoreString } from "./core-program-tables.ts";
 import type { CoreLiteralTemplateSlot } from "./core-program-tables.ts";
@@ -1026,6 +1028,9 @@ export class CoreFunctionStore {
 		context: CoreCompilationContext,
 		create: () => CoreStaticValueExclusions,
 	): CoreStaticValueExclusions {
+		const working = this.#program.primaryWorkingFunction;
+		if (working !== undefined && working !== this)
+			throw new CorePrimaryOwnerOnly("cross-function-witness", String(this.id));
 		this.#program.primaryTrace?.ownerOperation("exclusion-witness-access");
 		if (this.#staticValueExclusions?.context !== context)
 			this.#staticValueExclusions = create();
@@ -1034,9 +1039,18 @@ export class CoreFunctionStore {
 
 	excludesStaticValue(context: CoreCompilationContext, value: CoreValueId): boolean {
 		const exclusions = this.#staticValueExclusions;
-		return (
-			exclusions?.context === context && !this.#activeEditor && exclusions.has(value)
-		);
+		const excluded =
+			exclusions?.context === context && !this.#activeEditor && exclusions.has(value);
+		const program = this.#program;
+		const working = program.primaryWorkingFunction;
+		if (working !== undefined && working !== this) {
+			program.primaryReads!.record(
+				"witness",
+				`${this.id}:${value}:${excluded}`,
+				() => program.function(this.id).excludesStaticValue(context, value) === excluded,
+			);
+		}
+		return excluded;
 	}
 
 	#invalidateMemoryValueSources(opcode: number): void {
@@ -1513,7 +1527,21 @@ export class CoreFunctionStore {
 		return this.#program === program;
 	}
 
-	_inheritPrimaryOwnerState(mutation: CoreStoreMutation, owner: CoreFunctionStore): void {
+	_recordPrimaryWitnessRead(reads: CorePrimaryReads): void {
+		const witness = this.#staticValueExclusions;
+		const revision = witness?.revision;
+		reads.record(
+			"witness",
+			String(this.id),
+			() => this.#staticValueExclusions === witness && witness?.revision === revision,
+		);
+	}
+
+	_inheritPrimaryOwnerState(
+		mutation: CoreStoreMutation,
+		owner: CoreFunctionStore,
+		forkExclusions: boolean,
+	): void {
 		this.#requireMutation(mutation);
 		if (
 			owner.#program !== this.#program ||
@@ -1522,10 +1550,10 @@ export class CoreFunctionStore {
 			owner.#activeEditor
 		)
 			throw new Error("Core primary store belongs to a different function");
-		// Slot summaries are read-only. Exclusion witnesses still belong to the owner
-		// and follow its original in-place ordering while the function body is private.
 		this.#memoryValueSources = owner.#memoryValueSources;
-		this.#staticValueExclusions = owner.#staticValueExclusions;
+		this.#staticValueExclusions = forkExclusions
+			? owner.#staticValueExclusions?.fork()
+			: owner.#staticValueExclusions;
 		if (this.#staticValueExclusions !== undefined)
 			this.#program.primaryTrace?.ownerOperation("exclusion-witness-inherited");
 	}
@@ -3058,6 +3086,7 @@ interface CorePrimaryFunctionTurn {
 	readonly revision: number;
 	readonly tableRevision: number;
 	readonly descriptions: number;
+	readonly reads: CorePrimaryReads | undefined;
 	readonly writes: CorePrimaryProgramWrites;
 }
 
@@ -3098,6 +3127,51 @@ export class CoreProgram {
 		return this.#primaryTurn !== undefined;
 	}
 
+	get primaryReads(): CorePrimaryReads | undefined {
+		return this.#primaryTurn?.reads;
+	}
+
+	get primaryWorkingFunction(): CoreFunctionStore | undefined {
+		return this.primaryReads === undefined ? undefined : this.#primaryTurn!.working;
+	}
+
+	// Committed proof indexes must never scan an unpublished function or its journal.
+	_withPrimaryCommittedState<Result>(read: () => Result): Result {
+		const turn = this.#primaryTurn;
+		if (turn === undefined) return read();
+		const trace = this.#primaryTrace;
+		this.#primaryTurn = undefined;
+		this.#functions[turn.committed.id] = turn.committed;
+		this.#primaryTrace = undefined;
+		try {
+			return turn.reads === undefined ? read() : turn.reads.project(read);
+		} finally {
+			this.#primaryTrace = trace;
+			this.#functions[turn.committed.id] = turn.working;
+			this.#primaryTurn = turn;
+		}
+	}
+
+	_primaryCommittedFlowChangedSince(
+		revision: number,
+		mask: CoreProgramFlowDomainMask,
+	): boolean {
+		for (let index = revision; index < this.#programFlowDomainMasks.length; index++)
+			if ((this.#programFlowDomainMasks[index]! & mask) !== 0) return true;
+		return false;
+	}
+
+	_primaryLocalFlowChanged(mask: CoreProgramFlowDomainMask): boolean {
+		return (
+			this.#primaryTurn?.writes.journal.some((change) => (change.mask & mask) !== 0) ??
+			false
+		);
+	}
+
+	get primaryCommittedDataVersion(): number {
+		return this.#versions.data;
+	}
+
 	#primaryTrace: CorePrimaryTrace | undefined;
 
 	/** The primary-loop trace while one records; see `CorePrimaryTrace`. */
@@ -3135,6 +3209,7 @@ export class CoreProgram {
 	readonly #programFlowDomainMasks: Array<number> = [];
 	#tables: CoreProgramTables;
 	#tableRevision = 0;
+	#primaryVerificationTables: CoreProgramTables | undefined;
 	#dataEpoch = 0;
 	#primaryTurn: CorePrimaryFunctionTurn | undefined;
 	readonly #primaryEditing = new Set<CoreFunctionId>();
@@ -3189,9 +3264,15 @@ export class CoreProgram {
 
 	get programFlowRevision(): number {
 		this.#primaryTrace?.ownerOperation("shared-proof:program-flow-revision");
-		return (
-			this.#programFlowFunctions.length + (this.#primaryTurn?.writes.journal.length ?? 0)
-		);
+		const revision = this.#programFlowFunctions.length;
+		const reads = this.primaryReads;
+		if (reads !== undefined && !reads.has("program-flow", "revision"))
+			reads.record(
+				"program-flow",
+				"revision",
+				() => this.#programFlowFunctions.length === revision,
+			);
+		return revision + (this.#primaryTurn?.writes.journal.length ?? 0);
 	}
 
 	programFlowFunctionAt(revision: number): CoreFunctionId {
@@ -3215,11 +3296,21 @@ export class CoreProgram {
 	}
 
 	get functionCapacity(): number {
-		return this.#functions.length;
+		const capacity = this.#functions.length;
+		const reads = this.primaryReads;
+		if (reads !== undefined && !reads.has("program-functions", "capacity"))
+			reads.record(
+				"program-functions",
+				"capacity",
+				() => this.#functions.length === capacity,
+			);
+		return capacity;
 	}
 
 	get #visibleTables(): CoreProgramTables {
-		return this.#primaryTurn?.writes.tables ?? this.#tables;
+		return (
+			this.#primaryTurn?.writes.tables ?? this.#primaryVerificationTables ?? this.#tables
+		);
 	}
 
 	get stringConstants(): ReadonlyArray<ReadonlyArray<number>> {
@@ -3274,6 +3365,15 @@ export class CoreProgram {
 	}
 
 	get globalCount(): number {
+		const reads = this.primaryReads;
+		if (reads !== undefined && !reads.has("program-data", "global-count")) {
+			const count = this.#tables.globalCount;
+			reads.record(
+				"program-data",
+				"global-count",
+				() => this.#tables.globalCount === count,
+			);
+		}
 		return this.#visibleTables.globalCount;
 	}
 
@@ -3283,12 +3383,24 @@ export class CoreProgram {
 
 	functionIds(): Iterable<CoreFunctionId> {
 		this.#primaryTrace?.readFunctionIds();
+		const reads = this.primaryReads;
+		if (reads !== undefined && !reads.has("program-functions", "ids")) {
+			const capacity = this.#functions.length;
+			reads.record("program-functions", "ids", () => this.#functions.length === capacity);
+		}
 		return new CoreSlotCursor<CoreFunctionId>(undefined, this.#functions);
 	}
 
 	hasFunction(id: CoreFunctionId): boolean {
 		const fn = this.#functions[id];
-		return fn !== undefined && fn.id === id;
+		const present = fn !== undefined && fn.id === id;
+		const reads = this.primaryReads;
+		if (reads !== undefined) {
+			const key = String(id);
+			if (!reads.has("program-functions", key))
+				reads.record("program-functions", key, () => this.hasFunction(id) === present);
+		}
+		return present;
 	}
 
 	function(id: CoreFunctionId): CoreFunctionStore {
@@ -3296,6 +3408,22 @@ export class CoreProgram {
 		if (fn === undefined || fn.id !== id) throw new Error(`Unknown Core function ${id}`);
 		// Every cross-function dependency of a primary session passes through here.
 		if (this.#primaryTrace !== undefined) this.#primaryTrace.read(id);
+		const turn = this.#primaryTurn;
+		const reads = turn?.reads;
+		if (reads !== undefined && fn !== turn?.working) {
+			const key = String(id);
+			if (!reads.has("cross-function", key)) {
+				const versions = fn.versions;
+				reads.record("cross-function", key, () => {
+					const current = this.#functions[id];
+					return (
+						current !== undefined &&
+						current.generation === fn.generation &&
+						coreFunctionVersionsAreCurrent(current, versions)
+					);
+				});
+			}
+		}
 		return fn;
 	}
 
@@ -3303,6 +3431,7 @@ export class CoreProgram {
 	rebuildFunctionRecord(
 		record: CoreFunctionRecord,
 		owner?: CoreFunctionStore,
+		forkExclusions = false,
 	): CoreFunctionStore {
 		if (record.kind !== "core-function" || record.generation !== this.#generation)
 			throw new Error("Core function record belongs to a different generation");
@@ -3317,7 +3446,7 @@ export class CoreProgram {
 			record,
 		);
 		if (owner !== undefined)
-			rebuilt._inheritPrimaryOwnerState(CORE_STORE_MUTATION, owner);
+			rebuilt._inheritPrimaryOwnerState(CORE_STORE_MUTATION, owner, forkExclusions);
 		return rebuilt;
 	}
 
@@ -3327,6 +3456,7 @@ export class CoreProgram {
 		input: CoreFunctionRecord,
 		run: () => void,
 		now?: () => number,
+		reads?: CorePrimaryReads,
 	): CorePrimaryFunctionTurn {
 		if (
 			!this.#isPrimaryTurnCurrent(committed, working) ||
@@ -3336,6 +3466,11 @@ export class CoreProgram {
 			!coreFunctionVersionsAreCurrent(working, input.versions)
 		)
 			throw new Error("Invalid Core primary function turn");
+		if (reads !== undefined) {
+			const dataEpoch = this.#dataEpoch;
+			reads.record("program-data", "table-epoch", () => this.#dataEpoch === dataEpoch);
+			committed._recordPrimaryWitnessRead(reads);
+		}
 		const turn: CorePrimaryFunctionTurn = {
 			committed,
 			working,
@@ -3344,10 +3479,11 @@ export class CoreProgram {
 			revision: this.#programFlowFunctions.length,
 			tableRevision: this.#tableRevision,
 			descriptions: this.staticDescriptionCount,
+			reads,
 			writes: new CorePrimaryProgramWrites(this.#tables, this.#staticDescriptions, now),
 		};
 		this.#primaryTurn = turn;
-		// Shared proofs see the private store and its journal through ordinary program reads.
+		// The attempt sees the dispatch prefix plus its own journal and table appends.
 		try {
 			this.#functions[committed.id] = working;
 			run();
@@ -3365,9 +3501,22 @@ export class CoreProgram {
 		turn: CorePrimaryFunctionTurn,
 		record: CoreFunctionRecord,
 		verify?: () => void,
+		onValidation?: (failures: ReadonlyArray<CorePrimaryFallback>) => void,
 	): (() => boolean) | undefined {
-		const { committed, working, writes } = turn;
-		if (!this.#canPublishPrimaryTurn(turn)) return undefined;
+		const { committed, working, reads, writes } = turn;
+		const inputCurrent =
+			this.#isPrimaryTurnCurrent(committed, working) &&
+			coreFunctionVersionsAreCurrent(committed, turn.input) &&
+			(reads !== undefined || this.#canPublishPrimaryTurn(turn));
+		const failures = inputCurrent
+			? (reads?.validate() ?? [])
+			: (["function-input"] as const);
+		onValidation?.(failures);
+		if (failures.length > 0) return undefined;
+		const revision = this.#programFlowFunctions.length;
+		const tableRevision = this.#tableRevision;
+		const descriptions = this.staticDescriptionCount;
+		const versions = this.versions;
 		if (
 			record.function !== committed.id ||
 			record.featureVersion !== working.featureVersion ||
@@ -3379,6 +3528,8 @@ export class CoreProgram {
 		)
 			throw new Error("Core primary result belongs to a different function version");
 		const prepared = writes.prepare(
+			this.#tables,
+			this.#staticDescriptions,
 			(index) => Number.isSafeInteger(index) && this.hasFunction(index as CoreFunctionId),
 		);
 		if (prepared === undefined) return undefined;
@@ -3387,18 +3538,26 @@ export class CoreProgram {
 		if (verify !== undefined) {
 			const trace = this.#primaryTrace;
 			try {
-				this.#primaryTurn = turn;
 				this.#functions[committed.id] = rebuilt;
 				this.#primaryTrace = undefined;
+				this.#primaryVerificationTables = prepared.tables;
 				verify();
 			} finally {
 				this.#functions[committed.id] = committed;
-				this.#primaryTurn = undefined;
+				this.#primaryVerificationTables = undefined;
 				this.#primaryTrace = trace;
 			}
 		}
 		return () => {
-			if (!this.#canPublishPrimaryTurn(turn)) return false;
+			if (
+				!this.#isPrimaryTurnCurrent(committed, working) ||
+				!coreFunctionVersionsAreCurrent(committed, turn.input) ||
+				revision !== this.#programFlowFunctions.length ||
+				tableRevision !== this.#tableRevision ||
+				descriptions !== this.staticDescriptionCount ||
+				PROGRAM_DOMAINS.some((domain) => versions[domain] !== this.#versions[domain])
+			)
+				return false;
 			if (prepared.tables !== undefined) {
 				this.#tables.publish(prepared.tables);
 				this.#tableRevision++;
@@ -3447,6 +3606,8 @@ export class CoreProgram {
 	}
 
 	#requireOwner(): void {
+		if (this.primaryReads !== undefined)
+			throw new CorePrimaryOwnerOnly("program-write", "program structure");
 		if (this.#primaryTurn !== undefined)
 			throw new Error(
 				"Core primary session cannot replace the program, its tables or its functions",
@@ -3454,8 +3615,11 @@ export class CoreProgram {
 	}
 
 	_openEditor(functionId: CoreFunctionId): CoreEditor {
-		if (this.#primaryTurn !== undefined && functionId !== this.#primaryTurn.working.id)
+		if (this.#primaryTurn !== undefined && functionId !== this.#primaryTurn.working.id) {
+			if (this.primaryReads !== undefined)
+				throw new CorePrimaryOwnerOnly("program-write", `function ${functionId}`);
 			throw new Error("Core primary session cannot edit another function");
+		}
 		return CoreEditor._open(CORE_STORE_MUTATION, this, this.function(functionId), false);
 	}
 
