@@ -6,6 +6,7 @@ import {
 	CORE_CALLEE_TARGETS_BOTTOM,
 	CORE_CALLEE_TARGETS_NON_CALLABLE,
 	CORE_CALLEE_TARGETS_OPAQUE,
+	coreCalleeTargetsSingleFunction,
 } from "../src/compiler/core/core-callee-targets.ts";
 import { CoreEditor } from "../src/compiler/core/core-editor.ts";
 import { analyzeCoreCallGraph } from "../src/compiler/core/core-ir-call-targets.ts";
@@ -75,14 +76,14 @@ function appendKnownCall(program: CoreProgram, target: number, hint: number) {
 	builder.finish(entry);
 }
 
-function appendEscapingClosure(program: CoreProgram, target: number) {
+function appendReturningClosure(program: CoreProgram, target: number) {
 	const builder = new CoreFunctionBuilder(program);
 	const entry = builder.createBlock();
 	const [closure] = builder.appendInstruction(entry, "createFunction", [], {
 		attributes: { functionIndex: target },
 	});
 	builder.setTerminator(entry, { kind: "return", value: closure! });
-	builder.finish(entry);
+	return builder.finish(entry).function;
 }
 
 it(
@@ -94,7 +95,7 @@ it(
 		appendCaller(program, 3);
 		appendKnownCall(program, 3, first);
 		const head = appendConditionalRelay(program, first);
-		appendEscapingClosure(program, head);
+		appendReturningClosure(program, head);
 
 		expect(callTargets(program).returnTargets(head)).toEqual(CORE_CALLEE_TARGETS_OPAQUE);
 	},
@@ -184,19 +185,10 @@ it.each([
 		};
 		const relay = appendRelay(2);
 		appendRelay(relay);
-		const appendConverter = (target: number) => {
-			const builder = new CoreFunctionBuilder(program);
-			const entry = builder.createBlock();
-			const [closure] = builder.appendInstruction(entry, "createFunction", [], {
-				attributes: { functionIndex: target },
-			});
-			builder.setTerminator(entry, { kind: "return", value: closure! });
-			return builder.finish(entry).function;
-		};
 		let published: number;
 		if (throughCall) {
-			appendConverter(4);
-			published = appendConverter(3);
+			appendReturningClosure(program, 4);
+			published = appendReturningClosure(program, 3);
 		} else {
 			published = appendLeaf(program).function;
 		}
@@ -298,24 +290,23 @@ it("retracts the unknown-caller bound when a new closure closes an uncalled func
 	);
 });
 
-it("wakes a caller that read a withdrawn return after an edit restores the same target", () => {
+it("preserves a caller's exact return target when edits withdraw and restore its callee's return", () => {
 	const program = analysisProgram();
-	const caller = appendCaller(program, 1).function;
-	const leaf = new CoreFunctionBuilder(program);
-	const entry = leaf.createBlock();
-	const [closure] = leaf.appendInstruction(entry, "createFunction", [], {
-		attributes: { functionIndex: 2 },
-	});
-	leaf.setTerminator(entry, { kind: "return", value: closure! });
-	const callee = leaf.finish(entry).function;
+	const { function: caller, callInstruction } = appendCaller(program, 1);
+	const callee = appendReturningClosure(program, 2);
 	const target = appendLeaf(program).function;
 	const before = callTargets(program);
 
 	const editCaller = CoreEditor.open(program, caller);
-	const [, receiver] = editCaller.function.bodyInstructionIds(editCaller.function.entry);
-	editCaller.replaceInstruction(receiver!, "createNull", []);
+	editCaller.insertInstruction(
+		editCaller.function.entry,
+		callInstruction,
+		"createNull",
+		[],
+	);
 	editCaller.commit();
 	const editCallee = CoreEditor.open(program, callee);
+	const entry = editCallee.function.entry;
 	editCallee.insertInstruction(
 		entry,
 		editCallee.function.blockTerminator(entry),
@@ -324,7 +315,8 @@ it("wakes a caller that read a withdrawn return after an edit restores the same 
 	);
 	editCallee.commit();
 
-	expect(callTargets(program, before).returnTargets(caller).functions).toEqual([target]);
+	const refreshed = callTargets(program, before);
+	expect(coreCalleeTargetsSingleFunction(refreshed.returnTargets(caller))).toBe(target);
 });
 
 it(
@@ -350,7 +342,7 @@ it(
 		const before = callTargets(program);
 		expect(before.returnTargets(head).functions).toEqual([forwarder]);
 
-		appendEscapingClosure(program, head);
+		appendReturningClosure(program, head);
 		const editor = CoreEditor.open(program, edited);
 		editor.replaceInstruction(instruction, "call", [callee!, receiver!]);
 		editor.commit();
