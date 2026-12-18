@@ -574,11 +574,18 @@ Runtime eval may remove source closure without invalidating authority closure.
       cross-call transforms still rerun. On the DX app's leaf edit the primary loop is
       only 4% of the rebuild.
 
-- [ ] Reuse lowered functions or emitted C units across edits of large programs. After
-      a one-function edit of the frozen Node self-compile, backend lowering (12.2 s)
-      and C emission (8.9 s) rerun in full although 742 of 743 C units come out
-      byte-identical. Key a unit's reuse by its specialization inputs, operand layout
-      and referenced tables, and validate the same way when an edit moves IDs.
+- [ ] Reuse lowered functions and rendered C across `build` processes of large
+      programs. After a one-function edit of the frozen Node self-compile, backend
+      lowering (12.2 s) and C emission (8.9 s) rerun in full although 749 of 750 C
+      units come out byte-identical. A render memo keyed by each function's local
+      plan, validated by every shared-table read it recorded and replaying fast-entry
+      lookups, hit 12,185 of 12,188 renders with byte parity and cut C emission from
+      8.0 to 4.8 s, but encoding the keys cost 3.0 s of that. It only works within
+      one process, and no CLI path emits C twice in one process, so it needs a disk
+      store: a raw V8 pack of the records is 242 MB, so keep references into the
+      previous generated C instead of copies, and derive keys from cheaper inputs
+      than a JSON encoding of the plan. Lowering adds about 6.0 s of per-function
+      work among matching inputs before validation and replay.
 
 - [ ] Retract recursive call-target and escape contributions on a program-flow
       refresh at serial cost. After an edit removes a recursive call or an escape, a
