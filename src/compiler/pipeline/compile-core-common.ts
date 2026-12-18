@@ -14,6 +14,7 @@ import type {
 	CoreOptimizationReport,
 } from "../core/core-optimization-report.ts";
 import type { CoreFunctionPass } from "../core/core-pass.ts";
+import type { CorePrimaryExecutionOptions } from "../core/core-primary-execution.ts";
 import type { CorePrimaryTrace } from "../core/core-primary-trace.ts";
 import { optimizeCore } from "../core/optimize.ts";
 import type { DirectEvalContext } from "../frontend/direct-eval-context.ts";
@@ -45,6 +46,7 @@ export interface CompileCoreOptions {
 	coreOptimizationBenchmarkAblation?: CoreOptimizationBenchmarkAblation;
 	/** Records the primary optimization loop into this trace. */
 	corePrimaryTrace?: CorePrimaryTrace;
+	corePrimaryExecution?: CorePrimaryExecutionOptions;
 	semanticLowering?: {
 		intrinsicGlobalReads?: boolean;
 		entryResultExport?: string;
@@ -111,6 +113,7 @@ export function optimizeConstructedCore(
 			instrumentation: options.coreInstrumentation ?? "off",
 			benchmarkAblation: options.coreOptimizationBenchmarkAblation,
 			primaryTrace: options.corePrimaryTrace,
+			primaryExecution: options.corePrimaryExecution,
 		});
 	});
 	const optimized =

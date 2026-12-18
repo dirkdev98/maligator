@@ -1,6 +1,8 @@
 import { hash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { getHeapStatistics } from "node:v8";
 import { resolveBuildConfig } from "../src/build-config.ts";
 import type { CoreFunctionId } from "../src/compiler/core/core-ir.ts";
 import {
@@ -21,6 +23,10 @@ import type {
 	CoreOptimizationPhase,
 	CoreOptimizationReport,
 } from "../src/compiler/core/core-optimization-report.ts";
+import type {
+	CorePrimaryExecutionOptions,
+	CorePrimarySessionMeasurement,
+} from "../src/compiler/core/core-primary-execution.ts";
 import type { CorePrimarySessionProbe } from "../src/compiler/core/core-primary-trace.ts";
 import {
 	CORE_PRIMARY_PHASES,
@@ -101,6 +107,53 @@ class SelfCompilePrimaryTrace extends CorePrimaryTrace {
 const host = typeof process.versions.v8 === "string" ? "node" : "maligator";
 const primaryTracePath = process.env.MAL_CORE_PRIMARY_TRACE;
 const recordEvidence = process.env.MAL_SELF_COMPILE_EVIDENCE === "1";
+const primaryMode = process.env.MAL_CORE_PRIMARY_ISOLATION ?? "serial";
+if (primaryMode !== "serial" && primaryMode !== "inline")
+	throw new Error(`unknown Core primary isolation mode ${primaryMode}`);
+const discardEveryValue = process.env.MAL_CORE_PRIMARY_DISCARD_EVERY;
+const discardEvery =
+	discardEveryValue === undefined ? undefined : Number(discardEveryValue);
+const verifyRecords = process.env.MAL_CORE_PRIMARY_VERIFY_RECORDS === "1";
+const measurePrimary = process.env.MAL_CORE_PRIMARY_COSTS === "1";
+const primaryMeasurements: Array<CorePrimarySessionMeasurement> = [];
+let primaryNs: number | undefined;
+let primaryRecordsVerified = 0;
+const primaryClockOrigin =
+	primaryMode === "inline" || measurePrimary ? process.hrtime.bigint() : 0n;
+const primaryExecution: CorePrimaryExecutionOptions | undefined =
+	primaryMode === "serial" && !measurePrimary
+		? undefined
+		: {
+				mode: primaryMode,
+				discardEvery,
+				now: () => Number(process.hrtime.bigint() - primaryClockOrigin),
+				onSession: measurePrimary
+					? (sample: CorePrimarySessionMeasurement) => primaryMeasurements.push(sample)
+					: undefined,
+				onLoop: measurePrimary
+					? (totalNs: number) => {
+							primaryNs = totalNs;
+						}
+					: undefined,
+				verifyRoundTrip: verifyRecords
+					? (input: unknown, rebuilt: unknown) => {
+							if (!isDeepStrictEqual(input, rebuilt))
+								throw new Error("Core function record changed after rebuilding");
+							primaryRecordsVerified++;
+						}
+					: undefined,
+			};
+if (primaryMode === "serial" && (verifyRecords || discardEvery !== undefined))
+	throw new Error("Core primary discard and record checking require inline mode");
+
+function heapAllocatedBytes(): number | undefined {
+	if (host === "maligator") return readCoreOptimizationRuntimeCounters()?.allocatedBytes;
+	const statistics = getHeapStatistics() as ReturnType<typeof getHeapStatistics> & {
+		readonly total_allocated_bytes?: number;
+	};
+	return statistics.total_allocated_bytes;
+}
+
 const primaryTrace =
 	primaryTracePath === undefined || primaryTracePath === ""
 		? undefined
@@ -130,13 +183,18 @@ const phases = {
 };
 type Phase = keyof typeof phases;
 const runtimePhases: Partial<Record<Phase, CoreOptimizationRuntimeCounters>> = {};
+let optimizerAllocatedBytes: number | undefined;
 const measure = <T,>(phase: Phase, run: () => T): T => {
 	const runtimeBefore = readCoreOptimizationRuntimeCounters();
+	const allocated =
+		measurePrimary && phase === "optimizeCoreMs" ? heapAllocatedBytes() : undefined;
 	const startedAt = Date.now();
 	try {
 		return run();
 	} finally {
 		phases[phase] += Date.now() - startedAt;
+		if (allocated !== undefined)
+			optimizerAllocatedBytes = heapAllocatedBytes()! - allocated;
 		const runtime = subtractCoreOptimizationRuntimeCounters(
 			runtimeBefore,
 			readCoreOptimizationRuntimeCounters(),
@@ -162,12 +220,14 @@ const compilePhases = {
 } as const;
 let optimizationReport: CoreOptimizationReport | undefined;
 let decisions: string | undefined;
+const allocatedBefore = measurePrimary ? heapAllocatedBytes() : undefined;
 const image = compileEntrypoint(path.resolve(inputPath), {
 	stripTypes: (source) => source,
 	buildConfig: config,
 	coreInstrumentation: instrumentation,
 	coreOptimizationBenchmarkAblation,
 	corePrimaryTrace: primaryTrace,
+	corePrimaryExecution: primaryExecution,
 	afterCoreOptimization(_program, _context, report, plan) {
 		optimizationReport = report;
 		if (recordEvidence) {
@@ -213,6 +273,7 @@ if (primaryTrace !== undefined) {
 	);
 }
 
+const allocatedAfter = measurePrimary ? heapAllocatedBytes() : undefined;
 console.log(
 	JSON.stringify({
 		units: units.length,
@@ -223,12 +284,25 @@ console.log(
 					primary: {
 						host,
 						mode: "serial",
+						isolation: primaryMode,
+						recordsVerified: verifyRecords ? primaryRecordsVerified : undefined,
 						reuse: "forced-miss",
 						functions: primaryTrace?.functionCount,
 						phaseVisits: primaryTrace?.phaseVisits,
 					},
 				}
 			: {}),
+		primaryCosts: measurePrimary
+			? {
+					primaryNs,
+					allocatedBytes:
+						allocatedBefore === undefined || allocatedAfter === undefined
+							? undefined
+							: allocatedAfter - allocatedBefore,
+					optimizerAllocatedBytes,
+					sessions: primaryMeasurements,
+				}
+			: undefined,
 		wireBytes,
 		codeUnits: units.reduce((total, unit) => total + unit.sourceCodeUnits, 0),
 		phases,

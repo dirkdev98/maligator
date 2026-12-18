@@ -1048,6 +1048,7 @@ export class CoreFunctionStore {
 		context: CoreCompilationContext,
 		create: () => CoreStaticValueExclusions,
 	): CoreStaticValueExclusions {
+		this.#program.primaryTrace?.ownerOperation("exclusion-witness-access");
 		if (this.#staticValueExclusions?.context !== context)
 			this.#staticValueExclusions = create();
 		return this.#staticValueExclusions;
@@ -1528,6 +1529,25 @@ export class CoreFunctionStore {
 				terminatorEdgeFreeBySize: this.#terminatorEdgeFreeBySize,
 			},
 		};
+	}
+
+	_belongsToProgram(program: CoreProgram): boolean {
+		return this.#program === program;
+	}
+
+	_inheritPrimaryOwnerState(mutation: CoreStoreMutation, owner: CoreFunctionStore): void {
+		this.#requireMutation(mutation);
+		if (
+			owner.#program !== this.#program ||
+			owner.id !== this.id ||
+			owner.generation !== this.generation ||
+			owner.#activeEditor
+		)
+			throw new Error("Core primary store belongs to a different function");
+		// Slot summaries are read-only. Exclusion witnesses still belong to the owner
+		// and follow its original in-place ordering while the function body is private.
+		this.#memoryValueSources = owner.#memoryValueSources;
+		this.#staticValueExclusions = owner.#staticValueExclusions;
 	}
 
 	_denseConstructionGenerationTransfer(
@@ -3066,6 +3086,7 @@ export class CoreProgram {
 		if (cached?.generation === this.#generation) return cached.index;
 		const index = create();
 		this.#staticCellIndexes.set(context, { generation: this.#generation, index });
+		this.#primaryTrace?.ownerOperation("static-cell-index");
 		return index;
 	}
 
@@ -3282,11 +3303,14 @@ export class CoreProgram {
 	}
 
 	/** Rebuild mutable columns and the kernel for this program's registry and tables. */
-	rebuildFunctionRecord(record: CoreFunctionRecord): CoreFunctionStore {
+	rebuildFunctionRecord(
+		record: CoreFunctionRecord,
+		owner?: CoreFunctionStore,
+	): CoreFunctionStore {
 		if (record.kind !== "core-function" || record.generation !== this.#generation)
 			throw new Error("Core function record belongs to a different generation");
 		checkCoreFunctionRecordExtents(record);
-		return new CoreFunctionStore(
+		const rebuilt = new CoreFunctionStore(
 			CORE_STORE_MUTATION,
 			this,
 			record.function,
@@ -3295,6 +3319,56 @@ export class CoreProgram {
 			undefined,
 			record,
 		);
+		if (owner !== undefined)
+			rebuilt._inheritPrimaryOwnerState(CORE_STORE_MUTATION, owner);
+		return rebuilt;
+	}
+
+	_withPrimaryFunction(
+		committed: CoreFunctionStore,
+		working: CoreFunctionStore,
+		run: () => void,
+	): void {
+		this.#checkPrimaryTurn(committed, working);
+		// Program analyses must see the current private body through ordinary lookups.
+		// The same program retains responsibility for tables, journals and shared proofs.
+		this.#functions[committed.id] = working;
+		try {
+			run();
+			if (working.hasActiveEditor)
+				throw new Error("Core primary session left its function editor open");
+		} finally {
+			this.#functions[committed.id] = committed;
+			this.#editing.delete(committed.id);
+		}
+	}
+
+	_commitPrimaryFunction(
+		committed: CoreFunctionStore,
+		working: CoreFunctionStore,
+		record: CoreFunctionRecord,
+	): void {
+		this.#checkPrimaryTurn(committed, working);
+		if (
+			record.function !== committed.id ||
+			!coreFunctionVersionsAreCurrent(working, record.versions)
+		)
+			throw new Error("Core primary result belongs to a different function version");
+		this.#functions[committed.id] = this.rebuildFunctionRecord(record, working);
+	}
+
+	#checkPrimaryTurn(committed: CoreFunctionStore, working: CoreFunctionStore): void {
+		if (
+			this.#sealed ||
+			this.#functions[committed.id] !== committed ||
+			committed.generation !== this.#generation ||
+			committed.hasActiveEditor ||
+			working.id !== committed.id ||
+			!working._belongsToProgram(this) ||
+			working.generation !== this.#generation ||
+			working.hasActiveEditor
+		)
+			throw new Error("Invalid Core primary function turn");
 	}
 
 	_openEditor(functionId: CoreFunctionId): CoreEditor {

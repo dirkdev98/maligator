@@ -53,6 +53,7 @@ import {
 	pruneUnusedPlatformAliases,
 } from "./core-platform-constants.ts";
 import { pruneUnusedPlatformModuleInitializers } from "./core-platform-modules.ts";
+import type { CorePrimaryExecutionOptions } from "./core-primary-execution.ts";
 import { runCorePrimaryLoop } from "./core-primary-optimization.ts";
 import type { CorePrimaryTrace } from "./core-primary-trace.ts";
 import { analyzeCorePrivateFields } from "./core-private-field-analysis.ts";
@@ -75,6 +76,7 @@ export interface OptimizeCoreOptions {
 	readonly benchmarkAblation?: CoreOptimizationBenchmarkAblation;
 	/** Records the primary loop; see `CorePrimaryTrace`. */
 	readonly primaryTrace?: CorePrimaryTrace;
+	readonly primaryExecution?: CorePrimaryExecutionOptions;
 }
 
 interface CoreOptimizerWorkProfile {
@@ -303,6 +305,7 @@ export function optimizeCore(
 		optionalMaxRunsPerWorkItem: profile.optionalMaxRunsPerWorkItem,
 		benchmarkAblation: ablatedPassFamily,
 		trace,
+		execution: options.primaryExecution,
 	});
 	const accessorExposure =
 		ablatedFamily !== "class-read-accessors" && ablatedFamily !== "inlining-cross-call"

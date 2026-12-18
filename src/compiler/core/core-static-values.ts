@@ -2866,9 +2866,9 @@ export class CoreStaticValueAnalysis {
 	#exclude(value: CoreValueId, dependency: StaticValueExclusion): CoreStaticValueResult {
 		if (this.#exclusions === undefined || this.#fn.hasActiveEditor)
 			return UNSUPPORTED_PRODUCER;
-		return this.#exclusions.record(value, dependency)
-			? EXCLUDED_PRODUCER
-			: UNSUPPORTED_PRODUCER;
+		if (!this.#exclusions.record(value, dependency)) return UNSUPPORTED_PRODUCER;
+		this.#program.primaryTrace?.ownerOperation("exclusion-witness-write");
+		return EXCLUDED_PRODUCER;
 	}
 
 	inherited(value: CoreStaticValue, key: PrimordialKey) {

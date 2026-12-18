@@ -48,6 +48,7 @@ export interface CoreFunctionOptimizationSessionOptions {
 	readonly verification?: CoreVerificationProfile;
 	readonly optionalMaxRunsPerWorkItem?: number;
 	readonly crossCallSession?: CoreCrossCallSession;
+	readonly privatePrimaryStore?: boolean;
 	readonly benchmarkAblation?: CoreOptimizationFamily;
 }
 
@@ -154,9 +155,11 @@ export class CoreFunctionOptimizationSession {
 				localOptimizationReportName: ablateLocalOptimization
 					? "mandatory-local-cleanup"
 					: undefined,
-				featureIndex: ablateLocalOptimization
-					? resources.mandatoryFeatureIndex
-					: resources.featureIndex,
+				featureIndex: options.privatePrimaryStore
+					? new CoreFunctionFeatureIndex(program, this.#localRules.dispatch)
+					: ablateLocalOptimization
+						? resources.mandatoryFeatureIndex
+						: resources.featureIndex,
 				localRules: this.#localRules,
 			},
 		);

@@ -53,6 +53,10 @@ interface Options {
 	prepared?: string;
 	coreTrace: boolean;
 	coreProbe: boolean;
+	primaryInline: boolean;
+	primaryCosts: boolean;
+	primaryVerifyRecords: boolean;
+	primaryDiscardEvery?: number;
 	freezeInput?: string;
 	frozenInput?: string;
 	selfCompileCase: SelfCompileWorkload;
@@ -84,6 +88,7 @@ interface SelfCompileSample extends Sample {
 	gcStats: Readonly<Record<string, number>> | null;
 	digests: SelfCompileDigests | null;
 	primary?: PrimaryRun;
+	primaryIsolation?: "serial" | "inline";
 	outputError?: string;
 }
 
@@ -187,6 +192,10 @@ const HELP = `Usage: npm run bench:quick -- --baseline REF|CHECKOUT [options]
   --prepared DIRECTORY       use matching app-batch preparation
   --core-trace               request a diagnostic primary Core trace
   --core-probe               also record a separate stale-answer probe trace on Node
+  --primary-inline           run the candidate primary loop on private function stores
+  --primary-costs            collect per-session primary costs for both arms
+  --primary-verify-records   compare each candidate input record after reconstruction
+  --primary-discard-every N  rerun every nth owner-operation-free candidate attempt
   --freeze-input DIRECTORY   prepare the shared self-compile workload set and exit
   --frozen-input DIRECTORY   use the absolute root from --freeze-input
   --self-compile-case NAME   tiny|many-independent|one-dominant|closure-heavy|self-compile
@@ -232,6 +241,10 @@ function options(args: Array<string>): Options | undefined {
 		prepared: undefined,
 		coreTrace: false,
 		coreProbe: false,
+		primaryInline: false,
+		primaryCosts: false,
+		primaryVerifyRecords: false,
+		primaryDiscardEvery: undefined,
 		freezeInput: undefined,
 		frozenInput: undefined,
 		selfCompileCase: "self-compile",
@@ -255,6 +268,18 @@ function options(args: Array<string>): Options | undefined {
 		}
 		if (argument === "--core-trace") {
 			value.coreTrace = true;
+			continue;
+		}
+		if (argument === "--primary-inline") {
+			value.primaryInline = true;
+			continue;
+		}
+		if (argument === "--primary-costs") {
+			value.primaryCosts = true;
+			continue;
+		}
+		if (argument === "--primary-verify-records") {
+			value.primaryVerifyRecords = true;
 			continue;
 		}
 		if (argument === "--core-probe") {
@@ -299,6 +324,8 @@ function options(args: Array<string>): Options | undefined {
 				next === "self-compile-node")
 		)
 			value.workload = next;
+		else if (argument === "--primary-discard-every")
+			value.primaryDiscardEvery = Number(next);
 		else if (argument === "--pairs") value.pairs = Number(next);
 		else if (argument === "--budget-seconds") value.budgetSeconds = Number(next);
 		else throw new Error(`unknown option or value: ${argument} ${next}`);
@@ -359,6 +386,31 @@ function options(args: Array<string>): Options | undefined {
 	)
 		throw new Error(
 			"oracle capture and the stale-answer probe require self-compile-node",
+		);
+	if (
+		(value.primaryInline ||
+			value.primaryCosts ||
+			value.primaryVerifyRecords ||
+			value.primaryDiscardEvery !== undefined) &&
+		value.serialOracle === undefined
+	)
+		throw new Error(
+			"primary isolation and cost measurements require a frozen serial oracle",
+		);
+	if (
+		(value.primaryVerifyRecords || value.primaryDiscardEvery !== undefined) &&
+		!value.primaryInline
+	)
+		throw new Error("record verification and forced discard require --primary-inline");
+	if (
+		value.primaryDiscardEvery !== undefined &&
+		(!Number.isSafeInteger(value.primaryDiscardEvery) ||
+			value.primaryDiscardEvery <= 0 ||
+			!value.primaryCosts ||
+			value.coreTrace)
+	)
+		throw new Error(
+			"forced discard requires a positive interval and --primary-costs without --core-trace",
 		);
 	if (value.nativeCacheDir !== undefined && value.installedCompiler === undefined)
 		throw new Error("--native-cache-dir requires --installed-compiler");
@@ -829,6 +881,8 @@ async function run(value: Options): Promise<void> {
 			: sameRevision
 				? (["baseline"] as const)
 				: revisions;
+		const diagnosticRevisions =
+			value.primaryInline && !value.serialOnce ? revisions : measuredRevisions;
 		const nodeExecutableDigest = selfCompile
 			? digest(readFileSync(process.execPath))
 			: "";
@@ -1132,23 +1186,79 @@ async function run(value: Options): Promise<void> {
 		): Promise<SelfCompileSample> => {
 			const entry = manifest!.revisions[revision];
 			const output = path.join(value.output, label, "output");
+			const inline = revision === "candidate" && value.primaryInline;
 			const { stdout, stderr, ...measured } = await execute(
 				label,
 				native ? entry.executable : process.execPath,
 				native ? [target, output] : [entry.driver.path, target, output],
 				frozenInput === undefined ? (native ? preparation : entry.root) : frozenRoot,
 				true,
-				env,
+				{
+					...(value.primaryCosts ? { MAL_CORE_PRIMARY_COSTS: "1" } : {}),
+					...(value.primaryCosts && native
+						? { MAL_GC_STATS: "1", MAL_GC_CONTROL: "1" }
+						: {}),
+					...(inline
+						? {
+								MAL_CORE_PRIMARY_ISOLATION: "inline",
+								...(value.primaryVerifyRecords
+									? { MAL_CORE_PRIMARY_VERIFY_RECORDS: "1" }
+									: {}),
+								...(value.primaryDiscardEvery === undefined
+									? {}
+									: {
+											MAL_CORE_PRIMARY_DISCARD_EVERY: String(value.primaryDiscardEvery),
+										}),
+							}
+						: {}),
+					...env,
+				},
 			);
 			const diagnosticText = readFileSync(stderr, "utf8");
 			let digests: SelfCompileDigests | null = null;
 			let primary: PrimaryRun | undefined;
+			let primaryIsolation: SelfCompileSample["primaryIsolation"];
 			let outputError: string | undefined;
 			if (measured.exitCode === 0) {
 				try {
 					const driverReport = readFileSync(stdout, "utf8");
 					if (frozenInput !== undefined) {
 						primary = readPrimaryRun(driverReport);
+						if (value.primaryInline || value.primaryCosts) {
+							const { primary: primaryReport, primaryCosts } = JSON.parse(
+								driverReport,
+							) as {
+								primary?: { isolation?: "serial" | "inline"; recordsVerified?: number };
+								primaryCosts?: {
+									primaryNs?: number;
+									allocatedBytes?: number;
+									sessions?: Array<{ outcome?: string }>;
+								};
+							};
+							if (primaryReport?.isolation !== (inline ? "inline" : "serial"))
+								throw new Error(
+									"driver execution evidence reports the wrong primary isolation mode",
+								);
+							primaryIsolation = primaryReport.isolation;
+							if (
+								inline &&
+								value.primaryVerifyRecords &&
+								!(primaryReport.recordsVerified! > 0)
+							)
+								throw new Error("driver reported no verified Core function records");
+							if (
+								value.primaryCosts &&
+								(typeof primaryCosts?.primaryNs !== "number" ||
+									(native && typeof primaryCosts.allocatedBytes !== "number") ||
+									!Array.isArray(primaryCosts.sessions) ||
+									primaryCosts.sessions.length === 0 ||
+									(inline &&
+										primaryCosts.sessions.every(
+											({ outcome }) => outcome !== "committed" && outcome !== "discarded",
+										)))
+							)
+								throw new Error("driver omitted primary session measurements");
+						}
 						if (primary.host !== (native ? "maligator" : "node"))
 							throw new Error("driver execution evidence reports the wrong host");
 						if (
@@ -1180,6 +1290,7 @@ async function run(value: Options): Promise<void> {
 				revision,
 				digests,
 				primary,
+				primaryIsolation,
 				digest: digests === null ? "" : digest(JSON.stringify(digests)),
 				gcStats: parseGcStats(diagnosticText) ?? null,
 				outputError,
@@ -1418,7 +1529,7 @@ async function run(value: Options): Promise<void> {
 			});
 			if (nativeSelfCompile && !value.serialOnce) {
 				await inPhase("self-compile-gc", async () => {
-					for (const revision of measuredRevisions) {
+					for (const revision of diagnosticRevisions) {
 						const result = await selfCompileSample(
 							`gc-resource-${revision}`,
 							revision,
@@ -1436,7 +1547,7 @@ async function run(value: Options): Promise<void> {
 			}
 			if (value.coreTrace) {
 				await inPhase("self-compile-trace", async () => {
-					for (const revision of measuredRevisions) {
+					for (const revision of diagnosticRevisions) {
 						const label = `core-trace-${revision}`;
 						const probeLabel = `core-probe-${revision}`;
 						const trace = {
@@ -1447,7 +1558,7 @@ async function run(value: Options): Promise<void> {
 								: undefined,
 						};
 						manifest!.traces[revision] = trace;
-						if (sameRevision) manifest!.traces.candidate = trace;
+						if (sameRevision && !value.primaryInline) manifest!.traces.candidate = trace;
 						saveManifest();
 						const result = await selfCompileSample(label, revision, nativeSelfCompile, {
 							MAL_CORE_PRIMARY_TRACE: trace.path,

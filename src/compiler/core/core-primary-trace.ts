@@ -30,6 +30,8 @@ export interface CorePrimaryTraceOptions {
 	 * session's clock; the compile's output stays that of an untraced compile.
 	 */
 	readonly probe?: boolean;
+	/** Keep only the owner-operation counts needed by an inline attempt. */
+	readonly ownerOperationsOnly?: boolean;
 }
 
 /** Hooks the optimizer installs when the trace asks for the stale-answer probe. */
@@ -181,6 +183,9 @@ export class CorePrimaryTrace {
 	readonly probesStaleAnswers: boolean;
 	readonly #now: () => number;
 	#probe: CorePrimarySessionProbe | undefined;
+	readonly #ownerOperationsOnly: boolean;
+	#ownerOperations: Map<string, number> | undefined;
+	#ownerDescriptions = 0;
 	// Probe work is not session work: its lookups, reads and interned descriptions go unrecorded.
 	#probing = 0;
 	readonly #events: Array<object> = [];
@@ -214,6 +219,7 @@ export class CorePrimaryTrace {
 		this.host = options.host;
 		this.clock = options.clock;
 		this.probesStaleAnswers = options.probe === true;
+		this.#ownerOperationsOnly = options.ownerOperationsOnly === true;
 		this.#now = options.now;
 	}
 
@@ -244,6 +250,10 @@ export class CorePrimaryTrace {
 		this.#program = program;
 		this.#probe = probe;
 		this.#functions = functions.length;
+		if (this.#ownerOperationsOnly) {
+			program._attachPrimaryTrace(this);
+			return;
+		}
 		const capacity = program.functionCapacity;
 		this.#ordinals = new Int32Array(capacity).fill(-1);
 		for (let ordinal = 0; ordinal < functions.length; ordinal++)
@@ -258,6 +268,27 @@ export class CorePrimaryTrace {
 	endLoop(): void {
 		this.#loopEndedAt = this.#now();
 		this.#program?._attachPrimaryTrace(undefined);
+	}
+
+	beginOwnerOperations(): void {
+		this.#ownerOperations = new Map();
+		this.#ownerDescriptions = this.#program!.staticDescriptionCount;
+	}
+
+	endOwnerOperations(): ReadonlyMap<string, number> {
+		this.ownerOperation(
+			"append:static-descriptions",
+			this.#program!.staticDescriptionCount - this.#ownerDescriptions,
+		);
+		const operations = this.#ownerOperations!;
+		this.#ownerOperations = undefined;
+		return operations;
+	}
+
+	ownerOperation(kind: string, count = 1): void {
+		const operations = this.#ownerOperations;
+		if (operations !== undefined && count !== 0)
+			operations.set(kind, (operations.get(kind) ?? 0) + count);
 	}
 
 	beginSession(functionId: CoreFunctionId): void {
@@ -381,7 +412,7 @@ export class CorePrimaryTrace {
 
 	/** Records a lookup of another function's store, analysis or body. */
 	read(functionId: CoreFunctionId): void {
-		if (this.#probing > 0) return;
+		if (this.#ownerOperationsOnly || this.#probing > 0) return;
 		this.#lookups++;
 		const session = this.#session;
 		if (session === undefined || functionId === session.function) return;
@@ -434,6 +465,7 @@ export class CorePrimaryTrace {
 	}
 
 	functionCreated(functionId: CoreFunctionId): void {
+		this.ownerOperation("new-function");
 		const session = this.#session;
 		if (session === undefined) return;
 		this.#createdBy.set(functionId, session.ordinal);
@@ -442,6 +474,7 @@ export class CorePrimaryTrace {
 
 	/** A commit appended a program-flow revision for `functionId` with `mask`. */
 	functionChanged(functionId: CoreFunctionId, mask: number): void {
+		this.ownerOperation("function-journal");
 		const session = this.#session;
 		if (session === undefined) return;
 		if (
@@ -456,16 +489,21 @@ export class CorePrimaryTrace {
 
 	programVersionsBumped(domains: Iterable<string>): void {
 		const session = this.#session;
-		if (session === undefined) return;
-		for (const domain of domains) session.publishedVersions.add(domain);
+		if (session === undefined && this.#ownerOperations === undefined) return;
+		for (const domain of domains) {
+			session?.publishedVersions.add(domain);
+			if (this.#ownerOperations !== undefined) this.ownerOperation(`version:${domain}`);
+		}
 	}
 
 	programDataReplaced(): void {
+		this.ownerOperation("program-data");
 		const session = this.#session;
 		if (session !== undefined) this.#write(session, "program-data", "shared-write");
 	}
 
 	appended(table: string): void {
+		if (this.#ownerOperations !== undefined) this.ownerOperation(`append:${table}`);
 		const session = this.#session;
 		if (session !== undefined) this.#write(session, `append:${table}`, "shared-append");
 	}
@@ -500,6 +538,34 @@ export class CorePrimaryTrace {
 	query(startedAt: number, observation: CoreStaticCellQueryObservation): void {
 		const depth = this.#sharedDepth - 1;
 		const ns = this.#leaveShared(startedAt);
+		if (this.#ownerOperations !== undefined) {
+			this.ownerOperation("static-cell-query");
+			this.ownerOperation(`static-cell-result:${observation.result}`);
+			// The outer observation already includes work charged by nested queries.
+			if (depth === 0) {
+				this.ownerOperation(
+					"static-cell-proof-visits",
+					observation.proof[1] - observation.proof[0],
+				);
+				this.ownerOperation(
+					"static-cell-precheck-visits",
+					observation.precheck[1] - observation.precheck[0],
+				);
+				this.ownerOperation(
+					"static-cell-memo:facts",
+					Math.max(0, observation.memo.facts),
+				);
+				this.ownerOperation(
+					"static-cell-memo:prechecks",
+					Math.max(0, observation.memo.prechecks),
+				);
+				this.ownerOperation(
+					"static-cell-memo:property-groups",
+					Math.max(0, observation.memo.properties),
+				);
+			}
+		}
+		if (this.#ownerOperationsOnly) return;
 		const session = this.#session;
 		const seq = this.#querySeq++;
 		const sessionOrdinal = session?.ordinal ?? null;
@@ -558,6 +624,14 @@ export class CorePrimaryTrace {
 	/** Ends a refresh begun with `enterShared` that rescanned or cleared the index. */
 	refresh(startedAt: number, observation: CoreStaticCellRefreshObservation): void {
 		const ns = this.#leaveShared(startedAt);
+		this.ownerOperation("static-cell-refresh");
+		this.ownerOperation(
+			"static-cell-memo-cleared",
+			observation.cleared.facts +
+				observation.cleared.prechecks +
+				observation.cleared.properties,
+		);
+		if (this.#ownerOperationsOnly) return;
 		this.#events.push({
 			kind: "refresh",
 			session: this.#session?.ordinal ?? null,

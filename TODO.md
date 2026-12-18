@@ -602,6 +602,26 @@ Runtime eval may remove source closure without invalidating authority closure.
       lexical slot writers), keep the lookahead at 32 or more (lookahead 4 saves
       3.77 s), and measure the pilot against the uninstrumented serial run.
 
+- [ ] Isolate the primary session's shared proofs. With
+      `MAL_CORE_PRIMARY_ISOLATION=inline`, 97% of self-compile sessions still touch
+      owner state during their run: exclusion witnesses in 95%, static-cell queries in
+      48% and memo clears in 42%. Project exact static-cell, captured-kind,
+      global-slot and private-field answers, including negative ones. Keep the
+      index, effectful witness state and both visit budgets on the owner. Revalidate
+      each use against earlier turns and local edits, and run all five phases
+      serially when a proof can't be reused.
+
+- [ ] Stage the primary session's table appends, version changes and journal
+      entries. Static-description appends occur in 19% of sessions, which hold 64%
+      of loop time, and journal and `specializationInputs` changes in 86%. Relocate
+      symbolic slots in program data, verify the staged function and its
+      cross-program references, and apply the result once at its serial turn.
+      Exercise stale answers, exhausted budgets, malformed records and duplicate
+      literals. Record, rebuild and commit cost about 190 µs per session natively
+      (4.4% of the inline loop); reprice the replay (8.93 s at four participants)
+      with these checks and real transfer costs before opening workers at the 5%
+      gate.
+
 ## Iteration and loop regions
 
 An existing iterator cursor is not, by itself, permission to delete its language

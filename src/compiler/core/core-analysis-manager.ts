@@ -9,6 +9,7 @@ import type { CoreOptimizationReportBuilder } from "./core-optimization-report.t
 import { CoreProgramFlowEngine } from "./core-program-flow.ts";
 import type {
 	CoreChangeDomain,
+	CoreFunctionStore,
 	CoreProgram,
 	CoreProgramChangeDomain,
 } from "./core-store.ts";
@@ -58,6 +59,7 @@ interface CachedAnalysis {
 	readonly programVersions: ReadonlyArray<number>;
 	readonly programFunctionVersions: ReadonlyArray<number>;
 	readonly functionVersions: ReadonlyArray<number>;
+	readonly functionStore: CoreFunctionStore | undefined;
 	readonly value: unknown;
 }
 
@@ -202,6 +204,8 @@ export class CoreAnalysisManager {
 			return cached.value as Result;
 		}
 		const versions = this.#captureVersions(definition, request);
+		const previous =
+			cached?.functionStore === versions.functionStore ? cached : undefined;
 		const timesAnalysis = this.#report.timesAnalysis(definition.key);
 		const timingDepth = this.#timingDepth;
 		if (timesAnalysis) {
@@ -221,7 +225,7 @@ export class CoreAnalysisManager {
 					scratch: this.#scratch,
 					...analysisInstrumentation(this.#report, definition.key),
 					get: this.#getDependency,
-					...(cached === undefined ? {} : { previous: cached.value }),
+					...(previous === undefined ? {} : { previous: previous.value }),
 				});
 			value =
 				definition.owner === undefined
@@ -324,14 +328,16 @@ export class CoreAnalysisManager {
 			(domain) => this.#program.functionVersion(domain),
 		);
 		const functionVersions: Array<number> = [];
-		const captureFunction = (functionId: CoreFunctionId): void => {
+		const captureFunction = (functionId: CoreFunctionId): CoreFunctionStore => {
 			const fn = this.#program.function(functionId);
 			for (const domain of functionDependencies) {
 				functionVersions.push(fn.version(domain));
 			}
+			return fn;
 		};
+		let functionStore: CoreFunctionStore | undefined;
 		if (request.scope === "function") {
-			captureFunction(request.function);
+			functionStore = captureFunction(request.function);
 		} else if (request.scope === "scc") {
 			for (const functionId of sortedFunctions(request.functions)) {
 				captureFunction(functionId);
@@ -346,6 +352,7 @@ export class CoreAnalysisManager {
 			programVersions,
 			programFunctionVersions,
 			functionVersions,
+			functionStore,
 		};
 	}
 
@@ -376,6 +383,8 @@ export class CoreAnalysisManager {
 		let versionIndex = 0;
 		if (request.scope === "function") {
 			const fn = this.#program.function(request.function);
+			// A record can replace the store while preserving every logical version.
+			if (fn !== cached.functionStore) return false;
 			for (let index = 0; index < functionDependencies.length; index++) {
 				const domain = functionDependencies[index]!;
 				if (fn.version(domain) !== cached.functionVersions[versionIndex++]) return false;
