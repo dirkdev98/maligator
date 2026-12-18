@@ -539,7 +539,7 @@ function retainScopedArtifact(
 		const key = newPinKey ?? artifactPinKey(scope.root, file);
 		if (newPinKey === undefined) {
 			const journal = readerJournal(scope.root);
-			registerArtifactPin(scope.root, key, journal.file, journal.clearLock);
+			registerArtifactPins(scope.root, [key], journal.file, journal.clearLock);
 		} else record = `+${key}\n`;
 		pin = { file, key, readers: 0 };
 		owned.group.pins.set(file, pin);
@@ -615,7 +615,7 @@ export function withTransferredCacheArtifactScope<T extends object>(
 				let key: string | undefined;
 				if (!borrowed.has(file)) {
 					key = artifactPinKey(scope.root, file);
-					registerArtifactPin(scope.root, key, journal, clearLock);
+					registerArtifactPins(scope.root, [key], journal, clearLock);
 				}
 				pins.set(file, key);
 			},
@@ -679,34 +679,43 @@ function artifactPinKey(root: string, file: string): string {
 	return hash("sha256", path.relative(root, file), "hex");
 }
 
-function retiringArtifact(root: string, key: string): boolean {
-	if (!existsSync(path.join(root, PRUNE_LOCK))) return false;
+/** The pin key of the artifact a live sweep is removing, if any. */
+function retiringArtifactKey(root: string): string | undefined {
+	if (!existsSync(path.join(root, PRUNE_LOCK))) return undefined;
 	try {
 		const [pid, retiringKey] = readFileSync(removalPath(root), "utf8").split("\n");
-		return retiringKey === key && processIsAlive(Number(pid));
+		return processIsAlive(Number(pid)) ? retiringKey : undefined;
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
 		throw error;
 	}
+}
+
+function retiringArtifact(root: string, key: string): boolean {
+	return retiringArtifactKey(root) === key;
 }
 
 /**
  * A sweep writes its removal marker before it reads the journals, so either it sees
  * this record or the check after it sees the marker and waits for the removal.
  */
-function registerArtifactPin(
+function registerArtifactPins(
 	root: string,
-	key: string,
+	keys: ReadonlyArray<string>,
 	journal: string,
 	clearLock: string | undefined,
 ): void {
-	appendReaderRecords(journal, `+${key}\n`);
+	appendReaderRecords(journal, keys.map((key) => `+${key}\n`).join(""));
 	try {
 		if (clearLock !== undefined && existsSync(clearLock))
 			throw new Error("Maligator cache clear is active");
-		while (retiringArtifact(root, key)) Atomics.wait(pinWait, 0, 0, 10);
+		for (;;) {
+			const retiring = retiringArtifactKey(root);
+			if (retiring === undefined || !keys.includes(retiring)) break;
+			Atomics.wait(pinWait, 0, 0, 10);
+		}
 	} catch (error) {
-		appendReaderRecords(journal, `-${key}\n`);
+		appendReaderRecords(journal, keys.map((key) => `-${key}\n`).join(""));
 		throw error;
 	}
 }
@@ -717,24 +726,36 @@ function registerArtifactPin(
  * must finish first so validation observes the post-sweep state.
  */
 export function pinCacheArtifact(root: string, file: string): boolean {
-	const resolved = path.resolve(file);
-	if (pinnedFiles.has(resolved)) return true;
+	return pinCacheArtifacts(root, [file]);
+}
+
+/**
+ * `pinCacheArtifact` for several paths under one root. They share one journal append and
+ * one check for a clear or a sweep, the cost of pinning a single path.
+ */
+export function pinCacheArtifacts(root: string, files: ReadonlyArray<string>): boolean {
+	const unpinned = [
+		...new Set(
+			files.map((file) => path.resolve(file)).filter((file) => !pinnedFiles.has(file)),
+		),
+	];
+	if (unpinned.length === 0) return true;
 	const scoped = scopedArtifactPins.getStore();
 	try {
 		if (
 			scoped !== undefined &&
 			(root === scoped.root || path.resolve(root) === scoped.root)
 		) {
-			scoped.pin(resolved);
+			for (const file of unpinned) scoped.pin(file);
 		} else {
 			const journal = readerJournal(root);
-			registerArtifactPin(
+			registerArtifactPins(
 				root,
-				artifactPinKey(root, resolved),
+				unpinned.map((file) => artifactPinKey(root, file)),
 				journal.file,
 				journal.clearLock,
 			);
-			pinnedFiles.add(resolved);
+			for (const file of unpinned) pinnedFiles.add(file);
 		}
 		return true;
 	} catch {

@@ -12,7 +12,7 @@ import {
 import { writeFileAtomically } from "./atomic-file.ts";
 import {
 	FRONTEND_ARTIFACT_DIRECTORY,
-	pinCacheArtifact,
+	pinCacheArtifacts,
 	recordCacheGrowth,
 } from "./cache-management.ts";
 import { maligatorCacheDirectory } from "./cache-root.ts";
@@ -214,6 +214,27 @@ export function frontendArtifactIdentity(
 	if (!validDigest(digest)) return undefined;
 	const file = frontendWirePath(digest, root);
 	return pinFrontendArtifact(root, file) ? artifactIdentityAt(digest, file) : undefined;
+}
+
+/** `frontendArtifactIdentity` for several wires, pinned together. */
+export function frontendArtifactIdentities(
+	digests: ReadonlyArray<string>,
+	root = FRONTEND_CACHE_DIRECTORY,
+): Array<FrontendArtifactIdentity | undefined> {
+	const files = digests.map((digest) =>
+		validDigest(digest) ? frontendWirePath(digest, root) : undefined,
+	);
+	if (
+		!pinFrontendArtifacts(
+			root,
+			files.filter((file) => file !== undefined),
+		)
+	)
+		return digests.map(() => undefined);
+	return digests.map((digest, index) => {
+		const file = files[index];
+		return file === undefined ? undefined : artifactIdentityAt(digest, file);
+	});
 }
 
 export function frontendCompilerArtifactIdentity(
@@ -529,9 +550,13 @@ export function frontendArtifactCacheRoot(override?: string): string {
 }
 
 function pinFrontendArtifact(root: string, file: string): boolean {
+	return pinFrontendArtifacts(root, [file]);
+}
+
+function pinFrontendArtifacts(root: string, files: ReadonlyArray<string>): boolean {
 	return (
 		path.basename(root) !== FRONTEND_ARTIFACT_DIRECTORY ||
-		pinCacheArtifact(path.dirname(root), file)
+		pinCacheArtifacts(path.dirname(root), files)
 	);
 }
 

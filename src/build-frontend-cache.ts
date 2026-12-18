@@ -87,7 +87,7 @@ import type { RuntimeImage } from "./compiler/target/runtime-image.ts";
 import type { DependencyFragmentWorker } from "./dependency-fragment-cache.ts";
 import {
 	frontendArtifactCacheRoot,
-	frontendArtifactIdentity,
+	frontendArtifactIdentities,
 	frontendCompilerArtifactIdentity,
 	frontendCompilerArtifactPath,
 	frontendDigest as digest,
@@ -319,6 +319,19 @@ function dependenciesUnchanged(
 	});
 }
 
+function runtimeArtifactsUnchanged(
+	artifacts: Array<BuildFrontendArtifactIdentity>,
+	artifactRoot: string,
+): boolean {
+	const current = frontendArtifactIdentities(
+		artifacts.map((artifact) => artifact.digest),
+		artifactRoot,
+	);
+	return artifacts.every((artifact, index) =>
+		artifactUnchanged(artifact, current[index]),
+	);
+}
+
 function artifactUnchanged(
 	artifact: BuildFrontendArtifactIdentity,
 	current: BuildFrontendArtifactIdentity | undefined,
@@ -481,12 +494,7 @@ function loadCached(
 		!manifest.resolutionInputs.every(moduleResolutionInputUnchanged) ||
 		!Array.isArray(manifest.absentProbes) ||
 		!manifest.absentProbes.every(absentProbesUnchanged) ||
-		!manifest.runtimeArtifacts.every((artifact) =>
-			artifactUnchanged(
-				artifact,
-				frontendArtifactIdentity(artifact.digest, artifactRoot),
-			),
-		) ||
+		!runtimeArtifactsUnchanged(manifest.runtimeArtifacts, artifactRoot) ||
 		(manifest.fragmentCompilerArtifacts !== undefined &&
 			(!Array.isArray(manifest.fragmentCompilerArtifacts) ||
 				manifest.fragmentCompilerArtifacts.length !== manifest.runtimeArtifacts.length ||
