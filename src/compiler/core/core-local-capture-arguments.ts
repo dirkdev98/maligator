@@ -2,6 +2,7 @@ import { CoreFunctionBuilder } from "./core-builder.ts";
 import type { ConstructedCoreCompilation } from "./core-compilation.ts";
 import { CoreEditor } from "./core-editor.ts";
 import { removeUnsharedProof } from "./core-effect-proof-edits.ts";
+import { recordCoreFunctionDerivation } from "./core-function-derivations.ts";
 import { buildCoreControlFlow, coreTerminatorInput } from "./core-ir-control-flow.ts";
 import type { CoreControlFlow } from "./core-ir-control-flow.ts";
 import { coreFunctionId, coreInstructionId } from "./core-ir.ts";
@@ -705,6 +706,12 @@ export function liftLocalCaptureArguments(
 		// The creator is synchronously suspended during every admitted call. No other
 		// function or arguments alias can write these bindings until the call returns.
 		const target = liftHelper(program, fn, blocks, slots);
+		recordCoreFunctionDerivation(program, target, {
+			kind: "lifted-captures",
+			target: fn.id,
+			owner: coreFunctionId(slots[0]!.owner),
+			slots: slots.map((slot) => slot.index),
+		});
 		const caller = program.function(plans[0]!.caller);
 		const editor = CoreEditor.open(program, caller.id);
 		for (const { instruction, calls, preserveIdentity } of plans) {
