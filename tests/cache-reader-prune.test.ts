@@ -225,3 +225,64 @@ it("keeps other frontend entries valid when one publication encounters a transie
 		rmSync(directory, { recursive: true, force: true });
 	}
 });
+
+it("keeps a blob referenced by an action published after the sweep inventories its actions", () => {
+	const directory = mkdtempSync(path.join(tmpdir(), "mal-cache-publication-"));
+	try {
+		const result = spawnSync(
+			process.execPath,
+			[
+				"--input-type=module",
+				"--eval",
+				`
+				import fs from "node:fs";
+				import * as path from "node:path";
+				import { spawnSync } from "node:child_process";
+				import { syncBuiltinESMExports } from "node:module";
+				import { artifactActionKey, artifactOutput, artifactProducer, readArtifactAction } from ${source("artifact-store")};
+				import { ARTIFACT_STORE_DIRECTORY, pruneMaligatorCache } from ${source("cache-management")};
+				const root = path.resolve("cache");
+				const producer = artifactProducer("fixture", 1, "test");
+				const first = artifactActionKey(producer, "first");
+				const second = artifactActionKey(producer, "second");
+				fs.writeFileSync("payload", "shared data");
+				const publish = (action) => {
+					const result = spawnSync(process.execPath, ["--input-type=module", "--eval", \`
+						import { publishArtifactAction } from ${source("artifact-store")};
+						const [root, producer, action] = process.argv.slice(1);
+						publishArtifactAction(root, "fixture", producer, action, [{ name: "payload", file: "payload" }]);
+					\`, root, producer, action], { encoding: "utf8", timeout: 5000 });
+					if (result.status !== 0) throw new Error(result.stderr || String(result.error));
+				};
+				publish(first);
+				const store = path.join(root, ARTIFACT_STORE_DIRECTORY);
+				fs.unlinkSync(path.join(store, "actions", "fixture", producer, first + ".json"));
+				const readdir = fs.readdirSync;
+				fs.readdirSync = (file, ...args) => {
+					if (file === path.join(store, "blobs", "sha256")) {
+						fs.readdirSync = readdir;
+						syncBuiltinESMExports();
+						publish(second);
+					}
+					return readdir(file, ...args);
+				};
+				syncBuiltinESMExports();
+				pruneMaligatorCache({ cacheRoot: root, maxBytes: 0, protectMs: 0, nowMs: Date.now() + 60_000 });
+				const restored = readArtifactAction(root, "fixture", producer, second);
+				if (restored !== undefined)
+					console.log(fs.readFileSync(artifactOutput(restored, "payload").path, "utf8"));
+				`,
+			],
+			{
+				cwd: directory,
+				env: { ...process.env, MALIGATOR_CACHE_MAINTENANCE: "off" },
+				encoding: "utf8",
+				timeout: 15_000,
+			},
+		);
+		expect(result.status, result.stderr).toBe(0);
+		expect(result.stdout.trim()).toBe("shared data");
+	} finally {
+		rmSync(directory, { recursive: true, force: true });
+	}
+});

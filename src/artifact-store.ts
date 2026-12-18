@@ -21,10 +21,10 @@ import {
 } from "node:fs";
 import type { Stats } from "node:fs";
 import * as path from "node:path";
-import { writeFileAtomically } from "./atomic-file.ts";
 import {
 	ARTIFACT_STORE_DIRECTORY,
 	pinCacheArtifact,
+	publishCacheManifest,
 	recordCacheGrowth,
 	touchCacheEntry,
 } from "./cache-management.ts";
@@ -417,6 +417,7 @@ export function publishArtifactAction(
 	publications: ReadonlyArray<ArtifactPublication>,
 	inputActions?: ReadonlyArray<string>,
 ): ArtifactAction {
+	const manifestPath = actionManifestPath(root, stage, producer, action);
 	if (publications.length === 0) throw new Error("an artifact action needs an output");
 	const names = new Set<string>();
 	const outputs = publications.map((publication) => {
@@ -452,8 +453,10 @@ export function publishArtifactAction(
 		inputActions,
 		outputs: outputs.map(({ path: _blob, ...output }) => output),
 	};
-	writeFileAtomically(
-		actionManifestPath(root, stage, producer, action),
+	publishCacheManifest(
+		root,
+		manifestPath,
+		outputs.map((output) => output.path),
 		`${JSON.stringify(manifest)}\n`,
 	);
 	return { stage, producer, action, outputs };

@@ -1,9 +1,9 @@
 import { readFileSync } from "node:fs";
 import * as path from "node:path";
 import { readVerifiedArtifact } from "./artifact-store.ts";
-import { writeFileAtomically } from "./atomic-file.ts";
 import type { ResolvedBuildConfig } from "./build-config.ts";
 import { assertEvalPolicy, assertRegexpPolicy } from "./build-config.ts";
+import { publishCacheManifest } from "./cache-management.ts";
 import { maligatorCacheDirectory } from "./cache-root.ts";
 import {
 	compilerConfigurationIdentity,
@@ -659,8 +659,10 @@ function rebasedImage(
 		module: rebase(surface.module),
 	}));
 	const { stats } = reference;
-	writeFileAtomically(
+	publishCacheManifest(
+		path.dirname(environment.artifactRoot),
 		file,
+		[runtimeArtifact.path],
 		`${JSON.stringify({
 			schema: LINKED_IMAGE_SCHEMA,
 			runtimeArtifact,
@@ -803,8 +805,12 @@ export function compileLinkedImage(
 		native = { compilerArtifact, programImage };
 	}
 	const runtimeArtifact = publishFrontendWire(wire, environment.artifactRoot);
-	writeFileAtomically(
+	publishCacheManifest(
+		path.dirname(environment.artifactRoot),
 		referencePath(environment, key, shared ? undefined : packageRoot),
+		native === undefined
+			? [runtimeArtifact.path]
+			: [runtimeArtifact.path, native.compilerArtifact.path],
 		`${JSON.stringify({
 			schema: LINKED_IMAGE_SCHEMA,
 			runtimeArtifact,

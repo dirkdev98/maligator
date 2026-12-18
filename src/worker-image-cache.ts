@@ -1,8 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { readVerifiedArtifact } from "./artifact-store.ts";
-import { writeFileAtomically } from "./atomic-file.ts";
-import { pinCacheArtifact } from "./cache-management.ts";
+import { pinCacheArtifact, publishCacheManifest } from "./cache-management.ts";
 import { maligatorCacheDirectory } from "./cache-root.ts";
 import type { WorkerEntryDeclaration } from "./compiler/frontend/worker-entries.ts";
 import { developmentWorkerManifest } from "./compiler/pipeline/compile-worker-images.ts";
@@ -120,9 +119,15 @@ export function cacheDevelopmentWorkerManifest(
 		"worker-manifests",
 		`${frontendDigest(source)}.json`,
 	);
-	if (!pinCacheArtifact(maligatorCacheDirectory(cacheDirectory), file))
+	const root = maligatorCacheDirectory(cacheDirectory);
+	if (!pinCacheArtifact(root, file))
 		throw new Error(`unable to pin worker manifest: ${file}`);
-	writeFileAtomically(file, source);
+	publishCacheManifest(
+		root,
+		file,
+		manifest.entries.map(({ wirePath }) => wirePath),
+		source,
+	);
 	return file;
 }
 

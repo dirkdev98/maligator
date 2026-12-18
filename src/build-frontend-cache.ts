@@ -6,12 +6,11 @@ import {
 	verifyArtifactFile,
 } from "./artifact-store.ts";
 import { embedDeclarationsOf, embedDeclarationsOfWires } from "./assets.ts";
-import { writeFileAtomically } from "./atomic-file.ts";
 import type { ResolvedBuildConfig } from "./build-config.ts";
 import { assertEvalPolicy, assertRegexpPolicy } from "./build-config.ts";
 import { compileBuildFragments } from "./build-fragment-cache.ts";
 import type { CompiledBuildFragments } from "./build-fragment-cache.ts";
-import { BUILD_FRONTEND_DIRECTORY } from "./cache-management.ts";
+import { BUILD_FRONTEND_DIRECTORY, publishCacheManifest } from "./cache-management.ts";
 import { maligatorCacheDirectory } from "./cache-root.ts";
 import {
 	compilerConfigurationIdentity,
@@ -1297,8 +1296,22 @@ function prepareBuildFrontend(
 		// A forced compile builds one image where fragments apply; publishing it would
 		// hand later unforced builds a different program shape under the same identity.
 		if (!liveProfile && (!forceCompile || !fragmentsApply))
-			writeFileAtomically(
+			publishCacheManifest(
+				path.dirname(artifactRoot),
 				manifestPath(root, entrypoint, identity),
+				[
+					...runtimeArtifacts.map(({ digest }) => frontendWirePath(digest, artifactRoot)),
+					...(fragmentCompilerArtifacts ?? []).map(({ digest }) =>
+						frontendCompilerArtifactPath(digest, artifactRoot),
+					),
+					...(compilerArtifact === undefined
+						? []
+						: [frontendCompilerArtifactPath(compilerArtifact.digest, artifactRoot)]),
+					...workerArtifacts.flatMap(({ runtime, compiler }) => [
+						runtime.path,
+						compiler.path,
+					]),
+				],
 				`${JSON.stringify({
 					schema: BUILD_FRONTEND_CACHE_SCHEMA,
 					closure: {
