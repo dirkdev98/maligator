@@ -46,7 +46,11 @@ export type ReplayModel =
 	| "B-retry-bound"
 	| "B-estimated"
 	| "B-no-retry";
-export type ReplaySchedule = "fixed-groups" | "largest-ready-first" | "dynamic-batches";
+export type ReplaySchedule =
+	| "interleaved-groups"
+	| "weighted-groups"
+	| "largest-ready-first"
+	| "dynamic-batches";
 
 export const REPLAY_MODELS: ReadonlyArray<ReplayModel> = [
 	"A",
@@ -59,10 +63,23 @@ export const REPLAY_MODELS: ReadonlyArray<ReplayModel> = [
 	"B-no-retry",
 ];
 export const REPLAY_SCHEDULES: ReadonlyArray<ReplaySchedule> = [
-	"fixed-groups",
+	"interleaved-groups",
+	"weighted-groups",
 	"largest-ready-first",
 	"dynamic-batches",
 ];
+// Every schedule dispatches only sessions inside the lookahead window, and the owner
+// commits in original order.
+const SCHEDULE_NOTES: Record<ReplaySchedule, string> = {
+	"interleaved-groups":
+		"fixed ownership: eligible sessions go round-robin by ordinal to the owner and the workers, and each runs its own in order",
+	"weighted-groups":
+		"fixed ownership balanced by cost inside each window-sized block: largest first to the least loaded participant, where the owner starts with its dispatch and commit work and takes only sessions as light as those that would fill its share, and a session heavier than an even share gets a worker to itself",
+	"largest-ready-first":
+		"dynamic: an idle worker takes the most expensive ready session in the window",
+	"dynamic-batches":
+		"dynamic: an idle worker takes ready sessions in ordinal order until the batch reaches its target work or size",
+};
 
 const MODEL_NOTES: Record<ReplayModel, string> = {
 	A: "ordered queries on the owner: a session with any firstSerial event runs on the owner at its turn",
@@ -155,7 +172,7 @@ const PARAMETER_NOTES: Record<keyof ReplayParameters, string> = {
 	bandwidthSlowdownPerParticipant:
 		"work stretch per additional concurrent participant for memory bandwidth; unmeasured",
 	lookahead:
-		"sessions past the commit position that dynamic schedules may dispatch (bounds staged results); fixed groups ignore it",
+		"sessions past the commit position that a schedule may dispatch (bounds staged results)",
 	batchTargetNs: "dynamic and fixed-group batches close at this much session work",
 	maxBatchSessions: "dynamic and fixed-group batches close at this many sessions",
 	maxPacketFacts: "a model B session needing more facts than this stays on the owner",
@@ -1036,7 +1053,9 @@ function simulate(
 	const waitsForDependencies = model === "B-wait";
 	const waitsForDeclared = model === "B-declared";
 	const groups =
-		schedule === "fixed-groups" ? fixedGroups(sessions, participants) : undefined;
+		schedule === "interleaved-groups" || schedule === "weighted-groups"
+			? fixedGroups(sessions, participants, schedule, parameters)
+			: undefined;
 	const groupNext = new Int32Array(participants);
 	let staged = 0;
 	let front = 0;
@@ -1224,20 +1243,75 @@ function simulate(
 	return { makespanNs: t, owner, workerBusyNs: [...workerBusy], ...counts };
 }
 
-/** Contiguous ordinal ranges of eligible sessions with equal work; group 0 is the owner's. */
+/**
+ * Fixed ownership of the eligible sessions; group 0 is the owner's. The window keeps
+ * consecutive ordinals in flight together, so both variants spread them over every
+ * participant: interleaving by ordinal, or weighting by cost inside each window-sized block.
+ * The owner commits in order and prepares every batch, so it only computes ahead in the
+ * gaps before a worker's result arrives, and a long session there would leave the workers
+ * without batches. Weighting therefore assigns each block largest first to the least loaded
+ * participant, where the owner starts with its own dispatch and commit work and takes no
+ * session heavier than the lightest ones that would fill its share. A session heavier than
+ * an even share keeps a worker to itself.
+ */
 function fixedGroups(
 	sessions: ReadonlyArray<SimSession>,
 	participants: number,
+	schedule: "interleaved-groups" | "weighted-groups",
+	parameters: ReplayParameters,
 ): Array<Array<number>> {
-	const eligible = sessions.filter((session) => !session.owner);
-	const total = eligible.reduce((sum, session) => sum + session.work, 0);
 	const groups: Array<Array<number>> = Array.from({ length: participants }, () => []);
-	let done = 0;
-	for (const session of eligible) {
-		const group = Math.min(participants - 1, Math.floor((done / total) * participants));
-		groups[group]!.push(session.ordinal);
-		done += session.work;
+	if (schedule === "interleaved-groups" || participants === 1) {
+		let next = 0;
+		for (const session of sessions)
+			if (!session.owner) groups[next++ % participants]!.push(session.ordinal);
+		return groups;
 	}
+	const cost = (session: SimSession) => session.workerExtra + session.workerWork;
+	const load = new Float64Array(participants);
+	for (let start = 0; start < sessions.length; start += parameters.lookahead) {
+		const block = sessions.slice(start, start + parameters.lookahead);
+		let ownerLoad = 0;
+		for (const session of block)
+			ownerLoad += session.owner
+				? session.work + session.commitLocal
+				: session.prep + session.commitRemote;
+		const eligible = block
+			.filter((session) => !session.owner)
+			.sort((left, right) => cost(right) - cost(left) || left.ordinal - right.ordinal);
+		let total = eligible.reduce((sum, session) => sum + cost(session), ownerLoad);
+		let sharing = participants;
+		let alone = 0;
+		while (
+			alone < eligible.length &&
+			sharing > 1 &&
+			cost(eligible[alone]!) > total / sharing
+		) {
+			total -= cost(eligible[alone]!);
+			sharing--;
+			alone++;
+		}
+		// The owner takes no session heavier than the lightest ones that fill its share.
+		let ownerLimit = -Infinity;
+		let filled = ownerLoad;
+		for (let index = eligible.length - 1; index >= alone; index--) {
+			const session = eligible[index]!;
+			if (filled + session.sideWork > total / sharing) break;
+			filled += session.sideWork;
+			ownerLimit = session.sideWork;
+		}
+		load.fill(0);
+		load[0] = ownerLoad;
+		for (const session of eligible) {
+			let participant = session.sideWork <= ownerLimit ? 0 : 1;
+			for (let other = participant + 1; other < participants; other++)
+				if (load[other]! < load[participant]!) participant = other;
+			load[participant] =
+				load[participant]! + (participant === 0 ? session.sideWork : cost(session));
+			groups[participant]!.push(session.ordinal);
+		}
+	}
+	for (const group of groups) group.sort((left, right) => left - right);
 	return groups;
 }
 
@@ -1260,7 +1334,7 @@ export interface ProbeSummary {
 		/** Share of measured stale causes that are declared. */
 		readonly causesCovered: number;
 	};
-	/** B-retry-bound's best windowed schedule at four participants, per lookahead. */
+	/** B-retry-bound's best schedule at four participants, per lookahead. */
 	readonly staleShares: ReadonlyArray<{
 		readonly lookahead: number;
 		readonly schedule: ReplaySchedule;
@@ -1362,6 +1436,7 @@ export interface ReplayReport {
 	readonly parameters: ReplayParameters;
 	readonly parameterNotes: Record<keyof ReplayParameters, string>;
 	readonly models: Record<ReplayModel, string>;
+	readonly schedules: Record<ReplaySchedule, string>;
 	readonly scaling: {
 		readonly phaseFactors: ReadonlyArray<number>;
 		readonly overallFactor: number;
@@ -1650,6 +1725,7 @@ export function replayPrimaryAhead(
 	return {
 		reference,
 		parameters: chosen,
+		schedules: SCHEDULE_NOTES,
 		host: measured.host,
 		loopNs: scaled.serialLoopNs,
 		sessions: measured.sessions.length,
@@ -1673,11 +1749,14 @@ function formatPrimaryAheadReplay(report: PrimaryAheadReplayReport): string {
 		`Committed ${report.eligible} of ${report.sessions} attempts, with ${seconds(report.eligibleNs)} s of serial work`,
 		...Object.entries(report.fallbacks).map(([reason, count]) => `  ${reason} ${count}`),
 		"Each replayed attempt uses the recorded dispatch snapshot and outcomes. Costs include measured dispatch, owner proof preparation, validation, publication and failed attempts. Packet packing, transfer and contention use the replay parameters.",
+		"Schedules (each dispatches inside the lookahead window; the owner commits in order):",
+		...REPLAY_SCHEDULES.map((schedule) => `  ${schedule}: ${report.schedules[schedule]}`),
+		"Four participants:",
 		...report.runs
 			.filter((run) => run.participants === 4)
 			.map(
 				(run) =>
-					`  ${run.schedule} saves ${seconds(run.savingNs)} s, with ${run.result.retries} reruns`,
+					`  ${run.schedule} saves ${seconds(run.savingNs)} s, with ${run.result.workerSessions} sessions on workers and ${run.result.retries} reruns`,
 			),
 		`Four participants ${report.passes ? "reach" : "miss"} 5% (${seconds(report.neededNs)} s)`,
 	].join("\n");
@@ -1939,19 +2018,17 @@ export function replayPrimaryTrace(
 				if (declared.has(ordinal)) causesDeclared++;
 			}
 		}
-		// Fixed groups ignore the lookahead, so they cannot show its effect.
-		const windowed = REPLAY_SCHEDULES.filter((schedule) => schedule !== "fixed-groups");
 		const staleShares = PROBE_LOOKAHEADS.map((lookahead) => {
 			const chosen = { ...parameters, lookahead };
 			let bound: ReplayRun | undefined;
-			for (const schedule of windowed) {
+			for (const schedule of REPLAY_SCHEDULES) {
 				const candidate = run("B-retry-bound", schedule, 4, chosen);
 				if (bound === undefined || candidate.savingNs > bound.savingNs) bound = candidate;
 			}
 			const savings: Partial<Record<ReplayModel, number>> = {};
 			for (const model of ["B-retry", "B-declared", "B-retry-bound"] as const)
 				savings[model] = Math.max(
-					...windowed.map((schedule) => run(model, schedule, 4, chosen).savingNs),
+					...REPLAY_SCHEDULES.map((schedule) => run(model, schedule, 4, chosen).savingNs),
 				);
 			return {
 				lookahead,
@@ -2006,6 +2083,7 @@ export function replayPrimaryTrace(
 		parameters,
 		parameterNotes: PARAMETER_NOTES,
 		models: MODEL_NOTES,
+		schedules: SCHEDULE_NOTES,
 		scaling: {
 			phaseFactors: scaled.phaseFactors,
 			overallFactor: scaled.overallFactor,
@@ -2125,6 +2203,9 @@ export function formatReplayReport(report: ReplayReport): string {
 			);
 	}
 	lines.push(
+		"",
+		"schedules (each dispatches inside the lookahead window; the owner commits in order):",
+		...REPLAY_SCHEDULES.map((schedule) => `  ${schedule}: ${report.schedules[schedule]}`),
 		"",
 		"0.2.3 costed schedules, saving s at 1/2/3/4 participants (share of wall at 4):",
 	);

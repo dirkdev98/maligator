@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import {
 	DEFAULT_PARAMETERS,
+	REPLAY_SCHEDULES,
 	checkSerialReproduction,
 	lowerBound,
 	parsePrimaryTrace,
@@ -8,7 +9,12 @@ import {
 	replayPrimaryAhead,
 	replayPrimaryTrace,
 } from "../scripts/core-primary-replay.ts";
-import type { SerialReference } from "../scripts/core-primary-replay.ts";
+import type {
+	ReplayModel,
+	ReplayParameters,
+	ReplaySchedule,
+	SerialReference,
+} from "../scripts/core-primary-replay.ts";
 
 const PHASES = [
 	"post-barrier-local-optimization",
@@ -188,6 +194,101 @@ it.each([
 	},
 );
 
+const IDEAL_TOLERANCE = 0.05;
+const CONTROL_SESSIONS = 1024;
+const CONTROL_SESSION_NS = 1e6;
+const CONTROL_LOOKAHEAD = 32;
+
+const ZERO_COSTS: ReplayParameters = {
+	...DEFAULT_PARAMETERS,
+	dispatchNs: 0,
+	batchNs: 0,
+	transferNsPerInstruction: 0,
+	factNs: 0,
+	validationNsPerFact: 0,
+	commitNs: 0,
+	appendMergeNs: 0,
+	ownerSetupNs: 0,
+	workerSetupNs: 0,
+	gcCoresPerParticipant: 0,
+	bandwidthSlowdownPerParticipant: 0,
+	lookahead: CONTROL_LOOKAHEAD,
+};
+
+/** Every model and schedule at four participants, without costs or contention. */
+function controlRuns(sessions: ReadonlyArray<SyntheticSession>) {
+	const text = traceText(sessions, 0, true);
+	return replayPrimaryTrace(parsePrimaryTrace(text), referenceFor(text), ZERO_COSTS, {
+		sensitivity: false,
+	}).runs.filter((run) => run.participants === 4);
+}
+
+function equalSessions(): Array<SyntheticSession> {
+	return Array.from({ length: CONTROL_SESSIONS }, () => ({ ns: CONTROL_SESSION_NS }));
+}
+
+it("reaches the ideal four-way time on equal independent sessions with every schedule", () => {
+	const ideal = (CONTROL_SESSIONS * CONTROL_SESSION_NS) / 4;
+	const runs = controlRuns(equalSessions());
+	expect(new Set(runs.map((run) => run.schedule))).toEqual(new Set(REPLAY_SCHEDULES));
+	for (const run of runs)
+		expect(run.loopNs, `${run.model} ${run.schedule}`).toBeLessThanOrEqual(
+			ideal * (1 + IDEAL_TOLERANCE),
+		);
+});
+
+it("balances by weight the costs that interleaving piles onto one participant", () => {
+	const sessions = Array.from({ length: CONTROL_SESSIONS }, (_, ordinal) => ({
+		ns: ordinal % 4 === 0 ? 7 * CONTROL_SESSION_NS : CONTROL_SESSION_NS,
+	}));
+	const ideal = sessions.reduce((sum, session) => sum + session.ns, 0) / 4;
+	const runs = controlRuns(sessions);
+	const loop = (schedule: ReplaySchedule) =>
+		runs.find((run) => run.model === "A" && run.schedule === schedule)!.loopNs;
+	const tolerance = 0.1;
+	expect(loop("weighted-groups")).toBeLessThanOrEqual(ideal * (1 + tolerance));
+	expect(loop("interleaved-groups")).toBeGreaterThan(ideal * (1 + tolerance));
+});
+
+it("holds the loop for a dominant session plus the work outside its window", () => {
+	const sessions = equalSessions();
+	const dominantNs = (CONTROL_SESSIONS * CONTROL_SESSION_NS) / 2;
+	sessions[CONTROL_SESSIONS / 2] = { ns: dominantNs };
+	// Only the sessions inside the window on either side can run beside the dominant one.
+	const outside = CONTROL_SESSIONS - 1 - 2 * (CONTROL_LOOKAHEAD - 1);
+	const windowBound = dominantNs + (outside * CONTROL_SESSION_NS) / 4;
+	for (const run of controlRuns(sessions)) {
+		expect(run.loopNs, `${run.model} ${run.schedule}`).toBeGreaterThanOrEqual(
+			windowBound,
+		);
+		expect(run.loopNs, `${run.model} ${run.schedule}`).toBeLessThanOrEqual(
+			windowBound * (1 + IDEAL_TOLERANCE),
+		);
+	}
+});
+
+/** Each session reads a cell its predecessor changes, so none can run ahead. */
+function chainSessions(): Array<SyntheticSession> {
+	return Array.from({ length: CONTROL_SESSIONS }, (_, ordinal) => ({
+		ns: CONTROL_SESSION_NS,
+		...(ordinal === 0
+			? {}
+			: { serial: "shared-static-cell-query", cellQueryWriter: ordinal - 1 }),
+		changedCells: [`global:${ordinal + 1}`],
+	}));
+}
+
+// B-no-retry assumes every validation passes and B-estimated that an answer whose recorded
+// class never changes stays valid, so both see no chain.
+const STALE_BLIND_MODELS: ReadonlyArray<ReplayModel> = ["B-no-retry", "B-estimated"];
+
+it("saves nothing on a chain of dependent sessions with any schedule", () => {
+	const serialNs = CONTROL_SESSIONS * CONTROL_SESSION_NS;
+	for (const run of controlRuns(chainSessions()))
+		if (!STALE_BLIND_MODELS.includes(run.model))
+			expect(run.loopNs, `${run.model} ${run.schedule}`).toBeGreaterThanOrEqual(serialNs);
+});
+
 /**
  * A long first session, then a writer and three readers of cells it may change. Workers
  * start while the first session runs, so the readers are dispatched before the writer
@@ -306,38 +407,41 @@ it("rejects cost samples that name a different function from the serial trace", 
 	).toThrow("mismatched run-ahead record at ordinal 0");
 });
 
-it("keeps fixed replay groups inside the measured dispatch window", () => {
-	const text = traceText(Array.from({ length: 32 }, () => ({ ns: 1e6 })));
-	const lookahead = 4;
-	const measurements = readPrimaryAheadCosts(
-		JSON.stringify({
-			primary: { host: "node", isolation: `ahead:${lookahead}` },
-			primaryCosts: {
-				sessions: Array.from({ length: 32 }, (_, ordinal) => ({
-					ordinal,
-					function: ordinal + 100,
-					dispatchedAfter: Math.max(-1, ordinal - lookahead),
-					outcome: "committed",
-					fallbackReasons: [],
-					dispatchNs: 10,
-					projectionNs: 5,
-					runNs: 1e6,
-					validationNs: 30,
-					commitNs: 20,
-					projectedReads: {},
-				})),
-			},
-		}),
-	);
-	const report = replayPrimaryAhead(
-		parsePrimaryTrace(text),
-		referenceFor(text),
-		measurements,
-		{ ...DEFAULT_PARAMETERS, workerSetupNs: 0, ownerSetupNs: 0 },
-	);
-	const fixed = report.runs.find(
-		(run) => run.participants === 4 && run.schedule === "fixed-groups",
-	)!;
-	expect(fixed.result.workerSessions).toBeGreaterThan(0);
-	expect(fixed.result.maxStaged).toBeLessThanOrEqual(lookahead);
-});
+it.each(["interleaved-groups", "weighted-groups"] as const)(
+	"keeps %s inside the measured dispatch window",
+	(schedule) => {
+		const text = traceText(Array.from({ length: 32 }, () => ({ ns: 1e6 })));
+		const lookahead = 4;
+		const measurements = readPrimaryAheadCosts(
+			JSON.stringify({
+				primary: { host: "node", isolation: `ahead:${lookahead}` },
+				primaryCosts: {
+					sessions: Array.from({ length: 32 }, (_, ordinal) => ({
+						ordinal,
+						function: ordinal + 100,
+						dispatchedAfter: Math.max(-1, ordinal - lookahead),
+						outcome: "committed",
+						fallbackReasons: [],
+						dispatchNs: 10,
+						projectionNs: 5,
+						runNs: 1e6,
+						validationNs: 30,
+						commitNs: 20,
+						projectedReads: {},
+					})),
+				},
+			}),
+		);
+		const report = replayPrimaryAhead(
+			parsePrimaryTrace(text),
+			referenceFor(text),
+			measurements,
+			{ ...DEFAULT_PARAMETERS, workerSetupNs: 0, ownerSetupNs: 0 },
+		);
+		const fixed = report.runs.find(
+			(run) => run.participants === 4 && run.schedule === schedule,
+		)!;
+		expect(fixed.result.workerSessions).toBeGreaterThan(0);
+		expect(fixed.result.maxStaged).toBeLessThanOrEqual(lookahead);
+	},
+);

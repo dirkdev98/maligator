@@ -708,6 +708,11 @@ kinds and lexical slot writers it changed, and pass that trace with `--probe` so
 retries count only consults that really change. The probe runs its own analyses,
 so it costs time and memory but leaves the output unchanged.
 
+Every schedule dispatches only inside the lookahead window, and the owner commits
+in order. Fixed groups therefore interleave ownership or balance it by cost: a
+participant that owned a contiguous range would wait for the window to reach it.
+`replay.txt` states each schedule's rule.
+
 The isolated primary path measures worker costs and staleness on one thread.
 `MAL_CORE_PRIMARY_ISOLATION=inline` runs each session on a private store rebuilt
 from its function record, stages its program writes and publishes them at its
