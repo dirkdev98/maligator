@@ -831,6 +831,70 @@ new Worker(new URL("./worker.mjs", import.meta.url));\n`,
 		expect(compile(entrypoint, cacheDirectory).cache).toBe("miss");
 	});
 
+	it.each([
+		{ mode: "a one-shot command", retained: false },
+		{ mode: "a watched session", retained: true },
+	])("re-resolves an import whose resolved file is deleted in $mode", ({ retained }) => {
+		const root = temporaryDirectory();
+		try {
+			const entrypoint = path.join(root, "entry.mjs");
+			const first = path.join(root, "value.js");
+			const fallback = path.join(root, "value.ts");
+			write(path.join(root, "package.json"), '{"type":"module"}\n');
+			write(entrypoint, 'import { value } from "./value"; console.log(value);\n');
+			write(first, 'export const value = "first";\n');
+			write(fallback, 'export const value = "fallback";\n');
+			const cacheDirectory = path.join(root, "cache");
+			const session = retained ? new BuildCompilationSession() : undefined;
+			const before = compile(entrypoint, cacheDirectory, session);
+			expect(before.dependencies).toContain(first);
+
+			rmSync(first);
+			session?.invalidate(first);
+			const after = compile(entrypoint, cacheDirectory, session);
+			expect(after.cache).toBe("miss");
+			expect(after.dependencies).toContain(fallback);
+			expect(after.wire).not.toEqual(before.wire);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("recompiles a watched build after its package link is retargeted", () => {
+		const root = temporaryDirectory();
+		try {
+			const entrypoint = path.join(root, "entry.mjs");
+			const link = path.join(root, "node_modules/linked");
+			write(path.join(root, "package.json"), '{"type":"module"}\n');
+			write(entrypoint, 'import linked from "linked"; console.log(linked);\n');
+			for (const target of ["first", "second"]) {
+				mkdirSync(path.join(root, "links", target), { recursive: true });
+				write(
+					path.join(root, "links", target, "package.json"),
+					'{"type":"module","exports":"./index.js"}\n',
+				);
+				write(
+					path.join(root, "links", target, "index.js"),
+					`export default "${target}";\n`,
+				);
+			}
+			mkdirSync(path.dirname(link));
+			symlinkSync("../links/first", link);
+			const cacheDirectory = path.join(root, "cache");
+			const session = new BuildCompilationSession();
+			const before = compile(entrypoint, cacheDirectory, session);
+
+			rmSync(link);
+			symlinkSync("../links/second", link);
+			session.invalidate(link);
+			const after = compile(entrypoint, cacheDirectory, session);
+			expect(after.cache).toBe("miss");
+			expect(after.wire).not.toEqual(before.wire);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	it("invalidates a retained build when a platform module's bytes change", () => {
 		const root = temporaryDirectory();
 		try {

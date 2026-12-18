@@ -37,6 +37,7 @@ import type {
 import {
 	buildModuleGraph,
 	moduleResolutionInputUnchanged,
+	resolutionInputsBeyondFiles,
 } from "./compiler/frontend/module-graph.ts";
 import { collectPrimordialMutationDiagnostics } from "./compiler/frontend/primordial-diagnostics.ts";
 import {
@@ -126,6 +127,7 @@ interface BuildFrontendManifest {
 	/** The full execution snapshot when a module reads it as a value. */
 	execution: string | null;
 	watchProxyCommand?: Execution["command"] | null;
+	/** Resolver observations that checking `dependencies` does not already prove. */
 	resolutionInputs: Array<ModuleResolutionInput>;
 	workerArtifacts: Array<WorkerImageArtifact>;
 	embedDeclarations: Array<EmbedDeclaration>;
@@ -1315,7 +1317,10 @@ function prepareBuildFrontend(
 					...(compilerArtifact === undefined ? {} : { compilerArtifact }),
 					imageStats,
 					entrypoint,
-					resolutionInputs,
+					resolutionInputs: resolutionInputsBeyondFiles(
+						resolutionInputs,
+						dependencies.map((dependency) => dependency.path),
+					),
 					dependencies,
 					diagnostics,
 					optimizationDetails,

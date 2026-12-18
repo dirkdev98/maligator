@@ -2948,6 +2948,41 @@ export function moduleResolutionInputUnchanged(input: unknown): boolean {
 }
 
 /**
+ * The observations a check of `files` as unchanged regular files does not already
+ * prove. Such a check proves each file's kind, stands in for its identity by
+ * comparing its contents, and, since its path resolved, proves each ancestor is a
+ * directory.
+ */
+export function resolutionInputsBeyondFiles(
+	inputs: ReadonlyArray<ModuleResolutionInput>,
+	files: Iterable<string>,
+): Array<ModuleResolutionInput> {
+	const checked = new Set(files);
+	const directories = new Set<string>();
+	for (const file of checked) {
+		for (let directory = path.dirname(file); !directories.has(directory);) {
+			directories.add(directory);
+			const parent = path.dirname(directory);
+			if (parent === directory) break;
+			directory = parent;
+		}
+	}
+	return inputs.filter(([key, observation]) => {
+		const target = key.slice(5);
+		switch (observationKind(key)) {
+			case "json":
+				return !checked.has(target);
+			case "kind":
+				return observation === "f"
+					? !checked.has(target)
+					: observation !== "d" || !directories.has(target);
+			case "real":
+				return true;
+		}
+	});
+}
+
+/**
  * What resolution sees of a path, observed once per walk. A module being analysed
  * records every observation, cached or not, so its memoized load stays valid
  * exactly while they all repeat.
