@@ -541,30 +541,28 @@ Runtime eval may remove source closure without invalidating authority closure.
       exhaustion. Add only counters needed to prove limits and require end-to-end evidence
       before narrowing indexes or growing caches.
 
-- [ ] Reopen the primary worker pilot with a full replica per worker. Lookahead 32
-      commits 12,304 of 12,593 frozen self-compile attempts, and the join adopts
-      verified private stores. The experimental `helper` option already runs attempts
-      on one `node:worker_threads` helper with parity, but its replica holds only the
-      attempted function and answers 528 attempts: the rest read committed-state
-      projections (6,647), build a witness (3,716), stage other writes (940) or scan
-      function IDs (675). Workers need the whole committed program: install all
-      12,593 records at setup (127 MB clone, 0.77 s per worker on Node) and apply every
-      commit in order (1.46 s per worker). With that charged and the route's measured
-      channel costs, the four-participant replay saves 5.13–5.77 s with
-      largest-ready-first against a 4.01 s gate when the owner trusts helper
-      verification where relocation keeps references, or 4.86–5.50 s if it
-      re-verifies every received record (indicative, Node-measured transport on
-      native owner costs). Confirm the margin with interleaved native runs on an idle
-      machine.
+- [ ] Reprice the primary worker pilot before building full replicas. Lookahead 32
+      commits 12,304 of 12,593 frozen self-compile attempts, and the experimental
+      `helper` option runs attempts on one `node:worker_threads` helper with parity,
+      but a one-function replica answers only 528 attempts: workers need the whole
+      committed program installed at setup and every commit applied in order. Three
+      quiet native pairs matched the serial oracle, but the serial primary loop is now
+      about 14.2 s, not 17.6 s. With the current serial trace, native clone transport,
+      full replica setup and refresh, and owner re-verification, the four-participant
+      replay saves 2.67-3.10 s with largest-ready-first against a 4.01 s gate; the
+      Node-measured replica channel raises that to 3.21-3.64 s. Price a cheaper
+      ordered refresh and receiver path on the current serial reference before
+      reopening the pilot.
 
-- [ ] Serialize the run-ahead join for worker results. Reads are closures and effects
-      hold store references and identity tokens, so a worker result needs its read
-      set as (kind, key, observed answer) with an owner-side validator per kind, and
-      its staged writes, witness forks and static-cell attempt as data. Static-cell
-      attempts hold 76% of attempt time, and their journals carry about 800,000
-      entries over the loop (81,350 queries naming 713,492 functions). Number the
-      static-cell revisions instead of using identity tokens, and serialize the cell
-      attempt first.
+- [ ] Bound the serialized read and effect payload for the primary worker join.
+      Reads are closures and effects hold store references and identity tokens, so a
+      worker result needs its read set as (kind, key, observed answer) with an
+      owner-side validator per kind, and its staged writes, witness forks and
+      static-cell attempt as data with numbered revisions. Static-cell attempts hold
+      76% of attempt time, and their journals carry about 800,000 entries over the
+      loop (81,350 queries naming 713,492 functions). Measure static-cell journal
+      encoding and ordered application first and include those costs in the replay
+      before building the full-replica join.
 
 - [ ] Persist the input revision and effects of a primary session around its symbolic
       function record. Canonicalize retired instruction storage and relocate staged
