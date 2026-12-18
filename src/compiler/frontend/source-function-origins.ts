@@ -1,4 +1,3 @@
-import { hash } from "node:crypto";
 import type { ESTree } from "meriyah";
 import { forEachEstreeChild } from "./estree-traversal.ts";
 import type {
@@ -394,6 +393,28 @@ function resolveNames(names: ReadonlyArray<NameNode>): void {
 }
 
 /**
+ * Names a declaration by its text without host modules: this frontend is part of the
+ * baked eval compiler, which loads with no host installers. Two texts that collide
+ * share one copy group, where their order still tells them apart, so 53 bits suffice.
+ */
+function textDigest(text: string): string {
+	let low = 0xdeadbeef;
+	let high = 0x41c6ce57;
+	for (let index = 0; index < text.length; index++) {
+		const code = text.charCodeAt(index);
+		low = Math.imul(low ^ code, 0x9e3779b1);
+		high = Math.imul(high ^ code, 0x5f356495);
+	}
+	low =
+		Math.imul(low ^ (low >>> 16), 0x85ebca6b) ^
+		Math.imul(high ^ (high >>> 13), 0xc2b2ae35);
+	high =
+		Math.imul(high ^ (high >>> 16), 0x85ebca6b) ^
+		Math.imul(low ^ (low >>> 13), 0xc2b2ae35);
+	return (0x1_0000_0000 * (high & 0x1f_ffff) + (low >>> 0)).toString(36);
+}
+
+/**
  * Record names must keep naming the same declaration after unrelated edits; an
  * ordinal among siblings would shift onto another function when one is inserted.
  * A role that is named and unique among its siblings is the whole name, which
@@ -433,13 +454,7 @@ function resolveRecordNames(names: ReadonlyArray<NameNode>, contents: string): v
 			element =
 				name.span === undefined
 					? undefined
-					: [
-							...role,
-							[
-								"text",
-								hash("sha256", contents.slice(name.span[0], name.span[1]), "base64url"),
-							],
-						];
+					: [...role, ["text", textDigest(contents.slice(name.span[0], name.span[1]))]];
 		elements.set(name, element);
 		if (element !== undefined) count(texts, name, element);
 	}
@@ -525,7 +540,7 @@ function recordBlockScopeElements(
 		if (start === undefined || end === undefined) continue;
 		const key = JSON.stringify([
 			node.type,
-			["text", hash("sha256", contents.slice(start, end), "base64url")],
+			["text", textDigest(contents.slice(start, end))],
 		]);
 		let byText = groups.get(owner);
 		if (byText === undefined)
