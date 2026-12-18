@@ -565,6 +565,15 @@ Runtime eval may remove source closure without invalidating authority closure.
       work charges against committed state, then apply the result through ordinary
       primary publication.
 
+- [ ] Retract recursive call-target and escape contributions on a program-flow
+      refresh. After an edit removes a recursive call or an escape, a refresh keeps
+      targets and external reachability that a fresh solve drops, and a solve that
+      repeats a return cycle joins returns for the rest of its run. Both stay sound
+      but lose precision, and a direct value-kind query for the affected argument
+      throws `Unrequested program value kind`. Removing a call from three mutually
+      recursive functions that swap their arguments reproduces it; require refreshed
+      targets and reachability to equal a fresh solve.
+
 - [ ] Make the analyses behind `value-kind-observation-folding` and
       `fold-static-property-reads` cheaper. No check without an analysis skips their
       candidates: every equality, `!`, typeof comparison and property read needs value

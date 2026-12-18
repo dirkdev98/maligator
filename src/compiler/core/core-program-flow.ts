@@ -1552,6 +1552,12 @@ export interface CoreProgramFlowFunctionWorkStatistics {
 	readonly wakeups: number;
 }
 
+type CoreProgramFlowFunctionWave = (
+	queue: ReadonlyArray<CoreFunctionId>,
+	cursor: number,
+	enqueue: CoreProgramFlowFunctionEnqueue,
+) => void;
+
 class CoreProgramFlowFunctionWorklist {
 	readonly #queue: Array<CoreFunctionId> = [];
 	readonly #queued = new Set<CoreFunctionId>();
@@ -1559,6 +1565,7 @@ class CoreProgramFlowFunctionWorklist {
 	solve(
 		seeds: Iterable<CoreFunctionId>,
 		transfer: CoreProgramFlowFunctionTransfer,
+		afterWave?: CoreProgramFlowFunctionWave,
 	): CoreProgramFlowFunctionWorkStatistics {
 		this.#queue.length = 0;
 		this.#queued.clear();
@@ -1572,10 +1579,15 @@ class CoreProgramFlowFunctionWorklist {
 		};
 		for (const seed of seeds) enqueue(seed);
 		let cursor = 0;
+		let waveEnd = this.#queue.length;
 		while (cursor < this.#queue.length) {
 			const functionId = this.#queue[cursor++]!;
 			this.#queued.delete(functionId);
 			transfer(functionId, enqueue);
+			if (afterWave !== undefined && cursor === waveEnd && cursor < this.#queue.length) {
+				afterWave(this.#queue, cursor, enqueue);
+				waveEnd = this.#queue.length;
+			}
 		}
 		return Object.freeze({ pops: cursor, wakeups });
 	}
@@ -2116,8 +2128,9 @@ export class CoreProgramFlowEngine {
 	solveFunctions(
 		seeds: Iterable<CoreFunctionId>,
 		transfer: CoreProgramFlowFunctionTransfer,
+		afterWave?: CoreProgramFlowFunctionWave,
 	): CoreProgramFlowFunctionWorkStatistics {
-		const statistics = this.#functionWorklist.solve(seeds, transfer);
+		const statistics = this.#functionWorklist.solve(seeds, transfer, afterWave);
 		this.#report?.increment("programFlowFunctionPops", statistics.pops);
 		this.#report?.increment("programFlowFunctionWakeups", statistics.wakeups);
 		return statistics;
@@ -2295,6 +2308,14 @@ export class CoreProgramFlowEngine {
 		const globalStores = new Map(previous?.globalStores ?? []);
 		const cellKeys = new Set<number>();
 		const globalSlots = new Set<number>();
+		type ReturnState = Pick<Local, "returnTargets" | "returnRecord" | "returnInputs">;
+		interface ReturnCheckpoint {
+			readonly cursor: number;
+			readonly pending: ReadonlyArray<CoreFunctionId>;
+			readonly returns: ReadonlyMap<CoreFunctionId, ReturnState>;
+			readonly readers: ReadonlyMap<CoreFunctionId, ReadonlyArray<CoreFunctionId>>;
+		}
+		let returnCheckpoint: ReturnCheckpoint | undefined;
 		// Keys whose aggregate already joins every current writer contribution. A writer rerun
 		// that leaves its contribution untouched cannot change such an aggregate, so it skips
 		// refolding the contributions of the key's other writers.
@@ -2363,7 +2384,9 @@ export class CoreProgramFlowEngine {
 			else cells.set(key, next);
 			// An untracked key with writes reports a change on every recompute, so it never syncs.
 			if (bottom || trackedCells.has(key)) syncedCells.add(key);
-			return !semantics.equal(prior, next);
+			const changed = !semantics.equal(prior, next);
+			if (changed) returnCheckpoint = undefined;
+			return changed;
 		};
 		for (const key of cellKeys) {
 			if (rewrittenKeys.has(key) || !recomputeCell(key)) continue;
@@ -2380,6 +2403,41 @@ export class CoreProgramFlowEngine {
 		for (const slot of globalSlots) recomputeGlobalStore(slot);
 
 		const analyzed = new Set<CoreFunctionId>();
+		let joinReturns = false;
+		const readersOf = (functionId: CoreFunctionId): Iterable<CoreFunctionId> =>
+			returnReaders.get(functionId) ??
+			previous?.returnGraph.exactCallers(functionId) ??
+			[];
+		const sameReturn = (left: ReturnState, right: ReturnState): boolean =>
+			semantics.equal(left.returnTargets, right.returnTargets) &&
+			sameCoreRecordValueKind(left.returnRecord, right.returnRecord);
+		const repeatedReturnState = (
+			checkpoint: ReturnCheckpoint,
+			queue: ReadonlyArray<CoreFunctionId>,
+			cursor: number,
+		): boolean => {
+			if (
+				checkpoint.pending.length !== queue.length - cursor ||
+				checkpoint.pending.some((id, index) => id !== queue[cursor + index]) ||
+				checkpoint.readers.size !== returnReaders.size
+			)
+				return false;
+			for (const [id, readers] of checkpoint.readers) {
+				const current = returnReaders.get(id);
+				if (current?.size !== readers.length) return false;
+				let index = 0;
+				for (const reader of current) if (reader !== readers[index++]) return false;
+			}
+			for (const [id, prior] of checkpoint.returns) {
+				const current = local.get(id)!;
+				if (!sameReturn(prior, current)) return false;
+				if (prior.returnInputs === current.returnInputs) continue;
+				if (prior.returnInputs.size !== current.returnInputs.size) return false;
+				for (const target of prior.returnInputs.keys())
+					if (!current.returnInputs.has(target)) return false;
+			}
+			return true;
+		};
 		// Return-graph rows that may differ from the last graph update.
 		const returnRowCallers = new Set<CoreFunctionId>();
 		const transferFunction: CoreProgramFlowFunctionTransfer = (functionId, enqueue) => {
@@ -2390,7 +2448,10 @@ export class CoreProgramFlowEngine {
 			// A rerun only adds to the writes it made earlier in this solve. Replacing
 			// them let a function that writes each of two cells from the other, as a
 			// recursive call with permuted arguments does, swap their values forever.
-			if (!repeated) removeLocalContributions(functionId, currentLocal);
+			if (!repeated) {
+				returnCheckpoint = undefined;
+				removeLocalContributions(functionId, currentLocal);
+			}
 			const analyzedLocal = semantics.analyzeLocal(
 				this.#program,
 				this.#program.function(functionId),
@@ -2402,7 +2463,7 @@ export class CoreProgramFlowEngine {
 				identities,
 				(target) => local.get(target),
 			);
-			const next =
+			const withWrites =
 				repeated && currentLocal !== undefined
 					? {
 							...analyzedLocal,
@@ -2418,9 +2479,30 @@ export class CoreProgramFlowEngine {
 							),
 						}
 					: analyzedLocal;
+			const next =
+				joinReturns && currentLocal !== undefined
+					? {
+							...withWrites,
+							returnTargets: semantics.join(
+								currentLocal.returnTargets,
+								withWrites.returnTargets,
+							),
+							returnRecord: joinCoreRecordValueKinds(
+								currentLocal.returnRecord,
+								withWrites.returnRecord,
+							),
+						}
+					: withWrites;
 			for (const [key, targets] of next.cellWrites) {
 				cellKeys.add(key);
-				if (cellWriters.get(key)?.get(functionId) === targets) continue;
+				const prior = cellWriters.get(key)?.get(functionId);
+				if (prior === targets) continue;
+				// A later update can expose a changed contribution even if this join is unchanged.
+				if (
+					returnCheckpoint !== undefined &&
+					(prior === undefined || !semantics.equal(prior, targets))
+				)
+					returnCheckpoint = undefined;
 				const writers = mutableCallTargetWriters(cellWriters, previous?.cellWriters, key);
 				writers.set(functionId, targets);
 				syncedCells.delete(key);
@@ -2451,14 +2533,8 @@ export class CoreProgramFlowEngine {
 					mutableReturnReaders(target).delete(functionId);
 			for (const target of next.returnInputs.keys())
 				mutableReturnReaders(target).add(functionId);
-			if (
-				previousLocal === undefined ||
-				!semantics.equal(previousLocal.returnTargets, next.returnTargets) ||
-				!sameCoreRecordValueKind(previousLocal.returnRecord, next.returnRecord)
-			) {
-				for (const reader of returnReaders.get(functionId) ??
-					previous?.returnGraph.exactCallers(functionId) ??
-					[])
+			if (previousLocal === undefined || !sameReturn(previousLocal, next)) {
+				for (const reader of readersOf(functionId))
 					if (functionSet.has(reader)) enqueue(reader);
 			}
 			analyzed.add(functionId);
@@ -2481,7 +2557,52 @@ export class CoreProgramFlowEngine {
 		let returnTopology = previous?.returnTopology;
 		let seeds = [...affectedFunctions].sort((left, right) => left - right);
 		for (;;) {
-			this.solveFunctions(seeds, transferFunction);
+			returnCheckpoint = undefined;
+			// Sample only prolonged solves. Growing the interval lets a complete period
+			// fit between checkpoints without retaining a history of transfer states.
+			let checkpointInterval = Math.max(32, functionIds.length * 4);
+			let nextCheckpoint = checkpointInterval;
+			this.solveFunctions(seeds, transferFunction, (queue, cursor, enqueue) => {
+				if (joinReturns) return;
+				const checkpoint = returnCheckpoint;
+				if (checkpoint !== undefined && repeatedReturnState(checkpoint, queue, cursor)) {
+					// A retracted cell fact can circulate among recursive returns after
+					// its last producer stops contributing it. The same pending work,
+					// return summaries, reader order and cell state would repeat forever.
+					// Rederive those returns and their readers from bottom, publishing
+					// only joins so every changed return advances a finite lattice.
+					const restart = new Set(queue.slice(checkpoint.cursor, cursor));
+					for (const id of restart)
+						for (const reader of readersOf(id))
+							if (functionSet.has(reader)) restart.add(reader);
+					for (const id of restart) {
+						local.set(id, {
+							...local.get(id)!,
+							returnTargets: semantics.bottom,
+							returnRecord: null,
+						});
+						enqueue(id);
+					}
+					returnCheckpoint = undefined;
+					joinReturns = true;
+				} else if (cursor >= nextCheckpoint) {
+					returnCheckpoint = {
+						cursor,
+						pending: queue.slice(cursor),
+						returns: new Map(
+							[...local].map(([id, { returnTargets, returnRecord, returnInputs }]) => [
+								id,
+								{ returnTargets, returnRecord, returnInputs },
+							]),
+						),
+						readers: new Map(
+							[...returnReaders].map(([id, readers]) => [id, [...readers]]),
+						),
+					};
+					checkpointInterval *= 2;
+					nextCheckpoint = cursor + checkpointInterval;
+				}
+			});
 			const returnRow = (caller: CoreFunctionId, entry: Local) => ({
 				caller,
 				exactTargets: [...entry.returnInputs.keys()],
