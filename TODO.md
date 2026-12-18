@@ -568,7 +568,27 @@ Runtime eval may remove source closure without invalidating authority closure.
       function record. Canonicalize retired instruction storage and relocate staged
       table writes and projected descriptions. At the ordered join, recheck reads and
       work charges against committed state, then apply the result through ordinary
-      primary publication.
+      primary publication. After a one-function edit of the frozen Node self-compile,
+      12,510 of 12,593 input records keep their symbolic revision; reusing them saves
+      at most about 8.2 s of 59.7 s before validation and cache I/O. Program flow and
+      cross-call transforms still rerun. On the DX app's leaf edit the primary loop is
+      only 4% of the rebuild.
+
+- [ ] Reuse validated dependency graphs across application leaf edits. On the DX app
+      (`bench:dx`), a leaf edit spends 243 to 321 ms of a 484 to 592 ms `run` or `dev`
+      restart building the module graph, although 527 of 528 module parses hit: the
+      frontend rebuilds the graph before deciding which linked artifacts hit, and the
+      per-module memo still walks every package. Carry resolved edges and observations
+      for unchanged linked package fragments into the next generation after validating
+      their resolution inputs (package exports, symlinks, missing candidates). Check
+      the edited wire and served revision, and measure graph time and instructions on
+      both lanes.
+
+- [ ] Reuse lowered functions or emitted C units across edits of large programs. After
+      a one-function edit of the frozen Node self-compile, backend lowering (12.2 s)
+      and C emission (8.9 s) rerun in full although 742 of 743 C units come out
+      byte-identical. Key a unit's reuse by its specialization inputs, operand layout
+      and referenced tables, and validate the same way when an edit moves IDs.
 
 - [ ] Retract recursive call-target and escape contributions on a program-flow
       refresh. After an edit removes a recursive call or an escape, a refresh keeps
