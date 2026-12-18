@@ -591,13 +591,17 @@ Runtime eval may remove source closure without invalidating authority closure.
       and referenced tables, and validate the same way when an edit moves IDs.
 
 - [ ] Retract recursive call-target and escape contributions on a program-flow
-      refresh. After an edit removes a recursive call or an escape, a refresh keeps
-      targets and external reachability that a fresh solve drops, and a solve that
-      repeats a return cycle joins returns for the rest of its run. Both stay sound
-      but lose precision, and a direct value-kind query for the affected argument
-      throws `Unrequested program value kind`. Removing a call from three mutually
-      recursive functions that swap their arguments reproduces it; require refreshed
-      targets and reachability to equal a fresh solve.
+      refresh at serial cost. After an edit removes a recursive call or an escape, a
+      refresh keeps targets and external reachability that a fresh solve drops, and a
+      solve that repeats a return cycle joins returns for the rest of its run. Both stay
+      sound but lose precision, and a direct value-kind query for the affected argument
+      throws `Unrequested program value kind`. Withdrawing the writers that carry a
+      removed fact and replacing their readers' writes at the next transfer makes
+      refreshes equal fresh solves over 78,000 fuzzed edits, but triples refresh
+      transfers on the frozen Node self-compile (8,079 to 24,349) and costs +2.36%
+      retired instructions; it also changes the wire image and optimization decisions.
+      Bring the cost into the serial A/A range, then verify the new output against an
+      independently fresh call-target solve before refreshing the frozen oracle.
 
 - [ ] Make the analyses behind `value-kind-observation-folding` and
       `fold-static-property-reads` cheaper. No check without an analysis skips their
