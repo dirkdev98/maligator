@@ -144,9 +144,19 @@ function compilerScript(
 	thinLto = true,
 	readinessFile?: string,
 	lldThinLtoCache = true,
+	thinLtoJobFlag?: string | null,
 ): string {
 	// Parallel compile lanes share the log; echo appends each long line in one write,
 	// where printf can split it and let another lane's line land inside.
+	const jobFlagPolicy =
+		thinLtoJobFlag === undefined
+			? ""
+			: `for argument do
+	case "$argument" in
+		${thinLtoJobFlag === null ? "" : `"${thinLtoJobFlag}"*) ;;`}
+		-Wl,-mllvm,-threads=*|-Wl,--thinlto-jobs=*|-Wl,-plugin-opt,jobs=*) exit 1;;
+	esac
+done`;
 	return `
 /bin/echo "$*" >> '${logPath}'
 printf 'cc-env %s\n' "$MAL_TEST_BUILD_ENV" >> '${logPath}'
@@ -156,6 +166,7 @@ ${readinessFile === undefined ? "" : `[ -f '${readinessFile}' ] || exit 1`}
 ${lldThinLtoCache ? "" : 'case " $* " in *"--thinlto-cache-dir="*) exit 1;; esac'}
 ${thinLto ? "" : 'case " $* " in *" -flto=thin "*) exit 1;; esac'}
 ${lto ? "" : 'case " $* " in *" -flto"*) exit 1;; esac'}
+${jobFlagPolicy}
 invocation="$*"
 out=''
 preprocess=''
@@ -182,6 +193,7 @@ function createFakeToolchain(
 		thinLto?: boolean;
 		strip?: boolean;
 		lldThinLtoCache?: boolean;
+		thinLtoJobFlag?: string | null;
 		zigClangVersion?: string;
 	} = {},
 ): FakeToolchain {
@@ -204,6 +216,7 @@ function createFakeToolchain(
 			options.thinLto ?? true,
 			undefined,
 			options.lldThinLtoCache ?? true,
+			options.thinLtoJobFlag,
 		),
 	);
 	executable(path.join(bin, "fake-cxx"), compilerScript("fake cxx 1", logPath));
@@ -1039,18 +1052,21 @@ exit 7
 		);
 	});
 
-	it("caches probes and invalidates when an executable identity/version changes", () => {
+	it("reuses probes across job budgets and invalidates when an executable changes", () => {
 		const fake = createFakeToolchain();
 		const options = {
 			rootDir: fake.root,
 			rustDir: fake.rustDir,
-			env: fake.env,
+			env: { ...fake.env, MAL_BUILD_JOBS: "1" },
 			platform: "linux" as const,
 			arch: "x64",
 		};
 		const first = inspectToolchain(options);
 		const afterFirst = compileInvocationCount(fake.logPath);
-		const second = inspectToolchain(options);
+		const second = inspectToolchain({
+			...options,
+			env: { ...fake.env, MAL_BUILD_JOBS: "2" },
+		});
 		expect(first.cacheHit).toBe(false);
 		expect(second.cacheHit).toBe(true);
 		expect(compileInvocationCount(fake.logPath)).toBe(afterFirst);
@@ -1570,16 +1586,6 @@ printf '!<arch>\\n' > "$2"
 			]),
 		);
 		expect(readFileSync(fake.logPath, "utf-8")).toContain(`strip --strip-all ${binary}`);
-
-		writeFileSync(fake.logPath, "");
-		buildLocalBinary({
-			context,
-			name: "production-output",
-			cSource: "int value;",
-			verbose: false,
-			outDir: fake.root,
-		});
-		expect(readFileSync(fake.logPath, "utf-8")).toBe("");
 	});
 
 	it("optimizes profile builds like production but keeps their symbols", () => {
@@ -1618,6 +1624,97 @@ printf '!<arch>\\n' > "$2"
 		expect(readFileSync(fake.logPath, "utf-8")).not.toContain(
 			`strip --strip-all ${binary}`,
 		);
+	});
+
+	it.each([
+		["ld64", "darwin", "-Wl,-mllvm,-threads="],
+		["lld", "linux", "-Wl,--thinlto-jobs="],
+		["gold", "linux", "-Wl,-plugin-opt,jobs="],
+		["a linker without a job limit", "linux", null],
+	] as const)(
+		"links ThinLTO with the job flags accepted by %s",
+		(_, platform, jobFlag) => {
+			const fake = createFakeToolchain({ thinLtoJobFlag: jobFlag });
+			const runtimeDirectory = createMinimalRuntime(fake);
+			const environment = { ...fake.env, MALIGATOR_WORKERS: "2", MAL_BUILD_JOBS: "8" };
+			const { toolchain } = inspectToolchain({
+				rootDir: fake.root,
+				rustDir: fake.rustDir,
+				env: environment,
+				needsCxx: false,
+				platform,
+			});
+			const invocations: Array<ReadonlyArray<string>> = [];
+			const context = resolveNativeBuildContext({
+				toolchain: toolchain!,
+				runtimeDirectory,
+				production: true,
+				cacheDirectory: path.join(fake.root, "cache"),
+				features: { evalEnabled: false, usesHost: false },
+				environment,
+				onCommand: ({ tool, args }) => {
+					if (tool === toolchain!.tools.cc.path) invocations.push(args);
+				},
+			});
+			const { binaryPath } = buildLocalBinary({
+				context,
+				name: "production-output",
+				cSource: "int value;",
+				verbose: false,
+				outDir: fake.root,
+			});
+
+			const link = invocations.find((args) => args.at(-1) === binaryPath);
+			expect(link).toContain("-flto=thin");
+			const isJobArgument = (arg: string) =>
+				/^-Wl,(?:-mllvm,-threads|--thinlto-jobs|-plugin-opt,jobs)=/.test(arg);
+			expect(link?.filter(isJobArgument)).toEqual(
+				jobFlag === null ? [] : [`${jobFlag}${Math.min(2, os.availableParallelism())}`],
+			);
+			expect(
+				invocations
+					.filter((args) => args !== link)
+					.flat()
+					.filter(isJobArgument),
+			).toEqual([]);
+		},
+	);
+
+	it("restores a production binary after the build job budget changes", () => {
+		const fake = createFakeToolchain();
+		const runtimeDirectory = createMinimalRuntime(fake);
+		const { toolchain } = inspectToolchain({
+			rootDir: fake.root,
+			rustDir: fake.rustDir,
+			env: fake.env,
+			needsCxx: false,
+			platform: "linux",
+		});
+		const build = (jobs: string) =>
+			buildLocalBinary({
+				context: resolveNativeBuildContext({
+					toolchain: toolchain!,
+					runtimeDirectory,
+					production: true,
+					cacheDirectory: path.join(fake.root, "cache"),
+					features: { evalEnabled: false, usesHost: false },
+					environment: { ...fake.env, MAL_BUILD_JOBS: jobs },
+				}),
+				name: "production-output",
+				cSource: "int value;",
+				verbose: false,
+				outDir: fake.root,
+			});
+		const original = build("1");
+		const originalBinary = readFileSync(original.binaryPath);
+		rmSync(original.binaryPath);
+		writeFileSync(fake.logPath, "");
+
+		const restored = build("2");
+
+		expect(restored.measurements.linkCache).toBe("hit");
+		expect(readFileSync(restored.binaryPath)).toEqual(originalBinary);
+		expect(readFileSync(fake.logPath, "utf-8")).toBe("");
 	});
 
 	it("keeps the binary but never caches a failed post-link strip", () => {
@@ -1793,6 +1890,7 @@ printf '!<arch>\\n' > "$2"
 				expect(link).not.toContain("-flto");
 				expect(link).not.toContain("-Wl,-plugin-opt,cache-dir=");
 				expect(link).not.toContain("--thinlto-cache-dir=");
+				expect(link).not.toContain("--thinlto-jobs=");
 			}
 		},
 	);

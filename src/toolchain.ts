@@ -16,6 +16,7 @@ import { homedir } from "node:os";
 import * as path from "node:path";
 import { reserveZigLocalCache } from "./cache-management.ts";
 import { maligatorCacheDirectory } from "./cache-root.ts";
+import { nativeBuildJobs } from "./native-command.ts";
 import {
 	installPinnedZig,
 	pinnedZigDownload,
@@ -23,8 +24,9 @@ import {
 } from "./toolchain-fetch.ts";
 import type { DownloadFile, ZigDownload } from "./toolchain-fetch.ts";
 
-const CACHE_SCHEMA = 2;
-const INSPECTION_SCHEMA = 5;
+const TOOLCHAIN_IDENTITY_SCHEMA = 2;
+const PROBE_CACHE_SCHEMA = 3;
+const INSPECTION_SCHEMA = 6;
 /** The environment that selects tools or changes what they report. */
 const INSPECTION_ENVIRONMENT = [
 	"PATH",
@@ -43,6 +45,20 @@ const INSPECTION_ENVIRONMENT = [
 const C2X_FLAGS = ["-std=c2x", "-Werror=implicit-function-declaration"];
 const LTO_FLAG_CANDIDATES = [["-flto=thin"], ["-flto"]];
 const CXX_LINK_CANDIDATES = [["-lc++"], ["-lstdc++"]];
+
+type ThinLtoLinker = "darwin" | "lld" | "plugin";
+
+/** Format the backend limit for the linker that accepted it in the ThinLTO probe. */
+export function thinLtoJobArgument(linker: ThinLtoLinker, jobs: number): string {
+	switch (linker) {
+		case "darwin":
+			return `-Wl,-mllvm,-threads=${jobs}`;
+		case "lld":
+			return `-Wl,--thinlto-jobs=${jobs}`;
+		case "plugin":
+			return `-Wl,-plugin-opt,jobs=${jobs}`;
+	}
+}
 
 function sectionGcLinkFlags(platform: NodeJS.Platform): Array<string> {
 	return platform === "darwin" ? ["-Wl,-dead_strip"] : ["-Wl,--gc-sections"];
@@ -74,7 +90,8 @@ export interface ToolchainProbes {
 	c2x: boolean;
 	lto: boolean;
 	ltoFlags: Array<string>;
-	thinLtoCache: "darwin" | "lld" | "plugin" | null;
+	thinLtoCache: ThinLtoLinker | null;
+	thinLtoJobs?: ThinLtoLinker;
 	strip: boolean;
 	cxxLink: boolean;
 	stripArgs: Array<string>;
@@ -340,7 +357,7 @@ function isCachedProbes(value: unknown, fingerprint: string): value is CachedPro
 	const cached = value as Partial<CachedProbes>;
 	const probes = cached.probes as Partial<ToolchainProbes> | undefined;
 	return (
-		cached.schema === CACHE_SCHEMA &&
+		cached.schema === PROBE_CACHE_SCHEMA &&
 		cached.fingerprint === fingerprint &&
 		probes !== undefined &&
 		typeof probes.c2x === "boolean" &&
@@ -351,6 +368,10 @@ function isCachedProbes(value: unknown, fingerprint: string): value is CachedPro
 			probes.thinLtoCache === "darwin" ||
 			probes.thinLtoCache === "lld" ||
 			probes.thinLtoCache === "plugin") &&
+		(probes.thinLtoJobs === undefined ||
+			probes.thinLtoJobs === "darwin" ||
+			probes.thinLtoJobs === "lld" ||
+			probes.thinLtoJobs === "plugin") &&
 		typeof probes.strip === "boolean" &&
 		typeof probes.cxxLink === "boolean" &&
 		Array.isArray(probes.stripArgs) &&
@@ -576,7 +597,7 @@ function fingerprintFor(
 	return hash(
 		"sha256",
 		JSON.stringify({
-			schema: CACHE_SCHEMA,
+			schema: TOOLCHAIN_IDENTITY_SCHEMA,
 			platform,
 			arch,
 			target,
@@ -605,7 +626,7 @@ function ccFingerprintFor(
 	return hash(
 		"sha256",
 		JSON.stringify({
-			schema: CACHE_SCHEMA,
+			schema: TOOLCHAIN_IDENTITY_SCHEMA,
 			platform,
 			arch,
 			target,
@@ -758,6 +779,9 @@ function probeCapabilities(
 		path.join(probeDir, "lto-main.c"),
 		"int mal_lto_probe(void); int main(void) { return mal_lto_probe(); }\n",
 	);
+	const linkLtoProbe = (args: Array<string>, output: string) =>
+		link([...C2X_FLAGS, ...args, "lto-main.o", "liblto-probe.a", "-o", output]);
+	let thinLtoJob: { linker: ThinLtoLinker; argument: string } | undefined;
 	const probeLto = (flags: Array<string>): boolean => {
 		const ltoCompile =
 			compile(
@@ -779,10 +803,20 @@ function probeCapabilities(
 				toolArguments(tools.ar, ["rcs", "liblto-probe.a", "lto-lib.o"]),
 				{ cwd: probeDir, env },
 			).ok;
-		return (
-			ltoArchive &&
-			link([...C2X_FLAGS, ...flags, "lto-main.o", "liblto-probe.a", "-o", "lto-probe"])
-		);
+		if (!ltoArchive) return false;
+		if (flags.includes("-flto=thin")) {
+			const jobLinkers: Array<ThinLtoLinker> =
+				platform === "darwin" ? ["lld", "darwin"] : ["lld", "plugin"];
+			const jobs = nativeBuildJobs(env);
+			for (const linker of jobLinkers) {
+				const argument = thinLtoJobArgument(linker, jobs);
+				if (linkLtoProbe([...flags, argument], "lto-probe")) {
+					thinLtoJob = { linker, argument };
+					return true;
+				}
+			}
+		}
+		return linkLtoProbe(flags, "lto-probe");
 	};
 	let ltoFlags: Array<string> = [];
 	for (const candidate of LTO_FLAG_CANDIDATES) {
@@ -795,7 +829,7 @@ function probeCapabilities(
 	let thinLtoCache: ToolchainProbes["thinLtoCache"] = null;
 	if (ltoFlags.includes("-flto=thin")) {
 		const candidates: Array<{
-			kind: Exclude<ToolchainProbes["thinLtoCache"], null>;
+			kind: ThinLtoLinker;
 			argument: (directory: string) => string;
 		}> = [
 			...(platform === "darwin"
@@ -820,15 +854,14 @@ function probeCapabilities(
 			const directory = path.join(probeDir, `thinlto-cache-${candidate.kind}`);
 			mkdirSync(directory, { recursive: true });
 			if (
-				link([
-					...C2X_FLAGS,
-					...ltoFlags,
-					candidate.argument(directory),
-					"lto-main.o",
-					"liblto-probe.a",
-					"-o",
+				linkLtoProbe(
+					[
+						...ltoFlags,
+						candidate.argument(directory),
+						...(thinLtoJob === undefined ? [] : [thinLtoJob.argument]),
+					],
 					"thinlto-cache-probe",
-				])
+				)
 			) {
 				thinLtoCache = candidate.kind;
 				break;
@@ -925,6 +958,7 @@ function probeCapabilities(
 		lto,
 		ltoFlags,
 		thinLtoCache,
+		thinLtoJobs: thinLtoJob?.linker,
 		strip,
 		cxxLink,
 		stripArgs,
@@ -1289,7 +1323,8 @@ export function inspectToolchain(options: InspectToolchainOptions = {}): Toolcha
 	);
 	report.fingerprint = fingerprint;
 	const cacheDir = path.join(cacheDirectory, "toolchains");
-	const cachePath = path.join(cacheDir, `${fingerprint}.json`);
+	// Older Maligator versions can probe the same tools without replacing this result.
+	const cachePath = path.join(cacheDir, `${fingerprint}-v${PROBE_CACHE_SCHEMA}.json`);
 	let probes: ToolchainProbes | undefined;
 	try {
 		const cached: unknown = JSON.parse(readFileSync(cachePath, "utf-8"));
@@ -1311,7 +1346,7 @@ export function inspectToolchain(options: InspectToolchainOptions = {}): Toolcha
 			if (requiredProbesPass(probes, needsCxx)) {
 				writeFileSync(
 					cachePath,
-					`${JSON.stringify({ schema: CACHE_SCHEMA, fingerprint, probes } satisfies CachedProbes, null, 2)}\n`,
+					`${JSON.stringify({ schema: PROBE_CACHE_SCHEMA, fingerprint, probes } satisfies CachedProbes, null, 2)}\n`,
 				);
 			}
 		} finally {
@@ -1650,6 +1685,14 @@ export function formatToolchainReport(
 				report.probes.thinLtoCache === null ? "" : ` (${report.probes.thinLtoCache})`
 			}`,
 		);
+		if (report.probes.ltoFlags.includes("-flto=thin")) {
+			const linker = report.probes.thinLtoJobs;
+			lines.push(
+				linker === undefined
+					? "[optional] ThinLTO job limit"
+					: `[ok] ThinLTO job limit (${linker})`,
+			);
+		}
 		lines.push(`[${report.probes.strip ? "ok" : "optional"}] symbol stripping`);
 		lines.push(
 			`[${report.probes.sectionGcLinkArgs.length > 0 ? "ok" : "optional"}] unused section removal`,

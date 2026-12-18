@@ -122,6 +122,10 @@ is a hard error. Stripping does not remove Maligator's own JavaScript source-pos
 tables. ThinLTO compilation uses relative input names so LLVM's module hashes can
 match across scratch directories.
 
+When the toolchain probe finds a backend job limit, ThinLTO uses the native build
+job budget from `MAL_BUILD_JOBS`. Other linkers use their default. Changing the job
+budget keeps compiled objects and linked binaries reusable.
+
 ### Clang profiles
 
 Production builds compile the handwritten runtime with clang profile-guided

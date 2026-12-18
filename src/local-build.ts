@@ -24,12 +24,7 @@ import {
 } from "./artifact-store.ts";
 import type { ArtifactAction } from "./artifact-store.ts";
 import type { IncludedAsset } from "./assets.ts";
-import {
-	buildSuffix,
-	ccExtraFlags,
-	normalizeNativeFeatures,
-	optFlags,
-} from "./build-flags.ts";
+import { buildSuffix, ccExtraFlags, normalizeNativeFeatures } from "./build-flags.ts";
 import {
 	compileArgumentsEmitDebugInfo,
 	expandedGeneratedUnitDigest,
@@ -51,7 +46,11 @@ import { writeSourceChunks } from "./generated-source.ts";
 import { resolveNativeBuildContext } from "./native-build-context.ts";
 import type { NativeBuildContext } from "./native-build-context.ts";
 import { normalizeRuntimeBuildArgument } from "./native-cache-identity.ts";
-import { runNativeCommand, runNativeCommands } from "./native-command.ts";
+import {
+	nativeBuildJobs,
+	runNativeCommand,
+	runNativeCommands,
+} from "./native-command.ts";
 import type { NativeCommandMeasurement } from "./native-command.ts";
 import { generatedProfileCompileArguments } from "./native-profile.ts";
 import type { NativeProfile } from "./native-profile.ts";
@@ -68,7 +67,7 @@ import { createProcessScratch, removeAtProcessEnd } from "./process-scratch.ts";
 import { ensureNativeArtifacts } from "./runtime-build.ts";
 import type { NativeArtifacts } from "./runtime-build.ts";
 import { generatedHeaderDependencyHash, runtimeHeaderHash } from "./runtime-build.ts";
-import { toolArguments } from "./toolchain.ts";
+import { thinLtoJobArgument, toolArguments } from "./toolchain.ts";
 
 const BUILD_DIRECTORY = maligatorBuildDirectory();
 const RUNNER_WORK_ID = randomUUID();
@@ -463,11 +462,7 @@ export function generatedCCompileArguments(context: NativeBuildContext): Array<s
 function thinLtoCacheArguments(
 	context: NativeBuildContext,
 ): { directory: string; arguments: Array<string> } | undefined {
-	if (
-		context.plan.thinLtoCache === null ||
-		!optFlags(context.plan, context.environment).includes("-flto=thin")
-	)
-		return undefined;
+	if (context.plan.thinLtoCache === null) return undefined;
 	const directory = path.join(
 		context.cacheDirectory,
 		"thinlto",
@@ -1319,7 +1314,8 @@ function linkLocalBinary(
 	const compileArguments = generatedCCompileArguments(context);
 	if (sharedRunner && supportsDevelopmentShims(context))
 		compileArguments.push("-DMAL_FFI_SHIMS=1");
-	const thinLtoCache = thinLtoCacheArguments(context);
+	const thinLto = compileArguments.includes("-flto=thin");
+	const thinLtoCache = thinLto ? thinLtoCacheArguments(context) : undefined;
 	let phaseStartedAt = performance.now();
 	const mainFile =
 		options.mainFile ?? path.join(context.runtimeDirectory, "test262_main.c");
@@ -1547,12 +1543,20 @@ function linkLocalBinary(
 				const materializedArtifacts = runtimeLinkArgs.map((argument) =>
 					argument.startsWith("-") ? argument : materializeArchive(argument),
 				);
+				// Parallelism is a property of the link invocation, so cached objects
+				// and binaries are reusable across build job counts.
+				const linker = context.toolchain.probes.thinLtoJobs;
+				const jobArgument =
+					thinLto && linker !== undefined
+						? thinLtoJobArgument(linker, nativeBuildJobs(context.environment))
+						: undefined;
 				const materializedLinkArguments = toolArguments(context.toolchain.tools.cc, [
 					...compileArguments,
 					...materializedObjects,
 					...libraryArguments,
 					...materializedArtifacts,
 					...(thinLtoCache?.arguments ?? []),
+					...(jobArgument === undefined ? [] : [jobArgument]),
 					...(zigLinkTimeStrip ? context.toolchain.probes.stripArgs : []),
 				]);
 				runNativeCommand(
