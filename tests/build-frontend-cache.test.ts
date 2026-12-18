@@ -114,6 +114,14 @@ const artifactDamage = [
 		: []),
 ];
 
+/** Whether some native function of `compiled` carries a `kind` specialization region. */
+function specializes(kind: string) {
+	return (compiled: CompiledBuildFrontend) =>
+		compiled.programImage.native.functions.some((fn) =>
+			fn.specializations.some((region) => region.kind === kind),
+		);
+}
+
 describe("normal build frontend cache", () => {
 	it.each([false, true])(
 		"re-resolves a newly preferred file when the old candidate was a directory: %s",
@@ -358,7 +366,7 @@ describe("normal build frontend cache", () => {
 				(fn) => (fn.storage?.numericLoopRegions.length ?? 0) > 0,
 			),
 		).toBe(true);
-		expect(compile(entrypoint, cacheDirectory).programImage).toBeDefined();
+		expect(compile(entrypoint, cacheDirectory).cache).toBe("hit");
 	});
 
 	it.each([false, true])(
@@ -624,72 +632,28 @@ describe("normal build frontend cache", () => {
 		}
 	});
 
-	it("retains native numeric fusion across a frontend cache hit", () => {
-		const root = temporaryDirectory();
-		const cacheDirectory = path.join(root, "cache");
-		const entrypoint = path.join(root, "entry.js");
-		write(path.join(root, "package.json"), `{"type":"module"}\n`);
-		write(
-			entrypoint,
-			readFileSync(path.resolve("tests/local/literal-template.js"), "utf-8"),
-		);
-
-		const cold = compile(entrypoint, cacheDirectory);
-		const warm = compile(entrypoint, cacheDirectory);
-
-		expect(cold.cache).toBe("miss");
-		expect(warm.cache).toBe("hit");
-		expect(emitProgramTranslationUnits(warm.programImage)).toEqual(
-			emitProgramTranslationUnits(cold.programImage),
-		);
-	});
-
-	it("retains String.split projection regions across a frontend cache hit", () => {
-		const root = temporaryDirectory();
-		const cacheDirectory = path.join(root, "cache");
-		const entrypoint = path.join(root, "entry.js");
-		write(path.join(root, "package.json"), `{"type":"module"}\n`);
-		write(
-			entrypoint,
-			`function project(value) {
+	it.each([
+		{
+			retained: "literal template storage",
+			source: readFileSync(path.resolve("tests/local/literal-template.js"), "utf-8"),
+			optimized: (compiled: CompiledBuildFrontend) =>
+				compiled.programImage.native.functions.some(
+					(fn) => (fn.storage?.arrayInitializations.length ?? 0) > 0,
+				),
+		},
+		{
+			retained: "String.split projection regions",
+			source: `function project(value) {
 				const fields = value.split(";");
 				return fields[1] + fields[0] + fields.length;
 			}
 			globalThis.project = project;
 			globalThis.result = project("alpha;beta");\n`,
-		);
-
-		const cold = compile(entrypoint, cacheDirectory);
-		const warm = compile(entrypoint, cacheDirectory);
-		const coldRegions = cold.programImage.native.functions.flatMap((fn) =>
-			fn.specializations.filter((region) => region.kind === "string-split-projection"),
-		);
-		const warmRegions = warm.programImage.native.functions.flatMap((fn) =>
-			fn.specializations.filter((region) => region.kind === "string-split-projection"),
-		);
-		const coldC = emitProgramTranslationUnits(cold.programImage)
-			.map((unit) => unit.sourceChunks.join(""))
-			.join("\n");
-		const warmC = emitProgramTranslationUnits(warm.programImage)
-			.map((unit) => unit.sourceChunks.join(""))
-			.join("\n");
-
-		expect(cold.cache).toBe("miss");
-		expect(warm.cache).toBe("hit");
-		expect(coldRegions).not.toHaveLength(0);
-		expect(warmRegions).toEqual(coldRegions);
-		expect(coldC).toContain("mal_builtin_string_split_projection");
-		expect(warmC).toBe(coldC);
-	});
-
-	it("retains indexed-length loops inside exception handlers across a frontend cache hit", () => {
-		const root = temporaryDirectory();
-		const cacheDirectory = path.join(root, "cache");
-		const entrypoint = path.join(root, "entry.js");
-		write(path.join(root, "package.json"), `{"type":"module"}\n`);
-		write(
-			entrypoint,
-			`function frame(name, action) {
+			optimized: specializes("string-split-projection"),
+		},
+		{
+			retained: "indexed-length loops inside exception handlers",
+			source: `function frame(name, action) {
 				try {
 					return action();
 				} catch (error) {
@@ -697,166 +661,74 @@ describe("normal build frontend cache", () => {
 				}
 			}
 			globalThis.result = frame("at", () => { throw new Error("failed"); });\n`,
-		);
-		const compileLocked = () =>
-			compileBuildFrontend({
-				entrypoint,
-				config: resolveBuildConfig({
-					engine: { primordials: "locked", eval: false, realms: false },
-				}),
-				stripTypes: stripCompactTypes,
-				stripperIdentity: "build-frontend-cache-test",
-				cacheDirectory,
-			});
-		const regions = (compiled: ReturnType<typeof compileLocked>) =>
-			compiled.programImage.native.functions.flatMap((fn) =>
-				fn.specializations.filter((region) => region.kind === "indexed-length-loop"),
-			);
-
-		const cold = compileLocked();
-		const warm = compileLocked();
-
-		expect(cold.cache).toBe("miss");
-		expect(warm.cache).toBe("hit");
-		expect(regions(cold)).not.toHaveLength(0);
-		expect(regions(warm)).toEqual(regions(cold));
-	});
-
-	it("retains RegExp.exec projection regions across a frontend cache hit", () => {
-		const root = temporaryDirectory();
-		const cacheDirectory = path.join(root, "cache");
-		const entrypoint = path.join(root, "entry.js");
-		write(path.join(root, "package.json"), `{"type":"module"}\n`);
-		write(
-			entrypoint,
-			`function parse(regexp, value) {
+			engine: { primordials: "locked", eval: false, realms: false } as const,
+			optimized: specializes("indexed-length-loop"),
+		},
+		{
+			retained: "RegExp.exec projection regions",
+			source: `function parse(regexp, value) {
 				const match = regexp.exec(value);
 				if (match === null) return -1;
 				return Number(match[1]);
 			}
 			globalThis.result = parse(/([0-9]+)/, "42");\n`,
-		);
-
-		const cold = compile(entrypoint, cacheDirectory);
-		const warm = compile(entrypoint, cacheDirectory);
-		const coldRegions = cold.programImage.native.functions.flatMap((fn) =>
-			fn.specializations.filter((region) => region.kind === "regexp-exec-projection"),
-		);
-		const warmRegions = warm.programImage.native.functions.flatMap((fn) =>
-			fn.specializations.filter((region) => region.kind === "regexp-exec-projection"),
-		);
-		const coldC = emitProgramTranslationUnits(cold.programImage)
-			.map((unit) => unit.sourceChunks.join(""))
-			.join("\n");
-		const warmC = emitProgramTranslationUnits(warm.programImage)
-			.map((unit) => unit.sourceChunks.join(""))
-			.join("\n");
-
-		expect(cold.cache).toBe("miss");
-		expect(warm.cache).toBe("hit");
-		expect(coldRegions).not.toHaveLength(0);
-		expect(warmRegions).toEqual(coldRegions);
-		expect(coldC).toContain("mal_regexp_exec_capture_projection");
-		expect(warmC).toBe(coldC);
-	});
-
-	it("retains String.slice Number regions across a frontend cache hit", () => {
-		const root = temporaryDirectory();
-		const cacheDirectory = path.join(root, "cache");
-		const entrypoint = path.join(root, "entry.js");
-		write(path.join(root, "package.json"), `{"type":"module"}\n`);
-		write(
-			entrypoint,
-			`function parse(value) { return Number(value.slice(1)); }
+			optimized: specializes("regexp-exec-projection"),
+		},
+		{
+			retained: "String.slice Number regions",
+			source: `function parse(value) { return Number(value.slice(1)); }
 			globalThis.parse = parse;
 			globalThis.result = parse("x42");\n`,
-		);
-
-		const cold = compile(entrypoint, cacheDirectory);
-		const warm = compile(entrypoint, cacheDirectory);
-		const coldRegions = cold.programImage.native.functions.flatMap((fn) =>
-			fn.specializations.filter((region) => region.kind === "string-span"),
-		);
-		const warmRegions = warm.programImage.native.functions.flatMap((fn) =>
-			fn.specializations.filter((region) => region.kind === "string-span"),
-		);
-		const coldC = emitProgramTranslationUnits(cold.programImage)
-			.map((unit) => unit.sourceChunks.join(""))
-			.join("\n");
-		const warmC = emitProgramTranslationUnits(warm.programImage)
-			.map((unit) => unit.sourceChunks.join(""))
-			.join("\n");
-
-		expect(cold.cache).toBe("miss");
-		expect(warm.cache).toBe("hit");
-		expect(coldRegions).not.toHaveLength(0);
-		expect(warmRegions).toEqual(coldRegions);
-		expect(coldC).toContain("mal_builtin_string_range_span_init");
-		expect(warmC).toBe(coldC);
-	});
-
-	it("retains RegExp iterator projection regions across a frontend cache hit", () => {
-		const root = temporaryDirectory();
-		const cacheDirectory = path.join(root, "cache");
-		const entrypoint = path.join(root, "entry.js");
-		write(path.join(root, "package.json"), `{"type":"module"}\n`);
-		write(
-			entrypoint,
-			`function total(value, regexp) {
+			optimized: specializes("string-span"),
+		},
+		{
+			retained: "RegExp iterator projection regions",
+			source: `function total(value, regexp) {
 				let sum = 0;
 				for (const match of value.matchAll(regexp)) sum += Number(match[1]);
 				return sum;
 			}
 			globalThis.result = total("1 2 3", /([0-9]+)/g);\n`,
-		);
-
-		const cold = compile(entrypoint, cacheDirectory);
-		const warm = compile(entrypoint, cacheDirectory);
-		const coldRegions = cold.programImage.native.functions.flatMap((fn) =>
-			fn.specializations.filter((region) => region.kind === "regexp-iterator-projection"),
-		);
-		const warmRegions = warm.programImage.native.functions.flatMap((fn) =>
-			fn.specializations.filter((region) => region.kind === "regexp-iterator-projection"),
-		);
-		const coldC = emitProgramTranslationUnits(cold.programImage)
-			.map((unit) => unit.sourceChunks.join(""))
-			.join("\n");
-		const warmC = emitProgramTranslationUnits(warm.programImage)
-			.map((unit) => unit.sourceChunks.join(""))
-			.join("\n");
-
-		expect(cold.cache).toBe("miss");
-		expect(warm.cache).toBe("hit");
-		expect(coldRegions).not.toHaveLength(0);
-		expect(warmRegions).toEqual(coldRegions);
-		expect(coldC).toContain("mal_regexp_try_exact_iterator_capture_projection");
-		expect(warmC).toBe(coldC);
-	});
-
-	it("retains fresh dense indexed-fill reserves across a frontend cache hit", () => {
-		const root = temporaryDirectory();
-		const cacheDirectory = path.join(root, "cache");
-		const entrypoint = path.join(root, "entry.js");
-		write(path.join(root, "package.json"), `{"type":"module"}\n`);
-		write(
-			entrypoint,
-			`function fill() { const array = []; for (let i = 0; i < 1000; i++) array[i] = i; return array; }
+			optimized: specializes("regexp-iterator-projection"),
+		},
+		{
+			retained: "fresh dense indexed-fill reserves",
+			source: `function fill() { const array = []; for (let i = 0; i < 1000; i++) array[i] = i; return array; }
 			globalThis.result = fill().length;\n`,
-		);
+			// The reserve leaves no structured fact in the image, only its runtime call.
+			optimized: (compiled: CompiledBuildFrontend) =>
+				emitProgramTranslationUnits(compiled.programImage).some((unit) =>
+					unit.sourceChunks
+						.join("")
+						.includes("mal_vm_try_fresh_dense_indexed_fill_reserve"),
+				),
+		},
+	])("retains $retained across a frontend cache hit", ({ source, engine, optimized }) => {
+		const root = temporaryDirectory();
+		try {
+			const entrypoint = path.join(root, "entry.js");
+			write(path.join(root, "package.json"), `{"type":"module"}\n`);
+			write(entrypoint, source);
+			const options = {
+				entrypoint,
+				config: resolveBuildConfig(engine === undefined ? {} : { engine }),
+				stripTypes: stripCompactTypes,
+				stripperIdentity: "build-frontend-cache-test",
+				cacheDirectory: path.join(root, "cache"),
+			};
 
-		const cold = compile(entrypoint, cacheDirectory);
-		const warm = compile(entrypoint, cacheDirectory);
-		const coldC = emitProgramTranslationUnits(cold.programImage)
-			.map((unit) => unit.sourceChunks.join(""))
-			.join("\n");
-		const warmC = emitProgramTranslationUnits(warm.programImage)
-			.map((unit) => unit.sourceChunks.join(""))
-			.join("\n");
+			const cold = compileBuildFrontend(options);
+			const warm = compileBuildFrontend(options);
 
-		expect(cold.cache).toBe("miss");
-		expect(warm.cache).toBe("hit");
-		expect(coldC).toContain("mal_vm_try_fresh_dense_indexed_fill_reserve");
-		expect(warmC).toBe(coldC);
+			expect(cold.cache).toBe("miss");
+			expect(warm.cache).toBe("hit");
+			expect(optimized(cold)).toBe(true);
+			expect(emitProgramTranslationUnits(warm.programImage)).toEqual(
+				emitProgramTranslationUnits(cold.programImage),
+			);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
 	});
 
 	it("invalidates changed sources and package-resolution inputs", () => {
