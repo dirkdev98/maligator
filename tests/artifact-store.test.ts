@@ -5,6 +5,7 @@ import {
 	chmodSync,
 	closeSync,
 	existsSync,
+	lstatSync,
 	mkdirSync,
 	mkdtempSync,
 	openSync,
@@ -94,10 +95,24 @@ function publishExample(root: string, input: string) {
 	return {
 		source,
 		blob: artifactOutput(published, "object").path,
+		manifest: path.join(root, "actions", "example", producer, `${action}.json`),
 		read: () => readArtifactAction(root, "example", producer, action),
 		republish: () =>
 			publishArtifactAction(root, "example", producer, action, publications),
 	};
+}
+
+/** What a later write, rename, removal or permission change to `file` would alter. */
+function fileState(file: string) {
+	const stats = lstatSync(file, { throwIfNoEntry: false });
+	return (
+		stats && {
+			ino: stats.ino,
+			mode: stats.mode,
+			size: stats.size,
+			ctimeMs: stats.ctimeMs,
+		}
+	);
 }
 
 function readOutput(action: ReturnType<typeof readArtifactAction>): string {
@@ -217,32 +232,20 @@ describe("layered artifact store", () => {
 		}
 	});
 
-	it.each(["changed modification time", "restored modification time"])(
-		"rejects same-size corruption and rebuilds with %s",
-		(timestamps) => {
-			const root = mkdtempSync(path.join(os.tmpdir(), "maligator-corrupt-"));
-			const source = path.join(root, "source");
-			writeFileSync(source, "good");
-			const producer = artifactProducer("example", 1, "implementation");
-			const action = artifactActionKey(producer, { input: "corrupt" });
-			const published = publishArtifactAction(root, "example", producer, action, [
-				{ name: "object", file: source },
-			]);
-			const blob = artifactOutput(published, "object").path;
-			const beforeCorruption = statSync(blob);
-			writeFileSync(blob, "evil");
-			if (timestamps === "restored modification time") {
-				utimesSync(blob, beforeCorruption.atime, beforeCorruption.mtime);
-			}
-			expect(readArtifactAction(root, "example", producer, action)).toBeUndefined();
-			expect(existsSync(blob)).toBe(false);
+	it.each(blobDamage)(
+		"misses a blob with $damage and leaves its path as it is",
+		({ apply }) => {
+			const root = mkdtempSync(path.join(os.tmpdir(), "maligator-damaged-blob-"));
+			try {
+				const example = publishExample(root, "damaged");
+				apply(example.blob);
+				const damaged = fileState(example.blob);
 
-			publishArtifactAction(root, "example", producer, action, [
-				{ name: "object", file: source },
-			]);
-			const rebuilt = readArtifactAction(root, "example", producer, action);
-			expect(rebuilt).toBeDefined();
-			expect(readFileSync(artifactOutput(rebuilt!, "object").path, "utf8")).toBe("good");
+				expect(example.read()).toBeUndefined();
+				expect(fileState(example.blob)).toEqual(damaged);
+			} finally {
+				rmSync(root, { recursive: true, force: true });
+			}
 		},
 	);
 
@@ -254,6 +257,41 @@ describe("layered artifact store", () => {
 
 			example.republish();
 			expect(readOutput(example.read())).toBe(GOOD);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("misses an unparsable manifest without touching it or its blob", () => {
+		const root = mkdtempSync(path.join(os.tmpdir(), "maligator-damaged-manifest-"));
+		try {
+			const example = publishExample(root, "damaged");
+			const manifest = readFileSync(example.manifest, "utf8");
+			writeFileSync(example.manifest, manifest.slice(0, manifest.length / 2));
+			const states = [fileState(example.manifest), fileState(example.blob)];
+
+			expect(example.read()).toBeUndefined();
+			expect([fileState(example.manifest), fileState(example.blob)]).toEqual(states);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("keeps a blob for its readers when another manifest records the wrong length", () => {
+		const root = mkdtempSync(path.join(os.tmpdir(), "maligator-damaged-sibling-"));
+		try {
+			const healthy = publishExample(root, "healthy");
+			const live = healthy.read();
+			const damaged = publishExample(root, "damaged");
+			const manifest = JSON.parse(readFileSync(damaged.manifest, "utf8")) as {
+				outputs: Array<{ size: number }>;
+			};
+			manifest.outputs[0]!.size += 1;
+			writeFileSync(damaged.manifest, JSON.stringify(manifest));
+
+			expect(damaged.read()).toBeUndefined();
+			expect(readOutput(live)).toBe(GOOD);
+			expect(readOutput(healthy.read())).toBe(GOOD);
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}

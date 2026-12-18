@@ -19,7 +19,7 @@ import {
 import type { Stats } from "node:fs";
 import * as path from "node:path";
 import { writeFileAtomically } from "./atomic-file.ts";
-import { recordCacheGrowth } from "./cache-management.ts";
+import { recordCacheGrowth, touchCacheEntry } from "./cache-management.ts";
 import { processIsAlive } from "./process-state.ts";
 import { MALIGATOR_VERSION } from "./version.ts";
 
@@ -103,8 +103,11 @@ export function artifactActionKey(producer: string, inputs: unknown): string {
 	return artifactIdentity({ producer, inputs });
 }
 
+const DIGEST = /^[0-9a-f]{64}$/;
+const OUTPUT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
 function assertDigest(label: string, value: string): void {
-	if (!/^[0-9a-f]{64}$/.test(value)) throw new Error(`invalid ${label}: ${value}`);
+	if (!DIGEST.test(value)) throw new Error(`invalid ${label}: ${value}`);
 }
 
 function assertSegment(label: string, value: string): void {
@@ -112,9 +115,7 @@ function assertSegment(label: string, value: string): void {
 }
 
 function assertOutputName(value: string): void {
-	if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(value)) {
-		throw new Error(`invalid artifact output name: ${value}`);
-	}
+	if (!OUTPUT_NAME.test(value)) throw new Error(`invalid artifact output name: ${value}`);
 }
 
 function artifactBlobPath(root: string, digest: string): string {
@@ -170,6 +171,10 @@ export function settledFileIdentity(stats: Stats, hashedAtMs: number): boolean {
 // Rust library for each build, so settled blobs are hashed once per process.
 const hashedBlobs = new Map<string, string>();
 
+/**
+ * Whether `file` holds exactly the bytes named by `digest`. Every failure, including a
+ * transient one such as a descriptor limit or a permission change, answers false.
+ */
 function validBlob(file: string, digest: string, size: number): boolean {
 	try {
 		const stats = statSync(file);
@@ -254,6 +259,38 @@ function publishFileAtomically(source: string, destination: string, size: number
 	}
 }
 
+function validManifestOutput(
+	output: unknown,
+): output is ArtifactActionManifest["outputs"][number] {
+	if (typeof output !== "object" || output === null) return false;
+	const { name, digest, size, mode } = output as Record<string, unknown>;
+	return (
+		typeof name === "string" &&
+		OUTPUT_NAME.test(name) &&
+		typeof digest === "string" &&
+		DIGEST.test(digest) &&
+		Number.isSafeInteger(size) &&
+		(size as number) >= 0 &&
+		Number.isSafeInteger(mode)
+	);
+}
+
+function readActionManifest(file: string): Partial<ArtifactActionManifest> | undefined {
+	try {
+		const manifest: unknown = JSON.parse(readFileSync(file, "utf8"));
+		return typeof manifest === "object" && manifest !== null ? manifest : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * Restores an action whose manifest and blobs all check out, and otherwise reports a
+ * miss. A blob is content-addressed and shared by every action and installation that
+ * produced the same bytes, so a reader never removes or rewrites what it rejects: a wrong
+ * size in one damaged manifest, or a read that fails only this once, would otherwise take
+ * a healthy blob from every other reader. `publishArtifactAction` replaces damaged blobs.
+ */
 export function readArtifactAction(
 	root: string,
 	stage: string,
@@ -261,46 +298,32 @@ export function readArtifactAction(
 	action: string,
 ): ArtifactAction | undefined {
 	const manifestPath = actionManifestPath(root, stage, producer, action);
-	try {
-		const manifest = JSON.parse(
-			readFileSync(manifestPath, "utf8"),
-		) as ArtifactActionManifest;
-		if (
-			manifest.schema !== ACTION_SCHEMA ||
-			manifest.stage !== stage ||
-			manifest.producer !== producer ||
-			manifest.action !== action ||
-			!Array.isArray(manifest.outputs) ||
-			manifest.outputs.length === 0
-		) {
-			return undefined;
-		}
-		const names = new Set<string>();
-		const outputs = manifest.outputs.map((output) => {
-			assertOutputName(output.name);
-			assertDigest("output digest", output.digest);
-			if (
-				names.has(output.name) ||
-				!Number.isSafeInteger(output.size) ||
-				output.size < 0 ||
-				!Number.isSafeInteger(output.mode)
-			) {
-				throw new Error("invalid artifact action output");
-			}
-			names.add(output.name);
-			const blob = artifactBlobPath(root, output.digest);
-			if (!validBlob(blob, output.digest, output.size)) {
-				rmSync(blob, { force: true });
-				throw new Error("artifact blob is missing or corrupt");
-			}
-			return { ...output, path: blob };
-		});
-		const now = new Date();
-		utimesSync(manifestPath, now, now);
-		return { stage, producer, action, outputs };
-	} catch {
+	const manifest = readActionManifest(manifestPath);
+	if (
+		manifest?.schema !== ACTION_SCHEMA ||
+		manifest.stage !== stage ||
+		manifest.producer !== producer ||
+		manifest.action !== action ||
+		!Array.isArray(manifest.outputs) ||
+		manifest.outputs.length === 0
+	) {
 		return undefined;
 	}
+	const outputs: Array<ArtifactOutput> = [];
+	for (const output of manifest.outputs) {
+		if (
+			!validManifestOutput(output) ||
+			outputs.some((previous) => previous.name === output.name)
+		)
+			return undefined;
+		const blob = artifactBlobPath(root, output.digest);
+		if (!validBlob(blob, output.digest, output.size)) return undefined;
+		const { name, digest, size, mode } = output;
+		outputs.push({ name, digest, size, mode, path: blob });
+	}
+	// Recency only orders pruning, so a cache this process may not touch still hits.
+	touchCacheEntry(manifestPath);
+	return { stage, producer, action, outputs };
 }
 
 export function publishArtifactAction(
