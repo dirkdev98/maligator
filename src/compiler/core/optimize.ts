@@ -29,7 +29,6 @@ import { buildCoreOptimizationPlan } from "./core-ir-region-selection.ts";
 import { verifyCoreOptimizationPlan } from "./core-ir-region-validity.ts";
 import { verifyCoreProgram } from "./core-ir-verifier.ts";
 import type { CoreVerificationProfile } from "./core-ir-verifier.ts";
-import type { CoreFunctionId } from "./core-ir.ts";
 import { liftLocalCaptureArguments } from "./core-local-capture-arguments.ts";
 import {
 	CORE_CONSTRUCTION_ANNOTATION_PASSES,
@@ -54,8 +53,7 @@ import {
 	pruneUnusedPlatformAliases,
 } from "./core-platform-constants.ts";
 import { pruneUnusedPlatformModuleInitializers } from "./core-platform-modules.ts";
-import { CorePrimaryStaleProbe } from "./core-primary-probe.ts";
-import { CORE_PRIMARY_PHASES } from "./core-primary-trace.ts";
+import { runCorePrimaryLoop } from "./core-primary-optimization.ts";
 import type { CorePrimaryTrace } from "./core-primary-trace.ts";
 import { analyzeCorePrivateFields } from "./core-private-field-analysis.ts";
 import { installCorePrivateFieldFacts } from "./core-private-field-facts.ts";
@@ -300,61 +298,12 @@ export function optimizeCore(
 		compilation.program,
 		options.privateRestIteration,
 	);
-	const functionPhaseTimes = new Map<CoreOptimizationPhase, number>();
-	const runFunctionPhase: CoreFunctionOptimizationPhaseRunner = (phase, run) => {
-		if (!reportBuilder.collectsPhases) return run();
-		const startedAt = Date.now();
-		try {
-			return run();
-		} finally {
-			functionPhaseTimes.set(
-				phase,
-				(functionPhaseTimes.get(phase) ?? 0) + Date.now() - startedAt,
-			);
-		}
-	};
-	const optimizePrimary = (
-		functionId: CoreFunctionId,
-		runPhase: CoreFunctionOptimizationPhaseRunner,
-	): void =>
-		new CoreFunctionOptimizationSession(
-			compilation.program,
-			compilation.context,
-			reportBuilder,
-			functionResources,
-			functionId,
-			{
-				verification: options.verification,
-				optionalMaxRunsPerWorkItem: profile.optionalMaxRunsPerWorkItem,
-				benchmarkAblation: ablatedPassFamily,
-			},
-		).optimizePrimary(runPhase);
-	if (trace === undefined) {
-		for (const functionId of compilation.program.functionIds())
-			optimizePrimary(functionId, runFunctionPhase);
-	} else {
-		// Fix the order first: the trace numbers sessions and their reads by it.
-		trace.beginLoop(
-			compilation.program,
-			[...compilation.program.functionIds()],
-			trace.probesStaleAnswers
-				? new CorePrimaryStaleProbe(compilation.program, compilation.context)
-				: undefined,
-		);
-		try {
-			const runTracedPhase: CoreFunctionOptimizationPhaseRunner = (phase, run) =>
-				trace.phase(phase, () => runFunctionPhase(phase, run));
-			for (const functionId of compilation.program.functionIds()) {
-				trace.beginSession(functionId);
-				optimizePrimary(functionId, runTracedPhase);
-				trace.endSession();
-			}
-		} finally {
-			trace.endLoop();
-		}
-	}
-	for (const phase of CORE_PRIMARY_PHASES)
-		reportBuilder.recordPhase(phase, functionPhaseTimes.get(phase) ?? 0);
+	runCorePrimaryLoop(compilation, reportBuilder, functionResources, {
+		verification: options.verification,
+		optionalMaxRunsPerWorkItem: profile.optionalMaxRunsPerWorkItem,
+		benchmarkAblation: ablatedPassFamily,
+		trace,
+	});
 	const accessorExposure =
 		ablatedFamily !== "class-read-accessors" && ablatedFamily !== "inlining-cross-call"
 			? new CoreAccessorCallExposure(compilation.program)
@@ -582,9 +531,7 @@ export function optimizeCore(
 								phase === "discovery"
 									? "specialization-discovery"
 									: "specialization-selection",
-								phase === "discovery"
-									? elapsedMs + (functionPhaseTimes.get("specialization-discovery") ?? 0)
-									: elapsedMs,
+								elapsedMs,
 							);
 						},
 					}
