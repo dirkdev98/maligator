@@ -48,11 +48,24 @@ import type {
 	CoreFunctionId,
 	CoreInstructionId,
 	CoreOpcodeId,
+	CoreOpcodeDescriptor,
 	CoreValueId,
 } from "./core-ir.ts";
 import { coreFunctionId, coreInstructionId, coreOpcodeId } from "./core-ir.ts";
 import { coreNativeInvocation } from "./core-native-invocations.ts";
 import * as Op from "./core-opcode-ids.ts";
+import {
+	CORE_TARGET_FACT_ANY_SCRIPT,
+	CORE_TARGET_FACT_NON_CALLABLE,
+	CORE_TARGET_FACT_OPAQUE,
+	coreProgramFlowHasTargetFact,
+	coreProgramFlowTargetFacts,
+} from "./core-program-flow-support.ts";
+import type {
+	CoreTargetFactPort,
+	CoreTargetFactProofs,
+	CoreTargetLocalFactPort,
+} from "./core-program-flow-support.ts";
 import { CoreProgramFlowEngine } from "./core-program-flow.ts";
 import type {
 	CoreProgramFlowCallTargetSemantics,
@@ -67,6 +80,7 @@ import {
 	coreRecordAccessInitialFields,
 	coreRecordFieldReadCalleeTargets,
 	joinCoreRecordValueKinds,
+	sameCoreRecordValueKind,
 } from "./core-record-value-kinds.ts";
 import type { CoreRecordValueKind } from "./core-record-value-kinds.ts";
 import type { CoreFunctionStore, CoreProgram } from "./core-store.ts";
@@ -77,6 +91,7 @@ type CoreFunctionPropertyId = number;
 class CoreGraphIdentityTable {
 	readonly #ids: Map<number, Map<number, Map<number, number>>>;
 	#next: number;
+	#parameters?: Map<number, { functionId: CoreFunctionId; index: number }>;
 	/**
 	 * CommonJS modules whose wrapper alone can write `module.exports`, by wrapper and
 	 * by module id. The solver binds them with the closed cells, before any local
@@ -101,6 +116,16 @@ class CoreGraphIdentityTable {
 		this.#next = previous === undefined ? 0 : previous.#next;
 	}
 
+	parameter(cell: number): { functionId: CoreFunctionId; index: number } | undefined {
+		if (this.#parameters === undefined) {
+			this.#parameters = new Map();
+			for (const [id, slots] of this.#ids.get(4) ?? [])
+				for (const [index, cell] of slots)
+					this.#parameters.set(cell, { functionId: id as CoreFunctionId, index });
+		}
+		return this.#parameters.get(cell);
+	}
+
 	intern(kind: number, left: number, right: number): number {
 		const byLeft = this.#ids.get(kind) ?? new Map<number, Map<number, number>>();
 		const byRight = byLeft.get(left) ?? new Map<number, number>();
@@ -110,6 +135,8 @@ class CoreGraphIdentityTable {
 		byRight.set(right, id);
 		byLeft.set(left, byRight);
 		this.#ids.set(kind, byLeft);
+		if (kind === 4)
+			this.#parameters?.set(id, { functionId: left as CoreFunctionId, index: right });
 		return id;
 	}
 }
@@ -1186,6 +1213,80 @@ function instructionCellId(
 	return id !== undefined && trackedCells.has(id) ? id : undefined;
 }
 
+function callTargetReturnedRecord(
+	fn: CoreFunctionStore,
+	instruction: CoreInstructionId,
+	inputTargets: (value: CoreValueId) => CoreCalleeTargets,
+	returnSummary: (
+		id: CoreFunctionId,
+	) => { readonly returnRecord?: CoreRecordValueKind } | undefined,
+): CoreRecordValueKind {
+	const transfer = fn.registry.byId(fn.instructionOpcode(instruction)).callTransfer;
+	if (transfer === undefined) return undefined;
+	const callee = instructionOperand(fn, instruction, transfer.calleeOperand);
+	if (callee === undefined) return undefined;
+	const targets = inputTargets(callee);
+	if (coreCalleeTargetsIsBottom(targets)) return null;
+	if (targets.opaque || targets.anyScript || targets.functions.length === 0)
+		return undefined;
+	let result: CoreRecordValueKind = null;
+	for (const target of targets.functions) {
+		const summary = returnSummary(target);
+		result = joinCoreRecordValueKinds(
+			result,
+			summary === undefined ? null : summary.returnRecord,
+		);
+		if (result === undefined) break;
+	}
+	return result;
+}
+
+function observesTargetIdentity(
+	fn: CoreFunctionStore,
+	instruction: CoreInstructionId,
+	descriptor: CoreOpcodeDescriptor,
+): boolean {
+	const opcode = descriptor.id | 0;
+	if (
+		descriptor.observesOperands ||
+		opcode === Op.guardFunctionIndex ||
+		opcode === Op.guardBaseConstructorLayout
+	)
+		return true;
+	if (opcode === Op.callKnown)
+		return coreKnownBuiltinOnlyObservesOperands(fn, instruction);
+	if (opcode !== Op.unary && opcode !== Op.binary) return false;
+	const operator = fn.instructionAttributes(instruction).operator;
+	return opcode === Op.unary
+		? operator === "typeof" || operator === "!"
+		: operator === "===" || operator === "!==";
+}
+
+function visitTargetPublicationOperands(
+	fn: CoreFunctionStore,
+	instruction: CoreInstructionId,
+	descriptor: CoreOpcodeDescriptor,
+	publish: (value: CoreValueId) => void,
+): void {
+	const native = coreNativeInvocation(fn, instruction);
+	const start = fn.kernel.instructionOperandStart(instruction);
+	for (
+		let operand = 0;
+		operand < fn.kernel.instructionOperandCount(instruction);
+		operand++
+	) {
+		if (descriptor.callTransfer?.calleeOperand === operand) continue;
+		if (
+			native !== undefined &&
+			operand >= native.firstInput &&
+			native.returns !== operand &&
+			native.retains?.includes(operand) !== true
+		)
+			continue;
+		publish(fn.kernel.operandAt(start + operand));
+	}
+}
+
 function analyzeFunctionTargets(
 	program: CoreProgram,
 	fn: CoreFunctionStore,
@@ -1241,26 +1342,13 @@ function analyzeFunctionTargets(
 		returnInputs.set(target, summary?.returnTargets ?? CORE_CALLEE_TARGETS_BOTTOM);
 		return summary;
 	};
-	const recordResult = (instruction: CoreInstructionId): CoreRecordValueKind => {
-		const transfer = fn.registry.byId(fn.instructionOpcode(instruction)).callTransfer;
-		if (transfer === undefined) return undefined;
-		const callee = instructionOperand(fn, instruction, transfer.calleeOperand);
-		if (callee === undefined) return undefined;
-		const targets = values[callee]!;
-		if (coreCalleeTargetsIsBottom(targets)) return null;
-		if (targets.opaque || targets.anyScript || targets.functions.length === 0)
-			return undefined;
-		let result: CoreRecordValueKind = null;
-		for (const target of targets.functions) {
-			const summary = readReturnSummary(target);
-			result = joinCoreRecordValueKinds(
-				result,
-				summary === undefined ? null : summary.returnRecord,
-			);
-			if (result === undefined) break;
-		}
-		return result;
-	};
+	const recordResult = (instruction: CoreInstructionId) =>
+		callTargetReturnedRecord(
+			fn,
+			instruction,
+			(value) => values[value]!,
+			readReturnSummary,
+		);
 	const enqueue = (block: CoreBlockId, needsTransfer = true): void => {
 		if (queued[block] === 2) return;
 		// Clean revisits retain their queue position for later phi or handler wakeups.
@@ -1466,7 +1554,8 @@ function analyzeFunctionTargets(
 					const callee = instructionOperand(fn, instruction, transfer.calleeOperand);
 					const callees =
 						callee === undefined ? CORE_CALLEE_TARGETS_OPEN : values[callee]!;
-					if (coreCalleeTargetsIsBottom(callees))
+					// Bottom and definitely noncallable callees have no normal completion.
+					if (!callees.opaque && !callees.anyScript && callees.functions.length === 0)
 						resultTargets = CORE_CALLEE_TARGETS_BOTTOM;
 					if (callees.functions.length > 0) {
 						let returned = CORE_CALLEE_TARGETS_BOTTOM;
@@ -1627,15 +1716,7 @@ function analyzeFunctionTargets(
 						: values[invocation.callback]!,
 				);
 		}
-		const operator = fn.instructionAttributes(instruction).operator;
-		const observesIdentity =
-			descriptor.observesOperands ||
-			(opcode === Op.callKnown &&
-				coreKnownBuiltinOnlyObservesOperands(fn, instruction)) ||
-			opcode === Op.guardFunctionIndex ||
-			opcode === Op.guardBaseConstructorLayout ||
-			(opcode === Op.unary && (operator === "typeof" || operator === "!")) ||
-			(opcode === Op.binary && (operator === "===" || operator === "!=="));
+
 		// An inlined constructor's result may be one of its operands, but is not tracked as such.
 		if (opcode === Op.baseConstructResult) {
 			const start = fn.kernel.instructionOperandStart(instruction);
@@ -1653,25 +1734,8 @@ function analyzeFunctionTargets(
 			(opcode === Op.storeGlobal || opcode === Op.storeCaptured) &&
 			key !== undefined &&
 			cells.get(key)?.anyScript !== true;
-		if (!observesIdentity && !privateStore) {
-			const native = coreNativeInvocation(fn, instruction);
-			const start = fn.kernel.instructionOperandStart(instruction);
-			for (
-				let operand = 0;
-				operand < fn.kernel.instructionOperandCount(instruction);
-				operand++
-			) {
-				if (descriptor.callTransfer?.calleeOperand === operand) continue;
-				if (
-					native !== undefined &&
-					operand >= native.firstInput &&
-					native.returns !== operand &&
-					native.retains?.includes(operand) !== true
-				)
-					continue;
-				publish(fn.kernel.operandAt(start + operand));
-			}
-		}
+		if (!privateStore && !observesTargetIdentity(fn, instruction, descriptor))
+			visitTargetPublicationOperands(fn, instruction, descriptor, publish);
 		if (opcode === Op.loadPropertyStatic) {
 			const receiver = instructionOperand(fn, instruction, 0);
 			const stringIndex = fn.instructionAttributes(instruction).stringIndex;
@@ -1798,6 +1862,373 @@ function callSiteEqual(left: CoreIndexedCallSite, right: CoreIndexedCallSite): b
 	);
 }
 
+function callTargetProofInputs(
+	program: CoreProgram,
+	fn: CoreFunctionStore,
+	cfg: CoreControlFlow,
+	local: CoreLocalCallTargets,
+	transfers: CoreProgramFlowLocalTransfers,
+	trackedCells: ReadonlySet<number>,
+	identities: CoreGraphIdentityTable,
+	cellTargets: (key: number) => CoreCalleeTargets,
+	returnSummary: (id: CoreFunctionId) => CoreLocalCallTargets | undefined,
+): (port: CoreTargetLocalFactPort) => CoreTargetFactProofs {
+	const kernel = fn.kernel;
+	const parameters = new Map<CoreValueId, number>();
+	for (let index = 0; index < fn.parameterCount; index++)
+		parameters.set(
+			kernel.functionParameter(index),
+			parameterCellId(identities, fn.id, index),
+		);
+	const recordReads = coreRecordFieldReads(fn, () => cfg);
+	let privateArrays: ReturnType<typeof privateArrayLoadInputs> | undefined;
+	const returned: Array<CoreValueId> = [];
+	for (const block of cfg.reachable) {
+		const instruction = fn.blockTerminator(block);
+		if (fn.instructionKind(instruction) === "return")
+			returned.push(kernel.operandAt(kernel.instructionOperandStart(instruction)));
+	}
+	const cellOperands = new Map<number, Array<CoreValueId>>();
+	const constructOperands: Array<CoreValueId> = [];
+	for (let offset = 0; offset < transfers.operationCount; offset++) {
+		const instruction = transfers.operationAt(offset);
+		if (!cfg.reachable.has(fn.instructionBlock(instruction))) continue;
+		const opcode = fn.instructionOpcode(instruction) | 0;
+		const cell = instructionCellId(fn, instruction, trackedCells, identities);
+		if (
+			cell !== undefined &&
+			opcode !== Op.loadGlobal &&
+			opcode !== Op.loadGlobalProperty &&
+			opcode !== Op.loadCaptured
+		) {
+			const operand = instructionOperand(fn, instruction, 0);
+			if (operand !== undefined) {
+				cellOperands.set(cell, [...(cellOperands.get(cell) ?? []), operand]);
+			}
+		}
+		if (opcode === Op.baseConstructResult) {
+			const start = kernel.instructionOperandStart(instruction);
+			for (let index = 0; index < kernel.instructionOperandCount(instruction); index++)
+				constructOperands.push(kernel.operandAt(start + index));
+		}
+	}
+	const moduleExports = identities.commonJsExports.get(fn.id);
+	let opaqueExportCell: number | undefined;
+	if (moduleExports !== undefined) {
+		const cell = commonJsExportCellId(identities, moduleExports.module);
+		const values: Array<CoreValueId> = [];
+		for (const instruction of moduleExports.writes) {
+			if (!cfg.reachable.has(fn.instructionBlock(instruction))) continue;
+			const value = exportedValue(fn, instruction);
+			if (value === undefined) opaqueExportCell = cell;
+			else values.push(value);
+		}
+		cellOperands.set(cell, values);
+	}
+	const valuePort = (value: CoreValueId, fact: number): CoreTargetFactPort => ({
+		kind: "value",
+		functionId: fn.id,
+		value,
+		fact,
+	});
+	const has = (value: CoreValueId, fact: number) =>
+		coreProgramFlowHasTargetFact(local.values[value] ?? CORE_CALLEE_TARGETS_BOTTOM, fact);
+	const observe = (
+		proof: Array<CoreTargetFactPort>,
+		value: CoreValueId,
+	): CoreCalleeTargets => {
+		const targets = local.values[value] ?? CORE_CALLEE_TARGETS_BOTTOM;
+		for (const fact of coreProgramFlowTargetFacts(targets))
+			proof.push(valuePort(value, fact));
+		return targets;
+	};
+	const joinProofs = (
+		values: ReadonlyArray<CoreValueId>,
+		fact: number,
+	): CoreTargetFactProofs => {
+		const proofs: Array<Array<CoreTargetFactPort>> = [];
+		const capped = new Map<CoreFunctionId, CoreTargetFactPort>();
+		for (const value of values) {
+			if (has(value, fact)) proofs.push([valuePort(value, fact)]);
+			if (fact === CORE_TARGET_FACT_ANY_SCRIPT)
+				for (const target of local.values[value]?.functions ?? [])
+					if (!capped.has(target)) capped.set(target, valuePort(value, target));
+		}
+		if (capped.size > CORE_CALLEE_TARGET_CAP)
+			proofs.push([...capped.values()].slice(0, CORE_CALLEE_TARGET_CAP + 1));
+		return proofs;
+	};
+	const recordResult = (
+		instruction: CoreInstructionId,
+		proof: Array<CoreTargetFactPort>,
+	) =>
+		callTargetReturnedRecord(
+			fn,
+			instruction,
+			(value) => observe(proof, value),
+			(functionId) => {
+				proof.push({ kind: "record", functionId });
+				return returnSummary(functionId);
+			},
+		);
+	let publicationProofs:
+		| Map<CoreFunctionId, Array<Array<CoreTargetFactPort>>>
+		| undefined;
+	const provePublications = (): Map<CoreFunctionId, Array<Array<CoreTargetFactPort>>> => {
+		const result = new Map<CoreFunctionId, Array<Array<CoreTargetFactPort>>>();
+		const publish = (
+			root: CoreValueId,
+			condition: Array<CoreTargetFactPort> = [],
+		): void => {
+			const pending = new Map<CoreValueId, Array<CoreTargetFactPort>>([
+				[root, condition],
+			]);
+			for (const [value, inputs] of pending) {
+				const targets = local.values[value];
+				if (targets === undefined) continue;
+				for (const id of targets.functions) {
+					let proofs = result.get(id);
+					if (proofs === undefined) result.set(id, (proofs = []));
+					proofs.push([...inputs, valuePort(value, id)]);
+				}
+				if (!targets.anyScript) continue;
+				const wildcard = [...inputs, valuePort(value, CORE_TARGET_FACT_ANY_SCRIPT)];
+				const enqueue = (value: CoreValueId | undefined): void => {
+					if (value !== undefined && !pending.has(value)) pending.set(value, wildcard);
+				};
+				const kind = kernel.valueDefinitionKind(value);
+				const owner = kernel.valueDefinitionOwner(value);
+				if (kind === 0) {
+					const index = kernel.valueDefinitionIndex(value);
+					for (const edge of cfg.predecessors[owner] ?? [])
+						enqueue(
+							cfg.edges.argument(
+								edge,
+								cfg.edges.kind(edge) === "exceptional" ? index - 1 : index,
+							),
+						);
+				} else if (kind === 1) {
+					const instruction = coreInstructionId(owner);
+					if (fn.instructionOpcode(instruction) === Op.move)
+						enqueue(instructionOperand(fn, instruction, 0));
+				}
+			}
+		};
+		for (let offset = 0; offset < transfers.operationCount; offset++) {
+			const instruction = transfers.operationAt(offset);
+			if (!cfg.reachable.has(fn.instructionBlock(instruction))) continue;
+			const descriptor = fn.registry.byId(fn.instructionOpcode(instruction));
+			if (observesTargetIdentity(fn, instruction, descriptor)) continue;
+			const opcode = descriptor.id | 0;
+			const cell =
+				opcode === Op.storeGlobal || opcode === Op.storeCaptured
+					? instructionCellId(fn, instruction, trackedCells, identities)
+					: undefined;
+			if (cell === undefined)
+				visitTargetPublicationOperands(fn, instruction, descriptor, (value) =>
+					publish(value),
+				);
+			else if (cellTargets(cell).anyScript) {
+				const condition: Array<CoreTargetFactPort> = [
+					{ kind: "cell", cell, fact: CORE_TARGET_FACT_ANY_SCRIPT },
+				];
+				visitTargetPublicationOperands(fn, instruction, descriptor, (value) =>
+					publish(value, condition),
+				);
+			}
+		}
+		for (const block of cfg.reachable) {
+			const instruction = fn.blockTerminator(block);
+			const kind = fn.instructionKind(instruction);
+			if (kind === "return" || kind === "throw")
+				publish(kernel.operandAt(kernel.instructionOperandStart(instruction)));
+		}
+		for (const site of local.sites)
+			if (
+				site.targets.anyScript &&
+				coreNativeInvocation(fn, site.instruction) === undefined &&
+				cfg.reachable.has(fn.instructionBlock(site.instruction))
+			)
+				publish(site.callee, [valuePort(site.callee, CORE_TARGET_FACT_ANY_SCRIPT)]);
+		return result;
+	};
+	const proveWrite = (key: number, fact: number): CoreTargetFactProofs => {
+		const parameter = identities.parameter(key);
+		if (parameter === undefined) {
+			if (key === opaqueExportCell && fact < 0) return [[]];
+			return joinProofs(cellOperands.get(key) ?? [], fact);
+		}
+		const { functionId, index } = parameter;
+		const proofs: Array<Array<CoreTargetFactPort>> = [];
+		const capped = new Map<CoreFunctionId, Array<CoreTargetFactPort>>();
+		for (const site of local.sites) {
+			if (!site.targets.functions.includes(functionId)) continue;
+			const calleeProof = valuePort(site.callee, functionId);
+			if (site.aggregateArguments !== undefined || site.argumentPrefix !== undefined) {
+				if (fact === CORE_TARGET_FACT_OPAQUE || fact === CORE_TARGET_FACT_NON_CALLABLE)
+					proofs.push([calleeProof]);
+				continue;
+			}
+			const value = site.arguments?.[index];
+			if (value === undefined) {
+				if (fact === CORE_TARGET_FACT_NON_CALLABLE) proofs.push([calleeProof]);
+			} else {
+				if (has(value, fact)) proofs.push([calleeProof, valuePort(value, fact)]);
+				if (fact === CORE_TARGET_FACT_ANY_SCRIPT)
+					for (const target of local.values[value]?.functions ?? [])
+						if (!capped.has(target))
+							capped.set(target, [calleeProof, valuePort(value, target)]);
+			}
+		}
+		if (capped.size > CORE_CALLEE_TARGET_CAP)
+			proofs.push([...capped.values()].slice(0, CORE_CALLEE_TARGET_CAP + 1).flat());
+		if (fact === CORE_TARGET_FACT_OPAQUE || fact === CORE_TARGET_FACT_NON_CALLABLE) {
+			for (const value of constructOperands)
+				if (has(value, functionId)) proofs.push([valuePort(value, functionId)]);
+			if (local.publishedFunctions.includes(functionId)) {
+				publicationProofs ??= provePublications();
+				proofs.push(...(publicationProofs.get(functionId) ?? []));
+			}
+		}
+		return proofs;
+	};
+	return (port) => {
+		if (port.kind === "write") return proveWrite(port.cell, port.fact);
+		if (port.kind === "return") return joinProofs(returned, port.fact);
+		const observed: Array<CoreTargetFactPort> = [];
+		if (port.kind === "record") {
+			const record = coreReturnedRecordKinds(
+				fn,
+				cfg,
+				{
+					mask: (value) =>
+						coreCalleeTargetsIsBottom(observe(observed, value))
+							? 0
+							: COMPILER_VALUE_KIND_TOP,
+					calleeTargets: (value) => observe(observed, value),
+				},
+				(instruction) => recordResult(instruction, observed),
+			);
+			return sameCoreRecordValueKind(record, local.returnRecord) ? [observed] : [];
+		}
+		const { value, fact } = port;
+		if (!has(value, fact)) return [];
+		const parameter = parameters.get(value);
+		if (parameter !== undefined) return [[{ kind: "cell", cell: parameter, fact }]];
+		const kind = kernel.valueDefinitionKind(value);
+		const owner = kernel.valueDefinitionOwner(value);
+		if (kind === 0) {
+			const index = kernel.valueDefinitionIndex(value);
+			const operands: Array<CoreValueId> = [];
+			for (const edge of cfg.predecessors[owner] ?? []) {
+				const input = cfg.edges.argument(
+					edge,
+					cfg.edges.kind(edge) === "exceptional" ? index - 1 : index,
+				);
+				if (input !== undefined) operands.push(input);
+			}
+			const block = owner as CoreBlockId;
+			if (
+				kernel.blockParameterRole(kernel.blockParameterStart(block) + index) === 1 &&
+				fact < 0
+			)
+				return [[]];
+			return joinProofs(operands, fact);
+		}
+		if (kind !== 1) return [];
+		const instruction = coreInstructionId(owner);
+		const opcode = fn.instructionOpcode(instruction) | 0;
+		if (DEFINITELY_NON_CALLABLE_RESULTS.has(opcode)) return [[]];
+		if (
+			opcode === Op.loadGlobal ||
+			opcode === Op.loadGlobalProperty ||
+			opcode === Op.loadCaptured
+		) {
+			const cell = instructionCellId(fn, instruction, trackedCells, identities);
+			return cell === undefined ? [[]] : [[{ kind: "cell", cell, fact }]];
+		}
+		if (opcode === Op.move) {
+			const input = instructionOperand(fn, instruction, 0);
+			return input === undefined ? [[]] : [[valuePort(input, fact)]];
+		}
+		const transfer = fn.registry.byId(fn.instructionOpcode(instruction)).callTransfer;
+		if (transfer !== undefined || opcode === Op.callKnown) {
+			const required = coreCommonJsRequiredModule(fn, instruction);
+			if (required !== undefined && identities.commonJsExportModules.has(required))
+				return [
+					[{ kind: "cell", cell: commonJsExportCellId(identities, required), fact }],
+				];
+			const builtin = builtinResultTargets(fn, instruction, (operand) =>
+				observe(observed, operand),
+			);
+			if (builtin !== undefined && coreProgramFlowHasTargetFact(builtin, fact))
+				return [observed];
+			if (transfer?.result === "call-completion") {
+				const callee = instructionOperand(fn, instruction, transfer.calleeOperand);
+				if (callee === undefined) return [[]];
+				const targets = local.values[callee] ?? CORE_CALLEE_TARGETS_BOTTOM;
+				const proofs: Array<Array<CoreTargetFactPort>> = [];
+				if (fact < 0) {
+					if (targets.opaque) proofs.push([valuePort(callee, CORE_TARGET_FACT_OPAQUE)]);
+					if (targets.anyScript)
+						proofs.push([valuePort(callee, CORE_TARGET_FACT_ANY_SCRIPT)]);
+				}
+				const capped = new Map<CoreFunctionId, Array<CoreTargetFactPort>>();
+				for (const id of targets.functions) {
+					const target = program.function(id);
+					const calleeProof = valuePort(callee, id);
+					if (target.isAsync || target.isGenerator) {
+						if (fact === CORE_TARGET_FACT_NON_CALLABLE) proofs.push([calleeProof]);
+						continue;
+					}
+					const summary = returnSummary(id);
+					if (summary === undefined) continue;
+					if (coreProgramFlowHasTargetFact(summary.returnTargets, fact))
+						proofs.push([calleeProof, { kind: "return", functionId: id, fact }]);
+					if (fact === CORE_TARGET_FACT_ANY_SCRIPT)
+						for (const fact of summary.returnTargets.functions)
+							if (!capped.has(fact))
+								capped.set(fact, [calleeProof, { kind: "return", functionId: id, fact }]);
+				}
+				if (capped.size > CORE_CALLEE_TARGET_CAP)
+					proofs.push([...capped.values()].slice(0, CORE_CALLEE_TARGET_CAP + 1).flat());
+				return proofs;
+			}
+		}
+		if (opcode === Op.loadProperty || opcode === Op.loadPropertyStatic) {
+			if (opcode === Op.loadProperty) {
+				privateArrays ??= privateArrayLoadInputs(program, fn, cfg, transfers);
+				const elements = privateArrays.get(instruction);
+				if (elements !== undefined) return joinProofs(elements, fact);
+			}
+			const read = recordReads.get(instruction);
+			if (read !== undefined) {
+				const result = (producer: CoreInstructionId) => recordResult(producer, observed);
+				const record = coreRecordAccessProducerFields(read, result);
+				const initial = coreRecordAccessInitialFields(read, record, result);
+				const resolved = coreRecordFieldReadCalleeTargets(
+					read,
+					record,
+					initial,
+					(value) => observe(observed, value),
+				);
+				if (resolved !== undefined && coreProgramFlowHasTargetFact(resolved, fact))
+					return [observed];
+			}
+			const receiver = instructionOperand(fn, instruction, 0);
+			const key = fn.instructionAttributes(instruction).stringIndex;
+			if (receiver !== undefined && typeof key === "number") {
+				const literal = literalFieldInitializer(fn, receiver, key);
+				if (literal !== undefined) observe(observed, literal);
+			}
+		}
+		const start = kernel.instructionOperandStart(instruction);
+		for (let index = 0; index < kernel.instructionOperandCount(instruction); index++)
+			observe(observed, kernel.operandAt(start + index));
+		return [observed];
+	};
+}
+
 export const CORE_PROGRAM_FLOW_CALL_TARGET_SEMANTICS: CoreProgramFlowCallTargetSemantics<
 	CoreLocalCallTargets,
 	CoreCalleeTargets,
@@ -1879,6 +2310,8 @@ export const CORE_PROGRAM_FLOW_CALL_TARGET_SEMANTICS: CoreProgramFlowCallTargetS
 		return cells;
 	},
 	analyzeLocal: analyzeFunctionTargets,
+	maximumExplicitTargets: CORE_CALLEE_TARGET_CAP,
+	proofInputs: callTargetProofInputs,
 	callSiteEqual,
 	join: joinCoreCalleeTargets,
 	equal: coreCalleeTargetsEqual,

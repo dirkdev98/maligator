@@ -45,6 +45,17 @@ import * as Op from "./core-opcode-ids.ts";
 import { CORE_OPTIMIZATION_OWNER } from "./core-optimization-owners.ts";
 import type { CoreOptimizationReportBuilder } from "./core-optimization-report.ts";
 import {
+	CORE_TARGET_FACT_ANY_SCRIPT,
+	coreProgramFlowHasTargetFact,
+	coreProgramFlowTargetFacts,
+	unsupportedTargetFacts,
+} from "./core-program-flow-support.ts";
+import type {
+	CoreTargetFactPort,
+	CoreTargetFactProofs,
+	CoreTargetLocalFactPort,
+} from "./core-program-flow-support.ts";
+import {
 	CORE_UNKNOWN_PROMISE,
 	coreAwaitedCallbackParameter,
 	coreIntrinsicPromiseStaticCall,
@@ -885,6 +896,8 @@ export interface CoreProgramFlowCallTargetState<
 	readonly changedCallSites: ReadonlyArray<Site>;
 	readonly local: ReadonlyMap<CoreFunctionId, Local>;
 	readonly cells: ReadonlyMap<number, Targets>;
+	readonly closedCells: ReadonlySet<number>;
+	readonly initialCells: ReadonlyMap<number, Targets>;
 	readonly cellAccesses: ReadonlyMap<CoreFunctionId, CoreProgramFlowFunctionCellAccesses>;
 	readonly propertyWrites: ReadonlyMap<CoreFunctionId, ReadonlyMap<number, Targets>>;
 	readonly propertyWriters: ReadonlyMap<number, ReadonlyMap<CoreFunctionId, Targets>>;
@@ -956,6 +969,18 @@ export interface CoreProgramFlowCallTargetSemantics<
 			| { readonly returnTargets: Targets; readonly returnRecord?: CoreRecordValueKind }
 			| undefined,
 	): Local;
+	readonly maximumExplicitTargets: number;
+	proofInputs(
+		program: CoreProgram,
+		fn: CoreFunctionStore,
+		cfg: CoreControlFlow,
+		local: Local,
+		transfers: CoreProgramFlowLocalTransfers,
+		trackedCells: ReadonlySet<number>,
+		identities: Identities,
+		cellTargets: (key: number) => Targets,
+		returnSummary: (id: CoreFunctionId) => Local | undefined,
+	): (port: CoreTargetLocalFactPort) => CoreTargetFactProofs;
 	callSiteEqual(left: Site, right: Site): boolean;
 	join(left: Targets, right: Targets): Targets;
 	equal(left: Targets, right: Targets): boolean;
@@ -1984,12 +2009,14 @@ function joinCallTargetWrites<Targets>(
 	later: ReadonlyMap<number, Targets>,
 	join: (left: Targets, right: Targets) => Targets,
 ): ReadonlyMap<number, Targets> {
-	const joined = new Map(earlier);
+	if (earlier.size === 0) return later;
+	let joined: Map<number, Targets> | undefined;
 	for (const [key, targets] of later) {
-		const prior = joined.get(key);
-		joined.set(key, prior === undefined ? targets : join(prior, targets));
+		const prior = earlier.get(key);
+		const next = prior === undefined ? targets : join(prior, targets);
+		if (prior !== next) (joined ??= new Map(earlier)).set(key, next);
 	}
-	return joined;
+	return joined ?? earlier;
 }
 
 function mutableCallTargetWriters<Targets>(
@@ -2290,10 +2317,34 @@ export class CoreProgramFlowEngine {
 			for (const key of access.reads) trackedCells.add(key);
 			for (const key of access.writes) trackedCells.add(key);
 		}
-		// Readers rerun only when a cell they read changes. Reseeding every transitive reader
-		// of a changed writer reran nearly the whole program once parameter cells linked
-		// each caller to its callees, while any reached state is already a post-fixpoint.
 		const affectedFunctions = new Set(changedFunctions);
+		const cellBoundary = (
+			key: number,
+			closed: ReadonlySet<number>,
+			initial: ReadonlyMap<number, Targets>,
+		): Targets =>
+			closed.has(key) ? (initial.get(key) ?? semantics.bottom) : semantics.opaque;
+		const changedBoundaries = new Set<number>();
+		const changedWriters = new Set(changedFunctions);
+		if (previous !== undefined) {
+			// A closure edit can open or close a parameter cell while every function
+			// that reads or writes that cell retains its body.
+			for (const key of trackedCells) {
+				if (
+					semantics.equal(
+						cellBoundary(key, closedCells, initialCells),
+						cellBoundary(key, previous.closedCells, previous.initialCells),
+					)
+				)
+					continue;
+				changedBoundaries.add(key);
+				for (const reader of cellReaders.get(key) ?? []) {
+					affectedFunctions.add(reader);
+					changedWriters.add(reader);
+				}
+			}
+		}
+
 		const resetReturnComponents = new Set<string>();
 		if (previous !== undefined) {
 			for (const functionId of changedFunctions) {
@@ -2324,7 +2375,7 @@ export class CoreProgramFlowEngine {
 		const globalStoreWriters = new Map(previous?.globalStoreWriters ?? []);
 		const cells = new Map(previous?.cells ?? []);
 		const globalStores = new Map(previous?.globalStores ?? []);
-		const cellKeys = new Set<number>();
+		const cellKeys = new Set(changedBoundaries);
 		const globalSlots = new Set<number>();
 		type ReturnState = Pick<Local, "returnTargets" | "returnRecord" | "returnInputs">;
 		interface ReturnCheckpoint {
@@ -2332,6 +2383,7 @@ export class CoreProgramFlowEngine {
 			readonly pending: ReadonlyArray<CoreFunctionId>;
 			readonly returns: ReadonlyMap<CoreFunctionId, ReturnState>;
 			readonly readers: ReadonlyMap<CoreFunctionId, ReadonlyArray<CoreFunctionId>>;
+			readonly wakes: Map<CoreFunctionId, Set<CoreFunctionId>>;
 		}
 		let returnCheckpoint: ReturnCheckpoint | undefined;
 		// Keys whose aggregate already joins every current writer contribution. A writer rerun
@@ -2407,7 +2459,8 @@ export class CoreProgramFlowEngine {
 			return changed;
 		};
 		for (const key of cellKeys) {
-			if (rewrittenKeys.has(key) || !recomputeCell(key)) continue;
+			if ((rewrittenKeys.has(key) && !changedBoundaries.has(key)) || !recomputeCell(key))
+				continue;
 			for (const reader of cellReaders.get(key) ?? []) affectedFunctions.add(reader);
 		}
 		let globalStoreAggregateUpdates = 0;
@@ -2421,7 +2474,18 @@ export class CoreProgramFlowEngine {
 		for (const slot of globalSlots) recomputeGlobalStore(slot);
 
 		const analyzed = new Set<CoreFunctionId>();
-		let joinReturns = false;
+		const replayWriters = new Set<CoreFunctionId>();
+		const withdrawnReturns = new Set<CoreFunctionId>();
+		const checkedRetractions = new Set<number>();
+		const lastCellLoss = new Map<number, Targets>();
+		const lastReturnLoss = new Map<CoreFunctionId, ReturnState>();
+		const missingReturnReaders =
+			previous === undefined ? undefined : new Map<CoreFunctionId, Set<CoreFunctionId>>();
+		const currentReturn = (target: CoreFunctionId) => local.get(target);
+		const rawWrites = new Map<CoreFunctionId, ReadonlyMap<number, Targets>>();
+		const losesTargets = (prior: Targets, next: Targets): boolean =>
+			!semantics.equal(semantics.join(prior, next), next);
+		let joinedReturns: Set<CoreFunctionId> | undefined;
 		const readersOf = (functionId: CoreFunctionId): Iterable<CoreFunctionId> =>
 			returnReaders.get(functionId) ??
 			previous?.returnGraph.exactCallers(functionId) ??
@@ -2460,7 +2524,7 @@ export class CoreProgramFlowEngine {
 		const returnRowCallers = new Set<CoreFunctionId>();
 		const transferFunction: CoreProgramFlowFunctionTransfer = (functionId, enqueue) => {
 			const currentLocal = local.get(functionId);
-			const repeated = analyzed.has(functionId);
+			const repeated = analyzed.has(functionId) && !replayWriters.delete(functionId);
 			const previousLocal =
 				currentLocal ?? (repeated ? undefined : previous?.local.get(functionId));
 			// A rerun only adds to the writes it made earlier in this solve. Replacing
@@ -2479,7 +2543,20 @@ export class CoreProgramFlowEngine {
 				knownFunctionProperties,
 				this.local(functionId),
 				identities,
-				(target) => local.get(target),
+				missingReturnReaders === undefined
+					? currentReturn
+					: (target) => {
+							const summary = withdrawnReturns.has(target)
+								? undefined
+								: local.get(target);
+							if (summary === undefined) {
+								let readers = missingReturnReaders.get(target);
+								if (readers === undefined)
+									missingReturnReaders.set(target, (readers = new Set()));
+								readers.add(functionId);
+							}
+							return summary;
+						},
 			);
 			const withWrites =
 				repeated && currentLocal !== undefined
@@ -2497,8 +2574,12 @@ export class CoreProgramFlowEngine {
 							),
 						}
 					: analyzedLocal;
+			if (previous !== undefined) {
+				rawWrites.set(functionId, analyzedLocal.cellWrites);
+				withdrawnReturns.delete(functionId);
+			}
 			const next =
-				joinReturns && currentLocal !== undefined
+				currentLocal !== undefined && joinedReturns?.has(functionId) === true
 					? {
 							...withWrites,
 							returnTargets: semantics.join(
@@ -2551,9 +2632,23 @@ export class CoreProgramFlowEngine {
 					mutableReturnReaders(target).delete(functionId);
 			for (const target of next.returnInputs.keys())
 				mutableReturnReaders(target).add(functionId);
-			if (previousLocal === undefined || !sameReturn(previousLocal, next)) {
-				for (const reader of readersOf(functionId))
-					if (functionSet.has(reader)) enqueue(reader);
+			// A restored value can equal the previous summary even though readers
+			// that ran during withdrawal observed bottom.
+			const missingReaders = missingReturnReaders?.get(functionId);
+			missingReturnReaders?.delete(functionId);
+			const returnChanged =
+				previousLocal === undefined || !sameReturn(previousLocal, next);
+			const wakes = returnCheckpoint?.wakes;
+			let observed = wakes?.get(functionId);
+			for (const reader of returnChanged
+				? readersOf(functionId)
+				: (missingReaders ?? [])) {
+				if (!functionSet.has(reader)) continue;
+				if (wakes !== undefined) {
+					if (observed === undefined) wakes.set(functionId, (observed = new Set()));
+					observed.add(reader);
+				}
+				enqueue(reader);
 			}
 			analyzed.add(functionId);
 			const writeKeys = new Set([
@@ -2578,17 +2673,37 @@ export class CoreProgramFlowEngine {
 			returnCheckpoint = undefined;
 			// Sample only prolonged solves. Growing the interval lets a complete period
 			// fit between checkpoints without retaining a history of transfer states.
-			let checkpointInterval = Math.max(32, functionIds.length * 4);
+			const initialCheckpointInterval = Math.max(32, functionIds.length * 4);
+			let checkpointInterval = initialCheckpointInterval;
 			let nextCheckpoint = checkpointInterval;
 			this.solveFunctions(seeds, transferFunction, (queue, cursor, enqueue) => {
-				if (joinReturns) return;
 				const checkpoint = returnCheckpoint;
 				if (checkpoint !== undefined && repeatedReturnState(checkpoint, queue, cursor)) {
 					// A retracted cell fact can circulate among recursive returns after
 					// its last producer stops contributing it. The same pending work,
 					// return summaries, reader order and cell state would repeat forever.
-					// Rederive those returns and their readers from bottom, publishing
-					// only joins so every changed return advances a finite lattice.
+					// Rederive the returns from bottom. Only publishers on a cycle of
+					// observed wakeups join their returns. A later period must add another
+					// publisher because the joined returns can only advance.
+					const wakes = checkpoint.wakes;
+					const graph = updateCoreCallGraph(
+						undefined,
+						[...wakes.keys()],
+						[...wakes].map(([caller, readers]) => ({
+							caller,
+							exactTargets: [...readers].filter((reader) => wakes.has(reader)),
+							wildcard: false,
+						})),
+					);
+					joinedReturns ??= new Set();
+					for (const { functions } of buildCoreProgramFlowTopology(graph).sccs) {
+						if (
+							functions.length > 1 ||
+							(functions.length === 1 &&
+								graph.exactOutgoing(functions[0]!).includes(functions[0]!))
+						)
+							for (const id of functions) joinedReturns.add(id);
+					}
 					const restart = new Set(queue.slice(checkpoint.cursor, cursor));
 					for (const id of restart)
 						for (const reader of readersOf(id))
@@ -2602,7 +2717,8 @@ export class CoreProgramFlowEngine {
 						enqueue(id);
 					}
 					returnCheckpoint = undefined;
-					joinReturns = true;
+					checkpointInterval = initialCheckpointInterval;
+					nextCheckpoint = cursor + checkpointInterval;
 				} else if (cursor >= nextCheckpoint) {
 					returnCheckpoint = {
 						cursor,
@@ -2616,6 +2732,7 @@ export class CoreProgramFlowEngine {
 						readers: new Map(
 							[...returnReaders].map(([id, readers]) => [id, [...readers]]),
 						),
+						wakes: new Map(),
 					};
 					checkpointInterval *= 2;
 					nextCheckpoint = cursor + checkpointInterval;
@@ -2669,6 +2786,193 @@ export class CoreProgramFlowEngine {
 						returnRecord: null,
 					});
 					restart.add(member);
+				}
+			}
+			if (restart.size === 0) {
+				// An edited input can disappear entirely while a downstream cycle still
+				// copies the value it derived from that input. Check the readers' facts
+				// even when their final transfer still reports the same writes.
+				const affectedReaders = new Set<CoreFunctionId>();
+				for (const key of cellKeys) {
+					const prior = lastCellLoss.get(key) ?? previous.cells.get(key);
+					const current = cells.get(key) ?? semantics.bottom;
+					if (prior === undefined || !losesTargets(prior, current)) continue;
+					lastCellLoss.set(key, current);
+					for (const id of cellReaders.get(key) ?? []) affectedReaders.add(id);
+				}
+				for (const id of analyzed) {
+					const prior = lastReturnLoss.get(id) ?? previous.local.get(id);
+					const current = local.get(id)!;
+					if (
+						prior === undefined ||
+						(!losesTargets(prior.returnTargets, current.returnTargets) &&
+							(sameCoreRecordValueKind(prior.returnRecord, current.returnRecord) ||
+								sameCoreRecordValueKind(
+									joinCoreRecordValueKinds(prior.returnRecord, current.returnRecord),
+									current.returnRecord,
+								)))
+					)
+						continue;
+					lastReturnLoss.set(id, current);
+					for (const reader of readersOf(id)) affectedReaders.add(reader);
+				}
+				for (const id of affectedReaders) changedWriters.add(id);
+				const retractions = new Map<number, Array<{ before: Targets; after: Targets }>>();
+				for (const id of changedWriters) {
+					const raw = rawWrites.get(id);
+					if (raw === undefined) continue;
+					const before = previous.local.get(id);
+					const settled = local.get(id)!;
+					const recordRetraction = (key: number, before: Targets): void => {
+						const after = raw.get(key) ?? semantics.bottom;
+						if (checkedRetractions.has(key) || !losesTargets(before, after)) return;
+						let changes = retractions.get(key);
+						if (changes === undefined) retractions.set(key, (changes = []));
+						changes.push({ before, after });
+					};
+					for (const [key, targets] of before?.cellWrites ?? [])
+						recordRetraction(key, targets);
+					for (const [key, targets] of settled.cellWrites)
+						if (before?.cellWrites.get(key) !== targets) recordRetraction(key, targets);
+				}
+				for (const key of changedBoundaries) {
+					if (checkedRetractions.has(key)) continue;
+					const before = cellBoundary(key, previous.closedCells, previous.initialCells);
+					const after = cellBoundary(key, closedCells, initialCells);
+					if (losesTargets(before, after)) {
+						let changes = retractions.get(key);
+						if (changes === undefined) retractions.set(key, (changes = []));
+						changes.push({ before, after });
+					}
+				}
+				const roots: Array<CoreTargetFactPort> = [];
+				for (const [key, changes] of retractions) {
+					checkedRetractions.add(key);
+					const current = cells.get(key);
+					if (current === undefined || !cellWriters.has(key)) continue;
+					const boundary = cellBoundary(key, closedCells, initialCells);
+					const lost = new Set<number>();
+					for (const { before, after } of changes) {
+						for (const fact of coreProgramFlowTargetFacts(before)) {
+							if (coreProgramFlowHasTargetFact(after, fact)) continue;
+							if (
+								coreProgramFlowHasTargetFact(current, fact) &&
+								!coreProgramFlowHasTargetFact(boundary, fact)
+							)
+								lost.add(fact);
+							// The aggregate can discard the identity that originally widened it.
+							if (fact >= 0 && current.anyScript && !boundary.anyScript)
+								lost.add(CORE_TARGET_FACT_ANY_SCRIPT);
+						}
+					}
+					for (const fact of lost) roots.push({ kind: "cell", cell: key, fact });
+				}
+				for (const id of affectedReaders) {
+					const entry = local.get(id);
+					if (entry === undefined) continue;
+					for (const [key, value] of entry.cellWrites) {
+						const boundary = cellBoundary(key, closedCells, initialCells);
+						for (const fact of coreProgramFlowTargetFacts(value))
+							if (!coreProgramFlowHasTargetFact(boundary, fact))
+								roots.push({ kind: "cell", cell: key, fact });
+					}
+					for (const fact of coreProgramFlowTargetFacts(entry.returnTargets))
+						roots.push({ kind: "return", functionId: id, fact });
+					if (entry.returnRecord !== undefined && entry.returnRecord !== null)
+						roots.push({ kind: "record", functionId: id });
+				}
+				const proofReaders = new Map<
+					CoreFunctionId,
+					(port: CoreTargetLocalFactPort) => CoreTargetFactProofs
+				>();
+				const readProof = (port: CoreTargetFactPort): CoreTargetFactProofs => {
+					if (port.kind === "cell") {
+						const { cell, fact } = port;
+						const boundary = cellBoundary(cell, closedCells, initialCells);
+						if (coreProgramFlowHasTargetFact(boundary, fact)) return [[]];
+						const options: Array<Array<CoreTargetFactPort>> = [];
+						const capped = new Map<CoreFunctionId, CoreTargetFactPort>();
+						for (const [id, value] of cellWriters.get(cell) ?? []) {
+							if (coreProgramFlowHasTargetFact(value, fact))
+								options.push([{ kind: "write", functionId: id, cell, fact }]);
+							if (fact === CORE_TARGET_FACT_ANY_SCRIPT)
+								for (const target of value.functions)
+									if (!capped.has(target))
+										capped.set(target, {
+											kind: "write",
+											functionId: id,
+											cell,
+											fact: target,
+										});
+						}
+						if (capped.size > semantics.maximumExplicitTargets)
+							options.push(
+								[...capped.values()].slice(0, semantics.maximumExplicitTargets + 1),
+							);
+						return options;
+					}
+					const { functionId } = port;
+					const entry = local.get(functionId);
+					if (entry === undefined) return [];
+					if (port.kind === "write") {
+						const exact = rawWrites.get(functionId) ?? entry.cellWrites;
+						if (
+							!coreProgramFlowHasTargetFact(
+								exact.get(port.cell) ?? semantics.bottom,
+								port.fact,
+							)
+						)
+							return [];
+					}
+					let prove = proofReaders.get(functionId);
+					if (prove === undefined) {
+						prove = semantics.proofInputs(
+							this.#program,
+							this.#program.function(functionId),
+							controlFlow(functionId),
+							entry,
+							this.local(functionId),
+							trackedCells,
+							identities,
+							(key) => cells.get(key) ?? semantics.bottom,
+							(id) => local.get(id),
+						);
+						proofReaders.set(functionId, prove);
+					}
+					return prove(port);
+				};
+				const reset = new Map<number, Set<CoreFunctionId>>();
+				const unsupported = unsupportedTargetFacts(roots, readProof);
+				for (const port of unsupported) {
+					if (port.kind === "write") {
+						let ids = reset.get(port.cell);
+						if (ids === undefined) reset.set(port.cell, (ids = new Set()));
+						ids.add(port.functionId);
+					} else if (port.kind === "return" || port.kind === "record") {
+						withdrawnReturns.add(port.functionId);
+						if (analyzed.has(port.functionId)) replayWriters.add(port.functionId);
+						restart.add(port.functionId);
+					}
+				}
+				// Keep contributions outside the unsupported proofs live during replay.
+				for (const [key, ids] of reset) {
+					const writers = mutableCallTargetWriters(
+						cellWriters,
+						previous?.cellWriters,
+						key,
+					);
+					for (const id of ids) {
+						writers.delete(id);
+						if (analyzed.has(id)) replayWriters.add(id);
+						restart.add(id);
+					}
+					if (writers.size === 0) cellWriters.delete(key);
+					syncedCells.delete(key);
+					if (recomputeCell(key))
+						for (const reader of cellReaders.get(key) ?? []) {
+							if (analyzed.has(reader)) replayWriters.add(reader);
+							restart.add(reader);
+						}
 				}
 			}
 			if (restart.size === 0) break;
@@ -2814,6 +3118,8 @@ export class CoreProgramFlowEngine {
 			graph,
 			local,
 			cells,
+			closedCells,
+			initialCells,
 			cellAccesses,
 			propertyWrites,
 			propertyWriters,
