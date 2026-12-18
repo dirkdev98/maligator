@@ -190,8 +190,16 @@ export interface CompiledBuildFrontend {
 	dependencies: Array<string>;
 	moduleParses: { hits: number; misses: number };
 	fileDigests: { hits: number; misses: number };
-	/** Runtime-only MALW images in splice order. */
+	/**
+	 * Runtime-only MALW images in splice order. A restored entry hashes every file on
+	 * first access, so a separate process can read the paths.
+	 */
 	runtimeArtifacts: Array<BuildFrontendArtifact>;
+	/**
+	 * `runtimeArtifacts` with their recorded digests and without reading the files, for a
+	 * consumer that checks each digest against the bytes it reads.
+	 */
+	unverifiedRuntimeArtifacts: Array<BuildFrontendArtifact>;
 	/** Compiler artifacts of the relocatable fragments, parallel to `runtimeArtifacts`. */
 	fragmentCompilerArtifacts?: Array<BuildFrontendArtifact>;
 	imageStats: ProgramImageStats;
@@ -622,6 +630,9 @@ function restoreFrontend(
 				() => (wires === undefined ? verifyPaths(runtime) : runtime),
 				(result) => result.runtimeArtifacts,
 			);
+		},
+		get unverifiedRuntimeArtifacts() {
+			return fresh?.runtimeArtifacts ?? runtime;
 		},
 		get fragmentCompilerArtifacts() {
 			return consume(
@@ -1282,6 +1293,11 @@ function prepareBuildFrontend(
 			(runtimeArtifacts.length === 1 && compilerArtifact !== undefined
 				? [compilerArtifact]
 				: undefined);
+		const runtimeArtifactFiles = runtimeArtifacts.map((artifact) => ({
+			digest: artifact.digest,
+			path: frontendWirePath(artifact.digest, artifactRoot),
+			size: artifact.size,
+		}));
 		const materializeWires = () => (wires ??= loadFragmentWires!());
 		const embedDeclarations =
 			nativeHostInstalls !== undefined
@@ -1373,11 +1389,8 @@ function prepareBuildFrontend(
 			dependencies: dependencies.map((dependency) => dependency.path),
 			moduleParses: moduleParseStats(),
 			fileDigests: fileDigestStats(),
-			runtimeArtifacts: runtimeArtifacts.map((artifact) => ({
-				digest: artifact.digest,
-				path: frontendWirePath(artifact.digest, artifactRoot),
-				size: artifact.size,
-			})),
+			runtimeArtifacts: runtimeArtifactFiles,
+			unverifiedRuntimeArtifacts: runtimeArtifactFiles,
 			...(fragmentCompilerArtifacts === undefined
 				? {}
 				: {

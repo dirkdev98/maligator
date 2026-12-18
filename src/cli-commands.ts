@@ -11,6 +11,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type {
 	ApplicationExit,
+	ApplicationImage,
 	ApplicationImageDescriptor,
 	ApplicationImageHost,
 } from "./application-images.ts";
@@ -41,6 +42,7 @@ import {
 	compileBuildFrontendAsync,
 } from "./build-frontend-cache.ts";
 import type {
+	BuildFrontendArtifact,
 	BuildRootCompiler,
 	CompileBuildFrontendOptions,
 	CompiledBuildFrontend,
@@ -392,6 +394,11 @@ export function productCompilerInstallation(
 
 export interface BuildCommandResult {
 	applicationImage?: ApplicationImageDescriptor;
+	/**
+	 * `applicationImage` with every wire file verified first, replacing a damaged one,
+	 * when `applicationImage` carries cached digests that only the loader checks.
+	 */
+	verifiedApplicationImage?(): ApplicationImageDescriptor;
 	binaryPath?: string;
 	serializedPath?: string;
 	artifactDirectory?: string;
@@ -1085,45 +1092,64 @@ function prepareCommandState(
 				? undefined
 				: cacheDevelopmentWorkerManifest(frontend.workerImages);
 		if (command.kind !== "build" && prebuiltExecutable !== undefined) {
-			const wirePaths = reporter.phase("Cache development image", () =>
-				frontend.runtimeArtifacts.map((artifact) => artifact.path),
+			// `applications.load` hashes each wire as it reads it, so an image this process
+			// loads from a cache hit takes the cached digests instead of hashing every file
+			// here first. A runner process reads the paths, and it gets verified ones.
+			const loadsInProcess =
+				embeddedRunner?.inProcess === true && context.applications !== undefined;
+			const cachedDigests = loadsInProcess && frontend.cache === "hit";
+			const artifacts = reporter.phase("Cache development image", () =>
+				cachedDigests ? frontend.unverifiedRuntimeArtifacts : frontend.runtimeArtifacts,
 			);
-			const runArguments = workerManifestArguments(workerManifest).concat(shimArguments, [
-				"--maligator-internal-run-wires",
-				String(wirePaths.length),
-				entrypointPath,
-				...wirePaths,
-				...command.programArgs,
-			]);
+			const wirePaths = artifacts.map((artifact) => artifact.path);
+			const applicationImage = (
+				wires: Array<BuildFrontendArtifact>,
+			): ApplicationImageDescriptor => ({
+				schema: 2,
+				wires: wires.map((artifact) => ({
+					path: artifact.path,
+					sha256: artifact.digest,
+				})),
+				entryPath: entrypointPath,
+				...(workerManifest === undefined ? {} : { workerManifestPath: workerManifest }),
+				engine: {
+					primordials: buildConfig.engine.primordials,
+					eval: buildConfig.engine.eval === true,
+					realms: buildConfig.engine.realms,
+					regexp: buildConfig.engine.regexp,
+					temporal: buildConfig.engine.temporal,
+					intl: buildConfig.engine.intl.enabled,
+				},
+			});
 			reporter.detail("Execution backend", "packaged development runtime");
 			reporter.detail("Development images", wirePaths.join(", "));
 			reporter.complete("Ready", prebuiltExecutable, false);
 			return {
 				...(embeddedRunner?.inProcess
+					? { applicationImage: applicationImage(artifacts) }
+					: {}),
+				// The closure keeps the restored frontend alive with the application. A
+				// compiled one would keep the whole compilation, and its wires need no retry.
+				...(cachedDigests
 					? {
-							applicationImage: {
-								schema: 2 as const,
-								wires: frontend.runtimeArtifacts.map((artifact) => ({
-									path: artifact.path,
-									sha256: artifact.digest,
-								})),
-								entryPath: entrypointPath,
-								...(workerManifest === undefined
-									? {}
-									: { workerManifestPath: workerManifest }),
-								engine: {
-									primordials: buildConfig.engine.primordials,
-									eval: buildConfig.engine.eval === true,
-									realms: buildConfig.engine.realms,
-									regexp: buildConfig.engine.regexp,
-									temporal: buildConfig.engine.temporal,
-									intl: buildConfig.engine.intl.enabled,
-								},
-							},
+							verifiedApplicationImage: () => applicationImage(frontend.runtimeArtifacts),
 						}
 					: {}),
+				...(loadsInProcess
+					? {}
+					: {
+							runArguments: workerManifestArguments(workerManifest).concat(
+								shimArguments,
+								[
+									"--maligator-internal-run-wires",
+									String(wirePaths.length),
+									entrypointPath,
+									...wirePaths,
+									...command.programArgs,
+								],
+							),
+						}),
 				binaryPath: prebuiltExecutable,
-				runArguments,
 				dependencies,
 				dependencyIdentities,
 				...declared,
@@ -1627,6 +1653,21 @@ interface LaunchedApplication {
 	stop(): Promise<void>;
 }
 
+function loadApplicationImage(
+	build: BuildCommandResult,
+	applications: ApplicationImageHost,
+): ApplicationImage {
+	try {
+		return applications.load(build.applicationImage!);
+	} catch (error) {
+		// The loader rejects a wire whose bytes don't match its cached digest, without
+		// telling the cache. Verifying the files rejects it too and recompiles it, so a
+		// damaged entry costs one retry instead of failing every later launch.
+		if (build.verifiedApplicationImage === undefined) throw error;
+		return applications.load(build.verifiedApplicationImage());
+	}
+}
+
 function launchApplication(
 	build: BuildCommandResult,
 	programArgs: Array<string>,
@@ -1639,7 +1680,7 @@ function launchApplication(
 		build.applicationImage !== undefined &&
 		context.applications !== undefined
 	) {
-		const image = context.applications.load(build.applicationImage);
+		const image = loadApplicationImage(build, context.applications);
 		try {
 			const instance = image.launch({
 				argv: [

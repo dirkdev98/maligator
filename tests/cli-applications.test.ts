@@ -1,4 +1,12 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { hash } from "node:crypto";
+import {
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -8,6 +16,8 @@ import type {
 	ApplicationInstance,
 	ApplicationLaunchOptions,
 } from "../src/application-images.ts";
+import { BUILD_FRONTEND_DIRECTORY } from "../src/cache-management.ts";
+import { maligatorCacheDirectory } from "../src/cache-root.ts";
 import {
 	devCommand,
 	prepareCommand,
@@ -124,6 +134,65 @@ function imageHarness() {
 			},
 		},
 	};
+}
+
+/** Loads an image like the runtime does: only when every wire's bytes match its digest. */
+function digestCheckingImageHost() {
+	return {
+		load(image: ApplicationImageDescriptor) {
+			for (const wire of image.wires)
+				if (hash("sha256", readFileSync(wire.path), "hex") !== wire.sha256)
+					throw new SyntaxError(
+						"Invalid application image descriptor, artifact or digest",
+					);
+			const exit: ApplicationExit = {
+				id: 1,
+				code: 0,
+				reason: "completed",
+				hasResult: false,
+			};
+			return {
+				launch: (): ApplicationInstance => ({
+					id: 1,
+					ready: Promise.resolve(),
+					applicationReady: Promise.resolve(),
+					closed: Promise.resolve(exit),
+					port: {} as ApplicationInstance["port"],
+					ref() {},
+					unref() {},
+					terminate: () => Promise.resolve(exit),
+				}),
+				close() {},
+			};
+		},
+	};
+}
+
+/**
+ * Zeroes a cached wire and records its new stat identity in the entry's frontend
+ * manifest: damage below the filesystem layer, which a cache hit sees only in the bytes.
+ */
+function damageKeepingCachedIdentity(entrypoint: string, wirePath: string) {
+	writeFileSync(wirePath, Buffer.alloc(statSync(wirePath).size));
+	const { size, mtimeMs, ctimeMs, ino, dev } = statSync(wirePath);
+	const entries = path.join(
+		maligatorCacheDirectory(),
+		BUILD_FRONTEND_DIRECTORY,
+		"entries",
+	);
+	for (const directory of readdirSync(entries))
+		for (const name of readdirSync(path.join(entries, directory))) {
+			const file = path.join(entries, directory, name);
+			const manifest = JSON.parse(readFileSync(file, "utf8")) as {
+				entrypoint: string;
+				runtimeArtifacts: Array<{ digest: string }>;
+			};
+			if (manifest.entrypoint !== entrypoint) continue;
+			for (const artifact of manifest.runtimeArtifacts)
+				if (wirePath.includes(artifact.digest))
+					Object.assign(artifact, { size, mtimeMs, ctimeMs, ino, dev });
+			writeFileSync(file, JSON.stringify(manifest));
+		}
 }
 
 const completed: ApplicationExit = {
@@ -336,6 +405,50 @@ describe("CLI application images", () => {
 			context.installation.developmentRunners![0]!.inProcess = false;
 			expect(prepareCommand(command, context).applicationImage).toBeUndefined();
 		} finally {
+			rmSync(directory, { recursive: true, force: true });
+		}
+	});
+	it("relaunches a cached run from rebuilt wires when the loader rejects a damaged one", async () => {
+		const directory = mkdtempSync(path.join(os.tmpdir(), "mal-image-damaged-wire-"));
+		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+		try {
+			const entry = path.join(directory, "entry.mts");
+			const config = path.join(directory, "maligator.build.mts");
+			writeFileSync(entry, "console.log(42);\n");
+			writeFileSync(
+				config,
+				"export default { engine: { eval: 'compile-check', realms: false, regexp: false, temporal: false, intl: { enabled: false } } };\n",
+			);
+			const context = {
+				stripTypes: stripCompactTypes,
+				installation: productCompilerInstallation(
+					directory,
+					"compiler.malw",
+					"test.mjs",
+					undefined,
+					"/runner",
+				),
+				applications: digestCheckingImageHost(),
+			};
+			const command = {
+				kind: "run" as const,
+				entry,
+				configPath: config,
+				verbose: false,
+				profile: false,
+				programArgs: [],
+			};
+			const [wire] = prepareCommand(command, context).applicationImage!.wires;
+			damageKeepingCachedIdentity(entry, wire!.path);
+
+			const outcome = await runPreparedCommand(
+				command,
+				context,
+				prepareCommand(command, context),
+			);
+			expect(outcome.status).toBe(0);
+		} finally {
+			stderr.mockRestore();
 			rmSync(directory, { recursive: true, force: true });
 		}
 	});
