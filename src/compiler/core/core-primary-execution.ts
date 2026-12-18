@@ -51,6 +51,7 @@ export interface CorePrimaryExecutionOptions {
 	 * rerun every blocked session at its serial turn.
 	 */
 	readonly diagnose?: boolean;
+	readonly roundTripRecord?: (record: CoreFunctionRecord) => CoreFunctionRecord;
 	readonly verifyRoundTrip?: (
 		input: CoreFunctionRecord,
 		rebuilt: CoreFunctionRecord,

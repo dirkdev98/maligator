@@ -549,6 +549,14 @@ Runtime eval may remove source closure without invalidating authority closure.
       today and 5.904 s with those sessions committed, against the 4.010 s gate
       (indicative, loaded laptop). Reconsider primary workers once it lands.
 
+- [ ] Give persisted primary function records symbolic program references before
+      reusing them after renumbering, edits or a restart. The checked byte codec
+      (`core-function-record-codec.ts`) round-trips all 12,593 frozen self-compile
+      records in 79.3 MB (median 2.2 KB, max 1.27 MB per function), but the records
+      still hold dense function, string, BigInt, template, global and slot IDs and
+      absolute source positions. Resolve those against stable origins on restore and
+      keep generation and version counters out of the semantic key.
+
 - [ ] Make the analyses behind `value-kind-observation-folding` and
       `fold-static-property-reads` cheaper. No check without an analysis skips their
       candidates: every equality, `!`, typeof comparison and property read needs value

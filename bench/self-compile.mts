@@ -4,6 +4,11 @@ import * as path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { getHeapStatistics } from "node:v8";
 import { resolveBuildConfig } from "../src/build-config.ts";
+import {
+	decodeCoreFunctionRecord,
+	encodeCoreFunctionRecord,
+} from "../src/compiler/core/core-function-record-codec.ts";
+import type { CoreFunctionRecord } from "../src/compiler/core/core-function-record.ts";
 import type { CoreFunctionId } from "../src/compiler/core/core-ir.ts";
 import {
 	CORE_OPTIMIZATION_BENCHMARK_ABLATIONS,
@@ -127,6 +132,41 @@ const measurePrimary = process.env.MAL_CORE_PRIMARY_COSTS === "1";
 const primaryMeasurements: Array<CorePrimarySessionMeasurement> = [];
 let primaryNs: number | undefined;
 let primaryRecordsVerified = 0;
+const recordCodecSamples: Array<{
+	readonly function: CoreFunctionId;
+	readonly bytes: number;
+	readonly encodeNs: number;
+	readonly decodeNs: number;
+	readonly cloneNs: number | undefined;
+}> = [];
+
+function roundTripRecord(input: CoreFunctionRecord): CoreFunctionRecord {
+	let clone: CoreFunctionRecord | undefined;
+	let cloneNs: number | undefined;
+	const cloneRecord = () => {
+		const started = process.hrtime.bigint();
+		clone = structuredClone(input);
+		cloneNs = Number(process.hrtime.bigint() - started);
+	};
+	const cloneFirst = host === "node" && (recordCodecSamples.length & 1) === 0;
+	if (cloneFirst) cloneRecord();
+	const started = process.hrtime.bigint();
+	const bytes = encodeCoreFunctionRecord(input);
+	const encoded = process.hrtime.bigint();
+	const decoded = decodeCoreFunctionRecord(bytes);
+	const finished = process.hrtime.bigint();
+	if (host === "node" && !cloneFirst) cloneRecord();
+	if (clone !== undefined && !isDeepStrictEqual(input, clone))
+		throw new Error("Structured clone changed the record");
+	recordCodecSamples.push({
+		function: input.function,
+		bytes: bytes.length,
+		encodeNs: Number(encoded - started),
+		decodeNs: Number(finished - encoded),
+		cloneNs,
+	});
+	return decoded;
+}
 const primaryClockOrigin =
 	primaryMode !== "serial" || measurePrimary ? process.hrtime.bigint() : 0n;
 const primaryExecution: CorePrimaryExecutionOptions | undefined =
@@ -146,6 +186,7 @@ const primaryExecution: CorePrimaryExecutionOptions | undefined =
 							primaryNs = totalNs;
 						}
 					: undefined,
+				roundTripRecord: verifyRecords ? roundTripRecord : undefined,
 				verifyRoundTrip: verifyRecords
 					? (input: unknown, rebuilt: unknown) => {
 							if (!isDeepStrictEqual(input, rebuilt))
@@ -305,6 +346,7 @@ console.log(
 					},
 				}
 			: {}),
+		recordCodecSamples: verifyRecords ? recordCodecSamples : undefined,
 		primaryCosts: measurePrimary
 			? {
 					primaryNs,

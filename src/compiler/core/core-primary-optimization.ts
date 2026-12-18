@@ -409,7 +409,11 @@ function dispatchCorePrimaryAttempt(
 	const committed = program.function(id);
 	const input = committed.functionRecord();
 	const recordedAt = now();
-	const working = program.rebuildFunctionRecord(input, committed, true);
+	const working = program.rebuildFunctionRecord(
+		options.roundTripRecord?.(input) ?? input,
+		committed,
+		true,
+	);
 	const rebuiltAt = now();
 	options.verifyRoundTrip?.(input, working.functionRecord());
 	const measuredNow = options.onSession === undefined ? undefined : now;
