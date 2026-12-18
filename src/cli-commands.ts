@@ -100,7 +100,7 @@ import {
 import { embeddedCompilerOptions } from "./compiler/pipeline/embedded-compiler-options.ts";
 import { emitProgramTranslationUnits } from "./compiler/target/emit-program-image.ts";
 import { emitWorkerImageTranslationUnits } from "./compiler/target/emit-worker-images.ts";
-import { compileDependencyFragmentRequest } from "./dependency-fragment-cache.ts";
+import { compileDependencyFragmentRequests } from "./dependency-fragment-cache.ts";
 import type { DependencyFragmentWorker } from "./dependency-fragment-cache.ts";
 import {
 	DEVELOPMENT_FRAGMENT_MAIN,
@@ -2858,11 +2858,11 @@ export async function runCli(
 	let exitCode: number | undefined;
 	let exitSignal: NodeJS.Signals | undefined;
 	try {
-		if (args[0] === "--maligator-internal-dependency-fragment") {
+		if (args[0] === "--maligator-internal-dependency-fragments") {
 			if (args.length !== 2) {
-				throw new Error("dependency fragment worker requires one request path");
+				throw new Error("dependency fragment worker requires one request directory");
 			}
-			compileDependencyFragmentRequest(args[1]!, context.stripTypes);
+			compileDependencyFragmentRequests(args[1]!, context.stripTypes);
 			return;
 		}
 		if (args[0] === "--maligator-internal-test-runtime-image") {

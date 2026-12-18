@@ -1,4 +1,15 @@
-import { readFileSync, statSync } from "node:fs";
+import {
+	closeSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	openSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
 import * as path from "node:path";
 import { fileIdentity, publishCacheManifest } from "./artifact-store.ts";
 import { writeFileAtomically } from "./atomic-file.ts";
@@ -59,6 +70,9 @@ const ISLAND_KIND = "dependency-island";
 const CHUNK_KIND = "dependency-chunk";
 const PACKAGE_ROOT_KIND = "package-root";
 const CHUNK_PLAN_SCHEMA = 2;
+const REQUEST_SUFFIX = ".json";
+/** Present once a worker failed, so the others claim no further requests. */
+const STOPPED_FILE = "stopped";
 
 export interface DependencyFragmentPhases {
 	graphMs: number;
@@ -619,6 +633,12 @@ function islandChunkPlan(
 	return plan;
 }
 
+/**
+ * Compile the requests on one worker process per lane. A worker serves requests until
+ * none are left: each CLI start evaluates the compiler before its first request, and
+ * later requests reuse the warm process and its session. Workers claim requests in
+ * the directory's order, which keeps the largest-first schedule and balances lanes.
+ */
 function compileWithWorkers(
 	root: string,
 	requests: Array<DependencyFragmentRequest>,
@@ -627,35 +647,81 @@ function compileWithWorkers(
 	jobs: number,
 ): number {
 	const startedAt = Date.now();
-	const commands = requests.map((request) => {
-		const file = path.join(
-			root,
-			"requests",
-			`${frontendDigest(JSON.stringify(request))}.json`,
-		);
-		writeFileAtomically(file, `${JSON.stringify(request)}\n`);
-		return {
+	const requestRoot = path.join(root, "requests");
+	mkdirSync(requestRoot, { recursive: true });
+	const batch = mkdtempSync(path.join(requestRoot, "batch-"));
+	try {
+		const width = String(requests.length).length;
+		requests.forEach((request, index) => {
+			writeFileSync(
+				path.join(batch, `${String(index).padStart(width, "0")}${REQUEST_SUFFIX}`),
+				`${JSON.stringify(request)}\n`,
+			);
+		});
+		const workers = Array.from({ length: Math.min(jobs, requests.length) }, () => ({
 			tool: worker.tool,
-			args: [...worker.args, "--maligator-internal-dependency-fragment", file],
-		};
-	});
-	for (const task of tasks)
-		commands.push({ tool: worker.tool, args: [...worker.args, ...task] });
-	runIndependentCommands(commands, {
-		cwd: process.cwd(),
-		env: process.env,
-		verbose: false,
-		jobs,
-	});
+			args: [...worker.args, "--maligator-internal-dependency-fragments", batch],
+		}));
+		runIndependentCommands(
+			[
+				...workers,
+				...tasks.map((task) => ({ tool: worker.tool, args: [...worker.args, ...task] })),
+			],
+			{ cwd: process.cwd(), env: process.env, verbose: false, jobs },
+		);
+	} finally {
+		rmSync(batch, { recursive: true, force: true });
+	}
 	return Date.now() - startedAt;
 }
 
-/** Internal worker entry used by the self-hosted CLI's synchronous coordinator. */
-export function compileDependencyFragmentRequest(
-	file: string,
+/**
+ * Internal worker entry used by the self-hosted CLI's synchronous coordinator. A
+ * worker claims each request by creating its claim file exclusively. A failing
+ * request marks the batch stopped before it fails the process, so the other workers
+ * claim nothing more and the coordinator reports this worker's status and stderr.
+ */
+export function compileDependencyFragmentRequests(
+	directory: string,
 	stripTypes: BuildModuleGraphOptions["stripTypes"],
 ): void {
-	const request = JSON.parse(readFileSync(path.resolve(file), "utf-8")) as
+	const batch = path.resolve(directory);
+	const stopped = path.join(batch, STOPPED_FILE);
+	const names = readdirSync(batch)
+		.filter((name) => name.endsWith(REQUEST_SUFFIX))
+		.sort();
+	// The requests share the coordinator's sources and cache directory, so their
+	// compiles share one session: its manifests load once and parses carry over.
+	const session = new FrontendCompilationSession();
+	for (const name of names) {
+		if (existsSync(stopped)) break;
+		try {
+			closeSync(
+				openSync(
+					path.join(batch, `${name.slice(0, -REQUEST_SUFFIX.length)}.claim`),
+					"wx",
+				),
+			);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === "EEXIST") continue;
+			throw error;
+		}
+		try {
+			compileDependencyFragmentRequest(path.join(batch, name), stripTypes, session);
+		} catch (error) {
+			writeFileSync(stopped, "");
+			throw error;
+		}
+	}
+	session.flush();
+}
+
+function compileDependencyFragmentRequest(
+	file: string,
+	stripTypes: BuildModuleGraphOptions["stripTypes"],
+	session: FrontendCompilationSession,
+): void {
+	const request = JSON.parse(readFileSync(file, "utf-8")) as
 		| DependencyFragmentRequest
 		| undefined;
 	if (
@@ -667,7 +733,6 @@ export function compileDependencyFragmentRequest(
 	) {
 		throw new Error("invalid dependency fragment worker request");
 	}
-	const session = new FrontendCompilationSession();
 	session.useCacheDirectory(request.cacheDirectory);
 	const environment = islandEnvironment({
 		target: request.target,
@@ -713,7 +778,6 @@ export function compileDependencyFragmentRequest(
 			request.chunk.packageRoot ?? undefined,
 		);
 	}
-	session.flush();
 }
 
 /** Compile independently reusable, module-singleton-safe dependency images. */
