@@ -574,16 +574,6 @@ Runtime eval may remove source closure without invalidating authority closure.
       its body version is the remaining lever there. A lazy block-parameter fixpoint
       in conditional value kinds saves only about 0.2% of shape compile.
 
-- [ ] Stop value-kind refreshes at functions whose summary didn't change. Port-level
-      dependencies (which inputs reach each return and callee argument) cut the largest
-      refresh component on the frozen Node self-compile from 5,668 to 968 functions and
-      the second refresh from 5,729 affected and 5,037 evaluated functions to 3,372 and
-      2,079, yet it changes no summary. A one-function edit inside that component still
-      affects a median of about 2,850 functions while at most 18 summaries change.
-      Re-solve the dirty functions first and propagate only from summaries that changed,
-      or track value-level flows through record fields, before relying on value kinds
-      for incremental reuse.
-
 - [ ] Maintain the structural CFG across edits instead of rebuilding it. With one
       control-flow bundle per function store, the frozen Node self-compile still
       builds about 62k ordinary and 21k exceptional structural CFGs, one per `cfg` or

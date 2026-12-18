@@ -1006,18 +1006,25 @@ globalThis.result = isNumber();`;
 		expect(second.changedFunctions).toEqual(new Set([caller.function, edited.function]));
 	});
 
-	it("reuses dependent value analyses when an edited callee publishes the same return kind", () => {
+	it("stops a body edit at an unchanged return in a recursive call cluster", () => {
 		const program = analysisProgram();
-		const leaf = appendLeaf(program);
-		const caller = appendCaller(program, leaf.function);
-		const replaceNumber = (value: number) => {
-			const editor = CoreEditor.open(program, leaf.function);
-			editor.replaceInstruction(leaf.valueInstruction, "createNumber", [], {
-				attributes: { value },
-			});
-			editor.commit();
-		};
-		replaceNumber(1);
+		const callers = Array.from(
+			{ length: 16 },
+			(_, index) => appendCaller(program, index + 1).function,
+		);
+		const builder = new CoreFunctionBuilder(program);
+		const entry = builder.createBlock();
+		const [callee] = builder.appendInstruction(entry, "createFunction", [], {
+			attributes: { functionIndex: callers[0]! },
+		});
+		const [receiver] = builder.appendInstruction(entry, "createUndefined", []);
+		builder.appendInstruction(entry, "call", [callee!, receiver!]);
+		const [result] = builder.appendInstruction(entry, "createNumber", [], {
+			attributes: { value: 1 },
+		});
+		const resultInstruction = builder.bodyInstructionIds(entry).at(-1)!;
+		builder.setTerminator(entry, { kind: "return", value: result! });
+		const edited = builder.finish(entry).function;
 		const manager = new CoreAnalysisManager(
 			program,
 			programAnalysisContext(),
@@ -1026,11 +1033,20 @@ globalThis.result = isNumber();`;
 		const readKinds = () =>
 			manager.get(CORE_PROGRAM_VALUE_KIND_ANALYSIS, { scope: "program" }).kinds;
 		const initial = readKinds();
-		replaceNumber(2);
+		const editor = CoreEditor.open(program, edited);
+		editor.replaceInstruction(resultInstruction, "createNumber", [], {
+			attributes: { value: 2 },
+		});
+		editor.commit();
 
 		const updated = readKinds();
-		expect(updated.values(caller.function)).toBe(initial.values(caller.function));
-		expect(updated.summary(caller.function).returnKind).toBe(COMPILER_VALUE_KIND_NUMBER);
+		expect(updated.statistics).toMatchObject({
+			affectedFunctions: 1,
+			functionsReused: callers.length,
+		});
+		expect(updated.changedFunctions.size).toBe(0);
+		for (const caller of callers)
+			expect(updated.summary(caller)).toEqual(initial.summary(caller));
 	});
 
 	it("re-solves only the functions an edit flows to inside one dependency SCC", () => {
@@ -1191,6 +1207,69 @@ globalThis.result = isNumber();`;
 			COMPILER_VALUE_KIND_UNDEFINED,
 		]);
 		expect(incremental.summary(callerId).returnKind).toBe(COMPILER_VALUE_KIND_UNDEFINED);
+	});
+
+	it("retracts an unchanged warm return when a recursive cycle loses its seed", () => {
+		const program = analysisProgram();
+		const caller = appendCaller(program, 1).function;
+		const builder = new CoreFunctionBuilder(program);
+		const entry = builder.createBlock();
+		const [callee] = builder.appendInstruction(entry, "createFunction", [], {
+			attributes: { functionIndex: caller },
+		});
+		const [receiver] = builder.appendInstruction(entry, "createUndefined", []);
+		const [result] = builder.appendInstruction(entry, "call", [callee!, receiver!]);
+		const [seed] = builder.appendInstruction(entry, "createNumber", [], {
+			attributes: { value: 42 },
+		});
+		builder.setTerminator(entry, { kind: "return", value: seed! });
+		const edited = builder.finish(entry).function;
+		const context = programAnalysisContext();
+		const createManager = () =>
+			new CoreAnalysisManager(
+				program,
+				context,
+				new CoreOptimizationReportBuilder(program),
+			);
+		const read = (manager: CoreAnalysisManager) =>
+			manager.get(CORE_PROGRAM_VALUE_KIND_ANALYSIS, { scope: "program" }).kinds;
+		const manager = createManager();
+		expect(read(manager).summary(caller).returnKind).toBe(COMPILER_VALUE_KIND_NUMBER);
+
+		const editor = CoreEditor.open(program, edited);
+		editor.replaceTerminator(entry, { kind: "return", value: result! });
+		editor.commit();
+
+		const updated = read(manager);
+		const fresh = read(createManager());
+		for (const id of [caller, edited]) {
+			expect(updated.summary(id).returnKind).toBe(0);
+			expect(updated.summary(id)).toEqual(fresh.summary(id));
+		}
+	});
+
+	it("re-solves the receiver when a callee changes to strict mode", () => {
+		const program = analysisProgram();
+		const caller = appendCaller(program, 1).function;
+		const builder = new CoreFunctionBuilder(program, { metadata: { strict: false } });
+		const entry = builder.createBlock();
+		const [receiver] = builder.appendInstruction(entry, "loadThis", []);
+		builder.setTerminator(entry, { kind: "return", value: receiver! });
+		const callee = builder.finish(entry).function;
+		const manager = new CoreAnalysisManager(
+			program,
+			programAnalysisContext(),
+			new CoreOptimizationReportBuilder(program),
+		);
+		const read = () =>
+			manager.get(CORE_PROGRAM_VALUE_KIND_ANALYSIS, { scope: "program" }).kinds;
+		expect(read().summary(caller).returnKind).toBe(COMPILER_VALUE_KIND_OBJECT);
+
+		const editor = CoreEditor.open(program, callee);
+		editor.configureFunction({ metadata: { strict: true } });
+		editor.commit();
+
+		expect(read().summary(caller).returnKind).toBe(COMPILER_VALUE_KIND_UNDEFINED);
 	});
 
 	it("solves a long return-kind chain with bounded transfers", () => {
@@ -1428,7 +1507,7 @@ globalThis.result = isNumber();`;
 
 		expect(updated.statistics).toMatchObject({
 			affectedFunctions: 1,
-			functionsReused: 6,
+			functionsReused: initial.statistics.functions - 1,
 			aggregateRecomputations: 0,
 		});
 		expect(updated.summary(isolated.function).parameterKinds).toEqual([0]);
