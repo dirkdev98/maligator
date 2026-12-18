@@ -556,16 +556,19 @@ Runtime eval may remove source closure without invalidating authority closure.
       its body version is the remaining lever there. A lazy block-parameter fixpoint
       in conditional value kinds saves only about 0.2% of shape compile.
 
-- [ ] Make program-flow re-solves cost what their dirty functions change. On the full
-      Node self-compile `discoverProgramValueKindObservations` spends 0.8 s in the
-      program value-kind solves of the first two cross-call waves, which evaluate
-      17,238 and 7,749 functions of about 11,600, and 0.15 s building loop ranges for
-      relational comparisons. A call-target re-solve that analyzes two functions
-      still costs about 70 ms, a twentieth of the initial 1.4 s solve: it copies the
-      cell, writer and reader maps, rebuilds tracked cells and both call graphs from
-      every function and walks every return SCC. Summaries and reachability add their
-      own whole-program passes, and each value-kind solve rebuilds its dependency
-      graph, SCCs and promise callbacks from every call site.
+- [ ] Make value-kind refreshes re-solve less than their whole dependency SCC. On the
+      frozen Node self-compile both value-kind refreshes see one dependency SCC of
+      about 5,660 of 12,706 functions. Return-reader and argument edges at function
+      granularity close it, not the any-script aggregate, and one dirty member resets
+      all of it: a refresh with 341 dirty functions affected 5,720, evaluated 5,032 and
+      changed no summary. Those two solves cost about 0.5 s of the 3.0 s spent in
+      program-flow refreshes. An exact fix needs finer dependencies, such as which
+      call results reach which call arguments inside a function, through record
+      fields too. The fixed per-refresh copies and rebuilds in call targets, summaries
+      and reachability are not the lever: moving their indexes between solves cut
+      those sections from about 0.57 to 0.17 s on Node but only 0.26% of native
+      retired instructions. The call-target worklist is 80 to 88% `analyzeLocal` on the
+      functions it re-analyzes.
 
 - [ ] Maintain the structural CFG across edits instead of rebuilding it. With one
       control-flow bundle per function store, the frozen Node self-compile still
