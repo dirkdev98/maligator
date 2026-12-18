@@ -286,3 +286,120 @@ it("keeps a blob referenced by an action published after the sweep inventories i
 		rmSync(directory, { recursive: true, force: true });
 	}
 });
+
+it("reclaims superseded generation outputs while a live generation still uses a shared blob", () => {
+	const directory = mkdtempSync(path.join(tmpdir(), "mal-cache-generation-"));
+	try {
+		const result = spawnSync(
+			process.execPath,
+			[
+				"--input-type=module",
+				"--eval",
+				`
+			import fs from "node:fs";
+			import * as path from "node:path";
+			import { artifactActionKey, artifactProducer, publishArtifactAction } from ${source("artifact-store")};
+			import { ARTIFACT_STORE_DIRECTORY, createCacheArtifactScope, pruneMaligatorCache, releaseCacheArtifactScope, withCacheArtifactScope } from ${source("cache-management")};
+			const root = path.resolve("cache");
+			const producer = artifactProducer("fixture", 1, "test");
+			const store = path.join(root, ARTIFACT_STORE_DIRECTORY);
+			const publish = (name) => {
+				const pin = createCacheArtifactScope(root);
+				const key = artifactActionKey(producer, name);
+				fs.writeFileSync("current", name);
+				const { outputs } = withCacheArtifactScope(pin, () => publishArtifactAction(root, "fixture", producer, key, [
+					{ name: "current", file: "current" },
+					{ name: "shared", file: "shared" },
+				]));
+				fs.unlinkSync(path.join(store, "actions", "fixture", producer, key + ".json"));
+				return { pin, current: outputs[0].path, shared: outputs[1].path };
+			};
+			fs.writeFileSync("shared", "shared data");
+			const sweep = () => pruneMaligatorCache({ cacheRoot: root, maxBytes: 0, protectMs: 0, nowMs: Date.now() + 60_000 });
+			let active = publish("generation 0");
+			for (let index = 1; index <= 24; index++) {
+				const next = publish("generation " + index);
+				sweep();
+				if (!fs.existsSync(active.current)) throw new Error("removed live generation");
+				releaseCacheArtifactScope(active.pin);
+				sweep();
+				if (fs.existsSync(active.current)) throw new Error("kept superseded generation");
+				if (fs.readFileSync(next.shared, "utf8") !== "shared data") throw new Error("lost shared edge");
+				active = next;
+			}
+			console.log(fs.readFileSync(active.current, "utf8"));
+			releaseCacheArtifactScope(active.pin);
+			sweep();
+			if (fs.existsSync(active.shared) || fs.existsSync(active.current)) throw new Error("kept released outputs");
+			`,
+			],
+			{
+				cwd: directory,
+				env: { ...process.env, MALIGATOR_CACHE_MAINTENANCE: "off" },
+				encoding: "utf8",
+				timeout: 15_000,
+			},
+		);
+		expect(result.status, result.stderr).toBe(0);
+		expect(result.stdout.trim()).toBe("generation 24");
+	} finally {
+		rmSync(directory, { recursive: true, force: true });
+	}
+});
+
+it("keeps a worker's borrowed paths until the owner discards its unfinished result", () => {
+	const directory = mkdtempSync(path.join(tmpdir(), "mal-cache-borrowed-pins-"));
+	try {
+		const result = spawnSync(
+			process.execPath,
+			[
+				"--input-type=module",
+				"--eval",
+				`
+			import assert from "node:assert/strict";
+			import fs from "node:fs";
+			import * as path from "node:path";
+			import { artifactActionKey, artifactOutput, artifactProducer, publishArtifactAction } from ${source("artifact-store")};
+			import { ARTIFACT_STORE_DIRECTORY, createCacheArtifactScope, pruneMaligatorCache, releaseCacheArtifactScope,
+				settleCacheArtifactScopeTransfer, transferCacheArtifactScope, withCacheArtifactScope, withTransferredCacheArtifactScope } from ${source("cache-management")};
+			const root = path.resolve("cache");
+			const producer = artifactProducer("fixture", 1, "test");
+			const publish = (name) => {
+				const key = artifactActionKey(producer, name);
+				fs.writeFileSync("source", name);
+				const action = publishArtifactAction(root, "fixture", producer, key, [{ name: "payload", file: "source" }]);
+				fs.unlinkSync(path.join(root, ARTIFACT_STORE_DIRECTORY, "actions", "fixture", producer, key + ".json"));
+				return artifactOutput(action, "payload").path;
+			};
+			const first = createCacheArtifactScope(root);
+			const second = createCacheArtifactScope(root);
+			const previous = withCacheArtifactScope(first, () => publish("previous"));
+			const borrowed = transferCacheArtifactScope(second);
+			releaseCacheArtifactScope(first);
+			const sweep = () => pruneMaligatorCache({ cacheRoot: root, maxBytes: 0, protectMs: 0, nowMs: Date.now() + 60_000 });
+			sweep();
+			assert.equal(fs.readFileSync(previous, "utf8"), "previous");
+			let staged;
+			assert.throws(() => withTransferredCacheArtifactScope(borrowed, () => {
+				staged = publish("unfinished");
+				throw new Error("compiler request interrupted");
+			}), /compiler request interrupted/);
+			settleCacheArtifactScopeTransfer(second, undefined);
+			releaseCacheArtifactScope(second);
+			sweep();
+			assert.equal(fs.existsSync(previous), false);
+			assert.equal(fs.existsSync(staged), false);
+		`,
+			],
+			{
+				cwd: directory,
+				env: { ...process.env, MALIGATOR_CACHE_MAINTENANCE: "off" },
+				encoding: "utf8",
+				timeout: 15_000,
+			},
+		);
+		expect(result.status, result.stderr).toBe(0);
+	} finally {
+		rmSync(directory, { recursive: true, force: true });
+	}
+});

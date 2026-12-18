@@ -1,4 +1,8 @@
 import type { MessagePort, TaskContext } from "maligator:workers";
+import type {
+	CacheArtifactScope,
+	TransferredCacheArtifactScope,
+} from "./cache-management.ts";
 import type { BuildCommandResult, CompilerInstallation } from "./cli-commands.ts";
 import type { BuildCommand, DevCommand, RunCommand } from "./cli.ts";
 import type { CompilerProducerStage } from "./compiler-cache-identity.ts";
@@ -19,6 +23,7 @@ export type CompilationCommand = BuildCommand | DevCommand | RunCommand;
 
 export interface CompilationOptions {
 	compact?: boolean;
+	artifactScope?: CacheArtifactScope;
 	invalidatedPaths?: Array<string>;
 	invalidateAll?: boolean;
 	signal?: AbortSignal;
@@ -28,6 +33,7 @@ export interface CompilationOptions {
 
 export interface CompilerRequestContext {
 	installation: CompilerInstallation;
+	artifactScope?: TransferredCacheArtifactScope;
 	producerDigests: Record<CompilerProducerStage, string>;
 	invalidatedPaths: Array<string>;
 	invalidateAll: boolean;

@@ -1,6 +1,7 @@
 import { readFileSync, realpathSync } from "node:fs";
 import * as path from "node:path";
 import type { ResolvedBuildConfig } from "../build-config.ts";
+import { withCacheArtifactScope } from "../cache-management.ts";
 import type { CommandContext } from "../cli-commands.ts";
 import type { ReportedRunOutcome } from "../cli-run.ts";
 import type { TestCommand } from "../cli.ts";
@@ -165,7 +166,7 @@ export function createTestApplicationSession(
 	command: TestCommand,
 	context: CommandContext,
 ): TestApplicationSession {
-	return new TestApplicationSession(testConfig(command), context.frontendSession);
+	return new TestApplicationSession(testConfig(command), context.frontendSession, true);
 }
 
 /** Compile the selected test graph once with the same full optimization pipeline
@@ -458,12 +459,15 @@ export async function executeTestCommand(
 		};
 
 		const compile = async (input: TestCompilationInput) =>
-			applicationSession.prepare(input, async (request) => {
+			applicationSession.prepare(input, async (request, artifactScope) => {
 				controls.signal?.throwIfAborted();
 				const prepared =
 					context.compiler?.prepareTests === undefined
-						? prepareTestApplication(request, retainedContext)
+						? withCacheArtifactScope(artifactScope, () =>
+								prepareTestApplication(request, retainedContext),
+							)
 						: await context.compiler.prepareTests(request, {
+								artifactScope,
 								concurrency: compileConcurrency,
 								signal: controls.signal,
 								invalidatedPaths: controls.invalidatedPaths,

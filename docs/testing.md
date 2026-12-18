@@ -861,9 +861,12 @@ processes in other projects. It never removes an entry used in the last hour (te
 minutes on a nearly full volume) or scratch that belongs to a running process, and a
 read that races removal before it pins a path sees a cache miss. Artifact-store blobs,
 frontend images, and worker manifests live in versioned directories outside older
-sweepers' managed families. Lookups pin the paths they return through process exit
-because the compiler can pass them to a linker or runner. Pruning skips pinned bytes
-and reclaims them after the reader exits when the budget and retention rules allow.
+sweepers' managed families. Publication pins keep a manifest and its backing files
+available to a concurrent sweep until its next inventory. Development rebuilds keep
+the last good generation pinned until it is replaced and its application has stopped.
+Generations that share a path keep its pin until the last consumer has stopped. Test
+sessions release pins after closing the images they retire. Other commands hold
+paths through process exit so a linker or runner can still open them.
 Linked binaries use a shorter recency window: each native test links its own, about 100 MB, and a source change makes a
 tree's earlier ones unreachable, so maintenance evicts them least recently used first,
 before other actions, once they have been unused for two minutes. Rerunning a test

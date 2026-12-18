@@ -2,6 +2,14 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
+import {
+	settleCacheArtifactScopeTransfer,
+	transferCacheArtifactScope,
+} from "./cache-management.ts";
+import type {
+	CacheArtifactScope,
+	CacheArtifactScopeReceipt,
+} from "./cache-management.ts";
 import type { BuildCommandResult, CompilerInstallation } from "./cli-commands.ts";
 import { restoreCompilerResult } from "./compiler-profile-result.ts";
 import type { CompilerResultMessage } from "./compiler-profile-result.ts";
@@ -23,7 +31,12 @@ export interface NodeCompilationJob {
 }
 
 type NodeCompilationResult =
-	| { id: number; ok: true; value: CompilerResultMessage }
+	| {
+			id: number;
+			ok: true;
+			value: CompilerResultMessage;
+			artifactPins?: CacheArtifactScopeReceipt;
+	  }
 	| { id: number; ok: false; failure: RootFailure };
 
 export type NodeCompilationReply =
@@ -32,6 +45,7 @@ export type NodeCompilationReply =
 
 interface PendingCompilation {
 	job: NodeCompilationJob;
+	artifactScope?: CacheArtifactScope;
 	signal?: AbortSignal;
 	abort: () => void;
 	resolve: (value: BuildCommandResult) => void;
@@ -53,7 +67,9 @@ export function createNodeCompilerService(
 	let resolveClosed: (() => void) | undefined;
 	const settle = (
 		pending: PendingCompilation,
-		result: { value: CompilerResultMessage } | { error: unknown },
+		result:
+			| { value: CompilerResultMessage; artifactPins?: CacheArtifactScopeReceipt }
+			| { error: unknown },
 	) => {
 		pending.signal?.removeEventListener("abort", pending.abort);
 		const directory = pending.job.request.profileDirectory;
@@ -67,7 +83,14 @@ export function createNodeCompilerService(
 			outcome = { error };
 		}
 		try {
-			rmSync(directory, { recursive: true, force: true });
+			try {
+				settleCacheArtifactScopeTransfer(
+					pending.artifactScope,
+					"error" in outcome || "error" in result ? undefined : result.artifactPins,
+				);
+			} finally {
+				rmSync(directory, { recursive: true, force: true });
+			}
 		} catch (error) {
 			if (!("error" in outcome)) outcome = { error };
 		}
@@ -84,6 +107,7 @@ export function createNodeCompilerService(
 			}
 			active = next;
 			try {
+				next.job.request.artifactScope = transferCacheArtifactScope(next.artifactScope);
 				worker!.postMessage(next.job);
 				return;
 			} catch (error) {
@@ -168,6 +192,7 @@ export function createNodeCompilerService(
 							invalidateAll: options.invalidateAll ?? false,
 						},
 					},
+					artifactScope: options.artifactScope,
 					signal: options.signal,
 					abort,
 					resolve,

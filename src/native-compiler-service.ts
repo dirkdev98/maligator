@@ -9,6 +9,11 @@ import {
 	receiveMessageOnPort,
 } from "maligator:workers";
 import type { WorkerPool } from "maligator:workers";
+import {
+	settleCacheArtifactScopeTransfer,
+	transferCacheArtifactScope,
+} from "./cache-management.ts";
+import type { CacheArtifactScopeReceipt } from "./cache-management.ts";
 import type { CompilerProducerStage } from "./compiler-cache-identity.ts";
 import { restoreCompilerResult } from "./compiler-profile-result.ts";
 import type { CompilationPhase, CompilerService } from "./compiler-service.ts";
@@ -107,6 +112,7 @@ export function createNativeCompilerService(
 			const cancellation = cooperativeCancellation(options.signal);
 			const progress = observePhases(options.onPhase);
 			let profileDirectory: string | undefined;
+			let artifactPins: CacheArtifactScopeReceipt | undefined;
 			try {
 				profileDirectory = mkdtempSync(join(tmpdir(), "mal-compiler-result-"));
 				const result = await workers.run(
@@ -119,6 +125,7 @@ export function createNativeCompilerService(
 							producerDigests,
 							dependencyWorker,
 							compact: options.compact ?? false,
+							artifactScope: transferCacheArtifactScope(options.artifactScope),
 							invalidatedPaths: options.invalidatedPaths ?? [],
 							invalidateAll: options.invalidateAll ?? false,
 							cancellation: cancellation.buffer,
@@ -134,16 +141,22 @@ export function createNativeCompilerService(
 				cancellation.check();
 				if (!result.ok) throw deserializeRootFailure(result.failure);
 				if (failure !== undefined) throw failure.error;
-				return restoreCompilerResult(result.value, profileDirectory);
+				const value = restoreCompilerResult(result.value, profileDirectory);
+				artifactPins = result.artifactPins;
+				return value;
 			} catch (error) {
 				progress?.drain();
 				cancellation.check();
 				throw error;
 			} finally {
-				progress?.close();
-				cancellation.close();
-				if (profileDirectory !== undefined)
-					rmSync(profileDirectory, { recursive: true, force: true });
+				try {
+					settleCacheArtifactScopeTransfer(options.artifactScope, artifactPins);
+				} finally {
+					progress?.close();
+					cancellation.close();
+					if (profileDirectory !== undefined)
+						rmSync(profileDirectory, { recursive: true, force: true });
+				}
 			}
 		},
 		async prepareTests(input, options = {}) {
@@ -151,12 +164,14 @@ export function createNativeCompilerService(
 			const workers = await ready(options.concurrency ?? 1);
 			const cancellation = cooperativeCancellation(options.signal);
 			const progress = observePhases(options.onPhase);
+			let artifactPins: CacheArtifactScopeReceipt | undefined;
 			try {
 				const result = await workers.run(
 					"prepareTests",
 					[
 						{
 							input,
+							artifactScope: transferCacheArtifactScope(options.artifactScope),
 							installationPaths,
 							producerDigests,
 							dependencyWorker,
@@ -174,14 +189,19 @@ export function createNativeCompilerService(
 				cancellation.check();
 				if (!result.ok) throw deserializeRootFailure(result.failure);
 				if (failure !== undefined) throw failure.error;
+				artifactPins = result.artifactPins;
 				return result.value;
 			} catch (error) {
 				progress?.drain();
 				cancellation.check();
 				throw error;
 			} finally {
-				progress?.close();
-				cancellation.close();
+				try {
+					settleCacheArtifactScopeTransfer(options.artifactScope, artifactPins);
+				} finally {
+					progress?.close();
+					cancellation.close();
+				}
 			}
 		},
 		async close() {

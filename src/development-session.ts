@@ -47,6 +47,7 @@ export interface DevelopmentApplicationHost {
 		isCurrent: () => boolean,
 		signal: AbortSignal,
 	): Promise<boolean>;
+	releaseUnused?(result: BuildCommandResult): void;
 	failed(error: unknown, generation: number): void;
 	stop(): Promise<void>;
 	event?(event: DevelopmentGenerationEvent): void;
@@ -110,11 +111,15 @@ export function createDevelopmentSession(
 						if (isCurrent()) record(currentGeneration, "running", undefined, event);
 					},
 				});
-				if (!isCurrent()) continue;
-				if (
-					!(await host.publish(result, currentGeneration, isCurrent, controller.signal))
-				)
-					continue;
+				try {
+					if (!isCurrent()) continue;
+					if (
+						!(await host.publish(result, currentGeneration, isCurrent, controller.signal))
+					)
+						continue;
+				} finally {
+					host.releaseUnused?.(result);
+				}
 				if (!isCurrent()) continue;
 				activeGeneration = currentGeneration;
 				invalidatedPaths.clear();

@@ -49,6 +49,7 @@ import { BuildReporter } from "./build-progress.ts";
 import {
 	cacheBudget,
 	clearAllMaligatorCaches,
+	createCacheArtifactScope,
 	createCacheLease,
 	DEFAULT_CACHE_MIN_AGE_MS,
 	formatCacheBytes,
@@ -56,8 +57,11 @@ import {
 	maintainMaligatorCache,
 	pruneMaligatorCache,
 	readCacheUsage,
+	releaseCacheArtifactScope,
 	volumeFreeBytes,
+	withCacheArtifactScope,
 } from "./cache-management.ts";
+import type { CacheArtifactScope } from "./cache-management.ts";
 import { maligatorCacheDirectory, MaligatorCacheRootError } from "./cache-root.ts";
 import { ensurePinnedClangProfiles } from "./clang-profile-pins.ts";
 import { BUILD_CONFIG_NAME, initProject } from "./cli-init.ts";
@@ -1868,8 +1872,18 @@ export async function devCommand(
 	const restorations = new Set<Promise<void>>();
 	const restorationFailures: Array<unknown> = [];
 	let child: LaunchedApplication | undefined;
+	let childBuild: BuildCommandResult | undefined;
 	let childGeneration = 0;
 	let activeBuild: BuildCommandResult | undefined;
+	const artifactScopes = new Map<BuildCommandResult, CacheArtifactScope>();
+	const releaseUnused = (build: BuildCommandResult) => {
+		// The last good build can be launched again while the next generation is evaluated.
+		if (build === activeBuild || build === childBuild) return;
+		const scope = artifactScopes.get(build);
+		if (scope === undefined) return;
+		releaseCacheArtifactScope(scope);
+		artifactScopes.delete(build);
+	};
 	let activeGeneration = 0;
 	let verifiedDependencies = new Map<string, FrontendDependencyIdentity>();
 	const applicationEvaluationFailed = new Error("Application evaluation failed");
@@ -1890,6 +1904,7 @@ export async function devCommand(
 			true,
 		);
 		child = launched;
+		childBuild = build;
 		childGeneration = generation;
 		development.observeApplication({
 			generation,
@@ -1933,6 +1948,9 @@ export async function devCommand(
 			writeStderr(`Application error: ${formatApplicationError(exit.error)}`);
 		}
 		child = undefined;
+		const stoppedBuild = childBuild;
+		childBuild = undefined;
+		if (stoppedBuild !== undefined) releaseUnused(stoppedBuild);
 		finalizeActiveProfile();
 	};
 	const restoreActiveApplication = () => {
@@ -1984,18 +2002,37 @@ export async function devCommand(
 			restorations.add(task);
 		}
 	};
-	const compiler: Pick<CompilerService, "prepare"> = context.compiler ?? {
-		prepare(_command, options = {}) {
-			for (const file of options.invalidatedPaths ?? []) session.invalidate(file);
-			if (options.invalidateAll) session.invalidate();
+	const compiler: Pick<CompilerService, "prepare"> = {
+		async prepare(command, options = {}) {
 			options.signal?.throwIfAborted();
-			return Promise.resolve(prepareCommand(command, retainedContext, true));
+			const scope = createCacheArtifactScope();
+			try {
+				let build: BuildCommandResult;
+				if (context.compiler === undefined) {
+					for (const file of options.invalidatedPaths ?? []) session.invalidate(file);
+					if (options.invalidateAll) session.invalidate();
+					build = withCacheArtifactScope(scope, () =>
+						prepareCommand(command, retainedContext, true),
+					);
+				} else {
+					build = await context.compiler.prepare(command, {
+						...options,
+						artifactScope: scope,
+					});
+				}
+				artifactScopes.set(build, scope);
+				return build;
+			} catch (error) {
+				releaseCacheArtifactScope(scope);
+				throw error;
+			}
 		},
 	};
 	let buildStartedAt = initialBuildStartedAt;
 	// Asset watchers outlive application generations: they stop with the session.
 	const producers = new CommandProducers("dev", writeStderr);
 	const development = createDevelopmentSession(command, compiler, {
+		releaseUnused,
 		async publish(build, generation, isCurrent, signal) {
 			if (!isCurrent()) return false;
 			watchHost?.update(
@@ -2084,8 +2121,10 @@ export async function devCommand(
 					? `${launched.backend === "thread" ? "Evaluated" : "Started"} in ${formatDevelopmentDuration(Date.now() - initialBuildStartedAt)} · watching ${states.length} files · press Ctrl+C to stop`
 					: `Compiled in ${formatDevelopmentDuration(Date.now() - buildStartedAt)} · restarted`,
 			);
+			const previous = activeBuild;
 			activeBuild = build;
 			activeGeneration = generation;
+			if (previous !== undefined) releaseUnused(previous);
 			verifiedDependencies = verified;
 			// Sockets the new generation did not listen on during evaluation belong to
 			// servers the edit removed.
@@ -2121,6 +2160,8 @@ export async function devCommand(
 				failures.push(error);
 			}
 			await Promise.all(restorations);
+			activeBuild = undefined;
+			for (const build of artifactScopes.keys()) releaseUnused(build);
 			context.applications?.releaseUnclaimedListeners?.();
 			try {
 				finalizeActiveProfile();

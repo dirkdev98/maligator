@@ -1,10 +1,28 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	utimesSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import {
+	createCacheArtifactScope,
+	pruneMaligatorCache,
+	releaseCacheArtifactScope,
+} from "../src/cache-management.ts";
+import { maligatorCacheDirectory } from "../src/cache-root.ts";
 import { developmentCompilerInstallation, prepareCommand } from "../src/cli-commands.ts";
 import { parseCliArgs } from "../src/cli.ts";
 import { stripCompactTypes } from "../src/compiler/frontend/compact-type-strip.ts";
+import {
+	frontendArtifactCacheRoot,
+	frontendDigest,
+	frontendWirePath,
+} from "../src/frontend-cache.ts";
 import { createNodeCompilerService } from "../src/node-compiler-service.ts";
 
 const installation = developmentCompilerInstallation(path.resolve("src"));
@@ -16,6 +34,52 @@ function command(entry: string, output: string) {
 }
 
 describe("Node compiler service", () => {
+	it("keeps a cached wire across worker results until the last generation retires", async () => {
+		const directory = mkdtempSync(path.join(tmpdir(), "mal-node-compiler-scope-"));
+		vi.stubEnv("MALIGATOR_CACHE_DIR", path.join(directory, "shared"));
+		vi.stubEnv("MALIGATOR_CACHE_MAINTENANCE", "off");
+		const cacheRoot = maligatorCacheDirectory();
+		const scope = createCacheArtifactScope(cacheRoot);
+		const replacement = createCacheArtifactScope(cacheRoot);
+		const service = createNodeCompilerService(installation);
+		try {
+			const entry = path.join(directory, "entry.mts");
+			const output = path.join(directory, "output.malw");
+			writeFileSync(entry, "console.log('scoped worker output');\n");
+			await service.prepare(command(entry, output), { artifactScope: scope });
+			const bytes = readFileSync(output);
+			const wire = frontendWirePath(
+				frontendDigest(bytes),
+				frontendArtifactCacheRoot(cacheRoot),
+			);
+			const future = new Date(Date.now() + 60 * 60 * 1000);
+			for (let index = 0; index < 600; index++) {
+				const sibling = path.join(path.dirname(wire), `filler-${index}`);
+				writeFileSync(sibling, "filler");
+				utimesSync(sibling, future, future);
+			}
+			const pressure = {
+				cacheRoot,
+				maxBytes: 0,
+				protectMs: 0,
+				nowMs: Date.now() + 2 * 60 * 60 * 1000,
+			};
+			await service.prepare(command(entry, output), { artifactScope: replacement });
+			releaseCacheArtifactScope(scope);
+			pruneMaligatorCache(pressure);
+			expect(readFileSync(wire)).toEqual(bytes);
+			releaseCacheArtifactScope(replacement);
+			pruneMaligatorCache(pressure);
+			expect(existsSync(wire)).toBe(false);
+		} finally {
+			await service.close();
+			releaseCacheArtifactScope(scope);
+			releaseCacheArtifactScope(replacement);
+			vi.unstubAllEnvs();
+			rmSync(directory, { recursive: true, force: true });
+		}
+	});
+
 	it("drains admitted builds before close with the same wire as the synchronous build kernel", async () => {
 		const root = mkdtempSync(path.join(tmpdir(), "mal-node-compiler-"));
 		const service = createNodeCompilerService(installation);

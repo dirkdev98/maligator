@@ -1,3 +1,4 @@
+import { withTransferredCacheArtifactScope } from "./cache-management.ts";
 import { prepareCommand } from "./cli-commands.ts";
 import type { CommandContext } from "./cli-commands.ts";
 import { installCompilerProducerDigests } from "./compiler-cache-identity.ts";
@@ -75,7 +76,7 @@ export function prepare(
 	installationIdentity?: string,
 ) {
 	try {
-		return {
+		return withTransferredCacheArtifactScope(request.artifactScope, () => ({
 			ok: true as const,
 			value: publishCompilerResult(
 				prepareCommand(
@@ -85,7 +86,7 @@ export function prepare(
 				),
 				request.profileDirectory,
 			),
-		};
+		}));
 	} catch (error) {
 		return { ok: false as const, failure: serializeRootFailure(error) };
 	} finally {
@@ -99,13 +100,13 @@ export function prepareTests(
 	installationIdentity?: string,
 ) {
 	try {
-		return {
+		return withTransferredCacheArtifactScope(request.artifactScope, () => ({
 			ok: true as const,
 			value: prepareTestApplication(
 				request.input,
 				compilationContext(context, request, installationIdentity),
 			),
-		};
+		}));
 	} catch (error) {
 		return { ok: false as const, failure: serializeRootFailure(error) };
 	} finally {

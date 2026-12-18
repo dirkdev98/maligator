@@ -1,4 +1,9 @@
 import { CommandProducers } from "../asset-producers.ts";
+import {
+	createCacheArtifactScope,
+	releaseCacheArtifactScope,
+} from "../cache-management.ts";
+import type { CacheArtifactScope } from "../cache-management.ts";
 import type { CompilationOptions } from "../compiler-service.ts";
 import { frontendDependencyUnchanged } from "../frontend-cache.ts";
 import type { TestApplicationHost, TestApplicationImage } from "./application-host.ts";
@@ -34,12 +39,19 @@ export class TestApplicationSession {
 	readonly producers = new CommandProducers("test", (message) =>
 		process.stderr.write(`${message}\n`),
 	);
+	readonly #artifactScopes = new Map<CacheArtifactScope, PreparedTestApplication>();
+	readonly #scopeCache: boolean;
 	readonly #prepared = new Map<string, PreparedTestApplication>();
 	readonly #images = new Map<string, TestApplicationImage>();
 	readonly #used = new Set<string>();
 	#closed = false;
 
-	constructor(options: TestRunOptions, frontend = new TestCompilationSession()) {
+	constructor(
+		options: TestRunOptions,
+		frontend = new TestCompilationSession(),
+		scopeCache = false,
+	) {
+		this.#scopeCache = scopeCache;
 		this.options = Object.freeze({ ...options });
 		this.frontend = frontend;
 	}
@@ -63,7 +75,10 @@ export class TestApplicationSession {
 
 	async prepare(
 		input: TestCompilationInput,
-		compile: (input: TestCompilationInput) => Promise<PreparedTestApplication>,
+		compile: (
+			input: TestCompilationInput,
+			scope?: CacheArtifactScope,
+		) => Promise<PreparedTestApplication>,
 	): Promise<PreparedTestApplication> {
 		const key = JSON.stringify(input);
 		const cached = this.#prepared.get(key);
@@ -88,10 +103,17 @@ export class TestApplicationSession {
 				artifactMisses: 0,
 			};
 		}
-		const application = await compile(input);
-		this.#prepared.set(key, application);
-		this.#used.add(imageIdentity(application));
-		return application;
+		const scope = this.#scopeCache ? createCacheArtifactScope() : undefined;
+		try {
+			const application = await compile(input, scope);
+			this.#prepared.set(key, application);
+			this.#used.add(imageIdentity(application));
+			if (scope !== undefined) this.#artifactScopes.set(scope, application);
+			return application;
+		} catch (error) {
+			if (scope !== undefined) releaseCacheArtifactScope(scope);
+			throw error;
+		}
 	}
 
 	image(
@@ -116,6 +138,17 @@ export class TestApplicationSession {
 		for (const [key, application] of this.#prepared) {
 			if (!this.#used.has(imageIdentity(application))) this.#prepared.delete(key);
 		}
+		this.#releaseUnpreparedArtifacts();
+	}
+
+	#releaseUnpreparedArtifacts(): void {
+		// An image can keep reading its worker wires until the host closes it.
+		const retained = new Set(this.#prepared.values());
+		for (const [scope, application] of this.#artifactScopes) {
+			if (retained.has(application)) continue;
+			releaseCacheArtifactScope(scope);
+			this.#artifactScopes.delete(scope);
+		}
 	}
 
 	close(): void {
@@ -131,6 +164,7 @@ export class TestApplicationSession {
 		}
 		this.#images.clear();
 		this.#prepared.clear();
+		if (failures.length === 0) this.#releaseUnpreparedArtifacts();
 		if (failures.length === 1) throw failures[0];
 		if (failures.length > 1)
 			throw new AggregateError(failures, "test images could not be released");
