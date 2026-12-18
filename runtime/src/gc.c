@@ -30,6 +30,7 @@
 #include "./builtin_iterator_helpers.h"
 #include "./builtin_promise.h"
 #include "./builtin_weak_ref.h"
+#include "./checked_size.h"
 #include "./fiber.h"
 #include "./function_object.h"
 #include "./generator_object.h"
@@ -174,50 +175,93 @@ void mal_gc_request_safepoint(MalGcPollTarget *target) {
  * switch is safe (roots precise, no un-rooted native frame). */
 MAL_ISOLATE_LOCAL void (*mal_gc_preempt_hook)(MalVm *vm) = nullptr;
 
-/* External root sources: how the host/runtime layers contribute GC roots to the
- * engine without the engine knowing their types (e.g. pending setTimeout
- * callbacks). Each is invoked during root scanning and calls mal_gc_mark_value on
- * its live values. Registrations belong to the isolate on the registering mutator
- * and persist across sequential VMs on that thread, so each callback must tolerate
- * an isolate without its host subsystem. */
-#define MAL_GC_MAX_ROOT_SOURCES 16
 typedef struct MalGcRootSource {
     MalGcRootSourceFn fn;
     void *data;
 } MalGcRootSource;
-static MAL_ISOLATE_LOCAL MalGcRootSource g_root_sources[MAL_GC_MAX_ROOT_SOURCES];
-static MAL_ISOLATE_LOCAL i32 g_root_source_count = 0;
 
-void mal_gc_register_root_source(MalGcRootSourceFn fn, void *data) {
-    for (i32 i = 0; i < g_root_source_count; ++i) {
-        if (g_root_sources[i].fn == fn && g_root_sources[i].data == data) return;
-    }
-    if (g_root_source_count == MAL_GC_MAX_ROOT_SOURCES) {
-        fprintf(stderr, "[gc] root source capacity exceeded\n");
-        abort();
-    }
-    g_root_sources[g_root_source_count].fn = fn;
-    g_root_sources[g_root_source_count].data = data;
-    g_root_source_count++;
-}
-
-#define MAL_GC_MAX_WEAK_SOURCES 16
 typedef struct MalGcWeakSource {
     MalGcWeakSourceFn fn;
     void *data;
 } MalGcWeakSource;
-static MAL_ISOLATE_LOCAL MalGcWeakSource g_weak_sources[MAL_GC_MAX_WEAK_SOURCES];
-static MAL_ISOLATE_LOCAL i32 g_weak_source_count = 0;
+
+typedef struct MalGcSources {
+    MalGcRootSource *roots;
+    usize root_count;
+    usize root_capacity;
+    MalGcWeakSource *weak;
+    usize weak_count;
+    usize weak_capacity;
+} MalGcSources;
+
+// Registration, root scanning and weak cleanup all run on the owning mutator.
+// Hooks survive sequential VMs on that thread and must tolerate a VM without their
+// subsystem. The registry goes away when the thread exits.
+static MAL_ISOLATE_LOCAL MalGcSources *g_gc_sources;
+
+#if !defined(__wasi__)
+static pthread_once_t g_gc_sources_key_once = PTHREAD_ONCE_INIT;
+static pthread_key_t g_gc_sources_key;
+
+static void mal_gc_sources_free(void *data) {
+    MalGcSources *sources = data;
+    // Other thread-exit destructors may still collect on this thread.
+    g_gc_sources = nullptr;
+    free(sources->roots);
+    free(sources->weak);
+    free(sources);
+}
+
+static void mal_gc_sources_create_key(void) {
+    if (pthread_key_create(&g_gc_sources_key, mal_gc_sources_free) != 0) abort();
+}
+#endif
+
+static MalGcSources *mal_gc_sources(void) {
+    if (g_gc_sources == nullptr) {
+        MalGcSources *sources = calloc(1, sizeof(*sources));
+        if (sources == nullptr) abort();
+#if !defined(__wasi__)
+        if (pthread_once(&g_gc_sources_key_once, mal_gc_sources_create_key) != 0 ||
+                pthread_setspecific(g_gc_sources_key, sources) != 0) abort();
+#endif
+        g_gc_sources = sources;
+    }
+    return g_gc_sources;
+}
+
+static void *mal_gc_grow_sources(void *entries, usize *capacity, usize element_size) {
+    usize next;
+    if (!mal_checked_size_growth(*capacity, *capacity + 1, 16, SIZE_MAX / element_size, &next))
+        abort();
+    void *grown = realloc(entries, next * element_size);
+    if (grown == nullptr) abort();
+    *capacity = next;
+    return grown;
+}
+
+void mal_gc_register_root_source(MalGcRootSourceFn fn, void *data) {
+    MalGcSources *sources = mal_gc_sources();
+    for (usize i = 0; i < sources->root_count; ++i) {
+        if (sources->roots[i].fn == fn && sources->roots[i].data == data) return;
+    }
+    if (sources->root_count == sources->root_capacity) {
+        sources->roots = mal_gc_grow_sources(sources->roots, &sources->root_capacity,
+            sizeof(*sources->roots));
+    }
+    sources->roots[sources->root_count++] = (MalGcRootSource) {fn, data};
+}
 
 void mal_gc_register_weak_source(MalGcWeakSourceFn fn, void *data) {
-    for (i32 i = 0; i < g_weak_source_count; ++i) {
-        if (g_weak_sources[i].fn == fn && g_weak_sources[i].data == data) return;
+    MalGcSources *sources = mal_gc_sources();
+    for (usize i = 0; i < sources->weak_count; ++i) {
+        if (sources->weak[i].fn == fn && sources->weak[i].data == data) return;
     }
-    if (g_weak_source_count == MAL_GC_MAX_WEAK_SOURCES) {
-        fprintf(stderr, "[gc] weak source capacity exceeded\n");
-        abort();
+    if (sources->weak_count == sources->weak_capacity) {
+        sources->weak = mal_gc_grow_sources(sources->weak, &sources->weak_capacity,
+            sizeof(*sources->weak));
     }
-    g_weak_sources[g_weak_source_count++] = (MalGcWeakSource) {fn, data};
+    sources->weak[sources->weak_count++] = (MalGcWeakSource) {fn, data};
 }
 
 /* Per-type finalizers/tracers name code for a heap type, not isolate state, so the
@@ -3050,10 +3094,11 @@ static void mal_gc_scan_roots(MalVm *vm) {
         }
     }
 
-    // Host/runtime root sources (e.g. pending setTimeout callbacks) contribute
-    // their roots here, so the engine's collector needs no knowledge of their types.
-    for (i32 i = 0; i < g_root_source_count; ++i) {
-        g_root_sources[i].fn(vm, g_root_sources[i].data);
+    MalGcSources *sources = g_gc_sources;
+    if (sources != nullptr) {
+        for (usize i = 0; i < sources->root_count; ++i) {
+            sources->roots[i].fn(vm, sources->roots[i].data);
+        }
     }
     // (Compiled shadow-frame + root-span chains are scanned per fiber above, via
     // mal_gc_scan_fiber_exec.)
@@ -4215,8 +4260,12 @@ static void mal_gc_weak_cleanup(void) {
     // into SATB after the ephemeron fixpoint has completed.
     mal_gc_marking_active = false;
 
-    for (i32 i = 0; i < g_weak_source_count; ++i)
-        g_weak_sources[i].fn(g_gc_vm, g_weak_sources[i].data, mal_gc_is_marked);
+    MalGcSources *sources = g_gc_sources;
+    if (sources != nullptr) {
+        for (usize i = 0; i < sources->weak_count; ++i) {
+            sources->weak[i].fn(g_gc_vm, sources->weak[i].data, mal_gc_is_marked);
+        }
+    }
 
     for (usize i = 0; i < g_gc->weak_maps_count; ++i) {
         MalWeakMapObject *map = g_gc->weak_maps[i];

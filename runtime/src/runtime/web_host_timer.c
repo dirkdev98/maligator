@@ -22,10 +22,12 @@
 #include "vm.h"
 #include "vm_ops.h"
 
-// A fixed set of runtime subsystems registers drains; overflow is a runtime bug.
-#define MAL_HOST_MAX_MACROTASK_DRAINS 16
+// Registration dedups on the drain function, so one isolate holds at most one slot per
+// drain function in the runtime. Fixed storage stays valid while a drain's JavaScript
+// registers another subsystem; overflow means the runtime outgrew this bound.
+#define MAL_HOST_MAX_MACROTASK_DRAINS 64
 #define MAL_HOST_REACTOR_POLL_INTERVAL 32
-static_assert(MAL_HOST_MAX_MACROTASK_DRAINS <= 32, "a u32 marks the drains tried in one turn");
+static_assert(MAL_HOST_MAX_MACROTASK_DRAINS <= 64, "a u64 marks the drains tried in one turn");
 
 typedef struct MalHostDrainSlot {
     MalHostMacrotaskDrain drain;
@@ -142,14 +144,14 @@ static bool mal_host_run_shared_head(MalVm *vm) {
  */
 static bool mal_host_run_runtime_macrotask(MalVm *vm, u64 before) {
     MalHostTasks *tasks = &mal_host(vm)->tasks;
-    u32 tried = 0;
+    u64 tried = 0;
     bool shared_tried = false;
     for (;;) {
         u64 oldest = shared_tried ? MAL_HOST_ARRIVAL_NONE : mal_host_tasks_head_arrival(tasks);
         i32 chosen = -1;
         for (i32 i = mal_host_priority_drain_count; i < mal_host_drain_count; i++) {
             MalHostDrainSlot *slot = &mal_host_drains[i];
-            if (slot->kind != MAL_HOST_DRAIN_PRIVATE || (tried & (1u << i)) != 0) continue;
+            if (slot->kind != MAL_HOST_DRAIN_PRIVATE || (tried & (UINT64_C(1) << i)) != 0) continue;
             u64 arrival;
             if (slot->peek != nullptr) {
                 arrival = slot->peek(vm);
@@ -172,7 +174,7 @@ static bool mal_host_run_runtime_macrotask(MalVm *vm, u64 before) {
         MalHostDrainSlot *slot = &mal_host_drains[chosen];
         slot->turn = 0;
         if (slot->drain(vm)) return true;
-        tried |= 1u << chosen;
+        tried |= UINT64_C(1) << chosen;
     }
 }
 

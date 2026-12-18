@@ -114,3 +114,4 @@ tests/native/http2-flood-limits.test.ts
 tests/native/node-tls-handshake-timeout.test.ts
 tests/native/node-http-host-header.test.ts
 tests/native/net-read-backpressure.test.ts
+tests/native/gc-many-root-sources.test.ts

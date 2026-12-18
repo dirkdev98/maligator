@@ -112,6 +112,7 @@ tests/native/gc-young-snapshot.test.ts
 tests/native/gc-idle-completion.test.ts
 tests/native/gc-overlap.test.ts
 tests/native/gc-root-source-lifecycle.test.ts
+tests/native/gc-many-root-sources.test.ts
 tests/native/gc-satb-overflow.test.ts
 tests/native/gc-snapshot-overlap.test.ts
 tests/native/gc-worker-capacity.test.ts
