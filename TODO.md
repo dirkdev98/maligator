@@ -459,13 +459,17 @@ compilation both contribute to developer-loop latency.
 - [ ] Remove the remaining per-isolate startup work from native CLI commands. A
       one-shot `maligator test` (`prepareTests`) and a development `build` still start
       a compiler worker isolate (about 0.13 B instructions on a warm DX run) to prepare
-      what the CLI isolate could. Every isolate also atomizes all 28,018 image string
-      constants at `mal_vm_init`, about 32 M instructions, mostly FNV hashing that
-      precomputed hashes in `MAL_STRING_ROW` would remove. Eager compiler tables cost
-      about 40 M of the 76 M module evaluation, led by `host-result-contracts.ts` at
-      about 22 M. None reaches 10% of a warm `run` alone; measure them together against
-      a 5% gate on warm `run` and `--version` (Bun's bare startup is 0.080 B against
-      Maligator's 0.164 B).
+      what the CLI isolate could. Module evaluation still builds the eager tables of
+      `builtin-registry.ts` and `core-ir-opcodes.ts`, about 2.6 M instructions each by
+      a sampled estimate; the opcode registry sits on Core's hot path, so a lazy form
+      must hold cold compile within 1%. `maligator --version` takes 96 M instructions
+      above a bare launch against Bun's 48 M.
+
+- [ ] Build the host contract tables in the `dev` compiler worker while it idles after
+      start. They are built on first use, so the first leaf edit after `maligator dev`
+      starts pays what worker start used to: DX `dev` leaf edit rose 0.4% to 1.1%.
+      Gate: the `dev` leaf edit back to its earlier count with the cached `dev` start
+      unchanged.
 
 - [ ] Release the compile heap before a long-running `maligator run` application
       starts. After a cold compile the CLI process stays at its peak, 347 MB against
