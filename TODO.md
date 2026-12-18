@@ -555,13 +555,11 @@ Runtime eval may remove source closure without invalidating authority closure.
       work charges against committed state, then apply the result through ordinary
       primary publication.
 
-- [ ] Give the self-compile functions that can't be made symbolic a stable origin.
-      `core-symbolic-function-record.ts` restores 10,200 of 12,593 frozen records after
-      a restart and an ID-shifting edit; the other 2,393 stop at their first reference:
-      functions with an unknown declaration role (1,131), an ambiguous origin (726) or
-      an unmapped owner (202), capture owners without a symbolic environment (250),
-      bindings missing from their owner (37) and source positions outside the
-      declaration (32).
+- [ ] Give optimizer-created clones a derived record origin. 142 of 12,593 frozen
+      self-compile records still stop at one of the 76 functions that cross-call
+      specialization creates before the primary barrier (`cloneCoreFunction`,
+      `cloneWithStaticParameter`). A clone's origin needs its target's origin and the
+      specialization it was made for, recorded by the transform that creates it.
 
 - [ ] Make the analyses behind `value-kind-observation-folding` and
       `fold-static-property-reads` cheaper. No check without an analysis skips their

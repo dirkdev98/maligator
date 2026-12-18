@@ -16417,6 +16417,11 @@ function directEvalBindingAccessor(
 		directEvalBridge: true,
 	};
 	registerCoreFunction(program, accessor);
+	// Direct eval can reach the binding by name, so no record names its storage.
+	program.recordLowering?.functions.set(accessor.functionIndex, {
+		status: "unknown",
+		reason: "dynamic-scope",
+	});
 	const block: CoreFrontendBlock = { emitter: unboundCoreEmitter };
 	accessor.blocks.push(block);
 	const value = loadRegisterFromLocation(accessor, block, location);
