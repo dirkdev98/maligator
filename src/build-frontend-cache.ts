@@ -30,12 +30,15 @@ import { stripCompactTypes } from "./compiler/frontend/compact-type-strip.ts";
 import type { EmbedDeclaration } from "./compiler/frontend/embed-declarations.ts";
 import { SOURCE_HOST_MODULES } from "./compiler/frontend/host-modules.ts";
 import type {
+	AbsentProbes,
 	BuildModuleGraphOptions,
 	ModuleGraph,
 	ModuleResolutionInput,
 } from "./compiler/frontend/module-graph.ts";
 import {
+	absentProbesUnchanged,
 	buildModuleGraph,
+	groupAbsentProbes,
 	moduleResolutionInputUnchanged,
 	resolutionInputsBeyondFiles,
 } from "./compiler/frontend/module-graph.ts";
@@ -55,6 +58,7 @@ import type { CompileEntrypointOptions } from "./compiler/pipeline/compile-progr
 import { compileWorkerImages } from "./compiler/pipeline/compile-worker-images.ts";
 import type { CompiledWorkerImage } from "./compiler/pipeline/compile-worker-images.ts";
 import {
+	RootInputChangedError,
 	validateRootInputs,
 	validateRootResolutionInputs,
 } from "./compiler/root-compilation.ts";
@@ -108,7 +112,7 @@ import {
 } from "./worker-image-cache.ts";
 import type { WorkerImageArtifact } from "./worker-image-cache.ts";
 
-const BUILD_FRONTEND_CACHE_SCHEMA = 17;
+const BUILD_FRONTEND_CACHE_SCHEMA = 18;
 const BUILD_FRONTEND_PIPELINE_VERSION = 9;
 const BUILD_FRONTEND_CACHE_DIRECTORY = path.join(
 	maligatorCacheDirectory(),
@@ -129,6 +133,7 @@ interface BuildFrontendManifest {
 	watchProxyCommand?: Execution["command"] | null;
 	/** Resolver observations that checking `dependencies` does not already prove. */
 	resolutionInputs: Array<ModuleResolutionInput>;
+	absentProbes: Array<AbsentProbes>;
 	workerArtifacts: Array<WorkerImageArtifact>;
 	embedDeclarations: Array<EmbedDeclaration>;
 	optimizationDetails?: CompiledBuildFrontend["optimizationDetails"];
@@ -467,6 +472,8 @@ function loadCached(
 		// no artifact.
 		!dependenciesUnchanged(manifest.dependencies, session) ||
 		!manifest.resolutionInputs.every(moduleResolutionInputUnchanged) ||
+		!Array.isArray(manifest.absentProbes) ||
+		!manifest.absentProbes.every(absentProbesUnchanged) ||
 		!manifest.runtimeArtifacts.every((artifact) =>
 			artifactUnchanged(
 				artifact,
@@ -915,6 +922,8 @@ function prepareBuildFrontend(
 				controls?.signal?.throwIfAborted();
 				validateRootInputs(cached.dependencies);
 				validateRootResolutionInputs(cached.resolutionInputs);
+				for (const probes of cached.absentProbes)
+					if (!absentProbesUnchanged(probes)) throw new RootInputChangedError(probes[0]);
 			};
 			let value: CompiledBuildFrontend | undefined;
 			const timing = { frontendMs: 0, phases, fileDigests: fileDigestStats() };
@@ -1279,7 +1288,14 @@ function prepareBuildFrontend(
 					: [];
 		// A forced compile builds one image where fragments apply; publishing it would
 		// hand later unforced builds a different program shape under the same identity.
-		if (!liveProfile && (!forceCompile || !fragmentsApply))
+		if (!liveProfile && (!forceCompile || !fragmentsApply)) {
+			const cachedResolution = groupAbsentProbes(
+				resolutionInputsBeyondFiles(
+					resolutionInputs,
+					dependencies.map((dependency) => dependency.path),
+				),
+				startedAt,
+			);
 			publishCacheManifest(
 				path.dirname(artifactRoot),
 				manifestPath(root, entrypoint, identity),
@@ -1317,15 +1333,14 @@ function prepareBuildFrontend(
 					...(compilerArtifact === undefined ? {} : { compilerArtifact }),
 					imageStats,
 					entrypoint,
-					resolutionInputs: resolutionInputsBeyondFiles(
-						resolutionInputs,
-						dependencies.map((dependency) => dependency.path),
-					),
+					resolutionInputs: cachedResolution.inputs,
+					absentProbes: cachedResolution.absent,
 					dependencies,
 					diagnostics,
 					optimizationDetails,
 				} satisfies BuildFrontendManifest)}\n`,
 			);
+		}
 
 		return {
 			workerImages,

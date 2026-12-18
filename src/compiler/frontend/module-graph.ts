@@ -1,5 +1,6 @@
 import { hash } from "node:crypto";
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import type { Stats } from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isParseError } from "meriyah";
@@ -2980,6 +2981,131 @@ export function resolutionInputsBeyondFiles(
 				return true;
 		}
 	});
+}
+
+/**
+ * Probes that found nothing, under the deepest existing directory on their paths
+ * that has no entry for the probe's next component. While that directory keeps its
+ * identity, no entry was added, removed or renamed there, so every probe still
+ * finds nothing; a changed directory falls back to the probes themselves.
+ */
+export type AbsentProbes = readonly [
+	directory: string,
+	dev: number,
+	ino: number,
+	mtimeMs: number,
+	ctimeMs: number,
+	probes: ReadonlyArray<string>,
+];
+
+/**
+ * How long a directory must have been unchanged before a compilation started for its
+ * identity to vouch for probes made during it. An entry added in the same timestamp
+ * tick as the identity was read can leave the identity unchanged (racy git), and
+ * some filesystems keep 2 s timestamps or run on another machine's clock.
+ */
+const ABSENT_PROBE_SETTLE_MS = 3_000;
+
+/**
+ * Group the missed `kind` probes among `inputs` into `AbsentProbes`. A directory
+ * whose timestamps are not older than `walkStartedAt` by the settle margin, or a
+ * probe whose path has an entry at its first missing component (a dangling link,
+ * or a file standing in for a directory), stays an individual observation.
+ */
+export function groupAbsentProbes(
+	inputs: ReadonlyArray<ModuleResolutionInput>,
+	walkStartedAt: number,
+): { inputs: Array<ModuleResolutionInput>; absent: Array<AbsentProbes> } {
+	const settledBefore = walkStartedAt - ABSENT_PROBE_SETTLE_MS;
+	const directories = new Map<string, Stats | undefined>();
+	const directoryStats = (directory: string) => {
+		if (!directories.has(directory)) {
+			let stats: Stats | undefined;
+			try {
+				stats = statSync(directory, { throwIfNoEntry: false });
+			} catch {
+				stats = undefined;
+			}
+			directories.set(directory, stats?.isDirectory() === true ? stats : undefined);
+		}
+		return directories.get(directory);
+	};
+	const entries = new Map<string, boolean>();
+	const hasEntry = (file: string) => {
+		let found = entries.get(file);
+		if (found === undefined) {
+			try {
+				found = lstatSync(file, { throwIfNoEntry: false }) !== undefined;
+			} catch {
+				found = true;
+			}
+			entries.set(file, found);
+		}
+		return found;
+	};
+	const kept: Array<ModuleResolutionInput> = [];
+	const groups = new Map<string, Array<string>>();
+	for (const input of inputs) {
+		const [key, observation] = input;
+		if (observation !== "-" || observationKind(key) !== "kind") {
+			kept.push(input);
+			continue;
+		}
+		const probe = key.slice(5);
+		let missing = probe;
+		let directory = path.dirname(probe);
+		while (directory !== missing && directoryStats(directory) === undefined) {
+			missing = directory;
+			directory = path.dirname(directory);
+		}
+		const stats = directory === missing ? undefined : directoryStats(directory);
+		if (
+			stats === undefined ||
+			stats.mtimeMs >= settledBefore ||
+			stats.ctimeMs >= settledBefore ||
+			hasEntry(missing)
+		) {
+			kept.push(input);
+			continue;
+		}
+		let probes = groups.get(directory);
+		if (probes === undefined) groups.set(directory, (probes = []));
+		probes.push(probe);
+	}
+	return {
+		inputs: kept,
+		absent: [...groups].map(([directory, probes]) => {
+			const { dev, ino, mtimeMs, ctimeMs } = directories.get(directory)!;
+			return [directory, dev, ino, mtimeMs, ctimeMs, probes];
+		}),
+	};
+}
+
+/** Validate an `AbsentProbes` record without loading or parsing its module graph. */
+export function absentProbesUnchanged(value: unknown): boolean {
+	if (!Array.isArray(value) || value.length !== 6) return false;
+	const record: Array<unknown> = value;
+	const [directory, dev, ino, mtimeMs, ctimeMs, probes] = record;
+	if (typeof directory !== "string" || !Array.isArray(probes)) return false;
+	let stats: Stats | undefined;
+	try {
+		stats = statSync(directory, { throwIfNoEntry: false });
+	} catch {
+		stats = undefined;
+	}
+	if (
+		stats?.isDirectory() === true &&
+		stats.dev === dev &&
+		stats.ino === ino &&
+		stats.mtimeMs === mtimeMs &&
+		stats.ctimeMs === ctimeMs
+	)
+		return true;
+	return probes.every(
+		(probe: unknown) =>
+			typeof probe === "string" &&
+			moduleResolutionInputUnchanged([`kind\0${probe}`, "-"]),
+	);
 }
 
 /**

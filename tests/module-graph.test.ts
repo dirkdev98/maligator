@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, expect, test } from "vitest";
@@ -10,10 +10,16 @@ import {
 } from "../src/compiler/frontend/host-modules.ts";
 import { linkModules } from "../src/compiler/frontend/linker.ts";
 import {
+	absentProbesUnchanged,
 	buildModuleGraph,
+	groupAbsentProbes,
+	moduleResolutionInputUnchanged,
 	ModuleParseCache,
 } from "../src/compiler/frontend/module-graph.ts";
-import type { ModuleGraph } from "../src/compiler/frontend/module-graph.ts";
+import type {
+	ModuleGraph,
+	ModuleResolutionInput,
+} from "../src/compiler/frontend/module-graph.ts";
 import { loadEntrypointAndRunSemanticAnalysis } from "../src/compiler/frontend/semantic-program.ts";
 
 const defaultConfig = resolveBuildConfig({});
@@ -1448,4 +1454,53 @@ test("a computed dynamic import of a node: string is deferred (only literals are
 	expect(entry.dependencies).toEqual([
 		{ specifier: null, kind: "dynamic", resolvedPath: null },
 	]);
+});
+
+/** Resolution inputs of `<name>/entry.mjs`, which imports `./lib/value` and finds `lib/value.mjs`. */
+function probedGraph(name: string): ReadonlyArray<ModuleResolutionInput> {
+	write(`${name}/lib/value.mjs`, "export const value = 1;\n");
+	write(
+		`${name}/entry.mjs`,
+		'import { value } from "./lib/value"; console.log(value);\n',
+	);
+	return buildModuleGraph(path.join(root, name, "entry.mjs")).resolutionInputs;
+}
+
+// A walk that starts well after the fixture was written lets its directories vouch for probes.
+const settledWalk = () => Date.now() + 60_000;
+
+test("grouped absent probes see a file created where one of them looked", () => {
+	const grouped = groupAbsentProbes(probedGraph("absent-created"), settledWalk());
+	expect(grouped.absent.every(absentProbesUnchanged)).toBe(true);
+	write("absent-created/lib/value.js", "export const value = 2;\n");
+	expect(grouped.absent.every(absentProbesUnchanged)).toBe(false);
+});
+
+test("grouped absent probes hold after an unrelated entry changes their directory", () => {
+	const grouped = groupAbsentProbes(probedGraph("absent-unrelated"), settledWalk());
+	write("absent-unrelated/lib/notes.txt", "unrelated\n");
+	expect(grouped.absent.every(absentProbesUnchanged)).toBe(true);
+});
+
+test("a probe through a dangling link sees the link's target appear", () => {
+	mkdirSync(path.join(root, "absent-link/lib"), { recursive: true });
+	mkdirSync(path.join(root, "absent-link/elsewhere"));
+	symlinkSync(
+		path.join(root, "absent-link/elsewhere/value.js"),
+		path.join(root, "absent-link/lib/value.js"),
+	);
+	const grouped = groupAbsentProbes(probedGraph("absent-link"), settledWalk());
+	const unchanged = () =>
+		grouped.inputs.every(moduleResolutionInputUnchanged) &&
+		grouped.absent.every(absentProbesUnchanged);
+	expect(unchanged()).toBe(true);
+	write("absent-link/elsewhere/value.js", "export const value = 2;\n");
+	expect(unchanged()).toBe(false);
+});
+
+test("keeps the probes of a directory changed after the walk started as single observations", () => {
+	const grouped = groupAbsentProbes(probedGraph("absent-recent"), Date.now());
+	expect(grouped.absent.map(([directory]) => directory)).not.toContain(
+		path.join(root, "absent-recent/lib"),
+	);
 });
