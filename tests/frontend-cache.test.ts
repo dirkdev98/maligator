@@ -76,6 +76,24 @@ describe("shared frontend artifact cache", () => {
 		}
 	});
 
+	it("finds a recorded dependency changed after a same-size edit with its mtime restored", () => {
+		const root = mkdtempSync(path.join(tmpdir(), "mal-frontend-recorded-revision-"));
+		try {
+			const file = path.join(root, "leaf.mts");
+			const time = new Date("2025-01-01T00:00:00.000Z");
+			writeFileSync(file, "export const value = 1;\n");
+			utimesSync(file, time, time);
+			const recorded = new FrontendCompilationSession().snapshot(file);
+			expect(new FrontendCompilationSession().unchanged(recorded)).toBe(true);
+
+			writeFileSync(file, "export const value = 2;\n");
+			utimesSync(file, time, time);
+			expect(new FrontendCompilationSession().unchanged(recorded)).toBe(false);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	it("publishes wire images by content and repairs corrupt artifacts", () => {
 		const root = mkdtempSync(path.join(tmpdir(), "mal-frontend-cache-"));
 		const wire = Uint8Array.from([1, 2, 3, 4]);

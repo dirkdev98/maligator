@@ -266,6 +266,7 @@ export class FrontendCompilationSession {
 	readonly #snapshots = new Map<string, FrontendDependencyIdentity>();
 	readonly #moduleParses = new ModuleParseCache();
 	#digestManifestPath: string | undefined;
+	#digestProjectRoot = "";
 	#digestManifest: FileDigestManifest | undefined;
 	#parseManifest: { path: string; producer?: string; projectRoot: string } | undefined;
 	#digestManifestDirty = false;
@@ -289,11 +290,7 @@ export class FrontendCompilationSession {
 			throw new Error("a frontend compilation session cannot change cache directories");
 		}
 		this.#digestManifestPath = file;
-		this.#digestManifest = readDigestManifest(file, projectRoot) ?? {
-			schema: 1,
-			projectRoot,
-			files: {},
-		};
+		this.#digestProjectRoot = projectRoot;
 		this.#parseManifest = {
 			path: path.join(
 				root,
@@ -302,6 +299,22 @@ export class FrontendCompilationSession {
 			),
 			projectRoot,
 		};
+	}
+
+	/** Read on first use: a cache hit that only compares recorded identities never needs it. */
+	#digests(): FileDigestManifest | undefined {
+		if (this.#digestManifest === undefined && this.#digestManifestPath !== undefined) {
+			const projectRoot = this.#digestProjectRoot;
+			this.#digestManifest = readDigestManifest(
+				this.#digestManifestPath,
+				projectRoot,
+			) ?? {
+				schema: 1,
+				projectRoot,
+				files: {},
+			};
+		}
+		return this.#digestManifest;
 	}
 
 	get moduleParses(): ModuleParseCache {
@@ -367,7 +380,8 @@ export class FrontendCompilationSession {
 			ino: stats.ino,
 			dev: stats.dev,
 		};
-		const persistent = this.#digestManifest?.files[resolved];
+		const digests = this.#digests();
+		const persistent = digests?.files[resolved];
 		const mayReuse =
 			knownSource === undefined &&
 			!this.#invalidateAll &&
@@ -389,18 +403,53 @@ export class FrontendCompilationSession {
 		}
 		this.#snapshots.set(resolved, identity);
 		this.#invalidated.delete(resolved);
-		if (this.#digestManifest !== undefined) {
-			const previous = this.#digestManifest.files[resolved];
+		if (digests !== undefined) {
+			const previous = digests.files[resolved];
 			if (
 				previous === undefined ||
 				previous.digest !== identity.digest ||
 				!sameFileIdentity(previous, identity)
 			) {
-				this.#digestManifest.files[resolved] = identity;
+				digests.files[resolved] = identity;
 				this.#digestManifestDirty = true;
 			}
 		}
 		return identity;
+	}
+
+	/**
+	 * Whether a recorded dependency identity still describes its file, judged on disk
+	 * even when this session holds a snapshot: a platform source, a retargeted symlink
+	 * or a renamed directory changes a file without an invalidation that names it. A
+	 * matching stat identity trusts the recorded digest exactly as `snapshot` trusts a
+	 * persistent one, and that identity becomes the file's snapshot.
+	 */
+	unchanged(identity: FrontendDependencyIdentity): boolean {
+		const resolved = path.resolve(identity.path);
+		if (!this.#invalidateAll && !this.#invalidated.has(resolved)) {
+			const stats = statSync(resolved, { throwIfNoEntry: false });
+			if (stats === undefined || !stats.isFile()) return false;
+			if (sameFileIdentity(identity, stats)) {
+				this.#snapshots.set(resolved, {
+					path: resolved,
+					size: stats.size,
+					mtimeMs: stats.mtimeMs,
+					ctimeMs: stats.ctimeMs,
+					ino: stats.ino,
+					dev: stats.dev,
+					digest: identity.digest,
+				});
+				this.#digestHits++;
+				return true;
+			}
+		}
+		this.#snapshots.delete(resolved);
+		const current = this.snapshot(resolved);
+		return (
+			current.size === identity.size &&
+			current.mtimeMs === identity.mtimeMs &&
+			current.digest === identity.digest
+		);
 	}
 
 	dependencyIdentities(files: ReadonlyArray<string>): Array<FrontendDependencyIdentity> {

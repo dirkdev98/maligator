@@ -114,16 +114,9 @@ const BUILD_FRONTEND_CACHE_DIRECTORY = path.join(
 	BUILD_FRONTEND_DIRECTORY,
 );
 const platformSourceModules = new Map(SOURCE_HOST_MODULES);
-const platformSourceFiles = new Set(SOURCE_HOST_MODULES.values());
-for (const platformModule of PLATFORM_MODULES) {
-	if (platformModule.kind === "source" && platformModule.id !== "maligator:test") {
+for (const platformModule of PLATFORM_MODULES)
+	if (platformModule.kind === "source" && platformModule.id !== "maligator:test")
 		platformSourceModules.set(platformModule.id, platformModule.sourceFile);
-		platformSourceFiles.add(platformModule.sourceFile);
-	}
-	for (const { contract } of platformModule.exports)
-		if (contract.workerSource !== undefined)
-			platformSourceFiles.add(contract.workerSource);
-}
 
 export type BuildDependencyIdentity = FrontendDependencyIdentity;
 
@@ -301,24 +294,10 @@ function readManifest(file: string): BuildFrontendManifest | undefined {
 function dependenciesUnchanged(
 	dependencies: Array<BuildDependencyIdentity>,
 	session: FrontendCompilationSession,
-	platformSourceRoot: string,
 ): boolean {
-	const platformPaths = new Set(
-		[...platformSourceFiles].map((file) => path.resolve(platformSourceRoot, file)),
-	);
 	return dependencies.every((dependency) => {
 		try {
-			if (platformPaths.has(dependency.path)) {
-				// Platform sources can change independently of the application's session snapshots.
-				const source = readFileSync(dependency.path, "utf8");
-				return session.snapshot(dependency.path, source).digest === dependency.digest;
-			}
-			const current = session.snapshot(dependency.path);
-			return (
-				current.size === dependency.size &&
-				current.mtimeMs === dependency.mtimeMs &&
-				current.digest === dependency.digest
-			);
+			return session.unchanged(dependency);
 		} catch {
 			return false;
 		}
@@ -426,7 +405,6 @@ function loadCached(
 	execution: string,
 	command: Execution["command"] | null,
 	session: FrontendCompilationSession,
-	platformSourceRoot: string,
 	relocatable: boolean,
 ): BuildFrontendManifest | undefined {
 	const manifest = readManifest(manifestPath(root, entrypoint, identity));
@@ -483,6 +461,9 @@ function loadCached(
 				))) ||
 		!Array.isArray(manifest.dependencies) ||
 		!Array.isArray(manifest.resolutionInputs) ||
+		// An edit most often changes a dependency, so they go first and a miss pins
+		// no artifact.
+		!dependenciesUnchanged(manifest.dependencies, session) ||
 		!manifest.resolutionInputs.every(moduleResolutionInputUnchanged) ||
 		!manifest.runtimeArtifacts.every((artifact) =>
 			artifactUnchanged(
@@ -500,8 +481,7 @@ function loadCached(
 							artifact,
 							frontendCompilerArtifactIdentity(artifact.digest, artifactRoot),
 						),
-				))) ||
-		!dependenciesUnchanged(manifest.dependencies, session, platformSourceRoot)
+				)))
 	) {
 		return undefined;
 	}
@@ -925,7 +905,6 @@ function prepareBuildFrontend(
 			executionIdentity(options.execution),
 			options.execution?.command ?? null,
 			session,
-			platformSourceRoot,
 			options.relocatable === true,
 		);
 		phases.validationMs = Date.now() - validationStartedAt;
