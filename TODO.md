@@ -449,27 +449,26 @@ compilation both contribute to developer-loop latency.
       instructions. Cold growth is mostly `optimize core ir`, because every image gets
       the full development budgets; a proportional cross-call budget below 1,024 live
       instructions removes 40% of it, while also scaling the specialization budget
-      drops the iterator cursor plans small development programs rely on. Warm, each
-      extra image costs about 1.1 M instructions per run: 0.34 M checking the wire
-      digest in JavaScript, 0.42 M reading, hashing again and decoding it in
-      `applications.load`, and about 0.3 M journaling its cache pin. Keep a change that
-      brings the partition to +2% cold and +1% warm without changing what an edit
-      recompiles.
+      drops the iterator cursor plans small development programs rely on. Warm, an
+      in-process `run` no longer checks each wire's digest in JavaScript and pins an
+      entry's wires with one journal append, so each extra image costs about 0.42 M
+      instructions reading, hashing and decoding it in `applications.load`, plus one
+      `lstat`. Keep a change that brings the partition to +2% cold and +1% warm without
+      changing what an edit recompiles.
 
-- [ ] Verify each development wire once on an in-process `run`. `runtimeArtifacts`
-      in `build-frontend-cache.ts` hashes every wire for external consumers, and
-      `applications.load` reads and hashes the same bytes again because the
-      descriptor carries `sha256`: about 0.34 M instructions per wire, `verifyPaths`
-      19 M or 2.7% of a 694 M warm DX `run`. Let the in-process path take unverified
-      paths and keep the native check, which covers the bytes it decodes. Keep it if
-      warm `run` drops 1% with identical output.
+- [ ] Start a CLI process's first automatic collection as a minor. The first automatic
+      collection is always a major (`collection_index == 0` in `runtime/src/gc.c`). A
+      warm DX `run` reaches its 4 MB first increment inside `readManifest` and spends
+      about 15 M instructions (3.7% of 408 M) on that incremental major, and
+      `releaseMemory` forces another one after prepare (7.8 M). Keep a change that
+      drops warm `run` 2% with identical output and cold `run` within 1%.
 
-- [ ] Cut runner and toolchain selection from a warm `run`. Between loading the
-      configuration and `cacheIdentity` in `cli-commands.ts` a warm DX `run` spends
-      13.4 M instructions, and another 7.6 M between the frontend cache flush and
-      wire verification: about 3% of a 694 M warm `run`, recomputed on every launch
-      from inputs that rarely change. Keep a change that drops warm `run` 2% with
-      identical output.
+- [ ] Verify each development wire once on a cached `dev` start. `dev` prepares in the
+      compiler service, which has no `applications`, so it hashes every wire in
+      JavaScript and the main isolate's loader hashes them again: about 12 M for the DX
+      app's 22 wires. The service needs to know its consumer loads in process, and a
+      loader rejection needs a verified re-prepare, as `run` retries with verified
+      files. Keep a change that drops cached `dev` 1% with identical output.
 
 - [ ] Let a signal stop the cold dependency planning before the worker batch.
       SIGINT or SIGTERM to the CLI pid ends a cold DX `run` within 30 ms while the
@@ -494,7 +493,9 @@ compilation both contribute to developer-loop latency.
       -5%, warm `run` and the leaf edit within 1%.
 
 - [ ] Remove the remaining module-evaluation work from native CLI startup.
-      `maligator --version` retires about 104 M instructions. Lazy opcode tables
+      `maligator --version` retires about 121 M instructions: 76.5 M before the entry
+      module runs and 44 M evaluating the CLI graph. Together they are 29% of a warm DX
+      `run`, its largest fixed cost next to `applications.load` (24%). Lazy opcode tables
       plus lazy builtin result maps measured -1.5% to -2.5%, under the 5% gate.
       `builtinOperations` itself stays eager because `core-local-passes.ts` and
       `compiler-facts.ts` derive maps from it at module evaluation.
