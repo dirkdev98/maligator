@@ -450,11 +450,19 @@ compilation both contribute to developer-loop latency.
       the full development budgets; a proportional cross-call budget below 1,024 live
       instructions removes 40% of it, while also scaling the specialization budget
       drops the iterator cursor plans small development programs rely on. Warm, each
-      extra image costs about 1.8 M instructions per run: 0.95 M creating a pin
-      directory per artifact, 0.34 M checking the wire digest in JavaScript and 0.42 M
-      reading, hashing again and decoding it in `applications.load`. Keep a change that
+      extra image costs about 1.1 M instructions per run: 0.34 M checking the wire
+      digest in JavaScript, 0.42 M reading, hashing again and decoding it in
+      `applications.load`, and about 0.3 M journaling its cache pin. Keep a change that
       brings the partition to +2% cold and +1% warm without changing what an edit
       recompiles.
+
+- [ ] Verify each development wire once on an in-process `run`. `runtimeArtifacts`
+      in `build-frontend-cache.ts` hashes every wire for external consumers, and
+      `applications.load` reads and hashes the same bytes again because the
+      descriptor carries `sha256`: about 0.34 M instructions per wire, 31 wires on a
+      warm DX `run`. Let the in-process path take unverified paths and keep the
+      native check, which covers the bytes it decodes. Keep it if warm `run` drops
+      1% with identical output.
 
 - [ ] Remove the remaining per-isolate startup work from native CLI commands. A
       one-shot `maligator test` (`prepareTests`) and a development `build` still start
@@ -478,11 +486,6 @@ compilation both contribute to developer-loop latency.
       isolate only waits. Collect once `prepareCommand` returns and let the heap
       return free blocks; gate on steady RSS of the DX `dev-app.mts` server under
       `run`, with cold and warm `run` instructions within 1%.
-
-- [ ] Release the cache artifact pins of a native `run`. Every warm `maligator run`
-      leaves one `<pid>-<uuid>` directory per image artifact under `.artifact-pins-v1`
-      until cache maintenance sees the process is gone, and the next run creates fresh
-      ones at about 0.75 M instructions per `mkdir`.
 
 - [ ] Hoist pure loop-invariant constants in interpreted development images using existing
       Core loop facts and valid intrinsic identities. Keep fewer dispatches only when
