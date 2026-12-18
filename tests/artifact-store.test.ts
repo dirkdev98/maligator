@@ -21,16 +21,6 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
-import {
-	artifactActionKey,
-	artifactOutput,
-	artifactProducer,
-	materializeArtifact,
-	publishArtifactAction,
-	readArtifactAction,
-	tryArtifactActionLock,
-	withArtifactActionLock,
-} from "../src/artifact-store.ts";
 
 const cloneFailure = vi.hoisted(() => ({ active: false }));
 
@@ -59,6 +49,20 @@ vi.mock("node:fs", async (importOriginal) => {
 	}) as typeof actual.copyFileSync;
 	return { ...actual, copyFileSync };
 });
+
+// Unit files share module graphs, so an earlier file may already hold the store bound to
+// the real node:fs and node:child_process; reload it under this file's mocks.
+vi.resetModules();
+const {
+	artifactActionKey,
+	artifactOutput,
+	artifactProducer,
+	materializeArtifact,
+	publishArtifactAction,
+	readArtifactAction,
+	tryArtifactActionLock,
+	withArtifactActionLock,
+} = await import("../src/artifact-store.ts");
 
 // Large enough that macOS publishes and restores the bytes as APFS clones.
 const CLONED_BYTES = 8 * 1024 ** 2;
