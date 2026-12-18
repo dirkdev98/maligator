@@ -4,6 +4,11 @@ import type { CorePrimaryFallback } from "./core-primary-reads.ts";
 
 export type CorePrimaryFallbackStage = "dispatch" | "validation" | "publication";
 
+export interface CorePrimaryBlocker {
+	readonly stage: CorePrimaryFallbackStage;
+	readonly reason: CorePrimaryFallback;
+}
+
 export interface CorePrimarySessionMeasurement {
 	readonly ordinal: number;
 	readonly function: CoreFunctionId;
@@ -27,6 +32,12 @@ export interface CorePrimarySessionMeasurement {
 	readonly ownerOperations: Readonly<Record<string, number>>;
 	readonly retryOwnerOperations: Readonly<Record<string, number>>;
 	readonly stagedOperations: Readonly<Record<string, number>>;
+	/**
+	 * With `diagnose`, every blocker the attempt hit, in order. Incomplete when a blocker
+	 * stopped the attempt, so later ones stayed unknown.
+	 */
+	readonly blockers?: ReadonlyArray<CorePrimaryBlocker>;
+	readonly blockersComplete?: boolean;
 }
 
 export interface CorePrimaryExecutionOptions {
@@ -35,6 +46,11 @@ export interface CorePrimaryExecutionOptions {
 	readonly lookahead?: number;
 	/** Discard every nth successful private attempt to exercise serial recovery. */
 	readonly discardEvery?: number;
+	/**
+	 * Step past each blocker an attempt can survive privately and record them all, then
+	 * rerun every blocked session at its serial turn.
+	 */
+	readonly diagnose?: boolean;
 	readonly verifyRoundTrip?: (
 		input: CoreFunctionRecord,
 		rebuilt: CoreFunctionRecord,

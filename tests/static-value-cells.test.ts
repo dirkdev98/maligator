@@ -10,10 +10,7 @@ import type {
 	CoreInstructionId,
 	CoreValueId,
 } from "../src/compiler/core/core-ir.ts";
-import {
-	CorePrimaryOwnerOnly,
-	CorePrimaryReads,
-} from "../src/compiler/core/core-primary-reads.ts";
+import { CorePrimaryReads } from "../src/compiler/core/core-primary-reads.ts";
 import { CorePrimaryTrace } from "../src/compiler/core/core-primary-trace.ts";
 import { CoreStaticCellIndex } from "../src/compiler/core/core-static-value-cells.ts";
 import { CoreStaticValueAnalysis } from "../src/compiler/core/core-static-values.ts";
@@ -199,10 +196,12 @@ function readCell(
 	);
 }
 
+// A held attempt runs while earlier turns are still pending, as run-ahead dispatches it.
 function projectCell(
 	program: CoreProgram,
 	read: CellRead,
 	query: () => ReturnType<typeof readCell>,
+	held = false,
 ) {
 	const committed = program.function(read.functionId);
 	const input = committed.functionRecord();
@@ -216,7 +215,7 @@ function projectCell(
 			answer = query();
 		},
 		undefined,
-		new CorePrimaryReads(),
+		new CorePrimaryReads({ pending: held }),
 	);
 	return {
 		answer,
@@ -256,6 +255,34 @@ function addObjectCell(program: CoreProgram, slot: number, escaping: boolean): C
 		consumer: coreInstructionId(
 			program.function(functionId).kernel.valueDefinitionOwner(value!),
 		),
+	};
+}
+
+function addEscapingReader(program: CoreProgram, slot: number): void {
+	const reader = new CoreFunctionBuilder(program);
+	const entry = reader.createBlock();
+	const [loaded] = reader.appendInstruction(entry, "loadGlobal", [], {
+		attributes: { index: slot },
+	});
+	reader.appendInstruction(entry, "throwIfTdz", [loaded!]);
+	reader.setTerminator(entry, { kind: "return", value: loaded! });
+	reader.finish(entry);
+}
+
+function addUnrelatedFunction(program: CoreProgram) {
+	const builder = new CoreFunctionBuilder(program);
+	const entry = builder.createBlock();
+	const [one] = builder.appendInstruction(entry, "createNumber", [], {
+		attributes: { value: 1 },
+	});
+	builder.setTerminator(entry, { kind: "return", value: one! });
+	const functionId = builder.finish(entry).function;
+	return {
+		edit() {
+			const edit = CoreEditor.open(program, functionId);
+			edit.appendInstruction(entry, "createNumber", [], { attributes: { value: 2 } });
+			edit.commit();
+		},
 	};
 }
 
@@ -326,29 +353,121 @@ describe("projected static cells", () => {
 		expect(query()).toBeUndefined();
 	});
 
-	it("requires an owner refresh after the private function edits its own writer", () => {
+	it("answers after the private function removes its own escape as serial does", () => {
+		const stopEscaping = (f: ReturnType<typeof fixture>) => {
+			const edit = CoreEditor.open(f.program, f.readerFn.id);
+			const [one] = edit.appendInstruction(f.readEntry, "createNumber", [], {
+				attributes: { value: 1 },
+			}).outputs;
+			edit.replaceTerminator(f.readEntry, { kind: "return", value: one! });
+			edit.commit();
+		};
+		const f = fixture("escape"),
+			twin = fixture("escape");
+		const read = { ...f, functionId: f.readerFn.id };
+		const twinRead = { ...twin, functionId: twin.readerFn.id };
+		const query = () => readCell(f.program, f.index, read, "x");
+		const twinQuery = () => readCell(twin.program, twin.index, twinRead, "x");
+		expect(query()).toEqual(twinQuery());
+		const projected = projectCell(f.program, read, () => {
+			stopEscaping(f);
+			return query();
+		});
+		stopEscaping(twin);
+		const expected = twinQuery();
+		expect(expected?.kind).toBe("known");
+		expect(projected.answer).toEqual(expected);
+		expect(projected.prepare()?.()).toBe(true);
+		expect(query()).toEqual(twinQuery());
+	});
+
+	it.each([
+		["keeps", true],
+		["rejects", false],
+	] as const)(
+		"%s a held recomputation when an earlier turn cleared the memo: %s",
+		(_, cleared) => {
+			const f = fixture("private");
+			const unrelated = addUnrelatedFunction(f.program);
+			const read = { ...f, functionId: f.readerFn.id };
+			const query = () => readCell(f.program, f.index, read, "x");
+			expect(query()?.kind).toBe("known");
+			const held = projectCell(f.program, read, query, true);
+			expect(held.answer?.kind).toBe("known");
+			if (cleared) unrelated.edit();
+			expect(held.prepare() !== undefined).toBe(cleared);
+		},
+	);
+
+	it("keeps a held primitive answer when a new function loads the cell", () => {
+		const f = fixture("primitive"),
+			twin = fixture("primitive");
+		const read = { ...f, functionId: f.readerFn.id };
+		const held = projectCell(
+			f.program,
+			read,
+			() => readCell(f.program, f.index, read),
+			true,
+		);
+		addEscapingReader(f.program, 0);
+		addEscapingReader(twin.program, 0);
+		const expected = readCell(twin.program, twin.index, {
+			...twin,
+			functionId: twin.readerFn.id,
+		});
+		expect(expected?.kind).toBe("known");
+		expect(held.answer).toEqual(expected);
+		expect(held.prepare()?.()).toBe(true);
+	});
+
+	it("rejects a held object answer when a new function lets the cell escape", () => {
 		const f = fixture("private");
 		const read = { ...f, functionId: f.readerFn.id };
 		const query = () => readCell(f.program, f.index, read, "x");
-		expect(query()?.kind).toBe("known");
-		const projected = () =>
-			projectCell(f.program, read, () => {
-				const edit = CoreEditor.open(f.program, f.readerFn.id);
-				edit.appendInstruction(f.readEntry, "storeGlobal", [f.loaded], {
-					attributes: { index: 0 },
-				});
-				edit.commit();
-				try {
-					return query();
-				} catch (error) {
-					expect(error).toBeInstanceOf(CorePrimaryOwnerOnly);
-					expect(error).toMatchObject({ reason: "static-cell-local-edit" });
-					throw error;
-				}
-			});
-		expect(projected).toThrow(CorePrimaryOwnerOnly);
-		expect(query()?.kind).toBe("known");
+		const held = projectCell(f.program, read, query, true);
+		expect(held.answer?.kind).toBe("known");
+		addEscapingReader(f.program, 0);
+		expect(held.prepare()).toBeUndefined();
+		expect(query()).toBeUndefined();
 	});
+
+	it("publishes a held proof under the committed ID of a description it staged", () => {
+		const f = budgetFixture(1 << 16),
+			twin = budgetFixture(1 << 16);
+		const earlier = { kind: "string", codeUnits: [113] } as const;
+		const held = projectCell(
+			f.program,
+			f.privateRead,
+			() => readCell(f.program, f.index, f.privateRead, "x"),
+			true,
+		);
+		expect(held.answer?.kind).toBe("known");
+		f.program.staticDescriptions.intern(earlier);
+		twin.program.staticDescriptions.intern(earlier);
+		twin.serial(twin.privateRead, "x");
+		expect(held.prepare()?.()).toBe(true);
+		expect(f.serial(f.privateRead, "x")).toEqual(twin.serial(twin.privateRead, "x"));
+	});
+
+	it.each([4, 5])(
+		"replays a held proof's visits as serial does at limit %i",
+		(budget) => {
+			const f = budgetFixture(budget),
+				twin = budgetFixture(budget);
+			const held = projectCell(
+				f.program,
+				f.privateRead,
+				() => readCell(f.program, f.index, f.privateRead, "x"),
+				true,
+			);
+			const expected = twin.serial(twin.privateRead, "x");
+			expect(expected.answer?.kind).toBe("known");
+			expect(held.answer).toEqual(expected.answer);
+			expect(held.prepare()?.()).toBe(true);
+			expect(f.serial(f.privateRead, "x")).toEqual(twin.serial(twin.privateRead, "x"));
+			expect(f.serial(f.escape, "x")).toEqual(twin.serial(twin.escape, "x"));
+		},
+	);
 
 	it("rechecks the proof limit when an earlier reader spends the last visit", () => {
 		const f = budgetFixture(3);

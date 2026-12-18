@@ -72,7 +72,6 @@ it("keeps the emitted image when primary sessions run on private stores", () => 
 	);
 	expect(inline).toEqual(compile(undefined, "phases"));
 	expect(samples.some(({ outcome }) => outcome === "committed")).toBe(true);
-	expect(samples.some(({ outcome }) => outcome === "retried")).toBe(true);
 });
 
 it("reruns a discarded primary session at its serial turn", () => {
@@ -89,6 +88,23 @@ it("reruns a discarded primary session at its serial turn", () => {
 		),
 	).toBe(true);
 	expect(inline).toEqual(compile());
+});
+
+it("records the blockers of every rerun attempt without changing the image", () => {
+	const samples: Array<CorePrimarySessionMeasurement> = [];
+	const ahead = compile({
+		mode: "ahead",
+		lookahead: 4,
+		diagnose: true,
+		onSession: (sample) => samples.push(sample),
+	});
+	expect(ahead).toEqual(compile());
+	expect(samples.some(({ outcome }) => outcome === "retried")).toBe(true);
+	for (const { outcome, blockers, fallbackReasons } of samples) {
+		const reasons = blockers?.map(({ reason }) => reason) ?? [];
+		expect(reasons.length > 0).toBe(outcome !== "committed");
+		expect(reasons).toEqual(expect.arrayContaining([...fallbackReasons]));
+	}
 });
 
 it("preserves the final Core stores and publication order when attempts run ahead", () => {

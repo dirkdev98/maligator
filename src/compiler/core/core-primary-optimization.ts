@@ -15,6 +15,7 @@ import type {
 	CoreOptimizationReportBuilder,
 } from "./core-optimization-report.ts";
 import type {
+	CorePrimaryBlocker,
 	CorePrimaryExecutionOptions,
 	CorePrimaryFallbackStage,
 } from "./core-primary-execution.ts";
@@ -56,6 +57,11 @@ export function runCorePrimaryLoop(
 	)
 		throw new Error(
 			"Core primary discard requires isolated execution with phase-only or no reporting",
+		);
+	const diagnose = execution?.diagnose === true;
+	if (diagnose && (!canProject || discardEvery !== undefined))
+		throw new Error(
+			"Core primary blocker diagnosis requires isolated execution without forced discards",
 		);
 	const now = execution?.now ?? (() => Date.now() * 1_000_000);
 	const ownerTrace =
@@ -130,6 +136,7 @@ export function runCorePrimaryLoop(
 						program,
 						id,
 						after,
+						after < ordinal - 1,
 						execution,
 						ownerTrace,
 						now,
@@ -209,6 +216,12 @@ export function runCorePrimaryLoop(
 					ownerOperations: Object.fromEntries(ownerOperations ?? []),
 					retryOwnerOperations: Object.fromEntries(retryOwnerOperations ?? []),
 					stagedOperations: Object.fromEntries(attempt?.turn?.writes.counts ?? []),
+					...(diagnose
+						? {
+								blockers: settlement.blockers ?? [],
+								blockersComplete: settlement.blockersComplete ?? true,
+							}
+						: {}),
 				});
 				trace?.endSession();
 				const next = ordinal + lookahead;
@@ -234,6 +247,15 @@ interface CorePrimarySettlement {
 	readonly fallbackStage?: CorePrimaryFallbackStage;
 	readonly fallbackReasons: ReadonlyArray<CorePrimaryFallback>;
 	readonly fallbackDetail?: string;
+	readonly blockers?: ReadonlyArray<CorePrimaryBlocker>;
+	readonly blockersComplete?: boolean;
+}
+
+function blockersAt(
+	stage: CorePrimaryFallbackStage,
+	reasons: ReadonlyArray<CorePrimaryFallback>,
+): Array<CorePrimaryBlocker> {
+	return reasons.map((reason) => ({ stage, reason }));
 }
 
 function settleCorePrimaryAttempt(
@@ -244,15 +266,26 @@ function settleCorePrimaryAttempt(
 	now: () => number,
 	verify: () => void,
 ): CorePrimarySettlement {
-	if (attempt?.result === undefined || attempt.turn === undefined)
+	// A diagnostic attempt that stepped past blockers still meets validation and the
+	// table-ID check, so the report sees what each later stage would add. It never
+	// publishes.
+	const stepped = attempt?.reads.blockers ?? [];
+	if (attempt?.result === undefined || attempt.turn === undefined) {
+		const abort = attempt?.abort ?? "instrumentation";
 		return {
 			applied: false,
 			validationNs: 0,
 			commitNs: 0,
 			relocateNs: 0,
 			fallbackStage: isolate ? "dispatch" : undefined,
-			fallbackReasons: isolate ? [attempt?.abort ?? "instrumentation"] : [],
+			fallbackReasons: isolate ? [abort] : [],
+			blockers: blockersAt("dispatch", [
+				...stepped,
+				...(stepped.includes(abort) ? [] : [abort]),
+			]),
+			blockersComplete: false,
 		};
+	}
 	if (discarded)
 		return {
 			applied: false,
@@ -262,6 +295,16 @@ function settleCorePrimaryAttempt(
 			fallbackStage: "validation",
 			fallbackReasons: ["forced-discard"],
 		};
+	const { turn } = attempt;
+	const writeConflict = (): Array<CorePrimaryBlocker> => {
+		try {
+			const conflict = program._primaryWriteConflict(turn);
+			return conflict === undefined ? [] : [{ stage: "publication", reason: conflict }];
+		} catch (error) {
+			if (!(error instanceof Error)) throw error;
+			return [{ stage: "publication", reason: "invalid-record" }];
+		}
+	};
 	const startedAt = now();
 	let validatedAt = startedAt;
 	let failures: ReadonlyArray<CorePrimaryFallback> = [];
@@ -269,7 +312,7 @@ function settleCorePrimaryAttempt(
 	let relocateNs = 0;
 	try {
 		const publish = program._preparePrimaryFunctionCommit(
-			attempt.turn,
+			turn,
 			attempt.result,
 			verify,
 			(rejected) => {
@@ -282,23 +325,39 @@ function settleCorePrimaryAttempt(
 			},
 		);
 		const validationNs = validatedAt - startedAt;
-		if (failures.length > 0)
+		if (stepped.length > 0 || failures.length > 0) {
+			const dispatchBlocked = stepped.length > 0;
 			return {
 				applied: false,
 				validationNs,
 				commitNs: 0,
 				relocateNs: 0,
-				fallbackStage: "validation",
-				fallbackReasons: failures,
+				fallbackStage: dispatchBlocked ? "dispatch" : "validation",
+				fallbackReasons: dispatchBlocked ? stepped : failures,
+				blockers: [
+					...blockersAt("dispatch", stepped),
+					...blockersAt("validation", failures),
+					...(failures.length > 0
+						? writeConflict()
+						: blockersAt(
+								"publication",
+								relocationFailure === undefined ? [] : [relocationFailure],
+							)),
+				],
 			};
+		}
 		const applied = publish?.() === true;
+		const reasons: ReadonlyArray<CorePrimaryFallback> = applied
+			? []
+			: [relocationFailure ?? "function-input"];
 		return {
 			applied,
 			validationNs,
 			commitNs: now() - validatedAt,
 			relocateNs,
 			fallbackStage: applied ? undefined : "publication",
-			fallbackReasons: applied ? [] : [relocationFailure ?? "function-input"],
+			fallbackReasons: reasons,
+			blockers: blockersAt("publication", reasons),
 		};
 	} catch (error) {
 		if (!(error instanceof Error)) throw error;
@@ -310,6 +369,11 @@ function settleCorePrimaryAttempt(
 			relocateNs,
 			fallbackReasons: ["invalid-record"],
 			fallbackDetail: error.message,
+			blockers: [
+				...blockersAt("dispatch", stepped),
+				...blockersAt("validation", failures),
+				{ stage: "publication", reason: "invalid-record" },
+			],
 		};
 	}
 }
@@ -333,6 +397,7 @@ function dispatchCorePrimaryAttempt(
 	program: CoreProgram,
 	id: CoreFunctionId,
 	after: number,
+	pending: boolean,
 	options: CorePrimaryExecutionOptions,
 	trace: CorePrimaryTrace | undefined,
 	now: () => number,
@@ -348,7 +413,11 @@ function dispatchCorePrimaryAttempt(
 	const rebuiltAt = now();
 	options.verifyRoundTrip?.(input, working.functionRecord());
 	const measuredNow = options.onSession === undefined ? undefined : now;
-	const reads = new CorePrimaryReads(measuredNow);
+	const reads = new CorePrimaryReads({
+		now: measuredNow,
+		pending,
+		diagnose: options.diagnose,
+	});
 	const runStartedAt = now();
 	let turn: CorePrimaryAttempt["turn"];
 	let abort: CorePrimaryAttempt["abort"];
@@ -375,10 +444,10 @@ function dispatchCorePrimaryAttempt(
 		turn,
 		result,
 		abort,
-		dispatchNs: runStartedAt - startedAt,
+		dispatchNs: runStartedAt - startedAt + reads.ownerNs,
 		recordsNs: recordedAt - startedAt + endedAt - ranAt,
 		rebuildNs: rebuiltAt - recordedAt,
-		runNs: ranAt - runStartedAt,
+		runNs: ranAt - runStartedAt - reads.ownerNs,
 		totalNs: endedAt - startedAt,
 		ownerOperations: trace?.endOwnerOperations(),
 	};

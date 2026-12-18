@@ -1037,22 +1037,65 @@ export class CoreFunctionStore {
 	): CoreStaticValueExclusions {
 		const working = this.#program.primaryWorkingFunction;
 		if (working !== undefined && working !== this)
-			throw new CorePrimaryOwnerOnly("cross-function-witness", String(this.id));
+			return this.#foreignStaticValueExclusions(context, create);
 		this.#program.primaryTrace?.ownerOperation("exclusion-witness-access");
 		if (this.#staticValueExclusions?.context !== context)
 			this.#staticValueExclusions = create();
 		return this.#staticValueExclusions;
 	}
 
+	// An attempt analyzing another function records exclusions on a private fork. The join
+	// installs the fork only while this function's committed witness is the one it forked.
+	#foreignStaticValueExclusions(
+		context: CoreCompilationContext,
+		create: () => CoreStaticValueExclusions,
+	): CoreStaticValueExclusions {
+		const program = this.#program;
+		program.primaryTrace?.ownerOperation("exclusion-witness-fork");
+		const reads = program.primaryReads!;
+		const key = `witness:${this.id}`;
+		return reads.effect(key, () => {
+			const witness = this.#staticValueExclusions;
+			const revision = witness?.revision;
+			const reused = witness?.context === context ? witness : undefined;
+			const fork = reused?.fork() ?? create();
+			const unchanged = () =>
+				program._primaryCommittedFunction(this.id) === this &&
+				this.#staticValueExclusions === witness &&
+				witness?.revision === revision;
+			return {
+				value: fork,
+				effect: {
+					validate: () =>
+						unchanged()
+							? undefined
+							: reads.usedInSession(key)
+								? "witness"
+								: "static-cell-witness",
+					isCurrent: unchanged,
+					publish: () => {
+						if (reused === undefined || fork.revision !== revision)
+							this.#staticValueExclusions = fork;
+					},
+				},
+			};
+		});
+	}
+
 	excludesStaticValue(context: CoreCompilationContext, value: CoreValueId): boolean {
-		const exclusions = this.#staticValueExclusions;
-		const excluded =
-			exclusions?.context === context && !this.#activeEditor && exclusions.has(value);
 		const program = this.#program;
 		const working = program.primaryWorkingFunction;
+		const exclusions =
+			working !== undefined && working !== this
+				? (program.primaryReads!.peek<CoreStaticValueExclusions>(`witness:${this.id}`) ??
+					this.#staticValueExclusions)
+				: this.#staticValueExclusions;
+		const excluded =
+			exclusions?.context === context && !this.#activeEditor && exclusions.has(value);
 		if (working !== undefined && working !== this) {
-			program.primaryReads!.record(
-				"witness",
+			const reads = program.primaryReads!;
+			reads.record(
+				reads.inCellProof ? "static-cell-witness" : "witness",
 				`${this.id}:${value}:${excluded}`,
 				() => program.function(this.id).excludesStaticValue(context, value) === excluded,
 			);
@@ -3162,24 +3205,23 @@ export class CoreProgram {
 		}
 	}
 
-	_primaryCommittedFlowChangedSince(
-		revision: number,
-		mask: CoreProgramFlowDomainMask,
-	): boolean {
-		for (let index = revision; index < this.#programFlowDomainMasks.length; index++)
-			if ((this.#programFlowDomainMasks[index]! & mask) !== 0) return true;
-		return false;
-	}
-
 	_primaryLocalFlowChanged(mask: CoreProgramFlowDomainMask): boolean {
-		return (
-			this.#primaryTurn?.writes.journal.some((change) => (change.mask & mask) !== 0) ??
-			false
-		);
+		return this._primaryLocalFlow.some((change) => (change.mask & mask) !== 0);
 	}
 
-	get primaryCommittedDataVersion(): number {
-		return this.#versions.data;
+	/** The running attempt's own program-flow entries, which follow the committed ones. */
+	get _primaryLocalFlow(): ReadonlyArray<{
+		readonly functionId: CoreFunctionId;
+		readonly mask: CoreProgramFlowDomainMask;
+	}> {
+		return this.#primaryTurn?.writes.journal ?? [];
+	}
+
+	/** The committed store for `id`, read by the owner without recording a dependency. */
+	_primaryCommittedFunction(id: CoreFunctionId): CoreFunctionStore | undefined {
+		return this.#primaryTurn?.committed.id === id
+			? this.#primaryTurn.committed
+			: this.#functions[id];
 	}
 
 	#primaryTrace: CorePrimaryTrace | undefined;
@@ -3430,9 +3472,10 @@ export class CoreProgram {
 		const reads = turn?.reads;
 		if (reads !== undefined && fn !== turn?.working) {
 			const key = String(id);
-			if (!reads.has("cross-function", key)) {
+			const kind = reads.inCellProof ? "static-cell-function" : "cross-function";
+			if (!reads.has(kind, key)) {
 				const versions = fn.versions;
-				reads.record("cross-function", key, () => {
+				reads.record(kind, key, () => {
 					const current = this.#functions[id];
 					return (
 						current !== undefined &&
@@ -3581,6 +3624,7 @@ export class CoreProgram {
 			prepared.relocation,
 			working.metadata === committed.metadata,
 		);
+		reads?.relocateEffects(prepared.relocation);
 		onRelocation?.();
 		const rebuilt = this.#restoreFunctionRecord(
 			resolved,
@@ -3608,7 +3652,8 @@ export class CoreProgram {
 				revision !== this.#programFlowFunctions.length ||
 				tableRevision !== this.#tableRevision ||
 				descriptions !== this.staticDescriptionCount ||
-				PROGRAM_DOMAINS.some((domain) => versions[domain] !== this.#versions[domain])
+				PROGRAM_DOMAINS.some((domain) => versions[domain] !== this.#versions[domain]) ||
+				reads?.effectsAreCurrent() === false
 			)
 				return false;
 			if (prepared.tables !== undefined) {
@@ -3625,8 +3670,21 @@ export class CoreProgram {
 				else for (const domain of change.domains) this.#versions[domain]++;
 			}
 			this.#functions[committed.id] = rebuilt;
+			reads?.publishEffects();
 			return true;
 		};
+	}
+
+	/** The table conflict that would stop this turn's publication, for diagnosis. */
+	_primaryWriteConflict(
+		turn: CorePrimaryFunctionTurn,
+	): CorePrimaryWriteConflict | undefined {
+		const prepared = turn.writes.prepare(
+			this.#tables,
+			this.#staticDescriptions,
+			(index) => Number.isSafeInteger(index) && this.hasFunction(index as CoreFunctionId),
+		);
+		return typeof prepared === "string" ? prepared : undefined;
 	}
 
 	#canPublishPrimaryTurn(turn: CorePrimaryFunctionTurn): boolean {
