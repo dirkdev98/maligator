@@ -365,6 +365,26 @@ static generated-code size and helper counts do not establish runtime cost.
       (about 1,750 instructions against 166 at a monomorphic row): rare here
       (self-compile 20k reads, Express 0.4 per request), but a cliff.
 
+- [ ] Answer absent optional fields at own-slot property sites without leaving the
+      generated probe. Plain records that omit an optional field are the largest
+      property IC slow path in native self-compile: 81% of the shared-stub probes,
+      and the stub plus its missing row are 1.7% of a production sample. Recording
+      one absent layout on the own-slot row, registered like an exact missing row,
+      cut about 81 instructions per absent read (a 20M-read loop: 3,138M to 1,894M)
+      but left self-compile instructions flat (+0.49% over 5 pairs), because the
+      read still pays the out-of-line dispatch and the rows tier. Only an inline
+      absent check in the emitted probe removes the rest.
+
+- [ ] Answer class getters at own-slot property sites without the stub. A site
+      whose row holds own slots for some receivers and reads a prototype getter for
+      others (`program.generation` in `core-ir-provenance.ts`,
+      `this.#program.primaryTrace` and `.generation` in `core-analysis-manager.ts`)
+      probes the shared stub, misses and calls the getter through
+      `mal_vm_op_load_property_ic_static_miss` on every read: about 5M reads in the
+      quick self-compile profile, 0.4-0.55M per site. A getter layout on the
+      own-slot row, registered like an exact missing row, would make those one
+      guarded call.
+
 - [ ] Bring a guarded method inlined in a loop to the hand-inlined level. For
       `points[i].weight()` with `weight() { return this.x * 2 }`, the guarded inline
       takes about 85 retired instructions per element and `s += points[i].x * 2`
@@ -555,13 +575,6 @@ Runtime eval may remove source closure without invalidating authority closure.
       once the passes that wake on `cfg` are audited. Only 7.7% of CFG commits change
       edge arguments alone, so reuse needs editors that patch the adjacency, or a CSR
       adjacency they can patch; the adjacency arrays have about 160 readers.
-
-- [ ] Cut per-call `Set` churn on native. The self-compile allocates 25.8M `Set`s
-      and 11.5M `Map`s, and the native deferred sweep frees 14M `Set`s holding
-      1.74 GB of owned storage. Move-chain walkers (`moveRoot`,
-      `movedValueDefinition`, `coreDirectPrimordial`, `coreDirectCreatedFunction`,
-      `movedDefinition`) allocate a visited `Set` per call, about 4.4M in total, which
-      a bounded walk avoids. On Node they cost about 150 ms, so measure on native.
 
 - [ ] Keep Core function store columns in typed arrays. The columns are growable JS
       arrays that scavenges copy and promote: 1.3 of 12.3 GB sampled survivors on the
