@@ -11,6 +11,8 @@ export class CoreFunctionRecordCodecError extends Error {
 }
 
 const MAGIC = 0x5246434d; // "MCFR"
+const SYMBOLIC_MAGIC = 0x5346434d; // "MCFS"
+export const CORE_SYMBOLIC_FUNCTION_RECORD_SCHEMA_VERSION = 1;
 const MAX_LENGTH = 0xffff_ffff;
 const MAX_NESTING = 256;
 const LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
@@ -899,7 +901,7 @@ function readFreeRanges(reader: RecordReader): CoreFunctionRecord["freeRanges"] 
 	return ranges;
 }
 
-/** Take a portable snapshot of the record in a dedicated, transferable byte array. */
+/** Take a transferable byte snapshot of the record in its program namespace. */
 export function encodeCoreFunctionRecord(record: CoreFunctionRecord): Uint8Array {
 	const writer = new RecordWriter();
 	writer.u32(MAGIC);
@@ -975,4 +977,94 @@ export function decodeCoreFunctionRecord(input: Uint8Array): CoreFunctionRecord 
 			cause: error,
 		});
 	}
+}
+
+type RecordState = Pick<
+	CoreFunctionRecord,
+	"versions" | "featureVersion" | "liveUseVisits" | "deadUseSkips" | "trackUseTraversal"
+>;
+
+export interface CoreSymbolicRecordEnvelope {
+	readonly symbols: string;
+	readonly body: Uint8Array;
+	readonly revision: string;
+	readonly state: RecordState;
+}
+
+/** Frame the separately versioned symbol namespace and checked column body. */
+export function encodeCoreSymbolicRecordEnvelope(
+	envelope: CoreSymbolicRecordEnvelope,
+): Uint8Array {
+	const writer = new RecordWriter();
+	writer.u32(SYMBOLIC_MAGIC);
+	writer.u32(CORE_SYMBOLIC_FUNCTION_RECORD_SCHEMA_VERSION);
+	writer.string(envelope.revision);
+	const symbols = new TextEncoder().encode(envelope.symbols);
+	writer.u32(symbols.length);
+	const symbolStart = writer.reserve(symbols.length);
+	writer.bytes.set(symbols, symbolStart);
+	const state = envelope.state;
+	for (const version of VERSIONS) writer.ordinal(state.versions[version]);
+	writer.ordinal(state.featureVersion);
+	writer.ordinal(state.liveUseVisits);
+	writer.ordinal(state.deadUseSkips);
+	writer.u8(state.trackUseTraversal ? 1 : 0);
+	const start = writer.reserve(envelope.body.length);
+	writer.bytes.set(envelope.body, start);
+	return writer.finish();
+}
+
+/** Check the framing before decoding the dictionary or the column body. */
+export function decodeCoreSymbolicRecordEnvelope(
+	input: Uint8Array,
+): CoreSymbolicRecordEnvelope {
+	requireWire(
+		input instanceof Uint8Array,
+		"Expected symbolic Core function record bytes",
+	);
+	const view = new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+	const bytes = view.buffer instanceof ArrayBuffer ? view : view.slice();
+	const reader = new RecordReader(bytes);
+	requireWire(
+		reader.u32() === SYMBOLIC_MAGIC,
+		"Invalid symbolic Core function record signature",
+	);
+	requireWire(
+		reader.u32() === CORE_SYMBOLIC_FUNCTION_RECORD_SCHEMA_VERSION,
+		"Unsupported symbolic Core function record version",
+	);
+	reader.limit -= 4;
+	requireWire(reader.offset <= reader.limit, "Missing symbolic record checksum");
+	requireWire(
+		reader.view.getUint32(reader.limit, true) === checksum(bytes, reader.limit),
+		"Symbolic Core function record checksum mismatch",
+	);
+	const revision = reader.string();
+	requireWire(/^[0-9a-f]{64}$/.test(revision), "Invalid symbolic record revision");
+	const symbolLength = reader.u32();
+	const symbolStart = reader.take(symbolLength);
+	const symbols = new TextDecoder("utf-8", { fatal: true }).decode(
+		bytes.subarray(symbolStart, symbolStart + symbolLength),
+	);
+	const versions = readOrdinals(reader, VERSIONS);
+	const featureVersion = reader.ordinal();
+	const liveUseVisits = reader.ordinal();
+	const deadUseSkips = reader.ordinal();
+	const traversal = reader.u8();
+	requireWire(
+		traversal === 0 || traversal === 1,
+		"Invalid symbolic record traversal flag",
+	);
+	return {
+		symbols,
+		body: bytes.subarray(reader.offset, reader.limit),
+		revision,
+		state: {
+			versions,
+			featureVersion,
+			liveUseVisits,
+			deadUseSkips,
+			trackUseTraversal: traversal === 1,
+		},
+	};
 }

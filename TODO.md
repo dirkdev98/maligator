@@ -549,13 +549,19 @@ Runtime eval may remove source closure without invalidating authority closure.
       today and 5.904 s with those sessions committed, against the 4.010 s gate
       (indicative, loaded laptop). Reconsider primary workers once it lands.
 
-- [ ] Give persisted primary function records symbolic program references before
-      reusing them after renumbering, edits or a restart. The checked byte codec
-      (`core-function-record-codec.ts`) round-trips all 12,593 frozen self-compile
-      records in 79.3 MB (median 2.2 KB, max 1.27 MB per function), but the records
-      still hold dense function, string, BigInt, template, global and slot IDs and
-      absolute source positions. Resolve those against stable origins on restore and
-      keep generation and version counters out of the semantic key.
+- [ ] Persist the input revision and effects of a primary session around its symbolic
+      function record. Canonicalize retired instruction storage and relocate staged
+      table writes and projected descriptions. At the ordered join, recheck reads and
+      work charges against committed state, then apply the result through ordinary
+      primary publication.
+
+- [ ] Give the self-compile functions that can't be made symbolic a stable origin.
+      `core-symbolic-function-record.ts` restores 10,200 of 12,593 frozen records after
+      a restart and an ID-shifting edit; the other 2,393 stop at their first reference:
+      functions with an unknown declaration role (1,131), an ambiguous origin (726) or
+      an unmapped owner (202), capture owners without a symbolic environment (250),
+      bindings missing from their owner (37) and source positions outside the
+      declaration (32).
 
 - [ ] Make the analyses behind `value-kind-observation-folding` and
       `fold-static-property-reads` cheaper. No check without an analysis skips their

@@ -103,6 +103,8 @@ import type {
 	SourceFunctionOrigin,
 	SourceFunctionOriginOptions,
 	SourceFunctionOrigins,
+	SourceRecordOrigin,
+	SourceRecordReferences,
 } from "../frontend/source-function-origins.ts";
 import { SyntaxDiagnostic } from "../frontend/syntax-diagnostic.ts";
 import {
@@ -168,7 +170,15 @@ import { CORE_SUPER_THIS_STATE_KEY } from "./core-ir.ts";
 import { CoreProgram } from "./core-store.ts";
 import type { CoreSourcePosition } from "./core-store.ts";
 
+interface CoreRecordLowering {
+	functions: Map<number, SourceRecordOrigin>;
+	generatedBindings: Map<Binding, string>;
+	globals: Map<number, string>;
+	captureScopes: Map<number, string>;
+}
+
 interface CoreFrontendContext {
+	recordLowering?: CoreRecordLowering;
 	modulePrivateNames: Array<{ slot: number; evaluator: number }>;
 	sourceOrigins?: SourceFunctionOrigins;
 	/**
@@ -1070,6 +1080,14 @@ export function constructSemanticProgramCore(
 	program.importBindingTargets = linkage.importBindingTargets;
 	if (options.sourceOrigins !== undefined) {
 		program.sourceOrigins = collectSourceFunctionOrigins(semantic, options.sourceOrigins);
+		if (options.sourceOrigins.recordReferences !== undefined) {
+			program.recordLowering = {
+				functions: new Map(),
+				generatedBindings: new Map(),
+				globals: new Map(),
+				captureScopes: new Map(),
+			};
+		}
 	}
 	for (const [path, binding] of linkage.moduleDefaultBinding) {
 		program.moduleDefaultBinding.set(path, binding);
@@ -1229,6 +1247,8 @@ export function constructSemanticProgramCore(
 	}
 
 	const compilation = finishCoreProgram(program);
+	if (options.sourceOrigins?.recordReferences !== undefined)
+		options.sourceOrigins.recordReferences(collectCoreRecordReferences(program));
 	if (debugEnabled) log.debug(formatCoreProgram(compilation.program));
 	// Optimization verifies every constructed or cached program before its first pass.
 	return compilation;
@@ -1269,6 +1289,96 @@ function graphServesWatchedAssets(graph: ModuleGraph): boolean {
 			return true;
 	}
 	return false;
+}
+
+function collectCoreRecordReferences(
+	program: CoreFrontendContext,
+): SourceRecordReferences {
+	const records = program.recordLowering!;
+	const origins = program.sourceOrigins!;
+	const module = (path: string) => origins.moduleKey(path) ?? path;
+	const bindingKey = (role: string, parts: ReadonlyArray<string>) =>
+		JSON.stringify(["compiler-binding", role, ...parts]);
+	for (const [path, binding] of program.moduleDefaultBinding)
+		records.generatedBindings.set(binding, bindingKey("default-export", [module(path)]));
+	for (const [path, entries] of program.namespaceImports)
+		for (const { binding, module: target } of entries)
+			records.generatedBindings.set(
+				binding,
+				bindingKey("namespace-import", [module(path), binding.name, module(target)]),
+			);
+	for (const [path, entries] of program.cjsImports)
+		for (const { binding, cjsPath, kind } of entries)
+			records.generatedBindings.set(
+				binding,
+				bindingKey("commonjs-import", [
+					module(path),
+					binding.name,
+					module(cjsPath),
+					kind,
+				]),
+			);
+	for (const host of program.hostModules)
+		for (const { binding, name } of host.exports)
+			records.generatedBindings.set(
+				binding,
+				bindingKey("host-export", [host.specifier, name]),
+			);
+
+	const captured = new Map<number, Map<number, string>>();
+	for (const [binding, location] of program.bindingToStorage) {
+		if (location.type !== "global" && location.type !== "captured") continue;
+		const key =
+			binding.external === undefined
+				? (records.generatedBindings.get(binding) ?? origins.bindingKey(binding))
+				: bindingKey("external-export", [binding.external.module, binding.external.name]);
+		if (key === undefined) continue;
+		if (location.type === "global") {
+			records.globals.set(location.index, key);
+		} else if (location.type === "captured") {
+			let slots = captured.get(location.functionIndex);
+			if (slots === undefined)
+				captured.set(location.functionIndex, (slots = new Map<number, string>()));
+			slots.set(location.index, key);
+		}
+	}
+
+	const moduleSlots: ReadonlyArray<readonly [string, ReadonlyMap<string, number>]> = [
+		["namespace", program.moduleNamespaceSlot],
+		["deferred-namespace", program.deferredModuleNamespaceSlot],
+		["commonjs-exports", program.cjsEagerSlot],
+		["commonjs-host-exports", program.cjsHostSlot],
+		["commonjs-esm-namespace", program.cjsEsmNamespaceSlot],
+		["module-error", program.moduleEvaluationErrorSlot],
+		["module-record", program.moduleEvaluationRecordSlot],
+	];
+	for (const [role, slots] of moduleSlots)
+		for (const [path, slot] of slots)
+			records.globals.set(slot, JSON.stringify(["compiler-slot", role, module(path)]));
+	for (const [path, slot] of program.dynamicModuleStatusSlot) {
+		const prefix = "\0import-meta:";
+		const role = path.startsWith(prefix) ? "import-meta" : "module-status";
+		const target = path.startsWith(prefix) ? path.slice(prefix.length) : path;
+		records.globals.set(slot, JSON.stringify(["compiler-slot", role, module(target)]));
+	}
+	if (program.moduleEvaluationContextSlot !== undefined)
+		records.globals.set(
+			program.moduleEvaluationContextSlot,
+			JSON.stringify(["compiler-slot", "module-context"]),
+		);
+	for (const [form, slot] of program.packageRoot?.slots ?? [])
+		records.globals.set(slot, JSON.stringify(["compiler-slot", "package-root", form]));
+
+	return {
+		functions: records.functions,
+		globals: records.globals,
+		captured,
+		captureScopes: records.captureScopes,
+		commonJSModules: new Map(
+			[...program.cjsModuleId].map(([path, id]) => [id, module(path)]),
+		),
+		calls: origins.recordCalls(),
+	};
 }
 
 function finishCoreProgram(program: CoreFrontendContext): ConstructedCoreCompilation {
@@ -2699,12 +2809,19 @@ function coreHostInstallCandidates(
 function registerCoreFunction(
 	program: CoreFrontendContext,
 	fn: CoreFrontendFunction,
+	node?: ESTree.Node,
+	role?: string,
 ): void {
 	if (fn.functionIndex !== program.nextFunctionIndex) {
 		throw new Error(
 			`Core function ${fn.functionIndex} is out of sequence; expected ${program.nextFunctionIndex}`,
 		);
 	}
+	if (node !== undefined && program.recordLowering !== undefined)
+		program.recordLowering.functions.set(
+			fn.functionIndex,
+			program.sourceOrigins!.recordOrigin(fn.semanticFile, node, role),
+		);
 	initializeDirectCoreFunction(program.core, fn);
 	program.nextFunctionIndex++;
 }
@@ -2871,7 +2988,7 @@ function compileFileInit(program: CoreFrontendContext, initFile: SemanticFile) {
 		moduleInstantiated: undefined,
 	};
 
-	registerCoreFunction(program, fn);
+	registerCoreFunction(program, fn, initFile.ast, "script-initializer");
 	program.compiledModuleInitForPaths.set(initFile.path, fn.functionIndex);
 	const inheritedContextBindings = program.evalDirect
 		? prepareDirectEvalClassContext(program, fn)
@@ -2947,7 +3064,7 @@ function compileModuleGraphInit(
 		nextLocalIndex: 0,
 		nextCapturedIndex: 0,
 	};
-	registerCoreFunction(program, graph);
+	registerCoreFunction(program, graph, file.ast, "module-evaluation-driver");
 	program.compiledModuleInitForPaths.set(file.path, graph.functionIndex);
 	const block: CoreFrontendBlock = { emitter: unboundCoreEmitter };
 	graph.blocks.push(block);
@@ -2974,7 +3091,7 @@ function compileModuleGraphInit(
 		nextLocalIndex: 0,
 		nextCapturedIndex: 0,
 	};
-	registerCoreFunction(program, body);
+	registerCoreFunction(program, body, file.ast, "module-evaluation-body");
 	program.moduleEvaluationBodies.set(file.path, body.functionIndex);
 	const bodyBlock: CoreFrontendBlock = { emitter: unboundCoreEmitter };
 	body.blocks.push(bodyBlock);
@@ -3054,7 +3171,7 @@ function compileModuleInstantiation(
 		nextLocalIndex: 0,
 		nextCapturedIndex: 0,
 	};
-	registerCoreFunction(program, fn);
+	registerCoreFunction(program, fn, file.ast, "module-instantiation");
 	// Registered first, so an import cycle calls back into this function.
 	program.moduleInstantiations.set(file.path, fn.functionIndex);
 	const cursor: CoreFrontendCursor = { block: { emitter: unboundCoreEmitter } };
@@ -3137,7 +3254,7 @@ function compileModuleEntry(program: CoreFrontendContext, file: SemanticFile): v
 		nextLocalIndex: 0,
 		nextCapturedIndex: 0,
 	};
-	registerCoreFunction(program, fn);
+	registerCoreFunction(program, fn, file.ast, "module-entry");
 	const block: CoreFrontendBlock = { emitter: unboundCoreEmitter };
 	fn.blocks.push(block);
 	const cursor = { block };
@@ -3888,7 +4005,7 @@ function compileCjsEntryDriver(program: CoreFrontendContext, entryId: number) {
 		nextLocalIndex: 0,
 		nextCapturedIndex: 0,
 	};
-	registerCoreFunction(program, fn);
+	registerCoreFunction(program, fn, fn.semanticFile.ast, "commonjs-entry");
 
 	const block: CoreFrontendBlock = { emitter: unboundCoreEmitter };
 	fn.blocks.push(block);
@@ -3923,7 +4040,7 @@ function compileCjsModuleWrapper(
 		nextLocalIndex: 0,
 		nextCapturedIndex: 0,
 	};
-	registerCoreFunction(program, fn);
+	registerCoreFunction(program, fn, file.ast, "commonjs-wrapper");
 
 	const paramsBlock: CoreFrontendBlock = { emitter: unboundCoreEmitter };
 	fn.blocks.push(paramsBlock);
@@ -4076,6 +4193,7 @@ function emitCjsRequire(
 		type: "createNumber",
 		registers: [idRegister],
 		value: moduleId,
+		...(program.recordLowering === undefined ? {} : { commonJSModule: true }),
 	});
 	const destination = nextCoreVariable(fn);
 	cursor.block.emitter.emit({
@@ -4937,7 +5055,7 @@ function compileNewFunction(
 		nextCapturedIndex: 0,
 	};
 
-	registerCoreFunction(program, fn);
+	registerCoreFunction(program, fn, functionNode);
 	program.nodeToFunctionCache.set(functionNode, { fnIndex: fn.functionIndex });
 
 	const paramsCursor = compileFunctionParams(program, fn, functionNode);
@@ -5013,7 +5131,7 @@ function compileNewFunctionExpression(
 		nextCapturedIndex: 0,
 	};
 
-	registerCoreFunction(program, compiledFn);
+	registerCoreFunction(program, compiledFn, functionNode);
 	program.nodeToFunctionCache.set(functionNode, { fnIndex: compiledFn.functionIndex });
 	if (
 		classContext?.isConstructor &&
@@ -5322,6 +5440,7 @@ function emitInstanceElementInit(
 function buildStaticInitializer(
 	program: CoreFrontendContext,
 	fn: CoreFrontendFunction,
+	classNode: ESTree.ClassDeclaration | ESTree.ClassExpression,
 	staticContext: SemanticClassContext,
 	staticElements: Array<SemanticStaticElement>,
 	staticBrandBinding: Binding | undefined,
@@ -5340,7 +5459,7 @@ function buildStaticInitializer(
 		nextLocalIndex: 0,
 		nextCapturedIndex: 0,
 	};
-	registerCoreFunction(program, initFn);
+	registerCoreFunction(program, initFn, classNode, "static-initializer");
 
 	const block: CoreFrontendBlock = { emitter: unboundCoreEmitter };
 	initFn.blocks.push(block);
@@ -5390,6 +5509,7 @@ function buildStaticInitializer(
 function buildInstanceInitializer(
 	program: CoreFrontendContext,
 	fn: CoreFrontendFunction,
+	classNode: ESTree.ClassDeclaration | ESTree.ClassExpression,
 	constructorContext: SemanticClassContext,
 ): number {
 	const initFn: CoreFrontendFunction = {
@@ -5414,7 +5534,7 @@ function buildInstanceInitializer(
 		nextLocalIndex: 0,
 		nextCapturedIndex: 0,
 	};
-	registerCoreFunction(program, initFn);
+	registerCoreFunction(program, initFn, classNode, "instance-initializer");
 
 	const block: CoreFrontendBlock = { emitter: unboundCoreEmitter };
 	initFn.blocks.push(block);
@@ -5443,6 +5563,12 @@ function compileClass(
 	if (!fn.loops?.some((scope) => scope.kind === "loop"))
 		return compileClassBody(program, fn, cursor, classNode, nameHint);
 	const scope = { scopeId: program.nextCaptureScopeId--, slotCount: 0 };
+	const classKey = program.sourceOrigins?.classKey(classNode);
+	if (classKey !== undefined)
+		program.recordLowering?.captureScopes.set(
+			scope.scopeId,
+			JSON.stringify(["class", classKey]),
+		);
 	const self = classNode.id ? fn.semanticFile.nodeToBinding.get(classNode.id) : undefined;
 	if (self && !self.undeclared)
 		program.bindingToStorage.set(self, {
@@ -5550,20 +5676,29 @@ function compileClassBody(
 		fn.moduleInstantiated && (fn.loops?.length ?? 0) === 0 && !program.evalDirect
 			? "global"
 			: "captured";
-	const machineryBinding = (name: string): Binding => {
-		if (scope === undefined)
-			return createSyntheticBinding(program, fn, name, machineryScope);
+	const classKey =
+		program.recordLowering === undefined
+			? undefined
+			: program.sourceOrigins!.classKey(classNode);
+	const machineryBinding = (name: string, role?: ReadonlyArray<string>): Binding => {
 		const binding: Binding = {
 			kind: "const",
 			name,
 			usageNodes: [],
-			scopedTo: "captured",
+			scopedTo: machineryScope,
 		};
-		program.bindingToStorage.set(binding, {
-			type: "captured",
-			functionIndex: scope.scopeId,
-			index: scope.slotCount++,
-		});
+		if (scope === undefined) getOrCreateBindingLocation(program, fn, binding);
+		else
+			program.bindingToStorage.set(binding, {
+				type: "captured",
+				functionIndex: scope.scopeId,
+				index: scope.slotCount++,
+			});
+		if (classKey !== undefined && role !== undefined)
+			program.recordLowering!.generatedBindings.set(
+				binding,
+				JSON.stringify(["class-binding", classKey, ...role]),
+			);
 		return binding;
 	};
 	const selfBinding = classNode.id
@@ -5596,14 +5731,14 @@ function compileClassBody(
 			cursor.block.emitter.emit({ type: "checkSuperClass", registers: [parent] });
 		}
 
-		superBinding = machineryBinding(`__super_${classId}`);
+		superBinding = machineryBinding(`__super_${classId}`, ["super"]);
 		storeRegisterAtLocation(
 			cursor.block,
 			getOrCreateBindingLocation(program, fn, superBinding),
 			parent,
 		);
 	}
-	const classBinding = machineryBinding(`__class_${classId}`);
+	const classBinding = machineryBinding(`__class_${classId}`, ["self"]);
 	const needsInstanceHome = classNode.body.body.some((member) => {
 		if (member.type === "PropertyDefinition")
 			return !member.static && referencesSuper(member.value, true);
@@ -5615,7 +5750,7 @@ function compileClassBody(
 		);
 	});
 	const instanceHomeBinding = needsInstanceHome
-		? machineryBinding(`__instance_home_${classId}`)
+		? machineryBinding(`__instance_home_${classId}`, ["instance-home"])
 		: undefined;
 
 	// Scan the body once to build the private environment and field plans. The
@@ -5632,8 +5767,10 @@ function compileClassBody(
 
 	const ensurePrivateEntry = (name: string, isStatic: boolean): SemanticPrivateName => {
 		const brandBinding = isStatic
-			? (staticBrandBinding ??= machineryBinding(`__sbrand_${classId}`))
-			: (instanceBrandBinding ??= machineryBinding(`__brand_${classId}`));
+			? (staticBrandBinding ??= machineryBinding(`__sbrand_${classId}`, ["static-brand"]))
+			: (instanceBrandBinding ??= machineryBinding(`__brand_${classId}`, [
+					"instance-brand",
+				]));
 
 		let entry = ownNames.get(name);
 		if (!entry) {
@@ -5671,7 +5808,10 @@ function compileClassBody(
 			if (member.key.type === "PrivateIdentifier") {
 				const name = `#${member.key.name}`;
 				const privateEntry = ensurePrivateEntry(name, member.static);
-				privateEntry.fieldBinding ??= machineryBinding(`__pf_${name}_${classId}`);
+				privateEntry.fieldBinding ??= machineryBinding(`__pf_${name}_${classId}`, [
+					"private-field",
+					name,
+				]);
 				entry = {
 					private: true,
 					fieldBinding: privateEntry.fieldBinding,
@@ -5719,11 +5859,20 @@ function compileClassBody(
 			const name = `#${member.key.name}`;
 			const entry = ensurePrivateEntry(name, member.static);
 			if (member.kind === "get") {
-				entry.getBinding ??= machineryBinding(`__pg_${name}_${classId}`);
+				entry.getBinding ??= machineryBinding(`__pg_${name}_${classId}`, [
+					"private-getter",
+					name,
+				]);
 			} else if (member.kind === "set") {
-				entry.setBinding ??= machineryBinding(`__ps_${name}_${classId}`);
+				entry.setBinding ??= machineryBinding(`__ps_${name}_${classId}`, [
+					"private-setter",
+					name,
+				]);
 			} else {
-				entry.methodBinding ??= machineryBinding(`__pm_${name}_${classId}`);
+				entry.methodBinding ??= machineryBinding(`__pm_${name}_${classId}`, [
+					"private-method",
+					name,
+				]);
 			}
 		}
 	}
@@ -5783,7 +5932,7 @@ function compileClassBody(
 	);
 	const instanceInitializerBinding =
 		usesSharedSuperState && (instanceBrandBinding || instanceFieldPlan.length > 0)
-			? machineryBinding(`__instance_init_${classId}`)
+			? machineryBinding(`__instance_init_${classId}`, ["instance-initializer"])
 			: undefined;
 	// NamedEvaluation: anonymous class expressions take the binding name.
 	const className = classNode.id?.name ?? nameHint ?? "";
@@ -5809,12 +5958,18 @@ function compileClassBody(
 			: compileDefaultConstructor(
 					program,
 					fn,
+					classNode,
 					superBinding,
 					className,
 					constructorContext,
 				);
 	if (instanceInitializerBinding) {
-		const initializerIndex = buildInstanceInitializer(program, fn, constructorContext);
+		const initializerIndex = buildInstanceInitializer(
+			program,
+			fn,
+			classNode,
+			constructorContext,
+		);
 		const initializer = nextCoreVariable(fn);
 		cursor.block.emitter.emit({
 			type: "createFunction",
@@ -6133,6 +6288,7 @@ function compileClassBody(
 		const staticInitIndex = buildStaticInitializer(
 			program,
 			fn,
+			classNode,
 			{ ...sharedContext, isStatic: true },
 			staticElements,
 			staticBrandBinding,
@@ -6391,6 +6547,7 @@ function compilePrivateMemberStore(
 function compileDefaultConstructor(
 	program: CoreFrontendContext,
 	fn: CoreFrontendFunction,
+	classNode: ESTree.ClassDeclaration | ESTree.ClassExpression,
 	superBinding: Binding | undefined,
 	name: string,
 	classContext: SemanticClassContext,
@@ -6410,7 +6567,7 @@ function compileDefaultConstructor(
 		nextLocalIndex: 0,
 		nextCapturedIndex: 0,
 	};
-	registerCoreFunction(program, ctorFn);
+	registerCoreFunction(program, ctorFn, classNode, "implicit-constructor");
 
 	const block: CoreFrontendBlock = { emitter: unboundCoreEmitter };
 	ctorFn.blocks.push(block);
@@ -9463,6 +9620,17 @@ function setupPerIterationScope(
 		return null;
 	}
 	const scopeId = program.nextCaptureScopeId--;
+	if (program.recordLowering !== undefined) {
+		const owner = program.recordLowering.functions.get(fn.functionIndex);
+		const bindings = captured.map((binding) =>
+			program.sourceOrigins!.bindingKey(binding),
+		);
+		if (owner?.status === "known" && bindings.every((key) => key !== undefined))
+			program.recordLowering.captureScopes.set(
+				scopeId,
+				JSON.stringify(["iteration", owner.key, bindings.sort()]),
+			);
+	}
 	captured.forEach((binding, index) => {
 		program.bindingToStorage.set(binding, {
 			type: "captured",
@@ -13821,10 +13989,19 @@ function compileTaggedTemplate(
 	);
 
 	const stringsRegister = nextCoreVariable(fn);
+	const cacheSlot = program.nextGlobalIndex++;
+	if (program.recordLowering !== undefined) {
+		const site = program.sourceOrigins!.callKey(fn.semanticFile, expression);
+		if (site !== undefined)
+			program.recordLowering.globals.set(
+				cacheSlot,
+				JSON.stringify(["compiler-slot", "tagged-template", site]),
+			);
+	}
 	cursor.block.emitter.emit({
 		type: "createTemplateObject",
 		registers: [stringsRegister],
-		cacheSlot: program.nextGlobalIndex++,
+		cacheSlot,
 		cookedIndices,
 		rawIndices,
 	});
@@ -16726,10 +16903,21 @@ function compileCjsDynamicInitializer(
 	const names = [
 		...new Set(["default", ...program.commonJsExportNames(file.path)]),
 	].sort();
-	const exports = names.map((name) => ({
-		nameStringIndex: getOrCreateStringConstant(program, name),
-		slot: program.nextGlobalIndex++,
-	}));
+	const exports = names.map((name) => {
+		const nameStringIndex = getOrCreateStringConstant(program, name);
+		const slot = program.nextGlobalIndex++;
+		if (program.recordLowering !== undefined)
+			program.recordLowering.globals.set(
+				slot,
+				JSON.stringify([
+					"compiler-slot",
+					"commonjs-namespace-export",
+					program.sourceOrigins!.moduleKey(file.path),
+					name,
+				]),
+			);
+		return { nameStringIndex, slot };
+	});
 	const fn: CoreFrontendFunction = {
 		semanticFile: file,
 		functionIndex: program.nextFunctionIndex,
@@ -16741,7 +16929,7 @@ function compileCjsDynamicInitializer(
 		nextLocalIndex: 0,
 		nextCapturedIndex: 0,
 	};
-	registerCoreFunction(program, fn);
+	registerCoreFunction(program, fn, file.ast, "commonjs-namespace");
 	program.cjsDynamicNamespaces.set(file.path, { initializer: fn.functionIndex, exports });
 	const block: CoreFrontendBlock = { emitter: unboundCoreEmitter };
 	fn.blocks.push(block);
@@ -17200,7 +17388,7 @@ function requiredEsmThunk(
 		nextLocalIndex: 0,
 		nextCapturedIndex: 0,
 	};
-	registerCoreFunction(program, fn);
+	registerCoreFunction(program, fn, file.ast, "commonjs-esm-evaluation");
 	program.requiredEsmThunk.set(modulePath, fn.functionIndex);
 	const block: CoreFrontendBlock = { emitter: unboundCoreEmitter };
 	fn.blocks.push(block);
@@ -17253,7 +17441,12 @@ function emitAttachRequireTable(
 			value = emitCjsModuleExports(program, fn, cursor, entry.path);
 		} else if (id !== undefined) {
 			value = nextCoreVariable(fn);
-			cursor.block.emitter.emit({ type: "createNumber", registers: [value], value: id });
+			cursor.block.emitter.emit({
+				type: "createNumber",
+				registers: [value],
+				value: id,
+				...(program.recordLowering === undefined ? {} : { commonJSModule: true }),
+			});
 		} else if (thunk !== undefined) {
 			const evaluate = nextCoreVariable(fn);
 			cursor.block.emitter.emit({

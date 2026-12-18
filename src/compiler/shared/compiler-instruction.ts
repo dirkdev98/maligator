@@ -377,6 +377,7 @@ type CompilerOperation =
 			registers: [number];
 
 			value: number;
+			commonJSModule?: true;
 	  }
 	| {
 			type: "createF64";
