@@ -565,12 +565,6 @@ Runtime eval may remove source closure without invalidating authority closure.
       work charges against committed state, then apply the result through ordinary
       primary publication.
 
-- [ ] Give optimizer-created clones a derived record origin. 142 of 12,593 frozen
-      self-compile records still stop at one of the 76 functions that cross-call
-      specialization creates before the primary barrier (`cloneCoreFunction`,
-      `cloneWithStaticParameter`). A clone's origin needs its target's origin and the
-      specialization it was made for, recorded by the transform that creates it.
-
 - [ ] Make the analyses behind `value-kind-observation-folding` and
       `fold-static-property-reads` cheaper. No check without an analysis skips their
       candidates: every equality, `!`, typeof comparison and property read needs value

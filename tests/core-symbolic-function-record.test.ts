@@ -1,15 +1,24 @@
 import { expect, test } from "vitest";
+import { resolveBuildConfig } from "../src/build-config.ts";
 import { CoreEditor } from "../src/compiler/core/core-editor.ts";
 import { lowerSemanticProgramToCore } from "../src/compiler/core/core-frontend.ts";
+import { coreFunctionDerivations } from "../src/compiler/core/core-function-derivations.ts";
 import { CoreFunctionRecordSymbols } from "../src/compiler/core/core-function-record-symbols.ts";
 import { CORE_RECORD_OWN_DATA_EFFECT_FACT } from "../src/compiler/core/core-internal-attributes.ts";
+import type { CoreFunctionStore } from "../src/compiler/core/core-store.ts";
 import {
 	encodeCoreSymbolicFunctionRecord,
 	restoreCoreSymbolicFunctionRecord,
 } from "../src/compiler/core/core-symbolic-function-record.ts";
+import { optimizeCore } from "../src/compiler/core/optimize.ts";
 import { parseModule, parseScript } from "../src/compiler/frontend/parser.ts";
 import { analyzeSourceAndRunSemanticAnalysis } from "../src/compiler/frontend/semantic-analysis.ts";
 import type { SourceRecordReferences } from "../src/compiler/frontend/source-function-origins.ts";
+import {
+	compilerProgramFactsFromConfig,
+	programClosureCertificate,
+	withProgramClosure,
+} from "../src/compiler/shared/compiler-facts.ts";
 
 const revisionInputs = {
 	optionsFingerprint: "fixture-options",
@@ -509,4 +518,183 @@ test("rebuilds inlined source locations and their caller chain in the current pr
 	).toStrictEqual(
 		edited.find("reader").functionRecord().columns.instructionSourcePosition,
 	);
+});
+
+/**
+ * Optimizes a closed-world module up to its first primary dispatch, where optimizer-
+ * created helpers exist next to the constructed functions.
+ */
+function optimizeToPrimaryBarrier(source: string) {
+	const file = "/a/entry.js";
+	const facts = compilerProgramFactsFromConfig(
+		resolveBuildConfig({ engine: { eval: false, realms: false, primordials: "locked" } }),
+	);
+	let references: SourceRecordReferences | undefined;
+	const compilation = lowerSemanticProgramToCore(
+		analyzeSourceAndRunSemanticAnalysis(source, file, parseModule(source)),
+		{
+			facts: withProgramClosure(
+				facts,
+				programClosureCertificate({ kind: "whole-program", entry: file }, [], []),
+			),
+			sourceOrigins: {
+				moduleKeys: new Map([[file, "application/entry.js"]]),
+				profile: false,
+				recordReferences(value) {
+					references = value;
+				},
+			},
+		},
+	);
+	const barrier = new Error("first primary dispatch");
+	try {
+		optimizeCore(compilation, {
+			mode: "full",
+			primaryExecution: {
+				mode: "inline",
+				roundTripRecord() {
+					throw barrier;
+				},
+			},
+		});
+		throw new Error("Fixture reached no primary dispatch");
+	} catch (error) {
+		if (error !== barrier) throw error;
+	}
+	const { program } = compilation;
+	const symbols = new CoreFunctionRecordSymbols(program, references!);
+	/** The helper lifted from the `copy`th closure named `name`. */
+	const lifted = (name: string, copy = 0) => {
+		const helper = [...coreFunctionDerivations(program)].filter(
+			([, derivation]) =>
+				program.stringConstantText(
+					program.function(derivation.target).metadata.nameStringIndex,
+				) === name,
+		)[copy];
+		if (helper === undefined) throw new Error(`No helper lifted from ${name}`);
+		return program.function(helper[0]);
+	};
+	return { program, symbols, lifted };
+}
+
+// Large enough that the closure is still a call when captures are lifted.
+const liftedBody = Array.from(
+	{ length: 20 },
+	(_, index) => `(x * ${index + 1} + scale - offset)`,
+).join(" + ");
+
+function liftingOwner(name: string) {
+	return `
+		globalThis.${name} = function ${name}(seed) {
+			let scale = seed;
+			let offset = seed + 1;
+			const step = (x) => ${liftedBody};
+			let total = 0;
+			for (let index = 0; index < 100; index++) {
+				scale = (scale + 1) | 0;
+				total += step(index);
+			}
+			return total;
+		};
+	`;
+}
+
+const lifting = liftingOwner("outer");
+
+function encodeHelper(
+	fixture: ReturnType<typeof optimizeToPrimaryBarrier>,
+	helper: CoreFunctionStore,
+) {
+	const result = encodeCoreSymbolicFunctionRecord(
+		fixture.symbols,
+		helper.functionRecord(),
+		revisionInputs,
+	);
+	if (result.kind !== "encoded") throw new Error(JSON.stringify(result));
+	return result;
+}
+
+function savedHelper() {
+	const fixture = optimizeToPrimaryBarrier(lifting);
+	return {
+		id: fixture.lifted("step").id,
+		...encodeHelper(fixture, fixture.lifted("step")),
+	};
+}
+
+test("rebuilds a lifted capture helper after an unrelated function shifts program IDs", () => {
+	const saved = savedHelper();
+	const edited = optimizeToPrimaryBarrier(
+		`globalThis.added = (value) => value + 1;\n${lifting}`,
+	);
+	const restored = restoreCoreSymbolicFunctionRecord(
+		edited.symbols,
+		saved.bytes,
+		revisionInputs,
+	);
+	if (restored.kind !== "restored") throw new Error(JSON.stringify(restored));
+	expect(restored.record.function).not.toBe(saved.id);
+	expect(
+		edited.program.rebuildFunctionRecord(restored.record).functionRecord(),
+	).toStrictEqual(edited.lifted("step").functionRecord());
+});
+
+test("rejects a lifted helper's record once the helper takes its captures in another order", () => {
+	const scale = "let scale = seed;";
+	const offset = "let offset = seed + 1;";
+	const reordered = optimizeToPrimaryBarrier(
+		lifting.replace(scale, "\0").replace(offset, scale).replace("\0", offset),
+	);
+	expect(() => reordered.lifted("step")).not.toThrow();
+	expect(
+		restoreCoreSymbolicFunctionRecord(
+			reordered.symbols,
+			savedHelper().bytes,
+			revisionInputs,
+		),
+	).toMatchObject({
+		kind: "rejected",
+		reference: "function",
+		reason: "missing-reference",
+	});
+});
+
+test("rejects a lifted helper's record once its closure is no longer lifted", () => {
+	const shared = optimizeToPrimaryBarrier(
+		lifting.replace(
+			"let total",
+			"globalThis.reset = () => { scale = 0; };\n\t\t\tlet total",
+		),
+	);
+	expect(() => shared.lifted("step")).toThrow("No helper lifted from step");
+	expect(
+		restoreCoreSymbolicFunctionRecord(
+			shared.symbols,
+			savedHelper().bytes,
+			revisionInputs,
+		),
+	).toMatchObject({
+		kind: "rejected",
+		reference: "function",
+		reason: "missing-reference",
+	});
+});
+
+test("keeps identical helpers lifted from different owners apart", () => {
+	const fixture = optimizeToPrimaryBarrier(
+		liftingOwner("first") + liftingOwner("second"),
+	);
+	const helpers = [fixture.lifted("step", 0), fixture.lifted("step", 1)];
+	const restored = helpers.map((helper) =>
+		restoreCoreSymbolicFunctionRecord(
+			fixture.symbols,
+			encodeHelper(fixture, helper).bytes,
+			revisionInputs,
+		),
+	);
+	expect(
+		restored.map((result) =>
+			result.kind === "restored" ? result.record.function : result,
+		),
+	).toStrictEqual(helpers.map((helper) => helper.id));
 });

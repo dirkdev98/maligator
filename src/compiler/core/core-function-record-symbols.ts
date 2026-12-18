@@ -5,6 +5,8 @@ import type {
 	SourceRecordReferences,
 } from "../frontend/source-function-origins.ts";
 import { scanLiteralTemplateSegment } from "../shared/literal-template-data.ts";
+import { coreFunctionDerivations } from "./core-function-derivations.ts";
+import type { CoreFunctionDerivation } from "./core-function-derivations.ts";
 import type { CoreRecordReferenceKind } from "./core-function-record-references.ts";
 import { coreFunctionId, coreInstructionId } from "./core-ir.ts";
 import type { CoreFunctionId } from "./core-ir.ts";
@@ -86,6 +88,11 @@ class ReferenceNames {
 
 	block(key: string, reason: string): void {
 		this.#byKey.set(key, reason);
+	}
+
+	resolves(index: number): boolean {
+		const key = this.#byIndex.get(index);
+		return key !== undefined && this.#byKey.get(key) === index;
 	}
 
 	key(index: number, field: string): string {
@@ -178,6 +185,40 @@ function wordsKey(
 	return { end: segment.endOffset, key: JSON.stringify(words) };
 }
 
+/**
+ * An optimizer-created function's origin: its target's declaration, keyed by the
+ * target's origin and the derivation. A lifted helper's trailing parameters are named
+ * by the bindings they carry, in order, so a changed capture ABI names another helper.
+ */
+function derivedOrigin(
+	derivation: CoreFunctionDerivation,
+	references: SourceRecordReferences,
+): SourceRecordOrigin {
+	const target = references.functions.get(derivation.target);
+	if (target?.status !== "known")
+		return { status: "unknown", reason: target?.reason ?? "unmapped-owner" };
+	const owner = references.functions.get(derivation.owner);
+	const bindings = references.captured.get(derivation.owner);
+	const names = derivation.slots.map((slot) => bindings?.get(slot));
+	if (
+		owner?.status !== "known" ||
+		names.some(
+			(name) =>
+				name === undefined ||
+				[...bindings!.values()].filter((other) => other === name).length !== 1,
+		)
+	)
+		return { status: "unknown", reason: "unsymbolic-derivation" };
+	return {
+		status: "known",
+		key: JSON.stringify(["derived", derivation.kind, target.key, owner.key, names]),
+		contents: target.contents,
+		start: target.start,
+		end: target.end,
+		...(target.fields === undefined ? {} : { fields: target.fields }),
+	};
+}
+
 /** A read-only view over the program's tables at a single compilation boundary. */
 export class CoreFunctionRecordSymbols {
 	readonly program: CoreProgram;
@@ -187,6 +228,7 @@ export class CoreFunctionRecordSymbols {
 	readonly #positionVersion: number;
 	readonly #functionVersion: number;
 	readonly #references: SourceRecordReferences;
+	readonly #derived = new Map<number, SourceRecordOrigin>();
 	readonly #functions: ReferenceNames;
 	readonly #globals: ReferenceNames;
 	readonly #calls: ReferenceNames;
@@ -206,9 +248,13 @@ export class CoreFunctionRecordSymbols {
 		this.#positionVersion = program.programVersion("sourcePositions");
 		this.#functionVersion = program.programVersion("functions");
 		this.#references = references;
+		const derivations = coreFunctionDerivations(program);
 		const functions = new Map<number, string>();
 		for (const id of program.functionIds()) {
-			const origin = references.functions.get(id);
+			const derivation = derivations.get(id);
+			if (derivation !== undefined)
+				this.#derived.set(id, derivedOrigin(derivation, references));
+			const origin = references.functions.get(id) ?? this.#derived.get(id);
 			if (origin?.status === "known") functions.set(id, origin.key);
 		}
 		this.#functions = new ReferenceNames("function", functions);
@@ -218,6 +264,19 @@ export class CoreFunctionRecordSymbols {
 			// A record saved before a sibling took the same role names neither sibling.
 			else if (origin.status === "known" && origin.ambiguousKey !== undefined)
 				this.#functions.block(origin.ambiguousKey, "ambiguous-origin");
+		}
+		// A unique derived key over an ambiguous target or owner would let the record of
+		// one declaration's helper restore onto another's.
+		for (const [id, origin] of this.#derived) {
+			const derivation = derivations.get(coreFunctionId(id))!;
+			if (
+				origin.status === "known" &&
+				!(
+					this.#functions.resolves(derivation.target) &&
+					this.#functions.resolves(derivation.owner)
+				)
+			)
+				this.#functions.block(origin.key, "ambiguous-derivation");
 		}
 		this.#globals = new ReferenceNames("global", references.globals);
 		this.#calls = new ReferenceNames("source-call", references.calls);
@@ -238,7 +297,7 @@ export class CoreFunctionRecordSymbols {
 	}
 
 	functionOrigin(id: number, field: string): KnownOrigin {
-		const origin = this.#references.functions.get(id);
+		const origin = this.#references.functions.get(id) ?? this.#derived.get(id);
 		if (origin?.status !== "known")
 			rejectCoreRecordReference(
 				"function",
