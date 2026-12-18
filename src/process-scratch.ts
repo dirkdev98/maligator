@@ -36,6 +36,12 @@ export function removeAtProcessEnd(directory: string): void {
 	owned.add(directory);
 }
 
+/** Removes a path registered with `removeAtProcessEnd` now, and stops tracking it. */
+export function removeBeforeProcessEnd(directory: string): void {
+	rmSync(directory, { recursive: true, force: true });
+	owned.delete(directory);
+}
+
 /**
  * Creates a new directory under `parent` named `<pid>-…`, which cache maintenance
  * attributes to this process, so it removes what a killed process leaves behind.

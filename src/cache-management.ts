@@ -3,11 +3,15 @@ import { spawn } from "node:child_process";
 import { hash, randomUUID } from "node:crypto";
 import {
 	appendFileSync,
+	closeSync,
 	existsSync,
+	fstatSync,
 	lstatSync,
 	mkdirSync,
+	openSync,
 	readdirSync,
 	readFileSync,
+	readSync,
 	renameSync,
 	rmdirSync,
 	rmSync,
@@ -24,7 +28,7 @@ import {
 	maligatorCacheBaseDirectory,
 	maligatorCacheDirectory,
 } from "./cache-root.ts";
-import { removeAtProcessEnd } from "./process-scratch.ts";
+import { removeAtProcessEnd, removeBeforeProcessEnd } from "./process-scratch.ts";
 import { processIsAlive } from "./process-state.ts";
 
 const GIB = 1024 ** 3;
@@ -33,9 +37,8 @@ const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 const LEASE_DIRECTORY = ".leases";
 const PRUNE_LOCK = ".prune-lock";
-const ARTIFACT_PINS = ".artifact-pins-v1";
+const ARTIFACT_READERS = ".artifact-readers-v1";
 const ARTIFACT_PUBLICATIONS = ".artifact-publications-v1";
-const ARTIFACT_PIN_SCOPES = ".artifact-pin-scopes-v1";
 const ARTIFACT_REMOVAL = "artifact-removal";
 const PUBLICATION_COMPLETE = "complete";
 // Older installations treat these families as unmanaged and never sweep their entries.
@@ -411,9 +414,47 @@ const MANAGED_ROOTS = new Set([
 	"zig",
 ]);
 
-const readerId = `${process.pid}-${randomUUID()}`;
 const pinnedFiles = new Set<string>();
 const pinWait = new Int32Array(new SharedArrayBuffer(4));
+
+/**
+ * Pins live in append-only reader journals named `<pid>-<uuid>`: one per isolate and
+ * cache root, plus one per compiler request a worker runs for a scope. `+<key>` pins an
+ * artifact and `-<key>` drops one such pin; a key stays pinned while a live process's
+ * journal holds more of the first. An append costs a fraction of the directory that
+ * each pin used to create and remove, which dominated a warm `run`'s cache check.
+ */
+interface ReaderJournal {
+	readonly file: string;
+	readonly clearLock: string | undefined;
+}
+
+const readerId = `${process.pid}-${randomUUID()}`;
+const readerJournals = new Map<string, ReaderJournal>();
+
+function readerJournal(root: string): ReaderJournal {
+	let journal = readerJournals.get(root);
+	if (journal === undefined) {
+		journal = {
+			file: path.join(root, ARTIFACT_READERS, readerId),
+			clearLock: globalClearLock(root),
+		};
+		readerJournals.set(root, journal);
+		removeAtProcessEnd(journal.file);
+	}
+	return journal;
+}
+
+function appendReaderRecords(file: string, records: string): void {
+	if (records === "") return;
+	try {
+		appendFileSync(file, records);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+		mkdirSync(path.dirname(file), { recursive: true });
+		appendFileSync(file, records);
+	}
+}
 
 export interface CacheArtifactScope {
 	readonly root: string;
@@ -431,7 +472,6 @@ export type CacheArtifactScopeReceipt = Array<
 interface ScopedArtifactPin {
 	readonly file: string;
 	readonly key: string;
-	readonly marker: string;
 	readers: number;
 }
 
@@ -454,10 +494,11 @@ const scopedArtifactPins = new AsyncLocalStorage<{
 	pin(file: string): void;
 }>();
 
-function artifactScopeDirectory(scope: CacheArtifactScope): string {
+/** The journal of the scope's current worker request; the scope id comes from a message. */
+function transferJournal(scope: CacheArtifactScope): string {
 	if (!/^[1-9]\d*-[0-9a-f-]{36}$/.test(scope.id))
 		throw new Error("invalid Maligator cache artifact scope");
-	return path.join(scope.root, ARTIFACT_PIN_SCOPES, scope.id);
+	return path.join(scope.root, ARTIFACT_READERS, scope.id);
 }
 
 /** Hold cache paths until the owner of the prepared generation joins its consumers. */
@@ -482,38 +523,45 @@ function openArtifactScope(scope: CacheArtifactScope): OwnedCacheArtifactScope {
 	return owned;
 }
 
+/**
+ * Returns the record that adopts a pin a worker registered under `newPinKey`; its
+ * transfer journal holds the artifact until the owner has appended that record.
+ */
 function retainScopedArtifact(
 	scope: CacheArtifactScope,
 	owned: OwnedCacheArtifactScope,
 	file: string,
 	newPinKey?: string,
-): void {
+): string {
+	let record = "";
 	let pin = owned.group.pins.get(file);
 	if (pin === undefined) {
 		const key = newPinKey ?? artifactPinKey(scope.root, file);
-		if (newPinKey === undefined) registerArtifactPin(scope.root, key, scope.id);
-		pin = { file, key, marker: scope.id, readers: 0 };
+		if (newPinKey === undefined) {
+			const journal = readerJournal(scope.root);
+			registerArtifactPin(scope.root, key, journal.file, journal.clearLock);
+		} else record = `+${key}\n`;
+		pin = { file, key, readers: 0 };
 		owned.group.pins.set(file, pin);
-	} else if (newPinKey !== undefined && scope.id !== pin.marker) {
-		// Concurrent requests can both miss the same path before either replies.
-		removeEmptyPinDirectory(path.join(pinDirectory(scope.root, newPinKey), scope.id));
 	}
-	if (owned.pins.has(file)) return;
-	pin.readers++;
-	owned.pins.set(file, pin);
+	if (!owned.pins.has(file)) {
+		pin.readers++;
+		owned.pins.set(file, pin);
+	}
+	return record;
 }
 
+/** Returns the record that drops the pin once its last reader releases it. */
 function releaseScopedArtifact(
-	root: string,
 	group: CacheArtifactScopeGroup,
 	pin: ScopedArtifactPin,
-): void {
+): string {
 	if (pin.readers > 1) {
 		pin.readers--;
-		return;
+		return "";
 	}
-	removeEmptyPinDirectory(path.join(pinDirectory(root, pin.key), pin.marker));
 	group.pins.delete(pin.file);
+	return `-${pin.key}\n`;
 }
 
 /** Record the paths used by a generation compiled in its owner's isolate. */
@@ -542,6 +590,8 @@ export function transferCacheArtifactScope(
 	const owned = openArtifactScope(scope);
 	if (owned.borrowed !== undefined)
 		throw new Error("cache artifact scope already transferred");
+	// The owner removes the worker's journal when it settles the transfer, or exits.
+	removeAtProcessEnd(transferJournal(scope));
 	const borrowed = [...owned.group.pins.values()];
 	for (const pin of borrowed) pin.readers++;
 	owned.borrowed = borrowed;
@@ -555,7 +605,8 @@ export function withTransferredCacheArtifactScope<T extends object>(
 	if (scope === undefined) return use();
 	const borrowed = new Set(scope.borrowed);
 	const pins = new Map<string, string | undefined>();
-	const directory = artifactScopeDirectory(scope);
+	const journal = transferJournal(scope);
+	const clearLock = globalClearLock(scope.root);
 	return scopedArtifactPins.run(
 		{
 			root: scope.root,
@@ -564,9 +615,7 @@ export function withTransferredCacheArtifactScope<T extends object>(
 				let key: string | undefined;
 				if (!borrowed.has(file)) {
 					key = artifactPinKey(scope.root, file);
-					// The owner can find every new marker even if the worker dies before replying.
-					writeFileAtomically(path.join(directory, key), "");
-					registerArtifactPin(scope.root, key, scope.id);
+					registerArtifactPin(scope.root, key, journal, clearLock);
 				}
 				pins.set(file, key);
 			},
@@ -591,37 +640,34 @@ export function settleCacheArtifactScopeTransfer(
 	if (scope === undefined) return;
 	const owned = ownedArtifactScopes.get(scope);
 	if (owned?.borrowed === undefined) return;
-	const directory = artifactScopeDirectory(scope);
+	const journal = readerJournal(scope.root).file;
 	if (receipt !== undefined && !owned.closed) {
+		let adopted = "";
 		for (const [file, newPinKey] of receipt)
-			retainScopedArtifact(scope, owned, file, newPinKey);
-	} else {
-		for (const key of pinEntries(directory)) {
-			if (/^[0-9a-f]{64}$/.test(key))
-				removeEmptyPinDirectory(path.join(pinDirectory(scope.root, key), scope.id));
-		}
+			adopted += retainScopedArtifact(scope, owned, file, newPinKey);
+		appendReaderRecords(journal, adopted);
 	}
-	rmSync(directory, { recursive: true, force: true });
-	while (owned.borrowed.length > 0) {
-		releaseScopedArtifact(scope.root, owned.group, owned.borrowed.at(-1)!);
-		owned.borrowed.pop();
-	}
+	removeBeforeProcessEnd(transferJournal(scope));
+	let released = "";
+	for (const pin of owned.borrowed) released += releaseScopedArtifact(owned.group, pin);
 	owned.borrowed = undefined;
+	appendReaderRecords(journal, released);
 	if (owned.closed) finishClosedArtifactScope(scope, owned);
 }
 
 export function releaseCacheArtifactScope(scope: CacheArtifactScope): void {
 	const owned = ownedArtifactScopes.get(scope);
 	if (owned === undefined || owned.closed) return;
-	for (const [file, pin] of owned.pins) {
-		releaseScopedArtifact(scope.root, owned.group, pin);
-		owned.pins.delete(file);
-	}
+	let released = "";
+	for (const pin of owned.pins.values())
+		released += releaseScopedArtifact(owned.group, pin);
+	owned.pins.clear();
 	owned.closed = true;
+	appendReaderRecords(readerJournal(scope.root).file, released);
 	if (owned.borrowed === undefined) finishClosedArtifactScope(scope, owned);
 }
 
-function pinDirectory(root: string, key: string, family = ARTIFACT_PINS): string {
+function pinDirectory(root: string, key: string, family: string): string {
 	return path.join(root, family, key);
 }
 
@@ -644,24 +690,23 @@ function retiringArtifact(root: string, key: string): boolean {
 	}
 }
 
+/**
+ * A sweep writes its removal marker before it reads the journals, so either it sees
+ * this record or the check after it sees the marker and waits for the removal.
+ */
 function registerArtifactPin(
 	root: string,
 	key: string,
-	name: string,
-	family = ARTIFACT_PINS,
-): string {
-	const clear = globalClearLock(root);
-	if (clear !== undefined && existsSync(clear))
-		throw new Error("Maligator cache clear is active");
-	const marker = path.join(pinDirectory(root, key, family), name);
-	mkdirSync(marker, { recursive: true });
+	journal: string,
+	clearLock: string | undefined,
+): void {
+	appendReaderRecords(journal, `+${key}\n`);
 	try {
-		if (clear !== undefined && existsSync(clear))
-			throw new Error("Maligator cache clear started concurrently");
+		if (clearLock !== undefined && existsSync(clearLock))
+			throw new Error("Maligator cache clear is active");
 		while (retiringArtifact(root, key)) Atomics.wait(pinWait, 0, 0, 10);
-		return marker;
 	} catch (error) {
-		rmSync(marker, { recursive: true, force: true });
+		appendReaderRecords(journal, `-${key}\n`);
 		throw error;
 	}
 }
@@ -682,14 +727,35 @@ export function pinCacheArtifact(root: string, file: string): boolean {
 		) {
 			scoped.pin(resolved);
 		} else {
-			removeAtProcessEnd(
-				registerArtifactPin(root, artifactPinKey(root, resolved), readerId),
+			const journal = readerJournal(root);
+			registerArtifactPin(
+				root,
+				artifactPinKey(root, resolved),
+				journal.file,
+				journal.clearLock,
 			);
 			pinnedFiles.add(resolved);
 		}
 		return true;
 	} catch {
 		return false;
+	}
+}
+
+function registerPublicationPin(root: string, key: string, name: string): string {
+	const clear = globalClearLock(root);
+	if (clear !== undefined && existsSync(clear))
+		throw new Error("Maligator cache clear is active");
+	const marker = path.join(pinDirectory(root, key, ARTIFACT_PUBLICATIONS), name);
+	mkdirSync(marker, { recursive: true });
+	try {
+		if (clear !== undefined && existsSync(clear))
+			throw new Error("Maligator cache clear started concurrently");
+		while (retiringArtifact(root, key)) Atomics.wait(pinWait, 0, 0, 10);
+		return marker;
+	} catch (error) {
+		rmSync(marker, { recursive: true, force: true });
+		throw error;
 	}
 }
 
@@ -708,14 +774,7 @@ export function withCachePublicationPins(
 	const markers: Array<string> = [];
 	try {
 		for (const target of new Set([file, ...edges].map((target) => path.resolve(target))))
-			markers.push(
-				registerArtifactPin(
-					root,
-					artifactPinKey(root, target),
-					name,
-					ARTIFACT_PUBLICATIONS,
-				),
-			);
+			markers.push(registerPublicationPin(root, artifactPinKey(root, target), name));
 		publish();
 	} finally {
 		const sweeping = existsSync(path.join(root, PRUNE_LOCK));
@@ -790,11 +849,7 @@ function removeEmptyPinDirectory(directory: string): void {
 	}
 }
 
-function liveArtifactPins(
-	directory: string,
-	clean: boolean,
-	publication: boolean,
-): boolean {
+function livePublicationPins(directory: string, clean: boolean): boolean {
 	let pinned = false;
 	for (const name of pinEntries(directory)) {
 		const marker = path.join(directory, name);
@@ -802,7 +857,7 @@ function liveArtifactPins(
 		if (
 			pid > 0 &&
 			processIsAlive(pid) &&
-			(!publication || !existsSync(path.join(marker, PUBLICATION_COMPLETE)))
+			!existsSync(path.join(marker, PUBLICATION_COMPLETE))
 		)
 			pinned = true;
 		else if (clean) rmSync(marker, { recursive: true, force: true });
@@ -811,45 +866,110 @@ function liveArtifactPins(
 	return pinned;
 }
 
+interface JournalPosition {
+	inode: number;
+	offset: number;
+	readonly counts: Map<string, number>;
+}
+
+/** Counts the complete records appended since `position`; a writer may be mid-append. */
+function readJournal(file: string, position: JournalPosition): void {
+	let descriptor: number;
+	try {
+		descriptor = openSync(file, "r");
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+		position.offset = 0;
+		position.counts.clear();
+		return;
+	}
+	try {
+		const stats = fstatSync(descriptor);
+		if (stats.ino !== position.inode) {
+			position.inode = stats.ino;
+			position.offset = 0;
+			position.counts.clear();
+		}
+		if (stats.size <= position.offset) return;
+		const bytes = Buffer.allocUnsafe(stats.size - position.offset);
+		const length = readSync(descriptor, bytes, 0, bytes.length, position.offset);
+		const text = bytes.toString("latin1", 0, length);
+		const end = text.lastIndexOf("\n") + 1;
+		for (const record of text.slice(0, end).split("\n")) {
+			if (record === "") continue;
+			const key = record.slice(1);
+			position.counts.set(
+				key,
+				(position.counts.get(key) ?? 0) + (record[0] === "+" ? 1 : -1),
+			);
+		}
+		position.offset += end;
+	} finally {
+		closeSync(descriptor);
+	}
+}
+
+/** The keys live readers of one cache root pin, reread incrementally during a sweep. */
+class ArtifactReaders {
+	readonly #directory: string;
+	readonly #journals = new Map<string, JournalPosition>();
+
+	constructor(root: string) {
+		this.#directory = path.join(root, ARTIFACT_READERS);
+	}
+
+	pinned(key: string): boolean {
+		for (const name of pinEntries(this.#directory)) {
+			const pid = Number(name.split("-", 1)[0]);
+			if (!(pid > 0 && processIsAlive(pid))) continue;
+			let position = this.#journals.get(name);
+			if (position === undefined) {
+				position = { inode: -1, offset: 0, counts: new Map() };
+				this.#journals.set(name, position);
+			}
+			readJournal(path.join(this.#directory, name), position);
+			if ((position.counts.get(key) ?? 0) > 0) return true;
+		}
+		return false;
+	}
+}
+
+/** Removes the pins of exited processes and reports whether live ones remain. */
 function sweepArtifactPins(root: string): boolean {
 	let live = false;
-	for (const family of [ARTIFACT_PINS, ARTIFACT_PUBLICATIONS]) {
-		for (const key of pinEntries(path.join(root, family))) {
-			if (
-				liveArtifactPins(
-					pinDirectory(root, key, family),
-					true,
-					family === ARTIFACT_PUBLICATIONS,
-				)
-			)
-				live = true;
-		}
-	}
-	const scopes = path.join(root, ARTIFACT_PIN_SCOPES);
-	for (const name of pinEntries(scopes)) {
+	const readers = path.join(root, ARTIFACT_READERS);
+	for (const name of pinEntries(readers)) {
+		const file = path.join(readers, name);
 		const pid = Number(name.split("-", 1)[0]);
-		if (pid > 0 && !processIsAlive(pid))
-			rmSync(path.join(scopes, name), { recursive: true, force: true });
+		if (!(pid > 0 && processIsAlive(pid))) {
+			rmSync(file, { recursive: true, force: true });
+			continue;
+		}
+		const position: JournalPosition = { inode: -1, offset: 0, counts: new Map() };
+		readJournal(file, position);
+		if ([...position.counts.values()].some((count) => count > 0)) live = true;
 	}
+	const publications = path.join(root, ARTIFACT_PUBLICATIONS);
+	for (const key of pinEntries(publications))
+		if (livePublicationPins(path.join(publications, key), true)) live = true;
 	return live;
 }
 
 /** The current sweeper owns the removal marker under its existing cache-wide lock. */
-function removeCacheArtifact(root: string, file: string, dryRun: boolean): boolean {
+function removeCacheArtifact(
+	root: string,
+	file: string,
+	dryRun: boolean,
+	readers: ArtifactReaders,
+): boolean {
 	const key = artifactPinKey(root, file);
-	const directory = pinDirectory(root, key);
 	const publications = pinDirectory(root, key, ARTIFACT_PUBLICATIONS);
-	if (dryRun)
-		return (
-			!liveArtifactPins(directory, false, false) &&
-			!liveArtifactPins(publications, false, true)
-		);
+	if (dryRun) return !readers.pinned(key) && !livePublicationPins(publications, false);
 	const removal = removalPath(root);
 	writeFileAtomically(removal, `${process.pid}\n${key}\n`);
 	try {
 		// A completed publication can still be absent from this sweep's inventory.
-		if (liveArtifactPins(directory, true, false) || pinEntries(publications).length > 0)
-			return false;
+		if (readers.pinned(key) || pinEntries(publications).length > 0) return false;
 		rmSync(file, { recursive: true, force: true });
 		return true;
 	} finally {
@@ -1064,6 +1184,7 @@ function pruneLocked(
 	const emergency = before.totalBytes > maxBytes * 2;
 	const removed: Array<CacheEntry> = [];
 	const removedPaths = new Set<string>();
+	const readers = new ArtifactReaders(root);
 	const actions = before.entries.filter((candidate) =>
 		candidate.family.startsWith("actions/"),
 	);
@@ -1099,7 +1220,7 @@ function pruneLocked(
 			!staged &&
 			PINNED_FAMILIES.has(path.relative(root, candidate.path).split(path.sep, 1)[0]!)
 		) {
-			if (!removeCacheArtifact(root, candidate.path, dryRun)) return false;
+			if (!removeCacheArtifact(root, candidate.path, dryRun, readers)) return false;
 		} else if (!dryRun) rmSync(candidate.path, { recursive: true, force: true });
 		recordRemoval(candidate);
 		return true;
