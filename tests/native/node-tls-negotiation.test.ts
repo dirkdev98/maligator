@@ -48,4 +48,16 @@ describe("node:tls negotiation options and sessions", () => {
 	it("matches Node under MAL_GC_STRESS + MAL_GC_VERIFY", () => {
 		expect(runToStdout(compiled, { env: STRESS_ENV, timeoutMs: 60000 })).toBe(expected);
 	});
+
+	// Option strings reach the policy as UTF-8 copies without a terminator. glibc fills each
+	// fresh malloc block with the complement of MALLOC_PERTURB_, here ':', so a scan past a
+	// copy's length reads separators every time instead of whatever the heap left there.
+	it.runIf(process.platform === "linux")(
+		"matches Node when fresh malloc blocks are filled with ':'",
+		() => {
+			expect(
+				runToStdout(compiled, { env: { MALLOC_PERTURB_: "197" }, timeoutMs: 30000 }),
+			).toBe(expected);
+		},
+	);
 });

@@ -347,8 +347,12 @@ static bool node_tls_policy(MalVm *vm, MalValue options, bool server, MalValue *
         }
         lengths[i] = strnlen((const char *) lists[i], lengths[i]);
     }
-    // processCiphers: a list of separators alone selects no suite for either version.
-    if (lengths[0] > 0 && strspn((const char *) lists[0], ":") == lengths[0]) {
+    // processCiphers: a list of separators alone selects no suite for either version. The
+    // UTF-8 copy is not NUL-terminated, so strspn would read the heap bytes after it and
+    // count a ':' left there as one more separator.
+    usize separators = 0;
+    while (separators < lengths[0] && lists[0][separators] == ':') separators++;
+    if (lengths[0] > 0 && separators == lengths[0]) {
         char message[400];
         usize used = (usize) snprintf(message, sizeof message, "The property 'options.ciphers' is invalid. Received [ ");
         for (usize i = 0; i <= lengths[0] && used < sizeof message - 8; i++)
