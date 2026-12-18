@@ -19,6 +19,12 @@ import type {
 	CoreSourcePosition,
 } from "./core-store.ts";
 
+/**
+ * A staged journal entry or version bump: the only writes a primary helper hands back to
+ * the owner as data.
+ */
+export type CorePrimaryPlainChange = FunctionChange | ProgramVersionChange;
+
 interface FunctionChange {
 	readonly kind: "function-change";
 	readonly functionId: CoreFunctionId;
@@ -238,6 +244,21 @@ export class CorePrimaryProgramWrites {
 
 	get journal(): ReadonlyArray<FunctionChange> {
 		return this.#journal;
+	}
+
+	/**
+	 * The staged journal entries and version bumps in order, when the turn staged nothing
+	 * else: no table append or lookup, description, or observed table index.
+	 */
+	get plainChanges(): ReadonlyArray<CorePrimaryPlainChange> | undefined {
+		if (this.#numericReads !== undefined) return undefined;
+		const changes: Array<CorePrimaryPlainChange> = [];
+		for (const operation of this.#operations) {
+			if (operation.kind !== "function-change" && operation.kind !== "program-versions")
+				return undefined;
+			changes.push(operation);
+		}
+		return changes;
 	}
 
 	#count(kind: string): void {

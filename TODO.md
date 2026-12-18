@@ -539,24 +539,30 @@ Runtime eval may remove source closure without invalidating authority closure.
       exhaustion. Add only counters needed to prove limits and require end-to-end evidence
       before narrowing indexes or growing caches.
 
-- [ ] Reopen the primary worker pilot. Lookahead 32 still commits 12,304 of
-      12,593 frozen self-compile attempts. The join adopts verified private
-      stores when references retain their IDs. Native owner publication fell
-      from 211–216 to 18–20 µs per committed turn in two interleaved pairs
-      (indicative, loaded laptop). The four-participant replay with measured
-      transport and proof-read setup and refresh saves 5.17–5.77 s with
-      largest-ready-first against a 4.01 s gate, or 4.36–4.93 s with the old
-      receiver checks and rebuild charged as well. Send attempts with their
-      symbolic records, retain proof-read bodies on workers and measure the
-      real ordered join on an idle machine.
+- [ ] Reopen the primary worker pilot with a full replica per worker. Lookahead 32
+      commits 12,304 of 12,593 frozen self-compile attempts, and the join adopts
+      verified private stores. The experimental `helper` option already runs attempts
+      on one `node:worker_threads` helper with parity, but its replica holds only the
+      attempted function and answers 528 attempts: the rest read committed-state
+      projections (6,647), build a witness (3,716), stage other writes (940) or scan
+      function IDs (675). Workers need the whole committed program: install all
+      12,593 records at setup (127 MB clone, 0.77 s per worker on Node) and apply every
+      commit in order (1.46 s per worker). With that charged and the route's measured
+      channel costs, the four-participant replay saves 5.13–5.77 s with
+      largest-ready-first against a 4.01 s gate when the owner trusts helper
+      verification where relocation keeps references, or 4.86–5.50 s if it
+      re-verifies every received record (indicative, Node-measured transport on
+      native owner costs). Confirm the margin with interleaved native runs on an idle
+      machine.
 
-- [ ] Keep the bodies cell proofs read on primary workers. Attempts read 5,500 other
-      functions (58 MB); shipping them per attempt costs about 42 s of native owner
-      packing. Install them at worker setup (0.82 s owner encode, 1.20 s decode per
-      worker, native) and refresh the 3,890 that commit in the loop before a later read
-      by forwarding the result bytes workers return. Send the attempt's own record by
-      structured clone (1.49 s owner over all sessions, native) or a trusted codec mode
-      without checksum and extent checks (codec v1: 2.67 s).
+- [ ] Serialize the run-ahead join for worker results. Reads are closures and effects
+      hold store references and identity tokens, so a worker result needs its read
+      set as (kind, key, observed answer) with an owner-side validator per kind, and
+      its staged writes, witness forks and static-cell attempt as data. Static-cell
+      attempts hold 76% of attempt time, and their journals carry about 800,000
+      entries over the loop (81,350 queries naming 713,492 functions). Number the
+      static-cell revisions instead of using identity tokens, and serialize the cell
+      attempt first.
 
 - [ ] Persist the input revision and effects of a primary session around its symbolic
       function record. Canonicalize retired instruction storage and relocate staged

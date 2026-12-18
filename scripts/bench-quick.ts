@@ -57,6 +57,7 @@ interface Options {
 	primaryAhead: number | undefined;
 	primaryCosts: boolean;
 	primaryVerifyRecords: boolean;
+	primaryHelper: boolean;
 	primaryDiscardEvery?: number;
 	primaryDiagnose: boolean;
 	freezeInput?: string;
@@ -198,6 +199,7 @@ const HELP = `Usage: npm run bench:quick -- --baseline REF|CHECKOUT [options]
   --primary-ahead N          dispatch private primary attempts N turns before publication
   --primary-costs            collect per-session primary costs for both arms
   --primary-verify-records   compare each candidate input record after reconstruction
+  --primary-helper           send candidate attempts to one Node worker-thread replica (experimental)
   --primary-discard-every N  rerun every nth completed private attempt
   --primary-diagnose         record every blocker each private attempt would hit
   --freeze-input DIRECTORY   prepare the shared self-compile workload set and exit
@@ -249,6 +251,7 @@ function options(args: Array<string>): Options | undefined {
 		primaryAhead: undefined,
 		primaryCosts: false,
 		primaryVerifyRecords: false,
+		primaryHelper: false,
 		primaryDiscardEvery: undefined,
 		primaryDiagnose: false,
 		freezeInput: undefined,
@@ -286,6 +289,10 @@ function options(args: Array<string>): Options | undefined {
 		}
 		if (argument === "--primary-verify-records") {
 			value.primaryVerifyRecords = true;
+			continue;
+		}
+		if (argument === "--primary-helper") {
+			value.primaryHelper = true;
 			continue;
 		}
 		if (argument === "--primary-diagnose") {
@@ -444,6 +451,11 @@ function options(args: Array<string>): Options | undefined {
 		throw new Error(
 			"forced discard requires a positive interval and --primary-costs without --core-trace",
 		);
+	if (
+		value.primaryHelper &&
+		(value.primaryAhead === undefined || value.workload !== "self-compile-node")
+	)
+		throw new Error("--primary-helper requires --primary-ahead and self-compile-node");
 	if (value.nativeCacheDir !== undefined && value.installedCompiler === undefined)
 		throw new Error("--native-cache-dir requires --installed-compiler");
 	if (value.installedCompiler !== undefined && (value.serialOnce || value.coreTrace))
@@ -1227,10 +1239,27 @@ async function run(value: Options): Promise<void> {
 						? "inline"
 						: "serial";
 			const isolated = isolation !== "serial";
+			const helper = isolated && value.primaryHelper;
 			const { stdout, stderr, ...measured } = await execute(
 				label,
 				native ? entry.executable : process.execPath,
-				native ? [target, output] : [entry.driver.path, target, output],
+				native
+					? [target, output]
+					: [
+							...(helper
+								? [
+										"--import",
+										path.join(
+											path.dirname(entry.driver.path),
+											"primary-helper",
+											"preload.mts",
+										),
+									]
+								: []),
+							entry.driver.path,
+							target,
+							output,
+						],
 				frozenInput === undefined ? (native ? preparation : entry.root) : frozenRoot,
 				true,
 				{
@@ -1245,6 +1274,7 @@ async function run(value: Options): Promise<void> {
 									? { MAL_CORE_PRIMARY_VERIFY_RECORDS: "1" }
 									: {}),
 								...(value.primaryDiagnose ? { MAL_CORE_PRIMARY_DIAGNOSE: "1" } : {}),
+								...(helper ? { MAL_CORE_PRIMARY_HELPER: "1" } : {}),
 								...(value.primaryDiscardEvery === undefined
 									? {}
 									: {

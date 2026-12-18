@@ -54,6 +54,7 @@ import type {
 } from "./core-ir.ts";
 import { CorePrimaryProgramWrites } from "./core-primary-program-writes.ts";
 import type {
+	CorePrimaryPlainChange,
 	CorePrimaryTable,
 	CorePrimaryWriteConflict,
 } from "./core-primary-program-writes.ts";
@@ -3236,6 +3237,8 @@ export class CoreProgram {
 
 	// Committed proof indexes must never scan an unpublished function or its journal.
 	_withPrimaryCommittedState<Result>(read: () => Result): Result {
+		if (this.#replica)
+			throw new CorePrimaryOwnerOnly("helper-replica", "committed state");
 		const turn = this.#primaryTurn;
 		if (turn === undefined) return read();
 		const trace = this.#primaryTrace;
@@ -3311,6 +3314,7 @@ export class CoreProgram {
 	#dataEpoch = 0;
 	#primaryTurn: CorePrimaryFunctionTurn | undefined;
 	readonly #primaryEditing = new Set<CoreFunctionId>();
+	#replica = false;
 	readonly #constructionStatistics = {
 		virtualPhisCreated: 0,
 		virtualPhisCollapsed: 0,
@@ -3394,6 +3398,8 @@ export class CoreProgram {
 	}
 
 	get functionCapacity(): number {
+		if (this.#replica && this.#primaryTurn !== undefined)
+			throw new CorePrimaryOwnerOnly("helper-replica", "function capacity");
 		const capacity = this.#functions.length;
 		const reads = this.primaryReads;
 		if (reads !== undefined && !reads.has("program-functions", "capacity"))
@@ -3488,6 +3494,8 @@ export class CoreProgram {
 	}
 
 	functionIds(): Iterable<CoreFunctionId> {
+		if (this.#replica && this.#primaryTurn !== undefined)
+			throw new CorePrimaryOwnerOnly("helper-replica", "function IDs");
 		this.#primaryTrace?.readFunctionIds();
 		const reads = this.primaryReads;
 		if (reads !== undefined && !reads.has("program-functions", "ids")) {
@@ -3574,6 +3582,97 @@ export class CoreProgram {
 				relocated,
 			);
 		return rebuilt;
+	}
+
+	/**
+	 * Turns this program into a primary helper's replica: it holds only the function under
+	 * attempt, and every read of the rest of the program refuses the attempt, so whatever
+	 * the attempt read the owner can recheck from its own state at the join.
+	 */
+	_becomePrimaryReplica(): void {
+		this.#replica = true;
+	}
+
+	/** Installs `record` as the replica's only function and returns its committed store. */
+	_installPrimaryReplicaFunction(record: CoreFunctionRecord): CoreFunctionStore {
+		if (!this.#replica) throw new Error("Only a primary replica installs bare records");
+		this.#checkFunctionRecord(record);
+		this.#functions.length = 0;
+		const store = this.#restoreFunctionRecord(record, undefined, false);
+		this.#functions[record.function] = store;
+		return store;
+	}
+
+	/**
+	 * Records, when the owner sends `committed` to a helper, the state a helper attempt may
+	 * read without recording it: the table epoch, the global count and the function's own
+	 * exclusion witness. The helper refuses every other read of owner state.
+	 */
+	_recordPrimaryHelperDispatch(
+		committed: CoreFunctionStore,
+		reads: CorePrimaryReads,
+	): void {
+		const dataEpoch = this.#dataEpoch;
+		const globals = this.#tables.globalCount;
+		reads.record("program-data", "table-epoch", () => this.#dataEpoch === dataEpoch);
+		reads.record(
+			"program-data",
+			"global-count",
+			() => this.#tables.globalCount === globals,
+		);
+		committed._recordPrimaryWitnessRead(reads);
+	}
+
+	/**
+	 * The turn of a helper attempt of `committed` from `input`, as if it had run on the
+	 * owner at this point: its store is rebuilt from the helper's `result` and its staged
+	 * writes are the helper's journal entries and version bumps. `reads` are the ones
+	 * recorded at dispatch, so validation still checks what the helper saw.
+	 */
+	_primaryHelperTurn(
+		committed: CoreFunctionStore,
+		input: CoreFunctionRecord,
+		result: CoreFunctionRecord,
+		changes: ReadonlyArray<CorePrimaryPlainChange>,
+		reads: CorePrimaryReads,
+		now?: () => number,
+	): CorePrimaryFunctionTurn {
+		if (
+			this.#functions[committed.id] !== committed ||
+			input.function !== committed.id ||
+			input.generation !== this.#generation ||
+			!coreFunctionVersionsAreCurrent(committed, input.versions)
+		)
+			throw new Error("Invalid Core primary helper turn");
+		this.#checkFunctionRecord(result);
+		// The helper's store kept no memory-value sources, and its own edits invalidated the
+		// committed ones, so the rebuilt store starts without them.
+		const working = this.#restoreFunctionRecord(result, committed, false, true);
+		const writes = new CorePrimaryProgramWrites(
+			this.#tables,
+			this.#staticDescriptions,
+			now,
+		);
+		for (const change of changes) {
+			if (change.kind === "function-change")
+				writes.recordFunctionChange(
+					change.functionId,
+					new Set(change.domains),
+					change.mask,
+				);
+			else writes.bumpVersions(new Set(change.domains));
+		}
+		return {
+			committed,
+			working,
+			input: input.versions,
+			versions: this.versions,
+			revision: this.#programFlowFunctions.length,
+			tableRevision: this.#tableRevision,
+			descriptions: this.staticDescriptionCount,
+			reads,
+			writes,
+		};
 	}
 
 	_withPrimaryFunction(

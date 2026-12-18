@@ -1,5 +1,9 @@
 import type { CoreFunctionRecord } from "./core-function-record.ts";
 import type { CoreFunctionId } from "./core-ir.ts";
+import type {
+	CorePrimaryHelperMessage,
+	CorePrimaryHelperResult,
+} from "./core-primary-helper.ts";
 import type { CorePrimaryFallback } from "./core-primary-reads.ts";
 
 export type CorePrimaryFallbackStage = "dispatch" | "validation" | "publication";
@@ -7,6 +11,31 @@ export type CorePrimaryFallbackStage = "dispatch" | "validation" | "publication"
 export interface CorePrimaryBlocker {
 	readonly stage: CorePrimaryFallbackStage;
 	readonly reason: CorePrimaryFallback;
+}
+
+/** What the experimental one-helper route did with a session, and the owner's share. */
+export interface CorePrimaryHelperMeasurement {
+	readonly result: CorePrimaryHelperResult["kind"];
+	readonly reason?: string;
+	readonly detail?: string;
+	/** Whether the helper's result changed the function. */
+	readonly edited: boolean;
+	/** Helper time from receipt to answer, including its working copy. */
+	readonly helperNs: number;
+	/** Owner time posting the setup and helper time building its replica, on the first answer. */
+	readonly setup?: { readonly ownerNs: number; readonly helperNs: number };
+	/** Owner time to snapshot the record and collect the owner state that changed. */
+	readonly packNs: number;
+	/** Owner time cloning and posting the attempt message. */
+	readonly postNs: number;
+	/** Owner time blocked until the helper answered. */
+	readonly waitNs: number;
+	/** Owner time receiving and cloning the answer, without the wait. */
+	readonly receiveNs: number;
+	/** Owner time to rebuild the function store and staged writes from the answer. */
+	readonly rebuildNs: number;
+	/** Owner time verifying the rebuilt result. */
+	readonly verifyNs: number;
 }
 
 export interface CorePrimarySessionMeasurement {
@@ -41,6 +70,20 @@ export interface CorePrimarySessionMeasurement {
 	 */
 	readonly blockers?: ReadonlyArray<CorePrimaryBlocker>;
 	readonly blockersComplete?: boolean;
+	readonly helper?: CorePrimaryHelperMeasurement;
+}
+
+/**
+ * Transport for the experimental one-helper route. The driver supplies it, so Core loads
+ * no host thread API. Messages arrive in order, and the helper answers attempts in order.
+ */
+export interface CorePrimaryHelperExecutor {
+	post(message: CorePrimaryHelperMessage): void;
+	/** Blocks until the helper's next answer arrives; `waitNs` is the blocked time on `now`. */
+	receive(now: () => number): {
+		readonly result: CorePrimaryHelperResult;
+		readonly waitNs: number;
+	};
 }
 
 export interface CorePrimaryExecutionOptions {
@@ -62,5 +105,11 @@ export interface CorePrimaryExecutionOptions {
 	/** A monotonic clock in nanoseconds supplied by the compiler host. */
 	readonly now?: () => number;
 	readonly onSession?: (measurement: CorePrimarySessionMeasurement) => void;
+	/**
+	 * Experimental: send run-ahead attempts to one helper, which takes the attempts that
+	 * read nothing of the program beyond their own function, tables and descriptions and
+	 * refuses the rest; refused attempts run on the owner at their turn.
+	 */
+	readonly helper?: CorePrimaryHelperExecutor;
 	readonly onLoop?: (totalNs: number) => void;
 }

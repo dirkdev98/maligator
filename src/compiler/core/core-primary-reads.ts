@@ -20,6 +20,7 @@ export type CorePrimaryFallback =
 	| CorePrimaryReadKind
 	| "forced-discard"
 	| "function-input"
+	| "helper-replica"
 	| "instrumentation"
 	| "invalid-record"
 	| "numeric-id"
@@ -230,6 +231,11 @@ export class CorePrimaryReads {
 		let entry = this.#effects.get(key);
 		if (entry === undefined) this.#effects.set(key, (entry = create()));
 		return entry.value as Value;
+	}
+
+	/** Whether the attempt created any join effect. */
+	get hasEffects(): boolean {
+		return this.#effects.size > 0;
 	}
 
 	peek<Value>(key: string): Value | undefined {

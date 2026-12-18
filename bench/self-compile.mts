@@ -129,6 +129,17 @@ const discardEvery =
 const verifyRecords = process.env.MAL_CORE_PRIMARY_VERIFY_RECORDS === "1";
 const diagnose = process.env.MAL_CORE_PRIMARY_DIAGNOSE === "1";
 const measurePrimary = process.env.MAL_CORE_PRIMARY_COSTS === "1";
+// The experimental one-helper route; bench/primary-helper/preload.mts installs the executor.
+const primaryHelper =
+	process.env.MAL_CORE_PRIMARY_HELPER === "1"
+		? (globalThis as Record<symbol, CorePrimaryExecutionOptions["helper"]>)[
+				Symbol.for("maligator.corePrimaryHelperExecutor")
+			]
+		: undefined;
+if (process.env.MAL_CORE_PRIMARY_HELPER === "1" && primaryHelper === undefined)
+	throw new Error(
+		"MAL_CORE_PRIMARY_HELPER needs node --import bench/primary-helper/preload.mts",
+	);
 const primaryMeasurements: Array<CorePrimarySessionMeasurement> = [];
 let primaryNs: number | undefined;
 let primaryRecordsVerified = 0;
@@ -187,6 +198,7 @@ const primaryExecution: CorePrimaryExecutionOptions | undefined =
 						}
 					: undefined,
 				roundTripRecord: verifyRecords ? roundTripRecord : undefined,
+				helper: primaryHelper,
 				verifyRoundTrip: verifyRecords
 					? (input: unknown, rebuilt: unknown) => {
 							if (!isDeepStrictEqual(input, rebuilt))

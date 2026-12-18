@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { resolveBuildConfig } from "../src/build-config.ts";
@@ -13,11 +12,15 @@ import { coreEvaluatorGlobalWrites } from "../src/compiler/core/core-module-glob
 import type { CoreInstrumentationMode } from "../src/compiler/core/core-optimization-report.ts";
 import type {
 	CorePrimaryExecutionOptions,
+	CorePrimaryHelperExecutor,
 	CorePrimarySessionMeasurement,
 } from "../src/compiler/core/core-primary-execution.ts";
+import { CorePrimaryHelper } from "../src/compiler/core/core-primary-helper.ts";
+import type { CorePrimaryHelperResult } from "../src/compiler/core/core-primary-helper.ts";
 import { CorePrimaryReads } from "../src/compiler/core/core-primary-reads.ts";
 import { CorePrimaryTrace } from "../src/compiler/core/core-primary-trace.ts";
 import { coreModulePrivateNames } from "../src/compiler/core/core-private-names.ts";
+import { lowerPrivateRestIteration } from "../src/compiler/core/core-rest-iteration.ts";
 import {
 	CORE_FUNCTION_VERSION_DOMAINS,
 	CoreProgram,
@@ -175,6 +178,37 @@ it.each([1, 4, 256])(
 		);
 	},
 );
+
+// Runs the helper on the owner's thread; structured clones stand in for the worker port.
+function inThreadHelper(): CorePrimaryHelperExecutor {
+	let helper: CorePrimaryHelper | undefined;
+	const answers: Array<CorePrimaryHelperResult> = [];
+	return {
+		post(message) {
+			const copy = structuredClone(message);
+			if (copy.kind === "setup")
+				helper = new CorePrimaryHelper(copy, () => 0, lowerPrivateRestIteration);
+			else answers.push(structuredClone(helper!.run(copy)));
+		},
+		receive: () => ({ result: answers.shift()!, waitNs: 0 }),
+	};
+}
+
+it("keeps the emitted image when a helper replica's edits are committed", () => {
+	const samples: Array<CorePrimarySessionMeasurement> = [];
+	const ahead = compile({
+		mode: "ahead",
+		lookahead: 4,
+		helper: inThreadHelper(),
+		onSession: (sample) => samples.push(sample),
+	});
+	expect(ahead).toEqual(compile());
+	expect(
+		samples.some(
+			({ helper, outcome }) => helper?.edited === true && outcome === "committed",
+		),
+	).toBe(true);
+});
 
 it.each([
 	[
@@ -466,7 +500,7 @@ it("keeps earlier staged appends private when a template names an unallocated co
 	expect(tableState(fixture)).toEqual(initial);
 });
 
-it("rejects malformed operand ranges even when the record matches its digest", () => {
+it("rejects a result whose operand ranges leave its record", () => {
 	const fixture = programForPrimaryTurn();
 	const initial = tableState(fixture);
 	const { turn, result } = stageTurn(fixture, (editor) => {
@@ -480,13 +514,7 @@ it("rejects malformed operand ranges even when the record matches its digest", (
 			instructionOperandStart: result.columns.instructionOperandStart.map(() => -1),
 		},
 	};
-	const encoded = JSON.stringify(malformed);
-	const digest = createHash("sha256").update(encoded).digest("hex");
-	const received = JSON.parse(encoded) as typeof malformed;
-	expect(createHash("sha256").update(JSON.stringify(received)).digest("hex")).toBe(
-		digest,
-	);
-	expect(() => fixture.program._preparePrimaryFunctionCommit(turn, received)).toThrow(
+	expect(() => fixture.program._preparePrimaryFunctionCommit(turn, malformed)).toThrow(
 		"Invalid Core function record extent",
 	);
 	expect(tableState(fixture)).toEqual(initial);

@@ -1,4 +1,8 @@
-import type { ConstructedCoreCompilation } from "./core-compilation.ts";
+import type { StaticDescription, StaticDescriptionId } from "../shared/static-values.ts";
+import type {
+	ConstructedCoreCompilation,
+	CoreCompilationContext,
+} from "./core-compilation.ts";
 import {
 	CoreFunctionOptimizationResources,
 	CoreFunctionOptimizationSession,
@@ -18,12 +22,19 @@ import type {
 	CorePrimaryBlocker,
 	CorePrimaryExecutionOptions,
 	CorePrimaryFallbackStage,
+	CorePrimaryHelperExecutor,
+	CorePrimaryHelperMeasurement,
 } from "./core-primary-execution.ts";
+import type { CorePrimaryHelperSetup } from "./core-primary-helper.ts";
 import { CorePrimaryStaleProbe } from "./core-primary-probe.ts";
 import { CorePrimaryOwnerOnly, CorePrimaryReads } from "./core-primary-reads.ts";
 import type { CorePrimaryFallback } from "./core-primary-reads.ts";
 import { CORE_PRIMARY_PHASES, CorePrimaryTrace } from "./core-primary-trace.ts";
-import type { CoreProgram } from "./core-store.ts";
+import type {
+	CoreFunctionStore,
+	CoreProgram,
+	CoreProgramDataTables,
+} from "./core-store.ts";
 
 interface CorePrimaryLoopOptions extends Omit<
 	CoreFunctionOptimizationSessionOptions,
@@ -62,6 +73,14 @@ export function runCorePrimaryLoop(
 	if (diagnose && (!canProject || discardEvery !== undefined))
 		throw new Error(
 			"Core primary blocker diagnosis requires isolated execution without forced discards",
+		);
+	const helper = execution?.helper;
+	if (
+		helper !== undefined &&
+		(execution?.mode !== "ahead" || !canProject || diagnose || discardEvery !== undefined)
+	)
+		throw new Error(
+			"The Core primary helper requires run-ahead isolation without a trace, diagnosis or discards",
 		);
 	const now = execution?.now ?? (() => Date.now() * 1_000_000);
 	const ownerTrace =
@@ -127,30 +146,45 @@ export function runCorePrimaryLoop(
 			}
 		} else {
 			const pending = new Map<number, CorePrimaryAttempt>();
-			const dispatch = (ordinal: number, after: number) => {
+			const remote = new Map<number, CorePrimaryHelperDispatch>();
+			const route =
+				helper === undefined
+					? undefined
+					: new CorePrimaryHelperRoute(
+							program,
+							context,
+							report.instrumentation,
+							options,
+							helper,
+							now,
+						);
+			const verifyFor = (id: CoreFunctionId) => () =>
+				verifyCoreFunction(
+					program,
+					id,
+					{ stage: "pre-optimization" },
+					context.facts.world,
+				);
+			const dispatchHere = (ordinal: number, after: number) => {
 				const id = functionIds[ordinal]!;
 				const times = new Map<CoreOptimizationPhase, number>();
-				pending.set(
-					ordinal,
-					dispatchCorePrimaryAttempt(
-						program,
-						id,
-						after,
-						after < ordinal - 1,
-						execution,
-						ownerTrace,
-						now,
-						times,
-						() => runSession(id, measurePhase(times), privateResources, privateOptions),
-						() =>
-							verifyCoreFunction(
-								program,
-								id,
-								{ stage: "pre-optimization" },
-								context.facts.world,
-							),
-					),
+				return dispatchCorePrimaryAttempt(
+					program,
+					id,
+					after,
+					after < ordinal - 1,
+					execution,
+					ownerTrace,
+					now,
+					times,
+					() => runSession(id, measurePhase(times), privateResources, privateOptions),
+					verifyFor(id),
 				);
+			};
+			const dispatch = (ordinal: number, after: number) => {
+				const sent = route?.dispatch(ordinal, after, functionIds[ordinal]!, now);
+				if (sent !== undefined) remote.set(ordinal, sent);
+				else pending.set(ordinal, dispatchHere(ordinal, after));
 			};
 			if (canProject)
 				for (let next = 0; next < Math.min(lookahead, functionIds.length); next++)
@@ -158,8 +192,23 @@ export function runCorePrimaryLoop(
 			for (const [ordinal, id] of functionIds.entries()) {
 				trace?.beginSession(id);
 				if (canProject && lookahead === 0) dispatch(ordinal, ordinal - 1);
-				const attempt = pending.get(ordinal);
+				let attempt = pending.get(ordinal);
 				pending.delete(ordinal);
+				const sent = remote.get(ordinal);
+				remote.delete(ordinal);
+				let helperMeasurement: CorePrimaryHelperMeasurement | undefined;
+				if (sent !== undefined) {
+					const joined = route!.join(
+						ordinal,
+						sent,
+						now,
+						execution.onSession !== undefined,
+						verifyFor(id),
+					);
+					helperMeasurement = joined.measurement;
+					// A refused attempt runs on the owner now, at its serial turn.
+					attempt = joined.attempt ?? dispatchHere(ordinal, ordinal - 1);
+				}
 				const discarded =
 					discardEvery !== undefined &&
 					(ordinal + 1) % discardEvery === 0 &&
@@ -232,6 +281,7 @@ export function runCorePrimaryLoop(
 								blockersComplete: settlement.blockersComplete ?? true,
 							}
 						: {}),
+					...(helperMeasurement === undefined ? {} : { helper: helperMeasurement }),
 				});
 				trace?.endSession();
 				const next = ordinal + lookahead;
@@ -477,4 +527,213 @@ function dispatchCorePrimaryAttempt(
 		totalNs: endedAt - startedAt,
 		ownerOperations: trace?.endOwnerOperations(),
 	};
+}
+
+interface CorePrimaryHelperDispatch {
+	readonly after: number;
+	readonly committed: CoreFunctionStore;
+	readonly input: CoreFunctionRecord;
+	readonly reads: CorePrimaryReads;
+	readonly packNs: number;
+	readonly postNs: number;
+}
+
+/**
+ * The owner's side of the experimental one-helper route. It keeps the helper's tables and
+ * descriptions at the owner's dispatch prefix and turns the helper's answers into ordinary
+ * attempts: the store is rebuilt from the returned record, the staged writes are its
+ * journal entries and version bumps, and the reads are the ones recorded at dispatch.
+ */
+class CorePrimaryHelperRoute {
+	readonly #program: CoreProgram;
+	readonly #executor: CorePrimaryHelperExecutor;
+	#descriptions = 0;
+	#tables: string;
+	/** Owner time spent posting the setup. */
+	readonly setupNs: number;
+
+	constructor(
+		program: CoreProgram,
+		context: CoreCompilationContext,
+		instrumentation: CorePrimaryHelperSetup["instrumentation"],
+		options: CorePrimaryHelperSetup["options"],
+		executor: CorePrimaryHelperExecutor,
+		now: () => number,
+	) {
+		this.#program = program;
+		this.#executor = executor;
+		const startedAt = now();
+		const { instructionSites: _lowering, ...facts } = context.facts;
+		this.#tables = this.#tableShape();
+		executor.post({
+			kind: "setup",
+			tables: this.#snapshot(),
+			context: { facts, data: context.data },
+			instrumentation,
+			options: {
+				verification: options.verification,
+				optionalMaxRunsPerWorkItem: options.optionalMaxRunsPerWorkItem,
+				benchmarkAblation: options.benchmarkAblation,
+			},
+		});
+		this.setupNs = now() - startedAt;
+	}
+
+	#tableShape(): string {
+		const program = this.#program;
+		return [
+			program.dataEpoch,
+			program.stringConstants.length,
+			program.bigintConstants.length,
+			program.literalTemplateData.length,
+			program.sourcePositionCount,
+			program.globalCount,
+		].join(":");
+	}
+
+	#snapshot(): CoreProgramDataTables {
+		const program = this.#program;
+		return {
+			stringConstants: program.stringConstants,
+			bigintConstants: program.bigintConstants,
+			literalTemplateData: program.literalTemplateData,
+			sourcePositions: program.sourcePositions,
+			globalCount: program.globalCount,
+		};
+	}
+
+	/** Sends the attempt of `id` to the helper, unless it needs owner state it can't see. */
+	dispatch(
+		ordinal: number,
+		after: number,
+		id: CoreFunctionId,
+		now: () => number,
+	): CorePrimaryHelperDispatch | undefined {
+		const program = this.#program;
+		const committed = program._primaryCommittedFunction(id)!;
+		// The witness has no transferable form yet; the helper's copy would start without it.
+		if (committed._staticValueWitness() !== undefined) return undefined;
+		const startedAt = now();
+		const input = committed.functionRecord();
+		const reads = new CorePrimaryReads({ pending: after < ordinal - 1 });
+		program._recordPrimaryHelperDispatch(committed, reads);
+		const descriptions: Array<StaticDescription> = [];
+		const count = program.staticDescriptionCount;
+		if (count > this.#descriptions) {
+			const interner = program.staticDescriptions;
+			for (let next = this.#descriptions; next < count; next++)
+				descriptions.push(interner.description(next as StaticDescriptionId));
+			this.#descriptions = count;
+		}
+		const shape = this.#tableShape();
+		const tables = shape === this.#tables ? undefined : this.#snapshot();
+		this.#tables = shape;
+		const packedAt = now();
+		this.#executor.post({
+			kind: "attempt",
+			ordinal,
+			input,
+			descriptions,
+			...(tables === undefined ? {} : { tables }),
+		});
+		return {
+			after,
+			committed,
+			input,
+			reads,
+			packNs: packedAt - startedAt,
+			postNs: now() - packedAt,
+		};
+	}
+
+	/** Receives the helper's answer for `ordinal`; a refusal leaves `attempt` undefined. */
+	join(
+		ordinal: number,
+		sent: CorePrimaryHelperDispatch,
+		now: () => number,
+		measured: boolean,
+		verify: () => void,
+	): { attempt?: CorePrimaryAttempt; measurement: CorePrimaryHelperMeasurement } {
+		const receiveStartedAt = now();
+		const { result: answer, waitNs } = this.#executor.receive(now);
+		const receivedAt = now();
+		if (answer.ordinal !== ordinal)
+			throw new Error(`Core primary helper answered ${answer.ordinal} before ${ordinal}`);
+		const base = {
+			helperNs: answer.runNs,
+			...(answer.setupNs === undefined
+				? {}
+				: { setup: { ownerNs: this.setupNs, helperNs: answer.setupNs } }),
+			packNs: sent.packNs,
+			postNs: sent.postNs,
+			waitNs,
+			receiveNs: receivedAt - receiveStartedAt - waitNs,
+		};
+		if (answer.kind === "refused")
+			return {
+				measurement: {
+					result: "refused",
+					reason: answer.reason,
+					detail: answer.detail,
+					edited: false,
+					...base,
+					rebuildNs: 0,
+					verifyNs: 0,
+				},
+			};
+		const program = this.#program;
+		let turn: CorePrimaryAttempt["turn"];
+		let result: CoreFunctionRecord | undefined;
+		let abort: CorePrimaryFallback | undefined;
+		let abortDetail: string | undefined;
+		try {
+			turn = program._primaryHelperTurn(
+				sent.committed,
+				sent.input,
+				answer.record,
+				answer.changes,
+				sent.reads,
+				measured ? now : undefined,
+			);
+		} catch (error) {
+			if (!(error instanceof Error)) throw error;
+			abort = "invalid-record";
+			abortDetail = error.message;
+		}
+		const rebuiltAt = now();
+		if (turn !== undefined) {
+			try {
+				result = program._recordVerifiedPrimaryFunctionResult(turn, verify);
+			} catch (error) {
+				if (!(error instanceof Error)) throw error;
+				abort = "invalid-record";
+				abortDetail = error.message;
+			}
+		}
+		const verifiedAt = now();
+		return {
+			attempt: {
+				after: sent.after,
+				reads: sent.reads,
+				times: new Map(answer.phases),
+				turn,
+				result,
+				abort,
+				abortDetail,
+				dispatchNs: sent.packNs + sent.postNs,
+				recordsNs: 0,
+				rebuildNs: rebuiltAt - receivedAt,
+				runNs: answer.runNs,
+				totalNs: sent.packNs + sent.postNs + verifiedAt - receiveStartedAt,
+				ownerOperations: undefined,
+			},
+			measurement: {
+				result: "result",
+				edited: answer.changes.length > 0,
+				...base,
+				rebuildNs: rebuiltAt - receivedAt,
+				verifyNs: verifiedAt - rebuiltAt,
+			},
+		};
+	}
 }
