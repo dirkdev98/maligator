@@ -1,5 +1,5 @@
 import { hash } from "node:crypto";
-import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { lstatSync, readFileSync, readlinkSync, statSync } from "node:fs";
 import type { Stats } from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -535,8 +535,11 @@ interface ResolveContext {
 	packageJsonCache: Map<string, PackageJson | null>;
 	packageTypeCache: Map<string, PackageType | undefined>;
 	observed: Map<string, string>;
-	/** The observations of the module whose load is being memoized. */
-	recording: Array<[string, string]> | undefined;
+	/**
+	 * The observations of the module whose load is being memoized, once each: its
+	 * resolutions share the links and directories above their packages.
+	 */
+	recording: Map<string, string> | undefined;
 	retainedPackageJsons: Map<string, { identity: string; parsed: unknown }> | undefined;
 }
 
@@ -591,7 +594,6 @@ export function buildModuleGraph(
 	entryPath: string,
 	options: BuildModuleGraphOptions = {},
 ): ModuleGraph {
-	const entry = path.resolve(entryPath);
 	const modules = new Map<string, ModuleRecord>();
 	const sourceBuiltinUsageByPath = new Map<string, SourceBuiltinUsage>();
 	const target = options.execution?.target;
@@ -622,6 +624,16 @@ export function buildModuleGraph(
 		recording: undefined,
 		retainedPackageJsons: options.parseCache?.packageJsons,
 	};
+	// Node resolves the main entry's links too, so its siblings resolve beside the
+	// file a bin link names.
+	const entry = realModulePath(path.resolve(entryPath), ctx);
+	// The caller may name a file through a link; the transform follows its identity.
+	const transformedFiles = new Set(
+		[...(options.transformSource?.files ?? [])].flatMap((file) => [
+			file,
+			realModulePath(file, ctx),
+		]),
+	);
 	const toolchainSourceRoot = fileURLToPath(new URL("../../", import.meta.url));
 	const sourceRoot = options.platformSourceRoot ?? toolchainSourceRoot;
 	const canonicalSourceRoot =
@@ -749,13 +761,13 @@ export function buildModuleGraph(
 	let lastObservations: ReadonlyArray<readonly [string, string]> = [];
 	const recordObservations = <T>(record: boolean, analyze: () => T): T => {
 		if (!record) return analyze();
-		const observations: Array<[string, string]> = [];
+		const observations = new Map<string, string>();
 		ctx.recording = observations;
 		try {
 			return analyze();
 		} finally {
 			ctx.recording = undefined;
-			lastObservations = observations;
+			lastObservations = [...observations];
 		}
 	};
 	const load = (
@@ -778,7 +790,7 @@ export function buildModuleGraph(
 		const memoKey =
 			memoIdentity === undefined ||
 			filePath === entry ||
-			options.transformSource?.files.has(filePath) === true ||
+			transformedFiles.has(filePath) ||
 			(customStripper &&
 				!SOURCE_HOST_MODULES.has(filePath) &&
 				TS_EXTENSIONS.has(
@@ -881,7 +893,7 @@ export function buildModuleGraph(
 							const parseAs = (goal: ModuleGoal) => {
 								const baseSource = baseParseSource(filePath, source, goal, sourcePath);
 								const parseSource =
-									options.transformSource?.files.has(filePath) === true
+									options.transformSource !== undefined && transformedFiles.has(filePath)
 										? options.transformSource.transform(baseSource, filePath)
 										: baseSource;
 								const diagnosticFor = (loc: ESTree.SourceLocation | undefined) => {
@@ -1138,41 +1150,27 @@ export function buildModuleGraph(
 											{
 												...dependency,
 												resolvedPath: dataModulePath(
-													resolved.path,
+													realModulePath(resolved.path, ctx),
 													dependency.importType,
 												),
 											},
 										];
 									}
 									if (catalogSource !== undefined) virtualModule(catalogSource);
+									// Platform files keep the path the toolchain's catalog names
+									// them by, even when the installation is reached through a link.
 									return [
-										{ ...dependency, resolvedPath: catalogSource ?? resolved.path },
+										{
+											...dependency,
+											resolvedPath:
+												catalogSource ??
+												(catalogFiles.owned.has(resolved.path)
+													? resolved.path
+													: realModulePath(resolved.path, ctx)),
+										},
 									];
 								},
 							);
-							if (observesResolver) {
-								const seen = new Set(importMetaResolutions.map((r) => r.specifier));
-								for (const d of dependencies) {
-									if (
-										(d.kind !== "import" &&
-											d.kind !== "export" &&
-											d.kind !== "dynamic") ||
-										d.specifier === null ||
-										d.resolvedPath === null ||
-										!path.isAbsolute(d.resolvedPath) ||
-										d.importType !== undefined ||
-										seen.has(d.specifier)
-									)
-										continue;
-									seen.add(d.specifier);
-									const canonical = observe("real", d.resolvedPath, ctx);
-									if (canonical !== "-" && canonical !== d.resolvedPath)
-										importMetaResolutions.push({
-											specifier: d.specifier,
-											path: canonical,
-										});
-								}
-							}
 							return {
 								sourcePath,
 								parsed,
@@ -1213,7 +1211,7 @@ export function buildModuleGraph(
 			(options.stripTypes === stripCompactTypes ||
 				SOURCE_HOST_MODULES.has(filePath) ||
 				filePath === "maligator:test") &&
-			!options.transformSource?.files.has(filePath);
+			!transformedFiles.has(filePath);
 		const canonicalTestRuntime =
 			canonicalSyntax &&
 			filePath === "maligator:test" &&
@@ -1235,7 +1233,7 @@ export function buildModuleGraph(
 								(filePath === "maligator:workers" &&
 									specifier === "./transfer.ts" &&
 									resolvedPath === workerTransfer &&
-									!options.transformSource?.files.has(workerTransfer) &&
+									!transformedFiles.has(workerTransfer) &&
 									!options.externalModules?.has(specifier)) ||
 								(specifier !== null &&
 									specifier === resolvedPath &&
@@ -1423,7 +1421,7 @@ export function buildModuleGraph(
 		return modules.size !== count;
 	};
 	for (const root of options.requiredRoots ?? []) {
-		const rootPath = path.resolve(root);
+		const rootPath = realModulePath(path.resolve(root), ctx);
 		load(rootPath, detectDependencyGoal(rootPath, ctx));
 		const record = modules.get(rootPath);
 		if (record?.loadError !== undefined) throw record.loadError;
@@ -1432,7 +1430,7 @@ export function buildModuleGraph(
 		}
 	}
 	for (const candidate of options.dynamicImportCandidates ?? []) {
-		const candidatePath = path.resolve(candidate);
+		const candidatePath = realModulePath(path.resolve(candidate), ctx);
 		if (!modules.has(candidatePath)) {
 			load(
 				candidatePath,
@@ -1463,7 +1461,9 @@ export function buildModuleGraph(
 		}
 	}
 	const declaredCandidates = new Set(
-		options.dynamicImportCandidates?.map((candidate) => path.resolve(candidate)),
+		options.dynamicImportCandidates?.map((candidate) =>
+			realModulePath(path.resolve(candidate), ctx),
+		),
 	);
 	let workerEntries: Array<WorkerEntryDeclaration> = [];
 	for (;;) {
@@ -2114,21 +2114,21 @@ function resolveImportMeta(
 	}
 	if (url.protocol !== "file:") return [{ specifier, url: url.href }];
 	// Node returns the original URL for a directory or missing file, and the real path
-	// of an existing file. The graph must notice even a link retargeted to another file.
+	// of an existing file.
 	let filename: string;
 	try {
 		filename = fileURLToPath(url);
 	} catch {
 		return [];
 	}
-	const canonical = observe("real", filename, ctx);
+	const exists = isFile(filename, ctx);
 	const suffix = url.href.match(/[?#].*$/s)?.[0];
-	if (canonical === "-" && pathToFileURL(filename).href + (suffix ?? "") !== url.href)
+	if (!exists && pathToFileURL(filename).href + (suffix ?? "") !== url.href)
 		return [{ specifier, url: url.href }];
 	return [
 		{
 			specifier,
-			path: canonical === "-" ? filename : canonical,
+			path: realModulePath(filename, ctx),
 			...(suffix ? { suffix } : {}),
 		},
 	];
@@ -2447,9 +2447,8 @@ function lookupPackageScope(dir: string, ctx: ResolveContext): string | null {
  * Where a package walk looks for `packageName` from `dir`. A directory named
  * `node_modules` gets no lookup of its own, as in Node's CommonJS `NODE_MODULES_PATHS`
  * and in Bun for both module kinds. No installer writes `node_modules/node_modules`,
- * so only a link back into the tree can fill it, and following one would give the
- * package a second path and its dependents a second instance. Node's ES module
- * resolver does look there, but it then resolves links to real paths.
+ * so only a link back into the tree can fill it. Node's ES module resolver does look
+ * there, but the link's real path names a package an outer walk step finds anyway.
  */
 function packageLookupDirectory(dir: string, packageName: string): string | undefined {
 	return path.basename(dir) === "node_modules"
@@ -2925,16 +2924,19 @@ function readPackageJson(
 	return parsed;
 }
 
-type ObservationKind = "kind" | "json" | "real";
+type ObservationKind = "kind" | "json" | "link";
 
 function observationKind(key: string): ObservationKind {
-	return key.startsWith("json") ? "json" : key.startsWith("real") ? "real" : "kind";
+	return key.startsWith("json") ? "json" : key.startsWith("link") ? "link" : "kind";
 }
 
 function statObservation(kind: ObservationKind, target: string): string {
+	if (kind === "link")
+		return lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink() === true
+			? readlinkSync(target)
+			: "-";
 	const stats = statSync(target, { throwIfNoEntry: false });
 	if (stats === undefined) return "-";
-	if (kind === "real") return stats.isFile() ? realpathSync.native(target) : "-";
 	if (kind === "json") {
 		return `${stats.dev}:${stats.ino}:${stats.size}:${stats.mtimeMs}:${stats.ctimeMs}`;
 	}
@@ -2950,7 +2952,7 @@ export function moduleResolutionInputUnchanged(input: unknown): boolean {
 		typeof input[1] !== "string" ||
 		(!input[0].startsWith("kind\0") &&
 			!input[0].startsWith("json\0") &&
-			!input[0].startsWith("real\0"))
+			!input[0].startsWith("link\0"))
 	)
 		return false;
 	let current: string;
@@ -2966,7 +2968,11 @@ export function moduleResolutionInputUnchanged(input: unknown): boolean {
  * The observations a check of `files` as unchanged regular files does not already
  * prove. Such a check proves each file's kind, stands in for its identity by
  * comparing its contents, and, since its path resolved, proves each ancestor is a
- * directory.
+ * directory. It also stands in for the absence of a link at each of those paths:
+ * a module's file is named by its real path, and a link that later replaces the
+ * file or a directory above it with the same contents changes only the path the
+ * module reports, until a content change rebuilds it. Checking every directory
+ * for that would cost a warm build a system call per directory of its modules.
  */
 export function resolutionInputsBeyondFiles(
 	inputs: ReadonlyArray<ModuleResolutionInput>,
@@ -2982,17 +2988,32 @@ export function resolutionInputsBeyondFiles(
 			directory = parent;
 		}
 	}
+	const links = new Map<string, string>();
+	for (const [key, observation] of inputs)
+		if (observationKind(key) === "link") links.set(key.slice(5), observation);
+	// A path reached through links stands for its real path while those links hold,
+	// and every link with a target stays an observation. A checked file or a directory
+	// above one counts as no link, as its own `link` observation would.
+	const real = (target: string) =>
+		links.size === 0
+			? target
+			: (resolveLinks(
+					target,
+					(component) =>
+						links.get(component) ??
+						(checked.has(component) || directories.has(component) ? "-" : undefined),
+				) ?? target);
 	return inputs.filter(([key, observation]) => {
 		const target = key.slice(5);
 		switch (observationKind(key)) {
 			case "json":
-				return !checked.has(target);
+				return !checked.has(real(target));
 			case "kind":
 				return observation === "f"
-					? !checked.has(target)
-					: observation !== "d" || !directories.has(target);
-			case "real":
-				return true;
+					? !checked.has(real(target))
+					: observation !== "d" || !directories.has(real(target));
+			case "link":
+				return observation !== "-" || (!checked.has(target) && !directories.has(target));
 		}
 	});
 }
@@ -3178,8 +3199,88 @@ function observe(kind: ObservationKind, target: string, ctx: ResolveContext): st
 		}
 		ctx.observed.set(key, observation);
 	}
-	ctx.recording?.push([key, observation]);
+	ctx.recording?.set(key, observation);
 	return observation;
+}
+
+/** Node's `ELOOP` bound: more links than this on one path is a cycle. */
+const MAX_LINKS_PER_PATH = 40;
+
+/**
+ * Resolve the links in an absolute path one component at a time, as Node's
+ * `fs.realpathSync` does, so letter case stays as written. `linkAt` gives a
+ * component's link target, `-` for none, or undefined when it is unknown, which
+ * leaves the whole path unresolved, as does a cycle.
+ */
+function resolveLinks(
+	file: string,
+	linkAt: (component: string) => string | undefined,
+): string | undefined {
+	let real = path.parse(file).root;
+	const pending = file.slice(real.length).split(path.sep).reverse();
+	let links = 0;
+	while (pending.length > 0) {
+		const component = pending.pop()!;
+		if (component === "" || component === ".") continue;
+		if (component === "..") {
+			real = path.dirname(real);
+			continue;
+		}
+		const next = path.join(real, component);
+		const target = linkAt(next);
+		if (target === undefined) return undefined;
+		if (target === "-") {
+			real = next;
+			continue;
+		}
+		if (++links > MAX_LINKS_PER_PATH) return undefined;
+		// A relative target resolves from the link's directory, which is already real.
+		let rest = target;
+		if (path.isAbsolute(target)) {
+			real = path.parse(target).root;
+			rest = target.slice(real.length);
+		}
+		pending.push(...rest.split(path.sep).reverse());
+	}
+	return real;
+}
+
+/**
+ * The identity of an existing module file: its real path, as Node's CommonJS and ES
+ * module resolvers give unless `--preserve-symlinks` is set. A package reached
+ * through several links (pnpm's store, `npm link`, workspaces) is then one
+ * instance, and its own imports and package scope resolve from where its files
+ * are, which pnpm's layout relies on. A missing file keeps the path it was named by.
+ *
+ * Each component is a `link` observation, shared by every module below it, so a
+ * retargeted link is a resolution change and a warm build checks one link per
+ * package rather than one real path per module.
+ */
+function realModulePath(file: string, ctx: ResolveContext): string {
+	if (!isFile(file, ctx)) return file;
+	const recording = ctx.recording;
+	const walked: Array<[component: string, target: string]> = [];
+	ctx.recording = undefined;
+	let real: string | undefined;
+	try {
+		real = resolveLinks(file, (component) => {
+			const target = observe("link", component, ctx);
+			walked.push([component, target]);
+			return target;
+		});
+	} finally {
+		ctx.recording = recording;
+	}
+	// A memoized load assumes what a cached build's file check does: a directory on
+	// the real path stays no link.
+	for (const [component, target] of walked)
+		if (target !== "-" || real === undefined || !isWithinDirectory(real, component))
+			recording?.set(`link\0${component}`, target);
+	return real ?? file;
+}
+
+function isWithinDirectory(file: string, directory: string): boolean {
+	return file === directory || file.startsWith(directory + path.sep);
 }
 
 function isFile(target: string, ctx: ResolveContext): boolean {

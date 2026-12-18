@@ -1,4 +1,11 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	realpathSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, expect, test } from "vitest";
@@ -15,6 +22,7 @@ import {
 	groupAbsentProbes,
 	moduleResolutionInputUnchanged,
 	ModuleParseCache,
+	resolutionInputsBeyondFiles,
 } from "../src/compiler/frontend/module-graph.ts";
 import type {
 	ModuleGraph,
@@ -243,7 +251,8 @@ function write(relativePath: string, contents: string) {
 beforeAll(() => {
 	// A hermetic fixture tree in a temp dir: relative imports, a re-export, a
 	// dynamic import, a node_modules package with an `exports` map, and a cycle.
-	root = mkdtempSync(path.join(tmpdir(), "maligator-graph-"));
+	// Module identities are real paths, and the system temporary directory can be a link.
+	root = realpathSync(mkdtempSync(path.join(tmpdir(), "maligator-graph-")));
 
 	write(
 		"entry.mjs",
@@ -1079,6 +1088,70 @@ test.each([
 		);
 	},
 );
+
+function linkAt(target: string, relativePath: string) {
+	mkdirSync(path.dirname(path.join(root, relativePath)), { recursive: true });
+	symlinkSync(target, path.join(root, relativePath));
+}
+
+test("re-resolves a retained module after its package link is retargeted", () => {
+	const directory = path.join(root, "retargeted-link");
+	const entry = path.join(directory, "entry.mjs");
+	write("retargeted-link/store/v1/index.mjs", "export {};\n");
+	write("retargeted-link/store/v2/index.mjs", "export {};\n");
+	write("retargeted-link/middle.mjs", 'import "linked";\n');
+	write("retargeted-link/entry.mjs", 'import "./middle.mjs";\n');
+	const retarget = (version: string) => {
+		rmSync(path.join(directory, "node_modules/linked"), { force: true });
+		linkAt(`../store/${version}`, "retargeted-link/node_modules/linked");
+	};
+	const parseCache = new ModuleParseCache();
+	const resolvedPackage = (graph: ReturnType<typeof buildModuleGraph>) =>
+		path.relative(
+			directory,
+			graph.modules.get(path.join(directory, "middle.mjs"))!.dependencies[0]!
+				.resolvedPath!,
+		);
+
+	retarget("v1");
+	const graph = buildModuleGraph(entry, { parseCache });
+	expect(resolvedPackage(graph)).toBe("store/v1/index.mjs");
+	retarget("v2");
+	// What a cached build keeps after checking its module files.
+	const published = resolutionInputsBeyondFiles(
+		graph.resolutionInputs,
+		graph.modules.keys(),
+	);
+	expect(published.every(moduleResolutionInputUnchanged)).toBe(false);
+	expect(resolvedPackage(buildModuleGraph(entry, { parseCache }))).toBe(
+		"store/v2/index.mjs",
+	);
+});
+
+test("a cached build checks a package link rather than each path through it", () => {
+	const directory = path.join(root, "link-checks");
+	write(
+		"link-checks/store/linked/package.json",
+		JSON.stringify({
+			type: "module",
+			exports: { ".": "./index.mjs", "./other": "./other.mjs" },
+		}),
+	);
+	write("link-checks/store/linked/index.mjs", "export {};\n");
+	write("link-checks/store/linked/other.mjs", "export {};\n");
+	write("link-checks/entry.mjs", 'import "linked";\nimport "linked/other";\n');
+	linkAt("../store/linked", "link-checks/node_modules/linked");
+
+	const graph = buildModuleGraph(path.join(directory, "entry.mjs"));
+	const published = resolutionInputsBeyondFiles(graph.resolutionInputs, [
+		...graph.modules.keys(),
+		path.join(directory, "store/linked/package.json"),
+	]);
+	const packageLink = path.join(directory, "node_modules/linked");
+	expect(
+		published.map(([key]) => key.slice(5)).filter((file) => file.startsWith(packageLink)),
+	).toEqual([packageLink]);
+});
 
 test("a package inside node_modules finds its nested and sibling dependencies", () => {
 	write("sibling-walk/node_modules/sibling/index.js", "");

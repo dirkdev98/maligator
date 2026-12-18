@@ -1,0 +1,7 @@
+{
+	"name": "consumer",
+	"exports": {
+		".": "./index.js",
+		"./esm": "./esm.mjs"
+	}
+}
