@@ -12,12 +12,17 @@ function removeOwned(): void {
 // listener owns the shutdown, remove the scratch and re-raise the signal, so the process
 // still ends the way the signal asked; otherwise the exit listener removes it. This
 // listener runs first, before an owner's `once` listener has removed itself, so the
-// count it sees still includes that owner.
-function removeOwnedOnSignal(signal: NodeJS.Signals): void {
-	if (process.listenerCount(signal) > 1) return;
-	process.removeListener(signal, removeOwnedOnSignal);
-	removeOwned();
-	process.kill(process.pid, signal);
+// count it sees still includes that owner. Each listener binds its own signal because
+// `process.emit(signal)` passes no argument, and re-raising an undefined signal would
+// send SIGTERM.
+function removeOwnedOnSignal(signal: NodeJS.Signals): () => void {
+	const listener = (): void => {
+		if (process.listenerCount(signal) > 1) return;
+		process.removeListener(signal, listener);
+		removeOwned();
+		process.kill(process.pid, signal);
+	};
+	return listener;
 }
 
 /**
@@ -29,7 +34,7 @@ export function removeAtProcessEnd(directory: string): void {
 	if (owned.size === 0) {
 		process.once("exit", removeOwned);
 		for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
-			process.prependListener(signal, removeOwnedOnSignal);
+			process.prependListener(signal, removeOwnedOnSignal(signal));
 	}
 	owned.add(directory);
 }
