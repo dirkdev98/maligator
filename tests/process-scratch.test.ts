@@ -63,15 +63,12 @@ describe("process scratch", () => {
 		expect(existsSync(directory)).toBe(false);
 	});
 
-	it("leaves an emitted signal to the listener that owns the shutdown", () => {
+	it("leaves a signal the program emits itself to the program", () => {
 		const directory = path.join(root, "owned");
 		const child = spawnSync(process.execPath, [
 			"--input-type=module",
 			"-e",
-			ownerScript(
-				directory,
-				'process.once("SIGINT", () => setTimeout(() => process.exit(0), 50)); process.emit("SIGINT");',
-			),
+			ownerScript(directory, 'process.emit("SIGINT"); setTimeout(() => {}, 50);'),
 		]);
 
 		expect(child.signal).toBeNull();
