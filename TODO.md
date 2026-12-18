@@ -471,14 +471,20 @@ compilation both contribute to developer-loop latency.
       from inputs that rarely change. Keep a change that drops warm `run` 2% with
       identical output.
 
-- [ ] Let a signal stop an in-process compile while it waits on child processes.
-      The CLI isolate delivers pending signals between compile phases, so a terminal
-      Ctrl-C ends a cold DX `run` by SIGINT within about 10 ms once the
-      dependency-fragment workers run. A process-directed SIGINT or SIGTERM (a
-      supervisor, `kill <pid>`), or a Ctrl-C before that batch starts, still waits
-      for the batch: up to 2.3 s on a cold DX `run`, because `runParallelShellScript`
-      blocks in a synchronous child wait. Gate: SIGINT or SIGTERM to the CLI pid ends
-      a cold DX `run` within 100 ms in every phase.
+- [ ] Let a signal stop the cold dependency planning before the worker batch.
+      SIGINT or SIGTERM to the CLI pid ends a cold DX `run` within 30 ms while the
+      dependency workers run and after them, and at once before the first signal
+      listener. Between that listener and the batch start (about 420 to 700 ms) it
+      waits up to 230 ms: `compileDependencyFragments` builds island graphs, derives
+      chunk plans and chunk graphs without a checkpoint, and `planDependencyChunks`
+      alone takes about 160 ms for the largest island. Gate: 100 ms in every phase.
+
+- [ ] Cut the cold dependency compile. Dependency workers retire 108 of the 122 B
+      instructions a cold DX `run` and its workers retire: 21 images on 2 lanes,
+      2.4 to 12 B each. The CLI's own count, which `bench:dx` reports, is 13.5 B.
+      Find what each image compiles that others compile too, such as implicit
+      source built-in providers, before changing the chunk split. Gate: cold
+      `run` and `dev` tree instructions -5%, counting worker processes.
 
 - [ ] Remove the remaining module-evaluation work from native CLI startup.
       `maligator --version` retires about 104 M instructions. Lazy opcode tables
