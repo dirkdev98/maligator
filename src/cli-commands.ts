@@ -222,9 +222,12 @@ function declarationFileHeader(file: string): string {
 }
 
 export interface DevelopmentWatchHost {
+	/** Path hints let dev subscribe to package files without scanning them on every wakeup. */
+	reportsPathHints?: boolean;
 	create(files: Array<string>, directories: Array<string>): unknown;
 	update(handle: unknown, files: Array<string>, directories: Array<string>): void;
-	wait(handle: unknown, timeoutMs: number): Promise<void>;
+	/** Return absolute paths, `"rescan"` for ambiguous events, or `undefined` for a wakeup without hints. */
+	wait(handle: unknown, timeoutMs: number): Promise<Array<string> | "rescan" | void>;
 	close(handle: unknown): void;
 }
 
@@ -1717,49 +1720,55 @@ async function awaitApplicationEvaluation(
 	}
 }
 
+type WatchIdentity = Pick<
+	FrontendDependencyIdentity,
+	"size" | "mtimeMs" | "ctimeMs" | "ino" | "dev"
+>;
+
 interface WatchedFileState {
 	file: string;
-	identity: string | undefined;
+	identity: WatchIdentity | undefined;
 	external: boolean;
 }
 
-function watchIdentity(file: string): string | undefined {
+function watchIdentity(file: string): WatchIdentity | undefined {
 	try {
 		const stats = statSync(file);
-		return stats.isFile() || stats.isDirectory()
-			? `${stats.size}:${stats.mtimeMs}:${stats.ctimeMs}:${stats.ino}:${stats.dev}`
-			: undefined;
+		return stats.isFile() || stats.isDirectory() ? stats : undefined;
 	} catch {
 		return undefined;
 	}
 }
 
-function watchedFiles(
-	command: DevCommand,
-	dependencies: Array<string>,
-): Array<WatchedFileState> {
-	const configPath = path.resolve(command.configPath ?? BUILD_CONFIG_NAME);
-	const files = new Set(dependencies);
-	files.add(configPath);
-	if (command.entry !== undefined) files.add(path.resolve(command.entry));
-	return [...files].sort().map((file) => ({
-		file,
-		identity: watchIdentity(file),
-		external: file.split(path.sep).includes("node_modules"),
-	}));
+function sameWatchIdentity(
+	previous: WatchIdentity | undefined,
+	current: WatchIdentity | undefined,
+): boolean {
+	return (
+		previous === current ||
+		(previous !== undefined &&
+			current !== undefined &&
+			previous.size === current.size &&
+			previous.mtimeMs === current.mtimeMs &&
+			previous.ctimeMs === current.ctimeMs &&
+			previous.ino === current.ino &&
+			previous.dev === current.dev)
+	);
 }
 
 function changedFiles(
-	states: Array<WatchedFileState>,
+	states: Iterable<WatchedFileState>,
 	includeExternal: boolean,
 ): Array<string> {
-	return states
-		.filter(
-			(state) =>
-				(includeExternal || !state.external) &&
-				watchIdentity(state.file) !== state.identity,
+	const changed: Array<string> = [];
+	for (const state of states) {
+		if (
+			(includeExternal || !state.external) &&
+			!sameWatchIdentity(state.identity, watchIdentity(state.file))
 		)
-		.map((state) => state.file);
+			changed.push(state.file);
+	}
+	return changed;
 }
 
 function delay(durationMs: number): Promise<void> {
@@ -1850,24 +1859,45 @@ export async function devCommand(
 		}
 		activeProfile = undefined;
 	};
-	let initialDependencies: Array<string> = [];
-	if (command.entry === undefined) {
+	const configPath = path.resolve(command.configPath ?? BUILD_CONFIG_NAME);
+	const initialFiles = [configPath];
+	if (command.entry !== undefined) initialFiles.push(path.resolve(command.entry));
+	else {
 		try {
-			initialDependencies = [
+			initialFiles.push(
 				resolveEntrypoint(command, loadCommandConfig(command, context.stripTypes)),
-			];
+			);
 		} catch {
-			initialDependencies = [];
+			// The config remains watched so a failed initial build can recover.
 		}
 	}
 	// Embedded assets are read live outside `build`, so dev watches only module files.
 	const directories: Array<string> = [];
-	let states = watchedFiles(command, initialDependencies);
+	const states = new Map<string, WatchedFileState>();
 	const watchHost = context.developmentWatcher;
-	const watchHandle = watchHost?.create(
-		states.map((state) => state.file),
-		directories,
-	);
+	let watchedPaths: Array<string> = [];
+	function trackFiles(
+		files: Iterable<string>,
+		identities?: ReadonlyMap<string, FrontendDependencyIdentity>,
+	): void {
+		const previousSize = states.size;
+		for (const file of files) {
+			if (states.has(file)) continue;
+			states.set(file, {
+				file,
+				identity: identities?.get(file) ?? watchIdentity(file),
+				external: file.split(path.sep).includes("node_modules"),
+			});
+		}
+		if (states.size !== previousSize) {
+			watchedPaths = [...states.values()]
+				.filter((state) => watchHost?.reportsPathHints || !state.external)
+				.map((state) => state.file)
+				.sort();
+		}
+	}
+	trackFiles(initialFiles);
+	const watchHandle = watchHost?.create(watchedPaths, directories);
 	const shutdown = new AbortController();
 	const restorations = new Set<Promise<void>>();
 	const restorationFailures: Array<unknown> = [];
@@ -2035,50 +2065,42 @@ export async function devCommand(
 		releaseUnused,
 		async publish(build, generation, isCurrent, signal) {
 			if (!isCurrent()) return false;
-			watchHost?.update(
-				watchHandle,
-				states.map((state) => state.file),
-				directories,
+			watchHost?.update(watchHandle, watchedPaths, directories);
+			const identities = new Map(
+				(build.dependencyIdentities ?? []).map((identity) => [identity.path, identity]),
 			);
 			const verified = new Map<string, FrontendDependencyIdentity>();
 			const validate = () => {
-				const changed = new Set(changedFiles(states, true));
-				for (const identity of build.dependencyIdentities ?? []) {
+				const changed: Array<string> = [];
+				for (const state of states.values()) {
+					if (
+						!identities.has(state.file) &&
+						!sameWatchIdentity(state.identity, watchIdentity(state.file))
+					)
+						changed.push(state.file);
+				}
+				for (const identity of identities.values()) {
+					const state = states.get(identity.path);
 					const previous =
 						verified.get(identity.path) ?? verifiedDependencies.get(identity.path);
-					if (revalidateFrontendDependency(identity, previous))
+					// Revalidating the compiler revision also proves the watched revision
+					// when both describe the same file.
+					if (
+						(state === undefined || sameWatchIdentity(state.identity, identity)) &&
+						revalidateFrontendDependency(identity, previous)
+					)
 						verified.set(identity.path, identity);
-					else changed.add(identity.path);
+					else changed.push(identity.path);
 				}
-				return [...changed];
+				return changed;
 			};
 			let changed = validate();
 			if (changed.length > 0) {
 				queueChanges(changed);
 				return false;
 			}
-			const previousStates = new Map(states.map((state) => [state.file, state]));
-			const identities = new Map(
-				(build.dependencyIdentities ?? []).map((identity) => [identity.path, identity]),
-			);
-			states = watchedFiles(command, [
-				...previousStates.keys(),
-				...(build.dependencies ?? []),
-				...directories,
-			]).map((state) => {
-				const identity = identities.get(state.file);
-				return identity === undefined
-					? (previousStates.get(state.file) ?? state)
-					: {
-							...state,
-							identity: `${identity.size}:${identity.mtimeMs}:${identity.ctimeMs}:${identity.ino}:${identity.dev}`,
-						};
-			});
-			watchHost?.update(
-				watchHandle,
-				states.map((state) => state.file),
-				directories,
-			);
+			trackFiles(build.dependencies ?? [], identities);
+			watchHost?.update(watchHandle, watchedPaths, directories);
 			if (child !== undefined) {
 				await stopApplication();
 			}
@@ -2118,7 +2140,7 @@ export async function devCommand(
 				});
 			writeStderr(
 				activeBuild === undefined
-					? `${launched.backend === "thread" ? "Evaluated" : "Started"} in ${formatDevelopmentDuration(Date.now() - initialBuildStartedAt)} · watching ${states.length} files · press Ctrl+C to stop`
+					? `${launched.backend === "thread" ? "Evaluated" : "Started"} in ${formatDevelopmentDuration(Date.now() - initialBuildStartedAt)} · watching ${states.size} files · press Ctrl+C to stop`
 					: `Compiled in ${formatDevelopmentDuration(Date.now() - buildStartedAt)} · restarted`,
 			);
 			const previous = activeBuild;
@@ -2206,27 +2228,21 @@ export async function devCommand(
 		void development.close().catch(() => {});
 	};
 	function queueChanges(changedPaths: Array<string>): void {
+		changedPaths.sort();
 		writeStderr(
 			`Changed ${changedPaths.map((file) => path.relative(process.cwd(), file)).join(", ")}`,
 		);
-		const changed = new Set(changedPaths);
-		const previous = new Map(states.map((state) => [state.file, state]));
-		states = watchedFiles(command, [...previous.keys(), ...changedPaths]).map((state) =>
-			changed.has(state.file) ? state : (previous.get(state.file) ?? state),
-		);
-		watchHost?.update(
-			watchHandle,
-			states.map((state) => state.file),
-			directories,
-		);
-		development.request(
-			changedPaths,
-			changedPaths.includes(path.resolve(command.configPath ?? BUILD_CONFIG_NAME)),
-		);
+		for (const file of changedPaths) {
+			const state = states.get(file);
+			if (state !== undefined) state.identity = watchIdentity(file);
+		}
+		trackFiles(changedPaths);
+		watchHost?.update(watchHandle, watchedPaths, directories);
+		development.request(changedPaths, changedPaths.includes(configPath));
 	}
 	process.once("SIGINT", stop);
 	process.once("SIGTERM", stop);
-	let poll = 0;
+	let fullScanAt = performance.now();
 	let loopFailure: { error: unknown } | undefined;
 	const failures: Array<unknown> = [];
 	try {
@@ -2237,10 +2253,29 @@ export async function devCommand(
 			);
 		}
 		while (!stopping) {
-			if (watchHost === undefined) await delay(75);
-			else await watchHost.wait(watchHandle, 50);
+			const paths = await (watchHost === undefined
+				? delay(75)
+				: watchHost.wait(watchHandle, 50));
 			if (stopping) break;
-			const changed = changedFiles(states, watchHost !== undefined || poll++ % 14 === 0);
+			const now = performance.now();
+			let changed: Array<string>;
+			// A full scan also catches edits the watcher could not report.
+			if (paths === "rescan" || now >= fullScanAt) {
+				fullScanAt = now + 1050;
+				changed = changedFiles(states.values(), true);
+			} else if (paths === undefined) {
+				changed = changedFiles(states.values(), false);
+			} else {
+				changed = [];
+				for (const file of paths) {
+					const state = states.get(file);
+					if (
+						state !== undefined &&
+						!sameWatchIdentity(state.identity, watchIdentity(file))
+					)
+						changed.push(file);
+				}
+			}
 			if (changed.length === 0) {
 				const current = child;
 				const status = current?.status();
