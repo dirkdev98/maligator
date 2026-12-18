@@ -82,6 +82,7 @@ function prepareTestApplicationImage(
 		session,
 		dependencyWorker: context.dependencyWorker,
 		runner: { kind: "application" as const },
+		onCompilePhase: context.checkpoint,
 	};
 	const compile = () => {
 		if (request.wholeImage) return compileTestImage(options);

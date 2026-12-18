@@ -346,7 +346,7 @@ export function compileTestRuntimeRequest(
 function testImageEnvironment(
 	options: Pick<
 		CompileTestImageOptions,
-		"config" | "stripperIdentity" | "cacheDirectory"
+		"config" | "stripperIdentity" | "cacheDirectory" | "onCompilePhase"
 	>,
 	phases: TestFrontendPhases,
 ): LinkedImageEnvironment {
@@ -359,6 +359,7 @@ function testImageEnvironment(
 		stripperIdentity: options.stripperIdentity,
 		cacheDirectory: options.cacheDirectory,
 		phases,
+		onCompilePhase: options.onCompilePhase,
 	});
 }
 
@@ -498,6 +499,7 @@ export function compileLinkedTestImage(
 		session,
 		phases,
 		worker: options.dependencyWorker,
+		onCompilePhase: options.onCompilePhase,
 		parallelTasks: runtimeTask,
 		externalSourceBuiltinProviders: lazy?.providers,
 	});

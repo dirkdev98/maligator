@@ -25,6 +25,7 @@ import {
 	collectDisallowedRegexpUsage,
 } from "../compiler/frontend/semantic-analysis.ts";
 import { compileSemanticProgramToProgramImage } from "../compiler/pipeline/compile-core.ts";
+import type { CompileCorePhase } from "../compiler/pipeline/compile-core.ts";
 import { compileWorkerImages } from "../compiler/pipeline/compile-worker-images.ts";
 import type { CompiledWorkerImage } from "../compiler/pipeline/compile-worker-images.ts";
 import {
@@ -89,6 +90,7 @@ interface CompileTestOptions {
 	allowSupersetCache?: boolean;
 	dependencyWorker?: DependencyFragmentWorker;
 	runner?: TestImageRunner;
+	onCompilePhase?: (phase: CompileCorePhase, durationMs: number) => void;
 }
 
 export interface CompileTestFileOptions extends CompileTestOptions {
