@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { maligatorCacheBaseDirectory } from "../src/cache-root.ts";
@@ -27,7 +27,9 @@ function stopTestProcesses(child: ChildProcess, signal: NodeJS.Signals): void {
 // are discarded after each job. Fixtures must not live inside a project, where module
 // resolution would find that project's package.json and node_modules.
 function testTemporaryRoot(): string {
-	if (process.env.CI === "true") return os.tmpdir();
+	// Modules are named by their real path, as in Node, and macOS's temporary directory
+	// sits behind the `/var` link; tests compare compiler paths with paths they create.
+	if (process.env.CI === "true") return realpathSync(os.tmpdir());
 	const root = path.join(maligatorCacheBaseDirectory(), "test-tmp");
 	mkdirSync(root, { recursive: true });
 	return root;
