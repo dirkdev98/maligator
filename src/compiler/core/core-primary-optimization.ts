@@ -195,7 +195,7 @@ export function runCorePrimaryLoop(
 					recordsNs: attempt?.recordsNs ?? 0,
 					rebuildNs: attempt?.rebuildNs ?? 0,
 					stageNs: attempt?.turn?.writes.stageNs ?? 0,
-					relocateNs: settlement.commitNs,
+					relocateNs: settlement.relocateNs,
 					runNs: attempt?.runNs ?? ownerRunNs,
 					projectionNs: attempt?.reads.projectionNs ?? 0,
 					validationNs: settlement.validationNs,
@@ -230,6 +230,7 @@ interface CorePrimarySettlement {
 	readonly applied: boolean;
 	readonly validationNs: number;
 	readonly commitNs: number;
+	readonly relocateNs: number;
 	readonly fallbackStage?: CorePrimaryFallbackStage;
 	readonly fallbackReasons: ReadonlyArray<CorePrimaryFallback>;
 	readonly fallbackDetail?: string;
@@ -248,6 +249,7 @@ function settleCorePrimaryAttempt(
 			applied: false,
 			validationNs: 0,
 			commitNs: 0,
+			relocateNs: 0,
 			fallbackStage: isolate ? "dispatch" : undefined,
 			fallbackReasons: isolate ? [attempt?.abort ?? "instrumentation"] : [],
 		};
@@ -256,12 +258,15 @@ function settleCorePrimaryAttempt(
 			applied: false,
 			validationNs: 0,
 			commitNs: 0,
+			relocateNs: 0,
 			fallbackStage: "validation",
 			fallbackReasons: ["forced-discard"],
 		};
 	const startedAt = now();
 	let validatedAt = startedAt;
 	let failures: ReadonlyArray<CorePrimaryFallback> = [];
+	let relocationFailure: CorePrimaryFallback | undefined;
+	let relocateNs = 0;
 	try {
 		const publish = program._preparePrimaryFunctionCommit(
 			attempt.turn,
@@ -271,6 +276,10 @@ function settleCorePrimaryAttempt(
 				failures = rejected;
 				validatedAt = now();
 			},
+			(conflict) => {
+				relocateNs = now() - validatedAt;
+				relocationFailure = conflict;
+			},
 		);
 		const validationNs = validatedAt - startedAt;
 		if (failures.length > 0)
@@ -278,6 +287,7 @@ function settleCorePrimaryAttempt(
 				applied: false,
 				validationNs,
 				commitNs: 0,
+				relocateNs: 0,
 				fallbackStage: "validation",
 				fallbackReasons: failures,
 			};
@@ -286,10 +296,9 @@ function settleCorePrimaryAttempt(
 			applied,
 			validationNs,
 			commitNs: now() - validatedAt,
+			relocateNs,
 			fallbackStage: applied ? undefined : "publication",
-			fallbackReasons: applied
-				? []
-				: [publish === undefined ? "symbolic-id" : "function-input"],
+			fallbackReasons: applied ? [] : [relocationFailure ?? "function-input"],
 		};
 	} catch (error) {
 		if (!(error instanceof Error)) throw error;
@@ -298,6 +307,7 @@ function settleCorePrimaryAttempt(
 			validationNs: validatedAt - startedAt,
 			commitNs: now() - validatedAt,
 			fallbackStage: "publication",
+			relocateNs,
 			fallbackReasons: ["invalid-record"],
 			fallbackDetail: error.message,
 		};

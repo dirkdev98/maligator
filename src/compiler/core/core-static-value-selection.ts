@@ -105,9 +105,7 @@ export function coreStaticConstantOperation(
 				: { opcode: "createString", inputs: [], attributes: { stringIndex: index } };
 		}
 		case "bigint": {
-			let index = program.bigintConstants.findIndex(
-				(value) => String(value) === constant.decimal,
-			);
+			let index = program.bigintConstantSlot(constant.decimal, "first") ?? -1;
 			if (index < 0 && editor !== undefined)
 				index = editor.appendBigintConstants([BigInt(constant.decimal)]);
 			return index < 0
@@ -498,10 +496,11 @@ export const foldStaticBindingConstants: CoreFunctionPass = {
 			const operation = fn.instructionCode(consumer) >= 0;
 			const literals = new Map<CoreValueId, CoreValueId>();
 			for (const [value, { opcode, attributes, bigint }] of values) {
-				let bigintIndex =
-					bigint === undefined ? -1 : program.bigintConstants.indexOf(bigint);
-				if (bigint !== undefined && bigintIndex < 0)
-					bigintIndex = editor.appendBigintConstants([bigint]);
+				const bigintIndex =
+					bigint === undefined
+						? undefined
+						: (program.bigintConstantSlot(String(bigint), "first") ??
+							editor.appendBigintConstants([bigint]));
 				const options = {
 					attributes: bigint === undefined ? attributes : { bigintIndex },
 					sourcePosition: fn.instructionSourcePosition(consumer),

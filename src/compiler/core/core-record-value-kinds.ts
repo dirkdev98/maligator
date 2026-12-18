@@ -768,7 +768,7 @@ export function coreReturnedRecordKinds(
 	return result;
 }
 
-export const CORE_RECORD_OWN_DATA_EFFECT_FACT = "returned-record-own-data";
+export { CORE_RECORD_OWN_DATA_EFFECT_FACT } from "./core-internal-attributes.ts";
 
 export interface CoreRecordFieldAccess {
 	readonly producers: ReadonlyArray<CoreInstructionId>;

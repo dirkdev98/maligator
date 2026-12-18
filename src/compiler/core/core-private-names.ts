@@ -128,7 +128,8 @@ export class CoreModulePrivateNameIndex {
 				.opcodeSites()
 				.instructions([Op.storeGlobal as CoreOpcodeId])
 				.some((instruction) => fn.instructionAttributes(instruction).index === slot);
-		const valid = program._withPrimaryCommittedState(() => this.#validSlot(slot));
+		const ownerSlot = program.observePrimaryTableIndex("global", slot);
+		const valid = program._withPrimaryCommittedState(() => this.#validSlot(ownerSlot));
 		if (
 			local.hasActiveEditor ||
 			program._primaryLocalFlowChanged(
@@ -144,8 +145,8 @@ export class CoreModulePrivateNameIndex {
 		}
 		program.primaryReads!.record(
 			"private-name",
-			String(slot),
-			() => this.#validSlot(slot) === valid,
+			String(ownerSlot),
+			() => this.#validSlot(ownerSlot) === valid,
 		);
 		return valid;
 	}

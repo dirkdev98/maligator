@@ -9,7 +9,7 @@ import {
 import { CoreFunctionOpcodeSites } from "./core-function-opcode-sites.ts";
 import {
 	checkCoreFunctionRecordExtents,
-	checkCorePrimaryRecordReferences,
+	relocateCorePrimaryRecordReferences,
 } from "./core-function-record.ts";
 import type { CoreFunctionRecord } from "./core-function-record.ts";
 import {
@@ -53,11 +53,18 @@ import type {
 	CoreValueId,
 } from "./core-ir.ts";
 import { CorePrimaryProgramWrites } from "./core-primary-program-writes.ts";
+import type {
+	CorePrimaryTable,
+	CorePrimaryWriteConflict,
+} from "./core-primary-program-writes.ts";
 import { CorePrimaryOwnerOnly } from "./core-primary-reads.ts";
 import type { CorePrimaryFallback, CorePrimaryReads } from "./core-primary-reads.ts";
 import type { CorePrimaryTrace } from "./core-primary-trace.ts";
 import { CoreProgramTables, decodeCoreString } from "./core-program-tables.ts";
-import type { CoreLiteralTemplateSlot } from "./core-program-tables.ts";
+import type {
+	CoreConstantOccurrence,
+	CoreLiteralTemplateSlot,
+} from "./core-program-tables.ts";
 import type { CoreStaticCellIndex } from "./core-static-value-cells.ts";
 import type { CoreStaticValueExclusions } from "./core-static-values.ts";
 
@@ -1541,6 +1548,7 @@ export class CoreFunctionStore {
 		mutation: CoreStoreMutation,
 		owner: CoreFunctionStore,
 		forkExclusions: boolean,
+		relocated = false,
 	): void {
 		this.#requireMutation(mutation);
 		if (
@@ -1550,7 +1558,9 @@ export class CoreFunctionStore {
 			owner.#activeEditor
 		)
 			throw new Error("Core primary store belongs to a different function");
-		this.#memoryValueSources = owner.#memoryValueSources;
+		// Exact memory locations can retain program table IDs. Exclusion witnesses name
+		// only function-local SSA identities, which relocation preserves.
+		this.#memoryValueSources = relocated ? undefined : owner.#memoryValueSources;
 		this.#staticValueExclusions = forkExclusions
 			? owner.#staticValueExclusions?.fork()
 			: owner.#staticValueExclusions;
@@ -3336,11 +3346,19 @@ export class CoreProgram {
 			: writes.stringSlot(text, occurrence);
 	}
 
-	bigintConstantSlot(decimal: string): number | undefined {
+	bigintConstantSlot(
+		decimal: string,
+		occurrence: CoreConstantOccurrence = "last",
+	): number | undefined {
 		const writes = this.#primaryTurn?.writes;
 		return writes === undefined
-			? this.#tables.bigintConstantSlot(decimal)
-			: writes.bigintSlot(decimal);
+			? this.#tables.bigintConstantSlot(decimal, occurrence)
+			: writes.bigintSlot(decimal, occurrence);
+	}
+
+	/** Preserve an absolute table index used by an owner-facing decision. */
+	observePrimaryTableIndex(table: CorePrimaryTable, index: number): number {
+		return this.#primaryTurn?.writes.observeNumericIndex(table, index) ?? index;
 	}
 
 	get literalTemplateData(): ReadonlyArray<number> {
@@ -3433,9 +3451,22 @@ export class CoreProgram {
 		owner?: CoreFunctionStore,
 		forkExclusions = false,
 	): CoreFunctionStore {
+		this.#checkFunctionRecord(record);
+		return this.#restoreFunctionRecord(record, owner, forkExclusions);
+	}
+
+	#checkFunctionRecord(record: CoreFunctionRecord): void {
 		if (record.kind !== "core-function" || record.generation !== this.#generation)
 			throw new Error("Core function record belongs to a different generation");
 		checkCoreFunctionRecordExtents(record);
+	}
+
+	#restoreFunctionRecord(
+		record: CoreFunctionRecord,
+		owner: CoreFunctionStore | undefined,
+		forkExclusions: boolean,
+		relocated = false,
+	): CoreFunctionStore {
 		const rebuilt = new CoreFunctionStore(
 			CORE_STORE_MUTATION,
 			this,
@@ -3446,7 +3477,12 @@ export class CoreProgram {
 			record,
 		);
 		if (owner !== undefined)
-			rebuilt._inheritPrimaryOwnerState(CORE_STORE_MUTATION, owner, forkExclusions);
+			rebuilt._inheritPrimaryOwnerState(
+				CORE_STORE_MUTATION,
+				owner,
+				forkExclusions,
+				relocated,
+			);
 		return rebuilt;
 	}
 
@@ -3502,6 +3538,7 @@ export class CoreProgram {
 		record: CoreFunctionRecord,
 		verify?: () => void,
 		onValidation?: (failures: ReadonlyArray<CorePrimaryFallback>) => void,
+		onRelocation?: (conflict?: CorePrimaryWriteConflict) => void,
 	): (() => boolean) | undefined {
 		const { committed, working, reads, writes } = turn;
 		const inputCurrent =
@@ -3532,9 +3569,25 @@ export class CoreProgram {
 			this.#staticDescriptions,
 			(index) => Number.isSafeInteger(index) && this.hasFunction(index as CoreFunctionId),
 		);
-		if (prepared === undefined) return undefined;
-		const rebuilt = this.rebuildFunctionRecord(record, working);
-		checkCorePrimaryRecordReferences(record, prepared.tables ?? this.#tables, this);
+		if (typeof prepared === "string") {
+			onRelocation?.(prepared);
+			return undefined;
+		}
+		this.#checkFunctionRecord(record);
+		const resolved = relocateCorePrimaryRecordReferences(
+			record,
+			prepared.tables ?? this.#tables,
+			this,
+			prepared.relocation,
+			working.metadata === committed.metadata,
+		);
+		onRelocation?.();
+		const rebuilt = this.#restoreFunctionRecord(
+			resolved,
+			working,
+			false,
+			resolved !== record,
+		);
 		if (verify !== undefined) {
 			const trace = this.#primaryTrace;
 			try {

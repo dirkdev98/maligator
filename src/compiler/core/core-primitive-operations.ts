@@ -1659,8 +1659,9 @@ export const lowerPrimitiveOperations: CoreFunctionPass = {
 			} else {
 				let index = bigints.get(value.value);
 				if (index === undefined) {
-					index = program.bigintConstants.indexOf(value.value);
-					if (index < 0) index = editor.appendBigintConstants([value.value]);
+					index =
+						program.bigintConstantSlot(String(value.value), "first") ??
+						editor.appendBigintConstants([value.value]);
 					bigints.set(value.value, index);
 				}
 				operation = {

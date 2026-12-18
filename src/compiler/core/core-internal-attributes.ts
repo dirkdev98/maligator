@@ -28,6 +28,7 @@ export const CORE_NORMAL_RESULT_INTEGER_RANGE_ATTRIBUTE = "normalResultIntegerRa
 export const CORE_NORMAL_RESULT_HEAP_BRAND_ATTRIBUTE = "normalResultHeapBrand";
 export const CORE_RECORD_FIELD_KIND_ATTRIBUTE = "recordFieldKindMask";
 export const CORE_KNOWN_OWN_DATA_ATTRIBUTE = "knownOwnData";
+export const CORE_RECORD_OWN_DATA_EFFECT_FACT = "returned-record-own-data";
 export const CORE_KNOWN_OWN_SLOT_ATTRIBUTE = "knownOwnSlot";
 export const CORE_NATIVE_INVOCATION_ATTRIBUTE = "nativeInvocation";
 /** The accessors a probe's call dispatches over. Only Core reads this guess. */

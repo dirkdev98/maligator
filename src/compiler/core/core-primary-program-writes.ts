@@ -1,8 +1,14 @@
 import { scanLiteralTemplateSegment } from "../shared/literal-template-data.ts";
 import { StaticDescriptionInterner } from "../shared/static-values.ts";
-import type { StaticDescription, StaticDescriptionId } from "../shared/static-values.ts";
+import type {
+	StaticDescription,
+	StaticDescriptionId,
+	StaticMember,
+	StaticPropertyDescription,
+} from "../shared/static-values.ts";
 import type { CoreFunctionId } from "./core-ir.ts";
 import type {
+	CoreConstantOccurrence,
 	CoreLiteralTemplateSlot,
 	CoreProgramTables,
 } from "./core-program-tables.ts";
@@ -12,8 +18,6 @@ import type {
 	CoreProgramFlowDomainMask,
 	CoreSourcePosition,
 } from "./core-store.ts";
-
-type StringOccurrence = "first" | "last";
 
 interface FunctionChange {
 	readonly kind: "function-change";
@@ -59,14 +63,39 @@ type Operation =
 	| {
 			readonly kind: "string-slot";
 			readonly text: string;
-			readonly occurrence: StringOccurrence;
+			readonly occurrence: CoreConstantOccurrence;
 			readonly slot: number | undefined;
 	  }
 	| {
 			readonly kind: "bigint-slot";
 			readonly decimal: string;
+			readonly occurrence: CoreConstantOccurrence;
 			readonly slot: number | undefined;
 	  };
+
+function tableSizes(tables: CoreProgramTables, descriptions: number) {
+	return {
+		string: tables.stringConstants.length,
+		bigint: tables.bigintConstants.length,
+		position: tables.sourcePositionCount,
+		template: tables.literalTemplateData.length,
+		global: tables.globalCount,
+		description: descriptions,
+	};
+}
+
+type TableSizes = ReturnType<typeof tableSizes>;
+export type CorePrimaryTable = keyof TableSizes;
+export type CorePrimaryWriteConflict = "table-lookup" | "numeric-id";
+
+const TABLE_NAMES: Record<CorePrimaryTable, string> = {
+	string: "string",
+	bigint: "BigInt",
+	position: "source position",
+	template: "template",
+	global: "global slot",
+	description: "static description",
+};
 
 export function checkCorePrimaryTableIndex(
 	index: unknown,
@@ -83,26 +112,72 @@ export function checkCorePrimaryTableIndex(
 	return index;
 }
 
+export class CorePrimaryTableRelocation {
+	readonly #prefix: TableSizes;
+	readonly #assigned: Partial<Record<CorePrimaryTable, Map<number, number>>> = {};
+	readonly #onMove: ((table: CorePrimaryTable) => void) | undefined;
+
+	constructor(prefix: TableSizes, onMove?: (table: CorePrimaryTable) => void) {
+		this.#prefix = prefix;
+		this.#onMove = onMove;
+	}
+
+	get hasStringPrefix(): boolean {
+		return this.#prefix.string !== 0;
+	}
+
+	assign(table: CorePrimaryTable, symbolic: number, committed: number): void {
+		if (symbolic < this.#prefix[table]) {
+			if (committed !== symbolic)
+				throw new Error(
+					`Core primary replay changed a committed ${TABLE_NAMES[table]} index`,
+				);
+			return;
+		}
+		const assigned = (this.#assigned[table] ??= new Map<number, number>());
+		const prior = assigned.get(symbolic);
+		if (prior === committed) return;
+		if (prior !== undefined)
+			throw new Error(`Core primary replay changed a staged ${TABLE_NAMES[table]} index`);
+		assigned.set(symbolic, committed);
+		if (symbolic !== committed) this.#onMove?.(table);
+	}
+
+	resolve(table: CorePrimaryTable, index: unknown): number {
+		const name = TABLE_NAMES[table];
+		if (typeof index === "number" && Number.isSafeInteger(index) && index >= 0) {
+			if (index < this.#prefix[table]) return index;
+			const assigned = this.#assigned[table]?.get(index);
+			if (assigned !== undefined) return assigned;
+		}
+		throw new Error(`Invalid Core primary ${name} index ${String(index)}`);
+	}
+}
+
 interface CorePrimaryPreparedWrites {
 	readonly tables: CoreProgramTables | undefined;
 	readonly descriptions: StaticDescriptionInterner | undefined;
 	readonly changes: ReadonlyArray<FunctionChange | ProgramVersionChange>;
+	readonly relocation: CorePrimaryTableRelocation;
 }
 
 /**
  * The serial table prefix is readable throughout a turn. Within each table, IDs after
- * that prefix stand for this turn's appends. Ordinary Core code can still index arrays,
- * pack IDs in template words and compare the IDs it has seen.
+ * that prefix stand for this turn's appends. Their numeric representation addresses the
+ * private tables. Only observations that depend on the absolute number pin an ID.
  */
 export class CorePrimaryProgramWrites {
 	readonly #baseTables: CoreProgramTables;
 	readonly #baseDescriptions: StaticDescriptionInterner | undefined;
+	readonly #prefix: TableSizes;
 	readonly #now: (() => number) | undefined;
 	readonly #operations: Array<Operation> = [];
 	readonly #journal: Array<FunctionChange> = [];
 	readonly #counts = new Map<string, number>();
 	readonly #programVersions: Partial<Record<CoreProgramChangeDomain, number>> = {};
 	readonly #functionVersions: Partial<Record<CoreChangeDomain, number>> = {};
+	#numericReads: Array<{ table: CorePrimaryTable; index: number }> | undefined;
+	#positionCount: number;
 	#tables: CoreProgramTables | undefined;
 	#descriptions: StaticDescriptionInterner | undefined;
 	#stageNs = 0;
@@ -114,6 +189,8 @@ export class CorePrimaryProgramWrites {
 	) {
 		this.#baseTables = tables;
 		this.#baseDescriptions = descriptions;
+		this.#prefix = tableSizes(tables, descriptions?.size ?? 0);
+		this.#positionCount = this.#prefix.position;
 		this.#now = now;
 	}
 
@@ -196,7 +273,7 @@ export class CorePrimaryProgramWrites {
 		this.#record({ kind: "program-versions", domains: [...domains] }, startedAt);
 	}
 
-	stringSlot(text: string, occurrence: StringOccurrence): number | undefined {
+	stringSlot(text: string, occurrence: CoreConstantOccurrence): number | undefined {
 		const startedAt = this.#now?.();
 		const slot = this.tables.stringConstantSlot(text, occurrence);
 		this.#count(`lookup:string-${occurrence}`);
@@ -204,12 +281,18 @@ export class CorePrimaryProgramWrites {
 		return slot;
 	}
 
-	bigintSlot(decimal: string): number | undefined {
+	bigintSlot(decimal: string, occurrence: CoreConstantOccurrence): number | undefined {
 		const startedAt = this.#now?.();
-		const slot = this.tables.bigintConstantSlot(decimal);
-		this.#count("lookup:bigint-last");
-		this.#record({ kind: "bigint-slot", decimal, slot }, startedAt);
+		const slot = this.tables.bigintConstantSlot(decimal, occurrence);
+		this.#count(`lookup:bigint-${occurrence}`);
+		this.#record({ kind: "bigint-slot", decimal, occurrence, slot }, startedAt);
 		return slot;
+	}
+
+	/** Pin an ID before using its numeric value outside the attempt's table namespace. */
+	observeNumericIndex(table: CorePrimaryTable, index: number): number {
+		if (index >= this.#prefix[table]) (this.#numericReads ??= []).push({ table, index });
+		return index;
 	}
 
 	#editTables(): CoreProgramTables {
@@ -244,6 +327,7 @@ export class CorePrimaryProgramWrites {
 		const startedAt = this.#now?.();
 		const tables = this.#editTables();
 		const start = tables.appendSourcePositions(positions);
+		this.#positionCount = tables.sourcePositionCount;
 		const values = new Array<CoreSourcePosition>(positions.length);
 		for (let offset = 0; offset < positions.length; offset++) {
 			const position = tables.sourcePositionAt(start + offset);
@@ -267,19 +351,32 @@ export class CorePrimaryProgramWrites {
 		return slot;
 	}
 
-	/**
-	 * Replay into an unpublished fork before changing the owner. Core uses pool IDs as
-	 * ordinary numbers during optimization. Keep an attempt only when every observed ID
-	 * resolves to the same number, including identities retained by shared proofs.
-	 */
+	/** Replay into an unpublished fork, checking reads at their places in the write log. */
 	prepare(
 		baseTables: CoreProgramTables,
 		baseDescriptions: StaticDescriptionInterner | undefined,
 		hasFunction: (index: number) => boolean,
-	): CorePrimaryPreparedWrites | undefined {
+	): CorePrimaryPreparedWrites | CorePrimaryWriteConflict {
 		let tables: CoreProgramTables | undefined;
 		let descriptions: StaticDescriptionInterner | undefined;
 		const changes: Array<FunctionChange | ProgramVersionChange> = [];
+		const relocation = new CorePrimaryTableRelocation(
+			this.#prefix,
+			this.#now === undefined ? undefined : (table) => this.#count(`relocate:${table}`),
+		);
+		// Inlining can reserve a batch with caller links before it has appended all the
+		// positions. These are raw appends, so the complete range has one displacement.
+		const positionDelta = baseTables.sourcePositionCount - this.#prefix.position;
+		for (let index = this.#prefix.position; index < this.#positionCount; index++)
+			relocation.assign("position", index, index + positionDelta);
+		const sameLookup = (
+			table: "string" | "bigint",
+			symbolic: number | undefined,
+			actual: number | undefined,
+		) =>
+			symbolic === undefined
+				? actual === undefined
+				: relocation.resolve(table, symbolic) === actual;
 		for (const operation of this.#operations) {
 			switch (operation.kind) {
 				case "function-change":
@@ -291,34 +388,64 @@ export class CorePrimaryProgramWrites {
 						operation.text,
 						operation.occurrence,
 					);
-					if (actual !== operation.slot) return undefined;
+					if (!sameLookup("string", operation.slot, actual)) return "table-lookup";
 					break;
 				}
 				case "bigint-slot": {
-					const actual = (tables ?? baseTables).bigintConstantSlot(operation.decimal);
-					if (actual !== operation.slot) return undefined;
+					const actual = (tables ?? baseTables).bigintConstantSlot(
+						operation.decimal,
+						operation.occurrence,
+					);
+					if (!sameLookup("bigint", operation.slot, actual)) return "table-lookup";
 					break;
 				}
-				case "strings":
+				case "strings": {
 					for (const value of operation.values)
 						for (const unit of value)
 							checkCorePrimaryTableIndex(unit, 0x10000, "string code unit");
 					tables ??= baseTables.fork();
-					if (tables.appendStringConstants(operation.values) !== operation.start)
-						return undefined;
+					const first = tables.appendStringConstants(operation.values);
+					for (let offset = 0; offset < operation.values.length; offset++)
+						relocation.assign("string", operation.start + offset, first + offset);
 					break;
-				case "bigints":
+				}
+				case "bigints": {
 					for (const value of operation.values)
 						if (typeof value !== "bigint")
 							throw new Error("Invalid Core primary BigInt constant");
 					tables ??= baseTables.fork();
-					if (tables.appendBigintConstants(operation.values) !== operation.start)
-						return undefined;
+					const first = tables.appendBigintConstants(operation.values);
+					for (let offset = 0; offset < operation.values.length; offset++)
+						relocation.assign("bigint", operation.start + offset, first + offset);
 					break;
+				}
 				case "positions":
 					tables ??= baseTables.fork();
-					if (tables.appendSourcePositions(operation.values) !== operation.start)
-						return undefined;
+					tables.appendSourcePositions(
+						operation.values.map((position, offset) => {
+							if (
+								!Number.isSafeInteger(position.line) ||
+								position.line < 1 ||
+								!Number.isSafeInteger(position.column) ||
+								position.column < 0
+							)
+								throw new Error(
+									`Invalid Core primary source position ${operation.start + offset}`,
+								);
+							if (
+								position.inlinedFunctionIndex !== undefined &&
+								!hasFunction(position.inlinedFunctionIndex)
+							)
+								throw new Error(
+									`Invalid Core primary inline function ${position.inlinedFunctionIndex}`,
+								);
+							if (position.callerPosId === undefined) return position;
+							const callerPosId = relocation.resolve("position", position.callerPosId);
+							return callerPosId === position.callerPosId
+								? position
+								: { ...position, callerPosId };
+						}),
+					);
 					break;
 				case "template": {
 					tables ??= baseTables.fork();
@@ -327,61 +454,63 @@ export class CorePrimaryProgramWrites {
 					if (segment.endOffset !== words.length)
 						throw new Error("Core primary template append must contain one root");
 					for (const { position, index } of segment.stringReferences)
-						words[position] = checkCorePrimaryTableIndex(
-							index,
-							tables.stringConstants.length,
-							"string",
-						);
+						words[position] = relocation.resolve("string", index);
 					for (const { position, index } of segment.bigintReferences)
-						words[position] = checkCorePrimaryTableIndex(
-							index,
-							tables.bigintConstants.length,
-							"BigInt",
-						);
+						words[position] = relocation.resolve("bigint", index);
 					const slot = tables.appendLiteralTemplate(words, operation.cache);
-					if (
-						slot.templateOffset !== operation.slot.templateOffset ||
-						slot.cacheSlot !== operation.slot.cacheSlot
-					)
-						return undefined;
+					relocation.assign(
+						"template",
+						operation.slot.templateOffset,
+						slot.templateOffset,
+					);
+					if (operation.slot.cacheSlot !== undefined)
+						relocation.assign("global", operation.slot.cacheSlot, slot.cacheSlot!);
 					break;
 				}
 				case "description":
 					descriptions ??= new StaticDescriptionInterner(baseDescriptions);
-					if (descriptions.intern(operation.value) !== operation.id) return undefined;
+					relocation.assign(
+						"description",
+						operation.id,
+						descriptions.intern(relocateDescription(operation.value, relocation)),
+					);
 					break;
 			}
 		}
-		if (tables !== undefined) {
-			for (
-				let index = baseTables.sourcePositionCount;
-				index < tables.sourcePositionCount;
-				index++
-			) {
-				const position = tables.sourcePositionAt(index);
-				if (position === undefined) continue;
-				if (
-					!Number.isSafeInteger(position.line) ||
-					position.line < 1 ||
-					!Number.isSafeInteger(position.column) ||
-					position.column < 0
-				)
-					throw new Error(`Invalid Core primary source position ${index}`);
-				if (position.callerPosId !== undefined)
-					checkCorePrimaryTableIndex(
-						position.callerPosId,
-						tables.sourcePositionCount,
-						"caller position",
-					);
-				if (
-					position.inlinedFunctionIndex !== undefined &&
-					!hasFunction(position.inlinedFunctionIndex)
-				)
-					throw new Error(
-						`Invalid Core primary inline function ${position.inlinedFunctionIndex}`,
-					);
-			}
-		}
-		return { tables, descriptions, changes };
+		for (const { table, index } of this.#numericReads ?? [])
+			if (relocation.resolve(table, index) !== index) return "numeric-id";
+		return { tables, descriptions, changes, relocation };
 	}
+}
+
+function relocateDescription(
+	value: StaticDescription,
+	relocation: CorePrimaryTableRelocation,
+): StaticDescription {
+	function relocateMember(member: StaticMember): StaticMember {
+		if (member.kind !== "constant" && member.kind !== "allocation") return member;
+		const description = relocation.resolve(
+			"description",
+			member.description,
+		) as StaticDescriptionId;
+		return description === member.description ? member : { ...member, description };
+	}
+	if (value.kind === "function")
+		return { ...value, captures: value.captures.map(relocateMember) };
+	if (value.kind !== "array" && value.kind !== "object") return value;
+	const properties = value.properties.map((property): StaticPropertyDescription => {
+		const { descriptor } = property;
+		if (descriptor.kind === "data") {
+			const member = relocateMember(descriptor.value);
+			return member === descriptor.value
+				? property
+				: { ...property, descriptor: { ...descriptor, value: member } };
+		}
+		const get = relocateMember(descriptor.get);
+		const set = relocateMember(descriptor.set);
+		return get === descriptor.get && set === descriptor.set
+			? property
+			: { ...property, descriptor: { ...descriptor, get, set } };
+	});
+	return { ...value, properties };
 }

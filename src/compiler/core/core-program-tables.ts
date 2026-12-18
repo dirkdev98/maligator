@@ -27,8 +27,8 @@ export function decodeCoreString(units: ReadonlyArray<number>): string {
 	return text;
 }
 
-type StringOccurrence = "first" | "last";
-type StringSlots = { readonly first: number; last: number };
+export type CoreConstantOccurrence = "first" | "last";
+type ConstantSlots = { readonly first: number; last: number };
 
 export interface CoreLiteralTemplateSlot {
 	readonly templateOffset: number;
@@ -38,8 +38,8 @@ export interface CoreLiteralTemplateSlot {
 export class CoreProgramTables {
 	readonly #parent: CoreProgramTables | undefined;
 	readonly #stringConstantTexts: WeakMap<ReadonlyArray<number>, string>;
-	#stringConstantSlots: Map<string, StringSlots> | undefined;
-	#bigintConstantSlots: Map<string, number> | undefined;
+	#stringConstantSlots: Map<string, ConstantSlots> | undefined;
+	#bigintConstantSlots: Map<string, ConstantSlots> | undefined;
 	#literalTemplates: Map<string, number> | undefined;
 	#templateOffsets: Set<number> | undefined;
 	#literalPoolSlots: Map<number, number> | undefined;
@@ -90,7 +90,10 @@ export class CoreProgramTables {
 		return text;
 	}
 
-	stringConstantSlot(text: string, occurrence: StringOccurrence): number | undefined {
+	stringConstantSlot(
+		text: string,
+		occurrence: CoreConstantOccurrence,
+	): number | undefined {
 		if (this.#parent !== undefined) {
 			const local = this.#stringConstantSlots?.get(text)?.[occurrence];
 			return occurrence === "last"
@@ -105,23 +108,30 @@ export class CoreProgramTables {
 		return this.#stringConstantSlots.get(text)?.[occurrence];
 	}
 
-	bigintConstantSlot(decimal: string): number | undefined {
-		if (this.#parent !== undefined)
-			return (
-				this.#bigintConstantSlots?.get(decimal) ??
-				this.#parent.bigintConstantSlot(decimal)
-			);
-		return (this.#bigintConstantSlots ??= new Map(
-			this.bigintConstants.map((value, index) => [String(value), index]),
-		)).get(decimal);
+	bigintConstantSlot(
+		decimal: string,
+		occurrence: CoreConstantOccurrence,
+	): number | undefined {
+		if (this.#parent !== undefined) {
+			const local = this.#bigintConstantSlots?.get(decimal)?.[occurrence];
+			return occurrence === "last"
+				? (local ?? this.#parent.bigintConstantSlot(decimal, occurrence))
+				: (this.#parent.bigintConstantSlot(decimal, occurrence) ?? local);
+		}
+		if (this.#bigintConstantSlots === undefined) {
+			this.#bigintConstantSlots = new Map();
+			for (let index = 0; index < this.bigintConstants.length; index++)
+				indexConstant(
+					this.#bigintConstantSlots,
+					String(this.bigintConstants[index]!),
+					index,
+				);
+		}
+		return this.#bigintConstantSlots.get(decimal)?.[occurrence];
 	}
 
 	#indexStringConstant(index: number): void {
-		const key = this.stringConstantText(index);
-		const slots = this.#stringConstantSlots!.get(key);
-		if (slots === undefined)
-			this.#stringConstantSlots!.set(key, { first: index, last: index });
-		else slots.last = index;
+		indexConstant(this.#stringConstantSlots!, this.stringConstantText(index), index);
 	}
 
 	#templateOffset(key: string): number | undefined {
@@ -210,7 +220,7 @@ export class CoreProgramTables {
 		if (this.#parent !== undefined) this.#bigintConstantSlots ??= new Map();
 		if (this.#bigintConstantSlots !== undefined) {
 			for (const [offset, value] of values.entries())
-				this.#bigintConstantSlots.set(String(value), start + offset);
+				indexConstant(this.#bigintConstantSlots, String(value), start + offset);
 		}
 		return start;
 	}
@@ -258,21 +268,8 @@ export class CoreProgramTables {
 			this.#appendedSourcePositions = fork.#appendedSourcePositions;
 			this.#sourcePositions = fork.#sourcePositions;
 		}
-		if (
-			this.#stringConstantSlots !== undefined &&
-			fork.#stringConstantSlots !== undefined
-		)
-			for (const [key, slots] of fork.#stringConstantSlots) {
-				const earlier = this.#stringConstantSlots.get(key);
-				if (earlier === undefined) this.#stringConstantSlots.set(key, slots);
-				else earlier.last = slots.last;
-			}
-		if (
-			this.#bigintConstantSlots !== undefined &&
-			fork.#bigintConstantSlots !== undefined
-		)
-			for (const [key, slot] of fork.#bigintConstantSlots)
-				this.#bigintConstantSlots.set(key, slot);
+		publishConstantSlots(this.#stringConstantSlots, fork.#stringConstantSlots);
+		publishConstantSlots(this.#bigintConstantSlots, fork.#bigintConstantSlots);
 		if (fork.#literalTemplates !== undefined) {
 			this.#literalTemplates ??= new Map();
 			for (const [key, offset] of fork.#literalTemplates) {
@@ -285,5 +282,27 @@ export class CoreProgramTables {
 			for (const [offset, slot] of fork.#literalPoolSlots)
 				this.#literalPoolSlots.set(offset, slot);
 		}
+	}
+}
+
+function indexConstant(
+	slotsByValue: Map<string, ConstantSlots>,
+	key: string,
+	index: number,
+) {
+	const slots = slotsByValue.get(key);
+	if (slots === undefined) slotsByValue.set(key, { first: index, last: index });
+	else slots.last = index;
+}
+
+function publishConstantSlots(
+	owner: Map<string, ConstantSlots> | undefined,
+	appended: ReadonlyMap<string, ConstantSlots> | undefined,
+): void {
+	if (owner === undefined || appended === undefined) return;
+	for (const [key, slots] of appended) {
+		const previous = owner.get(key);
+		if (previous === undefined) owner.set(key, slots);
+		else previous.last = slots.last;
 	}
 }

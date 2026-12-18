@@ -290,18 +290,29 @@ export const lowerKnownOperationResults: CoreFunctionPass = {
 					if (query.queryKind === "has-own") {
 						const pending = new Map<string, number>();
 						const added: Array<Array<number>> = [];
+						const pendingWords: Array<number> = [];
 						for (const key of query.keys) {
-							let index = pending.get(key) ?? program.stringConstantSlot(key, "last");
-							if (index === undefined) {
-								index = program.stringConstants.length + added.length;
-								pending.set(key, index);
+							let offset = pending.get(key);
+							const index =
+								offset === undefined
+									? program.stringConstantSlot(key, "last")
+									: undefined;
+							if (index !== undefined) {
+								words.push(5, index);
+								continue;
+							}
+							if (offset === undefined) {
+								offset = added.length;
+								pending.set(key, offset);
 								added.push(
 									Array.from({ length: key.length }, (_, index) => key.charCodeAt(index)),
 								);
 							}
-							words.push(5, index);
+							pendingWords.push(words.length + 1);
+							words.push(5, offset);
 						}
-						editor.appendStringConstants(added);
+						const first = editor.appendStringConstants(added);
+						for (const at of pendingWords) words[at] = first + words[at]!;
 					}
 					const template = editor.appendLiteralTemplate(words, false);
 					const undef = () =>

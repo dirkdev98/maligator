@@ -4,6 +4,7 @@ import { expect, it } from "vitest";
 import { resolveBuildConfig } from "../src/build-config.ts";
 import { CoreFunctionBuilder } from "../src/compiler/core/core-builder.ts";
 import { CoreEditor } from "../src/compiler/core/core-editor.ts";
+import { CORE_RECORD_OWN_DATA_EFFECT_FACT } from "../src/compiler/core/core-internal-attributes.ts";
 import { coreOpcodeRegistry } from "../src/compiler/core/core-ir-opcodes.ts";
 import { analyzeCoreCapturedCellKinds } from "../src/compiler/core/core-ir-value-kinds.ts";
 import { coreInstructionId, formatCoreProgram } from "../src/compiler/core/core-ir.ts";
@@ -294,6 +295,31 @@ function tableState({ program, id }: ReturnType<typeof programForPrimaryTurn>) {
 	};
 }
 
+function expectSerialPublication(
+	earlier: (editor: CoreEditor) => void,
+	later: (editor: CoreEditor) => void,
+): CoreProgram {
+	const held = programForPrimaryTurn();
+	const serial = programForPrimaryTurn();
+	const earlierHeld = appendTurnFunction(held.program);
+	const earlierSerial = appendTurnFunction(serial.program);
+	const { turn, result } = stageTurn(held, later, new CorePrimaryReads());
+	const prefix = stageTurn(
+		{ program: held.program, id: earlierHeld },
+		earlier,
+		new CorePrimaryReads(),
+	);
+	expect(held.program._preparePrimaryFunctionCommit(prefix.turn, prefix.result)?.()).toBe(
+		true,
+	);
+	earlier(CoreEditor.open(serial.program, earlierSerial));
+	later(CoreEditor.open(serial.program, serial.id));
+
+	expect(held.program._preparePrimaryFunctionCommit(turn, result)?.()).toBe(true);
+	expect(tableState(held)).toEqual(tableState(serial));
+	return held.program;
+}
+
 it("publishes a primary turn's ordered edits exactly once", () => {
 	function edit(editor: CoreEditor) {
 		const { program } = editor;
@@ -567,29 +593,265 @@ it("cannot prepare the same projected result a second time", () => {
 	expect(program.stringConstants).toEqual([[65], [65], [66]]);
 });
 
-it("rejects a held raw duplicate when an earlier turn takes its literal slot", () => {
+it.each(["same", "different"])(
+	"publishes raw strings after an earlier %s append",
+	(kind) => {
+		function earlier(editor: CoreEditor) {
+			editor.appendStringConstants([[kind === "same" ? 65 : 66]]);
+			editor.commit();
+		}
+		function later(editor: CoreEditor) {
+			const { program, function: fn } = editor;
+			const first = program.stringConstantSlot("A", "first");
+			editor.appendStringConstants([[65]]);
+			const last = program.stringConstantSlot("A", "last")!;
+			expect(first).toBe(0);
+			const value = editor.appendInstruction(fn.entry, "createString", [], {
+				attributes: { stringIndex: last },
+			}).outputs[0]!;
+			const done = editor.createBlock();
+			editor.setTerminator(done, { kind: "return", value });
+			const edge = { block: done, arguments: [] };
+			editor.replaceTerminator(fn.entry, {
+				kind: "switch",
+				discriminant: value,
+				cases: [{ value: { kind: "string", index: last }, edge }],
+				default: edge,
+			});
+			editor.configureFunction({ metadata: { nameStringIndex: last } });
+			editor.commit();
+		}
+		expectSerialPublication(earlier, later);
+	},
+);
+
+it.each(["miss", "last hit"])(
+	"reruns a string lookup whose %s changes before publication",
+	(kind) => {
+		const { program, id } = programForPrimaryTurn();
+		const earlier = appendTurnFunction(program);
+		const text = kind === "miss" ? "B" : "A";
+		const { turn, result } = stageTurn(
+			{ program, id },
+			(editor) => {
+				expect(program.stringConstantSlot(text, "last")).toBe(
+					kind === "miss" ? undefined : 1,
+				);
+				// A later raw append cannot repair an earlier read of the same key.
+				editor.appendStringConstants([[text.charCodeAt(0)]]);
+				editor.commit();
+			},
+			new CorePrimaryReads(),
+		);
+		const edit = CoreEditor.open(program, earlier);
+		edit.appendStringConstants([[text.charCodeAt(0)]]);
+		edit.commit();
+
+		const before = tableState({ program, id });
+		const reasons: Array<string | undefined> = [];
+		expect(
+			program._preparePrimaryFunctionCommit(
+				turn,
+				result,
+				undefined,
+				undefined,
+				(reason) => reasons.push(reason),
+			),
+		).toBeUndefined();
+		expect(reasons).toEqual(["table-lookup"]);
+		expect(tableState({ program, id })).toEqual(before);
+	},
+);
+
+it("replays first and last BigInt lookups after a moved raw duplicate", () => {
+	function earlier(editor: CoreEditor) {
+		editor.appendBigintConstants([7n]);
+		editor.commit();
+	}
+	function later(editor: CoreEditor) {
+		const { program, function: fn } = editor;
+		editor.appendBigintConstants([7n]);
+		const first = program.bigintConstantSlot("7", "first");
+		const last = program.bigintConstantSlot("7");
+		expect(first).toBe(0);
+		const value = editor.appendInstruction(fn.entry, "createBigint", [], {
+			attributes: { bigintIndex: last },
+		}).outputs[0]!;
+		editor.replaceTerminator(fn.entry, { kind: "return", value });
+		editor.commit();
+	}
+	expectSerialPublication(earlier, later);
+});
+
+it("patches literal template words and cached template references at publication", () => {
+	function earlier(editor: CoreEditor) {
+		editor.appendStringConstants([[66]]);
+		editor.appendBigintConstants([8n]);
+		editor.appendLiteralTemplate([5, 0], true);
+		editor.commit();
+	}
+	function later(editor: CoreEditor) {
+		const { entry } = editor.function;
+		const key = editor.appendStringConstants([[67]]);
+		const bigint = editor.appendBigintConstants([9n]);
+		const template = editor.appendLiteralTemplate(
+			[9, 1, 10, key, 8, 3, 5, key, 6, bigint, 3, 2],
+			true,
+		);
+		editor.appendInstruction(entry, "instantiateLiteralTemplate", [], {
+			attributes: { ...template, materialization: "private-read-only" },
+		});
+		const value = editor.appendInstruction(entry, "loadGlobal", [], {
+			attributes: { index: template.cacheSlot },
+		}).outputs[0]!;
+		editor.replaceTerminator(entry, { kind: "return", value });
+		editor.commit();
+	}
+	expectSerialPublication(earlier, later);
+});
+
+it("reuses a template and cache slot installed by an earlier turn", () => {
 	const fixture = programForPrimaryTurn();
-	const { program } = fixture;
-	const earlierId = appendTurnFunction(program);
+	const { program, id } = fixture;
+	const earlier = appendTurnFunction(program);
 	const { turn, result } = stageTurn(
 		fixture,
 		(editor) => {
-			editor.appendStringConstants([[65]]);
+			const template = editor.appendLiteralTemplate([2], true);
+			const { entry } = editor.function;
+			const value = editor.appendInstruction(entry, "instantiateLiteralTemplate", [], {
+				attributes: { ...template, materialization: "private-read-only" },
+			}).outputs[0]!;
+			editor.replaceTerminator(entry, { kind: "return", value });
 			editor.commit();
 		},
 		new CorePrimaryReads(),
 	);
-
-	const edit = CoreEditor.open(program, earlierId);
-	edit.appendStringConstants([[65]]);
+	const edit = CoreEditor.open(program, earlier);
+	edit.appendLiteralTemplate([1], true);
+	const template = edit.appendLiteralTemplate([2], true);
 	edit.commit();
-	expect(program._preparePrimaryFunctionCommit(turn, result)).toBeUndefined();
-	expect(program.stringConstants).toEqual([[65], [65], [65]]);
-	const retry = CoreEditor.open(program, fixture.id);
-	retry.appendStringConstants([[65]]);
-	retry.commit();
-	expect(program.stringConstantSlot("A", "first")).toBe(0);
-	expect(program.stringConstantSlot("A", "last")).toBe(3);
+
+	expect(program._preparePrimaryFunctionCommit(turn, result)?.()).toBe(true);
+	const fn = program.function(id);
+	const instruction = [...fn.instructionIds()].find(
+		(candidate) =>
+			fn.instructionCode(candidate) >= 0 &&
+			fn.instructionOpcodeName(candidate) === "instantiateLiteralTemplate",
+	)!;
+	expect(fn.instructionAttributes(instruction)).toMatchObject(template);
+	expect(program.literalTemplateData).toEqual([0, 1, 2]);
+	expect(program.globalCount).toBe(4);
+});
+
+it("relocates source positions across a hole and a forward caller link", () => {
+	function earlier(editor: CoreEditor) {
+		editor.appendSourcePositions([{ line: 12, column: 0 }]);
+		editor.commit();
+	}
+	function later(editor: CoreEditor) {
+		const { entry } = editor.function;
+		const base = editor.program.sourcePositionCount;
+		const rows = new Array<CoreSourcePosition>(3);
+		rows[0] = { line: 8, column: 0, callerPosId: base + 2 };
+		rows[2] = { line: 7, column: 1 };
+		const position = editor.appendSourcePositions(rows);
+		const value = editor.appendInstruction(entry, "createNumber", [], {
+			attributes: { value: 32 },
+			sourcePosition: position,
+		}).outputs[0]!;
+		editor.replaceTerminator(entry, {
+			kind: "return",
+			value,
+			sourcePosition: position + 2,
+		});
+		editor.commit();
+	}
+	const program = expectSerialPublication(earlier, later);
+	expect(program.sourcePositionAt(2)).toBeUndefined();
+});
+
+it("re-interns a description with a relocated child", () => {
+	const fixture = programForPrimaryTurn();
+	const { program } = fixture;
+	const later = {
+		kind: "function",
+		codeIdentity: "fictional-code",
+		captures: [],
+	} as const;
+	const { turn, result } = stageTurn(
+		fixture,
+		(editor) => {
+			const description = program.staticDescriptions.intern({ kind: "null" });
+			program.staticDescriptions.intern({
+				...later,
+				captures: [{ kind: "constant", description }],
+			});
+			editor.commit();
+		},
+		new CorePrimaryReads(),
+	);
+	program.staticDescriptions.intern({ kind: "undefined" });
+	const description = program.staticDescriptions.intern({ kind: "null" });
+
+	expect(program._preparePrimaryFunctionCommit(turn, result)?.()).toBe(true);
+	expect(program.staticDescriptionCount).toBe(3);
+	program.staticDescriptions.intern({
+		...later,
+		captures: [{ kind: "constant", description }],
+	});
+	expect(program.staticDescriptionCount).toBe(3);
+});
+
+it("relocates the key and digest of a returned-record proof", () => {
+	function earlier(editor: CoreEditor) {
+		editor.appendStringConstants([[66]]);
+		editor.commit();
+	}
+	function later(editor: CoreEditor) {
+		const key = editor.appendStringConstants([[67]]);
+		editor.addFact({
+			kind: CORE_RECORD_OWN_DATA_EFFECT_FACT,
+			value: key,
+			claims: [],
+			validity: { kind: "summary", digest: `${CORE_RECORD_OWN_DATA_EFFECT_FACT}:${key}` },
+			obligations: [],
+			origin: "program-record-flow",
+		});
+		editor.commit();
+	}
+	expectSerialPublication(earlier, later);
+});
+
+it("reruns a held turn when an absolute numerical observation moves", () => {
+	const fixture = programForPrimaryTurn();
+	const { program, id } = fixture;
+	const earlier = appendTurnFunction(program);
+	function choose(editor: CoreEditor) {
+		const start = editor.appendStringConstants([[67]]);
+		const index = program.observePrimaryTableIndex("string", start);
+		const { entry } = editor.function;
+		const value = editor.appendInstruction(entry, "createNumber", [], {
+			attributes: { value: index % 2 },
+		}).outputs[0]!;
+		editor.replaceTerminator(entry, { kind: "return", value });
+		editor.commit();
+		return editor.function.instructionAttributes(
+			coreInstructionId(editor.function.kernel.valueDefinitionOwner(value)),
+		).value;
+	}
+	const { turn, result } = stageTurn(fixture, choose, new CorePrimaryReads());
+	const edit = CoreEditor.open(program, earlier);
+	edit.appendStringConstants([[66]]);
+	edit.commit();
+	const reasons: Array<string | undefined> = [];
+	expect(
+		program._preparePrimaryFunctionCommit(turn, result, undefined, undefined, (reason) =>
+			reasons.push(reason),
+		),
+	).toBeUndefined();
+	expect(reasons).toEqual(["numeric-id"]);
+	expect(choose(CoreEditor.open(program, id))).toBe(1);
 });
 
 it("rejects a prepared result when an owner change moves the serial append slot", () => {

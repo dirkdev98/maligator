@@ -1,6 +1,10 @@
 import { CORE_DEAD_INSTRUCTION_CODE } from "./core-function-kernel.ts";
-import { CORE_FUNCTION_INDEX_LIST_ATTRIBUTES } from "./core-internal-attributes.ts";
+import {
+	CORE_FUNCTION_INDEX_LIST_ATTRIBUTES,
+	CORE_RECORD_OWN_DATA_EFFECT_FACT,
+} from "./core-internal-attributes.ts";
 import type {
+	CoreAttributeObject,
 	CoreAttributeValue,
 	CoreBlockId,
 	CoreEffectRefinement,
@@ -14,6 +18,10 @@ import type {
 } from "./core-ir.ts";
 import * as Op from "./core-opcode-ids.ts";
 import { checkCorePrimaryTableIndex } from "./core-primary-program-writes.ts";
+import type {
+	CorePrimaryTable,
+	CorePrimaryTableRelocation,
+} from "./core-primary-program-writes.ts";
 import type { CoreProgramTables } from "./core-program-tables.ts";
 import type {
 	CoreFunctionLiveStorageCounts,
@@ -275,12 +283,27 @@ const FUNCTION_ATTRIBUTES = new Set([
 	"shapeFunctionIndex",
 ]);
 
-/** Validate references against the prepared program, where symbolic ordinals have resolved. */
-export function checkCorePrimaryRecordReferences(
+function mapChanged<Column>(
+	values: ReadonlyArray<Column>,
+	map: (value: Column) => Column,
+): ReadonlyArray<Column> {
+	let relocated: Array<Column> | undefined;
+	for (let index = 0; index < values.length; index++) {
+		const previous = values[index]!;
+		const next = map(previous);
+		if (!Object.is(previous, next)) (relocated ??= values.slice())[index] = next;
+	}
+	return relocated === undefined ? values : Object.freeze(relocated);
+}
+
+/** Rebuild the program references in a record before the validated fork can be published. */
+export function relocateCorePrimaryRecordReferences(
 	record: CoreFunctionRecord,
 	tables: CoreProgramTables,
 	program: CoreProgram,
-): void {
+	relocation: CorePrimaryTableRelocation,
+	hasDefaultName: boolean,
+): CoreFunctionRecord {
 	const strings = tables.stringConstants.length;
 	const globalCount = tables.globalCount;
 	const sourcePositions = tables.sourcePositionCount;
@@ -294,33 +317,48 @@ export function checkCorePrimaryRecordReferences(
 				`Invalid Core primary function reference ${typeof index === "number" ? index : typeof index}`,
 			);
 	};
-	const checkString = (index: CoreAttributeValue) =>
-		checkCorePrimaryTableIndex(index, strings, "string");
-	const visit = (value: CoreAttributeValue, opcode: number, attribute: string): void => {
-		if (value === undefined) return;
+	const resolve = (
+		table: CorePrimaryTable,
+		index: unknown,
+		length: number,
+		name: string,
+	) => checkCorePrimaryTableIndex(relocation.resolve(table, index), length, name);
+	const string = (index: CoreAttributeValue) =>
+		resolve("string", index, strings, "string");
+	const visit = (
+		value: CoreAttributeValue,
+		opcode: number,
+		attribute: string,
+	): CoreAttributeValue => {
+		if (value === undefined) return value;
 		if (STRING_ATTRIBUTES.has(attribute)) {
-			if (attribute !== "methodStringIndex" || value !== -1) checkString(value);
-		} else if (attribute === "bigintIndex") {
-			checkCorePrimaryTableIndex(value, tables.bigintConstants.length, "BigInt");
-		} else if (attribute === "templateOffset") {
-			const offset = checkCorePrimaryTableIndex(
+			return attribute === "methodStringIndex" && value === -1 ? value : string(value);
+		}
+		if (attribute === "bigintIndex")
+			return resolve("bigint", value, tables.bigintConstants.length, "BigInt");
+		if (attribute === "templateOffset") {
+			const offset = resolve(
+				"template",
 				value,
 				tables.literalTemplateData.length,
 				"template",
 			);
 			if (!tables.hasTemplateOffset(offset))
 				throw new Error(`Invalid Core primary template offset ${offset}`);
-		} else if (attribute === "cacheSlot" || attribute === "foreignSlot") {
+			return offset;
+		}
+		if (attribute === "cacheSlot" || attribute === "foreignSlot") {
 			if (
 				opcode === Op.createModuleNamespace &&
 				attribute === "cacheSlot" &&
 				value === -1
 			)
-				return;
-			checkCorePrimaryTableIndex(value, globalCount, attribute);
-		} else if (attribute === "slot" && opcode === Op.createModuleNamespace) {
-			checkCorePrimaryTableIndex(value, globalCount, "namespace export");
-		} else if (FUNCTION_ATTRIBUTES.has(attribute)) {
+				return value;
+			return resolve("global", value, globalCount, attribute);
+		}
+		if (attribute === "slot" && opcode === Op.createModuleNamespace)
+			return resolve("global", value, globalCount, "namespace export");
+		if (FUNCTION_ATTRIBUTES.has(attribute)) {
 			if (
 				typeof value === "number" &&
 				Number.isSafeInteger(value) &&
@@ -330,30 +368,49 @@ export function checkCorePrimaryRecordReferences(
 					opcode === Op.storeCaptured ||
 					opcode === Op.createPrivateNames)
 			)
-				return;
+				return value;
 			checkFunction(value);
-		} else if (STRING_LIST_ATTRIBUTES.has(attribute)) {
+			return value;
+		}
+		if (STRING_LIST_ATTRIBUTES.has(attribute)) {
 			if (!Array.isArray(value))
 				throw new Error(`Invalid Core primary string list ${attribute}`);
 			const allowsMissing = attribute === "keyIndices" || attribute === "cookedIndices";
-			for (const entry of value as ReadonlyArray<CoreAttributeValue>)
-				if (!allowsMissing || entry !== -1) checkString(entry);
-		} else if (
+			return mapChanged(value as ReadonlyArray<CoreAttributeValue>, (entry) =>
+				allowsMissing && entry === -1 ? entry : string(entry),
+			);
+		}
+		if (
 			(CORE_FUNCTION_INDEX_LIST_ATTRIBUTES as ReadonlyArray<string>).includes(attribute)
 		) {
 			if (!Array.isArray(value))
 				throw new Error(`Invalid Core primary function list ${attribute}`);
 			for (const entry of value as ReadonlyArray<CoreAttributeValue>)
 				checkFunction(entry);
-		} else if (Array.isArray(value)) {
-			for (const entry of value as ReadonlyArray<CoreAttributeValue>)
-				visit(entry, opcode, "");
-		} else if (value !== null && typeof value === "object") {
-			for (const [key, entry] of Object.entries(value)) visit(entry, opcode, key);
+			return value as ReadonlyArray<CoreAttributeValue>;
 		}
+		if (Array.isArray(value))
+			return mapChanged(value as ReadonlyArray<CoreAttributeValue>, (entry) =>
+				visit(entry, opcode, ""),
+			);
+		if (value === null || typeof value !== "object") return value;
+		const object = value as CoreAttributeObject;
+		let relocated: Record<string, CoreAttributeValue> | undefined;
+		for (const [key, entry] of Object.entries(object)) {
+			const next = visit(entry, opcode, key);
+			if (!Object.is(entry, next)) (relocated ??= { ...object })[key] = next;
+		}
+		return relocated === undefined ? object : Object.freeze(relocated);
 	};
-	if (strings !== 0) checkString(record.metadata.nameStringIndex);
+	const name = record.metadata.nameStringIndex;
+	const nameStringIndex =
+		strings === 0 || (hasDefaultName && !relocation.hasStringPrefix && name === 0)
+			? name
+			: string(name);
 	const columns = record.columns;
+	let instructionSourcePosition: Array<number> | undefined;
+	let instructionPayload: Array<CoreInstructionAttributes | undefined> | undefined;
+	let terminatorEdgeCaseValue: Array<CoreImmediate | undefined> | undefined;
 	for (
 		let instruction = 0;
 		instruction < columns.instructionOpcode.length;
@@ -362,23 +419,76 @@ export function checkCorePrimaryRecordReferences(
 		const opcode = columns.instructionOpcode[instruction]!;
 		if (opcode === CORE_DEAD_INSTRUCTION_CODE) continue;
 		const position = columns.instructionSourcePosition[instruction]!;
-		if (position !== -1)
-			checkCorePrimaryTableIndex(position, sourcePositions, "source position");
+		if (position !== -1) {
+			const relocated = resolve("position", position, sourcePositions, "source position");
+			if (position !== relocated)
+				(instructionSourcePosition ??= columns.instructionSourcePosition.slice())[
+					instruction
+				] = relocated;
+		}
 		if (opcode >= 0) {
 			const attributes = columns.instructionPayload[instruction];
-			visit(attributes, opcode, "");
+			let relocated = visit(attributes, opcode, "") as
+				| CoreInstructionAttributes
+				| undefined;
 			if (
 				opcode === Op.loadGlobal ||
 				opcode === Op.storeGlobal ||
 				opcode === Op.loadGlobalIndex
-			)
-				checkCorePrimaryTableIndex(attributes?.index, globalCount, "global slot");
+			) {
+				const index = resolve("global", attributes?.index, globalCount, "global slot");
+				if (index !== attributes?.index)
+					relocated = Object.freeze({ ...relocated, index });
+			}
+			if (attributes !== relocated)
+				(instructionPayload ??= columns.instructionPayload.slice())[instruction] =
+					relocated;
 		}
 		const first = columns.instructionTerminatorEdgeStart[instruction]!;
 		const count = columns.instructionTerminatorEdgeCount[instruction]!;
 		for (let edge = first; edge < first + count; edge++) {
 			const value = columns.terminatorEdgeCaseValue[edge];
-			if (value?.kind === "string") checkString(value.index);
+			if (value?.kind !== "string") continue;
+			const index = string(value.index);
+			if (index !== value.index)
+				(terminatorEdgeCaseValue ??= columns.terminatorEdgeCaseValue.slice())[edge] =
+					Object.freeze({ ...value, index });
 		}
 	}
+	const facts = mapChanged(columns.facts, (fact) => {
+		if (fact?.kind !== CORE_RECORD_OWN_DATA_EFFECT_FACT) return fact;
+		const key = resolve("string", fact.value, strings, "returned record key");
+		if (key === fact.value) return fact;
+		return Object.freeze({
+			...fact,
+			value: key,
+			validity: Object.freeze({
+				kind: "summary" as const,
+				digest: `${CORE_RECORD_OWN_DATA_EFFECT_FACT}:${key}`,
+			}),
+		});
+	});
+	if (
+		nameStringIndex === name &&
+		instructionSourcePosition === undefined &&
+		instructionPayload === undefined &&
+		terminatorEdgeCaseValue === undefined &&
+		facts === columns.facts
+	)
+		return record;
+	return {
+		...record,
+		metadata:
+			nameStringIndex === name
+				? record.metadata
+				: Object.freeze({ ...record.metadata, nameStringIndex }),
+		columns: {
+			...columns,
+			instructionSourcePosition:
+				instructionSourcePosition ?? columns.instructionSourcePosition,
+			instructionPayload: instructionPayload ?? columns.instructionPayload,
+			terminatorEdgeCaseValue: terminatorEdgeCaseValue ?? columns.terminatorEdgeCaseValue,
+			facts,
+		},
+	};
 }

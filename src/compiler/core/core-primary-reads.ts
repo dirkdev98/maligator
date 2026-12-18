@@ -18,11 +18,12 @@ export type CorePrimaryFallback =
 	| "function-input"
 	| "instrumentation"
 	| "invalid-record"
+	| "numeric-id"
 	| "program-write"
 	| "static-cell-local-edit"
 	| "static-cell-memo-miss"
 	| "static-cell-refresh"
-	| "symbolic-id"
+	| "table-lookup"
 	| "unprojected-capture-slots";
 
 export class CorePrimaryOwnerOnly extends Error {
