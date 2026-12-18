@@ -8,6 +8,11 @@ import {
 	coreValueKindObservation,
 } from "../src/compiler/core/core-ir-value-kinds.ts";
 import { CORE_NO_EFFECTS } from "../src/compiler/core/core-ir.ts";
+import type {
+	CoreFunctionId,
+	CoreInstructionId,
+	CoreValueId,
+} from "../src/compiler/core/core-ir.ts";
 import { CoreOptimizationReportBuilder } from "../src/compiler/core/core-optimization-report.ts";
 import {
 	CORE_PROGRAM_VALUE_KIND_ANALYSIS,
@@ -25,6 +30,7 @@ import {
 } from "../src/compiler/shared/compiler-facts.ts";
 import {
 	COMPILER_VALUE_KIND_BIGINT,
+	COMPILER_VALUE_KIND_BOOLEAN,
 	COMPILER_VALUE_KIND_NULL,
 	COMPILER_VALUE_KIND_NULLISH,
 	COMPILER_VALUE_KIND_OBJECT,
@@ -992,8 +998,8 @@ globalThis.result = isNumber();`;
 		}).kinds;
 
 		expect(second.statistics).toMatchObject({
-			functions: 66,
-			functionsReused: 64,
+			functions: unrelated.length + 2,
+			functionsReused: unrelated.length,
 			affectedFunctions: 2,
 		});
 		expect(second.values(unrelated.at(-1)!.function)).toBe(unrelatedValues);
@@ -1027,35 +1033,85 @@ globalThis.result = isNumber();`;
 		expect(updated.summary(caller.function).returnKind).toBe(COMPILER_VALUE_KIND_NUMBER);
 	});
 
-	it("reuses a clean leaf within a reset call component", () => {
+	it("re-solves only the functions an edit flows to inside one dependency SCC", () => {
 		const program = analysisProgram();
-		const root = new CoreFunctionBuilder(program);
-		const entry = root.createBlock();
-		const [receiver] = root.appendInstruction(entry, "createUndefined", []);
-		const invoke = (functionIndex: number) => {
-			const [callee] = root.appendInstruction(entry, "createFunction", [], {
-				attributes: { functionIndex },
-			});
-			return root.appendInstruction(entry, "call", [callee!, receiver!])[0]!;
-		};
-		invoke(1);
-		const result = invoke(2);
-		root.setTerminator(entry, { kind: "return", value: result });
-		const caller = root.finish(entry).function;
-		const changed = appendLeaf(program);
-		const sibling = appendLeaf(program);
+		const length = 8;
+		const forwarding = length - 2;
+		const auxiliaryTargets = 29;
+		// Function i passes a number to function i + 1 and returns its own parameter, so
+		// return and argument edges join the chain into one SCC. Only `forwarding`
+		// returns its call's result, which the leaf at the end of the chain produces.
+		const chain: Array<CoreFunctionId> = [];
+		let leafValue: CoreInstructionId | undefined;
+		let locallyObserved: CoreValueId | undefined;
+		for (let index = 0; index < length; index++) {
+			const builder = new CoreFunctionBuilder(program, { parameterCount: 1 });
+			const entry = builder.createBlock([{}]);
+			if (index === length - 1) {
+				const [value] = builder.appendInstruction(entry, "createUndefined", []);
+				leafValue = [...builder.bodyInstructionIds(entry)][0];
+				builder.setTerminator(entry, { kind: "return", value: value! });
+			} else {
+				const [receiver] = builder.appendInstruction(entry, "createUndefined", []);
+				if (index === forwarding) {
+					// Exercise a loop-carried dependency in a function with many call targets.
+					for (let offset = 0; offset < auxiliaryTargets; offset++) {
+						const [auxiliary] = builder.appendInstruction(entry, "createFunction", [], {
+							attributes: { functionIndex: length + offset },
+						});
+						builder.appendInstruction(entry, "call", [auxiliary!, receiver!]);
+					}
+				}
+				const [callee] = builder.appendInstruction(entry, "createFunction", [], {
+					attributes: { functionIndex: index + 1 },
+				});
+				const [argument] = builder.appendInstruction(entry, "createNumber", [], {
+					attributes: { value: index },
+				});
+				const [result] = builder.appendInstruction(entry, "call", [
+					callee!,
+					receiver!,
+					argument!,
+				]);
+				if (index === forwarding - 1) {
+					locallyObserved = result;
+					builder.appendInstruction(entry, "unary", [result!], {
+						attributes: { operator: "typeof" },
+					});
+				}
+				const input = builder.blockParameterValue(entry, 0);
+				if (index === forwarding) {
+					const loop = builder.createBlock([{}]);
+					const exit = builder.createBlock();
+					const carried = builder.blockParameterValue(loop, 0);
+					builder.setTerminator(entry, {
+						kind: "jump",
+						edge: { block: loop, arguments: [result!] },
+					});
+					builder.setTerminator(loop, {
+						kind: "branch",
+						condition: input,
+						consequent: { block: loop, arguments: [carried] },
+						alternate: { block: exit, arguments: [] },
+					});
+					builder.setTerminator(exit, { kind: "return", value: carried });
+				} else builder.setTerminator(entry, { kind: "return", value: input });
+			}
+			chain.push(builder.finish(entry).function);
+		}
+		for (let index = 0; index < auxiliaryTargets; index++) appendLeaf(program);
 		const context = programAnalysisContext();
+		const read = (analyses: CoreAnalysisManager) =>
+			analyses.get(CORE_PROGRAM_VALUE_KIND_ANALYSIS, { scope: "program" }).kinds;
 		const manager = new CoreAnalysisManager(
 			program,
 			context,
 			new CoreOptimizationReportBuilder(program),
 		);
-		const read = (analyses: CoreAnalysisManager) =>
-			analyses.get(CORE_PROGRAM_VALUE_KIND_ANALYSIS, { scope: "program" }).kinds;
 		const first = read(manager);
 
-		const editor = CoreEditor.open(program, changed.function);
-		editor.replaceInstruction(changed.valueInstruction, "createBoolean", [], {
+		const editor = CoreEditor.open(program, chain.at(-1)!);
+		editor.replaceInstruction(leafValue!, "createBoolean", [], {
 			attributes: { value: true },
 		});
 		editor.commit();
@@ -1068,10 +1124,18 @@ globalThis.result = isNumber();`;
 				new CoreOptimizationReportBuilder(program),
 			),
 		);
-		expect(updated.statistics.affectedFunctions).toBe(3);
-		expect(updated.values(sibling.function)).toBe(first.values(sibling.function));
-		for (const fn of [caller, changed.function, sibling.function])
-			expect(updated.summary(fn)).toEqual(fresh.summary(fn));
+		const dependents = new Set([chain[forwarding]!, chain.at(-1)!]);
+		expect(updated.statistics.affectedFunctions).toBe(dependents.size);
+		expect(updated.changedFunctions).toEqual(dependents);
+		const observer = chain[forwarding - 1]!;
+		expect(first.values(observer).kindMask(locallyObserved!)).toBe(
+			COMPILER_VALUE_KIND_UNDEFINED,
+		);
+		expect(updated.values(observer).kindMask(locallyObserved!)).toBe(
+			COMPILER_VALUE_KIND_BOOLEAN,
+		);
+		for (const functionId of chain)
+			expect(updated.summary(functionId)).toEqual(fresh.summary(functionId));
 	});
 
 	it("retracts a removed argument kind through call-result feedback", () => {

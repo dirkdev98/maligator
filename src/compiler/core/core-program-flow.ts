@@ -35,7 +35,12 @@ import {
 import { CORE_FUNCTION_INDEX_LIST_ATTRIBUTES } from "./core-internal-attributes.ts";
 import type { CoreControlEdge, CoreControlFlow } from "./core-ir-control-flow.ts";
 import { coreInstructionId } from "./core-ir.ts";
-import type { CoreFunctionId, CoreInstructionId, CoreValueId } from "./core-ir.ts";
+import type {
+	CoreBlockId,
+	CoreFunctionId,
+	CoreInstructionId,
+	CoreValueId,
+} from "./core-ir.ts";
 import * as Op from "./core-opcode-ids.ts";
 import { CORE_OPTIMIZATION_OWNER } from "./core-optimization-owners.ts";
 import type { CoreOptimizationReportBuilder } from "./core-optimization-report.ts";
@@ -160,6 +165,7 @@ export interface CoreProgramFlowValueKindStatistics {
 	readonly functionsEvaluated: number;
 	readonly evaluationsReused: number;
 	readonly functionsReused: number;
+	/** Functions that can change the fixed point. Local readers can refresh after convergence. */
 	readonly affectedFunctions: number;
 	readonly callerWakeups: number;
 	readonly calleeWakeups: number;
@@ -210,6 +216,7 @@ export interface CoreProgramFlowValueKindState<
 	readonly summaries: ReadonlyMap<CoreFunctionId, CoreProgramFlowValueKindSummary>;
 	readonly anyScriptAggregate: CoreProgramFlowValueKindAggregate | undefined;
 	readonly anyScriptAggregateFixed: boolean;
+	readonly flowSlices: ReadonlyMap<CoreFunctionId, CoreValueKindCachedFlowSlice>;
 }
 
 export interface CoreValueAlternative {
@@ -317,6 +324,14 @@ export interface CoreProgramFlowValueKindSemantics<Analysis> {
 		analysis: Analysis,
 		call: (instruction: CoreInstructionId) => CoreRecordValueKind,
 	): CoreRecordValueKind;
+	/** Values besides the returned ones whose kinds `returnRecord` can read. */
+	returnDependencies(fn: CoreFunctionStore): ReadonlyArray<CoreValueId>;
+	/** Inputs that reach a promise's fulfillment kind through writes to a local array. */
+	promiseArrayDependencies(
+		this: void,
+		fn: CoreFunctionStore,
+		instruction: CoreInstructionId,
+	): ReadonlyArray<CoreValueId> | undefined;
 	readonly top: number;
 	readonly object: number;
 	readonly undefined: number;
@@ -480,6 +495,238 @@ function coreValueKindResultReaders(
 			);
 		},
 	};
+}
+
+/** Interprocedural inputs that can reach one output of a function's value-kind solve. */
+interface CoreValueKindPortInputs {
+	/** The function's own parameter and receiver kinds. */
+	parameters: boolean;
+	aggregate: boolean;
+	/** Callees and promise callbacks whose return summaries can flow in. */
+	readonly returns: Set<CoreFunctionId>;
+}
+
+/**
+ * Which inputs of a function's value-kind solve can reach its return summary and the
+ * arguments it passes each callee. One function's edit then resets only the outputs
+ * its changes can flow to, not the whole call-graph SCC around it.
+ */
+interface CoreValueKindFlowSlice {
+	readonly returnInputs: CoreValueKindPortInputs;
+	readonly argumentInputs: ReadonlyMap<CoreFunctionId, CoreValueKindPortInputs>;
+}
+
+interface CoreValueKindCachedFlowSlice {
+	readonly fn: CoreFunctionStore;
+	readonly featureVersion: number;
+	readonly sites: ReadonlyArray<CoreProgramFlowIndexedCallSite>;
+	readonly callbacks: ReadonlyMap<CoreValueId, CoreProgramFlowCallTargets> | undefined;
+	readonly recordReads: ReadonlyMap<CoreInstructionId, CoreRecordFieldAccess>;
+	readonly slice: CoreValueKindFlowSlice;
+}
+
+const MAXIMUM_VALUE_KIND_SLICE_WORDS = 1 << 20;
+
+/**
+ * Over-approximates the transfers of the value-kind analysis: every result depends on
+ * all its operands, block parameters on their edge arguments, and record reads on
+ * their producers and the writes that can reach them. Each source is a set of
+ * functions whose summaries a call result or promise callback reads.
+ */
+function coreValueKindFlowSlice(
+	fn: CoreFunctionStore,
+	cfg: CoreControlFlow,
+	sites: ReadonlyArray<CoreProgramFlowIndexedCallSite>,
+	callbacks: ReadonlyMap<CoreValueId, CoreProgramFlowCallTargets> | undefined,
+	recordReads: ReadonlyMap<CoreInstructionId, CoreRecordFieldAccess>,
+	returnDependencies: ReadonlyArray<CoreValueId>,
+	sourceClosed: boolean,
+	promiseArrayDependencies:
+		| CoreProgramFlowValueKindSemantics<unknown>["promiseArrayDependencies"]
+		| undefined,
+): CoreValueKindFlowSlice {
+	const kernel = fn.kernel;
+	// Bit 0 is the function's own inputs and bit 1 the any-script aggregate.
+	const sourceFunctions: Array<ReadonlyArray<CoreFunctionId>> = [[], []];
+	const sourceBits = new Map<string, number>();
+	const sourceBit = (functions: ReadonlyArray<CoreFunctionId>): number => {
+		const key = functions.join(",");
+		let bit = sourceBits.get(key);
+		if (bit === undefined) {
+			bit = sourceFunctions.length;
+			sourceBits.set(key, bit);
+			sourceFunctions.push(functions);
+		}
+		return bit;
+	};
+	const siteBits = new Map<CoreInstructionId, number>();
+	const callbackSites = new Map<CoreInstructionId, CoreProgramFlowIndexedCallSite>();
+	for (const site of sites) {
+		if (callbacks !== undefined) callbackSites.set(site.instruction, site);
+		if (site.targets.opaque) continue;
+		if (site.targets.anyScript) {
+			if (sourceClosed) siteBits.set(site.instruction, 1);
+		} else if (site.targets.functions.length !== 0)
+			siteBits.set(site.instruction, sourceBit(site.targets.functions));
+	}
+	const callbackBits = new Map<CoreValueId, number>();
+	for (const [value, possible] of callbacks ?? [])
+		callbackBits.set(value, sourceBit(possible.functions));
+	const words = (sourceFunctions.length + 31) >>> 5;
+	if (fn.valueCapacity * words > MAXIMUM_VALUE_KIND_SLICE_WORDS) {
+		// A large generated function can have many independent call results. Bound its
+		// scratch storage by treating each output as a reader of all its inputs.
+		const inputs: CoreValueKindPortInputs = {
+			parameters: true,
+			aggregate: false,
+			returns: new Set(),
+		};
+		for (const functions of sourceFunctions)
+			for (const functionId of functions) inputs.returns.add(functionId);
+		const argumentInputs = new Map<CoreFunctionId, CoreValueKindPortInputs>();
+		for (const site of sites) {
+			inputs.aggregate ||= siteBits.get(site.instruction) === 1;
+			for (const callee of site.targets.functions) argumentInputs.set(callee, inputs);
+		}
+		return { returnInputs: inputs, argumentInputs };
+	}
+	const sets = new Uint32Array(fn.valueCapacity * words);
+	const add = (value: CoreValueId, bit: number): void => {
+		sets[value * words + (bit >>> 5)]! |= 1 << (bit & 31);
+	};
+	const heads = new Int32Array(fn.valueCapacity).fill(-1);
+	const next: Array<number> = [];
+	const consumers: Array<CoreValueId> = [];
+	const flow = (input: CoreValueId, output: CoreValueId): void => {
+		next.push(heads[input]!);
+		heads[input] = consumers.length;
+		consumers.push(output);
+	};
+	const flowResults = (producer: CoreInstructionId, output: CoreValueId): void => {
+		const start = kernel.instructionResultStart(producer);
+		for (let index = 0; index < kernel.instructionResultCount(producer); index++)
+			flow(kernel.resultAt(start + index), output);
+	};
+	for (let index = 0; index < fn.parameterCount; index++)
+		add(kernel.functionParameter(index), 0);
+	const returned: Array<CoreValueId> = [];
+	for (let blockIndex = 0; blockIndex < fn.blockCapacity; blockIndex++) {
+		const block = blockIndex as CoreBlockId;
+		if (kernel.blockLive(block) === 0) continue;
+		const parameterStart = kernel.blockParameterStart(block);
+		for (let index = 0; index < kernel.blockParameterCount(block); index++) {
+			const parameter = kernel.blockParameterValue(parameterStart + index);
+			for (const edge of cfg.predecessors[block] ?? []) {
+				const input = cfg.edges.argument(
+					edge,
+					cfg.edges.kind(edge) === "exceptional" ? index - 1 : index,
+				);
+				if (input !== undefined) flow(input, parameter);
+			}
+		}
+		for (
+			let instructionIndex = kernel.blockFirstInstruction(block);
+			instructionIndex >= 0;
+			instructionIndex = kernel.instructionNext(instructionIndex as CoreInstructionId)
+		) {
+			const instruction = instructionIndex as CoreInstructionId;
+			const opcode = kernel.instructionOpcode(instruction) | 0;
+			const resultCount = kernel.instructionResultCount(instruction);
+			if (opcode < 0 || resultCount === 0) continue;
+			const operandStart = kernel.instructionOperandStart(instruction);
+			const operandCount = kernel.instructionOperandCount(instruction);
+			const resultStart = kernel.instructionResultStart(instruction);
+			const site = siteBits.get(instruction);
+			const callbackSite = callbackSites.get(instruction);
+			const read = recordReads.get(instruction);
+			const arrayInputs =
+				opcode === Op.call || opcode === Op.callKnown
+					? promiseArrayDependencies?.(fn, instruction)
+					: undefined;
+			for (let result = 0; result < resultCount; result++) {
+				const output = kernel.resultAt(resultStart + result);
+				for (let operand = 0; operand < operandCount; operand++) {
+					const input = kernel.operandAt(operandStart + operand);
+					flow(input, output);
+					const callback = callbackBits.get(input);
+					if (callback !== undefined) add(output, callback);
+				}
+				for (const input of callbackSite?.arguments ?? []) {
+					const callback = callbackBits.get(input);
+					if (callback !== undefined) add(output, callback);
+				}
+				if (opcode === Op.loadThis) add(output, 0);
+				if (site !== undefined) add(output, site);
+				for (const input of arrayInputs ?? []) flow(input, output);
+				if (read === undefined) continue;
+				for (const producer of read.producers) flowResults(producer, output);
+				for (const producer of read.initialProducers ?? []) flowResults(producer, output);
+				for (const write of read.writes ?? []) flow(write.value, output);
+			}
+		}
+		const terminator = fn.blockTerminator(block);
+		if (fn.instructionCode(terminator) === CORE_TERMINATOR_CODES.return)
+			returned.push(kernel.operandAt(kernel.instructionOperandStart(terminator)));
+	}
+	const pending: Array<CoreValueId> = [];
+	const queued = new Uint8Array(fn.valueCapacity);
+	for (let value = 0; value < fn.valueCapacity; value++) {
+		for (let word = 0; word < words; word++) {
+			if (sets[value * words + word] === 0) continue;
+			pending.push(value as CoreValueId);
+			queued[value] = 1;
+			break;
+		}
+	}
+	while (pending.length !== 0) {
+		const value = pending.pop()!;
+		queued[value] = 0;
+		for (let use = heads[value]!; use >= 0; use = next[use]!) {
+			const output = consumers[use]!;
+			let changed = false;
+			for (let word = 0; word < words; word++) {
+				const target = output * words + word;
+				const merged = (sets[target]! | sets[value * words + word]!) >>> 0;
+				if (merged === sets[target]) continue;
+				sets[target] = merged;
+				changed = true;
+			}
+			if (!changed || queued[output] !== 0) continue;
+			queued[output] = 1;
+			pending.push(output);
+		}
+	}
+	const union = new Uint32Array(words);
+	const inputsOf = (
+		values: Iterable<CoreValueId | undefined>,
+		into?: CoreValueKindPortInputs,
+	): CoreValueKindPortInputs => {
+		union.fill(0);
+		for (const value of values) {
+			if (value === undefined) continue;
+			for (let word = 0; word < words; word++)
+				union[word]! |= sets[value * words + word]!;
+		}
+		const inputs = into ?? { parameters: false, aggregate: false, returns: new Set() };
+		inputs.parameters ||= (union[0]! & 1) !== 0;
+		inputs.aggregate ||= (union[0]! & 2) !== 0;
+		union[0]! &= ~3;
+		for (let word = 0; word < words; word++) {
+			for (let bits = union[word]!; bits !== 0; bits &= bits - 1) {
+				const bit = word * 32 + 31 - Math.clz32(bits & -bits);
+				for (const functionId of sourceFunctions[bit]!) inputs.returns.add(functionId);
+			}
+		}
+		return inputs;
+	};
+	const returnInputs = inputsOf([...returned, ...returnDependencies]);
+	const argumentInputs = new Map<CoreFunctionId, CoreValueKindPortInputs>();
+	for (const site of sites) {
+		const values = [site.receiver, ...(site.arguments ?? [])];
+		for (const callee of site.targets.functions)
+			argumentInputs.set(callee, inputsOf(values, argumentInputs.get(callee)));
+	}
+	return { returnInputs, argumentInputs };
 }
 
 export interface CoreProgramFlowCallTargets {
@@ -3090,6 +3337,8 @@ export class CoreProgramFlowEngine {
 		const valueAnalyses = new Map<CoreFunctionId, Analysis>();
 		const recordAlternatives = new Map<CoreFunctionId, CoreRecordAlternatives>();
 		const boundaryInputs = new Map<CoreFunctionId, CoreProgramFlowKindInputs>();
+		// Functions whose body or prior state changed: both their outputs can change.
+		const rebuilt = new Set(dirty);
 		for (const functionId of functionIds) {
 			const summary = previous?.summaries.get(functionId);
 			const analysis = previous?.valueAnalyses.get(functionId);
@@ -3100,8 +3349,51 @@ export class CoreProgramFlowEngine {
 				const alternatives = previous!.recordAlternatives.get(functionId);
 				if (alternatives !== undefined) recordAlternatives.set(functionId, alternatives);
 				boundaryInputs.set(functionId, inputs);
-			} else force(functionId);
+			} else {
+				force(functionId);
+				rebuilt.add(functionId);
+			}
 		}
+		const flowSlices = new Map<CoreFunctionId, CoreValueKindCachedFlowSlice>();
+		for (const [functionId, cached] of previous?.flowSlices ?? [])
+			if (!rebuilt.has(functionId) && external.has(functionId))
+				flowSlices.set(functionId, cached);
+		const sliceOf = (functionId: CoreFunctionId): CoreValueKindFlowSlice => {
+			const fn = this.#program.function(functionId);
+			const sites = targets.outgoing(functionId);
+			const callbacks = promiseCallbacks.get(functionId);
+			const recordReads = semantics.recordReads(fn, () => controlFlow(functionId));
+			const cached = flowSlices.get(functionId);
+			if (
+				cached?.fn === fn &&
+				cached.featureVersion === fn.featureVersion &&
+				cached.sites === sites &&
+				cached.callbacks === callbacks &&
+				cached.recordReads === recordReads
+			)
+				return cached.slice;
+			const slice = coreValueKindFlowSlice(
+				fn,
+				controlFlow(functionId),
+				sites,
+				callbacks,
+				recordReads,
+				semantics.returnDependencies(fn),
+				targets.sourceClosed,
+				promiseFacts ? semantics.promiseArrayDependencies : undefined,
+			);
+			flowSlices.set(functionId, {
+				fn,
+				featureVersion: fn.featureVersion,
+				sites,
+				callbacks,
+				recordReads,
+				slice,
+			});
+			return slice;
+		};
+		const staleReturns = new Map<CoreFunctionId, Array<CoreFunctionId>>();
+		let aggregateChanged = false;
 		const mergeArguments = (
 			fn: CoreFunctionStore,
 			site: Site,
@@ -3158,6 +3450,7 @@ export class CoreProgramFlowEngine {
 		let functionsEvaluated = 0;
 		let evaluationsReused = 0;
 		let affectedFunctions = 0;
+		let refreshedReaders = 0;
 		const changedFunctions = new Set<CoreFunctionId>();
 		const demands = new Map<CoreFunctionId, ReadonlyArray<CoreValueId>>();
 		const callSiteIndices = new Map<
@@ -3179,7 +3472,7 @@ export class CoreProgramFlowEngine {
 		let aggregateFunctionVisits = 0;
 		for (const [sccIndex, component] of sccs.entries()) {
 			if (forced[sccIndex] === 0 && checkBoundary[sccIndex] === 0) continue;
-			let reset = forced[sccIndex] !== 0;
+			const changedInputs: Array<CoreFunctionId> = [];
 			// Every caller outside this component has converged. Rebuild its contribution
 			// from the current value snapshot before resetting any cyclic inputs.
 			for (const functionId of component.functions) {
@@ -3201,31 +3494,139 @@ export class CoreProgramFlowEngine {
 				Object.freeze(inputs.parameterKinds);
 				Object.freeze(inputs.parameterFulfillmentKinds);
 				boundaryInputs.set(functionId, Object.freeze(inputs));
-				reset = true;
+				changedInputs.push(functionId);
 			}
-			if (!reset) continue;
-			affectedFunctions += component.functions.length;
+			if (forced[sccIndex] === 0 && changedInputs.length === 0) continue;
+			const inComponent = (id: CoreFunctionId): boolean => owner.get(id) === sccIndex;
+			// Only outputs a change can flow to start again from the least solution: the
+			// outputs of rebuilt functions, inputs whose external callers changed, and
+			// whatever the flow slices connect to those or to a changed callee return.
+			// The rest keep their converged summaries, so the fixpoint stays the least one.
+			const active = new Set<CoreFunctionId>();
+			const resetInputs = new Set<CoreFunctionId>();
+			const resetReturns = new Set<CoreFunctionId>();
+			// Functions whose outputs cannot change but whose analysis read a changed return.
+			const refresh = new Set<CoreFunctionId>();
+			const resetWhole =
+				component.hasAnyScriptAggregate ||
+				component.functions.length === 1 ||
+				component.functions.every((id) => rebuilt.has(id));
+			if (!resetWhole) {
+				const ports: Array<number> = [];
+				const reachInputs = (functionId: CoreFunctionId): void => {
+					active.add(functionId);
+					if (resetInputs.has(functionId)) return;
+					resetInputs.add(functionId);
+					ports.push(functionId * 2);
+				};
+				const reachReturn = (functionId: CoreFunctionId): void => {
+					active.add(functionId);
+					if (resetReturns.has(functionId)) return;
+					resetReturns.add(functionId);
+					ports.push(functionId * 2 + 1);
+				};
+				const follow = (
+					reader: CoreFunctionId,
+					reads: (inputs: CoreValueKindPortInputs) => boolean,
+				): void => {
+					if (rebuilt.has(reader)) return;
+					const slice = sliceOf(reader);
+					if (reads(slice.returnInputs)) reachReturn(reader);
+					for (const [callee, inputs] of slice.argumentInputs) {
+						if (external.get(callee) !== false || !reads(inputs)) continue;
+						active.add(reader);
+						if (inComponent(callee)) reachInputs(callee);
+					}
+				};
+				for (const functionId of component.functions) {
+					if (rebuilt.has(functionId)) {
+						reachInputs(functionId);
+						reachReturn(functionId);
+						for (const callee of argumentTargets.get(functionId) ?? [])
+							if (inComponent(callee)) reachInputs(callee);
+					}
+					const changed = staleReturns.get(functionId);
+					if (changed !== undefined) {
+						refresh.add(functionId);
+						follow(functionId, (inputs) =>
+							changed.some((callee) => inputs.returns.has(callee)),
+						);
+					}
+					if (aggregateChanged && wildcardReaders.has(functionId)) {
+						refresh.add(functionId);
+						follow(functionId, (inputs) => inputs.aggregate);
+					}
+				}
+				for (const functionId of changedInputs) reachInputs(functionId);
+				while (ports.length !== 0) {
+					const port = ports.pop()!;
+					const functionId = (port >>> 1) as CoreFunctionId;
+					if ((port & 1) === 0) follow(functionId, (inputs) => inputs.parameters);
+					else
+						for (const reader of returnReaders.get(functionId) ?? [])
+							if (inComponent(reader))
+								follow(reader, (inputs) => inputs.returns.has(functionId));
+				}
+			}
+			const members = resetWhole ? component.functions : active;
+			if (!resetWhole && active.size === 0 && refresh.size === 0) continue;
+			affectedFunctions += resetWhole ? component.functions.length : active.size;
 			const priorAggregate = anyScriptAggregate;
 			if (component.hasAnyScriptAggregate) anyScriptAggregate = undefined;
-			for (const id of component.functions) {
+			for (const id of resetWhole ? component.functions : resetReturns) {
+				const boundary = boundaryInputs.get(id)!;
 				summaries.set(id, {
-					...boundaryInputs.get(id)!,
+					...(resetWhole ? boundary : (summaries.get(id) ?? boundary)),
 					returnKind: 0,
 					returnFulfillmentKind: 0,
+					returnRecord: undefined,
 					returnHeapBrand: null,
 				});
 			}
-			const queue = [...component.functions];
+			for (const id of resetInputs) {
+				const fn = this.#program.function(id);
+				let inputs = boundaryInputs.get(id)!;
+				// Callers this solve does not evaluate keep passing their previous arguments.
+				for (const { caller, site } of incoming.get(id) ?? [])
+					if (inComponent(caller) && !active.has(caller))
+						inputs = mergeArguments(fn, site, valueAnalyses.get(caller)!, inputs);
+				summaries.set(id, {
+					...summaries.get(id)!,
+					parameterKinds: inputs.parameterKinds,
+					parameterFulfillmentKinds: inputs.parameterFulfillmentKinds,
+					receiverKind: inputs.receiverKind,
+				});
+			}
+			const queue = [...members];
 			const queued = new Set(queue);
 			const enqueue = (id: CoreFunctionId): boolean => {
-				if (owner.get(id) !== sccIndex || queued.has(id)) return false;
+				if (!inComponent(id) || queued.has(id) || (!resetWhole && !active.has(id)))
+					return false;
 				queued.add(id);
 				queue.push(id);
 				return true;
 			};
 			let cursor = 0;
 			let aggregateDirty = component.hasAnyScriptAggregate;
-			while (cursor < queue.length || aggregateDirty) {
+			let refreshReaders = !resetWhole;
+			while (cursor < queue.length || aggregateDirty || refreshReaders) {
+				if (cursor === queue.length && !aggregateDirty) {
+					// Local readers only need a new snapshot when a callee's final summary
+					// changed. Resetting that callee to bottom can temporarily change many.
+					refreshReaders = false;
+					for (const id of resetReturns) {
+						if (sameReturn(previous?.summaries.get(id), summaries.get(id)!)) continue;
+						for (const reader of returnReaders.get(id) ?? [])
+							if (inComponent(reader) && !active.has(reader)) refresh.add(reader);
+					}
+					for (const id of refresh) {
+						if (active.has(id)) continue;
+						active.add(id);
+						enqueue(id);
+						refreshedReaders++;
+					}
+					continue;
+				}
 				if (cursor === queue.length) {
 					aggregateDirty = false;
 					aggregateRecomputations++;
@@ -3663,7 +4064,7 @@ export class CoreProgramFlowEngine {
 					}
 				}
 			}
-			for (const functionId of component.functions) {
+			for (const functionId of members) {
 				const next = summaries.get(functionId)!;
 				const prior = previous?.summaries.get(functionId);
 				const returnChanged = !sameReturn(prior, next);
@@ -3677,6 +4078,9 @@ export class CoreProgramFlowEngine {
 					for (const caller of returnReaders.get(functionId) ?? []) {
 						if (owner.get(caller) === sccIndex) continue;
 						exactReverseCallerVisits++;
+						let changed = staleReturns.get(caller);
+						if (changed === undefined) staleReturns.set(caller, (changed = []));
+						changed.push(functionId);
 						force(caller);
 					}
 					if (
@@ -3697,6 +4101,7 @@ export class CoreProgramFlowEngine {
 				(priorAggregate?.returnKind !== anyScriptAggregate?.returnKind ||
 					priorAggregate?.returnHeapBrand !== anyScriptAggregate?.returnHeapBrand)
 			) {
+				aggregateChanged = true;
 				for (const caller of wildcardReaders) {
 					if (owner.get(caller) !== sccIndex) force(caller);
 				}
@@ -3706,7 +4111,7 @@ export class CoreProgramFlowEngine {
 			functions: functionIds.length,
 			functionsEvaluated,
 			evaluationsReused,
-			functionsReused: functionIds.length - affectedFunctions,
+			functionsReused: functionIds.length - affectedFunctions - refreshedReaders,
 			affectedFunctions,
 			callerWakeups,
 			calleeWakeups,
@@ -3740,6 +4145,7 @@ export class CoreProgramFlowEngine {
 			summaries,
 			anyScriptAggregate,
 			anyScriptAggregateFixed: fixedAggregate,
+			flowSlices,
 			changedFunctions,
 			statistics,
 			values(functionId: CoreFunctionId) {

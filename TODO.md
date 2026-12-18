@@ -566,19 +566,15 @@ Runtime eval may remove source closure without invalidating authority closure.
       its body version is the remaining lever there. A lazy block-parameter fixpoint
       in conditional value kinds saves only about 0.2% of shape compile.
 
-- [ ] Make value-kind refreshes re-solve less than their whole dependency SCC. On the
-      frozen Node self-compile both value-kind refreshes see one dependency SCC of
-      about 5,660 of 12,706 functions. Return-reader and argument edges at function
-      granularity close it, not the any-script aggregate, and one dirty member resets
-      all of it: a refresh with 341 dirty functions affected 5,720, evaluated 5,032 and
-      changed no summary. Those two solves cost about 0.5 s of the 3.0 s spent in
-      program-flow refreshes. An exact fix needs finer dependencies, such as which
-      call results reach which call arguments inside a function, through record
-      fields too. The fixed per-refresh copies and rebuilds in call targets, summaries
-      and reachability are not the lever: moving their indexes between solves cut
-      those sections from about 0.57 to 0.17 s on Node but only 0.26% of native
-      retired instructions. The call-target worklist is 80 to 88% `analyzeLocal` on the
-      functions it re-analyzes.
+- [ ] Stop value-kind refreshes at functions whose summary didn't change. Port-level
+      dependencies (which inputs reach each return and callee argument) cut the largest
+      refresh component on the frozen Node self-compile from 5,668 to 968 functions and
+      the second refresh from 5,729 affected and 5,037 evaluated functions to 3,372 and
+      2,079, yet it changes no summary. A one-function edit inside that component still
+      affects a median of about 2,850 functions while at most 18 summaries change.
+      Re-solve the dirty functions first and propagate only from summaries that changed,
+      or track value-level flows through record fields, before relying on value kinds
+      for incremental reuse.
 
 - [ ] Maintain the structural CFG across edits instead of rebuilding it. With one
       control-flow bundle per function store, the frozen Node self-compile still

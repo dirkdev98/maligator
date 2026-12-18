@@ -3041,6 +3041,37 @@ export const CORE_PROGRAM_FLOW_VALUE_KIND_SEMANTICS: CoreProgramFlowValueKindSem
 				call,
 			);
 		},
+		returnDependencies(fn: CoreFunctionStore) {
+			const fields = coreRecordReturnKindInputs(fn);
+			const binary = fn.registry.get("binary")?.id;
+			if (fields.length === 0 || binary === undefined) return fields;
+			// Field kinds are read at their consumers, where an equality branch bounds the
+			// compared values by each other's kinds.
+			const values = [...fields];
+			for (const instruction of fn.opcodeSites().instructions([binary])) {
+				const operator = fn.instructionAttributes(instruction).operator;
+				if (
+					operator !== "===" &&
+					operator !== "!==" &&
+					operator !== "==" &&
+					operator !== "!="
+				)
+					continue;
+				const start = fn.kernel.instructionOperandStart(instruction);
+				values.push(fn.kernel.operandAt(start), fn.kernel.operandAt(start + 1));
+			}
+			return values;
+		},
+		promiseArrayDependencies(fn: CoreFunctionStore, instruction: CoreInstructionId) {
+			const promise = coreIntrinsicPromiseStaticCall(fn, instruction);
+			if (
+				(promise?.operation !== "Promise.any" && promise?.operation !== "Promise.race") ||
+				promise.firstArgument === undefined
+			)
+				return undefined;
+			const array = corePromiseArrayInputs(fn, promise.firstArgument);
+			return array?.call === instruction ? array.elements : undefined;
+		},
 		top: COMPILER_VALUE_KIND_TOP,
 		object: COMPILER_VALUE_KIND_OBJECT,
 		undefined: COMPILER_VALUE_KIND_UNDEFINED,
