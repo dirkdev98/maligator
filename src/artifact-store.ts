@@ -7,10 +7,13 @@ import {
 	copyFileSync,
 	lstatSync,
 	mkdirSync,
+	mkdtempSync,
 	openSync,
+	readdirSync,
 	readFileSync,
 	readSync,
 	renameSync,
+	rmdirSync,
 	rmSync,
 	statSync,
 	utimesSync,
@@ -19,7 +22,12 @@ import {
 import type { Stats } from "node:fs";
 import * as path from "node:path";
 import { writeFileAtomically } from "./atomic-file.ts";
-import { recordCacheGrowth, touchCacheEntry } from "./cache-management.ts";
+import {
+	ARTIFACT_STORE_DIRECTORY,
+	pinCacheArtifact,
+	recordCacheGrowth,
+	touchCacheEntry,
+} from "./cache-management.ts";
 import { processIsAlive } from "./process-state.ts";
 import { MALIGATOR_VERSION } from "./version.ts";
 
@@ -120,7 +128,14 @@ function assertOutputName(value: string): void {
 
 function artifactBlobPath(root: string, digest: string): string {
 	assertDigest("artifact digest", digest);
-	return path.join(root, "blobs", "sha256", digest.slice(0, 2), digest.slice(2));
+	return path.join(
+		root,
+		ARTIFACT_STORE_DIRECTORY,
+		"blobs",
+		"sha256",
+		digest.slice(0, 2),
+		digest.slice(2),
+	);
 }
 
 function actionManifestPath(
@@ -132,7 +147,14 @@ function actionManifestPath(
 	assertSegment("stage", stage);
 	assertDigest("producer digest", producer);
 	assertDigest("action digest", action);
-	return path.join(root, "actions", stage, producer, `${action}.json`);
+	return path.join(
+		root,
+		ARTIFACT_STORE_DIRECTORY,
+		"actions",
+		stage,
+		producer,
+		`${action}.json`,
+	);
 }
 
 /** Hash complete file bytes without requiring a file-sized Buffer or string. */
@@ -165,6 +187,58 @@ export function fileIdentity(stats: Stats): string {
 /** Whether `fileIdentity` may stand for content hashed at `hashedAtMs`. */
 export function settledFileIdentity(stats: Stats, hashedAtMs: number): boolean {
 	return hashedAtMs - Math.max(stats.mtimeMs, stats.ctimeMs) > SETTLED_TIMESTAMP_MS;
+}
+
+// A lazy read can reject a revision whose stat still matches its manifest.
+const rejectedArtifacts = new Map<string, string>();
+
+export function artifactRevisionRejected(file: string, stats: Stats): boolean {
+	const rejected = rejectedArtifacts.get(file);
+	if (rejected === undefined) return false;
+	if (rejected === fileIdentity(stats)) return true;
+	rejectedArtifacts.delete(file);
+	return false;
+}
+
+export function acceptVerifiedArtifact(file: string): void {
+	rejectedArtifacts.delete(file);
+}
+
+export class ArtifactReadError extends Error {
+	constructor(file: string, cause?: unknown) {
+		super(`could not read verified artifact: ${file}`, { cause });
+	}
+}
+
+function consumeArtifact<T>(file: string, read: () => T | undefined): T {
+	let identity: string | undefined;
+	try {
+		const stats = lstatSync(file);
+		if (stats.isFile()) {
+			identity = fileIdentity(stats);
+			const value = read();
+			if (value !== undefined) return value;
+		}
+	} catch (error) {
+		if (identity !== undefined) rejectedArtifacts.set(file, identity);
+		throw new ArtifactReadError(file, error);
+	}
+	if (identity !== undefined) rejectedArtifacts.set(file, identity);
+	throw new ArtifactReadError(file);
+}
+
+/** Verify the exact bytes returned to a memory consumer. */
+export function readVerifiedArtifact(file: string, digest: string): Uint8Array {
+	return consumeArtifact(file, () => {
+		const contents = readFileSync(file);
+		if (artifactDigest(contents) !== digest) return undefined;
+		return new Uint8Array(contents.buffer, contents.byteOffset, contents.byteLength);
+	});
+}
+
+/** Verify a file destined for a separate process without keeping the contents in memory. */
+export function verifyArtifactFile(file: string, digest: string): void {
+	consumeArtifact(file, () => (artifactFileDigest(file) === digest ? true : undefined));
 }
 
 // Every action read validates its blobs, and a process reads the runtime archive and
@@ -218,6 +292,18 @@ export function copyPrivately(source: string, destination: string, size: number)
 
 const BLOB_LOCK_WAIT_MS = 10 * 60 * 1000;
 
+/** Serialize replacement of bytes shared by independent cache records. */
+export function withArtifactFileLock<T>(lock: string, publish: () => T): T {
+	const release = acquireStoreLock(lock, BLOB_LOCK_WAIT_MS);
+	if (release === undefined)
+		throw new Error(`timed out waiting for artifact lock ${lock}`);
+	try {
+		return publish();
+	} finally {
+		release();
+	}
+}
+
 /**
  * Writes the blob for `digest` from `source`, or leaves a blob that became valid while
  * this process waited. The lock is named by the digest because the action lock cannot
@@ -228,23 +314,19 @@ const BLOB_LOCK_WAIT_MS = 10 * 60 * 1000;
  */
 function publishBlob(root: string, digest: string, source: string, size: number): void {
 	const blob = artifactBlobPath(root, digest);
-	const release = acquireStoreLock(
-		path.join(root, "locks", path.relative(root, blob)),
-		BLOB_LOCK_WAIT_MS,
+	withArtifactFileLock(
+		path.join(path.dirname(blob), `.${path.basename(blob)}.lock`),
+		() => {
+			if (validBlob(blob, digest, size)) return;
+			const previous = lstatSync(blob, { throwIfNoEntry: false });
+			// A rename cannot replace a directory, and no reader accepts one as a blob.
+			if (previous?.isDirectory() === true)
+				rmSync(blob, { recursive: true, force: true });
+			publishFileAtomically(source, blob, size);
+			const growth = size - (previous?.isFile() === true ? previous.size : 0);
+			if (growth > 0) recordCacheGrowth(root, growth);
+		},
 	);
-	if (release === undefined)
-		throw new Error(`timed out waiting to publish artifact blob ${digest}`);
-	try {
-		if (validBlob(blob, digest, size)) return;
-		const previous = lstatSync(blob, { throwIfNoEntry: false });
-		// A rename cannot replace a directory, and no reader accepts one as a blob.
-		if (previous?.isDirectory() === true) rmSync(blob, { recursive: true, force: true });
-		publishFileAtomically(source, blob, size);
-		const growth = size - (previous?.isFile() === true ? previous.size : 0);
-		if (growth > 0) recordCacheGrowth(root, growth);
-	} finally {
-		release();
-	}
 }
 
 function publishFileAtomically(source: string, destination: string, size: number): void {
@@ -317,7 +399,8 @@ export function readArtifactAction(
 		)
 			return undefined;
 		const blob = artifactBlobPath(root, output.digest);
-		if (!validBlob(blob, output.digest, output.size)) return undefined;
+		if (!pinCacheArtifact(root, blob) || !validBlob(blob, output.digest, output.size))
+			return undefined;
 		const { name, digest, size, mode } = output;
 		outputs.push({ name, digest, size, mode, path: blob });
 	}
@@ -347,6 +430,8 @@ export function publishArtifactAction(
 			throw new Error(`artifact output is not a file: ${publication.file}`);
 		const digest = artifactFileDigest(publication.file);
 		const blob = artifactBlobPath(root, digest);
+		if (!pinCacheArtifact(root, blob))
+			throw new Error(`unable to pin artifact blob ${digest}`);
 		if (!validBlob(blob, digest, stats.size))
 			publishBlob(root, digest, publication.file, stats.size);
 		return {
@@ -395,8 +480,14 @@ export function materializeArtifact(output: ArtifactOutput, destination: string)
 	}
 }
 
-interface ActionLockOwner {
-	pid: number;
+function removeLockOwner(lock: string, owner: string): void {
+	rmSync(path.join(lock, owner), { force: true });
+	try {
+		rmdirSync(lock);
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code !== "ENOENT" && code !== "ENOTEMPTY" && code !== "EEXIST") throw error;
+	}
 }
 
 /**
@@ -405,53 +496,52 @@ interface ActionLockOwner {
  */
 function acquireStoreLock(lock: string, waitMs: number): (() => void) | undefined {
 	const startedAt = Date.now();
-	mkdirSync(path.dirname(lock), { recursive: true });
-	for (;;) {
-		try {
-			mkdirSync(lock);
-			writeFileSync(
-				path.join(lock, "owner.json"),
-				`${JSON.stringify({ pid: process.pid } satisfies ActionLockOwner)}\n`,
-			);
-			return () =>
-				rmSync(lock, {
-					recursive: true,
-					force: true,
-					maxRetries: 3,
-					retryDelay: 10,
-				});
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+	const directory = path.dirname(lock);
+	mkdirSync(directory, { recursive: true });
+	const pending = mkdtempSync(path.join(directory, `.claim-${process.pid}-`));
+	const owner = `${process.pid}-${randomUUID()}`;
+	let acquired = false;
+	try {
+		writeFileSync(path.join(pending, owner), "");
+		for (;;) {
 			try {
-				const owner = JSON.parse(
-					readFileSync(path.join(lock, "owner.json"), "utf8"),
-				) as ActionLockOwner;
-				if (!Number.isInteger(owner.pid) || !processIsAlive(owner.pid)) {
-					rmSync(lock, { recursive: true, force: true });
+				// Install the owner and lock together. Dead-owner cleanup removes only
+				// its own marker, so concurrent takeovers cannot remove a new owner.
+				renameSync(pending, lock);
+				acquired = true;
+				return () => removeLockOwner(lock, owner);
+			} catch (error) {
+				const code = (error as NodeJS.ErrnoException).code;
+				if (code !== "EEXIST" && code !== "ENOTEMPTY" && code !== "EPERM") throw error;
+			}
+			let owners: Array<string>;
+			try {
+				owners = readdirSync(lock);
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+				continue;
+			}
+			const [current] = owners;
+			const pid = Number(current?.split("-", 1)[0]);
+			if (current !== undefined && Number.isInteger(pid) && pid > 0) {
+				if (!processIsAlive(pid)) {
+					removeLockOwner(lock, current);
 					continue;
 				}
-			} catch {
+			} else if (current === undefined) {
 				try {
-					// A new owner has created the lock but not yet recorded itself.
-					if (Date.now() - statSync(lock).mtimeMs < 5_000) {
-						if (Date.now() - startedAt >= waitMs) return undefined;
-						Atomics.wait(waitBuffer, 0, 0, 50);
-						continue;
-					}
-				} catch {
-					continue;
+					rmdirSync(lock);
+				} catch (error) {
+					const code = (error as NodeJS.ErrnoException).code;
+					if (code !== "ENOENT" && code !== "ENOTEMPTY" && code !== "EEXIST") throw error;
 				}
-				rmSync(lock, {
-					recursive: true,
-					force: true,
-					maxRetries: 3,
-					retryDelay: 10,
-				});
 				continue;
 			}
 			if (Date.now() - startedAt >= waitMs) return undefined;
 			Atomics.wait(waitBuffer, 0, 0, 50);
 		}
+	} finally {
+		if (!acquired) rmSync(pending, { recursive: true, force: true });
 	}
 }
 
@@ -462,7 +552,7 @@ function actionLockPath(
 	action: string,
 ): string {
 	const manifest = actionManifestPath(root, stage, producer, action);
-	return path.join(root, "locks", path.relative(path.join(root, "actions"), manifest));
+	return path.join(path.dirname(manifest), `.${path.basename(manifest)}.lock`);
 }
 
 /** Takes the action's lock only if no live process holds it, and returns its release. */

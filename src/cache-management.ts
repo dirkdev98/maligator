@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { hash, randomUUID } from "node:crypto";
 import {
 	appendFileSync,
 	existsSync,
@@ -8,6 +8,7 @@ import {
 	readdirSync,
 	readFileSync,
 	renameSync,
+	rmdirSync,
 	rmSync,
 	statfsSync,
 	statSync,
@@ -22,6 +23,7 @@ import {
 	maligatorCacheBaseDirectory,
 	maligatorCacheDirectory,
 } from "./cache-root.ts";
+import { removeAtProcessEnd } from "./process-scratch.ts";
 import { processIsAlive } from "./process-state.ts";
 
 const GIB = 1024 ** 3;
@@ -30,6 +32,12 @@ const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 const LEASE_DIRECTORY = ".leases";
 const PRUNE_LOCK = ".prune-lock";
+const ARTIFACT_PINS = ".artifact-pins-v1";
+const ARTIFACT_REMOVAL = "artifact-removal";
+// Older installations treat these families as unmanaged and never sweep their entries.
+export const ARTIFACT_STORE_DIRECTORY = "artifact-store-v2";
+export const FRONTEND_ARTIFACT_DIRECTORY = "frontend-v2";
+export const BUILD_FRONTEND_DIRECTORY = "build-frontend-v2";
 const ZIG_LOCAL = "zig/local";
 const ZIG_LOCAL_PRUNE = "zig-local";
 const TEST_SUITE_SMOKE_FILE = "test-suite-smoke.json";
@@ -73,10 +81,12 @@ interface CacheFamilyPolicy {
 
 const CACHE_FAMILIES: Array<CacheFamilyPolicy> = [
 	{ path: "build-frontend", keep: 64, entryKind: "grandchildren" },
+	{ path: BUILD_FRONTEND_DIRECTORY, keep: 64, entryKind: "grandchildren" },
 	{ path: "build-fragments", keep: 64, entryKind: "grandchildren" },
 	{ path: "dependency-fragments", keep: 64, entryKind: "grandchildren" },
 	{ path: "test", keep: 64, entryKind: "grandchildren" },
 	{ path: "frontend", keep: 512, entryKind: "grandchildren" },
+	{ path: FRONTEND_ARTIFACT_DIRECTORY, keep: 512, entryKind: "grandchildren" },
 	{ path: "compiler-wire", keep: 2 },
 	{ path: "test262-corpora", keep: 2 },
 	{ path: "test262-artifacts", keep: 2 },
@@ -313,11 +323,14 @@ function activeCacheCommands(
 }
 
 function managedEntries(root: string): Array<CacheEntry> {
+	const artifactStore = path.join(root, ARTIFACT_STORE_DIRECTORY);
 	return [
 		...CACHE_FAMILIES.flatMap((policy) => familyEntries(root, policy)),
 		...zigEntries(root),
 		...actionEntries(root),
 		...blobEntries(root),
+		...actionEntries(artifactStore),
+		...blobEntries(artifactStore),
 	];
 }
 
@@ -325,8 +338,116 @@ const MANAGED_ROOTS = new Set([
 	...CACHE_FAMILIES.map((policy) => policy.path.split("/")[0]!),
 	"actions",
 	"blobs",
+	ARTIFACT_STORE_DIRECTORY,
 	"zig",
 ]);
+
+const readerId = `${process.pid}-${randomUUID()}`;
+const pinnedFiles = new Set<string>();
+const pinWait = new Int32Array(new SharedArrayBuffer(4));
+
+function pinDirectory(root: string, key: string): string {
+	return path.join(root, ARTIFACT_PINS, key);
+}
+
+function removalPath(root: string): string {
+	return path.join(root, PRUNE_LOCK, ARTIFACT_REMOVAL);
+}
+
+function artifactPinKey(root: string, file: string): string {
+	return hash("sha256", path.relative(root, file), "hex");
+}
+
+function retiringArtifact(root: string, key: string): boolean {
+	if (!existsSync(path.join(root, PRUNE_LOCK))) return false;
+	try {
+		const [pid, retiringKey] = readFileSync(removalPath(root), "utf8").split("\n");
+		return retiringKey === key && processIsAlive(Number(pid));
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+		throw error;
+	}
+}
+
+/**
+ * Keep a versioned cache path available through external consumers such as the linker.
+ * Register before validating or opening the path. A sweep already committed to removal
+ * must finish first so validation observes the post-sweep state.
+ */
+export function pinCacheArtifact(root: string, file: string): boolean {
+	const resolved = path.resolve(file);
+	if (pinnedFiles.has(resolved)) return true;
+	try {
+		const clear = globalClearLock(root);
+		if (clear !== undefined && existsSync(clear)) return false;
+		const key = artifactPinKey(root, resolved);
+		const marker = path.join(pinDirectory(root, key), readerId);
+		mkdirSync(marker, { recursive: true });
+		if (clear !== undefined && existsSync(clear)) {
+			rmSync(marker, { recursive: true, force: true });
+			return false;
+		}
+		removeAtProcessEnd(marker);
+		while (retiringArtifact(root, key)) Atomics.wait(pinWait, 0, 0, 10);
+		pinnedFiles.add(resolved);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+function pinEntries(directory: string): Array<string> {
+	try {
+		return readdirSync(directory);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+		throw error;
+	}
+}
+
+function liveArtifactPins(directory: string, clean: boolean): boolean {
+	let pinned = false;
+	for (const reader of pinEntries(directory)) {
+		const pid = Number(reader.split("-", 1)[0]);
+		if (pid > 0 && processIsAlive(pid)) pinned = true;
+		else if (clean)
+			rmSync(path.join(directory, reader), { recursive: true, force: true });
+	}
+	if (clean && !pinned) {
+		try {
+			// A reader registering during this scan may have made the bucket nonempty.
+			rmdirSync(directory);
+		} catch (error) {
+			const code = (error as NodeJS.ErrnoException).code;
+			if (code !== "ENOENT" && code !== "ENOTEMPTY" && code !== "EEXIST") throw error;
+		}
+	}
+	return pinned;
+}
+
+function sweepArtifactPins(root: string, clean: boolean): boolean {
+	let live = false;
+	for (const key of pinEntries(path.join(root, ARTIFACT_PINS))) {
+		if (liveArtifactPins(pinDirectory(root, key), clean)) live = true;
+	}
+	return live;
+}
+
+/** The current sweeper owns the removal marker under its existing cache-wide lock. */
+function removeCacheArtifact(root: string, file: string, dryRun: boolean): boolean {
+	const key = artifactPinKey(root, file);
+	const directory = pinDirectory(root, key);
+	if (dryRun) return !liveArtifactPins(directory, false);
+	const removal = removalPath(root);
+	writeFileAtomically(removal, `${process.pid}\n${key}\n`);
+	try {
+		if (liveArtifactPins(directory, true)) return false;
+		rmSync(file, { recursive: true, force: true });
+		return true;
+	} finally {
+		rmSync(removal, { force: true });
+	}
+}
 
 function unmanagedBytes(root: string): number {
 	if (!existsSync(root)) return 0;
@@ -488,10 +609,12 @@ function actionBlobDigests(file: string): Array<string> {
 	}
 }
 
-function blobDigest(root: string, file: string): string | undefined {
-	const relative = path.relative(path.join(root, "blobs", "sha256"), file);
-	const digest = relative.split(path.sep).join("");
-	return /^[0-9a-f]{64}$/.test(digest) ? digest : undefined;
+function actionBlobFiles(root: string, action: string): Array<string> {
+	const versioned = path.join(root, ARTIFACT_STORE_DIRECTORY);
+	const store = action.startsWith(versioned + path.sep) ? versioned : root;
+	return actionBlobDigests(action).map((digest) =>
+		path.join(store, "blobs", "sha256", digest.slice(0, 2), digest.slice(2)),
+	);
 }
 
 function retainedPerFamily(entries: Array<CacheEntry>, keep: number): Set<string> {
@@ -531,15 +654,13 @@ function pruneLocked(
 	const emergency = before.totalBytes > maxBytes * 2;
 	const removed: Array<CacheEntry> = [];
 	const removedPaths = new Set<string>();
-	const linkedBinaryDigests = new Set(
+	const linkedBinaryBlobs = new Set(
 		before.entries
 			.filter((candidate) => candidate.family === LINKED_BINARY_FAMILY)
-			.flatMap((candidate) => actionBlobDigests(candidate.path)),
+			.flatMap((candidate) => actionBlobFiles(root, candidate.path)),
 	);
 	const protectionMs = (candidate: CacheEntry): number =>
-		candidate.family === LINKED_BINARY_FAMILY ||
-		(candidate.family === "blobs" &&
-			linkedBinaryDigests.has(blobDigest(root, candidate.path) ?? ""))
+		candidate.family === LINKED_BINARY_FAMILY || linkedBinaryBlobs.has(candidate.path)
 			? Math.min(protectMs, LINKED_BINARY_PROTECTION_MS)
 			: protectMs;
 	const recordRemoval = (candidate: CacheEntry): void => {
@@ -553,7 +674,13 @@ function pruneLocked(
 		if (removedPaths.has(candidate.path)) return false;
 		if (!dryRun && nowMs - lastUsedMs(candidate.path) < protectionMs(candidate))
 			return false;
-		if (!dryRun) rmSync(candidate.path, { recursive: true, force: true });
+		const hasPins =
+			candidate.family === FRONTEND_ARTIFACT_DIRECTORY ||
+			(candidate.family === "blobs" &&
+				candidate.path.startsWith(path.join(root, ARTIFACT_STORE_DIRECTORY) + path.sep));
+		if (hasPins) {
+			if (!removeCacheArtifact(root, candidate.path, dryRun)) return false;
+		} else if (!dryRun) rmSync(candidate.path, { recursive: true, force: true });
 		recordRemoval(candidate);
 		return true;
 	};
@@ -579,24 +706,16 @@ function pruneLocked(
 		candidate.family.startsWith("actions/"),
 	);
 	const blobs = before.entries.filter((candidate) => candidate.family === "blobs");
-	const blobByDigest = new Map(
-		blobs.flatMap((candidate) => {
-			const digest = blobDigest(root, candidate.path);
-			return digest === undefined ? [] : [[digest, candidate] as const];
-		}),
-	);
+	const blobByPath = new Map(blobs.map((candidate) => [candidate.path, candidate]));
 	const references = new Map<string, number>();
 	for (const action of actions) {
-		for (const digest of new Set(actionBlobDigests(action.path))) {
-			references.set(digest, (references.get(digest) ?? 0) + 1);
+		for (const file of new Set(actionBlobFiles(root, action.path))) {
+			references.set(file, (references.get(file) ?? 0) + 1);
 		}
 	}
 
 	for (const blob of blobs
-		.filter((candidate) => {
-			const digest = blobDigest(root, candidate.path);
-			return digest === undefined || !references.has(digest);
-		})
+		.filter((candidate) => !references.has(candidate.path))
 		.filter(eligible)
 		.sort((left, right) => left.lastUsedMs - right.lastUsedMs)) {
 		if (projectedBytes <= maxBytes) break;
@@ -687,12 +806,12 @@ function pruneLocked(
 			.filter((item) => !retained.has(item.path) && eligible(item))
 			.sort((left, right) => left.lastUsedMs - right.lastUsedMs)) {
 			if (projectedBytes <= maxBytes) break;
-			const digests = new Set(actionBlobDigests(candidate.path));
+			const files = new Set(actionBlobFiles(root, candidate.path));
 			if (!remove(candidate)) continue;
-			for (const digest of digests) {
-				const remaining = (references.get(digest) ?? 1) - 1;
-				references.set(digest, remaining);
-				const blob = blobByDigest.get(digest);
+			for (const file of files) {
+				const remaining = (references.get(file) ?? 1) - 1;
+				references.set(file, remaining);
+				const blob = blobByPath.get(file);
 				if (remaining === 0 && blob !== undefined) remove(blob);
 			}
 		}
@@ -757,7 +876,10 @@ export function pruneMaligatorCache(options: CachePruneOptions = {}): CachePrune
 	const dryRun = options.dryRun ?? false;
 	const lockPath = acquirePruneLock(root);
 	try {
-		if (!dryRun) activeCacheCommands(root, true);
+		if (!dryRun) {
+			activeCacheCommands(root, true);
+			sweepArtifactPins(root, true);
+		}
 		let result: CachePruneResult | undefined;
 		const prune = () => {
 			const before = inspectMaligatorCache(root);
@@ -810,6 +932,7 @@ export function maintainMaligatorCache(
 		const nowMs = options.nowMs ?? Date.now();
 		const freeBytes = options.freeBytes ?? volumeFreeBytes(root);
 		activeCacheCommands(root, true);
+		sweepArtifactPins(root, true);
 		let result: CacheMaintenanceResult | undefined;
 		remeasure(root, nowMs, () => {
 			const before = inspectMaligatorCache(root);
@@ -1005,13 +1128,16 @@ export function clearAllMaligatorCaches(cacheBaseOverride?: string): CacheClearR
 			.filter((name) => name !== GLOBAL_CLEAR_LOCK)
 			.map((name) => path.join(base, name));
 		let active = 0;
+		let pinned = false;
 		for (const child of children) {
 			if (!statSync(child).isDirectory()) continue;
 			if (existsSync(path.join(child, PRUNE_LOCK))) {
 				throw new Error("Maligator cache prune is active");
 			}
 			active += activeCacheCommands(child, true).length;
+			pinned = sweepArtifactPins(child, true) || pinned;
 		}
+		if (pinned) throw new Error("Refusing to clear while Maligator artifacts are in use");
 		if (active > 0) {
 			throw new Error(
 				`Refusing to clear while ${active} Maligator command${active === 1 ? " is" : "s are"} active`,

@@ -13,8 +13,8 @@ import * as path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
 	artifactActionKey,
+	artifactDigest,
 	artifactProducer,
-	publishArtifactAction,
 } from "../src/artifact-store.ts";
 import {
 	cacheBudget,
@@ -82,17 +82,27 @@ function artifact(
 	return directory;
 }
 
-/** Publishes a one-output action, last used `idleMs` before the prune, and its paths. */
+/** A legacy one-output action left by an earlier installation. */
 function publishedAction(root: string, stage: string, index: number, idleMs: number) {
 	const producer = artifactProducer(stage, 1, "test");
 	const action = artifactActionKey(producer, index);
-	const output = path.join(root, `${stage}-${index}`);
-	writeFileSync(output, `${stage} ${index} `.repeat(100));
-	const blob = publishArtifactAction(root, stage, producer, action, [
-		{ name: "output", file: output },
-	]).outputs[0]!.path;
-	rmSync(output);
+	const bytes = Buffer.from(`${stage} ${index} `.repeat(100));
+	const digest = artifactDigest(bytes);
+	const blob = path.join(root, "blobs", "sha256", digest.slice(0, 2), digest.slice(2));
 	const manifest = path.join(root, "actions", stage, producer, `${action}.json`);
+	mkdirSync(path.dirname(blob), { recursive: true });
+	mkdirSync(path.dirname(manifest), { recursive: true });
+	writeFileSync(blob, bytes);
+	writeFileSync(
+		manifest,
+		JSON.stringify({
+			schema: 1,
+			stage,
+			producer,
+			action,
+			outputs: [{ name: "output", digest, size: bytes.byteLength, mode: 0o644 }],
+		}),
+	);
 	const usedAt = new Date(pruneNowMs - idleMs);
 	for (const target of [manifest, blob]) utimesSync(target, usedAt, usedAt);
 	return { manifest, blob };

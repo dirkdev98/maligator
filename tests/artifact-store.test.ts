@@ -21,6 +21,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
+import { ARTIFACT_STORE_DIRECTORY } from "../src/cache-management.ts";
 
 const cloneFailure = vi.hoisted(() => ({ active: false }));
 
@@ -99,7 +100,14 @@ function publishExample(root: string, input: string) {
 	return {
 		source,
 		blob: artifactOutput(published, "object").path,
-		manifest: path.join(root, "actions", "example", producer, `${action}.json`),
+		manifest: path.join(
+			root,
+			ARTIFACT_STORE_DIRECTORY,
+			"actions",
+			"example",
+			producer,
+			`${action}.json`,
+		),
 		read: () => readArtifactAction(root, "example", producer, action),
 		republish: () =>
 			publishArtifactAction(root, "example", producer, action, publications),
