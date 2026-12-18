@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
+import { ARTIFACT_STORE_DIRECTORY } from "../../../src/cache-management.ts";
 import { maligatorCacheDirectory } from "../../../src/cache-root.ts";
 import { developmentCompilerInstallation } from "../../../src/cli-commands.ts";
 import { parseCliArgs } from "../../../src/cli.ts";
@@ -20,6 +21,11 @@ let observedLock: string | undefined;
 let polling: ReturnType<typeof setInterval> | undefined;
 let output: string | undefined;
 const started = performance.now();
+const actionDirectory = path.join(
+	maligatorCacheDirectory(),
+	ARTIFACT_STORE_DIRECTORY,
+	"actions",
+);
 
 // The test kills this process at its deadline, so the phase trace is the only record of
 // whether a timed-out run was draining, rebuilding the runtime or stuck.
@@ -29,6 +35,8 @@ function trace(phase: CompilationPhase): void {
 	);
 }
 
+// Action locks are `.<manifest>.lock` directories beside their manifests, holding one
+// `<pid>-<id>` entry per owner.
 function ownedLock(directory: string): string | undefined {
 	let entries;
 	try {
@@ -37,17 +45,18 @@ function ownedLock(directory: string): string | undefined {
 		return undefined;
 	}
 	for (const entry of entries) {
-		const file = path.join(directory, entry.name);
-		if (entry.isDirectory()) {
-			const found = ownedLock(file);
+		if (!entry.isDirectory()) continue;
+		const child = path.join(directory, entry.name);
+		if (!entry.name.endsWith(".lock")) {
+			const found = ownedLock(child);
 			if (found !== undefined) return found;
-		} else if (entry.name === "owner.json") {
-			try {
-				const owner = JSON.parse(readFileSync(file, "utf8")) as { pid: number };
-				if (owner.pid === process.pid) return path.dirname(file);
-			} catch {
-				// Lock publication and release can race this read-only observation.
-			}
+			continue;
+		}
+		try {
+			if (readdirSync(child).some((owner) => owner.startsWith(`${process.pid}-`)))
+				return child;
+		} catch {
+			// Lock publication and release can race this read-only observation.
 		}
 	}
 	return undefined;
@@ -63,7 +72,7 @@ try {
 				trace(phase);
 				if (phase.label !== "Build native binary" || phase.state !== "started") return;
 				polling = setInterval(() => {
-					observedLock = ownedLock(path.join(maligatorCacheDirectory(), "locks"));
+					observedLock = ownedLock(actionDirectory);
 					if (observedLock === undefined) return;
 					clearInterval(polling);
 					controller.abort(new Error("cancel while native action owns its lock"));
@@ -78,10 +87,7 @@ try {
 	}
 	if (!rejected || observedLock === undefined)
 		throw new Error("did not cancel an in-flight native action before publication");
-	if (
-		existsSync(observedLock) ||
-		ownedLock(path.join(maligatorCacheDirectory(), "locks"))
-	)
+	if (existsSync(observedLock) || ownedLock(actionDirectory))
 		throw new Error("cancelled compilation retained an action lock after drain");
 	const next = await service.prepare(command, { compact: true, onPhase: trace });
 	output = next.binaryPath!;
