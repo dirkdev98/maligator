@@ -539,15 +539,16 @@ Runtime eval may remove source closure without invalidating authority closure.
       exhaustion. Add only counters needed to prove limits and require end-to-end evidence
       before narrowing indexes or growing caches.
 
-- [ ] Reopen the primary worker pilot. With the join recheck, lookahead-32 run-ahead
-      commits 12,304 of 12,593 frozen self-compile attempts, holding 17.0 s of the
-      17.6 s native-priced session time. The four-participant replay of two native runs,
-      recheck cost included, saves 4.13 s (heavy load) and 8.11 s (lighter load) with
-      largest-ready-first against the 4.01 s gate, and 2.12 s and 6.83 s with dynamic
-      batches (indicative, loaded laptop). Confirm the margin with interleaved native
-      runs on an idle machine, cut owner publication (163 to 329 µs per turn, the
-      largest owner cost), then send attempts to workers with their symbolic function
-      record and the committed functions their cell proofs read.
+- [ ] Reopen the primary worker pilot. Lookahead 32 still commits 12,304 of
+      12,593 frozen self-compile attempts. The join adopts verified private
+      stores when references retain their IDs. Native owner publication fell
+      from 211–216 to 18–20 µs per committed turn in two interleaved pairs
+      (indicative, loaded laptop). The four-participant replay with measured
+      transport and proof-read setup and refresh saves 5.17–5.77 s with
+      largest-ready-first against a 4.01 s gate, or 4.36–4.93 s with the old
+      receiver checks and rebuild charged as well. Send attempts with their
+      symbolic records, retain proof-read bodies on workers and measure the
+      real ordered join on an idle machine.
 
 - [ ] Keep the bodies cell proofs read on primary workers. Attempts read 5,500 other
       functions (58 MB); shipping them per attempt costs about 42 s of native owner
@@ -555,9 +556,7 @@ Runtime eval may remove source closure without invalidating authority closure.
       worker, native) and refresh the 3,890 that commit in the loop before a later read
       by forwarding the result bytes workers return. Send the attempt's own record by
       structured clone (1.49 s owner over all sessions, native) or a trusted codec mode
-      without checksum and extent checks (codec v1: 2.67 s). With these costs the
-      four-participant replay saves 5.43 s on the lighter native run and 1.5 s on the
-      loaded one, against the 4.01 s gate.
+      without checksum and extent checks (codec v1: 2.67 s).
 
 - [ ] Persist the input revision and effects of a primary session around its symbolic
       function record. Canonicalize retired instruction storage and relocate staged

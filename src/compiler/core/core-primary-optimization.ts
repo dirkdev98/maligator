@@ -142,6 +142,13 @@ export function runCorePrimaryLoop(
 						now,
 						times,
 						() => runSession(id, measurePhase(times), privateResources, privateOptions),
+						() =>
+							verifyCoreFunction(
+								program,
+								id,
+								{ stage: "pre-optimization" },
+								context.facts.world,
+							),
 					),
 				);
 			};
@@ -164,13 +171,6 @@ export function runCorePrimaryLoop(
 					isolate,
 					discarded,
 					now,
-					() =>
-						verifyCoreFunction(
-							program,
-							id,
-							{ stage: "pre-optimization" },
-							context.facts.world,
-						),
 				);
 				let ownerRunNs = 0;
 				let ownerOperations = attempt?.ownerOperations;
@@ -274,7 +274,6 @@ function settleCorePrimaryAttempt(
 	isolate: boolean,
 	discarded: boolean,
 	now: () => number,
-	verify: () => void,
 ): CorePrimarySettlement {
 	// A diagnostic attempt that stepped past blockers still meets validation and the
 	// table-ID check, so the report sees what each later stage would add. It never
@@ -289,6 +288,7 @@ function settleCorePrimaryAttempt(
 			relocateNs: 0,
 			fallbackStage: isolate ? "dispatch" : undefined,
 			fallbackReasons: isolate ? [abort] : [],
+			fallbackDetail: attempt?.abortDetail,
 			blockers: blockersAt("dispatch", [
 				...stepped,
 				...(stepped.includes(abort) ? [] : [abort]),
@@ -324,7 +324,7 @@ function settleCorePrimaryAttempt(
 		const publish = program._preparePrimaryFunctionCommit(
 			turn,
 			attempt.result,
-			verify,
+			undefined,
 			(rejected) => {
 				failures = rejected;
 				validatedAt = now();
@@ -395,6 +395,7 @@ interface CorePrimaryAttempt {
 	readonly turn: ReturnType<CoreProgram["_withPrimaryFunction"]> | undefined;
 	readonly result: CoreFunctionRecord | undefined;
 	readonly abort: CorePrimaryFallback | undefined;
+	readonly abortDetail?: string;
 	readonly dispatchNs: number;
 	readonly recordsNs: number;
 	readonly rebuildNs: number;
@@ -413,6 +414,7 @@ function dispatchCorePrimaryAttempt(
 	now: () => number,
 	times: ReadonlyMap<CoreOptimizationPhase, number>,
 	run: () => void,
+	verify: () => void,
 ): CorePrimaryAttempt {
 	const startedAt = now();
 	trace?.beginOwnerOperations(id);
@@ -448,8 +450,17 @@ function dispatchCorePrimaryAttempt(
 		if (!(error instanceof CorePrimaryOwnerOnly)) throw error;
 		abort = error.reason;
 	}
-	const ranAt = now();
-	const result = turn === undefined ? undefined : working.functionRecord();
+	let result: CoreFunctionRecord | undefined;
+	let abortDetail: string | undefined;
+	if (turn !== undefined) {
+		try {
+			result = program._recordVerifiedPrimaryFunctionResult(turn, verify);
+		} catch (error) {
+			if (!(error instanceof Error)) throw error;
+			abort = "invalid-record";
+			abortDetail = error.message;
+		}
+	}
 	const endedAt = now();
 	return {
 		after,
@@ -458,10 +469,11 @@ function dispatchCorePrimaryAttempt(
 		turn,
 		result,
 		abort,
+		abortDetail,
 		dispatchNs: runStartedAt - startedAt + reads.ownerNs,
-		recordsNs: recordedAt - startedAt + endedAt - ranAt,
+		recordsNs: recordedAt - startedAt,
 		rebuildNs: rebuiltAt - recordedAt,
-		runNs: ranAt - runStartedAt - reads.ownerNs,
+		runNs: endedAt - runStartedAt - reads.ownerNs,
 		totalNs: endedAt - startedAt,
 		ownerOperations: trace?.endOwnerOperations(),
 	};

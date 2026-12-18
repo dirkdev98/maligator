@@ -116,6 +116,7 @@ export class CorePrimaryTableRelocation {
 	readonly #prefix: TableSizes;
 	readonly #assigned: Partial<Record<CorePrimaryTable, Map<number, number>>> = {};
 	readonly #onMove: ((table: CorePrimaryTable) => void) | undefined;
+	#movesFunctionReferences = false;
 
 	constructor(prefix: TableSizes, onMove?: (table: CorePrimaryTable) => void) {
 		this.#prefix = prefix;
@@ -124,6 +125,10 @@ export class CorePrimaryTableRelocation {
 
 	get hasStringPrefix(): boolean {
 		return this.#prefix.string !== 0;
+	}
+
+	get movesFunctionReferences(): boolean {
+		return this.#movesFunctionReferences;
 	}
 
 	assign(table: CorePrimaryTable, symbolic: number, committed: number): void {
@@ -140,7 +145,11 @@ export class CorePrimaryTableRelocation {
 		if (prior !== undefined)
 			throw new Error(`Core primary replay changed a staged ${TABLE_NAMES[table]} index`);
 		assigned.set(symbolic, committed);
-		if (symbolic !== committed) this.#onMove?.(table);
+		if (symbolic !== committed) {
+			// Static description IDs occur in read effects, outside the function record.
+			if (table !== "description") this.#movesFunctionReferences = true;
+			this.#onMove?.(table);
+		}
 	}
 
 	resolve(table: CorePrimaryTable, index: unknown): number {
@@ -212,6 +221,11 @@ export class CorePrimaryProgramWrites {
 
 	get descriptionCount(): number {
 		return (this.#descriptions ?? this.#baseDescriptions)?.size ?? 0;
+	}
+
+	/** The function can name every entry visible in its private tables. */
+	privateReferences(): CorePrimaryTableRelocation {
+		return new CorePrimaryTableRelocation(tableSizes(this.tables, this.descriptionCount));
 	}
 
 	get stageNs(): number {

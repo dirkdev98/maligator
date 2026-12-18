@@ -3164,6 +3164,7 @@ interface CorePrimaryFunctionTurn {
 	readonly descriptions: number;
 	readonly reads: CorePrimaryReads | undefined;
 	readonly writes: CorePrimaryProgramWrites;
+	verification?: { readonly record: CoreFunctionRecord; readonly verify: () => void };
 }
 
 export class CoreProgram {
@@ -3622,6 +3623,46 @@ export class CoreProgram {
 		return turn;
 	}
 
+	_recordVerifiedPrimaryFunctionResult(
+		turn: CorePrimaryFunctionTurn,
+		verify: () => void,
+	): CoreFunctionRecord {
+		if (!this.#canPublishPrimaryTurn(turn))
+			throw new Error("Cannot verify a Core primary result outside its dispatch prefix");
+		const record = turn.working.functionRecord();
+		this.#checkFunctionRecord(record);
+		const tables = turn.writes.tables;
+		relocateCorePrimaryRecordReferences(
+			record,
+			tables,
+			this,
+			turn.writes.privateReferences(),
+			turn.working.metadata === turn.committed.metadata,
+		);
+		this.#verifyPrimaryFunction(turn.committed, turn.working, tables, verify);
+		turn.verification = { record, verify };
+		return record;
+	}
+
+	#verifyPrimaryFunction(
+		committed: CoreFunctionStore,
+		result: CoreFunctionStore,
+		tables: CoreProgramTables | undefined,
+		verify: () => void,
+	): void {
+		const trace = this.#primaryTrace;
+		try {
+			this.#functions[committed.id] = result;
+			this.#primaryTrace = undefined;
+			this.#primaryVerificationTables = tables;
+			verify();
+		} finally {
+			this.#functions[committed.id] = committed;
+			this.#primaryVerificationTables = undefined;
+			this.#primaryTrace = trace;
+		}
+	}
+
 	_preparePrimaryFunctionCommit(
 		turn: CorePrimaryFunctionTurn,
 		record: CoreFunctionRecord,
@@ -3662,39 +3703,34 @@ export class CoreProgram {
 			onRelocation?.(prepared);
 			return undefined;
 		}
-		this.#checkFunctionRecord(record);
-		const resolved = relocateCorePrimaryRecordReferences(
-			record,
-			prepared.tables ?? this.#tables,
-			this,
-			prepared.relocation,
-			working.metadata === committed.metadata,
-		);
+		const local = verify === undefined && turn.verification?.record === record;
+		if (!local) this.#checkFunctionRecord(record);
+		const resolved =
+			local && !prepared.relocation.movesFunctionReferences
+				? record
+				: relocateCorePrimaryRecordReferences(
+						record,
+						prepared.tables ?? this.#tables,
+						this,
+						prepared.relocation,
+						working.metadata === committed.metadata,
+					);
 		reads?.relocateEffects(prepared.relocation);
 		onRelocation?.();
-		const rebuilt = this.#restoreFunctionRecord(
-			resolved,
-			working,
-			false,
-			resolved !== record,
-		);
-		if (verify !== undefined) {
-			const trace = this.#primaryTrace;
-			try {
-				this.#functions[committed.id] = rebuilt;
-				this.#primaryTrace = undefined;
-				this.#primaryVerificationTables = prepared.tables;
-				verify();
-			} finally {
-				this.#functions[committed.id] = committed;
-				this.#primaryVerificationTables = undefined;
-				this.#primaryTrace = trace;
-			}
-		}
+		// The table epoch guards the dispatch prefix, and replay checks all appends.
+		// With the verified body's IDs intact, every reference keeps its meaning.
+		const adopt = local && resolved === record;
+		const result = adopt
+			? working
+			: this.#restoreFunctionRecord(resolved, working, false, resolved !== record);
+		const verifyResult = verify ?? (local ? turn.verification!.verify : undefined);
+		if (!adopt && verifyResult !== undefined)
+			this.#verifyPrimaryFunction(committed, result, prepared.tables, verifyResult);
 		return () => {
 			if (
 				!this.#isPrimaryTurnCurrent(committed, working) ||
 				!coreFunctionVersionsAreCurrent(committed, turn.input) ||
+				(adopt && !coreFunctionVersionsAreCurrent(working, record.versions)) ||
 				revision !== this.#programFlowFunctions.length ||
 				tableRevision !== this.#tableRevision ||
 				descriptions !== this.staticDescriptionCount ||
@@ -3715,7 +3751,7 @@ export class CoreProgram {
 					this.#publishFunctionChange(change.functionId, change.domains, change.mask);
 				else for (const domain of change.domains) this.#versions[domain]++;
 			}
-			this.#functions[committed.id] = rebuilt;
+			this.#functions[committed.id] = result;
 			reads?.publishEffects();
 			return true;
 		};

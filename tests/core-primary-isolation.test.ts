@@ -7,6 +7,7 @@ import { CoreEditor } from "../src/compiler/core/core-editor.ts";
 import { CORE_RECORD_OWN_DATA_EFFECT_FACT } from "../src/compiler/core/core-internal-attributes.ts";
 import { coreOpcodeRegistry } from "../src/compiler/core/core-ir-opcodes.ts";
 import { analyzeCoreCapturedCellKinds } from "../src/compiler/core/core-ir-value-kinds.ts";
+import { verifyCoreFunction } from "../src/compiler/core/core-ir-verifier.ts";
 import { coreInstructionId, formatCoreProgram } from "../src/compiler/core/core-ir.ts";
 import { coreEvaluatorGlobalWrites } from "../src/compiler/core/core-module-globals.ts";
 import type { CoreInstrumentationMode } from "../src/compiler/core/core-optimization-report.ts";
@@ -344,7 +345,10 @@ function expectSerialPublication(
 	const serial = programForPrimaryTurn();
 	const earlierHeld = appendTurnFunction(held.program);
 	const earlierSerial = appendTurnFunction(serial.program);
-	const { turn, result } = stageTurn(held, later, new CorePrimaryReads());
+	const { turn } = stageTurn(held, later, new CorePrimaryReads());
+	const result = held.program._recordVerifiedPrimaryFunctionResult(turn, () =>
+		verifyCoreFunction(held.program, held.id),
+	);
 	const prefix = stageTurn(
 		{ program: held.program, id: earlierHeld },
 		earlier,
@@ -510,6 +514,30 @@ it("rejects a structurally valid result that names an unallocated global slot", 
 		"global slot",
 	);
 	expect(program.function(fixture.id).functionRecord()).not.toEqual(result);
+});
+
+it("rejects a locally verified result after a committed constant changes meaning", () => {
+	const fixture = programForPrimaryTurn();
+	const { program, id } = fixture;
+	const { turn } = stageTurn(
+		fixture,
+		(editor) => {
+			const { entry } = editor.function;
+			const value = editor.appendInstruction(entry, "createString", [], {
+				attributes: { stringIndex: 0 },
+			}).outputs[0]!;
+			editor.replaceTerminator(entry, { kind: "return", value });
+			editor.commit();
+		},
+		new CorePrimaryReads(),
+	);
+	const result = program._recordVerifiedPrimaryFunctionResult(turn, () =>
+		verifyCoreFunction(program, id),
+	);
+	program._configureProgramData({ stringConstants: [[66]] });
+
+	expect(program._preparePrimaryFunctionCommit(turn, result)).toBeUndefined();
+	expect(program.function(id).functionRecord()).not.toEqual(result);
 });
 
 it("rejects a held evaluator read after another function assigns its lexical slot", () => {
