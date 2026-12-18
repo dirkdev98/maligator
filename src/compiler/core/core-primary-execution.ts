@@ -10,7 +10,7 @@ export interface CorePrimarySessionMeasurement {
 	readonly commitNs: number;
 	readonly retryNs: number;
 	readonly totalNs: number;
-	readonly outcome: "serial" | "committed" | "discarded" | "owner-pass";
+	readonly outcome: "serial" | "committed" | "discarded";
 	readonly ownerOperations: Readonly<Record<string, number>>;
 }
 

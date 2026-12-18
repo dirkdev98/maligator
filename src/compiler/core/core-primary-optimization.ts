@@ -15,7 +15,6 @@ import type {
 import type { CorePrimaryExecutionOptions } from "./core-primary-execution.ts";
 import { CorePrimaryStaleProbe } from "./core-primary-probe.ts";
 import { CORE_PRIMARY_PHASES, CorePrimaryTrace } from "./core-primary-trace.ts";
-import { lowerPrivateRestIteration } from "./core-rest-iteration.ts";
 import type { CoreProgram } from "./core-store.ts";
 
 interface CorePrimarySessionPlan {
@@ -113,11 +112,8 @@ export function runCorePrimaryLoop(
 			plan.function,
 			privateStore ? privateStoreOptions : options,
 		).optimizePrimary(phase);
-	// A caller-supplied pass can retain the program, store or a callback across turns.
 	const inlineResources =
-		execution?.mode === "inline" &&
-		(resources.privateRestIteration === undefined ||
-			resources.privateRestIteration === lowerPrivateRestIteration)
+		execution?.mode === "inline"
 			? new CoreFunctionOptimizationResources(program, resources.privateRestIteration)
 			: undefined;
 	ownerTrace?.beginLoop(
@@ -190,7 +186,7 @@ function runCorePrimaryAttempt(
 		options.onSession?.({
 			ordinal: plan.ordinal,
 			function: plan.function,
-			outcome: options.mode === "inline" ? "owner-pass" : "serial",
+			outcome: "serial",
 			recordsNs: 0,
 			rebuildNs: 0,
 			runNs,
