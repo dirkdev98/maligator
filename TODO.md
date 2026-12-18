@@ -887,6 +887,16 @@ distinct when measuring text work.
 
 ## Focused performance work
 
+- [ ] Wake native `dev` on in-place project edits without the wait worker. An
+      in-place write keeps a directory's membership, so the native waiter misses it
+      and the coordinator finds it at its 50 ms poll. Routing native `dev` through
+      the Node watcher kept leaf-edit instructions flat (+0.16% to +0.42% in three
+      pairs) while leaf-edit wall fell 7% to 22% in five of six pairs (indicative).
+      Watching package directories costs 0.71 B instructions (+43%) on cached `dev`,
+      because macOS `fs.watch` opens every regular file in a watched directory; the
+      FSEvents entry under host work removes that. Measure the latency gain on a
+      quiet machine before switching.
+
 - [ ] Measure whether the GC should collect sooner when large string backings
       accumulate on a small live heap. Encoding a 64 KiB Buffer directly into
       Latin-1 cuts allocation from 144.4 to 48.4 MiB across 576 encodes. The
