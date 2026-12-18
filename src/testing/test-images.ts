@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import * as path from "node:path";
+import { publishCacheManifest, writeCacheArtifact } from "../artifact-store.ts";
 import { writeFileAtomically } from "../atomic-file.ts";
 import {
 	assertDependenciesPrecedeImporters,
@@ -208,18 +209,28 @@ function manifestHit(
 	};
 }
 
-function publishManifest(root: string, manifest: TestImageManifest): void {
+function publishManifest(
+	environment: LinkedImageEnvironment,
+	manifest: TestImageManifest,
+): void {
+	const root = environment.referenceRoot;
+	const cacheRoot = path.dirname(environment.artifactRoot);
 	const { entries, identity } = manifest;
 	const selection = digest(JSON.stringify(entries));
-	writeFileAtomically(
+	publishCacheManifest(
+		cacheRoot,
 		manifestPath(root, selection, identity),
+		manifest.images.map(({ path }) => path),
 		`${JSON.stringify(manifest)}\n`,
 	);
 	if (entries.length === 1) return;
 	// A suite update keeps its selection key, so the entry references need no rewrite.
 	for (const entry of entries) {
 		const alias = manifestPath(root, digest(JSON.stringify([entry])), identity, "suite");
-		if (readSuiteSelection(alias) !== selection) writeFileAtomically(alias, selection);
+		if (readSuiteSelection(alias) !== selection)
+			writeCacheArtifact(cacheRoot, Buffer.byteLength(selection), () =>
+				writeFileAtomically(alias, selection),
+			);
 	}
 }
 
@@ -433,7 +444,7 @@ export function compileLinkedTestImage(
 		options.execution?.command ?? null,
 		entries,
 		allowSuperset,
-		readSelectionManifest(environment.root, entries, identity, allowSuperset),
+		readSelectionManifest(environment.referenceRoot, entries, identity, allowSuperset),
 		session,
 	);
 	phases.validationMs = Date.now() - validationStartedAt;
@@ -586,7 +597,7 @@ export function compileLinkedTestImage(
 			left.path < right.path ? -1 : left.path > right.path ? 1 : 0,
 		);
 	session.flush();
-	publishManifest(environment.root, {
+	publishManifest(environment, {
 		schema: MANIFEST_SCHEMA,
 		identity,
 		entries,

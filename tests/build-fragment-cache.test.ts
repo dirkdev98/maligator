@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { resolveBuildConfig } from "../src/build-config.ts";
 import { compileBuildFrontend } from "../src/build-frontend-cache.ts";
 import type { CompileBuildFrontendOptions } from "../src/build-frontend-cache.ts";
+import { LINKED_IMAGE_DIRECTORY } from "../src/cache-management.ts";
 import { stripCompactTypes } from "../src/compiler/frontend/compact-type-strip.ts";
 import { FrontendCompilationSession } from "../src/frontend-cache.ts";
 
@@ -31,10 +32,19 @@ function project(files: Record<string, string>) {
 	return {
 		write,
 		pruneDependencyReferences: () =>
-			rmSync(path.join(root, "cache", "dependency-fragments", "artifacts"), {
-				recursive: true,
-				force: true,
-			}),
+			rmSync(
+				path.join(
+					root,
+					"cache",
+					LINKED_IMAGE_DIRECTORY,
+					"dependency-fragments",
+					"artifacts",
+				),
+				{
+					recursive: true,
+					force: true,
+				},
+			),
 		compile: (
 			overrides: Partial<
 				Pick<

@@ -19,6 +19,10 @@ import {
 	compileBuildFrontend,
 } from "../src/build-frontend-cache.ts";
 import type { CompiledBuildFrontend } from "../src/build-frontend-cache.ts";
+import {
+	BUILD_FRONTEND_DIRECTORY,
+	LINKED_IMAGE_DIRECTORY,
+} from "../src/cache-management.ts";
 import { stripCompactTypes } from "../src/compiler/frontend/compact-type-strip.ts";
 import { emitProgramTranslationUnits } from "../src/compiler/target/emit-program-image.ts";
 import { deserializeRuntimeImage } from "../src/compiler/target/program-image-codec.ts";
@@ -75,7 +79,7 @@ function compile(
 
 /** The manifests of every cached frontend entry, in no particular order. */
 function frontendManifests(cacheDirectory: string): Array<string> {
-	const entries = path.join(cacheDirectory, "entries");
+	const entries = path.join(cacheDirectory, BUILD_FRONTEND_DIRECTORY, "entries");
 	return readdirSync(entries).flatMap((entrypoint) =>
 		readdirSync(path.join(entries, entrypoint)).map((name) =>
 			path.join(entries, entrypoint, name),
@@ -1087,7 +1091,11 @@ console.log(message, blob.length);
 			const expected = original.wires!.at(-2);
 			writeFileSync(fragment, Buffer.alloc(size));
 			const stats = storedFileStats(fragment);
-			const dependencies = path.join(cacheDirectory, "dependency-fragments");
+			const dependencies = path.join(
+				cacheDirectory,
+				LINKED_IMAGE_DIRECTORY,
+				"dependency-fragments",
+			);
 			let altered = 0;
 			for (const name of readdirSync(dependencies, {
 				recursive: true,

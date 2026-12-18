@@ -211,6 +211,7 @@ export function frontendArtifactIdentity(
 	digest: string,
 	root = FRONTEND_CACHE_DIRECTORY,
 ): FrontendArtifactIdentity | undefined {
+	if (!validDigest(digest)) return undefined;
 	const file = frontendWirePath(digest, root);
 	return pinFrontendArtifact(root, file) ? artifactIdentityAt(digest, file) : undefined;
 }
@@ -219,6 +220,7 @@ export function frontendCompilerArtifactIdentity(
 	digest: string,
 	root = FRONTEND_CACHE_DIRECTORY,
 ): FrontendArtifactIdentity | undefined {
+	if (!validDigest(digest)) return undefined;
 	const file = frontendCompilerArtifactPath(digest, root);
 	return pinFrontendArtifact(root, file) ? artifactIdentityAt(digest, file) : undefined;
 }
@@ -228,7 +230,6 @@ function artifactUnchanged(
 	current: FrontendArtifactIdentity | undefined,
 ): boolean {
 	return (
-		/^[0-9a-f]{64}$/.test(artifact.digest) &&
 		current !== undefined &&
 		current.path === artifact.path &&
 		current.size === artifact.size &&

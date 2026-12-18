@@ -24,10 +24,10 @@ import * as path from "node:path";
 import { writeFileAtomically } from "./atomic-file.ts";
 import {
 	ARTIFACT_STORE_DIRECTORY,
-	assertPrivateTestCacheSpace,
 	pinCacheArtifact,
 	privateTestCacheLimit,
 	recordCacheGrowth,
+	reservePrivateTestCacheSpace,
 	touchCacheEntry,
 	withCachePublicationPins,
 } from "./cache-management.ts";
@@ -312,7 +312,7 @@ export function writeCacheArtifact<T>(root: string, bytes: number, write: () => 
 	const limit = privateTestCacheLimit(root);
 	if (limit === undefined) return write();
 	return withArtifactFileLock(path.join(root, ".private-test-cache-quota"), () => {
-		assertPrivateTestCacheSpace(root, bytes, limit);
+		reservePrivateTestCacheSpace(root, bytes, limit);
 		return write();
 	});
 }

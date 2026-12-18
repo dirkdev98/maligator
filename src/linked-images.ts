@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { publishCacheManifest, readVerifiedArtifact } from "./artifact-store.ts";
 import type { ResolvedBuildConfig } from "./build-config.ts";
 import { assertEvalPolicy, assertRegexpPolicy } from "./build-config.ts";
+import { LINKED_IMAGE_DIRECTORY } from "./cache-management.ts";
 import { maligatorCacheDirectory } from "./cache-root.ts";
 import {
 	compilerConfigurationIdentity,
@@ -121,6 +122,7 @@ export interface LinkedImageEnvironment {
 	readonly identity: string;
 	readonly root: string;
 	readonly artifactRoot: string;
+	readonly referenceRoot: string;
 	readonly config: ResolvedBuildConfig;
 	readonly facts: CompilerProgramFacts;
 	readonly phases: LinkedImagePhases;
@@ -146,6 +148,7 @@ export interface LinkedImageEnvironmentOptions {
 export function linkedImageEnvironment(
 	options: LinkedImageEnvironmentOptions,
 ): LinkedImageEnvironment {
+	const artifactRoot = frontendArtifactCacheRoot(options.cacheDirectory);
 	return {
 		target: options.target,
 		identity: digest(
@@ -165,7 +168,12 @@ export function linkedImageEnvironment(
 			options.cacheDirectory ?? maligatorCacheDirectory(),
 			options.family,
 		),
-		artifactRoot: frontendArtifactCacheRoot(options.cacheDirectory),
+		artifactRoot,
+		referenceRoot: path.join(
+			path.dirname(artifactRoot),
+			LINKED_IMAGE_DIRECTORY,
+			options.family,
+		),
 		config: options.config,
 		facts: options.facts,
 		phases: options.phases,
@@ -555,7 +563,7 @@ function referencePath(
 	location: string | undefined,
 ): string {
 	return path.join(
-		environment.root,
+		environment.referenceRoot,
 		"artifacts",
 		location === undefined
 			? `${key}.json`

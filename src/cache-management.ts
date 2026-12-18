@@ -42,6 +42,7 @@ const PUBLICATION_COMPLETE = "complete";
 export const ARTIFACT_STORE_DIRECTORY = "artifact-store-v3";
 export const FRONTEND_ARTIFACT_DIRECTORY = "frontend-v3";
 export const BUILD_FRONTEND_DIRECTORY = "build-frontend-v3";
+export const LINKED_IMAGE_DIRECTORY = "linked-images-v3";
 const ACTION_STORES = ["artifact-store-v2", ARTIFACT_STORE_DIRECTORY];
 const PINNED_FAMILIES = new Set([
 	...ACTION_STORES,
@@ -49,7 +50,9 @@ const PINNED_FAMILIES = new Set([
 	FRONTEND_ARTIFACT_DIRECTORY,
 	"build-frontend-v2",
 	BUILD_FRONTEND_DIRECTORY,
+	LINKED_IMAGE_DIRECTORY,
 ]);
+const PUBLICATION_SCRATCH = "publication-scratch";
 const ZIG_LOCAL = "zig/local";
 const ZIG_LOCAL_PRUNE = "zig-local";
 const TEST_SUITE_SMOKE_FILE = "test-suite-smoke.json";
@@ -60,6 +63,7 @@ const RUST_WORK_FAMILIES = new Set(["rust", "rust-tests", "wasm-rust"]);
 const RUST_ACTION_FAMILIES = new Set(["actions/rust-library", "actions/wasm-rust"]);
 const USAGE_FILE = ".usage.json";
 const USAGE_JOURNAL = ".usage-journal";
+const PRIVATE_TEST_RESERVATIONS = ".private-test-cache-reserved";
 const MAINTENANCE_MARKER = ".maintenance-started";
 /** Entries used this recently may belong to a command that is still running. */
 const PROTECTION_MS = HOUR;
@@ -88,19 +92,20 @@ const ROOMY_VOLUME_BYTES = 200 * GIB;
 interface CacheFamilyPolicy {
 	path: string;
 	keep: number;
-	entryKind?: "children" | "grandchildren" | "self";
+	entryKind?: "children" | "grandchildren" | "self" | "files";
 }
 
 const CACHE_FAMILIES: Array<CacheFamilyPolicy> = [
 	{ path: "build-frontend", keep: 64, entryKind: "grandchildren" },
 	{ path: "build-frontend-v2", keep: 64, entryKind: "grandchildren" },
-	{ path: BUILD_FRONTEND_DIRECTORY, keep: 64, entryKind: "grandchildren" },
+	{ path: BUILD_FRONTEND_DIRECTORY, keep: 64, entryKind: "files" },
 	{ path: "build-fragments", keep: 64, entryKind: "grandchildren" },
 	{ path: "dependency-fragments", keep: 64, entryKind: "grandchildren" },
 	{ path: "test", keep: 64, entryKind: "grandchildren" },
 	{ path: "frontend", keep: 512, entryKind: "grandchildren" },
 	{ path: "frontend-v2", keep: 512, entryKind: "grandchildren" },
-	{ path: FRONTEND_ARTIFACT_DIRECTORY, keep: 512, entryKind: "grandchildren" },
+	{ path: FRONTEND_ARTIFACT_DIRECTORY, keep: 512, entryKind: "files" },
+	{ path: LINKED_IMAGE_DIRECTORY, keep: 128, entryKind: "files" },
 	{ path: "compiler-wire", keep: 2 },
 	{ path: "test262-corpora", keep: 2 },
 	{ path: "test262-artifacts", keep: 2 },
@@ -229,6 +234,8 @@ function visibleChildren(directory: string): Array<string> {
 
 function familyEntries(root: string, policy: CacheFamilyPolicy): Array<CacheEntry> {
 	const familyPath = path.join(root, policy.path);
+	if (policy.entryKind === "files")
+		return fileEntries(familyPath, () => policy.path, true);
 	if (!existsSync(familyPath)) return [];
 	if (policy.entryKind === "self") return [entry(familyPath, policy.path)];
 	const children = visibleChildren(familyPath);
@@ -244,32 +251,75 @@ function familyEntries(root: string, policy: CacheFamilyPolicy): Array<CacheEntr
 	});
 }
 
-function walkFiles(directory: string, visit: (file: string) => void): void {
-	if (!existsSync(directory)) return;
-	for (const item of readdirSync(directory, { withFileTypes: true })) {
-		if (item.name.startsWith(".")) continue;
+function publicationScratchOwner(file: string): number | undefined {
+	const match = /^\.(?:publish|claim)-([1-9]\d*)-/.exec(path.basename(file));
+	return match === null ? undefined : Number(match[1]);
+}
+
+function walkFiles(
+	directory: string,
+	visit: (file: string, temporary: boolean) => void,
+	includePublicationScratch: boolean,
+): void {
+	let children;
+	try {
+		children = readdirSync(directory, { withFileTypes: true });
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+		throw error;
+	}
+	for (const item of children) {
 		const target = path.join(directory, item.name);
-		if (item.isDirectory()) walkFiles(target, visit);
-		else if (item.isFile()) visit(target);
+		if (item.name.startsWith(".")) {
+			if (includePublicationScratch && publicationScratchOwner(item.name) !== undefined)
+				visit(target, true);
+		} else if (item.isDirectory()) walkFiles(target, visit, includePublicationScratch);
+		else if (item.isFile()) visit(target, false);
 	}
 }
 
-function actionEntries(root: string): Array<CacheEntry> {
-	const actionsRoot = path.join(root, "actions");
+function fileEntries(
+	directory: string,
+	family: (file: string) => string,
+	includePublicationScratch: boolean,
+): Array<CacheEntry> {
 	const entries: Array<CacheEntry> = [];
-	walkFiles(actionsRoot, (file) => {
-		const relative = path.relative(actionsRoot, file).split(path.sep);
-		entries.push(entry(file, `actions/${relative[0] ?? "unknown"}`));
-	});
+	walkFiles(
+		directory,
+		(file, temporary) => {
+			try {
+				entries.push(entry(file, temporary ? PUBLICATION_SCRATCH : family(file)));
+			} catch (error) {
+				// Publication can rename a staged file while the inventory is reading it.
+				if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+			}
+		},
+		includePublicationScratch,
+	);
 	return entries;
 }
 
-function blobEntries(root: string): Array<CacheEntry> {
-	const entries: Array<CacheEntry> = [];
-	walkFiles(path.join(root, "blobs", "sha256"), (file) => {
-		entries.push(entry(file, "blobs"));
-	});
-	return entries;
+function actionEntries(
+	root: string,
+	includePublicationScratch = false,
+): Array<CacheEntry> {
+	const actionsRoot = path.join(root, "actions");
+	return fileEntries(
+		actionsRoot,
+		(file) => {
+			const relative = path.relative(actionsRoot, file).split(path.sep);
+			return `actions/${relative[0] ?? "unknown"}`;
+		},
+		includePublicationScratch,
+	);
+}
+
+function blobEntries(root: string, includePublicationScratch = false): Array<CacheEntry> {
+	return fileEntries(
+		path.join(root, "blobs", "sha256"),
+		() => "blobs",
+		includePublicationScratch,
+	);
 }
 
 function zigOutputEntry(target: string): CacheEntry {
@@ -344,7 +394,11 @@ function managedEntries(root: string): Array<CacheEntry> {
 		...blobEntries(root),
 		...ACTION_STORES.flatMap((name) => {
 			const store = path.join(root, name);
-			return [...actionEntries(store), ...blobEntries(store)];
+			const includePublicationScratch = name === ARTIFACT_STORE_DIRECTORY;
+			return [
+				...actionEntries(store, includePublicationScratch),
+				...blobEntries(store, includePublicationScratch),
+			];
 		}),
 	];
 }
@@ -667,7 +721,10 @@ export function withCachePublicationPins(
 		const sweeping = existsSync(path.join(root, PRUNE_LOCK));
 		for (const marker of markers) {
 			if (sweeping) writeFileSync(path.join(marker, PUBLICATION_COMPLETE), "");
-			else rmSync(marker, { recursive: true, force: true });
+			else {
+				rmSync(marker, { recursive: true, force: true });
+				removeEmptyPinDirectory(path.dirname(marker));
+			}
 		}
 	}
 }
@@ -690,16 +747,28 @@ export function privateTestCacheLimit(root: string): number | undefined {
 	return limit;
 }
 
-/** Check staged-file headroom while holding the private store's publication lock. */
-export function assertPrivateTestCacheSpace(
+/** Charge each staged write under the store lock. Recount when reservations fill it. */
+export function reservePrivateTestCacheSpace(
 	root: string,
 	bytes: number,
 	limit: number,
 ): void {
-	if (bytes > limit || treeSize(root) + bytes > limit)
+	const file = path.join(root, PRIVATE_TEST_RESERVATIONS);
+	let reserved: number;
+	try {
+		reserved = Number(readFileSync(file, "utf8"));
+	} catch {
+		reserved = Number.NaN;
+	}
+	if (!Number.isSafeInteger(reserved) || reserved < 0 || reserved + bytes > limit)
+		reserved = treeSize(root);
+	if (reserved + bytes > limit)
 		throw new Error(
 			`private test cache at '${root}' cannot stage ${bytes} bytes within its ${limit}-byte limit`,
 		);
+	// An interrupted write or a replacement can leave unused reservations. The
+	// next recount drops them after the publisher's store lock has been released.
+	writeFileAtomically(file, String(reserved + bytes));
 }
 
 function pinEntries(directory: string): Array<string> {
@@ -974,8 +1043,10 @@ function lastUsedMs(target: string): number {
 	}
 }
 
-/** Per-process scratch is named `<pid>-…` and belongs to that process while it runs. */
+/** Scratch ownership stays with its process until the process exits. */
 function scratchOwner(candidate: CacheEntry): number | undefined {
+	if (candidate.family === PUBLICATION_SCRATCH)
+		return publicationScratchOwner(candidate.path);
 	if (candidate.family !== "work") return undefined;
 	const pid = /^(\d+)-/.exec(path.basename(candidate.path))?.[1];
 	return pid === undefined ? undefined : Number(pid);
@@ -1017,9 +1088,17 @@ function pruneLocked(
 	// after the scan stays; any read that still races a removal sees an ordinary miss.
 	const remove = (candidate: CacheEntry): boolean => {
 		if (removedPaths.has(candidate.path)) return false;
-		if (!dryRun && nowMs - lastUsedMs(candidate.path) < protectionMs(candidate))
+		const staged = candidate.family === PUBLICATION_SCRATCH;
+		if (
+			!staged &&
+			!dryRun &&
+			nowMs - lastUsedMs(candidate.path) < protectionMs(candidate)
+		)
 			return false;
-		if (PINNED_FAMILIES.has(path.relative(root, candidate.path).split(path.sep, 1)[0]!)) {
+		if (
+			!staged &&
+			PINNED_FAMILIES.has(path.relative(root, candidate.path).split(path.sep, 1)[0]!)
+		) {
 			if (!removeCacheArtifact(root, candidate.path, dryRun)) return false;
 		} else if (!dryRun) rmSync(candidate.path, { recursive: true, force: true });
 		recordRemoval(candidate);
@@ -1038,7 +1117,8 @@ function pruneLocked(
 		if (
 			owner !== undefined &&
 			!processIsAlive(owner) &&
-			nowMs - candidate.lastUsedMs >= protectMs
+			(candidate.family === PUBLICATION_SCRATCH ||
+				nowMs - candidate.lastUsedMs >= protectMs)
 		)
 			remove(candidate);
 	}

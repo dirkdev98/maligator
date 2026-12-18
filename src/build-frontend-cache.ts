@@ -256,7 +256,9 @@ export interface CompileBuildFrontendOptions {
 export class BuildCompilationSession extends FrontendCompilationSession {}
 
 function cacheRoot(override: string | undefined): string {
-	return path.resolve(override ?? BUILD_FRONTEND_CACHE_DIRECTORY);
+	return override === undefined
+		? BUILD_FRONTEND_CACHE_DIRECTORY
+		: path.join(maligatorCacheDirectory(override), BUILD_FRONTEND_DIRECTORY);
 }
 
 function cacheIdentity(

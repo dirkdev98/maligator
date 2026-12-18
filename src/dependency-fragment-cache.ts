@@ -1,6 +1,6 @@
 import { readFileSync, statSync } from "node:fs";
 import * as path from "node:path";
-import { fileIdentity } from "./artifact-store.ts";
+import { fileIdentity, publishCacheManifest } from "./artifact-store.ts";
 import { writeFileAtomically } from "./atomic-file.ts";
 import type { ResolvedBuildConfig } from "./build-config.ts";
 import type {
@@ -225,7 +225,7 @@ function dependencyImageSetPath(
 				locks: dependencyLockfileIdentities(options.graph.entry),
 			}),
 		);
-		return path.join(environment.root, "image-sets", `${identity}.json`);
+		return path.join(environment.referenceRoot, "image-sets", `${identity}.json`);
 	} catch {
 		return undefined;
 	}
@@ -267,6 +267,7 @@ function readDependencyImageSet(
 }
 
 function publishDependencyImageSet(
+	environment: LinkedImageEnvironment,
 	file: string,
 	graph: ModuleGraph,
 	dependencyGraphs: ReadonlySet<ModuleGraph>,
@@ -308,7 +309,16 @@ function publishDependencyImageSet(
 			targets: artifact.targets,
 		})),
 	};
-	writeFileAtomically(file, `${JSON.stringify(stored)}\n`);
+	publishCacheManifest(
+		path.dirname(environment.artifactRoot),
+		file,
+		stored.images.flatMap(({ runtimeArtifact, compilerArtifact }) =>
+			compilerArtifact === undefined
+				? [runtimeArtifact.path]
+				: [runtimeArtifact.path, compilerArtifact.path],
+		),
+		`${JSON.stringify(stored)}\n`,
+	);
 	return true;
 }
 
@@ -906,7 +916,7 @@ export function compileDependencyFragments(
 			...islands.map(({ graph }) => graph),
 			...units.map(({ graph }) => graph),
 		]);
-		if (publishDependencyImageSet(setPath, options.graph, graphs, artifacts))
+		if (publishDependencyImageSet(environment, setPath, options.graph, graphs, artifacts))
 			options.session.refreshDependencyInputs();
 	}
 	return artifacts;

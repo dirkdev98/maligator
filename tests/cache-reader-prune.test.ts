@@ -1,11 +1,23 @@
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { readFileSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { createInterface } from "node:readline";
 import { expect, it } from "vitest";
-import { maintainMaligatorCache, pruneMaligatorCache } from "../src/cache-management.ts";
+import {
+	artifactActionKey,
+	artifactOutput,
+	artifactProducer,
+	publishArtifactAction,
+	readArtifactAction,
+} from "../src/artifact-store.ts";
+import {
+	ARTIFACT_STORE_DIRECTORY,
+	maintainMaligatorCache,
+	pruneMaligatorCache,
+} from "../src/cache-management.ts";
 
 const source = (module: string) =>
 	JSON.stringify(new URL(`../src/${module}.ts`, import.meta.url).href);
@@ -226,33 +238,50 @@ it("keeps other frontend entries valid when one publication encounters a transie
 	}
 });
 
-it("keeps a blob referenced by an action published after the sweep inventories its actions", () => {
-	const directory = mkdtempSync(path.join(tmpdir(), "mal-cache-publication-"));
-	try {
-		const result = spawnSync(
-			process.execPath,
-			[
-				"--input-type=module",
-				"--eval",
-				`
+it.each([
+	{ sweep: "prune", exit: "normally" },
+	{ sweep: "maintenance", exit: "normally" },
+	{ sweep: "maintenance", exit: "by SIGKILL" },
+])(
+	"keeps a new action after $sweep inventories its actions and the publisher exits $exit",
+	({ sweep, exit }) => {
+		const directory = mkdtempSync(path.join(tmpdir(), "mal-cache-publication-"));
+		try {
+			const result = spawnSync(
+				process.execPath,
+				[
+					"--input-type=module",
+					"--eval",
+					`
 				import fs from "node:fs";
 				import * as path from "node:path";
 				import { spawnSync } from "node:child_process";
 				import { syncBuiltinESMExports } from "node:module";
 				import { artifactActionKey, artifactOutput, artifactProducer, readArtifactAction } from ${source("artifact-store")};
-				import { ARTIFACT_STORE_DIRECTORY, pruneMaligatorCache } from ${source("cache-management")};
+				import { ARTIFACT_STORE_DIRECTORY, maintainMaligatorCache, pruneMaligatorCache } from ${source("cache-management")};
 				const root = path.resolve("cache");
 				const producer = artifactProducer("fixture", 1, "test");
 				const first = artifactActionKey(producer, "first");
 				const second = artifactActionKey(producer, "second");
 				fs.writeFileSync("payload", "shared data");
-				const publish = (action) => {
+				const publish = (action, killAfterRename = false) => {
 					const result = spawnSync(process.execPath, ["--input-type=module", "--eval", \`
+						import fs from "node:fs";
+						import { syncBuiltinESMExports } from "node:module";
 						import { publishArtifactAction } from ${source("artifact-store")};
-						const [root, producer, action] = process.argv.slice(1);
+						const [root, producer, action, killAfterRename] = process.argv.slice(1);
+						if (killAfterRename === "true") {
+							const rename = fs.renameSync;
+							fs.renameSync = (from, to) => {
+								rename(from, to);
+								if (to.endsWith(action + ".json")) process.kill(process.pid, "SIGKILL");
+							};
+							syncBuiltinESMExports();
+						}
 						publishArtifactAction(root, "fixture", producer, action, [{ name: "payload", file: "payload" }]);
-					\`, root, producer, action], { encoding: "utf8", timeout: 5000 });
-					if (result.status !== 0) throw new Error(result.stderr || String(result.error));
+					\`, root, producer, action, String(killAfterRename)], { encoding: "utf8", timeout: 5000 });
+					if (killAfterRename ? result.signal !== "SIGKILL" : result.status !== 0)
+						throw new Error(result.stderr || String(result.error));
 				};
 				publish(first);
 				const store = path.join(root, ARTIFACT_STORE_DIRECTORY);
@@ -262,26 +291,122 @@ it("keeps a blob referenced by an action published after the sweep inventories i
 					if (file === path.join(store, "blobs", "sha256")) {
 						fs.readdirSync = readdir;
 						syncBuiltinESMExports();
-						publish(second);
+						publish(second, process.argv[2] === "by SIGKILL");
 					}
 					return readdir(file, ...args);
 				};
 				syncBuiltinESMExports();
-				pruneMaligatorCache({ cacheRoot: root, maxBytes: 0, protectMs: 0, nowMs: Date.now() + 60_000 });
+				const nowMs = Date.now() + 2 * 60 * 60 * 1000;
+				if (process.argv[1] === "prune")
+					pruneMaligatorCache({ cacheRoot: root, maxBytes: 0, protectMs: 0, nowMs });
+				else
+					maintainMaligatorCache({ cacheRoot: root, nowMs, freeBytes: 10 ** 11,
+						environment: { MALIGATOR_CACHE_MAX_GB: "0.000000001" } });
 				const restored = readArtifactAction(root, "fixture", producer, second);
 				if (restored !== undefined)
 					console.log(fs.readFileSync(artifactOutput(restored, "payload").path, "utf8"));
 				`,
-			],
-			{
-				cwd: directory,
-				env: { ...process.env, MALIGATOR_CACHE_MAINTENANCE: "off" },
-				encoding: "utf8",
-				timeout: 15_000,
-			},
+					sweep,
+					exit,
+				],
+				{
+					cwd: directory,
+					env: { ...process.env, MALIGATOR_CACHE_MAINTENANCE: "off" },
+					encoding: "utf8",
+					timeout: 15_000,
+				},
+			);
+			expect(result.status, result.stderr).toBe(0);
+			expect(result.stdout.trim()).toBe("shared data");
+		} finally {
+			rmSync(directory, { recursive: true, force: true });
+		}
+	},
+);
+
+it("reclaims an interrupted publication without disturbing a reader", async () => {
+	const directory = mkdtempSync(path.join(tmpdir(), "mal-cache-killed-publisher-"));
+	const root = path.join(directory, "cache");
+	const producer = artifactProducer("fixture", 1, "test");
+	const first = artifactActionKey(producer, "reader");
+	const second = artifactActionKey(producer, "publisher");
+	const manifestFile = (action: string) =>
+		path.join(
+			root,
+			ARTIFACT_STORE_DIRECTORY,
+			"actions",
+			"fixture",
+			producer,
+			`${action}.json`,
 		);
-		expect(result.status, result.stderr).toBe(0);
-		expect(result.stdout.trim()).toBe("shared data");
+	try {
+		const payload = path.join(directory, "payload");
+		writeFileSync(payload, "reader data");
+		publishArtifactAction(root, "fixture", producer, first, [
+			{ name: "payload", file: payload },
+		]);
+		const reader = readArtifactAction(root, "fixture", producer, first);
+		expect(reader).toBeDefined();
+		unlinkSync(manifestFile(first));
+		writeFileSync(payload, "publication in progress");
+		const publisher = spawn(
+			process.execPath,
+			[
+				"--input-type=module",
+				"--eval",
+				`
+			import fs from "node:fs";
+			import { syncBuiltinESMExports } from "node:module";
+			import { publishArtifactAction } from ${source("artifact-store")};
+			const [root, producer, action, manifest, file] = process.argv.slice(1);
+			const rename = fs.renameSync;
+			fs.renameSync = (from, to) => {
+				if (to === manifest) {
+					fs.writeSync(1, from + "\\n");
+					Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10_000);
+				}
+				rename(from, to);
+			};
+			syncBuiltinESMExports();
+			publishArtifactAction(root, "fixture", producer, action, [{ name: "payload", file }]);`,
+				root,
+				producer,
+				second,
+				manifestFile(second),
+				payload,
+			],
+			{ env: { ...process.env, MALIGATOR_CACHE_MAINTENANCE: "off" } },
+		);
+		const closed = once(publisher, "close");
+		let stderr = "";
+		publisher.stderr.on("data", (chunk: Buffer) => {
+			stderr += chunk.toString();
+		});
+		const lines = createInterface({ input: publisher.stdout })[Symbol.asyncIterator]();
+		try {
+			const temporary = (await lines.next()).value;
+			expect(temporary, stderr).toBeDefined();
+			const pressure = {
+				cacheRoot: root,
+				maxBytes: 0,
+				protectMs: 0,
+				nowMs: Date.now() + 120_000,
+			};
+			pruneMaligatorCache(pressure);
+			expect(existsSync(temporary!)).toBe(true);
+			publisher.kill("SIGKILL");
+			expect((await closed)[1]).toBe("SIGKILL");
+			maintainMaligatorCache({ cacheRoot: root, freeBytes: 10 ** 11 });
+			expect(existsSync(temporary!)).toBe(false);
+			expect(readArtifactAction(root, "fixture", producer, second)).toBeUndefined();
+			expect(readFileSync(artifactOutput(reader!, "payload").path, "utf8")).toBe(
+				"reader data",
+			);
+		} finally {
+			if (publisher.exitCode === null && publisher.signalCode === null)
+				publisher.kill("SIGKILL");
+			await closed;
+		}
 	} finally {
 		rmSync(directory, { recursive: true, force: true });
 	}

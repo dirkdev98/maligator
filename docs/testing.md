@@ -878,7 +878,8 @@ file soon after keeps its binaries; relinking one costs about half a second. A p
 removes its own scratch, such as the development runners it links under
 `work/local-runner/<pid>-…`, when it exits or a termination signal ends it. Scratch
 left behind by a killed or crashed process is removed by every maintenance run and
-prune, regardless of the budget. The linker's ThinLTO cache and
+prune, regardless of the budget. The sweep also reclaims temporary publication files
+left by finished publishers. The linker's ThinLTO cache and
 [Zig's local cross-build cache](native-builds.md#cache-layout) are managed families.
 Zig's local outputs are eligible when no cross build holds their lease.
 

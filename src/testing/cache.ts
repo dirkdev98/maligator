@@ -1,9 +1,9 @@
 import { readFileSync } from "node:fs";
 import * as path from "node:path";
-import { writeFileAtomically } from "../atomic-file.ts";
+import { publishCacheManifest, readVerifiedArtifact } from "../artifact-store.ts";
 import type { ResolvedBuildConfig } from "../build-config.ts";
 import { assertEvalPolicy, assertRegexpPolicy } from "../build-config.ts";
-import { maligatorCacheDirectory } from "../cache-root.ts";
+import { LINKED_IMAGE_DIRECTORY } from "../cache-management.ts";
 import {
 	compilerConfigurationIdentity,
 	compilerProducerIdentity,
@@ -40,6 +40,7 @@ import type { DependencyFragmentWorker } from "../dependency-fragment-cache.ts";
 import {
 	cacheFrontendWire,
 	frontendArtifactCacheRoot,
+	frontendArtifactIdentity,
 	FrontendCompilationSession,
 	frontendDigest as digest,
 	frontendWirePath,
@@ -55,7 +56,6 @@ import {
 import type { WorkerImageArtifact } from "../worker-image-cache.ts";
 
 const TEST_CACHE_SCHEMA = 3;
-const TEST_CACHE_DIRECTORY = path.join(maligatorCacheDirectory(), "test");
 export const TEST_MODULE_ID = "maligator:test";
 export const TEST_BOOTSTRAP_MODULE_ID = "maligator-internal:test-bootstrap";
 const TEST_IMAGE_TRANSFORM = 1;
@@ -128,10 +128,6 @@ export type CompiledTestFile = CompiledTestImage;
  * hashed once—even though several fallback compilation groups may inspect them.
  */
 export class TestCompilationSession extends FrontendCompilationSession {}
-
-function cacheRoot(override: string | undefined): string {
-	return path.resolve(override ?? TEST_CACHE_DIRECTORY);
-}
 
 export function resolvedEntries(files: Array<string>): Array<string> {
 	return [...new Set(files.map((file) => path.resolve(file)))].sort((left, right) =>
@@ -209,11 +205,14 @@ function cachedWire(
 	) {
 		return undefined;
 	}
+	return readCachedWire(artifactRoot, manifest.wireDigest);
+}
+
+function readCachedWire(artifactRoot: string, digest: string): Uint8Array | undefined {
+	const artifact = frontendArtifactIdentity(digest, artifactRoot);
+	if (artifact === undefined) return undefined;
 	try {
-		const wire = new Uint8Array(
-			readFileSync(frontendWirePath(manifest.wireDigest, artifactRoot)),
-		);
-		return digest(wire) === manifest.wireDigest ? wire : undefined;
+		return readVerifiedArtifact(artifact.path, digest);
 	} catch {
 		return undefined;
 	}
@@ -430,11 +429,25 @@ function dependencyIdentities(
 
 function publishManifest(
 	root: string,
+	artifactRoot: string,
 	manifest: TestCacheManifest,
 	requestedEntries: Array<string>,
 ): void {
 	const contents = `${JSON.stringify(manifest)}\n`;
-	writeFileAtomically(manifestPath(root, requestedEntries, manifest.identity), contents);
+	const cacheRoot = path.dirname(artifactRoot);
+	const edges = [
+		frontendWirePath(manifest.wireDigest, artifactRoot),
+		...manifest.workerArtifacts.flatMap(({ runtime, compiler }) => [
+			runtime.path,
+			compiler.path,
+		]),
+	];
+	publishCacheManifest(
+		cacheRoot,
+		manifestPath(root, requestedEntries, manifest.identity),
+		edges,
+		contents,
+	);
 	if (manifest.entries.length === 1) return;
 	for (const entry of manifest.entries) {
 		const aliasPath = manifestPath(root, [entry], manifest.identity);
@@ -442,7 +455,7 @@ function publishManifest(
 		if (existing?.schema === TEST_CACHE_SCHEMA && existing.entries.length === 1) {
 			continue;
 		}
-		writeFileAtomically(aliasPath, contents);
+		publishCacheManifest(cacheRoot, aliasPath, edges, contents);
 	}
 }
 
@@ -461,8 +474,12 @@ export function compileTestImage(options: CompileTestImageOptions): CompiledTest
 	};
 	const session = options.session ?? new TestCompilationSession();
 	session.useCacheDirectory(options.cacheDirectory);
-	const root = cacheRoot(options.cacheDirectory);
 	const artifactRoot = frontendArtifactCacheRoot(options.cacheDirectory);
+	const root = path.join(
+		path.dirname(artifactRoot),
+		LINKED_IMAGE_DIRECTORY,
+		"test-whole",
+	);
 	const identity = cacheIdentity(options);
 	const entryManifestPath = manifestPath(root, entries, identity);
 	const validationStartedAt = Date.now();
@@ -505,7 +522,6 @@ export function compileTestImage(options: CompileTestImageOptions): CompiledTest
 			})),
 		}),
 	);
-	let wire: Uint8Array;
 	const referencePath = artifactReferencePath(root, contentKey);
 	let referencedDigest: string | undefined;
 	try {
@@ -517,11 +533,11 @@ export function compileTestImage(options: CompileTestImageOptions): CompiledTest
 	} catch {
 		// A missing content mapping is a normal cold-cache path.
 	}
-	try {
-		if (referencedDigest === undefined) throw new Error("missing artifact reference");
-		wire = new Uint8Array(readFileSync(frontendWirePath(referencedDigest, artifactRoot)));
-		if (digest(wire) !== referencedDigest) throw new Error("corrupt artifact");
-	} catch {
+	let wire =
+		referencedDigest === undefined
+			? undefined
+			: readCachedWire(artifactRoot, referencedDigest);
+	if (wire === undefined) {
 		const semanticStartedAt = Date.now();
 		const semantic = runSemanticAnalysisForGraph(graph);
 		phases.semanticMs = Date.now() - semanticStartedAt;
@@ -537,8 +553,10 @@ export function compileTestImage(options: CompileTestImageOptions): CompiledTest
 		wire = serializeRuntimeImage(programImage.runtime);
 		phases.serializeMs = Date.now() - serializeStartedAt;
 		const cachedPath = cacheFrontendWire(wire, artifactRoot);
-		writeFileAtomically(
+		publishCacheManifest(
+			path.dirname(artifactRoot),
 			referencePath,
+			[cachedPath],
 			`${JSON.stringify({ digest: path.basename(cachedPath, ".malw") })}\n`,
 		);
 	}
@@ -555,7 +573,7 @@ export function compileTestImage(options: CompileTestImageOptions): CompiledTest
 		entries,
 		dependencies,
 	};
-	publishManifest(root, nextManifest, entries);
+	publishManifest(root, artifactRoot, nextManifest, entries);
 	return {
 		workerImages,
 		wire,
