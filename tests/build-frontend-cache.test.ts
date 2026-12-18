@@ -1,7 +1,9 @@
 import {
+	chmodSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	rmSync,
 	statSync,
@@ -57,16 +59,42 @@ function compile(
 	entrypoint: string,
 	cacheDirectory: string,
 	session?: BuildCompilationSession,
+	stripperIdentity = "build-frontend-cache-test",
 ) {
 	return compileBuildFrontend({
 		entrypoint,
 		config: resolveBuildConfig({}),
 		stripTypes: stripCompactTypes,
-		stripperIdentity: "build-frontend-cache-test",
+		stripperIdentity,
 		cacheDirectory,
 		session,
 	});
 }
+
+/** The manifests of every cached frontend entry, in no particular order. */
+function frontendManifests(cacheDirectory: string): Array<string> {
+	const entries = path.join(cacheDirectory, "entries");
+	return readdirSync(entries).flatMap((entrypoint) =>
+		readdirSync(path.join(entries, entrypoint)).map((name) =>
+			path.join(entries, entrypoint, name),
+		),
+	);
+}
+
+// Root reads files regardless of their permissions.
+const unprivileged = process.getuid?.() !== 0;
+
+const artifactDamage = [
+	{
+		damage: "a wrong length",
+		apply: (file: string) =>
+			writeFileSync(file, Buffer.concat([readFileSync(file), Buffer.from([0])])),
+	},
+	{ damage: "no file", apply: (file: string) => rmSync(file) },
+	...(unprivileged
+		? [{ damage: "no read permission", apply: (file: string) => chmodSync(file, 0) }]
+		: []),
+];
 
 describe("normal build frontend cache", () => {
 	it.each([false, true])(
@@ -389,6 +417,80 @@ describe("normal build frontend cache", () => {
 		const repaired = compile(entrypoint, cacheDirectory);
 		expect(repaired.cache).toBe("miss");
 		expect(repaired.wire).toEqual(cold.wire);
+	});
+
+	it.each(artifactDamage)(
+		"recompiles over a runtime artifact with $damage",
+		({ apply }) => {
+			const root = temporaryDirectory();
+			try {
+				const cacheDirectory = path.join(root, "cache");
+				const entrypoint = path.join(root, "entry.mjs");
+				write(entrypoint, `console.log(42);\n`);
+				const cold = compile(entrypoint, cacheDirectory);
+				apply(cold.runtimeArtifacts[0]!.path);
+
+				const repaired = compile(entrypoint, cacheDirectory);
+				expect(repaired.cache).toBe("miss");
+				expect(repaired.wire).toEqual(cold.wire);
+				expect(compile(entrypoint, cacheDirectory).cache).toBe("hit");
+			} finally {
+				rmSync(root, { recursive: true, force: true });
+			}
+		},
+	);
+
+	it("keeps artifacts an unparsable manifest shares with a healthy entry", () => {
+		const root = temporaryDirectory();
+		try {
+			const cacheDirectory = path.join(root, "cache");
+			const entrypoint = path.join(root, "entry.mjs");
+			write(entrypoint, `console.log(42);\n`);
+			// Only the cache identity differs, so both entries name the same artifacts.
+			compile(entrypoint, cacheDirectory, undefined, "damaged");
+			const [damaged] = frontendManifests(cacheDirectory);
+			const healthy = compile(entrypoint, cacheDirectory, undefined, "healthy");
+			writeFileSync(damaged!, readFileSync(damaged!, "utf8").slice(0, 100));
+
+			expect(compile(entrypoint, cacheDirectory, undefined, "damaged").cache).toBe(
+				"miss",
+			);
+			const restored = compile(entrypoint, cacheDirectory, undefined, "healthy");
+			expect(restored.cache).toBe("hit");
+			expect(restored.wire).toEqual(healthy.wire);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("misses a manifest whose worker record lacks its artifacts", () => {
+		const root = temporaryDirectory();
+		try {
+			const cacheDirectory = path.join(root, "cache");
+			const entrypoint = path.join(root, "entry.mjs");
+			write(entrypoint, `console.log(42);\n`);
+			const cold = compile(entrypoint, cacheDirectory);
+			const [manifest] = frontendManifests(cacheDirectory);
+			const record = JSON.parse(readFileSync(manifest!, "utf8")) as Record<
+				string,
+				unknown
+			>;
+			record.workerArtifacts = [
+				{
+					id: "0".repeat(20),
+					entry: { href: `file://${entrypoint}`, path: entrypoint, importer: entrypoint },
+					runtime: null,
+					compiler: null,
+				},
+			];
+			writeFileSync(manifest!, JSON.stringify(record));
+
+			const recompiled = compile(entrypoint, cacheDirectory);
+			expect(recompiled.cache).toBe("miss");
+			expect(recompiled.wire).toEqual(cold.wire);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
 	});
 
 	it("retains native numeric fusion across a frontend cache hit", () => {

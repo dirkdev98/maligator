@@ -65,8 +65,10 @@ export function workerImageArtifactsUnchanged(
 			item.entry.href.startsWith("file:") &&
 			typeof item.entry.path === "string" &&
 			typeof item.entry.importer === "string" &&
-			item.runtime !== undefined &&
-			item.compiler !== undefined &&
+			typeof item.runtime === "object" &&
+			item.runtime !== null &&
+			typeof item.compiler === "object" &&
+			item.compiler !== null &&
 			typeof item.runtime.digest === "string" &&
 			/^[0-9a-f]{64}$/.test(item.runtime.digest) &&
 			typeof item.compiler.digest === "string" &&
