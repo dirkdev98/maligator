@@ -29,8 +29,10 @@ themselves commit the project to optimizing every API.
 
 - [ ] Find what kept `node-tls-server.test.ts`'s Node reference run open on macOS.
       On 2026-12-12 it hung the macOS remainder native 1/3 shard from 23:11 until the
-      180-minute job limit. `nodeReferenceOutput` now bounds such a run. Twenty-five
-      Node runs in unit-lane tests still call `execFileSync` directly.
+      180-minute job limit. `nodeReferenceOutput` now bounds such a run, and on
+      2026-12-18 it cut the same hang in the same shard at 60 s after the reference
+      printed its first line. Twenty-five Node runs in unit-lane tests still call
+      `execFileSync` directly.
 
 - [ ] Check that nightly differential discovery shards finish within budget across
       engine configurations and cases that use temporary files or loopback HTTP.
