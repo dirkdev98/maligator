@@ -479,13 +479,13 @@ compilation both contribute to developer-loop latency.
       Gate: the `dev` leaf edit back to its earlier count with the cached `dev` start
       unchanged.
 
-- [ ] Release the compile heap before a long-running `maligator run` application
-      starts. After a cold compile the CLI process stays at its peak, 347 MB against
-      104 MB after a warm start, for the application's lifetime, because nothing
-      collects the prepare session's garbage or returns its pages while the CLI
-      isolate only waits. Collect once `prepareCommand` returns and let the heap
-      return free blocks; gate on steady RSS of the DX `dev-app.mts` server under
-      `run`, with cold and warm `run` instructions within 1%.
+- [ ] Close the remaining gap between a cold and a warm long-running `maligator run`.
+      After the compile heap's release a cold DX `dev-app.mts` server holds 181 MB RSS
+      and a 95 MB footprint against 98 MB and 57.5 MB warm (Node 110 MB RSS). About
+      45 MB is compiler `__TEXT` the compile ran (clean, outside the footprint), about
+      14 MB small-zone `malloc` pages the compile freed, and the rest partly filled
+      heap blocks. Keep a change that brings the cold footprint within 10 MB of warm
+      with cold `run` instructions within 1%.
 
 - [ ] Hoist pure loop-invariant constants in interpreted development images using existing
       Core loop facts and valid intrinsic identities. Keep fewer dispatches only when
