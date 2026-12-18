@@ -23,7 +23,7 @@ import type {
 	PersistedModuleParse,
 } from "./compiler/frontend/module-graph.ts";
 
-const MODULE_PARSE_SCHEMA = 2;
+const MODULE_PARSE_SCHEMA = 3;
 
 export const FRONTEND_CACHE_DIRECTORY = path.join(
 	maligatorCacheDirectory(),

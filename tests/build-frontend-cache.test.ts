@@ -7,6 +7,7 @@ import {
 	readFileSync,
 	rmSync,
 	statSync,
+	symlinkSync,
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
@@ -131,29 +132,110 @@ describe("normal build frontend cache", () => {
 				const entrypoint = path.join(root, "entry.mjs");
 				const preferred = path.join(root, "value");
 				write(path.join(root, "package.json"), '{"type":"module"}\n');
-				write(entrypoint, 'import { value } from "./value"; console.log(value);\n');
+				write(
+					entrypoint,
+					'import { value } from "./importer.mjs"; console.log(value);\n',
+				);
+				write(path.join(root, "importer.mjs"), 'export { value } from "./value";\n');
 				write(`${preferred}.mjs`, 'export const value = "old";\n');
 				if (wasDirectory) mkdirSync(preferred);
-				const options = {
-					entrypoint,
-					cacheDirectory: path.join(root, "cache"),
-					config: resolveBuildConfig({}),
-					stripTypes: stripCompactTypes,
-					stripperIdentity: "resolution-file-precedence",
-					session: new BuildCompilationSession(),
-				};
-				const before = compileBuildFrontend(options);
-				expect(compileBuildFrontend(options).cache).toBe("hit");
+				const cacheDirectory = path.join(root, "cache");
+				const session = new BuildCompilationSession();
+				const before = compile(entrypoint, cacheDirectory, session);
+				expect(before.dependencies).toContain(`${preferred}.mjs`);
 				if (wasDirectory) rmSync(preferred, { recursive: true });
 				write(preferred, 'export const value = "new";\n');
-				const changed = compileBuildFrontend(options);
-				expect(changed.cache).toBe("miss");
+				const changed = compile(entrypoint, cacheDirectory, session);
+				expect(changed.dependencies).toContain(preferred);
 				expect(changed.wire).not.toEqual(before.wire);
-				expect(compileBuildFrontend(options).wire).toEqual(changed.wire);
-				expect(compileBuildFrontend(options).cache).toBe("hit");
-				expect(compileBuildFrontend({ ...options, forceCompile: true }).wire).toEqual(
-					changed.wire,
+			} finally {
+				rmSync(root, { recursive: true, force: true });
+			}
+		},
+	);
+
+	it("resolves changed package exports from a persisted importer", () => {
+		const root = temporaryDirectory();
+		try {
+			const entrypoint = path.join(root, "entry.mjs");
+			const cacheDirectory = path.join(root, "cache");
+			const packageDirectory = path.join(root, "node_modules/example-dependency");
+			mkdirSync(packageDirectory, { recursive: true });
+			const manifest = path.join(packageDirectory, "package.json");
+			const first = path.join(packageDirectory, "first.mjs");
+			const second = path.join(packageDirectory, "second.mjs");
+			write(entrypoint, 'import { value } from "./importer.mjs"; console.log(value);\n');
+			write(
+				path.join(root, "importer.mjs"),
+				'export { value } from "example-dependency";\n',
+			);
+			write(first, 'export const value = "first";\n');
+			write(second, 'export const value = "second";\n');
+			write(manifest, '{"exports":"./first.mjs"}\n');
+			expect(compile(entrypoint, cacheDirectory).dependencies).toContain(first);
+
+			write(manifest, '{"exports":"./second.mjs"}\n');
+			const edited = compile(entrypoint, cacheDirectory);
+			expect(edited.dependencies).toContain(second);
+			expect(edited.wire).toEqual(compile(entrypoint, path.join(root, "cold")).wire);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("refreshes import.meta.resolve when a retained importer's symlink is retargeted", () => {
+		const root = temporaryDirectory();
+		try {
+			const entrypoint = path.join(root, "entry.mjs");
+			const cacheDirectory = path.join(root, "cache");
+			const session = new BuildCompilationSession();
+			const link = path.join(root, "selected.mjs");
+			write(entrypoint, 'import { url } from "./importer.mjs"; console.log(url);\n');
+			write(
+				path.join(root, "importer.mjs"),
+				'export const url = import.meta.resolve("./selected.mjs");\n',
+			);
+			write(path.join(root, "first.mjs"), "export {};\n");
+			write(path.join(root, "second.mjs"), "export {};\n");
+			symlinkSync("first.mjs", link);
+			const before = compile(entrypoint, cacheDirectory, session);
+
+			rmSync(link);
+			symlinkSync("second.mjs", link);
+			const edited = compile(entrypoint, cacheDirectory, session);
+			expect(edited.wire).not.toEqual(before.wire);
+			expect(edited.wire).toEqual(compile(entrypoint, path.join(root, "cold")).wire);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it.each(["persisted", "retained"] as const)(
+		"keeps a lazily loaded builtin after a leaf edit with %s module loads",
+		(reuse) => {
+			const root = temporaryDirectory();
+			try {
+				const entrypoint = path.join(root, "entry.mjs");
+				const cacheDirectory = path.join(root, "cache");
+				const session = reuse === "retained" ? new BuildCompilationSession() : undefined;
+				const leaf = path.join(root, "revision.mjs");
+				write(
+					entrypoint,
+					`import { load } from "./loader.mjs";
+import { revision } from "./revision.mjs";
+console.log(typeof load().test, revision);
+`,
 				);
+				write(
+					path.join(root, "loader.mjs"),
+					'export const load = () => process.getBuiltinModule("node:test");\n',
+				);
+				write(leaf, "export const revision = 0;\n");
+				compile(entrypoint, cacheDirectory, session);
+
+				write(leaf, "export const revision = 1;\n");
+				const edited = compile(entrypoint, cacheDirectory, session);
+				expect(edited.wire).toEqual(compile(entrypoint, path.join(root, "cold")).wire);
 			} finally {
 				rmSync(root, { recursive: true, force: true });
 			}

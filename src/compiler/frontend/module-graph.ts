@@ -211,19 +211,28 @@ export interface ModuleGraph {
 	cycles: Array<Array<string>>;
 }
 
-interface CachedModuleParse {
+interface SourceBuiltinUsage {
+	loadsByName: boolean;
+	literals: ReadonlyArray<string>;
+}
+
+interface ModuleSyntaxFacts {
+	dependencies: Array<ExtractedDependency>;
+	sourceBuiltinUsage?: SourceBuiltinUsage;
+}
+
+type ParsedModuleSyntax = ModuleSyntaxFacts & { parsed: ModuleRecord["parsed"] };
+
+interface CachedModuleParse extends ParsedModuleSyntax {
 	source: string;
 	goal: ModuleGoal;
-	parsed: ModuleRecord["parsed"];
-	dependencies: Array<ExtractedDependency>;
 }
 
 /** What a graph walk needs from a parse, kept across processes by the parsed source. */
-export interface PersistedModuleParse {
+export interface PersistedModuleParse extends ModuleSyntaxFacts {
 	sourceDigest: string;
 	type: ModuleRecord["parsed"]["type"];
 	strict: boolean;
-	dependencies: Array<ExtractedDependency>;
 }
 
 /**
@@ -236,6 +245,7 @@ export interface PersistedModuleLoad {
 	type: ModuleRecord["parsed"]["type"];
 	strict: boolean;
 	dependencies: Array<ModuleDependency>;
+	sourceBuiltinUsage?: SourceBuiltinUsage;
 	importMetaResolutions?: Array<ImportMetaResolution>;
 	importMetaScope?: ImportMetaScope;
 	observations: Array<[string, string]>;
@@ -249,6 +259,7 @@ interface MemoizedModuleLoad {
 	sourcePath: string | undefined;
 	parsed: ModuleRecord["parsed"];
 	dependencies: ReadonlyArray<ModuleDependency>;
+	sourceBuiltinUsage?: SourceBuiltinUsage;
 	importMetaResolutions: ReadonlyArray<ImportMetaResolution>;
 	importMetaScope?: ImportMetaScope;
 	observations: ReadonlyArray<readonly [string, string]>;
@@ -340,9 +351,9 @@ export class ModuleParseCache {
 		file: string,
 		source: string,
 		goal: ModuleGoal,
-		compute: () => Pick<CachedModuleParse, "parsed" | "dependencies">,
+		compute: () => ParsedModuleSyntax,
 		strict = true,
-	): Pick<CachedModuleParse, "parsed" | "dependencies"> {
+	): ParsedModuleSyntax {
 		const key = `${goal}\0${strict}\0${file}`;
 		const cached = this.#records.get(key);
 		if (cached !== undefined && cached.source === source) {
@@ -368,6 +379,7 @@ export class ModuleParseCache {
 					},
 				},
 				dependencies: persisted.dependencies,
+				sourceBuiltinUsage: persisted.sourceBuiltinUsage,
 			};
 			this.#records.set(key, record);
 			return record;
@@ -386,6 +398,7 @@ export class ModuleParseCache {
 				type: result.parsed.type,
 				strict: result.parsed.strict,
 				dependencies: result.dependencies,
+				sourceBuiltinUsage: result.sourceBuiltinUsage,
 			});
 			this.#persistedChanged = true;
 		}
@@ -573,6 +586,7 @@ export function buildModuleGraph(
 ): ModuleGraph {
 	const entry = path.resolve(entryPath);
 	const modules = new Map<string, ModuleRecord>();
+	const sourceBuiltinUsageByPath = new Map<string, SourceBuiltinUsage>();
 	const target = options.execution?.target;
 	const wasmTarget = target?.platform === "wasi" ? target.triple : undefined;
 
@@ -805,6 +819,7 @@ export function buildModuleGraph(
 			sourcePath: string | undefined;
 			parsed: ModuleRecord["parsed"];
 			dependencies: Array<ModuleDependency>;
+			sourceBuiltinUsage?: SourceBuiltinUsage;
 			importMetaResolutions: ReadonlyArray<ImportMetaResolution>;
 			importMetaScope?: ImportMetaScope;
 		};
@@ -816,6 +831,7 @@ export function buildModuleGraph(
 						sourcePath: memo.sourcePath,
 						parsed: memo.parsed,
 						dependencies: memo.dependencies.map((dependency) => ({ ...dependency })),
+						sourceBuiltinUsage: memo.sourceBuiltinUsage,
 						importMetaResolutions: memo.importMetaResolutions,
 						importMetaScope: memo.importMetaScope,
 					}
@@ -839,6 +855,7 @@ export function buildModuleGraph(
 								dependencies: restored.dependencies.map((dependency) => ({
 									...dependency,
 								})),
+								sourceBuiltinUsage: restored.sourceBuiltinUsage,
 								importMetaResolutions: restored.importMetaResolutions ?? [],
 								importMetaScope: restored.importMetaScope,
 							};
@@ -877,7 +894,7 @@ export function buildModuleGraph(
 								const parse = () => {
 									try {
 										const parsed = parseWithGoal(parseSource, goal, strict);
-										return { parsed, dependencies: extractDependencies(parsed, goal) };
+										return { parsed, ...extractModuleSyntax(parsed, goal) };
 									} catch (error) {
 										if (error instanceof SyntaxError) {
 											const parseError = isParseError(error) ? error : undefined;
@@ -1142,6 +1159,7 @@ export function buildModuleGraph(
 								sourcePath,
 								parsed,
 								dependencies,
+								sourceBuiltinUsage: parsedModule.sourceBuiltinUsage,
 								importMetaResolutions,
 								importMetaScope,
 							};
@@ -1161,8 +1179,16 @@ export function buildModuleGraph(
 			});
 			return;
 		}
-		const { sourcePath, parsed, dependencies, importMetaResolutions, importMetaScope } =
-			analyzed;
+		const {
+			sourcePath,
+			parsed,
+			dependencies,
+			sourceBuiltinUsage,
+			importMetaResolutions,
+			importMetaScope,
+		} = analyzed;
+		if (sourceBuiltinUsage !== undefined)
+			sourceBuiltinUsageByPath.set(filePath, sourceBuiltinUsage);
 		const goal = settledGoal(parsed.type);
 		const canonicalSyntax =
 			canonicalSourceRoot &&
@@ -1215,6 +1241,7 @@ export function buildModuleGraph(
 				sourcePath,
 				parsed,
 				dependencies: dependencies.map((dependency) => ({ ...dependency })),
+				sourceBuiltinUsage,
 				importMetaResolutions,
 				importMetaScope,
 				observations,
@@ -1230,6 +1257,7 @@ export function buildModuleGraph(
 					type: parsed.type,
 					strict: parsed.strict,
 					dependencies: dependencies.map((dependency) => ({ ...dependency })),
+					sourceBuiltinUsage,
 					...(importMetaScope === undefined ? {} : { importMetaScope }),
 					...(importMetaResolutions.length === 0
 						? {}
@@ -1355,39 +1383,10 @@ export function buildModuleGraph(
 				)
 			)
 				loadsBuiltinsByName = true;
-			// Literal names still matter once runtime loading is known: they are the only
-			// way to reach a literal-only source built-in.
-			traverseEstree(record.parsed.ast, (node, { parent }) => {
-				if (node.type === "ImportExpression" && literalString(node.source) === null) {
-					const candidates = finiteImportSpecifiers(node.source);
-					if (candidates === undefined) loadsBuiltinsByName = true;
-					else {
-						// Only retain providers here. Resolution failures and import options
-						// belong to the runtime import, even for an enumerated specifier.
-						for (const specifier of candidates) {
-							const id = canonicalNodeHostModuleId(specifier);
-							if (id === "node:module") loadsBuiltinsByName = true;
-							else if (id !== undefined && SOURCE_HOST_MODULES.has(id)) needed.add(id);
-						}
-					}
-				}
-				if (
-					node.type === "MemberExpression" &&
-					staticMemberKey(node) === GET_BUILTIN_MODULE &&
-					!(
-						parent?.type === "CallExpression" &&
-						parent.callee === node &&
-						literalBuiltinModuleCall(parent) !== undefined
-					)
-				)
-					loadsBuiltinsByName = true;
-				if (node.type !== "CallExpression") return;
-				const specifier = literalBuiltinModuleCall(node);
-				const id =
-					specifier === undefined ? undefined : canonicalNodeHostModuleId(specifier);
-				if (id === "node:module") loadsBuiltinsByName = true;
-				else if (id !== undefined && SOURCE_HOST_MODULES.has(id)) needed.add(id);
-			});
+			const usage = sourceBuiltinUsageByPath.get(record.path);
+			if (usage === undefined) continue;
+			if (usage.loadsByName) loadsBuiltinsByName = true;
+			for (const id of usage.literals) needed.add(id);
 		}
 		if (loadsBuiltinsByName)
 			for (const id of SOURCE_HOST_MODULES.keys())
@@ -1781,19 +1780,13 @@ function requireErrorIsCatchable(
 }
 
 /**
- * Collect every static import/export-from and dynamic `import()` in a module —
- * plus, in a CommonJS module, every `require("…")` call (which can be nested
- * anywhere, so the whole-tree walk catches them too).
- *
- * Static import/export only appear at the top level, but we walk the whole tree
- * regardless so dynamic `import()` and `require()` are caught in the same pass.
- * A computed `require(expr)` records a null specifier — unresolvable statically,
- * like a computed `import(expr)`.
+ * Collect dependency syntax and runtime builtin uses in one pass so graph walks
+ * can choose providers without materializing the AST of a cached module.
  */
-function extractDependencies(
+function extractModuleSyntax(
 	parsed: ModuleRecord["parsed"],
 	goal: ModuleGoal,
-): Array<ExtractedDependency> {
+): ModuleSyntaxFacts {
 	const dependencies: Array<ExtractedDependency> = [];
 	const parents = new Map<ESTree.Node, ESTree.Node>();
 	const { ast } = parsed;
@@ -1801,6 +1794,14 @@ function extractDependencies(
 	const requireCallees = goal === "cjs" ? undefined : createRequireCallees(ast);
 
 	let observesResolver = false;
+	let loadsBuiltinsByName = false;
+	let builtinLiterals: Set<string> | undefined;
+	const recordBuiltinLiteral = (specifier: string) => {
+		const id = canonicalNodeHostModuleId(specifier);
+		if (id === "node:module") loadsBuiltinsByName = true;
+		else if (id !== undefined && SOURCE_HOST_MODULES.has(id))
+			(builtinLiterals ??= new Set()).add(id);
+	};
 	traverseEstree(ast.body, (node, { parent }) => {
 		if (parent) parents.set(node, parent);
 		switch (node.type) {
@@ -1841,15 +1842,38 @@ function extractDependencies(
 				});
 				break;
 			case "ImportExpression": {
+				const extracted = dependencySpecifier(node.source);
+				if (extracted.specifier === null) {
+					const candidates = finiteImportSpecifiers(node.source);
+					if (candidates === undefined) loadsBuiltinsByName = true;
+					else {
+						// Resolution failures and import options still belong to the runtime import.
+						for (const candidate of candidates) recordBuiltinLiteral(candidate);
+					}
+				}
 				const importType = dynamicImportType(node.options);
 				dependencies.push({
-					...dependencySpecifier(node.source),
+					...extracted,
 					kind: "dynamic",
 					...(importType === undefined ? {} : { importType }),
 				});
 				break;
 			}
+			case "MemberExpression":
+				if (
+					!loadsBuiltinsByName &&
+					staticMemberKey(node) === GET_BUILTIN_MODULE &&
+					!(
+						parent?.type === "CallExpression" &&
+						parent.callee === node &&
+						literalBuiltinModuleCall(parent) !== undefined
+					)
+				)
+					loadsBuiltinsByName = true;
+				break;
 			case "CallExpression": {
+				const builtin = literalBuiltinModuleCall(node);
+				if (builtin !== undefined) recordBuiltinLiteral(builtin);
 				if (goal === "module" && isImportMetaResolveCall(node)) {
 					const specifier = literalString(node.arguments[0]);
 					if (specifier !== null && node.arguments.length === 1) {
@@ -1891,7 +1915,17 @@ function extractDependencies(
 		}
 	});
 	if (observesResolver) dependencies.push({ kind: "import-meta-scope", specifier: null });
-	return dependencies;
+	return {
+		dependencies,
+		...(loadsBuiltinsByName || builtinLiterals !== undefined
+			? {
+					sourceBuiltinUsage: {
+						loadsByName: loadsBuiltinsByName,
+						literals: builtinLiterals === undefined ? [] : [...builtinLiterals],
+					},
+				}
+			: {}),
+	};
 }
 
 /**
