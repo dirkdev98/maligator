@@ -17,7 +17,7 @@
  */
 
 #define WIRE_MAGIC 0x574c414du // "MALW" little-endian
-#define WIRE_VERSION 126u
+#define WIRE_VERSION 127u
 #define WIRE_FLAG_HAS_DEBUG 1u
 #define WIRE_FLAG_MODULE_ENTRY 2u
 
@@ -2948,12 +2948,18 @@ MalLoadedRuntimeImage *mal_runtime_image_load_with_host_resolver(
         L, &r, string_count, sizeof(MalString), alignof(MalString));
     def->string_constants = strings;
     for (u32 s = 0; r.ok && s < string_count; s++) {
+        // The encoder computed mal_string_hash_slow's value; loading never rehashes.
+        u64 hash = rd_u64(&r);
         u32 length = rd_count(&r, sizeof(c16));
         if (!r.ok) {
             break;
         }
         if ((usize) length > MAL_STRING_MAX_CODE_UNITS) {
             err = "string constant exceeds engine limit";
+            goto fail;
+        }
+        if (hash > MAL_STRING_HASH_MASK) {
+            err = "string constant hash exceeds its cached width";
             goto fail;
         }
         // rd_count bounded the length by the remaining input, so the units can
@@ -2964,11 +2970,11 @@ MalLoadedRuntimeImage *mal_runtime_image_load_with_host_resolver(
         }
         mal_heap_header_init(&strings[s].header, MAL_HEAP_STRING, MAL_HEAP_STORAGE_IMMORTAL, 0, false);
         strings[s].storage = MAL_STRING_STORAGE_EXTERNAL;
-        strings[s].hash_valid = false;
+        strings[s].hash_valid = true;
         strings[s].array_index_impossible = false;
         strings[s].property_atom = false;
         strings[s].latin1 = latin1;
-        strings[s].hash = 0;
+        strings[s].hash = hash;
         strings[s].length = length;
         if (latin1) {
             u8 *units = arena_array(L, &r, length, sizeof(u8), alignof(u8));

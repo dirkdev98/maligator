@@ -56,10 +56,10 @@ static u32 mal_atom_store_slot(const MalAtomStore *store, const MalString *probe
     }
 }
 
-static void mal_atom_store_grow(MalAtomStore *store) {
+static void mal_atom_store_rehash(MalAtomStore *store, u32 capacity) {
     MalAtomStore grown = {
         .size = store->size,
-        .capacity = mal_intern_grown_capacity(store->capacity),
+        .capacity = capacity,
         .recent = store->recent,
         .recent_count = store->recent_count,
         .recent_capacity = store->recent_capacity,
@@ -79,6 +79,26 @@ static void mal_atom_store_grow(MalAtomStore *store) {
     MAL_PERF_ADD(intern_stores[MAL_PERF_INTERN_ATOMS].rehash_entries, store->size);
     gc_free_raw(mal_gc_current_heap(), store->buckets);
     *store = grown;
+}
+
+static void mal_atom_store_reserve_recent(MalAtomStore *store, u32 count) {
+    if (count <= store->recent_capacity - store->recent_count) return;
+    u32 capacity = store->recent_capacity;
+    while (capacity - store->recent_count < count) capacity = mal_intern_grown_capacity(capacity);
+    MalString **recent = realloc(store->recent, sizeof(*recent) * capacity);
+    if (recent == nullptr) abort();
+    store->recent = recent;
+    store->recent_capacity = capacity;
+}
+
+void mal_atom_store_reserve(MalAtomStore *store, u32 count) {
+    if ((usize) store->size + count > UINT32_MAX) abort();
+    u32 capacity = store->capacity;
+    while (!mal_hash_index_fits((usize) store->size + count, capacity)) {
+        capacity = mal_intern_grown_capacity(capacity);
+    }
+    if (capacity != store->capacity) mal_atom_store_rehash(store, capacity);
+    mal_atom_store_reserve_recent(store, count);
 }
 
 MalString *mal_atom_store_find(const MalAtomStore *store, const MalString *probe) {
@@ -107,16 +127,10 @@ MalString *mal_atom_store_intern(MalAtomStore *store, MalString *candidate) {
         }
     }
     if (!mal_hash_index_fits((usize) store->size + 1, store->capacity)) {
-        mal_atom_store_grow(store);
+        mal_atom_store_rehash(store, mal_intern_grown_capacity(store->capacity));
         slot = mal_hash_controls_empty_slot(mal_atom_store_controls(store), store->capacity, hash);
     }
-    if (store->recent_count == store->recent_capacity) {
-        u32 capacity = mal_intern_grown_capacity(store->recent_capacity);
-        MalString **recent = realloc(store->recent, sizeof(*recent) * capacity);
-        if (recent == nullptr) abort();
-        store->recent = recent;
-        store->recent_capacity = capacity;
-    }
+    mal_atom_store_reserve_recent(store, 1);
     store->recent[store->recent_count++] = candidate;
     candidate->property_atom = true;
     store->buckets[slot] = candidate;

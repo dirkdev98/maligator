@@ -41,6 +41,7 @@ import type {
 	RuntimeImage,
 	RuntimeModuleLink,
 } from "./runtime-image.ts";
+import { runtimeStringHash } from "./runtime-string-hash.ts";
 
 /**
  * Sequential portable runtime-image wire format consumed by
@@ -51,7 +52,7 @@ import type {
 
 export const WIRE_MAGIC = 0x574c414d; // "MALW" little-endian
 // Runtime wires are hard cut-overs: stale cached buffers must rebuild.
-export const WIRE_VERSION = 126;
+export const WIRE_VERSION = 127;
 
 /** Host install slot payload kinds; runtime/src/vm_load.c reads the same tags. */
 const HOST_SLOT_EMPTY = 0;
@@ -607,7 +608,7 @@ export function writeRuntimeImage(
 	w.u32(entrypoint.length);
 	for (const byte of entrypoint) w.u8(byte);
 
-	// Strings: each is a length-prefixed UTF-16 code-unit run.
+	// Strings: each is its runtime hash, then a length-prefixed UTF-16 code-unit run.
 	w.u32(def.stringConstants.length);
 	for (const units of def.stringConstants) {
 		if (units.length > MAX_STRING_CODE_UNITS) {
@@ -615,6 +616,7 @@ export function writeRuntimeImage(
 				`program-image-codec: string constant has ${units.length} UTF-16 code units; maximum is ${MAX_STRING_CODE_UNITS}`,
 			);
 		}
+		w.u64(runtimeStringHash(units));
 		w.u32(units.length);
 		for (const unit of units) {
 			w.u16(unit);
@@ -1633,6 +1635,8 @@ export function readRuntimeImage(
 	const stringCount = r.count(1);
 	const stringConstants: Array<Array<number>> = [];
 	for (let s = 0; s < stringCount; ++s) {
+		// The hash is derived from the units; only the runtime keeps it.
+		r.u64();
 		const len = r.count(2);
 		if (len > MAX_STRING_CODE_UNITS) {
 			throw new RangeError(

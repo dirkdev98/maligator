@@ -112,6 +112,7 @@ import type {
 	ClosureCaptureValue,
 	RuntimeImage,
 } from "./runtime-image.ts";
+import { runtimeStringHash } from "./runtime-string-hash.ts";
 import type { NativeSplitPolicy } from "./split-native-function.ts";
 import { stablePartitionHash } from "./stable-partition-hash.ts";
 
@@ -308,8 +309,8 @@ export const NATIVE_C_HEADER_LINES = [
 	"#define MAL_FRAME_SCOPE() MalVm *const __entered __attribute__((cleanup(mal_vm_leave_compiled_scope))) = vm",
 	"#define MAL_FRAME_ABSENT(record) ((void) (record))",
 	"#endif",
-	"#define MAL_STRING_ROW(code_units_value, length_value) { .header = MAL_HEAP_HEADER_IMMORTAL(MAL_HEAP_STRING), .storage = MAL_STRING_STORAGE_EXTERNAL, .hash = 0, .length = length_value, .code_units = code_units_value }",
-	"#define MAL_LATIN1_STRING_ROW(units_value, length_value) { .header = MAL_HEAP_HEADER_IMMORTAL(MAL_HEAP_STRING), .storage = MAL_STRING_STORAGE_EXTERNAL, .latin1 = 1, .hash = 0, .length = length_value, .latin1_units = units_value }",
+	"#define MAL_STRING_ROW(code_units_value, length_value, hash_value) { .header = MAL_HEAP_HEADER_IMMORTAL(MAL_HEAP_STRING), .storage = MAL_STRING_STORAGE_EXTERNAL, .hash = hash_value, .hash_valid = 1, .length = length_value, .code_units = code_units_value }",
+	"#define MAL_LATIN1_STRING_ROW(units_value, length_value, hash_value) { .header = MAL_HEAP_HEADER_IMMORTAL(MAL_HEAP_STRING), .storage = MAL_STRING_STORAGE_EXTERNAL, .latin1 = 1, .hash = hash_value, .hash_valid = 1, .length = length_value, .latin1_units = units_value }",
 	"#define MAL_LINE_ENTRY(start_ip_value, pos_id_value) { .start_ip = start_ip_value, .pos_id = pos_id_value }",
 	"#define MAL_SOURCE_POS(line_value, column_value, inlined_function_index_value, caller_pos_id_value) { .line = line_value, .column = column_value, .inlined_function_index = inlined_function_index_value, .caller_pos_id = caller_pos_id_value }",
 	"#if MAL_PROFILE",
@@ -331,8 +332,8 @@ export const GENERATED_DATA_C_HEADER_LINES = [
 	'#include "builtin_math.h"',
 	'#include "builtin_members.h"',
 	'#include "runtime/node_module.h"',
-	"#define MAL_STRING_ROW(code_units_value, length_value) { .header = MAL_HEAP_HEADER_IMMORTAL(MAL_HEAP_STRING), .storage = MAL_STRING_STORAGE_EXTERNAL, .hash = 0, .length = length_value, .code_units = code_units_value }",
-	"#define MAL_LATIN1_STRING_ROW(units_value, length_value) { .header = MAL_HEAP_HEADER_IMMORTAL(MAL_HEAP_STRING), .storage = MAL_STRING_STORAGE_EXTERNAL, .latin1 = 1, .hash = 0, .length = length_value, .latin1_units = units_value }",
+	"#define MAL_STRING_ROW(code_units_value, length_value, hash_value) { .header = MAL_HEAP_HEADER_IMMORTAL(MAL_HEAP_STRING), .storage = MAL_STRING_STORAGE_EXTERNAL, .hash = hash_value, .hash_valid = 1, .length = length_value, .code_units = code_units_value }",
+	"#define MAL_LATIN1_STRING_ROW(units_value, length_value, hash_value) { .header = MAL_HEAP_HEADER_IMMORTAL(MAL_HEAP_STRING), .storage = MAL_STRING_STORAGE_EXTERNAL, .latin1 = 1, .hash = hash_value, .hash_valid = 1, .length = length_value, .latin1_units = units_value }",
 	"#define MAL_LINE_ENTRY(start_ip_value, pos_id_value) { .start_ip = start_ip_value, .pos_id = pos_id_value }",
 	"#define MAL_SOURCE_POS(line_value, column_value, inlined_function_index_value, caller_pos_id_value) { .line = line_value, .column = column_value, .inlined_function_index = inlined_function_index_value, .caller_pos_id = caller_pos_id_value }",
 	"#if MAL_PROFILE",
@@ -443,12 +444,11 @@ function stringUnitType(constant: Array<number>): string {
 }
 
 function malStringRow(symbol: string, constant: Array<number>): string {
-	// Immortal string constant. The row stays mutable because its hash is cached
-	// lazily on first use (a static initializer cannot compute it).
+	// The row stays mutable because the runtime caches property-key facts on it.
 	const row = stringConstantIsLatin1(constant)
 		? "MAL_LATIN1_STRING_ROW"
 		: "MAL_STRING_ROW";
-	return `    ${row}(${symbol}, ${constant.length}),`;
+	return `    ${row}(${symbol}, ${constant.length}, 0x${runtimeStringHash(constant).toString(16)}),`;
 }
 
 function malFunctionKind(fn: RuntimeImage["functions"][number]): string {
@@ -4151,7 +4151,7 @@ function emitBatchUnits(
 			),
 		);
 		if (stringSymbols.length > 0) {
-			// MalString rows are mutable (hashes are cached lazily), so each runtime
+			// MalString rows are mutable (key facts are cached lazily), so each runtime
 			// keeps its own table; only the code-unit arrays are shared.
 			lines.push(`static MalString mal_strings${suffix}[] = {`);
 			for (let i = 0; i < stringSymbols.length; ++i) {

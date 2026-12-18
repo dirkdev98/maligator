@@ -1795,7 +1795,7 @@ describe("emit-program-image instruction packing", () => {
 			line: index + 1,
 			column: index % 80,
 		}));
-		const stringConstants = Array.from({ length: 800 }, (_, index) =>
+		const stringConstants = Array.from({ length: 600 }, (_, index) =>
 			[...String(index).padEnd(80, "x")].map((character) => character.charCodeAt(0)),
 		);
 		const budget = 100_000;

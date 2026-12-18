@@ -978,9 +978,12 @@ static void mal_vm_init_language_state(MalVm *vm, const MalRuntimeImage *program
     for (i32 i = 0; i < MAL_INTRINSIC_COUNT; i++) {
         vm->intrinsics[i] = mal_value_new_undefined();
     }
+    // Emitted rows carry their content hash, so interning every image constant
+    // here costs one probe each in a table sized once.
+    mal_atom_store_reserve(&vm->atoms, (u32) program->string_constant_count);
     for (i32 i = 0; i < program->string_constant_count; i++) {
-        vm->string_constant_atoms[i] = mal_property_atomize_string(
-            vm, (MalString *) mal_vm_string_constant(vm, i));
+        vm->string_constant_atoms[i] = mal_atom_store_intern(
+            &vm->atoms, (MalString *) mal_vm_string_constant(vm, i));
     }
     // A guarded own-slot load may execute before its source allocation site.
     // Build only those named literal shapes now, after their canonical atoms
@@ -1873,6 +1876,7 @@ i32 mal_vm_splice_runtime_image(MalVm *vm, const MalRuntimeImage *loaded) {
                sizeof(MalString) * (usize) count);
         copied += count;
     }
+    mal_atom_store_reserve(&vm->atoms, (u32) loaded->string_constant_count);
     for (i32 i = string_base; i < new_strings; i++) {
         vm->string_constant_atoms[i] = mal_property_atomize_string(vm, mal_vm_string_constant(vm, i));
         if (vm->completion.kind == MAL_COMPLETION_THROW) {
