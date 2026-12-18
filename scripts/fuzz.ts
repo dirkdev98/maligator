@@ -37,13 +37,15 @@ async function main() {
 			digest: { type: "string" },
 			perf: { type: "boolean" },
 			iterations: { type: "string" },
-			cases: { type: "string", default: "800" },
+			cases: { type: "string" },
 			base: { type: "string" },
 			shard: { type: "string", default: "0" },
 			shards: { type: "string", default: "1" },
 			issues: { type: "string" },
-			minutes: { type: "string", default: "45" },
+			minutes: { type: "string" },
 			directory: { type: "string" },
+			steps: { type: "string" },
+			"wire-runner": { type: "string" },
 			"dry-run": { type: "boolean" },
 			"without-replays": { type: "boolean" },
 			apply: { type: "boolean" },
@@ -58,6 +60,8 @@ async function main() {
   replay --seed N [--perf] [--iterations BEFORE,AFTER]
   list
   batch [--cases N] [--minutes N] [--directory PATH]
+  edits [--seed N] [--cases N] [--minutes N] [--directory PATH] [--wire-runner PATH]
+  edits --seed N --steps STEP[,STEP...]
   reconcile [--directory PATH] [--dry-run | --apply]
 
 For print and replay, --recipe accepts comma-separated choices, --generator selects
@@ -106,24 +110,56 @@ a full commit SHA from main's first-parent history, and --digest checks the sour
 		console.log(JSON.stringify(listIssues()));
 		return;
 	}
-	const shards = integer("shards", values.shards, 1, 16);
 	const directory = resolve(values.directory ?? ".cache/fuzz");
+	if (command === "edits") {
+		const { runEditBatch } = await import("./fuzz/edit-batch.ts");
+		const seed = integer("seed", values.seed ?? "0", 0, 0xffffffff);
+		const minutes = values.minutes && integer("minutes", values.minutes, 1, 150);
+		const cases = values.cases
+			? integer("cases", values.cases, 1, 100_000)
+			: minutes
+				? undefined
+				: values.seed === undefined
+					? 300
+					: 1;
+		if (values.steps !== undefined && (values.seed === undefined || cases !== 1))
+			throw new Error("--steps requires exactly one seed");
+		const steps =
+			values.steps === "0"
+				? []
+				: values.steps
+						?.split(",")
+						.map((step) => integer("step", step, 1, Number.MAX_SAFE_INTEGER));
+		if (steps?.some((step, index) => index > 0 && step <= steps[index - 1]!))
+			throw new Error("--steps requires increasing step numbers");
+		const report = runEditBatch({
+			directory,
+			seed,
+			cases,
+			minutes: minutes || undefined,
+			steps,
+			runner: values["wire-runner"] && resolve(values["wire-runner"]),
+		});
+		if (report.findings > 0 || report.sequences === 0) process.exitCode = 1;
+		return;
+	}
+	const shards = integer("shards", values.shards, 1, 16);
 	if (command === "batch") {
 		const { batch } = await import("./fuzz/batch.ts");
 		const result = await batch({
 			directory,
 			base: values.base || process.env.GITHUB_RUN_ID || "local",
-			count: integer("cases", values.cases, 1, 3000),
+			count: integer("cases", values.cases ?? "800", 1, 3000),
 			shard: integer("shard", values.shard, 0, shards - 1),
 			shards,
 			issues: values.issues,
-			minutes: integer("minutes", values.minutes, 1, 50),
+			minutes: integer("minutes", values.minutes ?? "45", 1, 50),
 		});
 		if (!batchSucceeded(result)) process.exitCode = 1;
 		return;
 	}
 	if (command !== "reconcile")
-		throw new Error("Use --seed, replay, batch, list or reconcile");
+		throw new Error("Use --seed, replay, batch, edits, list or reconcile");
 	if (values.apply && values["dry-run"]) throw new Error("Choose --apply or --dry-run");
 	const batches = Array.from({ length: shards }, (_, i) => `batch-${i}`);
 	// Without replays nothing can close, so a discover-only run is still complete.

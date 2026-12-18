@@ -1135,6 +1135,34 @@ to preview issue decisions. The summary shows family coverage and
 the largest measurable screen ratios. Each shard's JSONL artifact retains
 the case seed, build times, phase timings and confirmation samples.
 
+### Build cache edits
+
+Run the edit lane to check cache invalidation across deterministic changes to a
+mixed ESM, CommonJS, and TypeScript project.
+
+```sh
+npm run fuzz -- edits --seed 42
+npm run fuzz -- edits --cases 300 --minutes 60
+```
+
+Each step builds through a retained frontend session and through a fresh session
+with an empty cache. A new compiler process also opens the warm cache periodically.
+The lane compares wire bytes, the ordered runtime artifacts, and diagnostics.
+It runs successful builds through the development wire runner and compares their
+output and exit status. The lane builds the runner once, or uses the existing
+development wire runner passed to `--wire-runner PATH`.
+
+The edits cover module and package resolution, changes to shared bindings and
+closures, top-level suspension, lazy built-in loading, source locations, errors,
+and damaged cache records. An upgrade changes the frontend identity used by the
+image caches. The focused unit test exercises the frontend comparisons without
+starting the native runner.
+
+The output directory under `.cache/fuzz` contains a JSONL record per seed and a
+summary. A batch increments the seed after each sequence and stops at the first
+limit it reaches. Use the replay command in a finding to run its reduced list of
+edit steps. Use `--steps 0` to build the initial project by itself.
+
 ## Manual Diagnostics
 
 These investigation tools are intentionally not gates because they require a
