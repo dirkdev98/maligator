@@ -732,6 +732,30 @@ continue past the blockers it can survive and list every blocker per session in 
 driver's primary costs, so each fallback category can be priced on its own and
 together with the others. Blocked sessions still rerun serially.
 
+The replay prices moving an attempt to a worker with assumed per-instruction and
+per-fact costs. `bench:record-transport` measures them on a frozen input. Its
+capture step compiles the case twice: a traced serial compile records the other
+functions each session's static-cell proofs read, and an inline compile writes
+every function record at its dispatch with the session's projected fact count.
+The measure step sends one attempt at a time through a `node:worker_threads` port
+in three ways: structured clone of the record objects, codec v1 packed into
+transferred ArrayBuffers, and a body the worker already holds, which ships only a
+revision check. Each returns the function's record and charges packing and
+unpacking to the side that does them. `--proof-reads` also sends the bodies the
+proofs read. Build `scripts/core-record-transport-measure.ts` to measure the native
+host on the same capture. Each measure step writes `report.json` with per-side
+distributions and fits, and one `transfer-costs-<path>.json` per path for the
+replay's `--transfer-costs`. Set `factNs=0` there, because the measured costs
+already include the facts.
+
+```sh
+npm run bench:record-transport -- capture .cache/primary-input --output .cache/record-transport
+npm run bench:record-transport -- measure .cache/record-transport
+node src/index.ts build scripts/core-record-transport-measure.ts --production --artifact .cache/record-transport-native
+.cache/record-transport-native/bin/maligator .cache/record-transport
+npm run bench:primary-replay -- trace.ndjson --reference-wall-ms WALL --reference-phases-ms A,B,C,D,E --ahead-costs driver.log --transfer-costs .cache/record-transport/maligator/transfer-costs-clone.json --set factNs=0
+```
+
 To see how far an input edit reaches through the primary loop, trace the same
 frozen input before and after the edit and compare the traces with
 `npm run bench:primary-trace-diff`. It matches sessions by source name and

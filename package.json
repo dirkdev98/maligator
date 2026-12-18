@@ -35,6 +35,7 @@
 		"bench:primary-trace-verify": "node ./scripts/core-primary-trace-verify.ts",
 		"bench:profile-overhead": "node ./scripts/profile-overhead.ts",
 		"bench:quick": "node ./scripts/bench-quick.ts",
+		"bench:record-transport": "node ./scripts/core-record-transport.ts",
 		"bench:self-compile-experiment": "node ./scripts/self-compile-experiment.ts",
 		"bench:self-compile-profile": "node ./scripts/profile-self-compile.ts",
 		"bench:size": "node ./scripts/binary-size.ts",
