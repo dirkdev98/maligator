@@ -93,14 +93,47 @@ export class StaticDescriptionInterner {
 	readonly #descriptions: Array<StaticDescription> = [];
 	readonly #indices = new Map<string, StaticDescriptionId>();
 	readonly #summaries: Array<StaticDescriptionSummary> = [];
+	readonly #parent: StaticDescriptionInterner | undefined;
+	readonly #base: number;
+	readonly #onAppend:
+		| ((
+				id: StaticDescriptionId,
+				description: StaticDescription,
+				elapsedNs: number,
+		  ) => void)
+		| undefined;
+	readonly #now: (() => number) | undefined;
+
+	constructor(
+		parent?: StaticDescriptionInterner,
+		onAppend?: (
+			id: StaticDescriptionId,
+			description: StaticDescription,
+			elapsedNs: number,
+		) => void,
+		now?: () => number,
+	) {
+		this.#parent = parent;
+		this.#base = parent?.size ?? 0;
+		this.#onAppend = onAppend;
+		this.#now = now;
+	}
 
 	get size(): number {
-		return this.#descriptions.length;
+		return this.#base + this.#descriptions.length;
+	}
+
+	#find(key: string): StaticDescriptionId | undefined {
+		const prior = this.#indices.get(key);
+		if (prior !== undefined || this.#parent === undefined) return prior;
+		const inherited = this.#parent.#find(key);
+		return inherited !== undefined && inherited < this.#base ? inherited : undefined;
 	}
 
 	intern(description: StaticDescription): StaticDescriptionId {
+		const startedAt = this.#now?.();
 		const key = JSON.stringify(description);
-		const prior = this.#indices.get(key);
+		const prior = this.#find(key);
 		if (prior !== undefined) return prior;
 		const operands = new Set<number>();
 		const identities = new Set<number>();
@@ -155,7 +188,7 @@ export class StaticDescriptionInterner {
 			Object.freeze(value);
 		};
 		freeze(copy);
-		const id = this.#descriptions.length as StaticDescriptionId;
+		const id = this.size as StaticDescriptionId;
 		this.#indices.set(key, id);
 		this.#descriptions.push(copy);
 		this.#summaries.push(
@@ -165,19 +198,29 @@ export class StaticDescriptionInterner {
 				identitySlots: Object.freeze([...identities].sort((a, b) => a - b)),
 			}),
 		);
+		this.#onAppend?.(id, copy, startedAt === undefined ? 0 : this.#now!() - startedAt);
 		return id;
 	}
 
 	description(id: StaticDescriptionId): StaticDescription {
-		const description = this.#descriptions[id];
+		if (id < this.#base) return this.#parent!.description(id);
+		const description = this.#descriptions[id - this.#base];
 		if (description === undefined) throw new Error(`Unknown static description ${id}`);
 		return description;
 	}
 
 	summary(id: StaticDescriptionId): StaticDescriptionSummary {
-		const summary = this.#summaries[id];
+		if (id < this.#base) return this.#parent!.summary(id);
+		const summary = this.#summaries[id - this.#base];
 		if (summary === undefined) throw new Error(`Unknown static description ${id}`);
 		return summary;
+	}
+
+	/** Publishes a validated fork whose inherited prefix is still current. */
+	publish(fork: StaticDescriptionInterner): void {
+		for (const [key, id] of fork.#indices) this.#indices.set(key, id);
+		for (const description of fork.#descriptions) this.#descriptions.push(description);
+		for (const summary of fork.#summaries) this.#summaries.push(summary);
 	}
 }
 

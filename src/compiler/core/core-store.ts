@@ -1,4 +1,3 @@
-import { scanLiteralTemplateSegment } from "../shared/literal-template-data.ts";
 import { StaticDescriptionInterner } from "../shared/static-values.ts";
 import type { CoreCompilationContext } from "./core-compilation.ts";
 import { CoreEditor } from "./core-editor.ts";
@@ -8,7 +7,10 @@ import {
 	CoreFunctionKernel,
 } from "./core-function-kernel.ts";
 import { CoreFunctionOpcodeSites } from "./core-function-opcode-sites.ts";
-import { checkCoreFunctionRecordExtents } from "./core-function-record.ts";
+import {
+	checkCoreFunctionRecordExtents,
+	checkCorePrimaryRecordReferences,
+} from "./core-function-record.ts";
 import type { CoreFunctionRecord } from "./core-function-record.ts";
 import {
 	CoreInstructionChainCursor,
@@ -50,7 +52,10 @@ import type {
 	CoreTerminatorPayload,
 	CoreValueId,
 } from "./core-ir.ts";
+import { CorePrimaryProgramWrites } from "./core-primary-program-writes.ts";
 import type { CorePrimaryTrace } from "./core-primary-trace.ts";
+import { CoreProgramTables, decodeCoreString } from "./core-program-tables.ts";
+import type { CoreLiteralTemplateSlot } from "./core-program-tables.ts";
 import type { CoreStaticCellIndex } from "./core-static-value-cells.ts";
 import type { CoreStaticValueExclusions } from "./core-static-values.ts";
 
@@ -261,26 +266,6 @@ export interface CoreProgramDataTables {
 	readonly globalCount?: number;
 }
 
-// Only Core-owned snapshots are reusable; frozen caller objects can still contain getters.
-const immutableCoreData = new WeakSet<object>();
-function freezeCoreData<T extends object>(value: T): Readonly<T> {
-	const frozen = Object.freeze(value);
-	immutableCoreData.add(frozen);
-	return frozen;
-}
-function snapshotCoreArray<T>(
-	values: ReadonlyArray<T>,
-	snapshotEntry?: (value: T) => T,
-): ReadonlyArray<T> {
-	if (immutableCoreData.has(values)) return values;
-	return freezeCoreData(
-		snapshotEntry === undefined ? [...values] : values.map(snapshotEntry),
-	);
-}
-function snapshotSourcePosition(position: CoreSourcePosition): CoreSourcePosition {
-	return immutableCoreData.has(position) ? position : freezeCoreData({ ...position });
-}
-
 export type CoreInstructionKind =
 	| "operation"
 	| "jump"
@@ -371,13 +356,6 @@ function checkedCount(value: number, name: string): number {
 		throw new Error(`${name} must be a non-negative safe integer, received ${value}`);
 	}
 	return value;
-}
-
-function decodeCoreString(units: ReadonlyArray<number>): string {
-	let text = "";
-	for (let offset = 0; offset < units.length; offset += 1024)
-		text += String.fromCharCode(...units.slice(offset, offset + 1024));
-	return text;
 }
 
 function freezeImmediate(value: CoreImmediate): CoreImmediate {
@@ -1548,6 +1526,8 @@ export class CoreFunctionStore {
 		// and follow its original in-place ordering while the function body is private.
 		this.#memoryValueSources = owner.#memoryValueSources;
 		this.#staticValueExclusions = owner.#staticValueExclusions;
+		if (this.#staticValueExclusions !== undefined)
+			this.#program.primaryTrace?.ownerOperation("exclusion-witness-inherited");
 	}
 
 	_denseConstructionGenerationTransfer(
@@ -3070,6 +3050,17 @@ export class CoreFunctionStore {
 	}
 }
 
+interface CorePrimaryFunctionTurn {
+	readonly committed: CoreFunctionStore;
+	readonly working: CoreFunctionStore;
+	readonly input: CoreFunctionVersions;
+	readonly versions: CoreProgramVersions;
+	readonly revision: number;
+	readonly tableRevision: number;
+	readonly descriptions: number;
+	readonly writes: CorePrimaryProgramWrites;
+}
+
 export class CoreProgram {
 	readonly registry: CoreOpcodeRegistry;
 	#staticDescriptions: StaticDescriptionInterner | undefined;
@@ -3091,12 +3082,20 @@ export class CoreProgram {
 	}
 
 	get staticDescriptions(): StaticDescriptionInterner {
-		return (this.#staticDescriptions ??= new StaticDescriptionInterner());
+		return this.#primaryTurn === undefined
+			? (this.#staticDescriptions ??= new StaticDescriptionInterner())
+			: this.#primaryTurn.writes.descriptions;
 	}
 
 	/** Interned descriptions so far, without creating the interner. */
 	get staticDescriptionCount(): number {
-		return this.#staticDescriptions?.size ?? 0;
+		return (
+			this.#primaryTurn?.writes.descriptionCount ?? this.#staticDescriptions?.size ?? 0
+		);
+	}
+
+	get primaryWritesStaged(): boolean {
+		return this.#primaryTurn !== undefined;
 	}
 
 	#primaryTrace: CorePrimaryTrace | undefined;
@@ -3134,18 +3133,11 @@ export class CoreProgram {
 	};
 	readonly #programFlowFunctions: Array<number> = [];
 	readonly #programFlowDomainMasks: Array<number> = [];
-	#stringConstants: ReadonlyArray<ReadonlyArray<number>> = [];
-	#bigintConstants: ReadonlyArray<bigint> = [];
-	#stringConstantSlots: Map<string, { readonly first: number; last: number }> | undefined;
-	readonly #stringConstantTexts = new WeakMap<ReadonlyArray<number>, string>();
-	#bigintConstantSlots: Map<string, number> | undefined;
-	#literalTemplateData: ReadonlyArray<number> = [];
-	#literalTemplates: Map<string, number> | undefined;
-	#literalPoolSlots = new Map<number, number>();
-	#sourcePositions: ReadonlyArray<CoreSourcePosition> | undefined = [];
-	#appendedSourcePositions: Array<CoreSourcePosition> | undefined;
+	#tables: CoreProgramTables;
+	#tableRevision = 0;
 	#dataEpoch = 0;
-	#globalCount = 0;
+	#primaryTurn: CorePrimaryFunctionTurn | undefined;
+	readonly #primaryEditing = new Set<CoreFunctionId>();
 	readonly #constructionStatistics = {
 		virtualPhisCreated: 0,
 		virtualPhisCollapsed: 0,
@@ -3159,7 +3151,8 @@ export class CoreProgram {
 
 	constructor(registry: CoreOpcodeRegistry, data: CoreProgramDataTables = {}) {
 		this.registry = registry;
-		this.#setData(data);
+		this.#tables = new CoreProgramTables(data);
+		this.#dataEpoch++;
 	}
 
 	get sealed(): boolean {
@@ -3171,104 +3164,108 @@ export class CoreProgram {
 	}
 
 	get versions(): CoreProgramVersions {
-		return { ...this.#versions };
+		const versions = { ...this.#versions };
+		const writes = this.#primaryTurn?.writes;
+		if (writes !== undefined) {
+			for (const domain of PROGRAM_DOMAINS)
+				versions[domain] += writes.programVersion(domain);
+		}
+		return versions;
 	}
 
 	programVersion(domain: CoreProgramChangeDomain): number {
-		return this.#versions[domain];
+		const writes = this.#primaryTurn?.writes;
+		return writes === undefined
+			? this.#versions[domain]
+			: this.#versions[domain] + writes.programVersion(domain);
 	}
 
 	functionVersion(domain: CoreChangeDomain): number {
-		return this.#functionVersions[domain];
+		const writes = this.#primaryTurn?.writes;
+		return writes === undefined
+			? this.#functionVersions[domain]
+			: this.#functionVersions[domain] + writes.functionVersion(domain);
 	}
 
 	get programFlowRevision(): number {
-		return this.#programFlowFunctions.length;
+		this.#primaryTrace?.ownerOperation("shared-proof:program-flow-revision");
+		return (
+			this.#programFlowFunctions.length + (this.#primaryTurn?.writes.journal.length ?? 0)
+		);
 	}
 
 	programFlowFunctionAt(revision: number): CoreFunctionId {
 		const functionId = this.#programFlowFunctions[revision];
-		if (functionId === undefined)
+		if (functionId !== undefined) return coreFunctionId(functionId);
+		const local =
+			this.#primaryTurn?.writes.journal[revision - this.#programFlowFunctions.length];
+		if (local === undefined)
 			throw new Error(`Unknown Core program-flow revision ${revision}`);
-		return coreFunctionId(functionId);
+		return local.functionId;
 	}
 
 	programFlowDomainMaskAt(revision: number): CoreProgramFlowDomainMask {
 		const domains = this.#programFlowDomainMasks[revision];
-		if (domains === undefined)
+		if (domains !== undefined) return domains;
+		const local =
+			this.#primaryTurn?.writes.journal[revision - this.#programFlowDomainMasks.length];
+		if (local === undefined)
 			throw new Error(`Unknown Core program-flow revision ${revision}`);
-		return domains;
+		return local.mask;
 	}
 
 	get functionCapacity(): number {
 		return this.#functions.length;
 	}
 
+	get #visibleTables(): CoreProgramTables {
+		return this.#primaryTurn?.writes.tables ?? this.#tables;
+	}
+
 	get stringConstants(): ReadonlyArray<ReadonlyArray<number>> {
-		return this.#stringConstants;
+		return this.#visibleTables.stringConstants;
 	}
 
 	get bigintConstants(): ReadonlyArray<bigint> {
-		return this.#bigintConstants;
+		return this.#visibleTables.bigintConstants;
 	}
 
 	stringConstantText(index: number): string {
-		const units = this.#stringConstants[index];
-		if (units === undefined) throw new Error(`Unknown Core string constant ${index}`);
-		const cached = this.#stringConstantTexts.get(units);
-		if (cached !== undefined) return cached;
-		const text = decodeCoreString(units);
-		this.#stringConstantTexts.set(units, text);
-		return text;
+		return this.#visibleTables.stringConstantText(index);
 	}
 
 	stringConstantSlot(
 		value: string | ReadonlyArray<number>,
 		occurrence: "first" | "last",
 	): number | undefined {
-		if (this.#stringConstantSlots === undefined) {
-			this.#stringConstantSlots = new Map();
-			for (let index = 0; index < this.#stringConstants.length; index++)
-				this.#indexStringConstant(index);
-		}
-		return this.#stringConstantSlots.get(
-			typeof value === "string" ? value : decodeCoreString(value),
-		)?.[occurrence];
-	}
-
-	#indexStringConstant(index: number): void {
-		const key = this.stringConstantText(index);
-		const slots = this.#stringConstantSlots!.get(key);
-		if (slots === undefined)
-			this.#stringConstantSlots!.set(key, { first: index, last: index });
-		else slots.last = index;
+		const text = typeof value === "string" ? value : decodeCoreString(value);
+		const writes = this.#primaryTurn?.writes;
+		return writes === undefined
+			? this.#tables.stringConstantSlot(text, occurrence)
+			: writes.stringSlot(text, occurrence);
 	}
 
 	bigintConstantSlot(decimal: string): number | undefined {
-		if (this.#bigintConstantSlots === undefined) {
-			this.#bigintConstantSlots = new Map(
-				this.#bigintConstants.map((value, index) => [String(value), index]),
-			);
-		}
-		return this.#bigintConstantSlots.get(decimal);
+		const writes = this.#primaryTurn?.writes;
+		return writes === undefined
+			? this.#tables.bigintConstantSlot(decimal)
+			: writes.bigintSlot(decimal);
 	}
 
 	get literalTemplateData(): ReadonlyArray<number> {
-		return this.#literalTemplateData;
+		return this.#visibleTables.literalTemplateData;
 	}
 
 	get sourcePositions(): ReadonlyArray<CoreSourcePosition> {
-		return (this.#sourcePositions ??= freezeCoreData(
-			this.#appendedSourcePositions!.slice(),
-		));
+		return this.#visibleTables.sourcePositions;
 	}
 
 	get sourcePositionCount(): number {
-		return (this.#appendedSourcePositions ?? this.#sourcePositions!).length;
+		return this.#visibleTables.sourcePositionCount;
 	}
 
 	sourcePositionAt(index: number): CoreSourcePosition | undefined {
-		return (this.#appendedSourcePositions ?? this.#sourcePositions!)[index];
+		return this.#visibleTables.sourcePositionAt(index);
 	}
 
 	// Appends preserve existing references. Replacing the tables can change their meaning.
@@ -3277,7 +3274,7 @@ export class CoreProgram {
 	}
 
 	get globalCount(): number {
-		return this.#globalCount;
+		return this.#visibleTables.globalCount;
 	}
 
 	get constructionStatistics(): CoreConstructionStatistics {
@@ -3327,51 +3324,138 @@ export class CoreProgram {
 	_withPrimaryFunction(
 		committed: CoreFunctionStore,
 		working: CoreFunctionStore,
+		input: CoreFunctionRecord,
 		run: () => void,
-	): void {
-		this.#checkPrimaryTurn(committed, working);
-		// Program analyses must see the current private body through ordinary lookups.
-		// The same program retains responsibility for tables, journals and shared proofs.
-		this.#functions[committed.id] = working;
+		now?: () => number,
+	): CorePrimaryFunctionTurn {
+		if (
+			!this.#isPrimaryTurnCurrent(committed, working) ||
+			input.function !== committed.id ||
+			input.generation !== this.#generation ||
+			!coreFunctionVersionsAreCurrent(committed, input.versions) ||
+			!coreFunctionVersionsAreCurrent(working, input.versions)
+		)
+			throw new Error("Invalid Core primary function turn");
+		const turn: CorePrimaryFunctionTurn = {
+			committed,
+			working,
+			input: input.versions,
+			versions: this.versions,
+			revision: this.#programFlowFunctions.length,
+			tableRevision: this.#tableRevision,
+			descriptions: this.staticDescriptionCount,
+			writes: new CorePrimaryProgramWrites(this.#tables, this.#staticDescriptions, now),
+		};
+		this.#primaryTurn = turn;
+		// Shared proofs see the private store and its journal through ordinary program reads.
 		try {
+			this.#functions[committed.id] = working;
 			run();
 			if (working.hasActiveEditor)
 				throw new Error("Core primary session left its function editor open");
 		} finally {
 			this.#functions[committed.id] = committed;
-			this.#editing.delete(committed.id);
+			this.#primaryEditing.clear();
+			this.#primaryTurn = undefined;
 		}
+		return turn;
 	}
 
-	_commitPrimaryFunction(
-		committed: CoreFunctionStore,
-		working: CoreFunctionStore,
+	_preparePrimaryFunctionCommit(
+		turn: CorePrimaryFunctionTurn,
 		record: CoreFunctionRecord,
-	): void {
-		this.#checkPrimaryTurn(committed, working);
+		verify?: () => void,
+	): (() => boolean) | undefined {
+		const { committed, working, writes } = turn;
+		if (!this.#canPublishPrimaryTurn(turn)) return undefined;
 		if (
 			record.function !== committed.id ||
-			!coreFunctionVersionsAreCurrent(working, record.versions)
+			record.featureVersion !== working.featureVersion ||
+			!coreFunctionVersionsAreCurrent(working, record.versions) ||
+			FUNCTION_DOMAINS.some(
+				(domain) =>
+					record.versions[domain] !== turn.input[domain] + writes.functionVersion(domain),
+			)
 		)
 			throw new Error("Core primary result belongs to a different function version");
-		this.#functions[committed.id] = this.rebuildFunctionRecord(record, working);
+		const prepared = writes.prepare(
+			(index) => Number.isSafeInteger(index) && this.hasFunction(index as CoreFunctionId),
+		);
+		if (prepared === undefined) return undefined;
+		const rebuilt = this.rebuildFunctionRecord(record, working);
+		checkCorePrimaryRecordReferences(record, prepared.tables ?? this.#tables, this);
+		if (verify !== undefined) {
+			const trace = this.#primaryTrace;
+			try {
+				this.#primaryTurn = turn;
+				this.#functions[committed.id] = rebuilt;
+				this.#primaryTrace = undefined;
+				verify();
+			} finally {
+				this.#functions[committed.id] = committed;
+				this.#primaryTurn = undefined;
+				this.#primaryTrace = trace;
+			}
+		}
+		return () => {
+			if (!this.#canPublishPrimaryTurn(turn)) return false;
+			if (prepared.tables !== undefined) {
+				this.#tables.publish(prepared.tables);
+				this.#tableRevision++;
+			}
+			if (prepared.descriptions !== undefined)
+				(this.#staticDescriptions ??= new StaticDescriptionInterner()).publish(
+					prepared.descriptions,
+				);
+			for (const change of prepared.changes) {
+				if (change.kind === "function-change")
+					this.#publishFunctionChange(change.functionId, change.domains, change.mask);
+				else for (const domain of change.domains) this.#versions[domain]++;
+			}
+			this.#functions[committed.id] = rebuilt;
+			return true;
+		};
 	}
 
-	#checkPrimaryTurn(committed: CoreFunctionStore, working: CoreFunctionStore): void {
-		if (
-			this.#sealed ||
-			this.#functions[committed.id] !== committed ||
-			committed.generation !== this.#generation ||
-			committed.hasActiveEditor ||
-			working.id !== committed.id ||
-			!working._belongsToProgram(this) ||
-			working.generation !== this.#generation ||
-			working.hasActiveEditor
-		)
-			throw new Error("Invalid Core primary function turn");
+	#canPublishPrimaryTurn(turn: CorePrimaryFunctionTurn): boolean {
+		return (
+			this.#isPrimaryTurnCurrent(turn.committed, turn.working) &&
+			coreFunctionVersionsAreCurrent(turn.committed, turn.input) &&
+			turn.revision === this.programFlowRevision &&
+			turn.tableRevision === this.#tableRevision &&
+			turn.descriptions === this.staticDescriptionCount &&
+			PROGRAM_DOMAINS.every((domain) => turn.versions[domain] === this.#versions[domain])
+		);
+	}
+
+	#isPrimaryTurnCurrent(
+		committed: CoreFunctionStore,
+		working: CoreFunctionStore,
+	): boolean {
+		return (
+			!this.#sealed &&
+			this.#primaryTurn === undefined &&
+			this.#editing.size === 0 &&
+			this.#functions[committed.id] === committed &&
+			committed.generation === this.#generation &&
+			!committed.hasActiveEditor &&
+			working.id === committed.id &&
+			working._belongsToProgram(this) &&
+			working.generation === this.#generation &&
+			!working.hasActiveEditor
+		);
+	}
+
+	#requireOwner(): void {
+		if (this.#primaryTurn !== undefined)
+			throw new Error(
+				"Core primary session cannot replace the program, its tables or its functions",
+			);
 	}
 
 	_openEditor(functionId: CoreFunctionId): CoreEditor {
+		if (this.#primaryTurn !== undefined && functionId !== this.#primaryTurn.working.id)
+			throw new Error("Core primary session cannot edit another function");
 		return CoreEditor._open(CORE_STORE_MUTATION, this, this.function(functionId), false);
 	}
 
@@ -3390,6 +3474,7 @@ export class CoreProgram {
 
 	_recordConstructionStatistics(statistics: CoreConstructionStatistics): void {
 		if (this.#sealed) throw new Error("Core program is sealed");
+		this.#requireOwner();
 		this.#constructionStatistics.virtualPhisCreated += statistics.virtualPhisCreated;
 		this.#constructionStatistics.virtualPhisCollapsed += statistics.virtualPhisCollapsed;
 		this.#constructionStatistics.materializedBlockParameters +=
@@ -3405,6 +3490,7 @@ export class CoreProgram {
 	}
 
 	finalizeConstructionGeneration(): boolean {
+		this.#requireOwner();
 		if (this.#generation === 1) return false;
 		if (this.#sealed) {
 			throw new Error("Cannot finalize a sealed Core program construction generation");
@@ -3429,6 +3515,7 @@ export class CoreProgram {
 	}
 
 	seal(): SealedCoreProgram {
+		this.#requireOwner();
 		if (this.#sealed) return this as SealedCoreProgram;
 		for (const fn of this.#functions) fn?._seal(CORE_STORE_MUTATION);
 		this.#sealed = true;
@@ -3441,6 +3528,7 @@ export class CoreProgram {
 	): CoreFunctionStore {
 		this.#requireMutation(mutation);
 		if (this.#sealed) throw new Error("Core program is sealed");
+		this.#requireOwner();
 		const id = coreFunctionId(this.#functions.length);
 		const fn = new CoreFunctionStore(mutation, this, id, options);
 		this.#functions.push(fn);
@@ -3451,7 +3539,10 @@ export class CoreProgram {
 	_setProgramData(mutation: CoreStoreMutation, data: CoreProgramDataTables): void {
 		this.#requireMutation(mutation);
 		if (this.#sealed) throw new Error("Core program is sealed");
-		this.#setData(data);
+		this.#requireOwner();
+		this.#tables = new CoreProgramTables(data);
+		this.#tableRevision++;
+		this.#dataEpoch++;
 		this.#versions.data++;
 		this.#primaryTrace?.programDataReplaced();
 	}
@@ -3460,40 +3551,21 @@ export class CoreProgram {
 		mutation: CoreStoreMutation,
 		data: ReadonlyArray<number>,
 		cache: boolean,
-	): { templateOffset: number; cacheSlot?: number } {
+	): CoreLiteralTemplateSlot {
 		this.#requireMutation(mutation);
 		if (this.#sealed) throw new Error("Core program is sealed");
-		if (this.#literalTemplates === undefined) {
-			this.#literalTemplates = new Map();
-			for (let offset = 0; offset < this.#literalTemplateData.length;) {
-				const end = scanLiteralTemplateSegment(
-					this.#literalTemplateData,
-					offset,
-					"Core template data",
-				).endOffset;
-				this.#literalTemplates.set(
-					this.#literalTemplateData.slice(offset, end).join(","),
-					offset,
-				);
-				offset = end;
-			}
-		}
-		const key = data.join(",");
-		let templateOffset = this.#literalTemplates.get(key);
-		if (templateOffset === undefined) {
-			templateOffset = this.#literalTemplateData.length;
-			this.#literalTemplateData = freezeCoreData([...this.#literalTemplateData, ...data]);
-			this.#literalTemplates.set(key, templateOffset);
+		const writes = this.#primaryTurn?.writes;
+		if (writes !== undefined) return writes.appendTemplate(data, cache);
+		const tables = this.#tables;
+		const before = tables.literalTemplateData.length;
+		const globals = tables.globalCount;
+		const result = tables.appendLiteralTemplate(data, cache);
+		if (tables.literalTemplateData.length !== before)
 			this.#primaryTrace?.appended("literal-templates");
-		}
-		if (!cache) return { templateOffset };
-		let cacheSlot = this.#literalPoolSlots.get(templateOffset);
-		if (cacheSlot === undefined) {
-			cacheSlot = this.#globalCount++;
-			this.#literalPoolSlots.set(templateOffset, cacheSlot);
-			this.#primaryTrace?.appended("global-slots");
-		}
-		return { templateOffset, cacheSlot };
+		if (tables.globalCount !== globals) this.#primaryTrace?.appended("global-slots");
+		if (tables.literalTemplateData.length !== before || tables.globalCount !== globals)
+			this.#tableRevision++;
+		return result;
 	}
 
 	_appendStringConstants(
@@ -3502,15 +3574,10 @@ export class CoreProgram {
 	): number {
 		this.#requireMutation(mutation);
 		if (this.#sealed) throw new Error("Core program is sealed");
-		const start = this.#stringConstants.length;
-		this.#stringConstants = freezeCoreData([
-			...this.#stringConstants,
-			...values.map((units) => snapshotCoreArray(units)),
-		]);
-		if (this.#stringConstantSlots !== undefined) {
-			for (let offset = 0; offset < values.length; offset++)
-				this.#indexStringConstant(start + offset);
-		}
+		const writes = this.#primaryTurn?.writes;
+		if (writes !== undefined) return writes.appendStrings(values);
+		const start = this.#tables.appendStringConstants(values);
+		this.#tableRevision++;
 		this.#primaryTrace?.appended("string-constants");
 		return start;
 	}
@@ -3521,13 +3588,10 @@ export class CoreProgram {
 	): number {
 		this.#requireMutation(mutation);
 		if (this.#sealed) throw new Error("Core program is sealed");
-		const start = this.#bigintConstants.length;
-		this.#bigintConstants = freezeCoreData([...this.#bigintConstants, ...values]);
-		if (this.#bigintConstantSlots !== undefined) {
-			for (const [offset, value] of values.entries()) {
-				this.#bigintConstantSlots.set(String(value), start + offset);
-			}
-		}
+		const writes = this.#primaryTurn?.writes;
+		if (writes !== undefined) return writes.appendBigints(values);
+		const start = this.#tables.appendBigintConstants(values);
+		this.#tableRevision++;
 		this.#primaryTrace?.appended("bigint-constants");
 		return start;
 	}
@@ -3538,11 +3602,10 @@ export class CoreProgram {
 	): number {
 		this.#requireMutation(mutation);
 		if (this.#sealed) throw new Error("Core program is sealed");
-		// Own the mutable table without altering any published reader snapshots.
-		const table = (this.#appendedSourcePositions ??= [...this.#sourcePositions!]);
-		const start = table.length;
-		for (const position of positions.map(snapshotSourcePosition)) table.push(position);
-		this.#sourcePositions = undefined;
+		const writes = this.#primaryTurn?.writes;
+		if (writes !== undefined) return writes.appendPositions(positions);
+		const start = this.#tables.appendSourcePositions(positions);
+		this.#tableRevision++;
 		this.#primaryTrace?.appended("source-positions");
 		return start;
 	}
@@ -3552,23 +3615,29 @@ export class CoreProgram {
 		domains: ReadonlySet<CoreProgramChangeDomain>,
 	): void {
 		this.#requireMutation(mutation);
-		for (const domain of domains) this.#versions[domain]++;
-		this.#primaryTrace?.programVersionsBumped(domains);
+		const writes = this.#primaryTurn?.writes;
+		if (writes === undefined) for (const domain of domains) this.#versions[domain]++;
+		else writes.bumpVersions(domains);
+		this.#primaryTrace?.programVersionsBumped(domains, writes !== undefined);
 	}
 
 	/** Functions whose editor has not committed yet, so the program-flow log omits their edits. */
 	get editingFunctions(): ReadonlySet<CoreFunctionId> {
-		return this.#editing;
+		return this.#primaryTurn === undefined ? this.#editing : this.#primaryEditing;
 	}
 
 	_editorOpened(mutation: CoreStoreMutation, functionId: CoreFunctionId): void {
 		this.#requireMutation(mutation);
-		this.#editing.add(functionId);
+		(this.#primaryTurn === undefined ? this.#editing : this.#primaryEditing).add(
+			functionId,
+		);
 	}
 
 	_editorClosed(mutation: CoreStoreMutation, functionId: CoreFunctionId): void {
 		this.#requireMutation(mutation);
-		this.#editing.delete(functionId);
+		(this.#primaryTurn === undefined ? this.#editing : this.#primaryEditing).delete(
+			functionId,
+		);
 	}
 
 	_recordFunctionChange(
@@ -3579,36 +3648,21 @@ export class CoreProgram {
 		this.#requireMutation(mutation);
 		if (domains.size === 0) return;
 		let mask = 0;
-		for (const domain of domains) {
-			this.#functionVersions[domain]++;
-			mask |= programFlowDomainBit(domain);
-		}
+		for (const domain of domains) mask |= programFlowDomainBit(domain);
+		const writes = this.#primaryTurn?.writes;
+		if (writes === undefined) this.#publishFunctionChange(functionId, domains, mask);
+		else writes.recordFunctionChange(functionId, domains, mask);
+		this.#primaryTrace?.functionChanged(functionId, mask, writes !== undefined);
+	}
+
+	#publishFunctionChange(
+		functionId: CoreFunctionId,
+		domains: Iterable<CoreChangeDomain>,
+		mask: CoreProgramFlowDomainMask,
+	): void {
+		for (const domain of domains) this.#functionVersions[domain]++;
 		this.#programFlowFunctions.push(functionId);
 		this.#programFlowDomainMasks.push(mask);
-		this.#primaryTrace?.functionChanged(functionId, mask);
-	}
-
-	#wireData(data: CoreProgramDataTables): void {
-		this.#dataEpoch++;
-		this.#stringConstants = snapshotCoreArray(data.stringConstants ?? [], (units) =>
-			snapshotCoreArray(units),
-		);
-		this.#bigintConstants = snapshotCoreArray(data.bigintConstants ?? []);
-		this.#stringConstantSlots = undefined;
-		this.#bigintConstantSlots = undefined;
-		this.#literalTemplateData = snapshotCoreArray(data.literalTemplateData ?? []);
-		this.#literalTemplates = undefined;
-		this.#literalPoolSlots.clear();
-		this.#sourcePositions = snapshotCoreArray(
-			data.sourcePositions ?? [],
-			snapshotSourcePosition,
-		);
-		this.#appendedSourcePositions = undefined;
-		this.#globalCount = checkedCount(data.globalCount ?? 0, "Core global count");
-	}
-
-	#setData(data: CoreProgramDataTables): void {
-		this.#wireData(data);
 	}
 
 	#requireMutation(mutation: CoreStoreMutation): void {

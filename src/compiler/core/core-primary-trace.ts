@@ -185,6 +185,7 @@ export class CorePrimaryTrace {
 	#probe: CorePrimarySessionProbe | undefined;
 	readonly #ownerOperationsOnly: boolean;
 	#ownerOperations: Map<string, number> | undefined;
+	#ownerFunction: CoreFunctionId | undefined;
 	#ownerDescriptions = 0;
 	// Probe work is not session work: its lookups, reads and interned descriptions go unrecorded.
 	#probing = 0;
@@ -270,8 +271,9 @@ export class CorePrimaryTrace {
 		this.#program?._attachPrimaryTrace(undefined);
 	}
 
-	beginOwnerOperations(): void {
+	beginOwnerOperations(functionId: CoreFunctionId): void {
 		this.#ownerOperations = new Map();
+		this.#ownerFunction = functionId;
 		this.#ownerDescriptions = this.#program!.staticDescriptionCount;
 	}
 
@@ -282,6 +284,7 @@ export class CorePrimaryTrace {
 		);
 		const operations = this.#ownerOperations!;
 		this.#ownerOperations = undefined;
+		this.#ownerFunction = undefined;
 		return operations;
 	}
 
@@ -412,6 +415,13 @@ export class CorePrimaryTrace {
 
 	/** Records a lookup of another function's store, analysis or body. */
 	read(functionId: CoreFunctionId): void {
+		if (
+			this.#ownerFunction !== undefined &&
+			functionId !== this.#ownerFunction &&
+			this.#sharedDepth === 0 &&
+			this.#analysis !== "captured-cell-kinds"
+		)
+			this.ownerOperation("cross-function-read");
 		if (this.#ownerOperationsOnly || this.#probing > 0) return;
 		this.#lookups++;
 		const session = this.#session;
@@ -449,6 +459,8 @@ export class CorePrimaryTrace {
 	enterAnalysis(key: string): string | null {
 		const outer = this.#analysis;
 		this.#analysis = key;
+		if (key === "captured-cell-kinds")
+			this.ownerOperation("shared-proof:captured-cell-kinds");
 		if (this.#probing === 0 && this.#session !== undefined) {
 			if (key === "captured-cell-kinds") this.#session.consultsCapturedKinds = true;
 			else if (key === "local-value-kinds") this.#session.consultsValueKinds = true;
@@ -461,6 +473,8 @@ export class CorePrimaryTrace {
 	}
 
 	readFunctionIds(): void {
+		if (this.#sharedDepth === 0 && this.#analysis !== "captured-cell-kinds")
+			this.ownerOperation("program-function-ids");
 		if (this.#probing === 0) this.#session?.programReads.add("function-ids");
 	}
 
@@ -473,8 +487,8 @@ export class CorePrimaryTrace {
 	}
 
 	/** A commit appended a program-flow revision for `functionId` with `mask`. */
-	functionChanged(functionId: CoreFunctionId, mask: number): void {
-		this.ownerOperation("function-journal");
+	functionChanged(functionId: CoreFunctionId, mask: number, staged = false): void {
+		if (!staged) this.ownerOperation("function-journal");
 		const session = this.#session;
 		if (session === undefined) return;
 		if (
@@ -487,12 +501,12 @@ export class CorePrimaryTrace {
 		} else this.#write(session, `edit-other-function:${functionId}`, "shared-write");
 	}
 
-	programVersionsBumped(domains: Iterable<string>): void {
+	programVersionsBumped(domains: Iterable<string>, staged = false): void {
 		const session = this.#session;
 		if (session === undefined && this.#ownerOperations === undefined) return;
 		for (const domain of domains) {
 			session?.publishedVersions.add(domain);
-			if (this.#ownerOperations !== undefined) this.ownerOperation(`version:${domain}`);
+			if (!staged) this.ownerOperation(`version:${domain}`);
 		}
 	}
 
@@ -756,7 +770,7 @@ export class CorePrimaryTrace {
 		const count = this.#program?.staticDescriptionCount ?? 0;
 		if (count <= this.#descriptions) return;
 		this.#descriptions = count;
-		if (session !== undefined)
+		if (session !== undefined && !this.#program?.primaryWritesStaged)
 			this.#write(session, "append:static-descriptions", "shared-append");
 	}
 

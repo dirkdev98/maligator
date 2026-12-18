@@ -1,5 +1,7 @@
 import { CORE_DEAD_INSTRUCTION_CODE } from "./core-function-kernel.ts";
+import { CORE_FUNCTION_INDEX_LIST_ATTRIBUTES } from "./core-internal-attributes.ts";
 import type {
+	CoreAttributeValue,
 	CoreBlockId,
 	CoreEffectRefinement,
 	CoreFact,
@@ -10,9 +12,13 @@ import type {
 	CoreInstructionId,
 	CoreValueId,
 } from "./core-ir.ts";
+import * as Op from "./core-opcode-ids.ts";
+import { checkCorePrimaryTableIndex } from "./core-primary-program-writes.ts";
+import type { CoreProgramTables } from "./core-program-tables.ts";
 import type {
 	CoreFunctionLiveStorageCounts,
 	CoreFunctionVersions,
+	CoreProgram,
 } from "./core-store.ts";
 
 type FreeRanges = ReadonlyArray<ReadonlyArray<number> | undefined>;
@@ -240,4 +246,139 @@ export function checkCoreFunctionRecordExtents(record: CoreFunctionRecord): void
 		record.freeRanges.terminatorEdgeFreeBySize,
 		c.terminatorEdgeBlock.length,
 	);
+}
+
+const STRING_ATTRIBUTES = new Set([
+	"keyStringIndex",
+	"methodStringIndex",
+	"nameStringIndex",
+	"separatorStringIndex",
+	"stringIndex",
+]);
+
+const STRING_LIST_ATTRIBUTES = new Set([
+	"cookedIndices",
+	"keyIndices",
+	"keyStringIndices",
+	"nameIndices",
+	"nameStringIndices",
+	"rawIndices",
+]);
+
+const FUNCTION_ATTRIBUTES = new Set([
+	"functionIndex",
+	"methodFunctionIndex",
+	"directFunctionIndex",
+	"directCallTargetFunctionIndex",
+	"directCallbackFunctionIndex",
+	"ownerFunctionIndex",
+	"shapeFunctionIndex",
+]);
+
+/** Validate references against the prepared program, where symbolic ordinals have resolved. */
+export function checkCorePrimaryRecordReferences(
+	record: CoreFunctionRecord,
+	tables: CoreProgramTables,
+	program: CoreProgram,
+): void {
+	const strings = tables.stringConstants.length;
+	const globalCount = tables.globalCount;
+	const sourcePositions = tables.sourcePositionCount;
+	const checkFunction = (index: CoreAttributeValue): void => {
+		if (
+			typeof index !== "number" ||
+			!Number.isSafeInteger(index) ||
+			!program.hasFunction(index as CoreFunctionId)
+		)
+			throw new Error(
+				`Invalid Core primary function reference ${typeof index === "number" ? index : typeof index}`,
+			);
+	};
+	const checkString = (index: CoreAttributeValue) =>
+		checkCorePrimaryTableIndex(index, strings, "string");
+	const visit = (value: CoreAttributeValue, opcode: number, attribute: string): void => {
+		if (value === undefined) return;
+		if (STRING_ATTRIBUTES.has(attribute)) {
+			if (attribute !== "methodStringIndex" || value !== -1) checkString(value);
+		} else if (attribute === "bigintIndex") {
+			checkCorePrimaryTableIndex(value, tables.bigintConstants.length, "BigInt");
+		} else if (attribute === "templateOffset") {
+			const offset = checkCorePrimaryTableIndex(
+				value,
+				tables.literalTemplateData.length,
+				"template",
+			);
+			if (!tables.hasTemplateOffset(offset))
+				throw new Error(`Invalid Core primary template offset ${offset}`);
+		} else if (attribute === "cacheSlot" || attribute === "foreignSlot") {
+			if (
+				opcode === Op.createModuleNamespace &&
+				attribute === "cacheSlot" &&
+				value === -1
+			)
+				return;
+			checkCorePrimaryTableIndex(value, globalCount, attribute);
+		} else if (attribute === "slot" && opcode === Op.createModuleNamespace) {
+			checkCorePrimaryTableIndex(value, globalCount, "namespace export");
+		} else if (FUNCTION_ATTRIBUTES.has(attribute)) {
+			if (
+				typeof value === "number" &&
+				Number.isSafeInteger(value) &&
+				value < 0 &&
+				attribute === "functionIndex" &&
+				(opcode === Op.loadCaptured ||
+					opcode === Op.storeCaptured ||
+					opcode === Op.createPrivateNames)
+			)
+				return;
+			checkFunction(value);
+		} else if (STRING_LIST_ATTRIBUTES.has(attribute)) {
+			if (!Array.isArray(value))
+				throw new Error(`Invalid Core primary string list ${attribute}`);
+			const allowsMissing = attribute === "keyIndices" || attribute === "cookedIndices";
+			for (const entry of value as ReadonlyArray<CoreAttributeValue>)
+				if (!allowsMissing || entry !== -1) checkString(entry);
+		} else if (
+			(CORE_FUNCTION_INDEX_LIST_ATTRIBUTES as ReadonlyArray<string>).includes(attribute)
+		) {
+			if (!Array.isArray(value))
+				throw new Error(`Invalid Core primary function list ${attribute}`);
+			for (const entry of value as ReadonlyArray<CoreAttributeValue>)
+				checkFunction(entry);
+		} else if (Array.isArray(value)) {
+			for (const entry of value as ReadonlyArray<CoreAttributeValue>)
+				visit(entry, opcode, "");
+		} else if (value !== null && typeof value === "object") {
+			for (const [key, entry] of Object.entries(value)) visit(entry, opcode, key);
+		}
+	};
+	if (strings !== 0) checkString(record.metadata.nameStringIndex);
+	const columns = record.columns;
+	for (
+		let instruction = 0;
+		instruction < columns.instructionOpcode.length;
+		instruction++
+	) {
+		const opcode = columns.instructionOpcode[instruction]!;
+		if (opcode === CORE_DEAD_INSTRUCTION_CODE) continue;
+		const position = columns.instructionSourcePosition[instruction]!;
+		if (position !== -1)
+			checkCorePrimaryTableIndex(position, sourcePositions, "source position");
+		if (opcode >= 0) {
+			const attributes = columns.instructionPayload[instruction];
+			visit(attributes, opcode, "");
+			if (
+				opcode === Op.loadGlobal ||
+				opcode === Op.storeGlobal ||
+				opcode === Op.loadGlobalIndex
+			)
+				checkCorePrimaryTableIndex(attributes?.index, globalCount, "global slot");
+		}
+		const first = columns.instructionTerminatorEdgeStart[instruction]!;
+		const count = columns.instructionTerminatorEdgeCount[instruction]!;
+		for (let edge = first; edge < first + count; edge++) {
+			const value = columns.terminatorEdgeCaseValue[edge];
+			if (value?.kind === "string") checkString(value.index);
+		}
+	}
 }

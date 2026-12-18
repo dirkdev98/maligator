@@ -255,15 +255,13 @@ export const lowerKnownOperationResults: CoreFunctionPass = {
 			if (joined !== undefined && context.remainingEdits >= 2) {
 				analysis.verify(joined.fact, instruction);
 				const editor = CoreEditor.open(program, fn.id);
-				const units = Array.from({ length: joined.value.length }, (_, index) =>
-					joined.value.charCodeAt(index),
-				);
-				let stringIndex = program.stringConstants.findIndex(
-					(candidate) =>
-						candidate.length === units.length &&
-						candidate.every((unit, index) => unit === units[index]),
-				);
-				if (stringIndex < 0) stringIndex = editor.appendStringConstants([units]);
+				const stringIndex =
+					program.stringConstantSlot(joined.value, "first") ??
+					editor.appendStringConstants([
+						Array.from({ length: joined.value.length }, (_, index) =>
+							joined.value.charCodeAt(index),
+						),
+					]);
 				editor.replaceInstruction(instruction, "createString", [], {
 					attributes: { stringIndex },
 				});
@@ -290,15 +288,13 @@ export const lowerKnownOperationResults: CoreFunctionPass = {
 				} else {
 					const words = query.words ?? [8, query.keys.length];
 					if (query.queryKind === "has-own") {
-						const indices = new Map(
-							program.stringConstants.map((_, index) => [analysis.string(index), index]),
-						);
+						const pending = new Map<string, number>();
 						const added: Array<Array<number>> = [];
 						for (const key of query.keys) {
-							let index = indices.get(key);
+							let index = pending.get(key) ?? program.stringConstantSlot(key, "last");
 							if (index === undefined) {
 								index = program.stringConstants.length + added.length;
-								indices.set(key, index);
+								pending.set(key, index);
 								added.push(
 									Array.from({ length: key.length }, (_, index) => key.charCodeAt(index)),
 								);

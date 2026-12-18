@@ -7,6 +7,7 @@ import type {
 	CoreFunctionOptimizationPhaseRunner,
 	CoreFunctionOptimizationSessionOptions,
 } from "./core-function-optimization-session.ts";
+import { verifyCoreFunction } from "./core-ir-verifier.ts";
 import type { CoreFunctionId } from "./core-ir.ts";
 import type {
 	CoreOptimizationPhase,
@@ -178,7 +179,7 @@ function runCorePrimaryAttempt(
 	) => void,
 ): (() => void) | undefined {
 	const startedAt = now();
-	trace?.beginOwnerOperations();
+	trace?.beginOwnerOperations(plan.function);
 	if (inlineResources === undefined) {
 		runSession(plan, ownerResources, runPhase);
 		const runNs = now() - startedAt;
@@ -189,11 +190,14 @@ function runCorePrimaryAttempt(
 			outcome: "serial",
 			recordsNs: 0,
 			rebuildNs: 0,
+			stageNs: 0,
+			relocateNs: 0,
 			runNs,
 			commitNs: 0,
 			retryNs: 0,
 			totalNs: now() - startedAt,
 			ownerOperations: Object.fromEntries(operations ?? []),
+			stagedOperations: {},
 		});
 		return undefined;
 	}
@@ -206,8 +210,12 @@ function runCorePrimaryAttempt(
 	const rebuiltAt = now();
 	options.verifyRoundTrip?.(input, working.functionRecord());
 	const runStartedAt = now();
-	program._withPrimaryFunction(committed, working, () =>
-		runSession(plan, inlineResources, runPhase, true),
+	const turn = program._withPrimaryFunction(
+		committed,
+		working,
+		input,
+		() => runSession(plan, inlineResources, runPhase, true),
+		options.onSession === undefined ? undefined : now,
 	);
 	const ranAt = now();
 	const operations = trace?.endOwnerOperations();
@@ -220,23 +228,35 @@ function runCorePrimaryAttempt(
 	const recordsNs = recordedAt - startedAt + now() - resultStartedAt;
 	return () => {
 		const commitStartedAt = now();
-		if (discard) {
+		const publish = discard
+			? undefined
+			: program._preparePrimaryFunctionCommit(turn, result, () =>
+					verifyCoreFunction(program, plan.function),
+				);
+		const preparedAt = now();
+		const applied = publish?.() === true;
+		if (!applied) {
+			// A stale result cannot be replayed after charging shared proofs or changing
+			// witnesses. These attempts run synchronously at their serial turn.
+			if (!discard && (operations === undefined || operations.size > 0))
+				throw new Error(`Core primary session ${plan.ordinal} lost its owner turn`);
 			runSession({ ...plan, attempt: plan.attempt + 1 }, ownerResources, runPhase);
-		} else {
-			program._commitPrimaryFunction(committed, working, result);
 		}
 		const commitElapsed = now() - commitStartedAt;
 		options.onSession?.({
 			ordinal: plan.ordinal,
 			function: plan.function,
-			outcome: discard ? "discarded" : "committed",
+			outcome: discard ? "discarded" : applied ? "committed" : "retried",
 			recordsNs,
 			rebuildNs: rebuiltAt - recordedAt,
+			stageNs: turn.writes.stageNs,
+			relocateNs: discard ? 0 : preparedAt - commitStartedAt,
 			runNs: ranAt - runStartedAt,
-			commitNs: discard ? 0 : commitElapsed,
-			retryNs: discard ? commitElapsed : 0,
+			commitNs: applied ? commitElapsed : 0,
+			retryNs: applied ? 0 : now() - preparedAt,
 			totalNs: now() - startedAt,
 			ownerOperations: Object.fromEntries(operations ?? []),
+			stagedOperations: Object.fromEntries(turn.writes.counts),
 		});
 	};
 }

@@ -6,17 +6,20 @@ export interface CorePrimarySessionMeasurement {
 	readonly function: CoreFunctionId;
 	readonly recordsNs: number;
 	readonly rebuildNs: number;
+	readonly stageNs: number;
+	readonly relocateNs: number;
 	readonly runNs: number;
 	readonly commitNs: number;
 	readonly retryNs: number;
 	readonly totalNs: number;
-	readonly outcome: "serial" | "committed" | "discarded";
+	readonly outcome: "serial" | "committed" | "discarded" | "retried";
 	readonly ownerOperations: Readonly<Record<string, number>>;
+	readonly stagedOperations: Readonly<Record<string, number>>;
 }
 
 export interface CorePrimaryExecutionOptions {
 	readonly mode: "serial" | "inline";
-	/** Select every nth ordinal for discard if the attempt performs no owner operations. */
+	/** Rerun every nth turn whose attempt touched only its private store and staged data. */
 	readonly discardEvery?: number;
 	readonly verifyRoundTrip?: (
 		input: CoreFunctionRecord,
