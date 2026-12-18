@@ -48,9 +48,14 @@ function simulateSuiteStages(
 		mkdirSync(path.join(directory, "src", "test262"), { recursive: true });
 		mkdirSync(path.join(directory, "runtime", "rust"), { recursive: true });
 		for (const file of [
+			"atomic-file.ts",
+			"cache-management.ts",
 			"cache-root.ts",
 			"command-progress.ts",
 			"file-tree.ts",
+			"generated-source.ts",
+			"process-scratch.ts",
+			"process-state.ts",
 			"test-telemetry.ts",
 			"test262/constants.ts",
 			"worker-budget.ts",
