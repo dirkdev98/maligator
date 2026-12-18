@@ -405,7 +405,7 @@ function validNativeHostInstalls(
 }
 
 function loadCached(
-	root: string,
+	manifest: BuildFrontendManifest | undefined,
 	artifactRoot: string,
 	entrypoint: string,
 	identity: string,
@@ -414,7 +414,6 @@ function loadCached(
 	session: FrontendCompilationSession,
 	relocatable: boolean,
 ): BuildFrontendManifest | undefined {
-	const manifest = readManifest(manifestPath(root, entrypoint, identity));
 	if (
 		manifest?.schema !== BUILD_FRONTEND_CACHE_SCHEMA ||
 		manifest.closure?.scope === undefined ||
@@ -904,10 +903,19 @@ function prepareBuildFrontend(
 		};
 	};
 
+	// Republication after an edit carries over the absent-probe groups of the manifest
+	// it replaces, so it doesn't walk and stat every probe again.
+	let previousAbsentProbes: ReadonlyArray<unknown> | undefined;
 	if (!forceCompile && !skipLookup) {
 		const validationStartedAt = Date.now();
+		const manifest = readManifest(manifestPath(root, entrypoint, identity));
+		if (
+			manifest?.schema === BUILD_FRONTEND_CACHE_SCHEMA &&
+			Array.isArray(manifest.absentProbes)
+		)
+			previousAbsentProbes = manifest.absentProbes;
 		const cached = loadCached(
-			root,
+			manifest,
 			artifactRoot,
 			entrypoint,
 			identity,
@@ -1295,6 +1303,7 @@ function prepareBuildFrontend(
 					dependencies.map((dependency) => dependency.path),
 				),
 				startedAt,
+				previousAbsentProbes,
 			);
 			publishCacheManifest(
 				path.dirname(artifactRoot),

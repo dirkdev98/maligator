@@ -1535,6 +1535,34 @@ test("a probe through a dangling link sees the link's target appear", () => {
 	expect(unchanged()).toBe(false);
 });
 
+test("regrouping with the previous groups gives the groups a fresh grouping gives", () => {
+	const inputs = probedGraph("absent-carried");
+	const walk = settledWalk();
+	const previous = groupAbsentProbes(inputs, walk);
+	expect(previous.absent).not.toEqual([]);
+	expect(groupAbsentProbes(inputs, walk, previous.absent)).toEqual(previous);
+});
+
+test("regrouping checks the entries of a directory changed since the previous grouping", () => {
+	const previous = groupAbsentProbes(probedGraph("absent-regrouped"), settledWalk());
+	mkdirSync(path.join(root, "absent-regrouped/elsewhere"));
+	symlinkSync(
+		path.join(root, "absent-regrouped/elsewhere/value.js"),
+		path.join(root, "absent-regrouped/lib/value.js"),
+	);
+	const regrouped = groupAbsentProbes(
+		probedGraph("absent-regrouped"),
+		settledWalk(),
+		previous.absent,
+	);
+	const unchanged = () =>
+		regrouped.inputs.every(moduleResolutionInputUnchanged) &&
+		regrouped.absent.every(absentProbesUnchanged);
+	expect(unchanged()).toBe(true);
+	write("absent-regrouped/elsewhere/value.js", "export const value = 2;\n");
+	expect(unchanged()).toBe(false);
+});
+
 test("keeps the probes of a directory changed after the walk started as single observations", () => {
 	const grouped = groupAbsentProbes(probedGraph("absent-recent"), Date.now());
 	expect(grouped.absent.map(([directory]) => directory)).not.toContain(

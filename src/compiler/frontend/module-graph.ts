@@ -3025,12 +3025,21 @@ const ABSENT_PROBE_SETTLE_MS = 3_000;
  * whose timestamps are not older than `walkStartedAt` by the settle margin, or a
  * probe whose path has an entry at its first missing component (a dangling link,
  * or a file standing in for a directory), stays an individual observation.
+ *
+ * A probe that one of the `previous` groups holds keeps that group while its
+ * directory has the recorded identity: the entry check made when the group formed
+ * still holds for an unchanged directory, so only the directory needs a stat.
  */
 export function groupAbsentProbes(
 	inputs: ReadonlyArray<ModuleResolutionInput>,
 	walkStartedAt: number,
+	previous: ReadonlyArray<unknown> = [],
 ): { inputs: Array<ModuleResolutionInput>; absent: Array<AbsentProbes> } {
 	const settledBefore = walkStartedAt - ABSENT_PROBE_SETTLE_MS;
+	const previousGroups = new Map<string, AbsentProbes>();
+	for (const group of previous)
+		if (isAbsentProbes(group))
+			for (const probe of group[5]) previousGroups.set(probe, group);
 	const directories = new Map<string, Stats | undefined>();
 	const directoryStats = (directory: string) => {
 		if (!directories.has(directory)) {
@@ -3066,18 +3075,24 @@ export function groupAbsentProbes(
 			continue;
 		}
 		const probe = key.slice(5);
+		const group = previousGroups.get(probe);
+		const carried =
+			group !== undefined && sameDirectory(directoryStats(group[0]), group)
+				? group[0]
+				: undefined;
 		let missing = probe;
-		let directory = path.dirname(probe);
-		while (directory !== missing && directoryStats(directory) === undefined) {
-			missing = directory;
-			directory = path.dirname(directory);
-		}
+		let directory = carried ?? path.dirname(probe);
+		if (carried === undefined)
+			while (directory !== missing && directoryStats(directory) === undefined) {
+				missing = directory;
+				directory = path.dirname(directory);
+			}
 		const stats = directory === missing ? undefined : directoryStats(directory);
 		if (
 			stats === undefined ||
 			stats.mtimeMs >= settledBefore ||
 			stats.ctimeMs >= settledBefore ||
-			hasEntry(missing)
+			(carried === undefined && hasEntry(missing))
 		) {
 			kept.push(input);
 			continue;
@@ -3093,6 +3108,31 @@ export function groupAbsentProbes(
 			return [directory, dev, ino, mtimeMs, ctimeMs, probes];
 		}),
 	};
+}
+
+function isAbsentProbes(value: unknown): value is AbsentProbes {
+	if (!Array.isArray(value) || value.length !== 6) return false;
+	const record: Array<unknown> = value;
+	const [directory, dev, ino, mtimeMs, ctimeMs, probes] = record;
+	return (
+		typeof directory === "string" &&
+		[dev, ino, mtimeMs, ctimeMs].every((field) => typeof field === "number") &&
+		Array.isArray(probes) &&
+		probes.every((probe: unknown) => typeof probe === "string")
+	);
+}
+
+function sameDirectory(
+	stats: Stats | undefined,
+	[, dev, ino, mtimeMs, ctimeMs]: AbsentProbes,
+): boolean {
+	return (
+		stats?.isDirectory() === true &&
+		stats.dev === dev &&
+		stats.ino === ino &&
+		stats.mtimeMs === mtimeMs &&
+		stats.ctimeMs === ctimeMs
+	);
 }
 
 /** Validate an `AbsentProbes` record without loading or parsing its module graph. */
