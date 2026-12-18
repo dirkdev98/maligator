@@ -7,6 +7,7 @@ import { compileBuildFrontend } from "../src/build-frontend-cache.ts";
 import type { CompileBuildFrontendOptions } from "../src/build-frontend-cache.ts";
 import { LINKED_IMAGE_DIRECTORY } from "../src/cache-management.ts";
 import { stripCompactTypes } from "../src/compiler/frontend/compact-type-strip.ts";
+import { deserializeRuntimeImage } from "../src/compiler/target/program-image-codec.ts";
 import { FrontendCompilationSession } from "../src/frontend-cache.ts";
 
 const roots: Array<string> = [];
@@ -15,7 +16,6 @@ afterEach(() => {
 	for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-/** An ESM project with a dependency package and a relocatable build. */
 function project(files: Record<string, string>) {
 	const root = mkdtempSync(path.join(tmpdir(), "mal-application-images-"));
 	roots.push(root);
@@ -74,19 +74,19 @@ const layered = {
 };
 
 describe("interpreted application images", () => {
-	it("recompiles only an edited module whose exported names stay the same", () => {
+	it("reuses every other image when a leaf edit keeps the same exported names", () => {
 		const { write, compile } = project(layered);
-		expect(compile().fragmentArtifacts?.misses).toBeGreaterThan(1);
+		const original = compile();
+		expect(original.runtimeArtifacts.length).toBeGreaterThan(1);
 
 		write("prefix.mjs", `export const prefix = "the answer ";\n`);
 		const edited = compile();
 
-		const dependencyImages =
-			project({
-				"entry.mjs": `import { answer } from "answer";\nconsole.log(answer);\n`,
-			}).compile().runtimeArtifacts.length - 1;
-		// The dependency's images, `label.mjs`'s and the entry's are reused.
-		expect(edited.fragmentArtifacts).toEqual({ hits: dependencyImages + 2, misses: 1 });
+		expect(edited.fragmentArtifacts).toEqual({
+			hits: original.runtimeArtifacts.length - 1,
+			misses: 1,
+		});
+		expect(edited.wires).not.toEqual(original.wires);
 	});
 
 	it("reuses resolved dependency images across sessions on a project-only edit", () => {
@@ -188,13 +188,12 @@ describe("interpreted application images", () => {
 		expect(rebuilt.fragmentArtifacts?.hits).toBe(0);
 	});
 
-	it("recompiles the importers of a module whose exported names change", () => {
+	it("recompiles the edited module and its direct importer when its exported names change", () => {
 		const { write, compile } = project(layered);
 		compile();
 
 		write("prefix.mjs", `export const prefix = "answer ";\nexport const suffix = "!";\n`);
 
-		// The edited module and `label.mjs`, which imports it; the entry imports only `label`.
 		expect(compile().fragmentArtifacts?.misses).toBe(2);
 	});
 
@@ -268,19 +267,21 @@ describe("interpreted application images", () => {
 		expect(compile().runtimeArtifacts).toHaveLength(1);
 	});
 
-	it("keeps a suspending dependency with the application when resolution changes", () => {
+	it("keeps a suspending dependency with the application when resolution conditions change", () => {
 		const { compile } = project({
 			...layered,
 			"node_modules/answer/index.js": "export const answer = 42; await 0;",
 		});
 		expect(compile().runtimeArtifacts).toHaveLength(1);
 
-		// Different resolution conditions reuse the syntax facts but have a separate load key.
 		const config = resolveBuildConfig({ modules: { conditions: ["preview"] } });
-		expect(compile({ config }).runtimeArtifacts).toHaveLength(1);
+		const rebuilt = compile({ config });
+
+		expect(rebuilt.moduleParses.hits).toBeGreaterThan(0);
+		expect(rebuilt.runtimeArtifacts).toHaveLength(1);
 	});
 
-	it("plans a typed dependency from the current stripper output", () => {
+	it("keeps a dependency with the application when a different TypeScript stripper adds top-level await", () => {
 		const { compile } = project({
 			...layered,
 			"node_modules/answer/package.json": '{"type":"module","exports":"./index.mts"}',
@@ -318,23 +319,21 @@ describe("interpreted application images", () => {
 		expect(compile({ entrypoint }).fragmentArtifacts?.misses).toBe(1);
 	});
 
-	it("compiles the modules from the first top-level await on as one image", () => {
-		const files = {
-			"entry.mjs": `import "./before.mjs";\nimport "./suspends.mjs";\nimport "./after.mjs";\n`,
-			"before.mjs": `console.log("before");\n`,
-			"suspends.mjs": `await null;\nconsole.log("suspends");\n`,
-			"after.mjs": `console.log("after");\n`,
-		};
-		const synchronous = project({
-			...files,
-			"suspends.mjs": `console.log("suspends");\n`,
+	it("keeps modules before the first top-level await separate from the suspending suffix", () => {
+		const suspending = project({
+			"entry.mjs": `
+				import { before } from "./before.mjs";
+				import { suspends } from "./suspends.mjs";
+				import { after } from "./after.mjs";
+				console.log(before, suspends, after);
+			`,
+			"before.mjs": `export let before = "before";\n`,
+			"suspends.mjs": `await null;\nexport let suspends = "suspends";\n`,
+			"after.mjs": `export let after = "after";\n`,
 		}).compile();
-		const suspending = project(files).compile();
 
-		// `suspends`, `after` and the entry share one image; `before` keeps its own.
-		expect(synchronous.runtimeArtifacts.length - suspending.runtimeArtifacts.length).toBe(
-			2,
-		);
+		const imports = deserializeRuntimeImage(suspending.wire).moduleLinks?.imports;
+		expect(imports?.map(({ name }) => name)).toEqual(["before"]);
 	});
 
 	it("groups the modules of a large application into fewer images that an edit recompiles one at a time", () => {
