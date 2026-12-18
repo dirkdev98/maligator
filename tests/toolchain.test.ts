@@ -803,6 +803,59 @@ describe("clang profiles", () => {
 	});
 });
 
+/** A Linux build of two generated units that records every build callback. */
+function observedBuild() {
+	const fake = createFakeToolchain();
+	const toolchain = inspectToolchain({
+		rootDir: fake.root,
+		rustDir: fake.rustDir,
+		env: fake.env,
+		needsCxx: false,
+		platform: "linux",
+	}).toolchain!;
+	const phases: Array<{
+		phase: string;
+		durationMs: number;
+		units?: number;
+		bytes?: number;
+		cache?: "hit" | "miss";
+	}> = [];
+	const commands: Array<{ tool: string; args: ReadonlyArray<string> }> = [];
+	const commandResources: Array<{ durationMs: number; peakRssBytes?: number }> = [];
+	const binaryEvents: Array<{ hit: boolean; path: string }> = [];
+	const context = resolveNativeBuildContext({
+		toolchain,
+		runtimeDirectory: createMinimalRuntime(fake),
+		cacheDirectory: path.join(fake.root, "cache"),
+		features: { evalEnabled: false, usesHost: false },
+		onBuildPhase: (event) => phases.push(event),
+		onCommand: (event) => commands.push(event),
+		measureCommandResources: true,
+		onCommandResource: (event) => commandResources.push(event),
+		onCacheEvent: (event) => {
+			if (event.artifact === "binary") binaryEvents.push(event);
+		},
+	});
+	const build = (name = "fake-output") =>
+		buildLocalBinary({
+			context,
+			name,
+			cSource: ["int value;", "int other_value;"],
+			verbose: false,
+			outDir: fake.root,
+		});
+	return {
+		fake,
+		toolchain,
+		context,
+		phases,
+		commands,
+		commandResources,
+		binaryEvents,
+		build,
+	};
+}
+
 describe("native toolchain discovery", () => {
 	it("runs independent native commands with bounded concurrency", () => {
 		const root = temporaryRoot("mal-native-command-pool-");
@@ -1228,57 +1281,9 @@ printf '!<arch>\\n' > "$2"
 	});
 
 	it("passes the selected compiler to runtime compilation and the final native link", () => {
-		const fake = createFakeToolchain();
-		const report = inspectToolchain({
-			rootDir: fake.root,
-			rustDir: fake.rustDir,
-			env: fake.env,
-			needsCxx: false,
-			platform: "linux",
-		});
-		expect(report.toolchain).toBeDefined();
-		const toolchain = report.toolchain!;
-		const phases: Array<{
-			phase: string;
-			durationMs: number;
-			units?: number;
-			bytes?: number;
-			cache?: "hit" | "miss";
-		}> = [];
-		const commands: Array<{ tool: string; args: ReadonlyArray<string> }> = [];
-		const commandResources: Array<{
-			tool: string;
-			durationMs: number;
-			userCpuMs: number;
-			systemCpuMs: number;
-			peakRssBytes?: number;
-		}> = [];
-		const binaryEvents: Array<{ hit: boolean; path: string }> = [];
-		const context = resolveNativeBuildContext({
-			toolchain,
-			runtimeDirectory: createMinimalRuntime(fake),
-			cacheDirectory: path.join(fake.root, "cache"),
-			features: {
-				evalEnabled: false,
-				usesHost: false,
-			},
-			onBuildPhase: (event) => phases.push(event),
-			onCommand: (event) => commands.push(event),
-			measureCommandResources: true,
-			onCommandResource: (event) => commandResources.push(event),
-			onCacheEvent: (event) => {
-				if (event.artifact === "binary") binaryEvents.push(event);
-			},
-		});
-		const result = buildLocalBinary({
-			context,
-			name: "fake-output",
-			cSource: ["int value;", "int other_value;"],
-			verbose: false,
-			outDir: fake.root,
-		});
+		const { fake, toolchain, context, commands, build } = observedBuild();
+		const result = build();
 		const { binaryPath: binary } = result;
-
 		const invocations = readFileSync(fake.logPath, "utf-8");
 		expect(result.context).toBe(context);
 		expect(invocations).toContain("ar rcs");
@@ -1290,22 +1295,6 @@ printf '!<arch>\\n' > "$2"
 		);
 		expect(invocations).toContain(`-o ${binary}`);
 		expect(existsSync(`${binary}.c`)).toBe(true);
-		expect(phases.findIndex((phase) => phase.phase === "write generated C")).toBeLessThan(
-			phases.findIndex((phase) => phase.phase === "runtime"),
-		);
-		expect(phases.every((phase) => phase.durationMs >= 0)).toBe(true);
-		expect(phases.find((phase) => phase.phase === "write generated C")).toMatchObject({
-			units: 2,
-			bytes: Buffer.byteLength("int value;") + Buffer.byteLength("int other_value;"),
-		});
-		expect(
-			phases.find((phase) => phase.phase === "generated C projection"),
-		).toMatchObject({
-			units: 3,
-		});
-		expect(
-			phases.find((phase) => phase.phase === "generated C objects")?.bytes,
-		).toBeGreaterThan(0);
 		expect(commands.some((command) => command.tool === toolchain.tools.cargo?.path)).toBe(
 			true,
 		);
@@ -1323,10 +1312,30 @@ printf '!<arch>\\n' > "$2"
 			commands.find((command) => command.args[command.args.indexOf("-o") + 1] === binary)
 				?.tool,
 		).toBe(toolchain.tools.cc.path);
+	});
+
+	it("reports build phases, command resources and per-object measurements", () => {
+		const { phases, commandResources, build } = observedBuild();
+		const result = build();
+		expect(phases.findIndex((phase) => phase.phase === "write generated C")).toBeLessThan(
+			phases.findIndex((phase) => phase.phase === "runtime"),
+		);
+		expect(phases.every((phase) => phase.durationMs >= 0)).toBe(true);
+		expect(phases.find((phase) => phase.phase === "write generated C")).toMatchObject({
+			units: 2,
+			bytes: Buffer.byteLength("int value;") + Buffer.byteLength("int other_value;"),
+		});
+		expect(
+			phases.find((phase) => phase.phase === "generated C projection"),
+		).toMatchObject({
+			units: 3,
+		});
+		expect(
+			phases.find((phase) => phase.phase === "generated C objects")?.bytes,
+		).toBeGreaterThan(0);
 		expect(commandResources.length).toBeGreaterThan(0);
 		expect(commandResources.every((event) => event.durationMs >= 0)).toBe(true);
 		expect(commandResources.every((event) => (event.peakRssBytes ?? 0) > 0)).toBe(true);
-		expect(result.measurements.objects).toHaveLength(3);
 		expect(result.measurements.objects.map((event) => event.role)).toEqual([
 			"generated",
 			"generated",
@@ -1334,48 +1343,32 @@ printf '!<arch>\\n' > "$2"
 		]);
 		expect(result.measurements.cToObjectDurationMs).toBeGreaterThanOrEqual(0);
 		expect(result.measurements.linkDurationMs).toBeGreaterThanOrEqual(0);
-		expect(result.measurements.linkCache).toBe("miss");
-		expect(binaryEvents.map((event) => event.hit)).toEqual([false]);
+	});
 
+	it("restores a damaged output from the binary cache and relinks over a damaged entry", () => {
+		const { fake, phases, commands, binaryEvents, build } = observedBuild();
+		const { binaryPath: binary, measurements } = build();
+		expect(measurements.linkCache).toBe("miss");
+		expect(binaryEvents.map((event) => event.hit)).toEqual([false]);
 		phases.length = 0;
 		commands.length = 0;
 		binaryEvents.length = 0;
 		writeFileSync(binary, "corrupt");
 		writeFileSync(fake.logPath, "");
-		buildLocalBinary({
-			context,
-			name: "fake-output",
-			cSource: ["int value;", "int other_value;"],
-			verbose: false,
-			outDir: fake.root,
-		});
+		build();
 		expect(binaryEvents.map((event) => event.hit)).toEqual([true]);
 		expect(phases.find((phase) => phase.phase === "link")?.cache).toBe("hit");
 		expect(commands).toEqual([]);
 		expect(readFileSync(binary, "utf-8")).not.toBe("corrupt");
-
 		writeFileSync(binaryEvents[0]!.path, "corrupt");
 		commands.length = 0;
 		binaryEvents.length = 0;
-		buildLocalBinary({
-			context,
-			name: "fake-output",
-			cSource: ["int value;", "int other_value;"],
-			verbose: false,
-			outDir: fake.root,
-		});
+		build();
 		expect(binaryEvents.map((event) => event.hit)).toEqual([false]);
 		expect(commands.some((command) => command.args.includes("-o"))).toBe(true);
-
 		commands.length = 0;
 		binaryEvents.length = 0;
-		buildLocalBinary({
-			context,
-			name: "same-content-different-output",
-			cSource: ["int value;", "int other_value;"],
-			verbose: false,
-			outDir: fake.root,
-		});
+		build("same-content-different-output");
 		expect(binaryEvents.map((event) => event.hit)).toEqual([true]);
 		expect(
 			commands.some(
