@@ -50,7 +50,8 @@ export type ReplaySchedule =
 	| "interleaved-groups"
 	| "weighted-groups"
 	| "largest-ready-first"
-	| "dynamic-batches";
+	| "dynamic-batches"
+	| "dependency-aware";
 
 export const REPLAY_MODELS: ReadonlyArray<ReplayModel> = [
 	"A",
@@ -67,7 +68,15 @@ export const REPLAY_SCHEDULES: ReadonlyArray<ReplaySchedule> = [
 	"weighted-groups",
 	"largest-ready-first",
 	"dynamic-batches",
+	"dependency-aware",
 ];
+// Dependency-aware dispatch knows before dispatch which sessions a model would rerun, which
+// only a probe of the same compile or a recorded run-ahead tells; the others dispatch
+// speculatively and pay for every rerun.
+const SPECULATIVE_SCHEDULES: ReadonlyArray<ReplaySchedule> = REPLAY_SCHEDULES.filter(
+	(schedule) => schedule !== "dependency-aware",
+);
+
 // Every schedule dispatches only sessions inside the lookahead window, and the owner
 // commits in original order.
 const SCHEDULE_NOTES: Record<ReplaySchedule, string> = {
@@ -79,6 +88,8 @@ const SCHEDULE_NOTES: Record<ReplaySchedule, string> = {
 		"dynamic: an idle worker takes the most expensive ready session in the window",
 	"dynamic-batches":
 		"dynamic: an idle worker takes ready sessions in ordinal order until the batch reaches its target work or size",
+	"dependency-aware":
+		"dynamic with known dependencies: a session waits until every earlier session that would make the model rerun it has committed, then the most expensive ready session goes first",
 };
 
 const MODEL_NOTES: Record<ReplayModel, string> = {
@@ -1050,8 +1061,11 @@ function simulate(
 		model === "B-estimated" ||
 		model === "B-no-retry";
 	const retries = speculative && model !== "B-no-retry";
+	const reruns = (j: number) =>
+		retries && (model !== "B-retry-bound" || retried(j, parameters.retryShare));
 	const waitsForDependencies = model === "B-wait";
 	const waitsForDeclared = model === "B-declared";
+	const waitsForReruns = schedule === "dependency-aware";
 	const groups =
 		schedule === "interleaved-groups" || schedule === "weighted-groups"
 			? fixedGroups(sessions, participants, schedule, parameters)
@@ -1069,7 +1083,8 @@ function simulate(
 		j !== c &&
 		!sessions[j]!.owner &&
 		(!waitsForDependencies || sessions[j]!.latestDependency < c) &&
-		(!waitsForDeclared || sessions[j]!.latestDeclared < c);
+		(!waitsForDeclared || sessions[j]!.latestDeclared < c) &&
+		(!waitsForReruns || sessions[j]!.latestDependency < c || !reruns(j));
 	const inWindow = (j: number) => j < c + parameters.lookahead;
 	const advanceFront = () => {
 		if (front < c) front = c;
@@ -1102,7 +1117,7 @@ function simulate(
 			return batch;
 		}
 		advanceFront();
-		if (schedule === "largest-ready-first") {
+		if (schedule === "largest-ready-first" || schedule === "dependency-aware") {
 			let best = -1;
 			for (let j = front; j < n && inWindow(j); j++)
 				if (
@@ -1137,11 +1152,7 @@ function simulate(
 			counts.measuredStale++;
 			if (dispatchedAt[j]! > session.latestRecorded) counts.measuredOutsideBound++;
 		}
-		if (
-			stale &&
-			retries &&
-			(model !== "B-retry-bound" || retried(j, parameters.retryShare))
-		) {
+		if (stale && reruns(j)) {
 			const validation =
 				onWorker[j] === 1 ? session.retryValidationRemote : session.retryValidation;
 			counts.retries++;
@@ -1334,7 +1345,7 @@ export interface ProbeSummary {
 		/** Share of measured stale causes that are declared. */
 		readonly causesCovered: number;
 	};
-	/** B-retry-bound's best schedule at four participants, per lookahead. */
+	/** B-retry-bound's best speculative schedule at four participants, per lookahead. */
 	readonly staleShares: ReadonlyArray<{
 		readonly lookahead: number;
 		readonly schedule: ReplaySchedule;
@@ -1343,7 +1354,9 @@ export interface ProbeSummary {
 		readonly measuredOutsideBound: number;
 		/** Measured stale sessions among the possibly stale ones. */
 		readonly share: number;
+		/** Best speculative schedule per model. */
 		readonly savings: Readonly<Partial<Record<ReplayModel, number>>>;
+		readonly dependencyAwareSavings: Readonly<Partial<Record<ReplayModel, number>>>;
 	}>;
 }
 
@@ -1511,6 +1524,15 @@ export interface ReplayReport {
 			readonly schedule: ReplaySchedule;
 			readonly savingNs: number;
 		};
+		/**
+		 * Best defensible model when dispatch knows which sessions it would rerun; reported
+		 * apart because only a probe of the same compile supplies that knowledge.
+		 */
+		readonly bestDependencyAware: {
+			readonly model: ReplayModel;
+			readonly schedule: ReplaySchedule;
+			readonly savingNs: number;
+		};
 		readonly decision: "stop" | "hold" | "proceed";
 		readonly disputed: ReadonlyArray<string>;
 	};
@@ -1607,6 +1629,11 @@ function simulateWithStretch(
 	}
 	return { stretch, result };
 }
+
+// Recorded attempts carry their outcome but not the session that invalidated them, so the
+// only dispatch point known to succeed for a fallen-back attempt is its own turn.
+const AHEAD_DEPENDENCY_AWARE =
+	"dynamic with known outcomes: a session whose recorded attempt fell back waits for its turn and runs on the owner (a dispatch fallback needs an owner query; a validation or publication fallback read a function still in flight), and the most expensive committed attempt in the window goes first";
 
 export function replayPrimaryAhead(
 	trace: PrimaryTrace,
@@ -1718,14 +1745,18 @@ export function replayPrimaryAhead(
 		}
 	}
 	const four = runs.filter((run) => run.participants === 4);
-	const best = four.reduce((left, right) =>
-		left.savingNs >= right.savingNs ? left : right,
-	);
+	const best = four
+		.filter((run) => run.schedule !== "dependency-aware")
+		.reduce((left, right) => (left.savingNs >= right.savingNs ? left : right));
+	const dependencyAware = four.find((run) => run.schedule === "dependency-aware")!;
 	const neededNs = 0.05 * reference.wallNs;
 	return {
 		reference,
 		parameters: chosen,
-		schedules: SCHEDULE_NOTES,
+		schedules: {
+			...SCHEDULE_NOTES,
+			"dependency-aware": AHEAD_DEPENDENCY_AWARE,
+		},
 		host: measured.host,
 		loopNs: scaled.serialLoopNs,
 		sessions: measured.sessions.length,
@@ -1735,6 +1766,7 @@ export function replayPrimaryAhead(
 		runs,
 		neededNs,
 		best,
+		dependencyAware,
 		passes: best.savingNs >= neededNs,
 	};
 }
@@ -1758,7 +1790,7 @@ function formatPrimaryAheadReplay(report: PrimaryAheadReplayReport): string {
 				(run) =>
 					`  ${run.schedule} saves ${seconds(run.savingNs)} s, with ${run.result.workerSessions} sessions on workers and ${run.result.retries} reruns`,
 			),
-		`Four participants ${report.passes ? "reach" : "miss"} 5% (${seconds(report.neededNs)} s)`,
+		`Four participants ${report.passes ? "reach" : "miss"} 5% (${seconds(report.neededNs)} s) with a speculative schedule; with known outcomes dependency-aware saves ${seconds(report.dependencyAware.savingNs)} s`,
 	].join("\n");
 }
 
@@ -1911,19 +1943,24 @@ export function replayPrimaryTrace(
 		},
 	];
 
-	const pick = (models: ReadonlyArray<ReplayModel>) => {
+	const pick = (
+		models: ReadonlyArray<ReplayModel>,
+		schedules: ReadonlyArray<ReplaySchedule>,
+	) => {
 		let best: ReplayRun | undefined;
 		for (const candidate of runs)
 			if (
 				candidate.participants === 4 &&
 				models.includes(candidate.model) &&
+				schedules.includes(candidate.schedule) &&
 				(best === undefined || candidate.savingNs > best.savingNs)
 			)
 				best = candidate;
 		return { model: best!.model, schedule: best!.schedule, savingNs: best!.savingNs };
 	};
-	const bestDefensible = pick(DEFENSIBLE_MODELS);
-	const bestOptimistic = pick(models);
+	const bestDefensible = pick(DEFENSIBLE_MODELS, SPECULATIVE_SCHEDULES);
+	const bestOptimistic = pick(models, REPLAY_SCHEDULES);
+	const bestDependencyAware = pick(DEFENSIBLE_MODELS, ["dependency-aware"]);
 	const neededNs = 0.05 * reference.wallNs;
 	const optimisticSavingNs = bounds["B-oracle/4"]!.savingNs;
 	const committedFactsSavingNs = bounds["B-committed/4"]!.savingNs;
@@ -1938,6 +1975,7 @@ export function replayPrimaryTrace(
 				if (
 					candidate.model === model &&
 					candidate.participants === 4 &&
+					SPECULATIVE_SCHEDULES.includes(candidate.schedule) &&
 					(best === undefined || candidate.savingNs > best.savingNs)
 				)
 					best = candidate;
@@ -1969,7 +2007,7 @@ export function replayPrimaryTrace(
 
 	// Savings fall as the share grows, so bisection finds where B-retry-bound stops reaching 5%.
 	const retryPasses = (share: number) =>
-		REPLAY_SCHEDULES.some(
+		SPECULATIVE_SCHEDULES.some(
 			(schedule) =>
 				run("B-retry-bound", schedule, 4, { ...parameters, retryShare: share })
 					.savingNs >= neededNs,
@@ -2018,18 +2056,29 @@ export function replayPrimaryTrace(
 				if (declared.has(ordinal)) causesDeclared++;
 			}
 		}
+		// Dependency-aware dispatch avoids the stale consults this counts.
 		const staleShares = PROBE_LOOKAHEADS.map((lookahead) => {
 			const chosen = { ...parameters, lookahead };
 			let bound: ReplayRun | undefined;
-			for (const schedule of REPLAY_SCHEDULES) {
+			for (const schedule of SPECULATIVE_SCHEDULES) {
 				const candidate = run("B-retry-bound", schedule, 4, chosen);
 				if (bound === undefined || candidate.savingNs > bound.savingNs) bound = candidate;
 			}
 			const savings: Partial<Record<ReplayModel, number>> = {};
-			for (const model of ["B-retry", "B-declared", "B-retry-bound"] as const)
+			const dependencyAwareSavings: Partial<Record<ReplayModel, number>> = {};
+			for (const model of ["B-retry", "B-declared", "B-retry-bound"] as const) {
 				savings[model] = Math.max(
-					...REPLAY_SCHEDULES.map((schedule) => run(model, schedule, 4, chosen).savingNs),
+					...SPECULATIVE_SCHEDULES.map(
+						(schedule) => run(model, schedule, 4, chosen).savingNs,
+					),
 				);
+				dependencyAwareSavings[model] = run(
+					model,
+					"dependency-aware",
+					4,
+					chosen,
+				).savingNs;
+			}
 			return {
 				lookahead,
 				schedule: bound!.schedule,
@@ -2042,6 +2091,7 @@ export function replayPrimaryTrace(
 						: (bound!.result.measuredStale - bound!.result.measuredOutsideBound) /
 							bound!.result.possiblyStale,
 				savings,
+				dependencyAwareSavings,
 			};
 		});
 		probe = {
@@ -2135,6 +2185,7 @@ export function replayPrimaryTrace(
 			breakEvenRetryShare,
 			bestDefensible,
 			bestOptimistic,
+			bestDependencyAware,
 			decision,
 			disputed: [...disputed],
 		},
@@ -2199,7 +2250,7 @@ export function formatReplayReport(report: ReplayReport): string {
 		);
 		for (const row of probe.staleShares)
 			lines.push(
-				`  lookahead ${String(row.lookahead).padStart(3)}: B-retry-bound ${row.schedule} marks ${row.possiblyStale} possibly stale, ${row.measuredStale} measured stale (${row.measuredOutsideBound} outside the bound), share ${pct(row.share)}; best saving B-retry ${s(row.savings["B-retry"]!)} s, B-declared ${s(row.savings["B-declared"]!)} s, B-retry-bound ${s(row.savings["B-retry-bound"]!)} s`,
+				`  lookahead ${String(row.lookahead).padStart(3)}: B-retry-bound ${row.schedule} marks ${row.possiblyStale} possibly stale, ${row.measuredStale} measured stale (${row.measuredOutsideBound} outside the bound), share ${pct(row.share)}; best speculative saving B-retry ${s(row.savings["B-retry"]!)} s, B-declared ${s(row.savings["B-declared"]!)} s, B-retry-bound ${s(row.savings["B-retry-bound"]!)} s; dependency-aware ${s(row.dependencyAwareSavings["B-retry"]!)}, ${s(row.dependencyAwareSavings["B-declared"]!)}, ${s(row.dependencyAwareSavings["B-retry-bound"]!)} s`,
 			);
 	}
 	lines.push(
@@ -2233,6 +2284,7 @@ export function formatReplayReport(report: ReplayReport): string {
 		`0.4.2/0.4.3 verdict: ${verdict.decision.toUpperCase()}`,
 		`  needed ${s(verdict.neededNs)} s (5% of ${s(reference.wallNs)} s); optimistic bound saves ${s(verdict.optimisticSavingNs)} s (wall ${s(reference.wallNs - verdict.optimisticSavingNs)} s), committed facts bound ${s(verdict.committedFactsSavingNs)} s (wall ${s(reference.wallNs - verdict.committedFactsSavingNs)} s)`,
 		`  best defensible ${verdict.bestDefensible.model} ${verdict.bestDefensible.schedule}: ${s(verdict.bestDefensible.savingNs)} s; best optimistic ${verdict.bestOptimistic.model} ${verdict.bestOptimistic.schedule}: ${s(verdict.bestOptimistic.savingNs)} s`,
+		`  with known reruns, best defensible ${verdict.bestDependencyAware.model} ${verdict.bestDependencyAware.schedule}: ${s(verdict.bestDependencyAware.savingNs)} s (not part of the decision)`,
 	);
 	lines.push(
 		verdict.breakEvenRetryShare === null

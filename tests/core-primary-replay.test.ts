@@ -289,6 +289,14 @@ it("saves nothing on a chain of dependent sessions with any schedule", () => {
 			expect(run.loopNs, `${run.model} ${run.schedule}`).toBeGreaterThanOrEqual(serialNs);
 });
 
+it("waits for a chain under dependency-aware dispatch instead of rerunning it", () => {
+	const runs = controlRuns(chainSessions()).filter((run) => run.model === "B-retry");
+	const retries = (schedule: ReplaySchedule) =>
+		runs.find((run) => run.schedule === schedule)!.result.retries;
+	expect(retries("largest-ready-first")).toBeGreaterThan(0);
+	expect(retries("dependency-aware")).toBe(0);
+});
+
 /**
  * A long first session, then a writer and three readers of cells it may change. Workers
  * start while the first session runs, so the readers are dispatched before the writer
@@ -345,7 +353,8 @@ it("lets B-declared wait for a declared writer instead of rerunning its readers"
 	expect(retriesAtFour(text, "B-declared")).toBe(0);
 });
 
-it("prices and retries a run-ahead attempt that consumed a stale read", () => {
+/** Three run-ahead attempts; the middle one consumed a stale read and fell back. */
+function staleAttemptReplay() {
 	const text = traceText([{ ns: 3e6 }, { ns: 3e6 }, { ns: 3e6 }]);
 	const measurements = readPrimaryAheadCosts(
 		JSON.stringify({
@@ -382,6 +391,11 @@ it("prices and retries a run-ahead attempt that consumed a stale read", () => {
 			workerSetupNs: 0,
 		},
 	);
+	return report;
+}
+
+it("prices and retries a run-ahead attempt that consumed a stale read", () => {
+	const report = staleAttemptReplay();
 	const run = report.runs.find(
 		(run) => run.participants === 4 && run.schedule === "dynamic-batches",
 	)!;
@@ -391,6 +405,18 @@ it("prices and retries a run-ahead attempt that consumed a stale read", () => {
 		retries: 1,
 		wastedNs: 95,
 		owner: { rerunNs: 3e6, commitNs: 80, prepNs: 30 },
+	});
+});
+
+it("runs a fallen-back attempt on the owner at its turn under dependency-aware dispatch", () => {
+	const run = staleAttemptReplay().runs.find(
+		(run) => run.participants === 4 && run.schedule === "dependency-aware",
+	)!;
+	expect(run.result).toMatchObject({
+		retries: 0,
+		wastedNs: 0,
+		headSessions: 2,
+		workerSessions: 1,
 	});
 });
 

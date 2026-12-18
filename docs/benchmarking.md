@@ -711,7 +711,10 @@ so it costs time and memory but leaves the output unchanged.
 Every schedule dispatches only inside the lookahead window, and the owner commits
 in order. Fixed groups therefore interleave ownership or balance it by cost: a
 participant that owned a contiguous range would wait for the window to reach it.
-`replay.txt` states each schedule's rule.
+The dependency-aware schedule holds back each session a model would otherwise
+rerun until the session that invalidates it commits. Only a probe or a recorded
+run tells which sessions those are, so the verdict reports that schedule apart
+from the speculative ones. `replay.txt` states each schedule's rule.
 
 The isolated primary path measures worker costs and staleness on one thread.
 `MAL_CORE_PRIMARY_ISOLATION=inline` runs each session on a private store rebuilt
@@ -722,7 +725,9 @@ and reruns the session serially on a mismatch. Output must match serial in every
 mode. `bench:quick` selects the candidate arm's mode with `--primary-inline` or
 `--primary-ahead N` and records per-session costs with `--primary-costs`; pass that
 run's driver output to the replay with `--ahead-costs` to price the measured
-attempts instead of the modeled ones.
+attempts instead of the modeled ones. There the dependency-aware schedule runs
+every attempt that fell back on the owner at its turn, which prices perfect
+admission of the recorded attempts.
 
 To see how far an input edit reaches through the primary loop, trace the same
 frozen input before and after the edit and compare the traces with
