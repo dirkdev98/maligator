@@ -464,14 +464,20 @@ compilation both contribute to developer-loop latency.
       native check, which covers the bytes it decodes. Keep it if warm `run` drops
       1% with identical output.
 
-- [ ] Remove the remaining per-isolate startup work from native CLI commands. A
-      one-shot `maligator test` (`prepareTests`) and a development `build` still start
-      a compiler worker isolate (about 0.13 B instructions on a warm DX run) to prepare
-      what the CLI isolate could. Module evaluation still builds the eager tables of
-      `builtin-registry.ts` and `core-ir-opcodes.ts`, about 2.6 M instructions each by
-      a sampled estimate; the opcode registry sits on Core's hot path, so a lazy form
-      must hold cold compile within 1%. `maligator --version` takes 96 M instructions
-      above a bare launch against Bun's 48 M.
+- [ ] Let a signal stop an in-process compile while it waits on child processes.
+      The CLI isolate delivers pending signals between compile phases, so a terminal
+      Ctrl-C ends a cold DX `run` by SIGINT within about 10 ms once the
+      dependency-fragment workers run. A process-directed SIGINT or SIGTERM (a
+      supervisor, `kill <pid>`), or a Ctrl-C before that batch starts, still waits
+      for the batch: up to 2.3 s on a cold DX `run`, because `runParallelShellScript`
+      blocks in a synchronous child wait. Gate: SIGINT or SIGTERM to the CLI pid ends
+      a cold DX `run` within 100 ms in every phase.
+
+- [ ] Remove the remaining module-evaluation work from native CLI startup.
+      `maligator --version` retires about 104 M instructions. Lazy opcode tables
+      plus lazy builtin result maps measured -1.5% to -2.5%, under the 5% gate.
+      `builtinOperations` itself stays eager because `core-local-passes.ts` and
+      `compiler-facts.ts` derive maps from it at module evaluation.
 
 - [ ] Build the host contract tables in the `dev` compiler worker while it idles after
       start. They are built on first use, so the first leaf edit after `maligator dev`
