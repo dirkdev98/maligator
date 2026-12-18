@@ -459,10 +459,17 @@ compilation both contribute to developer-loop latency.
 - [ ] Verify each development wire once on an in-process `run`. `runtimeArtifacts`
       in `build-frontend-cache.ts` hashes every wire for external consumers, and
       `applications.load` reads and hashes the same bytes again because the
-      descriptor carries `sha256`: about 0.34 M instructions per wire, 31 wires on a
-      warm DX `run`. Let the in-process path take unverified paths and keep the
-      native check, which covers the bytes it decodes. Keep it if warm `run` drops
-      1% with identical output.
+      descriptor carries `sha256`: about 0.34 M instructions per wire, `verifyPaths`
+      19 M or 2.7% of a 694 M warm DX `run`. Let the in-process path take unverified
+      paths and keep the native check, which covers the bytes it decodes. Keep it if
+      warm `run` drops 1% with identical output.
+
+- [ ] Cut runner and toolchain selection from a warm `run`. Between loading the
+      configuration and `cacheIdentity` in `cli-commands.ts` a warm DX `run` spends
+      13.4 M instructions, and another 7.6 M between the frontend cache flush and
+      wire verification: about 3% of a 694 M warm `run`, recomputed on every launch
+      from inputs that rarely change. Keep a change that drops warm `run` 2% with
+      identical output.
 
 - [ ] Let a signal stop an in-process compile while it waits on child processes.
       The CLI isolate delivers pending signals between compile phases, so a terminal
