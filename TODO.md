@@ -539,6 +539,16 @@ Runtime eval may remove source closure without invalidating authority closure.
       exhaustion. Add only counters needed to prove limits and require end-to-end evidence
       before narrowing indexes or growing caches.
 
+- [ ] Recheck static-cell answers at the run-ahead join instead of rerunning the
+      session. At lookahead 32 the frozen self-compile commits 8,526 of 12,593
+      run-ahead attempts; 3,954 of the 4,067 fallbacks fail only because a function,
+      exclusion witness or cell access their static-cell proof walked committed inside
+      the window. Re-walk those proofs against the committed state in serial order,
+      recompute their visit charges, and commit when every answer and refusal matches.
+      The four-participant replay of a native run saves 1.291 s with largest-ready-first
+      today and 5.904 s with those sessions committed, against the 4.010 s gate
+      (indicative, loaded laptop). Reconsider primary workers once it lands.
+
 - [ ] Make the analyses behind `value-kind-observation-folding` and
       `fold-static-property-reads` cheaper. No check without an analysis skips their
       candidates: every equality, `!`, typeof comparison and property read needs value

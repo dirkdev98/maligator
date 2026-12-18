@@ -58,6 +58,7 @@ interface Options {
 	primaryCosts: boolean;
 	primaryVerifyRecords: boolean;
 	primaryDiscardEvery?: number;
+	primaryDiagnose: boolean;
 	freezeInput?: string;
 	frozenInput?: string;
 	selfCompileCase: SelfCompileWorkload;
@@ -198,6 +199,7 @@ const HELP = `Usage: npm run bench:quick -- --baseline REF|CHECKOUT [options]
   --primary-costs            collect per-session primary costs for both arms
   --primary-verify-records   compare each candidate input record after reconstruction
   --primary-discard-every N  rerun every nth completed private attempt
+  --primary-diagnose         record every blocker each private attempt would hit
   --freeze-input DIRECTORY   prepare the shared self-compile workload set and exit
   --frozen-input DIRECTORY   use the absolute root from --freeze-input
   --self-compile-case NAME   tiny|many-independent|one-dominant|closure-heavy|self-compile
@@ -248,6 +250,7 @@ function options(args: Array<string>): Options | undefined {
 		primaryCosts: false,
 		primaryVerifyRecords: false,
 		primaryDiscardEvery: undefined,
+		primaryDiagnose: false,
 		freezeInput: undefined,
 		frozenInput: undefined,
 		selfCompileCase: "self-compile",
@@ -283,6 +286,10 @@ function options(args: Array<string>): Options | undefined {
 		}
 		if (argument === "--primary-verify-records") {
 			value.primaryVerifyRecords = true;
+			continue;
+		}
+		if (argument === "--primary-diagnose") {
+			value.primaryDiagnose = true;
 			continue;
 		}
 		if (argument === "--core-probe") {
@@ -417,6 +424,16 @@ function options(args: Array<string>): Options | undefined {
 		!primaryIsolated
 	)
 		throw new Error("record verification and forced discard require primary isolation");
+	if (
+		value.primaryDiagnose &&
+		(!primaryIsolated ||
+			!value.primaryCosts ||
+			value.primaryDiscardEvery !== undefined ||
+			value.coreTrace)
+	)
+		throw new Error(
+			"--primary-diagnose requires primary isolation and --primary-costs without forced discard or --core-trace",
+		);
 	if (
 		value.primaryDiscardEvery !== undefined &&
 		(!Number.isSafeInteger(value.primaryDiscardEvery) ||
@@ -1227,6 +1244,7 @@ async function run(value: Options): Promise<void> {
 								...(value.primaryVerifyRecords
 									? { MAL_CORE_PRIMARY_VERIFY_RECORDS: "1" }
 									: {}),
+								...(value.primaryDiagnose ? { MAL_CORE_PRIMARY_DIAGNOSE: "1" } : {}),
 								...(value.primaryDiscardEvery === undefined
 									? {}
 									: {

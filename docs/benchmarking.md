@@ -727,7 +727,10 @@ mode. `bench:quick` selects the candidate arm's mode with `--primary-inline` or
 run's driver output to the replay with `--ahead-costs` to price the measured
 attempts instead of the modeled ones. There the dependency-aware schedule runs
 every attempt that fell back on the owner at its turn, which prices perfect
-admission of the recorded attempts.
+admission of the recorded attempts. Add `--primary-diagnose` to let each attempt
+continue past the blockers it can survive and list every blocker per session in the
+driver's primary costs, so each fallback category can be priced on its own and
+together with the others. Blocked sessions still rerun serially.
 
 To see how far an input edit reaches through the primary loop, trace the same
 frozen input before and after the edit and compare the traces with

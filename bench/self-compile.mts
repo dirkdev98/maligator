@@ -122,6 +122,7 @@ const discardEveryValue = process.env.MAL_CORE_PRIMARY_DISCARD_EVERY;
 const discardEvery =
 	discardEveryValue === undefined ? undefined : Number(discardEveryValue);
 const verifyRecords = process.env.MAL_CORE_PRIMARY_VERIFY_RECORDS === "1";
+const diagnose = process.env.MAL_CORE_PRIMARY_DIAGNOSE === "1";
 const measurePrimary = process.env.MAL_CORE_PRIMARY_COSTS === "1";
 const primaryMeasurements: Array<CorePrimarySessionMeasurement> = [];
 let primaryNs: number | undefined;
@@ -135,6 +136,7 @@ const primaryExecution: CorePrimaryExecutionOptions | undefined =
 				mode: primaryMode,
 				lookahead,
 				discardEvery,
+				diagnose,
 				now: () => Number(process.hrtime.bigint() - primaryClockOrigin),
 				onSession: measurePrimary
 					? (sample: CorePrimarySessionMeasurement) => primaryMeasurements.push(sample)
@@ -152,8 +154,10 @@ const primaryExecution: CorePrimaryExecutionOptions | undefined =
 						}
 					: undefined,
 			};
-if (primaryMode === "serial" && (verifyRecords || discardEvery !== undefined))
-	throw new Error("Core primary discard and record checking require primary isolation");
+if (primaryMode === "serial" && (verifyRecords || discardEvery !== undefined || diagnose))
+	throw new Error(
+		"Core primary discard, blocker diagnosis and record checking require primary isolation",
+	);
 
 function heapAllocatedBytes(): number | undefined {
 	if (host === "maligator") return readCoreOptimizationRuntimeCounters()?.allocatedBytes;
