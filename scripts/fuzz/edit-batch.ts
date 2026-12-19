@@ -129,6 +129,11 @@ export function runEditBatch(options: EditBatchOptions) {
 			warningBuilds: 0,
 			damagedRecords: 0,
 			cUnits: 0,
+			renderStoreBuilds: 0,
+			renderStoreRestored: 0,
+			renderStoreFreshBuilds: 0,
+			renderStoreDamaged: 0,
+			renderStoreDamagedMisses: 0,
 		},
 		coverage: {} as Record<string, number>,
 	};

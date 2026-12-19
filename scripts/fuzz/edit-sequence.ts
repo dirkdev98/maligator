@@ -29,9 +29,15 @@ import {
 	stripCompactTypes,
 	TYPE_STRIPPER_IDENTITY,
 } from "../../src/compiler/frontend/compact-type-strip.ts";
+import { compileEntrypoint } from "../../src/compiler/pipeline/compile-program.ts";
 import type { CompilerDiagnostic } from "../../src/compiler/shared/compiler-diagnostics.ts";
 import { emitProgramTranslationUnits } from "../../src/compiler/target/emit-program-image.ts";
+import type { ProgramImage } from "../../src/compiler/target/program-image.ts";
 import { FrontendCompilationSession } from "../../src/frontend-cache.ts";
+import {
+	nativeRenderKeyRequest,
+	openNativeRenderCache,
+} from "../../src/native-render-cache.ts";
 import { editEntrypoint, editProject, editTypedLeaf } from "./edit-project.ts";
 import type { EditStripper, ProjectEdit } from "./edit-project.ts";
 
@@ -205,6 +211,102 @@ function observeUnits(
 	}
 }
 
+/**
+ * The C an image emits with a render store that earlier steps filled, next to the C
+ * the same image emits without it. Restored renders must leave every unit equal.
+ */
+type RenderStoreOutcome =
+	| {
+			kind: "units";
+			stored: Array<{ id: string; digest: string }>;
+			plain: Array<{ id: string; digest: string }>;
+			restored: number;
+			damaged: number;
+	  }
+	| { kind: "compile-error"; diagnostic: string };
+
+function unitDigests(
+	image: ProgramImage,
+	store?: Parameters<typeof emitProgramTranslationUnits>[1],
+) {
+	return emitProgramTranslationUnits(image, store).map((unit) => ({
+		id: unit.id,
+		digest: hash("sha256", unit.sourceChunks.join(""), "hex"),
+	}));
+}
+
+function observeRenderStore(
+	request: BuildRequest,
+	directory: string,
+): RenderStoreOutcome {
+	const keys = nativeRenderKeyRequest();
+	let image: ProgramImage;
+	try {
+		image = compileEntrypoint(request.entrypoint, {
+			stripTypes: frontendOptions(request, undefined, false).stripTypes,
+			buildConfig: editBuildConfig(request.conditions),
+			optimization: "full",
+			nativeFunctionKeys: keys.request,
+		});
+	} catch (error) {
+		return { kind: "compile-error", diagnostic: String(error) };
+	}
+	const received = keys.result();
+	if (received === undefined) throw new Error("the render store arm received no keys");
+	const store = openNativeRenderCache({ directory, ...received });
+	const stored = unitDigests(image, { nativeRenderStore: store });
+	store.flush();
+	const { counts, damaged } = store.stats();
+	return {
+		kind: "units",
+		stored,
+		plain: unitDigests(image),
+		restored: counts?.restored ?? 0,
+		damaged,
+	};
+}
+
+function observeRenderStoreFreshProcess(
+	request: BuildRequest,
+	directory: string,
+): RenderStoreOutcome {
+	const result = spawnSync(
+		process.execPath,
+		[fileURLToPath(import.meta.url), JSON.stringify(request), directory],
+		{ encoding: "utf8", timeout: childTimeout, maxBuffer: 16 * 1024 * 1024 },
+	);
+	if (result.status !== 0 || result.error !== undefined)
+		return {
+			kind: "compile-error",
+			diagnostic: `Render store subprocess exited ${result.status ?? result.signal}: ${result.stderr}`,
+		};
+	return JSON.parse(result.stdout) as RenderStoreOutcome;
+}
+
+/** Flips a byte in every record of the newest render store segment. */
+function damageRenderStore(directory: string): boolean {
+	const segments = existsSync(directory)
+		? readdirSync(directory)
+				.filter((name) => name.endsWith(".seg"))
+				.sort()
+		: [];
+	const newest = segments.at(-1);
+	if (newest === undefined) return false;
+	const file = join(directory, newest);
+	const bytes = readFileSync(file);
+	// The table of contents and a 16-byte trailer with the record count end a segment.
+	const count = bytes.readUInt32LE(bytes.length - 8);
+	const table = bytes.length - 16 - count * 24;
+	for (let index = 0; index < count; index++) {
+		const entry = table + index * 24;
+		const offset = bytes.readUInt32LE(entry + 8);
+		const length = bytes.readUInt32LE(entry + 12);
+		bytes[offset + (length >> 1)]! ^= 0x5a;
+	}
+	writeFileSync(file, bytes);
+	return count > 0;
+}
+
 /** The first emitted unit where a warm native build differs from a cold one. */
 function unitDifference(warm: UnitsOutcome, cold: UnitsOutcome): string | undefined {
 	if (warm.kind !== "units" || cold.kind !== "units")
@@ -237,7 +339,14 @@ function observeFreshProcess(request: BuildRequest): Outcome {
 
 if (import.meta.main) {
 	const request = JSON.parse(process.argv[2]!) as BuildRequest;
-	process.stdout.write(JSON.stringify(observeBuild(request)));
+	const renderStore = process.argv[3];
+	process.stdout.write(
+		JSON.stringify(
+			renderStore === undefined
+				? observeBuild(request)
+				: observeRenderStore(request, renderStore),
+		),
+	);
 }
 
 function put(root: string, change: FileChange) {
@@ -314,7 +423,12 @@ function difference(actual: Outcome, cold: Outcome): string | undefined {
 export interface EditFinding {
 	step: number;
 	edit: string;
-	arm: "retained" | "fresh-process" | "cold";
+	arm:
+		| "retained"
+		| "fresh-process"
+		| "cold"
+		| "render-store"
+		| "render-store-fresh-process";
 	difference: string;
 	actual: unknown;
 	cold?: unknown;
@@ -329,6 +443,8 @@ export interface EditSequenceOptions {
 export function runEditSequence(seed: number, options: EditSequenceOptions = {}) {
 	const root = realpathSync(mkdtempSync(join(tmpdir(), "maligator-edit-fuzz-")));
 	const cacheDirectory = join(root, "cache");
+	// Outside the build cache, so the cold arms that swap it out keep the store.
+	const renderStoreDirectory = join(root, "render-store");
 	const entrypoint = join(root, editEntrypoint);
 	const session = new FrontendCompilationSession();
 	const project = editProject(seed);
@@ -346,6 +462,11 @@ export function runEditSequence(seed: number, options: EditSequenceOptions = {})
 		warningBuilds: 0,
 		damagedRecords: 0,
 		cUnits: 0,
+		renderStoreBuilds: 0,
+		renderStoreRestored: 0,
+		renderStoreFreshBuilds: 0,
+		renderStoreDamaged: 0,
+		renderStoreDamagedMisses: 0,
 	};
 	const coverage: Record<string, number> = {};
 	let conditions: Array<string> = [];
@@ -425,6 +546,38 @@ export function runEditSequence(seed: number, options: EditSequenceOptions = {})
 					actual: warmUnits,
 					cold: coldUnits,
 				});
+			if (edit.damage !== undefined && damageRenderStore(renderStoreDirectory))
+				counts.renderStoreDamaged++;
+			const checkRenderStore = (
+				arm: "render-store" | "render-store-fresh-process",
+				outcome: RenderStoreOutcome,
+			) => {
+				if (outcome.kind !== "units") return;
+				if (arm === "render-store") {
+					counts.renderStoreBuilds++;
+					counts.renderStoreRestored += outcome.restored;
+					counts.renderStoreDamagedMisses += outcome.damaged;
+				} else counts.renderStoreFreshBuilds++;
+				const mismatch = unitDifference(
+					{ kind: "units", units: outcome.stored },
+					{ kind: "units", units: outcome.plain },
+				);
+				if (mismatch !== undefined)
+					findings.push({
+						step,
+						edit: edit.name,
+						arm,
+						difference: mismatch,
+						actual: outcome.stored,
+						cold: outcome.plain,
+					});
+			};
+			checkRenderStore("render-store", observeRenderStore(request, renderStoreDirectory));
+			if (fresh)
+				checkRenderStore(
+					"render-store-fresh-process",
+					observeRenderStoreFreshProcess(request, renderStoreDirectory),
+				);
 			if (
 				duplicate &&
 				cold.kind === "compile-error" &&
