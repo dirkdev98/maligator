@@ -660,8 +660,19 @@ Runtime eval may remove source closure without invalidating authority closure.
       a sealed program lends none, and the recipe table as numeric columns, since its
       storage is keyed by the table object. Native verification checks a direct
       entry's `unreachableCopies.source` against the owner's plan object, so the owner
-      rebinds it by function and entry ID at the join. Rendering runs as jobs accepted
-      in callee-first order: a job reads only proofs proposed at earlier positions and
+      rebinds it by function and entry ID at the join. Image construction runs as
+      family jobs too: owner pre-passes number files, literal shapes and property
+      caches over both targets and give each family rows keyed by instruction
+      position; a job converts both bodies, materializes portable suspension cleanup
+      and builds the native plan, and relocation runs per family after the owner's
+      relocation plan (0.16 MB of remaps). On the frozen self-compile the jobs take
+      1.9 s of the 7.5 s image phase (largest family 0.34 s) and the owner keeps
+      1.5 s of the builder: layouts, relocation plan, validation, positions, host
+      installs and root-map fingerprints. The converted bodies and native plans
+      encode to 432 MB against 311 MB of lowered functions, so the participant that
+      lowers a family converts, relocates and renders it. Profile builds convert on
+      the owner, since native plans read the identity-keyed `instructionSites`.
+      Rendering runs as jobs accepted in callee-first order: a job reads only proofs proposed at earlier positions and
       reruns when the accepted proofs answer its reads differently. A Node worker
       helper rendering the later half of the frozen self-compile's first pass, with
       proofs streamed both ways, reruns 9 of 12,180 jobs, takes 8 MB of tables in,
