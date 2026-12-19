@@ -128,6 +128,7 @@ export function runEditBatch(options: EditBatchOptions) {
 			duplicateDiagnostics: 0,
 			warningBuilds: 0,
 			damagedRecords: 0,
+			cUnits: 0,
 		},
 		coverage: {} as Record<string, number>,
 	};

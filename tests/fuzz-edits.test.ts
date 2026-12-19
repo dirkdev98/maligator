@@ -29,5 +29,6 @@ test.each([42, 419, 0x7d80ec38])(
 		expect(result.counts.damagedRecords).toBeGreaterThan(0);
 		expect(result.counts.duplicateDiagnostics).toBeGreaterThan(0);
 		expect(result.counts.warningBuilds).toBeGreaterThan(0);
+		expect(result.counts.cUnits).toBeGreaterThan(0);
 	},
 );

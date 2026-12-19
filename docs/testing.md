@@ -1148,6 +1148,8 @@ npm run fuzz -- edits --cases 300 --minutes 60
 Each step builds through a retained frontend session and through a fresh session
 with an empty cache. A new compiler process also opens the warm cache periodically.
 The lane compares wire bytes, the ordered runtime artifacts, and diagnostics.
+It also builds each step natively through the retained session and with an empty
+cache, and reports the first emitted C translation unit that differs.
 It runs successful builds through the development wire runner and compares their
 output and exit status. The lane builds the runner once, or uses the existing
 development wire runner passed to `--wire-runner PATH`.

@@ -30,6 +30,7 @@ import {
 	TYPE_STRIPPER_IDENTITY,
 } from "../../src/compiler/frontend/compact-type-strip.ts";
 import type { CompilerDiagnostic } from "../../src/compiler/shared/compiler-diagnostics.ts";
+import { emitProgramTranslationUnits } from "../../src/compiler/target/emit-program-image.ts";
 import { FrontendCompilationSession } from "../../src/frontend-cache.ts";
 import { editEntrypoint, editProject, editTypedLeaf } from "./edit-project.ts";
 import type { EditStripper, ProjectEdit } from "./edit-project.ts";
@@ -63,6 +64,11 @@ interface Built {
 }
 
 type Outcome = Built | { kind: "compile-error"; diagnostic: string };
+
+/** A native build's emitted C translation units, by id with a digest of their text. */
+type UnitsOutcome =
+	| { kind: "units"; units: Array<{ id: string; digest: string }> }
+	| { kind: "compile-error"; diagnostic: string };
 
 export function editBuildConfig(conditions: Array<string> = []) {
 	return resolveBuildConfig({
@@ -99,11 +105,12 @@ function runWires(runner: string, entrypoint: string, wires: Array<string>): Wir
 	};
 }
 
-function observeBuild(
+function frontendOptions(
 	request: BuildRequest,
-	session?: FrontendCompilationSession,
-): Outcome {
-	const { entrypoint, cacheDirectory, conditions, upgraded, stripper, runner } = request;
+	session: FrontendCompilationSession | undefined,
+	interpreted: boolean,
+): Parameters<typeof compileBuildFrontend>[0] {
+	const { entrypoint, cacheDirectory, conditions, upgraded, stripper } = request;
 	const identity = upgraded
 		? TYPE_STRIPPER_IDENTITY
 		: `${TYPE_STRIPPER_IDENTITY}:edits-prior-release`;
@@ -117,23 +124,31 @@ function observeBuild(
 						? `${stripped}\nawait 0;\n`
 						: stripped;
 				};
+	return {
+		entrypoint,
+		config: editBuildConfig(conditions),
+		stripTypes,
+		stripperIdentity: stripper === "compact" ? identity : `${identity}:${stripper}`,
+		cacheDirectory,
+		session,
+		optimization: "development",
+		relocatable: true,
+		interpreted,
+	};
+}
+
+function observeBuild(
+	request: BuildRequest,
+	session?: FrontendCompilationSession,
+): Outcome {
+	const { entrypoint, cacheDirectory, runner } = request;
 	const scope = createCacheArtifactScope(cacheDirectory);
 	try {
 		return withCacheArtifactScope(scope, (): Outcome => {
 			let observation: Built;
 			let paths: Array<string>;
 			try {
-				const built = compileBuildFrontend({
-					entrypoint,
-					config: editBuildConfig(conditions),
-					stripTypes,
-					stripperIdentity: stripper === "compact" ? identity : `${identity}:${stripper}`,
-					cacheDirectory,
-					session,
-					optimization: "development",
-					relocatable: true,
-					interpreted: true,
-				});
+				const built = compileBuildFrontend(frontendOptions(request, session, true));
 				const wire = Buffer.from(built.wire).toString("base64");
 				const runtimeArtifacts = built.runtimeArtifacts;
 				paths = runtimeArtifacts.map((artifact) => artifact.path);
@@ -159,6 +174,49 @@ function observeBuild(
 	} finally {
 		releaseCacheArtifactScope(scope);
 	}
+}
+
+/**
+ * The C a native build of the same request emits. A cache that restores a stale
+ * frontend or a reused lowering shows up here even when the wire stays equal.
+ */
+function observeUnits(
+	request: BuildRequest,
+	session?: FrontendCompilationSession,
+): UnitsOutcome {
+	const scope = createCacheArtifactScope(request.cacheDirectory);
+	try {
+		return withCacheArtifactScope(scope, (): UnitsOutcome => {
+			try {
+				const built = compileBuildFrontend(frontendOptions(request, session, false));
+				return {
+					kind: "units",
+					units: emitProgramTranslationUnits(built.programImage).map((unit) => ({
+						id: unit.id,
+						digest: hash("sha256", unit.sourceChunks.join(""), "hex"),
+					})),
+				};
+			} catch (error) {
+				return { kind: "compile-error", diagnostic: String(error) };
+			}
+		});
+	} finally {
+		releaseCacheArtifactScope(scope);
+	}
+}
+
+/** The first emitted unit where a warm native build differs from a cold one. */
+function unitDifference(warm: UnitsOutcome, cold: UnitsOutcome): string | undefined {
+	if (warm.kind !== "units" || cold.kind !== "units")
+		return isDeepStrictEqual(warm, cold) ? undefined : "native compile outcome";
+	const length = Math.max(warm.units.length, cold.units.length);
+	for (let index = 0; index < length; index++) {
+		const actual = warm.units[index];
+		const expected = cold.units[index];
+		if (actual?.id !== expected?.id || actual?.digest !== expected?.digest)
+			return `C unit ${expected?.id ?? actual?.id}`;
+	}
+	return undefined;
 }
 
 function observeFreshProcess(request: BuildRequest): Outcome {
@@ -287,6 +345,7 @@ export function runEditSequence(seed: number, options: EditSequenceOptions = {})
 		duplicateDiagnostics: 0,
 		warningBuilds: 0,
 		damagedRecords: 0,
+		cUnits: 0,
 	};
 	const coverage: Record<string, number> = {};
 	let conditions: Array<string> = [];
@@ -353,6 +412,19 @@ export function runEditSequence(seed: number, options: EditSequenceOptions = {})
 				if (mismatch !== undefined) record(arm, mismatch, outcome);
 			};
 			compare("retained", warm);
+			const warmUnits = observeUnits(request, session);
+			const coldUnits = withEmptyCache(cacheDirectory, () => observeUnits(request));
+			if (coldUnits.kind === "units") counts.cUnits += coldUnits.units.length;
+			const unitMismatch = unitDifference(warmUnits, coldUnits);
+			if (unitMismatch !== undefined)
+				findings.push({
+					step,
+					edit: edit.name,
+					arm: "retained",
+					difference: unitMismatch,
+					actual: warmUnits,
+					cold: coldUnits,
+				});
 			if (
 				duplicate &&
 				cold.kind === "compile-error" &&
