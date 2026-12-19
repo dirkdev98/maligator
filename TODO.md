@@ -692,23 +692,22 @@ Runtime eval may remove source closure without invalidating authority closure.
       and C emission rerun in full although 738 of 739 C units come out
       byte-identical; after an edit that shifts IDs only 158 do, because link tables
       and lowered plans name functions, strings, globals and layouts by number while
-      the C bodies stay equal. A key per prepared function built from stable
-      identities (function origin, string content, global binding, position, class
-      layout) is sound and complete on both edits: no equal key hides a changed
-      lowered function or C body, and every unchanged function keeps its key. Cold it
-      costs about +2.6% instructions and 1.1 s. Record references, collected with
-      `profile: false` (same keys), add 0.43 to 0.58 s to Core construction, 0.34 s
-      of it the origin walk. The key pass takes 0.58 s for 55M words, about 10 ns a
-      word: Core bodies with their payload objects 0.22 s, recipe rows through their
-      projection 0.13 s, instruction facts 0.04 s. To fit +0.5%, collect references
-      only when keys are requested and without a second origin walk, hash recipe rows
-      from the table's columns, and intern instruction payloads in the Core store so
-      each distinct payload (131k of 556k) hashes once per root. Then store lowered
-      functions and rendered C by key with byte verification, rebuild link tables
-      through the same identities, and measure the edited-build saving and the cold
-      price with the store. Once reuse lands, extend `npm run fuzz -- edits` to
-      compare emitted C between warm and empty-cache CLI builds, across a restarted
-      process and a damaged record.
+      the C bodies stay equal. The opt-in key per prepared function
+      (`nativeFunctionKeys`) is sound and complete on both edits: 3 and 14 keys
+      change, none stale, and every unchanged function keeps its key. Cold, keys with
+      their record references cost +2.8% instructions, +2.5% CPU and +1.5% wall,
+      above a +0.5% budget. The key pass takes 0.44 to 0.49 s for 50M words: Core
+      blocks with their payloads 0.21 s, recipe rows 0.06 s, sealing 0.05 s,
+      instruction facts 0.03 s. References add 0.23 s of origin walk and 0.06 s
+      more to Core construction. Memoizing obligation ids or nested payload objects
+      saves words but no time, and short strings hash inline because a memo lookup
+      costs more. The levers left are interning instruction payloads by content in
+      the Core store, so each distinct payload (131k of 556k) hashes once, and
+      recording references during semantic analysis instead of a separate walk.
+      Then store lowered functions and rendered C by key with byte verification,
+      rebuild link tables through the same identities, and measure the edited-build
+      saving and the cold price with the store. The edit fuzz compares warm and
+      empty-cache emitted C in one process; extend it to the restarted-process arm.
 
 - [ ] Make the analyses behind `value-kind-observation-folding` and
       `fold-static-property-reads` cheaper. No check without an analysis skips their
