@@ -1,15 +1,28 @@
 import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+	closeSync,
+	fstatSync,
+	lstatSync,
+	mkdirSync,
+	openSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	writeSync,
+} from "node:fs";
+import type { BigIntStats } from "node:fs";
 import * as path from "node:path";
 
 /**
  * A private, single-writer content-addressed store. Immutable files are named by
  * the SHA-256 of their bytes; keyed records are small JSON documents that point at
- * them. Every read of an immutable file is verified against its name, so damage is a
- * miss and never executable input. A write whose name already exists compares the
- * stored bytes with the new ones and replaces a damaged file, because the name alone
- * proves nothing about bytes on disk. Writes go to a private temporary file first and
- * are then renamed into place, so a reader sees either nothing or the complete bytes.
+ * them. Every read of an immutable file is verified against its name, and every
+ * record against the digest it carries, so damage is a miss and never compiler or
+ * linker input: a flipped digit in a record still parses, and would otherwise be
+ * trusted as a fact. A write whose name already exists compares the stored bytes
+ * with the new ones and replaces a damaged file, because the name alone proves
+ * nothing about bytes on disk. Writes go to a private temporary file first and are
+ * then renamed into place, so a reader sees either nothing or the complete bytes.
  *
  * Small payloads are packed into segments, because one file per payload costs more
  * in file-system metadata than the work that produced it: at 4,096 families, writing
@@ -19,6 +32,8 @@ import * as path from "node:path";
 export function sha256(data: Uint8Array | string): string {
 	return createHash("sha256").update(data).digest("hex");
 }
+
+type RecordArea = "records" | "local";
 
 /** A record key over canonical JSON of its parts. Callers order the parts deterministically. */
 export function recordKey(...parts: ReadonlyArray<unknown>): string {
@@ -37,13 +52,17 @@ export interface StoreCounters {
 	segmentBytesWritten: number;
 	segmentHits: number;
 	recordReads: number;
+	/** Record bytes read and hashed, damaged ones included. */
+	recordBytesRead: number;
 	recordMisses: number;
 	recordWrites: number;
 	recordBytesWritten: number;
 	/** Bytes of existing immutable files compared with new bytes of the same name. */
 	bytesCompared: number;
-	/** Damaged files found, on reads and on writes that replaced them. */
+	/** Damaged immutable files found, on reads and on writes that replaced them. */
 	corrupt: number;
+	/** Records whose bytes did not match their digest or address; each was a miss. */
+	damagedRecords: number;
 }
 
 /** Where one payload sits inside a segment. */
@@ -59,16 +78,104 @@ export interface StoredSegment {
 	readonly entries: ReadonlyArray<SegmentEntry>;
 	readonly size: number;
 	readonly written: boolean;
+	/** Taken right after the store wrote the file or compared its bytes. */
+	readonly identity: FileIdentity;
 }
 
-interface RecordEnvelope<T> {
+/**
+ * What the file system reports about a file without reading it. Recorded when the
+ * file's bytes were written or verified, it lets a later build skip hashing them
+ * while the file reports the same identity; see `unchangedSince`. Decimal strings,
+ * since JSON has no 64-bit integers.
+ */
+export interface FileIdentity {
+	readonly dev: string;
+	readonly ino: string;
+	readonly size: number;
+	readonly mtimeNs: string;
+	readonly ctimeNs: string;
+}
+
+export function fileIdentity(stat: BigIntStats): FileIdentity {
+	return {
+		dev: String(stat.dev),
+		ino: String(stat.ino),
+		size: Number(stat.size),
+		mtimeNs: String(stat.mtimeNs),
+		ctimeNs: String(stat.ctimeNs),
+	};
+}
+
+/** A file's bytes and its identity taken before they were read, so a later write changes it. */
+export function readWithIdentity(file: string): {
+	bytes: Buffer;
+	identity: FileIdentity;
+} {
+	const descriptor = openSync(file, "r");
+	try {
+		const identity = fileIdentity(fstatSync(descriptor, { bigint: true }));
+		return { bytes: readFileSync(descriptor), identity };
+	} finally {
+		closeSync(descriptor);
+	}
+}
+
+/** The identity of whatever is at `file` now, or undefined when nothing is. */
+export function identityOf(file: string): FileIdentity | undefined {
+	try {
+		return fileIdentity(lstatSync(file, { bigint: true }));
+	} catch (error) {
+		if (isMissing(error)) return undefined;
+		throw error;
+	}
+}
+
+/**
+ * Whether a file still holds the bytes it held when `recorded` was taken, judged
+ * from `current`, its identity now, without reading it. `writtenNs` is the
+ * modification time of the local record that holds `recorded`.
+ *
+ * Every write through the file system, including a rename over the path, a
+ * truncation, a chmod or a `utimes` that restores the modification time, sets the
+ * inode's change time to the time of that write, and user space cannot set it back.
+ * So a file whose device, inode, size, modification and change times all equal the
+ * recorded ones has not been written since the identity was taken, as long as
+ * timestamps tell that write apart from the one before it. A recorded change time
+ * that is not strictly earlier than the record's own write is not trusted, so a
+ * file written again within the timestamp tick of the record is hashed instead
+ * (git's "racy clean" rule). APFS and current Linux file systems stamp writes in
+ * nanoseconds.
+ *
+ * It does not see bytes that change without a write through the file system:
+ * silent media corruption, a write to the raw device or a disk image edited offline.
+ * Those are found only when the file is hashed again, which happens whenever its
+ * identity changed or no identity was recorded.
+ */
+export function unchangedSince(
+	current: FileIdentity | undefined,
+	recorded: FileIdentity | undefined,
+	writtenNs: bigint,
+): boolean {
+	return (
+		current !== undefined &&
+		recorded !== undefined &&
+		current.dev === recorded.dev &&
+		current.ino === recorded.ino &&
+		current.size === recorded.size &&
+		current.mtimeNs === recorded.mtimeNs &&
+		current.ctimeNs === recorded.ctimeNs &&
+		BigInt(recorded.ctimeNs) < writtenNs
+	);
+}
+
+export interface RecordEnvelope<T> {
 	readonly schema: number;
 	readonly kind: string;
 	readonly key: string;
 	readonly value: T;
 }
 
-const RECORD_SCHEMA = 1;
+const RECORD_SCHEMA = 2;
 const DIGEST = /^[0-9a-f]{64}$/;
 
 export class Store {
@@ -85,11 +192,13 @@ export class Store {
 		segmentBytesWritten: 0,
 		segmentHits: 0,
 		recordReads: 0,
+		recordBytesRead: 0,
 		recordMisses: 0,
 		recordWrites: 0,
 		recordBytesWritten: 0,
 		bytesCompared: 0,
 		corrupt: 0,
+		damagedRecords: 0,
 	};
 	readonly #directories = new Set<string>();
 
@@ -109,7 +218,7 @@ export class Store {
 	putBlob(bytes: Uint8Array): { digest: string; path: string; written: boolean } {
 		const digest = sha256(bytes);
 		const file = this.blobPath(digest);
-		if (this.#holds(file, bytes)) {
+		if (this.#holds(file, bytes) !== undefined) {
 			this.counters.blobHits++;
 			return { digest, path: file, written: false };
 		}
@@ -121,7 +230,7 @@ export class Store {
 
 	/** Reads and verifies a blob. A damaged blob is removed, so a later write repairs it. */
 	readBlob(digest: string): Uint8Array | undefined {
-		const bytes = this.#readVerified(this.blobPath(digest), digest);
+		const bytes = this.#readVerified(this.blobPath(digest), digest)?.bytes;
 		if (bytes) {
 			this.counters.blobReads++;
 			this.counters.blobBytesRead += bytes.length;
@@ -144,31 +253,74 @@ export class Store {
 			entries: encoded.entries,
 			size: encoded.bytes.length,
 		};
-		if (this.#holds(file, encoded.bytes)) {
+		const held = this.#holds(file, encoded.bytes);
+		if (held) {
 			this.counters.segmentHits++;
-			return { ...base, written: false };
+			return { ...base, written: false, identity: held };
 		}
-		this.#atomicWrite(file, encoded.bytes);
+		const identity = this.#atomicWrite(file, encoded.bytes).identity;
 		this.counters.segmentWrites++;
 		this.counters.segmentBytesWritten += encoded.bytes.length;
-		return { ...base, written: true };
+		return { ...base, written: true, identity };
 	}
 
 	/** Reads and verifies a whole segment. A damaged segment is removed and reported missing. */
 	readSegment(digest: string): Uint8Array | undefined {
-		const bytes = this.#readVerified(this.segmentPath(digest), digest);
-		if (bytes) {
-			this.counters.segmentReads++;
-			this.counters.segmentBytesRead += bytes.length;
-		}
-		return bytes;
+		return this.verifiedSegment(digest)?.bytes;
 	}
 
+	/** Reads a segment with the identity its file had when the verified bytes were read. */
+	verifiedSegment(
+		digest: string,
+	): { bytes: Uint8Array; identity: FileIdentity } | undefined {
+		const verified = this.#readVerified(this.segmentPath(digest), digest);
+		if (verified) {
+			this.counters.segmentReads++;
+			this.counters.segmentBytesRead += verified.bytes.length;
+		}
+		return verified;
+	}
+
+	/**
+	 * Reads a record, or undefined when it is absent or damaged. A record file is the
+	 * SHA-256 of its JSON envelope on the first line, then the envelope; the envelope
+	 * repeats the record's kind and key, so a record copied to another address is
+	 * damage too. A damaged record is removed, so the build that recomputes it writes
+	 * it again.
+	 */
 	getRecord<T>(kind: string, key: string): T | undefined {
-		const file = this.#recordPath(kind, key);
-		let text: string;
+		return this.#readRecord<T>("records", kind, key)?.value;
+	}
+
+	putRecord<T>(kind: string, key: string, value: T): void {
+		this.#writeRecord("records", kind, key, value);
+	}
+
+	/**
+	 * Reads what this machine recorded about its own files, such as the identities of
+	 * files whose bytes it verified, with the time it was written, which those
+	 * observations are judged against. Stored like records, but under `local/`:
+	 * records hold only what any machine derives alike from the same inputs.
+	 */
+	getLocal<T>(kind: string, key: string): { value: T; writtenNs: bigint } | undefined {
+		return this.#readRecord<T>("local", kind, key);
+	}
+
+	/** Writes a local record and returns the time it was written, as `getLocal` reports it. */
+	putLocal<T>(kind: string, key: string, value: T): bigint {
+		return this.#writeRecord("local", kind, key, value);
+	}
+
+	#readRecord<T>(
+		area: RecordArea,
+		kind: string,
+		key: string,
+	): { value: T; writtenNs: bigint } | undefined {
+		const file = this.#recordPath(area, kind, key);
+		let bytes: Buffer;
+		let identity: FileIdentity;
 		try {
-			text = readFileSync(file, "utf8");
+			({ bytes, identity } = readWithIdentity(file));
 		} catch (error) {
 			if (isMissing(error)) {
 				this.counters.recordMisses++;
@@ -177,32 +329,29 @@ export class Store {
 			throw error;
 		}
 		this.counters.recordReads++;
-		let envelope: RecordEnvelope<T>;
-		try {
-			envelope = JSON.parse(text) as RecordEnvelope<T>;
-		} catch {
-			this.counters.corrupt++;
-			return undefined;
-		}
+		this.counters.recordBytesRead += bytes.length;
+		const envelope = decodeRecord<T>(bytes);
 		if (
-			envelope === null ||
-			typeof envelope !== "object" ||
+			envelope === undefined ||
 			envelope.schema !== RECORD_SCHEMA ||
 			envelope.kind !== kind ||
 			envelope.key !== key
 		) {
-			this.counters.corrupt++;
+			this.counters.damagedRecords++;
+			rmSync(file, { force: true });
 			return undefined;
 		}
-		return envelope.value;
+		return { value: envelope.value, writtenNs: BigInt(identity.mtimeNs) };
 	}
 
-	putRecord<T>(kind: string, key: string, value: T): void {
+	#writeRecord<T>(area: RecordArea, kind: string, key: string, value: T): bigint {
 		const envelope: RecordEnvelope<T> = { schema: RECORD_SCHEMA, kind, key, value };
-		const bytes = new TextEncoder().encode(JSON.stringify(envelope));
-		this.#atomicWrite(this.#recordPath(kind, key), bytes);
+		const json = JSON.stringify(envelope);
+		const bytes = new TextEncoder().encode(`${sha256(json)}\n${json}`);
+		const { writtenNs } = this.#atomicWrite(this.#recordPath(area, kind, key), bytes);
 		this.counters.recordWrites++;
 		this.counters.recordBytesWritten += bytes.length;
+		return writtenNs;
 	}
 
 	#immutablePath(area: string, digest: string): string {
@@ -210,57 +359,78 @@ export class Store {
 		return path.join(this.root, area, digest.slice(0, 2), digest.slice(2));
 	}
 
-	#recordPath(kind: string, key: string): string {
+	#recordPath(area: RecordArea, kind: string, key: string): string {
 		if (!/^[a-z-]+$/.test(kind) || !DIGEST.test(key)) {
 			throw new Error(`invalid record address ${kind}/${key}`);
 		}
-		return path.join(this.root, "records", kind, `${key}.json`);
+		return path.join(this.root, area, kind, `${key}.json`);
 	}
 
-	/** Whether `file` exists with exactly `bytes`; a different file under that name is damage. */
-	#holds(file: string, bytes: Uint8Array): boolean {
-		let existing: Buffer;
+	/**
+	 * The identity of `file` when it exists with exactly `bytes`, taken before they
+	 * were read, so any later write changes it; undefined otherwise. A different file
+	 * under that name is damage.
+	 */
+	#holds(file: string, bytes: Uint8Array): FileIdentity | undefined {
+		let existing: { bytes: Buffer; identity: FileIdentity };
 		try {
-			existing = readFileSync(file);
-		} catch (error) {
-			if (isMissing(error)) return false;
-			throw error;
-		}
-		this.counters.bytesCompared += existing.length;
-		if (existing.equals(bytes)) return true;
-		this.counters.corrupt++;
-		return false;
-	}
-
-	#readVerified(file: string, digest: string): Uint8Array | undefined {
-		let bytes: Uint8Array;
-		try {
-			bytes = readFileSync(file);
+			existing = readWithIdentity(file);
 		} catch (error) {
 			if (isMissing(error)) return undefined;
 			throw error;
 		}
-		if (sha256(bytes) !== digest) {
+		this.counters.bytesCompared += existing.bytes.length;
+		if (existing.bytes.equals(bytes)) return existing.identity;
+		this.counters.corrupt++;
+		return undefined;
+	}
+
+	#readVerified(
+		file: string,
+		digest: string,
+	): { bytes: Uint8Array; identity: FileIdentity } | undefined {
+		let read: { bytes: Uint8Array; identity: FileIdentity };
+		try {
+			read = readWithIdentity(file);
+		} catch (error) {
+			if (isMissing(error)) return undefined;
+			throw error;
+		}
+		if (sha256(read.bytes) !== digest) {
 			this.counters.corrupt++;
 			rmSync(file, { force: true });
 			return undefined;
 		}
-		return bytes;
+		return read;
 	}
 
-	#atomicWrite(file: string, bytes: Uint8Array): void {
+	/**
+	 * Writes `bytes` to `file` through a private temporary file and a rename. Returns
+	 * the write time and the identity of the file once in place: a rename changes the
+	 * change time, so the identity is taken from the descriptor after it.
+	 */
+	#atomicWrite(
+		file: string,
+		bytes: Uint8Array,
+	): { writtenNs: bigint; identity: FileIdentity } {
 		const directory = path.dirname(file);
 		if (!this.#directories.has(directory)) {
 			mkdirSync(directory, { recursive: true });
 			this.#directories.add(directory);
 		}
 		const temporary = `${file}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+		const descriptor = openSync(temporary, "wx");
 		try {
-			writeFileSync(temporary, bytes, { flag: "wx" });
+			for (let written = 0; written < bytes.length;)
+				written += writeSync(descriptor, bytes, written, bytes.length - written);
 			renameSync(temporary, file);
+			const stat = fstatSync(descriptor, { bigint: true });
+			return { writtenNs: stat.mtimeNs, identity: fileIdentity(stat) };
 		} catch (error) {
 			rmSync(temporary, { force: true });
 			throw error;
+		} finally {
+			closeSync(descriptor);
 		}
 	}
 }
@@ -341,6 +511,27 @@ export function segmentPayload(
 
 function padded(length: number): number {
 	return Math.ceil(length / 8) * 8;
+}
+
+/**
+ * The envelope of a record file whose JSON hashes to the digest on its first line,
+ * or undefined. Tools that inspect a store read records through it.
+ */
+export function decodeRecord<T>(bytes: Uint8Array): RecordEnvelope<T> | undefined {
+	const newline = bytes.indexOf(0x0a);
+	if (newline !== 64) return undefined;
+	const json = bytes.subarray(newline + 1);
+	if (new TextDecoder().decode(bytes.subarray(0, newline)) !== sha256(json))
+		return undefined;
+	let envelope: unknown;
+	try {
+		envelope = JSON.parse(new TextDecoder().decode(json));
+	} catch {
+		return undefined;
+	}
+	return envelope !== null && typeof envelope === "object"
+		? (envelope as RecordEnvelope<T>)
+		: undefined;
 }
 
 export function isMissing(error: unknown): boolean {

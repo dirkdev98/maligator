@@ -247,6 +247,8 @@ export interface ProgramFacts {
 	/** Module evaluation order: dependencies before importers, the entry last. */
 	readonly evaluation: ReadonlyMap<string, number>;
 	readonly constants: FactSolution<ConstantLattice>;
+	/** The module constants each constant's initializer reads, by binding. */
+	readonly dependencies: ReadonlyMap<string, ReadonlyArray<string>>;
 	readonly diagnostics: ReadonlyArray<Diagnostic>;
 	/** Transfer evaluations the solve ran, so a trace can tell a refresh from a full solve. */
 	readonly visits: number;
@@ -256,76 +258,135 @@ export function bindingKey(moduleId: string, name: string): string {
 	return `${moduleId}#${name}`;
 }
 
+/** The module of a binding key; names are identifiers, so the last `#` separates them. */
+export function bindingModule(binding: string): string {
+	return binding.slice(0, binding.lastIndexOf("#"));
+}
+
 /**
- * Solves the facts of a whole program from its outlines. With a previous solution
- * only the constants whose definition or evaluation position changed are
- * recomputed, together with whatever reads them.
+ * What solving the constants of some modules needs from the whole program: where
+ * each module evaluates and what it exports.
  */
-export function solveProgram(
-	entry: string,
-	outlines: ReadonlyMap<string, ModuleOutline>,
-	previous?: ProgramFacts,
-): ProgramFacts {
-	const evaluation = evaluationOrder(entry, outlines);
+export interface ProgramScope {
+	readonly evaluation: ReadonlyMap<string, number>;
+	/** The exports of a module of the program; undefined for any other id. */
+	exportsOf(moduleId: string): ModuleOutline["exports"] | undefined;
+}
+
+/** A module constant as solved, kept so that a later build re-solves only what an edit reaches. */
+export interface SolvedConstant {
+	readonly fact: ConstantFact;
+	/** Bindings of the module constants its initializer reads, in any module. */
+	readonly dependencies: ReadonlyArray<string>;
+}
+
+/** Where a read inside a module lands: a constant binding, a function or nothing. */
+interface ReadTarget {
+	readonly kind: "constant" | "function" | "missing";
+	readonly key: string;
+	/** The module the read resolves to, when its specifier resolves. */
+	readonly module: string | undefined;
+}
+
+function readTarget(
+	scope: Pick<ProgramScope, "exportsOf">,
+	module: ModuleOutline,
+	specifier: string | null,
+	name: string,
+): ReadTarget {
+	if (specifier === null)
+		return { kind: "constant", key: bindingKey(module.id, name), module: module.id };
+	const targetId = resolveSpecifier(module.id, specifier);
+	const key = bindingKey(targetId ?? "", name);
+	const exports = targetId === undefined ? undefined : scope.exportsOf(targetId);
+	const exported = exports?.find((entry) => entry.name === name);
+	if (!exported) return { kind: "missing", key, module: targetId };
+	return {
+		kind: exported.interface.kind === "function" ? "function" : "constant",
+		key,
+		module: targetId,
+	};
+}
+
+function readsOf(
+	expression: ConstantExpression,
+): Array<ConstantExpression & { kind: "read" }> {
+	switch (expression.kind) {
+		case "literal":
+			return [];
+		case "read":
+			return [expression];
+		case "unary":
+			return readsOf(expression.argument);
+		case "binary":
+			return [...readsOf(expression.left), ...readsOf(expression.right)];
+		case "conditional":
+			return [
+				...readsOf(expression.test),
+				...readsOf(expression.then),
+				...readsOf(expression.otherwise),
+			];
+	}
+}
+
+interface ConstantProblem {
+	/** One node per constant of the open modules. */
+	readonly graph: FactGraph<ConstantLattice>;
+	readonly definitions: ReadonlyMap<
+		string,
+		{ readonly module: ModuleOutline; readonly constant: ModuleConstant }
+	>;
+	/** For each open constant, every constant binding it reads, open or fixed. */
+	readonly dependencies: ReadonlyMap<string, ReadonlyArray<string>>;
+	visits(): number;
+	/** The diagnostics of a solution: one per constant whose own initializer fails. */
+	diagnose(constants: FactSolution<ConstantLattice>): Array<Diagnostic>;
+}
+
+/**
+ * The constants of the `open` modules as a fact graph. A read of a constant of any
+ * other module takes the fixed fact `fixed` gives it, so a solve over a few modules
+ * agrees with a solve over the program as long as those facts are current.
+ */
+function constantProblem(
+	scope: ProgramScope,
+	open: Iterable<ModuleOutline>,
+	fixed: (binding: string) => ConstantFact | undefined,
+): ConstantProblem {
+	const { evaluation } = scope;
 	const definitions = new Map<
 		string,
 		{ module: ModuleOutline; constant: ModuleConstant }
 	>();
-	for (const module of outlines.values()) {
+	for (const module of open) {
 		for (const constant of module.constants)
 			definitions.set(bindingKey(module.id, constant.name), { module, constant });
 	}
-	const diagnostics: Array<Diagnostic> = [];
 	const causes = new Map<string, string>();
 	let visits = 0;
+	const target = (module: ModuleOutline, specifier: string | null, name: string) =>
+		readTarget(scope, module, specifier, name);
 
-	/** Where a read inside `module` lands: a constant node, a function or nothing. */
-	const target = (module: ModuleOutline, specifier: string | null, name: string) => {
-		const targetId =
-			specifier === null ? module.id : resolveSpecifier(module.id, specifier);
-		const outline = targetId === undefined ? undefined : outlines.get(targetId);
-		const key = bindingKey(targetId ?? "", name);
-		if (specifier === null) return { kind: "constant" as const, key, outline: module };
-		const exported = outline?.exports.find((entry) => entry.name === name);
-		if (!outline || !exported) return { kind: "missing" as const, key, outline };
-		if (exported.interface.kind === "function")
-			return { kind: "function" as const, key, outline };
-		return { kind: "constant" as const, key, outline };
-	};
-	const readsOf = (
-		expression: ConstantExpression,
-	): Array<ConstantExpression & { kind: "read" }> => {
-		switch (expression.kind) {
-			case "literal":
-				return [];
-			case "read":
-				return [expression];
-			case "unary":
-				return readsOf(expression.argument);
-			case "binary":
-				return [...readsOf(expression.left), ...readsOf(expression.right)];
-			case "conditional":
-				return [
-					...readsOf(expression.test),
-					...readsOf(expression.then),
-					...readsOf(expression.otherwise),
-				];
-		}
-	};
-	const dependencies = new Map<string, Array<string>>();
+	const graphDependencies = new Map<string, Array<string>>();
+	const dependencies = new Map<string, ReadonlyArray<string>>();
 	for (const [key, { module, constant }] of definitions) {
-		const list: Array<string> = [];
+		const inGraph: Array<string> = [];
+		const all = new Set<string>();
 		for (const read of readsOf(constant.expression)) {
 			const resolved = target(module, read.specifier, read.name);
-			if (resolved.kind === "constant" && definitions.has(resolved.key))
-				list.push(resolved.key);
+			if (resolved.kind !== "constant") continue;
+			if (definitions.has(resolved.key)) {
+				inGraph.push(resolved.key);
+				all.add(resolved.key);
+			} else if (fixed(resolved.key) !== undefined) all.add(resolved.key);
 		}
-		dependencies.set(key, list);
+		graphDependencies.set(key, inGraph);
+		dependencies.set(key, [...all]);
 	}
 
 	const graph: FactGraph<ConstantLattice> = {
 		nodes: [...definitions.keys()],
-		dependencies: (node) => dependencies.get(node) ?? [],
+		dependencies: (node) => graphDependencies.get(node) ?? [],
 		bottom: UNKNOWN,
 		join: (left, right) => {
 			if (left.kind === "unknown") return right;
@@ -337,6 +398,8 @@ export function solveProgram(
 		transfer: (node, value) => {
 			visits++;
 			const { module, constant } = definitions.get(node)!;
+			const factOf = (key: string): ConstantLattice =>
+				definitions.has(key) ? value(key) : (fixed(key) ?? UNKNOWN);
 			const fail = (message: string): ConstantFact => {
 				causes.set(node, message);
 				return { kind: "error", origin: node };
@@ -362,20 +425,20 @@ export function solveProgram(
 								`unsupported read of function \`${expression.name}\`${shown} as a constant`,
 							);
 						const read = definitions.get(resolved.key);
-						if (!read)
+						if (!read && fixed(resolved.key) === undefined)
 							return fail(
 								`unsupported read of \`${expression.name}\`${shown}: not a module constant`,
 							);
 						const before =
-							read.module.id === module.id
-								? read.constant.ordinal < constant.ordinal
-								: (evaluation.get(read.module.id) ?? Infinity) <
+							resolved.module === module.id
+								? read !== undefined && read.constant.ordinal < constant.ordinal
+								: (evaluation.get(resolved.module!) ?? Infinity) <
 									(evaluation.get(module.id) ?? -1);
 						if (!before)
 							return fail(
 								`\`${constant.name}\` reads \`${expression.name}\`${shown} before it is initialized`,
 							);
-						const fact = value(resolved.key);
+						const fact = factOf(resolved.key);
 						if (fact.kind !== "value") return fact;
 						return decodeConstant(fact.value);
 					}
@@ -409,7 +472,7 @@ export function solveProgram(
 				const resolved = target(module, expression.specifier, expression.name);
 				const result = evaluate(expression);
 				if (isLattice(result)) return result;
-				const fact = value(resolved.key);
+				const fact = factOf(resolved.key);
 				return {
 					kind: "value",
 					value: encodeConstant(result),
@@ -421,6 +484,54 @@ export function solveProgram(
 			return { kind: "value", value: encodeConstant(result), origin: node };
 		},
 	};
+
+	const diagnose = (constants: FactSolution<ConstantLattice>): Array<Diagnostic> => {
+		// A refresh skips the transfers of unchanged constants, so causes come from a
+		// fresh evaluation of every failing constant.
+		for (const [node, fact] of constants.values) {
+			if (fact.kind === "error" && fact.origin === node && !causes.has(node))
+				graph.transfer(node, (dependency) => constants.values.get(dependency) ?? UNKNOWN);
+		}
+		const diagnostics: Array<Diagnostic> = [];
+		for (const [node, fact] of constants.values) {
+			const { module, constant } = definitions.get(node)!;
+			if (fact.kind === "unknown") {
+				// Every cycle contains a read of a later binding, which fails first; this only
+				// guards that argument.
+				throw new Error(`constant ${node} did not resolve`);
+			}
+			if (fact.kind === "error" && fact.origin === node) {
+				diagnostics.push({
+					file: module.id,
+					line: constant.line,
+					column: constant.column,
+					message: causes.get(node) ?? `\`${constant.name}\` cannot be initialized`,
+				});
+			}
+		}
+		return diagnostics;
+	};
+
+	return { graph, definitions, dependencies, visits: () => visits, diagnose };
+}
+
+/**
+ * Solves the facts of a whole program from its outlines. With a previous solution
+ * only the constants whose definition or evaluation position changed are
+ * recomputed, together with whatever reads them.
+ */
+export function solveProgram(
+	entry: string,
+	outlines: ReadonlyMap<string, ModuleOutline>,
+	previous?: ProgramFacts,
+): ProgramFacts {
+	const evaluation = evaluationOrder(entry, outlines);
+	const scope: ProgramScope = {
+		evaluation,
+		exportsOf: (id) => outlines.get(id)?.exports,
+	};
+	const problem = constantProblem(scope, outlines.values(), () => undefined);
+	const { graph, definitions } = problem;
 
 	const dirty = new Set<string>();
 	if (previous) {
@@ -440,8 +551,9 @@ export function solveProgram(
 		for (const node of graph.nodes) {
 			const { module, constant } = definitions.get(node)!;
 			for (const read of readsOf(constant.expression)) {
-				const resolved = target(module, read.specifier, read.name);
-				const outline = resolved.outline;
+				const resolved = readTarget(scope, module, read.specifier, read.name);
+				const outline =
+					resolved.module === undefined ? undefined : outlines.get(resolved.module);
 				const before = outline && previous.outlines.get(outline.id);
 				if (!before || JSON.stringify(before.exports) !== JSON.stringify(outline.exports))
 					dirty.add(node);
@@ -451,32 +563,11 @@ export function solveProgram(
 	const constants = previous
 		? refreshFacts(graph, previous.constants, dirty, { reset: true })
 		: solveFacts(graph);
-	// A refresh skips the transfers of unchanged constants, so causes come from a
-	// fresh evaluation of every failing constant.
-	for (const [node, fact] of constants.values) {
-		if (fact.kind === "error" && fact.origin === node && !causes.has(node))
-			graph.transfer(node, (dependency) => constants.values.get(dependency) ?? UNKNOWN);
-	}
-	for (const [node, fact] of constants.values) {
-		const { module, constant } = definitions.get(node)!;
-		if (fact.kind === "unknown") {
-			// Every cycle contains a read of a later binding, which fails first; this only
-			// guards that argument.
-			throw new Error(`constant ${node} did not resolve`);
-		}
-		if (fact.kind === "error" && fact.origin === node) {
-			diagnostics.push({
-				file: module.id,
-				line: constant.line,
-				column: constant.column,
-				message: causes.get(node) ?? `\`${constant.name}\` cannot be initialized`,
-			});
-		}
-	}
+	const diagnostics = problem.diagnose(constants);
 	for (const module of outlines.values()) {
 		for (const record of module.imports) {
 			for (const name of record.names) {
-				if (target(module, record.specifier, name).kind === "missing") {
+				if (readTarget(scope, module, record.specifier, name).kind === "missing") {
 					diagnostics.push({
 						file: module.id,
 						line: record.line,
@@ -487,59 +578,139 @@ export function solveProgram(
 			}
 		}
 		for (const family of module.families)
-			diagnostics.push(...familyDiagnostics(module, family));
+			diagnostics.push(...familyDiagnostics(scope, module, family));
 	}
-	return { entry, outlines, evaluation, constants, diagnostics, visits };
+	return {
+		entry,
+		outlines,
+		evaluation,
+		constants,
+		dependencies: problem.dependencies,
+		diagnostics,
+		visits: problem.visits(),
+	};
+}
 
-	function familyDiagnostics(
-		module: ModuleOutline,
-		family: FamilySummary,
-	): Array<Diagnostic> {
-		const record = (specifier: string) =>
-			module.imports.find((entry) => entry.specifier === specifier);
-		const at = (specifier: string | null) => {
-			const found = specifier === null ? undefined : record(specifier);
-			return { file: module.id, line: found?.line ?? 1, column: found?.column ?? 1 };
-		};
-		const found: Array<Diagnostic> = [];
-		for (const consumed of family.consumes) {
-			const resolved = target(module, consumed.specifier, consumed.imported);
-			if (resolved.kind === "constant") {
-				found.push({
-					...at(consumed.specifier),
-					message: `unsupported call of constant \`${consumed.imported}\` from ${JSON.stringify(consumed.specifier)}`,
-				});
-			}
-		}
-		for (const read of family.reads) {
-			const resolved = target(module, read.specifier, read.name);
-			if (resolved.kind === "function") {
-				found.push({
-					...at(read.specifier),
-					message: `unsupported use of function \`${read.name}\` from ${JSON.stringify(read.specifier)} as a value`,
-				});
-			} else if (resolved.kind === "constant" && family.name !== MODULE_BODY) {
-				const definition = definitions.get(resolved.key);
-				if (definition && !definition.constant.early) {
-					found.push({
-						...at(read.specifier),
-						message: `unsupported read of \`${read.name}\` in function \`${family.name}\`: the entry body may call it before \`${read.name}\` is initialized`,
-					});
-				}
-			}
-		}
-		return found;
+/**
+ * Re-solves the constants of the `open` modules while every other module keeps the
+ * facts `previous` holds. Constants in `dirty`, and those whose open dependencies
+ * change, are recomputed; every other one keeps its previous fact. The caller opens
+ * the modules that read a constant whose fact changed and solves again, so the work
+ * follows the changed facts instead of the program.
+ */
+export function refreshConstants(
+	scope: ProgramScope,
+	open: ReadonlyArray<ModuleOutline>,
+	previous: (binding: string) => SolvedConstant | undefined,
+	dirty: ReadonlySet<string>,
+): {
+	readonly solved: ReadonlyMap<string, SolvedConstant>;
+	readonly diagnostics: ReadonlyArray<Diagnostic>;
+	readonly visits: number;
+} {
+	const openIds = new Set(open.map((module) => module.id));
+	// A constant an open module no longer defines must not answer from its old fact.
+	const problem = constantProblem(scope, open, (binding) =>
+		openIds.has(bindingModule(binding)) ? undefined : previous(binding)?.fact,
+	);
+	const values = new Map<string, ConstantLattice>();
+	for (const node of problem.graph.nodes) {
+		const before = previous(node);
+		if (before) values.set(node, before.fact);
 	}
+	const constants = refreshFacts(problem.graph, { values, groups: new Map() }, dirty, {
+		reset: true,
+	});
+	const diagnostics = problem.diagnose(constants);
+	const solved = new Map<string, SolvedConstant>();
+	for (const [node, fact] of constants.values) {
+		solved.set(node, {
+			fact: fact as ConstantFact,
+			dependencies: problem.dependencies.get(node)!,
+		});
+	}
+	return { solved, diagnostics, visits: problem.visits() };
+}
+
+/**
+ * What a family's calls and reads may not do given the program's exports: call a
+ * constant, use a function as a value, or, in a function, read a constant the entry
+ * body initializes after its first effect.
+ */
+export function familyDiagnostics(
+	scope: Pick<ProgramScope, "exportsOf">,
+	module: ModuleOutline,
+	family: FamilySummary,
+): Array<Diagnostic> {
+	const at = (specifier: string | null) => {
+		const found =
+			specifier === null
+				? undefined
+				: module.imports.find((entry) => entry.specifier === specifier);
+		return { file: module.id, line: found?.line ?? 1, column: found?.column ?? 1 };
+	};
+	const found: Array<Diagnostic> = [];
+	for (const consumed of family.consumes) {
+		const resolved = readTarget(scope, module, consumed.specifier, consumed.imported);
+		if (resolved.kind === "constant") {
+			found.push({
+				...at(consumed.specifier),
+				message: `unsupported call of constant \`${consumed.imported}\` from ${JSON.stringify(consumed.specifier)}`,
+			});
+		}
+	}
+	for (const read of family.reads) {
+		const resolved = readTarget(scope, module, read.specifier, read.name);
+		if (resolved.kind === "function") {
+			found.push({
+				...at(read.specifier),
+				message: `unsupported use of function \`${read.name}\` from ${JSON.stringify(read.specifier)} as a value`,
+			});
+		} else if (
+			resolved.kind === "constant" &&
+			family.name !== MODULE_BODY &&
+			// Only entry constants can initialize late, and no module imports the entry.
+			read.specifier === null &&
+			module.constants.some((constant) => constant.name === read.name && !constant.early)
+		) {
+			found.push({
+				...at(read.specifier),
+				message: `unsupported read of \`${read.name}\` in function \`${family.name}\`: the entry body may call it before \`${read.name}\` is initialized`,
+			});
+		}
+	}
+	return found;
+}
+
+/** The bindings a constant's initializer reads, whatever kind of binding they resolve to. */
+export function constantReads(
+	scope: Pick<ProgramScope, "exportsOf">,
+	module: ModuleOutline,
+	constant: ModuleConstant,
+): Array<string> {
+	return readsOf(constant.expression).map(
+		(read) => readTarget(scope, module, read.specifier, read.name).key,
+	);
+}
+
+/**
+ * Whether two revisions of a constant solve alike given equal facts for what they
+ * read: the same initializer at the same place in declaration order. Source
+ * positions only place diagnostics.
+ */
+export function sameDefinition(left: ModuleConstant, right: ModuleConstant): boolean {
+	const { line: _line, column: _column, ...before } = left;
+	const { line: _otherLine, column: _otherColumn, ...after } = right;
+	return JSON.stringify(before) === JSON.stringify(after);
 }
 
 function previousDefinition(
 	previous: ProgramFacts,
 	node: string,
 ): { module: ModuleOutline; constant: ModuleConstant } | undefined {
-	const separator = node.lastIndexOf("#");
-	const module = previous.outlines.get(node.slice(0, separator));
+	const module = previous.outlines.get(bindingModule(node));
 	const constant = module?.constants.find(
-		(entry) => entry.name === node.slice(separator + 1),
+		(entry) => entry.name === node.slice(node.lastIndexOf("#") + 1),
 	);
 	return module && constant ? { module, constant } : undefined;
 }
@@ -564,7 +735,7 @@ function isLattice(value: ConstantLattice | ConstantValue): value is ConstantLat
 	return typeof value === "object";
 }
 
-function sameFact(left: ConstantLattice, right: ConstantLattice): boolean {
+export function sameFact(left: ConstantLattice, right: ConstantLattice): boolean {
 	if (left.kind !== right.kind) return false;
 	if (left.kind === "unknown" || right.kind === "unknown") return true;
 	if (left.origin !== right.origin) return false;
@@ -659,29 +830,37 @@ export function familyInputs(
 	summary: FamilySummary,
 ): FamilyInputs {
 	const local = localInputs(outline, summary);
-	const resolve = (specifier: string | null) => {
-		const id = specifier === null ? outline.id : resolveSpecifier(outline.id, specifier);
-		const module = id === undefined ? undefined : program.outlines.get(id);
-		if (!module) throw new Error(`${outline.id} imports unknown module ${specifier}`);
-		return module;
-	};
 	const calls = summary.consumes.map((consumed) => {
-		const exported = resolve(consumed.specifier).exports.find(
-			(entry) => entry.name === consumed.imported,
-		);
+		const id = resolveSpecifier(outline.id, consumed.specifier);
+		const callee = id === undefined ? undefined : program.outlines.get(id);
+		if (!callee)
+			throw new Error(`${outline.id} imports unknown module ${consumed.specifier}`);
+		const exported = callee.exports.find((entry) => entry.name === consumed.imported);
 		if (exported?.interface.kind !== "function")
 			throw new Error(
 				`${outline.id}#${summary.name} calls ${consumed.imported}, not a function`,
 			);
 		return { ...consumed, symbol: exported.interface.symbol };
 	});
-	const constants = summary.reads.map((read) => {
-		const fact = program.constants.values.get(
-			bindingKey(resolve(read.specifier).id, read.name),
-		);
-		if (fact?.kind !== "value")
-			throw new Error(`${outline.id}#${summary.name} reads ${read.name} without a value`);
-		return { ...read, value: fact.value, origin: fact.origin };
+	const constants = constantInputs(outline.id, summary, (binding) => {
+		const fact = program.constants.values.get(binding);
+		return fact?.kind === "unknown" ? undefined : fact;
 	});
 	return { ...local, calls, constants };
+}
+
+/** The module constants a family reads, with the values and origins `factOf` gives them. */
+export function constantInputs(
+	moduleId: string,
+	summary: FamilySummary,
+	factOf: (binding: string) => ConstantFact | undefined,
+): Array<ConstantInput> {
+	return summary.reads.map((read) => {
+		const target =
+			read.specifier === null ? moduleId : resolveSpecifier(moduleId, read.specifier);
+		const fact = target === undefined ? undefined : factOf(bindingKey(target, read.name));
+		if (fact?.kind !== "value")
+			throw new Error(`${moduleId}#${summary.name} reads ${read.name} without a value`);
+		return { ...read, value: fact.value, origin: fact.origin };
+	});
 }

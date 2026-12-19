@@ -8,7 +8,7 @@ import {
 	symbolAddress,
 	wordAt,
 } from "../../../src/compiler/macho.ts";
-import { segmentPayload, sha256, Store } from "../../../src/store/store.ts";
+import { decodeRecord, segmentPayload, sha256, Store } from "../../../src/store/store.ts";
 import { writeGraph } from "./graph.ts";
 import type { GeneratedGraph, GraphVariant } from "./graph.ts";
 import { cliBuild } from "./harness.ts";
@@ -185,9 +185,7 @@ export function canonicalRecords(storeRoot: string): string {
 	const entries: Array<string> = [];
 	for (const kind of readdirSync(root).sort()) {
 		for (const file of readdirSync(path.join(root, kind)).sort()) {
-			const value = JSON.parse(
-				readFileSync(path.join(root, kind, file), "utf8"),
-			) as unknown;
+			const value = decodeRecord(readFileSync(path.join(root, kind, file)));
 			entries.push(`${kind}/${file} ${JSON.stringify(withoutPlacement(value))}`);
 		}
 	}

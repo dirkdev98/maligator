@@ -6,6 +6,7 @@ import type {
 } from "../compiler/compile.ts";
 import type { Diagnostic } from "../compiler/diagnostics.ts";
 import type { ModuleRole } from "../compiler/graph.ts";
+import type { FileIdentity } from "../store/store.ts";
 
 /**
  * Messages between the coordinator and the participant that owns a module's
@@ -101,6 +102,8 @@ export type JobReply =
 			readonly threadId: number;
 			readonly outline?: ModuleOutline;
 			readonly emitted: ReadonlyArray<FamilyOutput>;
+			/** The segment holding the emitted objects, as the job wrote or compared it. */
+			readonly segment?: { readonly digest: string; readonly identity: FileIdentity };
 			readonly pending: ReadonlyArray<string>;
 			readonly stats: JobStats;
 	  }

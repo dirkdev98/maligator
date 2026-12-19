@@ -1,4 +1,13 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { writeGraph } from "../../bench/poc/scaling/graph.ts";
@@ -10,7 +19,7 @@ import {
 	resolvePack,
 } from "../../bench/poc/scaling/harness.ts";
 import type { CliBuild } from "../../bench/poc/scaling/harness.ts";
-import { sha256 } from "../../src/store/store.ts";
+import { decodeRecord, sha256 } from "../../src/store/store.ts";
 
 export const canLink = process.platform === "darwin" && process.arch === "arm64";
 
@@ -77,6 +86,63 @@ export function build(
 		),
 		args,
 	});
+}
+
+/** A fresh ESM package of `files` (path to text) whose entry is `main.js`. */
+export function sourceProject(files: Readonly<Record<string, string>>): Project {
+	const root = scratchRoot();
+	const source = path.join(root, "graph");
+	mkdirSync(path.join(root, "out"));
+	const all = { "package.json": '{ "type": "module" }\n', ...files };
+	for (const [file, text] of Object.entries(all)) {
+		mkdirSync(path.dirname(path.join(source, file)), { recursive: true });
+		writeFileSync(path.join(source, file), text);
+	}
+	return {
+		root,
+		graph: {
+			root: source,
+			entry: path.join(source, "main.js"),
+			files: Object.keys(all),
+			leaves: [],
+			sourceBytes: 0,
+		},
+		options: { leaves: 0, modules: Object.keys(files).length, variant: "wide", terms: 0 },
+		store: path.join(root, "store"),
+		output: path.join(root, "out", "app"),
+	};
+}
+
+/** Stdout of the product and of Node for the same arguments. */
+export function outputs(
+	target: Project,
+	args: ReadonlyArray<string> = [],
+): { product: string; node: string } {
+	return {
+		product: spawnSync(target.output, args, { encoding: "utf8" }).stdout,
+		node: spawnSync(process.execPath, [target.graph.entry, ...args], { encoding: "utf8" })
+			.stdout,
+	};
+}
+
+/** The record files of one kind in a store, with their text. */
+export function recordFiles(
+	store: string,
+	kind: string,
+): Array<{ file: string; text: string }> {
+	const directory = path.join(store, "records", kind);
+	if (!existsSync(directory)) return [];
+	return readdirSync(directory).map((name) => {
+		const file = path.join(directory, name);
+		return { file, text: readFileSync(file, "utf8") };
+	});
+}
+
+/** The value of a record file, which must be intact. */
+export function recordValue<T>(file: string): T {
+	const envelope = decodeRecord<T>(readFileSync(file));
+	if (!envelope) throw new Error(`${file} is not an intact record`);
+	return envelope.value;
 }
 
 /** Another store and output directory for the same sources; the file name stays, since the signature embeds it. */

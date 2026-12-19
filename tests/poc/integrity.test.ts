@@ -27,6 +27,7 @@ import {
 	matchesNode,
 	preparedPack,
 	project,
+	recordValue,
 	removeProjects,
 } from "./support.ts";
 import type { Project } from "./support.ts";
@@ -50,12 +51,10 @@ function leafIn(target: Project, file: string): LeafLocation {
 function damageBucket(target: Project, moduleId: string): string {
 	const directory = path.join(target.store, "records", "product");
 	const [head] = readdirSync(directory);
-	const record = JSON.parse(readFileSync(path.join(directory, head!), "utf8")) as {
-		value: { modules: Array<{ id: string; bucket: { archive: string } }> };
-	};
-	const { archive } = record.value.modules.find(
-		(module) => module.id === moduleId,
-	)!.bucket;
+	const record = recordValue<{
+		modules: Array<{ id: string; bucket: { archive: string } }>;
+	}>(path.join(directory, head!));
+	const { archive } = record.modules.find((module) => module.id === moduleId)!.bucket;
 	const file = path.join(target.store, "segments", archive.slice(0, 2), archive.slice(2));
 	flipByte(file, -9);
 	return file;

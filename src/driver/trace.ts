@@ -86,10 +86,12 @@ export interface JobSpan {
  * `bodyLoads` declarations lowered and `lowerings` families lowered; `solverVisits`
  * fact evaluations; `emissions` and `objectsChanged` against the previous product;
  * `cachedObjectReads` stored objects read back to assemble link inputs;
- * `bytesHashed` by the coordinator. Dependency traversal (`moduleVisits`,
+ * `bytesHashed` by the coordinator; `damagedRecords` records that failed their
+ * digest and were recomputed. Dependency traversal (`moduleVisits`,
  * `modulesReopened`, `familyVisits`), integrity verification (`linkInputsVerified`,
- * `productBytesHashed`, and `inputsRechecked` right before publication) and what `ld`
- * reads (`linkInputs`) stay separate.
+ * `productBytesHashed`, and `inputsRechecked` right before publication), what the
+ * build trusted from unchanged file identities instead of hashing (`linkInputsTrusted`,
+ * `productBytesTrusted`) and what `ld` reads (`linkInputs`) stay separate.
  */
 export const COUNTERS = [
 	"sourceChecks",
@@ -111,6 +113,8 @@ export const COUNTERS = [
 	"familyKeys",
 	"programSolves",
 	"recordReads",
+	"recordBytesRead",
+	"damagedRecords",
 	"recordWrites",
 	"segmentReads",
 	"segmentBytesRead",
@@ -123,12 +127,15 @@ export const COUNTERS = [
 	"bucketsReused",
 	"linkInputsVerified",
 	"linkInputBytesVerified",
+	"linkInputsTrusted",
+	"linkInputBytesTrusted",
 	"linkJobs",
 	"linkInputs",
 	"linkInputBytes",
 	"toolLaunches",
 	"outputBytes",
 	"productBytesHashed",
+	"productBytesTrusted",
 	"inputsRechecked",
 	"inputBytesRechecked",
 	"publishWaits",

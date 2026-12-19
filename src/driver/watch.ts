@@ -57,7 +57,8 @@ export async function watch(context: WatchContext): Promise<number> {
 		)
 			return false;
 		if (file.startsWith(`${store}${path.sep}`)) return false;
-		if (session.head?.observations.some((entry) => entry.path === file)) return true;
+		if (session.stored?.head.observations.some((entry) => entry.path === file))
+			return true;
 		const name = path.basename(file);
 		return name === "package.json" || name.endsWith(".js") || name.endsWith(".mjs");
 	};
@@ -95,7 +96,7 @@ export async function watch(context: WatchContext): Promise<number> {
 			running = undefined;
 			// The package root a build found can lie above the watched directory. Edits
 			// there before its watcher started produced no event, so validate once more.
-			if (follow(session.head?.root ?? entryDirectory))
+			if (follow(session.stored?.head.root ?? entryDirectory))
 				request({ reason: "watch", firstEventAt: epoch(), events: [] });
 			if (pending) setImmediate(start);
 		});

@@ -9,24 +9,38 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
-import {
-	familyInputs,
-	localInputs,
-	solveProgram,
-	verifySymbolClosure,
-} from "../compiler/compile.ts";
+import { localInputs, solveProgram, verifySymbolClosure } from "../compiler/compile.ts";
 import type {
 	FamilyInputs,
 	FamilySummary,
 	ModuleOutline,
-	ProgramFacts,
 	TargetOptions,
 } from "../compiler/compile.ts";
 import { CompileError } from "../compiler/diagnostics.ts";
 import type { Diagnostic } from "../compiler/diagnostics.ts";
+import {
+	bindingKey,
+	bindingModule,
+	constantInputs,
+	constantReads,
+	familyDiagnostics,
+	refreshConstants,
+	sameDefinition,
+	sameFact,
+} from "../compiler/facts.ts";
+import type { ProgramScope, SolvedConstant } from "../compiler/facts.ts";
 import { resolveSpecifier } from "../compiler/graph.ts";
 import type { ExportInterface, ModuleRole } from "../compiler/graph.ts";
-import { recordKey, segmentPayload, sha256, Store } from "../store/store.ts";
+import {
+	identityOf,
+	readWithIdentity,
+	recordKey,
+	segmentPayload,
+	sha256,
+	Store,
+	unchangedSince,
+} from "../store/store.ts";
+import type { FileIdentity } from "../store/store.ts";
 import { compilerIdentity } from "./identity.ts";
 import { linkAndPublish } from "./link.ts";
 import type { PublishFault, PublishedProduct } from "./link.ts";
@@ -107,13 +121,24 @@ interface Bucket {
 	readonly archive: string;
 }
 
+/** One import of a module: the module it resolves to and the names it imports from it. */
+interface ImportUse {
+	readonly module: string;
+	readonly names: ReadonlyArray<string>;
+}
+
 interface HeadModule {
 	readonly id: string;
 	readonly path: string;
 	readonly role: ModuleRole;
 	readonly digest: string;
-	readonly imports: ReadonlyArray<string>;
+	/** In source order, so that link order follows them. */
+	readonly imports: ReadonlyArray<ImportUse>;
 	readonly exports: ModuleOutline["exports"];
+	/** Bindings of the module constants its families read. */
+	readonly reads: ReadonlyArray<string>;
+	/** Its module constants as last solved. */
+	readonly constants: ReadonlyArray<{ readonly name: string } & SolvedConstant>;
 	readonly symbols: ReadonlyArray<string>;
 	readonly bucket: Bucket;
 }
@@ -122,16 +147,39 @@ interface HeadModule {
  * The snapshot a later build validates before it opens anything: every observed
  * input, the module graph with interfaces and link order, one bucket per module and
  * the published product. Family records stay in per-module records, so the head
- * stays small and an unchanged build reads nothing else.
+ * stays small and an unchanged build reads nothing else. The names each module
+ * imports, the constants its families read and every solved constant let an edit
+ * reopen only the modules that consume what changed.
  */
 interface ProductHead {
-	readonly schema: 2;
+	readonly schema: 3;
 	readonly root: string;
 	readonly entry: string;
 	readonly observations: ReadonlyArray<Observation>;
 	/** In link order. */
 	readonly modules: ReadonlyArray<HeadModule>;
 	readonly product: { readonly digest: string; readonly size: number };
+}
+
+/**
+ * What this machine verified about the files a head names: the identity of the
+ * product and of each archive when a build last wrote or hashed their bytes. A
+ * local record, since identities differ between machines and builds while the head
+ * does not; see `unchangedSince`.
+ */
+interface Identities {
+	/** With the product digest that the identity vouches for. */
+	readonly product: { readonly digest: string; readonly identity: FileIdentity };
+	/** By archive digest. */
+	readonly archives: Readonly<Record<string, FileIdentity>>;
+}
+
+/** A head with the identities recorded after it and the time they were written. */
+interface StoredHead {
+	readonly head: ProductHead;
+	readonly identities:
+		| { readonly value: Identities; readonly writtenNs: bigint }
+		| undefined;
 }
 
 /** Reads each input at most once per build and remembers which ones the product depends on. */
@@ -177,7 +225,7 @@ class Observer {
  * they do.
  */
 export class BuildSession {
-	head: ProductHead | undefined;
+	stored: StoredHead | undefined;
 	#scheduler: Scheduler | undefined;
 	#scratch: string | undefined;
 
@@ -224,7 +272,7 @@ export async function build(
 		const output = path.resolve(options.output);
 		const productKey = recordKey(compiler, "product", entry, output, pack.identity);
 		const previous =
-			session?.head ?? trace.stage("head", () => readHead(durable, productKey));
+			session?.stored ?? trace.stage("head", () => readHead(durable, productKey));
 		const run = new BuildRun({
 			options,
 			trace,
@@ -240,16 +288,17 @@ export async function build(
 			previous,
 		});
 		const outcome = await run.execute();
-		if (session && persist === "full") session.head = run.committedHead;
+		if (session && persist === "full") session.stored = run.committed;
 		return outcome;
 	} finally {
 		if (ownSession) await trace.stageAsync("shutdown", () => active.close());
 	}
 }
 
-function readHead(store: Store | undefined, key: string): ProductHead | undefined {
+function readHead(store: Store | undefined, key: string): StoredHead | undefined {
 	const head = store?.getRecord<ProductHead>("product", key);
-	return head?.schema === 2 ? head : undefined;
+	if (head?.schema !== 3) return undefined;
+	return { head, identities: store!.getLocal<Identities>("identities", key) };
 }
 
 interface Node {
@@ -293,7 +342,7 @@ interface RunContext {
 	readonly entry: string;
 	readonly output: string;
 	readonly productKey: string;
-	readonly previous: ProductHead | undefined;
+	readonly previous: StoredHead | undefined;
 }
 
 /**
@@ -310,17 +359,31 @@ class BuildRun {
 	readonly #work = new Set<Promise<void>>();
 	readonly #failures: Array<unknown> = [];
 	readonly #diagnostics: Array<Diagnostic> = [];
-	readonly #segments = new Map<string, Uint8Array | null>();
+	/** Segments read and verified by this build, with their identity before the read. */
+	readonly #segments = new Map<
+		string,
+		{ readonly bytes: Uint8Array; readonly identity: FileIdentity } | null
+	>();
 	readonly #freshSegments = new Map<string, number>();
+	/** Identities of the segments this build's jobs wrote or compared. */
+	readonly #written = new Map<string, FileIdentity>();
+	/** Identities of the archives this build links, when it wrote, hashed or trusted them. */
+	readonly #archiveIdentities = new Map<string, FileIdentity>();
 	/** Objects whose stored bytes failed verification: no record may supply them again. */
 	readonly #unreadable = new Set<string>();
-	/** Solved once per build, only when some module defines or reads constants. */
-	#program: ProgramFacts | undefined;
+	/**
+	 * Every module constant's fact, by binding, once known: from the previous head,
+	 * updated where an edit reaches, or from one solve of the whole program, which a
+	 * cold build runs only when some module defines or reads constants.
+	 */
+	#constants: Map<string, SolvedConstant> | undefined;
 	/** Modules whose resolution waits for the program's facts. */
 	readonly #deferred = new Set<Node>();
+	/** Reverse edges of the previous head, built when an edit changes an interface or a fact. */
+	#consumers: Consumers | undefined;
 	#observations: Array<Observation> | undefined;
 	#rootDirectory = "";
-	committedHead: ProductHead | undefined;
+	committed: StoredHead | undefined;
 
 	constructor(context: RunContext) {
 		this.#c = context;
@@ -328,7 +391,8 @@ class BuildRun {
 	}
 
 	async execute(): Promise<BuildOutcome> {
-		const { trace, previous } = this.#c;
+		const { trace } = this.#c;
+		const previous = this.#c.previous?.head;
 		this.#c.scheduler.begin(trace);
 		if (previous) {
 			const changed = trace.stage("validate-inputs", () =>
@@ -339,14 +403,11 @@ class BuildRun {
 			trace.details.changedInputs = changed.map((entry) => entry.path);
 			trace.count("changedFiles", changed.length);
 			if (changed.length === 0) {
-				const intact = trace.stage("verify-product", () =>
-					productIntact(this.#c.output, previous.product, trace),
-				);
-				if (intact) {
+				const product = trace.stage("verify-product", () => this.#verifyProduct());
+				if (product) {
 					trace.mark("records");
 					trace.mark("published");
-					this.committedHead = previous;
-					return this.#finish("unchanged", { path: this.#c.output, ...previous.product });
+					return this.#finish("unchanged", { path: this.#c.output, ...product });
 				}
 			}
 			const modulePaths = new Map(
@@ -367,8 +428,9 @@ class BuildRun {
 
 	/**
 	 * Only module sources changed: start from the previous graph, analyze just the
-	 * changed modules, and widen to importers only when an interface changed. A
-	 * changed import list falls back to rediscovery, which rebuilds the edges.
+	 * changed modules, and reopen an unchanged module only when it imports a name
+	 * whose interface changed or reads a constant whose fact changed. A changed import
+	 * list falls back to rediscovery, which rebuilds the edges.
 	 */
 	async #incremental(
 		previous: ProductHead,
@@ -380,48 +442,185 @@ class BuildRun {
 			path: entry.path,
 			digest: this.#observer.peek(entry.path).digest,
 		}));
+		const constants = new Map<string, SolvedConstant>();
 		for (const prior of previous.modules) {
 			const observed = this.#observer.peek(prior.path);
 			if (observed.bytes === null || observed.digest === null)
 				return await this.#rediscover();
 			const node = this.#createNode(prior.id, prior.path, prior.role, observed, prior);
+			for (const { name, ...solved } of prior.constants)
+				constants.set(bindingKey(prior.id, name), solved);
 			if (!dirty.includes(prior.id)) {
 				node.exports = prior.exports;
-				node.imports = prior.imports;
+				node.imports = prior.imports.map((use) => use.module);
 				node.bucket = prior.bucket;
 			}
 		}
+		this.#constants = constants;
 		trace.details.dirtyModules = [...dirty];
 		await trace.stageAsync("discover", async () => {
 			for (const id of dirty) this.#compile(this.#nodes.get(id)!, { want: [] });
 			await this.#drain();
 		});
-		for (const id of dirty) {
-			const node = this.#nodes.get(id)!;
-			if (!sameList(node.imports!, node.prior!.imports)) {
-				trace.details.rediscoverBecause = `imports of ${id} changed`;
-				return await this.#rediscover();
-			}
-			// A constant's value flows through re-exported constants to transitive
-			// importers, so only a full visit finds every family that reads it.
+		const edited = dirty.map((id) => this.#nodes.get(id)!);
+		for (const node of edited) {
 			if (
-				!sameJson(constantExports(node.exports!), constantExports(node.prior!.exports))
+				!sameList(
+					node.imports!,
+					node.prior!.imports.map((use) => use.module),
+				)
 			) {
-				trace.details.rediscoverBecause = `constants of ${id} changed`;
+				trace.details.rediscoverBecause = `imports of ${node.id} changed`;
 				return await this.#rediscover();
 			}
 		}
+		const changedFacts = trace.stage("refresh-constants", () =>
+			this.#refreshConstants(edited),
+		);
+		if (changedFacts === undefined) return await this.#rediscover();
+		// A failed constant fails the build at the next drain; resolving first also
+		// reports what its importers do wrong, as a clean build would.
 		await trace.stageAsync("emit", async () => {
-			for (const id of dirty) {
-				const node = this.#nodes.get(id)!;
-				this.#resolve(node);
-				if (!sameJson(node.exports, node.prior!.exports)) {
-					for (const importer of this.#importersOf(id)) this.#reopen(importer);
+			for (const node of edited) this.#resolve(node);
+			const reopen = new Set<Node>();
+			for (const node of edited) {
+				const names = changedExports(node.prior!.exports, node.exports!);
+				if (names.size === 0) continue;
+				for (const importer of this.#reverse().importers.get(node.id) ?? []) {
+					if (importer.names.some((name) => names.has(name))) reopen.add(importer.node);
 				}
 			}
+			for (const binding of changedFacts) {
+				for (const reader of this.#reverse().readers.get(binding) ?? [])
+					reopen.add(reader);
+			}
+			for (const node of edited) reopen.delete(node);
+			for (const node of reopen) this.#reopen(node);
 			await this.#drain();
 		});
 		return await this.#publish();
+	}
+
+	/**
+	 * Re-solves the constants an edit can reach, starting from the facts of the
+	 * previous head: the edited modules' constants whose definitions changed and those
+	 * that read a constant the edit changed or removed, then, round by round, the
+	 * constants of other modules that read a constant whose fact changed. Returns the
+	 * bindings whose facts changed or that are gone, or undefined when a module it has
+	 * to open has no record, which leaves the work to rediscovery.
+	 */
+	#refreshConstants(edited: ReadonlyArray<Node>): Set<string> | undefined {
+		const { trace, previous } = this.#c;
+		const table = this.#constants!;
+		const open = new Map<string, ModuleOutline>();
+		const touched = new Set<string>();
+		const changed = new Set<string>();
+		let dirty = new Set<string>();
+		for (const node of edited) {
+			const outline = node.outline!;
+			if (outline.constants.length > 0) open.set(node.id, outline);
+			const defined = new Set(outline.constants.map((constant) => constant.name));
+			for (const { name } of node.prior!.constants) {
+				if (defined.has(name)) continue;
+				const binding = bindingKey(node.id, name);
+				table.delete(binding);
+				touched.add(binding);
+				changed.add(binding);
+			}
+			const before = this.#priorRecord(node)?.outline.constants;
+			for (const constant of outline.constants) {
+				const old = before?.find((entry) => entry.name === constant.name);
+				if (old && sameDefinition(old, constant)) continue;
+				const binding = bindingKey(node.id, constant.name);
+				dirty.add(binding);
+				touched.add(binding);
+			}
+		}
+		if (touched.size === 0) return changed;
+		const evaluation = new Map(
+			previous!.head.modules.map((module, index) => [module.id, index]),
+		);
+		const scope: ProgramScope = {
+			evaluation,
+			exportsOf: (id) => this.#nodes.get(id)?.exports,
+		};
+		// A read's position check and kind follow the definition it reads, not only its
+		// value, so whatever reads a changed or removed definition is solved again.
+		for (const outline of open.values()) {
+			for (const constant of outline.constants) {
+				if (constantReads(scope, outline, constant).some((key) => touched.has(key)))
+					dirty.add(bindingKey(outline.id, constant.name));
+			}
+		}
+		const newlyChanged = [...changed];
+		let diagnostics: ReadonlyArray<Diagnostic> = [];
+		for (;;) {
+			for (const binding of newlyChanged) {
+				for (const reader of this.#reverse().constantReaders.get(binding) ?? []) {
+					const module = bindingModule(reader);
+					if (open.has(module)) continue;
+					const outline = this.#moduleRecord(this.#nodes.get(module)!)?.outline;
+					if (outline === undefined) {
+						trace.details.rediscoverBecause = `the record of ${module} is missing`;
+						return undefined;
+					}
+					open.set(module, outline);
+					dirty.add(reader);
+				}
+			}
+			if (dirty.size === 0) break;
+			const result = refreshConstants(
+				scope,
+				[...open.values()],
+				(b) => table.get(b),
+				dirty,
+			);
+			trace.count("solverVisits", result.visits);
+			diagnostics = result.diagnostics;
+			newlyChanged.length = 0;
+			for (const [binding, solved] of result.solved) {
+				const before = table.get(binding);
+				if (before === undefined || !sameFact(before.fact, solved.fact)) {
+					newlyChanged.push(binding);
+					changed.add(binding);
+				}
+				table.set(binding, solved);
+			}
+			dirty = new Set();
+		}
+		this.#diagnostics.push(...diagnostics);
+		return changed;
+	}
+
+	/** Who consumes what in the previous head: importers by imported module, readers by constant. */
+	#reverse(): Consumers {
+		if (this.#consumers) return this.#consumers;
+		const consumers: Consumers = {
+			importers: new Map(),
+			readers: new Map(),
+			constantReaders: new Map(),
+		};
+		const add = <K, V>(map: Map<K, Array<V>>, key: K, value: V) => {
+			const list = map.get(key);
+			if (list) list.push(value);
+			else map.set(key, [value]);
+		};
+		for (const module of this.#c.previous!.head.modules) {
+			const node = this.#nodes.get(module.id)!;
+			for (const use of module.imports)
+				add(consumers.importers, use.module, { node, names: use.names });
+			for (const binding of module.reads) add(consumers.readers, binding, node);
+			for (const constant of module.constants) {
+				for (const dependency of constant.dependencies)
+					add(
+						consumers.constantReaders,
+						dependency,
+						bindingKey(module.id, constant.name),
+					);
+			}
+		}
+		this.#consumers = consumers;
+		return consumers;
 	}
 
 	/** Visits the graph from the entry, reusing outlines and families by record key. */
@@ -429,7 +628,8 @@ class BuildRun {
 		const { trace } = this.#c;
 		this.#nodes.clear();
 		this.#waiters.clear();
-		this.#program = undefined;
+		this.#constants = undefined;
+		this.#consumers = undefined;
 		this.#deferred.clear();
 		this.#observations = undefined;
 		const entry = this.#c.entry;
@@ -525,7 +725,7 @@ class BuildRun {
 			});
 			return;
 		}
-		const prior = this.#c.previous?.modules.find(
+		const prior = this.#c.previous?.head.modules.find(
 			(module) => module.id === id && module.role === role,
 		);
 		const node = this.#createNode(id, file, role, observed, prior);
@@ -615,11 +815,9 @@ class BuildRun {
 		);
 	}
 
-	/** Re-resolves an unchanged module whose imported interfaces changed. */
+	/** Re-resolves an unchanged module that imports a changed interface or reads a changed fact. */
 	#reopen(node: Node): void {
 		this.#c.trace.count("modulesReopened");
-		// A changed module resolves after every outline arrived, so it already read the new interfaces.
-		if (node.resolving) return;
 		if (node.outline === undefined) {
 			const record = this.#moduleRecord(node);
 			if (!record) {
@@ -631,10 +829,6 @@ class BuildRun {
 		node.families = undefined;
 		node.bucket = undefined;
 		this.#resolve(node);
-	}
-
-	#importersOf(id: string): Array<Node> {
-		return [...this.#nodes.values()].filter((node) => node.imports?.includes(id));
 	}
 
 	/**
@@ -654,17 +848,18 @@ class BuildRun {
 				return;
 			}
 		}
-		if (this.#program === undefined && this.#needsProgram(node)) {
+		if (this.#constants === undefined && this.#needsProgram(node)) {
 			this.#deferred.add(node);
 			return;
 		}
 		node.resolving = true;
 		const { trace, compiler, target, options } = this.#c;
+		const diagnostics: Array<Diagnostic> = [];
 		for (const record of node.outline.imports) {
 			const imported = resolveSpecifier(node.id, record.specifier)!;
 			for (const name of record.names) {
 				if (this.#interfaceOf(imported, name).kind === "missing") {
-					this.#diagnostics.push({
+					diagnostics.push({
 						file: node.id,
 						line: record.line,
 						column: record.column,
@@ -673,6 +868,15 @@ class BuildRun {
 				}
 			}
 		}
+		const scope = { exportsOf: (id: string) => this.#nodes.get(id)?.exports };
+		for (const summary of node.outline.families)
+			diagnostics.push(...familyDiagnostics(scope, node.outline, summary));
+		if (diagnostics.length > 0) {
+			this.#diagnostics.push(...diagnostics);
+			return;
+		}
+		// A failed constant has no value to emit with; its own diagnostic fails the build.
+		if (this.#readsFailedConstant(node)) return;
 		const record = this.#moduleRecord(node);
 		const known = new Map(
 			[...(this.#priorRecord(node)?.families ?? []), ...(record?.families ?? [])].map(
@@ -773,6 +977,65 @@ class BuildRun {
 		);
 	}
 
+	/**
+	 * The published product when the destination still holds it, judged from its
+	 * identity when that is unchanged since it was recorded and from its bytes
+	 * otherwise. A product whose bytes still match under a new identity, such as after
+	 * a `touch`, gets the new one recorded, so the next build need not hash it again.
+	 */
+	#verifyProduct(): Omit<PublishedProduct, "path"> | undefined {
+		const { trace, output, durable, productKey } = this.#c;
+		const stored = this.#c.previous!;
+		const { product } = stored.head;
+		if (!isExecutableFile(output)) return undefined;
+		const recorded = stored.identities;
+		if (
+			recorded?.value.product.digest === product.digest &&
+			unchangedSince(
+				identityOf(output),
+				recorded.value.product.identity,
+				recorded.writtenNs,
+			)
+		) {
+			trace.count("productBytesTrusted", product.size);
+			this.committed = stored;
+			return { ...product, identity: recorded.value.product.identity };
+		}
+		let read: { bytes: Uint8Array; identity: FileIdentity };
+		try {
+			read = readWithIdentity(output);
+		} catch {
+			return undefined;
+		}
+		trace.count("productBytesHashed", read.bytes.length);
+		if (read.bytes.length !== product.size || sha256(read.bytes) !== product.digest)
+			return undefined;
+		if (durable) {
+			const value: Identities = {
+				product: { digest: product.digest, identity: read.identity },
+				archives: recorded?.value.archives ?? {},
+			};
+			this.committed = {
+				head: stored.head,
+				identities: {
+					value,
+					writtenNs: durable.putLocal("identities", productKey, value),
+				},
+			};
+		}
+		return { ...product, identity: read.identity };
+	}
+
+	#readsFailedConstant(node: Node): boolean {
+		return node.outline!.families.some((summary) =>
+			summary.reads.some((read) => {
+				const target =
+					read.specifier === null ? node.id : resolveSpecifier(node.id, read.specifier)!;
+				return this.#constants?.get(bindingKey(target, read.name))?.fact.kind !== "value";
+			}),
+		);
+	}
+
 	#interfaceOf(moduleId: string, name: string): ExportInterface {
 		return (
 			this.#nodes.get(moduleId)?.exports?.find((entry) => entry.name === name)
@@ -807,7 +1070,7 @@ class BuildRun {
 
 	/**
 	 * Everything outside a family's body that shapes its bytes. Calls need only the
-	 * callee's interface; constant values come from the program.
+	 * callee's interface; constant values come from the program's facts.
 	 */
 	#familyInputs(node: Node, summary: FamilySummary): FamilyInputs {
 		const outline = node.outline!;
@@ -827,7 +1090,11 @@ class BuildRun {
 			constants:
 				summary.reads.length === 0
 					? []
-					: familyInputs(this.#program!, outline, summary).constants,
+					: constantInputs(
+							node.id,
+							summary,
+							(binding) => this.#constants!.get(binding)?.fact,
+						),
 		};
 	}
 
@@ -845,19 +1112,21 @@ class BuildRun {
 		}
 		if (this.#work.size > 0) return;
 		const nodes = [...this.#nodes.values()];
-		this.#program = solveProgram(
+		const program = solveProgram(
 			nodes.find((node) => node.role === "entry")!.id,
 			new Map(nodes.map((node) => [node.id, node.outline!])),
 		);
 		this.#c.trace.count("programSolves");
-		this.#c.trace.count("solverVisits", this.#program.visits);
-		const reported = new Set(
-			this.#diagnostics.map((diagnostic) => JSON.stringify(diagnostic)),
-		);
-		for (const diagnostic of this.#program.diagnostics) {
-			if (!reported.has(JSON.stringify(diagnostic))) this.#diagnostics.push(diagnostic);
-		}
+		this.#c.trace.count("solverVisits", program.visits);
+		this.#diagnostics.push(...program.diagnostics);
 		this.#rethrow();
+		const constants = new Map<string, SolvedConstant>();
+		for (const [binding, fact] of program.constants.values) {
+			// A solve free of diagnostics leaves no constant unknown.
+			if (fact.kind === "unknown") throw new Error(`constant ${binding} did not resolve`);
+			constants.set(binding, { fact, dependencies: program.dependencies.get(binding)! });
+		}
+		this.#constants = constants;
 		const deferred = [...this.#deferred];
 		this.#deferred.clear();
 		for (const node of deferred) this.#resolve(node);
@@ -895,7 +1164,10 @@ class BuildRun {
 		request: JobRequest,
 		placement: Parameters<Scheduler["run"]>[1],
 	): Promise<JobResult> {
-		return await this.#c.scheduler.run(request, placement);
+		const result = await this.#c.scheduler.run(request, placement);
+		const { segment } = result.reply;
+		if (segment) this.#written.set(segment.digest, segment.identity);
+		return result;
 	}
 
 	#track(promise: Promise<void>): void {
@@ -920,6 +1192,7 @@ class BuildRun {
 		}
 	}
 
+	/** Throws the build's diagnostics, each once, in file and position order. */
 	#rethrow(): void {
 		const diagnostics = [...this.#diagnostics];
 		for (const failure of this.#failures) {
@@ -927,8 +1200,11 @@ class BuildRun {
 			else throw failure;
 		}
 		if (diagnostics.length > 0) {
+			const unique = new Map(
+				diagnostics.map((diagnostic) => [JSON.stringify(diagnostic), diagnostic]),
+			);
 			throw new CompileError(
-				diagnostics.sort(
+				[...unique.values()].sort(
 					(left, right) =>
 						left.file.localeCompare(right.file) ||
 						left.line - right.line ||
@@ -1017,7 +1293,7 @@ class BuildRun {
 		const stack = [{ node: entry, next: 0 }];
 		while (stack.length > 0) {
 			const top = stack.at(-1)!;
-			const imports = top.node.imports ?? top.node.prior!.imports;
+			const imports = top.node.imports!;
 			if (top.next === imports.length) {
 				ordered.push(top.node);
 				stack.pop();
@@ -1121,6 +1397,7 @@ class BuildRun {
 				this.#freshSegments.get(segment) === families.length;
 			if (exact) {
 				node.bucket = { members, archive: segment };
+				this.#keepIdentity(segment, this.#written.get(segment));
 				continue;
 			}
 			const payloads: Array<Uint8Array> = [];
@@ -1138,6 +1415,7 @@ class BuildRun {
 			this.#segments.delete(stored.segment);
 			trace.count("bucketsAssembled");
 			node.bucket = { members, archive: stored.segment };
+			this.#keepIdentity(stored.segment, stored.identity);
 		}
 		return lost;
 	}
@@ -1152,27 +1430,54 @@ class BuildRun {
 		return members === prior.members ? prior : undefined;
 	}
 
+	/**
+	 * Whether an archive still holds its verified bytes. One whose file still has the
+	 * identity recorded when a build last verified it is trusted without reading it;
+	 * see `unchangedSince`.
+	 */
 	#verifyArchive(digest: string): boolean {
-		if (this.#freshSegments.has(digest)) return true;
-		const bytes = this.#segment(digest);
-		this.#c.trace.count("linkInputsVerified");
-		this.#c.trace.count("linkInputBytesVerified", bytes?.length ?? 0);
-		return bytes !== undefined;
+		const { trace, store, previous } = this.#c;
+		if (this.#freshSegments.has(digest)) {
+			this.#keepIdentity(digest, this.#written.get(digest));
+			return true;
+		}
+		const recorded = previous?.identities;
+		const identity = recorded?.value.archives[digest];
+		if (
+			recorded &&
+			identity &&
+			unchangedSince(identityOf(store.segmentPath(digest)), identity, recorded.writtenNs)
+		) {
+			trace.count("linkInputsTrusted");
+			trace.count("linkInputBytesTrusted", identity.size);
+			this.#keepIdentity(digest, identity);
+			return true;
+		}
+		const segment = this.#segment(digest);
+		trace.count("linkInputsVerified");
+		trace.count("linkInputBytesVerified", segment?.bytes.length ?? 0);
+		this.#keepIdentity(digest, segment?.identity);
+		return segment !== undefined;
 	}
 
-	#segment(digest: string): Uint8Array | undefined {
-		let bytes = this.#segments.get(digest);
-		if (bytes === undefined) {
-			bytes = this.#c.store.readSegment(digest) ?? null;
-			this.#segments.set(digest, bytes);
+	#keepIdentity(archive: string, identity: FileIdentity | undefined): void {
+		if (identity) this.#archiveIdentities.set(archive, identity);
+		else this.#archiveIdentities.delete(archive);
+	}
+
+	#segment(digest: string): { bytes: Uint8Array; identity: FileIdentity } | undefined {
+		let segment = this.#segments.get(digest);
+		if (segment === undefined) {
+			segment = this.#c.store.verifiedSegment(digest) ?? null;
+			this.#segments.set(digest, segment);
 			this.#c.trace.count("segmentReads");
-			this.#c.trace.count("segmentBytesRead", bytes?.length ?? 0);
+			this.#c.trace.count("segmentBytesRead", segment?.bytes.length ?? 0);
 		}
-		return bytes ?? undefined;
+		return segment ?? undefined;
 	}
 
 	#member(output: FamilyRecord): Uint8Array | undefined {
-		const segment = this.#segment(output.segment);
+		const segment = this.#segment(output.segment)?.bytes;
 		if (segment === undefined) {
 			this.#unreadable.add(output.object);
 			return undefined;
@@ -1238,7 +1543,7 @@ class BuildRun {
 			records.push({ kind: "module", key: moduleKey(compiler, node), value: record });
 		}
 		const head: ProductHead = {
-			schema: 2,
+			schema: 3,
 			root: this.#rootDirectory,
 			entry: this.#c.entry,
 			observations,
@@ -1247,29 +1552,52 @@ class BuildRun {
 				path: node.path,
 				role: node.role,
 				digest: node.digest,
-				imports: node.imports ?? node.prior!.imports,
+				imports: node.outline
+					? node.outline.imports.map((record) => ({
+							module: resolveSpecifier(node.id, record.specifier)!,
+							names: record.names,
+						}))
+					: node.prior!.imports,
 				exports: node.exports ?? node.prior!.exports,
+				reads: node.outline ? familyReads(node.outline) : node.prior!.reads,
+				constants: (node.outline?.constants ?? node.prior!.constants).map(({ name }) => ({
+					name,
+					...this.#constants!.get(bindingKey(node.id, name))!,
+				})),
 				symbols: this.#symbols(node),
 				bucket: node.bucket!,
 			})),
 			product: { digest: product.digest, size: product.size },
 		};
 		records.push({ kind: "product", key: productKey, value: head });
+		const archives: Record<string, FileIdentity> = {};
+		for (const node of modules) {
+			const identity = this.#archiveIdentities.get(node.bucket!.archive);
+			if (identity) archives[node.bucket!.archive] = identity;
+		}
+		const identities: Identities = {
+			product: { digest: product.digest, identity: product.identity },
+			archives,
+		};
 		if (options.persistence === "keys") {
 			// Encode exactly what would be written, without writing it.
-			let encoded = 0;
+			let encoded = JSON.stringify(identities).length;
 			for (const record of records) encoded += JSON.stringify(record.value).length;
 			trace.details.encodedRecordBytes = encoded;
 			return;
 		}
 		for (const record of records) store.putRecord(record.kind, record.key, record.value);
-		this.committedHead = head;
+		// Last, so its write time follows every identity it records.
+		const writtenNs = store.putLocal("identities", productKey, identities);
+		this.committed = { head, identities: { value: identities, writtenNs } };
 	}
 
 	#finish(mode: BuildMode, product: PublishedProduct): BuildOutcome {
 		const { trace, store } = this.#c;
 		Object.assign(trace.counters, {
 			recordReads: store.counters.recordReads,
+			recordBytesRead: store.counters.recordBytesRead,
+			damagedRecords: store.counters.damagedRecords,
 			recordWrites: store.counters.recordWrites,
 			blobReads: store.counters.blobReads,
 			blobWrites: store.counters.blobWrites,
@@ -1284,6 +1612,7 @@ class BuildRun {
 		trace.counters.bytesHashed =
 			trace.counters.sourceBytesRead +
 			trace.counters.inputBytesRechecked +
+			store.counters.recordBytesRead +
 			store.counters.segmentBytesRead +
 			store.counters.blobBytesRead +
 			trace.counters.productBytesHashed;
@@ -1391,18 +1720,59 @@ function toRecord(output: FamilyOutput): FamilyRecord {
 	return record;
 }
 
+/** Previous-head edges from a module or constant to what consumes it. */
+interface Consumers {
+	/** By imported module: each importer and the names it imports from it. */
+	readonly importers: Map<string, Array<{ node: Node; names: ReadonlyArray<string> }>>;
+	/** By constant binding: modules whose families read it. */
+	readonly readers: Map<string, Array<Node>>;
+	/** By constant binding: constants whose initializers read it. */
+	readonly constantReaders: Map<string, Array<string>>;
+}
+
+/**
+ * Export names whose interface an importer compiles against changed: added, removed,
+ * or of another kind or symbol. A constant's value is a fact of its own, which
+ * reopens its readers when it changes, so a changed definition alone counts here
+ * only when it changes the kind.
+ */
+function changedExports(
+	before: ModuleOutline["exports"],
+	after: ModuleOutline["exports"],
+): Set<string> {
+	const shape = (entry: ModuleOutline["exports"][number]) =>
+		entry.interface.kind === "function"
+			? `function ${entry.interface.symbol}`
+			: entry.interface.kind;
+	const previous = new Map(before.map((entry) => [entry.name, shape(entry)]));
+	const names = new Set<string>();
+	for (const entry of after) {
+		if (previous.get(entry.name) !== shape(entry)) names.add(entry.name);
+		previous.delete(entry.name);
+	}
+	for (const name of previous.keys()) names.add(name);
+	return names;
+}
+
+/** Bindings of the module constants a module's families read. */
+function familyReads(outline: ModuleOutline): Array<string> {
+	const reads = new Set<string>();
+	for (const family of outline.families) {
+		for (const read of family.reads) {
+			const target =
+				read.specifier === null
+					? outline.id
+					: resolveSpecifier(outline.id, read.specifier);
+			if (target !== undefined) reads.add(bindingKey(target, read.name));
+		}
+	}
+	return [...reads].sort();
+}
+
 function sameList(left: ReadonlyArray<string>, right: ReadonlyArray<string>): boolean {
 	return (
 		left.length === right.length && left.every((value, index) => value === right[index])
 	);
-}
-
-function sameJson(left: unknown, right: unknown): boolean {
-	return JSON.stringify(left) === JSON.stringify(right);
-}
-
-function constantExports(exports: ModuleOutline["exports"]): ModuleOutline["exports"] {
-	return exports.filter((entry) => entry.interface.kind === "constant");
 }
 
 /** Compile cost model, measured on the generated graphs: about 0.25 us per source byte. */
@@ -1415,26 +1785,18 @@ function estimateEmitUs(families: number): number {
 }
 
 /**
- * Whether the destination still is the published product: a regular file, not a
- * link to one, that this user can execute and that holds the published bytes.
- * Anything else is relinked, so a successful build always leaves a runnable product.
+ * Whether `file` is a regular file, not a link to one, that this user can execute.
+ * A destination that is anything else is relinked, so a successful build always
+ * leaves a runnable product.
  */
-function productIntact(
-	output: string,
-	product: { readonly digest: string; readonly size: number },
-	trace: Trace,
-): boolean {
-	let bytes: Uint8Array;
+function isExecutableFile(file: string): boolean {
 	try {
-		const stat = lstatSync(output);
-		if (!stat.isFile() || stat.size !== product.size) return false;
-		accessSync(output, constants.X_OK);
-		bytes = readFileSync(output);
+		if (!lstatSync(file).isFile()) return false;
+		accessSync(file, constants.X_OK);
+		return true;
 	} catch {
 		return false;
 	}
-	trace.count("productBytesHashed", bytes.length);
-	return sha256(bytes) === product.digest;
 }
 
 /** The bytes of an input, or null when nothing readable is at that path. */

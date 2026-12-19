@@ -15,11 +15,15 @@ import {
 	build,
 	canLink,
 	cleanCopy,
+	damagedLinkInputs,
 	executableDigest,
+	linkCommand,
 	matchesNode,
 	preparedPack,
 	project,
+	recordValue,
 	removeProjects,
+	storeName,
 } from "./support.ts";
 import type { Project } from "./support.ts";
 
@@ -36,21 +40,61 @@ function leafIn(target: Project, file: string): LeafLocation {
 	return target.graph.leaves.find((leaf) => leaf.file === file)!;
 }
 
-function records(target: Project, kind: string): Array<string> {
-	const directory = path.join(target.store, "records", kind);
+function records(target: Project, kind: string, area = "records"): Array<string> {
+	const directory = path.join(target.store, area, kind);
 	return readdirSync(directory).map((file) => path.join(directory, file));
 }
 
-/** Flips a byte near the end of the bucket archive the product head lists for `moduleId`. */
-function damageBucket(target: Project, moduleId: string): void {
-	const head = JSON.parse(readFileSync(records(target, "product")[0]!, "utf8")) as {
-		value: { modules: Array<{ id: string; bucket: { archive: string } }> };
-	};
-	const { archive } = head.value.modules.find((module) => module.id === moduleId)!.bucket;
-	const file = path.join(target.store, "segments", archive.slice(0, 2), archive.slice(2));
+interface Head {
+	readonly modules: ReadonlyArray<{
+		readonly id: string;
+		readonly bucket: { readonly archive: string };
+	}>;
+}
+
+function head(target: Project): Head {
+	return recordValue<Head>(records(target, "product")[0]!);
+}
+
+interface RecordedIdentity {
+	readonly mtimeNs: string;
+}
+
+/** The local record of the file identities the last build verified. */
+function identitiesFile(target: Project): string {
+	return records(target, "identities", "local")[0]!;
+}
+
+function identities(target: Project): {
+	readonly product: { readonly identity: RecordedIdentity };
+	readonly archives: Readonly<Record<string, RecordedIdentity>>;
+} {
+	return recordValue(identitiesFile(target));
+}
+
+/** The bucket archive the product head lists for `moduleId`. */
+function bucketFile(target: Project, moduleId: string): string {
+	const { archive } = head(target).modules.find(
+		(module) => module.id === moduleId,
+	)!.bucket;
+	return path.join(target.store, "segments", archive.slice(0, 2), archive.slice(2));
+}
+
+/** Flips a byte near the end of `file` in place, keeping its inode and size. */
+function flipByte(file: string): void {
 	const bytes = readFileSync(file);
 	bytes[bytes.length - 9] = bytes[bytes.length - 9]! ^ 0xff;
 	writeFileSync(file, bytes);
+}
+
+/**
+ * A whole second, which `utimes` sets exactly, so a file can get its recorded
+ * modification time back after a write.
+ */
+const WHOLE_SECOND = Math.floor(Date.now() / 1000) - 3600;
+
+function setWholeSecond(file: string): void {
+	utimesSync(file, WHOLE_SECOND, WHOLE_SECOND);
 }
 
 function stagingEntries(target: Project): Array<string> {
@@ -113,10 +157,8 @@ describe.skipIf(!canLink)("restart reuse", () => {
 		expect(build(target, pack).status).toBe(0);
 		const leaf = leafIn(target, "lib/m02.js");
 		for (const file of records(target, "module")) {
-			const record = JSON.parse(readFileSync(file, "utf8")) as {
-				value: { outline: { id: string } };
-			};
-			if (record.value.outline.id === leaf.file) writeFileSync(file, "{ truncated");
+			const record = recordValue<{ outline: { id: string } }>(file);
+			if (record.outline.id === leaf.file) writeFileSync(file, "{ truncated");
 		}
 		editSameSize(target, leaf);
 		expect(build(target, pack).status).toBe(0);
@@ -127,7 +169,7 @@ describe.skipIf(!canLink)("restart reuse", () => {
 		const target = project();
 		expect(build(target, pack).status).toBe(0);
 		const before = executableDigest(target);
-		damageBucket(target, "lib/m01.js");
+		flipByte(bucketFile(target, "lib/m01.js"));
 		rmSync(target.output);
 		const { status, trace } = build(target, pack);
 		expect(status).toBe(0);
@@ -141,7 +183,7 @@ describe.skipIf(!canLink)("restart reuse", () => {
 		editSameSize(target, leafIn(target, "lib/m04.js"));
 		expect(build(target, pack).status).toBe(0);
 		const before = executableDigest(target);
-		damageBucket(target, "lib/m04.js");
+		flipByte(bucketFile(target, "lib/m04.js"));
 		rmSync(target.output);
 		const { status, trace } = build(target, pack);
 		expect(status).toBe(0);
@@ -172,5 +214,91 @@ describe.skipIf(!canLink)("restart reuse", () => {
 		expect(executableDigest(target)).toBe(published);
 		expect(build(target, pack).trace!.mode).toBe("unchanged");
 		expect(existsSync(target.output) && matchesNode(target)).toBe(true);
+	});
+});
+
+describe.skipIf(!canLink)("file identities", () => {
+	let pack = "";
+	beforeAll(() => {
+		pack = preparedPack();
+	}, 30 * 60_000);
+
+	test("a restart after running the product trusts it without reading it", () => {
+		const target = project();
+		expect(build(target, pack).status).toBe(0);
+		expect(matchesNode(target)).toBe(true);
+		const { trace } = build(target, pack);
+		expect(trace!.mode).toBe("unchanged");
+		expect(trace!.counters.productBytesHashed).toBe(0);
+		expect(trace!.counters.productBytesTrusted).toBe(statSync(target.output).size);
+	});
+
+	test("a product touched without a byte change is hashed once and trusted after", () => {
+		const target = project();
+		expect(build(target, pack).status).toBe(0);
+		setWholeSecond(target.output);
+		const touched = build(target, pack).trace!;
+		expect(touched.mode).toBe("unchanged");
+		expect(touched.counters.productBytesHashed).toBe(statSync(target.output).size);
+		expect(build(target, pack).trace!.counters.productBytesHashed).toBe(0);
+	});
+
+	test("a product byte flipped under its recorded modification time is relinked", () => {
+		const target = project();
+		expect(build(target, pack).status).toBe(0);
+		const published = executableDigest(target);
+		setWholeSecond(target.output);
+		expect(build(target, pack).status).toBe(0);
+		flipByte(target.output);
+		setWholeSecond(target.output);
+		expect(String(statSync(target.output, { bigint: true }).mtimeNs)).toBe(
+			identities(target).product.identity.mtimeNs,
+		);
+		const { trace } = build(target, pack);
+		expect(trace!.mode).toBe("relinked");
+		expect(executableDigest(target)).toBe(published);
+	});
+
+	test("a product changed no earlier than its identity was recorded is hashed instead of trusted", () => {
+		const target = project();
+		expect(build(target, pack).status).toBe(0);
+		const changed = statSync(target.output).ctimeMs / 1000;
+		utimesSync(identitiesFile(target), changed - 10, changed - 10);
+		const { trace } = build(target, pack);
+		expect(trace!.mode).toBe("unchanged");
+		expect(trace!.counters.productBytesTrusted).toBe(0);
+	});
+
+	test("an edit trusts the archives of every module it did not open", () => {
+		const target = project();
+		expect(build(target, pack).status).toBe(0);
+		const modules = head(target).modules.length;
+		editSameSize(target, leafIn(target, "lib/m03.js"));
+		const { trace } = build(target, pack);
+		expect(trace!.counters.bodyOpens).toBe(1);
+		expect(trace!.counters.linkInputsVerified).toBe(0);
+		expect(trace!.counters.linkInputsTrusted).toBe(modules - 1);
+		expect(matchesNode(target)).toBe(true);
+	});
+
+	test("an archive byte flipped under its recorded modification time is caught before linking", () => {
+		const target = project();
+		expect(build(target, pack).status).toBe(0);
+		const archive = bucketFile(target, "lib/m01.js");
+		setWholeSecond(archive);
+		editSameSize(target, leafIn(target, "lib/m04.js"));
+		expect(build(target, pack).status).toBe(0);
+		flipByte(archive);
+		setWholeSecond(archive);
+		expect(String(statSync(archive, { bigint: true }).mtimeNs)).toBe(
+			identities(target).archives[storeName(archive)]!.mtimeNs,
+		);
+		editSameSize(target, leafIn(target, "lib/m05.js"));
+		const result = build(target, pack);
+		expect(result.status).toBe(0);
+		expect(damagedLinkInputs(linkCommand(result, target.store)!)).toEqual([]);
+		const clean = cleanCopy(target);
+		expect(build(clean, pack).status).toBe(0);
+		expect(executableDigest(target)).toBe(executableDigest(clean));
 	});
 });

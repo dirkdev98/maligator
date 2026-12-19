@@ -124,6 +124,9 @@ export class JobHandler {
 				threadId: this.#threadId,
 				...(request.type === "compile" ? { outline: module.outline } : {}),
 				emitted,
+				...(stored
+					? { segment: { digest: stored.segment, identity: stored.identity } }
+					: {}),
 				pending,
 				stats,
 			};

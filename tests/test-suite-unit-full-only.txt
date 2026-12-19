@@ -41,3 +41,6 @@ tests/poc/locality.test.ts
 tests/poc/semantic.test.ts
 tests/poc/scheduling.test.ts
 tests/poc/watch.test.ts
+tests/poc/records.test.ts
+tests/poc/facts-order.test.ts
+tests/poc/reverse-deps.test.ts

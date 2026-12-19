@@ -9,7 +9,7 @@ import {
 } from "node:fs";
 import * as path from "node:path";
 import { parseArgs } from "node:util";
-import { sha256 } from "../../../src/store/store.ts";
+import { decodeRecord, sha256 } from "../../../src/store/store.ts";
 import { captureRunManifest, writeResult } from "../manifest.ts";
 import {
 	DEFAULT_GRAPH,
@@ -104,6 +104,8 @@ const COUNTERS = [
 	"linkInputBytes",
 	"outputBytes",
 	"recordReads",
+	"recordBytesRead",
+	"damagedRecords",
 	"recordWrites",
 	"segmentReads",
 	"segmentBytesRead",
@@ -113,7 +115,10 @@ const COUNTERS = [
 	"bucketsReused",
 	"linkInputsVerified",
 	"linkInputBytesVerified",
+	"linkInputsTrusted",
+	"linkInputBytesTrusted",
 	"productBytesHashed",
+	"productBytesTrusted",
 	"bytesHashed",
 ] as const;
 
@@ -452,10 +457,8 @@ function recoverySection(leaves: number) {
 		{
 			const leaf = ws.edits.sameSize();
 			for (const file of recordFiles(ws, "module")) {
-				const record = JSON.parse(readFileSync(file, "utf8")) as {
-					value?: { outline?: { id?: string } };
-				};
-				if (record.value?.outline?.id === leaf.file)
+				const record = decodeRecord<{ outline?: { id?: string } }>(readFileSync(file));
+				if (record?.value.outline?.id === leaf.file)
 					writeFileSync(file, readFileSync(file, "utf8").slice(0, 40));
 			}
 			const build = run(ws, "corrupt module record");

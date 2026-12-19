@@ -12,8 +12,8 @@ import {
 	writeFileSync,
 } from "node:fs";
 import * as path from "node:path";
-import { isMissing, sha256 } from "../store/store.ts";
-import type { Store } from "../store/store.ts";
+import { isMissing, readWithIdentity, sha256 } from "../store/store.ts";
+import type { FileIdentity, Store } from "../store/store.ts";
 import type { RuntimePack } from "./pack.ts";
 import { launch } from "./tools.ts";
 import type { Trace } from "./trace.ts";
@@ -49,6 +49,8 @@ export interface PublishedProduct {
 	readonly path: string;
 	readonly digest: string;
 	readonly size: number;
+	/** Taken at the destination before its bytes were hashed. */
+	readonly identity: FileIdentity;
 }
 
 /**
@@ -97,10 +99,6 @@ export function linkAndPublish(trace: Trace, request: LinkRequest): PublishedPro
 		if (result.stderr.trim().length > 0)
 			trace.details.linkerDiagnostics = result.stderr.trim();
 		return trace.stage("publish", () => {
-			const bytes = readFileSync(staged);
-			trace.count("productBytesHashed", bytes.length);
-			trace.count("outputBytes", bytes.length);
-			const digest = sha256(bytes);
 			if (!isExecutable(staged))
 				throw new Error(`ld produced ${request.output} without execute permission`);
 			if (request.fault === "stop-before-publish") process.kill(process.pid, "SIGSTOP");
@@ -115,8 +113,18 @@ export function linkAndPublish(trace: Trace, request: LinkRequest): PublishedPro
 				if (request.fault === "kill-before-publish") process.kill(process.pid, "SIGKILL");
 				renameSync(staged, request.output);
 				if (request.fault === "kill-after-publish") process.kill(process.pid, "SIGKILL");
+				// Hashed at the destination, after the rename that changes its identity, so
+				// the records vouch for exactly the file a later build finds there.
+				const { bytes, identity } = readWithIdentity(request.output);
+				trace.count("productBytesHashed", bytes.length);
+				trace.count("outputBytes", bytes.length);
 				trace.mark("published");
-				const product = { path: request.output, digest, size: bytes.length };
+				const product = {
+					path: request.output,
+					digest: sha256(bytes),
+					size: bytes.length,
+					identity,
+				};
 				request.commit(product);
 				return product;
 			} finally {
