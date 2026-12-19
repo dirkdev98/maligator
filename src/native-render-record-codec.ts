@@ -2,9 +2,9 @@ import type { NativeRenderRecord } from "./compiler/target/native-render-store.t
 
 /**
  * Binary form of a native render record. A record is a tree of plain objects,
- * arrays, Maps, Sets, strings, numbers and booleans; the payload holds each distinct
- * string once in a table, each object key list once as a shape, and every index,
- * count and table reference as a varint. Rendered C is nearly all of the bytes, so
+ * arrays, Maps, Sets, strings, numbers and booleans; the payload holds its strings in
+ * a table, each distinct short string once, each object key list once as a shape, and
+ * every index, count and table reference as a varint. Rendered C is nearly all of the bytes, so
  * the format's cost is one copy of each string in and one out. Strings stay exact:
  * ASCII is stored as bytes and anything else as UTF-16 code units, so a lone
  * surrogate in a string constant's identity survives.
@@ -32,59 +32,149 @@ const SET = 11;
 class NativeRenderRecordFormatError extends Error {}
 
 class ByteWriter {
-	bytes = new Uint8Array(1 << 12);
-	length = 0;
+	#bytes = new Uint8Array(1 << 12);
+	#length = 0;
 	readonly #float = new DataView(new ArrayBuffer(8));
 
+	get length(): number {
+		return this.#length;
+	}
+
+	clear(): void {
+		this.#length = 0;
+	}
+
+	/** The written bytes, valid until the next write. */
+	view(): Uint8Array {
+		return this.#bytes.subarray(0, this.#length);
+	}
+
 	#reserve(count: number): void {
-		if (this.length + count <= this.bytes.length) return;
-		let size = this.bytes.length * 2;
-		while (size < this.length + count) size *= 2;
+		if (this.#length + count <= this.#bytes.length) return;
+		let size = this.#bytes.length * 2;
+		while (size < this.#length + count) size *= 2;
 		const grown = new Uint8Array(size);
-		grown.set(this.bytes.subarray(0, this.length));
-		this.bytes = grown;
+		grown.set(this.#bytes.subarray(0, this.#length));
+		this.#bytes = grown;
 	}
 
 	byte(value: number): void {
 		this.#reserve(1);
-		this.bytes[this.length++] = value;
+		this.#bytes[this.#length++] = value;
 	}
 
 	varint(value: number): void {
 		this.#reserve(8);
-		const bytes = this.bytes;
+		const bytes = this.#bytes;
+		let length = this.#length;
 		let rest = value;
 		while (rest >= 0x80) {
-			bytes[this.length++] = (rest % 0x80) | 0x80;
+			bytes[length++] = (rest % 0x80) | 0x80;
 			rest = Math.floor(rest / 0x80);
 		}
-		bytes[this.length++] = rest;
+		bytes[length++] = rest;
+		this.#length = length;
 	}
 
 	float(value: number): void {
 		this.#reserve(8);
 		this.#float.setFloat64(0, value, true);
 		for (let index = 0; index < 8; index++)
-			this.bytes[this.length++] = this.#float.getUint8(index);
+			this.#bytes[this.#length++] = this.#float.getUint8(index);
 	}
 }
 
+/** Strings at least this long are stored without interning: rendered C, once per record. */
+const INTERNED_STRING_LIMIT = 256;
+
+interface ShapeNode {
+	readonly next: Map<string, ShapeNode>;
+	/** The record that last numbered this shape, and its number there. */
+	record: number;
+	shape: number;
+}
+
+/**
+ * Encodes one record at a time into writers and tables it reuses. A segment encodes
+ * thousands of records back to back, and fresh per-record state was most of what
+ * encoding allocated; natively, the writers' buffers alone paced collections of the
+ * whole compiler heap.
+ */
 class RecordEncoder {
 	readonly values = new ByteWriter();
-	readonly strings = new Map<string, number>();
-	readonly shapes = new Map<string, number>();
-	readonly shapeKeys: Array<ReadonlyArray<string>> = [];
+	readonly header = new ByteWriter();
+	readonly #ids = new Map<string, number>();
+	readonly #strings: Array<string> = [];
+	/** Object shapes by key sequence, kept across records and numbered per record. */
+	readonly #shapeRoot: ShapeNode = { next: new Map(), record: 0, shape: 0 };
+	/** Each shape's key string ids, by shape number. */
+	readonly #shapeKeys: Array<ReadonlyArray<number>> = [];
+	#record = 0;
 
-	string(value: string): number {
-		let id = this.strings.get(value);
+	/** Encodes `record` into `values` and its tables into `header`. */
+	encode(record: NativeRenderRecord): void {
+		this.#record++;
+		this.values.clear();
+		this.header.clear();
+		this.release();
+		this.#value(record);
+		const header = this.header;
+		header.varint(FORMAT);
+		header.varint(this.#shapeKeys.length);
+		for (const keys of this.#shapeKeys) {
+			header.varint(keys.length);
+			for (const key of keys) header.varint(key);
+		}
+		header.varint(this.#strings.length);
+	}
+
+	/** The record's strings by id, until the next `encode`. */
+	get strings(): ReadonlyArray<string> {
+		return this.#strings;
+	}
+
+	/** Drops the last record's tables, whose strings can be large. */
+	release(): void {
+		this.#strings.length = 0;
+		this.#ids.clear();
+		this.#shapeKeys.length = 0;
+	}
+
+	#intern(value: string): number {
+		let id = this.#ids.get(value);
 		if (id === undefined) {
-			id = this.strings.size;
-			this.strings.set(value, id);
+			id = this.#strings.push(value) - 1;
+			this.#ids.set(value, id);
 		}
 		return id;
 	}
 
-	value(value: unknown): void {
+	#string(value: string): number {
+		// Interning hashes the whole string, and a long one is a function's rendered C,
+		// which a record holds once.
+		return value.length >= INTERNED_STRING_LIMIT
+			? this.#strings.push(value) - 1
+			: this.#intern(value);
+	}
+
+	#shape(keys: ReadonlyArray<string>): number {
+		let node = this.#shapeRoot;
+		for (const key of keys) {
+			let next = node.next.get(key);
+			if (next === undefined) {
+				next = { next: new Map(), record: 0, shape: 0 };
+				node.next.set(key, next);
+			}
+			node = next;
+		}
+		if (node.record !== this.#record) {
+			node.record = this.#record;
+			node.shape = this.#shapeKeys.push(keys.map((key) => this.#intern(key))) - 1;
+		}
+		return node.shape;
+	}
+
+	#value(value: unknown): void {
 		const out = this.values;
 		switch (typeof value) {
 			case "undefined":
@@ -104,7 +194,7 @@ class RecordEncoder {
 				return;
 			case "string":
 				out.byte(STRING);
-				out.varint(this.string(value));
+				out.varint(this.#string(value));
 				return;
 			case "object":
 				break;
@@ -118,40 +208,35 @@ class RecordEncoder {
 		if (Array.isArray(value)) {
 			out.byte(ARRAY);
 			out.varint(value.length);
-			for (const item of value as ReadonlyArray<unknown>) this.value(item);
+			for (const item of value as ReadonlyArray<unknown>) this.#value(item);
 			return;
 		}
 		if (value instanceof Map) {
 			out.byte(MAP);
 			out.varint(value.size);
 			for (const [key, item] of value as Map<unknown, unknown>) {
-				this.value(key);
-				this.value(item);
+				this.#value(key);
+				this.#value(item);
 			}
 			return;
 		}
 		if (value instanceof Set) {
 			out.byte(SET);
 			out.varint(value.size);
-			for (const item of value as Set<unknown>) this.value(item);
+			for (const item of value as Set<unknown>) this.#value(item);
 			return;
 		}
 		const prototype = Object.getPrototypeOf(value) as unknown;
 		if (prototype !== Object.prototype && prototype !== null)
 			throw new NativeRenderRecordFormatError("cannot store a class instance");
 		const keys = Object.keys(value);
-		const shapeKey = keys.join("\0");
-		let shape = this.shapes.get(shapeKey);
-		if (shape === undefined) {
-			shape = this.shapeKeys.push(keys) - 1;
-			this.shapes.set(shapeKey, shape);
-			for (const key of keys) this.string(key);
-		}
 		out.byte(OBJECT);
-		out.varint(shape);
-		for (const key of keys) this.value((value as Record<string, unknown>)[key]);
+		out.varint(this.#shape(keys));
+		for (const key of keys) this.#value((value as Record<string, unknown>)[key]);
 	}
 }
+
+const encoder = new RecordEncoder();
 
 /**
  * A growable byte buffer that records are written into back to back, so a segment
@@ -187,35 +272,30 @@ export function writeNativeRenderRecord(
 	out: NativeRenderBytes,
 ): number {
 	const start = out.length;
-	const encoder = new RecordEncoder();
-	encoder.value(record);
-	const header = new ByteWriter();
-	header.varint(FORMAT);
-	header.varint(encoder.shapeKeys.length);
-	for (const keys of encoder.shapeKeys) {
-		header.varint(keys.length);
-		for (const key of keys) header.varint(encoder.strings.get(key)!);
-	}
-	header.varint(encoder.strings.size);
-	out.append(header.bytes.subarray(0, header.length));
-	// Each string behind a 32-bit length in bytes shifted left once, the low bit
-	// set for UTF-16. A string is written as UTF-8 first: when that takes one byte
-	// per code unit it is ASCII, the common case, and costs one copy.
-	for (const text of encoder.strings.keys()) {
-		out.ensure(4 + text.length * 3);
-		const buffer = out.buffer;
-		const at = out.length + 4;
-		let length = buffer.write(text, at, "utf8");
-		let tagged = length * 2;
-		if (length !== text.length) {
-			length = buffer.write(text, at, "utf16le");
-			tagged = length * 2 + 1;
+	try {
+		encoder.encode(record);
+		out.append(encoder.header.view());
+		// Each string behind a 32-bit length in bytes shifted left once, the low bit
+		// set for UTF-16. A string is written as UTF-8 first: when that takes one byte
+		// per code unit it is ASCII, the common case, and costs one copy.
+		for (const text of encoder.strings) {
+			out.ensure(4 + text.length * 3);
+			const buffer = out.buffer;
+			const at = out.length + 4;
+			let length = buffer.write(text, at, "utf8");
+			let tagged = length * 2;
+			if (length !== text.length) {
+				length = buffer.write(text, at, "utf16le");
+				tagged = length * 2 + 1;
+			}
+			if (tagged > 0xffffffff) throw new NativeRenderRecordFormatError("string too long");
+			buffer.writeUInt32LE(tagged, out.length);
+			out.length = at + length;
 		}
-		if (tagged > 0xffffffff) throw new NativeRenderRecordFormatError("string too long");
-		buffer.writeUInt32LE(tagged, out.length);
-		out.length = at + length;
+		out.append(encoder.values.view());
+	} finally {
+		encoder.release();
 	}
-	out.append(encoder.values.bytes.subarray(0, encoder.values.length));
 	return out.length - start;
 }
 
