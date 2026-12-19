@@ -143,12 +143,19 @@ export class CoreModulePrivateNameIndex {
 			)
 				throw new CorePrimaryOwnerOnly("private-name", String(slot));
 		}
-		program.primaryReads!.record(
+		const reads = program.primaryReads!;
+		reads.record(
 			"private-name",
 			String(ownerSlot),
 			() => this.#validSlot(ownerSlot) === valid,
+			reads.journals ? { type: "private-name", slot: ownerSlot, valid } : undefined,
 		);
 		return valid;
+	}
+
+	/** The committed proof of `slot`, which checks a private-name read recorded as data. */
+	committedSlotIsValid(slot: number): boolean {
+		return this.#validSlot(slot);
 	}
 
 	#validSlot(slot: number): boolean {

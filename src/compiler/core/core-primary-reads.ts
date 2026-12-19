@@ -1,3 +1,4 @@
+import type { CoreCapturedKindReadData } from "./core-ir-value-kinds.ts";
 import type { CoreFunctionId } from "./core-ir.ts";
 import type { CorePrimaryTableRelocation } from "./core-primary-program-writes.ts";
 import type { CoreFunctionVersions } from "./core-store.ts";
@@ -64,6 +65,14 @@ export type CorePrimaryReadData =
 			readonly fn: CoreFunctionId;
 			readonly value: number;
 			readonly excluded: boolean;
+	  }
+	| ({ readonly type: "captured-kind" } & CoreCapturedKindReadData)
+	| { readonly type: "private-name"; readonly slot: number; readonly valid: boolean }
+	| {
+			readonly type: "global-slot-writer";
+			readonly fn: CoreFunctionId;
+			readonly slot: number;
+			readonly assigned: boolean;
 	  };
 
 export interface CorePrimaryReadRecord {

@@ -7,8 +7,11 @@ import {
 	encodeCorePrimaryAttemptEnvelope,
 } from "./core-function-record-codec.ts";
 import type { CoreFunctionRecord } from "./core-function-record.ts";
+import { coreCapturedKindReadChecker } from "./core-ir-value-kinds.ts";
+import type { CoreCapturedKindContribution } from "./core-ir-value-kinds.ts";
 import { coreFunctionId } from "./core-ir.ts";
 import type { CoreFunctionId } from "./core-ir.ts";
+import { coreLexicalSlotAssignedElsewhere } from "./core-module-globals.ts";
 import type {
 	CorePrimaryStagedOperation,
 	CorePrimaryStagedWrites,
@@ -20,6 +23,9 @@ import type {
 	CorePrimaryReadRecord,
 	CorePrimaryUncacheable,
 } from "./core-primary-reads.ts";
+import { coreModulePrivateNames } from "./core-private-names.ts";
+import { CoreStaticValueExclusions } from "./core-static-values.ts";
+import type { CoreStaticValueExclusionsSnapshot } from "./core-static-values.ts";
 import { CORE_FUNCTION_VERSION_DOMAINS } from "./core-store.ts";
 import type { CoreFunctionVersions, CoreProgram } from "./core-store.ts";
 
@@ -45,6 +51,11 @@ export interface CorePrimaryAttemptData {
 	 * relocation on that identity, which bytes cannot carry.
 	 */
 	readonly metadataUnchanged: boolean;
+	/**
+	 * The exclusion witness the session left on its function: absent when it is the
+	 * committed one unchanged, null when there is none.
+	 */
+	readonly ownWitness?: CoreStaticValueExclusionsSnapshot | null;
 }
 
 export type CorePrimaryAttemptCapture =
@@ -55,14 +66,11 @@ export type CorePrimaryAttemptCapture =
 			readonly key: string;
 	  };
 
-/**
- * The data form of a finished attempt, or the first prerequisite it lacks. The restored
- * store keeps the committed exclusion witness, so an attempt that changed its own witness
- * has no data form.
- */
+/** The data form of a finished attempt, or the first prerequisite it lacks. */
 export function captureCorePrimaryAttempt(
 	turn: CorePrimaryTurn,
 	result: CoreFunctionRecord,
+	context: CoreCompilationContext,
 ): CorePrimaryAttemptCapture {
 	const { reads } = turn;
 	const journal = reads?.journal;
@@ -72,13 +80,15 @@ export function captureCorePrimaryAttempt(
 	if (uncacheable !== undefined) return { kind: "uncacheable", ...uncacheable };
 	const before = turn.committed._staticValueWitness();
 	const after = turn.working._staticValueWitness();
-	if (
+	// A witness the session forked and left at the committed revision holds the same
+	// exclusions, so the restored store keeps the committed object.
+	const changed =
 		after === undefined
 			? before !== undefined
 			: before === undefined ||
 				after.context !== before.context ||
-				after.revision !== before.revision
-	)
+				after.revision !== before.revision;
+	if (changed && after !== undefined && after.context !== context)
 		return { kind: "uncacheable", reason: "own-witness", key: String(turn.committed.id) };
 	return {
 		kind: "data",
@@ -90,6 +100,7 @@ export function captureCorePrimaryAttempt(
 			writes: turn.writes.staged,
 			result,
 			metadataUnchanged: turn.working.metadata === turn.committed.metadata,
+			...(changed ? { ownWitness: after?.snapshot() ?? null } : {}),
 		},
 	};
 }
@@ -111,19 +122,40 @@ export function encodeCorePrimaryAttempt(data: CorePrimaryAttemptData): Uint8Arr
 		return index;
 	};
 	name(data.function);
+	// A captured-kind analysis shares one contribution among its reads.
+	const contributions: Array<CoreCapturedKindContribution> = [];
+	const contributionIndex = new Map<CoreCapturedKindContribution, number>();
+	const contribution = (value: CoreCapturedKindContribution): number => {
+		let index = contributionIndex.get(value);
+		if (index === undefined) {
+			contributionIndex.set(value, (index = contributions.length));
+			contributions.push(value);
+		}
+		return index;
+	};
 	const reads = data.reads.map(({ kind, data: answer }) => [
 		kind,
-		"fn" in answer ? { ...answer, fn: name(answer.fn) } : answer,
+		answer.type === "captured-kind"
+			? {
+					...answer,
+					fn: name(answer.fn),
+					contribution: contribution(answer.contribution),
+				}
+			: "fn" in answer
+				? { ...answer, fn: name(answer.fn) }
+				: answer,
 	]);
 	return encodeCorePrimaryAttemptEnvelope(
 		{
 			schema: CORE_PRIMARY_ATTEMPT_SCHEMA,
 			functions,
+			contributions,
 			generation: data.generation,
 			input: data.input,
 			reads,
 			writes: data.writes,
 			metadataUnchanged: data.metadataUnchanged,
+			ownWitness: data.ownWitness,
 		},
 		encodeCoreFunctionRecord(data.result),
 	);
@@ -188,9 +220,37 @@ function versions(value: unknown, field: string): CoreFunctionVersions {
 	return result as unknown as CoreFunctionVersions;
 }
 
+function cells(value: unknown, field: string): ReadonlyArray<number> {
+	if (
+		!Array.isArray(value) ||
+		!value.every((cell) => typeof cell === "number" && Number.isSafeInteger(cell))
+	)
+		reject(field);
+	return value as ReadonlyArray<number>;
+}
+
+function capturedKindContribution(value: unknown): CoreCapturedKindContribution {
+	if (!isRecord(value) || !Array.isArray(value.stores)) reject("contribution");
+	flag(value.dynamicScope, "contribution scope");
+	cells(value.aliased, "contribution aliases");
+	for (const store of value.stores as ReadonlyArray<unknown>) {
+		if (!isRecord(store)) reject("contribution store");
+		cells([store.cell], "contribution cell");
+		for (const field of ["number", "string"] as const)
+			if (store[field] !== null) cells(store[field], `contribution ${field}`);
+		if (store.int32 !== null) {
+			if (!isRecord(store.int32)) reject("contribution int32");
+			cells(store.int32.numbers, "contribution int32 numbers");
+			cells(store.int32.int32, "contribution int32 cells");
+		}
+	}
+	return value as unknown as CoreCapturedKindContribution;
+}
+
 function readData(
 	value: unknown,
 	functions: ReadonlyArray<CoreFunctionId>,
+	contributions: ReadonlyArray<CoreCapturedKindContribution>,
 ): CorePrimaryReadData {
 	if (!isRecord(value)) reject("read");
 	const fn = (): CoreFunctionId => {
@@ -230,6 +290,40 @@ function readData(
 				witness: nullableOrdinal(value.witness, "witness"),
 				revision: nullableOrdinal(value.revision, "witness revision"),
 			};
+		case "captured-kind": {
+			const index = ordinal(value.contribution, "contribution");
+			if (index >= contributions.length) reject("contribution");
+			const kind = value.query === "kind";
+			if (
+				!kind && value.query !== "int32"
+					? true
+					: kind
+						? value.answer !== null && typeof value.answer !== "number"
+						: typeof value.answer !== "boolean"
+			)
+				reject("captured-kind answer");
+			return {
+				type: "captured-kind",
+				fn: fn(),
+				contribution: contributions[index]!,
+				cell: cells([value.cell], "cell")[0]!,
+				query: kind ? "kind" : "int32",
+				answer: value.answer as number | boolean | null,
+			};
+		}
+		case "private-name":
+			return {
+				type: "private-name",
+				slot: ordinal(value.slot, "slot"),
+				valid: flag(value.valid, "valid"),
+			};
+		case "global-slot-writer":
+			return {
+				type: "global-slot-writer",
+				fn: fn(),
+				slot: ordinal(value.slot, "slot"),
+				assigned: flag(value.assigned, "assigned"),
+			};
 		case "exclusion":
 			return {
 				type: "exclusion",
@@ -258,6 +352,21 @@ function stagedWrites(value: unknown): CorePrimaryStagedWrites {
 	return value as unknown as CorePrimaryStagedWrites;
 }
 
+function ownWitness(value: unknown): CoreStaticValueExclusionsSnapshot | null {
+	if (value === null) return null;
+	if (
+		!isRecord(value) ||
+		!Array.isArray(value.dependencies) ||
+		!Array.isArray(value.slotLoads) ||
+		(value.dependencies as ReadonlyArray<unknown>).some(
+			(entry) => !Array.isArray(entry) || entry.length !== 2,
+		)
+	)
+		reject("own witness");
+	// Restoring checks every entry against the witness's value and marker ranges.
+	return value as unknown as CoreStaticValueExclusionsSnapshot;
+}
+
 /** Decodes an attempt and checks its shape; a malformed attempt throws a codec error. */
 export function decodeCorePrimaryAttempt(bytes: Uint8Array): CorePrimaryAttemptData {
 	const { journal, result } = decodeCorePrimaryAttemptEnvelope(bytes);
@@ -268,6 +377,10 @@ export function decodeCorePrimaryAttempt(bytes: Uint8Array): CorePrimaryAttemptD
 	const functions = (journal.functions as ReadonlyArray<unknown>).map((fn) =>
 		coreFunctionId(ordinal(fn, "function")),
 	);
+	if (!Array.isArray(journal.contributions)) reject("contributions");
+	const contributions = (journal.contributions as ReadonlyArray<unknown>).map(
+		capturedKindContribution,
+	);
 	if (!Array.isArray(journal.reads)) reject("reads");
 	const reads = (journal.reads as ReadonlyArray<unknown>).map(
 		(entry, index): CorePrimaryReadRecord => {
@@ -277,7 +390,7 @@ export function decodeCorePrimaryAttempt(bytes: Uint8Array): CorePrimaryAttemptD
 			return {
 				kind: kind as CorePrimaryReadKind,
 				key: String(index),
-				data: readData(entry[1], functions),
+				data: readData(entry[1], functions, contributions),
 			};
 		},
 	);
@@ -289,6 +402,38 @@ export function decodeCorePrimaryAttempt(bytes: Uint8Array): CorePrimaryAttemptD
 		writes: stagedWrites(journal.writes),
 		result: decodeCoreFunctionRecord(result),
 		metadataUnchanged: flag(journal.metadataUnchanged, "metadata"),
+		...(journal.ownWitness === undefined
+			? {}
+			: { ownWitness: ownWitness(journal.ownWitness) }),
+	};
+}
+
+/**
+ * Checks reads recorded as data against the committed state. One checker serves one
+ * validation pass, so it may share proof projections among the reads it checks.
+ */
+export function corePrimaryReadChecker(
+	program: CoreProgram,
+	context: CoreCompilationContext,
+): (data: CorePrimaryReadData) => boolean {
+	let capturedKinds: ReturnType<typeof coreCapturedKindReadChecker> | undefined;
+	return (data) => {
+		switch (data.type) {
+			case "captured-kind":
+				return (capturedKinds ??= coreCapturedKindReadChecker(program, context))(data);
+			case "private-name":
+				return (
+					coreModulePrivateNames(program, context).committedSlotIsValid(data.slot) ===
+					data.valid
+				);
+			case "global-slot-writer":
+				return (
+					coreLexicalSlotAssignedElsewhere(program, context, data.fn, data.slot) ===
+					data.assigned
+				);
+			default:
+				return program._primaryReadIsCurrent(data, context);
+		}
 	};
 }
 
@@ -304,16 +449,20 @@ export function restoreCorePrimaryAttempt(
 	now?: () => number,
 ): CorePrimaryTurn | undefined {
 	const reads = new CorePrimaryReads({ now });
+	const isCurrent = corePrimaryReadChecker(program, context);
 	for (const read of data.reads)
-		reads.record(read.kind, read.key, () =>
-			program._primaryReadIsCurrent(read.data, context),
-		);
+		reads.record(read.kind, read.key, () => isCurrent(read.data));
 	return program._restorePrimaryAttemptTurn(
 		data.function,
 		data.generation,
 		data.input,
 		data.result,
 		data.metadataUnchanged,
+		data.ownWitness === undefined
+			? undefined
+			: data.ownWitness === null
+				? null
+				: CoreStaticValueExclusions.restore(context, data.ownWitness),
 		data.writes,
 		reads,
 		now,

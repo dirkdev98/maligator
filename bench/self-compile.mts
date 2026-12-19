@@ -128,6 +128,7 @@ const discardEvery =
 	discardEveryValue === undefined ? undefined : Number(discardEveryValue);
 const verifyRecords = process.env.MAL_CORE_PRIMARY_VERIFY_RECORDS === "1";
 const diagnose = process.env.MAL_CORE_PRIMARY_DIAGNOSE === "1";
+const roundTripAttempts = process.env.MAL_CORE_PRIMARY_ROUND_TRIP_ATTEMPTS === "1";
 const measurePrimary = process.env.MAL_CORE_PRIMARY_COSTS === "1";
 // The experimental one-helper route; bench/primary-helper/preload.mts installs the executor.
 const primaryHelper =
@@ -198,6 +199,7 @@ const primaryExecution: CorePrimaryExecutionOptions | undefined =
 						}
 					: undefined,
 				roundTripRecord: verifyRecords ? roundTripRecord : undefined,
+				roundTripAttempts,
 				helper: primaryHelper,
 				verifyRoundTrip: verifyRecords
 					? (input: unknown, rebuilt: unknown) => {
@@ -207,9 +209,12 @@ const primaryExecution: CorePrimaryExecutionOptions | undefined =
 						}
 					: undefined,
 			};
-if (primaryMode === "serial" && (verifyRecords || discardEvery !== undefined || diagnose))
+if (
+	primaryMode === "serial" &&
+	(verifyRecords || discardEvery !== undefined || diagnose || roundTripAttempts)
+)
 	throw new Error(
-		"Core primary discard, blocker diagnosis and record checking require primary isolation",
+		"Core primary discard, blocker diagnosis and record or attempt round trips require primary isolation",
 	);
 
 function heapAllocatedBytes(): number | undefined {

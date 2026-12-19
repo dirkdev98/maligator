@@ -1931,6 +1931,8 @@ interface CapturedInt32Requirements {
 }
 
 /** One function's part of the proof. */
+export type CoreCapturedKindContribution = CapturedKindContribution;
+
 interface CapturedKindContribution {
 	readonly dynamicScope: boolean;
 	readonly aliased: ReadonlyArray<CapturedCell>;
@@ -2368,27 +2370,15 @@ function projectCapturedCellKinds(
 	const reads = program.primaryReads!;
 	const scope = reads.scope();
 	const localContribution = capturedKindContribution(local, initializedReads);
-	const projected = (proof: CapturedCellKindProof): ProvenCapturedCellKinds => {
-		const previous = proof.contributions.get(local.id) ?? NO_CAPTURED_KIND_CONTRIBUTION;
-		if (sameCapturedKindContribution(previous, localContribution)) return proof.proven;
-		const contributions = [];
-		for (const [id, contribution] of proof.contributions)
-			if (id !== local.id) contributions.push(contribution);
-		contributions.push(localContribution);
-		return proveCapturedCellKinds(contributions, initializedReads);
-	};
+	const projected = (proof: CapturedCellKindProof): ProvenCapturedCellKinds =>
+		projectCapturedKindProof(proof, local.id, localContribution, initializedReads);
 	const snapshot = program._withPrimaryCommittedState(() =>
 		projected(sharedCapturedCellKindProof(program, initializedReads)),
 	);
 	let validated: ProvenCapturedCellKinds | undefined;
 	const current = () =>
 		(validated ??= projected(sharedCapturedCellKindProof(program, initializedReads)));
-	const answer = (proof: ProvenCapturedCellKinds, cell: CapturedCell) =>
-		proof.numbers.has(cell)
-			? COMPILER_VALUE_KIND_NUMBER
-			: proof.strings.has(cell)
-				? COMPILER_VALUE_KIND_STRING
-				: undefined;
+	const answer = capturedCellKindAnswer;
 	const initialized = (fn: CoreFunctionStore, load: CoreInstructionId) =>
 		fn.instructionOpcode(load) === Op.loadCaptured &&
 		capturedLoadInitialized(fn, load, initializedReads);
@@ -2401,6 +2391,16 @@ function projectCapturedCellKinds(
 				"captured-kind",
 				`${scope}:kind:${cell}`,
 				() => answer(current(), cell) === result,
+				reads.journals
+					? {
+							type: "captured-kind",
+							fn: local.id,
+							contribution: localContribution,
+							cell,
+							query: "kind",
+							answer: result ?? null,
+						}
+					: undefined,
 			);
 			return result;
 		},
@@ -2412,9 +2412,87 @@ function projectCapturedCellKinds(
 				"captured-kind",
 				`${scope}:int32:${cell}`,
 				() => current().int32.has(cell) === result,
+				reads.journals
+					? {
+							type: "captured-kind",
+							fn: local.id,
+							contribution: localContribution,
+							cell,
+							query: "int32",
+							answer: result,
+						}
+					: undefined,
 			);
 			return result;
 		},
+	};
+}
+
+/** The committed proof with `fn`'s part replaced by `contribution`. */
+function projectCapturedKindProof(
+	proof: CapturedCellKindProof,
+	fn: CoreFunctionId,
+	contribution: CapturedKindContribution,
+	initializedReads: InitializedCapturedReads,
+): ProvenCapturedCellKinds {
+	const previous = proof.contributions.get(fn) ?? NO_CAPTURED_KIND_CONTRIBUTION;
+	if (sameCapturedKindContribution(previous, contribution)) return proof.proven;
+	const contributions = [];
+	for (const [id, other] of proof.contributions) if (id !== fn) contributions.push(other);
+	contributions.push(contribution);
+	return proveCapturedCellKinds(contributions, initializedReads);
+}
+
+function capturedCellKindAnswer(
+	proof: ProvenCapturedCellKinds,
+	cell: CapturedCell,
+): CompilerValueKindMask | undefined {
+	return proof.numbers.has(cell)
+		? COMPILER_VALUE_KIND_NUMBER
+		: proof.strings.has(cell)
+			? COMPILER_VALUE_KIND_STRING
+			: undefined;
+}
+
+/** A captured-kind read as data: the function's contribution it projected and the answer. */
+export interface CoreCapturedKindReadData {
+	readonly fn: CoreFunctionId;
+	readonly contribution: CoreCapturedKindContribution;
+	readonly cell: number;
+	readonly query: "kind" | "int32";
+	readonly answer: number | boolean | null;
+}
+
+/**
+ * Checks captured-kind reads recorded as data against the committed proof, as their
+ * closures would. One checker serves one validation pass: it projects each contribution
+ * once, like a closure set sharing its scope's projection.
+ */
+export function coreCapturedKindReadChecker(
+	program: CoreProgram,
+	context: CoreCompilationContext,
+): (read: CoreCapturedKindReadData) => boolean {
+	const projections = new Map<CoreCapturedKindContribution, ProvenCapturedCellKinds>();
+	return (read) => {
+		const initializedReads =
+			context.facts.closure.sourceClosure.kind === "known"
+				? initializedCapturedReads(context)
+				: undefined;
+		if (initializedReads === undefined) return false;
+		let proven = projections.get(read.contribution);
+		if (proven === undefined)
+			projections.set(
+				read.contribution,
+				(proven = projectCapturedKindProof(
+					sharedCapturedCellKindProof(program, initializedReads),
+					read.fn,
+					read.contribution,
+					initializedReads,
+				)),
+			);
+		return read.query === "kind"
+			? (capturedCellKindAnswer(proven, read.cell) ?? null) === read.answer
+			: proven.int32.has(read.cell) === read.answer;
 	};
 }
 

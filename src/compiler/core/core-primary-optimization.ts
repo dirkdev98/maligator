@@ -21,6 +21,7 @@ import type {
 } from "./core-optimization-report.ts";
 import {
 	captureCorePrimaryAttempt,
+	corePrimaryReadChecker,
 	decodeCorePrimaryAttempt,
 	encodeCorePrimaryAttempt,
 	restoreCorePrimaryAttempt,
@@ -611,7 +612,7 @@ function roundTripCorePrimaryAttempt(
 		restoreNs: 0,
 		crossCheckNs: 0,
 	};
-	const capture = captureCorePrimaryAttempt(attempt.turn!, attempt.result!);
+	const capture = captureCorePrimaryAttempt(attempt.turn!, attempt.result!, context);
 	if (capture.kind === "uncacheable")
 		return {
 			measurement: {
@@ -639,9 +640,8 @@ function roundTripCorePrimaryAttempt(
 	const encodedAt = now();
 	const data = decodeCorePrimaryAttempt(bytes);
 	const decodedAt = now();
-	const dataStale = data.reads.some(
-		(read) => !program._primaryReadIsCurrent(read.data, context),
-	);
+	const isCurrent = corePrimaryReadChecker(program, context);
+	const dataStale = data.reads.some((read) => !isCurrent(read.data));
 	const closureStale = attempt.reads.staleReadKinds();
 	if (!dataStale && closureStale.length > 0)
 		throw new Error(

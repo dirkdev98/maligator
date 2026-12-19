@@ -215,6 +215,22 @@ export function coreAssignedLexicalSlots(
 	);
 }
 
+/**
+ * Whether a function other than evaluator `id` assigns lexical `slot` in the committed
+ * program, which checks a global-slot-writer read recorded as data.
+ */
+export function coreLexicalSlotAssignedElsewhere(
+	program: CoreProgram,
+	context: CoreCompilationContext,
+	id: CoreFunctionId,
+	slot: number,
+): boolean | undefined {
+	const entries = context.data.moduleLexicalSlots;
+	return entries === undefined
+		? undefined
+		: lexicalWriterIndex(program, entries).assignedElsewhere(slot, id);
+}
+
 /** The lexical slots of evaluator `id` that no other function assigns a value. */
 function coreEvaluatorPrivateSlots(
 	program: CoreProgram,
@@ -245,7 +261,12 @@ function coreEvaluatorPrivateSlots(
 	return owned.filter((slot) => {
 		const read = () => writers.assignedElsewhere(slot, id);
 		const assigned = program._withPrimaryCommittedState(read);
-		reads.record("global-slot-writer", `${id}:${slot}`, () => read() === assigned);
+		reads.record(
+			"global-slot-writer",
+			`${id}:${slot}`,
+			() => read() === assigned,
+			reads.journals ? { type: "global-slot-writer", fn: id, slot, assigned } : undefined,
+		);
 		return !assigned;
 	});
 }

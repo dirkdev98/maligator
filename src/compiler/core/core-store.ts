@@ -1637,6 +1637,14 @@ export class CoreFunctionStore {
 		);
 	}
 
+	_restorePrimaryWitness(
+		mutation: CoreStoreMutation,
+		witness: CoreStaticValueExclusions | undefined,
+	): void {
+		this.#requireMutation(mutation);
+		this.#staticValueExclusions = witness;
+	}
+
 	_inheritPrimaryOwnerState(
 		mutation: CoreStoreMutation,
 		owner: CoreFunctionStore,
@@ -3766,6 +3774,12 @@ export class CoreProgram {
 					: data.witness === corePrimaryWitnessSerial(witness) &&
 							data.revision === witness.revision;
 			}
+			case "captured-kind":
+			case "private-name":
+			case "global-slot-writer":
+				throw new Error(
+					`Core primary ${data.type} reads are checked by their proof's owner`,
+				);
 			case "exclusion":
 				return (
 					this.hasFunction(data.fn) &&
@@ -3789,6 +3803,7 @@ export class CoreProgram {
 		input: CoreFunctionVersions,
 		result: CoreFunctionRecord,
 		metadataUnchanged: boolean,
+		ownWitness: CoreStaticValueExclusions | null | undefined,
 		staged: CorePrimaryStagedWrites,
 		reads: CorePrimaryReads,
 		now?: () => number,
@@ -3806,14 +3821,16 @@ export class CoreProgram {
 			return undefined;
 		this.#checkFunctionRecord(result);
 		// Like a helper result, the rebuilt store starts without the committed memory-value
-		// sources, which the attempt's edits invalidated, and keeps the committed witness,
-		// which the attempt left unchanged or else had no data form.
+		// sources, which the attempt's edits invalidated. It keeps the committed witness
+		// unless the attempt recorded the one it left.
 		const working = this.#restoreFunctionRecord(
 			metadataUnchanged ? { ...result, metadata: committed.metadata } : result,
 			committed,
 			false,
 			true,
 		);
+		if (ownWitness !== undefined)
+			working._restorePrimaryWitness(CORE_STORE_MUTATION, ownWitness ?? undefined);
 		return {
 			committed,
 			working,

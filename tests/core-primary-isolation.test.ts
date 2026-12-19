@@ -1030,7 +1030,7 @@ function roundTripTurn(
 	const result = program._recordVerifiedPrimaryFunctionResult(turn, () =>
 		verifyCoreFunction(program, id),
 	);
-	const capture = captureCorePrimaryAttempt(turn, result);
+	const capture = captureCorePrimaryAttempt(turn, result, programAnalysisContext());
 	if (capture.kind !== "data") throw new Error(`no data form: ${capture.reason}`);
 	const data = decodeCorePrimaryAttempt(encodeCorePrimaryAttempt(capture.data));
 	return {
@@ -1112,16 +1112,29 @@ it("reruns a decoded attempt after a function it read changes", () => {
 	expect(tableState(fixture)).toEqual(initial);
 });
 
-it("leaves an attempt without a data form when a read records no answer", () => {
-	const program = new CoreProgram(coreOpcodeRegistry);
+it("reruns a decoded attempt after a later writer changes the captured kind it read", () => {
+	const program = new CoreProgram(coreOpcodeRegistry, { stringConstants: [[50]] });
 	const cell = { functionIndex: -1, index: 0 };
+	const counter = new CoreFunctionBuilder(program);
+	const start = counter.createBlock();
+	const [one] = counter.appendInstruction(start, "createNumber", [], {
+		attributes: { value: 1 },
+	});
+	counter.appendInstruction(start, "storeCaptured", [one!], { attributes: cell });
+	counter.setTerminator(start, { kind: "return", value: one! });
+	counter.finish(start);
+	const update = new CoreFunctionBuilder(program);
+	const updateEntry = update.createBlock();
+	const [empty] = update.appendInstruction(updateEntry, "createUndefined", []);
+	update.setTerminator(updateEntry, { kind: "return", value: empty! });
+	const updater = update.finish(updateEntry).function;
 	const read = new CoreFunctionBuilder(program);
-	const entry = read.createBlock();
-	const [loaded] = read.appendInstruction(entry, "loadCaptured", [], {
+	const readEntry = read.createBlock();
+	const [loaded] = read.appendInstruction(readEntry, "loadCaptured", [], {
 		attributes: cell,
 	});
-	read.setTerminator(entry, { kind: "return", value: loaded! });
-	const reader = read.finish(entry).function;
+	read.setTerminator(readEntry, { kind: "return", value: loaded! });
+	const reader = read.finish(readEntry).function;
 	program.finalizeConstructionGeneration();
 	const base = programAnalysisContext();
 	const context = {
@@ -1137,7 +1150,10 @@ it("leaves an attempt without a data form when a read records no answer", () => 
 	const { turn } = stageTurn(
 		{ program, id: reader },
 		(editor) => {
-			analyzeCoreCapturedCellKinds(program, context).loadKind(editor.function, load);
+			expect(
+				analyzeCoreCapturedCellKinds(program, context).loadKind(editor.function, load),
+			).toBe(COMPILER_VALUE_KIND_NUMBER);
+			editor.appendStringConstants([[66]]);
 			editor.commit();
 		},
 		new CorePrimaryReads({ journal: true }),
@@ -1145,8 +1161,96 @@ it("leaves an attempt without a data form when a read records no answer", () => 
 	const result = program._recordVerifiedPrimaryFunctionResult(turn, () =>
 		verifyCoreFunction(program, reader),
 	);
-	expect(captureCorePrimaryAttempt(turn, result)).toMatchObject({
-		kind: "uncacheable",
-		reason: "captured-kind",
+	const capture = captureCorePrimaryAttempt(turn, result, context);
+	if (capture.kind !== "data") throw new Error(`no data form: ${capture.reason}`);
+	const data = decodeCorePrimaryAttempt(encodeCorePrimaryAttempt(capture.data));
+	expect(data.reads.map(({ kind }) => kind)).toContain("captured-kind");
+
+	const edit = CoreEditor.open(program, updater);
+	const str = edit.appendInstruction(updateEntry, "createString", [], {
+		attributes: { stringIndex: 0 },
+	}).outputs[0]!;
+	edit.appendInstruction(updateEntry, "storeCaptured", [str], { attributes: cell });
+	edit.commit();
+
+	const restored = restoreCorePrimaryAttempt(program, context, data)!;
+	const reasons: Array<string> = [];
+	expect(
+		program._preparePrimaryFunctionCommit(
+			restored,
+			restored.working.functionRecord(),
+			() => verifyCoreFunction(program, reader),
+			(failures) => reasons.push(...failures),
+		),
+	).toBeUndefined();
+	expect(reasons).toEqual(["captured-kind"]);
+	expect(program.stringConstants).toHaveLength(1);
+});
+
+it("reruns a decoded attempt after another function assigns the lexical slot it read", () => {
+	const fixture = programForPrimaryTurn();
+	const { program, id } = fixture;
+	const writer = appendTurnFunction(program);
+	const base = programAnalysisContext();
+	const context = {
+		...base,
+		facts: { ...base.facts, world: { ...base.facts.world, eval: "disabled" as const } },
+		data: { ...base.data, moduleLexicalSlots: [{ slot: 0, evaluator: id }] },
+	};
+	const { turn } = stageTurn(
+		fixture,
+		(editor) => {
+			expect(coreEvaluatorGlobalWrites(program, context, editor.function).has(0)).toBe(
+				true,
+			);
+			editor.commit();
+		},
+		new CorePrimaryReads({ journal: true }),
+	);
+	const result = program._recordVerifiedPrimaryFunctionResult(turn, () =>
+		verifyCoreFunction(program, id),
+	);
+	const capture = captureCorePrimaryAttempt(turn, result, context);
+	if (capture.kind !== "data") throw new Error(`no data form: ${capture.reason}`);
+	const data = decodeCorePrimaryAttempt(encodeCorePrimaryAttempt(capture.data));
+
+	const edit = CoreEditor.open(program, writer);
+	const value = edit.appendInstruction(edit.function.entry, "createNumber", [], {
+		attributes: { value: 1 },
+	}).outputs[0]!;
+	edit.appendInstruction(edit.function.entry, "storeGlobal", [value], {
+		attributes: { index: 0 },
 	});
+	edit.commit();
+
+	const restored = restoreCorePrimaryAttempt(program, context, data)!;
+	const reasons: Array<string> = [];
+	expect(
+		program._preparePrimaryFunctionCommit(
+			restored,
+			restored.working.functionRecord(),
+			() => verifyCoreFunction(program, id),
+			(failures) => reasons.push(...failures),
+		),
+	).toBeUndefined();
+	expect(reasons).toEqual(["global-slot-writer"]);
+});
+
+it("leaves an attempt without a data form when a read records no answer", () => {
+	const fixture = programForPrimaryTurn();
+	const { program, id } = fixture;
+	const { turn } = stageTurn(
+		fixture,
+		(editor) => {
+			program.primaryReads!.record("program-flow", "unanswered", () => true);
+			editor.commit();
+		},
+		new CorePrimaryReads({ journal: true }),
+	);
+	const result = program._recordVerifiedPrimaryFunctionResult(turn, () =>
+		verifyCoreFunction(program, id),
+	);
+	expect(captureCorePrimaryAttempt(turn, result, programAnalysisContext())).toMatchObject(
+		{ kind: "uncacheable", reason: "program-flow" },
+	);
 });

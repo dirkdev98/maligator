@@ -448,6 +448,17 @@ type StaticValueExclusion =
 	| typeof UNSUPPORTED_DEFINITION
 	| typeof UNWRITTEN_SLOT;
 
+/**
+ * An exclusion witness as data: its revision, each recorded exclusion with the value or
+ * marker it depends on, and the slot loads among them in insertion order.
+ */
+export interface CoreStaticValueExclusionsSnapshot {
+	readonly revision: number;
+	readonly length: number;
+	readonly dependencies: ReadonlyArray<readonly [value: number, dependency: number]>;
+	readonly slotLoads: ReadonlyArray<number>;
+}
+
 export class CoreStaticValueExclusions {
 	readonly context: CoreCompilationContext;
 	readonly #dependencies: Array<StaticValueExclusion | undefined> = [];
@@ -474,6 +485,51 @@ export class CoreStaticValueExclusions {
 
 	has(value: CoreValueId): boolean {
 		return this.#dependencies[value] !== undefined;
+	}
+
+	snapshot(): CoreStaticValueExclusionsSnapshot {
+		const dependencies: Array<readonly [number, number]> = [];
+		for (const [value, dependency] of this.#dependencies.entries())
+			if (dependency !== undefined) dependencies.push([value, dependency]);
+		return {
+			revision: this.#revision,
+			length: this.#dependencies.length,
+			dependencies,
+			slotLoads: [...this.#slotLoads],
+		};
+	}
+
+	/** Rebuilds a witness from `snapshot`, checking that every entry is a value or marker. */
+	static restore(
+		context: CoreCompilationContext,
+		snapshot: CoreStaticValueExclusionsSnapshot,
+	): CoreStaticValueExclusions {
+		const ordinal = (value: unknown) =>
+			typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+		const witness = new CoreStaticValueExclusions(context);
+		if (!ordinal(snapshot.revision) || !ordinal(snapshot.length))
+			throw new Error("Invalid Core exclusion witness");
+		witness.#revision = snapshot.revision;
+		witness.#dependencies.length = snapshot.length;
+		for (const [value, dependency] of snapshot.dependencies) {
+			if (
+				!ordinal(value) ||
+				value >= snapshot.length ||
+				!(
+					ordinal(dependency) ||
+					dependency === UNSUPPORTED_DEFINITION ||
+					dependency === UNWRITTEN_SLOT
+				)
+			)
+				throw new Error("Invalid Core exclusion witness entry");
+			witness.#dependencies[value] = dependency as StaticValueExclusion;
+		}
+		for (const value of snapshot.slotLoads) {
+			if (witness.#dependencies[value] !== UNWRITTEN_SLOT)
+				throw new Error("Invalid Core exclusion witness slot load");
+			witness.#slotLoads.add(value as CoreValueId);
+		}
+		return witness;
 	}
 
 	record(value: CoreValueId, dependency: StaticValueExclusion): boolean {
