@@ -33,3 +33,8 @@ tests/dependency-fragment-workers.test.ts
 tests/poc/pack.test.ts
 tests/poc/pack-runtime-boundary.test.ts
 tests/poc/two-function.test.ts
+tests/compiler/cli-language.test.ts
+tests/poc/restart.test.ts
+tests/poc/semantic.test.ts
+tests/poc/scheduling.test.ts
+tests/poc/watch.test.ts

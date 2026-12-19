@@ -3,12 +3,22 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { sha256 } from "../store/store.ts";
 
+let identity: string | undefined;
+
 /**
  * The producer identity in every record key: the bytes of the compiler, driver and
  * store sources plus the parser's own bytes. Any change to code that can affect output
  * starts a disjoint key space instead of trusting records an older producer wrote.
+ * It is computed once per process: a resident watch session keeps running the code
+ * it loaded, so hashing the files again after an edit would label its records with
+ * an identity whose code it does not run.
  */
 export function compilerIdentity(): string {
+	identity ??= hashSources();
+	return identity;
+}
+
+function hashSources(): string {
 	const sourceRoot = path.resolve(import.meta.dirname, "..");
 	const parts: Array<string> = [];
 	for (const directory of ["compiler", "driver", "store"]) {

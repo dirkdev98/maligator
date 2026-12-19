@@ -43,7 +43,11 @@ function workspace() {
 	};
 }
 
-function build(space: ReturnType<typeof workspace>, pack: string) {
+function build(
+	space: ReturnType<typeof workspace>,
+	pack: string,
+	extra: ReadonlyArray<string> = [],
+) {
 	const traceFile = path.join(space.root, `trace-${Date.now()}-${Math.random()}.json`);
 	const result = spawnSync(
 		process.execPath,
@@ -59,6 +63,7 @@ function build(space: ReturnType<typeof workspace>, pack: string) {
 			space.store,
 			"--trace",
 			traceFile,
+			...extra,
 		],
 		{ encoding: "utf8" },
 	);
@@ -100,9 +105,9 @@ describe.skipIf(!canLink)("native two-function build", () => {
 		pack = prepared;
 	}, 30 * 60_000);
 
-	test("the executable prints what Node prints for every input", () => {
+	test("two helpers emit the functions and the executable prints what Node prints", () => {
 		const space = workspace();
-		const { status, stderr, trace } = build(space, pack);
+		const { status, stderr, trace } = build(space, pack, ["--workers", "2"]);
 		expect(status, stderr).toBe(0);
 		expect(new Set(trace.families.map((family) => family.worker)).size).toBeGreaterThan(
 			1,
@@ -168,7 +173,7 @@ test("unsupported syntax is rejected with its location and produces no executabl
 	writeFileSync(
 		pack,
 		JSON.stringify({
-			abiVersion: 1,
+			abiVersion: 2,
 			identity: "no-link-inputs",
 			linkInputs: [],
 			linkArgs: [],
@@ -178,11 +183,11 @@ test("unsupported syntax is rejected with its location and produces no executabl
 	);
 	writeFileSync(
 		path.join(space.source, "left.js"),
-		"export function left(n) { return n - 1 }\n",
+		"export function left(n) { return n ** 2 }\n",
 	);
 	const { status, stderr, trace } = build(space, pack);
 	expect(status).toBe(1);
-	expect(stderr).toContain("left.js:1:34: unsupported binary operator `-`");
+	expect(stderr).toContain("left.js:1:34: unsupported binary operator `**`");
 	expect(trace.counters.linkJobs).toBe(0);
 	expect(existsSync(space.output)).toBe(false);
 });

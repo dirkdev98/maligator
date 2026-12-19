@@ -20,7 +20,7 @@ import {
 	wordAt,
 } from "../../../src/compiler/macho.ts";
 import { launchLogIsToolFree } from "../../../src/driver/tools.ts";
-import { sha256 } from "../../../src/store/store.ts";
+import { segmentPayload, sha256, Store } from "../../../src/store/store.ts";
 import {
 	captureRunManifest,
 	pairedSummary,
@@ -119,6 +119,9 @@ interface TraceFile {
 		action: string;
 		worker?: number;
 		object: string;
+		segment: string;
+		offset: number;
+		objectSize: number;
 		text: string;
 		textSize: number;
 	}>;
@@ -201,13 +204,22 @@ function codesignValid(executable: string): boolean {
 /** Where each compiled family sits in the executable and what main's calls resolve to. */
 function layout(workspace: Workspace, trace: TraceFile) {
 	const image = readMachO(readFileSync(workspace.output));
-	const blob = (digest: string) =>
-		readFileSync(
-			path.join(workspace.store, "blobs", digest.slice(0, 2), digest.slice(2)),
-		);
+	const store = new Store(workspace.store);
+	const objectOf = (family: TraceFile["families"][number]) => {
+		const segment = store.readSegment(family.segment);
+		const object =
+			segment &&
+			segmentPayload(segment, {
+				offset: family.offset,
+				length: family.objectSize,
+				digest: family.object,
+			});
+		if (!object) throw new Error(`object of ${family.id} is missing from the store`);
+		return object;
+	};
 	const families = Object.fromEntries(
 		trace.families.map((family) => {
-			const object = readMachO(blob(family.object));
+			const object = readMachO(objectOf(family));
 			const text = sectionContent(object, findSection(object, "__TEXT", "__text"));
 			return [
 				family.id,
@@ -223,7 +235,7 @@ function layout(workspace: Workspace, trace: TraceFile) {
 		}),
 	);
 	const main = trace.families.find((family) => family.id === "main.js#<module>")!;
-	const mainObject = readMachO(blob(main.object));
+	const mainObject = readMachO(objectOf(main));
 	const mainAddress = symbolAddress(image, main.symbol)!;
 	const calls = relocationsOf(mainObject, findSection(mainObject, "__TEXT", "__text"))
 		.filter((relocation) => relocation.symbol?.startsWith("_mal$"))

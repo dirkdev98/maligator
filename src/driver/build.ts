@@ -1,27 +1,56 @@
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import * as path from "node:path";
-import type { ImportFact, ModuleOutline, TargetOptions } from "../compiler/compile.ts";
+import {
+	familyInputs,
+	localInputs,
+	solveProgram,
+	verifySymbolClosure,
+} from "../compiler/compile.ts";
+import type {
+	FamilyInputs,
+	FamilySummary,
+	ModuleOutline,
+	ProgramFacts,
+	TargetOptions,
+} from "../compiler/compile.ts";
 import { CompileError } from "../compiler/diagnostics.ts";
 import type { Diagnostic } from "../compiler/diagnostics.ts";
 import { resolveSpecifier } from "../compiler/graph.ts";
 import type { ExportInterface, ModuleRole } from "../compiler/graph.ts";
-import { recordKey, sha256, Store } from "../store/store.ts";
+import { recordKey, segmentPayload, sha256, Store } from "../store/store.ts";
 import { compilerIdentity } from "./identity.ts";
 import { linkAndPublish } from "./link.ts";
-import type { PublishedProduct } from "./link.ts";
+import type { PublishFault, PublishedProduct } from "./link.ts";
 import { readPack } from "./pack.ts";
-import { InProcessExecutor, ThreadPool } from "./pool.ts";
-import type { Executor } from "./pool.ts";
-import type { FamilyOutput, JobReply, JobRequest } from "./protocol.ts";
+import type { RuntimePack } from "./pack.ts";
+import { Scheduler } from "./pool.ts";
+import type { JobResult, SchedulePolicy } from "./pool.ts";
+import type { FamilyOutput, JobRequest } from "./protocol.ts";
 import { Trace } from "./trace.ts";
+
+/**
+ * `full` keeps every record; `keys` computes record keys and encodes records but
+ * writes none; `off` computes no keys, reads no records and links from a scratch
+ * directory, so it measures what persistence costs a cold build.
+ */
+export type Persistence = "full" | "keys" | "off";
+
+export type BuildFault = "duplicate-late-reply" | PublishFault;
 
 export interface BuildOptions {
 	readonly entry: string;
 	readonly output: string;
 	readonly pack: string;
 	readonly store: string;
-	/** Worker threads; 0 runs every job on the coordinator thread. */
-	readonly workers: number;
+	readonly schedule: SchedulePolicy;
+	readonly persistence: Persistence;
+	/** Test-only seed that shuffles job order and delays completions. */
+	readonly perturb?: number;
+	readonly fault?: BuildFault;
+	readonly measureTransport?: boolean;
+	/** Lists every family of the product in the trace, reading records of reused modules. */
+	readonly listFamilies?: boolean;
 }
 
 /**
@@ -43,31 +72,57 @@ interface Observation {
 	readonly digest: string | null;
 }
 
-interface ModuleState {
-	readonly id: string;
-	readonly role: ModuleRole;
-	readonly digest: string;
-	readonly outline: ModuleOutline;
-}
+/** A family as records keep it: no thread, no timing. */
+type FamilyRecord = Omit<FamilyOutput, "worker" | "name">;
 
 interface FamilyState {
-	readonly module: string;
 	readonly name: string;
 	readonly key: string;
-	readonly facts: ReadonlyArray<ImportFact>;
-	readonly output: FamilyOutput;
+	readonly output: FamilyRecord;
+}
+
+/**
+ * What one source revision of a module produced: its outline and the families
+ * emitted for it, newest first. Families keep entries for earlier facts, so a change
+ * that is later undone finds its records again.
+ */
+interface ModuleRecord {
+	readonly outline: ModuleOutline;
+	readonly families: ReadonlyArray<FamilyState>;
+}
+
+/** One link input: an archive holding exactly the current families of a module. */
+interface Bucket {
+	/** Digest over the member object digests in link order. */
+	readonly members: string;
+	/** Store segment that is the archive. */
+	readonly archive: string;
+}
+
+interface HeadModule {
+	readonly id: string;
+	readonly path: string;
+	readonly role: ModuleRole;
+	readonly digest: string;
+	readonly imports: ReadonlyArray<string>;
+	readonly exports: ModuleOutline["exports"];
+	readonly symbols: ReadonlyArray<string>;
+	readonly bucket: Bucket;
 }
 
 /**
  * The snapshot a later build validates before it opens anything: every observed
- * input, the module graph with its interfaces, each family's record key and the
- * published product. Families are listed in link order.
+ * input, the module graph with interfaces and link order, one bucket per module and
+ * the published product. Family records stay in per-module records, so the head
+ * stays small and an unchanged build reads nothing else.
  */
-interface ProductManifest {
+interface ProductHead {
+	readonly schema: 2;
 	readonly root: string;
+	readonly entry: string;
 	readonly observations: ReadonlyArray<Observation>;
-	readonly modules: ReadonlyArray<ModuleState>;
-	readonly families: ReadonlyArray<FamilyState>;
+	/** In discovery order, which is also link order. */
+	readonly modules: ReadonlyArray<HeadModule>;
 	readonly product: { readonly digest: string; readonly size: number };
 }
 
@@ -111,149 +166,1112 @@ class Observer {
 	}
 }
 
-interface ModuleNode {
-	readonly id: string;
-	readonly path: string;
-	readonly role: ModuleRole;
-	readonly digest: string;
-	readonly source: Uint8Array;
-	outline?: ModuleOutline;
-	origin: "product" | "record" | "compiled";
-	owner?: number;
-	pending: Set<string>;
-	readonly emitted: Map<string, FamilyOutput>;
+/**
+ * State a resident watch session keeps between builds: warm workers and the head
+ * of the last published product, so a rebuild neither restarts threads nor rereads
+ * the head. Every build still validates all inputs from their bytes. Without
+ * persistence the session owns a scratch store that exists only to hand objects to
+ * ld; workers keep writing to the root they started with, so it lives as long as
+ * they do.
+ */
+export class BuildSession {
+	head: ProductHead | undefined;
+	#scheduler: Scheduler | undefined;
+	#scratch: string | undefined;
+
+	storeRoot(options: BuildOptions): string {
+		if (options.persistence === "full") return options.store;
+		this.#scratch ??= mkdtempSync(path.join(tmpdir(), "mal-poc-build-"));
+		return this.#scratch;
+	}
+
+	scheduler(options: BuildOptions): Scheduler {
+		this.#scheduler ??= new Scheduler({
+			storeRoot: this.storeRoot(options),
+			policy: options.schedule,
+			...(options.perturb === undefined ? {} : { perturb: options.perturb }),
+			...(options.fault === "duplicate-late-reply" ? { fault: options.fault } : {}),
+			...(options.measureTransport ? { measureTransport: true } : {}),
+		});
+		return this.#scheduler;
+	}
+
+	async close(): Promise<void> {
+		await this.#scheduler?.close();
+		if (this.#scratch) rmSync(this.#scratch, { recursive: true, force: true });
+	}
 }
 
 export async function build(
 	options: BuildOptions,
 	trace = new Trace(),
+	session?: BuildSession,
 ): Promise<BuildOutcome> {
 	trace.mark("buildStart");
-	const store = new Store(options.store);
-	const compiler = trace.stage("identity", compilerIdentity);
-	const pack = trace.stage("pack", () => readPack(options.pack));
-	const target: TargetOptions = { minimumOs: pack.minimumOs, sdk: pack.sdk.version };
-	const entry = path.resolve(options.entry);
-	const output = path.resolve(options.output);
-	const productKey = recordKey(compiler, "product", entry, output, pack.identity);
-	const observer = new Observer(trace);
-	const previous = trace.stage("manifest", () =>
-		store.getRecord<ProductManifest>("product", productKey),
-	);
-	const finish = (mode: BuildMode, product: PublishedProduct): BuildOutcome => {
+	const persist = options.persistence;
+	const ownSession = session === undefined;
+	const active = session ?? new BuildSession();
+	const store = new Store(active.storeRoot(options));
+	const durable = persist === "full" ? store : undefined;
+	const scheduler = active.scheduler(options);
+	try {
+		const compiler = trace.stage("identity", compilerIdentity);
+		const pack = trace.stage("pack", () => readPack(options.pack));
+		const target: TargetOptions = { minimumOs: pack.minimumOs, sdk: pack.sdk.version };
+		const entry = path.resolve(options.entry);
+		const output = path.resolve(options.output);
+		const productKey = recordKey(compiler, "product", entry, output, pack.identity);
+		const previous =
+			session?.head ?? trace.stage("head", () => readHead(durable, productKey));
+		const run = new BuildRun({
+			options,
+			trace,
+			store,
+			durable,
+			scheduler,
+			compiler,
+			target,
+			pack,
+			entry,
+			output,
+			productKey,
+			previous,
+		});
+		const outcome = await run.execute();
+		if (session && persist === "full") session.head = run.committedHead;
+		return outcome;
+	} finally {
+		if (ownSession) await trace.stageAsync("shutdown", () => active.close());
+	}
+}
+
+function readHead(store: Store | undefined, key: string): ProductHead | undefined {
+	const head = store?.getRecord<ProductHead>("product", key);
+	return head?.schema === 2 ? head : undefined;
+}
+
+interface Node {
+	readonly id: string;
+	readonly path: string;
+	readonly role: ModuleRole;
+	readonly digest: string;
+	readonly source: Uint8Array;
+	/** From the previous head; undefined for a module this build discovered. */
+	readonly prior: HeadModule | undefined;
+	outline: ModuleOutline | undefined;
+	exports: ModuleOutline["exports"] | undefined;
+	imports: ReadonlyArray<string> | undefined;
+	/** Participant holding the analyzed module resident, set once a compile job ran. */
+	owner: number | undefined;
+	compileJob: number | undefined;
+	/** Families the compile job emitted eagerly. */
+	readonly emitted: Map<string, FamilyOutput>;
+	/** Current families in outline order, once resolved. */
+	families: Array<{ readonly state: FamilyState; readonly fresh: boolean }> | undefined;
+	bucket: Bucket | undefined;
+	record: ModuleRecord | undefined;
+	recordLoaded: boolean;
+	resolving: boolean;
+	/** The module record must be rewritten: new outline or new families. */
+	changed: boolean;
+}
+
+interface RunContext {
+	readonly options: BuildOptions;
+	readonly trace: Trace;
+	readonly store: Store;
+	readonly durable: Store | undefined;
+	readonly scheduler: Scheduler;
+	readonly compiler: string;
+	readonly target: TargetOptions;
+	readonly pack: RuntimePack;
+	readonly entry: string;
+	readonly output: string;
+	readonly productKey: string;
+	readonly previous: ProductHead | undefined;
+}
+
+/**
+ * One build. The previous head selects the least work its evidence supports:
+ * nothing, a relink, the changed modules only, or a rediscovery of the graph that
+ * still reuses every record whose key matches. Families are resolved as soon as the
+ * interfaces they read are known, so no barrier waits for the whole graph.
+ */
+class BuildRun {
+	readonly #c: RunContext;
+	readonly #observer: Observer;
+	readonly #nodes = new Map<string, Node>();
+	readonly #waiters = new Map<string, Set<Node>>();
+	readonly #work = new Set<Promise<void>>();
+	readonly #failures: Array<unknown> = [];
+	readonly #diagnostics: Array<Diagnostic> = [];
+	readonly #segments = new Map<string, Uint8Array | null>();
+	readonly #freshSegments = new Map<string, number>();
+	/** Solved once per build, only when some module defines or reads constants. */
+	#program: ProgramFacts | undefined;
+	/** Modules whose resolution waits for the program's facts. */
+	readonly #deferred = new Set<Node>();
+	#observations: Array<Observation> | undefined;
+	#rootDirectory = "";
+	committedHead: ProductHead | undefined;
+
+	constructor(context: RunContext) {
+		this.#c = context;
+		this.#observer = new Observer(context.trace);
+	}
+
+	async execute(): Promise<BuildOutcome> {
+		const { trace, previous } = this.#c;
+		this.#c.scheduler.begin(trace);
+		if (previous) {
+			const changed = trace.stage("validate-inputs", () =>
+				previous.observations.filter(
+					(entry) => this.#observer.peek(entry.path).digest !== entry.digest,
+				),
+			);
+			trace.details.changedInputs = changed.map((entry) => entry.path);
+			if (changed.length === 0) {
+				const intact = trace.stage("verify-product", () =>
+					productIntact(this.#c.output, previous.product, trace),
+				);
+				if (intact) {
+					trace.mark("records");
+					trace.mark("published");
+					this.committedHead = previous;
+					return this.#finish("unchanged", { path: this.#c.output, ...previous.product });
+				}
+			}
+			const modulePaths = new Map(
+				previous.modules.map((module) => [module.path, module]),
+			);
+			if (changed.every((entry) => modulePaths.has(entry.path))) {
+				return await this.#incremental(
+					previous,
+					changed.map((entry) => modulePaths.get(entry.path)!.id),
+				);
+			}
+			trace.details.rediscoverBecause = changed
+				.filter((entry) => !modulePaths.has(entry.path))
+				.map((entry) => entry.path);
+		}
+		return await this.#rediscover();
+	}
+
+	/**
+	 * Only module sources changed: start from the previous graph, analyze just the
+	 * changed modules, and widen to importers only when an interface changed. A
+	 * changed import list falls back to rediscovery, which rebuilds the edges.
+	 */
+	async #incremental(
+		previous: ProductHead,
+		dirty: ReadonlyArray<string>,
+	): Promise<BuildOutcome> {
+		const { trace } = this.#c;
+		this.#rootDirectory = previous.root;
+		this.#observations = previous.observations.map((entry) => ({
+			path: entry.path,
+			digest: this.#observer.peek(entry.path).digest,
+		}));
+		for (const prior of previous.modules) {
+			const observed = this.#observer.peek(prior.path);
+			if (observed.bytes === null || observed.digest === null)
+				return await this.#rediscover();
+			const node = this.#createNode(prior.id, prior.path, prior.role, observed, prior);
+			if (!dirty.includes(prior.id)) {
+				node.exports = prior.exports;
+				node.imports = prior.imports;
+				node.bucket = prior.bucket;
+			}
+		}
+		trace.details.dirtyModules = [...dirty];
+		await trace.stageAsync("discover", async () => {
+			for (const id of dirty) this.#compile(this.#nodes.get(id)!, { want: [] });
+			await this.#drain();
+		});
+		for (const id of dirty) {
+			const node = this.#nodes.get(id)!;
+			if (!sameList(node.imports!, node.prior!.imports)) {
+				trace.details.rediscoverBecause = `imports of ${id} changed`;
+				return await this.#rediscover();
+			}
+			// A constant's value flows through re-exported constants to transitive
+			// importers, so only a full visit finds every family that reads it.
+			if (
+				!sameJson(constantExports(node.exports!), constantExports(node.prior!.exports))
+			) {
+				trace.details.rediscoverBecause = `constants of ${id} changed`;
+				return await this.#rediscover();
+			}
+		}
+		await trace.stageAsync("emit", async () => {
+			for (const id of dirty) {
+				const node = this.#nodes.get(id)!;
+				this.#resolve(node);
+				if (!sameJson(node.exports, node.prior!.exports)) {
+					for (const importer of this.#importersOf(id)) this.#reopen(importer);
+				}
+			}
+			await this.#drain();
+		});
+		return await this.#publish();
+	}
+
+	/** Visits the graph from the entry, reusing outlines and families by record key. */
+	async #rediscover(): Promise<BuildOutcome> {
+		const { trace } = this.#c;
+		this.#nodes.clear();
+		this.#waiters.clear();
+		this.#program = undefined;
+		this.#deferred.clear();
+		this.#observations = undefined;
+		const entry = this.#c.entry;
+		const scope = packageScope(entry, this.#observer);
+		this.#rootDirectory = scope.root;
+		const entryId = path.relative(scope.root, entry).split(path.sep).join("/");
+		if (!entry.endsWith(".mjs") && !scope.module) {
+			throw new CompileError([
+				{
+					file: entryId,
+					line: 1,
+					column: 1,
+					message: `unsupported CommonJS entry: no package.json declares "type": "module"`,
+				},
+			]);
+		}
+		await trace.stageAsync("discover", async () => {
+			this.#visit(entryId, "entry");
+			await this.#drain();
+		});
+		return await this.#publish();
+	}
+
+	#createNode(
+		id: string,
+		file: string,
+		role: ModuleRole,
+		observed: { bytes: Uint8Array | null; digest: string | null },
+		prior: HeadModule | undefined,
+	): Node {
+		const node: Node = {
+			id,
+			path: file,
+			role,
+			digest: observed.digest!,
+			source: observed.bytes!,
+			prior,
+			outline: undefined,
+			exports: undefined,
+			imports: undefined,
+			owner: undefined,
+			compileJob: undefined,
+			emitted: new Map(),
+			families: undefined,
+			bucket: undefined,
+			record: undefined,
+			recordLoaded: false,
+			resolving: false,
+			changed: false,
+		};
+		this.#nodes.set(id, node);
+		return node;
+	}
+
+	#visit(
+		id: string,
+		role: ModuleRole,
+		importer?: { id: string; line: number; column: number; specifier: string },
+	): void {
+		const existing = this.#nodes.get(id);
+		if (existing) {
+			if (existing.role !== role && importer) {
+				this.#diagnostics.push({
+					file: importer.id,
+					line: importer.line,
+					column: importer.column,
+					message: `unsupported import of the entry module ${JSON.stringify(importer.specifier)}`,
+				});
+			}
+			return;
+		}
+		this.#c.trace.count("moduleVisits");
+		const file = path.join(this.#rootDirectory, id);
+		const at = importer ?? { id, line: 1, column: 1, specifier: id };
+		const observed = this.#observer.read(file);
+		if (observed.bytes === null || observed.digest === null) {
+			this.#diagnostics.push({
+				file: at.id,
+				line: at.line,
+				column: at.column,
+				message: `cannot find module ${JSON.stringify(at.specifier)}`,
+			});
+			return;
+		}
+		if (!file.endsWith(".mjs") && !packageScope(file, this.#observer).module) {
+			this.#diagnostics.push({
+				file: at.id,
+				line: at.line,
+				column: at.column,
+				message: `unsupported CommonJS module ${JSON.stringify(id)}: its package.json does not declare "type": "module"`,
+			});
+			return;
+		}
+		const prior = this.#c.previous?.modules.find(
+			(module) => module.id === id && module.role === role,
+		);
+		const node = this.#createNode(id, file, role, observed, prior);
+		const record = this.#moduleRecord(node);
+		if (record) {
+			this.#adoptOutline(node, record.outline);
+			return;
+		}
+		// With no earlier revision to compare against, emit eagerly in the compile job;
+		// otherwise compare the outline with that revision's records first.
+		this.#compile(node, { want: prior ? [] : null });
+	}
+
+	#adoptOutline(node: Node, outline: ModuleOutline): void {
+		node.outline = outline;
+		node.exports = outline.exports;
+		node.imports = outline.imports.map((record) =>
+			resolveSpecifier(node.id, record.specifier)!,
+		);
+		if (this.#observations === undefined) {
+			for (const record of outline.imports) {
+				this.#visit(resolveSpecifier(node.id, record.specifier)!, "dependency", {
+					id: node.id,
+					line: record.line,
+					column: record.column,
+					specifier: record.specifier,
+				});
+			}
+			this.#resolve(node);
+		}
+		for (const waiter of this.#waiters.get(node.id) ?? []) this.#resolve(waiter);
+		this.#waiters.delete(node.id);
+	}
+
+	#compile(
+		node: Node,
+		request: {
+			want: ReadonlyArray<string> | null;
+			facts?: Record<string, FamilyInputs>;
+			afterOutline?: () => void;
+		},
+		parent?: number,
+	): void {
+		const job = this.#c.scheduler.nextJob();
+		node.compileJob = job;
+		this.#track(
+			this.#run(
+				{
+					type: "compile",
+					job,
+					moduleId: node.id,
+					role: node.role,
+					digest: node.digest,
+					source: node.source,
+					want: request.want,
+					facts: request.facts ?? {},
+					target: this.#c.target,
+				},
+				{
+					costUs: estimateCompileUs(node.source.length),
+					...(parent === undefined ? {} : { parent }),
+				},
+			).then((result) => {
+				node.owner = result.participant;
+				for (const family of result.reply.emitted) node.emitted.set(family.name, family);
+				if (node.outline === undefined) {
+					node.changed = true;
+					this.#adoptOutline(node, result.reply.outline!);
+				}
+				request.afterOutline?.();
+			}),
+		);
+	}
+
+	/** Re-resolves an unchanged module whose imported interfaces changed. */
+	#reopen(node: Node): void {
+		// A changed module resolves after every outline arrived, so it already read the new interfaces.
+		if (node.resolving) return;
+		if (node.outline === undefined) {
+			const record = this.#moduleRecord(node);
+			if (!record) {
+				this.#compile(node, { want: [], afterOutline: () => this.#resolve(node) });
+				return;
+			}
+			node.outline = record.outline;
+		}
+		node.families = undefined;
+		node.bucket = undefined;
+		this.#resolve(node);
+	}
+
+	#importersOf(id: string): Array<Node> {
+		return [...this.#nodes.values()].filter((node) => node.imports?.includes(id));
+	}
+
+	/**
+	 * Decides every family of a module once the interfaces it reads are known: a
+	 * family emitted in this build, a record with an equal key, or a new emission on
+	 * the module's owner.
+	 */
+	#resolve(node: Node): void {
+		if (node.resolving || node.outline === undefined) return;
+		for (const imported of node.imports!) {
+			const target = this.#nodes.get(imported);
+			if (target === undefined) return;
+			if (target.exports === undefined) {
+				const waiting = this.#waiters.get(imported) ?? new Set();
+				waiting.add(node);
+				this.#waiters.set(imported, waiting);
+				return;
+			}
+		}
+		if (this.#program === undefined && this.#needsProgram(node)) {
+			this.#deferred.add(node);
+			return;
+		}
+		node.resolving = true;
+		const { trace, compiler, target, options } = this.#c;
+		for (const record of node.outline.imports) {
+			const imported = resolveSpecifier(node.id, record.specifier)!;
+			for (const name of record.names) {
+				if (this.#interfaceOf(imported, name).kind === "missing") {
+					this.#diagnostics.push({
+						file: node.id,
+						line: record.line,
+						column: record.column,
+						message: `${JSON.stringify(record.specifier)} has no export \`${name}\``,
+					});
+				}
+			}
+		}
+		const record = this.#moduleRecord(node);
+		const known = new Map(
+			[...(this.#priorRecord(node)?.families ?? []), ...(record?.families ?? [])].map(
+				(family) => [family.key, family],
+			),
+		);
+		const slots: Array<{ state: FamilyState; fresh: boolean } | undefined> = [];
+		const missing: Record<string, FamilyInputs> = {};
+		const missingSlots: Array<{ index: number; name: string; key: string }> = [];
+		for (const summary of node.outline.families) {
+			trace.count("familyVisits");
+			const inputs = this.#familyInputs(node, summary);
+			const key =
+				options.persistence === "off"
+					? ""
+					: familyRecordKey(compiler, node, summary, inputs, target);
+			if (options.persistence !== "off") trace.count("familyKeys");
+			const fresh = node.emitted.get(summary.name);
+			if (fresh) {
+				slots.push({
+					state: { name: summary.name, key, output: toRecord(fresh) },
+					fresh: true,
+				});
+				continue;
+			}
+			const reusable = key === "" ? undefined : known.get(key);
+			if (reusable) {
+				slots.push({ state: reusable, fresh: false });
+				continue;
+			}
+			missing[summary.name] = inputs;
+			missingSlots.push({ index: slots.length, name: summary.name, key });
+			slots.push(undefined);
+		}
+		const complete = (emitted: ReadonlyArray<FamilyOutput>) => {
+			const byName = new Map(emitted.map((family) => [family.name, family]));
+			for (const { index, name, key } of missingSlots) {
+				const output = byName.get(name);
+				if (!output) throw new Error(`${node.id}#${name} was not emitted`);
+				node.emitted.set(name, output);
+				slots[index] = { state: { name, key, output: toRecord(output) }, fresh: true };
+			}
+			node.families = slots.map((slot) => slot!);
+			if (missingSlots.length > 0 || !record) node.changed = true;
+		};
+		if (missingSlots.length === 0) {
+			complete([]);
+			return;
+		}
+		const names = Object.keys(missing);
+		if (node.owner !== undefined) {
+			const job = this.#c.scheduler.nextJob();
+			this.#track(
+				this.#run(
+					{
+						type: "emit",
+						job,
+						moduleId: node.id,
+						digest: node.digest,
+						facts: missing,
+						target,
+					},
+					{
+						owner: node.owner,
+						costUs: estimateEmitUs(names.length),
+						...(node.compileJob === undefined ? {} : { parent: node.compileJob }),
+					},
+				).then((result) => complete(result.reply.emitted)),
+			);
+			return;
+		}
+		// Not resident: a family record went missing, or only imported interfaces changed.
+		const job = this.#c.scheduler.nextJob();
+		node.compileJob = job;
+		this.#track(
+			this.#run(
+				{
+					type: "compile",
+					job,
+					moduleId: node.id,
+					role: node.role,
+					digest: node.digest,
+					source: node.source,
+					want: names,
+					facts: missing,
+					target,
+				},
+				{ costUs: estimateCompileUs(node.source.length) },
+			).then((result) => {
+				node.owner = result.participant;
+				complete(result.reply.emitted);
+			}),
+		);
+	}
+
+	#interfaceOf(moduleId: string, name: string): ExportInterface {
+		return (
+			this.#nodes.get(moduleId)?.exports?.find((entry) => entry.name === name)
+				?.interface ?? {
+				kind: "missing",
+			}
+		);
+	}
+
+	/**
+	 * Whether the module's resolution waits for the program's facts: it defines
+	 * constants, whose initialization only the program can check, reads one, or
+	 * calls an import that is not a function, which the program diagnoses.
+	 */
+	#needsProgram(node: Node): boolean {
+		const outline = node.outline!;
+		return (
+			outline.constants.length > 0 ||
+			outline.families.some(
+				(summary) =>
+					summary.reads.length > 0 ||
+					summary.consumes.some(
+						(consumed) =>
+							this.#interfaceOf(
+								resolveSpecifier(node.id, consumed.specifier)!,
+								consumed.imported,
+							).kind !== "function",
+					),
+			)
+		);
+	}
+
+	/**
+	 * Everything outside a family's body that shapes its bytes. Calls need only the
+	 * callee's interface; constant values come from the program.
+	 */
+	#familyInputs(node: Node, summary: FamilySummary): FamilyInputs {
+		const outline = node.outline!;
+		return {
+			...localInputs(outline, summary),
+			calls: summary.consumes.map((consumed) => {
+				const callee = this.#interfaceOf(
+					resolveSpecifier(node.id, consumed.specifier)!,
+					consumed.imported,
+				);
+				if (callee.kind !== "function")
+					throw new Error(
+						`${node.id}#${summary.name} calls ${consumed.imported}, not a function`,
+					);
+				return { ...consumed, symbol: callee.symbol };
+			}),
+			constants:
+				summary.reads.length === 0
+					? []
+					: familyInputs(this.#program!, outline, summary).constants,
+		};
+	}
+
+	/**
+	 * Solves the program's facts once every module has an outline, then resolves the
+	 * modules that waited for them. A module this build did not analyze contributes
+	 * the outline from its record, or is analyzed again when the record is gone.
+	 */
+	#resolveDeferred(): void {
+		for (const node of this.#nodes.values()) {
+			if (node.outline !== undefined) continue;
+			const record = this.#moduleRecord(node);
+			if (record) node.outline = record.outline;
+			else this.#compile(node, { want: [] });
+		}
+		if (this.#work.size > 0) return;
+		const nodes = [...this.#nodes.values()];
+		this.#program = solveProgram(
+			nodes.find((node) => node.role === "entry")!.id,
+			new Map(nodes.map((node) => [node.id, node.outline!])),
+		);
+		this.#c.trace.count("programSolves");
+		const reported = new Set(
+			this.#diagnostics.map((diagnostic) => JSON.stringify(diagnostic)),
+		);
+		for (const diagnostic of this.#program.diagnostics) {
+			if (!reported.has(JSON.stringify(diagnostic))) this.#diagnostics.push(diagnostic);
+		}
+		this.#rethrow();
+		const deferred = [...this.#deferred];
+		this.#deferred.clear();
+		for (const node of deferred) this.#resolve(node);
+	}
+
+	#moduleRecord(node: Node): ModuleRecord | undefined {
+		if (!node.recordLoaded) {
+			node.recordLoaded = true;
+			node.record = this.#c.durable?.getRecord<ModuleRecord>(
+				"module",
+				moduleKey(this.#c.compiler, node),
+			);
+		}
+		return node.record;
+	}
+
+	/** The record of the module's previous revision, whose unchanged families still match by key. */
+	#priorRecord(node: Node): ModuleRecord | undefined {
+		if (!node.prior || node.prior.digest === node.digest) return undefined;
+		return this.#c.durable?.getRecord<ModuleRecord>(
+			"module",
+			moduleKey(this.#c.compiler, {
+				id: node.id,
+				role: node.role,
+				digest: node.prior.digest,
+			}),
+		);
+	}
+
+	async #run(
+		request: JobRequest,
+		placement: Parameters<Scheduler["run"]>[1],
+	): Promise<JobResult> {
+		return await this.#c.scheduler.run(request, placement);
+	}
+
+	#track(promise: Promise<void>): void {
+		const tracked = promise.catch((error: unknown) => {
+			this.#failures.push(error);
+		});
+		this.#work.add(tracked);
+		void tracked.finally(() => this.#work.delete(tracked));
+	}
+
+	/**
+	 * Waits until no job is outstanding; replies may start further jobs while it
+	 * waits. Modules waiting for the program's facts resolve once nothing else runs,
+	 * when every outline this build will see has arrived.
+	 */
+	async #drain(): Promise<void> {
+		for (;;) {
+			while (this.#work.size > 0) await Promise.all([...this.#work]);
+			this.#rethrow();
+			if (this.#deferred.size === 0) return;
+			this.#resolveDeferred();
+		}
+	}
+
+	#rethrow(): void {
+		const diagnostics = [...this.#diagnostics];
+		for (const failure of this.#failures) {
+			if (failure instanceof CompileError) diagnostics.push(...failure.diagnostics);
+			else throw failure;
+		}
+		if (diagnostics.length > 0) {
+			throw new CompileError(
+				diagnostics.sort(
+					(left, right) =>
+						left.file.localeCompare(right.file) ||
+						left.line - right.line ||
+						left.column - right.column ||
+						left.message.localeCompare(right.message),
+				),
+			);
+		}
+	}
+
+	/** Assembles buckets, links, publishes, and only then commits records and the head. */
+	async #publish(): Promise<BuildOutcome> {
+		const { trace, store, scheduler } = this.#c;
+		for (const node of this.#nodes.values()) {
+			if (node.families === undefined && node.bucket === undefined) {
+				throw new Error(`${node.id} has neither families nor a bucket`);
+			}
+		}
+		let lost = trace.stage("buckets", () => this.#assembleBuckets());
+		if (lost.length > 0) {
+			// A bucket archive or member segment failed verification: re-emit those families.
+			await trace.stageAsync("recover", async () => {
+				for (const node of lost) this.#recover(node);
+				await this.#drain();
+			});
+			lost = trace.stage("buckets", () => this.#assembleBuckets());
+			if (lost.length > 0)
+				throw new Error(`cannot recover ${lost.map((node) => node.id).join(", ")}`);
+		}
+		trace.mark("records");
+		await trace.stageAsync("release", () => scheduler.releaseAll());
+		const modules = [...this.#nodes.values()];
+		// Nothing links, publishes or persists unless every reference resolves.
+		verifySymbolClosure(
+			modules.flatMap((node) =>
+				(node.families ?? []).map((family) => ({
+					name: `${node.id}#${family.state.name}`,
+					defines: family.state.output.defines,
+					references: family.state.output.references,
+				})),
+			),
+			modules.flatMap((node) => (node.families ? [] : node.prior!.symbols)),
+		);
+		const product = linkAndPublish(trace, {
+			pack: this.#c.pack,
+			inputs: modules.map((node) => store.segmentPath(node.bucket!.archive)),
+			order: modules.flatMap((node) => this.#symbols(node)),
+			output: this.#c.output,
+			store,
+			...(this.#c.options.fault === "kill-before-publish" ||
+			this.#c.options.fault === "kill-after-publish"
+				? { fault: this.#c.options.fault }
+				: {}),
+		});
+		trace.stage("persist", () => this.#persist(modules, product));
+		return this.#finish(
+			modules.some((node) => node.compileJob !== undefined || node.changed) ||
+				trace.counters.emissions > 0
+				? "built"
+				: "relinked",
+			product,
+		);
+	}
+
+	#symbols(node: Node): Array<string> {
+		if (node.families) return node.families.map((family) => family.state.output.symbol);
+		return [...node.prior!.symbols];
+	}
+
+	/**
+	 * Gives every module one archive holding exactly its current families. A bucket
+	 * whose members are unchanged reuses its verified archive; a job segment that
+	 * holds exactly the module's families is used as is; anything else is assembled
+	 * from verified member bytes. Returns modules whose bytes could not be verified.
+	 */
+	#assembleBuckets(): Array<Node> {
+		const { trace, store } = this.#c;
+		const lost: Array<Node> = [];
+		this.#freshSegments.clear();
+		for (const node of this.#nodes.values()) {
+			for (const family of node.families ?? []) {
+				if (family.fresh) {
+					const segment = family.state.output.segment;
+					this.#freshSegments.set(segment, (this.#freshSegments.get(segment) ?? 0) + 1);
+				}
+			}
+		}
+		for (const node of this.#nodes.values()) {
+			const reused = node.bucket ?? this.#reusableBucket(node);
+			if (reused) {
+				if (this.#verifyArchive(reused.archive)) {
+					node.bucket = reused;
+					trace.count("bucketsReused");
+					continue;
+				}
+				node.bucket = undefined;
+				// A damaged archive says nothing about its members, which may live in other
+				// segments: assemble it again from them once the families are known.
+				if (node.families === undefined) {
+					lost.push(node);
+					continue;
+				}
+			}
+			const families = node.families!;
+			const members = membersDigest(families.map((family) => family.state.output.object));
+			const segment = families[0]?.state.output.segment;
+			const exact =
+				segment !== undefined &&
+				families.every(
+					(family) => family.fresh && family.state.output.segment === segment,
+				) &&
+				this.#freshSegments.get(segment) === families.length;
+			if (exact) {
+				node.bucket = { members, archive: segment };
+				continue;
+			}
+			const payloads: Array<Uint8Array> = [];
+			for (const family of families) {
+				const bytes = this.#member(family.state.output);
+				if (bytes === undefined) {
+					lost.push(node);
+					break;
+				}
+				payloads.push(bytes);
+			}
+			if (payloads.length !== families.length) continue;
+			const stored = store.putSegment(payloads);
+			// The same members rebuild a damaged archive under its old digest.
+			this.#segments.delete(stored.segment);
+			trace.count("bucketsAssembled");
+			node.bucket = { members, archive: stored.segment };
+		}
+		return lost;
+	}
+
+	/** The previous bucket, when this build resolved the same members in the same order. */
+	#reusableBucket(node: Node): Bucket | undefined {
+		const prior = node.prior?.bucket;
+		if (!prior || !node.families) return undefined;
+		const members = membersDigest(
+			node.families.map((family) => family.state.output.object),
+		);
+		return members === prior.members ? prior : undefined;
+	}
+
+	#verifyArchive(digest: string): boolean {
+		if (this.#freshSegments.has(digest)) return true;
+		const bytes = this.#segment(digest);
+		this.#c.trace.count("linkInputsVerified");
+		this.#c.trace.count("linkInputBytesVerified", bytes?.length ?? 0);
+		return bytes !== undefined;
+	}
+
+	#segment(digest: string): Uint8Array | undefined {
+		let bytes = this.#segments.get(digest);
+		if (bytes === undefined) {
+			bytes = this.#c.store.readSegment(digest) ?? null;
+			this.#segments.set(digest, bytes);
+			this.#c.trace.count("segmentReads");
+			this.#c.trace.count("segmentBytesRead", bytes?.length ?? 0);
+		}
+		return bytes ?? undefined;
+	}
+
+	#member(output: FamilyRecord): Uint8Array | undefined {
+		const segment = this.#segment(output.segment);
+		if (segment === undefined) return undefined;
+		return segmentPayload(segment, {
+			offset: output.offset,
+			length: output.objectSize,
+			digest: output.object,
+		});
+	}
+
+	/** Re-emits every family of a module whose stored bytes failed verification. */
+	#recover(node: Node): void {
+		const { trace } = this.#c;
+		trace.count("moduleVisits");
+		const unreadable = (node.families ?? []).filter(
+			(family) => this.#member(family.state.output) === undefined,
+		);
+		const record = this.#moduleRecord(node) ?? this.#priorRecord(node);
+		if (node.outline === undefined && record) node.outline = record.outline;
+		node.families = undefined;
+		node.bucket = undefined;
+		node.resolving = false;
+		node.emitted.clear();
+		const skip = new Set(unreadable.map((family) => family.state.key));
+		// Forget records whose bytes are gone, so resolution emits those families again.
+		node.record = record
+			? {
+					outline: record.outline,
+					families: record.families.filter(
+						(family) =>
+							!skip.has(family.key) && this.#member(family.output) !== undefined,
+					),
+				}
+			: undefined;
+		node.recordLoaded = true;
+		if (node.outline === undefined) {
+			this.#compile(node, { want: [], afterOutline: () => this.#resolve(node) });
+		} else this.#resolve(node);
+	}
+
+	#persist(modules: ReadonlyArray<Node>, product: PublishedProduct): void {
+		const { options, compiler, productKey, store, trace } = this.#c;
+		if (options.persistence === "off") return;
+		const records: Array<{ kind: string; key: string; value: unknown }> = [];
+		for (const node of modules) {
+			if (!node.changed || !node.outline || !node.families) continue;
+			const current = node.families.map((family) => family.state);
+			const keys = new Set(current.map((family) => family.key));
+			const older = (this.#moduleRecord(node)?.families ?? []).filter(
+				(family) => !keys.has(family.key),
+			);
+			const record: ModuleRecord = {
+				outline: node.outline,
+				// Bounded, so a module edited many times does not grow its record forever.
+				families: [...current, ...older].slice(0, current.length * 2 + 16),
+			};
+			records.push({ kind: "module", key: moduleKey(compiler, node), value: record });
+		}
+		const head: ProductHead = {
+			schema: 2,
+			root: this.#rootDirectory,
+			entry: this.#c.entry,
+			observations: this.#observations ?? this.#observer.observations(),
+			modules: modules.map((node) => ({
+				id: node.id,
+				path: node.path,
+				role: node.role,
+				digest: node.digest,
+				imports: node.imports ?? node.prior!.imports,
+				exports: node.exports ?? node.prior!.exports,
+				symbols: this.#symbols(node),
+				bucket: node.bucket!,
+			})),
+			product: { digest: product.digest, size: product.size },
+		};
+		records.push({ kind: "product", key: productKey, value: head });
+		if (options.persistence === "keys") {
+			// Encode exactly what would be written, without writing it.
+			let encoded = 0;
+			for (const record of records) encoded += JSON.stringify(record.value).length;
+			trace.details.encodedRecordBytes = encoded;
+			return;
+		}
+		for (const record of records) store.putRecord(record.kind, record.key, record.value);
+		this.committedHead = head;
+	}
+
+	#finish(mode: BuildMode, product: PublishedProduct): BuildOutcome {
+		const { trace, store } = this.#c;
 		Object.assign(trace.counters, {
 			recordReads: store.counters.recordReads,
 			recordWrites: store.counters.recordWrites,
 			blobReads: store.counters.blobReads,
-			blobWrites: trace.counters.blobWrites + store.counters.blobWrites,
+			blobWrites: store.counters.blobWrites,
 			outputBytes:
 				trace.counters.outputBytes +
 				store.counters.blobBytesWritten +
+				store.counters.segmentBytesWritten +
 				store.counters.recordBytesWritten,
 		});
+		trace.counters.segmentWrites += store.counters.segmentWrites;
 		trace.details.mode = mode;
-		trace.details.storeCounters = store.counters;
-		return { mode, product, trace };
-	};
-
-	if (previous) {
-		const changed = trace.stage("validate", () =>
-			previous.observations.filter(
-				(entry) => observer.peek(entry.path).digest !== entry.digest,
-			),
-		);
-		trace.details.changedInputs = changed.map((entry) => entry.path);
-		if (changed.length === 0) {
-			const intact = trace.stage("verify-product", () =>
-				productIntact(output, previous.product, trace),
-			);
-			if (intact) {
-				trace.mark("records");
-				trace.mark("published");
-				for (const family of previous.families)
-					traceFamily(trace, family, "reused-product");
-				return finish("unchanged", { path: output, ...previous.product });
-			}
-			const objects = trace.stage("verify-records", () =>
-				previous.families.map((family) => verifiedObject(store, family.output.object)),
-			);
-			if (objects.every((object) => object !== undefined)) {
-				trace.mark("records");
-				for (const family of previous.families)
-					traceFamily(trace, family, "reused-product");
-				const product = linkAndPublish(trace, {
-					pack,
-					objects,
-					order: previous.families.map((family) => family.output.symbol),
-					output,
-					store,
-				});
-				store.putRecord("product", productKey, {
-					...previous,
-					product: { digest: product.digest, size: product.size },
-				});
-				return finish("relinked", product);
-			}
-			// A damaged record falls through: the general path recomputes exactly that family.
-		}
-	}
-
-	const executor: Executor =
-		options.workers === 0
-			? new InProcessExecutor(store.root)
-			: new ThreadPool(options.workers, store.root, trace);
-	// Without a previous product the graph is unknown and every module needs a job,
-	// so workers start while the coordinator reads the entry.
-	if (previous === undefined && executor instanceof ThreadPool)
-		executor.prestart(options.workers);
-	try {
-		const graph = await trace.stageAsync("discover", () =>
-			discover(entry, observer, store, compiler, executor, target, trace, previous),
-		);
-		const families = await trace.stageAsync("emit", () =>
-			resolveFamilies(graph, store, compiler, executor, target, trace, previous),
-		);
-		trace.mark("records");
-		const product = linkAndPublish(trace, {
-			pack,
-			objects: families.map((family) => store.blobPath(family.output.object)),
-			order: families.map((family) => family.output.symbol),
-			output,
-			store,
-		});
-		trace.stage("persist", () => {
-			for (const node of graph.modules.values()) {
-				if (node.origin === "compiled") {
-					store.putRecord("module", moduleKey(compiler, node), node.outline!);
-				}
-			}
+		trace.details.storeCounters = { ...store.counters };
+		if (!this.#c.options.listFamilies) return { mode, product, trace };
+		// Counters are final above: the reads below only describe reused modules in the trace.
+		for (const node of this.#nodes.values()) {
+			const families: ReadonlyArray<{
+				state: FamilyState;
+				fresh: boolean;
+				action?: "reused-product" | "reused-record";
+			}> = node.families ?? this.#currentFamilies(node, "reused-product");
 			for (const family of families) {
-				if (family.fresh) store.putRecord("family", family.key, family.output);
+				const output = node.emitted.get(family.state.name);
+				trace.families.push({
+					id: `${node.id}#${family.state.name}`,
+					symbol: family.state.output.symbol,
+					action: family.fresh ? "emitted" : (family.action ?? "reused-record"),
+					...(family.fresh && output ? { worker: output.worker } : {}),
+					object: family.state.output.object,
+					segment: family.state.output.segment,
+					offset: family.state.output.offset,
+					objectSize: family.state.output.objectSize,
+					text: family.state.output.text,
+					textSize: family.state.output.textSize,
+				});
 			}
-			const manifest: ProductManifest = {
-				root: graph.root,
-				observations: observer.observations(),
-				modules: [...graph.modules.values()].map((node) => ({
-					id: node.id,
-					role: node.role,
-					digest: node.digest,
-					outline: node.outline!,
-				})),
-				families: families.map(({ module, name, key, facts, output }) => ({
-					module,
-					name,
-					key,
-					facts,
-					output,
-				})),
-				product: { digest: product.digest, size: product.size },
-			};
-			store.putRecord("product", productKey, manifest);
-		});
-		return finish("built", product);
-	} finally {
-		await trace.stageAsync("shutdown", () => executor.close());
+		}
+		return { mode, product, trace };
 	}
+
+	/** The families of a module carried over from the previous head, read back from its record. */
+	#currentFamilies(
+		node: Node,
+		action: "reused-product" | "reused-record",
+	): Array<{ state: FamilyState; fresh: boolean; action: typeof action }> {
+		const prior = node.prior;
+		const record = this.#c.durable?.getRecord<ModuleRecord>(
+			"module",
+			moduleKey(this.#c.compiler, node),
+		);
+		if (!prior || !record) return [];
+		const bySymbol = new Map<string, FamilyState>();
+		for (const family of [...record.families].reverse())
+			bySymbol.set(family.output.symbol, family);
+		const current = prior.symbols.map((symbol) => bySymbol.get(symbol));
+		if (current.some((family) => family === undefined)) return [];
+		if (
+			membersDigest(current.map((family) => family!.output.object)) !==
+			prior.bucket.members
+		)
+			return [];
+		return current.map((state) => ({ state: state!, fresh: false, action }));
+	}
+}
+
+/**
+ * The record key of one family: its body digest plus every input that shapes its
+ * bytes, so an edit to a sibling in the same file leaves the key unchanged.
+ */
+function familyRecordKey(
+	compiler: string,
+	node: { id: string; role: ModuleRole },
+	summary: FamilySummary,
+	inputs: FamilyInputs,
+	target: TargetOptions,
+): string {
+	return recordKey(
+		compiler,
+		"family",
+		node.id,
+		node.role,
+		summary.name,
+		summary.body,
+		inputs,
+		target,
+	);
+}
+
+function moduleKey(
+	compiler: string,
+	node: { id: string; role: ModuleRole; digest: string },
+): string {
+	return recordKey(compiler, "module", node.id, node.role, node.digest);
+}
+
+function membersDigest(objects: ReadonlyArray<string>): string {
+	return sha256(objects.join("\n"));
+}
+
+function toRecord(output: FamilyOutput): FamilyRecord {
+	const { worker: _worker, name: _name, ...record } = output;
+	return record;
+}
+
+function sameList(left: ReadonlyArray<string>, right: ReadonlyArray<string>): boolean {
+	return (
+		left.length === right.length && left.every((value, index) => value === right[index])
+	);
+}
+
+function sameJson(left: unknown, right: unknown): boolean {
+	return JSON.stringify(left) === JSON.stringify(right);
+}
+
+function constantExports(exports: ModuleOutline["exports"]): ModuleOutline["exports"] {
+	return exports.filter((entry) => entry.interface.kind === "constant");
+}
+
+/** Compile cost model, measured on the generated graphs: about 0.25 us per source byte. */
+function estimateCompileUs(sourceBytes: number): number {
+	return sourceBytes / 4;
+}
+
+function estimateEmitUs(families: number): number {
+	return 50 * families;
 }
 
 function productIntact(
@@ -269,81 +1287,6 @@ function productIntact(
 	}
 	trace.count("productBytesHashed", bytes.length);
 	return bytes.length === product.size && sha256(bytes) === product.digest;
-}
-
-function verifiedObject(store: Store, digest: string): string | undefined {
-	return store.readBlob(digest) === undefined ? undefined : store.blobPath(digest);
-}
-
-function traceFamily(
-	trace: Trace,
-	family: { module: string; name: string; output: FamilyOutput },
-	action: "emitted" | "reused-product" | "reused-record",
-): void {
-	trace.families.push({
-		id: `${family.module}#${family.name}`,
-		symbol: family.output.symbol,
-		action,
-		...(action === "emitted" ? { worker: family.output.worker } : {}),
-		object: family.output.object,
-		text: family.output.text,
-		textSize: family.output.textSize,
-	});
-}
-
-function moduleKey(
-	compiler: string,
-	node: { id: string; role: ModuleRole; digest: string },
-): string {
-	return recordKey(compiler, "module", node.id, node.role, node.digest);
-}
-
-interface Graph {
-	readonly root: string;
-	/** In discovery order: the entry first, then imports breadth-first. */
-	readonly modules: Map<string, ModuleNode>;
-}
-
-let nextJob = 0;
-
-async function submit(
-	executor: Executor,
-	owner: number,
-	request: JobRequest,
-	trace: Trace,
-): Promise<JobReply & { ok: true }> {
-	trace.count("jobs");
-	trace.count(
-		"requestBytes",
-		(request.type === "compile" ? request.source.length : 0) +
-			JSON.stringify(request.facts).length,
-	);
-	const submittedMs = trace.now();
-	const reply = await executor.submit(owner, request);
-	trace.jobs.push({
-		job: request.job,
-		type: request.type,
-		module: request.moduleId,
-		threadId: reply.threadId,
-		submittedMs,
-		repliedMs: trace.now(),
-		analyzeMs: reply.ok ? reply.stats.analyzeMs : undefined,
-		emitMs: reply.ok ? reply.stats.emitMs : undefined,
-	});
-	trace.count("replyBytes", JSON.stringify(reply).length);
-	if (!reply.ok) {
-		if (reply.diagnostics) throw new CompileError(reply.diagnostics);
-		throw new Error(
-			`job ${request.job} for ${request.moduleId} failed on thread ${reply.threadId}:\n${reply.error}`,
-		);
-	}
-	trace.count("bodyOpens", reply.stats.bodyOpens);
-	trace.count("parses", reply.stats.parses);
-	trace.count("lowerings", reply.stats.lowerings);
-	trace.count("emissions", reply.stats.emissions);
-	trace.count("blobWrites", reply.stats.blobWrites);
-	trace.count("outputBytes", reply.stats.bytesWritten);
-	return reply;
 }
 
 /**
@@ -380,316 +1323,4 @@ function packageScope(
 		if (parent === directory) return { root: path.dirname(file), module: false };
 		directory = parent;
 	}
-}
-
-async function discover(
-	entry: string,
-	observer: Observer,
-	store: Store,
-	compiler: string,
-	executor: Executor,
-	target: TargetOptions,
-	trace: Trace,
-	previous: ProductManifest | undefined,
-): Promise<Graph> {
-	const scope = packageScope(entry, observer);
-	const root = scope.root;
-	const modules = new Map<string, ModuleNode>();
-	const prior = new Map(
-		previous?.root === root ? previous.modules.map((state) => [state.id, state]) : [],
-	);
-	const diagnostics: Array<Diagnostic> = [];
-	const jobs: Array<Promise<void>> = [];
-	const failures: Array<unknown> = [];
-
-	const visit = (
-		id: string,
-		role: ModuleRole,
-		importer?: { id: string; line: number; column: number; specifier: string },
-	) => {
-		const existing = modules.get(id);
-		if (existing) {
-			if (existing.role !== role && importer) {
-				diagnostics.push({
-					file: importer.id,
-					line: importer.line,
-					column: importer.column,
-					message: `unsupported import of the entry module ${JSON.stringify(importer.specifier)}`,
-				});
-			}
-			return;
-		}
-		const file = path.join(root, id);
-		const at = importer ?? { id, line: 1, column: 1, specifier: id };
-		const observed = observer.read(file);
-		if (observed.bytes === null || observed.digest === null) {
-			diagnostics.push({
-				file: at.id,
-				line: at.line,
-				column: at.column,
-				message: `cannot find module ${JSON.stringify(at.specifier)}`,
-			});
-			return;
-		}
-		if (!file.endsWith(".mjs") && !packageScope(file, observer).module) {
-			diagnostics.push({
-				file: at.id,
-				line: at.line,
-				column: at.column,
-				message: `unsupported CommonJS module ${JSON.stringify(id)}: its package.json does not declare "type": "module"`,
-			});
-			return;
-		}
-		const node: ModuleNode = {
-			id,
-			path: file,
-			role,
-			digest: observed.digest,
-			source: observed.bytes,
-			outline: undefined,
-			origin: "product",
-			pending: new Set(),
-			emitted: new Map(),
-		};
-		modules.set(id, node);
-		const state = prior.get(id);
-		if (state && state.digest === node.digest && state.role === role) {
-			node.outline = state.outline;
-			visitImports(node);
-			return;
-		}
-		const record = store.getRecord<ModuleOutline>("module", moduleKey(compiler, node));
-		if (record) {
-			node.origin = "record";
-			node.outline = record;
-			visitImports(node);
-			return;
-		}
-		node.origin = "compiled";
-		node.owner = executor.assign();
-		jobs.push(
-			submit(
-				executor,
-				node.owner,
-				{
-					type: "compile",
-					job: ++nextJob,
-					moduleId: id,
-					role,
-					digest: node.digest,
-					source: node.source,
-					want: null,
-					facts: {},
-					target,
-				},
-				trace,
-			).then(
-				(reply) => {
-					node.outline = reply.outline!;
-					for (const family of reply.emitted) node.emitted.set(family.name, family);
-					node.pending = new Set(reply.pending);
-					visitImports(node);
-				},
-				(error: unknown) => {
-					failures.push(error);
-				},
-			),
-		);
-	};
-	const visitImports = (node: ModuleNode) => {
-		for (const record of node.outline!.imports) {
-			visit(resolveSpecifier(node.id, record.specifier)!, "dependency", {
-				id: node.id,
-				line: record.line,
-				column: record.column,
-				specifier: record.specifier,
-			});
-		}
-	};
-
-	const entryId = path.relative(root, entry).split(path.sep).join("/");
-	if (!entry.endsWith(".mjs") && !scope.module) {
-		throw new CompileError([
-			{
-				file: entryId,
-				line: 1,
-				column: 1,
-				message: `unsupported CommonJS entry: no package.json declares "type": "module"`,
-			},
-		]);
-	}
-	visit(entryId, "entry");
-	// Replies discover further modules, so the job list grows while it drains.
-	for (let index = 0; index < jobs.length; index++) await jobs[index];
-	rethrow(failures, diagnostics);
-	return { root, modules };
-}
-
-function rethrow(failures: ReadonlyArray<unknown>, diagnostics: Array<Diagnostic>): void {
-	for (const failure of failures) {
-		if (failure instanceof CompileError) diagnostics.push(...failure.diagnostics);
-		else throw failure;
-	}
-	if (diagnostics.length > 0) {
-		throw new CompileError(
-			[...diagnostics].sort(
-				(left, right) =>
-					left.file.localeCompare(right.file) ||
-					left.line - right.line ||
-					left.column - right.column,
-			),
-		);
-	}
-}
-
-interface ResolvedFamily extends FamilyState {
-	readonly fresh: boolean;
-}
-
-async function resolveFamilies(
-	graph: Graph,
-	store: Store,
-	compiler: string,
-	executor: Executor,
-	target: TargetOptions,
-	trace: Trace,
-	previous: ProductManifest | undefined,
-): Promise<Array<ResolvedFamily>> {
-	const interfaceOf = (moduleId: string, name: string): ExportInterface =>
-		graph.modules.get(moduleId)?.outline?.exports.find((entry) => entry.name === name)
-			?.interface ?? {
-			kind: "missing",
-		};
-	const diagnostics: Array<Diagnostic> = [];
-	for (const node of graph.modules.values()) {
-		for (const record of node.outline!.imports) {
-			const imported = resolveSpecifier(node.id, record.specifier)!;
-			for (const name of record.names) {
-				if (interfaceOf(imported, name).kind === "missing") {
-					diagnostics.push({
-						file: node.id,
-						line: record.line,
-						column: record.column,
-						message: `${JSON.stringify(record.specifier)} has no exported function \`${name}\``,
-					});
-				}
-			}
-		}
-	}
-	rethrow([], diagnostics);
-
-	const priorByKey = new Map(previous?.families.map((family) => [family.key, family]));
-	const slots: Array<ResolvedFamily | undefined> = [];
-	const emits = new Map<ModuleNode, Record<string, Array<ImportFact>>>();
-	const compiles = new Map<ModuleNode, Record<string, Array<ImportFact>>>();
-	const waiting: Array<{
-		node: ModuleNode;
-		name: string;
-		key: string;
-		facts: Array<ImportFact>;
-		slot: number;
-	}> = [];
-
-	for (const node of graph.modules.values()) {
-		for (const summary of node.outline!.families) {
-			const facts: Array<ImportFact> = summary.consumes.map((consumed) => ({
-				specifier: consumed.specifier,
-				imported: consumed.imported,
-				interface: interfaceOf(
-					resolveSpecifier(node.id, consumed.specifier)!,
-					consumed.imported,
-				),
-			}));
-			const key = recordKey(
-				compiler,
-				"family",
-				node.id,
-				node.role,
-				node.digest,
-				summary.name,
-				facts,
-				target,
-			);
-			const base = { module: node.id, name: summary.name, key, facts };
-			const fresh = node.emitted.get(summary.name);
-			if (fresh) {
-				slots.push({ ...base, output: fresh, fresh: true });
-				traceFamily(trace, { ...base, output: fresh }, "emitted");
-				continue;
-			}
-			const prior = priorByKey.get(key);
-			if (prior && verifiedObject(store, prior.output.object)) {
-				slots.push({ ...base, output: prior.output, fresh: false });
-				traceFamily(trace, prior, "reused-product");
-				continue;
-			}
-			const record = store.getRecord<FamilyOutput>("family", key);
-			if (record && verifiedObject(store, record.object)) {
-				slots.push({ ...base, output: record, fresh: false });
-				traceFamily(trace, { ...base, output: record }, "reused-record");
-				continue;
-			}
-			const batches = node.pending.has(summary.name) ? emits : compiles;
-			const batch = batches.get(node) ?? {};
-			batch[summary.name] = facts;
-			batches.set(node, batch);
-			waiting.push({ node, name: summary.name, key, facts, slot: slots.length });
-			slots.push(undefined);
-		}
-	}
-
-	const replies = await Promise.allSettled([
-		...[...emits].map(([node, facts]) =>
-			submit(
-				executor,
-				node.owner!,
-				{
-					type: "emit",
-					job: ++nextJob,
-					moduleId: node.id,
-					digest: node.digest,
-					facts,
-					target,
-				},
-				trace,
-			).then((reply) => ({ node, reply })),
-		),
-		...[...compiles].map(([node, facts]) => {
-			node.owner ??= executor.assign();
-			return submit(
-				executor,
-				node.owner,
-				{
-					type: "compile",
-					job: ++nextJob,
-					moduleId: node.id,
-					role: node.role,
-					digest: node.digest,
-					source: node.source,
-					want: Object.keys(facts),
-					facts,
-					target,
-				},
-				trace,
-			).then((reply) => ({ node, reply }));
-		}),
-	]);
-	rethrow(
-		replies.flatMap((result): Array<unknown> =>
-			result.status === "rejected" ? [result.reason] : [],
-		),
-		[],
-	);
-	for (const result of replies) {
-		if (result.status !== "fulfilled") continue;
-		for (const family of result.value.reply.emitted)
-			result.value.node.emitted.set(family.name, family);
-	}
-	for (const { node, name, key, facts, slot } of waiting) {
-		const output = node.emitted.get(name);
-		if (!output) throw new Error(`${node.id}#${name} was not emitted`);
-		slots[slot] = { module: node.id, name, key, facts, output, fresh: true };
-		traceFamily(trace, { module: node.id, name, output }, "emitted");
-	}
-	return slots.map((slot) => slot!);
 }

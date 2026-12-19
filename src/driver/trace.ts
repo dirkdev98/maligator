@@ -1,7 +1,8 @@
 /**
  * The build trace: what ran, what was skipped and how long the user waited. Times
  * are milliseconds since the process time origin, so they include Node startup and
- * module loading before the build function runs.
+ * module loading before the build function runs; worker timestamps are converted to
+ * the same clock.
  */
 
 export interface StageSpan {
@@ -26,6 +27,10 @@ export interface FamilyTrace {
 	/** Thread that lowered and encoded the family; 0 is the coordinator thread. */
 	readonly worker?: number;
 	readonly object: string;
+	/** Store segment holding the object, and where inside it. */
+	readonly segment: string;
+	readonly offset: number;
+	readonly objectSize: number;
 	readonly text: string;
 	readonly textSize: number;
 }
@@ -36,18 +41,43 @@ export interface WorkerLaunch {
 	readonly startMs: number;
 	/** When the worker finished loading the compiler and reported ready. */
 	readyMs: number | undefined;
+	/** A watch session's worker that an earlier build already started. */
+	readonly reused: boolean;
 }
 
-/** One worker job: time spent on the owner versus time the coordinator waited for it. */
+/**
+ * One job from the moment its inputs were ready until the coordinator accepted its
+ * reply. `readyMs → dispatchedMs` is queue wait, `startedMs → finishedMs` the work
+ * on its participant, and the rest is transport and reply handling.
+ */
 export interface JobSpan {
 	readonly job: number;
 	readonly type: string;
 	readonly module: string;
-	readonly threadId: number;
-	readonly submittedMs: number;
-	readonly repliedMs: number;
+	readonly generation: number;
+	/** The job whose reply made this one ready; following parents gives the dependency chain. */
+	readonly parent: number | undefined;
+	readonly costUs: number;
+	readonly readyMs: number;
+	readonly participant: number | undefined;
+	readonly threadId: number | undefined;
+	readonly dispatchedMs: number | undefined;
+	readonly startedMs: number | undefined;
+	readonly finishedMs: number | undefined;
+	readonly receivedMs: number | undefined;
+	readonly cpuUs: number | undefined;
 	readonly analyzeMs: number | undefined;
 	readonly emitMs: number | undefined;
+	/** Exact structured-clone sizes, measured only with transport tracing. */
+	readonly requestBytes: number | undefined;
+	readonly replyBytes: number | undefined;
+	/**
+	 * A `v8.serialize` and `deserialize` round trip of request and reply, measured only
+	 * with transport tracing: the clone work both ends of `postMessage` pay.
+	 */
+	readonly codecMs: number | undefined;
+	/** Coordinator time to post the request, which includes serializing it. */
+	readonly postMs: number | undefined;
 }
 
 export const COUNTERS = [
@@ -59,12 +89,22 @@ export const COUNTERS = [
 	"emissions",
 	"workerLaunches",
 	"jobs",
-	"requestBytes",
-	"replyBytes",
+	"rejectedReplies",
+	"moduleVisits",
+	"familyVisits",
+	"familyKeys",
+	"programSolves",
 	"recordReads",
 	"recordWrites",
+	"segmentReads",
+	"segmentBytesRead",
+	"segmentWrites",
 	"blobReads",
 	"blobWrites",
+	"bucketsAssembled",
+	"bucketsReused",
+	"linkInputsVerified",
+	"linkInputBytesVerified",
 	"linkJobs",
 	"toolLaunches",
 	"outputBytes",
@@ -73,9 +113,18 @@ export const COUNTERS = [
 
 export type Counter = (typeof COUNTERS)[number];
 
+export interface CpuSample {
+	readonly userUs: number;
+	readonly systemUs: number;
+}
+
 export class Trace {
 	readonly stages: Array<StageSpan> = [];
 	readonly marks: Record<string, number> = {};
+	/** Process CPU (every thread) at each mark, so CPU through records excludes linking. */
+	readonly cpu: Record<string, CpuSample> = {};
+	/** CPU of the coordinator thread alone at each mark. */
+	readonly coordinatorCpu: Record<string, CpuSample> = {};
 	readonly launches: Array<ToolLaunch> = [];
 	readonly families: Array<FamilyTrace> = [];
 	readonly workers: Array<WorkerLaunch> = [];
@@ -91,6 +140,10 @@ export class Trace {
 
 	mark(name: string): void {
 		this.marks[name] = this.now();
+		const { user, system } = process.cpuUsage();
+		this.cpu[name] = { userUs: user, systemUs: system };
+		const thread = process.threadCpuUsage();
+		this.coordinatorCpu[name] = { userUs: thread.user, systemUs: thread.system };
 	}
 
 	count(name: Counter, amount = 1): void {

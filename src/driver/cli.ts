@@ -1,19 +1,45 @@
 import { mkdirSync, writeFileSync } from "node:fs";
+import { enableCompileCache } from "node:module";
 import * as path from "node:path";
 import { parseArgs } from "node:util";
 
 // Taken before the driver loads, so the trace separates Node startup from module loading.
 const cliStartMs = performance.now();
+// Parsing and compiling the driver and compiler costs every process and every worker
+// thread tens of milliseconds; Node's bytecode cache makes that a one-time cost.
+enableCompileCache();
 
-const usage = `usage: node src/driver/cli.ts build <entry.js> -o <exe> [--pack <pack.json>] [--store <dir>] [--workers <n>] [--trace <file.json>]
+const usage = `usage: node src/driver/cli.ts build <entry.js> -o <exe> [options]
+       node src/driver/cli.ts watch <entry.js> -o <exe> [options]
 
-  --pack      prepared runtime pack manifest (default: $MALIGATOR_POC_PACK);
-              \`node bench/poc/pack/prepare.ts\` prints one
-  --store     content-addressed record store (default: .cache/poc/two-function/store)
-  --workers   compiler worker threads; 0 compiles on the coordinator thread (default: 2)
-  --trace     write the build trace as JSON`;
+  --pack <pack.json>       prepared runtime pack manifest (default: $MALIGATOR_POC_PACK);
+                           \`node bench/poc/pack/prepare.ts\` prints one
+  --store <dir>            content-addressed record store (default: .cache/poc/two-function/store)
+  --workers <n|auto>       compiler helper threads; 0 compiles on the coordinator thread;
+                           auto (default) compiles on the coordinator and starts up to three
+                           helpers once queued work outweighs their startup
+  --coordinator-compiles   with --workers <n>, the coordinator also runs jobs while it waits
+  --persist <mode>         full (default) keeps records; keys computes and encodes them
+                           without writing; off links from scratch and keeps nothing
+  --trace <file.json>      write the build trace as JSON
+  --trace-brief            leave families of reused modules out of the trace
+  --trace-transport        measure exact message sizes; costs CPU, so not for timed runs
+
+  testing only:
+  --perturb <seed>         shuffle job order and delay completions; output must not change
+  --fault <name>           duplicate-late-reply, kill-before-publish or kill-after-publish
+
+watch keeps workers warm, rebuilds after a change to any observed input, and prints
+one JSON report per generation on stdout. It reads commands from stdin: \`rebuild\`,
+\`drop-next-event\` (ignore the next file event, to test recovery) and \`quit\`.`;
 
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
+const FAULTS = [
+	"duplicate-late-reply",
+	"kill-before-publish",
+	"kill-after-publish",
+] as const;
+const PERSISTENCE = ["full", "keys", "off"] as const;
 
 async function main(): Promise<number> {
 	const { values, positionals } = parseArgs({
@@ -22,8 +48,14 @@ async function main(): Promise<number> {
 			output: { type: "string", short: "o" },
 			pack: { type: "string" },
 			store: { type: "string" },
-			workers: { type: "string", default: "2" },
+			workers: { type: "string", default: "auto" },
+			"coordinator-compiles": { type: "boolean", default: false },
+			persist: { type: "string", default: "full" },
 			trace: { type: "string" },
+			"trace-brief": { type: "boolean", default: false },
+			"trace-transport": { type: "boolean", default: false },
+			perturb: { type: "string" },
+			fault: { type: "string" },
 			help: { type: "boolean", short: "h" },
 		},
 	});
@@ -33,14 +65,20 @@ async function main(): Promise<number> {
 	}
 	const [command, entry, ...extra] = positionals;
 	const pack = values.pack ?? process.env.MALIGATOR_POC_PACK;
-	const workers = Number(values.workers);
+	const workers = values.workers === "auto" ? "auto" : Number(values.workers);
+	const persistence = PERSISTENCE.find((mode) => mode === values.persist);
+	const fault = FAULTS.find((name) => name === values.fault);
+	const perturb = values.perturb === undefined ? undefined : Number(values.perturb);
 	if (
-		command !== "build" ||
+		(command !== "build" && command !== "watch") ||
 		!entry ||
 		extra.length > 0 ||
 		!values.output ||
-		!Number.isInteger(workers) ||
-		workers < 0
+		(workers !== "auto" && (!Number.isInteger(workers) || workers < 0)) ||
+		(values["coordinator-compiles"] && workers === "auto") ||
+		persistence === undefined ||
+		(values.fault !== undefined && fault === undefined) ||
+		(perturb !== undefined && !Number.isInteger(perturb))
 	) {
 		process.stderr.write(`${usage}\n`);
 		return 2;
@@ -53,67 +91,107 @@ async function main(): Promise<number> {
 	}
 
 	const loadStartMs = performance.now();
-	const [{ build }, { Trace }, { formatDiagnostic, isCompileError }] = await Promise.all([
-		import("./build.ts"),
-		import("./trace.ts"),
-		import("../compiler/diagnostics.ts"),
-	]);
+	const [{ build, BuildSession }, { Trace }, { formatDiagnostic, isCompileError }, pool] =
+		await Promise.all([
+			import("./build.ts"),
+			import("./trace.ts"),
+			import("../compiler/diagnostics.ts"),
+			import("./pool.ts"),
+		]);
+	const options = {
+		entry,
+		output: values.output,
+		pack,
+		store: values.store ?? path.join(repositoryRoot, ".cache/poc/two-function/store"),
+		schedule:
+			workers === "auto"
+				? pool.automaticPolicy()
+				: {
+						helpers: workers,
+						coordinatorCompiles: workers === 0 || values["coordinator-compiles"],
+						spawn: "eager" as const,
+					},
+		persistence,
+		listFamilies: !values["trace-brief"],
+		...(values["trace-transport"] ? { measureTransport: true } : {}),
+		...(perturb === undefined ? {} : { perturb }),
+		...(fault === undefined ? {} : { fault }),
+	};
+
+	const traceDocument = (
+		trace: InstanceType<typeof Trace>,
+		extra: Record<string, unknown>,
+	) => {
+		const { marks } = trace;
+		return {
+			schema: 2,
+			argv: process.argv.slice(1),
+			workers,
+			...extra,
+			timings: {
+				timeOrigin: performance.timeOrigin,
+				...marks,
+				throughRecordsMs: marks.records,
+				throughPublicationMs: marks.published,
+				buildThroughRecordsMs:
+					marks.records === undefined ? undefined : marks.records - marks.buildStart!,
+				buildThroughPublicationMs:
+					marks.published === undefined ? undefined : marks.published - marks.buildStart!,
+			},
+			cpu: trace.cpu,
+			coordinatorCpu: trace.coordinatorCpu,
+			resources: process.resourceUsage(),
+			stages: trace.stages,
+			counters: trace.counters,
+			launches: trace.launches,
+			workerThreads: trace.workers,
+			jobs: trace.jobs,
+			families: trace.families,
+			details: trace.details,
+		};
+	};
+	const describe = (error: unknown): Record<string, unknown> =>
+		isCompileError(error)
+			? { ok: false, diagnostics: error.diagnostics }
+			: { ok: false, error: error instanceof Error ? error.message : String(error) };
+
+	if (command === "watch") {
+		const { watch } = await import("./watch.ts");
+		return await watch({
+			options,
+			build,
+			session: new BuildSession(),
+			newTrace: () => new Trace(),
+			report: (trace, extra) => {
+				trace.mark("exit");
+				const document = traceDocument(trace, extra);
+				process.stdout.write(
+					`${JSON.stringify({
+						...extra,
+						timings: document.timings,
+						counters: document.counters,
+						stages: document.stages,
+						changedInputs: trace.details.changedInputs,
+						rejectedReplies: trace.details.rejectedReplies,
+					})}\n`,
+				);
+				if (values.trace) writeDocument(values.trace, document);
+			},
+			describe,
+			formatDiagnostic,
+		});
+	}
+
 	const trace = new Trace();
 	trace.marks.cliStart = cliStartMs;
 	trace.marks.loadStart = loadStartMs;
 	const writeTrace = (extra: Record<string, unknown>) => {
 		if (!values.trace) return;
 		trace.mark("exit");
-		const file = path.resolve(values.trace);
-		mkdirSync(path.dirname(file), { recursive: true });
-		const timings = {
-			timeOrigin: performance.timeOrigin,
-			...trace.marks,
-			throughRecordsMs: trace.marks.records,
-			throughPublicationMs: trace.marks.published,
-			buildThroughRecordsMs:
-				trace.marks.records === undefined
-					? undefined
-					: trace.marks.records - trace.marks.buildStart!,
-			buildThroughPublicationMs:
-				trace.marks.published === undefined
-					? undefined
-					: trace.marks.published - trace.marks.buildStart!,
-		};
-		writeFileSync(
-			file,
-			`${JSON.stringify(
-				{
-					schema: 1,
-					argv: process.argv.slice(1),
-					workers,
-					...extra,
-					timings,
-					stages: trace.stages,
-					counters: trace.counters,
-					launches: trace.launches,
-					workerThreads: trace.workers,
-					jobs: trace.jobs,
-					families: trace.families,
-					details: trace.details,
-				},
-				null,
-				"\t",
-			)}\n`,
-		);
+		writeDocument(values.trace, traceDocument(trace, extra));
 	};
-
 	try {
-		const outcome = await build(
-			{
-				entry,
-				output: values.output,
-				pack,
-				store: values.store ?? path.join(repositoryRoot, ".cache/poc/two-function/store"),
-				workers,
-			},
-			trace,
-		);
+		const outcome = await build(options, trace);
 		writeTrace({ ok: true, mode: outcome.mode, product: outcome.product });
 		const { counters } = trace;
 		process.stderr.write(
@@ -121,19 +199,21 @@ async function main(): Promise<number> {
 		);
 		return 0;
 	} catch (error) {
+		writeTrace(describe(error));
 		if (isCompileError(error)) {
-			writeTrace({ ok: false, diagnostics: error.diagnostics });
 			for (const diagnostic of error.diagnostics) {
 				process.stderr.write(`${formatDiagnostic(diagnostic)}\n`);
 			}
 			return 1;
 		}
-		writeTrace({
-			ok: false,
-			error: error instanceof Error ? error.message : String(error),
-		});
 		throw error;
 	}
+}
+
+function writeDocument(file: string, document: unknown): void {
+	const absolute = path.resolve(file);
+	mkdirSync(path.dirname(absolute), { recursive: true });
+	writeFileSync(absolute, `${JSON.stringify(document, null, "\t")}\n`);
 }
 
 process.exitCode = await main();

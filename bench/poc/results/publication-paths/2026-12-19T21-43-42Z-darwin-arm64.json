@@ -1,0 +1,3147 @@
+{
+	"manifest": {
+		"experiment": "publication-paths",
+		"command": [
+			"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
+			"--max-old-space-size=8192",
+			"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/publication/run.ts",
+			"paths",
+			"--repeats",
+			"15",
+			"--warmups",
+			"1"
+		],
+		"startedAt": "2026-12-19T21:43:42.283Z",
+		"revision": "cc34d1a3e76af43170a26641db446d7f7ddf8c97",
+		"dirty": [
+			"M bench/poc/pack/prepare.ts",
+			" M bench/poc/pack/src/mal_poc.h",
+			" M bench/poc/pack/src/pack_main.c",
+			" M bench/poc/two-function/run.ts",
+			" M src/compiler/arm64.ts",
+			" M src/compiler/codegen.ts",
+			" M src/compiler/compile.ts",
+			" M src/compiler/graph.ts",
+			" M src/compiler/ir.ts",
+			" M src/compiler/macho.ts",
+			" M src/compiler/source.ts",
+			" M src/driver/build.ts",
+			" M src/driver/cli.ts",
+			" M src/driver/identity.ts",
+			" M src/driver/job.ts",
+			" M src/driver/link.ts",
+			" M src/driver/pack.ts",
+			" M src/driver/pool.ts",
+			" M src/driver/protocol.ts",
+			" M src/driver/trace.ts",
+			" M src/driver/worker.ts",
+			" M src/store/store.ts",
+			" M tests/poc/two-function.test.ts",
+			" M tests/test-suite-unit-full-only.txt",
+			"?? bench/poc/compiler/",
+			"?? bench/poc/restart/",
+			"?? bench/poc/results/compiler-stages/",
+			"?? bench/poc/results/restart/",
+			"?? bench/poc/results/scaling/",
+			"?? bench/poc/results/two-function/2026-12-19T21-29-32Z-darwin-arm64.json",
+			"?? bench/poc/scaling/",
+			"?? src/compiler/abi.ts",
+			"?? src/compiler/facts.ts",
+			"?? src/compiler/optimize.ts",
+			"?? src/compiler/profile.ts",
+			"?? src/compiler/ssa.ts",
+			"?? src/compiler/verify.ts",
+			"?? src/driver/watch.ts",
+			"?? tests/compiler/",
+			"?? tests/poc/restart.test.ts",
+			"?? tests/poc/scheduling.test.ts",
+			"?? tests/poc/semantic.test.ts",
+			"?? tests/poc/support.ts",
+			"?? tests/poc/watch.test.ts"
+		],
+		"host": {
+			"platform": "darwin",
+			"arch": "arm64",
+			"os": "Darwin 27.2.0",
+			"cpu": "Apple M3 Pro",
+			"cores": 11,
+			"performanceCores": 5,
+			"memoryBytes": 19327352832,
+			"power": "Now drawing from 'AC Power'",
+			"load": [
+				3.359375,
+				4.5546875,
+				4.296875
+			]
+		},
+		"node": "v26.13.0",
+		"sdk": {
+			"version": "27.3",
+			"path": "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.3.sdk"
+		},
+		"linker": {
+			"path": "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ld",
+			"version": ""
+		},
+		"extra": {
+			"textBytes": 26486112,
+			"imageBytes": 134055688,
+			"packing": "grouped",
+			"case": "equal",
+			"reclaim": "deferred"
+		}
+	},
+	"data": {
+		"config": {
+			"repeats": 15,
+			"warmups": 1,
+			"seed": 1,
+			"packing": "grouped",
+			"case": "equal",
+			"durable": false,
+			"reclaim": "deferred",
+			"runtime": false,
+			"paths": [
+				"link-relocatable",
+				"link-prepared",
+				"write-full",
+				"write-reuse",
+				"write-codesign",
+				"clone-reuse",
+				"clone-codesign",
+				"copy-reuse"
+			]
+		},
+		"image": {
+			"file": ".cache/poc/publication/paths/base/grouped",
+			"imageBytes": 134014136,
+			"textSectionBytes": 27754904,
+			"generatedSectionBytes": 27754496,
+			"functionBytes": 26488028,
+			"paddingBytes": 217892,
+			"freeBytes": 1048576,
+			"packBytes": 105078784,
+			"functions": 25375,
+			"groups": 100,
+			"functionSize": {
+				"p10": 48,
+				"p50": 300,
+				"p90": 2308,
+				"p99": 11580,
+				"max": 103792,
+				"mean": 1044
+			},
+			"callSites": 25026,
+			"helperSites": 20393,
+			"helpers": 48,
+			"veneers": 0,
+			"island": null,
+			"codeSignatureBytes": 1039000,
+			"pages": 32465,
+			"baseLinkMs": 138
+		},
+		"edit": {
+			"index": 10240,
+			"size": 948,
+			"seed": 2693262067,
+			"previousSize": 948,
+			"groupSlack": 2044
+		},
+		"generation": {
+			"movedSymbols": 0,
+			"movedBytes": 0,
+			"incomingFixups": 0,
+			"outgoingFixups": 3,
+			"tableFixups": 0,
+			"zeroedBytes": 0,
+			"rangeExtensions": {
+				"veneers": 0,
+				"veneersWritten": 0,
+				"veneersAdded": 0,
+				"sitesThroughVeneers": 0
+			},
+			"relocatedToFreeRegion": false,
+			"dirtyRanges": 3,
+			"dirtyBytes": 996,
+			"dirtyPages": 3,
+			"layoutMs": 2.229332999999997
+		},
+		"cloneProbe": {
+			"clonefileMs": 0.3541250000000673,
+			"copyfileFicloneMs": 208.45666699999992,
+			"copyMs": 132.06183299999998
+		},
+		"summary": {
+			"link-prepared": {
+				"totalMs": {
+					"n": 15,
+					"median": 85.131,
+					"p95": 174.044,
+					"max": 174.044,
+					"min": 76.194
+				},
+				"stepMedianMs": {
+					"link": 83.391,
+					"close": 0.097,
+					"retire": 0.3,
+					"rename": 1.229
+				},
+				"cpuMs": {
+					"n": 15,
+					"median": 7.475,
+					"p95": 8.744,
+					"max": 8.744,
+					"min": 3.142
+				},
+				"reclaimAfterActivationMs": {
+					"n": 15,
+					"median": 2.249,
+					"p95": 4.995,
+					"max": 4.995,
+					"min": 1.662
+				},
+				"bytesWritten": 134014152,
+				"bytesCopied": 0,
+				"bytesHashed": 134014152,
+				"signatureBytesWritten": 0,
+				"writes": 0,
+				"fitsWatchAllowance": false,
+				"exceedsWatchFlag": true
+			},
+			"write-full": {
+				"totalMs": {
+					"n": 15,
+					"median": 92.879,
+					"p95": 193.837,
+					"max": 193.837,
+					"min": 83.919
+				},
+				"stepMedianMs": {
+					"sign": 59.673,
+					"write": 26.798,
+					"close": 1.351,
+					"retire": 0.349,
+					"rename": 1.303
+				},
+				"cpuMs": {
+					"n": 15,
+					"median": 92.313,
+					"p95": 107.68,
+					"max": 107.68,
+					"min": 88.468
+				},
+				"reclaimAfterActivationMs": {
+					"n": 15,
+					"median": 2.394,
+					"p95": 5.144,
+					"max": 5.144,
+					"min": 1.535
+				},
+				"bytesWritten": 134014136,
+				"bytesCopied": 0,
+				"bytesHashed": 132975136,
+				"signatureBytesWritten": 1038880,
+				"writes": 1,
+				"fitsWatchAllowance": false,
+				"exceedsWatchFlag": true
+			},
+			"write-reuse": {
+				"totalMs": {
+					"n": 15,
+					"median": 33.202,
+					"p95": 87.955,
+					"max": 87.955,
+					"min": 25.567
+				},
+				"stepMedianMs": {
+					"sign": 0.052,
+					"write": 30.233,
+					"close": 0.874,
+					"retire": 0.341,
+					"rename": 1.263
+				},
+				"cpuMs": {
+					"n": 15,
+					"median": 27.075,
+					"p95": 38.727,
+					"max": 38.727,
+					"min": 25.076
+				},
+				"reclaimAfterActivationMs": {
+					"n": 15,
+					"median": 3.457,
+					"p95": 5.302,
+					"max": 5.302,
+					"min": 1.463
+				},
+				"bytesWritten": 134014136,
+				"bytesCopied": 0,
+				"bytesHashed": 12288,
+				"signatureBytesWritten": 96,
+				"writes": 1,
+				"fitsWatchAllowance": false,
+				"exceedsWatchFlag": false
+			},
+			"write-codesign": {
+				"totalMs": {
+					"n": 15,
+					"median": 158.93,
+					"p95": 248.683,
+					"max": 248.683,
+					"min": 146.677
+				},
+				"stepMedianMs": {
+					"write": 25.872,
+					"codesign": 127.542,
+					"close": 0.048,
+					"retire": 0.273,
+					"rename": 1.251
+				},
+				"cpuMs": {
+					"n": 15,
+					"median": 26.239,
+					"p95": 28.404,
+					"max": 28.404,
+					"min": 25.048
+				},
+				"reclaimAfterActivationMs": {
+					"n": 15,
+					"median": 3.822,
+					"p95": 6.196,
+					"max": 6.196,
+					"min": 1.939
+				},
+				"bytesWritten": 134014136,
+				"bytesCopied": 0,
+				"bytesHashed": 132975136,
+				"signatureBytesWritten": 0,
+				"writes": 1,
+				"fitsWatchAllowance": false,
+				"exceedsWatchFlag": true
+			},
+			"clone-reuse": {
+				"totalMs": {
+					"n": 15,
+					"median": 6.932,
+					"p95": 12.18,
+					"max": 12.18,
+					"min": 5.574
+				},
+				"stepMedianMs": {
+					"clone": 0.318,
+					"write": 3.946,
+					"sign": 0.049,
+					"close": 0.262,
+					"retire": 0.276,
+					"rename": 1.507
+				},
+				"cpuMs": {
+					"n": 15,
+					"median": 9.729,
+					"p95": 11.098,
+					"max": 11.098,
+					"min": 8.517
+				},
+				"reclaimAfterActivationMs": {
+					"n": 15,
+					"median": 3.301,
+					"p95": 17.744,
+					"max": 17.744,
+					"min": 1.866
+				},
+				"bytesWritten": 1092,
+				"bytesCopied": 0,
+				"bytesHashed": 12288,
+				"signatureBytesWritten": 96,
+				"writes": 6,
+				"fitsWatchAllowance": true,
+				"exceedsWatchFlag": false
+			},
+			"clone-codesign": {
+				"totalMs": {
+					"n": 15,
+					"median": 325.944,
+					"p95": 411.27,
+					"max": 411.27,
+					"min": 320.097
+				},
+				"stepMedianMs": {
+					"clone": 0.319,
+					"write": 2.172,
+					"codesign": 321.31,
+					"close": 0.05,
+					"retire": 0.279,
+					"rename": 1.24
+				},
+				"cpuMs": {
+					"n": 15,
+					"median": 8.966,
+					"p95": 9.604,
+					"max": 9.604,
+					"min": 8.094
+				},
+				"reclaimAfterActivationMs": {
+					"n": 15,
+					"median": 1.193,
+					"p95": 6.513,
+					"max": 6.513,
+					"min": 1.057
+				},
+				"bytesWritten": 996,
+				"bytesCopied": 0,
+				"bytesHashed": 132975136,
+				"signatureBytesWritten": 0,
+				"writes": 3,
+				"fitsWatchAllowance": false,
+				"exceedsWatchFlag": true
+			},
+			"copy-reuse": {
+				"totalMs": {
+					"n": 15,
+					"median": 37.678,
+					"p95": 102.501,
+					"max": 102.501,
+					"min": 34.82
+				},
+				"stepMedianMs": {
+					"copy": 35.906,
+					"write": 0.261,
+					"sign": 0.052,
+					"close": 0.033,
+					"retire": 0.269,
+					"rename": 1.248
+				},
+				"cpuMs": {
+					"n": 15,
+					"median": 34.969,
+					"p95": 44.797,
+					"max": 44.797,
+					"min": 33.847
+				},
+				"reclaimAfterActivationMs": {
+					"n": 15,
+					"median": 2.766,
+					"p95": 5.466,
+					"max": 5.466,
+					"min": 1.977
+				},
+				"bytesWritten": 1092,
+				"bytesCopied": 134014136,
+				"bytesHashed": 12288,
+				"signatureBytesWritten": 96,
+				"writes": 6,
+				"fitsWatchAllowance": false,
+				"exceedsWatchFlag": false
+			},
+			"link-relocatable": {
+				"totalMs": {
+					"n": 15,
+					"median": 85.071,
+					"p95": 455.071,
+					"max": 455.071,
+					"min": 81.275
+				},
+				"stepMedianMs": {
+					"link": 83.424,
+					"close": 0.103,
+					"retire": 0.282,
+					"rename": 1.233
+				},
+				"cpuMs": {
+					"n": 15,
+					"median": 7.086,
+					"p95": 8.025,
+					"max": 8.025,
+					"min": 7.014
+				},
+				"reclaimAfterActivationMs": {
+					"n": 15,
+					"median": 3.066,
+					"p95": 8.698,
+					"max": 8.698,
+					"min": 1.991
+				},
+				"bytesWritten": 134014160,
+				"bytesCopied": 0,
+				"bytesHashed": 134014160,
+				"signatureBytesWritten": 0,
+				"writes": 0,
+				"fitsWatchAllowance": false,
+				"exceedsWatchFlag": true
+			}
+		},
+		"paired": [
+			{
+				"baseline": "write-reuse",
+				"candidate": "clone-reuse",
+				"pairs": 15,
+				"medianDelta": -26.006333999999697,
+				"low": -56.08299999999872,
+				"high": -21.087666999999783
+			},
+			{
+				"baseline": "write-full",
+				"candidate": "write-reuse",
+				"pairs": 15,
+				"medianDelta": -59.120082999997976,
+				"low": -62.2165419999983,
+				"high": -53.70912500000122
+			},
+			{
+				"baseline": "copy-reuse",
+				"candidate": "clone-reuse",
+				"pairs": 15,
+				"medianDelta": -31.55858399999852,
+				"low": -41.863791999996465,
+				"high": -28.99537500000224
+			},
+			{
+				"baseline": "clone-codesign",
+				"candidate": "clone-reuse",
+				"pairs": 15,
+				"medianDelta": -318.5482080000038,
+				"low": -326.13095899999826,
+				"high": -316.74154199999975
+			},
+			{
+				"baseline": "link-relocatable",
+				"candidate": "link-prepared",
+				"pairs": 15,
+				"medianDelta": -6.064915999995719,
+				"low": -9.228332999999111,
+				"high": 1.5099169999998594
+			}
+		],
+		"verification": {
+			"link-prepared": {
+				"codesignMs": 74.36112500000036,
+				"launches": [
+					{
+						"args": [
+							"0",
+							"25375"
+						],
+						"output": "gen=000000000equal-1 sum=3063131f9c822fa2",
+						"ms": 906.3420409999999
+					},
+					{
+						"args": [
+							"9940",
+							"600"
+						],
+						"output": "gen=000000000equal-1 sum=8ee1e4c1eb7c6320",
+						"ms": 3.328292000000147
+					},
+					{
+						"args": [
+							"17435",
+							"1000"
+						],
+						"output": "gen=000000000equal-1 sum=0812184b5a178bce",
+						"ms": 3.016916000000492
+					}
+				],
+				"secondLaunchMs": 2.242750000000342
+			},
+			"write-full": {
+				"codesignMs": 73.53862500000014,
+				"launches": [
+					{
+						"args": [
+							"0",
+							"25375"
+						],
+						"output": "gen=000000000equal-1 sum=3063131f9c822fa2",
+						"ms": 901.9321250000003
+					},
+					{
+						"args": [
+							"9940",
+							"600"
+						],
+						"output": "gen=000000000equal-1 sum=8ee1e4c1eb7c6320",
+						"ms": 8.264874999999847
+					},
+					{
+						"args": [
+							"17435",
+							"1000"
+						],
+						"output": "gen=000000000equal-1 sum=0812184b5a178bce",
+						"ms": 12.089583999999377
+					}
+				],
+				"secondLaunchMs": 5.946458999999777
+			},
+			"write-reuse": {
+				"codesignMs": 77.2475000000004,
+				"launches": [
+					{
+						"args": [
+							"0",
+							"25375"
+						],
+						"output": "gen=000000000equal-1 sum=3063131f9c822fa2",
+						"ms": 775.4159579999996
+					},
+					{
+						"args": [
+							"9940",
+							"600"
+						],
+						"output": "gen=000000000equal-1 sum=8ee1e4c1eb7c6320",
+						"ms": 3.6390840000003664
+					},
+					{
+						"args": [
+							"17435",
+							"1000"
+						],
+						"output": "gen=000000000equal-1 sum=0812184b5a178bce",
+						"ms": 2.8513330000005226
+					}
+				],
+				"secondLaunchMs": 2.014999999999418
+			},
+			"write-codesign": {
+				"codesignMs": 61.94979200000034,
+				"launches": [
+					{
+						"args": [
+							"0",
+							"25375"
+						],
+						"output": "gen=000000000equal-1 sum=3063131f9c822fa2",
+						"ms": 886.854875
+					},
+					{
+						"args": [
+							"9940",
+							"600"
+						],
+						"output": "gen=000000000equal-1 sum=8ee1e4c1eb7c6320",
+						"ms": 3.547207999999955
+					},
+					{
+						"args": [
+							"17435",
+							"1000"
+						],
+						"output": "gen=000000000equal-1 sum=0812184b5a178bce",
+						"ms": 2.8704579999994166
+					}
+				],
+				"secondLaunchMs": 1.8774160000002666
+			},
+			"clone-reuse": {
+				"codesignMs": 67.73254200000065,
+				"launches": [
+					{
+						"args": [
+							"0",
+							"25375"
+						],
+						"output": "gen=000000000equal-1 sum=3063131f9c822fa2",
+						"ms": 795.8430840000001
+					},
+					{
+						"args": [
+							"9940",
+							"600"
+						],
+						"output": "gen=000000000equal-1 sum=8ee1e4c1eb7c6320",
+						"ms": 3.4388749999998254
+					},
+					{
+						"args": [
+							"17435",
+							"1000"
+						],
+						"output": "gen=000000000equal-1 sum=0812184b5a178bce",
+						"ms": 2.6501250000001164
+					}
+				],
+				"secondLaunchMs": 2.0150830000002316
+			},
+			"clone-codesign": {
+				"codesignMs": 62.855625000000146,
+				"launches": [
+					{
+						"args": [
+							"0",
+							"25375"
+						],
+						"output": "gen=000000000equal-1 sum=3063131f9c822fa2",
+						"ms": 866.5833329999987
+					},
+					{
+						"args": [
+							"9940",
+							"600"
+						],
+						"output": "gen=000000000equal-1 sum=8ee1e4c1eb7c6320",
+						"ms": 3.49383300000045
+					},
+					{
+						"args": [
+							"17435",
+							"1000"
+						],
+						"output": "gen=000000000equal-1 sum=0812184b5a178bce",
+						"ms": 2.7679169999992155
+					}
+				],
+				"secondLaunchMs": 2.070583999999144
+			},
+			"copy-reuse": {
+				"codesignMs": 67.12245900000016,
+				"launches": [
+					{
+						"args": [
+							"0",
+							"25375"
+						],
+						"output": "gen=000000000equal-1 sum=3063131f9c822fa2",
+						"ms": 807.7218749999993
+					},
+					{
+						"args": [
+							"9940",
+							"600"
+						],
+						"output": "gen=000000000equal-1 sum=8ee1e4c1eb7c6320",
+						"ms": 3.6345409999994445
+					},
+					{
+						"args": [
+							"17435",
+							"1000"
+						],
+						"output": "gen=000000000equal-1 sum=0812184b5a178bce",
+						"ms": 2.785249999998996
+					}
+				],
+				"secondLaunchMs": 2.12420800000109
+			},
+			"link-relocatable": {
+				"codesignMs": 71.35254200000054,
+				"launches": [
+					{
+						"args": [
+							"0",
+							"25375"
+						],
+						"output": "gen=000000000equal-1 sum=3063131f9c822fa2",
+						"ms": 889.8904590000002
+					},
+					{
+						"args": [
+							"9940",
+							"600"
+						],
+						"output": "gen=000000000equal-1 sum=8ee1e4c1eb7c6320",
+						"ms": 3.884374999999636
+					},
+					{
+						"args": [
+							"17435",
+							"1000"
+						],
+						"output": "gen=000000000equal-1 sum=0812184b5a178bce",
+						"ms": 3.1761249999999563
+					}
+				],
+				"secondLaunchMs": 2.2259160000012344
+			}
+		},
+		"launch": {
+			"firstLaunchNewContentMs": {
+				"n": 15,
+				"median": 855.916,
+				"p95": 891.154,
+				"max": 891.154,
+				"min": 840.644
+			},
+			"firstLaunchSameContentNewFileMs": {
+				"n": 15,
+				"median": 703.922,
+				"p95": 729.345,
+				"max": 729.345,
+				"min": 688.463
+			},
+			"repeatLaunchMs": {
+				"n": 15,
+				"median": 6.405,
+				"p95": 7.944,
+				"max": 7.944,
+				"min": 2.356
+			},
+			"samples": {
+				"firstNewContent": [
+					855.9156250000015,
+					858.4144579999993,
+					865.6386669999993,
+					865.3511660000004,
+					858.864999999998,
+					891.1542919999993,
+					866.1436250000042,
+					844.5656670000026,
+					846.0185409999976,
+					849.7522919999974,
+					862.1608330000017,
+					840.643624999997,
+					850.9776659999989,
+					855.8119169999991,
+					854.2302920000002
+				],
+				"firstSameContent": [
+					698.7097920000015,
+					703.9222920000029,
+					715.9377499999973,
+					720.9222500000033,
+					710.2223749999976,
+					696.3664170000047,
+					716.8263750000042,
+					690.3841249999969,
+					692.0420830000003,
+					715.9825830000045,
+					690.2640829999946,
+					699.460583,
+					729.3449580000015,
+					688.4632920000004,
+					706.9774159999943
+				],
+				"repeat": [
+					6.404666999998881,
+					6.9340420000007725,
+					6.58429199999955,
+					7.944292000000132,
+					5.991374999997788,
+					2.3557500000024447,
+					5.622083000002021,
+					6.309249999998428,
+					6.91795799999818,
+					6.318208000004233,
+					7.395167000002402,
+					6.772792000003392,
+					6.527666999994835,
+					6.381625000001804,
+					3.146832999998878
+				]
+			}
+		},
+		"samples": {
+			"link-prepared": [
+				{
+					"path": "link-prepared",
+					"totalMs": 86.58108399999992,
+					"steps": {
+						"link": 84.83908399999973,
+						"close": 0.09645799999998417,
+						"retire": 0.2997920000002523,
+						"rename": 1.3335830000000897
+					},
+					"cpuMicros": 3142,
+					"bytesWritten": 134014152,
+					"bytesCopied": 0,
+					"bytesHashed": 134014152,
+					"signatureBytesWritten": 0,
+					"writes": 0,
+					"inProcessImage": false,
+					"reclaimMs": 3.4625409999998737
+				},
+				{
+					"path": "link-prepared",
+					"totalMs": 158.02320800000052,
+					"steps": {
+						"link": 156.4200409999994,
+						"close": 0.09637500000098953,
+						"retire": 0.26991699999962293,
+						"rename": 1.228291999999783
+					},
+					"cpuMicros": 7052,
+					"bytesWritten": 134014152,
+					"bytesCopied": 0,
+					"bytesHashed": 134014152,
+					"signatureBytesWritten": 0,
+					"writes": 0,
+					"inProcessImage": false,
+					"reclaimMs": 2.0787920000002487
+				},
+				{
+					"path": "link-prepared",
+					"totalMs": 85.13145799999984,
+					"steps": {
+						"link": 83.39079099999981,
+						"close": 0.10499999999956344,
+						"retire": 0.2976249999992433,
+						"rename": 1.3236670000005688
+					},
+					"cpuMicros": 8744,
+					"bytesWritten": 134014152,
+					"bytesCopied": 0,
+					"bytesHashed": 134014152,
+					"signatureBytesWritten": 0,
+					"writes": 0,
+					"inProcessImage": false,
+					"reclaimMs": 4.2838749999991705
+				},
+				{
+					"path": "link-prepared",
+					"totalMs": 132.87062499999956,
+					"steps": {
+						"link": 131.1763749999991,
+						"close": 0.10033300000031886,
+						"retire": 0.30008400000042457,
+						"rename": 1.285915999998906
+					},
+					"cpuMicros": 7265,
+					"bytesWritten": 134014152,
+					"bytesCopied": 0,
+					"bytesHashed": 134014152,
+					"signatureBytesWritten": 0,
+					"writes": 0,
+					"inProcessImage": false,
+					"reclaimMs": 2.1959160000005795
+				},
+				{
+					"path": "link-prepared",
+					"totalMs": 108.98041699999885,
+					"steps": {
+						"link": 107.3145829999994,
+						"close": 0.11970900000233087,
+						"retire": 0.30424999999740976,
+						"rename": 1.235000000000582
+					},
+					"cpuMicros": 7595,
+					"bytesWritten": 134014152,
+					"bytesCopied": 0,
+					"bytesHashed": 134014152,
+					"signatureBytesWritten": 0,
+					"writes": 0,
+					"inProcessImage": false,
+					"reclaimMs": 2.129000000000815
+				},
+				{
+					"path": "link-prepared",
+					"totalMs": 174.04412500000035,
+					"steps": {
+						"link": 172.42579100000148,
+						"close": 0.1102500000015425,
+						"retire": 0.3017089999993914,
+						"rename": 1.1980000000003201
+					},
+					"cpuMicros": 7377,
+					"bytesWritten": 134014152,
+					"bytesCopied": 0,
+					"bytesHashed": 134014152,
+					"signatureBytesWritten": 0,
+					"writes": 0,
+					"inProcessImage": false,
+					"reclaimMs": 2.2147920000024897
+				},
+				{
+					"path": "link-prepared",
+					"totalMs": 78.20370799999728,
+					"steps": {
+						"link": 76.36358299999847,
+						"close": 0.11895799999911105,
+						"retire": 0.30099999999947613,
+						"rename": 1.4071250000015425
+					},
+					"cpuMicros": 7755,
+					"bytesWritten": 134014152,
+					"bytesCopied": 0,
+					"bytesHashed": 134014152,
+					"signatureBytesWritten": 0,
+					"writes": 0,
+					"inProcessImage": false,
+					"reclaimMs": 3.9556249999986903
+				},
+				{
+					"path": "link-prepared",
+					"totalMs": 76.49295799999891,
+					"steps": {
+						"link": 74.93033300000025,
+						"close": 0.09749999999985448,
+						"retire": 0.270541999998386,
+						"rename": 1.1864999999997963
+					},
+					"cpuMicros": 7265,
+					"bytesWritten": 134014152,
+					"bytesCopied": 0,
+					"bytesHashed": 134014152,
+					"signatureBytesWritten": 0,
+					"writes": 0,
+					"inProcessImage": false,
+					"reclaimMs": 4.995375000002241
+				},
+				{
+					"path": "link-prepared",
+					"totalMs": 85.41683299999931,
+					"steps": {
+						"link": 83.52029100000073,
+						"close": 0.09991699999955017,
+						"retire": 0.3711669999975129,
+						"rename": 1.4088750000009895
+					},
+					"cpuMicros": 7910,
+					"bytesWritten": 134014152,
+					"bytesCopied": 0,
+					"bytesHashed": 134014152,
+					"signatureBytesWritten": 0,
+					"writes": 0,
+					"inProcessImage": false,
+					"reclaimMs": 2.3810000000012224
+				},
+				{
+					"path": "link-prepared",
+					"totalMs": 100.19179200000144,
+					"steps": {
+						"link": 98.58629199999996,
+						"close": 0.09729200000219862,
+						"retire": 0.2859580000003916,
+						"rename": 1.2037079999972775
+					},
+					"cpuMicros": 8100,
+					"bytesWritten": 134014152,
+					"bytesCopied": 0,
+					"bytesHashed": 134014152,
+					"signatureBytesWritten": 0,
+					"writes": 0,
+					"inProcessImage": false,
+					"reclaimMs": 2.248708999999508
+				},
+				{
+					"path": "link-prepared",
+					"totalMs": 77.81420799999978,
+					"steps": {
+						"link": 76.17691600000035,
+						"close": 0.0928749999984575,
+						"retire": 0.29979200000161654,
+						"rename": 1.2290419999990263
+					},
+					"cpuMicros": 7218,
+					"bytesWritten": 134014152,
+					"bytesCopied": 0,
+					"bytesHashed": 134014152,
+					"signatureBytesWritten": 0,
+					"writes": 0,
+					"inProcessImage": false,
+					"reclaimMs": 1.9736660000016855
+				},
+				{
+					"path": "link-prepared",
+					"totalMs": 83.77695799999856,
+					"steps": {
+						"link": 82.0522920000003,
+						"close": 0.0964159999966796,
+						"retire": 0.30366700000013225,
+						"rename": 1.3108330000031856
+					},
+					"cpuMicros": 7533,
+					"bytesWritten": 134014152,
+					"bytesCopied": 0,
+					"bytesHashed": 134014152,
+					"signatureBytesWritten": 0,
+					"writes": 0,
+					"inProcessImage": false,
+					"reclaimMs": 1.9879169999985606
+				},
+				{
+					"path": "link-prepared",
+					"totalMs": 79.12187500000073,
+					"steps": {
+						"link": 77.50887499999953,
+						"close": 0.10245900000154506,
+						"retire": 0.2913330000010319,
+						"rename": 1.2061249999969732
+					},
+					"cpuMicros": 7451,
+					"bytesWritten": 134014152,
+					"bytesCopied": 0,
+					"bytesHashed": 134014152,
+					"signatureBytesWritten": 0,
+					"writes": 0,
+					"inProcessImage": false,
+					"reclaimMs": 1.6618750000016007
+				},
+				{
+					"path": "link-prepared",
+					"totalMs": 76.19400000000314,
+					"steps": {
+						"link": 74.62545800000225,
+						"close": 0.09562499999810825,
+						"retire": 0.2991250000013679,
+						"rename": 1.1643330000006245
+					},
+					"cpuMicros": 7752,
+					"bytesWritten": 134014152,
+					"bytesCopied": 0,
+					"bytesHashed": 134014152,
+					"signatureBytesWritten": 0,
+					"writes": 0,
+					"inProcessImage": false,
+					"reclaimMs": 4.879166999999143
+				},
+				{
+					"path": "link-prepared",
+					"totalMs": 77.64500000000044,
+					"steps": {
+						"link": 75.80020800000057,
+						"close": 0.09187499999825377,
+						"retire": 0.592584000001807,
+						"rename": 1.1519999999982247
+					},
+					"cpuMicros": 7475,
+					"bytesWritten": 134014152,
+					"bytesCopied": 0,
+					"bytesHashed": 134014152,
+					"signatureBytesWritten": 0,
+					"writes": 0,
+					"inProcessImage": false,
+					"reclaimMs": 3.3683749999981956
+				}
+			],
+			"write-full": [
+				{
+					"path": "write-full",
+					"totalMs": 152.17749999999978,
+					"steps": {
+						"sign": 62.4716669999998,
+						"write": 84.23029100000076,
+						"close": 3.0656669999998485,
+						"retire": 0.3263749999996435,
+						"rename": 2.0699580000000424
+					},
+					"cpuMicros": 98037,
+					"bytesWritten": 134014136,
+					"bytesCopied": 0,
+					"bytesHashed": 132975136,
+					"signatureBytesWritten": 1038880,
+					"writes": 1,
+					"inProcessImage": true,
+					"reclaimMs": 2.754541999999674
+				},
+				{
+					"path": "write-full",
+					"totalMs": 88.01358299999993,
+					"steps": {
+						"sign": 59.67279099999905,
+						"write": 24.72516700000051,
+						"close": 0.7944580000003043,
+						"retire": 0.3572089999997843,
+						"rename": 2.447915999999168
+					},
+					"cpuMicros": 90643,
+					"bytesWritten": 134014136,
+					"bytesCopied": 0,
+					"bytesHashed": 132975136,
+					"signatureBytesWritten": 1038880,
+					"writes": 1,
+					"inProcessImage": true,
+					"reclaimMs": 2.0947089999990567
+				},
+				{
+					"path": "write-full",
+					"totalMs": 102.38299999999981,
+					"steps": {
+						"sign": 62.516333999999915,
+						"write": 31.9698329999992,
+						"close": 5.5680000000011205,
+						"retire": 0.3385419999995065,
+						"rename": 1.9779159999998228
+					},
+					"cpuMicros": 107680,
+					"bytesWritten": 134014136,
+					"bytesCopied": 0,
+					"bytesHashed": 132975136,
+					"signatureBytesWritten": 1038880,
+					"writes": 1,
+					"inProcessImage": true,
+					"reclaimMs": 5.143583000000945
+				},
+				{
+					"path": "write-full",
+					"totalMs": 135.91116599999987,
+					"steps": {
+						"sign": 58.62358300000051,
+						"write": 74.30795799999942,
+						"close": 1.3508750000000873,
+						"retire": 0.3495839999995951,
+						"rename": 1.2681250000005093
+					},
+					"cpuMicros": 100049,
+					"bytesWritten": 134014136,
+					"bytesCopied": 0,
+					"bytesHashed": 132975136,
+					"signatureBytesWritten": 1038880,
+					"writes": 1,
+					"inProcessImage": true,
+					"reclaimMs": 2.478833000001032
+				},
+				{
+					"path": "write-full",
+					"totalMs": 124.23616699999911,
+					"steps": {
+						"sign": 59.340541999998095,
+						"write": 60.02266700000109,
+						"close": 3.267707999999402,
+						"retire": 0.33891700000094716,
+						"rename": 1.2556249999979627
+					},
+					"cpuMicros": 92181,
+					"bytesWritten": 134014136,
+					"bytesCopied": 0,
+					"bytesHashed": 132975136,
+					"signatureBytesWritten": 1038880,
+					"writes": 1,
+					"inProcessImage": true,
+					"reclaimMs": 2.1960419999995793
+				},
+				{
+					"path": "write-full",
+					"totalMs": 193.83699999999953,
+					"steps": {
+						"sign": 62.49741699999868,
+						"write": 124.84020800000144,
+						"close": 4.6567919999979495,
+						"retire": 0.3467080000009446,
+						"rename": 1.4812920000003942
+					},
+					"cpuMicros": 96187,
+					"bytesWritten": 134014136,
+					"bytesCopied": 0,
+					"bytesHashed": 132975136,
+					"signatureBytesWritten": 1038880,
+					"writes": 1,
+					"inProcessImage": true,
+					"reclaimMs": 1.5660419999985606
+				},
+				{
+					"path": "write-full",
+					"totalMs": 97.45824999999968,
+					"steps": {
+						"sign": 60.49645800000144,
+						"write": 33.155125000001135,
+						"close": 1.420083999997587,
+						"retire": 0.3685409999998228,
+						"rename": 1.9987920000021404
+					},
+					"cpuMicros": 101492,
+					"bytesWritten": 134014136,
+					"bytesCopied": 0,
+					"bytesHashed": 132975136,
+					"signatureBytesWritten": 1038880,
+					"writes": 1,
+					"inProcessImage": true,
+					"reclaimMs": 2.200457999999344
+				},
+				{
+					"path": "write-full",
+					"totalMs": 86.53108299999803,
+					"steps": {
+						"sign": 59.12120799999684,
+						"write": 23.648583000001963,
+						"close": 2.043166999999812,
+						"retire": 0.35187500000029104,
+						"rename": 1.3508330000004207
+					},
+					"cpuMicros": 92313,
+					"bytesWritten": 134014136,
+					"bytesCopied": 0,
+					"bytesHashed": 132975136,
+					"signatureBytesWritten": 1038880,
+					"writes": 1,
+					"inProcessImage": true,
+					"reclaimMs": 1.864916999998968
+				},
+				{
+					"path": "write-full",
+					"totalMs": 86.8480410000011,
+					"steps": {
+						"sign": 58.860375000000204,
+						"write": 25.568708000002516,
+						"close": 0.8456249999981083,
+						"retire": 0.33341700000164565,
+						"rename": 1.2293329999993148
+					},
+					"cpuMicros": 88948,
+					"bytesWritten": 134014136,
+					"bytesCopied": 0,
+					"bytesHashed": 132975136,
+					"signatureBytesWritten": 1038880,
+					"writes": 1,
+					"inProcessImage": true,
+					"reclaimMs": 2.394333000000188
+				},
+				{
+					"path": "write-full",
+					"totalMs": 92.87920799999847,
+					"steps": {
+						"sign": 58.6986250000009,
+						"write": 26.7978329999969,
+						"close": 5.709625000003143,
+						"retire": 0.3485419999997248,
+						"rename": 1.312832999999955
+					},
+					"cpuMicros": 94822,
+					"bytesWritten": 134014136,
+					"bytesCopied": 0,
+					"bytesHashed": 132975136,
+					"signatureBytesWritten": 1038880,
+					"writes": 1,
+					"inProcessImage": true,
+					"reclaimMs": 3.6605410000011034
+				},
+				{
+					"path": "write-full",
+					"totalMs": 88.8784999999989,
+					"steps": {
+						"sign": 59.880333000000974,
+						"write": 26.611957999997685,
+						"close": 0.8232090000019525,
+						"retire": 0.32029099999999744,
+						"rename": 1.230333999999857
+					},
+					"cpuMicros": 91338,
+					"bytesWritten": 134014136,
+					"bytesCopied": 0,
+					"bytesHashed": 132975136,
+					"signatureBytesWritten": 1038880,
+					"writes": 1,
+					"inProcessImage": true,
+					"reclaimMs": 4.8915000000015425
+				},
+				{
+					"path": "write-full",
+					"totalMs": 85.2609999999986,
+					"steps": {
+						"sign": 58.704249999998865,
+						"write": 24.071083999999246,
+						"close": 0.876166000001831,
+						"retire": 0.3430419999967853,
+						"rename": 1.251458000002458
+					},
+					"cpuMicros": 91732,
+					"bytesWritten": 134014136,
+					"bytesCopied": 0,
+					"bytesHashed": 132975136,
+					"signatureBytesWritten": 1038880,
+					"writes": 1,
+					"inProcessImage": true,
+					"reclaimMs": 1.53479100000186
+				},
+				{
+					"path": "write-full",
+					"totalMs": 99.80762499999764,
+					"steps": {
+						"sign": 59.7766249999986,
+						"write": 37.60383300000103,
+						"close": 0.7588329999998678,
+						"retire": 0.3527089999988675,
+						"rename": 1.3028330000015558
+					},
+					"cpuMicros": 104822,
+					"bytesWritten": 134014136,
+					"bytesCopied": 0,
+					"bytesHashed": 132975136,
+					"signatureBytesWritten": 1038880,
+					"writes": 1,
+					"inProcessImage": true,
+					"reclaimMs": 2.0364169999993464
+				},
+				{
+					"path": "write-full",
+					"totalMs": 83.9187920000004,
+					"steps": {
+						"sign": 58.69670899999983,
+						"write": 22.869541000000027,
+						"close": 0.801499999997759,
+						"retire": 0.35450000000128057,
+						"rename": 1.1862089999995078
+					},
+					"cpuMicros": 88468,
+					"bytesWritten": 134014136,
+					"bytesCopied": 0,
+					"bytesHashed": 132975136,
+					"signatureBytesWritten": 1038880,
+					"writes": 1,
+					"inProcessImage": true,
+					"reclaimMs": 4.37749999999869
+				},
+				{
+					"path": "write-full",
+					"totalMs": 85.88437500000146,
+					"steps": {
+						"sign": 60.88020800000231,
+						"write": 22.66795899999852,
+						"close": 0.7380410000005213,
+						"retire": 0.3644170000006852,
+						"rename": 1.2232499999990978
+					},
+					"cpuMicros": 90806,
+					"bytesWritten": 134014136,
+					"bytesCopied": 0,
+					"bytesHashed": 132975136,
+					"signatureBytesWritten": 1038880,
+					"writes": 1,
+					"inProcessImage": true,
+					"reclaimMs": 4.8996250000018335
+				}
+			],
+			"write-reuse": [
+				{
+					"path": "write-reuse",
+					"totalMs": 31.250333999999384,
+					"steps": {
+						"sign": 0.0704169999999067,
+						"write": 24.986791999999696,
+						"close": 0.8002080000005662,
+						"retire": 0.33941699999923003,
+						"rename": 5.0214160000004995
+					},
+					"cpuMicros": 34001,
+					"bytesWritten": 134014136,
+					"bytesCopied": 0,
+					"bytesHashed": 12288,
+					"signatureBytesWritten": 96,
+					"writes": 1,
+					"inProcessImage": true,
+					"reclaimMs": 2.979917000000569
+				},
+				{
+					"path": "write-reuse",
+					"totalMs": 74.53691699999945,
+					"steps": {
+						"sign": 0.058791999999812106,
+						"write": 69.47450000000026,
+						"close": 3.3653749999994034,
+						"retire": 0.3578749999996944,
+						"rename": 1.2698749999999563
+					},
+					"cpuMicros": 29834,
+					"bytesWritten": 134014136,
+					"bytesCopied": 0,
+					"bytesHashed": 12288,
+					"signatureBytesWritten": 96,
+					"writes": 1,
+					"inProcessImage": true,
+					"reclaimMs": 4.685208999999304
+				},
+				{
+					"path": "write-reuse",
+					"totalMs": 68.62691599999926,
+					"steps": {
+						"sign": 0.07437500000014552,
+						"write": 66.16070799999943,
+						"close": 0.7455420000005688,
+						"retire": 0.34100000000034925,
+						"rename": 1.2947910000002594
+					},
+					"cpuMicros": 28472,
+					"bytesWritten": 134014136,
+					"bytesCopied": 0,
+					"bytesHashed": 12288,
+					"signatureBytesWritten": 96,
+					"writes": 1,
+					"inProcessImage": true,
+					"reclaimMs": 2.478625000001557
+				},
+				{
+					"path": "write-reuse",
+					"totalMs": 34.02074999999968,
+					"steps": {
+						"sign": 0.05808400000023539,
+						"write": 30.859166000000187,
+						"close": 1.378458999999566,
+						"retire": 0.3381250000002183,
+						"rename": 1.3756659999999101
+					},
+					"cpuMicros": 26449,
+					"bytesWritten": 134014136,
+					"bytesCopied": 0,
+					"bytesHashed": 12288,
+					"signatureBytesWritten": 96,
+					"writes": 1,
+					"inProcessImage": true,
+					"reclaimMs": 3.873209000001225
+				},
+				{
+					"path": "write-reuse",
+					"totalMs": 63.451249999998254,
+					"steps": {
+						"sign": 0.052416999998968095,
+						"write": 60.16533300000083,
+						"close": 1.588292000000365,
+						"retire": 0.3487909999967087,
+						"rename": 1.2854170000027807
+					},
+					"cpuMicros": 28299,
+					"bytesWritten": 134014136,
+					"bytesCopied": 0,
+					"bytesHashed": 12288,
+					"signatureBytesWritten": 96,
+					"writes": 1,
+					"inProcessImage": true,
+					"reclaimMs": 1.9613749999989523
+				},
+				{
+					"path": "write-reuse",
+					"totalMs": 87.95499999999811,
+					"steps": {
+						"sign": 0.044374999997671694,
+						"write": 78.9887920000001,
+						"close": 7.230999999999767,
+						"retire": 0.32445800000277814,
+						"rename": 1.3493339999986347
+					},
+					"cpuMicros": 27075,
+					"bytesWritten": 134014136,
+					"bytesCopied": 0,
+					"bytesHashed": 12288,
+					"signatureBytesWritten": 96,
+					"writes": 1,
+					"inProcessImage": true,
+					"reclaimMs": 1.462958999996772
+				},
+				{
+					"path": "write-reuse",
+					"totalMs": 46.51362499999959,
+					"steps": {
+						"sign": 0.05045800000152667,
+						"write": 44.11854200000016,
+						"close": 0.7328329999982088,
+						"retire": 0.3382920000003651,
+						"rename": 1.2634160000015981
+					},
+					"cpuMicros": 38727,
+					"bytesWritten": 134014136,
+					"bytesCopied": 0,
+					"bytesHashed": 12288,
+					"signatureBytesWritten": 96,
+					"writes": 1,
+					"inProcessImage": true,
+					"reclaimMs": 2.1454159999993863
+				},
+				{
+					"path": "write-reuse",
+					"totalMs": 27.411000000000058,
+					"steps": {
+						"sign": 0.051707999999052845,
+						"write": 25.06462499999907,
+						"close": 0.7229170000027807,
+						"retire": 0.3038329999981215,
+						"rename": 1.2577090000013413
+					},
+					"cpuMicros": 25407,
+					"bytesWritten": 134014136,
+					"bytesCopied": 0,
+					"bytesHashed": 12288,
+					"signatureBytesWritten": 96,
+					"writes": 1,
+					"inProcessImage": true,
+					"reclaimMs": 4.52100000000064
+				},
+				{
+					"path": "write-reuse",
+					"totalMs": 32.63324999999895,
+					"steps": {
+						"sign": 0.04379200000039418,
+						"write": 30.23266700000022,
+						"close": 0.7617499999978463,
+						"retire": 0.36687499999970896,
+						"rename": 1.2177499999997963
+					},
+					"cpuMicros": 29845,
+					"bytesWritten": 134014136,
+					"bytesCopied": 0,
+					"bytesHashed": 12288,
+					"signatureBytesWritten": 96,
+					"writes": 1,
+					"inProcessImage": true,
+					"reclaimMs": 5.30199999999968
+				},
+				{
+					"path": "write-reuse",
+					"totalMs": 33.201624999997875,
+					"steps": {
+						"sign": 0.0545830000010028,
+						"write": 29.495124999997643,
+						"close": 2.046375000001717,
+						"retire": 0.35487499999726424,
+						"rename": 1.2384170000004815
+					},
+					"cpuMicros": 25555,
+					"bytesWritten": 134014136,
+					"bytesCopied": 0,
+					"bytesHashed": 12288,
+					"signatureBytesWritten": 96,
+					"writes": 1,
+					"inProcessImage": true,
+					"reclaimMs": 3.834500000000844
+				},
+				{
+					"path": "write-reuse",
+					"totalMs": 26.661958000000595,
+					"steps": {
+						"sign": 0.04770799999823794,
+						"write": 24.171667000002344,
+						"close": 0.7624159999977564,
+						"retire": 0.3610000000007858,
+						"rename": 1.307334000000992
+					},
+					"cpuMicros": 25076,
+					"bytesWritten": 134014136,
+					"bytesCopied": 0,
+					"bytesHashed": 12288,
+					"signatureBytesWritten": 96,
+					"writes": 1,
+					"inProcessImage": true,
+					"reclaimMs": 2.161041999999725
+				},
+				{
+					"path": "write-reuse",
+					"totalMs": 27.21220799999719,
+					"steps": {
+						"sign": 0.05899999999746797,
+						"write": 24.574749999999767,
+						"close": 0.9617910000015399,
+						"retire": 0.37150000000110595,
+						"rename": 1.2335839999977907
+					},
+					"cpuMicros": 28415,
+					"bytesWritten": 134014136,
+					"bytesCopied": 0,
+					"bytesHashed": 12288,
+					"signatureBytesWritten": 96,
+					"writes": 1,
+					"inProcessImage": true,
+					"reclaimMs": 1.464665999999852
+				},
+				{
+					"path": "write-reuse",
+					"totalMs": 40.726542000000336,
+					"steps": {
+						"sign": 0.052583999997295905,
+						"write": 34.02733300000182,
+						"close": 5.091333000000304,
+						"retire": 0.3155000000006112,
+						"rename": 1.2299999999995634
+					},
+					"cpuMicros": 26114,
+					"bytesWritten": 134014136,
+					"bytesCopied": 0,
+					"bytesHashed": 12288,
+					"signatureBytesWritten": 96,
+					"writes": 1,
+					"inProcessImage": true,
+					"reclaimMs": 4.244332999998733
+				},
+				{
+					"path": "write-reuse",
+					"totalMs": 30.209666999999172,
+					"steps": {
+						"sign": 0.052250000000640284,
+						"write": 27.843124999999418,
+						"close": 0.7831249999981083,
+						"retire": 0.3260420000005979,
+						"rename": 1.194792000002053
+					},
+					"cpuMicros": 25163,
+					"bytesWritten": 134014136,
+					"bytesCopied": 0,
+					"bytesHashed": 12288,
+					"signatureBytesWritten": 96,
+					"writes": 1,
+					"inProcessImage": true,
+					"reclaimMs": 3.4570409999978438
+				},
+				{
+					"path": "write-reuse",
+					"totalMs": 25.567250000000058,
+					"steps": {
+						"sign": 0.052041999999346444,
+						"write": 23.08679100000154,
+						"close": 0.8737499999988358,
+						"retire": 0.34370900000067195,
+						"rename": 1.202207999998791
+					},
+					"cpuMicros": 25298,
+					"bytesWritten": 134014136,
+					"bytesCopied": 0,
+					"bytesHashed": 12288,
+					"signatureBytesWritten": 96,
+					"writes": 1,
+					"inProcessImage": true,
+					"reclaimMs": 4.615042000001267
+				}
+			],
+			"write-codesign": [
+				{
+					"path": "write-codesign",
+					"totalMs": 170.27720800000043,
+					"steps": {
+						"write": 23.45458300000064,
+						"codesign": 144.6550419999994,
+						"close": 0.05891700000029232,
+						"retire": 0.2882079999999405,
+						"rename": 1.8102920000001177
+					},
+					"cpuMicros": 26239,
+					"bytesWritten": 134014136,
+					"bytesCopied": 0,
+					"bytesHashed": 132975136,
+					"signatureBytesWritten": 0,
+					"writes": 1,
+					"inProcessImage": false,
+					"reclaimMs": 4.4635419999995065
+				},
+				{
+					"path": "write-codesign",
+					"totalMs": 188.32295800000065,
+					"steps": {
+						"write": 24.785416000000623,
+						"codesign": 161.9242090000007,
+						"close": 0.04241599999841128,
+						"retire": 0.2516250000007858,
+						"rename": 1.310417000000598
+					},
+					"cpuMicros": 25271,
+					"bytesWritten": 134014136,
+					"bytesCopied": 0,
+					"bytesHashed": 132975136,
+					"signatureBytesWritten": 0,
+					"writes": 1,
+					"inProcessImage": false,
+					"reclaimMs": 6.1962079999993875
+				},
+				{
+					"path": "write-codesign",
+					"totalMs": 157.6570419999989,
+					"steps": {
+						"write": 30.75983300000007,
+						"codesign": 125.27633400000013,
+						"close": 0.04099999999925785,
+						"retire": 0.2505830000009155,
+						"rename": 1.3204169999989972
+					},
+					"cpuMicros": 26755,
+					"bytesWritten": 134014136,
+					"bytesCopied": 0,
+					"bytesHashed": 132975136,
+					"signatureBytesWritten": 0,
+					"writes": 1,
+					"inProcessImage": false,
+					"reclaimMs": 3.822249999999258
+				},
+				{
+					"path": "write-codesign",
+					"totalMs": 158.93041699999958,
+					"steps": {
+						"write": 22.96887500000048,
+						"codesign": 134.2450000000008,
+						"close": 0.04845899999963876,
+						"retire": 0.28312499999992724,
+						"rename": 1.3757079999995767
+					},
+					"cpuMicros": 25355,
+					"bytesWritten": 134014136,
+					"bytesCopied": 0,
+					"bytesHashed": 132975136,
+					"signatureBytesWritten": 0,
+					"writes": 1,
+					"inProcessImage": false,
+					"reclaimMs": 3.0400420000005397
+				},
+				{
+					"path": "write-codesign",
+					"totalMs": 182.61975000000166,
+					"steps": {
+						"write": 57.56958400000076,
+						"codesign": 123.49454100000003,
+						"close": 0.04479200000059791,
+						"retire": 0.2749999999978172,
+						"rename": 1.2266670000026352
+					},
+					"cpuMicros": 28404,
+					"bytesWritten": 134014136,
+					"bytesCopied": 0,
+					"bytesHashed": 132975136,
+					"signatureBytesWritten": 0,
+					"writes": 1,
+					"inProcessImage": false,
+					"reclaimMs": 3.0403750000004948
+				},
+				{
+					"path": "write-codesign",
+					"totalMs": 248.6825830000016,
+					"steps": {
+						"write": 74.54329100000177,
+						"codesign": 172.570499999998,
+						"close": 0.047125000000960426,
+						"retire": 0.2665840000008757,
+						"rename": 1.2412499999991269
+					},
+					"cpuMicros": 26542,
+					"bytesWritten": 134014136,
+					"bytesCopied": 0,
+					"bytesHashed": 132975136,
+					"signatureBytesWritten": 0,
+					"writes": 1,
+					"inProcessImage": false,
+					"reclaimMs": 1.9394590000010794
+				},
+				{
+					"path": "write-codesign",
+					"totalMs": 153.3171250000014,
+					"steps": {
+						"write": 26.858500000002095,
+						"codesign": 123.875082999999,
+						"close": 0.04745800000091549,
+						"retire": 1.2697499999994761,
+						"rename": 1.2564170000005106
+					},
+					"cpuMicros": 27758,
+					"bytesWritten": 134014136,
+					"bytesCopied": 0,
+					"bytesHashed": 132975136,
+					"signatureBytesWritten": 0,
+					"writes": 1,
+					"inProcessImage": false,
+					"reclaimMs": 3.9345419999990554
+				},
+				{
+					"path": "write-codesign",
+					"totalMs": 153.25808399999733,
+					"steps": {
+						"write": 28.013999999999214,
+						"codesign": 123.66145899999901,
+						"close": 0.05420800000138115,
+						"retire": 0.27791699999943376,
+						"rename": 1.241374999997788
+					},
+					"cpuMicros": 25848,
+					"bytesWritten": 134014136,
+					"bytesCopied": 0,
+					"bytesHashed": 132975136,
+					"signatureBytesWritten": 0,
+					"writes": 1,
+					"inProcessImage": false,
+					"reclaimMs": 2.3962090000022727
+				},
+				{
+					"path": "write-codesign",
+					"totalMs": 152.74737500000265,
+					"steps": {
+						"write": 23.67779100000189,
+						"codesign": 127.54187499999898,
+						"close": 0.04933399999936228,
+						"retire": 0.26075000000128057,
+						"rename": 1.2087500000016007
+					},
+					"cpuMicros": 25781,
+					"bytesWritten": 134014136,
+					"bytesCopied": 0,
+					"bytesHashed": 132975136,
+					"signatureBytesWritten": 0,
+					"writes": 1,
+					"inProcessImage": false,
+					"reclaimMs": 5.234457999998995
+				},
+				{
+					"path": "write-codesign",
+					"totalMs": 161.5644170000014,
+					"steps": {
+						"write": 23.196583000000828,
+						"codesign": 136.8118340000001,
+						"close": 0.0452499999992142,
+						"retire": 0.26995800000076997,
+						"rename": 1.2309580000001006
+					},
+					"cpuMicros": 25048,
+					"bytesWritten": 134014136,
+					"bytesCopied": 0,
+					"bytesHashed": 132975136,
+					"signatureBytesWritten": 0,
+					"writes": 1,
+					"inProcessImage": false,
+					"reclaimMs": 2.3160839999982272
+				},
+				{
+					"path": "write-codesign",
+					"totalMs": 206.9852920000012,
+					"steps": {
+						"write": 66.53441699999894,
+						"codesign": 138.86820799999987,
+						"close": 0.04933300000266172,
+						"retire": 0.27316699999937555,
+						"rename": 1.2507499999992433
+					},
+					"cpuMicros": 27177,
+					"bytesWritten": 134014136,
+					"bytesCopied": 0,
+					"bytesHashed": 132975136,
+					"signatureBytesWritten": 0,
+					"writes": 1,
+					"inProcessImage": false,
+					"reclaimMs": 4.034582999996928
+				},
+				{
+					"path": "write-codesign",
+					"totalMs": 151.01712500000212,
+					"steps": {
+						"write": 25.932791000002908,
+						"codesign": 121.60233399999925,
+						"close": 0.03995799999756855,
+						"retire": 0.24287500000355067,
+						"rename": 3.18829199999891
+					},
+					"cpuMicros": 26508,
+					"bytesWritten": 134014136,
+					"bytesCopied": 0,
+					"bytesHashed": 132975136,
+					"signatureBytesWritten": 0,
+					"writes": 1,
+					"inProcessImage": false,
+					"reclaimMs": 3.3562500000007276
+				},
+				{
+					"path": "write-codesign",
+					"totalMs": 195.90962500000023,
+					"steps": {
+						"write": 23.406209000000672,
+						"codesign": 170.79612499999712,
+						"close": 0.052999999999883585,
+						"retire": 0.32829100000162725,
+						"rename": 1.3164170000018203
+					},
+					"cpuMicros": 26259,
+					"bytesWritten": 134014136,
+					"bytesCopied": 0,
+					"bytesHashed": 132975136,
+					"signatureBytesWritten": 0,
+					"writes": 1,
+					"inProcessImage": false,
+					"reclaimMs": 2.8683750000018335
+				},
+				{
+					"path": "write-codesign",
+					"totalMs": 149.50049999999828,
+					"steps": {
+						"write": 25.87249999999767,
+						"codesign": 122.09125000000131,
+						"close": 0.0606660000012198,
+						"retire": 0.26199999999880674,
+						"rename": 1.204541999999492
+					},
+					"cpuMicros": 25087,
+					"bytesWritten": 134014136,
+					"bytesCopied": 0,
+					"bytesHashed": 132975136,
+					"signatureBytesWritten": 0,
+					"writes": 1,
+					"inProcessImage": false,
+					"reclaimMs": 4.317042000002402
+				},
+				{
+					"path": "write-codesign",
+					"totalMs": 146.67687500000102,
+					"steps": {
+						"write": 23.270250000001397,
+						"codesign": 121.82841700000063,
+						"close": 0.054874999997991836,
+						"retire": 0.2739170000022568,
+						"rename": 1.2352499999979045
+					},
+					"cpuMicros": 25472,
+					"bytesWritten": 134014136,
+					"bytesCopied": 0,
+					"bytesHashed": 132975136,
+					"signatureBytesWritten": 0,
+					"writes": 1,
+					"inProcessImage": false,
+					"reclaimMs": 5.575333000000683
+				}
+			],
+			"clone-reuse": [
+				{
+					"path": "clone-reuse",
+					"totalMs": 6.904583000000457,
+					"steps": {
+						"clone": 0.35599999999976717,
+						"write": 3.511500000000524,
+						"sign": 0.043166999999812106,
+						"close": 0.19350000000031287,
+						"retire": 0.2550409999994372,
+						"rename": 2.5392090000004828
+					},
+					"cpuMicros": 9762,
+					"bytesWritten": 1092,
+					"bytesCopied": 0,
+					"bytesHashed": 12288,
+					"signatureBytesWritten": 96,
+					"writes": 6,
+					"inProcessImage": true,
+					"reclaimMs": 2.288666999999805
+				},
+				{
+					"path": "clone-reuse",
+					"totalMs": 6.931833000000552,
+					"steps": {
+						"clone": 0.30454199999985576,
+						"write": 3.9463329999998678,
+						"sign": 0.06991700000071432,
+						"close": 0.36270799999874725,
+						"retire": 0.26970799999980954,
+						"rename": 1.9588340000009339
+					},
+					"cpuMicros": 10203,
+					"bytesWritten": 1092,
+					"bytesCopied": 0,
+					"bytesHashed": 12288,
+					"signatureBytesWritten": 96,
+					"writes": 6,
+					"inProcessImage": true,
+					"reclaimMs": 2.0405420000006416
+				},
+				{
+					"path": "clone-reuse",
+					"totalMs": 6.7332079999996495,
+					"steps": {
+						"clone": 0.6566670000011072,
+						"write": 3.855749000000287,
+						"sign": 0.056416999999783,
+						"close": 0.47862499999973807,
+						"retire": 0.2714169999999285,
+						"rename": 1.4089579999999842
+					},
+					"cpuMicros": 9456,
+					"bytesWritten": 1092,
+					"bytesCopied": 0,
+					"bytesHashed": 12288,
+					"signatureBytesWritten": 96,
+					"writes": 6,
+					"inProcessImage": true,
+					"reclaimMs": 2.511207999999897
+				},
+				{
+					"path": "clone-reuse",
+					"totalMs": 8.014415999999983,
+					"steps": {
+						"clone": 0.2572500000005675,
+						"write": 4.911541999999827,
+						"sign": 0.050957999999809545,
+						"close": 0.2428330000002461,
+						"retire": 0.33175000000119326,
+						"rename": 2.2147079999995185
+					},
+					"cpuMicros": 9744,
+					"bytesWritten": 1092,
+					"bytesCopied": 0,
+					"bytesHashed": 12288,
+					"signatureBytesWritten": 96,
+					"writes": 6,
+					"inProcessImage": true,
+					"reclaimMs": 3.30066700000134
+				},
+				{
+					"path": "clone-reuse",
+					"totalMs": 7.368249999999534,
+					"steps": {
+						"clone": 0.3891249999978754,
+						"write": 4.949625000001106,
+						"sign": 0.05474999999933061,
+						"close": 0.262458000001061,
+						"retire": 0.32400000000052387,
+						"rename": 1.379916999998386
+					},
+					"cpuMicros": 9272,
+					"bytesWritten": 1092,
+					"bytesCopied": 0,
+					"bytesHashed": 12288,
+					"signatureBytesWritten": 96,
+					"writes": 6,
+					"inProcessImage": true,
+					"reclaimMs": 5.25224999999773
+				},
+				{
+					"path": "clone-reuse",
+					"totalMs": 7.576959000001807,
+					"steps": {
+						"clone": 0.3176670000029844,
+						"write": 4.749125999998796,
+						"sign": 0.046665999998367624,
+						"close": 0.28633300000001327,
+						"retire": 0.29095800000141026,
+						"rename": 1.8802920000016456
+					},
+					"cpuMicros": 9482,
+					"bytesWritten": 1092,
+					"bytesCopied": 0,
+					"bytesHashed": 12288,
+					"signatureBytesWritten": 96,
+					"writes": 6,
+					"inProcessImage": true,
+					"reclaimMs": 17.743792000001122
+				},
+				{
+					"path": "clone-reuse",
+					"totalMs": 6.015207999997074,
+					"steps": {
+						"clone": 0.2803749999984575,
+						"write": 3.9072919999998703,
+						"sign": 0.040000000000873115,
+						"close": 0.16666600000098697,
+						"retire": 0.2757919999967271,
+						"rename": 1.3396250000005239
+					},
+					"cpuMicros": 8517,
+					"bytesWritten": 1092,
+					"bytesCopied": 0,
+					"bytesHashed": 12288,
+					"signatureBytesWritten": 96,
+					"writes": 6,
+					"inProcessImage": true,
+					"reclaimMs": 3.9287079999994603
+				},
+				{
+					"path": "clone-reuse",
+					"totalMs": 8.21283300000141,
+					"steps": {
+						"clone": 0.3149580000026617,
+						"write": 4.870249999996304,
+						"sign": 0.04704200000196579,
+						"close": 0.47366600000168546,
+						"retire": 0.32408399999985704,
+						"rename": 2.1756659999991825
+					},
+					"cpuMicros": 9684,
+					"bytesWritten": 1092,
+					"bytesCopied": 0,
+					"bytesHashed": 12288,
+					"signatureBytesWritten": 96,
+					"writes": 6,
+					"inProcessImage": true,
+					"reclaimMs": 2.546542000000045
+				},
+				{
+					"path": "clone-reuse",
+					"totalMs": 6.460458000001381,
+					"steps": {
+						"clone": 0.4812500000007276,
+						"write": 3.300916000000143,
+						"sign": 0.043916999999055406,
+						"close": 0.7962920000027225,
+						"retire": 0.3904999999977008,
+						"rename": 1.4417910000011034
+					},
+					"cpuMicros": 9729,
+					"bytesWritten": 1092,
+					"bytesCopied": 0,
+					"bytesHashed": 12288,
+					"signatureBytesWritten": 96,
+					"writes": 6,
+					"inProcessImage": true,
+					"reclaimMs": 3.7264169999980368
+				},
+				{
+					"path": "clone-reuse",
+					"totalMs": 8.49829200000022,
+					"steps": {
+						"clone": 0.31558399999994435,
+						"write": 5.8072920000013255,
+						"sign": 0.05108299999847077,
+						"close": 0.1980409999996482,
+						"retire": 0.26679199999853154,
+						"rename": 1.853332999999111
+					},
+					"cpuMicros": 9787,
+					"bytesWritten": 1092,
+					"bytesCopied": 0,
+					"bytesHashed": 12288,
+					"signatureBytesWritten": 96,
+					"writes": 6,
+					"inProcessImage": true,
+					"reclaimMs": 2.7007080000003043
+				},
+				{
+					"path": "clone-reuse",
+					"totalMs": 5.574291000000812,
+					"steps": {
+						"clone": 0.39454100000148173,
+						"write": 3.0456670000021404,
+						"sign": 0.05474999999933061,
+						"close": 0.22279199999684351,
+						"retire": 0.3382500000006985,
+						"rename": 1.5073330000013812
+					},
+					"cpuMicros": 11098,
+					"bytesWritten": 1092,
+					"bytesCopied": 0,
+					"bytesHashed": 12288,
+					"signatureBytesWritten": 96,
+					"writes": 6,
+					"inProcessImage": true,
+					"reclaimMs": 4.087666999999783
+				},
+				{
+					"path": "clone-reuse",
+					"totalMs": 7.971792000000278,
+					"steps": {
+						"clone": 0.2727500000000873,
+						"write": 5.743124999997235,
+						"sign": 0.04791699999987031,
+						"close": 0.2468750000007276,
+						"retire": 0.25641600000017206,
+						"rename": 1.399042000000918
+					},
+					"cpuMicros": 8846,
+					"bytesWritten": 1092,
+					"bytesCopied": 0,
+					"bytesHashed": 12288,
+					"signatureBytesWritten": 96,
+					"writes": 6,
+					"inProcessImage": true,
+					"reclaimMs": 3.5550419999999576
+				},
+				{
+					"path": "clone-reuse",
+					"totalMs": 12.179833999998664,
+					"steps": {
+						"clone": 0.41620899999907124,
+						"write": 9.943625000003522,
+						"sign": 0.045540999999502674,
+						"close": 0.21070899999904213,
+						"retire": 0.26020799999969313,
+						"rename": 1.2975420000002487
+					},
+					"cpuMicros": 8959,
+					"bytesWritten": 1092,
+					"bytesCopied": 0,
+					"bytesHashed": 12288,
+					"signatureBytesWritten": 96,
+					"writes": 6,
+					"inProcessImage": true,
+					"reclaimMs": 2.2923330000012356
+				},
+				{
+					"path": "clone-reuse",
+					"totalMs": 6.322750000002998,
+					"steps": {
+						"clone": 0.31462500000270666,
+						"write": 3.638999999999214,
+						"sign": 0.04937499999869033,
+						"close": 0.31170900000142865,
+						"retire": 0.2738329999992857,
+						"rename": 1.7287499999983993
+					},
+					"cpuMicros": 10032,
+					"bytesWritten": 1092,
+					"bytesCopied": 0,
+					"bytesHashed": 12288,
+					"signatureBytesWritten": 96,
+					"writes": 6,
+					"inProcessImage": true,
+					"reclaimMs": 1.8661670000001322
+				},
+				{
+					"path": "clone-reuse",
+					"totalMs": 5.800083000001905,
+					"steps": {
+						"clone": 0.43458300000202144,
+						"write": 3.2847079999992275,
+						"sign": 0.05041699999856064,
+						"close": 0.33179200000085984,
+						"retire": 0.3505409999997937,
+						"rename": 1.3422089999985474
+					},
+					"cpuMicros": 9950,
+					"bytesWritten": 1092,
+					"bytesCopied": 0,
+					"bytesHashed": 12288,
+					"signatureBytesWritten": 96,
+					"writes": 6,
+					"inProcessImage": true,
+					"reclaimMs": 5.573667000000569
+				}
+			],
+			"clone-codesign": [
+				{
+					"path": "clone-codesign",
+					"totalMs": 324.61824999999953,
+					"steps": {
+						"clone": 0.32300000000032014,
+						"write": 2.8742910000000848,
+						"codesign": 319.3310419999998,
+						"close": 0.05304199999955017,
+						"retire": 0.26995800000076997,
+						"rename": 1.7569169999987935
+					},
+					"cpuMicros": 9471,
+					"bytesWritten": 996,
+					"bytesCopied": 0,
+					"bytesHashed": 132975136,
+					"signatureBytesWritten": 0,
+					"writes": 3,
+					"inProcessImage": false,
+					"reclaimMs": 1.193250000000262
+				},
+				{
+					"path": "clone-codesign",
+					"totalMs": 333.0627919999988,
+					"steps": {
+						"clone": 0.4842499999995198,
+						"write": 1.5996250000007421,
+						"codesign": 329.3827919999985,
+						"close": 0.04654100000152539,
+						"retire": 0.2664999999997235,
+						"rename": 1.2739590000001044
+					},
+					"cpuMicros": 8966,
+					"bytesWritten": 996,
+					"bytesCopied": 0,
+					"bytesHashed": 132975136,
+					"signatureBytesWritten": 0,
+					"writes": 3,
+					"inProcessImage": false,
+					"reclaimMs": 1.156291000001147
+				},
+				{
+					"path": "clone-codesign",
+					"totalMs": 374.7252919999992,
+					"steps": {
+						"clone": 0.3186249999998836,
+						"write": 1.4758339999989403,
+						"codesign": 371.3666659999999,
+						"close": 0.04254200000104902,
+						"retire": 0.2617499999996653,
+						"rename": 1.2477080000007845
+					},
+					"cpuMicros": 8177,
+					"bytesWritten": 996,
+					"bytesCopied": 0,
+					"bytesHashed": 132975136,
+					"signatureBytesWritten": 0,
+					"writes": 3,
+					"inProcessImage": false,
+					"reclaimMs": 1.1893339999987802
+				},
+				{
+					"path": "clone-codesign",
+					"totalMs": 333.90379199999916,
+					"steps": {
+						"clone": 0.3464170000006561,
+						"write": 2.0162079999990965,
+						"codesign": 329.92245899999944,
+						"close": 0.04716600000028848,
+						"retire": 0.27645900000061374,
+						"rename": 1.2843329999996058
+					},
+					"cpuMicros": 9016,
+					"bytesWritten": 996,
+					"bytesCopied": 0,
+					"bytesHashed": 132975136,
+					"signatureBytesWritten": 0,
+					"writes": 3,
+					"inProcessImage": false,
+					"reclaimMs": 1.0985419999997248
+				},
+				{
+					"path": "clone-codesign",
+					"totalMs": 325.9439999999995,
+					"steps": {
+						"clone": 0.2794580000008864,
+						"write": 2.171749999997701,
+						"codesign": 321.8244590000031,
+						"close": 0.06341599999723257,
+						"retire": 0.36937500000203727,
+						"rename": 1.2263339999990421
+					},
+					"cpuMicros": 8806,
+					"bytesWritten": 996,
+					"bytesCopied": 0,
+					"bytesHashed": 132975136,
+					"signatureBytesWritten": 0,
+					"writes": 3,
+					"inProcessImage": false,
+					"reclaimMs": 2.210457999997743
+				},
+				{
+					"path": "clone-codesign",
+					"totalMs": 336.0328330000011,
+					"steps": {
+						"clone": 0.27908300000126474,
+						"write": 3.8582920000008016,
+						"codesign": 330.09229199999754,
+						"close": 0.055833000002166955,
+						"retire": 0.3192079999971611,
+						"rename": 1.4162920000017039
+					},
+					"cpuMicros": 9078,
+					"bytesWritten": 996,
+					"bytesCopied": 0,
+					"bytesHashed": 132975136,
+					"signatureBytesWritten": 0,
+					"writes": 3,
+					"inProcessImage": false,
+					"reclaimMs": 2.9247080000022834
+				},
+				{
+					"path": "clone-codesign",
+					"totalMs": 320.09729100000186,
+					"steps": {
+						"clone": 0.2406250000021828,
+						"write": 2.164874999998574,
+						"codesign": 316.11604100000113,
+						"close": 0.05808400000023539,
+						"retire": 0.282415999998193,
+						"rename": 1.2261670000007143
+					},
+					"cpuMicros": 8852,
+					"bytesWritten": 996,
+					"bytesCopied": 0,
+					"bytesHashed": 132975136,
+					"signatureBytesWritten": 0,
+					"writes": 3,
+					"inProcessImage": false,
+					"reclaimMs": 1.0570410000000265
+				},
+				{
+					"path": "clone-codesign",
+					"totalMs": 323.5004999999983,
+					"steps": {
+						"clone": 0.2802909999991243,
+						"write": 2.6029170000001614,
+						"codesign": 316.3013749999991,
+						"close": 0.04795800000283634,
+						"retire": 1.7400419999976293,
+						"rename": 2.5162920000002487
+					},
+					"cpuMicros": 9604,
+					"bytesWritten": 996,
+					"bytesCopied": 0,
+					"bytesHashed": 132975136,
+					"signatureBytesWritten": 0,
+					"writes": 3,
+					"inProcessImage": false,
+					"reclaimMs": 3.513374999998632
+				},
+				{
+					"path": "clone-codesign",
+					"totalMs": 322.494999999999,
+					"steps": {
+						"clone": 0.33195899999918765,
+						"write": 1.935124999999971,
+						"codesign": 318.6472909999975,
+						"close": 0.05200000000331784,
+						"retire": 0.2790839999979653,
+						"rename": 1.2403750000012224
+					},
+					"cpuMicros": 8178,
+					"bytesWritten": 996,
+					"bytesCopied": 0,
+					"bytesHashed": 132975136,
+					"signatureBytesWritten": 0,
+					"writes": 3,
+					"inProcessImage": false,
+					"reclaimMs": 1.0639999999984866
+				},
+				{
+					"path": "clone-codesign",
+					"totalMs": 411.26979199999914,
+					"steps": {
+						"clone": 0.3095419999990554,
+						"write": 5.2424580000006245,
+						"codesign": 404.13083299999926,
+						"close": 0.062167000000044936,
+						"retire": 0.29570800000146846,
+						"rename": 1.2194589999999152
+					},
+					"cpuMicros": 9427,
+					"bytesWritten": 996,
+					"bytesCopied": 0,
+					"bytesHashed": 132975136,
+					"signatureBytesWritten": 0,
+					"writes": 3,
+					"inProcessImage": false,
+					"reclaimMs": 2.3980420000007143
+				},
+				{
+					"path": "clone-codesign",
+					"totalMs": 321.08629199999996,
+					"steps": {
+						"clone": 0.32658399999854737,
+						"write": 1.5007079999995767,
+						"codesign": 317.7107920000017,
+						"close": 0.043290999998134794,
+						"retire": 0.2568749999991269,
+						"rename": 1.2387500000004366
+					},
+					"cpuMicros": 8303,
+					"bytesWritten": 996,
+					"bytesCopied": 0,
+					"bytesHashed": 132975136,
+					"signatureBytesWritten": 0,
+					"writes": 3,
+					"inProcessImage": false,
+					"reclaimMs": 1.0906249999970896
+				},
+				{
+					"path": "clone-codesign",
+					"totalMs": 324.71333400000003,
+					"steps": {
+						"clone": 0.3306249999986903,
+						"write": 2.2518749999981083,
+						"codesign": 320.5812500000029,
+						"close": 0.05025000000023283,
+						"retire": 0.2909589999981108,
+						"rename": 1.199040999999852
+					},
+					"cpuMicros": 8847,
+					"bytesWritten": 996,
+					"bytesCopied": 0,
+					"bytesHashed": 132975136,
+					"signatureBytesWritten": 0,
+					"writes": 3,
+					"inProcessImage": false,
+					"reclaimMs": 1.2041250000002037
+				},
+				{
+					"path": "clone-codesign",
+					"totalMs": 330.72804200000246,
+					"steps": {
+						"clone": 0.4284170000028098,
+						"write": 2.640499999997701,
+						"codesign": 326.0137910000012,
+						"close": 0.046916999999666587,
+						"retire": 0.31612500000119326,
+						"rename": 1.271166999998968
+					},
+					"cpuMicros": 9423,
+					"bytesWritten": 996,
+					"bytesCopied": 0,
+					"bytesHashed": 132975136,
+					"signatureBytesWritten": 0,
+					"writes": 3,
+					"inProcessImage": false,
+					"reclaimMs": 2.2659999999996217
+				},
+				{
+					"path": "clone-codesign",
+					"totalMs": 328.20116699999926,
+					"steps": {
+						"clone": 0.298624999999447,
+						"write": 5.08508399999846,
+						"codesign": 321.31033300000126,
+						"close": 0.05216700000164565,
+						"retire": 0.25112499999886495,
+						"rename": 1.1950829999987036
+					},
+					"cpuMicros": 9318,
+					"bytesWritten": 996,
+					"bytesCopied": 0,
+					"bytesHashed": 132975136,
+					"signatureBytesWritten": 0,
+					"writes": 3,
+					"inProcessImage": false,
+					"reclaimMs": 6.512791000001016
+				},
+				{
+					"path": "clone-codesign",
+					"totalMs": 322.8708750000005,
+					"steps": {
+						"clone": 0.312792000000627,
+						"write": 1.5490829999980633,
+						"codesign": 319.4657079999997,
+						"close": 0.044499999999970896,
+						"retire": 0.2720840000001772,
+						"rename": 1.2167909999989206
+					},
+					"cpuMicros": 8094,
+					"bytesWritten": 996,
+					"bytesCopied": 0,
+					"bytesHashed": 132975136,
+					"signatureBytesWritten": 0,
+					"writes": 3,
+					"inProcessImage": false,
+					"reclaimMs": 1.1899589999993623
+				}
+			],
+			"copy-reuse": [
+				{
+					"path": "copy-reuse",
+					"totalMs": 46.81895799999984,
+					"steps": {
+						"copy": 44.42012500000055,
+						"write": 0.1434160000007978,
+						"sign": 0.057499999998981366,
+						"close": 0.029834000000846572,
+						"retire": 0.25579099999959,
+						"rename": 1.9035420000000158
+					},
+					"cpuMicros": 35978,
+					"bytesWritten": 1092,
+					"bytesCopied": 134014136,
+					"bytesHashed": 12288,
+					"signatureBytesWritten": 96,
+					"writes": 6,
+					"inProcessImage": true,
+					"reclaimMs": 5.466334000000643
+				},
+				{
+					"path": "copy-reuse",
+					"totalMs": 44.601957999999286,
+					"steps": {
+						"copy": 42.7589169999992,
+						"write": 0.15333299999838346,
+						"sign": 0.062208000001191976,
+						"close": 0.02758400000129768,
+						"retire": 0.2826249999998254,
+						"rename": 1.3083749999987049
+					},
+					"cpuMicros": 39388,
+					"bytesWritten": 1092,
+					"bytesCopied": 134014136,
+					"bytesHashed": 12288,
+					"signatureBytesWritten": 96,
+					"writes": 6,
+					"inProcessImage": true,
+					"reclaimMs": 1.9773330000007263
+				},
+				{
+					"path": "copy-reuse",
+					"totalMs": 93.67591700000048,
+					"steps": {
+						"copy": 91.85224999999991,
+						"write": 0.13775000000168802,
+						"sign": 0.048291999999491964,
+						"close": 0.03537499999947613,
+						"retire": 0.28937500000029104,
+						"rename": 1.3056660000002012
+					},
+					"cpuMicros": 38041,
+					"bytesWritten": 1092,
+					"bytesCopied": 134014136,
+					"bytesHashed": 12288,
+					"signatureBytesWritten": 96,
+					"writes": 6,
+					"inProcessImage": true,
+					"reclaimMs": 3.985916999999972
+				},
+				{
+					"path": "copy-reuse",
+					"totalMs": 36.55737500000032,
+					"steps": {
+						"copy": 34.54216700000143,
+						"write": 0.26112499999908323,
+						"sign": 0.05195800000001327,
+						"close": 0.0406249999996362,
+						"retire": 0.29900000000088767,
+						"rename": 1.350957999999082
+					},
+					"cpuMicros": 33847,
+					"bytesWritten": 1092,
+					"bytesCopied": 134014136,
+					"bytesHashed": 12288,
+					"signatureBytesWritten": 96,
+					"writes": 6,
+					"inProcessImage": true,
+					"reclaimMs": 2.830915999998979
+				},
+				{
+					"path": "copy-reuse",
+					"totalMs": 36.363625000001775,
+					"steps": {
+						"copy": 34.33391600000323,
+						"write": 0.39016699999774573,
+						"sign": 0.052792000002227724,
+						"close": 0.033457999998063315,
+						"retire": 0.2733330000010028,
+						"rename": 1.2710420000003069
+					},
+					"cpuMicros": 34569,
+					"bytesWritten": 1092,
+					"bytesCopied": 134014136,
+					"bytesHashed": 12288,
+					"signatureBytesWritten": 96,
+					"writes": 6,
+					"inProcessImage": true,
+					"reclaimMs": 2.4551250000004075
+				},
+				{
+					"path": "copy-reuse",
+					"totalMs": 37.67808299999888,
+					"steps": {
+						"copy": 35.90558299999975,
+						"write": 0.1577499999984866,
+						"sign": 0.05325000000084401,
+						"close": 0.036250000001018634,
+						"retire": 0.2686250000006112,
+						"rename": 1.247624999999971
+					},
+					"cpuMicros": 34969,
+					"bytesWritten": 1092,
+					"bytesCopied": 134014136,
+					"bytesHashed": 12288,
+					"signatureBytesWritten": 96,
+					"writes": 6,
+					"inProcessImage": true,
+					"reclaimMs": 2.547500000000582
+				},
+				{
+					"path": "copy-reuse",
+					"totalMs": 34.81958300000042,
+					"steps": {
+						"copy": 32.96216600000116,
+						"write": 0.26558299999669543,
+						"sign": 0.04916700000103447,
+						"close": 0.029417000001558335,
+						"retire": 0.28479199999856064,
+						"rename": 1.2201249999998254
+					},
+					"cpuMicros": 34249,
+					"bytesWritten": 1092,
+					"bytesCopied": 134014136,
+					"bytesHashed": 12288,
+					"signatureBytesWritten": 96,
+					"writes": 6,
+					"inProcessImage": true,
+					"reclaimMs": 4.545791999997164
+				},
+				{
+					"path": "copy-reuse",
+					"totalMs": 55.388082999998005,
+					"steps": {
+						"copy": 53.530917000000045,
+						"write": 0.28983299999526935,
+						"sign": 0.049375000002328306,
+						"close": 0.03225000000020373,
+						"retire": 0.2562500000021828,
+						"rename": 1.2219999999979336
+					},
+					"cpuMicros": 36237,
+					"bytesWritten": 1092,
+					"bytesCopied": 134014136,
+					"bytesHashed": 12288,
+					"signatureBytesWritten": 96,
+					"writes": 6,
+					"inProcessImage": true,
+					"reclaimMs": 2.144125000002532
+				},
+				{
+					"path": "copy-reuse",
+					"totalMs": 38.0190419999999,
+					"steps": {
+						"copy": 36.177042000002984,
+						"write": 0.27591599999868777,
+						"sign": 0.05020900000090478,
+						"close": 0.03637499999967986,
+						"retire": 0.26616699999794946,
+						"rename": 1.204250000002503
+					},
+					"cpuMicros": 36127,
+					"bytesWritten": 1092,
+					"bytesCopied": 134014136,
+					"bytesHashed": 12288,
+					"signatureBytesWritten": 96,
+					"writes": 6,
+					"inProcessImage": true,
+					"reclaimMs": 2.342333000000508
+				},
+				{
+					"path": "copy-reuse",
+					"totalMs": 102.50141700000313,
+					"steps": {
+						"copy": 100.44466699999975,
+						"write": 0.2864170000029844,
+						"sign": 0.05616599999848404,
+						"close": 0.03104199999870616,
+						"retire": 0.30583300000216695,
+						"rename": 1.3665000000000873
+					},
+					"cpuMicros": 37060,
+					"bytesWritten": 1092,
+					"bytesCopied": 134014136,
+					"bytesHashed": 12288,
+					"signatureBytesWritten": 96,
+					"writes": 6,
+					"inProcessImage": true,
+					"reclaimMs": 2.123457999998209
+				},
+				{
+					"path": "copy-reuse",
+					"totalMs": 37.38041699999667,
+					"steps": {
+						"copy": 35.54599999999846,
+						"write": 0.2873749999998836,
+						"sign": 0.0485000000007858,
+						"close": 0.02808300000106101,
+						"retire": 0.2556669999976293,
+						"rename": 1.2059169999993173
+					},
+					"cpuMicros": 34120,
+					"bytesWritten": 1092,
+					"bytesCopied": 134014136,
+					"bytesHashed": 12288,
+					"signatureBytesWritten": 96,
+					"writes": 6,
+					"inProcessImage": true,
+					"reclaimMs": 3.677708999999595
+				},
+				{
+					"path": "copy-reuse",
+					"totalMs": 36.13491700000304,
+					"steps": {
+						"copy": 34.32329200000095,
+						"write": 0.1613740000029793,
+						"sign": 0.05216699999800767,
+						"close": 0.03479199999856064,
+						"retire": 0.28637499999967986,
+						"rename": 1.2678750000013679
+					},
+					"cpuMicros": 34539,
+					"bytesWritten": 1092,
+					"bytesCopied": 134014136,
+					"bytesHashed": 12288,
+					"signatureBytesWritten": 96,
+					"writes": 6,
+					"inProcessImage": true,
+					"reclaimMs": 2.629124999999476
+				},
+				{
+					"path": "copy-reuse",
+					"totalMs": 36.5323750000025,
+					"steps": {
+						"copy": 34.84070799999972,
+						"write": 0.1402090000010503,
+						"sign": 0.04824999999982538,
+						"close": 0.03350000000136788,
+						"retire": 0.2681659999980184,
+						"rename": 1.1922090000007302
+					},
+					"cpuMicros": 33977,
+					"bytesWritten": 1092,
+					"bytesCopied": 134014136,
+					"bytesHashed": 12288,
+					"signatureBytesWritten": 96,
+					"writes": 6,
+					"inProcessImage": true,
+					"reclaimMs": 2.7656669999996666
+				},
+				{
+					"path": "copy-reuse",
+					"totalMs": 37.03679199999897,
+					"steps": {
+						"copy": 35.221332999997685,
+						"write": 0.25904300000183866,
+						"sign": 0.051916000000346685,
+						"close": 0.05312499999854481,
+						"retire": 0.2545410000020638,
+						"rename": 1.1891249999971478
+					},
+					"cpuMicros": 34662,
+					"bytesWritten": 1092,
+					"bytesCopied": 134014136,
+					"bytesHashed": 12288,
+					"signatureBytesWritten": 96,
+					"writes": 6,
+					"inProcessImage": true,
+					"reclaimMs": 4.703958000001876
+				},
+				{
+					"path": "copy-reuse",
+					"totalMs": 47.66387499999837,
+					"steps": {
+						"copy": 45.834374999998545,
+						"write": 0.2707079999963753,
+						"sign": 0.0507080000024871,
+						"close": 0.03087500000037835,
+						"retire": 0.262750000001688,
+						"rename": 1.2063749999979336
+					},
+					"cpuMicros": 44797,
+					"bytesWritten": 1092,
+					"bytesCopied": 134014136,
+					"bytesHashed": 12288,
+					"signatureBytesWritten": 96,
+					"writes": 6,
+					"inProcessImage": true,
+					"reclaimMs": 3.3064159999994445
+				}
+			],
+			"link-relocatable": [
+				{
+					"path": "link-relocatable",
+					"totalMs": 85.07116700000006,
+					"steps": {
+						"link": 82.41183300000012,
+						"close": 0.12854200000037963,
+						"retire": 0.31020799999896553,
+						"rename": 2.207416999999623
+					},
+					"cpuMicros": 8025,
+					"bytesWritten": 134014160,
+					"bytesCopied": 0,
+					"bytesHashed": 134014160,
+					"signatureBytesWritten": 0,
+					"writes": 0,
+					"inProcessImage": false,
+					"reclaimMs": 2.1543750000000728
+				},
+				{
+					"path": "link-relocatable",
+					"totalMs": 133.0208330000005,
+					"steps": {
+						"link": 131.21670799999993,
+						"close": 0.10966700000062701,
+						"retire": 0.2822909999995318,
+						"rename": 1.401584000001094
+					},
+					"cpuMicros": 7401,
+					"bytesWritten": 134014160,
+					"bytesCopied": 0,
+					"bytesHashed": 134014160,
+					"signatureBytesWritten": 0,
+					"writes": 0,
+					"inProcessImage": false,
+					"reclaimMs": 2.442332999999053
+				},
+				{
+					"path": "link-relocatable",
+					"totalMs": 144.22379200000069,
+					"steps": {
+						"link": 142.60608300000058,
+						"close": 0.10325000000011642,
+						"retire": 0.2656669999996666,
+						"rename": 1.238999999999578
+					},
+					"cpuMicros": 7036,
+					"bytesWritten": 134014160,
+					"bytesCopied": 0,
+					"bytesHashed": 134014160,
+					"signatureBytesWritten": 0,
+					"writes": 0,
+					"inProcessImage": false,
+					"reclaimMs": 1.9908329999998386
+				},
+				{
+					"path": "link-relocatable",
+					"totalMs": 142.09895799999867,
+					"steps": {
+						"link": 140.4813749999994,
+						"close": 0.09083300000020245,
+						"retire": 0.2741669999995793,
+						"rename": 1.24474999999984
+					},
+					"cpuMicros": 7014,
+					"bytesWritten": 134014160,
+					"bytesCopied": 0,
+					"bytesHashed": 134014160,
+					"signatureBytesWritten": 0,
+					"writes": 0,
+					"inProcessImage": false,
+					"reclaimMs": 2.289666999999099
+				},
+				{
+					"path": "link-relocatable",
+					"totalMs": 115.15695799999958,
+					"steps": {
+						"link": 113.51929200000086,
+						"close": 0.09904099999766913,
+						"retire": 0.2721669999991718,
+						"rename": 1.256083000000217
+					},
+					"cpuMicros": 7067,
+					"bytesWritten": 134014160,
+					"bytesCopied": 0,
+					"bytesHashed": 134014160,
+					"signatureBytesWritten": 0,
+					"writes": 0,
+					"inProcessImage": false,
+					"reclaimMs": 5.166166999999405
+				},
+				{
+					"path": "link-relocatable",
+					"totalMs": 91.3685000000005,
+					"steps": {
+						"link": 89.75908300000083,
+						"close": 0.10879199999908451,
+						"retire": 0.27591600000232575,
+						"rename": 1.21666699999696
+					},
+					"cpuMicros": 7202,
+					"bytesWritten": 134014160,
+					"bytesCopied": 0,
+					"bytesHashed": 134014160,
+					"signatureBytesWritten": 0,
+					"writes": 0,
+					"inProcessImage": false,
+					"reclaimMs": 3.6088329999984126
+				},
+				{
+					"path": "link-relocatable",
+					"totalMs": 92.45387499999924,
+					"steps": {
+						"link": 90.8249160000014,
+						"close": 0.09941699999762932,
+						"retire": 0.3109580000018468,
+						"rename": 1.2105420000007143
+					},
+					"cpuMicros": 7299,
+					"bytesWritten": 134014160,
+					"bytesCopied": 0,
+					"bytesHashed": 134014160,
+					"signatureBytesWritten": 0,
+					"writes": 0,
+					"inProcessImage": false,
+					"reclaimMs": 4.777417000001151
+				},
+				{
+					"path": "link-relocatable",
+					"totalMs": 83.27787499999977,
+					"steps": {
+						"link": 81.39824999999837,
+						"close": 0.11741600000095787,
+						"retire": 0.2966249999990396,
+						"rename": 1.4512090000025637
+					},
+					"cpuMicros": 7414,
+					"bytesWritten": 134014160,
+					"bytesCopied": 0,
+					"bytesHashed": 134014160,
+					"signatureBytesWritten": 0,
+					"writes": 0,
+					"inProcessImage": false,
+					"reclaimMs": 8.697875000001659
+				},
+				{
+					"path": "link-relocatable",
+					"totalMs": 85.01241700000173,
+					"steps": {
+						"link": 83.42445900000166,
+						"close": 0.09712500000023283,
+						"retire": 0.27375000000029104,
+						"rename": 1.208582999999635
+					},
+					"cpuMicros": 7086,
+					"bytesWritten": 134014160,
+					"bytesCopied": 0,
+					"bytesHashed": 134014160,
+					"signatureBytesWritten": 0,
+					"writes": 0,
+					"inProcessImage": false,
+					"reclaimMs": 2.3053339999969467
+				},
+				{
+					"path": "link-relocatable",
+					"totalMs": 455.07137499999953,
+					"steps": {
+						"link": 452.8418339999989,
+						"close": 0.13950000000113505,
+						"retire": 0.4017909999965923,
+						"rename": 1.673000000002503
+					},
+					"cpuMicros": 7746,
+					"bytesWritten": 134014160,
+					"bytesCopied": 0,
+					"bytesHashed": 134014160,
+					"signatureBytesWritten": 0,
+					"writes": 0,
+					"inProcessImage": false,
+					"reclaimMs": 3.065500000000611
+				},
+				{
+					"path": "link-relocatable",
+					"totalMs": 83.04420799999934,
+					"steps": {
+						"link": 81.45358300000225,
+						"close": 0.09379199999966659,
+						"retire": 0.2795829999995476,
+						"rename": 1.2044999999998254
+					},
+					"cpuMicros": 7078,
+					"bytesWritten": 134014160,
+					"bytesCopied": 0,
+					"bytesHashed": 134014160,
+					"signatureBytesWritten": 0,
+					"writes": 0,
+					"inProcessImage": false,
+					"reclaimMs": 8.158625000000029
+				},
+				{
+					"path": "link-relocatable",
+					"totalMs": 81.2746249999982,
+					"steps": {
+						"link": 79.63154099999883,
+						"close": 0.10366699999940465,
+						"retire": 0.29795799999919836,
+						"rename": 1.2327089999998861
+					},
+					"cpuMicros": 7091,
+					"bytesWritten": 134014160,
+					"bytesCopied": 0,
+					"bytesHashed": 134014160,
+					"signatureBytesWritten": 0,
+					"writes": 0,
+					"inProcessImage": false,
+					"reclaimMs": 7.051666999999725
+				},
+				{
+					"path": "link-relocatable",
+					"totalMs": 82.09766600000148,
+					"steps": {
+						"link": 80.53179100000125,
+						"close": 0.10079200000109267,
+						"retire": 0.2737079999969865,
+						"rename": 1.1832920000015292
+					},
+					"cpuMicros": 7062,
+					"bytesWritten": 134014160,
+					"bytesCopied": 0,
+					"bytesHashed": 134014160,
+					"signatureBytesWritten": 0,
+					"writes": 0,
+					"inProcessImage": false,
+					"reclaimMs": 2.3012910000034026
+				},
+				{
+					"path": "link-relocatable",
+					"totalMs": 82.25891599999886,
+					"steps": {
+						"link": 80.69516600000134,
+						"close": 0.10437499999898137,
+						"retire": 0.28687499999796273,
+						"rename": 1.1642500000016298
+					},
+					"cpuMicros": 7065,
+					"bytesWritten": 134014160,
+					"bytesCopied": 0,
+					"bytesHashed": 134014160,
+					"signatureBytesWritten": 0,
+					"writes": 0,
+					"inProcessImage": false,
+					"reclaimMs": 4.702124999999796
+				},
+				{
+					"path": "link-relocatable",
+					"totalMs": 84.42004200000156,
+					"steps": {
+						"link": 82.82720799999879,
+						"close": 0.09879200000068522,
+						"retire": 0.3025420000012673,
+						"rename": 1.183207999998558
+					},
+					"cpuMicros": 7014,
+					"bytesWritten": 134014160,
+					"bytesCopied": 0,
+					"bytesHashed": 134014160,
+					"signatureBytesWritten": 0,
+					"writes": 0,
+					"inProcessImage": false,
+					"reclaimMs": 2.372458000001643
+				}
+			]
+		}
+	}
+}
