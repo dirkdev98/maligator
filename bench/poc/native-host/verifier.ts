@@ -146,6 +146,8 @@ function synthesize(index: number, target: number): FamilyIr {
 		operands: Int32Array.from(operands),
 		constants: Float64Array.from(constants),
 		callees,
+		names: [],
+		literals: [],
 		bindings: [],
 		closures: [],
 		constantRefs: [],

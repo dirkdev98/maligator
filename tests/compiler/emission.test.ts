@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { decodeLocalBranch } from "../../src/compiler/arm64.ts";
 import {
 	emitFamily,
 	familyInputs,
@@ -117,6 +118,52 @@ describe("verification", () => {
 				frameSize: family.frameSize,
 			}),
 		).toThrow(/verification failed/);
+	});
+
+	test("a relocation aimed past the last instruction is rejected", () => {
+		const family = compile(pair("a + c")).emit("main.js", "<module>");
+		const object = family.object.slice();
+		const text = readMachO(object).sections[0]!;
+		expect(text.relocationCount).toBeGreaterThan(0);
+		new DataView(object.buffer, object.byteOffset, object.byteLength).setInt32(
+			text.relocationOffset,
+			text.size,
+			true,
+		);
+		expect(() =>
+			verifyObject(object, {
+				symbol: family.symbol,
+				references: new Set(family.references),
+				frameSize: family.frameSize,
+			}),
+		).toThrow(`relocation at ${text.size} is outside the code`);
+	});
+
+	test("a local branch aimed past the last instruction is rejected", () => {
+		const family = compile({
+			"main.js": "function f(n) { return n ? 2 : 3 }\nconsole.log(f(2))\n",
+		}).emit("main.js", "f");
+		const object = family.object.slice();
+		const text = readMachO(object).sections[0]!;
+		const view = new DataView(object.buffer, object.byteOffset, object.byteLength);
+		let offset = 0;
+		for (; offset < text.size; offset += 4) {
+			if (
+				decodeLocalBranch(view.getUint32(text.offset + offset, true), offset) !==
+				undefined
+			)
+				break;
+		}
+		expect(offset).toBeLessThan(text.size);
+		const branch = 0x14000000 | ((text.size - offset) / 4);
+		view.setUint32(text.offset + offset, branch, true);
+		expect(() =>
+			verifyObject(object, {
+				symbol: family.symbol,
+				references: new Set(family.references),
+				frameSize: family.frameSize,
+			}),
+		).toThrow(`branch at ${offset} leaves the function`);
 	});
 
 	test("a product links only when every reference resolves to one definition", () => {

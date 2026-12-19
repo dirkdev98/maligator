@@ -5,6 +5,7 @@ import type {
 	FamilyIr,
 	FamilyKind,
 	Graph,
+	LiteralProperty,
 	OpCode,
 } from "./ir.ts";
 
@@ -26,6 +27,7 @@ export class SsaBuilder {
 	readonly #calleeKeys = new Map<string, number>();
 	readonly #bindingKeys = new Map<string, number>();
 	readonly #constantKeys = new Map<string, number>();
+	readonly #nameKeys = new Map<string, number>();
 	#current = 0;
 	#variables = 0;
 
@@ -128,6 +130,15 @@ export class SsaBuilder {
 	closure(name: string): number {
 		this.#graph.closures.push(name);
 		return this.#graph.closures.length - 1;
+	}
+
+	propertyName(text: string): number {
+		return intern(this.#nameKeys, this.#graph.names, text, text);
+	}
+
+	literal(properties: ReadonlyArray<LiteralProperty>): number {
+		this.#graph.literals.push(properties);
+		return this.#graph.literals.length - 1;
 	}
 
 	jump(target: number, position: number): void {

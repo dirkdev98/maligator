@@ -22,13 +22,13 @@ import { toolArguments } from "../../../src/toolchain.ts";
 import { repositoryRoot } from "../manifest.ts";
 
 /**
- * Everything an application link needs from a prepared runtime pack, contract v2.
+ * Everything an application link needs from a prepared runtime pack, contract v3.
  * An application links with Apple `ld` as `ld -o <out> <objects> <linkInputs>
  * <linkArgs>`. Inputs are absolute paths inside the content-addressed pack directory;
  * the default image is an archive member, so `-all_load` must not be added.
  */
 export interface RuntimePack {
-	readonly abiVersion: 2;
+	readonly abiVersion: 3;
 	readonly identity: string;
 	readonly linkInputs: ReadonlyArray<string>;
 	readonly linkArgs: ReadonlyArray<string>;
@@ -59,7 +59,7 @@ export interface PreparedPack {
 	readonly phasesMs: Readonly<Record<string, number>>;
 }
 
-const PACK_SCHEMA = "maligator-poc-runtime-pack-2";
+const PACK_SCHEMA = "maligator-poc-runtime-pack-3";
 const sourceDirectory = path.join(import.meta.dirname, "src");
 const runtimeDirectory = path.join(repositoryRoot, "runtime");
 // The pack's runtime matches the PoC target: no eval, no realms, locked primordials.
@@ -180,7 +180,7 @@ function packEnvironment(options: PreparePackOptions): NodeJS.ProcessEnv {
 function readHit(packJson: string, identity: string): RuntimePack | undefined {
 	if (!existsSync(packJson)) return undefined;
 	const pack = JSON.parse(readFileSync(packJson, "utf8")) as RuntimePack;
-	if (pack.abiVersion !== 2 || pack.identity !== identity) return undefined;
+	if (pack.abiVersion !== 3 || pack.identity !== identity) return undefined;
 	return pack.linkInputs.every((input) => existsSync(input)) ? pack : undefined;
 }
 
@@ -351,7 +351,7 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 
 		const libraries = path.join(directory, "lib");
 		const pack: RuntimePack = {
-			abiVersion: 2,
+			abiVersion: 3,
 			identity,
 			linkInputs: [
 				path.join(directory, "objects", "pack_main.o"),

@@ -238,10 +238,19 @@ function rewrite(
 		switch (op) {
 			case Op.Call:
 			case Op.CallValue:
+			case Op.CallMethod:
 			case Op.ConsoleLog:
 			case Op.CaptureStore:
 			case Op.Destructure:
 			case Op.ProcessArgv:
+				return true;
+			// Each may run a getter, setter or conversion, or throw.
+			case Op.Global:
+			case Op.GetNamed:
+			case Op.SetNamed:
+			case Op.GetElement:
+			case Op.SetElement:
+			case Op.PropertyKey:
 				return true;
 			case Op.Neg:
 			case Op.ToNumber:

@@ -7,7 +7,7 @@ import type { ConstantExpression } from "./facts.ts";
 import { familySymbol, MODULE_BODY, resolveSpecifier } from "./graph.ts";
 import type { ExportInterface, ModuleRole } from "./graph.ts";
 import { canonicalBytes, Op } from "./ir.ts";
-import type { FamilyIr, FamilyKind, OpCode } from "./ir.ts";
+import type { FamilyIr, FamilyKind, LiteralProperty, OpCode } from "./ir.ts";
 import { optimize } from "./optimize.ts";
 import { stageTimer } from "./profile.ts";
 import type { StageProfile } from "./profile.ts";
@@ -26,8 +26,12 @@ import { verifySsa } from "./verify.ts";
  * `break`, `continue`, arithmetic and comparison operators, direct calls, calls of
  * function values, arrow functions over the bindings of the function that creates
  * them, array literals, array destructuring in declarations, `Number(x)`,
- * `process.argv[k]` and `console.log`. Anything else is rejected with a diagnostic
- * naming the construct, never compiled into something else.
+ * `process.argv[k]` and `console.log`. Properties go through the runtime's object
+ * model: object literals with static keys, getters, setters, methods and
+ * `__proto__`, `this` in their bodies, reads, writes, compound assignment and
+ * updates of `o.name` and `o[key]`, method calls with their receiver, and the
+ * global `Math`. Anything else is rejected with a diagnostic naming the construct,
+ * never compiled into something else.
  */
 
 export interface AnalyzeOptions {
@@ -157,6 +161,11 @@ interface LoweringUnit {
 	lowered: ReadonlyMap<string, FamilyIr> | undefined;
 }
 
+/** A property reference whose object, and computed key, are already evaluated. */
+type Member =
+	| { readonly kind: "named"; readonly object: number; readonly name: number }
+	| { readonly kind: "element"; readonly object: number; readonly key: number };
+
 interface Binding {
 	readonly variable: number;
 	/** Unique within the declaring family; names its capture slot. */
@@ -166,7 +175,13 @@ interface Binding {
 	captured: boolean;
 }
 
-const GLOBALS = new Set(["Number", "process", "console", "undefined"]);
+const GLOBALS = new Set(["Number", "process", "console", "undefined", "Math"]);
+/**
+ * Globals a program may read as values. Each must exist in the runtime pack's image
+ * with the members Node gives it; reading one that the image lacks would throw a
+ * ReferenceError where Node succeeds.
+ */
+const VALUE_GLOBALS = new Set(["Math"]);
 
 const BINARY: Readonly<Record<string, OpCode>> = {
 	"+": Op.Add,
@@ -776,6 +791,13 @@ class FamilyLowering {
 	readonly #ordinals = new Map<string, number>();
 	/** Declarations per source name; a shadowing declaration gets a numbered key. */
 	readonly #declarations = new Map<string, number>();
+	/**
+	 * Whether `this` is the call's receiver: true in methods, getters and setters.
+	 * Elsewhere `this` is undefined: the module body's, a strict function's called
+	 * without a receiver, which is the only way the subset calls a declaration, and
+	 * an arrow's, which is lexical and owned by one of those.
+	 */
+	readonly #receiver: boolean;
 	#arrows = 0;
 
 	constructor(
@@ -784,12 +806,14 @@ class FamilyLowering {
 		kind: FamilyKind,
 		outer: FamilyLowering | null,
 		params: number,
+		receiver = false,
 	) {
 		this.#context = context;
 		this.name = name;
 		this.kind = kind;
 		this.owner = outer?.name ?? null;
 		this.#outer = outer ?? undefined;
+		this.#receiver = receiver;
 		this.builder = new SsaBuilder(name, kind, params);
 	}
 
@@ -813,13 +837,13 @@ class FamilyLowering {
 		this.#finish(exported);
 	}
 
-	#lowerArrow(node: ESTree.ArrowFunctionExpression): void {
+	#lowerClosure(node: ESTree.ArrowFunctionExpression | ESTree.FunctionExpression): void {
 		this.#scopes.push(new Map());
 		this.#parameters(node.params);
-		if (node.body.type === "BlockStatement") {
+		if (node.body?.type === "BlockStatement") {
 			this.#scopes.push(new Map());
 			this.#statements(node.body.body);
-		} else {
+		} else if (node.body) {
 			const value = this.#expression(node.body);
 			this.builder.emit(Op.Return, node.body.start ?? 0, value);
 		}
@@ -1207,11 +1231,15 @@ class FamilyLowering {
 			case "MemberExpression": {
 				const index = this.#processArgvIndex(node);
 				if (index !== undefined) return builder.emit(Op.ProcessArgv, position, index);
-				return this.#reject(
-					node,
-					"unsupported member expression: only `process.argv[<integer>]`",
-				);
+				const member = this.#member(node);
+				return member
+					? this.#get(member, position)
+					: builder.emit(Op.Undefined, position);
 			}
+			case "ObjectExpression":
+				return this.#object(node);
+			case "ThisExpression":
+				return builder.emit(this.#receiver ? Op.This : Op.Undefined, position);
 			case "ArrayExpression": {
 				const values: Array<number> = [];
 				for (const element of node.elements) {
@@ -1292,6 +1320,8 @@ class FamilyLowering {
 				);
 			default:
 				if (node.name === "undefined") return builder.emit(Op.Undefined, position);
+				if (VALUE_GLOBALS.has(node.name))
+					return builder.emit(Op.Global, position, builder.propertyName(node.name));
 				return this.#reject(
 					node,
 					GLOBALS.has(node.name)
@@ -1303,6 +1333,8 @@ class FamilyLowering {
 
 	#assignment(node: ESTree.AssignmentExpression): number {
 		const position = node.start ?? 0;
+		if (node.left.type === "MemberExpression")
+			return this.#memberAssignment(node, node.left);
 		if (node.left.type !== "Identifier")
 			return this.#reject(node.left, `unsupported assignment target ${node.left.type}`);
 		const binding = this.#assignable(node.left);
@@ -1322,6 +1354,8 @@ class FamilyLowering {
 
 	#update(node: ESTree.UpdateExpression): number {
 		const position = node.start ?? 0;
+		if (node.argument.type === "MemberExpression")
+			return this.#memberUpdate(node, node.argument);
 		if (node.argument.type !== "Identifier")
 			return this.#reject(
 				node.argument,
@@ -1372,12 +1406,30 @@ class FamilyLowering {
 
 	#arrow(node: ESTree.ArrowFunctionExpression, bindingName: string | undefined): number {
 		if (node.async) return this.#reject(node, "unsupported async arrow function");
+		return this.#closure(node, bindingName ?? `<arrow ${++this.#arrows}>`, false);
+	}
+
+	/** A method, getter or setter of an object literal: a closure whose `this` is its receiver. */
+	#method(node: ESTree.FunctionExpression, label: string): number {
+		if (node.async || node.generator)
+			return this.#reject(
+				node,
+				`unsupported ${node.async ? "async" : "generator"} method`,
+			);
+		return this.#closure(node, label, true);
+	}
+
+	#closure(
+		node: ESTree.ArrowFunctionExpression | ESTree.FunctionExpression,
+		label: string,
+		receiver: boolean,
+	): number {
 		if (this.kind === "closure")
 			return this.#reject(node, "unsupported closure inside a closure");
 		// A closure created in a loop would need a capture vector per iteration.
 		if (this.#loops.length > 0)
 			return this.#reject(node, "unsupported closure inside a loop");
-		const base = `${this.name}/${bindingName ?? `<arrow ${++this.#arrows}>`}`;
+		const base = `${this.name}/${label}`;
 		let name = base;
 		for (let suffix = 2; this.closures.includes(name); suffix++)
 			name = `${base}#${suffix}`;
@@ -1388,8 +1440,9 @@ class FamilyLowering {
 			"closure",
 			this,
 			node.params.length,
+			receiver,
 		);
-		child.#lowerArrow(node);
+		child.#lowerClosure(node);
 		// From here on the vector holds each captured binding's current value.
 		const position = node.start ?? 0;
 		for (const binding of child.captures) {
@@ -1451,12 +1504,212 @@ class FamilyLowering {
 		) {
 			return call(Op.ConsoleLog, 0);
 		}
+		if (
+			callee.type === "MemberExpression" &&
+			this.#processArgvIndex(callee) === undefined
+		) {
+			// The callee is read from its object before the arguments are evaluated, and
+			// the object is the receiver.
+			const member = this.#member(callee);
+			if (!member) return builder.emit(Op.Undefined, position);
+			const method = this.#get(member, callee.start ?? position);
+			const values = argumentsOf();
+			return builder.emit(
+				Op.CallMethod,
+				position,
+				method,
+				builder.operandList([member.object, ...values]),
+				values.length + 1,
+			);
+		}
 		if (callee.type === "Identifier" || callee.type === "CallExpression")
 			return call(Op.CallValue, this.#expression(callee));
 		return this.#reject(
 			callee,
-			"unsupported call target: only declared functions, function values, `Number` and `console.log`",
+			"unsupported call target: only declared functions, function values, methods, `Number` and `console.log`",
 		);
+	}
+
+	/** Evaluates a member expression's object, then its computed key. */
+	#member(node: ESTree.MemberExpression): Member | undefined {
+		if (node.optional) {
+			this.#reject(node, "unsupported optional chaining");
+			return undefined;
+		}
+		if (node.object.type === "Super") {
+			this.#reject(node.object, "unsupported `super` property");
+			return undefined;
+		}
+		const { property } = node;
+		if (property.type === "PrivateIdentifier") {
+			this.#reject(property, "unsupported private name");
+			return undefined;
+		}
+		const object = this.#expression(node.object);
+		if (node.computed)
+			return { kind: "element", object, key: this.#expression(property) };
+		const { name } = property as ESTree.Identifier;
+		if (name === "__proto__") {
+			this.#reject(property, "unsupported `__proto__` accessor");
+			return undefined;
+		}
+		return { kind: "named", object, name: this.builder.propertyName(name) };
+	}
+
+	#get(member: Member, position: number): number {
+		return member.kind === "named"
+			? this.builder.emit(Op.GetNamed, position, member.object, member.name)
+			: this.builder.emit(Op.GetElement, position, member.object, member.key);
+	}
+
+	#set(member: Member, value: number, position: number): void {
+		if (member.kind === "named")
+			this.builder.emit(Op.SetNamed, position, member.object, member.name, value);
+		else this.builder.emit(Op.SetElement, position, member.object, member.key, value);
+	}
+
+	/**
+	 * A read-modify-write converts a computed key once, after the object passed the
+	 * null check, as GetValue does; the read and the write then share the key.
+	 */
+	#readModifyWrite(member: Member, position: number): Member {
+		if (member.kind === "named") return member;
+		const key = this.builder.emit(Op.PropertyKey, position, member.object, member.key);
+		return { ...member, key };
+	}
+
+	#memberAssignment(
+		node: ESTree.AssignmentExpression,
+		target: ESTree.MemberExpression,
+	): number {
+		const position = node.start ?? 0;
+		let op: OpCode | undefined;
+		if (node.operator !== "=") {
+			op = COMPOUND[node.operator];
+			if (op === undefined)
+				return this.#reject(node, `unsupported assignment operator \`${node.operator}\``);
+		}
+		let member = this.#member(target);
+		if (!member) return this.builder.emit(Op.Undefined, position);
+		let value: number;
+		if (op === undefined) value = this.#expression(node.right);
+		else {
+			member = this.#readModifyWrite(member, position);
+			const current = this.#get(member, position);
+			value = this.builder.emit(op, position, current, this.#expression(node.right));
+		}
+		this.#set(member, value, position);
+		return value;
+	}
+
+	#memberUpdate(node: ESTree.UpdateExpression, target: ESTree.MemberExpression): number {
+		const position = node.start ?? 0;
+		const read = this.#member(target);
+		if (!read) return this.builder.emit(Op.Undefined, position);
+		const member = this.#readModifyWrite(read, position);
+		const old = this.builder.emit(Op.ToNumber, position, this.#get(member, position));
+		const value = this.builder.emit(
+			node.operator === "++" ? Op.Add : Op.Sub,
+			position,
+			old,
+			this.builder.number(1, position),
+		);
+		this.#set(member, value, position);
+		return node.prefix ? value : old;
+	}
+
+	/**
+	 * An object literal. Its values are evaluated first and the object is built in
+	 * one step afterwards, which nothing can observe: no value expression can reach
+	 * the object before the literal completes.
+	 */
+	#object(node: ESTree.ObjectExpression): number {
+		const builder = this.builder;
+		const position = node.start ?? 0;
+		const properties: Array<LiteralProperty> = [];
+		const values: Array<number> = [];
+		for (const property of node.properties) {
+			if (property.type !== "Property")
+				return this.#reject(
+					property,
+					`unsupported ${property.type} in an object literal`,
+				);
+			if (property.computed)
+				return this.#reject(property.key, "unsupported computed property name");
+			const name = this.#propertyName(property.key);
+			if (name === undefined) return builder.emit(Op.Undefined, position);
+			const { value } = property;
+			if (property.kind === "get" || property.kind === "set" || property.method) {
+				if (name === "__proto__")
+					return this.#reject(property.key, "unsupported `__proto__` method or accessor");
+				const kind =
+					property.kind === "get"
+						? "getter"
+						: property.kind === "set"
+							? "setter"
+							: "data";
+				const label = property.kind === "init" ? name : `${property.kind} ${name}`;
+				values.push(this.#method(value as ESTree.FunctionExpression, `<${label}>`));
+				properties.push({ kind, name });
+				continue;
+			}
+			if (
+				value.type === "AssignmentPattern" ||
+				value.type === "ArrayPattern" ||
+				value.type === "ObjectPattern" ||
+				value.type === "RestElement"
+			)
+				return this.#reject(value, `unsupported ${value.type} in an object literal`);
+			if (name === "__proto__") {
+				// Only the non-shorthand form sets the prototype; the shorthand defines a property.
+				if (property.shorthand)
+					return this.#reject(property, "unsupported shorthand `__proto__` property");
+				values.push(this.#expression(value));
+				properties.push({ kind: "prototype", name: "" });
+				continue;
+			}
+			values.push(this.#expression(value, name));
+			properties.push({ kind: "data", name });
+		}
+		return builder.emit(
+			Op.Object,
+			position,
+			builder.literal(properties),
+			builder.operandList(values),
+			values.length,
+		);
+	}
+
+	/**
+	 * A static property name. Array-index names are rejected: the runtime stores
+	 * them as index keys, which a name row does not describe. A name row holds UTF-8,
+	 * which cannot carry a lone surrogate.
+	 */
+	#propertyName(key: ESTree.Expression | ESTree.PrivateIdentifier): string | undefined {
+		let name: string;
+		if (key.type === "Identifier") name = key.name;
+		else if (key.type === "Literal" && typeof key.value === "string") name = key.value;
+		else if (key.type === "Literal" && typeof key.value === "number")
+			name = String(key.value);
+		else {
+			this.#reject(key, `unsupported property key ${key.type}`);
+			return undefined;
+		}
+		const index = Number(name);
+		if (
+			String(index) === name &&
+			Number.isInteger(index) &&
+			index >= 0 &&
+			index < 2 ** 32 - 1
+		) {
+			this.#reject(key, `unsupported array-index key \`${name}\` in an object literal`);
+			return undefined;
+		}
+		if (!name.isWellFormed()) {
+			this.#reject(key, "unsupported property key with a lone surrogate");
+			return undefined;
+		}
+		return name;
 	}
 
 	#processArgvIndex(node: ESTree.MemberExpression): number | undefined {

@@ -3,6 +3,9 @@ import {
 	DEFINITION_SEGMENT,
 	DEFINITION_SIZE,
 	definitionSymbol,
+	SITE_SECTION,
+	SITE_SEGMENT,
+	SITE_SYMBOL,
 } from "./abi.ts";
 import { CodegenLimit, generate } from "./codegen.ts";
 import { CompileError } from "./diagnostics.ts";
@@ -148,6 +151,7 @@ export function emitFamily(
 			relocations: [{ offset: 0, symbol, kind: "pointer64" as const }],
 		};
 	}
+	const sites = machine.sites.length > 0;
 	const written = writeObject({
 		text: {
 			segment: "__TEXT",
@@ -156,9 +160,22 @@ export function emitFamily(
 			relocations: machine.relocations,
 		},
 		...(data ? { data } : {}),
+		...(sites
+			? {
+					sites: {
+						segment: SITE_SEGMENT,
+						name: SITE_SECTION,
+						bytes: machine.sites,
+						relocations: [],
+					},
+				}
+			: {}),
 		symbols: [
 			{ name: symbol, section: "text", offset: 0 },
 			...(definition ? [{ name: definition, section: "data" as const, offset: 0 }] : []),
+			...(sites
+				? [{ name: SITE_SYMBOL, section: "sites" as const, offset: 0, local: true }]
+				: []),
 		],
 		minimumOs: target.minimumOs,
 		sdk: target.sdk,
@@ -167,6 +184,7 @@ export function emitFamily(
 	verifyObject(written.bytes, {
 		symbol,
 		...(definition ? { definition } : {}),
+		...(sites ? { sites: machine.sites.length } : {}),
 		references: new Set([...references, symbol]),
 		frameSize: machine.frameSize,
 	});

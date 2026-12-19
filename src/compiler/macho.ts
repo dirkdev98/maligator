@@ -48,13 +48,16 @@ export interface SectionSpec {
 
 export interface ObjectSpec {
 	readonly text: SectionSpec;
-	/** A second section, for data the family's code or the runtime pack reads. */
+	/** A section for data the runtime pack reads, such as a closure's definition row. */
 	readonly data?: SectionSpec;
-	/** Defined external symbols and where they point. */
+	/** A writable section only the object's own code addresses. */
+	readonly sites?: SectionSpec;
+	/** Defined symbols and where they point; external unless `local`. */
 	readonly symbols: ReadonlyArray<{
 		readonly name: string;
-		readonly section: "text" | "data";
+		readonly section: "text" | "data" | "sites";
 		readonly offset: number;
+		readonly local?: boolean;
 	}>;
 	/** `major.minor[.patch]`, matching the runtime pack the object links against. */
 	readonly minimumOs: string;
@@ -82,8 +85,21 @@ export function encodeVersion(version: string): number {
 }
 
 export function writeObject(spec: ObjectSpec): WrittenObject {
-	const sections = spec.data ? [spec.text, spec.data] : [spec.text];
-	const defined = [...spec.symbols].sort((left, right) => compare(left.name, right.name));
+	const roles = (["text", "data", "sites"] as const).filter((role) => spec[role]);
+	const sections = roles.map((role) => spec[role]!);
+	const sectionIndex = (role: "text" | "data" | "sites") => {
+		const index = roles.indexOf(role);
+		if (index < 0) throw new Error(`a symbol points into the absent ${role} section`);
+		return index;
+	};
+	// The symbol table lists local symbols, then defined externals, then undefined ones.
+	const byName = (left: { name: string }, right: { name: string }) =>
+		compare(left.name, right.name);
+	const locals = spec.symbols.filter((symbol) => symbol.local === true).sort(byName);
+	const defined = [
+		...locals,
+		...spec.symbols.filter((symbol) => symbol.local !== true).sort(byName),
+	];
 	const definedNames = new Set(defined.map((symbol) => symbol.name));
 	// A reference to a symbol the object defines, such as a recursive call, stays
 	// external so the linker resolves it like any other.
@@ -207,9 +223,9 @@ export function writeObject(spec: ObjectSpec): WrittenObject {
 		LC_DYSYMTAB,
 		80,
 		0,
-		0,
-		0,
-		defined.length,
+		locals.length,
+		locals.length,
+		defined.length - locals.length,
 		defined.length,
 		undefinedNames.length,
 	);
@@ -218,10 +234,14 @@ export function writeObject(spec: ObjectSpec): WrittenObject {
 		const entry = symbolOffset + index * 16;
 		u32(entry, stringIndex[index]!);
 		const symbol = index < defined.length ? defined[index]! : undefined;
-		bytes[entry + 4] = symbol ? N_SECT | N_EXT : N_EXT;
-		bytes[entry + 5] = symbol ? (symbol.section === "text" ? 1 : 2) : 0;
-		if (symbol)
-			u64(entry + 8, addresses[symbol.section === "text" ? 0 : 1]! + symbol.offset);
+		if (symbol) {
+			const section = sectionIndex(symbol.section);
+			bytes[entry + 4] = symbol.local === true ? N_SECT : N_SECT | N_EXT;
+			bytes[entry + 5] = section + 1;
+			u64(entry + 8, addresses[section]! + symbol.offset);
+		} else {
+			bytes[entry + 4] = N_EXT;
+		}
 	});
 	bytes.set(strings, stringOffset);
 	return { bytes, textOffset: contentOffset, textSize: spec.text.bytes.length };
@@ -274,13 +294,15 @@ export interface MachImage {
 	readonly symbols: ReadonlyArray<MachSymbol>;
 }
 
+const utf8Decoder = new TextDecoder();
+
 export function readMachO(bytes: Uint8Array): MachImage {
 	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 	const u32 = (at: number) => view.getUint32(at, true);
-	const u64 = (at: number) => Number(view.getBigUint64(at, true));
+	const u64 = (at: number) => u32(at + 4) * 0x100000000 + u32(at);
 	const text = (at: number) => {
 		const end = bytes.indexOf(0, at);
-		return new TextDecoder().decode(
+		return utf8Decoder.decode(
 			bytes.subarray(at, Math.min(end === -1 ? at + 16 : end, at + 16)),
 		);
 	};
@@ -320,7 +342,7 @@ export function readMachO(bytes: Uint8Array): MachImage {
 				const entry = symbolOffset + index * 16;
 				const start = stringOffset + u32(entry);
 				symbols.push({
-					name: new TextDecoder().decode(bytes.subarray(start, bytes.indexOf(0, start))),
+					name: utf8Decoder.decode(bytes.subarray(start, bytes.indexOf(0, start))),
 					type: bytes[entry + 4]!,
 					section: bytes[entry + 5]!,
 					value: u64(entry + 8),
@@ -348,6 +370,26 @@ export function sectionContent(image: MachImage, section: MachSection): Uint8Arr
 	return image.bytes.subarray(section.offset, section.offset + section.size);
 }
 
+/** Visits relocations in file order with resolved symbols and their packed attributes. */
+export function forEachRelocation(
+	image: MachImage,
+	section: MachSection,
+	view: DataView,
+	visit: (address: number, symbol: string | undefined, info: number) => void,
+): void {
+	let entry = section.relocationOffset;
+	const end = entry + section.relocationCount * 8;
+	// Reject truncated tables before calling any visitors.
+	if (entry < end && end > view.byteLength)
+		throw new RangeError("Offset is outside the bounds of the DataView");
+	for (; entry < end; entry += 8) {
+		const info = view.getUint32(entry + 4, true);
+		const symbol =
+			(info & 0x08000000) !== 0 ? image.symbols[info & 0xffffff]?.name : undefined;
+		visit(view.getInt32(entry, true), symbol, info);
+	}
+}
+
 export function relocationsOf(
 	image: MachImage,
 	section: MachSection,
@@ -357,18 +399,17 @@ export function relocationsOf(
 		image.bytes.byteOffset,
 		image.bytes.byteLength,
 	);
-	return Array.from({ length: section.relocationCount }, (_, index) => {
-		const entry = section.relocationOffset + index * 8;
-		const info = view.getUint32(entry + 4, true);
-		const isExternal = ((info >>> 27) & 1) === 1;
-		return {
-			address: view.getInt32(entry, true),
-			symbol: isExternal ? image.symbols[info & 0xffffff]?.name : undefined,
-			pcRelative: ((info >>> 24) & 1) === 1,
+	const relocations: Array<MachRelocation> = [];
+	forEachRelocation(image, section, view, (address, symbol, info) => {
+		relocations.push({
+			address,
+			symbol,
+			pcRelative: (info & 0x01000000) !== 0,
 			length: (info >>> 25) & 3,
 			type: info >>> 28,
-		};
+		});
 	});
+	return relocations;
 }
 
 /** The address of a defined symbol, or undefined when the image does not define it. */

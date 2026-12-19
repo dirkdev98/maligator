@@ -59,12 +59,33 @@ export const Op = {
 	Destructure: 31,
 	/** a: a Destructure value, b: element index. */
 	Element: 32,
+	/** The receiver of a method, getter or setter. */
+	This: 33,
+	/** a: index into `names`. A global variable; a missing one throws a ReferenceError. */
+	Global: 34,
+	/** a: object, b: index into `names`. `object.name`. */
+	GetNamed: 35,
+	/** a: object, b: index into `names`, c: value. `object.name = value` in strict code. */
+	SetNamed: 36,
+	/** a: object, b: key. `object[key]`. */
+	GetElement: 37,
+	/** a: object, b: key, c: value. `object[key] = value` in strict code. */
+	SetElement: 38,
+	/**
+	 * a: object, b: key. Throws for a null or undefined object, then applies
+	 * ToPropertyKey, so a read-modify-write of `object[key]` converts the key once.
+	 */
+	PropertyKey: 39,
+	/** a: index into `literals`, b: first entry in `operands`, c: value count. An object literal. */
+	Object: 40,
+	/** a: callee value, b: first entry in `operands`, the receiver then the arguments, c: entry count. */
+	CallMethod: 41,
 	/** a: returned value. */
-	Return: 33,
+	Return: 42,
 	/** a: target block, b: first argument in `operands`, c: argument count. */
-	Jump: 34,
+	Jump: 43,
 	/** a: condition, b: block when truthy, c: block when falsy. */
-	Branch: 35,
+	Branch: 44,
 } as const;
 
 export type OpCode = (typeof Op)[keyof typeof Op];
@@ -85,6 +106,17 @@ export interface ConstantRef {
 }
 
 export type FamilyKind = "module" | "function" | "closure";
+
+/**
+ * One property definition of an object literal, applied in order: a data property,
+ * an accessor half whose value is the getter or setter, or the literal's
+ * `__proto__: value`, which sets the prototype when the value is an object or null.
+ */
+export interface LiteralProperty {
+	readonly kind: "data" | "getter" | "setter" | "prototype";
+	/** The property name; empty for `prototype`. */
+	readonly name: string;
+}
 
 export interface FamilyIr {
 	readonly name: string;
@@ -108,6 +140,10 @@ export interface FamilyIr {
 	/** Child closure families this family creates. */
 	readonly closures: ReadonlyArray<string>;
 	readonly constantRefs: ReadonlyArray<ConstantRef>;
+	/** Property and global names that `Global`, `GetNamed` and `SetNamed` refer to. */
+	readonly names: ReadonlyArray<string>;
+	/** The property definitions of each object literal, one per value. */
+	readonly literals: ReadonlyArray<ReadonlyArray<LiteralProperty>>;
 }
 
 export function isTerminator(op: number): boolean {
@@ -116,7 +152,12 @@ export function isTerminator(op: number): boolean {
 
 /** Whether an operation defines a value that other operations may read. */
 export function definesValue(op: number): boolean {
-	return !isTerminator(op) && op !== Op.CaptureStore;
+	return (
+		!isTerminator(op) &&
+		op !== Op.CaptureStore &&
+		op !== Op.SetNamed &&
+		op !== Op.SetElement
+	);
 }
 
 export function isBinary(op: number): boolean {
@@ -158,6 +199,7 @@ export function forEachValueOperand(
 		case Op.ToNumber:
 		case Op.Destructure:
 		case Op.Element:
+		case Op.GetNamed:
 		case Op.Return:
 		case Op.Branch:
 			visit(a, "a");
@@ -165,13 +207,29 @@ export function forEachValueOperand(
 		case Op.CaptureStore:
 			visit(b, "b");
 			return;
+		case Op.SetNamed:
+			visit(a, "a");
+			visit(c, "c");
+			return;
+		case Op.GetElement:
+		case Op.PropertyKey:
+			visit(a, "a");
+			visit(b, "b");
+			return;
+		case Op.SetElement:
+			visit(a, "a");
+			visit(b, "b");
+			visit(c, "c");
+			return;
 		case Op.CallValue:
+		case Op.CallMethod:
 			visit(a, "a");
 			list(b, c);
 			return;
 		case Op.Call:
 		case Op.ConsoleLog:
 		case Op.Array:
+		case Op.Object:
 		case Op.Jump:
 			list(b, c);
 			return;
@@ -180,7 +238,20 @@ export function forEachValueOperand(
 	}
 }
 
-export type OperandSlot = "a" | "b" | { readonly list: number };
+export type OperandSlot = "a" | "b" | "c" | { readonly list: number };
+
+/** Operations whose `b` names an operand list, even an empty one. */
+export function hasOperandList(op: number): boolean {
+	return (
+		op === Op.Call ||
+		op === Op.CallValue ||
+		op === Op.CallMethod ||
+		op === Op.ConsoleLog ||
+		op === Op.Array ||
+		op === Op.Object ||
+		op === Op.Jump
+	);
+}
 
 export function successors(ir: FamilyIr, block: number): ReadonlyArray<number> {
 	const last = ir.blockStart[block + 1]! - 1;
@@ -222,6 +293,8 @@ export interface Graph {
 	readonly bindings: Array<string>;
 	readonly closures: Array<string>;
 	readonly constantRefs: Array<ConstantRef>;
+	readonly names: Array<string>;
+	readonly literals: Array<ReadonlyArray<LiteralProperty>>;
 	/** Per block: phis first, then the body ending in exactly one terminator. */
 	readonly blocks: Array<Array<number>>;
 	/** Predecessor edges of each block, in the order phi inputs list them. */
@@ -246,6 +319,8 @@ export function emptyGraph(name: string, kind: FamilyKind, params: number): Grap
 		bindings: [],
 		closures: [],
 		constantRefs: [],
+		names: [],
+		literals: [],
 		blocks: [],
 		edges: [],
 		phiInputs: new Map(),
@@ -417,19 +492,13 @@ export function compact(
 				forEachValueOperand(tables, index, (value, slot) => {
 					if (slot === "a") outA = resolve(value);
 					else if (slot === "b") outB = resolve(value);
+					else if (slot === "c") outC = resolve(value);
 					else {
 						isList = true;
 						outOperands.push(resolve(value));
 					}
 				});
-				if (
-					isList ||
-					code === Op.Call ||
-					code === Op.ConsoleLog ||
-					code === Op.Array ||
-					code === Op.CallValue
-				)
-					outB = listStart;
+				if (isList || hasOperandList(code)) outB = listStart;
 			}
 			out.op[at] = code;
 			out.a[at] = outA;
@@ -454,6 +523,8 @@ export function compact(
 		bindings: graph.bindings,
 		closures: graph.closures,
 		constantRefs: graph.constantRefs,
+		names: graph.names,
+		literals: graph.literals,
 	};
 }
 
@@ -484,6 +555,8 @@ export function toGraph(ir: FamilyIr): Graph {
 	graph.bindings.push(...ir.bindings);
 	graph.closures.push(...ir.closures);
 	graph.constantRefs.push(...ir.constantRefs);
+	graph.names.push(...ir.names);
+	graph.literals.push(...ir.literals);
 	for (let block = 0; block < ir.blocks; block++) {
 		const body: Array<number> = [];
 		for (let index = ir.blockStart[block]!; index < ir.blockStart[block + 1]!; index++)
@@ -533,6 +606,16 @@ export function canonicalBytes(ir: FamilyIr): Uint8Array {
 		string(ref.specifier ?? "");
 		words.push(ref.specifier === null ? 0 : 1);
 		string(ref.name);
+	}
+	words.push(ir.names.length);
+	for (const name of ir.names) string(name);
+	words.push(ir.literals.length);
+	for (const literal of ir.literals) {
+		words.push(literal.length);
+		for (const property of literal) {
+			string(property.kind);
+			string(property.name);
+		}
 	}
 	const encoder = new TextEncoder();
 	const encodedText = encoder.encode(JSON.stringify(text));
@@ -595,6 +678,23 @@ export function formatIr(ir: FamilyIr): string {
 					break;
 				case Op.ConstantRead:
 					parts.push(JSON.stringify(ir.constantRefs[ir.a[index]!]));
+					break;
+				case Op.Global:
+					parts.push(ir.names[ir.a[index]!]!);
+					break;
+				case Op.GetNamed:
+					parts.push(`v${ir.a[index]}`, ir.names[ir.b[index]!]!);
+					break;
+				case Op.SetNamed:
+					parts.push(`v${ir.a[index]}`, ir.names[ir.b[index]!]!, `v${ir.c[index]}`);
+					break;
+				case Op.Object:
+					parts.push(
+						...ir.literals[ir.a[index]!]!.map(
+							(property, entry) =>
+								`${property.kind} ${property.name} v${ir.operands[ir.b[index]! + entry]}`,
+						),
+					);
 					break;
 				default:
 					forEachValueOperand(ir, index, (value) => parts.push(`v${value}`));

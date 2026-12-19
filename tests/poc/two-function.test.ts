@@ -173,7 +173,7 @@ test("unsupported syntax is rejected with its location and produces no executabl
 	writeFileSync(
 		pack,
 		JSON.stringify({
-			abiVersion: 2,
+			abiVersion: 3,
 			identity: "no-link-inputs",
 			linkInputs: [],
 			linkArgs: [],

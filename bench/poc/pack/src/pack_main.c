@@ -30,6 +30,12 @@ static_assert(MAL_POC_INT32_TAG == MAL_VALUE_INT32, "mal_poc.h int32 encoding");
 static_assert(MAL_POC_CAPTURE_SLOTS_OFFSET == offsetof(MalEnv, slots), "mal_poc.h capture slots");
 static_assert(sizeof(MalPocDefinition) == 16, "mal_poc.h definition row size");
 static_assert(offsetof(MalPocDefinition, length) == 8, "mal_poc.h definition row layout");
+static_assert(sizeof(MalPocName) == 16, "mal_poc.h name row size");
+static_assert(sizeof(((MalPocSite *) nullptr)->cache) == sizeof(MalInlineCache), "mal_poc.h site cache size");
+static_assert(_Alignof(MalInlineCache) <= _Alignof(uint64_t), "mal_poc.h site cache alignment");
+static_assert(sizeof(MalPocSite) == 88, "mal_poc.h site row size");
+static_assert(sizeof(MalPocLiteral) == 8, "mal_poc.h literal header size");
+static_assert(sizeof(MalPocLiteralEntry) == 24, "mal_poc.h literal entry size");
 
 /*
  * The definition rows of every linked closure family. `ld` synthesizes the section
@@ -254,6 +260,111 @@ void mal_poc_destructure(MalVm *vm, MalValue iterable, MalValue *out, int32_t co
         if (!done) (void) mal_vm_iterator_close_normal(vm, &record);
     }
     mal_gc_unroot(&span);
+}
+
+/** The interned name of a row, or 0 with a pending throw. */
+static MalValue mal_poc_name_key(MalVm *vm, MalPocName *name) {
+    if (name->key != 0) return name->key;
+    MalString *string = mal_string_from_utf8(
+        &vm->heap, (const byte *) name + name->offset, (usize) name->length);
+    if (string == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        return 0;
+    }
+    name->key = mal_value_from_string(mal_property_atomize_string(vm, string));
+    return name->key;
+}
+
+static MalInlineCache *mal_poc_cache(MalPocSite *site) {
+    return (MalInlineCache *) site->cache;
+}
+
+MalValue mal_poc_global(MalVm *vm, MalPocSite *site) {
+    MalValue global = vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS];
+    MalInlineCache *cache = mal_poc_cache(site);
+    MalValue out;
+    if (mal_vm_property_try_load_static(vm, global, cache, &out)) return out;
+    MalValue key = mal_poc_name_key(vm, &site->name);
+    if (key == 0) return MAL_VALUE_UNDEFINED;
+    // Only a missing binding throws; one whose value is undefined reads as undefined.
+    if (!mal_vm_has_property(vm, global, (MalKey) {.kind = MAL_KEY_STRING, .value = key})) {
+        if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+        char message[256];
+        snprintf(message, sizeof message, "%.*s is not defined", (int) site->name.length,
+            (const char *) &site->name + site->name.offset);
+        mal_vm_throw_error(vm, MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE, (const byte *) message);
+        return MAL_VALUE_UNDEFINED;
+    }
+    return mal_vm_op_load_property_ic(vm, global, key, cache);
+}
+
+MalValue mal_poc_get(MalVm *vm, MalValue object, MalPocSite *site) {
+    MalInlineCache *cache = mal_poc_cache(site);
+    MalValue out;
+    if (mal_vm_property_try_load_static(vm, object, cache, &out)) return out;
+    MalValue key = mal_poc_name_key(vm, &site->name);
+    if (key == 0) return MAL_VALUE_UNDEFINED;
+    return mal_vm_op_load_property_ic(vm, object, key, cache);
+}
+
+void mal_poc_set(MalVm *vm, MalValue object, MalPocSite *site, MalValue value) {
+    MalInlineCache *cache = mal_poc_cache(site);
+    if (mal_vm_property_try_store_static(vm, object, value, cache)) return;
+    MalValue key = mal_poc_name_key(vm, &site->name);
+    if (key == 0) return;
+    mal_vm_op_store_property_ic(vm, object, key, value, true, cache);
+}
+
+MalValue mal_poc_get_element(MalVm *vm, MalValue object, MalValue key) {
+    MalArrayObject *array = mal_vm_as_array(object);
+    MalValue out;
+    if (array != nullptr && mal_vm_array_try_get_value_index(array, key, &out)) return out;
+    return mal_vm_op_load_property(vm, object, key);
+}
+
+void mal_poc_set_element(MalVm *vm, MalValue object, MalValue key, MalValue value) {
+    MalArrayObject *array = mal_vm_as_array(object);
+    if (array != nullptr && mal_vm_array_try_store_value_index(array, key, value)) return;
+    mal_vm_op_store_property(vm, object, key, value, true);
+}
+
+MalValue mal_poc_property_key(MalVm *vm, MalValue object, MalValue key) {
+    return mal_vm_op_to_property_key(vm, object, key);
+}
+
+MalValue mal_poc_object_new(MalVm *vm, MalPocLiteral *literal, const MalValue *values, int32_t count) {
+    if (count != literal->count) abort();
+    MalValue object = mal_vm_op_create_object(vm);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    MalRootSpan span;
+    mal_gc_root(&span, &object, 1);
+    for (int32_t index = 0; index < count && vm->completion.kind != MAL_COMPLETION_THROW; index++) {
+        MalPocLiteralEntry *entry = &literal->entries[index];
+        if (entry->kind == MAL_POC_LITERAL_PROTOTYPE) {
+            mal_vm_op_set_prototype(vm, object, values[index], true);
+            continue;
+        }
+        MalValue key = mal_poc_name_key(vm, &entry->name);
+        if (key == 0) break;
+        if (entry->kind == MAL_POC_LITERAL_DATA) {
+            mal_vm_op_define_property(vm, object, key, values[index], true, true, true);
+        } else {
+            mal_vm_op_define_accessor(
+                vm, object, key, values[index], true, entry->kind == MAL_POC_LITERAL_SETTER);
+        }
+    }
+    mal_gc_unroot(&span);
+    return vm->completion.kind == MAL_COMPLETION_THROW ? MAL_VALUE_UNDEFINED : object;
+}
+
+MalValue mal_poc_call_method(
+    MalVm *vm, MalValue callee, MalValue receiver, const MalValue *args, int32_t count) {
+    if (!mal_value_is_callable(callee)) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, (const byte *) "value is not a function");
+        return MAL_VALUE_UNDEFINED;
+    }
+    MalCompletion completion = mal_vm_call_value(vm, callee, receiver, args, count);
+    return completion.kind == MAL_COMPLETION_THROW ? MAL_VALUE_UNDEFINED : completion.value;
 }
 
 bool mal_poc_exception_pending(MalVm *vm) {

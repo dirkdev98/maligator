@@ -1,12 +1,12 @@
 import { readFileSync, statSync } from "node:fs";
 
 /**
- * A prepared runtime pack, contract v2. Preparation compiles the pack's C once; an
+ * A prepared runtime pack, contract v3. Preparation compiles the pack's C once; an
  * application build only links against it: `ld -o <out> <objects> <linkInputs>
  * <linkArgs>`. The identity is the pack's content digest and keys every product.
  */
 export interface RuntimePack {
-	readonly abiVersion: 2;
+	readonly abiVersion: 3;
 	readonly identity: string;
 	readonly linkInputs: ReadonlyArray<string>;
 	readonly linkArgs: ReadonlyArray<string>;
@@ -17,7 +17,7 @@ export interface RuntimePack {
 export function readPack(file: string): RuntimePack {
 	const pack: unknown = JSON.parse(readFileSync(file, "utf8"));
 	if (!isRuntimePack(pack)) {
-		throw new Error(`${file}: not a runtime pack manifest with ABI version 2`);
+		throw new Error(`${file}: not a runtime pack manifest with ABI version 3`);
 	}
 	for (const input of pack.linkInputs) {
 		if (!statSync(input, { throwIfNoEntry: false })?.isFile()) {
@@ -32,7 +32,7 @@ function isRuntimePack(value: unknown): value is RuntimePack {
 	return (
 		typeof pack === "object" &&
 		pack !== null &&
-		pack.abiVersion === 2 &&
+		pack.abiVersion === 3 &&
 		typeof pack.identity === "string" &&
 		isStringArray(pack.linkInputs) &&
 		isStringArray(pack.linkArgs) &&

@@ -3,11 +3,20 @@ import {
 	DEFINITION_SECTION,
 	DEFINITION_SEGMENT,
 	DEFINITION_SIZE,
+	SITE_SECTION,
+	SITE_SEGMENT,
+	SITE_SYMBOL,
 } from "./abi.ts";
 import { decodeLocalBranch, isAddImm, isAdrp, isBl, RET } from "./arm64.ts";
-import { blockOf, definesValue, forEachValueOperand, isTerminator, Op } from "./ir.ts";
+import {
+	definesValue,
+	forEachValueOperand,
+	hasOperandList,
+	isTerminator,
+	Op,
+} from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
-import { readMachO, relocationsOf, RelocationType } from "./macho.ts";
+import { forEachRelocation, readMachO, relocationsOf, RelocationType } from "./macho.ts";
 
 /**
  * Structural checks between compiler stages. A violation is a compiler defect, not a
@@ -38,21 +47,23 @@ export function verifySsa(ir: FamilyIr): void {
 	if (ir.blockStart[0] !== 0 || ir.blockStart[ir.blocks] !== ir.length)
 		fail("block table bounds");
 
+	const operationBlock = new Int32Array(ir.length);
 	const phiCount = new Int32Array(ir.blocks);
-	for (let block = 0; block < ir.blocks; block++) {
-		const start = ir.blockStart[block]!;
-		const end = ir.blockStart[block + 1]!;
-		if (end <= start) fail(`block ${block} is empty`);
+	for (let blockIndex = 0; blockIndex < ir.blocks; blockIndex++) {
+		const start = ir.blockStart[blockIndex]!;
+		const end = ir.blockStart[blockIndex + 1]!;
+		if (end <= start) fail(`block ${blockIndex} is empty`);
+		operationBlock.fill(blockIndex, start, end);
 		let inPhis = true;
 		for (let index = start; index < end; index++) {
 			const op = ir.op[index]!;
 			if (op === Op.Phi) {
-				if (!inPhis) fail(`v${index}: phi after a non-phi in block ${block}`);
-				if (block === 0) fail("the entry block has a phi");
-				phiCount[block] = phiCount[block]! + 1;
+				if (!inPhis) fail(`v${index}: phi after a non-phi in block ${blockIndex}`);
+				if (blockIndex === 0) fail("the entry block has a phi");
+				phiCount[blockIndex] = phiCount[blockIndex]! + 1;
 			} else inPhis = false;
 			if (isTerminator(op) !== (index === end - 1))
-				fail(`block ${block} must end in exactly one terminator (v${index})`);
+				fail(`block ${blockIndex} must end in exactly one terminator (v${index})`);
 		}
 	}
 
@@ -102,6 +113,23 @@ export function verifySsa(ir: FamilyIr): void {
 				if (ir.op[a] !== Op.Destructure || !inRange(b, ir.c[a]!))
 					fail(`v${index}: element ${b} of v${a}`);
 				break;
+			case Op.This:
+				if (ir.kind !== "closure") fail(`v${index}: \`this\` outside a method`);
+				break;
+			case Op.Global:
+				if (!inRange(a, ir.names.length)) fail(`v${index}: name ${a} out of range`);
+				break;
+			case Op.GetNamed:
+			case Op.SetNamed:
+				if (!inRange(b, ir.names.length)) fail(`v${index}: name ${b} out of range`);
+				break;
+			case Op.Object:
+				if (!inRange(a, ir.literals.length) || ir.literals[a]!.length !== c)
+					fail(`v${index}: literal ${a} does not describe ${c} values`);
+				break;
+			case Op.CallMethod:
+				if (c < 1) fail(`v${index}: method call without a receiver`);
+				break;
 			case Op.Jump:
 				if (!inRange(a, ir.blocks)) fail(`v${index}: jump target ${a}`);
 				if (a === 0) fail(`v${index}: jump to the entry block`);
@@ -117,49 +145,62 @@ export function verifySsa(ir: FamilyIr): void {
 			default:
 				break;
 		}
-		if (
-			(op === Op.Call ||
-				op === Op.CallValue ||
-				op === Op.ConsoleLog ||
-				op === Op.Array ||
-				op === Op.Jump) &&
-			!listInRange(b, c)
-		)
+		if (hasOperandList(op) && !listInRange(b, c))
 			fail(`v${index}: operand list ${b}+${c} out of range`);
 		if (op < Op.Param || op > Op.Branch) fail(`v${index}: unknown operation ${op}`);
 	}
 
-	// Dominators over the CFG, by the iterative algorithm on reverse postorder.
-	const successors = (block: number): Array<number> => {
-		const last = ir.blockStart[block + 1]! - 1;
-		if (ir.op[last] === Op.Jump) return [ir.a[last]!];
-		if (ir.op[last] === Op.Branch) return [ir.b[last]!, ir.c[last]!];
-		return [];
-	};
-	const postorder: Array<number> = [];
-	const seen = new Uint8Array(ir.blocks);
-	const stack: Array<[number, number]> = [[0, 0]];
-	seen[0] = 1;
-	while (stack.length > 0) {
-		const top = stack[stack.length - 1]!;
-		const next = successors(top[0]);
-		if (top[1] < next.length) {
-			const successor = next[top[1]++]!;
-			if (seen[successor] === 0) {
-				seen[successor] = 1;
-				stack.push([successor, 0]);
-			}
-		} else {
-			postorder.push(top[0]);
-			stack.pop();
+	// Number each terminator's two possible edges. A predecessor list links edge
+	// IDs so duplicate targets and arbitrary block numbering need no special case.
+	const firstPredecessor = new Uint32Array(ir.blocks);
+	const nextPredecessor = new Uint32Array(ir.blocks * 2 + 1);
+	for (let source = ir.blocks - 1; source >= 0; source--) {
+		const last = ir.blockStart[source + 1]! - 1;
+		const op = ir.op[last]!;
+		const edge = source * 2 + 1;
+		if (op === Op.Branch) {
+			const target = ir.c[last]!;
+			nextPredecessor[edge + 1] = firstPredecessor[target]!;
+			firstPredecessor[target] = edge + 1;
+		}
+		if (op === Op.Jump || op === Op.Branch) {
+			const target = op === Op.Jump ? ir.a[last]! : ir.b[last]!;
+			nextPredecessor[edge] = firstPredecessor[target]!;
+			firstPredecessor[target] = edge;
 		}
 	}
-	if (postorder.length !== ir.blocks) fail("unreachable blocks");
+
+	const stack = new Int32Array(ir.blocks);
+	const nextEdge = new Uint8Array(ir.blocks);
+	const postorder = new Int32Array(ir.blocks);
 	const rank = new Int32Array(ir.blocks);
-	postorder.forEach((block, index) => (rank[block] = index));
-	const predecessors: Array<Array<number>> = Array.from({ length: ir.blocks }, () => []);
-	for (let block = 0; block < ir.blocks; block++)
-		for (const successor of successors(block)) predecessors[successor]!.push(block);
+	let depth = 1;
+	let count = 0;
+	// A rank of zero means unvisited, and -1 marks blocks still on the DFS stack.
+	rank[0] = -1;
+	while (depth > 0) {
+		const current = stack[depth - 1]!;
+		const last = ir.blockStart[current + 1]! - 1;
+		const op = ir.op[last]!;
+		const edge = nextEdge[current]!;
+		if (
+			(edge === 0 && (op === Op.Jump || op === Op.Branch)) ||
+			(edge === 1 && op === Op.Branch)
+		) {
+			nextEdge[current] = edge + 1;
+			const successor =
+				op === Op.Jump ? ir.a[last]! : edge === 0 ? ir.b[last]! : ir.c[last]!;
+			if (rank[successor] === 0) {
+				rank[successor] = -1;
+				stack[depth++] = successor;
+			}
+		} else {
+			postorder[count++] = current;
+			rank[current] = count;
+			depth--;
+		}
+	}
+	if (count !== ir.blocks) fail("unreachable blocks");
 	const idom = new Int32Array(ir.blocks).fill(-1);
 	idom[0] = 0;
 	const intersect = (left: number, right: number) => {
@@ -171,55 +212,66 @@ export function verifySsa(ir: FamilyIr): void {
 	};
 	for (let changed = true; changed;) {
 		changed = false;
-		for (let index = postorder.length - 1; index >= 0; index--) {
-			const block = postorder[index]!;
-			if (block === 0) continue;
+		for (let index = count - 2; index >= 0; index--) {
+			const current = postorder[index]!;
 			let next = -1;
-			for (const predecessor of predecessors[block]!) {
+			for (
+				let edge = firstPredecessor[current]!;
+				edge !== 0;
+				edge = nextPredecessor[edge]!
+			) {
+				const predecessor = (edge - 1) >>> 1;
 				if (idom[predecessor] === -1) continue;
 				next = next === -1 ? predecessor : intersect(predecessor, next);
 			}
-			if (next !== idom[block]) {
-				idom[block] = next;
+			if (next !== idom[current]) {
+				idom[current] = next;
 				changed = true;
 			}
 		}
 	}
-	// Each block's interval in a depth-first walk of the dominator tree: a block
-	// dominates exactly the blocks whose intervals nest in its own, which answers
-	// each use in constant time where walking the idom chain is quadratic.
-	const children: Array<Array<number>> = Array.from({ length: ir.blocks }, () => []);
-	for (let block = 1; block < ir.blocks; block++) children[idom[block]!]!.push(block);
-	const enter = new Int32Array(ir.blocks);
-	const leave = new Int32Array(ir.blocks);
-	let clock = 0;
-	const walk: Array<[number, number]> = [[0, 0]];
-	enter[0] = clock++;
-	while (walk.length > 0) {
-		const top = walk[walk.length - 1]!;
-		const child = children[top[0]]![top[1]++];
-		if (child === undefined) {
-			leave[top[0]] = clock++;
-			walk.pop();
+
+	// A block dominates exactly the blocks whose tree intervals nest in its own.
+	const firstChild = new Int32Array(ir.blocks);
+	const nextSibling = new Int32Array(ir.blocks);
+	for (let child = ir.blocks - 1; child > 0; child--) {
+		const parent = idom[child]!;
+		nextSibling[child] = firstChild[parent]!;
+		firstChild[parent] = child;
+	}
+	const enter = new Uint32Array(ir.blocks);
+	const leave = new Uint32Array(ir.blocks);
+	let clock = 1;
+	depth = 1;
+	while (depth > 0) {
+		const parent = stack[depth - 1]!;
+		const child = firstChild[parent]!;
+		if (child === 0) {
+			leave[parent] = clock++;
+			depth--;
 		} else {
+			firstChild[parent] = nextSibling[child]!;
 			enter[child] = clock++;
-			walk.push([child, 0]);
+			stack[depth++] = child;
 		}
 	}
-	const dominates = (dominator: number, block: number) =>
-		enter[dominator]! <= enter[block]! && leave[block]! <= leave[dominator]!;
 
-	const block = blockOf(ir);
-	for (let index = 0; index < ir.length; index++) {
-		forEachValueOperand(ir, index, (value) => {
-			if (!inRange(value, ir.length)) fail(`v${index}: operand v${value} out of range`);
-			if (!definesValue(ir.op[value]!))
-				fail(`v${index}: operand v${value} defines no value`);
-			const definition = block[value]!;
-			const use = block[index]!;
-			const ok = definition === use ? value < index : dominates(definition, use);
-			if (!ok) fail(`v${index}: operand v${value} does not dominate its use`);
-		});
+	let index = 0;
+	let use = 0;
+	const checkOperand = (value: number) => {
+		if (!inRange(value, ir.length)) fail(`v${index}: operand v${value} out of range`);
+		if (!definesValue(ir.op[value]!))
+			fail(`v${index}: operand v${value} defines no value`);
+		const definition = operationBlock[value]!;
+		const ok =
+			definition === use
+				? value < index
+				: enter[definition]! <= enter[use]! && leave[use]! <= leave[definition]!;
+		if (!ok) fail(`v${index}: operand v${value} does not dominate its use`);
+	};
+	for (; use < ir.blocks; use++) {
+		const end = ir.blockStart[use + 1]!;
+		for (; index < end; index++) forEachValueOperand(ir, index, checkOperand);
 	}
 }
 
@@ -228,6 +280,8 @@ export interface ObjectExpectation {
 	readonly symbol: string;
 	/** A closure family's definition row symbol. */
 	readonly definition?: string;
+	/** The size of the family's site section, when it has one. */
+	readonly sites?: number;
 	/** Symbols the family may reference besides the pack's helpers. */
 	readonly references: ReadonlySet<string>;
 	readonly frameSize: number;
@@ -239,6 +293,17 @@ const MOV_SP_FP = 0x910003bf; // mov sp, x29
 const LDP_FRAME = 0xa8c17bfd; // ldp x29, x30, [sp], #16
 const PROBE = 0xf90003ff; // str xzr, [sp]
 const SCRATCH_BASE = 17;
+const littleEndian = new Uint8Array(Uint32Array.of(1).buffer)[0] === 1;
+const instructionClass = { loadStore: 1, branch: 2, return: 3, addSub: 4 } as const;
+const instructionClasses = new Uint8Array(256);
+instructionClasses[0xf9] = instructionClass.loadStore;
+// These ranges cover the high bytes accepted by decodeLocalBranch.
+for (const opcode of [0x14, 0x34, 0xb4])
+	instructionClasses.fill(instructionClass.branch, opcode, opcode + 4);
+instructionClasses[0x54] = instructionClass.branch;
+instructionClasses[0xd6] = instructionClass.return;
+for (const opcode of [0x11, 0x51, 0x91, 0xd1])
+	instructionClasses[opcode] = instructionClass.addSub;
 
 /**
  * Checks one emitted family object: its sections and symbols, that every relocation
@@ -256,25 +321,43 @@ export function verifyObject(bytes: Uint8Array, expected: ObjectExpectation): vo
 	const text = image.sections[0];
 	if (!text || text.segment !== "__TEXT" || text.name !== "__text")
 		fail("first section is not __TEXT,__text");
-	const data = image.sections[1];
-	if (image.sections.length !== (expected.definition ? 2 : 1))
+	const data = expected.definition ? image.sections[1] : undefined;
+	const sites = expected.sites === undefined ? undefined : image.sections.at(-1);
+	if (
+		image.sections.length !==
+		1 + (expected.definition ? 1 : 0) + (expected.sites === undefined ? 0 : 1)
+	)
 		fail(`${image.sections.length} sections`);
 	if (
 		expected.definition &&
 		(data?.segment !== DEFINITION_SEGMENT || data.name !== DEFINITION_SECTION)
 	)
 		fail("missing the definition section");
+	if (sites) {
+		if (sites.segment !== SITE_SEGMENT || sites.name !== SITE_SECTION)
+			fail("missing the site section");
+		if (sites.size !== expected.sites) fail(`site section of ${sites.size} bytes`);
+		if (sites.relocationCount !== 0) fail("relocations in the site section");
+	}
 
 	const definedNames = new Set<string>();
 	for (const symbol of image.symbols) {
 		if ((symbol.type & 0x0e) === 0x0e) {
 			definedNames.add(symbol.name);
+			const external = (symbol.type & 0x01) === 1;
 			if (symbol.name === expected.symbol) {
-				if (symbol.section !== 1 || symbol.value !== text!.address)
+				if (!external || symbol.section !== 1 || symbol.value !== text!.address)
 					fail("family symbol is not at its code");
 			} else if (symbol.name === expected.definition) {
-				if (symbol.section !== 2 || symbol.value !== data!.address)
+				if (!external || symbol.section !== 2 || symbol.value !== data!.address)
 					fail("definition symbol is not at its row");
+			} else if (symbol.name === SITE_SYMBOL && sites) {
+				if (
+					external ||
+					symbol.section !== image.sections.length ||
+					symbol.value !== sites.address
+				)
+					fail("site symbol is not a local symbol at its section");
 			} else fail(`unexpected defined symbol ${symbol.name}`);
 		} else if (
 			!HELPER_SYMBOLS.has(symbol.name) &&
@@ -284,6 +367,7 @@ export function verifyObject(bytes: Uint8Array, expected: ObjectExpectation): vo
 		}
 	}
 	if (!definedNames.has(expected.symbol)) fail("family symbol is not defined");
+	if (sites && !definedNames.has(SITE_SYMBOL)) fail("site symbol is not defined");
 	if (expected.definition && !definedNames.has(expected.definition))
 		fail("definition symbol is not defined");
 
@@ -292,40 +376,39 @@ export function verifyObject(bytes: Uint8Array, expected: ObjectExpectation): vo
 	if (size % 4 !== 0 || size === 0) fail(`code size ${size}`);
 	const word = (offset: number) => view.getUint32(text!.offset + offset, true);
 
-	const relocations = relocationsOf(image, text!);
-	const pageOffsets = new Map<number, string | undefined>();
-	for (const relocation of relocations) {
-		if (
-			relocation.address % 4 !== 0 ||
-			relocation.address < 0 ||
-			relocation.address >= size
-		)
-			fail(`relocation at ${relocation.address} is outside the code`);
-		if (relocation.symbol === undefined)
-			fail(`section relocation at ${relocation.address}`);
-		if (relocation.type === RelocationType.pageoff12)
-			pageOffsets.set(relocation.address, relocation.symbol);
-	}
-	for (const relocation of relocations) {
-		const instruction = word(relocation.address);
-		switch (relocation.type) {
+	// Collect page offsets before checking instructions. The matching PAGEOFF12
+	// can appear on either side of its PAGE21 in the relocation table.
+	let pageOffsets: Map<number, string> | undefined;
+	forEachRelocation(image, text!, view, (address, symbol, info) => {
+		if (address % 4 !== 0 || address < 0 || address >= size)
+			fail(`relocation at ${address} is outside the code`);
+		if (symbol === undefined) return fail(`section relocation at ${address}`);
+		const type = info >>> 28;
+		if (symbol === SITE_SYMBOL && type === RelocationType.branch26)
+			fail(`branch into the site section at ${address}`);
+		if (type === RelocationType.pageoff12)
+			(pageOffsets ??= new Map()).set(address, symbol);
+	});
+	forEachRelocation(image, text!, view, (address, symbol, info) => {
+		const type = info >>> 28;
+		const instruction = word(address);
+		switch (type) {
 			case RelocationType.branch26:
-				if (!isBl(instruction) || !relocation.pcRelative)
-					fail(`BRANCH26 at ${relocation.address} is not a BL`);
+				if (!isBl(instruction) || (info & 0x01000000) === 0)
+					fail(`BRANCH26 at ${address} is not a BL`);
 				break;
 			case RelocationType.page21:
-				if (!isAdrp(instruction)) fail(`PAGE21 at ${relocation.address} is not an ADRP`);
-				if (pageOffsets.get(relocation.address + 4) !== relocation.symbol)
-					fail(`PAGE21 at ${relocation.address} has no matching PAGEOFF12`);
+				if (!isAdrp(instruction)) fail(`PAGE21 at ${address} is not an ADRP`);
+				if (pageOffsets?.get(address + 4) !== symbol)
+					fail(`PAGE21 at ${address} has no matching PAGEOFF12`);
 				break;
 			case RelocationType.pageoff12:
-				if (!isAddImm(instruction))
-					fail(`PAGEOFF12 at ${relocation.address} is not an ADD`);
+				if (!isAddImm(instruction)) fail(`PAGEOFF12 at ${address} is not an ADD`);
 				break;
 			default:
-				fail(`relocation type ${relocation.type} in code`);
+				fail(`relocation type ${type} in code`);
 		}
-	}
+	});
 
 	if (data) {
 		if (data.size !== DEFINITION_SIZE) fail(`definition row of ${data.size} bytes`);
@@ -360,45 +443,74 @@ export function verifyObject(bytes: Uint8Array, expected: ObjectExpectation): vo
 	if (frame !== expected.frameSize)
 		fail(`prologue reserves ${frame} bytes, expected ${expected.frameSize}`);
 	if (frame % 16 !== 0) fail(`frame size ${frame} breaks 16-byte stack alignment`);
-	const prologueEnd = offset;
+	verifyInstructions(view, text!.offset, size, offset, frame, fail);
+}
 
+function verifyInstructions(
+	view: DataView,
+	textOffset: number,
+	size: number,
+	prologueEnd: number,
+	frame: number,
+	fail: (message: string) => never,
+): void {
+	// Archived objects may begin at an unaligned byte offset in their buffer.
+	const codeOffset = view.byteOffset + textOffset;
+	const code =
+		littleEndian && codeOffset % 4 === 0 && textOffset + size <= view.byteLength
+			? new Uint32Array(view.buffer, codeOffset, size / 4)
+			: undefined;
+	const word = (offset: number) => view.getUint32(textOffset + offset, true);
 	let base: number | undefined;
-	for (offset = prologueEnd; offset < size; offset += 4) {
-		const instruction = word(offset);
-		const target = decodeLocalBranch(instruction, offset);
-		if (target !== undefined && (target < 0 || target >= size || target % 4 !== 0))
-			fail(`branch at ${offset} leaves the function`);
-		if (instruction === RET) {
-			if (offset < 8 || word(offset - 4) !== LDP_FRAME || word(offset - 8) !== MOV_SP_FP)
-				fail(`return at ${offset} without the epilogue`);
+	const wordCount = size / 4;
+	for (let index = prologueEnd / 4; index < wordCount; index++) {
+		const offset = index * 4;
+		const instruction = code ? code[index]! : word(offset);
+		const rd = instruction & 0x1f;
+		switch (instructionClasses[instruction >>> 24]) {
+			case instructionClass.loadStore:
+				if ((instruction & 0x00800000) === 0) {
+					const rn = (instruction >>> 5) & 0x1f;
+					if (rn === 31 || rn === SCRATCH_BASE) {
+						const at =
+							((instruction >>> 10) & 0xfff) * 8 +
+							(rn === SCRATCH_BASE
+								? (base ?? fail(`x17 used at ${offset} without a frame base`))
+								: 0);
+						if (at + 8 > frame)
+							fail(
+								`SP-relative access at ${offset} reaches ${at + 8} of a ${frame}-byte frame`,
+							);
+					}
+					continue;
+				}
+				break;
+			case instructionClass.branch: {
+				const target = decodeLocalBranch(instruction, offset);
+				if (target !== undefined && (target < 0 || target >= size || target % 4 !== 0))
+					fail(`branch at ${offset} leaves the function`);
+				break;
+			}
+			case instructionClass.return:
+				if (instruction !== RET) break;
+				if (
+					offset < 8 ||
+					word(offset - 4) !== LDP_FRAME ||
+					word(offset - 8) !== MOV_SP_FP
+				)
+					fail(`return at ${offset} without the epilogue`);
+				break;
+			case instructionClass.addSub:
+				// Moving SP would invalidate subsequent frame bounds checks.
+				if (rd === 31 && instruction !== MOV_SP_FP) fail(`SP written at ${offset}`);
+				break;
 		}
-		// Any other write to SP would move the frame the checks below assume.
-		const writesSp =
-			(instruction & 0x1f) === 31 &&
-			((instruction & 0x7f000000) >>> 0 === 0x11000000 ||
-				(instruction & 0x7f000000) >>> 0 === 0x51000000);
-		if (writesSp && instruction !== MOV_SP_FP) fail(`SP written at ${offset}`);
-		const isLoadStore =
-			(instruction & 0xff800000) >>> 0 === 0xf9000000 ||
-			(instruction & 0xffc00000) >>> 0 === 0xf9400000;
-		const rn = (instruction >>> 5) & 0x1f;
-		if (isLoadStore && (rn === 31 || rn === SCRATCH_BASE)) {
-			const at =
-				((instruction >>> 10) & 0xfff) * 8 +
-				(rn === SCRATCH_BASE
-					? (base ?? fail(`x17 used at ${offset} without a frame base`))
-					: 0);
-			if (at + 8 > frame)
-				fail(
-					`SP-relative access at ${offset} reaches ${at + 8} of a ${frame}-byte frame`,
-				);
+		if (rd === SCRATCH_BASE) {
+			base =
+				(instruction & 0xffc003ff) >>> 0 === (0x914003f1 & 0xffc003ff) >>> 0
+					? ((instruction >>> 10) & 0xfff) << 12
+					: undefined;
 		}
-		if (
-			(instruction & 0xffc003ff) >>> 0 === (0x914003f1 & 0xffc003ff) >>> 0 &&
-			(instruction & 0x1f) === SCRATCH_BASE
-		)
-			base = ((instruction >>> 10) & 0xfff) << 12;
-		else if ((instruction & 0x1f) === SCRATCH_BASE && !isLoadStore) base = undefined;
 	}
 }
 
@@ -413,6 +525,8 @@ export function verifyLinkSet(
 	const referenced: Array<{ name: string; symbol: string }> = [];
 	for (const object of objects) {
 		for (const symbol of readMachO(object.bytes).symbols) {
+			// A local symbol never resolves a reference from another object.
+			if ((symbol.type & 0x0f) === 0x0e) continue;
 			if ((symbol.type & 0x0e) === 0x0e) {
 				const other = defined.get(symbol.name);
 				if (other !== undefined)

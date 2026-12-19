@@ -5,7 +5,7 @@
 
 /*
  * The C ABI (AAPCS64) a prebuilt PoC runtime pack offers to application objects,
- * contract v2. MalValue is the runtime's NaN-boxed word (runtime/src/value.h) and
+ * contract v3. MalValue is the runtime's NaN-boxed word (runtime/src/value.h) and
  * MalVm and MalEnv stay opaque: an application only passes on the pointers the pack
  * hands it. src/compiler/abi.ts mirrors every constant and layout here.
  *
@@ -45,6 +45,50 @@ typedef struct MalPocDefinition {
     int32_t length;
     int32_t parameter_count;
 } MalPocDefinition;
+
+/*
+ * A name the application refers to. `key` holds the interned string once the pack
+ * first uses the name and is zero before; the name's UTF-8 bytes sit `offset` bytes
+ * from the row, in the same section, so a row needs no relocation. An interned name
+ * is a permanent root of the VM, so the row may keep it in static memory.
+ */
+typedef struct MalPocName {
+    MalValue key;
+    int32_t offset;
+    int32_t length;
+} MalPocName;
+
+/*
+ * One named property access or global read, with the runtime's inline cache for
+ * it. Rows are zero-initialized writable data in the application's object, shared
+ * by every VM of the process; the pack runs exactly one.
+ */
+typedef struct MalPocSite {
+    MalPocName name;
+    uint64_t cache[9];
+} MalPocSite;
+
+typedef enum MalPocLiteralKind {
+    MAL_POC_LITERAL_DATA,
+    MAL_POC_LITERAL_GETTER,
+    MAL_POC_LITERAL_SETTER,
+    /* `__proto__: value`, which sets the prototype to an object or null and ignores other values. */
+    MAL_POC_LITERAL_PROTOTYPE,
+} MalPocLiteralKind;
+
+typedef struct MalPocLiteralEntry {
+    /* Unused for MAL_POC_LITERAL_PROTOTYPE. */
+    MalPocName name;
+    int32_t kind;
+    int32_t reserved;
+} MalPocLiteralEntry;
+
+/* The definitions of one object literal, applied in order, one per value. */
+typedef struct MalPocLiteral {
+    int32_t count;
+    int32_t reserved;
+    MalPocLiteralEntry entries[];
+} MalPocLiteral;
 
 typedef enum MalPocBinaryOp {
     MAL_POC_ADD,
@@ -97,4 +141,24 @@ MalValue mal_poc_array_new(MalVm *vm, const MalValue *values, int32_t count);
  * done afterwards is closed.
  */
 void mal_poc_destructure(MalVm *vm, MalValue iterable, MalValue *out, int32_t count);
+/** The global variable `site` names; a missing one throws a ReferenceError. */
+MalValue mal_poc_global(MalVm *vm, MalPocSite *site);
+/** `object.name`, the site's name, through the site's inline cache. */
+MalValue mal_poc_get(MalVm *vm, MalValue object, MalPocSite *site);
+/** `object.name = value` in strict code, through the site's inline cache. */
+void mal_poc_set(MalVm *vm, MalValue object, MalPocSite *site, MalValue value);
+/** `object[key]`. */
+MalValue mal_poc_get_element(MalVm *vm, MalValue object, MalValue key);
+/** `object[key] = value` in strict code. */
+void mal_poc_set_element(MalVm *vm, MalValue object, MalValue key, MalValue value);
+/**
+ * Throws for a null or undefined object, then returns ToPropertyKey(key), so a
+ * read-modify-write of `object[key]` converts the key once.
+ */
+MalValue mal_poc_property_key(MalVm *vm, MalValue object, MalValue key);
+/** A new object with `literal`'s definitions applied in order, entry i to values[i]. */
+MalValue mal_poc_object_new(MalVm *vm, MalPocLiteral *literal, const MalValue *values, int32_t count);
+/** `callee(...args)` with `receiver` as `this`. */
+MalValue mal_poc_call_method(
+    MalVm *vm, MalValue callee, MalValue receiver, const MalValue *args, int32_t count);
 bool mal_poc_exception_pending(MalVm *vm);

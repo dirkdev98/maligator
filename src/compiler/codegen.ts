@@ -4,6 +4,12 @@ import {
 	CAPTURE_SLOTS_OFFSET,
 	HELPERS,
 	INT32_CLASS,
+	LITERAL_ENTRY_SIZE,
+	LITERAL_HEADER_SIZE,
+	LiteralKind,
+	NAME_SIZE,
+	SITE_SIZE,
+	SITE_SYMBOL,
 	Value,
 } from "./abi.ts";
 import {
@@ -77,6 +83,12 @@ export interface MachineFunction {
 	readonly code: Uint8Array;
 	readonly relocations: ReadonlyArray<Relocation>;
 	readonly frameSize: number;
+	/**
+	 * The family's site section, addressed through `SITE_SYMBOL`: property sites and
+	 * object literal rows, all zero until the runtime fills their caches, then the
+	 * names they refer to. Empty when the family accesses no property.
+	 */
+	readonly sites: Uint8Array;
 }
 
 export class CodegenLimit extends Error {
@@ -131,8 +143,15 @@ export function generate(ir: FamilyIr, inputs: CodegenInputs): MachineFunction {
 	let regionBytes = 0;
 	for (let index = 0; index < ir.length; index++) {
 		const op = ir.op[index]!;
-		if (op === Op.Call || op === Op.CallValue || op === Op.ConsoleLog || op === Op.Array)
+		if (
+			op === Op.Call ||
+			op === Op.CallValue ||
+			op === Op.ConsoleLog ||
+			op === Op.Array ||
+			op === Op.Object
+		)
 			outgoing = Math.max(outgoing, ir.c[index]! * 8);
+		else if (op === Op.CallMethod) outgoing = Math.max(outgoing, (ir.c[index]! - 1) * 8);
 		else if (op === Op.Jump) jumpArguments = Math.max(jumpArguments, ir.c[index]! * 8);
 		else if (op === Op.Destructure) {
 			regions.set(index, regionBytes);
@@ -144,7 +163,8 @@ export function generate(ir: FamilyIr, inputs: CodegenInputs): MachineFunction {
 	const argcSlot = vmSlot + 16;
 	const envSlot = vmSlot + 24;
 	const vectorSlot = vmSlot + 32;
-	const staging = vmSlot + 40;
+	const thisSlot = vmSlot + 40;
+	const staging = vmSlot + 48;
 	const regionBase = staging + jumpArguments;
 	const slotBase = regionBase + regionBytes;
 	const slot = (value: number) => slotBase + value * 8;
@@ -168,6 +188,7 @@ export function generate(ir: FamilyIr, inputs: CodegenInputs): MachineFunction {
 			);
 	}
 
+	const sites = layoutSites(ir);
 	const asm = new Assembler();
 	const exit = asm.label();
 	const blockLabels = Array.from({ length: ir.blocks }, () => asm.label());
@@ -187,6 +208,12 @@ export function generate(ir: FamilyIr, inputs: CodegenInputs): MachineFunction {
 		else asm.emit(addImmHigh(reg, SP, offset >>> 12), addImm(reg, reg, offset & 0xfff));
 	};
 	const loadVm = () => load(0, vmSlot);
+	/** x<reg> = the address of a row in the site section. */
+	const siteAddress = (reg: Register, offset: number) => {
+		asm.address(reg, SITE_SYMBOL);
+		if (offset >>> 12 > 0) asm.emit(addImmHigh(reg, reg, offset >>> 12));
+		if ((offset & 0xfff) > 0) asm.emit(addImm(reg, reg, offset & 0xfff));
+	};
 	const checkException = () => {
 		loadVm();
 		asm.bl(HELPERS.exceptionPending);
@@ -244,6 +271,7 @@ export function generate(ir: FamilyIr, inputs: CodegenInputs): MachineFunction {
 		store(2, argsSlot);
 		store(3, argcSlot);
 		store(5, envSlot);
+		if (ir.op.includes(Op.This)) store(1, thisSlot);
 	}
 	if (inputs.layout.length > 0) {
 		loadVm();
@@ -496,6 +524,71 @@ export function generate(ir: FamilyIr, inputs: CodegenInputs): MachineFunction {
 					load(9, regionBase + regions.get(a)! + b * 8);
 					store(9, slot(index));
 					break;
+				case Op.This:
+					load(9, thisSlot);
+					store(9, slot(index));
+					break;
+				case Op.Global:
+					loadVm();
+					siteAddress(1, sites.offsets.get(index)!);
+					asm.bl(HELPERS.global);
+					store(0, slot(index));
+					checkException();
+					break;
+				case Op.GetNamed:
+					loadVm();
+					load(1, slot(a));
+					siteAddress(2, sites.offsets.get(index)!);
+					asm.bl(HELPERS.getNamed);
+					store(0, slot(index));
+					checkException();
+					break;
+				case Op.SetNamed:
+					loadVm();
+					load(1, slot(a));
+					siteAddress(2, sites.offsets.get(index)!);
+					load(3, slot(c));
+					asm.bl(HELPERS.setNamed);
+					checkException();
+					break;
+				case Op.GetElement:
+				case Op.PropertyKey:
+					loadVm();
+					load(1, slot(a));
+					load(2, slot(b));
+					asm.bl(op === Op.GetElement ? HELPERS.getElement : HELPERS.propertyKey);
+					store(0, slot(index));
+					checkException();
+					break;
+				case Op.SetElement:
+					loadVm();
+					load(1, slot(a));
+					load(2, slot(b));
+					load(3, slot(c));
+					asm.bl(HELPERS.setElement);
+					checkException();
+					break;
+				case Op.Object:
+					storeArguments(b, c);
+					loadVm();
+					siteAddress(1, sites.offsets.get(index)!);
+					asm.emit(movSp(2, SP));
+					asm.movInt32(3, c);
+					asm.bl(HELPERS.object);
+					store(0, slot(index));
+					checkException();
+					break;
+				case Op.CallMethod:
+					storeArguments(b + 1, c - 1);
+					loadVm();
+					load(1, slot(a));
+					load(2, slot(ir.operands[b]!));
+					asm.emit(movSp(3, SP));
+					asm.movInt32(4, c - 1);
+					asm.bl(HELPERS.callMethod);
+					store(0, slot(index));
+					checkException();
+					break;
 				case Op.Return:
 					load(0, slot(a));
 					epilogue();
@@ -552,9 +645,81 @@ export function generate(ir: FamilyIr, inputs: CodegenInputs): MachineFunction {
 	epilogue();
 
 	const { code, relocations } = asm.finish();
-	return { code, relocations, frameSize };
+	return { code, relocations, frameSize, sites: sites.bytes };
 
 	function epilogue(): void {
 		asm.emit(movSp(SP, FP), ldpPost(FP, LR, SP, 16), RET);
 	}
+}
+
+/**
+ * The site section of a family, in the layout of `mal_poc.h`: one `MalPocSite` per
+ * named access, one `MalPocLiteral` per object literal, then each distinct name's
+ * UTF-8 bytes once. Every cache word starts zero; a name row points at its bytes by
+ * an offset from itself, so the section needs no relocations.
+ */
+function layoutSites(ir: FamilyIr): {
+	bytes: Uint8Array;
+	offsets: ReadonlyMap<number, number>;
+} {
+	const offsets = new Map<number, number>();
+	const names: Array<{ row: number; name: string }> = [];
+	let size = 0;
+	for (let index = 0; index < ir.length; index++) {
+		const op = ir.op[index]!;
+		if (op === Op.Global || op === Op.GetNamed || op === Op.SetNamed) {
+			offsets.set(index, size);
+			names.push({
+				row: size,
+				name: ir.names[op === Op.Global ? ir.a[index]! : ir.b[index]!]!,
+			});
+			size += SITE_SIZE;
+		}
+	}
+	const literals: Array<{ row: number; index: number }> = [];
+	for (let index = 0; index < ir.length; index++) {
+		if (ir.op[index] !== Op.Object) continue;
+		offsets.set(index, size);
+		literals.push({ row: size, index });
+		const literal = ir.literals[ir.a[index]!]!;
+		literal.forEach((property, entry) => {
+			if (property.kind !== "prototype")
+				names.push({
+					row: size + LITERAL_HEADER_SIZE + entry * LITERAL_ENTRY_SIZE,
+					name: property.name,
+				});
+		});
+		size += LITERAL_HEADER_SIZE + literal.length * LITERAL_ENTRY_SIZE;
+	}
+	if (size === 0) return { bytes: new Uint8Array(0), offsets };
+
+	const encoder = new TextEncoder();
+	const pool = new Map<string, { at: number; bytes: Uint8Array }>();
+	let poolSize = size;
+	for (const { name } of names) {
+		if (pool.has(name)) continue;
+		const bytes = encoder.encode(name);
+		pool.set(name, { at: poolSize, bytes });
+		poolSize += bytes.length;
+	}
+	const bytes = new Uint8Array(Math.ceil(poolSize / 8) * 8);
+	const view = new DataView(bytes.buffer);
+	for (const { at, bytes: text } of pool.values()) bytes.set(text, at);
+	for (const { row, name } of names) {
+		const text = pool.get(name)!;
+		view.setInt32(row + 8, text.at - row, true);
+		view.setInt32(row + 12, text.bytes.length, true);
+	}
+	for (const { row, index } of literals) {
+		const literal = ir.literals[ir.a[index]!]!;
+		view.setInt32(row, literal.length, true);
+		literal.forEach((property, entry) => {
+			view.setInt32(
+				row + LITERAL_HEADER_SIZE + entry * LITERAL_ENTRY_SIZE + NAME_SIZE,
+				LiteralKind[property.kind],
+				true,
+			);
+		});
+	}
+	return { bytes, offsets };
 }

@@ -5,7 +5,7 @@
  * and a pack declaring another ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 2;
+export const PACK_ABI_VERSION = 3;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -22,6 +22,14 @@ export const HELPERS = {
 	captureStore: "_mal_poc_captures_store",
 	array: "_mal_poc_array_new",
 	destructure: "_mal_poc_destructure",
+	global: "_mal_poc_global",
+	getNamed: "_mal_poc_get",
+	setNamed: "_mal_poc_set",
+	getElement: "_mal_poc_get_element",
+	setElement: "_mal_poc_set_element",
+	propertyKey: "_mal_poc_property_key",
+	object: "_mal_poc_object_new",
+	callMethod: "_mal_poc_call_method",
 } as const;
 
 export const HELPER_SYMBOLS: ReadonlySet<string> = new Set(Object.values(HELPERS));
@@ -69,6 +77,36 @@ export const DEFINITION_SEGMENT = "__DATA";
 export const DEFINITION_SECTION = "__mal_poc_defs";
 /** `sizeof(MalPocDefinition)`: the entry pointer, `length` and parameter count. */
 export const DEFINITION_SIZE = 16;
+
+/**
+ * A family's property sites and object literal rows live in its own writable data
+ * section, which code addresses through one local symbol at the section's start.
+ * Every object may define the same local name: the linker never resolves it across
+ * objects.
+ */
+export const SITE_SEGMENT = "__DATA";
+export const SITE_SECTION = "__data";
+export const SITE_SYMBOL = "_mal_poc_sites";
+
+/**
+ * `MalPocName`: an interned name's cache word, then the self-relative offset and
+ * length of its UTF-8 bytes in the same section.
+ */
+export const NAME_SIZE = 16;
+/** `MalPocSite`: a name and the runtime's inline cache for one access site. */
+export const SITE_SIZE = 88;
+/** `MalPocLiteral`'s header: the entry count and padding. */
+export const LITERAL_HEADER_SIZE = 8;
+/** `MalPocLiteralEntry`: a name, then the definition kind and padding. */
+export const LITERAL_ENTRY_SIZE = 24;
+
+/** `MalPocLiteralKind`: how an object literal entry defines its value. */
+export const LiteralKind = {
+	data: 0,
+	getter: 1,
+	setter: 2,
+	prototype: 3,
+} as const;
 
 /** The symbol of a closure family's definition row. Family symbols hold two `$`, so this never collides. */
 export function definitionSymbol(familySymbol: string): string {
