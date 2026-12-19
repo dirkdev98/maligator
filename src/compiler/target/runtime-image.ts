@@ -78,6 +78,11 @@ import { targetInstructionUsesPropertyCache } from "./core-target-ir.ts";
 import { executionFunctionIndex } from "./execution-ir.ts";
 import type { ExecutionFunction, ExecutionProgram } from "./execution-ir.ts";
 import { executionSafepointRoots } from "./execution-liveness.ts";
+import {
+	encodeRuntimeBodyColumns,
+	relocateRuntimeBodyColumns,
+} from "./runtime-body-columns.ts";
+import type { RuntimeBodyColumns } from "./runtime-body-columns.ts";
 import { verifyExecutionProgram } from "./verify-execution.ts";
 
 /** Portable VM image contract and lowering. No native ABI or region plan belongs here. */
@@ -158,6 +163,17 @@ export function decodeVmValueOperand(operand: number): DecodedVmValueOperand {
 		};
 	}
 	throw new Error(`Invalid VM value operand ${operand}`);
+}
+
+/** The string-pool index a tagged value operand names, or -1 for other operands. */
+export function vmValueOperandStringIndex(operand: number): number {
+	return operand <= VM_VALUE_STRING_BASE && operand >= VM_VALUE_STRING_MIN
+		? VM_VALUE_STRING_BASE - operand
+		: -1;
+}
+
+export function vmStringValueOperand(index: number): number {
+	return VM_VALUE_STRING_BASE - index;
 }
 
 export function rebaseVmValueOperand(operand: number, stringBase: number): number {
@@ -371,6 +387,11 @@ export interface RuntimeImage {
 	enginePolicy?: RuntimeEnginePolicy;
 	functionCount: number;
 	functions: Array<BytecodeFunction>;
+	/**
+	 * Encoded bodies by function position, from conversion. The wire writer copies one
+	 * only while its function keeps the converted instructions.
+	 */
+	bodyColumns?: ReadonlyArray<RuntimeBodyColumns | undefined>;
 	stringConstants: Array<Array<number>>;
 	bigintConstants: Array<bigint>;
 	literalTemplateData: Array<number>;
@@ -3872,6 +3893,7 @@ interface RuntimeImageSharedTables {
 
 interface RuntimeImageFamilyBodies<T> {
 	readonly runtime: BytecodeFunction | undefined;
+	readonly runtimeColumns: RuntimeBodyColumns | undefined;
 	readonly instructionIps: ReadonlyMap<CompilerInstruction, number> | undefined;
 	readonly native: { readonly body: BytecodeFunction; readonly plan: T } | undefined;
 }
@@ -3958,6 +3980,7 @@ export function buildVerifiedRuntimeProducts<T>(
 	const nativeFunctions: Array<T> = [];
 	const nativeBodies: Array<BytecodeFunction> = [];
 	const runtimeFunctions: Array<BytecodeFunction> = [];
+	const runtimeColumns: Array<RuntimeBodyColumns | undefined> = [];
 	for (const [index, family] of converted.entries()) {
 		const input = families[index]!;
 		if (
@@ -3968,7 +3991,10 @@ export function buildVerifiedRuntimeProducts<T>(
 					(sharedTarget ? input.runtime : input.native) === undefined)
 		)
 			throw new Error(`Runtime image family ${index} did not convert every target`);
-		if (family.runtime !== undefined) runtimeFunctions.push(family.runtime);
+		if (family.runtime !== undefined) {
+			runtimeFunctions.push(family.runtime);
+			runtimeColumns.push(family.runtimeColumns);
+		}
 		if (family.instructionIps !== undefined) instructionIps.push(family.instructionIps);
 		if (family.native !== undefined) {
 			nativeBodies.push(family.native.body);
@@ -4040,7 +4066,11 @@ export function buildVerifiedRuntimeProducts<T>(
 		if (stringOldToNew.size !== plan.stringPool.values.length)
 			validateVmShapeCases(runtime);
 		schedule.run(converted.length, (index) => {
-			const { runtime: body, native: nativeFamily } = converted[index]!;
+			const {
+				runtime: body,
+				runtimeColumns: columns,
+				native: nativeFamily,
+			} = converted[index]!;
 			if (nativeFamily !== undefined) {
 				// A native overlay over the portable target can borrow its instructions.
 				// Detach those before relocating the portable body in place.
@@ -4052,16 +4082,24 @@ export function buildVerifiedRuntimeProducts<T>(
 				else relocateRuntimeFunctionConstants(nativeFamily.body, relocation, true);
 			}
 			if (body !== undefined) relocateRuntimeFunctionConstants(body, relocation, true);
+			if (columns !== undefined) relocateRuntimeBodyColumns(columns, relocation);
 		});
 		Object.assign(runtime, relocateRuntimeConstantPools(runtime, plan));
 	}
 	validateRuntimeImageMetadata(runtime);
 	runtime.functionCount = runtimeFunctions.length;
 	runtime.functions = runtimeFunctions;
+	if (RUNTIME_BODY_COLUMNS) runtime.bodyColumns = runtimeColumns;
 	for (const fn of runtimeFunctions)
 		trustedVmSafepointRootMaps.set(fn, vmSafepointRootMapTrustFingerprint(fn));
 	return { runtime, relocation, nativeFunctions, instructionIps };
 }
+
+/**
+ * Experiment: conversion also encodes each portable body as wire columns, relocation
+ * rewrites their constant operands, and the wire writer copies them. Off by default.
+ */
+const RUNTIME_BODY_COLUMNS = false;
 
 /**
  * Convert one family to bytecode for both targets and build its native plan. Reads
@@ -4078,6 +4116,7 @@ function convertRuntimeImageFamily<T>(
 ): RuntimeImageFamilyBodies<T> {
 	let nativeFamily: RuntimeImageFamilyBodies<T>["native"];
 	let runtimeBody: BytecodeFunction | undefined;
+	let runtimeColumns: RuntimeBodyColumns | undefined;
 	let instructionIps: ReadonlyMap<CompilerInstruction, number> | undefined;
 	if (runtime !== undefined) {
 		const plan = lowerExecutionFunctionToBytecode(
@@ -4100,13 +4139,14 @@ function convertRuntimeImageFamily<T>(
 			trackInstructions,
 		);
 		runtimeBody = plan.bytecode;
+		if (RUNTIME_BODY_COLUMNS) runtimeColumns = encodeRuntimeBodyColumns(runtimeBody);
 		if (trackInstructions) instructionIps = plan.instructionIndexByTargetInstruction;
 	}
 	if (native !== undefined) {
 		const plan = lowerExecutionFunctionToBytecode(native.fn, native.row, shared, true);
 		nativeFamily = { body: plan.bytecode, plan: lowerNative!(native.fn, plan) };
 	}
-	return { runtime: runtimeBody, instructionIps, native: nativeFamily };
+	return { runtime: runtimeBody, runtimeColumns, instructionIps, native: nativeFamily };
 }
 
 /** Portable images cannot rely on trusted root maps to expire dead suspended temporaries. */

@@ -21,6 +21,10 @@ import { primordialNodeAt } from "../shared/primordial-catalog.ts";
 import { staticDataQueryKinds, staticDataQueryTag } from "../shared/static-data-query.ts";
 import { BYTECODE_OPERATIONS } from "./bytecode-operation-spec.ts";
 import {
+	runtimeBodyColumnsMatch,
+	writeRuntimeFunctionColumns,
+} from "./runtime-body-columns.ts";
+import {
 	buildArgumentSnapshotPlan,
 	compressPositions,
 	ENGINE_POLICY_NO_EVAL,
@@ -30,6 +34,7 @@ import {
 	validateRuntimeImageMetadata,
 	validateVmPropertyCacheLayout,
 	vmInstructionUsesPropertyCache,
+	vmValueOperandStringIndex,
 	VM_DIRECT_BUILTIN_OPERATIONS,
 	VM_GUARDED_BUILTIN_CALL_OPERATIONS,
 	VM_MATH_BINARY_NUMBER_OPERATIONS,
@@ -332,6 +337,27 @@ const INTRINSIC_TAG = new Map<string, number>(
 const FLAG_HAS_DEBUG = 1;
 const FLAG_MODULE_ENTRY = 2;
 
+/** Constant pools whose indices a written body names; relocation renumbers them. */
+export const WIRE_CONSTANT_STRING = 0;
+export const WIRE_CONSTANT_BIGINT = 1;
+export const WIRE_CONSTANT_TEMPLATE = 2;
+/** A tagged VM value operand, renumbered only when it names a string. */
+export const WIRE_CONSTANT_VALUE = 3;
+/** Recorded with a kind whose operand is an unsigned varint. */
+export const WIRE_CONSTANT_UNSIGNED = 4;
+export type WireConstantKind =
+	| typeof WIRE_CONSTANT_STRING
+	| typeof WIRE_CONSTANT_BIGINT
+	| typeof WIRE_CONSTANT_TEMPLATE
+	| typeof WIRE_CONSTANT_VALUE;
+
+// Negative pool indices are absent optional references, which relocation keeps.
+function wireConstantIsRenumbered(kind: WireConstantKind, value: number): boolean {
+	return kind === WIRE_CONSTANT_VALUE
+		? vmValueOperandStringIndex(value) >= 0
+		: value >= 0;
+}
+
 /** Growable little-endian buffer writer. */
 export class Writer {
 	private buf = new ArrayBuffer(1024);
@@ -399,6 +425,43 @@ export class Writer {
 	i32Array(values: Array<number>): void {
 		this.u32(values.length);
 		for (let index = 0; index < values.length; index++) this.i32(values[index]!);
+	}
+
+	/**
+	 * A constant-pool operand, which image-wide renumbering may change after a body is
+	 * written. While `recordConstants` is set, each renumbered one appends its byte span,
+	 * kind and value, so body columns can rewrite it without the instruction.
+	 */
+	constant(kind: WireConstantKind, value: number): void {
+		const start = this.pos;
+		this.i32(value);
+		if (this.constantSpans !== undefined && wireConstantIsRenumbered(kind, value))
+			this.constantSpans.push(start, this.pos, kind, value);
+	}
+	constantU32(kind: WireConstantKind, value: number): void {
+		const start = this.pos;
+		this.u32(value);
+		if (this.constantSpans !== undefined && wireConstantIsRenumbered(kind, value))
+			this.constantSpans.push(start, this.pos, kind | WIRE_CONSTANT_UNSIGNED, value);
+	}
+	/** Length-prefixed constants, written as `i32Array` writes. */
+	constants(kind: WireConstantKind, values: ReadonlyArray<number>): void {
+		this.u32(values.length);
+		for (let index = 0; index < values.length; index++)
+			this.constant(kind, values[index]!);
+	}
+	recordConstants(spans: Array<number> | undefined): void {
+		this.constantSpans = spans;
+	}
+	private constantSpans: Array<number> | undefined;
+
+	get length(): number {
+		return this.pos;
+	}
+	bytesFrom(source: Uint8Array, start: number, end: number): void {
+		this.ensure(end - start);
+		this.bytes.set(source.subarray(start, end), this.pos);
+		this.pos += end - start;
 	}
 
 	finish(): Uint8Array {
@@ -664,8 +727,12 @@ export function writeRuntimeImage(
 
 	// Functions.
 	w.u32(def.functions.length);
-	for (const fn of def.functions) {
-		writeRuntimeFunction(w, fn, debug);
+	for (let index = 0; index < def.functions.length; index++) {
+		const fn = def.functions[index]!;
+		const columns = def.bodyColumns?.[index];
+		if (columns !== undefined && runtimeBodyColumnsMatch(fn, columns))
+			writeRuntimeFunctionColumns(w, fn, columns, debug);
+		else writeRuntimeFunction(w, fn, debug);
 	}
 
 	// Portable rows that must be interned before guarded own-slot accesses run.
@@ -746,9 +813,24 @@ export function writeRuntimeFunction(
 	fn: BytecodeFunction,
 	debug: boolean,
 ): void {
+	validateRuntimeFunctionFrame(fn);
+	validatePropertyIcIndices(fn);
+	writeRuntimeFunctionHeader(w, fn, debug);
+	writeRuntimeFunctionBody(w, fn);
+	writeRuntimeFunctionPositions(w, fn, debug);
+}
+
+/** Checks of the header fields, which capture compaction may change after a body encodes. */
+export function validateRuntimeFunctionFrame(fn: BytecodeFunction): void {
 	validateArgumentSnapshotPrefix(fn);
 	validateMappedArguments(fn);
-	validatePropertyIcIndices(fn);
+}
+
+export function writeRuntimeFunctionHeader(
+	w: Writer,
+	fn: BytecodeFunction,
+	debug: boolean,
+): void {
 	w.i32(fn.nameStringIndex);
 	w.u8(fn.isAsync && fn.isGenerator ? 3 : fn.isAsync ? 2 : fn.isGenerator ? 1 : 0);
 	w.u8(fn.strict ? 1 : 0);
@@ -773,12 +855,18 @@ export function writeRuntimeFunction(
 	w.i32(debug ? fn.fileIndex : 0);
 	w.u32(fn.propertyIcCount);
 	w.u32(fn.literalShapeCount);
+}
 
+/** The instruction stream, safepoint root maps and exception handlers. */
+export function writeRuntimeFunctionBody(w: Writer, fn: BytecodeFunction): void {
 	w.u32(fn.instructions.length);
 	for (const instruction of fn.instructions) {
 		writeInstruction(w, instruction);
 	}
+	writeRuntimeFunctionTables(w, fn);
+}
 
+export function writeRuntimeFunctionTables(w: Writer, fn: BytecodeFunction): void {
 	w.u32(fn.gcSafepoints?.length ?? 0);
 	for (const safepoint of fn.gcSafepoints ?? []) {
 		w.i32(safepoint.instructionIp);
@@ -792,7 +880,13 @@ export function writeRuntimeFunction(
 		w.i32(handler.endIp);
 		w.i32(handler.handlerIp);
 	}
+}
 
+export function writeRuntimeFunctionPositions(
+	w: Writer,
+	fn: BytecodeFunction,
+	debug: boolean,
+): void {
 	// Position table: run-length compressed (start_ip, pos_id), as MalLineEntry.
 	const runs = debug ? compressPositions(fn.positions) : [];
 	w.u32(runs.length);
@@ -834,7 +928,7 @@ function validateMappedArguments(fn: BytecodeFunction): void {
 	}
 }
 
-function validatePropertyIcIndices(fn: BytecodeFunction): void {
+export function validatePropertyIcIndices(fn: BytecodeFunction): void {
 	validateVmPropertyCacheLayout(fn);
 	const literalShapes = new Set<number>();
 	for (const instruction of fn.instructions) {
@@ -867,7 +961,7 @@ function opcodeTag(opcode: string): number {
 	return tag;
 }
 
-function writeInstruction(w: Writer, i: BytecodeInstruction): void {
+export function writeInstruction(w: Writer, i: BytecodeInstruction): void {
 	writeInstructionOperands(w, i);
 	if (vmInstructionUsesPropertyCache(i)) w.i32(i.icIndex);
 }
@@ -881,7 +975,7 @@ function writeInstructionOperands(w: Writer, i: BytecodeInstruction): void {
 			w.i32(i.dst);
 			w.i32(i.left);
 			w.i32(i.right);
-			w.u32(i.stringIndex);
+			w.constantU32(WIRE_CONSTANT_STRING, i.stringIndex);
 			w.u8(i.options);
 			return;
 		case "BUILTIN_ERROR":
@@ -927,11 +1021,11 @@ function writeInstructionOperands(w: Writer, i: BytecodeInstruction): void {
 			return;
 		case "CREATE_STRING":
 			w.i32(i.dst);
-			w.i32(i.stringIndex);
+			w.constant(WIRE_CONSTANT_STRING, i.stringIndex);
 			return;
 		case "CREATE_BIGINT":
 			w.i32(i.dst);
-			w.i32(i.bigintIndex);
+			w.constant(WIRE_CONSTANT_BIGINT, i.bigintIndex);
 			return;
 		case "CREATE_OBJECT":
 			w.i32(i.dst);
@@ -999,7 +1093,7 @@ function writeInstructionOperands(w: Writer, i: BytecodeInstruction): void {
 			}
 			w.i32(i.dst);
 			w.i32(i.count);
-			w.i32Array(i.keyIndices);
+			w.constants(WIRE_CONSTANT_STRING, i.keyIndices);
 			w.i32Array(i.valueRegisters);
 			w.i32(i.shapeCacheIndex);
 			return;
@@ -1015,7 +1109,7 @@ function writeInstructionOperands(w: Writer, i: BytecodeInstruction): void {
 			return;
 		case "INSTANTIATE_LITERAL_TEMPLATE":
 			w.i32(i.dst);
-			w.i32(i.templateOffset);
+			w.constant(WIRE_CONSTANT_TEMPLATE, i.templateOffset);
 			w.i32(i.cacheSlot ?? -1);
 			return;
 		case "GET_OWN_DESCRIPTOR_VALUE":
@@ -1028,20 +1122,20 @@ function writeInstructionOperands(w: Writer, i: BytecodeInstruction): void {
 			w.i32(i.dst);
 			w.i32(i.needle);
 			w.i32(i.fromIndex);
-			w.i32(i.templateOffset);
+			w.constant(WIRE_CONSTANT_TEMPLATE, i.templateOffset);
 			w.i32(staticDataQueryTag(i.queryKind));
 			return;
 		case "CREATE_MODULE_NAMESPACE":
 			w.i32(i.dst);
 			w.i32(i.cacheSlot);
-			w.i32Array(i.nameIndices);
+			w.constants(WIRE_CONSTANT_STRING, i.nameIndices);
 			w.i32Array([...i.slots]);
 			return;
 		case "CREATE_TEMPLATE_OBJECT":
 			w.i32(i.dst);
 			w.i32(i.cacheSlot);
-			w.i32Array(i.cookedIndices);
-			w.i32Array(i.rawIndices);
+			w.constants(WIRE_CONSTANT_STRING, i.cookedIndices);
+			w.constants(WIRE_CONSTANT_STRING, i.rawIndices);
 			return;
 		case "CREATE_FUNCTION":
 			w.i32(i.dst);
@@ -1049,12 +1143,12 @@ function writeInstructionOperands(w: Writer, i: BytecodeInstruction): void {
 			return;
 		case "CALL":
 			w.i32(i.dst);
-			w.i32(i.callee);
-			w.i32(i.thisValue);
+			w.constant(WIRE_CONSTANT_VALUE, i.callee);
+			w.constant(WIRE_CONSTANT_VALUE, i.thisValue);
 			w.i32(i.exactFunctionIndex ?? -1);
 			w.i32Array(i.guardedFunctionIndices ?? []);
 			w.i32(i.argumentCount);
-			w.i32Array(i.arguments);
+			w.constants(WIRE_CONSTANT_VALUE, i.arguments);
 			w.u8(guardedCallTag(i.guardedMathCall, i.guardedBuiltinCall));
 			return;
 		case "MATH_UNARY_NUMBER":
@@ -1070,9 +1164,9 @@ function writeInstructionOperands(w: Writer, i: BytecodeInstruction): void {
 			return;
 		case "CALL_KNOWN":
 			w.i32(i.dst);
-			w.i32(i.thisValue);
+			w.constant(WIRE_CONSTANT_VALUE, i.thisValue);
 			w.i32(i.argumentCount);
-			w.i32Array(i.arguments);
+			w.constants(WIRE_CONSTANT_VALUE, i.arguments);
 			w.u32(knownOperationIndex(i.operation)!);
 			w.u8(knownOperationFlags(i));
 			w.u8(i.specialized === undefined ? 0 : directBuiltinTag(i.specialized) + 1);
@@ -1091,11 +1185,11 @@ function writeInstructionOperands(w: Writer, i: BytecodeInstruction): void {
 			return;
 		case "CONSTRUCT":
 			w.i32(i.dst);
-			w.i32(i.callee);
+			w.constant(WIRE_CONSTANT_VALUE, i.callee);
 			w.i32(i.exactFunctionIndex ?? -1);
 			w.i32Array([]);
 			w.i32(i.argumentCount);
-			w.i32Array(i.arguments);
+			w.constants(WIRE_CONSTANT_VALUE, i.arguments);
 			return;
 		// TRY_BEGIN.handlerIp is vestigial post-lowering (ranges live in the
 		// handler table; the C MalInstruction carries no operand), so it is
@@ -1176,9 +1270,9 @@ function writeInstructionOperands(w: Writer, i: BytecodeInstruction): void {
 			w.i32(i.dst);
 			w.i32(i.callee);
 			w.i32(i.functionIndex);
-			w.i32(i.methodStringIndex);
+			w.constant(WIRE_CONSTANT_STRING, i.methodStringIndex);
 			w.i32(i.methodFunctionIndex);
-			w.i32Array(i.keyStringIndices);
+			w.constants(WIRE_CONSTANT_STRING, i.keyStringIndices);
 			return;
 		case "SELECT_SHAPE_CASE":
 			w.i32(i.dst);
@@ -1251,18 +1345,18 @@ function writeInstructionOperands(w: Writer, i: BytecodeInstruction): void {
 			w.i32(i.object);
 			w.i32(i.key);
 			w.u8(PROBE_READ_KINDS.indexOf(i.readKind));
-			w.i32(i.stringIndex ?? -1);
+			w.constant(WIRE_CONSTANT_STRING, i.stringIndex ?? -1);
 			return;
 		case "LOAD_PROPERTY_STATIC":
 		case "LOAD_PROPERTY_STATIC_ARRAY_LENGTH":
 			w.i32(i.dst);
 			w.i32(i.object);
-			w.i32(i.stringIndex);
+			w.constant(WIRE_CONSTANT_STRING, i.stringIndex);
 			return;
 		case "LOAD_PROPERTY_STATIC_KNOWN_OWN_SLOT":
 			w.i32(i.dst);
 			w.i32(i.object);
-			w.i32(i.stringIndex);
+			w.constant(WIRE_CONSTANT_STRING, i.stringIndex);
 			w.u32(i.candidates.length);
 			for (const candidate of i.candidates) {
 				w.i32(candidate.shapeFunctionIndex);
@@ -1274,13 +1368,13 @@ function writeInstructionOperands(w: Writer, i: BytecodeInstruction): void {
 			w.i32(i.dst);
 			w.i32(i.object);
 			w.i32(i.shapeCase);
-			w.i32(i.stringIndex);
+			w.constant(WIRE_CONSTANT_STRING, i.stringIndex);
 			w.i32Array([...i.slots]);
 			return;
 		case "STORE_PROPERTY_STATIC_KNOWN_OWN_SLOT":
 			w.i32(i.object);
 			w.i32(i.value);
-			w.i32(i.stringIndex);
+			w.constant(WIRE_CONSTANT_STRING, i.stringIndex);
 			w.u32(i.candidates.length);
 			for (const candidate of i.candidates) {
 				w.i32(candidate.shapeFunctionIndex);
@@ -1306,7 +1400,7 @@ function writeInstructionOperands(w: Writer, i: BytecodeInstruction): void {
 		case "STORE_PROPERTY_STATIC":
 			w.i32(i.object);
 			w.i32(i.value);
-			w.i32(i.stringIndex);
+			w.constant(WIRE_CONSTANT_STRING, i.stringIndex);
 			return;
 		case "STORE_SUPER_PROPERTY":
 			w.i32(i.object);
@@ -1447,33 +1541,33 @@ function writeInstructionOperands(w: Writer, i: BytecodeInstruction): void {
 		case "LOAD_UNDECLARED":
 		case "LOAD_GLOBAL_PROPERTY":
 			w.i32(i.dst);
-			w.i32(i.nameStringIndex);
+			w.constant(WIRE_CONSTANT_STRING, i.nameStringIndex);
 			return;
 		case "WITH_RESOLVE_BASE":
 			w.i32(i.dst);
 			w.i32(i.kindDst);
-			w.i32(i.nameStringIndex);
+			w.constant(WIRE_CONSTANT_STRING, i.nameStringIndex);
 			return;
 		case "WITH_GET":
 			w.i32(i.dst);
-			w.i32(i.nameStringIndex);
+			w.constant(WIRE_CONSTANT_STRING, i.nameStringIndex);
 			w.u8(i.strict ? 1 : 0);
 			return;
 		case "STORE_GLOBAL_PROPERTY":
 			w.i32(i.src);
-			w.i32(i.nameStringIndex);
+			w.constant(WIRE_CONSTANT_STRING, i.nameStringIndex);
 			w.u8(i.declaration ? 1 : 0);
 			w.u8(i.declarationConfigurable ? 1 : 0);
 			return;
 		case "DECLARE_GLOBAL_LEXICAL":
-			w.i32(i.nameStringIndex);
+			w.constant(WIRE_CONSTANT_STRING, i.nameStringIndex);
 			w.i32(i.index);
 			w.u8(i.immutable ? 1 : 0);
 			w.u8(i.checkOnly ? 1 : 0);
 			return;
 		case "GLOBAL_BINDING_QUERY":
 			w.i32(i.dst);
-			w.i32(i.nameStringIndex);
+			w.constant(WIRE_CONSTANT_STRING, i.nameStringIndex);
 			w.u8(["typeof", "has", "delete"].indexOf(i.query));
 			return;
 		case "INIT_GLOBAL_VARS":
@@ -1483,12 +1577,12 @@ function writeInstructionOperands(w: Writer, i: BytecodeInstruction): void {
 				);
 			}
 			w.i32(i.nameStringIndices.length);
-			w.i32Array(i.nameStringIndices);
+			w.constants(WIRE_CONSTANT_STRING, i.nameStringIndices);
 			w.u8(i.declarationConfigurable ? 1 : 0);
 			return;
 		case "THROW_IF_TDZ":
 			w.i32(i.src);
-			w.i32(i.nameStringIndex);
+			w.constant(WIRE_CONSTANT_STRING, i.nameStringIndex);
 			return;
 		case "WITH_ENTER":
 			w.i32(i.object);
@@ -1505,7 +1599,7 @@ function writeInstructionOperands(w: Writer, i: BytecodeInstruction): void {
 		case "WITH_SET":
 			w.i32(i.found);
 			w.i32(i.value);
-			w.i32(i.nameStringIndex);
+			w.constant(WIRE_CONSTANT_STRING, i.nameStringIndex);
 			w.u8(i.strict ? 1 : 0);
 			return;
 		case "IS_EMPTY":
