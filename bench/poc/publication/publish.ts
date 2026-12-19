@@ -67,7 +67,7 @@ export interface PublishRequest {
 	readonly toolchain: Toolchain;
 	readonly runtime?: RuntimePack;
 	readonly clone?: CloneService;
-	/** Flush file and directory with F_FULLFSYNC before reporting success. */
+	/** Flush file and directory with fsync before reporting success. */
 	readonly durable: boolean;
 	/**
 	 * Renaming over the previous generation frees its blocks inside rename(2).

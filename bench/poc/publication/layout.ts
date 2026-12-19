@@ -22,7 +22,9 @@ import {
  */
 
 export type Packing = "tight" | "grouped";
-export type Policy = Packing | "relocate";
+export type Policy = Packing | "relocate" | "relocate-early";
+
+export class LayoutCapacityError extends Error {}
 
 export interface LayoutOptions {
 	readonly packing: Packing;
@@ -48,6 +50,7 @@ export interface Layout {
 	readonly end: number;
 	readonly capacity: number;
 	readonly freeCursor: number;
+	readonly slots?: Int32Array;
 	readonly island: Island | undefined;
 	/** Veneer slot per far target: a function index, or `-1 - helper`. */
 	readonly veneers: ReadonlyMap<number, number>;
@@ -146,7 +149,9 @@ export function cleanLayout(
 	}
 	const sectionCapacity = capacity ?? roundUp(placed.end + options.freeBytes, PAGE);
 	if (placed.end > sectionCapacity) {
-		throw new Error(`layout needs ${placed.end} bytes, section holds ${sectionCapacity}`);
+		throw new LayoutCapacityError(
+			`layout needs ${placed.end} bytes, section holds ${sectionCapacity}`,
+		);
 	}
 	const partial = {
 		options,
@@ -171,7 +176,8 @@ export function cleanLayout(
 export function relocate(layout: Layout, program: Program, index: number): Layout {
 	const offset = roundUp(layout.freeCursor, VENEER);
 	const freeCursor = offset + program.sizes[index]!;
-	if (freeCursor > layout.capacity) throw new Error("free region exhausted");
+	if (freeCursor > layout.capacity)
+		throw new LayoutCapacityError("free region exhausted");
 	const offsets = layout.offsets.slice();
 	offsets[index] = offset;
 	return { ...layout, offsets, freeCursor, veneers: new Map(layout.veneers) };
@@ -180,13 +186,27 @@ export function relocate(layout: Layout, program: Program, index: number): Layou
 /** The layout a policy gives the edited program, starting from `previous`. */
 export function nextLayout(
 	previous: Layout,
+	before: Program,
 	program: Program,
 	edited: number,
 	policy: Policy,
 ): { layout: Layout; relocated: boolean } {
-	const packing: Packing = policy === "relocate" ? "grouped" : policy;
+	const packing: Packing = policy === "tight" ? "tight" : "grouped";
 	if (packing !== previous.options.packing)
 		throw new Error(`${policy} needs a ${packing} base`);
+	if (policy === "relocate-early") {
+		const slots = previous.slots ?? before.sizes;
+		if (program.sizes[edited]! <= slots[edited]!) {
+			return {
+				layout: { ...previous, slots, veneers: new Map(previous.veneers) },
+				relocated: false,
+			};
+		}
+		const layout = relocate(previous, program, edited);
+		const nextSlots = slots.slice();
+		nextSlots[edited] = program.sizes[edited]!;
+		return { layout: { ...layout, slots: nextSlots }, relocated: true };
+	}
 	const clean = cleanLayout(program, previous.options, previous);
 	if (policy !== "relocate") return { layout: clean, relocated: false };
 	const { groupSize } = previous.options;

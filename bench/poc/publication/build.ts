@@ -266,21 +266,34 @@ export function buildBase(
 	const started = performance.now();
 	link(toolchain, linkOrder(objects.generated, objects), output, options.runtime);
 	const linkMs = performance.now() - started;
+	const generation = readLinkedGeneration(output, program, layout, id, unresolved);
+	return {
+		...generation,
+		path: output,
+		layoutImage: parseImage(generation.image),
+		objects,
+		linkMs,
+		packBytes,
+	};
+}
+
+export function readLinkedGeneration(
+	output: string,
+	program: Program,
+	layout: Layout,
+	id: string,
+	unresolved: EncodedText,
+): Generation {
 	const image = readFileSync(output);
 	const layoutImage = parseImage(image);
-	const textAddress = symbolAddress(layoutImage, "_gen_text_start");
-	const textOffset = fileOffsetOf(layoutImage, textAddress);
+	const textOffset = fileOffsetOf(
+		layoutImage,
+		symbolAddress(layoutImage, "_gen_text_start"),
+	);
 	const metaOffset = fileOffsetOf(layoutImage, symbolAddress(layoutImage, "_gen_meta"));
 	const helpers = decodeHelpers(program, unresolved, image, textOffset);
-	const expected = encodeText(program, layout, helpers).bytes;
-	if (!expected.equals(image.subarray(textOffset, textOffset + layout.capacity))) {
-		throw new Error("linked text differs from the layout's own encoding");
-	}
 	const directory = readCodeDirectory(image, layoutImage.codeSignature);
-	const resigned = Buffer.from(image);
-	writeSignature(resigned, directory);
-	if (!resigned.equals(image)) throw new Error("in-process signature differs from ld's");
-	return {
+	const generation = {
 		program,
 		layout,
 		id,
@@ -290,12 +303,12 @@ export function buildBase(
 		metaOffset,
 		uuidOffset: layoutImage.uuidOffset,
 		helpers,
-		path: output,
-		layoutImage,
-		objects,
-		linkMs,
-		packBytes,
 	};
+	checkAgainstCleanEncoding(generation);
+	const resigned = Buffer.from(image);
+	writeSignature(resigned, directory);
+	if (!resigned.equals(image)) throw new Error("in-process signature differs from ld's");
+	return generation;
 }
 
 /** Reads back where ld sent each helper branch (a stub or a runtime function). */
@@ -344,7 +357,13 @@ export function nextGeneration(
 	const image = Buffer.from(previous.image);
 	const program = editFunction(previous.program, edit.index, edit.size, edit.seed);
 	const started = performance.now();
-	const { layout, relocated } = nextLayout(previous.layout, program, edit.index, policy);
+	const { layout, relocated } = nextLayout(
+		previous.layout,
+		previous.program,
+		program,
+		edit.index,
+		policy,
+	);
 	const text = image.subarray(previous.textOffset, previous.textOffset + layout.capacity);
 	const patch = patchText(
 		text,
@@ -408,10 +427,17 @@ export function writeGeneratedObject(
 	file: string,
 	generation: Pick<Generation, "program" | "layout" | "id">,
 	form: GeneratedForm,
+	unresolved?: EncodedText,
 ): void {
 	writeFileSync(
 		file,
-		generatedObject(generation.program, generation.layout, generation.id, form),
+		generatedObject(
+			generation.program,
+			generation.layout,
+			generation.id,
+			form,
+			unresolved,
+		),
 	);
 }
 
