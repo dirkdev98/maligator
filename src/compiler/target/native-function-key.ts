@@ -82,6 +82,11 @@ export interface NativeFunctionKeyRequest {
 	readonly origins?: (program: CoreProgram) => NativeFunctionKeyOrigins | undefined;
 	/** An omitted body, or a build with per-site profile facts, has no key. */
 	readonly receive: (keys: ReadonlyArray<string | undefined>) => void;
+	/**
+	 * Receives, before the keys, each execution slot's function identity: the lanes
+	 * other functions' keys name it by. A build that keys nothing delivers none.
+	 */
+	readonly identities?: (identities: ReadonlyArray<string | undefined>) => void;
 }
 
 /** What lowering reads for one function, beyond its Core body. */
@@ -129,27 +134,38 @@ class IdentityTable {
 	}
 
 	write(hasher: KeyHasher, index: number): void {
-		const lanes = this.#lanes;
-		const slot = index * 2;
-		if (!(slot >= 0 && slot < lanes.length && (index | 0) === index)) {
+		const slot = this.#resolved(index);
+		if (slot === undefined) {
 			hasher.int(-0x5a5a5a5a);
 			hasher.number(index);
-			return;
-		}
-		let a = lanes[slot]!;
-		let b = lanes[slot + 1]!;
-		if (a === 0 && b === 0) {
+		} else hasher.pair(this.#lanes[slot]!, this.#lanes[slot + 1]!);
+	}
+
+	/** The entry's lanes as text; undefined for an index outside the table. */
+	identity(index: number): string | undefined {
+		const slot = this.#resolved(index);
+		return slot === undefined
+			? undefined
+			: lanesText(this.#lanes[slot]!, this.#lanes[slot + 1]!);
+	}
+
+	/** The entry's slot in the lane array once its lanes are resolved. */
+	#resolved(index: number): number | undefined {
+		const lanes = this.#lanes;
+		const slot = index * 2;
+		if (!(slot >= 0 && slot < lanes.length && (index | 0) === index)) return undefined;
+		if (lanes[slot] === 0 && lanes[slot + 1] === 0) {
 			const identity = this.#hashers.acquire();
 			try {
 				this.#resolve(index, identity);
 				identity.seal();
-				a = lanes[slot] = identity.a;
-				b = lanes[slot + 1] = identity.b;
+				lanes[slot] = identity.a;
+				lanes[slot + 1] = identity.b;
 			} finally {
 				this.#hashers.release();
 			}
 		}
-		hasher.pair(a, b);
+		return slot;
 	}
 }
 
@@ -360,11 +376,14 @@ class KeyHasher {
 
 	finish(): string {
 		this.seal();
-		return (
-			(this.a >>> 0).toString(16).padStart(8, "0") +
-			(this.b >>> 0).toString(16).padStart(8, "0")
-		);
+		return lanesText(this.a, this.b);
 	}
+}
+
+function lanesText(a: number, b: number): string {
+	return (
+		(a >>> 0).toString(16).padStart(8, "0") + (b >>> 0).toString(16).padStart(8, "0")
+	);
 }
 
 function fmix(value: number): number {
@@ -580,6 +599,16 @@ export function sealNativeFunctionKeyIdentities(
 	} finally {
 		hashers.release();
 	}
+}
+
+/**
+ * Each execution slot's function as other functions' keys name it, so a store that
+ * names a referenced function can check that it still is the one a key hashed.
+ */
+export function nativeFunctionIdentities(
+	identities: NativeFunctionKeyIdentities,
+): Array<string | undefined> {
+	return identities.executionToCore.map((core) => identities.functions.identity(core));
 }
 
 function executionFunction(
