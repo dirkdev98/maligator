@@ -1,5 +1,5 @@
 import { hash } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { getHeapStatistics } from "node:v8";
@@ -40,8 +40,15 @@ import {
 } from "../src/compiler/core/core-primary-trace.ts";
 import { projectCoreSpecializationRecipes } from "../src/compiler/core/core-specialization-recipes.ts";
 import type { CoreProgram } from "../src/compiler/core/core-store.ts";
+import type { SourceRecordReferences } from "../src/compiler/frontend/source-function-origins.ts";
 import { compileEntrypoint } from "../src/compiler/pipeline/compile-program.ts";
 import { emitProgramTranslationUnits } from "../src/compiler/target/emit-program-image.ts";
+import { nativeFunctionKeyOrigins } from "../src/compiler/target/native-function-key-origins.ts";
+import type {
+	NativeRenderRecord,
+	NativeRenderStore,
+	NativeRenderStoreCounts,
+} from "../src/compiler/target/native-render-store.ts";
 import { serializeRuntimeImage } from "../src/compiler/target/program-image-codec.ts";
 import { writeSourceChunks } from "../src/generated-source.ts";
 
@@ -242,6 +249,24 @@ const primaryTrace =
 
 const config = resolveBuildConfig({});
 
+// Experiment: keeps rendered C across runs in this directory, by native function key.
+const renderStoreDirectory = process.env.MAL_SELF_COMPILE_RENDER_STORE;
+let renderStoreReferences: SourceRecordReferences | undefined;
+let renderStoreKeys: ReadonlyArray<string | undefined> | undefined;
+const renderStoreKeyRequest = {
+	references(references: SourceRecordReferences) {
+		renderStoreReferences = references;
+	},
+	origins(program: CoreProgram) {
+		return renderStoreReferences === undefined
+			? undefined
+			: nativeFunctionKeyOrigins(program, renderStoreReferences);
+	},
+	receive(keys: ReadonlyArray<string | undefined>) {
+		renderStoreKeys = keys;
+	},
+};
+
 const phases = {
 	graphMs: 0,
 	semanticMs: 0,
@@ -316,11 +341,73 @@ const image = compileEntrypoint(path.resolve(inputPath), {
 		}
 	},
 	runPhase: (phase, run) => measure(compilePhases[phase], run),
+	...(renderStoreDirectory === undefined
+		? {}
+		: { nativeFunctionKeys: renderStoreKeyRequest }),
 });
 if (optimizationReport === undefined) throw new Error("missing Core optimization report");
 
+const renderStoreFile =
+	renderStoreDirectory === undefined
+		? undefined
+		: path.join(renderStoreDirectory, "native-render-store.json");
+// JSON with tagged Maps and Sets, because the native driver's `node:v8` has no
+// serializer.
+const encodeRenderStore = (records: ReadonlyMap<string, NativeRenderRecord>): string =>
+	JSON.stringify([...records], (_key, value: unknown) =>
+		value instanceof Set
+			? { $set: [...(value as Set<unknown>)] }
+			: value instanceof Map
+				? { $map: [...(value as Map<unknown, unknown>)] }
+				: value,
+	);
+const decodeRenderStore = (text: string): Map<string, NativeRenderRecord> =>
+	new Map(
+		JSON.parse(text, (_key, value: unknown) => {
+			if (value === null || typeof value !== "object" || Array.isArray(value))
+				return value;
+			if ("$set" in value) return new Set(value.$set as Array<unknown>);
+			if ("$map" in value) return new Map(value.$map as Array<[unknown, unknown]>);
+			return value;
+		}) as Array<[string, NativeRenderRecord]>,
+	);
+let renderStoreLoadMs = 0;
+let renderStoreCounts: NativeRenderStoreCounts | undefined;
+const renderStoreRecords = new Map<string, NativeRenderRecord>();
+let renderStore: NativeRenderStore | undefined;
+if (renderStoreFile !== undefined) {
+	const keys = renderStoreKeys;
+	if (keys?.length !== image.native.functions.length)
+		throw new Error("the render store needs one native function key per function");
+	const started = performance.now();
+	const stored = existsSync(renderStoreFile)
+		? decodeRenderStore(readFileSync(renderStoreFile, "utf8"))
+		: new Map<string, NativeRenderRecord>();
+	renderStoreLoadMs = performance.now() - started;
+	renderStore = {
+		keys,
+		globals: renderStoreReferences?.globals ?? new Map(),
+		get(key) {
+			const record = stored.get(key);
+			// A record this build looked up stays until a new render replaces it.
+			if (record !== undefined && !renderStoreRecords.has(key))
+				renderStoreRecords.set(key, record);
+			return record;
+		},
+		set(key, record) {
+			renderStoreRecords.set(key, record);
+		},
+		report(counts) {
+			renderStoreCounts = counts;
+		},
+	};
+}
+
 const units = measure("emitMs", () =>
-	emitProgramTranslationUnits(image, { toolchainBridge: true }),
+	emitProgramTranslationUnits(image, {
+		toolchainBridge: true,
+		...(renderStore === undefined ? {} : { nativeRenderStore: renderStore }),
+	}),
 );
 
 let wireBytes = 0;
@@ -337,6 +424,16 @@ measure("writeMs", () => {
 		);
 	}
 });
+let renderStoreSaveMs = 0;
+let renderStoreCodeUnits = 0;
+if (renderStoreFile !== undefined) {
+	const started = performance.now();
+	const text = encodeRenderStore(renderStoreRecords);
+	mkdirSync(path.dirname(renderStoreFile), { recursive: true });
+	writeFileSync(renderStoreFile, text);
+	renderStoreSaveMs = performance.now() - started;
+	renderStoreCodeUnits = text.length;
+}
 // Written after the outputs and outside the measured phases, so they stay comparable.
 if (primaryTrace !== undefined) {
 	writeSourceChunks(
@@ -376,6 +473,20 @@ console.log(
 					sessions: primaryMeasurements,
 				}
 			: undefined,
+		renderStore:
+			renderStoreFile === undefined
+				? undefined
+				: {
+						loadMs: renderStoreLoadMs,
+						saveMs: renderStoreSaveMs,
+						codeUnits: renderStoreCodeUnits,
+						records: renderStoreRecords.size,
+						restored: renderStoreCounts?.restored,
+						missing: renderStoreCounts?.missing,
+						written: renderStoreCounts?.written,
+						rejected: Object.fromEntries(renderStoreCounts?.rejected ?? []),
+						unstorable: Object.fromEntries(renderStoreCounts?.unstorable ?? []),
+					},
 		wireBytes,
 		codeUnits: units.reduce((total, unit) => total + unit.sourceCodeUnits, 0),
 		phases,
