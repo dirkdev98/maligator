@@ -635,29 +635,29 @@ Runtime eval may remove source closure without invalidating authority closure.
       the optimized record, and decode in 156 µs on Node.
 
 - [ ] Lower and render each function family on one compiler participant. A model of
-      the frozen self-compile saves 6.2 to 12.5 s with four participants against a
-      3.6 s gate, with native clone transport, ordered joins, a 5% to 15% bandwidth
+      the frozen self-compile saves 6.2 to 12.5 s with four participants against a 3.6
+      s gate, with native clone transport, ordered joins, a 5% to 15% bandwidth
       stretch and a serial owner floor of 5.3 s charged. Lowering alone or rendering
       alone misses at native transport rates, because 355 MB of native plans then
       cross a port. It needs owner joins in function order for shape and property
       layouts, constant relocation, captures and native entries, and pass-0 fast-try
       proofs exposed by callee-first position. On the native driver a participant
       isolate starts in 2 to 9 ms with the compiler graph. Installing a quarter of the
-      frozen self-compile's 12,517 Core records (25.6 MB codec v1) by structured
-      clone takes 0.49 s, and the context and shared tables 0.11 s; the owner
-      spends 0.30 s of that serializing. Each participant adds 0.25 to 0.56 GB of
-      peak footprint (1.6 GB owner alone, 2.9 GB with three participants). Native
-      workers reject `resourceLimits`. Preparation and both target lowerings run as
-      family jobs (`core-target-family-job.ts`) that read plain per-family rows and
-      frozen shared tables and join by function index; profile builds keep them on the
-      owner, since per-site profile facts write the identity-keyed `instructionSites`.
-      A Node worker helper that rebuilt half the frozen self-compile's families from
-      Core records and lowered them for both targets wrote the same bytes but added
-      1.3 s and 0.7 s to the two lowering phases: cloning the lowered functions back
-      (150 and 161 MB) took 1.2 to 1.4 s per round against 0.9 to 1.0 s of lowering
-      moved, so a participant has to render the families it lowers and return C and
-      wire bytes. It still needs resident records from primary-session commits, since
-      a sealed program lends none, and the recipe table as numeric columns, since its
+      frozen self-compile's 12,517 Core records (25.6 MB codec v1) by structured clone
+      takes 0.49 s, and the context and shared tables 0.11 s; the owner spends 0.30 s
+      of that serializing. Each participant adds 0.25 to 0.56 GB of peak footprint
+      (1.6 GB owner alone, 2.9 GB with three participants). Native workers reject
+      `resourceLimits`. Preparation and both target lowerings run as family jobs
+      (`core-target-family-job.ts`) that read plain per-family rows and frozen shared
+      tables and join by function index; profile builds keep them on the owner, since
+      per-site profile facts write the identity-keyed `instructionSites`. A Node
+      worker helper that rebuilt half the frozen self-compile's families from Core
+      records and lowered them for both targets wrote the same bytes but added 1.3 s
+      and 0.7 s to the two lowering phases: cloning the lowered functions back (150
+      and 161 MB) took 1.2 to 1.4 s per round against 0.9 to 1.0 s of lowering moved,
+      so a participant has to render the families it lowers and return C and wire
+      bytes. It still needs resident records from primary-session commits, since a
+      sealed program lends none, and the recipe table as numeric columns, since its
       storage is keyed by the table object. Native verification checks a direct
       entry's `unreachableCopies.source` against the owner's plan object, so the owner
       rebinds it by function and entry ID at the join. Image construction runs as
@@ -666,34 +666,49 @@ Runtime eval may remove source closure without invalidating authority closure.
       position; a job converts both bodies, materializes portable suspension cleanup
       and builds the native plan, and relocation runs per family after the owner's
       relocation plan (0.16 MB of remaps). On the frozen self-compile the jobs take
-      1.9 s of the 7.5 s image phase (largest family 0.34 s) and the owner keeps
-      1.5 s of the builder: layouts, relocation plan, validation, positions, host
-      installs and root-map fingerprints. The converted bodies and native plans
-      encode to 432 MB against 311 MB of lowered functions, so the participant that
-      lowers a family converts, relocates and renders it. Profile builds convert on
-      the owner, since native plans read the identity-keyed `instructionSites`.
-      Native storage runs as family jobs too: a family's row holds the direct entries
-      its calls, callbacks and entry overrides name and the runtime functions it
-      creates closures of, and the owner's join checks function and entry coverage
-      and its own root policy on every row and certifies the joined program itself;
-      plans from any schedule but the owner's serial one validate in full against the
-      owner's image and strings first. On the frozen self-compile the jobs take 3.7 s
-      of the 3.75 s storage stage (largest family 49 ms) and return 18.4 MB of plans,
-      but validating them at the join takes 3.8 to 4.0 s, more than planning, so
-      storage stays a serial owner stage. A checker that tests each stored choice
-      where the planner made it took 2.5 to 3.0 s against 3.5 to 4.0 s of planning,
-      and 1.3 to 1.6 s with fast-path rows trusted, against a gate of 25% of planning.
-      Most storage fields keep every candidate that passes a rule (elisions,
-      definition-initialized registers, string comparisons, root registers), so
-      checking one costs about as much as choosing it; only the fast-path search has a
-      cheap certificate, its accepted admissions. Rendering runs as jobs accepted in
-      callee-first order: a job reads only proofs proposed at earlier positions and
-      reruns when the accepted proofs answer its reads differently. A Node worker
-      helper rendering the later half of the frozen self-compile's first pass, with
-      proofs streamed both ways, reruns 9 of 12,180 jobs, takes 8 MB of tables in,
-      returns 124 MB of C, and the owner accepts in 51 ms: about 4.8 s against a
-      7.25 s serial first pass without shipping native plans, with 21% render
-      inflation from running both halves at once.
+      1.9 s of the 7.5 s image phase (largest family 0.34 s) and the owner keeps 1.5 s
+      of the builder: layouts, relocation plan, validation, positions, host installs
+      and root-map fingerprints. The converted bodies and native plans encode to 432
+      MB against 311 MB of lowered functions, so the participant that lowers a family
+      converts, relocates and renders it. Profile builds convert on the owner, since
+      native plans read the identity-keyed `instructionSites`. A conversion job can
+      also encode its runtime bodies as wire columns (`runtime-body-columns.ts`, off
+      behind `RUNTIME_BODY_COLUMNS`): each body's debug-free wire record plus the
+      spans of its constant operands and capture-slot instructions, 18.7 MB for the
+      frozen self-compile. Relocation rewrites the recorded values, and the wire
+      writer copies the bytes while a body keeps its converted instructions. Natively
+      a participant hands every body back in 14 ms packed into one transferred buffer,
+      against 0.89 s by structured clone (Node 6 ms against 0.83 s, Bun 5 ms against
+      0.72 s). A transferred buffer costs 11 µs natively against 0.4 µs on Bun, so a
+      participant packs its families. Encoding costs 0.50 s natively and saves 0.41 s
+      of wire writing, so the serial compile stays within noise and the switch stays
+      off until a participant returns bodies. Validation, root-map fingerprints,
+      closure captures, host installs and emission setup still read objects; a decoded
+      view costs 0.46 s natively, so they run on the participant. The writer trusts
+      columns while a body keeps its instruction objects, so before the switch goes
+      on, verification builds compare each copied body with the object encoding to
+      catch an in-place edit after conversion. Native storage runs as family jobs too:
+      a family's row holds the direct entries its calls, callbacks and entry overrides
+      name and the runtime functions it creates closures of, and the owner's join
+      checks function and entry coverage and its own root policy on every row and
+      certifies the joined program itself; plans from any schedule but the owner's
+      serial one validate in full against the owner's image and strings first. On the
+      frozen self-compile the jobs take 3.7 s of the 3.75 s storage stage (largest
+      family 49 ms) and return 18.4 MB of plans, but validating them at the join takes
+      3.8 to 4.0 s, more than planning, so storage stays a serial owner stage. A
+      checker that tests each stored choice where the planner made it took 2.5 to 3.0
+      s against 3.5 to 4.0 s of planning, and 1.3 to 1.6 s with fast-path rows
+      trusted, against a gate of 25% of planning. Most storage fields keep every
+      candidate that passes a rule (elisions, definition-initialized registers, string
+      comparisons, root registers), so checking one costs about as much as choosing
+      it; only the fast-path search has a cheap certificate, its accepted admissions.
+      Rendering runs as jobs accepted in callee-first order: a job reads only proofs
+      proposed at earlier positions and reruns when the accepted proofs answer its
+      reads differently. A Node worker helper rendering the later half of the frozen
+      self-compile's first pass, with proofs streamed both ways, reruns 9 of 12,180
+      jobs, takes 8 MB of tables in, returns 124 MB of C, and the owner accepts in 51
+      ms: about 4.8 s against a 7.25 s serial first pass without shipping native
+      plans, with 21% render inflation from running both halves at once.
 
 - [ ] Choose a render share rule for more than two participants. Streaming proofs
       leaves 9 reruns when the helper takes the later half of callee-first order, but
@@ -799,6 +814,14 @@ Runtime eval may remove source closure without invalidating authority closure.
       through runtime calls. Give public fields value-kind facts, methods called with
       numbers a direct numeric entry, and typed arrays and `charCodeAt` inline fast
       paths; every compiled program that hashes or packs bytes pays the same calls.
+      Natively, typed arrays in class fields, plain object fields or method arguments
+      read at 4 to 5 ns per element through `mal_vm_typed_array_try_get_index` (Node
+      2.3 to 2.7 ns, Bun 1.1 to 1.4 ns), the speed of object fields; one bound from a
+      module constant into a local reads at 0.9 ns. DataView reads and writes are
+      runtime calls at 7 to 15 ns (Node 1.1 to 2.1 ns). The program image's wire
+      writer and the runtime body column encoder run 2.5 times slower natively than on
+      Node (458 against 175 ms for 12,744 records). Columnar compiler data gains
+      nothing natively until these get the local fast path.
 
 - [ ] Keep Core function store columns in typed arrays. The columns are growable JS
       arrays that scavenges copy and promote: 1.3 of 12.3 GB sampled survivors on the
