@@ -1,7 +1,7 @@
 import { embedDirectory, embedFile } from "maligator:assets";
 import { serve } from "maligator:http";
 import { siteResponse } from "./responses.ts";
-import type { ExplorerAsset, SiteResource } from "./responses.ts";
+import type { SiteAsset, SiteResource } from "./responses.ts";
 
 const documentation = embedDirectory("maligator-site:documentation");
 const documentationFile = (path: string) => {
@@ -39,7 +39,7 @@ const pages = new Map<string, SiteResource>([
 		},
 	],
 ]);
-for (const asset of documentationFile("manifest.json").json() as Array<ExplorerAsset>) {
+for (const asset of documentationFile("manifest.json").json() as Array<SiteAsset>) {
 	pages.set(asset.url, {
 		content: documentationFile(asset.file).bytes(),
 		type: asset.type,

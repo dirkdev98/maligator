@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import { build } from "rolldown";
 import { documentationModel } from "../website/docs/model.ts";
 import { renderDocumentation } from "../website/docs/render.ts";
-import type { ExplorerAsset } from "../website/responses.ts";
+import type { SiteAsset } from "../website/responses.ts";
 
 export const PLAIN_DOCS = path.resolve(".cache/documentation/plain");
 export const CONTAINER_DOCS = path.resolve(".cache/documentation/container");
@@ -31,7 +31,6 @@ export function validateDocumentationLinks(directory: string): void {
 	const routes = new Set([
 		...manifest.map((asset) => asset.url),
 		"/",
-		"/explorer",
 		"/compatibility",
 		"/favicon.ico",
 		"/favicon-32x32.png",
@@ -59,7 +58,7 @@ export function validateDocumentationLinks(directory: string): void {
 	}
 }
 
-export function documentationManifest(directory: string): Array<ExplorerAsset> {
+export function documentationManifest(directory: string): Array<SiteAsset> {
 	const types: Record<string, string> = {
 		".html": "text/html; charset=utf-8",
 		".md": "text/markdown; charset=utf-8",

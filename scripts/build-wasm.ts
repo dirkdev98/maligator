@@ -36,11 +36,15 @@ if (values.help === true) {
 					},
 				})
 			: loadBuildConfig(values.config);
+	const entry = values.entry ?? config.entry;
+	if (entry === undefined) {
+		throw new Error("wasm:build needs --entry or an entry in the build config");
+	}
 	const result = buildWasmEngine({
 		root: process.cwd(),
-		entry: values.entry ?? config.entry ?? "src/explorer/wasm-entry.mts",
+		entry,
 		config,
-		output: path.resolve(values.output ?? ".cache/wasm/explorer.wasm"),
+		output: path.resolve(values.output ?? ".cache/wasm/engine.wasm"),
 		onProgress: (message) => console.log(`[wasm] ${message}`),
 	});
 	console.log(result.file);

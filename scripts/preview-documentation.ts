@@ -2,13 +2,13 @@ import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import * as path from "node:path";
 import { siteResponse } from "../website/responses.ts";
-import type { ExplorerAsset, SiteResource } from "../website/responses.ts";
+import type { SiteAsset, SiteResource } from "../website/responses.ts";
 import { CONTAINER_DOCS, PLAIN_DOCS } from "./generate-documentation.ts";
 
 const directory = process.argv.includes("--container") ? CONTAINER_DOCS : PLAIN_DOCS;
 const assets = JSON.parse(
 	readFileSync(path.join(directory, "manifest.json"), "utf8"),
-) as Array<ExplorerAsset>;
+) as Array<SiteAsset>;
 const resources = new Map<string, SiteResource>(
 	assets.map((asset) => [
 		asset.url,

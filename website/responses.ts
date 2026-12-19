@@ -1,4 +1,4 @@
-export interface ExplorerAsset {
+export interface SiteAsset {
 	url: string;
 	file: string;
 	type: string;

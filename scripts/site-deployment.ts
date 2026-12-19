@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import type { ExplorerAsset } from "../website/responses.ts";
+import type { SiteAsset } from "../website/responses.ts";
 
 export const DEPLOYMENT_FILE = ".cache/website-build/deployment.json";
 export const DEPLOYMENT_ROUTE = "/.well-known/maligator-site.json";
@@ -101,7 +101,7 @@ export async function verifySiteResponses(
 	const directory = ".cache/documentation/container";
 	const assets = JSON.parse(
 		readFileSync(path.join(root, directory, "manifest.json"), "utf8"),
-	) as Array<ExplorerAsset>;
+	) as Array<SiteAsset>;
 	files.push(
 		...assets.map((asset) => ({
 			url: asset.url,
