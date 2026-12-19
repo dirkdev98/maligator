@@ -30,3 +30,5 @@ tests/ffi-globals.test.ts
 tests/ffi-union-values.test.ts
 tests/ffi-probe.test.ts
 tests/dependency-fragment-workers.test.ts
+tests/poc/pack.test.ts
+tests/poc/pack-runtime-boundary.test.ts
