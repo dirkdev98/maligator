@@ -635,12 +635,16 @@ Runtime eval may remove source closure without invalidating authority closure.
       cross a port. It needs a file-table pre-pass, owner joins in function order for
       shape and property layouts, constant relocation, captures and native entries,
       direct closures solved before native lowering, and pass-0 fast-try proofs
-      exposed by callee-first position. Measure heap growth per participant first.
-
-- [ ] Validate the runtime image once per self-compile. `validateRuntimeImageMetadata`
-      runs three times (image build, emission, wire serialization) and
-      `validateVmShapeCases` four times: about 1.0 s of serial owner time on the frozen
-      self-compile. Certify the validated image by identity, as native storage is.
+      exposed by callee-first position. On the native driver a participant isolate
+      starts in 2 to 9 ms with the compiler graph. Installing a quarter of the
+      frozen self-compile's 12,517 Core records (25.6 MB codec v1) by structured
+      clone takes 0.49 s, and the context and shared tables 0.11 s; the owner
+      spends 0.30 s of that serializing. Each participant adds 0.25 to 0.56 GB of
+      peak footprint (1.6 GB owner alone, 2.9 GB with three participants). Native
+      workers reject `resourceLimits`. Lowering can't run there until per-function
+      preparation takes per-family plan tables and `instructionSites` re-keyed by
+      symbolic IDs, and resident records come from primary-session commits, since a
+      sealed program lends none.
 
 - [ ] Persist the input revision and effects of a primary session around its symbolic
       function record. Canonicalize retired instruction storage and relocate staged
