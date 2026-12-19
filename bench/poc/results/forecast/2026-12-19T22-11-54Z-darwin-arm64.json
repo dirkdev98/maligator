@@ -1,0 +1,1814 @@
+{
+	"manifest": {
+		"experiment": "forecast",
+		"command": [
+			"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
+			"--max-old-space-size=8192",
+			"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/forecast/run.ts",
+			"--phase",
+			"project"
+		],
+		"startedAt": "2026-12-19T22:11:54.966Z",
+		"revision": "afa2c2a9f54540d7e4ec1cc78e2690e9792c230f",
+		"dirty": [
+			"?? bench/poc/forecast/",
+			"?? bench/poc/native-host/",
+			"?? bench/poc/results/native-host/"
+		],
+		"host": {
+			"platform": "darwin",
+			"arch": "arm64",
+			"os": "Darwin 27.2.0",
+			"cpu": "Apple M3 Pro",
+			"cores": 11,
+			"performanceCores": 5,
+			"memoryBytes": 19327352832,
+			"power": "Now drawing from 'AC Power'",
+			"load": [
+				2.5615234375,
+				3.048828125,
+				3.34326171875
+			]
+		},
+		"node": "v26.13.0",
+		"sdk": {
+			"version": "27.3",
+			"path": "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.3.sdk"
+		},
+		"linker": {
+			"path": "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ld",
+			"version": ""
+		},
+		"extra": {
+			"phase": "projection",
+			"seed": 1,
+			"pack": "/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/cba50c6428727cacfa131207ecf299128d5e452f27127cf4ae77332f3207eeb0/pack.json",
+			"target": {
+				"minimumOs": "27.3",
+				"sdk": "27.3"
+			},
+			"inputs": [
+				[
+					"7"
+				],
+				[
+					"-3"
+				],
+				[
+					"123456"
+				]
+			],
+			"slots": [
+				1,
+				4
+			],
+			"slotArguments": {
+				"1": [
+					"--workers",
+					"0"
+				],
+				"4": [
+					"--workers",
+					"3",
+					"--coordinator-compiles"
+				]
+			},
+			"calibration": {
+				"base": [
+					{
+						"operations": 6,
+						"blocks": 1
+					},
+					{
+						"operations": 11,
+						"blocks": 1
+					},
+					{
+						"operations": 16,
+						"blocks": 1
+					},
+					{
+						"operations": 22,
+						"blocks": 1
+					}
+				],
+				"arithmetic": 7,
+				"branch": {
+					"operations": 13,
+					"blocks": 3
+				},
+				"loop": {
+					"operations": 17,
+					"blocks": 4
+				},
+				"guard": {
+					"operations": 5.95,
+					"blocks": 3
+				},
+				"call": 4.05,
+				"capture": 2
+			},
+			"budget": {
+				"recordsMs": 3000,
+				"publicationMs": 4000,
+				"cpuThroughRecordsMs": 9000,
+				"oneSlotRecordsMs": 8000,
+				"speedupAt4": 2.5,
+				"speedupAt4Publication": 2,
+				"cpuRatioAt4": 1.15,
+				"rssOneSlotBytes": 2684354560,
+				"rssFourSlotsBytes": 3758096384,
+				"stages": {
+					"start": {
+						"oneSlotMs": 300,
+						"fourSlotCpuMs": 350
+					},
+					"parse": {
+						"oneSlotMs": 600,
+						"fourSlotCpuMs": 700
+					},
+					"ssa": {
+						"oneSlotMs": 1050,
+						"fourSlotCpuMs": 1150
+					},
+					"facts": {
+						"oneSlotMs": 1150,
+						"fourSlotCpuMs": 1350
+					},
+					"optimize": {
+						"oneSlotMs": 1500,
+						"fourSlotCpuMs": 1650
+					},
+					"plan": {
+						"oneSlotMs": 900,
+						"fourSlotCpuMs": 1000
+					},
+					"emit": {
+						"oneSlotMs": 2000,
+						"fourSlotCpuMs": 2250
+					},
+					"persist": {
+						"oneSlotMs": 500,
+						"fourSlotCpuMs": 550
+					}
+				}
+			},
+			"labels": "Node-hosted synthetic graph samples; one run per configuration under nice -n 15 on a shared machine; indicative"
+		}
+	},
+	"data": {
+		"phase": "projection",
+		"provenance": {
+			"graph": {
+				"file": "bench/poc/fixtures/legacy-graph/graph.json",
+				"sha256": "7b935e32eefb317d0551f7d73d6ee14c6443f6e2e8fbce1ac37c95e3fe1f73a4",
+				"bytes": 1622873,
+				"format": "maligator-legacy-graph/1",
+				"source": {
+					"revision": "2fcc73ad99e5660bb6642937b50b26bb2f6bdbe1",
+					"entry": "src/product-cli-entry.mts",
+					"configuration": "productCliConfig: locked primordials, eval, realms, regexp, no Intl; open program closure",
+					"generator": "bench/poc/fixtures/legacy-graph/generate.ts"
+				}
+			},
+			"revision": {
+				"recorded": "2fcc73ad99e5660bb6642937b50b26bb2f6bdbe1",
+				"pinned": "2fcc73ad99e5660bb6642937b50b26bb2f6bdbe1",
+				"matches": true,
+				"generationRun": {
+					"file": "bench/poc/results/legacy-graph/2026-12-19T20-00-02Z-darwin-arm64.json",
+					"generatorRevision": "eecc27e6be416594e9b20363533bf8d1b6d48e48",
+					"legacyRevision": "2fcc73ad99e5660bb6642937b50b26bb2f6bdbe1",
+					"summary": {
+						"functions": 17112,
+						"modules": 452,
+						"edges": 20015,
+						"callSites": 30847,
+						"selfRecursiveFunctions": 206,
+						"sourceBytes": {
+							"known": 12948,
+							"unknown": 4164,
+							"total": 19022777,
+							"mean": 1469.1672072907013,
+							"min": 1,
+							"p10": 1,
+							"p25": 1,
+							"p50": 126,
+							"p75": 548,
+							"p90": 1843,
+							"p99": 21611,
+							"max": 931151
+						},
+						"instructions": {
+							"known": 17112,
+							"unknown": 0,
+							"total": 1677278,
+							"mean": 98.0176484338476,
+							"min": 3,
+							"p10": 8,
+							"p25": 11,
+							"p50": 27,
+							"p75": 70,
+							"p90": 195,
+							"p99": 1128,
+							"max": 23756
+						},
+						"blocks": {
+							"known": 17112,
+							"unknown": 0,
+							"total": 373650,
+							"mean": 21.83555399719495,
+							"min": 2,
+							"p10": 3,
+							"p25": 3,
+							"p50": 6,
+							"p75": 15,
+							"p90": 43,
+							"p99": 273,
+							"max": 3650
+						},
+						"recordBytes": {
+							"known": 17112,
+							"unknown": 0,
+							"total": 130940301,
+							"mean": 7651.957748948106,
+							"min": 1187,
+							"p10": 1546,
+							"p25": 1776,
+							"p50": 2578,
+							"p75": 4937,
+							"p90": 13845,
+							"p99": 82709,
+							"max": 1719147
+						},
+						"optimizedInstructions": {
+							"known": 17112,
+							"unknown": 0,
+							"total": 993113,
+							"mean": 58.03605656848995,
+							"min": 2,
+							"p10": 5,
+							"p25": 8,
+							"p50": 18,
+							"p75": 45,
+							"p90": 115,
+							"p99": 604,
+							"max": 12059
+						},
+						"imageInstructions": {
+							"known": 17112,
+							"unknown": 0,
+							"total": 1196396,
+							"mean": 69.91561477325853,
+							"min": 2,
+							"p10": 5,
+							"p25": 8,
+							"p50": 19,
+							"p75": 52,
+							"p90": 137,
+							"p99": 783,
+							"max": 12157
+						},
+						"emittedCBytes": {
+							"known": 17112,
+							"unknown": 0,
+							"total": 297138386,
+							"mean": 17364.328307620384,
+							"min": 1246,
+							"p10": 2642,
+							"p25": 3588,
+							"p50": 5834,
+							"p75": 12725,
+							"p90": 31940,
+							"p99": 178738,
+							"max": 3941310
+						},
+						"nativeBytes": {
+							"known": 13604,
+							"unknown": 3508,
+							"total": 28244276,
+							"mean": 2076.1743604822113,
+							"min": 4,
+							"p10": 28,
+							"p25": 36,
+							"p50": 80,
+							"p75": 512,
+							"p90": 840,
+							"p99": 3072,
+							"max": 1399860
+						},
+						"captures": {
+							"known": 17112,
+							"unknown": 0,
+							"total": 14883,
+							"mean": 0.8697405329593267,
+							"min": 0,
+							"p10": 0,
+							"p25": 0,
+							"p50": 0,
+							"p75": 1,
+							"p90": 3,
+							"p99": 8,
+							"max": 98
+						},
+						"environmentSlots": {
+							"known": 17112,
+							"unknown": 0,
+							"total": 7852,
+							"mean": 0.4588592800374007,
+							"min": 0,
+							"p10": 0,
+							"p25": 0,
+							"p50": 0,
+							"p75": 0,
+							"p90": 1,
+							"p99": 9,
+							"max": 119
+						},
+						"openCallSites": {
+							"known": 17112,
+							"unknown": 0,
+							"total": 84205,
+							"mean": 4.920815801776531,
+							"min": 0,
+							"p10": 0,
+							"p25": 0,
+							"p50": 1,
+							"p75": 4,
+							"p90": 11,
+							"p99": 58,
+							"max": 762
+						},
+						"functionsWithCaptures": 6525,
+						"fanOut": {
+							"known": 17112,
+							"unknown": 0,
+							"total": 20015,
+							"mean": 1.1696470313230483,
+							"min": 0,
+							"p10": 0,
+							"p25": 0,
+							"p50": 0,
+							"p75": 1,
+							"p90": 3,
+							"p99": 13,
+							"max": 56
+						},
+						"fanIn": {
+							"known": 17112,
+							"unknown": 0,
+							"total": 20015,
+							"mean": 1.1696470313230483,
+							"min": 0,
+							"p10": 0,
+							"p25": 0,
+							"p50": 0,
+							"p75": 1,
+							"p90": 3,
+							"p99": 13,
+							"max": 290
+						},
+						"callSitesOut": {
+							"known": 17112,
+							"unknown": 0,
+							"total": 30847,
+							"mean": 1.8026531089294062,
+							"min": 0,
+							"p10": 0,
+							"p25": 0,
+							"p50": 0,
+							"p75": 1,
+							"p90": 4,
+							"p99": 22,
+							"max": 1639
+						},
+						"functionsPerModule": {
+							"known": 452,
+							"unknown": 0,
+							"total": 17112,
+							"mean": 37.85840707964602,
+							"min": 3,
+							"p10": 5,
+							"p25": 8,
+							"p50": 16,
+							"p75": 33,
+							"p90": 73,
+							"p99": 357,
+							"max": 1081
+						},
+						"components": {
+							"total": 16838,
+							"cyclic": 36,
+							"functionsInCycles": 310,
+							"largest": 100,
+							"cyclicSizes": {
+								"known": 36,
+								"unknown": 0,
+								"total": 310,
+								"mean": 8.61111111111111,
+								"min": 2,
+								"p10": 2,
+								"p25": 2,
+								"p50": 2,
+								"p75": 4,
+								"p90": 11,
+								"p99": 100,
+								"max": 100
+							}
+						},
+						"longestChain": {
+							"weight": "instructions",
+							"byFunctions": 122,
+							"heaviestWeight": 38937,
+							"heaviestComponents": 16,
+							"heaviestFunctions": 20
+						},
+						"emission": {
+							"translationUnits": 1042,
+							"generatedCBytes": 358396513,
+							"unattributedDefinitionBytes": 30464347,
+							"imageFunctions": 17112,
+							"nativeFunctions": 17112
+						},
+						"native": {
+							"compiler": "/usr/bin/cc",
+							"flags": [
+								"-std=c2x",
+								"-O2",
+								"-g0",
+								"-fno-omit-frame-pointer",
+								"-DMAL_DEVELOPMENT_API=1",
+								"-I",
+								"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/tree/runtime/src",
+								"-I",
+								"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/tree/runtime/src/host",
+								"-I",
+								"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/tree/runtime/src/runtime",
+								"-I",
+								"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/tree/runtime/rust/include",
+								"-I",
+								"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/tree/runtime/vendor/llhttp/include",
+								"-ffile-prefix-map=/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/tree/runtime=<runtime>"
+							],
+							"jobs": 4,
+							"units": 242,
+							"failedUnits": 0,
+							"failures": [],
+							"textBytes": 30860476,
+							"unattributedTextBytes": 2616200,
+							"wallMs": 374550.50670900004
+						}
+					},
+					"serializedBytes": 1206604
+				},
+				"generationRunMatches": true
+			},
+			"export": {
+				"tree": ".cache/poc/legacy/tree",
+				"trackedFiles": 6437,
+				"missing": [],
+				"differing": [],
+				"extra": [],
+				"matches": true
+			},
+			"columns": [],
+			"modules": {
+				"virtual": [
+					"../../../../maligator:workers",
+					"../../../../maligator:assets",
+					"../../../../node:test"
+				],
+				"absent": [],
+				"outsideTree": [
+					"../../../../../../../../projects/maligator/node_modules/.pnpm/meriyah@7.4.2/node_modules/meriyah/dist/meriyah.mjs"
+				],
+				"dependencies": [
+					{
+						"module": "../../../../../../../../projects/maligator/node_modules/.pnpm/meriyah@7.4.2/node_modules/meriyah/dist/meriyah.mjs",
+						"package": "meriyah",
+						"installed": "7.4.2",
+						"locked": "7.4.2"
+					}
+				],
+				"dependencyVersionsMatchLock": true
+			},
+			"summary": {
+				"file": "bench/poc/fixtures/legacy-graph/summary.json",
+				"recomputedFields": 23,
+				"differences": [],
+				"matches": true,
+				"generationRunDifferences": []
+			}
+		},
+		"samples": [
+			{
+				"fraction": 0.01,
+				"label": "1pct",
+				"seed": 1,
+				"rate": 0.1,
+				"functions": 170,
+				"modules": 45,
+				"legacyFeatures": {
+					"instructions": 12272,
+					"blocks": 3127,
+					"functions": 170,
+					"capturing": 61,
+					"callSites": 193
+				},
+				"fidelity": {
+					"distributions": {
+						"instructions": {
+							"full": {
+								"count": 17112,
+								"mean": 98.0176484338476,
+								"p10": 8,
+								"p50": 27,
+								"p90": 195,
+								"p99": 1128,
+								"max": 23756
+							},
+							"sample": {
+								"count": 170,
+								"mean": 72.18823529411765,
+								"p10": 6,
+								"p50": 27,
+								"p90": 176,
+								"p99": 648,
+								"max": 1452
+							},
+							"ks": 0.0407405879602893
+						},
+						"blocks": {
+							"full": {
+								"count": 17112,
+								"mean": 21.83555399719495,
+								"p10": 3,
+								"p50": 6,
+								"p90": 43,
+								"p99": 273,
+								"max": 3650
+							},
+							"sample": {
+								"count": 170,
+								"mean": 18.394117647058824,
+								"p10": 3,
+								"p50": 6,
+								"p90": 49,
+								"p99": 184,
+								"max": 346
+							},
+							"ks": 0.04337925913703489
+						},
+						"captures": {
+							"full": {
+								"count": 17112,
+								"mean": 0.8697405329593267,
+								"p10": 0,
+								"p50": 0,
+								"p90": 3,
+								"p99": 8,
+								"max": 98
+							},
+							"sample": {
+								"count": 170,
+								"mean": 0.8,
+								"p10": 0,
+								"p50": 0,
+								"p90": 3,
+								"p99": 7,
+								"max": 8
+							},
+							"ks": 0.022487831037043216
+						},
+						"fanOut": {
+							"full": {
+								"count": 17112,
+								"mean": 1.1696470313230483,
+								"p10": 0,
+								"p50": 0,
+								"p90": 3,
+								"p99": 13,
+								"max": 56
+							},
+							"sample": {
+								"count": 170,
+								"mean": 0.9235294117647059,
+								"p10": 0,
+								"p50": 0,
+								"p90": 3,
+								"p99": 7,
+								"max": 8
+							},
+							"ks": 0.021096306685366994
+						},
+						"fanIn": {
+							"full": {
+								"count": 17112,
+								"mean": 1.1696470313230483,
+								"p10": 0,
+								"p50": 0,
+								"p90": 3,
+								"p99": 13,
+								"max": 290
+							},
+							"sample": {
+								"count": 170,
+								"mean": 0.9235294117647059,
+								"p10": 0,
+								"p50": 0,
+								"p90": 2,
+								"p99": 13,
+								"max": 14
+							},
+							"ks": 0.051205896103181714
+						},
+						"callSitesOut": {
+							"full": {
+								"count": 17112,
+								"mean": 1.8026531089294062,
+								"p10": 0,
+								"p50": 0,
+								"p90": 4,
+								"p99": 22,
+								"max": 1639
+							},
+							"sample": {
+								"count": 170,
+								"mean": 1.1352941176470588,
+								"p10": 0,
+								"p50": 0,
+								"p90": 4,
+								"p99": 11,
+								"max": 12
+							},
+							"ks": 0.026905783351208634
+						},
+						"functionsPerModule": {
+							"full": {
+								"count": 452,
+								"mean": 37.85840707964602,
+								"p10": 5,
+								"p50": 16,
+								"p90": 73,
+								"p99": 357,
+								"max": 1081
+							},
+							"sample": {
+								"count": 45,
+								"mean": 3.7777777777777777,
+								"p10": 1,
+								"p50": 2,
+								"p90": 8,
+								"p99": 36,
+								"max": 36
+							},
+							"ks": 0.755653883972468,
+							"sampleDividedByRate": {
+								"count": 45,
+								"mean": 37.77777777777778,
+								"p10": 10,
+								"p50": 20,
+								"p90": 80,
+								"p99": 360,
+								"max": 360
+							},
+							"ksDividedByRate": 0.2942477876106195
+						},
+						"cyclicComponentSizes": {
+							"full": {
+								"count": 36,
+								"mean": 8.61111111111111,
+								"p10": 2,
+								"p50": 2,
+								"p90": 11,
+								"p99": 100,
+								"max": 100
+							},
+							"sample": {
+								"count": 0,
+								"mean": 0,
+								"p10": 0,
+								"p50": 0,
+								"p90": 0,
+								"p99": 0,
+								"max": 0
+							},
+							"ks": 1,
+							"sampleDividedByRate": {
+								"count": 0,
+								"mean": 0,
+								"p10": 0,
+								"p50": 0,
+								"p90": 0,
+								"p99": 0,
+								"max": 0
+							},
+							"ksDividedByRate": 1
+						}
+					},
+					"scalars": {
+						"full": {
+							"functions": 17112,
+							"modules": 452,
+							"edges": 20015,
+							"edgesPerFunction": 1.1696470313230483,
+							"crossModuleEdgeShare": 0.3363477391956033,
+							"selfRecursiveShare": 0.01203833567087424,
+							"functionsInCyclesShare": 0.018115942028985508,
+							"cyclicComponents": 36,
+							"largestCyclicComponent": 100,
+							"functionsWithCapturesShare": 0.38131136044880787,
+							"asyncOrGeneratorShare": 0.004967274427302478,
+							"moduleImportEdges": 2107,
+							"moduleCycles": [
+								12,
+								11,
+								7,
+								5,
+								3
+							],
+							"meanInstructions": 98.0176484338476
+						},
+						"sample": {
+							"functions": 170,
+							"modules": 45,
+							"edges": 157,
+							"edgesPerFunction": 0.9235294117647059,
+							"crossModuleEdgeShare": 0.5031847133757962,
+							"selfRecursiveShare": 0.0058823529411764705,
+							"functionsInCyclesShare": 0,
+							"cyclicComponents": 0,
+							"largestCyclicComponent": 0,
+							"functionsWithCapturesShare": 0.3588235294117647,
+							"asyncOrGeneratorShare": 0.0058823529411764705,
+							"moduleImportEdges": 62,
+							"moduleCycles": [],
+							"meanInstructions": 72.18823529411765
+						}
+					},
+					"rewiring": {
+						"kept": 14,
+						"rewired": 143,
+						"sameModulePair": 71,
+						"ringEdges": 0,
+						"flattenedCycleEdges": 4,
+						"dropped": 5,
+						"droppedSites": 5,
+						"splitComponents": 0
+					}
+				},
+				"program": {
+					"root": ".cache/poc/forecast/1pct/program",
+					"files": 47,
+					"sourceBytes": 92731,
+					"sourceSha256": "9a59b3ddce80e69144e1d4e70f0bb12b956e572f4dbac366f8ba3a5b9e11f64a",
+					"depthGuard": 3,
+					"roots": 28,
+					"estimatedDynamicOperations": 181440,
+					"scaffolding": {
+						"drivers": 45,
+						"aggregators": 2,
+						"closureOwners": 61,
+						"rootModules": 28
+					},
+					"dropped": {
+						"asyncAsPlainFunctions": 1,
+						"generatorsAsPlainFunctions": 0,
+						"openCallSitesAsArithmetic": 675,
+						"environmentSlotsNotModeled": 48,
+						"functionsOverTarget": 51,
+						"operationsOverTarget": 268.29999999999995
+					}
+				},
+				"oracle": [
+					{
+						"args": [
+							"7"
+						],
+						"stdout": "528631\n",
+						"status": 0
+					},
+					{
+						"args": [
+							"-3"
+						],
+						"stdout": "172959\n",
+						"status": 0
+					},
+					{
+						"args": [
+							"123456"
+						],
+						"stdout": "217254\n",
+						"status": 0
+					}
+				],
+				"inProcessProfile": {
+					"wallMs": 81.10620799999992,
+					"cpuMs": 191.66,
+					"stagesMs": {
+						"analyze.identify": 3.1870780000006107,
+						"analyze.optimize": 15.935330000003205,
+						"analyze.parse": 7.0130019999996875,
+						"analyze.ssa": 14.73992800000019,
+						"analyze.summarize": 0.38212499999985994,
+						"analyze.verify": 5.27532799999608,
+						"emit.encode": 19.026657999999543,
+						"emit.object": 5.583210000000236,
+						"emit.verify": 6.622421999997641,
+						"solve.program": 0.7966249999999491
+					},
+					"families": 279,
+					"objectBytes": 1115872,
+					"textBytes": 841956,
+					"shape": {
+						"targetOperations": 12272,
+						"functionOperations": 12581,
+						"scaffoldingOperations": 2226,
+						"totalOperations": 14807,
+						"operationsOverTarget": {
+							"p10": 0.8888888888888888,
+							"p50": 1.0113636363636365,
+							"p90": 1.5,
+							"max": 2.8333333333333335
+						},
+						"blocksOverTarget": {
+							"p10": 0.16666666666666666,
+							"p50": 0.4,
+							"p90": 1.3333333333333333,
+							"max": 2
+						}
+					}
+				},
+				"timed": {
+					"1": {
+						"slots": 1,
+						"status": 0,
+						"wallMs": 248.0028749999999,
+						"userMs": 400,
+						"systemMs": 80,
+						"maxRssBytes": 168886272,
+						"instructionsRetired": 3803074564,
+						"peakFootprintBytes": 119105568,
+						"outputMatchesNode": true
+					},
+					"4": {
+						"slots": 4,
+						"status": 0,
+						"wallMs": 229.9308749999998,
+						"userMs": 700,
+						"systemMs": 110,
+						"maxRssBytes": 261472256,
+						"instructionsRetired": 6069558544,
+						"peakFootprintBytes": 218271616,
+						"outputMatchesNode": true
+					}
+				},
+				"traced": {
+					"1": {
+						"marksMs": {
+							"buildStart": 38.894584,
+							"records": 158.655834,
+							"published": 210.474042,
+							"exit": 219.081792
+						},
+						"buildThroughRecordsMs": 119.76124999999999,
+						"cpuMs": {
+							"startup": 62.775,
+							"throughRecords": 331.38,
+							"buildToRecords": 268.605,
+							"jobs": 96.421,
+							"analyze": 46.73720799999994,
+							"emit": 50.163290999999965,
+							"coordinatorOverhead": 21.260999999999996,
+							"otherThreads": 150.92300000000003,
+							"recordsToPublished": 6.689000000000021,
+							"publishedToExit": 8.880999999999972
+						},
+						"stageMs": {
+							"identity": 1.542749999999998,
+							"pack": 0.16850000000000165,
+							"head": 0.08874999999999744,
+							"discover": 109.05308299999999,
+							"buckets": 7.944209000000001,
+							"release": 0.4208749999999952,
+							"reclaim-staging": 0.05133299999999963,
+							"link": 41.73929100000001,
+							"recheck-inputs": 0.9927920000000086,
+							"persist": 8.025708000000009,
+							"publish": 10.993875000000003,
+							"shutdown": 0.03920800000000213
+						},
+						"toolLaunchMs": 47.16100099999997,
+						"jobs": 75,
+						"busyThroughRecordsMs": 97.676025390625,
+						"idleSlotMsThroughRecords": 22.08522460937499,
+						"overlap": 0.9036640676526657,
+						"criticalChain": {
+							"jobs": 4,
+							"busyMs": 26.302001953125
+						},
+						"serialBeforeFirstJobMs": 3.586128890624998,
+						"serialAfterLastJobMs": 8.086253921874999,
+						"largestJobMs": 15.90869140625,
+						"entryJobMs": 5.27783203125,
+						"helperStartupMs": 0,
+						"emittedObjectBytes": 1115872,
+						"emittedTextBytes": 841956,
+						"families": 279,
+						"productBytes": 2135152,
+						"traceMaxRssBytes": 173768704,
+						"counters": {
+							"sourceChecks": 48,
+							"sourceBytesRead": 92731,
+							"changedFiles": 0,
+							"bodyOpens": 46,
+							"parses": 46,
+							"bodyLoads": 218,
+							"lowerings": 279,
+							"solverVisits": 0,
+							"emissions": 279,
+							"objectsChanged": 279,
+							"workerLaunches": 0,
+							"jobs": 76,
+							"rejectedReplies": 0,
+							"moduleVisits": 46,
+							"modulesReopened": 0,
+							"familyVisits": 279,
+							"familyKeys": 279,
+							"programSolves": 0,
+							"recordReads": 0,
+							"recordWrites": 47,
+							"segmentReads": 54,
+							"segmentBytesRead": 1015192,
+							"segmentWrites": 100,
+							"blobReads": 0,
+							"blobWrites": 1,
+							"cachedObjectReads": 229,
+							"cachedObjectBytesRead": 985448,
+							"bucketsAssembled": 27,
+							"bucketsReused": 0,
+							"linkInputsVerified": 0,
+							"linkInputBytesVerified": 0,
+							"linkJobs": 1,
+							"linkInputs": 56,
+							"linkInputBytes": 40508376,
+							"toolLaunches": 2,
+							"outputBytes": 4642892,
+							"productBytesHashed": 2135152,
+							"inputsRechecked": 48,
+							"inputBytesRechecked": 92731,
+							"publishWaits": 0,
+							"bytesHashed": 3335806
+						}
+					},
+					"4": {
+						"marksMs": {
+							"buildStart": 43.5745,
+							"records": 157.199875,
+							"published": 211.5545,
+							"exit": 220.093333
+						},
+						"buildThroughRecordsMs": 113.62537499999999,
+						"cpuMs": {
+							"startup": 67.598,
+							"throughRecords": 647.319,
+							"buildToRecords": 579.721,
+							"jobs": 218.384,
+							"analyze": 117.56979100000005,
+							"emit": 102.83524900000013,
+							"coordinatorOverhead": 24.593999999999994,
+							"otherThreads": 336.743,
+							"recordsToPublished": 7.497000000000071,
+							"publishedToExit": 10.43999999999994
+						},
+						"stageMs": {
+							"identity": 1.602917000000005,
+							"pack": 0.18312500000000398,
+							"head": 0.08924999999999983,
+							"discover": 101.43908300000001,
+							"buckets": 9.306125000000009,
+							"release": 0.42525000000000546,
+							"reclaim-staging": 0.06508299999998712,
+							"link": 43.888874999999985,
+							"recheck-inputs": 0.9380000000000166,
+							"persist": 6.6372499999999945,
+							"publish": 9.369124999999997,
+							"shutdown": 1.433415999999994
+						},
+						"toolLaunchMs": 49.51474999999999,
+						"jobs": 75,
+						"busyThroughRecordsMs": 222.775146484375,
+						"idleSlotMsThroughRecords": 231.72635351562496,
+						"overlap": 2.249299933937428,
+						"criticalChain": {
+							"jobs": 4,
+							"busyMs": 47.4404296875
+						},
+						"serialBeforeFirstJobMs": 5.1310664062499995,
+						"serialAfterLastJobMs": 9.452316406249992,
+						"largestJobMs": 23.321044921875,
+						"entryJobMs": 5.935546875,
+						"helperStartupMs": 16.369687499999998,
+						"emittedObjectBytes": 1115872,
+						"emittedTextBytes": 841956,
+						"families": 279,
+						"productBytes": 2135152,
+						"traceMaxRssBytes": 255016960,
+						"counters": {
+							"sourceChecks": 48,
+							"sourceBytesRead": 92731,
+							"changedFiles": 0,
+							"bodyOpens": 46,
+							"parses": 46,
+							"bodyLoads": 218,
+							"lowerings": 279,
+							"solverVisits": 0,
+							"emissions": 279,
+							"objectsChanged": 279,
+							"workerLaunches": 3,
+							"jobs": 79,
+							"rejectedReplies": 0,
+							"moduleVisits": 46,
+							"modulesReopened": 0,
+							"familyVisits": 279,
+							"familyKeys": 279,
+							"programSolves": 0,
+							"recordReads": 0,
+							"recordWrites": 47,
+							"segmentReads": 54,
+							"segmentBytesRead": 1015192,
+							"segmentWrites": 100,
+							"blobReads": 0,
+							"blobWrites": 1,
+							"cachedObjectReads": 229,
+							"cachedObjectBytesRead": 985448,
+							"bucketsAssembled": 27,
+							"bucketsReused": 0,
+							"linkInputsVerified": 0,
+							"linkInputBytesVerified": 0,
+							"linkJobs": 1,
+							"linkInputs": 56,
+							"linkInputBytes": 40508376,
+							"toolLaunches": 2,
+							"outputBytes": 4642892,
+							"productBytesHashed": 2135152,
+							"inputsRechecked": 48,
+							"inputBytesRechecked": 92731,
+							"publishWaits": 0,
+							"bytesHashed": 3335806
+						}
+					}
+				},
+				"stageRowsMs": {
+					"1": {
+						"start": 84.036,
+						"parse": 10.244888611488124,
+						"ssa": 15.188483674835473,
+						"optimize": 16.005333373594432,
+						"plan": 15.935009682665846,
+						"emit": 39.526783657416026,
+						"persist": 16.390792000000005,
+						"unattributed": 150.92300000000003
+					},
+					"4": {
+						"start": 92.192,
+						"parse": 25.77153117214321,
+						"ssa": 38.20739251812649,
+						"optimize": 40.26221890744577,
+						"plan": 35.13359499290898,
+						"emit": 81.03030240937574,
+						"persist": 16.36862500000001,
+						"unattributed": 336.743
+					}
+				},
+				"jobs": 73
+			},
+			{
+				"fraction": 0.1,
+				"label": "10pct",
+				"seed": 1,
+				"rate": 0.31622776601683794,
+				"functions": 1710,
+				"modules": 143,
+				"legacyFeatures": {
+					"instructions": 153041,
+					"blocks": 34781,
+					"functions": 1710,
+					"capturing": 625,
+					"callSites": 3123
+				},
+				"fidelity": {
+					"distributions": {
+						"instructions": {
+							"full": {
+								"count": 17112,
+								"mean": 98.0176484338476,
+								"p10": 8,
+								"p50": 27,
+								"p90": 195,
+								"p99": 1128,
+								"max": 23756
+							},
+							"sample": {
+								"count": 1710,
+								"mean": 89.49766081871346,
+								"p10": 8,
+								"p50": 29,
+								"p90": 198,
+								"p99": 1057,
+								"max": 3261
+							},
+							"ks": 0.023125046135675786
+						},
+						"blocks": {
+							"full": {
+								"count": 17112,
+								"mean": 21.83555399719495,
+								"p10": 3,
+								"p50": 6,
+								"p90": 43,
+								"p99": 273,
+								"max": 3650
+							},
+							"sample": {
+								"count": 1710,
+								"mean": 20.339766081871346,
+								"p10": 3,
+								"p50": 6,
+								"p90": 41,
+								"p99": 283,
+								"max": 727
+							},
+							"ks": 0.013834756362622325
+						},
+						"captures": {
+							"full": {
+								"count": 17112,
+								"mean": 0.8697405329593267,
+								"p10": 0,
+								"p50": 0,
+								"p90": 3,
+								"p99": 8,
+								"max": 98
+							},
+							"sample": {
+								"count": 1710,
+								"mean": 0.8444444444444444,
+								"p10": 0,
+								"p50": 0,
+								"p90": 3,
+								"p99": 7,
+								"max": 33
+							},
+							"ks": 0.015814284425416103
+						},
+						"fanOut": {
+							"full": {
+								"count": 17112,
+								"mean": 1.1696470313230483,
+								"p10": 0,
+								"p50": 0,
+								"p90": 3,
+								"p99": 13,
+								"max": 56
+							},
+							"sample": {
+								"count": 1710,
+								"mean": 1.292982456140351,
+								"p10": 0,
+								"p50": 0,
+								"p90": 4,
+								"p99": 13,
+								"max": 37
+							},
+							"ks": 0.03101834764564515
+						},
+						"fanIn": {
+							"full": {
+								"count": 17112,
+								"mean": 1.1696470313230483,
+								"p10": 0,
+								"p50": 0,
+								"p90": 3,
+								"p99": 13,
+								"max": 290
+							},
+							"sample": {
+								"count": 1710,
+								"mean": 1.292982456140351,
+								"p10": 0,
+								"p50": 0,
+								"p90": 3,
+								"p99": 11,
+								"max": 151
+							},
+							"ks": 0.0426984654248993
+						},
+						"callSitesOut": {
+							"full": {
+								"count": 17112,
+								"mean": 1.8026531089294062,
+								"p10": 0,
+								"p50": 0,
+								"p90": 4,
+								"p99": 22,
+								"max": 1639
+							},
+							"sample": {
+								"count": 1710,
+								"mean": 1.8263157894736841,
+								"p10": 0,
+								"p50": 0,
+								"p90": 4,
+								"p99": 21,
+								"max": 85
+							},
+							"ks": 0.03448344446905005
+						},
+						"functionsPerModule": {
+							"full": {
+								"count": 452,
+								"mean": 37.85840707964602,
+								"p10": 5,
+								"p50": 16,
+								"p90": 73,
+								"p99": 357,
+								"max": 1081
+							},
+							"sample": {
+								"count": 143,
+								"mean": 11.958041958041958,
+								"p10": 2,
+								"p50": 5,
+								"p90": 23,
+								"p99": 113,
+								"max": 195
+							},
+							"ks": 0.4376817872393093,
+							"sampleDividedByRate": {
+								"count": 143,
+								"mean": 37.814648943272246,
+								"p10": 6.324555320336758,
+								"p50": 15.811388300841896,
+								"p90": 72.73238618387272,
+								"p99": 357.33737559902687,
+								"max": 616.644143732834
+							},
+							"ksDividedByRate": 0.08103843059595273
+						},
+						"cyclicComponentSizes": {
+							"full": {
+								"count": 36,
+								"mean": 8.61111111111111,
+								"p10": 2,
+								"p50": 2,
+								"p90": 11,
+								"p99": 100,
+								"max": 100
+							},
+							"sample": {
+								"count": 3,
+								"mean": 14.333333333333334,
+								"p10": 2,
+								"p50": 2,
+								"p90": 39,
+								"p99": 39,
+								"max": 39
+							},
+							"ks": 0.2777777777777778,
+							"sampleDividedByRate": {
+								"count": 3,
+								"mean": 45.32597979574677,
+								"p10": 6.324555320336758,
+								"p50": 6.324555320336758,
+								"p90": 123.32882874656678,
+								"p99": 123.32882874656678,
+								"max": 123.32882874656678
+							},
+							"ksDividedByRate": 0.8611111111111112
+						}
+					},
+					"scalars": {
+						"full": {
+							"functions": 17112,
+							"modules": 452,
+							"edges": 20015,
+							"edgesPerFunction": 1.1696470313230483,
+							"crossModuleEdgeShare": 0.3363477391956033,
+							"selfRecursiveShare": 0.01203833567087424,
+							"functionsInCyclesShare": 0.018115942028985508,
+							"cyclicComponents": 36,
+							"largestCyclicComponent": 100,
+							"functionsWithCapturesShare": 0.38131136044880787,
+							"asyncOrGeneratorShare": 0.004967274427302478,
+							"moduleImportEdges": 2107,
+							"moduleCycles": [
+								12,
+								11,
+								7,
+								5,
+								3
+							],
+							"meanInstructions": 98.0176484338476
+						},
+						"sample": {
+							"functions": 1710,
+							"modules": 143,
+							"edges": 2211,
+							"edgesPerFunction": 1.292982456140351,
+							"crossModuleEdgeShare": 0.3550429669832655,
+							"selfRecursiveShare": 0.008771929824561403,
+							"functionsInCyclesShare": 0.025146198830409357,
+							"cyclicComponents": 3,
+							"largestCyclicComponent": 39,
+							"functionsWithCapturesShare": 0.3654970760233918,
+							"asyncOrGeneratorShare": 0.0029239766081871343,
+							"moduleImportEdges": 477,
+							"moduleCycles": [
+								39
+							],
+							"meanInstructions": 89.49766081871346
+						}
+					},
+					"rewiring": {
+						"kept": 485,
+						"rewired": 1726,
+						"sameModulePair": 996,
+						"ringEdges": 33,
+						"flattenedCycleEdges": 6,
+						"dropped": 36,
+						"droppedSites": 36,
+						"splitComponents": 1
+					}
+				},
+				"program": {
+					"root": ".cache/poc/forecast/10pct/program",
+					"files": 145,
+					"sourceBytes": 1070941,
+					"sourceSha256": "7f34a16149948cf3d5502e51099584934fb9e12ae995ff3fc5621f06b6a4a2d0",
+					"depthGuard": 3,
+					"roots": 48,
+					"estimatedDynamicOperations": 15744024,
+					"scaffolding": {
+						"drivers": 143,
+						"aggregators": 32,
+						"closureOwners": 625,
+						"rootModules": 48
+					},
+					"dropped": {
+						"asyncAsPlainFunctions": 4,
+						"generatorsAsPlainFunctions": 1,
+						"openCallSitesAsArithmetic": 8575,
+						"environmentSlotsNotModeled": 794,
+						"functionsOverTarget": 405,
+						"operationsOverTarget": 2863.2000000000003
+					}
+				},
+				"oracle": [
+					{
+						"args": [
+							"7"
+						],
+						"stdout": "724\n",
+						"status": 0
+					},
+					{
+						"args": [
+							"-3"
+						],
+						"stdout": "525623\n",
+						"status": 0
+					},
+					{
+						"args": [
+							"123456"
+						],
+						"stdout": "628566\n",
+						"status": 0
+					}
+				],
+				"inProcessProfile": {
+					"wallMs": 513.6108330000002,
+					"cpuMs": 1130.474,
+					"stagesMs": {
+						"analyze.identify": 26.274500999998963,
+						"analyze.optimize": 124.56880499999124,
+						"analyze.parse": 36.693955999999616,
+						"analyze.ssa": 95.48008800000889,
+						"analyze.summarize": 0.9648229999966134,
+						"analyze.verify": 35.913739000003716,
+						"emit.encode": 120.21141599998873,
+						"emit.object": 35.55731600000718,
+						"emit.verify": 26.15190200000052,
+						"solve.program": 1.7403749999998581
+					},
+					"families": 2511,
+					"objectBytes": 13062296,
+					"textBytes": 10181000,
+					"shape": {
+						"targetOperations": 153041,
+						"functionOperations": 156522,
+						"scaffoldingOperations": 20222,
+						"totalOperations": 176744,
+						"operationsOverTarget": {
+							"p10": 0.88,
+							"p50": 1.0067114093959733,
+							"p90": 1.5,
+							"max": 3.2857142857142856
+						},
+						"blocksOverTarget": {
+							"p10": 0.16666666666666666,
+							"p50": 0.45161290322580644,
+							"p90": 1.3333333333333333,
+							"max": 2
+						}
+					}
+				},
+				"timed": {
+					"1": {
+						"slots": 1,
+						"status": 0,
+						"wallMs": 901.6620829999997,
+						"userMs": 1570,
+						"systemMs": 190,
+						"maxRssBytes": 372342784,
+						"instructionsRetired": 18828872869,
+						"peakFootprintBytes": 337411392,
+						"outputMatchesNode": true
+					},
+					"4": {
+						"slots": 4,
+						"status": 0,
+						"wallMs": 722.029458,
+						"userMs": 3150,
+						"systemMs": 300,
+						"maxRssBytes": 720633856,
+						"instructionsRetired": 29849479918,
+						"peakFootprintBytes": 707541968,
+						"outputMatchesNode": true
+					}
+				},
+				"traced": {
+					"1": {
+						"marksMs": {
+							"buildStart": 44.443625,
+							"records": 764.775833,
+							"published": 840.062875,
+							"exit": 865.90425
+						},
+						"buildThroughRecordsMs": 720.332208,
+						"cpuMs": {
+							"startup": 69.204,
+							"throughRecords": 1477.26,
+							"buildToRecords": 1408.056,
+							"jobs": 601.194,
+							"analyze": 321.45874900000007,
+							"emit": 291.7219610000004,
+							"coordinatorOverhead": 88.23199999999997,
+							"otherThreads": 718.6300000000001,
+							"recordsToPublished": 15.583000000000084,
+							"publishedToExit": 28.08699999999999
+						},
+						"stageMs": {
+							"identity": 1.6563750000000041,
+							"pack": 0.2110839999999996,
+							"head": 0.09166599999999647,
+							"discover": 661.5710829999999,
+							"buckets": 55.77933299999995,
+							"release": 0.2308340000000726,
+							"reclaim-staging": 0.058667000000014013,
+							"link": 57.29220899999996,
+							"recheck-inputs": 3.0200829999999996,
+							"persist": 23.974958000000015,
+							"publish": 33.09695799999997,
+							"shutdown": 0.07358399999998255
+						},
+						"toolLaunchMs": 62.60637499999996,
+						"jobs": 264,
+						"busyThroughRecordsMs": 615.706298828125,
+						"idleSlotMsThroughRecords": 104.62590917187504,
+						"overlap": 0.9322693154366386,
+						"criticalChain": {
+							"jobs": 5,
+							"busyMs": 162.61865234375
+						},
+						"serialBeforeFirstJobMs": 3.9321074218750027,
+						"serialAfterLastJobMs": 55.961868156250034,
+						"largestJobMs": 79.091796875,
+						"entryJobMs": 6.481201171875,
+						"helperStartupMs": 0,
+						"emittedObjectBytes": 13062296,
+						"emittedTextBytes": 10181000,
+						"families": 2511,
+						"productBytes": 11731120,
+						"traceMaxRssBytes": 372998144,
+						"counters": {
+							"sourceChecks": 146,
+							"sourceBytesRead": 1070941,
+							"changedFiles": 0,
+							"bodyOpens": 144,
+							"parses": 144,
+							"bodyLoads": 1886,
+							"lowerings": 2511,
+							"solverVisits": 0,
+							"emissions": 2511,
+							"objectsChanged": 2511,
+							"workerLaunches": 0,
+							"jobs": 265,
+							"rejectedReplies": 0,
+							"moduleVisits": 144,
+							"modulesReopened": 0,
+							"familyVisits": 2511,
+							"familyKeys": 2511,
+							"programSolves": 0,
+							"recordReads": 0,
+							"recordWrites": 145,
+							"segmentReads": 234,
+							"segmentBytesRead": 12881008,
+							"segmentWrites": 378,
+							"blobReads": 0,
+							"blobWrites": 1,
+							"cachedObjectReads": 2379,
+							"cachedObjectBytesRead": 12574624,
+							"bucketsAssembled": 117,
+							"bucketsReused": 0,
+							"linkInputsVerified": 0,
+							"linkInputBytesVerified": 0,
+							"linkJobs": 1,
+							"linkInputs": 154,
+							"linkInputBytes": 52741280,
+							"toolLaunches": 2,
+							"outputBytes": 40783261,
+							"productBytesHashed": 11731120,
+							"inputsRechecked": 146,
+							"inputBytesRechecked": 1070941,
+							"publishWaits": 0,
+							"bytesHashed": 26754010
+						}
+					},
+					"4": {
+						"marksMs": {
+							"buildStart": 44.397709,
+							"records": 584.213375,
+							"published": 675.196667,
+							"exit": 707.433334
+						},
+						"buildThroughRecordsMs": 539.8156660000001,
+						"cpuMs": {
+							"startup": 66.692,
+							"throughRecords": 3178.876,
+							"buildToRecords": 3112.184,
+							"jobs": 1403.036,
+							"analyze": 766.8226549999999,
+							"emit": 647.6973789999998,
+							"coordinatorOverhead": 121.60699999999997,
+							"otherThreads": 1587.5410000000002,
+							"recordsToPublished": 35.56299999999965,
+							"publishedToExit": 36.597999999999956
+						},
+						"stageMs": {
+							"identity": 1.5850000000000009,
+							"pack": 0.17787500000000023,
+							"head": 0.27641700000000213,
+							"discover": 485.27358300000003,
+							"buckets": 51.274084000000016,
+							"release": 0.4829579999999396,
+							"reclaim-staging": 0.08629199999995762,
+							"link": 68.31762500000002,
+							"recheck-inputs": 5.41274999999996,
+							"persist": 27.26141700000005,
+							"publish": 38.79220800000007,
+							"shutdown": 3.2168329999999514
+						},
+						"toolLaunchMs": 73.95333199999993,
+						"jobs": 264,
+						"busyThroughRecordsMs": 1420.80859375,
+						"idleSlotMsThroughRecords": 738.4540702500003,
+						"overlap": 2.9420699124501914,
+						"criticalChain": {
+							"jobs": 4,
+							"busyMs": 307.50390625
+						},
+						"serialBeforeFirstJobMs": 5.435787093750001,
+						"serialAfterLastJobMs": 51.45165625000004,
+						"largestJobMs": 233.45068359375,
+						"entryJobMs": 7.3955078125,
+						"helperStartupMs": 15.666144531249998,
+						"emittedObjectBytes": 13062296,
+						"emittedTextBytes": 10181000,
+						"families": 2511,
+						"productBytes": 11731120,
+						"traceMaxRssBytes": 707051520,
+						"counters": {
+							"sourceChecks": 146,
+							"sourceBytesRead": 1070941,
+							"changedFiles": 0,
+							"bodyOpens": 144,
+							"parses": 144,
+							"bodyLoads": 1886,
+							"lowerings": 2511,
+							"solverVisits": 0,
+							"emissions": 2511,
+							"objectsChanged": 2511,
+							"workerLaunches": 3,
+							"jobs": 268,
+							"rejectedReplies": 0,
+							"moduleVisits": 144,
+							"modulesReopened": 0,
+							"familyVisits": 2511,
+							"familyKeys": 2511,
+							"programSolves": 0,
+							"recordReads": 0,
+							"recordWrites": 145,
+							"segmentReads": 234,
+							"segmentBytesRead": 12881008,
+							"segmentWrites": 378,
+							"blobReads": 0,
+							"blobWrites": 1,
+							"cachedObjectReads": 2379,
+							"cachedObjectBytesRead": 12574624,
+							"bucketsAssembled": 117,
+							"bucketsReused": 0,
+							"linkInputsVerified": 0,
+							"linkInputBytesVerified": 0,
+							"linkJobs": 1,
+							"linkInputs": 154,
+							"linkInputBytes": 52741280,
+							"toolLaunches": 2,
+							"outputBytes": 40783261,
+							"productBytesHashed": 11731120,
+							"inputsRechecked": 146,
+							"inputBytesRechecked": 1070941,
+							"publishWaits": 0,
+							"bytesHashed": 26754010
+						}
+					}
+				},
+				"stageRowsMs": {
+					"1": {
+						"start": 157.43599999999998,
+						"parse": 63.2760865468012,
+						"ssa": 96.91608824772418,
+						"optimize": 125.17738025899581,
+						"plan": 78.02552611273626,
+						"emit": 249.78562883374303,
+						"persist": 79.98512500000004,
+						"unattributed": 718.6300000000001
+					},
+					"4": {
+						"start": 188.29899999999998,
+						"parse": 150.9417206244023,
+						"ssa": 231.1881457061669,
+						"optimize": 298.6039464620318,
+						"plan": 179.19822737623866,
+						"emit": 554.5879938311601,
+						"persist": 79.01845900000001,
+						"unattributed": 1587.5410000000002
+					}
+				},
+				"jobs": 262
+			}
+		],
+		"projection": {
+			"method": "Job costs fitted per job on the one-slot traces of both samples (analysis against legacy instructions, emission against instructions and functions emitted), applied to every full-graph module and replayed through the driver's schedule at one and four slots, four-slot job costs inflated by the contention the 10% sample showed; startup, serial segments, link, publication, CPU outside jobs and RSS extrapolated linearly in legacy instructions through the two samples.",
+			"fullFeatures": {
+				"instructions": 1677278,
+				"blocks": 373650,
+				"functions": 17112,
+				"capturing": 6525,
+				"callSites": 30847
+			},
+			"coefficients": {
+				"analyze": {
+					"features": [
+						"intercept",
+						"instructions"
+					],
+					"ms": [
+						-0.06447805183836343,
+						0.002230945296906389
+					]
+				},
+				"emit": {
+					"features": [
+						"intercept",
+						"instructions",
+						"functions"
+					],
+					"ms": [
+						0.10073073320164691,
+						0.0007617126343833495,
+						0.09504622220912078
+					]
+				}
+			},
+			"crossCheckOnePercentToTenPercent": {
+				"predictedJobMs": 927.4579901636857,
+				"measuredJobMs": 606.0745020000005,
+				"error": 0.530270597266745
+			},
+			"fourSlotJobInflation": 2.3076076961600487,
+			"predicted": {
+				"cpuThroughRecordsMs": {
+					"1": {
+						"startupCpu": 138.81676753404508,
+						"coordinator": 813.3893579907506,
+						"jobs": 6696.517000745964,
+						"otherThreads": 8004.60086468939,
+						"total": 15653.32399096015
+					},
+					"4": {
+						"startupCpu": 56.88189463589278,
+						"coordinator": 1172.0570570509128,
+						"jobs": 15627.991008989802,
+						"otherThreads": 17683.136052391157,
+						"total": 34540.066013067764
+					}
+				},
+				"recordsMs": {
+					"1": 7402.590505362461,
+					"4": 4861.7659244092265
+				},
+				"publicationMs": {
+					"1": 7731.996459407427,
+					"4": 5349.3618903791985
+				},
+				"exitMs": {
+					"1": 7944.442334468698,
+					"4": 5638.197065592355
+				},
+				"schedule": {
+					"1": {
+						"makespanMs": 6716.028199778156,
+						"busyMs": 6716.028199778156,
+						"criticalPathMs": 864.6168804037379,
+						"criticalPathJobs": 7,
+						"largestJobMs": 475.396905775225,
+						"jobs": 792
+					},
+					"4": {
+						"makespanMs": 4243.341723579334,
+						"busyMs": 15472.445367420183,
+						"criticalPathMs": 1969.6835734337544,
+						"criticalPathJobs": 7,
+						"largestJobMs": 1097.0295584975827,
+						"jobs": 792
+					}
+				},
+				"criticalPathMs": 1969.6835734337544,
+				"peakRssBytes": {
+					"1": 2575355830.063721,
+					"4": 5692403916.874198
+				},
+				"timedWallMs": {
+					"1": 7979.438796795621,
+					"4": 6050.438893715046
+				},
+				"timedCpuMs": {
+					"1": 15619.751507789357,
+					"4": 32035.73748481555
+				},
+				"emittedObjectBytes": 142417349.16147733,
+				"productBytes": 115635598.09117064,
+				"stageRowsMs": {
+					"1": {
+						"start": 952.2,
+						"parse": 637.5,
+						"ssa": 981.9,
+						"facts": null,
+						"optimize": 1307.3,
+						"plan": 750.3,
+						"emit": 2526.5,
+						"persist": 768.6,
+						"unattributed": 6865.7
+					},
+					"4": {
+						"start": 1228.9,
+						"parse": 1506.3,
+						"ssa": 2320.8,
+						"facts": null,
+						"optimize": 3095.9,
+						"plan": 1739.1,
+						"emit": 5682.2,
+						"persist": 757.4,
+						"unattributed": 15131.1
+					}
+				},
+				"inProcessSerialMs": 5196.741011491894
+			}
+		},
+		"unknown": [
+			"interprocedural fact solving (the synthetic programs read no module constants, the only facts the PoC solves)",
+			"inlining and entry selection",
+			"property access, objects, strings and the runtime calls they need",
+			"representation planning, GC roots and stack maps",
+			"real GC metadata and safepoints",
+			"register allocation (the PoC spills every operation)",
+			"async functions and generators (emitted as plain functions)",
+			"exceptions, cleanup and unwinding",
+			"pack validation, layout, fixups and signing as separate stages (the PoC links with ld)",
+			"the installed native CLI (all numbers are Node-hosted)"
+		]
+	}
+}
