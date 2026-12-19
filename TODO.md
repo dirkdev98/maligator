@@ -672,18 +672,34 @@ Runtime eval may remove source closure without invalidating authority closure.
       encode to 432 MB against 311 MB of lowered functions, so the participant that
       lowers a family converts, relocates and renders it. Profile builds convert on
       the owner, since native plans read the identity-keyed `instructionSites`.
-      Rendering runs as jobs accepted in callee-first order: a job reads only proofs proposed at earlier positions and
-      reruns when the accepted proofs answer its reads differently. A Node worker
-      helper rendering the later half of the frozen self-compile's first pass, with
-      proofs streamed both ways, reruns 9 of 12,180 jobs, takes 8 MB of tables in,
-      returns 124 MB of C, and the owner accepts in 51 ms: about 4.8 s against a
-      7.25 s serial first pass without shipping native plans, with 21% render
-      inflation from running both halves at once.
+      Native storage runs as family jobs too: a family's row holds the direct entries
+      its calls, callbacks and entry overrides name and the runtime functions it
+      creates closures of, and the owner's join checks function and entry coverage
+      and its own root policy on every row and certifies the joined program itself;
+      plans from any schedule but the owner's serial one validate in full against the
+      owner's image and strings first. On the frozen self-compile the jobs take 3.7 s
+      of the 3.75 s storage stage (largest family 49 ms) and return 18.4 MB of plans,
+      but validating them at the join takes 3.8 to 4.0 s, more than planning, so
+      storage stays with the owner until a checker proves a plan much faster than
+      `lowerStorage` re-derives it. Rendering runs as jobs accepted in callee-first
+      order: a job reads only proofs proposed at earlier positions and reruns when the
+      accepted proofs answer its reads differently. A Node worker helper rendering the
+      later half of the frozen self-compile's first pass, with proofs streamed both
+      ways, reruns 9 of 12,180 jobs, takes 8 MB of tables in, returns 124 MB of C, and
+      the owner accepts in 51 ms: about 4.8 s against a 7.25 s serial first pass
+      without shipping native plans, with 21% render inflation from running both
+      halves at once.
 
 - [ ] Choose a render share rule for more than two participants. Streaming proofs
       leaves 9 reruns when the helper takes the later half of callee-first order, but
       224 to 509 when shares interleave. Measure three and four shares on the native
       driver with per-family residency.
+
+- [ ] Pass the consumer's root policy to storage validation at C emission and at
+      compiler-artifact restore (conservative for native C, precise for Wasm), and
+      stop certifying decoded plans on the codec's trusted-producer flag. Both now
+      only require one policy across the program, so a program relabeled as a whole
+      fails only where its roots differ.
 
 - [ ] Persist primary attempts across builds. In one process an attempt already
       commits from bytes (`roundTripAttempts`): reads, staged writes and its own
