@@ -715,24 +715,26 @@ Runtime eval may remove source closure without invalidating authority closure.
       costs more. The levers left are interning instruction payloads by content in
       the Core store, so each distinct payload (131k of 556k) hashes once, and
       recording references during semantic analysis instead of a separate walk.
-      Rendered C is stored by key: `EmitOptions.nativeRenderStore` (bench mode
-      `MAL_SELF_COMPILE_RENDER_STORE`) keeps each render with its link table and the
-      reads that admit it in identity form, and warm builds emit C byte-identical to
-      a cache-disabled build. After the ID-shifting edit 12,066 of 12,180 renders
-      restore and C emission drops from 8.5 to 2.1 s; after compareKeys 12,174 and
-      8.2 to 1.9 s. The store's own cold work is about 0.2 s, but the bench's single
-      236 MB JSON file costs 0.8 s to save cold and 1.8 s to load and save warm (v8
-      serialization would take 0.5 s): give records a binary format under the
-      Maligator cache, keyed by compiler identity, that writes only new records, and
-      wire it into `build`. Records name other functions by whole key, so the 100
-      callers of the shift edit's 14 changed functions render again; naming them by
-      the key's own-identity lanes would restore them. Warm emission still spends
-      1.8 s outside rendering: image validation 0.28 s, partition hashing 0.32 s,
-      image parts 0.28 s, reference preparation 0.19 s. The native driver restores
-      the same counts and emits C in 1.8 to 2.0 s instead of 9.5 s, but its wall
-      drops only 3 s of 79: the JSON codec takes 1.9 to 2.3 s and the key request
-      1.1 s. Then store lowered functions by the same key, and run the edit fuzz
-      with the render store, including a restarted process.
+      Rendered C is stored by key in the Maligator cache
+      (`src/native-render-cache.ts`): `build` opts in with `MAL_NATIVE_RENDER_STORE=1`
+      and the self-compile bench with `MAL_SELF_COMPILE_RENDER_STORE`. Segments of
+      binary records live under the compiler identity, and a build appends only what
+      it rendered. Records name other functions by symbol stem and the identity lanes
+      keys hash them by, so callers of a changed function restore, and warm, restarted
+      and fuzzed builds emit C byte-identical to a cache-disabled build. After the
+      ID-shifting edit 12,166 of 12,181 renders restore and after compareKeys 12,177;
+      the rest have new keys. On the native driver C emission drops from 9.0 to 3.1 s
+      and from 10.4 to 2.6 s, wall by 5.0 and 8.9 s of about 80 and instructions by
+      6.6 and 6.9%, so the saving approaches the emission it removes, less the key
+      request. Cold, the store costs 2.9 to 3.6% more instructions: the key request
+      adds 1.2 to 1.8 s, and writing 237 MB takes 2.0 to 2.1 s, nearly all of it
+      encoding, which Node does in 0.6 to 0.8 s. Warm emission still spends 0.8 to
+      1.1 s reading and decoding records and 1.6 s outside rendering: image
+      validation, partition hashing, image parts and reference preparation. The store
+      adds four modules to the CLI's static imports; in source mode `bench:dx`'s dev
+      leaf edit may run 15 to 20 ms slower (ranges overlap), and the native CLI pair
+      is unmeasured. Then make the key request and the native encoder cheap enough to
+      run the store by default, and store lowered functions by the same key.
 
 - [ ] Make the analyses behind `value-kind-observation-folding` and
       `fold-static-property-reads` cheaper. No check without an analysis skips their
