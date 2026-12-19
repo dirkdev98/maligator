@@ -621,11 +621,18 @@ Runtime eval may remove source closure without invalidating authority closure.
       to encode and 41 ms to take in. Owner re-verification (0.71 s) is the largest
       remaining charge.
 
-- [ ] Bound the staged-write and witness payload for the primary worker join. The
-      read journal of the frozen self-compile (98,659 reads and 81,384 static-cell
-      answers, 4.6 MB) encodes in 33 ms and is taken in order in 41 ms on Node.
-      Staged writes, witness forks and static-cell attempts still need a data form
-      with numbered revisions and a priced validator.
+- [ ] Give static-cell attempts a data form. They are the only primary attempts that
+      cannot commit from bytes: 5,984 of 12,593 on the frozen self-compile, 8.7 s of
+      11.2 s attempt time. Most of their state is already plain data: memo lookups only
+      check that the committed memo lacks a key, cell reads are write counts per cell,
+      budgets are numbers, and 96% rescan their own function and clear the memo, so
+      publication is the own memo, the scan and counters. The work is in the replayed
+      parts: name the four foreign reads (allocation, writer fact, computed key,
+      constant field) by function, instruction and property, since their results are
+      already compared as text; encode use walks for the join's rewalk (46% of these
+      attempts); and resolve charged visit records, which are shared objects, by memo
+      key. Attempts that do round-trip average 10.7 KB (p95 36 KB, max 838 KB), mostly
+      the optimized record, and decode in 156 µs on Node.
 
 - [ ] Lower and render each function family on one compiler participant. A model of
       the frozen self-compile saves 6.2 to 12.5 s with four participants against a
@@ -658,15 +665,18 @@ Runtime eval may remove source closure without invalidating authority closure.
       224 to 509 when shares interleave. Measure three and four shares on the native
       driver with per-family residency.
 
-- [ ] Persist the input revision and effects of a primary session around its symbolic
-      function record. Canonicalize retired instruction storage and relocate staged
-      table writes and projected descriptions. At the ordered join, recheck reads and
-      work charges against committed state, then apply the result through ordinary
-      primary publication. After a one-function edit of the frozen Node self-compile,
-      12,510 of 12,593 input records keep their symbolic revision; reusing them saves
-      at most about 8.2 s of 59.7 s before validation and cache I/O. Program flow and
-      cross-call transforms still rerun. On the DX app's leaf edit the primary loop is
-      only 4% of the rebuild.
+- [ ] Persist primary attempts across builds. In one process an attempt already
+      commits from bytes (`roundTripAttempts`): reads, staged writes and its own
+      exclusion witness have a data form, checked at the serial position and
+      published through ordinary primary publication, with byte-identical output on
+      the frozen self-compile. Across builds it still needs symbolic names in the
+      attempt's function dictionary, a symbolic witness revision instead of the
+      per-process serial, an attempt store keyed by input revision, and the symbol
+      namespace inside the primary loop. After a one-function edit of the frozen Node
+      self-compile, 12,510 of 12,593 input records keep their symbolic revision.
+      Attempts with a data form save about 0.17 ms each over a rerun, about 1.1 s on
+      Node, before cache I/O. Program flow and cross-call transforms still rerun. On
+      the DX app's leaf edit the primary loop is only 4% of the rebuild.
 
 - [ ] Reuse native lowering and rendered C across `build` processes of large
       programs. After a one-function edit of the frozen Node self-compile, lowering
