@@ -1,1 +1,3 @@
-export function left(n) { return n + 1 }
+export function left(n) {
+	return n + 1;
+}

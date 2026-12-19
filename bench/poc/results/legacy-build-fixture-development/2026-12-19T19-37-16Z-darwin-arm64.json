@@ -1,0 +1,254 @@
+{
+	"manifest": {
+		"experiment": "legacy-build-fixture-development",
+		"command": [
+			"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
+			"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/legacy-builds.ts",
+			"--targets=fixture-development,fixture-production,cli"
+		],
+		"startedAt": "2026-12-19T19:37:16.246Z",
+		"revision": "ea4199e922829a924938562957a153da18f8d04b",
+		"dirty": [
+			"?? bench/poc/controls/",
+			"?? bench/poc/fixtures/legacy-graph/",
+			"?? bench/poc/pack/",
+			"?? bench/poc/publication/",
+			"?? bench/poc/results/",
+			"?? src/compiler/"
+		],
+		"host": {
+			"platform": "darwin",
+			"arch": "arm64",
+			"os": "Darwin 27.2.0",
+			"cpu": "Apple M3 Pro",
+			"cores": 11,
+			"performanceCores": 5,
+			"memoryBytes": 19327352832,
+			"power": "Now drawing from 'AC Power'",
+			"load": [2.67724609375, 2.8671875, 3]
+		},
+		"node": "v26.13.0",
+		"sdk": {
+			"version": "27.3",
+			"path": "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.3.sdk"
+		},
+		"linker": {
+			"path": "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ld",
+			"version": ""
+		},
+		"extra": {
+			"round": 0,
+			"repeat": 1,
+			"legacyRevision": "2fcc73ad99e5660bb6642937b50b26bb2f6bdbe1",
+			"clang": "Apple clang version 21.0.0 (clang-2100.5.3.3)",
+			"rustc": "",
+			"cargo": "",
+			"environment": {
+				"MALIGATOR_WORKERS": "1",
+				"MAL_BUILD_JOBS": "1",
+				"CARGO_BUILD_JOBS": "1",
+				"UV_THREADPOOL_SIZE": "1",
+				"MALIGATOR_CACHE_MAINTENANCE": "off",
+				"NODE_DISABLE_COMPILE_CACHE": "1",
+				"MACOSX_DEPLOYMENT_TARGET": "15.0"
+			}
+		}
+	},
+	"data": {
+		"target": "fixture-development",
+		"command": {
+			"label": "legacy build development",
+			"argv": [
+				"/usr/bin/time",
+				"-l",
+				"/usr/bin/nice",
+				"-n",
+				"15",
+				"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
+				"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/tree/src/index.ts",
+				"build",
+				"main.js",
+				"--verbose"
+			],
+			"cwd": ".cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/project",
+			"env": {
+				"MALIGATOR_WORKERS": "1",
+				"MAL_BUILD_JOBS": "1",
+				"CARGO_BUILD_JOBS": "1",
+				"UV_THREADPOOL_SIZE": "1",
+				"MALIGATOR_CACHE_MAINTENANCE": "off",
+				"NODE_DISABLE_COMPILE_CACHE": "1",
+				"MACOSX_DEPLOYMENT_TARGET": "15.0",
+				"MALIGATOR_CACHE_DIR": "/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/cache",
+				"TMPDIR": "/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/tmp"
+			},
+			"status": 0,
+			"signal": null,
+			"wallMs": 196472.26608300002,
+			"stdout": "/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/project/.cache/mal-build/development/project-2f257836\n",
+			"stderr": "[770345 chars dropped]\nure-development-2026-12-19T19-37-16.246Z/project/.cache/mal-build/development/project-2f257836.development-fragment-image-fb30b6a2a07a099db.c=<generated>/development-fragment-image-fb30b6a2a07a099db.c\" -c /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/project/.cache/mal-build/development/project-2f257836.development-fragment-image-fb30b6a2a07a099db.c -o /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/cache/v1/work/generated-object/9637-gAsSIG/4.o\n    Command: /usr/bin/cc -std=c2x -O2 -g0 -fno-omit-frame-pointer -DMAL_REALMS=0 -I /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/tree/runtime/src -I /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/tree/runtime/src/host -I /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/tree/runtime/src/runtime -I /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/tree/runtime/rust/include -I /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/tree/runtime/vendor/llhttp/include \"-ffile-prefix-map=/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/tree/runtime=<runtime>\" \"-ffile-prefix-map=/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/project/.cache/mal-build/development/project-2f257836.development-fragment-image-f5ba7a73551db1b6b.c=<generated>/development-fragment-image-f5ba7a73551db1b6b.c\" -c /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/project/.cache/mal-build/development/project-2f257836.development-fragment-image-f5ba7a73551db1b6b.c -o /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/cache/v1/work/generated-object/9637-gAsSIG/5.o\n    Command: /usr/bin/cc -std=c2x -O2 -g0 -fno-omit-frame-pointer -DMAL_REALMS=0 -I /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/tree/runtime/src -I /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/tree/runtime/src/host -I /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/tree/runtime/src/runtime -I /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/tree/runtime/rust/include -I /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/tree/runtime/vendor/llhttp/include \"-ffile-prefix-map=/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/tree/runtime=<runtime>\" \"-ffile-prefix-map=/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/project/.cache/mal-build/development/project-2f257836.development-fragment-assets.c=<generated>/development-fragment-assets.c\" -c /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/project/.cache/mal-build/development/project-2f257836.development-fragment-assets.c -o /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/cache/v1/work/generated-object/9637-gAsSIG/7.o\n    Command: /usr/bin/cc -std=c2x -O2 -g0 -fno-omit-frame-pointer -DMAL_REALMS=0 -I /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/tree/runtime/src -I /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/tree/runtime/src/host -I /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/tree/runtime/src/runtime -I /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/tree/runtime/rust/include -I /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/tree/runtime/vendor/llhttp/include \"-ffile-prefix-map=/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/tree/runtime=<runtime>\" \"-ffile-prefix-map=/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/project/.cache/mal-build/development/project-2f257836.worker-registry.c=<generated>/worker-registry.c\" -c /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/project/.cache/mal-build/development/project-2f257836.worker-registry.c -o /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/cache/v1/work/generated-object/9637-gAsSIG/8.o\n    Generated C object · code · fragment_f2e3e55c31a64a392-native-overlay-table: miss · source 41.3 KiB · object 9.1 KiB · compile 70.0 ms · CPU 60.0 ms · peak RSS 59.2 MiB · largest definitions mal_compiled_5230b7f4604ab205_fragment_f2e3e55c31a64a392 3.8 KiB, mal_compiled_16dde2d8f5b99e69_fragment_f2e3e55c31a64a392 3.5 KiB, mal_compiled_68715c5df278db06_fragment_f2e3e55c31a64a392 3.3 KiB · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/cache/v1/artifact-store-v3/blobs/sha256/0f/6f683b77a494360dcc392ae1ad34519a9e7d58bf127b4150529ff837399396\n    Generated C object · code · fragment_fb30b6a2a07a099db-native-overlay-table: miss · source 41.5 KiB · object 9.2 KiB · compile 70.0 ms · CPU 60.0 ms · peak RSS 59.2 MiB · largest definitions mal_compiled_62823b43ea543bee_fragment_fb30b6a2a07a099db 3.8 KiB, mal_compiled_a0396acd8ca5df5c_fragment_fb30b6a2a07a099db 3.6 KiB, mal_compiled_6a5de44dc15d7c76_fragment_fb30b6a2a07a099db 3.5 KiB · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/cache/v1/artifact-store-v3/blobs/sha256/64/4d7878e36cd8d80166fc11be470e6403afdbf1f64a27d75795caa670e74d1e\n    Generated C object · code · fragment_f5ba7a73551db1b6b-native-overlay-table: miss · source 28.4 KiB · object 8.4 KiB · compile 80.0 ms · CPU 80.0 ms · peak RSS 61.6 MiB · largest definitions mal_compiled_eb6d7f14d7fdce63_fragment_f5ba7a73551db1b6b 5.7 KiB, mal_compiled_ed6d823ad9fdd189_fragment_f5ba7a73551db1b6b 2.6 KiB, mal_compiled_ee6d83cdd8fdcff6_fragment_f5ba7a73551db1b6b 2.1 KiB · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/cache/v1/artifact-store-v3/blobs/sha256/8f/cc1f31f5b1e4de73b2b2f53c58331260feb1e4c40e4257e33602daff314493\n    Generated C object · data · development-fragment-image-f2e3e55c31a64a392: miss · source 435 B · object 2.2 KiB · compile 10.0 ms · CPU 0.0 ms · peak RSS 28.3 MiB · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/cache/v1/artifact-store-v3/blobs/sha256/0a/eb1a9f5cbf7d83c535058df24729a8045ac09c8d1ee93d8c2c29f01bcc3f81\n    Generated C object · data · development-fragment-image-fb30b6a2a07a099db: miss · source 435 B · object 2.2 KiB · compile 10.0 ms · CPU 0.0 ms · peak RSS 28.3 MiB · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/cache/v1/artifact-store-v3/blobs/sha256/2f/3cfc1b4de7e510ee54a7effd210e4068966f1a09520962f23d2d88c560723a\n    Generated C object · data · development-fragment-image-f5ba7a73551db1b6b: miss · source 435 B · object 2.1 KiB · compile 10.0 ms · CPU 0.0 ms · peak RSS 28.2 MiB · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/cache/v1/artifact-store-v3/blobs/sha256/9c/dc9d1a84f331b94d5f48e6e69c3af0fc0beaf0be17d9169b2807972a66303c\n    Generated C object · data · development-fragment-images: miss · source 1.3 KiB · object 1.7 KiB · compile 30.0 ms · CPU 30.0 ms · peak RSS 39.6 MiB · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/cache/v1/artifact-store-v3/blobs/sha256/2b/62a9d403e8bf890a13cd125e0a5b8623dafb0b5e870b49c304d702aba0bfbd\n    Generated C object · data · development-fragment-assets: miss · source 109 B · object 536 B · compile 30.0 ms · CPU 30.0 ms · peak RSS 39.6 MiB · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/cache/v1/artifact-store-v3/blobs/sha256/23/f4cfae7c26c7c5ad64d5700f7f7409aba0a406c830a4920be2206e7413e5e8\n    Generated C object · data · worker-registry: miss · source 87 B · object 544 B · compile 30.0 ms · CPU 30.0 ms · peak RSS 44.3 MiB · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/cache/v1/artifact-store-v3/blobs/sha256/94/8974166e9d8789fb390822dd9415524c2bf03c8840357965013bfad7e0e79c\n    Generated C object · driver · wire-language-components: miss · source 492 B · object 1.2 KiB · compile 30.0 ms · CPU 30.0 ms · peak RSS 39.9 MiB · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/cache/v1/artifact-store-v3/blobs/sha256/07/a072a5a790db71b24e3ff844e985a2da3868a26e7dada71c24c4bcaf034e1d\n    Generated C object · driver · <runtime>/fragment_main.c: miss · source 653 B · object 1.0 KiB · compile 20.0 ms · CPU 10.0 ms · peak RSS 37.0 MiB · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/cache/v1/artifact-store-v3/blobs/sha256/fb/a7c8194840fd0039e086020d31a0e7c4cfde49110bff6c0e5cfd457cc95863\n    Native phase · generated C objects: 536ms · 11 units\n    Binary cache: miss (8fda3d669e7b7e396361039aeabafa264c57a6a591da319fca7ca1a2cfcce265)\n    Command: /usr/bin/cc -std=c2x -O2 -g0 -fno-omit-frame-pointer -DMAL_REALMS=0 -I /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/tree/runtime/src -I /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/tree/runtime/src/host -I /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/tree/runtime/src/runtime -I /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/tree/runtime/rust/include -I /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/tree/runtime/vendor/llhttp/include \"-ffile-prefix-map=/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/tree/runtime=<runtime>\" /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/cache/v1/work/link/9637-e9CUwU/0000.o /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/cache/v1/work/link/9637-e9CUwU/0001.o /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/cache/v1/work/link/9637-e9CUwU/0002.o /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/cache/v1/work/link/9637-e9CUwU/0003.o /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/cache/v1/work/link/9637-e9CUwU/0004.o /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/cache/v1/work/link/9637-e9CUwU/0005.o /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/cache/v1/work/link/9637-e9CUwU/0006.o /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/cache/v1/work/link/9637-e9CUwU/0007.o /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/cache/v1/work/link/9637-e9CUwU/0008.o /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/cache/v1/work/link/9637-e9CUwU/0009.o /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/cache/v1/work/link/9637-e9CUwU/0010.o -Wl,-u,_mal_wire_language_components /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/cache/v1/work/link/9637-e9CUwU/0000.a /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/cache/v1/work/link/9637-e9CUwU/0001.a /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/cache/v1/work/link/9637-e9CUwU/0002.a /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/cache/v1/work/link/9637-e9CUwU/0003.a /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/cache/v1/work/link/9637-e9CUwU/0004.a /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/cache/v1/work/link/9637-e9CUwU/0005.a /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/cache/v1/work/link/9637-e9CUwU/0006.a -lc++ -Wl,-dead_strip -o /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/project/.cache/mal-build/development/project-2f257836\n    Native phase · link: 123ms · cache miss · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/project/.cache/mal-build/development/project-2f257836\n    Native phase · publish binary: 8ms · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/cache/v1/artifact-store-v3/blobs/sha256/07/4d99b016de9efc6ae0c48668af97340d5c69db375922dc09fbf8b16a0c1e46\n[+3m 15s] Build native binary completed in 3m 14s · runtime cache miss · rust cache miss · binary cache miss · 0/11 objects cached\nBuilt /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/project/.cache/mal-build/development/project-2f257836 in 3m 15s\n      196.47 real       174.76 user        14.20 sys\n          1307836416  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n             5569389  page reclaims\n              126099  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n               45582  messages sent\n                 488  messages received\n                 240  signals received\n               11116  voluntary context switches\n               68465  involuntary context switches\n         36102623426  instructions retired\n         12147320725  cycles elapsed\n           549639296  peak memory footprint\n"
+		},
+		"time": {
+			"realS": 196.47,
+			"userS": 174.76,
+			"sysS": 14.2,
+			"maxResidentBytes": 1307836416,
+			"instructionsRetired": 36102623426,
+			"cyclesElapsed": 12147320725,
+			"peakFootprintBytes": 549639296
+		},
+		"report": [
+			"    Profile: disabled",
+			"[+0ms] Resolve toolchain started",
+			"[+904ms] Resolve toolchain completed in 903ms · toolchain cache miss",
+			"    Target: arm64-apple-darwin27.2.0",
+			"    C compiler: /usr/bin/cc (Apple clang version 21.0.0 (clang-2100.5.3.3))",
+			"    Rust compiler: /Users/dirk/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/rustc (rustc 1.99.1 (58cf8f9c3 2026-10-13))",
+			"[+904ms] Compile modules started",
+			"[+1.0s] Compile modules completed in 118ms · frontend cache miss",
+			"    Frontend cache: miss (118ms)",
+			"    Module parses: 3 reused, 5 parsed",
+			"    Frontend phases: validation 0ms, graph 4ms, semantic 1ms, compile 96ms, serialize 6ms, workers 0ms",
+			"    Development fragments: 0 reused, 3 compiled",
+			"    Compiler phase · construct core ir: 8ms",
+			"    Compiler phase · optimize core ir: 49ms",
+			"    Compiler phase · core to execution: 4ms",
+			"    Compiler phase · core to native: 1ms",
+			"    Compiler phase · execution to image: 9ms",
+			"    Compiler phase · construct core ir: 1ms",
+			"    Compiler phase · optimize core ir: 8ms",
+			"    Compiler phase · core to execution: 1ms",
+			"    Compiler phase · core to native: 0ms",
+			"    Compiler phase · execution to image: 1ms",
+			"    Compiler phase · construct core ir: 2ms",
+			"    Compiler phase · optimize core ir: 10ms",
+			"[+1.0s] Collect assets started",
+			"[+1.0s] Collect assets completed in 0ms",
+			"    Functions: 17",
+			"    Instructions: 156",
+			"    Native compile jobs: 1",
+			"[+1.0s] Generate native code started",
+			"[+1.1s] Generate native code completed in 35ms",
+			"    Translation units: 9",
+			"    Generated C bytes: 116710",
+			"[+1.1s] Build native binary started",
+			"    Native phase · write generated C: 1ms · 9 units",
+			"    Runtime cache: miss (3341291a9f5c3aa06ad2a34716d116e22efeb83c8ffcdd28f3b33eb5d3d507ff)",
+			"    Native phase · runtime C projection: 7.6s · 245 units",
+			"    Native phase · runtime C object compile: 45.3s · 245 units",
+			"    Native phase · runtime C · engine: 46ms · 134 units · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/cache/v1/work/runtime/build-7wxqxM/libLibMaligator.a",
+			"    Native phase · runtime C · host: 29ms · 23 units · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/cache/v1/work/runtime/build-7wxqxM/libMalHost.a",
+			"    Native phase · runtime C · runtime: 46ms · 88 units · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/cache/v1/work/runtime/build-7wxqxM/libMalRuntime.a",
+			"    Native phase · runtime local build: 53.5s · cache miss · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/cache/v1/artifact-store-v3/blobs/sha256/b1/de3b672f37f5a4a70c70de33b6218accd757dae3062dab64400229dbf27096",
+			"    Native phase · runtime: 53.5s · cache miss · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/cache/v1/artifact-store-v3/blobs/sha256/b1/de3b672f37f5a4a70c70de33b6218accd757dae3062dab64400229dbf27096",
+			"    Rust cache: miss (/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/cache/v1/work/rust/175ff40a6457cca0f1fe343099525dc12f7146a57bf7534480f76915b77b0870/target/release/libmal_rust.a)",
+			"    Native phase · rust local build: 2m 20s · cache miss",
+			"    Native phase · rust: 2m 20s · cache miss · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/cache/v1/artifact-store-v3/blobs/sha256/56/239a22a92fffa7c1243d4e451b6d1d702980d63347d79488edf4cfa04f114e",
+			"    Native phase · generated C projection: 343ms · 11 units",
+			"    Native phase · generated C objects: 536ms · 11 units",
+			"    Binary cache: miss (8fda3d669e7b7e396361039aeabafa264c57a6a591da319fca7ca1a2cfcce265)",
+			"    Native phase · link: 123ms · cache miss · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/project/.cache/mal-build/development/project-2f257836",
+			"    Native phase · publish binary: 8ms · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/cache/v1/artifact-store-v3/blobs/sha256/07/4d99b016de9efc6ae0c48668af97340d5c69db375922dc09fbf8b16a0c1e46",
+			"[+3m 15s] Build native binary completed in 3m 14s · runtime cache miss · rust cache miss · binary cache miss · 0/11 objects cached",
+			"Built /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/fixture-development-2026-12-19T19-37-16.246Z/project/.cache/mal-build/development/project-2f257836 in 3m 15s"
+		],
+		"cache": {
+			"hits": 0,
+			"misses": 10
+		},
+		"cacheBytes": 825884672,
+		"projectCacheBytes": 13213696,
+		"executable": {
+			"path": "project/.cache/mal-build/development/project-2f257836",
+			"bytes": 13060944,
+			"sha256": "074d99b016de9efc6ae0c48668af97340d5c69db375922dc09fbf8b16a0c1e46",
+			"textSegmentBytes": 11337728,
+			"dataSegmentBytes": 114688,
+			"linkeditSegmentBytes": 1392640,
+			"textSectionBytes": 9183336,
+			"signatureValid": true,
+			"signatureCheck": ""
+		},
+		"oracle": [
+			{
+				"input": "7",
+				"expected": {
+					"status": 0,
+					"stdout": "8 14\n"
+				},
+				"actual": {
+					"status": 0,
+					"stdout": "8 14\n",
+					"stderr": ""
+				},
+				"matches": true
+			},
+			{
+				"input": "0",
+				"expected": {
+					"status": 0,
+					"stdout": "1 0\n"
+				},
+				"actual": {
+					"status": 0,
+					"stdout": "1 0\n",
+					"stderr": ""
+				},
+				"matches": true
+			},
+			{
+				"input": "-3",
+				"expected": {
+					"status": 0,
+					"stdout": "-2 -6\n"
+				},
+				"actual": {
+					"status": 0,
+					"stdout": "-2 -6\n",
+					"stderr": ""
+				},
+				"matches": true
+			},
+			{
+				"input": "2.5",
+				"expected": {
+					"status": 0,
+					"stdout": "3.5 5\n"
+				},
+				"actual": {
+					"status": 0,
+					"stdout": "3.5 5\n",
+					"stderr": ""
+				},
+				"matches": true
+			},
+			{
+				"input": "x",
+				"expected": {
+					"status": 0,
+					"stdout": "NaN NaN\n"
+				},
+				"actual": {
+					"status": 0,
+					"stdout": "NaN NaN\n",
+					"stderr": ""
+				},
+				"matches": true
+			},
+			{
+				"input": "9007199254740993",
+				"expected": {
+					"status": 0,
+					"stdout": "9007199254740992 18014398509481984\n"
+				},
+				"actual": {
+					"status": 0,
+					"stdout": "9007199254740992 18014398509481984\n",
+					"stderr": ""
+				},
+				"matches": true
+			}
+		],
+		"passed": true
+	}
+}

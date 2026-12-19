@@ -1,0 +1,129 @@
+{
+	"manifest": {
+		"experiment": "controls-dependencies",
+		"command": [
+			"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
+			"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/design-checks.ts",
+			"--repeat=3"
+		],
+		"startedAt": "2026-12-19T19:49:39.438Z",
+		"revision": "ea4199e922829a924938562957a153da18f8d04b",
+		"dirty": [
+			"?? bench/poc/controls/",
+			"?? bench/poc/fixtures/legacy-graph/",
+			"?? bench/poc/pack/",
+			"?? bench/poc/publication/",
+			"?? bench/poc/results/",
+			"?? bench/poc/runtime-boundary/",
+			"?? bench/poc/two-function/",
+			"?? src/compiler/",
+			"?? src/driver/",
+			"?? src/store/",
+			"?? tests/poc/"
+		],
+		"host": {
+			"platform": "darwin",
+			"arch": "arm64",
+			"os": "Darwin 27.2.0",
+			"cpu": "Apple M3 Pro",
+			"cores": 11,
+			"performanceCores": 5,
+			"memoryBytes": 19327352832,
+			"power": "Now drawing from 'AC Power'",
+			"load": [7.5869140625, 6.26806640625, 4.61376953125]
+		},
+		"node": "v26.13.0",
+		"sdk": {
+			"version": "27.3",
+			"path": "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.3.sdk"
+		},
+		"linker": {
+			"path": "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ld",
+			"version": ""
+		},
+		"extra": {
+			"repeat": 3,
+			"script": "bench/poc/controls/poc-dependencies.mjs"
+		}
+	},
+	"data": {
+		"reference": "Linux x86-64, Node 24.24.0, as first reported",
+		"runs": [
+			{
+				"command": {
+					"label": "dependencies round 0",
+					"argv": [
+						"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
+						"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/poc-dependencies.mjs"
+					],
+					"cwd": ".cache/poc/controls/design-checks",
+					"env": {},
+					"status": 0,
+					"signal": null,
+					"wallMs": 485.16491700000006,
+					"stdout": "correct 70 70 70 90 90\nstale 70 70 70 70 90\n",
+					"stderr": ""
+				},
+				"measured": {
+					"correct": [70, 70, 70, 90, 90],
+					"stale": [70, 70, 70, 70, 90]
+				},
+				"expected": {
+					"correct": [70, 70, 70, 90, 90],
+					"stale": [70, 70, 70, 70, 90]
+				},
+				"matches": true
+			},
+			{
+				"command": {
+					"label": "dependencies round 1",
+					"argv": [
+						"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
+						"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/poc-dependencies.mjs"
+					],
+					"cwd": ".cache/poc/controls/design-checks",
+					"env": {},
+					"status": 0,
+					"signal": null,
+					"wallMs": 470.5931660000001,
+					"stdout": "correct 70 70 70 90 90\nstale 70 70 70 70 90\n",
+					"stderr": ""
+				},
+				"measured": {
+					"correct": [70, 70, 70, 90, 90],
+					"stale": [70, 70, 70, 70, 90]
+				},
+				"expected": {
+					"correct": [70, 70, 70, 90, 90],
+					"stale": [70, 70, 70, 70, 90]
+				},
+				"matches": true
+			},
+			{
+				"command": {
+					"label": "dependencies round 2",
+					"argv": [
+						"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
+						"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/poc-dependencies.mjs"
+					],
+					"cwd": ".cache/poc/controls/design-checks",
+					"env": {},
+					"status": 0,
+					"signal": null,
+					"wallMs": 470.32870900000034,
+					"stdout": "correct 70 70 70 90 90\nstale 70 70 70 70 90\n",
+					"stderr": ""
+				},
+				"measured": {
+					"correct": [70, 70, 70, 90, 90],
+					"stale": [70, 70, 70, 70, 90]
+				},
+				"expected": {
+					"correct": [70, 70, 70, 90, 90],
+					"stale": [70, 70, 70, 70, 90]
+				},
+				"matches": true
+			}
+		]
+	}
+}

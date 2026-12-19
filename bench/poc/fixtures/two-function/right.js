@@ -1,1 +1,3 @@
-export function right(n) { return n * 2 }
+export function right(n) {
+	return n * 2;
+}

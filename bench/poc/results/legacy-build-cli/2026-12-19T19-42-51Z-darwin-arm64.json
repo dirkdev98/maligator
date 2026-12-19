@@ -1,0 +1,251 @@
+{
+	"manifest": {
+		"experiment": "legacy-build-cli",
+		"command": [
+			"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
+			"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/legacy-builds.ts",
+			"--targets=fixture-development,fixture-production,cli"
+		],
+		"startedAt": "2026-12-19T19:42:51.302Z",
+		"revision": "ea4199e922829a924938562957a153da18f8d04b",
+		"dirty": [
+			"?? bench/poc/controls/",
+			"?? bench/poc/fixtures/legacy-graph/",
+			"?? bench/poc/pack/",
+			"?? bench/poc/publication/",
+			"?? bench/poc/results/",
+			"?? src/compiler/",
+			"?? src/driver/",
+			"?? src/store/"
+		],
+		"host": {
+			"platform": "darwin",
+			"arch": "arm64",
+			"os": "Darwin 27.2.0",
+			"cpu": "Apple M3 Pro",
+			"cores": 11,
+			"performanceCores": 5,
+			"memoryBytes": 19327352832,
+			"power": "Now drawing from 'AC Power'",
+			"load": [4.197265625, 3.29833984375, 3.103515625]
+		},
+		"node": "v26.13.0",
+		"sdk": {
+			"version": "27.3",
+			"path": "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.3.sdk"
+		},
+		"linker": {
+			"path": "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ld",
+			"version": ""
+		},
+		"extra": {
+			"round": 0,
+			"repeat": 1,
+			"legacyRevision": "2fcc73ad99e5660bb6642937b50b26bb2f6bdbe1",
+			"clang": "Apple clang version 21.0.0 (clang-2100.5.3.3)",
+			"rustc": "",
+			"cargo": "",
+			"environment": {
+				"MALIGATOR_WORKERS": "1",
+				"MAL_BUILD_JOBS": "1",
+				"CARGO_BUILD_JOBS": "1",
+				"UV_THREADPOOL_SIZE": "1",
+				"MALIGATOR_CACHE_MAINTENANCE": "off",
+				"NODE_DISABLE_COMPILE_CACHE": "1",
+				"MACOSX_DEPLOYMENT_TARGET": "15.0"
+			}
+		}
+	},
+	"data": {
+		"target": "cli",
+		"command": {
+			"label": "legacy product CLI",
+			"argv": [
+				"/usr/bin/time",
+				"-l",
+				"/usr/bin/nice",
+				"-n",
+				"15",
+				"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
+				"--max-old-space-size=8192",
+				"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/legacy-product-cli.ts",
+				"--tree=/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/tree",
+				"--out=/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/cli-2026-12-19T19-42-51.302Z/out"
+			],
+			"cwd": ".",
+			"env": {
+				"MALIGATOR_WORKERS": "1",
+				"MAL_BUILD_JOBS": "1",
+				"CARGO_BUILD_JOBS": "1",
+				"UV_THREADPOOL_SIZE": "1",
+				"MALIGATOR_CACHE_MAINTENANCE": "off",
+				"NODE_DISABLE_COMPILE_CACHE": "1",
+				"MACOSX_DEPLOYMENT_TARGET": "15.0",
+				"MALIGATOR_CACHE_DIR": "/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/cli-2026-12-19T19-42-51.302Z/cache",
+				"TMPDIR": "/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/cli-2026-12-19T19-42-51.302Z/tmp"
+			},
+			"status": 0,
+			"signal": null,
+			"wallMs": 2517242.351375,
+			"stdout": "/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/cli-2026-12-19T19-42-51.302Z/out/maligator-f76c2d4d\n",
+			"stderr": "[poc 431 ms] legacy product builder loaded\n[poc 431 ms] preparing the embedded eval compiler\n[poc 30747 ms] selecting the native toolchain\n[poc 31895 ms] analyzing and compiling the product CLI\n[poc 34140 ms] product CLI construct core ir\n[poc 38084 ms] product CLI construct core ir complete\n[poc 38084 ms] product CLI optimize core ir\n[poc 65142 ms] product CLI optimize core ir complete\n[poc 65142 ms] product CLI core to execution\n[poc 69004 ms] product CLI core to execution complete\n[poc 69004 ms] product CLI core to native\n[poc 74061 ms] product CLI core to native complete\n[poc 74062 ms] product CLI execution to image\n[poc 84963 ms] product CLI execution to image complete\n[poc 84963 ms] embedding product CLI assets\n[poc 87369 ms] emitting the product CLI translation units\n[poc 103013 ms] product CLI translation units ready\n[poc 103014 ms] linking the product CLI\n[poc 104152 ms] runtime cache miss: ac1e5b0bd16ae72752249ed803b481cab013dd6d83ecfd5909494ab5e12b4c50\n[poc 154167 ms] rust cache miss: /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/cli-2026-12-19T19-42-51.302Z/cache/v1/work/rust/175ff40a6457cca0f1fe343099525dc12f7146a57bf7534480f76915b77b0870/target/release/libmal_rust.a\n[poc 1144521 ms] binary cache miss: fc7e8de2767de0469e03fcfee4eac596945d67048c6d81d72c0d4c900191755b\n[poc 2516973 ms] product CLI native objects: rebuilt 1045 of 1045; link miss in 1372.10 s\n[poc 2516973 ms] product CLI ready: /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/cli-2026-12-19T19-42-51.302Z/out/maligator-f76c2d4d\n[poc 2516973 ms] done\n     2517.27 real      2481.17 user        91.06 sys\n          4135960576  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n            20566661  page reclaims\n              514967  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                 868  messages sent\n                 402  messages received\n                1274  signals received\n               36227  voluntary context switches\n             1026322  involuntary context switches\n       2020495044114  instructions retired\n        771484934307  cycles elapsed\n          6137468440  peak memory footprint\n"
+		},
+		"time": {
+			"realS": 2517.27,
+			"userS": 2481.17,
+			"sysS": 91.06,
+			"maxResidentBytes": 4135960576,
+			"instructionsRetired": 2020495044114,
+			"cyclesElapsed": 771484934307,
+			"peakFootprintBytes": 6137468440
+		},
+		"report": [
+			"[poc 431 ms] legacy product builder loaded",
+			"[poc 431 ms] preparing the embedded eval compiler",
+			"[poc 30747 ms] selecting the native toolchain",
+			"[poc 31895 ms] analyzing and compiling the product CLI",
+			"[poc 34140 ms] product CLI construct core ir",
+			"[poc 38084 ms] product CLI construct core ir complete",
+			"[poc 38084 ms] product CLI optimize core ir",
+			"[poc 65142 ms] product CLI optimize core ir complete",
+			"[poc 65142 ms] product CLI core to execution",
+			"[poc 69004 ms] product CLI core to execution complete",
+			"[poc 69004 ms] product CLI core to native",
+			"[poc 74061 ms] product CLI core to native complete",
+			"[poc 74062 ms] product CLI execution to image",
+			"[poc 84963 ms] product CLI execution to image complete",
+			"[poc 84963 ms] embedding product CLI assets",
+			"[poc 87369 ms] emitting the product CLI translation units",
+			"[poc 103013 ms] product CLI translation units ready",
+			"[poc 103014 ms] linking the product CLI",
+			"[poc 104152 ms] runtime cache miss: ac1e5b0bd16ae72752249ed803b481cab013dd6d83ecfd5909494ab5e12b4c50",
+			"[poc 154167 ms] rust cache miss: /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/cli-2026-12-19T19-42-51.302Z/cache/v1/work/rust/175ff40a6457cca0f1fe343099525dc12f7146a57bf7534480f76915b77b0870/target/release/libmal_rust.a",
+			"[poc 1144521 ms] binary cache miss: fc7e8de2767de0469e03fcfee4eac596945d67048c6d81d72c0d4c900191755b",
+			"[poc 2516973 ms] product CLI native objects: rebuilt 1045 of 1045; link miss in 1372.10 s",
+			"[poc 2516973 ms] product CLI ready: /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/cli-2026-12-19T19-42-51.302Z/out/maligator-f76c2d4d",
+			"[poc 2516973 ms] done"
+		],
+		"stages": [
+			{
+				"atMs": 431,
+				"message": "legacy product builder loaded"
+			},
+			{
+				"atMs": 431,
+				"message": "preparing the embedded eval compiler"
+			},
+			{
+				"atMs": 30747,
+				"message": "selecting the native toolchain"
+			},
+			{
+				"atMs": 31895,
+				"message": "analyzing and compiling the product CLI"
+			},
+			{
+				"atMs": 34140,
+				"message": "product CLI construct core ir"
+			},
+			{
+				"atMs": 38084,
+				"message": "product CLI construct core ir complete"
+			},
+			{
+				"atMs": 38084,
+				"message": "product CLI optimize core ir"
+			},
+			{
+				"atMs": 65142,
+				"message": "product CLI optimize core ir complete"
+			},
+			{
+				"atMs": 65142,
+				"message": "product CLI core to execution"
+			},
+			{
+				"atMs": 69004,
+				"message": "product CLI core to execution complete"
+			},
+			{
+				"atMs": 69004,
+				"message": "product CLI core to native"
+			},
+			{
+				"atMs": 74061,
+				"message": "product CLI core to native complete"
+			},
+			{
+				"atMs": 74062,
+				"message": "product CLI execution to image"
+			},
+			{
+				"atMs": 84963,
+				"message": "product CLI execution to image complete"
+			},
+			{
+				"atMs": 84963,
+				"message": "embedding product CLI assets"
+			},
+			{
+				"atMs": 87369,
+				"message": "emitting the product CLI translation units"
+			},
+			{
+				"atMs": 103013,
+				"message": "product CLI translation units ready"
+			},
+			{
+				"atMs": 103014,
+				"message": "linking the product CLI"
+			},
+			{
+				"atMs": 104152,
+				"message": "runtime cache miss: ac1e5b0bd16ae72752249ed803b481cab013dd6d83ecfd5909494ab5e12b4c50"
+			},
+			{
+				"atMs": 154167,
+				"message": "rust cache miss: /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/cli-2026-12-19T19-42-51.302Z/cache/v1/work/rust/175ff40a6457cca0f1fe343099525dc12f7146a57bf7534480f76915b77b0870/target/release/libmal_rust.a"
+			},
+			{
+				"atMs": 1144521,
+				"message": "binary cache miss: fc7e8de2767de0469e03fcfee4eac596945d67048c6d81d72c0d4c900191755b"
+			},
+			{
+				"atMs": 2516973,
+				"message": "product CLI native objects: rebuilt 1045 of 1045; link miss in 1372.10 s"
+			},
+			{
+				"atMs": 2516973,
+				"message": "product CLI ready: /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/builds/cli-2026-12-19T19-42-51.302Z/out/maligator-f76c2d4d"
+			},
+			{
+				"atMs": 2516973,
+				"message": "done"
+			}
+		],
+		"cache": {
+			"hits": 0,
+			"misses": 3
+		},
+		"cacheBytes": 1842159616,
+		"outBytes": 672120832,
+		"executable": {
+			"path": "out/maligator-f76c2d4d",
+			"bytes": 242012528,
+			"sha256": "bf6f0e73f18fa33e4662147b82f1bc878e8e8dbeb9a32dee379d1880963ae8d0",
+			"textSegmentBytes": 228933632,
+			"dataSegmentBytes": 5799936,
+			"linkeditSegmentBytes": 8339456,
+			"textSectionBytes": 43800892,
+			"signatureValid": true,
+			"signatureCheck": ""
+		},
+		"smoke": {
+			"status": 0,
+			"stdout": "0.1.0-alpha.38",
+			"matches": true,
+			"expectedVersion": "0.1.0-alpha.38"
+		},
+		"passed": true
+	}
+}

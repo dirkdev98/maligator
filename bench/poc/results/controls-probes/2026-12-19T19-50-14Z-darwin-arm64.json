@@ -1,0 +1,1149 @@
+{
+	"manifest": {
+		"experiment": "controls-probes",
+		"command": [
+			"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
+			"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/probes.ts",
+			"--repeat=3"
+		],
+		"startedAt": "2026-12-19T19:50:14.212Z",
+		"revision": "ea4199e922829a924938562957a153da18f8d04b",
+		"dirty": [
+			"?? bench/poc/controls/",
+			"?? bench/poc/fixtures/legacy-graph/",
+			"?? bench/poc/pack/",
+			"?? bench/poc/publication/",
+			"?? bench/poc/results/",
+			"?? bench/poc/runtime-boundary/",
+			"?? bench/poc/two-function/",
+			"?? src/compiler/",
+			"?? src/driver/",
+			"?? src/store/",
+			"?? tests/poc/"
+		],
+		"host": {
+			"platform": "darwin",
+			"arch": "arm64",
+			"os": "Darwin 27.2.0",
+			"cpu": "Apple M3 Pro",
+			"cores": 11,
+			"performanceCores": 5,
+			"memoryBytes": 19327352832,
+			"power": "Now drawing from 'AC Power'",
+			"load": [6.9501953125, 6.2529296875, 4.67431640625]
+		},
+		"node": "v26.13.0",
+		"sdk": {
+			"version": "27.3",
+			"path": "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.3.sdk"
+		},
+		"linker": {
+			"path": "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ld",
+			"version": ""
+		},
+		"extra": {
+			"repeat": 3,
+			"targets": ["darwin", "linux-amd64", "linux-arm64"],
+			"docker": "29.8.2 linux/arm64",
+			"orbstack": "Version: 2.2.5 (2020500)",
+			"images": {
+				"amd64": "sha256:a266399daba0040fc86e4be2b4f076df939265fe7f924814e71542bba94f9c9c linux/amd64",
+				"arm64": "sha256:e96c75d449f9f8678d342bba53dd979883e60d0a9bcf317d1e53af5d55ac78fc linux/arm64",
+				"tag": "node:26-slim"
+			}
+		}
+	},
+	"data": {
+		"runs": [
+			{
+				"round": 0,
+				"host": "darwin-arm64 (native)",
+				"probe": "maligator-arm64.mjs",
+				"command": {
+					"label": "darwin-arm64 maligator-arm64.mjs --keep",
+					"argv": [
+						"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
+						"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/probes/maligator-arm64.mjs",
+						"--keep"
+					],
+					"cwd": ".",
+					"env": {
+						"TMPDIR": "/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/controls/probes/macho-2E3jyc"
+					},
+					"status": 0,
+					"signal": null,
+					"wallMs": 203.50216600000005,
+					"stdout": "PASS 8 14 (exit 142)\nPASS 10 14 (exit 174)\nPASS  Four Mach-O objects, two external BRANCH26 records in main.o\n/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/controls/probes/macho-2E3jyc/maligator-arm64-g0S7cT\n",
+					"stderr": ""
+				},
+				"probeWallMs": 203.50216600000005,
+				"stages": {
+					"objectEmission": "executed",
+					"formatInspection": "executed",
+					"link": "executed",
+					"execution": "executed",
+					"executions": [
+						{
+							"left": 8,
+							"right": 14,
+							"exit": 142
+						},
+						{
+							"left": 10,
+							"right": 14,
+							"exit": 174
+						}
+					],
+					"expectedExecutions": [
+						{
+							"left": 8,
+							"right": 14,
+							"exit": 142
+						},
+						{
+							"left": 10,
+							"right": 14,
+							"exit": 174
+						}
+					],
+					"independentInspection": {
+						"tool": "xcrun llvm-objdump --macho -d -r",
+						"objects": ["left-1.o", "left-3.o", "main.o", "right.o"],
+						"instructionCount": 17,
+						"instructions": [
+							"0:\tadd\tw0, w0, #0x1",
+							"4:\tret",
+							"0:\tadd\tw0, w0, #0x3",
+							"4:\tret",
+							"0:\tstp\tx29, x30, [sp, #-0x20]!",
+							"4:\tmov\tx29, sp",
+							"8:\tmov\tw0, #0x7",
+							"c:\tbl\t_left",
+							"10:\tstr\tw0, [sp, #0x10]",
+							"14:\tmov\tw0, #0x7",
+							"18:\tbl\t_right",
+							"1c:\tldr\tw1, [sp, #0x10]",
+							"20:\tadd\tw0, w0, w1, lsl #4",
+							"24:\tldp\tx29, x30, [sp], #0x20",
+							"28:\tret",
+							"0:\tadd\tw0, w0, w0",
+							"4:\tret"
+						],
+						"relocations": [
+							{
+								"offset": 24,
+								"target": "_right"
+							},
+							{
+								"offset": 12,
+								"target": "_left"
+							}
+						],
+						"expected": {
+							"instructionCount": 17,
+							"relocations": [
+								{
+									"offset": 24,
+									"target": "_right"
+								},
+								{
+									"offset": 12,
+									"target": "_left"
+								}
+							]
+						},
+						"signatures": [
+							{
+								"executable": "app-1",
+								"status": 0,
+								"signature": "adhoc",
+								"codeDirectory": "v=20400 size=254 flags=0x20002(adhoc,linker-signed) hashes=5+0 location=embedded"
+							},
+							{
+								"executable": "app-3",
+								"status": 0,
+								"signature": "adhoc",
+								"codeDirectory": "v=20400 size=254 flags=0x20002(adhoc,linker-signed) hashes=5+0 location=embedded"
+							}
+						],
+						"status": 0
+					}
+				}
+			},
+			{
+				"round": 0,
+				"host": "darwin-arm64 (native)",
+				"probe": "maligator-direct-elf.mjs",
+				"command": {
+					"label": "darwin-arm64 maligator-direct-elf.mjs",
+					"argv": [
+						"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
+						"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/probes/maligator-direct-elf.mjs"
+					],
+					"cwd": ".",
+					"env": {},
+					"status": 1,
+					"signal": null,
+					"wallMs": 48.5848749999999,
+					"stdout": "",
+					"stderr": "node:internal/modules/run_main:111\n    triggerUncaughtException(\n    ^\n\nAssertionError [ERR_ASSERTION]: Requires Linux x86-64\n    at test (file:///Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/probes/maligator-direct-elf.mjs:158:3)\n    at file:///Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/probes/maligator-direct-elf.mjs:186:14\n    at ModuleJob.run (node:internal/modules/esm/module_job:569:25)\n    at async node:internal/modules/esm/loader:650:26\n    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:105:5) {\n  generatedMessage: false,\n  code: 'ERR_ASSERTION',\n  actual: false,\n  expected: true,\n  operator: '==',\n  diff: 'simple'\n}\n\nNode.js v26.13.0\n"
+				},
+				"stages": {
+					"functionEmission": "unsupported-host",
+					"imageWriting": "unsupported-host",
+					"link": "not-applicable",
+					"execution": "unsupported-host",
+					"reuseChecks": "unsupported-host",
+					"rows": [],
+					"reference": {
+						"host": "Linux x86-64, Node 24.24.0, empty PATH",
+						"rightOffset": {
+							"cold": 329,
+							"edit": 330
+						},
+						"displacement": {
+							"cold": 102,
+							"edit": 103
+						},
+						"outputs": {
+							"cold": "8 14",
+							"edit": "10 14"
+						}
+					}
+				}
+			},
+			{
+				"round": 0,
+				"host": "linux-amd64 (OrbStack container, Rosetta translation)",
+				"probe": "maligator-direct-elf.mjs",
+				"command": {
+					"label": "linux-amd64 maligator-direct-elf.mjs",
+					"argv": [
+						"docker",
+						"run",
+						"--rm",
+						"--pull=never",
+						"--platform",
+						"linux/amd64",
+						"-v",
+						"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/probes:/probes:ro",
+						"-e",
+						"PATH=",
+						"--entrypoint",
+						"/usr/local/bin/node",
+						"node:26-slim",
+						"--input-type=module",
+						"-e",
+						"import { spawnSync } from 'node:child_process';const started = performance.now();const run = spawnSync(process.execPath, process.argv.slice(1), { stdio: 'inherit' });process.stderr.write('probe-wall-ms=' + (performance.now() - started) + '\\n');process.exit(run.status ?? 1);",
+						"/probes/maligator-direct-elf.mjs"
+					],
+					"cwd": ".",
+					"env": {},
+					"status": 0,
+					"signal": null,
+					"wallMs": 4560.942916999999,
+					"stdout": "cold | emitted left + right | right at 329, rel32 +102 | 8 14\nrestart | emitted none | whole product hit | 8 14\nevicted executable | emitted none | right at 329, rel32 +102 | 8 14\nedit | emitted left | right at 330, rel32 +103 | 10 14\nindependent rebuild | emitted left + right | right at 330, rel32 +103 | 10 14\nPASS  5 builds, 50 correct outputs, 25 invalid inputs rejected, byte-identical rebuilds\n",
+					"stderr": "probe-wall-ms=3839.340824\n"
+				},
+				"probeWallMs": 3839.340824,
+				"stages": {
+					"functionEmission": "executed",
+					"imageWriting": "executed",
+					"link": "not-applicable",
+					"execution": "executed",
+					"reuseChecks": "executed",
+					"rows": [
+						{
+							"label": "cold",
+							"emitted": ["left", "right"],
+							"location": "right at 329, rel32 +102",
+							"rightOffset": 329,
+							"displacement": 102,
+							"output": "8 14"
+						},
+						{
+							"label": "restart",
+							"emitted": [],
+							"location": "whole product hit",
+							"output": "8 14"
+						},
+						{
+							"label": "evicted executable",
+							"emitted": [],
+							"location": "right at 329, rel32 +102",
+							"rightOffset": 329,
+							"displacement": 102,
+							"output": "8 14"
+						},
+						{
+							"label": "edit",
+							"emitted": ["left"],
+							"location": "right at 330, rel32 +103",
+							"rightOffset": 330,
+							"displacement": 103,
+							"output": "10 14"
+						},
+						{
+							"label": "independent rebuild",
+							"emitted": ["left", "right"],
+							"location": "right at 330, rel32 +103",
+							"rightOffset": 330,
+							"displacement": 103,
+							"output": "10 14"
+						}
+					],
+					"reference": {
+						"host": "Linux x86-64, Node 24.24.0, empty PATH",
+						"rightOffset": {
+							"cold": 329,
+							"edit": 330
+						},
+						"displacement": {
+							"cold": 102,
+							"edit": 103
+						},
+						"outputs": {
+							"cold": "8 14",
+							"edit": "10 14"
+						}
+					}
+				}
+			},
+			{
+				"round": 0,
+				"host": "linux-arm64 (OrbStack container, native arm64)",
+				"probe": "maligator-arm64.mjs",
+				"command": {
+					"label": "linux-arm64 maligator-arm64.mjs",
+					"argv": [
+						"docker",
+						"run",
+						"--rm",
+						"--pull=never",
+						"--platform",
+						"linux/arm64",
+						"-v",
+						"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/probes:/probes:ro",
+						"--entrypoint",
+						"/usr/local/bin/node",
+						"node:26-slim",
+						"--input-type=module",
+						"-e",
+						"import { spawnSync } from 'node:child_process';const started = performance.now();const run = spawnSync(process.execPath, process.argv.slice(1), { stdio: 'inherit' });process.stderr.write('probe-wall-ms=' + (performance.now() - started) + '\\n');process.exit(run.status ?? 1);",
+						"/probes/maligator-arm64.mjs"
+					],
+					"cwd": ".",
+					"env": {},
+					"status": 0,
+					"signal": null,
+					"wallMs": 393.2684170000002,
+					"stdout": "PASS  Four Mach-O objects, two external BRANCH26 records in main.o\nSKIP  Linking and execution require native arm64 Node on macOS\n",
+					"stderr": "probe-wall-ms=23.503462999999996\n"
+				},
+				"probeWallMs": 23.503462999999996,
+				"stages": {
+					"objectEmission": "executed",
+					"formatInspection": "executed",
+					"link": "unsupported-host",
+					"execution": "unsupported-host",
+					"executions": [],
+					"expectedExecutions": [
+						{
+							"left": 8,
+							"right": 14,
+							"exit": 142
+						},
+						{
+							"left": 10,
+							"right": 14,
+							"exit": 174
+						}
+					]
+				}
+			},
+			{
+				"round": 0,
+				"host": "linux-arm64 (OrbStack container, native arm64)",
+				"probe": "maligator-direct-elf.mjs",
+				"command": {
+					"label": "linux-arm64 maligator-direct-elf.mjs",
+					"argv": [
+						"docker",
+						"run",
+						"--rm",
+						"--pull=never",
+						"--platform",
+						"linux/arm64",
+						"-v",
+						"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/probes:/probes:ro",
+						"-e",
+						"PATH=",
+						"--entrypoint",
+						"/usr/local/bin/node",
+						"node:26-slim",
+						"--input-type=module",
+						"-e",
+						"import { spawnSync } from 'node:child_process';const started = performance.now();const run = spawnSync(process.execPath, process.argv.slice(1), { stdio: 'inherit' });process.stderr.write('probe-wall-ms=' + (performance.now() - started) + '\\n');process.exit(run.status ?? 1);",
+						"/probes/maligator-direct-elf.mjs"
+					],
+					"cwd": ".",
+					"env": {},
+					"status": 1,
+					"signal": null,
+					"wallMs": 376.9392090000001,
+					"stdout": "",
+					"stderr": "node:internal/modules/run_main:111\n    triggerUncaughtException(\n    ^\n\nAssertionError [ERR_ASSERTION]: Requires Linux x86-64\n    at test (file:///probes/maligator-direct-elf.mjs:158:3)\n    at file:///probes/maligator-direct-elf.mjs:186:14\n    at ModuleJobSync.run (node:internal/modules/esm/module_job:679:46)\n    at node:internal/modules/run_main:199:19\n    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:105:5) {\n  generatedMessage: false,\n  code: 'ERR_ASSERTION',\n  actual: false,\n  expected: true,\n  operator: '==',\n  diff: 'simple'\n}\n\nNode.js v26.15.1\nprobe-wall-ms=21.13315\n"
+				},
+				"stages": {
+					"functionEmission": "unsupported-host",
+					"imageWriting": "unsupported-host",
+					"link": "not-applicable",
+					"execution": "unsupported-host",
+					"reuseChecks": "unsupported-host",
+					"rows": [],
+					"reference": {
+						"host": "Linux x86-64, Node 24.24.0, empty PATH",
+						"rightOffset": {
+							"cold": 329,
+							"edit": 330
+						},
+						"displacement": {
+							"cold": 102,
+							"edit": 103
+						},
+						"outputs": {
+							"cold": "8 14",
+							"edit": "10 14"
+						}
+					}
+				}
+			},
+			{
+				"round": 1,
+				"host": "darwin-arm64 (native)",
+				"probe": "maligator-arm64.mjs",
+				"command": {
+					"label": "darwin-arm64 maligator-arm64.mjs --keep",
+					"argv": [
+						"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
+						"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/probes/maligator-arm64.mjs",
+						"--keep"
+					],
+					"cwd": ".",
+					"env": {
+						"TMPDIR": "/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/controls/probes/macho-bshnT3"
+					},
+					"status": 0,
+					"signal": null,
+					"wallMs": 216.22229099999913,
+					"stdout": "PASS 8 14 (exit 142)\nPASS 10 14 (exit 174)\nPASS  Four Mach-O objects, two external BRANCH26 records in main.o\n/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/controls/probes/macho-bshnT3/maligator-arm64-JiaoCY\n",
+					"stderr": ""
+				},
+				"probeWallMs": 216.22229099999913,
+				"stages": {
+					"objectEmission": "executed",
+					"formatInspection": "executed",
+					"link": "executed",
+					"execution": "executed",
+					"executions": [
+						{
+							"left": 8,
+							"right": 14,
+							"exit": 142
+						},
+						{
+							"left": 10,
+							"right": 14,
+							"exit": 174
+						}
+					],
+					"expectedExecutions": [
+						{
+							"left": 8,
+							"right": 14,
+							"exit": 142
+						},
+						{
+							"left": 10,
+							"right": 14,
+							"exit": 174
+						}
+					],
+					"independentInspection": {
+						"tool": "xcrun llvm-objdump --macho -d -r",
+						"objects": ["left-1.o", "left-3.o", "main.o", "right.o"],
+						"instructionCount": 17,
+						"instructions": [
+							"0:\tadd\tw0, w0, #0x1",
+							"4:\tret",
+							"0:\tadd\tw0, w0, #0x3",
+							"4:\tret",
+							"0:\tstp\tx29, x30, [sp, #-0x20]!",
+							"4:\tmov\tx29, sp",
+							"8:\tmov\tw0, #0x7",
+							"c:\tbl\t_left",
+							"10:\tstr\tw0, [sp, #0x10]",
+							"14:\tmov\tw0, #0x7",
+							"18:\tbl\t_right",
+							"1c:\tldr\tw1, [sp, #0x10]",
+							"20:\tadd\tw0, w0, w1, lsl #4",
+							"24:\tldp\tx29, x30, [sp], #0x20",
+							"28:\tret",
+							"0:\tadd\tw0, w0, w0",
+							"4:\tret"
+						],
+						"relocations": [
+							{
+								"offset": 24,
+								"target": "_right"
+							},
+							{
+								"offset": 12,
+								"target": "_left"
+							}
+						],
+						"expected": {
+							"instructionCount": 17,
+							"relocations": [
+								{
+									"offset": 24,
+									"target": "_right"
+								},
+								{
+									"offset": 12,
+									"target": "_left"
+								}
+							]
+						},
+						"signatures": [
+							{
+								"executable": "app-1",
+								"status": 0,
+								"signature": "adhoc",
+								"codeDirectory": "v=20400 size=254 flags=0x20002(adhoc,linker-signed) hashes=5+0 location=embedded"
+							},
+							{
+								"executable": "app-3",
+								"status": 0,
+								"signature": "adhoc",
+								"codeDirectory": "v=20400 size=254 flags=0x20002(adhoc,linker-signed) hashes=5+0 location=embedded"
+							}
+						],
+						"status": 0
+					}
+				}
+			},
+			{
+				"round": 1,
+				"host": "darwin-arm64 (native)",
+				"probe": "maligator-direct-elf.mjs",
+				"command": {
+					"label": "darwin-arm64 maligator-direct-elf.mjs",
+					"argv": [
+						"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
+						"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/probes/maligator-direct-elf.mjs"
+					],
+					"cwd": ".",
+					"env": {},
+					"status": 1,
+					"signal": null,
+					"wallMs": 44.528833000000304,
+					"stdout": "",
+					"stderr": "node:internal/modules/run_main:111\n    triggerUncaughtException(\n    ^\n\nAssertionError [ERR_ASSERTION]: Requires Linux x86-64\n    at test (file:///Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/probes/maligator-direct-elf.mjs:158:3)\n    at file:///Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/probes/maligator-direct-elf.mjs:186:14\n    at ModuleJob.run (node:internal/modules/esm/module_job:569:25)\n    at async node:internal/modules/esm/loader:650:26\n    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:105:5) {\n  generatedMessage: false,\n  code: 'ERR_ASSERTION',\n  actual: false,\n  expected: true,\n  operator: '==',\n  diff: 'simple'\n}\n\nNode.js v26.13.0\n"
+				},
+				"stages": {
+					"functionEmission": "unsupported-host",
+					"imageWriting": "unsupported-host",
+					"link": "not-applicable",
+					"execution": "unsupported-host",
+					"reuseChecks": "unsupported-host",
+					"rows": [],
+					"reference": {
+						"host": "Linux x86-64, Node 24.24.0, empty PATH",
+						"rightOffset": {
+							"cold": 329,
+							"edit": 330
+						},
+						"displacement": {
+							"cold": 102,
+							"edit": 103
+						},
+						"outputs": {
+							"cold": "8 14",
+							"edit": "10 14"
+						}
+					}
+				}
+			},
+			{
+				"round": 1,
+				"host": "linux-amd64 (OrbStack container, Rosetta translation)",
+				"probe": "maligator-direct-elf.mjs",
+				"command": {
+					"label": "linux-amd64 maligator-direct-elf.mjs",
+					"argv": [
+						"docker",
+						"run",
+						"--rm",
+						"--pull=never",
+						"--platform",
+						"linux/amd64",
+						"-v",
+						"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/probes:/probes:ro",
+						"-e",
+						"PATH=",
+						"--entrypoint",
+						"/usr/local/bin/node",
+						"node:26-slim",
+						"--input-type=module",
+						"-e",
+						"import { spawnSync } from 'node:child_process';const started = performance.now();const run = spawnSync(process.execPath, process.argv.slice(1), { stdio: 'inherit' });process.stderr.write('probe-wall-ms=' + (performance.now() - started) + '\\n');process.exit(run.status ?? 1);",
+						"/probes/maligator-direct-elf.mjs"
+					],
+					"cwd": ".",
+					"env": {},
+					"status": 0,
+					"signal": null,
+					"wallMs": 4422.99025,
+					"stdout": "cold | emitted left + right | right at 329, rel32 +102 | 8 14\nrestart | emitted none | whole product hit | 8 14\nevicted executable | emitted none | right at 329, rel32 +102 | 8 14\nedit | emitted left | right at 330, rel32 +103 | 10 14\nindependent rebuild | emitted left + right | right at 330, rel32 +103 | 10 14\nPASS  5 builds, 50 correct outputs, 25 invalid inputs rejected, byte-identical rebuilds\n",
+					"stderr": "probe-wall-ms=3675.399878\n"
+				},
+				"probeWallMs": 3675.399878,
+				"stages": {
+					"functionEmission": "executed",
+					"imageWriting": "executed",
+					"link": "not-applicable",
+					"execution": "executed",
+					"reuseChecks": "executed",
+					"rows": [
+						{
+							"label": "cold",
+							"emitted": ["left", "right"],
+							"location": "right at 329, rel32 +102",
+							"rightOffset": 329,
+							"displacement": 102,
+							"output": "8 14"
+						},
+						{
+							"label": "restart",
+							"emitted": [],
+							"location": "whole product hit",
+							"output": "8 14"
+						},
+						{
+							"label": "evicted executable",
+							"emitted": [],
+							"location": "right at 329, rel32 +102",
+							"rightOffset": 329,
+							"displacement": 102,
+							"output": "8 14"
+						},
+						{
+							"label": "edit",
+							"emitted": ["left"],
+							"location": "right at 330, rel32 +103",
+							"rightOffset": 330,
+							"displacement": 103,
+							"output": "10 14"
+						},
+						{
+							"label": "independent rebuild",
+							"emitted": ["left", "right"],
+							"location": "right at 330, rel32 +103",
+							"rightOffset": 330,
+							"displacement": 103,
+							"output": "10 14"
+						}
+					],
+					"reference": {
+						"host": "Linux x86-64, Node 24.24.0, empty PATH",
+						"rightOffset": {
+							"cold": 329,
+							"edit": 330
+						},
+						"displacement": {
+							"cold": 102,
+							"edit": 103
+						},
+						"outputs": {
+							"cold": "8 14",
+							"edit": "10 14"
+						}
+					}
+				}
+			},
+			{
+				"round": 1,
+				"host": "linux-arm64 (OrbStack container, native arm64)",
+				"probe": "maligator-arm64.mjs",
+				"command": {
+					"label": "linux-arm64 maligator-arm64.mjs",
+					"argv": [
+						"docker",
+						"run",
+						"--rm",
+						"--pull=never",
+						"--platform",
+						"linux/arm64",
+						"-v",
+						"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/probes:/probes:ro",
+						"--entrypoint",
+						"/usr/local/bin/node",
+						"node:26-slim",
+						"--input-type=module",
+						"-e",
+						"import { spawnSync } from 'node:child_process';const started = performance.now();const run = spawnSync(process.execPath, process.argv.slice(1), { stdio: 'inherit' });process.stderr.write('probe-wall-ms=' + (performance.now() - started) + '\\n');process.exit(run.status ?? 1);",
+						"/probes/maligator-arm64.mjs"
+					],
+					"cwd": ".",
+					"env": {},
+					"status": 0,
+					"signal": null,
+					"wallMs": 522.3144579999989,
+					"stdout": "PASS  Four Mach-O objects, two external BRANCH26 records in main.o\nSKIP  Linking and execution require native arm64 Node on macOS\n",
+					"stderr": "probe-wall-ms=24.087468\n"
+				},
+				"probeWallMs": 24.087468,
+				"stages": {
+					"objectEmission": "executed",
+					"formatInspection": "executed",
+					"link": "unsupported-host",
+					"execution": "unsupported-host",
+					"executions": [],
+					"expectedExecutions": [
+						{
+							"left": 8,
+							"right": 14,
+							"exit": 142
+						},
+						{
+							"left": 10,
+							"right": 14,
+							"exit": 174
+						}
+					]
+				}
+			},
+			{
+				"round": 1,
+				"host": "linux-arm64 (OrbStack container, native arm64)",
+				"probe": "maligator-direct-elf.mjs",
+				"command": {
+					"label": "linux-arm64 maligator-direct-elf.mjs",
+					"argv": [
+						"docker",
+						"run",
+						"--rm",
+						"--pull=never",
+						"--platform",
+						"linux/arm64",
+						"-v",
+						"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/probes:/probes:ro",
+						"-e",
+						"PATH=",
+						"--entrypoint",
+						"/usr/local/bin/node",
+						"node:26-slim",
+						"--input-type=module",
+						"-e",
+						"import { spawnSync } from 'node:child_process';const started = performance.now();const run = spawnSync(process.execPath, process.argv.slice(1), { stdio: 'inherit' });process.stderr.write('probe-wall-ms=' + (performance.now() - started) + '\\n');process.exit(run.status ?? 1);",
+						"/probes/maligator-direct-elf.mjs"
+					],
+					"cwd": ".",
+					"env": {},
+					"status": 1,
+					"signal": null,
+					"wallMs": 410.97391700000117,
+					"stdout": "",
+					"stderr": "node:internal/modules/run_main:111\n    triggerUncaughtException(\n    ^\n\nAssertionError [ERR_ASSERTION]: Requires Linux x86-64\n    at test (file:///probes/maligator-direct-elf.mjs:158:3)\n    at file:///probes/maligator-direct-elf.mjs:186:14\n    at ModuleJobSync.run (node:internal/modules/esm/module_job:679:46)\n    at node:internal/modules/run_main:199:19\n    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:105:5) {\n  generatedMessage: false,\n  code: 'ERR_ASSERTION',\n  actual: false,\n  expected: true,\n  operator: '==',\n  diff: 'simple'\n}\n\nNode.js v26.15.1\nprobe-wall-ms=30.951488999999995\n"
+				},
+				"stages": {
+					"functionEmission": "unsupported-host",
+					"imageWriting": "unsupported-host",
+					"link": "not-applicable",
+					"execution": "unsupported-host",
+					"reuseChecks": "unsupported-host",
+					"rows": [],
+					"reference": {
+						"host": "Linux x86-64, Node 24.24.0, empty PATH",
+						"rightOffset": {
+							"cold": 329,
+							"edit": 330
+						},
+						"displacement": {
+							"cold": 102,
+							"edit": 103
+						},
+						"outputs": {
+							"cold": "8 14",
+							"edit": "10 14"
+						}
+					}
+				}
+			},
+			{
+				"round": 2,
+				"host": "darwin-arm64 (native)",
+				"probe": "maligator-arm64.mjs",
+				"command": {
+					"label": "darwin-arm64 maligator-arm64.mjs --keep",
+					"argv": [
+						"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
+						"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/probes/maligator-arm64.mjs",
+						"--keep"
+					],
+					"cwd": ".",
+					"env": {
+						"TMPDIR": "/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/controls/probes/macho-d9iLTN"
+					},
+					"status": 0,
+					"signal": null,
+					"wallMs": 223.20558300000084,
+					"stdout": "PASS 8 14 (exit 142)\nPASS 10 14 (exit 174)\nPASS  Four Mach-O objects, two external BRANCH26 records in main.o\n/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/controls/probes/macho-d9iLTN/maligator-arm64-rrTH1c\n",
+					"stderr": ""
+				},
+				"probeWallMs": 223.20558300000084,
+				"stages": {
+					"objectEmission": "executed",
+					"formatInspection": "executed",
+					"link": "executed",
+					"execution": "executed",
+					"executions": [
+						{
+							"left": 8,
+							"right": 14,
+							"exit": 142
+						},
+						{
+							"left": 10,
+							"right": 14,
+							"exit": 174
+						}
+					],
+					"expectedExecutions": [
+						{
+							"left": 8,
+							"right": 14,
+							"exit": 142
+						},
+						{
+							"left": 10,
+							"right": 14,
+							"exit": 174
+						}
+					],
+					"independentInspection": {
+						"tool": "xcrun llvm-objdump --macho -d -r",
+						"objects": ["left-1.o", "left-3.o", "main.o", "right.o"],
+						"instructionCount": 17,
+						"instructions": [
+							"0:\tadd\tw0, w0, #0x1",
+							"4:\tret",
+							"0:\tadd\tw0, w0, #0x3",
+							"4:\tret",
+							"0:\tstp\tx29, x30, [sp, #-0x20]!",
+							"4:\tmov\tx29, sp",
+							"8:\tmov\tw0, #0x7",
+							"c:\tbl\t_left",
+							"10:\tstr\tw0, [sp, #0x10]",
+							"14:\tmov\tw0, #0x7",
+							"18:\tbl\t_right",
+							"1c:\tldr\tw1, [sp, #0x10]",
+							"20:\tadd\tw0, w0, w1, lsl #4",
+							"24:\tldp\tx29, x30, [sp], #0x20",
+							"28:\tret",
+							"0:\tadd\tw0, w0, w0",
+							"4:\tret"
+						],
+						"relocations": [
+							{
+								"offset": 24,
+								"target": "_right"
+							},
+							{
+								"offset": 12,
+								"target": "_left"
+							}
+						],
+						"expected": {
+							"instructionCount": 17,
+							"relocations": [
+								{
+									"offset": 24,
+									"target": "_right"
+								},
+								{
+									"offset": 12,
+									"target": "_left"
+								}
+							]
+						},
+						"signatures": [
+							{
+								"executable": "app-1",
+								"status": 0,
+								"signature": "adhoc",
+								"codeDirectory": "v=20400 size=254 flags=0x20002(adhoc,linker-signed) hashes=5+0 location=embedded"
+							},
+							{
+								"executable": "app-3",
+								"status": 0,
+								"signature": "adhoc",
+								"codeDirectory": "v=20400 size=254 flags=0x20002(adhoc,linker-signed) hashes=5+0 location=embedded"
+							}
+						],
+						"status": 0
+					}
+				}
+			},
+			{
+				"round": 2,
+				"host": "darwin-arm64 (native)",
+				"probe": "maligator-direct-elf.mjs",
+				"command": {
+					"label": "darwin-arm64 maligator-direct-elf.mjs",
+					"argv": [
+						"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
+						"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/probes/maligator-direct-elf.mjs"
+					],
+					"cwd": ".",
+					"env": {},
+					"status": 1,
+					"signal": null,
+					"wallMs": 47.45366599999943,
+					"stdout": "",
+					"stderr": "node:internal/modules/run_main:111\n    triggerUncaughtException(\n    ^\n\nAssertionError [ERR_ASSERTION]: Requires Linux x86-64\n    at test (file:///Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/probes/maligator-direct-elf.mjs:158:3)\n    at file:///Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/probes/maligator-direct-elf.mjs:186:14\n    at ModuleJob.run (node:internal/modules/esm/module_job:569:25)\n    at async node:internal/modules/esm/loader:650:26\n    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:105:5) {\n  generatedMessage: false,\n  code: 'ERR_ASSERTION',\n  actual: false,\n  expected: true,\n  operator: '==',\n  diff: 'simple'\n}\n\nNode.js v26.13.0\n"
+				},
+				"stages": {
+					"functionEmission": "unsupported-host",
+					"imageWriting": "unsupported-host",
+					"link": "not-applicable",
+					"execution": "unsupported-host",
+					"reuseChecks": "unsupported-host",
+					"rows": [],
+					"reference": {
+						"host": "Linux x86-64, Node 24.24.0, empty PATH",
+						"rightOffset": {
+							"cold": 329,
+							"edit": 330
+						},
+						"displacement": {
+							"cold": 102,
+							"edit": 103
+						},
+						"outputs": {
+							"cold": "8 14",
+							"edit": "10 14"
+						}
+					}
+				}
+			},
+			{
+				"round": 2,
+				"host": "linux-amd64 (OrbStack container, Rosetta translation)",
+				"probe": "maligator-direct-elf.mjs",
+				"command": {
+					"label": "linux-amd64 maligator-direct-elf.mjs",
+					"argv": [
+						"docker",
+						"run",
+						"--rm",
+						"--pull=never",
+						"--platform",
+						"linux/amd64",
+						"-v",
+						"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/probes:/probes:ro",
+						"-e",
+						"PATH=",
+						"--entrypoint",
+						"/usr/local/bin/node",
+						"node:26-slim",
+						"--input-type=module",
+						"-e",
+						"import { spawnSync } from 'node:child_process';const started = performance.now();const run = spawnSync(process.execPath, process.argv.slice(1), { stdio: 'inherit' });process.stderr.write('probe-wall-ms=' + (performance.now() - started) + '\\n');process.exit(run.status ?? 1);",
+						"/probes/maligator-direct-elf.mjs"
+					],
+					"cwd": ".",
+					"env": {},
+					"status": 0,
+					"signal": null,
+					"wallMs": 4645.882792,
+					"stdout": "cold | emitted left + right | right at 329, rel32 +102 | 8 14\nrestart | emitted none | whole product hit | 8 14\nevicted executable | emitted none | right at 329, rel32 +102 | 8 14\nedit | emitted left | right at 330, rel32 +103 | 10 14\nindependent rebuild | emitted left + right | right at 330, rel32 +103 | 10 14\nPASS  5 builds, 50 correct outputs, 25 invalid inputs rejected, byte-identical rebuilds\n",
+					"stderr": "probe-wall-ms=3906.2381819999996\n"
+				},
+				"probeWallMs": 3906.2381819999996,
+				"stages": {
+					"functionEmission": "executed",
+					"imageWriting": "executed",
+					"link": "not-applicable",
+					"execution": "executed",
+					"reuseChecks": "executed",
+					"rows": [
+						{
+							"label": "cold",
+							"emitted": ["left", "right"],
+							"location": "right at 329, rel32 +102",
+							"rightOffset": 329,
+							"displacement": 102,
+							"output": "8 14"
+						},
+						{
+							"label": "restart",
+							"emitted": [],
+							"location": "whole product hit",
+							"output": "8 14"
+						},
+						{
+							"label": "evicted executable",
+							"emitted": [],
+							"location": "right at 329, rel32 +102",
+							"rightOffset": 329,
+							"displacement": 102,
+							"output": "8 14"
+						},
+						{
+							"label": "edit",
+							"emitted": ["left"],
+							"location": "right at 330, rel32 +103",
+							"rightOffset": 330,
+							"displacement": 103,
+							"output": "10 14"
+						},
+						{
+							"label": "independent rebuild",
+							"emitted": ["left", "right"],
+							"location": "right at 330, rel32 +103",
+							"rightOffset": 330,
+							"displacement": 103,
+							"output": "10 14"
+						}
+					],
+					"reference": {
+						"host": "Linux x86-64, Node 24.24.0, empty PATH",
+						"rightOffset": {
+							"cold": 329,
+							"edit": 330
+						},
+						"displacement": {
+							"cold": 102,
+							"edit": 103
+						},
+						"outputs": {
+							"cold": "8 14",
+							"edit": "10 14"
+						}
+					}
+				}
+			},
+			{
+				"round": 2,
+				"host": "linux-arm64 (OrbStack container, native arm64)",
+				"probe": "maligator-arm64.mjs",
+				"command": {
+					"label": "linux-arm64 maligator-arm64.mjs",
+					"argv": [
+						"docker",
+						"run",
+						"--rm",
+						"--pull=never",
+						"--platform",
+						"linux/arm64",
+						"-v",
+						"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/probes:/probes:ro",
+						"--entrypoint",
+						"/usr/local/bin/node",
+						"node:26-slim",
+						"--input-type=module",
+						"-e",
+						"import { spawnSync } from 'node:child_process';const started = performance.now();const run = spawnSync(process.execPath, process.argv.slice(1), { stdio: 'inherit' });process.stderr.write('probe-wall-ms=' + (performance.now() - started) + '\\n');process.exit(run.status ?? 1);",
+						"/probes/maligator-arm64.mjs"
+					],
+					"cwd": ".",
+					"env": {},
+					"status": 0,
+					"signal": null,
+					"wallMs": 367.68645800000013,
+					"stdout": "PASS  Four Mach-O objects, two external BRANCH26 records in main.o\nSKIP  Linking and execution require native arm64 Node on macOS\n",
+					"stderr": "probe-wall-ms=21.007774\n"
+				},
+				"probeWallMs": 21.007774,
+				"stages": {
+					"objectEmission": "executed",
+					"formatInspection": "executed",
+					"link": "unsupported-host",
+					"execution": "unsupported-host",
+					"executions": [],
+					"expectedExecutions": [
+						{
+							"left": 8,
+							"right": 14,
+							"exit": 142
+						},
+						{
+							"left": 10,
+							"right": 14,
+							"exit": 174
+						}
+					]
+				}
+			},
+			{
+				"round": 2,
+				"host": "linux-arm64 (OrbStack container, native arm64)",
+				"probe": "maligator-direct-elf.mjs",
+				"command": {
+					"label": "linux-arm64 maligator-direct-elf.mjs",
+					"argv": [
+						"docker",
+						"run",
+						"--rm",
+						"--pull=never",
+						"--platform",
+						"linux/arm64",
+						"-v",
+						"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/probes:/probes:ro",
+						"-e",
+						"PATH=",
+						"--entrypoint",
+						"/usr/local/bin/node",
+						"node:26-slim",
+						"--input-type=module",
+						"-e",
+						"import { spawnSync } from 'node:child_process';const started = performance.now();const run = spawnSync(process.execPath, process.argv.slice(1), { stdio: 'inherit' });process.stderr.write('probe-wall-ms=' + (performance.now() - started) + '\\n');process.exit(run.status ?? 1);",
+						"/probes/maligator-direct-elf.mjs"
+					],
+					"cwd": ".",
+					"env": {},
+					"status": 1,
+					"signal": null,
+					"wallMs": 379.76124999999956,
+					"stdout": "",
+					"stderr": "node:internal/modules/run_main:111\n    triggerUncaughtException(\n    ^\n\nAssertionError [ERR_ASSERTION]: Requires Linux x86-64\n    at test (file:///probes/maligator-direct-elf.mjs:158:3)\n    at file:///probes/maligator-direct-elf.mjs:186:14\n    at ModuleJobSync.run (node:internal/modules/esm/module_job:679:46)\n    at node:internal/modules/run_main:199:19\n    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:105:5) {\n  generatedMessage: false,\n  code: 'ERR_ASSERTION',\n  actual: false,\n  expected: true,\n  operator: '==',\n  diff: 'simple'\n}\n\nNode.js v26.15.1\nprobe-wall-ms=24.638973999999997\n"
+				},
+				"stages": {
+					"functionEmission": "unsupported-host",
+					"imageWriting": "unsupported-host",
+					"link": "not-applicable",
+					"execution": "unsupported-host",
+					"reuseChecks": "unsupported-host",
+					"rows": [],
+					"reference": {
+						"host": "Linux x86-64, Node 24.24.0, empty PATH",
+						"rightOffset": {
+							"cold": 329,
+							"edit": 330
+						},
+						"displacement": {
+							"cold": 102,
+							"edit": 103
+						},
+						"outputs": {
+							"cold": "8 14",
+							"edit": "10 14"
+						}
+					}
+				}
+			}
+		]
+	}
+}
