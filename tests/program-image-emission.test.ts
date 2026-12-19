@@ -352,6 +352,23 @@ describe("emit-program-image instruction packing", () => {
 		}
 	});
 
+	it("settles a recursive fast entry that fits only while its own entry is unavailable", () => {
+		const image = lowerNativeStorage(
+			compileEntrypoint(
+				new URL("./local/recursive-fast-entry-cycle.mjs", import.meta.url).pathname,
+				{
+					buildConfig: resolveBuildConfig({
+						engine: { primordials: "locked", eval: false, realms: false },
+					}),
+				},
+			),
+		);
+		const source = emitProgramImage(image, { compiled: true });
+		expect(source).toMatch(
+			new RegExp(`\\bbool mal_compiled_${namedFunctionIndex(image, "locStart")}_try\\(`),
+		);
+	});
+
 	it("declares later frameless callees before their first use in standalone and batch C", () => {
 		const image = lowerNativeStorage(
 			compileEntrypoint(

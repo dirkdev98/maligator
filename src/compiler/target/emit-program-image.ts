@@ -1385,6 +1385,80 @@ function compiledAvailabilityMatches(
 	return true;
 }
 
+/** Everything `nativeCompilationAvailability` reads from the compiled functions. */
+function compiledAvailabilityState(
+	compiled: ReadonlyArray<CompiledFunction | null>,
+): string {
+	return compiled
+		.map((fn) =>
+			fn === null
+				? "-"
+				: [
+						fn.source.length === 0 ? "0" : "1",
+						fn.trySymbol === undefined ? "" : nativeFastTryAbiKey(fn.tryAbi),
+						fn.body === undefined ? "" : nativeBodyEntryShapeKey(fn.body.shape),
+						...fn.directEntries.map(
+							(entry) =>
+								`${entry.id}${entry.leaf ? "l" : ""}${entry.sortMayDecline ? "s" : ""}`,
+						),
+					].join(","),
+		)
+		.join(";");
+}
+
+/** The entries of `availability` that `emitted` still provides with the same convention. */
+function emittedAvailability(
+	availability: NativeCompilationAvailability,
+	emitted: NativeCompilationAvailability,
+): NativeCompilationAvailability {
+	const kept = <K, V>(
+		entries: ReadonlyMap<K, V>,
+		provided: ReadonlyMap<K, V>,
+		convention: (value: V) => string,
+	) =>
+		[...entries].filter(([key, value]) => {
+			const other = provided.get(key);
+			return other !== undefined && convention(other) === convention(value);
+		});
+	return {
+		directCompiledTargets: new Set(
+			[...availability.directCompiledTargets].filter((target) =>
+				emitted.directCompiledTargets.has(target),
+			),
+		),
+		fastTryTargets: new Map(
+			kept(availability.fastTryTargets, emitted.fastTryTargets, nativeFastTryAbiKey),
+		),
+		bodyEntryTargets: new Map(
+			kept(
+				availability.bodyEntryTargets,
+				emitted.bodyEntryTargets,
+				nativeBodyEntryShapeKey,
+			),
+		),
+		directCompiledEntries: new Map(
+			kept(
+				availability.directCompiledEntries,
+				emitted.directCompiledEntries,
+				(entry) => `${entry.leaf === true}:${entry.sortMayDecline === true}`,
+			),
+		),
+		directClosures: new Map(
+			kept(availability.directClosures, emitted.directClosures, () => ""),
+		),
+	};
+}
+
+function availabilitySize(availability: NativeCompilationAvailability): number {
+	return (
+		availability.directCompiledTargets.size +
+		availability.fastTryTargets.size +
+		availability.bodyEntryTargets.size +
+		availability.directCompiledEntries.size +
+		availability.directClosures.size
+	);
+}
+
 interface NativeCallSite {
 	readonly functionIndex: number;
 	readonly ip: number;
@@ -1779,28 +1853,47 @@ function prepareNativeFunctionEmission(
 		let compiled = image.runtime.functions.map((_fn, index) =>
 			shouldRender[index] ? reported(index) : null,
 		);
-		for (
-			let iteration = 0;
-			iteration <= image.runtime.functions.length + 1;
-			iteration++
-		) {
-			const availability = nativeCompilationAvailability(image, compiled, plan);
+		// Renders are not monotone in the availability they read: a fast entry's size
+		// limit counts the instructions that a newly available callee makes renderable,
+		// so a recursive function can admit its fast path exactly when its own is missing.
+		// Rendering is a function of availability, so a repeated state means these passes
+		// cycle. From then on availability only withdraws what the renders no longer emit,
+		// which shrinks until every entry it keeps is emitted by its owner.
+		const settle = (final: Array<CompiledFunction | null>) => {
+			store?.settle(cached.map((record) => record?.result));
+			const stripped = omitUnreachableCanonicalBodies(final, plan);
+			return {
+				compiled: stripped,
+				availability: nativeCompilationAvailability(image, stripped, plan),
+			};
+		};
+		let availability = nativeCompilationAvailability(image, compiled, plan);
+		const visited = new Set<string>();
+		let withdrawing = false;
+		for (;;) {
+			const rendering = availability;
 			const next = image.runtime.functions.map((_fn, index) => {
 				if (compiled[index] === null) return null;
-				renderCached(index, availability);
+				renderCached(index, rendering);
 				return reported(index);
 			});
-			if (compiledAvailabilityMatches(next, compiled)) {
-				store?.settle(cached.map((record) => record?.result));
-				const stripped = omitUnreachableCanonicalBodies(next, plan);
-				return {
-					compiled: stripped,
-					availability: nativeCompilationAvailability(image, stripped, plan),
-				};
+			if (withdrawing) {
+				const kept = emittedAvailability(
+					rendering,
+					nativeCompilationAvailability(image, next, plan),
+				);
+				if (availabilitySize(kept) === availabilitySize(rendering)) return settle(next);
+				availability = kept;
+			} else {
+				if (compiledAvailabilityMatches(next, compiled)) return settle(next);
+				const state = compiledAvailabilityState(next);
+				withdrawing = visited.has(state) || visited.size > image.runtime.functions.length;
+				visited.add(state);
+				const produced = nativeCompilationAvailability(image, next, plan);
+				availability = withdrawing ? emittedAvailability(rendering, produced) : produced;
 			}
 			compiled = next;
 		}
-		throw new Error("native compiled-entry availability did not stabilize");
 	};
 }
 
