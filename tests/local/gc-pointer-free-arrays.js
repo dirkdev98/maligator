@@ -106,6 +106,15 @@ const CASES = [
 		2,
 	],
 	[
+		"splice shifts below the scan frontier",
+		(a) => {
+			a[5] = item();
+			a.splice(1, 3);
+			return a;
+		},
+		1,
+	],
+	[
 		"fill",
 		(a) => {
 			a.fill(item(), 2, 4);

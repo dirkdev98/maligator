@@ -622,13 +622,16 @@ bool mal_array_object_dense_splice(
         return false;
     }
 
-    // Every old slot can be overwritten, moved, or dropped. Shade the old
-    // references before the raw movement, then card the complete published range.
-    mal_array_object_dense_barrier_range(array, 0, old_length);
-    bool layout = mal_array_object_layout_begin(array);
+    // Slots before `start` keep their values and positions, so a splice near the end of
+    // a long array costs only its tail. From `start` on, slots are overwritten, dropped,
+    // or moved when the counts differ. Shade those old references before the raw
+    // movement, then card what the changed range holds.
     u32 tail_start = start + delete_count;
     u32 tail_count = old_length - tail_start;
-    if (tail_count > 0 && insert_count != delete_count) {
+    bool shifts = insert_count != delete_count;
+    mal_array_object_dense_barrier_range(array, start, shifts ? old_length : tail_start);
+    bool layout = mal_array_object_layout_begin(array);
+    if (tail_count > 0 && shifts) {
         memmove(array->elements + start + insert_count,
             array->elements + tail_start,
             sizeof(MalValue) * (usize) tail_count);
@@ -648,7 +651,7 @@ bool mal_array_object_dense_splice(
         array->minor_scan_start = 0;
     }
     mal_heap_layout_end(&array->object.header, layout);
-    mal_array_object_dense_card_range(array, 0, new_length);
+    mal_array_object_dense_card_range(array, start, shifts ? new_length : start + insert_count);
     mal_perf_collection_mutation(array, array->length);
     return true;
 }
