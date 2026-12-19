@@ -126,6 +126,7 @@ import type { CoreExactArrayAccess } from "./lower-exact-arrays.ts";
 import type { mappedFunctionArrayCallHints } from "./mapped-function-array-hints.ts";
 import type { NativeFunctionKeyRequest } from "./native-function-key.ts";
 import {
+	nativeFunctionIdentities,
 	nativeFunctionKey,
 	sealNativeFunctionKeyIdentities,
 } from "./native-function-key.ts";
@@ -4053,6 +4054,7 @@ function keyCoreTargetFunctions(
 		prepared.classLayouts.layouts,
 		request.origins?.(prepared.compilation.program),
 	);
+	request.identities?.(nativeFunctionIdentities(identities));
 	return prepared.functions.map((fn) => {
 		if (fn === undefined) return undefined;
 		const id = fn.coreFunction.id;
