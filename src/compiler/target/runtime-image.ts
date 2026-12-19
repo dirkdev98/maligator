@@ -3819,21 +3819,20 @@ export function buildVerifiedRuntimeProducts<T>(
 	const sharedTarget = native?.program === program;
 	const programs =
 		native === undefined || sharedTarget ? [program] : [program, native.program];
+	// Files are numbered in function order before any body converts, so conversion only
+	// reads shared tables and each body's lowering is independent of the others.
 	const files: Array<string> = [];
 	const fileToIndex = new Map<string, number>();
-	const fileIndexFor = (path: string): number => {
-		const existing = fileToIndex.get(path);
-		if (existing !== undefined) return existing;
-		const index = files.push(path) - 1;
-		fileToIndex.set(path, index);
-		return index;
-	};
+	for (const { functions } of programs)
+		for (const { sourcePath } of functions)
+			if (!fileToIndex.has(sourcePath))
+				fileToIndex.set(sourcePath, files.push(sourcePath) - 1);
 	const layout = buildKnownShapeLayout(programs);
 	const propertyCaches = buildPropertyCacheLayout(programs);
 	const lowerBody = (fn: ExecutionFunction, fullIndex: boolean) =>
 		lowerExecutionFunctionToBytecode(
 			fn,
-			fileIndexFor(fn.sourcePath),
+			fileToIndex.get(fn.sourcePath)!,
 			core.stringConstants,
 			layout.origins,
 			layout.cacheIndexByInstruction,
