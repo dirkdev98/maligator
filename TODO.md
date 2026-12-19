@@ -644,7 +644,19 @@ Runtime eval may remove source closure without invalidating authority closure.
       workers reject `resourceLimits`. Lowering can't run there until per-function
       preparation takes per-family plan tables and `instructionSites` re-keyed by
       symbolic IDs, and resident records come from primary-session commits, since a
-      sealed program lends none.
+      sealed program lends none. Rendering runs as jobs accepted in callee-first
+      order: a job reads only proofs proposed at earlier positions and reruns when the
+      accepted proofs answer its reads differently. A Node worker helper rendering the
+      later half of the frozen self-compile's first pass, with proofs streamed both
+      ways, reruns 9 of 12,180 jobs, takes 8 MB of tables in, returns 124 MB of C, and
+      the owner accepts in 51 ms: about 4.8 s against a 7.25 s serial first pass
+      without shipping native plans, with 21% render inflation from running both
+      halves at once.
+
+- [ ] Choose a render share rule for more than two participants. Streaming proofs
+      leaves 9 reruns when the helper takes the later half of callee-first order, but
+      224 to 509 when shares interleave. Measure three and four shares on the native
+      driver with per-family residency.
 
 - [ ] Persist the input revision and effects of a primary session around its symbolic
       function record. Canonicalize retired instruction storage and relocate staged
