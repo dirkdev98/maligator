@@ -708,12 +708,37 @@ Runtime eval may remove source closure without invalidating authority closure.
       self-compile's first pass, with proofs streamed both ways, reruns 9 of 12,180
       jobs, takes 8 MB of tables in, returns 124 MB of C, and the owner accepts in 51
       ms: about 4.8 s against a 7.25 s serial first pass without shipping native
-      plans, with 21% render inflation from running both halves at once.
+      plans, with 21% render inflation from running both halves at once. Forking
+      participants from the owner instead of starting isolates costs the owner 17 to
+      27 ms for the first child and 2 to 3 ms for each later one, since the first fork
+      write-protects the heap, and a child needs no setup. Children computed their
+      shares of the frozen self-compile with byte-identical output at two and four
+      participants, but each held 0.8 to 2.8 GB of private memory (`phys_footprint`)
+      against a 0.25 GB gate: the collector keeps mark colours in object headers, so
+      any major-cycle work in a child copies every page with a live object, and a
+      child also reuses the 256 MB nursery and holds its encoded results. A child ran
+      its share 1.1 to 1.4 times slower than serially on a quiet machine and up to 3.3
+      times slower under load. Forked after storage, children can't see each other's
+      proofs: acceptance reruns 361 of 12,180 first-pass jobs at two participants and
+      648 at four, 28% to 45% of the serial render, and rendering took 7.30 and 6.16 s
+      against 7.85 s serially. Returning 110 to 163 MB of C costs 6% to 7% of the
+      moved render time to encode and 3% to decode. W60's model with these costs saves
+      0.95 to 1.76 s for rendering alone. Forking for lowering and image conversion
+      too, with storage on the owner and native plans and runtime bodies crossing back
+      (0.9 to 3.8 s), saves 3.6 s at three and 4.1 to 4.8 s at four participants at
+      low or clone transport rates, and loses time under load. In the four-participant
+      stage probe a child crashed twice in a GC sweep (a dead Map's storage pointer
+      read 0x400). Before a fork primitive can pass the memory gate, the runtime must
+      be safe to fork mid-compile, a child must finish or skip major-cycle work, and
+      its nursery must shrink.
 
 - [ ] Choose a render share rule for more than two participants. Streaming proofs
       leaves 9 reruns when the helper takes the later half of callee-first order, but
       224 to 509 when shares interleave. Measure three and four shares on the native
-      driver with per-family residency.
+      driver with per-family residency. Forked children can't stream proofs. With a
+      rule that keeps a caller with a proven callee's participant within 5% load
+      slack, they rerun 361 jobs at two shares and 648 at four, and acceptance costs
+      28% to 45% of the serial render.
 
 - [ ] Pass the consumer's root policy to storage validation at C emission and at
       compiler-artifact restore (conservative for native C, precise for Wasm), and
