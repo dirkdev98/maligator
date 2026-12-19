@@ -680,15 +680,20 @@ Runtime eval may remove source closure without invalidating authority closure.
       owner's image and strings first. On the frozen self-compile the jobs take 3.7 s
       of the 3.75 s storage stage (largest family 49 ms) and return 18.4 MB of plans,
       but validating them at the join takes 3.8 to 4.0 s, more than planning, so
-      storage stays with the owner until a checker proves a plan much faster than
-      `lowerStorage` re-derives it. Rendering runs as jobs accepted in callee-first
-      order: a job reads only proofs proposed at earlier positions and reruns when the
-      accepted proofs answer its reads differently. A Node worker helper rendering the
-      later half of the frozen self-compile's first pass, with proofs streamed both
-      ways, reruns 9 of 12,180 jobs, takes 8 MB of tables in, returns 124 MB of C, and
-      the owner accepts in 51 ms: about 4.8 s against a 7.25 s serial first pass
-      without shipping native plans, with 21% render inflation from running both
-      halves at once.
+      storage stays a serial owner stage. A checker that tests each stored choice
+      where the planner made it took 2.5 to 3.0 s against 3.5 to 4.0 s of planning,
+      and 1.3 to 1.6 s with fast-path rows trusted, against a gate of 25% of planning.
+      Most storage fields keep every candidate that passes a rule (elisions,
+      definition-initialized registers, string comparisons, root registers), so
+      checking one costs about as much as choosing it; only the fast-path search has a
+      cheap certificate, its accepted admissions. Rendering runs as jobs accepted in
+      callee-first order: a job reads only proofs proposed at earlier positions and
+      reruns when the accepted proofs answer its reads differently. A Node worker
+      helper rendering the later half of the frozen self-compile's first pass, with
+      proofs streamed both ways, reruns 9 of 12,180 jobs, takes 8 MB of tables in,
+      returns 124 MB of C, and the owner accepts in 51 ms: about 4.8 s against a
+      7.25 s serial first pass without shipping native plans, with 21% render
+      inflation from running both halves at once.
 
 - [ ] Choose a render share rule for more than two participants. Streaming proofs
       leaves 9 reruns when the helper takes the later half of callee-first order, but
