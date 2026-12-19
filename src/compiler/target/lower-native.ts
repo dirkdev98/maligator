@@ -65,6 +65,7 @@ export function lowerCoreCompilationToNativeProgram(
 		readonly excludeGuardedDirectCalls?: boolean;
 		readonly preparation?: CoreTargetPreparation;
 		readonly mappedFunctionArrayCallHints?: LowerCoreToCoreTargetOptions["mappedFunctionArrayCallHints"];
+		readonly functionKeys?: LowerCoreToCoreTargetOptions["functionKeys"];
 	} = {},
 ): NativeProgram {
 	const target = lowerCoreCompilationToTargetProgram(compilation, {

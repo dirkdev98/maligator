@@ -16,6 +16,7 @@ import {
 } from "../target/lower-native-program-image.ts";
 import { lowerCoreCompilationToNativeProgram } from "../target/lower-native.ts";
 import { mappedFunctionArrayCallHints } from "../target/mapped-function-array-hints.ts";
+import type { NativeFunctionKeyRequest } from "../target/native-function-key.ts";
 import type { NativeProgram } from "../target/native-ir.ts";
 import type { ProgramImage } from "../target/program-image.ts";
 import type { RuntimeImageSource } from "../target/runtime-image.ts";
@@ -27,10 +28,16 @@ import {
 
 export type { CompileCoreOptions, CompileCorePhase } from "./compile-core-common.ts";
 
+/** Core compile options with the requests only native program images answer. */
+export interface CompileProgramImageOptions extends CompileCoreOptions {
+	/** Keys each native function before lowering, for reuse across builds. */
+	readonly nativeFunctionKeys?: NativeFunctionKeyRequest;
+}
+
 /** Pure semantic-program pipeline for native products and compiler artifacts. */
 export function compileSemanticProgramToProgramImage(
 	semantic: SemanticProgram,
-	options: CompileCoreOptions = {},
+	options: CompileProgramImageOptions = {},
 ): ProgramImage {
 	const runPhase =
 		options.runPhase ?? (<T>(_phase: CompileCorePhase, run: () => T): T => run());
@@ -53,7 +60,7 @@ export function compileSemanticProgramToProgramImage(
  */
 export function compileConstructedCoreToProgramImage(
 	constructCore: () => ConstructedCoreCompilation,
-	options: CompileCoreOptions = {},
+	options: CompileProgramImageOptions = {},
 	runPhase: <T>(phase: CompileCorePhase, run: () => T) => T = options.runPhase ??
 		(<T>(_phase: CompileCorePhase, run: () => T): T => run()),
 ): ProgramImage {
@@ -92,7 +99,7 @@ export function compileConstructedCoreToOverlayTargets(
 
 function compileCoreToProgramImage(
 	optimize: () => CoreCompilation,
-	options: CompileCoreOptions,
+	options: CompileProgramImageOptions,
 	runPhase: <T>(phase: CompileCorePhase, run: () => T) => T,
 ): ProgramImage {
 	let targets: ProgramImageTargets | undefined = lowerCoreToTargets(
@@ -118,7 +125,7 @@ function compileCoreToProgramImage(
  */
 function lowerCoreToTargets<Targets>(
 	optimize: () => CoreCompilation,
-	options: CompileCoreOptions,
+	options: CompileProgramImageOptions,
 	runPhase: <T>(phase: CompileCorePhase, run: () => T) => T,
 	detach: (execution: ExecutionProgram, native: NativeProgram) => Targets,
 ): Targets {
@@ -145,6 +152,7 @@ function lowerCoreToTargets<Targets>(
 			lowerCoreCompilationToNativeProgram(optimized, {
 				preparation,
 				excludeGuardedDirectCalls,
+				functionKeys: options.nativeFunctionKeys,
 			}),
 		),
 	);

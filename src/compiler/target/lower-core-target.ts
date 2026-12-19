@@ -122,6 +122,11 @@ import { planCoreClassLayouts } from "./lower-class-layouts.ts";
 import { planCoreExactArrayAccesses } from "./lower-exact-arrays.ts";
 import type { CoreExactArrayAccess } from "./lower-exact-arrays.ts";
 import type { mappedFunctionArrayCallHints } from "./mapped-function-array-hints.ts";
+import type { NativeFunctionKeyRequest } from "./native-function-key.ts";
+import {
+	nativeFunctionKey,
+	sealNativeFunctionKeyIdentities,
+} from "./native-function-key.ts";
 import { planCoreDirectClosures } from "./plan-direct-closures.ts";
 import type { CoreDirectClosurePlan } from "./plan-direct-closures.ts";
 import { verifyCoreTargetBlockLayout } from "./verify-core-target-layout.ts";
@@ -156,6 +161,7 @@ export interface LowerCoreToCoreTargetOptions {
 	readonly preserveResumableRepresentations?: boolean;
 	/** Native callers can enter a closure without its function object. */
 	readonly planDirectClosures?: boolean;
+	readonly functionKeys?: NativeFunctionKeyRequest;
 }
 
 export interface CoreStorageAssignment {
@@ -2190,6 +2196,14 @@ function prepareFunctionForTargets(
 		reservedAbiColors,
 		selectedInBoundsPackedRestElements,
 		operations,
+		keyInputs: {
+			mappedCallHints,
+			directEntryIds,
+			directEntryTargets,
+			foreignCalls,
+			privatePackedRestArrayElements,
+			prototypeCallTargets: classLayouts.prototypeCallTargets.get(coreFunction.id),
+		},
 	};
 }
 
@@ -3829,6 +3843,19 @@ export function lowerCoreCompilationToTargetProgram(
 	const runnable = prepared.reachability?.runnable;
 	const runOnce = new Set(compilation.plan.runOnceFunctions);
 	const commonJsInitializers = new Set(compilation.plan.commonJsInitializers);
+	if (options.functionKeys !== undefined)
+		options.functionKeys.receive(
+			keyCoreTargetFunctions(
+				prepared,
+				options.functionKeys,
+				directClosures,
+				(fn) =>
+					(runOnce.has(fn) ? 1 : 0) |
+					(commonJsInitializers.has(fn) ? 2 : 0) |
+					(prepared.specializedOnly.has(fn) ? 4 : 0) |
+					(runnable !== undefined && !runnable.has(fn) ? 8 : 0),
+			),
+		);
 	const functions = prepared.functions.map((fn, index) => {
 		if (fn === undefined)
 			return lowerOmittedMethod(
@@ -3855,6 +3882,63 @@ export function lowerCoreCompilationToTargetProgram(
 		functionMap,
 		functions: Object.freeze(functions),
 		classLayouts: Object.freeze(classLayouts.layouts),
+	});
+}
+
+/**
+ * Key each prepared function before lowering, from the same rows lowering reads.
+ * A build with per-site profile facts keys nothing, since those rows are keyed by
+ * numeric function IDs.
+ */
+function keyCoreTargetFunctions(
+	prepared: CoreTargetPreparation,
+	request: NativeFunctionKeyRequest,
+	directClosures: ReadonlyMap<CoreFunctionId, CoreDirectClosurePlan> | undefined,
+	flags: (fn: CoreFunctionId) => number,
+): ReadonlyArray<string | undefined> {
+	if (prepared.functions.some((fn) => fn !== undefined && fn.siteFacts.size > 0))
+		return prepared.functions.map(() => undefined);
+	const identities = sealNativeFunctionKeyIdentities(
+		prepared.compilation.program,
+		prepared.compilation.plan,
+		prepared.functionMap.executionToCore,
+		prepared.classLayouts.layouts,
+		request.origins?.(prepared.compilation.program),
+	);
+	return prepared.functions.map((fn) => {
+		if (fn === undefined) return undefined;
+		const id = fn.coreFunction.id;
+		const closures = directClosures?.get(id);
+		return nativeFunctionKey(identities, {
+			fn: fn.coreFunction,
+			flags: flags(id),
+			blockOrder: fn.blockOrder,
+			recipeTable: fn.recipeTable,
+			recipeRows: fn.recipeRows,
+			instructionFacts: fn.instructionFacts,
+			directEntryPlans: fn.directEntryPlans,
+			plans: [
+				["targets", fn.keyInputs.mappedCallHints],
+				["numericSortCallbacks", fn.numericSortCallbacks],
+				["target", fn.directBuiltinCallbacks],
+				["fieldCallPlans", fn.fieldCallPlans],
+				["recordCalls", fn.recordCalls],
+				["unsignedArithmetic", fn.unsignedArithmetic],
+				["privateNumericArrayElements", fn.privateNumericArrayElements],
+				["privatePackedRestArrayElements", fn.keyInputs.privatePackedRestArrayElements],
+				["exactArrayAccesses", fn.exactArrayAccesses],
+				["foreignCalls", fn.keyInputs.foreignCalls],
+				["receiverReserve", fn.receiverReserve],
+				["target", fn.keyInputs.prototypeCallTargets],
+				["creations", closures?.creations],
+				["owner", closures?.calls],
+				["materializations", closures?.materializations],
+			],
+			directEntryTargets: fn.keyInputs.directEntryTargets,
+			directEntryIds: fn.keyInputs.directEntryIds,
+			layoutSites: fn.classLayoutSites,
+			layoutMethodCalls: fn.classLayoutCalls,
+		});
 	});
 }
 
