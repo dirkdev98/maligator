@@ -1039,7 +1039,7 @@ export class CoreStaticCellIndex {
 	#attempt(): CellAttempt | undefined {
 		if (!this.#traced) return undefined;
 		const reads = this.#program.primaryReads;
-		return reads?.effect(this.#effect, () => {
+		return reads?.effect(this.#effect, "static-cell-attempt", () => {
 			const program = this.#program;
 			// The owner's refresh at dispatch, which serial runs at the next query anyway.
 			reads.owner(() => program._withPrimaryCommittedState(() => this.#refresh()));

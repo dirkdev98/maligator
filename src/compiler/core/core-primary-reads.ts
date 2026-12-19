@@ -1,5 +1,6 @@
 import type { CoreFunctionId } from "./core-ir.ts";
 import type { CorePrimaryTableRelocation } from "./core-primary-program-writes.ts";
+import type { CoreFunctionVersions } from "./core-store.ts";
 
 export type CorePrimaryReadKind =
 	| "captured-kind"
@@ -30,6 +31,57 @@ export type CorePrimaryFallback =
 	| "static-cell-walk"
 	| "table-lookup"
 	| "unprojected-capture-slots";
+
+/**
+ * A read's observed answer as data, which the owner checks against its committed state
+ * without the closure that recorded it. Each form rejects whenever that closure would: a
+ * looser form would accept a stale answer. Witnesses are named by their per-process serial.
+ */
+export type CorePrimaryReadData =
+	| { readonly type: "data-epoch"; readonly epoch: number }
+	| { readonly type: "global-count"; readonly count: number }
+	| { readonly type: "flow-revision"; readonly revision: number }
+	| { readonly type: "function-capacity"; readonly capacity: number }
+	| {
+			readonly type: "function-present";
+			readonly fn: CoreFunctionId;
+			readonly present: boolean;
+	  }
+	| {
+			readonly type: "function-versions";
+			readonly fn: CoreFunctionId;
+			readonly generation: number;
+			readonly versions: CoreFunctionVersions;
+	  }
+	| {
+			readonly type: "witness-revision";
+			readonly fn: CoreFunctionId;
+			readonly witness: number | null;
+			readonly revision: number | null;
+	  }
+	| {
+			readonly type: "exclusion";
+			readonly fn: CoreFunctionId;
+			readonly value: number;
+			readonly excluded: boolean;
+	  };
+
+export interface CorePrimaryReadRecord {
+	readonly kind: CorePrimaryReadKind;
+	readonly key: string;
+	readonly data: CorePrimaryReadData;
+}
+
+/**
+ * Why an attempt has no exact data form: a read whose site records no data answer, an
+ * effect that holds owner objects, or a result the codec cannot carry.
+ */
+export type CorePrimaryUncacheable =
+	| CorePrimaryReadKind
+	| "static-cell-attempt"
+	| "witness-fork"
+	| "own-witness"
+	| "unencodable";
 
 export class CorePrimaryOwnerOnly extends Error {
 	readonly reason: CorePrimaryFallback;
@@ -83,6 +135,8 @@ export interface CorePrimaryReadsOptions {
 	readonly pending?: boolean;
 	/** Record each blocker an attempt can continue past instead of stopping at the first. */
 	readonly diagnose?: boolean;
+	/** Keep each read's data form next to its closure, for the attempt's data form. */
+	readonly journal?: boolean;
 }
 
 export class CorePrimaryReads {
@@ -95,6 +149,10 @@ export class CorePrimaryReads {
 		{ value: unknown; effect: CorePrimaryReadEffect }
 	>();
 	readonly #blockers: Array<CorePrimaryFallback> = [];
+	readonly #journal: Array<CorePrimaryReadRecord> | undefined;
+	#uncacheable:
+		| { readonly reason: CorePrimaryUncacheable; readonly key: string }
+		| undefined;
 	// Effects the session used outside static-cell proofs.
 	readonly #sessionEffects = new Set<string>();
 	#cellProofDepth = 0;
@@ -115,6 +173,7 @@ export class CorePrimaryReads {
 		this.#now = options.now;
 		this.pending = options.pending === true;
 		this.diagnose = options.diagnose === true;
+		if (options.journal === true) this.#journal = [];
 	}
 
 	project<Result>(read: () => Result): Result {
@@ -156,11 +215,62 @@ export class CorePrimaryReads {
 		return this.#reads.get(kind)?.has(key) ?? false;
 	}
 
-	record(kind: CorePrimaryReadKind, key: string, isCurrent: () => boolean): void {
+	/** Whether read sites should pass the data form of their answers to `record`. */
+	get journals(): boolean {
+		return this.#journal !== undefined;
+	}
+
+	/**
+	 * Records a read the join must recheck. A journaling attempt keeps `data` too; a read
+	 * without it leaves the attempt without a data form, since a missing record must not
+	 * certify that the answer still holds.
+	 */
+	record(
+		kind: CorePrimaryReadKind,
+		key: string,
+		isCurrent: () => boolean,
+		data?: CorePrimaryReadData,
+	): void {
 		let reads = this.#reads.get(kind);
 		if (reads === undefined)
 			this.#reads.set(kind, (reads = new Map<string, () => boolean>()));
-		if (!reads.has(key)) reads.set(key, isCurrent);
+		if (reads.has(key)) return;
+		reads.set(key, isCurrent);
+		if (this.#journal === undefined) return;
+		if (data === undefined) this.uncacheable(kind, key);
+		else this.#journal.push({ kind, key, data });
+	}
+
+	/** The data form of every read, in recording order, while the attempt journals. */
+	get journal(): ReadonlyArray<CorePrimaryReadRecord> | undefined {
+		return this.#journal;
+	}
+
+	/** Marks the attempt as having no exact data form; the first reason stays. */
+	uncacheable(reason: CorePrimaryUncacheable, key: string): void {
+		this.#uncacheable ??= { reason, key };
+	}
+
+	/** The first prerequisite that left the attempt without a data form. */
+	get uncacheableBy():
+		| { readonly reason: CorePrimaryUncacheable; readonly key: string }
+		| undefined {
+		return this.#uncacheable;
+	}
+
+	/**
+	 * The kinds whose recorded closures no longer hold, without settling the attempt's
+	 * validation. It cross-checks a data form's verdict against the closures'.
+	 */
+	staleReadKinds(): ReadonlyArray<CorePrimaryReadKind> {
+		const stale: Array<CorePrimaryReadKind> = [];
+		for (const [kind, reads] of this.#reads)
+			for (const isCurrent of reads.values())
+				if (!isCurrent()) {
+					stale.push(kind);
+					break;
+				}
+		return stale;
 	}
 
 	/**
@@ -222,14 +332,21 @@ export class CorePrimaryReads {
 		return this.#sessionEffects.has(key);
 	}
 
-	/** The attempt-private state named `key`, created with its join effect on first use. */
+	/**
+	 * The attempt-private state named `key`, created with its join effect on first use. The
+	 * effect holds owner objects, so a journaling attempt that creates one has no data form.
+	 */
 	effect<Value>(
 		key: string,
+		uncacheable: CorePrimaryUncacheable,
 		create: () => { readonly value: Value; readonly effect: CorePrimaryReadEffect },
 	): Value {
 		if (this.#cellProofDepth === 0) this.#sessionEffects.add(key);
 		let entry = this.#effects.get(key);
-		if (entry === undefined) this.#effects.set(key, (entry = create()));
+		if (entry === undefined) {
+			this.#effects.set(key, (entry = create()));
+			if (this.#journal !== undefined) this.uncacheable(uncacheable, key);
+		}
 		return entry.value as Value;
 	}
 

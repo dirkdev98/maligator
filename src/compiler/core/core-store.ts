@@ -55,11 +55,16 @@ import type {
 import { CorePrimaryProgramWrites } from "./core-primary-program-writes.ts";
 import type {
 	CorePrimaryPlainChange,
+	CorePrimaryStagedWrites,
 	CorePrimaryTable,
 	CorePrimaryWriteConflict,
 } from "./core-primary-program-writes.ts";
 import { CorePrimaryOwnerOnly } from "./core-primary-reads.ts";
-import type { CorePrimaryFallback, CorePrimaryReads } from "./core-primary-reads.ts";
+import type {
+	CorePrimaryFallback,
+	CorePrimaryReadData,
+	CorePrimaryReads,
+} from "./core-primary-reads.ts";
 import type { CorePrimaryTrace } from "./core-primary-trace.ts";
 import { CoreProgramTables, decodeCoreString } from "./core-program-tables.ts";
 import type {
@@ -128,6 +133,18 @@ function programFlowDomainBit(domain: CoreChangeDomain): CoreProgramFlowDomainMa
 		case "specializationInputs":
 			return CORE_PROGRAM_FLOW_SPECIALIZATION;
 	}
+}
+
+// Exclusion witnesses have no identity of their own. A read's data form names one by the
+// order this process first observed it, which only that process can check.
+const primaryWitnessSerials = new WeakMap<CoreStaticValueExclusions, number>();
+let nextPrimaryWitnessSerial = 0;
+
+function corePrimaryWitnessSerial(witness: CoreStaticValueExclusions): number {
+	let serial = primaryWitnessSerials.get(witness);
+	if (serial === undefined)
+		primaryWitnessSerials.set(witness, (serial = nextPrimaryWitnessSerial++));
+	return serial;
 }
 
 export interface CoreFunctionVersions {
@@ -1055,7 +1072,7 @@ export class CoreFunctionStore {
 		program.primaryTrace?.ownerOperation("exclusion-witness-fork");
 		const reads = program.primaryReads!;
 		const key = `witness:${this.id}`;
-		return reads.effect(key, () => {
+		return reads.effect(key, "witness-fork", () => {
 			const witness = this.#staticValueExclusions;
 			const revision = witness?.revision;
 			const reused = witness?.context === context ? witness : undefined;
@@ -1122,6 +1139,7 @@ export class CoreFunctionStore {
 				reads.inCellProof ? "static-cell-witness" : "witness",
 				`${this.id}:${value}:${excluded}`,
 				() => program.function(this.id).excludesStaticValue(context, value) === excluded,
+				reads.journals ? { type: "exclusion", fn: this.id, value, excluded } : undefined,
 			);
 		}
 		return excluded;
@@ -1608,6 +1626,14 @@ export class CoreFunctionStore {
 			"witness",
 			String(this.id),
 			() => this.#staticValueExclusions === witness && witness?.revision === revision,
+			reads.journals
+				? {
+						type: "witness-revision",
+						fn: this.id,
+						witness: witness === undefined ? null : corePrimaryWitnessSerial(witness),
+						revision: revision ?? null,
+					}
+				: undefined,
 		);
 	}
 
@@ -3373,6 +3399,7 @@ export class CoreProgram {
 				"program-flow",
 				"revision",
 				() => this.#programFlowFunctions.length === revision,
+				reads.journals ? { type: "flow-revision", revision } : undefined,
 			);
 		return revision + (this.#primaryTurn?.writes.journal.length ?? 0);
 	}
@@ -3407,6 +3434,7 @@ export class CoreProgram {
 				"program-functions",
 				"capacity",
 				() => this.#functions.length === capacity,
+				reads.journals ? { type: "function-capacity", capacity } : undefined,
 			);
 		return capacity;
 	}
@@ -3484,6 +3512,7 @@ export class CoreProgram {
 				"program-data",
 				"global-count",
 				() => this.#tables.globalCount === count,
+				reads.journals ? { type: "global-count", count } : undefined,
 			);
 		}
 		return this.#visibleTables.globalCount;
@@ -3500,7 +3529,12 @@ export class CoreProgram {
 		const reads = this.primaryReads;
 		if (reads !== undefined && !reads.has("program-functions", "ids")) {
 			const capacity = this.#functions.length;
-			reads.record("program-functions", "ids", () => this.#functions.length === capacity);
+			reads.record(
+				"program-functions",
+				"ids",
+				() => this.#functions.length === capacity,
+				reads.journals ? { type: "function-capacity", capacity } : undefined,
+			);
 		}
 		return new CoreSlotCursor<CoreFunctionId>(undefined, this.#functions);
 	}
@@ -3512,7 +3546,12 @@ export class CoreProgram {
 		if (reads !== undefined) {
 			const key = String(id);
 			if (!reads.has("program-functions", key))
-				reads.record("program-functions", key, () => this.hasFunction(id) === present);
+				reads.record(
+					"program-functions",
+					key,
+					() => this.hasFunction(id) === present,
+					reads.journals ? { type: "function-present", fn: id, present } : undefined,
+				);
 		}
 		return present;
 	}
@@ -3530,14 +3569,21 @@ export class CoreProgram {
 			const kind = reads.inCellProof ? "static-cell-function" : "cross-function";
 			if (!reads.has(kind, key)) {
 				const versions = fn.versions;
-				reads.record(kind, key, () => {
-					const current = this.#functions[id];
-					return (
-						current !== undefined &&
-						current.generation === fn.generation &&
-						coreFunctionVersionsAreCurrent(current, versions)
-					);
-				});
+				reads.record(
+					kind,
+					key,
+					() => {
+						const current = this.#functions[id];
+						return (
+							current !== undefined &&
+							current.generation === fn.generation &&
+							coreFunctionVersionsAreCurrent(current, versions)
+						);
+					},
+					reads.journals
+						? { type: "function-versions", fn: id, generation: fn.generation, versions }
+						: undefined,
+				);
 			}
 		}
 		return fn;
@@ -3614,11 +3660,17 @@ export class CoreProgram {
 	): void {
 		const dataEpoch = this.#dataEpoch;
 		const globals = this.#tables.globalCount;
-		reads.record("program-data", "table-epoch", () => this.#dataEpoch === dataEpoch);
+		reads.record(
+			"program-data",
+			"table-epoch",
+			() => this.#dataEpoch === dataEpoch,
+			reads.journals ? { type: "data-epoch", epoch: dataEpoch } : undefined,
+		);
 		reads.record(
 			"program-data",
 			"global-count",
 			() => this.#tables.globalCount === globals,
+			reads.journals ? { type: "global-count", count: globals } : undefined,
 		);
 		committed._recordPrimaryWitnessRead(reads);
 	}
@@ -3675,6 +3727,111 @@ export class CoreProgram {
 		};
 	}
 
+	/**
+	 * Whether the answer a read recorded as data still holds on the committed state. It
+	 * rejects whenever the read's closure would; for a function whose committed store was
+	 * replaced it also rejects where the closure still checked the replaced store.
+	 */
+	_primaryReadIsCurrent(
+		data: CorePrimaryReadData,
+		context: CoreCompilationContext,
+	): boolean {
+		if (this.#primaryTurn !== undefined)
+			throw new Error("Core primary reads are checked between turns");
+		switch (data.type) {
+			case "data-epoch":
+				return this.#dataEpoch === data.epoch;
+			case "global-count":
+				return this.#tables.globalCount === data.count;
+			case "flow-revision":
+				return this.#programFlowFunctions.length === data.revision;
+			case "function-capacity":
+				return this.#functions.length === data.capacity;
+			case "function-present":
+				return this.hasFunction(data.fn) === data.present;
+			case "function-versions": {
+				const current = this.#functions[data.fn];
+				return (
+					current !== undefined &&
+					current.id === data.fn &&
+					current.generation === data.generation &&
+					coreFunctionVersionsAreCurrent(current, data.versions)
+				);
+			}
+			case "witness-revision": {
+				if (!this.hasFunction(data.fn)) return false;
+				const witness = this.#functions[data.fn]!._staticValueWitness();
+				return witness === undefined
+					? data.witness === null
+					: data.witness === corePrimaryWitnessSerial(witness) &&
+							data.revision === witness.revision;
+			}
+			case "exclusion":
+				return (
+					this.hasFunction(data.fn) &&
+					this.#functions[data.fn]!.excludesStaticValue(
+						context,
+						data.value as CoreValueId,
+					) === data.excluded
+				);
+		}
+	}
+
+	/**
+	 * The turn of an attempt restored from its data form, as if it had just run: its store
+	 * is rebuilt from `result`, its staged writes replay `staged` from the dispatch prefix,
+	 * and `reads` hold the decoded reads, which the ordinary commit validates. Undefined when
+	 * the function changed since the attempt's input, which reruns the session.
+	 */
+	_restorePrimaryAttemptTurn(
+		id: CoreFunctionId,
+		generation: number,
+		input: CoreFunctionVersions,
+		result: CoreFunctionRecord,
+		metadataUnchanged: boolean,
+		staged: CorePrimaryStagedWrites,
+		reads: CorePrimaryReads,
+		now?: () => number,
+	): CorePrimaryFunctionTurn | undefined {
+		const committed = this.#functions[id];
+		if (
+			this.#primaryTurn !== undefined ||
+			committed === undefined ||
+			committed.id !== id ||
+			generation !== this.#generation ||
+			committed.generation !== generation ||
+			!coreFunctionVersionsAreCurrent(committed, input) ||
+			result.function !== id
+		)
+			return undefined;
+		this.#checkFunctionRecord(result);
+		// Like a helper result, the rebuilt store starts without the committed memory-value
+		// sources, which the attempt's edits invalidated, and keeps the committed witness,
+		// which the attempt left unchanged or else had no data form.
+		const working = this.#restoreFunctionRecord(
+			metadataUnchanged ? { ...result, metadata: committed.metadata } : result,
+			committed,
+			false,
+			true,
+		);
+		return {
+			committed,
+			working,
+			input,
+			versions: this.versions,
+			revision: this.#programFlowFunctions.length,
+			tableRevision: this.#tableRevision,
+			descriptions: this.staticDescriptionCount,
+			reads,
+			writes: CorePrimaryProgramWrites.restore(
+				this.#tables,
+				this.#staticDescriptions,
+				staged,
+				now,
+			),
+		};
+	}
+
 	_withPrimaryFunction(
 		committed: CoreFunctionStore,
 		working: CoreFunctionStore,
@@ -3693,7 +3850,12 @@ export class CoreProgram {
 			throw new Error("Invalid Core primary function turn");
 		if (reads !== undefined) {
 			const dataEpoch = this.#dataEpoch;
-			reads.record("program-data", "table-epoch", () => this.#dataEpoch === dataEpoch);
+			reads.record(
+				"program-data",
+				"table-epoch",
+				() => this.#dataEpoch === dataEpoch,
+				reads.journals ? { type: "data-epoch", epoch: dataEpoch } : undefined,
+			);
 			committed._recordPrimaryWitnessRead(reads);
 		}
 		const turn: CorePrimaryFunctionTurn = {

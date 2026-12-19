@@ -37,6 +37,23 @@ interface ProgramVersionChange {
 	readonly domains: ReadonlyArray<CoreProgramChangeDomain>;
 }
 
+/**
+ * A turn's staged writes as data: the table sizes at dispatch, which split committed IDs
+ * from the turn's own, and every operation in order. Replaying it against the committed
+ * tables relocates the turn's IDs as the in-memory writes would.
+ */
+export interface CorePrimaryStagedWrites {
+	readonly prefix: Readonly<TableSizes>;
+	readonly positionCount: number;
+	readonly operations: ReadonlyArray<CorePrimaryStagedOperation>;
+	readonly numericReads: ReadonlyArray<{
+		readonly table: CorePrimaryTable;
+		readonly index: number;
+	}>;
+}
+
+export type CorePrimaryStagedOperation = Operation;
+
 type Operation =
 	| FunctionChange
 	| ProgramVersionChange
@@ -184,7 +201,7 @@ interface CorePrimaryPreparedWrites {
 export class CorePrimaryProgramWrites {
 	readonly #baseTables: CoreProgramTables;
 	readonly #baseDescriptions: StaticDescriptionInterner | undefined;
-	readonly #prefix: TableSizes;
+	#prefix: TableSizes;
 	readonly #now: (() => number) | undefined;
 	readonly #operations: Array<Operation> = [];
 	readonly #journal: Array<FunctionChange> = [];
@@ -207,6 +224,57 @@ export class CorePrimaryProgramWrites {
 		this.#prefix = tableSizes(tables, descriptions?.size ?? 0);
 		this.#positionCount = this.#prefix.position;
 		this.#now = now;
+	}
+
+	/**
+	 * Writes that replay `staged` at the join. They serve validation and publication only:
+	 * their private tables are not rebuilt, so the restored turn's result must come with a
+	 * verifier.
+	 */
+	static restore(
+		tables: CoreProgramTables,
+		descriptions: StaticDescriptionInterner | undefined,
+		staged: CorePrimaryStagedWrites,
+		now?: () => number,
+	): CorePrimaryProgramWrites {
+		const writes = new CorePrimaryProgramWrites(tables, descriptions, now);
+		const prefix = staged.prefix;
+		for (const table of Object.keys(TABLE_NAMES) as Array<CorePrimaryTable>)
+			if (!Number.isSafeInteger(prefix[table]) || prefix[table] < 0)
+				throw new Error(`Invalid Core primary ${TABLE_NAMES[table]} prefix`);
+		if (
+			!Number.isSafeInteger(staged.positionCount) ||
+			staged.positionCount < prefix.position
+		)
+			throw new Error("Invalid Core primary source position count");
+		writes.#prefix = { ...prefix };
+		writes.#positionCount = staged.positionCount;
+		for (const operation of staged.operations) {
+			writes.#operations.push(operation);
+			if (operation.kind === "function-change") {
+				for (const domain of operation.domains)
+					writes.#functionVersions[domain] = writes.functionVersion(domain) + 1;
+				writes.#journal.push(operation);
+			} else if (operation.kind === "program-versions")
+				for (const domain of operation.domains)
+					writes.#programVersions[domain] = writes.programVersion(domain) + 1;
+		}
+		for (const { table, index } of staged.numericReads) {
+			if (!Object.hasOwn(TABLE_NAMES, table) || !Number.isSafeInteger(index))
+				throw new Error("Invalid Core primary numeric table read");
+			(writes.#numericReads ??= []).push({ table, index });
+		}
+		return writes;
+	}
+
+	/** The staged writes as data, for the attempt's data form. */
+	get staged(): CorePrimaryStagedWrites {
+		return {
+			prefix: this.#prefix,
+			positionCount: this.#positionCount,
+			operations: [...this.#operations],
+			numericReads: [...(this.#numericReads ?? [])],
+		};
 	}
 
 	get tables(): CoreProgramTables {
