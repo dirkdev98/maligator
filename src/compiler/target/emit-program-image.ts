@@ -59,6 +59,19 @@ import {
 } from "./generated-declaration-references.ts";
 import { GENERATED_PRELUDE_END } from "./generated-prelude.ts";
 import { validateNativeProgramStorage } from "./lower-native-storage.ts";
+import {
+	createNativeRenderJob,
+	createNativeRenderer,
+	fitNativeRender,
+	nativeRenderReads,
+} from "./native-render-job.ts";
+import type {
+	NativeCompilationAvailability,
+	NativeFastTryReads,
+	NativeRenderResult,
+	NativeRenderSchedule,
+	NativeRenderTables,
+} from "./native-render-job.ts";
 import { shiftNativeSourceRanges } from "./native-source-map.ts";
 import type { NativeSourceRange } from "./native-source-map.ts";
 import { finalizeCompilerRemarks } from "./profile-metadata.ts";
@@ -73,7 +86,6 @@ import type { ClassAccessorFunction } from "./render-class-accessors.ts";
 import {
 	COMPILED_FUNCTION_DECLARATION,
 	directCompiledEntryKey,
-	createNativeFunctionRenderer,
 	numericSortKernelDeclaration,
 	numericReductionDeclaration,
 	numericSortSite,
@@ -179,6 +191,12 @@ export interface EmitOptions {
 
 	/** Outlining thresholds for oversized native functions; tests force small parts. */
 	nativeFunctionSplit?: NativeSplitPolicy;
+
+	/**
+	 * Runs first-pass render jobs ahead of their ordered acceptance. Output never depends
+	 * on it; tests and helper experiments use it to exercise and price the job protocol.
+	 */
+	nativeRenderSchedule?: NativeRenderSchedule;
 }
 
 /** Escape a string for a C string literal. */
@@ -1117,23 +1135,6 @@ interface TranslationUnitDeclarations {
 	readonly codeUnits: number;
 }
 
-interface NativeCompilationAvailability {
-	directCompiledTargets: Set<number>;
-	/** Functions whose canonical body exports a frameless fast path. */
-	fastTryTargets: Map<number, NativeFastTryAbi>;
-	/** Conventions of direct targets whose canonical body has a body entry. */
-	bodyEntryTargets: Map<number, NativeBodyEntryShape>;
-	/** Closures, by creator, whose creator and every caller run native code that enters them without an object. */
-	directClosures: Map<string, NativeDirectClosureEnvironment>;
-	directCompiledEntries: Map<
-		string,
-		ProgramImage["native"]["functions"][number]["directEntries"][number] & {
-			readonly leaf?: true;
-			readonly sortMayDecline?: true;
-		}
-	>;
-}
-
 interface NativeDirectClosureSite {
 	readonly target: number;
 	readonly environment: NativeDirectClosureEnvironment | undefined;
@@ -1527,22 +1528,12 @@ function prepareNativeFunctionEmission(
 		relocation?: string;
 		nativeFunctionSplit?: NativeSplitPolicy;
 		onRendererBailout?: EmitOptions["onRendererBailout"];
+		nativeRenderSchedule?: NativeRenderSchedule;
 	},
 ): (excludedSymbols?: ReadonlySet<string>) => NativeFunctionEmission {
 	const headerCodeUnits = NATIVE_C_HEADER_LINES.join("\n").length + 1;
-	const importedGlobals =
-		options.relocation === undefined ? undefined : nativeImportedGlobals(image.runtime);
-	const fits = (source: string): boolean =>
-		options.maxCodeUnits === undefined ||
-		source.length + headerCodeUnits <= options.maxCodeUnits;
 	const plan = prepareNativeEmissionReferences(image);
-	const {
-		functions: references,
-		closureSites,
-		callbackEntries,
-		reductionEntries,
-		sortKernelEntries,
-	} = plan;
+	const { functions: references, closureSites } = plan;
 	const closureParticipation: Array<Array<string>> = [];
 	const elidableClosureTargets = new Set<number>();
 	for (const [key, site] of closureSites) {
@@ -1552,14 +1543,14 @@ function prepareNativeFunctionEmission(
 	}
 	const cached: Array<
 		| {
-				readonly key: string;
+				readonly reads: string;
 				readonly raw: CompiledFunction | null;
+				readonly lookups: NativeFastTryReads | undefined;
 				excludedSymbols: ReadonlySet<string> | undefined;
 				emitted: CompiledFunction | null;
 		  }
 		| undefined
 	> = [];
-	const fastTryLookups: Array<Map<number, "all" | "undefined"> | undefined> = [];
 	const seededPropertySites = new Map<number, ReadonlySet<number>>();
 	for (const [index, fn] of image.native.functions.entries()) {
 		if (fn.runOnce !== true) continue;
@@ -1568,122 +1559,58 @@ function prepareNativeFunctionEmission(
 		).map(({ icIndex }) => icIndex);
 		if (sites.length > 0) seededPropertySites.set(index, new Set(sites));
 	}
-	const renderFunction = createNativeFunctionRenderer(
-		(caller, target, resultKind) => {
-			const lookups = (fastTryLookups[caller] ??= new Map());
-			if (resultKind === undefined || !lookups.has(target))
-				lookups.set(target, resultKind ?? "all");
-		},
-		new Set(image.runtime.cjsModuleFunctionIndices),
-		seededPropertySites,
-		elidableClosureTargets,
-	);
-	const strictCompiledTargets = new Set(
-		image.runtime.functions.flatMap((fn, index) => (fn.strict ? [index] : [])),
-	);
-	const framePositions = image.runtime.functions.map((fn) =>
-		options.debug
-			? Object.assign(
-					positionTableEntries(fn),
-					options.captureSourceMap ? { captureSourceMap: true } : {},
-				)
-			: false,
-	);
-	const render = (
-		functionIndex: number,
-		availability: NativeCompilationAvailability,
-	): CompiledFunction | null => {
-		fastTryLookups[functionIndex]?.clear();
-		return renderFunction(
-			image.native.functions[functionIndex]!,
-			functionIndex,
-			options.suffix,
-			framePositions[functionIndex]!,
-			options.linkage,
-			availability.directCompiledTargets,
-			image.native.semanticProtectors,
-			availability.directCompiledEntries,
-			options.symbolStems === undefined
-				? false
-				: {
-						symbolStem: options.symbolStems[functionIndex]!,
-						relocation: options.relocation,
-						symbolStems: options.symbolStems,
-						importedGlobals,
-					},
-			strictCompiledTargets,
-			image.runtime.stringConstants,
-			callbackEntries,
-			options.maxCodeUnits === undefined
-				? undefined
-				: options.maxCodeUnits - headerCodeUnits,
-			options.nativeFunctionSplit,
-			sortKernelEntries,
-			reductionEntries,
-			availability.fastTryTargets,
-			availability.directClosures,
-			availability.bodyEntryTargets,
-		);
-	};
-
-	const fitVariants = (
-		emitted: CompiledFunction | null,
-		excludedSymbols: ReadonlySet<string> | undefined,
-	): CompiledFunction | null => {
-		if (
-			emitted === null ||
-			!fits(emitted.source) ||
-			excludedSymbols?.has(emitted.symbol) === true
-		)
-			return null;
-		// Typed siblings have independent budgets so they cannot evict the canonical ABI.
-		const directEntries = emitted.directEntries.filter(
-			(entry) => fits(entry.source) && excludedSymbols?.has(entry.symbol) !== true,
-		);
-		return directEntries.length === emitted.directEntries.length
-			? emitted
-			: { ...emitted, directEntries };
-	};
-
-	const availabilityKey = (
-		functionIndex: number,
-		availability: NativeCompilationAvailability,
-	): string => {
-		const referenced = references[functionIndex]!;
-		// A body entry is emitted only for a function some known-target call enters.
-		let key = availability.directCompiledTargets.has(functionIndex) ? "T" : "F";
-		for (const target of referenced.targets) {
-			const shape = availability.bodyEntryTargets.get(target);
-			key += availability.directCompiledTargets.has(target)
-				? shape === undefined
-					? "1"
-					: `B${nativeBodyEntryShapeKey(shape)}:`
-				: "0";
-		}
-		for (const entry of referenced.entries) {
-			const current = availability.directCompiledEntries.get(entry);
-			if (current === undefined) key += "0";
-			else if (referenced.sortEntries?.has(entry)) {
-				key += current.sortMayDecline ? "3" : current.leaf ? "2" : "1";
-			} else key += "1";
-		}
-		for (const closure of closureParticipation[functionIndex] ?? [])
-			key += availability.directClosures.has(closure) ? "1" : "0";
-		key += ":";
-		for (const [target, requirement] of fastTryLookups[functionIndex] ?? []) {
-			const abi = availability.fastTryTargets.get(target);
-			key += nativeFastTryAbiKey(
-				requirement === "all" || abi?.result.kind === requirement ? abi : undefined,
-			);
-		}
-		return key;
-	};
 	const candidateTargets = new Set(
 		references.flatMap(({ targets }) =>
 			targets.filter((target) => !image.runtime.functions[target]!.isClassConstructor),
 		),
 	);
 	const moduleWrappers = new Set(image.runtime.cjsModuleFunctionIndices);
+	const tables: NativeRenderTables = {
+		plans: image.native.functions,
+		framePositions: image.runtime.functions.map((fn) =>
+			options.debug
+				? Object.assign(
+						positionTableEntries(fn),
+						options.captureSourceMap ? { captureSourceMap: true } : {},
+					)
+				: false,
+		),
+		references: references.map((referenced, functionIndex) => ({
+			...referenced,
+			closures: closureParticipation[functionIndex],
+		})),
+		candidateTargets,
+		suffix: options.suffix,
+		linkage: options.linkage,
+		relocatable:
+			options.symbolStems === undefined
+				? undefined
+				: {
+						relocation: options.relocation,
+						symbolStems: options.symbolStems,
+						importedGlobals:
+							options.relocation === undefined
+								? undefined
+								: nativeImportedGlobals(image.runtime),
+					},
+		semanticProtectors: image.native.semanticProtectors,
+		strictCompiledTargets: new Set(
+			image.runtime.functions.flatMap((fn, index) => (fn.strict ? [index] : [])),
+		),
+		stringConstants: image.runtime.stringConstants,
+		callbackEntries: plan.callbackEntries,
+		sortKernelEntries: plan.sortKernelEntries,
+		reductionEntries: plan.reductionEntries,
+		sourceBudget:
+			options.maxCodeUnits === undefined
+				? undefined
+				: options.maxCodeUnits - headerCodeUnits,
+		splitPolicy: options.nativeFunctionSplit,
+		moduleWrappers,
+		seededPropertySites,
+		elidableClosureTargets,
+	};
+	const renderer = createNativeRenderer(tables);
 	const candidates: NativeCompilationAvailability = {
 		directCompiledTargets: candidateTargets,
 		// Frameless entries need a base proof; recursive calls cannot certify one another.
@@ -1720,31 +1647,38 @@ function prepareNativeFunctionEmission(
 			fn.body.instructions[0]?.opcode !== "UNREACHABLE_METHOD" &&
 			fn.unreachable !== true,
 	);
-	const calleesFirst = calleeFirstOrder(references);
+	const calleesFirst = calleeFirstOrder(references).filter(
+		(index) => shouldRender[index],
+	);
 	return (excludedSymbols) => {
 		const onBailout = options.onRendererBailout;
 		const bailouts = onBailout === undefined ? undefined : new Set<number>();
+		const job = createNativeRenderJob(tables, excludedSymbols, renderer);
+		const accept = (result: NativeRenderResult): CompiledFunction | null => {
+			// A newly admitted fast path can expose further dependencies.
+			cached[result.functionIndex] = {
+				reads: result.reads,
+				raw: result.raw,
+				lookups: result.lookups,
+				excludedSymbols,
+				emitted: result.emitted,
+			};
+			return result.emitted;
+		};
 		const renderCached = (
 			functionIndex: number,
 			availability: NativeCompilationAvailability,
 		): CompiledFunction | null => {
-			if (!shouldRender[functionIndex]) return null;
-			let record = cached[functionIndex];
+			const record = cached[functionIndex];
 			if (
 				record === undefined ||
-				record.key !== availabilityKey(functionIndex, availability)
-			) {
-				const raw = render(functionIndex, availability);
-				// A newly admitted fast path can expose further dependencies.
-				cached[functionIndex] = record = {
-					key: availabilityKey(functionIndex, availability),
-					raw,
-					excludedSymbols,
-					emitted: fitVariants(raw, excludedSymbols),
-				};
-			} else if (record.excludedSymbols !== excludedSymbols) {
+				record.reads !==
+					nativeRenderReads(tables, functionIndex, availability, record.lookups)
+			)
+				return accept(job(functionIndex, availability));
+			if (record.excludedSymbols !== excludedSymbols) {
 				record.excludedSymbols = excludedSymbols;
-				record.emitted = fitVariants(record.raw, excludedSymbols);
+				record.emitted = fitNativeRender(tables, record.raw, excludedSymbols);
 			}
 			return record.emitted;
 		};
@@ -1775,11 +1709,40 @@ function prepareNativeFunctionEmission(
 			...candidates,
 			fastTryTargets: proven,
 		};
+		const speculative = new Map<number, NativeRenderResult>();
+		const schedule = options.nativeRenderSchedule;
+		if (schedule !== undefined) {
+			// Only first renders are speculated; a refit reruns renders from their cached
+			// reads in order.
+			const order = calleesFirst.filter((index) => cached[index] === undefined);
+			if (order.length > 0)
+				for (const result of schedule.speculate({
+					order,
+					availability: candidates,
+					tables,
+					excludedSymbols,
+					job,
+				}))
+					if (result !== undefined) speculative.set(result.functionIndex, result);
+		}
+		let reruns = 0;
 		for (const index of calleesFirst) {
-			const emitted = renderCached(index, initial);
+			const result = speculative.get(index);
+			let emitted: CompiledFunction | null;
+			if (result === undefined) emitted = renderCached(index, initial);
+			// A speculative job read only proofs proposed at earlier positions; it holds if
+			// the accepted proofs answer its reads the same way.
+			else if (result.reads === nativeRenderReads(tables, index, initial, result.lookups))
+				emitted = accept(result);
+			else {
+				reruns++;
+				emitted = accept(job(index, initial));
+			}
 			if (emitted?.trySymbol !== undefined && candidateTargets.has(index))
 				proven.set(index, emitted.tryAbi!);
 		}
+		if (speculative.size > 0)
+			schedule?.accepted?.({ speculated: speculative.size, reruns });
 		let compiled = image.runtime.functions.map((_fn, index) =>
 			shouldRender[index] ? reported(index) : null,
 		);
@@ -1987,6 +1950,7 @@ function prepareProgramImageNativeEmission(
 		maxCodeUnits,
 		nativeFunctionSplit: options.nativeFunctionSplit,
 		onRendererBailout: options.onRendererBailout,
+		nativeRenderSchedule: options.nativeRenderSchedule,
 		// Split units can reuse the same object when a different image index names the body.
 		...(splitCompiledFunctions
 			? { symbolStems: splitEmissionSymbolStems(image, options.partitionRoot) }
