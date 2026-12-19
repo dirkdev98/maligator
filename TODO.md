@@ -759,24 +759,23 @@ Runtime eval may remove source closure without invalidating authority closure.
       Node, before cache I/O. Program flow and cross-call transforms still rerun. On
       the DX app's leaf edit the primary loop is only 4% of the rebuild.
 
-- [ ] Reuse native lowering and rendered C across `build` processes of large
-      programs. After a one-function edit of the frozen Node self-compile, lowering
-      and C emission rerun in full although 738 of 739 C units come out
-      byte-identical; after an edit that shifts IDs only 158 do, because link tables
-      and lowered plans name functions, strings, globals and layouts by number while
-      the C bodies stay equal. The opt-in key per prepared function
-      (`nativeFunctionKeys`) is sound and complete on both edits: 3 and 14 keys
-      change, none stale, and every unchanged function keeps its key. Cold, keys with
-      their record references cost +2.8% instructions, +2.5% CPU and +1.5% wall,
-      above a +0.5% budget. The key pass takes 0.44 to 0.49 s for 50M words: Core
-      blocks with their payloads 0.21 s, recipe rows 0.06 s, sealing 0.05 s,
-      instruction facts 0.03 s. References add 0.23 s of origin walk and 0.06 s
-      more to Core construction. Memoizing obligation ids or nested payload objects
-      saves words but no time, and short strings hash inline because a memo lookup
-      costs more. The levers left are interning instruction payloads by content in
-      the Core store, so each distinct payload (131k of 556k) hashes once, and
-      recording references during semantic analysis instead of a separate walk.
-      Rendered C is stored by key in the Maligator cache
+- [ ] Reuse native lowering and rendered C across `build` processes of large programs.
+      After a one-function edit of the frozen Node self-compile, lowering and C
+      emission rerun in full although 738 of 739 C units come out byte-identical;
+      after an edit that shifts IDs only 158 do, because link tables and lowered plans
+      name functions, strings, globals and layouts by number while the C bodies stay
+      equal. The opt-in key per prepared function (`nativeFunctionKeys`) is sound and
+      complete on both edits: 3 and 14 keys change, none stale, and every unchanged
+      function keeps its key. Cold, keys with their record references cost +2.8%
+      instructions, +2.5% CPU and +1.5% wall, above a +0.5% budget. The key pass takes
+      0.44 to 0.49 s for 50M words: Core blocks with their payloads 0.21 s, recipe
+      rows 0.06 s, sealing 0.05 s, instruction facts 0.03 s. References add 0.23 s of
+      origin walk and 0.06 s more to Core construction. Memoizing obligation ids or
+      nested payload objects saves words but no time, and short strings hash inline
+      because a memo lookup costs more. The levers left are interning instruction
+      payloads by content in the Core store, so each distinct payload (131k of 556k)
+      hashes once, and recording references during semantic analysis instead of a
+      separate walk. Rendered C is stored by key in the Maligator cache
       (`src/native-render-cache.ts`): `build` opts in with `MAL_NATIVE_RENDER_STORE=1`
       and the self-compile bench with `MAL_SELF_COMPILE_RENDER_STORE`. Segments of
       binary records live under the compiler identity, and a build appends only what
@@ -800,8 +799,32 @@ Runtime eval may remove source closure without invalidating authority closure.
       in source mode `bench:dx`'s dev leaf edit may run 15 to 20 ms slower (ranges
       overlap), and the native CLI pair is unmeasured. Overlapping the write with
       clang in `build` saves at most the write, and only on the native CLI, whose
-      waits poll. Then run the store by default once the key request is cheap, and
-      store lowered functions by the same key.
+      waits poll. Lowered products can restore by the same key: after both edits every
+      function whose key recurs has the same runtime body, native body, native plan,
+      storage plan and emission references once functions, strings, bigints, globals,
+      positions and files map to identities (12,730 and 12,741 functions, none stale).
+      Restoring them all skips about 10.8 s of native stage work: storage planning 3.7
+      s, the runtime target 3.6 s and the native target 3.5 s. Storage plans are 1.39
+      MB with function references only and encode in 0.06 s natively, but validating a
+      restored plan in full costs 4.1 s natively, more than planning it, so restoring
+      them pays only if a plan can join certified by its key, record digest and
+      capture view, which page rule 9.3 doesn't allow yet. Runtime bodies follow as
+      the existing wire columns with function, global and file spans added (decoded
+      view 0.46 s). Native bodies and plans pay only as relocatable records with a
+      summary for emission: decoding them costs about 3 of the 3.5 s they save. Take
+      the bytes from the compiler artifact `build` already writes; a separate store
+      encodes 75 MB in 4.1 s natively. Then run the store by default once the key
+      request is cheap.
+
+- [ ] Recheck capture compaction before restoring a stored render. Compaction runs
+      after native function keys are taken, so an edit that drops a closure's last
+      read of a captured binding shrinks the owner's layout and moves an unchanged
+      sibling's `LOAD_CAPTURED` to a lower slot while the sibling's key recurs. The
+      render store then restores C that loads the old slot (`f = () => (false ? a : 0)
+      + c` beside `g = () => c * 10`). A record should name the capture view it read
+      (each capture operand as owner identity and slot, the owner's captured count,
+      mapped slots and capture values) and miss when it changed. The edit fuzz needs
+      an edit that removes a captured binding's last reader.
 
 - [ ] Make the analyses behind `value-kind-observation-folding` and
       `fold-static-property-reads` cheaper. No check without an analysis skips their
