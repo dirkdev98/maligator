@@ -639,26 +639,35 @@ Runtime eval may remove source closure without invalidating authority closure.
       3.6 s gate, with native clone transport, ordered joins, a 5% to 15% bandwidth
       stretch and a serial owner floor of 5.3 s charged. Lowering alone or rendering
       alone misses at native transport rates, because 355 MB of native plans then
-      cross a port. It needs a file-table pre-pass, owner joins in function order for
-      shape and property layouts, constant relocation, captures and native entries,
-      direct closures solved before native lowering, and pass-0 fast-try proofs
-      exposed by callee-first position. On the native driver a participant isolate
-      starts in 2 to 9 ms with the compiler graph. Installing a quarter of the
+      cross a port. It needs owner joins in function order for shape and property
+      layouts, constant relocation, captures and native entries, and pass-0 fast-try
+      proofs exposed by callee-first position. On the native driver a participant
+      isolate starts in 2 to 9 ms with the compiler graph. Installing a quarter of the
       frozen self-compile's 12,517 Core records (25.6 MB codec v1) by structured
       clone takes 0.49 s, and the context and shared tables 0.11 s; the owner
       spends 0.30 s of that serializing. Each participant adds 0.25 to 0.56 GB of
       peak footprint (1.6 GB owner alone, 2.9 GB with three participants). Native
-      workers reject `resourceLimits`. Lowering can't run there until per-function
-      preparation takes per-family plan tables and `instructionSites` re-keyed by
-      symbolic IDs, and resident records come from primary-session commits, since a
-      sealed program lends none. Rendering runs as jobs accepted in callee-first
-      order: a job reads only proofs proposed at earlier positions and reruns when the
-      accepted proofs answer its reads differently. A Node worker helper rendering the
-      later half of the frozen self-compile's first pass, with proofs streamed both
-      ways, reruns 9 of 12,180 jobs, takes 8 MB of tables in, returns 124 MB of C, and
-      the owner accepts in 51 ms: about 4.8 s against a 7.25 s serial first pass
-      without shipping native plans, with 21% render inflation from running both
-      halves at once.
+      workers reject `resourceLimits`. Preparation and both target lowerings run as
+      family jobs (`core-target-family-job.ts`) that read plain per-family rows and
+      frozen shared tables and join by function index; profile builds keep them on the
+      owner, since per-site profile facts write the identity-keyed `instructionSites`.
+      A Node worker helper that rebuilt half the frozen self-compile's families from
+      Core records and lowered them for both targets wrote the same bytes but added
+      1.3 s and 0.7 s to the two lowering phases: cloning the lowered functions back
+      (150 and 161 MB) took 1.2 to 1.4 s per round against 0.9 to 1.0 s of lowering
+      moved, so a participant has to render the families it lowers and return C and
+      wire bytes. It still needs resident records from primary-session commits, since
+      a sealed program lends none, and the recipe table as numeric columns, since its
+      storage is keyed by the table object. Native verification checks a direct
+      entry's `unreachableCopies.source` against the owner's plan object, so the owner
+      rebinds it by function and entry ID at the join. Rendering runs as jobs accepted
+      in callee-first order: a job reads only proofs proposed at earlier positions and
+      reruns when the accepted proofs answer its reads differently. A Node worker
+      helper rendering the later half of the frozen self-compile's first pass, with
+      proofs streamed both ways, reruns 9 of 12,180 jobs, takes 8 MB of tables in,
+      returns 124 MB of C, and the owner accepts in 51 ms: about 4.8 s against a
+      7.25 s serial first pass without shipping native plans, with 21% render
+      inflation from running both halves at once.
 
 - [ ] Choose a render share rule for more than two participants. Streaming proofs
       leaves 9 reruns when the helper takes the later half of callee-first order, but
