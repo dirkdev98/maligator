@@ -11,6 +11,7 @@ import type {
 	CoreFunctionOptimizationPhaseRunner,
 	CoreFunctionOptimizationSessionOptions,
 } from "./core-function-optimization-session.ts";
+import { CoreFunctionRecordCodecError } from "./core-function-record-codec.ts";
 import type { CoreFunctionRecord } from "./core-function-record.ts";
 import { verifyCoreFunction } from "./core-ir-verifier.ts";
 import type { CoreFunctionId } from "./core-ir.ts";
@@ -18,7 +19,14 @@ import type {
 	CoreOptimizationPhase,
 	CoreOptimizationReportBuilder,
 } from "./core-optimization-report.ts";
+import {
+	captureCorePrimaryAttempt,
+	decodeCorePrimaryAttempt,
+	encodeCorePrimaryAttempt,
+	restoreCorePrimaryAttempt,
+} from "./core-primary-attempt-record.ts";
 import type {
+	CorePrimaryAttemptRecordMeasurement,
 	CorePrimaryBlocker,
 	CorePrimaryExecutionOptions,
 	CorePrimaryFallbackStage,
@@ -81,6 +89,11 @@ export function runCorePrimaryLoop(
 	)
 		throw new Error(
 			"The Core primary helper requires run-ahead isolation without a trace, diagnosis or discards",
+		);
+	const roundTrip = execution?.roundTripAttempts === true;
+	if (roundTrip && (!canProject || diagnose || helper !== undefined))
+		throw new Error(
+			"Core primary attempt round trips require isolated execution without a trace, diagnosis or helper",
 		);
 	const now = execution?.now ?? (() => Date.now() * 1_000_000);
 	const ownerTrace =
@@ -214,13 +227,30 @@ export function runCorePrimaryLoop(
 					(ordinal + 1) % discardEvery === 0 &&
 					attempt?.result !== undefined;
 				const commitStartedAt = now();
-				const settlement = settleCorePrimaryAttempt(
-					program,
-					attempt,
-					isolate,
-					discarded,
-					now,
-				);
+				const trip =
+					roundTrip &&
+					!discarded &&
+					attempt?.result !== undefined &&
+					attempt.turn !== undefined
+						? roundTripCorePrimaryAttempt(
+								program,
+								context,
+								attempt,
+								now,
+								execution.onSession === undefined ? undefined : now,
+							)
+						: undefined;
+				const settlement =
+					trip?.inputChanged === true
+						? INPUT_CHANGED
+						: settleCorePrimaryAttempt(
+								program,
+								trip?.attempt ?? attempt,
+								isolate,
+								discarded,
+								now,
+								trip?.attempt === undefined ? undefined : verifyFor(id),
+							);
 				let ownerRunNs = 0;
 				let ownerOperations = attempt?.ownerOperations;
 				let retryOwnerOperations: ReadonlyMap<string, number> | undefined;
@@ -282,6 +312,17 @@ export function runCorePrimaryLoop(
 							}
 						: {}),
 					...(helperMeasurement === undefined ? {} : { helper: helperMeasurement }),
+					...(trip === undefined
+						? {}
+						: {
+								attemptRecord:
+									trip.measurement.outcome === "uncacheable"
+										? trip.measurement
+										: {
+												...trip.measurement,
+												outcome: settlement.applied ? "restored" : "rejected",
+											},
+							}),
 				});
 				trace?.endSession();
 				const next = ordinal + lookahead;
@@ -318,12 +359,23 @@ function blockersAt(
 	return reasons.map((reason) => ({ stage, reason }));
 }
 
+const INPUT_CHANGED: CorePrimarySettlement = {
+	applied: false,
+	validationNs: 0,
+	commitNs: 0,
+	relocateNs: 0,
+	fallbackStage: "validation",
+	fallbackReasons: ["function-input"],
+};
+
+/** `verify` checks a result the commit rebuilds, such as a decoded attempt's. */
 function settleCorePrimaryAttempt(
 	program: CoreProgram,
 	attempt: CorePrimaryAttempt | undefined,
 	isolate: boolean,
 	discarded: boolean,
 	now: () => number,
+	verify?: () => void,
 ): CorePrimarySettlement {
 	// A diagnostic attempt that stepped past blockers still meets validation and the
 	// table-ID check, so the report sees what each later stage would add. It never
@@ -374,7 +426,7 @@ function settleCorePrimaryAttempt(
 		const publish = program._preparePrimaryFunctionCommit(
 			turn,
 			attempt.result,
-			undefined,
+			verify,
 			(rejected) => {
 				failures = rejected;
 				validatedAt = now();
@@ -483,6 +535,7 @@ function dispatchCorePrimaryAttempt(
 		now: measuredNow,
 		pending,
 		diagnose: options.diagnose,
+		journal: options.roundTripAttempts,
 	});
 	const runStartedAt = now();
 	let turn: CorePrimaryAttempt["turn"];
@@ -526,6 +579,99 @@ function dispatchCorePrimaryAttempt(
 		runNs: endedAt - runStartedAt - reads.ownerNs,
 		totalNs: endedAt - startedAt,
 		ownerOperations: trace?.endOwnerOperations(),
+	};
+}
+
+interface CorePrimaryAttemptTrip {
+	/** The decoded attempt the join settles instead, when it has a data form. */
+	readonly attempt?: CorePrimaryAttempt;
+	/** The function changed since the attempt's input, so the session reruns. */
+	readonly inputChanged?: boolean;
+	readonly measurement: CorePrimaryAttemptRecordMeasurement;
+}
+
+/**
+ * Encodes a finished attempt's data form and decodes it into the attempt the join settles
+ * instead. The decoded reads must never accept what the attempt's closures reject: that
+ * would make the data form a superset that commits stale answers.
+ */
+function roundTripCorePrimaryAttempt(
+	program: CoreProgram,
+	context: CoreCompilationContext,
+	attempt: CorePrimaryAttempt,
+	now: () => number,
+	measuredNow: (() => number) | undefined,
+): CorePrimaryAttemptTrip {
+	const unmeasured = {
+		bytes: 0,
+		reads: 0,
+		operations: 0,
+		encodeNs: 0,
+		decodeNs: 0,
+		restoreNs: 0,
+		crossCheckNs: 0,
+	};
+	const capture = captureCorePrimaryAttempt(attempt.turn!, attempt.result!);
+	if (capture.kind === "uncacheable")
+		return {
+			measurement: {
+				outcome: "uncacheable",
+				reason: capture.reason,
+				key: capture.key,
+				...unmeasured,
+			},
+		};
+	const startedAt = now();
+	let bytes: Uint8Array;
+	try {
+		bytes = encodeCorePrimaryAttempt(capture.data);
+	} catch (error) {
+		if (!(error instanceof CoreFunctionRecordCodecError)) throw error;
+		return {
+			measurement: {
+				outcome: "uncacheable",
+				reason: "unencodable",
+				key: error.message,
+				...unmeasured,
+			},
+		};
+	}
+	const encodedAt = now();
+	const data = decodeCorePrimaryAttempt(bytes);
+	const decodedAt = now();
+	const dataStale = data.reads.some(
+		(read) => !program._primaryReadIsCurrent(read.data, context),
+	);
+	const closureStale = attempt.reads.staleReadKinds();
+	if (!dataStale && closureStale.length > 0)
+		throw new Error(
+			`Core primary attempt data accepted stale ${closureStale.join(", ")} reads of function ${data.function}`,
+		);
+	const checkedAt = now();
+	const turn = restoreCorePrimaryAttempt(program, context, data, measuredNow);
+	const restoredAt = now();
+	return {
+		...(turn === undefined
+			? { inputChanged: true }
+			: {
+					attempt: {
+						...attempt,
+						turn,
+						result: data.result,
+						reads: turn.reads!,
+					},
+				}),
+		measurement: {
+			outcome: "restored",
+			bytes: bytes.length,
+			reads: data.reads.length,
+			operations: data.writes.operations.length,
+			encodeNs: encodedAt - startedAt,
+			decodeNs: decodedAt - encodedAt,
+			restoreNs: restoredAt - checkedAt,
+			crossCheckNs: checkedAt - decodedAt,
+			...(dataStale && closureStale.length === 0 ? { stricter: true } : {}),
+		},
 	};
 }
 

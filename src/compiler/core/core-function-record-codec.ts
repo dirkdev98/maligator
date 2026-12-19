@@ -13,6 +13,8 @@ export class CoreFunctionRecordCodecError extends Error {
 const MAGIC = 0x5246434d; // "MCFR"
 const SYMBOLIC_MAGIC = 0x5346434d; // "MCFS"
 export const CORE_SYMBOLIC_FUNCTION_RECORD_SCHEMA_VERSION = 1;
+const ATTEMPT_MAGIC = 0x4150434d; // "MCPA"
+export const CORE_PRIMARY_ATTEMPT_SCHEMA_VERSION = 1;
 const MAX_LENGTH = 0xffff_ffff;
 const MAX_NESTING = 256;
 const LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
@@ -1067,4 +1069,67 @@ export function decodeCoreSymbolicRecordEnvelope(
 			trackUseTraversal: traversal === 1,
 		},
 	};
+}
+
+/** A primary attempt's data form: its plain-data journal and its encoded result record. */
+export interface CorePrimaryAttemptEnvelope {
+	readonly journal: unknown;
+	readonly result: Uint8Array;
+	/** CRC-32 of `result`, so a reader can compare outputs without decoding the record. */
+	readonly digest: number;
+}
+
+/** Frame an attempt's journal after its result record and the result's digest. */
+export function encodeCorePrimaryAttemptEnvelope(
+	journal: unknown,
+	result: Uint8Array,
+): Uint8Array {
+	const writer = new RecordWriter();
+	writer.u32(ATTEMPT_MAGIC);
+	writer.u32(CORE_PRIMARY_ATTEMPT_SCHEMA_VERSION);
+	writer.u32(checksum(result, result.length));
+	writer.u32(result.length);
+	const start = writer.reserve(result.length);
+	writer.bytes.set(result, start);
+	writeValue(writer, journal);
+	return writer.finish();
+}
+
+/** Check the framing and the result digest before exposing the journal. */
+export function decodeCorePrimaryAttemptEnvelope(
+	input: Uint8Array,
+): CorePrimaryAttemptEnvelope {
+	try {
+		requireWire(input instanceof Uint8Array, "Expected Core primary attempt bytes");
+		const view = new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+		const bytes = view.buffer instanceof ArrayBuffer ? view : view.slice();
+		const reader = new RecordReader(bytes);
+		requireWire(reader.u32() === ATTEMPT_MAGIC, "Invalid Core primary attempt signature");
+		requireWire(
+			reader.u32() === CORE_PRIMARY_ATTEMPT_SCHEMA_VERSION,
+			"Unsupported Core primary attempt version",
+		);
+		reader.limit -= 4;
+		requireWire(reader.offset <= reader.limit, "Missing attempt checksum");
+		requireWire(
+			reader.view.getUint32(reader.limit, true) === checksum(bytes, reader.limit),
+			"Core primary attempt checksum mismatch",
+		);
+		const digest = reader.u32();
+		const length = reader.u32();
+		const start = reader.take(length);
+		const result = bytes.subarray(start, start + length);
+		requireWire(
+			checksum(result, result.length) === digest,
+			"Attempt result digest mismatch",
+		);
+		const journal = readValue(reader, reader.u8());
+		requireWire(reader.offset === reader.limit, "Trailing Core primary attempt bytes");
+		return { journal, result, digest };
+	} catch (error) {
+		if (error instanceof CoreFunctionRecordCodecError) throw error;
+		throw new CoreFunctionRecordCodecError("Invalid Core primary attempt", {
+			cause: error,
+		});
+	}
 }

@@ -4,7 +4,10 @@ import type {
 	CorePrimaryHelperMessage,
 	CorePrimaryHelperResult,
 } from "./core-primary-helper.ts";
-import type { CorePrimaryFallback } from "./core-primary-reads.ts";
+import type {
+	CorePrimaryFallback,
+	CorePrimaryUncacheable,
+} from "./core-primary-reads.ts";
 
 export type CorePrimaryFallbackStage = "dispatch" | "validation" | "publication";
 
@@ -36,6 +39,30 @@ export interface CorePrimaryHelperMeasurement {
 	readonly rebuildNs: number;
 	/** Owner time verifying the rebuilt result. */
 	readonly verifyNs: number;
+}
+
+/** What the attempt round trip did with a finished attempt at its join. */
+export interface CorePrimaryAttemptRecordMeasurement {
+	/**
+	 * `restored`: the decoded attempt committed. `rejected`: its decoded reads or input no
+	 * longer held, so the session reran. `uncacheable`: it had no data form and settled
+	 * through its closures.
+	 */
+	readonly outcome: "restored" | "rejected" | "uncacheable";
+	/** The first prerequisite without a data form, when uncacheable. */
+	readonly reason?: CorePrimaryUncacheable;
+	readonly key?: string;
+	readonly bytes: number;
+	readonly reads: number;
+	readonly operations: number;
+	readonly encodeNs: number;
+	readonly decodeNs: number;
+	/** Rebuilding the store, staged writes and reads from the decoded data. */
+	readonly restoreNs: number;
+	/** Checking the decoded reads and the attempt's closures against each other. */
+	readonly crossCheckNs: number;
+	/** The decoded reads rejected an answer the closures still accepted. */
+	readonly stricter?: boolean;
 }
 
 export interface CorePrimarySessionMeasurement {
@@ -71,6 +98,7 @@ export interface CorePrimarySessionMeasurement {
 	readonly blockers?: ReadonlyArray<CorePrimaryBlocker>;
 	readonly blockersComplete?: boolean;
 	readonly helper?: CorePrimaryHelperMeasurement;
+	readonly attemptRecord?: CorePrimaryAttemptRecordMeasurement;
 }
 
 /**
@@ -102,6 +130,13 @@ export interface CorePrimaryExecutionOptions {
 		input: CoreFunctionRecord,
 		rebuilt: CoreFunctionRecord,
 	) => void;
+	/**
+	 * Experimental: commit each finished private attempt from bytes. The join encodes the
+	 * attempt's data form, decodes it, checks the decoded reads at the serial position and
+	 * publishes the decoded result and writes through the ordinary commit. An attempt
+	 * without a data form settles through its closures.
+	 */
+	readonly roundTripAttempts?: boolean;
 	/** A monotonic clock in nanoseconds supplied by the compiler host. */
 	readonly now?: () => number;
 	readonly onSession?: (measurement: CorePrimarySessionMeasurement) => void;

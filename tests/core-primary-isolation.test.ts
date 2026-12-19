@@ -10,6 +10,12 @@ import { verifyCoreFunction } from "../src/compiler/core/core-ir-verifier.ts";
 import { coreInstructionId, formatCoreProgram } from "../src/compiler/core/core-ir.ts";
 import { coreEvaluatorGlobalWrites } from "../src/compiler/core/core-module-globals.ts";
 import type { CoreInstrumentationMode } from "../src/compiler/core/core-optimization-report.ts";
+import {
+	captureCorePrimaryAttempt,
+	decodeCorePrimaryAttempt,
+	encodeCorePrimaryAttempt,
+	restoreCorePrimaryAttempt,
+} from "../src/compiler/core/core-primary-attempt-record.ts";
 import type {
 	CorePrimaryExecutionOptions,
 	CorePrimaryHelperExecutor,
@@ -994,4 +1000,153 @@ it("runs the serial turn when a full trace observes primary execution", () => {
 	expect(serializeRuntimeImage(inline.runtime, { debugInfo: false })).toEqual(
 		serializeRuntimeImage(serial.runtime, { debugInfo: false }),
 	);
+});
+
+it("commits finished attempts from their decoded bytes without changing the image", () => {
+	const samples: Array<CorePrimarySessionMeasurement> = [];
+	const ahead = compile(
+		{
+			mode: "ahead",
+			lookahead: 4,
+			roundTripAttempts: true,
+			onSession: (sample) => samples.push(sample),
+		},
+		undefined,
+		RERUN_SOURCE,
+	);
+	expect(ahead).toEqual(compile(undefined, undefined, RERUN_SOURCE));
+	expect(samples.some(({ attemptRecord }) => attemptRecord?.outcome === "restored")).toBe(
+		true,
+	);
+	for (const { outcome, attemptRecord } of samples)
+		if (attemptRecord?.outcome === "restored") expect(outcome).toBe("committed");
+});
+
+/** Encodes a staged turn's data form and restores the decoded turn on the same program. */
+function roundTripTurn(
+	{ program, id }: ReturnType<typeof programForPrimaryTurn>,
+	turn: ReturnType<CoreProgram["_withPrimaryFunction"]>,
+) {
+	const result = program._recordVerifiedPrimaryFunctionResult(turn, () =>
+		verifyCoreFunction(program, id),
+	);
+	const capture = captureCorePrimaryAttempt(turn, result);
+	if (capture.kind !== "data") throw new Error(`no data form: ${capture.reason}`);
+	const data = decodeCorePrimaryAttempt(encodeCorePrimaryAttempt(capture.data));
+	return {
+		data,
+		restore: () => restoreCorePrimaryAttempt(program, programAnalysisContext(), data),
+	};
+}
+
+it("publishes a decoded turn's appends and journal as the serial turn would", () => {
+	const held = programForPrimaryTurn();
+	const serial = programForPrimaryTurn();
+	const earlierHeld = appendTurnFunction(held.program);
+	const earlierSerial = appendTurnFunction(serial.program);
+	function later(editor: CoreEditor) {
+		const index = editor.appendStringConstants([[66], [67]]);
+		editor.appendBigintConstants([9n]);
+		const { entry } = editor.function;
+		const value = editor.appendInstruction(entry, "createString", [], {
+			attributes: { stringIndex: index + 1 },
+		}).outputs[0]!;
+		editor.replaceTerminator(entry, { kind: "return", value });
+		editor.commit();
+	}
+	function earlier(editor: CoreEditor) {
+		editor.appendStringConstants([[68]]);
+		editor.commit();
+	}
+	const { turn } = stageTurn(held, later, new CorePrimaryReads({ journal: true }));
+	const { restore } = roundTripTurn(held, turn);
+	earlier(CoreEditor.open(held.program, earlierHeld));
+	earlier(CoreEditor.open(serial.program, earlierSerial));
+	later(CoreEditor.open(serial.program, serial.id));
+
+	const restored = restore()!;
+	const result = restored.working.functionRecord();
+	expect(
+		held.program._preparePrimaryFunctionCommit(restored, result, () =>
+			verifyCoreFunction(held.program, held.id),
+		)?.(),
+	).toBe(true);
+	expect(tableState(held)).toEqual(tableState(serial));
+});
+
+it("reruns a decoded attempt after a function it read changes", () => {
+	const fixture = programForPrimaryTurn();
+	const { program } = fixture;
+	const callee = appendTurnFunction(program);
+	const { turn } = stageTurn(
+		fixture,
+		(editor) => {
+			program.function(callee);
+			editor.appendStringConstants([[66]]);
+			editor.commit();
+		},
+		new CorePrimaryReads({ journal: true }),
+	);
+	const { data, restore } = roundTripTurn(fixture, turn);
+	expect(data.reads.map(({ data: { type } }) => type)).toContain("function-versions");
+	const edit = CoreEditor.open(program, callee);
+	const { entry } = edit.function;
+	const value = edit.appendInstruction(entry, "createNumber", [], {
+		attributes: { value: 1 },
+	}).outputs[0]!;
+	edit.replaceTerminator(entry, { kind: "return", value });
+	edit.commit();
+	const initial = tableState(fixture);
+
+	const restored = restore()!;
+	const reasons: Array<string> = [];
+	expect(
+		program._preparePrimaryFunctionCommit(
+			restored,
+			restored.working.functionRecord(),
+			() => verifyCoreFunction(program, fixture.id),
+			(failures) => reasons.push(...failures),
+		),
+	).toBeUndefined();
+	expect(reasons).toEqual(["cross-function"]);
+	expect(tableState(fixture)).toEqual(initial);
+});
+
+it("leaves an attempt without a data form when a read records no answer", () => {
+	const program = new CoreProgram(coreOpcodeRegistry);
+	const cell = { functionIndex: -1, index: 0 };
+	const read = new CoreFunctionBuilder(program);
+	const entry = read.createBlock();
+	const [loaded] = read.appendInstruction(entry, "loadCaptured", [], {
+		attributes: cell,
+	});
+	read.setTerminator(entry, { kind: "return", value: loaded! });
+	const reader = read.finish(entry).function;
+	program.finalizeConstructionGeneration();
+	const base = programAnalysisContext();
+	const context = {
+		...base,
+		data: {
+			...base.data,
+			initializedCapturedReads: [{ function: reader, owner: -1, index: 0 }],
+		},
+	};
+	const load = coreInstructionId(
+		program.function(reader).kernel.valueDefinitionOwner(loaded!),
+	);
+	const { turn } = stageTurn(
+		{ program, id: reader },
+		(editor) => {
+			analyzeCoreCapturedCellKinds(program, context).loadKind(editor.function, load);
+			editor.commit();
+		},
+		new CorePrimaryReads({ journal: true }),
+	);
+	const result = program._recordVerifiedPrimaryFunctionResult(turn, () =>
+		verifyCoreFunction(program, reader),
+	);
+	expect(captureCorePrimaryAttempt(turn, result)).toMatchObject({
+		kind: "uncacheable",
+		reason: "captured-kind",
+	});
 });
