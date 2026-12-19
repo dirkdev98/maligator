@@ -143,6 +143,7 @@ import {
 } from "./native-build-context.ts";
 import { deliverSignalsWhileWaiting, nativeBuildJobs } from "./native-command.ts";
 import { resolveNativeHostFeatures } from "./native-host-components.ts";
+import { openBuildNativeRenderCache } from "./native-render-cache.ts";
 import { nativeSourcePath } from "./native-source-path.ts";
 import {
 	executionTarget,
@@ -1334,7 +1335,11 @@ function prepareCommandState(
 					assets,
 				);
 			} else {
-				yield* emitProgramTranslationUnits(frontend.programImage, {
+				const programImage = frontend.programImage;
+				const renderStore = compiledNativeOutput
+					? openBuildNativeRenderCache(programImage, entrypointPath)
+					: undefined;
+				yield* emitProgramTranslationUnits(programImage, {
 					sourcePath: nativeSourcePath,
 					partitionRoot: process.cwd(),
 					compiled: compiledNativeOutput,
@@ -1344,7 +1349,16 @@ function prepareCommandState(
 						onWarning(
 							`${file}: ${name || "<anonymous>"} runs in the bytecode interpreter because native code generation declined it`,
 						),
+					...(renderStore === undefined ? {} : { nativeRenderStore: renderStore }),
 				});
+				if (renderStore !== undefined) {
+					renderStore.flush();
+					const { counts, read, damaged, written, writtenBytes } = renderStore.stats();
+					reporter.detail(
+						"Native render store",
+						`restored ${counts?.restored ?? 0} · read ${read} · damaged ${damaged} · wrote ${written} (${formatCacheBytes(writtenBytes)})`,
+					);
+				}
 			}
 			yield* emitWorkerImageTranslationUnits(frontend.workerImages, {
 				sourcePath: nativeSourcePath,

@@ -46,6 +46,7 @@ export const ARTIFACT_STORE_DIRECTORY = "artifact-store-v3";
 export const FRONTEND_ARTIFACT_DIRECTORY = "frontend-v3";
 export const BUILD_FRONTEND_DIRECTORY = "build-frontend-v3";
 export const LINKED_IMAGE_DIRECTORY = "linked-images-v3";
+export const NATIVE_RENDER_DIRECTORY = "native-render-v1";
 const ACTION_STORES = ["artifact-store-v2", ARTIFACT_STORE_DIRECTORY];
 const PINNED_FAMILIES = new Set([
 	...ACTION_STORES,
@@ -109,6 +110,8 @@ const CACHE_FAMILIES: Array<CacheFamilyPolicy> = [
 	{ path: "frontend-v2", keep: 512, entryKind: "grandchildren" },
 	{ path: FRONTEND_ARTIFACT_DIRECTORY, keep: 512, entryKind: "files" },
 	{ path: LINKED_IMAGE_DIRECTORY, keep: 128, entryKind: "files" },
+	// One directory per compiler identity; an older compiler's renders never restore.
+	{ path: NATIVE_RENDER_DIRECTORY, keep: 2 },
 	{ path: "compiler-wire", keep: 2 },
 	{ path: "test262-corpora", keep: 2 },
 	{ path: "test262-artifacts", keep: 2 },

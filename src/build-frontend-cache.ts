@@ -102,6 +102,11 @@ import {
 	UnsupportedLinkedImagesError,
 	watchProxyCommand,
 } from "./linked-images.ts";
+import {
+	nativeRenderKeyRequest,
+	nativeRenderStoreRequested,
+	rememberNativeRenderKeys,
+} from "./native-render-cache.ts";
 import { PLATFORM_MODULES } from "./platform/catalog.ts";
 import { executionIdentity } from "./platform/execution.ts";
 import type { Execution } from "./platform/execution.ts";
@@ -1442,8 +1447,11 @@ function compileProgramImage(
 	phases: BuildFrontendPhases,
 	onOptimization: (report: CoreOptimizationReport, plan: CoreOptimizationPlan) => void,
 ): ProgramImage {
+	// Experiment: keys for the native render store, which emission in this process reads.
+	const keys = nativeRenderStoreRequested() ? nativeRenderKeyRequest() : undefined;
 	const coreOptions: CompileCoreOptions = {
 		facts,
+		...(keys === undefined ? {} : { nativeFunctionKeys: keys.request }),
 		optimization: options.optimization,
 		coreVerification: options.coreVerification,
 		coreInstrumentation: options.coreInstrumentation ?? "off",
@@ -1464,9 +1472,12 @@ function compileProgramImage(
 		},
 	};
 	const runPhase = coreOptions.runPhase!;
-	return compileConstructedCoreToProgramImage(
+	const image = compileConstructedCoreToProgramImage(
 		() => constructSemanticProgramCore(takeSemantic(), coreOptions, runPhase),
 		coreOptions,
 		runPhase,
 	);
+	const received = keys?.result();
+	if (received !== undefined) rememberNativeRenderKeys(image, received);
+	return image;
 }
