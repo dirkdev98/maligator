@@ -658,21 +658,26 @@ Runtime eval may remove source closure without invalidating authority closure.
 
 - [ ] Reuse native lowering and rendered C across `build` processes of large
       programs. After a one-function edit of the frozen Node self-compile, lowering
-      and C emission rerun in full although 735 of 736 C units come out
-      byte-identical. A disk store of render records, validated by every table read
-      the renderer made and pointing into the previous generated C, reused 12,156 of
-      12,188 renders and saved 3.1 s of a 63 s compiler lane, but its per-plan keys
-      add 1.4 s (+2.6% to +3.3% instructions) to every cold build. Keying by each
-      function's VM definition bytes hashes in 14 ms but admits stale plans: two
-      callers of the edited comparator keep equal bytes and table reads while their
-      prepared Core facts change, and recording those facts too projects +2.0% on a
-      cold build. Snapshot post-optimization Core functions with their selected
-      facts, recipes and entry ABI rows, give closures and layouts stable identities
-      before native target construction, and measure cold overhead and the full
-      linked-build saving, including an edit that moves IDs. Lowering adds about
-      6.0 s of reusable work. Once reuse lands, extend `npm run fuzz -- edits` to
+      and C emission rerun in full although 738 of 739 C units come out
+      byte-identical; after an edit that shifts IDs only 158 do, because link tables
+      and lowered plans name functions, strings, globals and layouts by number while
+      the C bodies stay equal. A key per prepared function built from stable
+      identities (function origin, string content, global binding, position, class
+      layout) is sound and complete on both edits: no equal key hides a changed
+      lowered function or C body, and every unchanged function keeps its key. Cold it
+      costs about +2.6% instructions and 1.1 s. Record references, collected with
+      `profile: false` (same keys), add 0.43 to 0.58 s to Core construction, 0.34 s
+      of it the origin walk. The key pass takes 0.58 s for 55M words, about 10 ns a
+      word: Core bodies with their payload objects 0.22 s, recipe rows through their
+      projection 0.13 s, instruction facts 0.04 s. To fit +0.5%, collect references
+      only when keys are requested and without a second origin walk, hash recipe rows
+      from the table's columns, and intern instruction payloads in the Core store so
+      each distinct payload (131k of 556k) hashes once per root. Then store lowered
+      functions and rendered C by key with byte verification, rebuild link tables
+      through the same identities, and measure the edited-build saving and the cold
+      price with the store. Once reuse lands, extend `npm run fuzz -- edits` to
       compare emitted C between warm and empty-cache CLI builds, across a restarted
-      process and a damaged render record.
+      process and a damaged record.
 
 - [ ] Make the analyses behind `value-kind-observation-folding` and
       `fold-static-property-reads` cheaper. No check without an analysis skips their
