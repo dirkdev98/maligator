@@ -1,0 +1,3147 @@
+{
+	"manifest": {
+		"experiment": "native-host",
+		"command": [
+			"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
+			"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/native-host/run.ts"
+		],
+		"startedAt": "2026-12-19T22:04:29.323Z",
+		"revision": "f5d81be84a3dae7760d05d30ac1f1bdf5f354397",
+		"dirty": [
+			"M bench/poc/restart/run.ts",
+			" M bench/poc/scaling/transfer.ts",
+			" M src/compiler/compile.ts",
+			" M src/compiler/facts.ts",
+			" M src/compiler/source.ts",
+			" M src/driver/build.ts",
+			" M src/driver/job.ts",
+			" M src/driver/link.ts",
+			" M src/driver/pool.ts",
+			" M src/driver/protocol.ts",
+			" M src/driver/trace.ts",
+			" M src/store/store.ts",
+			" M tests/compiler/emission.test.ts",
+			" M tests/poc/support.ts",
+			" M tests/test-suite-unit-full-only.txt",
+			"?? bench/poc/forecast/",
+			"?? bench/poc/native-host/",
+			"?? tests/poc/integrity.test.ts",
+			"?? tests/poc/link-order.test.ts",
+			"?? tests/poc/locality.test.ts"
+		],
+		"host": {
+			"platform": "darwin",
+			"arch": "arm64",
+			"os": "Darwin 27.2.0",
+			"cpu": "Apple M3 Pro",
+			"cores": 11,
+			"performanceCores": 5,
+			"memoryBytes": 19327352832,
+			"power": "Now drawing from 'AC Power'",
+			"load": [
+				5.86962890625,
+				4.3955078125,
+				3.8173828125
+			]
+		},
+		"node": "v26.13.0",
+		"sdk": {
+			"version": "27.3",
+			"path": "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.3.sdk"
+		},
+		"linker": {
+			"path": "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ld",
+			"version": ""
+		},
+		"extra": {
+			"legacyRevision": "2fcc73ad99e5660bb6642937b50b26bb2f6bdbe1",
+			"legacyTree": ".cache/poc/legacy/tree",
+			"inputs": {
+				"graph": {
+					"path": "bench/poc/fixtures/legacy-graph/graph.json",
+					"sha256": "7b935e32eefb317d0551f7d73d6ee14c6443f6e2e8fbce1ac37c95e3fe1f73a4"
+				},
+				"sizes": {
+					"path": ".cache/poc/native-host/input/instructions.json",
+					"sha256": "d9bc56b75b1697c07aaa757945d9befbc37cd94b53c424a7a0431fedadbf5af2",
+					"column": "instructions",
+					"functions": 17112,
+					"words": 1677278
+				}
+			},
+			"binaries": {
+				"hello": {
+					"name": "hello",
+					"entry": "bench/poc/native-host/hello.ts",
+					"legacyRevision": "2fcc73ad99e5660bb6642937b50b26bb2f6bdbe1",
+					"key": "63630e28b0df2c6f",
+					"sources": [
+						{
+							"path": "bench/poc/native-host/hello.ts",
+							"sha256": "fbbdd16deab54b4bd2eda537acba3ec563bcf07ef2788fb05c470a5d613f5f03"
+						}
+					],
+					"executable": {
+						"path": "/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/hello-63630e28b0df2c6f/hello",
+						"bytes": 1157392,
+						"sha256": "d2bb397d39322c16a7d04b6ee283336a39b6f6293f4254cfee202a73514cf719",
+						"textSectionBytes": 1010524,
+						"textSegmentBytes": 1064960,
+						"dataSegmentBytes": 65536,
+						"linkeditSegmentBytes": 65536
+					},
+					"build": {
+						"argv": [
+							"/usr/bin/time",
+							"-l",
+							"/usr/bin/nice",
+							"-n",
+							"15",
+							"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
+							"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/tree/src/index.ts",
+							"build",
+							"bench/poc/native-host/hello.ts",
+							"--production",
+							"--verbose",
+							"--name",
+							"hello"
+						],
+						"env": {
+							"MALIGATOR_CACHE_MAINTENANCE": "off",
+							"NODE_DISABLE_COMPILE_CACHE": "1",
+							"MACOSX_DEPLOYMENT_TARGET": "15.0",
+							"MALIGATOR_CACHE_DIR": "/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/hello-63630e28b0df2c6f/cache",
+							"TMPDIR": "/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/hello-63630e28b0df2c6f/tmp"
+						},
+						"status": 0,
+						"wallMs": 44095.226916,
+						"userS": 143.57,
+						"sysS": 17.12,
+						"maxResidentBytes": 661913600,
+						"report": [
+							"[+1ms] Resolve toolchain started",
+							"[+1.1s] Resolve toolchain completed in 1.1s · toolchain cache miss",
+							"[+1.1s] Compile modules started",
+							"[+1.4s] Compile modules completed in 333ms · frontend cache miss",
+							"    Frontend cache: miss (332ms)",
+							"    Module parses: 0 reused, 1 parsed",
+							"    Frontend phases: validation 0ms, graph 3ms, semantic 0ms, compile 63ms, serialize 3ms, workers 0ms",
+							"    Compiler phase · construct core ir: 7ms",
+							"    Compiler phase · optimize core ir: 42ms",
+							"    Compiler phase · core to execution: 5ms",
+							"    Compiler phase · core to native: 1ms",
+							"    Compiler phase · execution to image: 8ms",
+							"[+1.4s] Collect assets started",
+							"[+1.4s] Collect assets completed in 0ms",
+							"    Functions: 3",
+							"    Instructions: 22",
+							"    Native compile jobs: 8",
+							"[+1.4s] Generate native code started",
+							"[+1.5s] Generate native code completed in 69ms · source cache miss",
+							"    Translation units: 5",
+							"    Generated C bytes: 57243",
+							"[+1.5s] Build native binary started",
+							"    Native phase · write generated C: 2ms · 5 units",
+							"    Runtime cache: miss (de3d0525290502d7213247d251c8150a82714fe4b14c046668ac0ef6027034bb)",
+							"    Rust cache: miss (/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/hello-63630e28b0df2c6f/cache/v1/work/rust/450a7520075482bc033f67b6de5315c98b4cf08cc81735874d6f507c54d9a107/target/release/libmal_rust.a)",
+							"    Native phase · runtime C projection: 3.3s · 245 units",
+							"    Native phase · runtime C object compile: 11.9s · 245 units",
+							"    Native phase · runtime C · engine: 129ms · 134 units · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/hello-63630e28b0df2c6f/cache/v1/work/runtime/build-v8N872/libLibMaligator.a",
+							"    Native phase · runtime C · host: 60ms · 23 units · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/hello-63630e28b0df2c6f/cache/v1/work/runtime/build-v8N872/libMalHost.a",
+							"    Native phase · runtime C · runtime: 120ms · 88 units · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/hello-63630e28b0df2c6f/cache/v1/work/runtime/build-v8N872/libMalRuntime.a",
+							"    Native phase · runtime local build: 16.0s · cache miss · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/hello-63630e28b0df2c6f/cache/v1/artifact-store-v3/blobs/sha256/84/b445381b956e9cacaea22f0d46723e30cdda7693269cc63f9d8241ce293279",
+							"    Native phase · runtime: 16.2s · cache miss · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/hello-63630e28b0df2c6f/cache/v1/artifact-store-v3/blobs/sha256/84/b445381b956e9cacaea22f0d46723e30cdda7693269cc63f9d8241ce293279",
+							"    Native phase · rust local build: 39.3s · cache miss",
+							"    Native phase · rust: 39.3s · cache miss · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/hello-63630e28b0df2c6f/cache/v1/artifact-store-v3/blobs/sha256/76/9ca6b2dfa69a1324fc6c009f54488ce55b2f793dcc4bfba6c0971a437bb20e",
+							"    Native phase · generated C projection: 144ms · 6 units",
+							"    Native phase · generated C objects: 101ms · 6 units",
+							"    Binary cache: miss (aa71042e3fac662c53243672a71e83d037d74b143d690df2b90e529c3b83d46d)",
+							"    Native phase · link: 2.3s · cache miss · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/hello-63630e28b0df2c6f/project/.cache/mal-build/production/hello-2f257836",
+							"    Native phase · strip: 11ms",
+							"    Native phase · publish binary: 3ms · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/hello-63630e28b0df2c6f/cache/v1/artifact-store-v3/blobs/sha256/d2/bb397d39322c16a7d04b6ee283336a39b6f6293f4254cfee202a73514cf719",
+							"[+43.5s] Build native binary completed in 42.0s · runtime cache miss · rust cache miss · binary cache miss · 0/6 objects cached",
+							"Built /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/hello-63630e28b0df2c6f/project/.cache/mal-build/production/hello-2f257836 in 43.5s"
+						],
+						"runtimeCache": "miss"
+					},
+					"reused": false
+				},
+				"encode": {
+					"name": "encode",
+					"entry": "bench/poc/native-host/encode.ts",
+					"legacyRevision": "2fcc73ad99e5660bb6642937b50b26bb2f6bdbe1",
+					"key": "638769fcc940bb09",
+					"sources": [
+						{
+							"path": "bench/poc/native-host/encode.ts",
+							"sha256": "92e68b826001c94dd0d92e92ccf80d004604b41f97b579b60445a85cd321a0a1"
+						},
+						{
+							"path": "src/compiler/arm64.ts",
+							"sha256": "5bcc8a4ac73bdbd203cb0bb1040bb47b6799dc780684b4bd6e6327c112e386ef"
+						},
+						{
+							"path": "src/compiler/macho.ts",
+							"sha256": "364043e87d19f03fb1dc25efeda5c42494b581fede51c45adb98813b65f5082f"
+						}
+					],
+					"executable": {
+						"path": "/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/encode-638769fcc940bb09/encode",
+						"bytes": 4498560,
+						"sha256": "36bc8d79f19b5ec1e00f63802c6cc8be5af5465f4d4fa190bf4c746389c7f4eb",
+						"textSectionBytes": 3272232,
+						"textSegmentBytes": 4161536,
+						"dataSegmentBytes": 81920,
+						"linkeditSegmentBytes": 147456
+					},
+					"build": {
+						"argv": [
+							"/usr/bin/time",
+							"-l",
+							"/usr/bin/nice",
+							"-n",
+							"15",
+							"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
+							"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/tree/src/index.ts",
+							"build",
+							"bench/poc/native-host/encode.ts",
+							"--production",
+							"--verbose",
+							"--name",
+							"encode"
+						],
+						"env": {
+							"MALIGATOR_CACHE_MAINTENANCE": "off",
+							"NODE_DISABLE_COMPILE_CACHE": "1",
+							"MACOSX_DEPLOYMENT_TARGET": "15.0",
+							"MALIGATOR_CACHE_DIR": "/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/encode-638769fcc940bb09/cache",
+							"TMPDIR": "/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/encode-638769fcc940bb09/tmp"
+						},
+						"status": 0,
+						"wallMs": 79467.998958,
+						"userS": 238.68,
+						"sysS": 20.72,
+						"maxResidentBytes": 1332002816,
+						"report": [
+							"[+1ms] Resolve toolchain started",
+							"[+855ms] Resolve toolchain completed in 854ms · toolchain cache miss",
+							"[+856ms] Compile modules started",
+							"[+1.8s] Compile modules completed in 907ms · frontend cache miss",
+							"    Frontend cache: miss (907ms)",
+							"    Module parses: 0 reused, 3 parsed",
+							"    Frontend phases: validation 0ms, graph 22ms, semantic 6ms, compile 590ms, serialize 28ms, workers 0ms",
+							"    Compiler phase · construct core ir: 44ms",
+							"    Compiler phase · optimize core ir: 420ms",
+							"    Compiler phase · core to execution: 30ms",
+							"    Compiler phase · core to native: 18ms",
+							"    Compiler phase · execution to image: 78ms",
+							"[+1.8s] Collect assets started",
+							"[+1.8s] Collect assets completed in 0ms",
+							"    Functions: 114",
+							"    Instructions: 4051",
+							"    Native compile jobs: 8",
+							"[+1.8s] Generate native code started",
+							"[+1.9s] Generate native code completed in 151ms · source cache miss",
+							"    Translation units: 5",
+							"    Generated C bytes: 935606",
+							"[+1.9s] Build native binary started",
+							"    Native phase · write generated C: 4ms · 5 units",
+							"    Runtime cache: miss (de3d0525290502d7213247d251c8150a82714fe4b14c046668ac0ef6027034bb)",
+							"    Rust cache: miss (/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/encode-638769fcc940bb09/cache/v1/work/rust/175ff40a6457cca0f1fe343099525dc12f7146a57bf7534480f76915b77b0870/target/release/libmal_rust.a)",
+							"    Native phase · runtime C projection: 3.1s · 245 units",
+							"    Native phase · runtime C object compile: 11.2s · 245 units",
+							"    Native phase · runtime C · engine: 134ms · 134 units · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/encode-638769fcc940bb09/cache/v1/work/runtime/build-L8rQVH/libLibMaligator.a",
+							"    Native phase · runtime C · host: 60ms · 23 units · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/encode-638769fcc940bb09/cache/v1/work/runtime/build-L8rQVH/libMalHost.a",
+							"    Native phase · runtime C · runtime: 137ms · 88 units · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/encode-638769fcc940bb09/cache/v1/work/runtime/build-L8rQVH/libMalRuntime.a",
+							"    Native phase · runtime local build: 15.1s · cache miss · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/encode-638769fcc940bb09/cache/v1/artifact-store-v3/blobs/sha256/9d/a5f7f4990ca5871ed56ee3ac6e6b7fb9b3b00c38d682ef29294bd1e4df62c1",
+							"    Native phase · runtime: 15.2s · cache miss · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/encode-638769fcc940bb09/cache/v1/artifact-store-v3/blobs/sha256/9d/a5f7f4990ca5871ed56ee3ac6e6b7fb9b3b00c38d682ef29294bd1e4df62c1",
+							"    Native phase · rust local build: 1m 10s · cache miss",
+							"    Native phase · rust: 1m 10s · cache miss · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/encode-638769fcc940bb09/cache/v1/artifact-store-v3/blobs/sha256/5d/a8c3ce791d9f28ad1b8fab6e746e5ad47da4a2a647cdca4f3749fff04cb049",
+							"    Native phase · generated C projection: 215ms · 6 units",
+							"    Native phase · generated C objects: 1.1s · 6 units",
+							"    Binary cache: miss (f8d3327138ec34920203a0817bd71be5548a43d160491c4b42cf3e36b2613667)",
+							"    Native phase · link: 5.2s · cache miss · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/encode-638769fcc940bb09/project/.cache/mal-build/production/encode-2f257836",
+							"    Native phase · strip: 13ms",
+							"    Native phase · publish binary: 6ms · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/encode-638769fcc940bb09/cache/v1/artifact-store-v3/blobs/sha256/36/bc8d79f19b5ec1e00f63802c6cc8be5af5465f4d4fa190bf4c746389c7f4eb",
+							"[+1m 19s] Build native binary completed in 1m 17s · runtime cache miss · rust cache miss · binary cache miss · 0/6 objects cached",
+							"Built /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/encode-638769fcc940bb09/project/.cache/mal-build/production/encode-2f257836 in 1m 19s"
+						],
+						"runtimeCache": "miss"
+					},
+					"reused": false
+				},
+				"typed-array": {
+					"name": "typed-array",
+					"entry": "bench/poc/native-host/typed-array.ts",
+					"legacyRevision": "2fcc73ad99e5660bb6642937b50b26bb2f6bdbe1",
+					"key": "34f25c308668848c",
+					"sources": [
+						{
+							"path": "bench/poc/native-host/typed-array.ts",
+							"sha256": "2f284bf9b77250c47829ae29effedd724a178c8831cff26ed3a533dad359e6aa"
+						}
+					],
+					"executable": {
+						"path": "/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/typed-array-34f25c308668848c/typed-array",
+						"bytes": 3161464,
+						"sha256": "e2fa12dc3381c6dec66207477ac15c4ef682f09b79e1f18513ccb6cbfc3d7423",
+						"textSectionBytes": 2357744,
+						"textSegmentBytes": 2899968,
+						"dataSegmentBytes": 65536,
+						"linkeditSegmentBytes": 98304
+					},
+					"build": {
+						"argv": [
+							"/usr/bin/time",
+							"-l",
+							"/usr/bin/nice",
+							"-n",
+							"15",
+							"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
+							"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/tree/src/index.ts",
+							"build",
+							"bench/poc/native-host/typed-array.ts",
+							"--production",
+							"--verbose",
+							"--name",
+							"typed-array"
+						],
+						"env": {
+							"MALIGATOR_CACHE_MAINTENANCE": "off",
+							"NODE_DISABLE_COMPILE_CACHE": "1",
+							"MACOSX_DEPLOYMENT_TARGET": "15.0",
+							"MALIGATOR_CACHE_DIR": "/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/typed-array-34f25c308668848c/cache",
+							"TMPDIR": "/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/typed-array-34f25c308668848c/tmp"
+						},
+						"status": 0,
+						"wallMs": 45071.744083,
+						"userS": 155.36,
+						"sysS": 16.82,
+						"maxResidentBytes": 657850368,
+						"report": [
+							"[+1ms] Resolve toolchain started",
+							"[+923ms] Resolve toolchain completed in 922ms · toolchain cache miss",
+							"[+924ms] Compile modules started",
+							"[+1.4s] Compile modules completed in 469ms · frontend cache miss",
+							"    Frontend cache: miss (468ms)",
+							"    Module parses: 0 reused, 1 parsed",
+							"    Frontend phases: validation 0ms, graph 8ms, semantic 2ms, compile 188ms, serialize 10ms, workers 0ms",
+							"    Compiler phase · construct core ir: 17ms",
+							"    Compiler phase · optimize core ir: 131ms",
+							"    Compiler phase · core to execution: 8ms",
+							"    Compiler phase · core to native: 4ms",
+							"    Compiler phase · execution to image: 28ms",
+							"[+1.4s] Collect assets started",
+							"[+1.4s] Collect assets completed in 0ms",
+							"    Functions: 8",
+							"    Instructions: 401",
+							"    Native compile jobs: 8",
+							"[+1.4s] Generate native code started",
+							"[+1.5s] Generate native code completed in 106ms · source cache miss",
+							"    Translation units: 5",
+							"    Generated C bytes: 235619",
+							"[+1.5s] Build native binary started",
+							"    Native phase · write generated C: 3ms · 5 units",
+							"    Runtime cache: miss (de3d0525290502d7213247d251c8150a82714fe4b14c046668ac0ef6027034bb)",
+							"    Rust cache: miss (/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/typed-array-34f25c308668848c/cache/v1/work/rust/450a7520075482bc033f67b6de5315c98b4cf08cc81735874d6f507c54d9a107/target/release/libmal_rust.a)",
+							"    Native phase · runtime C projection: 3.3s · 245 units",
+							"    Native phase · runtime C object compile: 11.5s · 245 units",
+							"    Native phase · runtime C · engine: 141ms · 134 units · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/typed-array-34f25c308668848c/cache/v1/work/runtime/build-HQUZhZ/libLibMaligator.a",
+							"    Native phase · runtime C · host: 64ms · 23 units · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/typed-array-34f25c308668848c/cache/v1/work/runtime/build-HQUZhZ/libMalHost.a",
+							"    Native phase · runtime C · runtime: 134ms · 88 units · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/typed-array-34f25c308668848c/cache/v1/work/runtime/build-HQUZhZ/libMalRuntime.a",
+							"    Native phase · runtime local build: 15.7s · cache miss · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/typed-array-34f25c308668848c/cache/v1/artifact-store-v3/blobs/sha256/38/103f252665d4a6d997a18c5b5cd1f81450ad5994929a03f28fdb7a2389740c",
+							"    Native phase · runtime: 15.9s · cache miss · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/typed-array-34f25c308668848c/cache/v1/artifact-store-v3/blobs/sha256/38/103f252665d4a6d997a18c5b5cd1f81450ad5994929a03f28fdb7a2389740c",
+							"    Native phase · rust local build: 38.8s · cache miss",
+							"    Native phase · rust: 38.9s · cache miss · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/typed-array-34f25c308668848c/cache/v1/artifact-store-v3/blobs/sha256/44/7842bb22dca1274ff24844c7aa3ab5df1840e0af0391fa1080f6f3659b2a05",
+							"    Native phase · generated C projection: 183ms · 6 units",
+							"    Native phase · generated C objects: 328ms · 6 units",
+							"    Binary cache: miss (b171bbe9fbd393c63e00f1e2e243df9dd24c7a0d1022a4cfa2ffe031b1f32aed)",
+							"    Native phase · link: 3.5s · cache miss · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/typed-array-34f25c308668848c/project/.cache/mal-build/production/typed-array-2f257836",
+							"    Native phase · strip: 14ms",
+							"    Native phase · publish binary: 6ms · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/typed-array-34f25c308668848c/cache/v1/artifact-store-v3/blobs/sha256/e2/fa12dc3381c6dec66207477ac15c4ef682f09b79e1f18513ccb6cbfc3d7423",
+							"[+44.5s] Build native binary completed in 43.0s · runtime cache miss · rust cache miss · binary cache miss · 0/6 objects cached",
+							"Built /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/typed-array-34f25c308668848c/project/.cache/mal-build/production/typed-array-2f257836 in 44.5s"
+						],
+						"runtimeCache": "miss"
+					},
+					"reused": false
+				}
+			},
+			"protocol": {
+				"pairs": 7,
+				"noisePairs": 3,
+				"rounds": 15,
+				"launches": 3,
+				"verifierRuns": 5
+			},
+			"indicative": true
+		}
+	},
+	"data": {
+		"startup": {
+			"variants": {
+				"node-empty": {
+					"argv": [
+						"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
+						"-e",
+						""
+					],
+					"env": {}
+				},
+				"node-empty-repeat": {
+					"argv": [
+						"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
+						"-e",
+						""
+					],
+					"env": {}
+				},
+				"node-hello": {
+					"argv": [
+						"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
+						"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/native-host/hello.ts"
+					],
+					"env": {}
+				},
+				"node-hello-cached": {
+					"argv": [
+						"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
+						"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/native-host/hello.ts"
+					],
+					"env": {
+						"NODE_COMPILE_CACHE": "/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/compile-cache"
+					}
+				},
+				"node-ready": {
+					"argv": [
+						"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
+						"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/native-host/ready.ts"
+					],
+					"env": {
+						"NODE_COMPILE_CACHE": "/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/compile-cache"
+					}
+				},
+				"node-ready-uncached": {
+					"argv": [
+						"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
+						"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/native-host/ready.ts"
+					],
+					"env": {
+						"NODE_DISABLE_COMPILE_CACHE": "1"
+					}
+				},
+				"node-worker": {
+					"argv": [
+						"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
+						"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/native-host/worker-ready.ts",
+						"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/store"
+					],
+					"env": {
+						"NODE_COMPILE_CACHE": "/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/compile-cache"
+					}
+				},
+				"native-hello": {
+					"argv": [
+						"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/hello-63630e28b0df2c6f/hello"
+					],
+					"env": {}
+				}
+			},
+			"protocol": "15 rounds in rotating order; each value is the median of 3 consecutive launches, process start to exit",
+			"wallMs": {
+				"node-empty": [
+					29.496833000011975,
+					24.481583000015235,
+					25.403083000011975,
+					24.862457999988692,
+					23.889667000010377,
+					24.593000000022585,
+					24.637790999986464,
+					23.987708000000566,
+					25.42279100001906,
+					28.267707999999402,
+					24.388542000000598,
+					25.21591699999408,
+					24.825792000017827,
+					25.40512499999022,
+					24.34108300000662
+				],
+				"node-empty-repeat": [
+					26.112708000000566,
+					25.314165999996476,
+					24.205957999976818,
+					24.29145900000003,
+					23.82854099999531,
+					24.798291999992216,
+					24.546249999984866,
+					24.55670800001826,
+					24.15191699998104,
+					25.830083000008017,
+					24.80779099999927,
+					24.440208999993047,
+					24.847332999983337,
+					24.435624999983702,
+					23.823750000010477
+				],
+				"node-hello": [
+					42.76366699999198,
+					43.394166999991285,
+					39.16762500000186,
+					43.57491700001992,
+					43.800416000012774,
+					38.77545899999677,
+					43.042207999998936,
+					43.51558300000033,
+					42.22004100002232,
+					39.65695799997775,
+					43.0747080000001,
+					39.89108400000259,
+					44.02154099999461,
+					39.86895800000639,
+					41.38066700001946
+				],
+				"node-hello-cached": [
+					28.64416700002039,
+					26.528957999980776,
+					28.086292000021785,
+					27.500625000015134,
+					27.2072090000147,
+					27.01766700000735,
+					27.28316600000835,
+					27.087708999984898,
+					26.673833000008017,
+					26.836499999975786,
+					28.532959000003757,
+					26.08879199999501,
+					26.468458000017563,
+					27.07929100000183,
+					26.28079200000502
+				],
+				"node-ready": [
+					36.81133399999817,
+					36.1418330000015,
+					37.09895799998776,
+					36.23775000000023,
+					35.79887500000768,
+					36.31629100002465,
+					36.162290999986,
+					36.71104200000991,
+					36.635249999992084,
+					35.39075000002049,
+					39.680667000007816,
+					36.45624999998836,
+					35.792958000005456,
+					37.657291000010446,
+					35.61895800000639
+				],
+				"node-ready-uncached": [
+					74.35599999999977,
+					74.38675000000512,
+					78.99549999998999,
+					74.67933299997821,
+					77.69637499999953,
+					76.11749999999302,
+					78.35679200000595,
+					75.65654200001154,
+					78.4611670000013,
+					82.97962500000722,
+					84.61345800000709,
+					79.03599999999278,
+					75.23504100000719,
+					77.16291600000113,
+					74.79270799999358
+				],
+				"node-worker": [
+					43.11241600001813,
+					44.45404199999757,
+					42.97849999999744,
+					41.9393750000163,
+					41.95900000000256,
+					43.30266699998174,
+					43.403790999989724,
+					43.220624999987194,
+					44.590291999978945,
+					48.708457999979146,
+					43.12737500001094,
+					42.605209000001196,
+					43.045458999986295,
+					42.395833999995375,
+					43.72250000000349
+				],
+				"native-hello": [
+					2.0654580000264104,
+					2.015625,
+					2.084167000022717,
+					1.989916999998968,
+					1.967333000007784,
+					1.9579170000215527,
+					2.1552080000110436,
+					2.099958000006154,
+					2.121374999987893,
+					2.52424999998766,
+					1.8795000000100117,
+					2.0150420000136364,
+					2.0898749999760184,
+					2.171415999997407,
+					2.247000000003027
+				]
+			},
+			"internalMs": {
+				"description": "node-ready*: time since process start when every module had evaluated; node-worker: spawn to the helper's ready reply",
+				"node-ready": [
+					21.943416,
+					21.169708,
+					22.40075,
+					21.31275,
+					20.986875,
+					21.3,
+					21.33825,
+					21.787834,
+					21.578041,
+					20.75025,
+					23.585583,
+					21.641583,
+					21.067125,
+					22.352833,
+					20.858791
+				],
+				"node-ready-uncached": [
+					55.201,
+					55.161625,
+					59.634875,
+					55.334666,
+					58.632834,
+					56.9155,
+					59.066916,
+					56.303416,
+					58.992625,
+					62.941584,
+					64.006584,
+					59.85575,
+					55.988959,
+					57.750583,
+					55.564042
+				],
+				"node-worker": [
+					14.616375000000001,
+					14.807165999999999,
+					14.678040999999999,
+					14.719999999999999,
+					14.695250000000001,
+					14.682125000000001,
+					14.603083999999999,
+					14.769333999999999,
+					14.675500000000001,
+					16.593333,
+					14.791583000000001,
+					14.864125,
+					14.675249999999998,
+					14.556166000000001,
+					14.902584000000001
+				]
+			},
+			"medians": {
+				"node-empty": 24.825792000017827,
+				"node-empty-repeat": 24.546249999984866,
+				"node-hello": 42.76366699999198,
+				"node-hello-cached": 27.07929100000183,
+				"node-ready": 36.31629100002465,
+				"node-ready-uncached": 77.16291600000113,
+				"node-worker": 43.12737500001094,
+				"native-hello": 2.084167000022717
+			},
+			"internalMedians": {
+				"node-ready": 21.33825,
+				"node-ready-uncached": 57.750583,
+				"node-worker": 14.695250000000001
+			},
+			"noise": {
+				"baselineMedian": 24.825792000017827,
+				"candidateMedian": 24.546249999984866,
+				"pairs": 15,
+				"medianDelta": -0.5173329999961425,
+				"low": -1.1971250000351574,
+				"high": 0.20529199996963143,
+				"medianRatio": 0.9787465085265105
+			},
+			"nativeHelloVsNodeEmpty": {
+				"baselineMedian": 24.825792000017827,
+				"candidateMedian": 2.084167000022717,
+				"pairs": 15,
+				"medianDelta": -22.73591700004181,
+				"low": -23.301416000031168,
+				"high": -22.48258299997542,
+				"medianRatio": 0.08235079208123451
+			},
+			"nativeHelloVsNodeHello": {
+				"baselineMedian": 42.76366699999198,
+				"candidateMedian": 2.084167000022717,
+				"pairs": 15,
+				"medianDelta": -40.69820899996557,
+				"low": -41.41562499999418,
+				"high": -37.876041999988956,
+				"medianRatio": 0.050071966568515654
+			},
+			"nativeHelloVsNodeHelloCached": {
+				"baselineMedian": 27.07929100000183,
+				"candidateMedian": 2.084167000022717,
+				"pairs": 15,
+				"medianDelta": -24.987750999978743,
+				"low": -25.510708000016166,
+				"high": -24.513332999980776,
+				"medianRatio": 0.07723784221262608
+			},
+			"nativeHelloVsNodeReady": {
+				"baselineMedian": 36.31629100002465,
+				"candidateMedian": 2.084167000022717,
+				"pairs": 15,
+				"medianDelta": -34.358374000003096,
+				"low": -34.74587599997176,
+				"high": -34.007082999974955,
+				"medianRatio": 0.056178585932882656
+			}
+		},
+		"encode": {
+			"argv": {
+				"node": [
+					"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
+					"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/native-host/encode.ts",
+					"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/input/instructions.json",
+					"3"
+				],
+				"native": [
+					"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/encode-638769fcc940bb09/encode",
+					"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/input/instructions.json",
+					"3"
+				]
+			},
+			"workload": {
+				"functions": 17112,
+				"requestedWords": 1677278,
+				"objectBytes": 18477864,
+				"iterationsPerProcess": 3
+			},
+			"checksums": [
+				"11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef"
+			],
+			"checksumsMatch": true,
+			"noise": {
+				"processWallMs": {
+					"baselineMedian": 816.492499999993,
+					"candidateMedian": 810.474750000023,
+					"pairs": 3,
+					"medianDelta": -5.138290999981109,
+					"low": -19.150750000029802,
+					"high": -1.8304579999821726,
+					"medianRatio": 0.993706872996407
+				},
+				"coldEncodeMs": {
+					"baselineMedian": 251.012875,
+					"candidateMedian": 249.67241700000002,
+					"pairs": 3,
+					"medianDelta": -1.340457999999984,
+					"low": -3.452875000000006,
+					"high": -1.280791999999991,
+					"medianRatio": 0.9946598038048846
+				},
+				"coldHashMs": {
+					"baselineMedian": 19.195708000000025,
+					"candidateMedian": 19.671541999999988,
+					"pairs": 3,
+					"medianDelta": -0.01954200000000128,
+					"low": -0.3207919999999831,
+					"high": 0.47583399999996345,
+					"medianRatio": 0.9989747652274277
+				},
+				"coldTotalMs": {
+					"baselineMedian": 270.20858300000003,
+					"candidateMedian": 269.34395900000004,
+					"pairs": 3,
+					"medianDelta": -1.3003340000000208,
+					"low": -3.773666999999989,
+					"high": -0.8646239999999921,
+					"medianRatio": 0.9951838099056546
+				},
+				"warmEncodeMs": {
+					"baselineMedian": 224.9041875,
+					"candidateMedian": 222.50064549999996,
+					"pairs": 3,
+					"medianDelta": -2.4035420000000443,
+					"low": -6.1394159999999545,
+					"high": -1.3456879999999387,
+					"medianRatio": 0.9893130402474163
+				},
+				"warmHashMs": {
+					"baselineMedian": 16.10585450000002,
+					"candidateMedian": 15.641145999999935,
+					"pairs": 3,
+					"medianDelta": -0.30541700000009087,
+					"low": -0.7263125000000059,
+					"high": -0.22658300000011877,
+					"medianRatio": 0.9810368956207762
+				},
+				"warmTotalMs": {
+					"baselineMedian": 241.23145850000006,
+					"candidateMedian": 238.101604,
+					"pairs": 3,
+					"medianDelta": -3.12985450000005,
+					"low": -6.444833000000045,
+					"high": -1.5722710000000575,
+					"medianRatio": 0.9870255126778995
+				}
+			},
+			"nativeVsNode": {
+				"processWallMs": {
+					"baselineMedian": 813.3067080000183,
+					"candidateMedian": 997.4800830000022,
+					"pairs": 7,
+					"medianDelta": 179.54470800000126,
+					"low": 161.41754100000253,
+					"high": 200.7567909999634,
+					"medianRatio": 1.2222403702900337
+				},
+				"coldEncodeMs": {
+					"baselineMedian": 249.503958,
+					"candidateMedian": 311.96270799999996,
+					"pairs": 7,
+					"medianDelta": 64.55020799999997,
+					"low": 60.09062499999999,
+					"high": 78.39737499999995,
+					"medianRatio": 1.2609011589956043
+				},
+				"coldHashMs": {
+					"baselineMedian": 19.27754200000004,
+					"candidateMedian": 12.238584000000003,
+					"pairs": 7,
+					"medianDelta": -6.881831999999974,
+					"low": -7.083292999999969,
+					"high": -5.177624999999978,
+					"medianRatio": 0.6376966038781637
+				},
+				"coldTotalMs": {
+					"baselineMedian": 268.654917,
+					"candidateMedian": 324.075542,
+					"pairs": 7,
+					"medianDelta": 57.66837600000002,
+					"low": 52.802917000000036,
+					"high": 73.21974999999998,
+					"medianRatio": 1.216467060048978
+				},
+				"warmEncodeMs": {
+					"baselineMedian": 224.033333,
+					"candidateMedian": 322.1157085,
+					"pairs": 7,
+					"medianDelta": 94.71754150000001,
+					"low": 88.49010449999997,
+					"high": 98.4966455,
+					"medianRatio": 1.416929423745718
+				},
+				"warmHashMs": {
+					"baselineMedian": 16.014646000000027,
+					"candidateMedian": 11.460937499999943,
+					"pairs": 7,
+					"medianDelta": -4.302104500000041,
+					"low": -4.594271000000049,
+					"high": -3.6859170000000177,
+					"medianRatio": 0.7244665569134848
+				},
+				"warmTotalMs": {
+					"baselineMedian": 239.93889650000003,
+					"candidateMedian": 333.53608349999996,
+					"pairs": 7,
+					"medianDelta": 91.03162449999999,
+					"low": 83.89583349999992,
+					"high": 94.22043750000012,
+					"medianRatio": 1.3724174736346204
+				}
+			},
+			"raw": {
+				"noise": [
+					[
+						{
+							"host": "node",
+							"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+							"processWallMs": 812.3052080000052,
+							"readyMs": 35.869625,
+							"coldEncodeMs": 250.93125,
+							"coldHashMs": 19.06099999999998,
+							"coldTotalMs": 269.99225,
+							"warmEncodeMs": 224.9041875,
+							"warmHashMs": 16.327271000000053,
+							"warmTotalMs": 241.23145850000006,
+							"runs": [
+								{
+									"encodeMs": 250.93125,
+									"hashMs": 19.06099999999998
+								},
+								{
+									"encodeMs": 228.100208,
+									"hashMs": 16.34404200000006
+								},
+								{
+									"encodeMs": 221.708167,
+									"hashMs": 16.310500000000047
+								}
+							]
+						},
+						{
+							"host": "node",
+							"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+							"processWallMs": 810.474750000023,
+							"readyMs": 38.946083,
+							"coldEncodeMs": 249.65045800000001,
+							"coldHashMs": 19.041457999999977,
+							"coldTotalMs": 268.691916,
+							"warmEncodeMs": 222.50064549999996,
+							"warmHashMs": 15.600958500000047,
+							"warmTotalMs": 238.101604,
+							"runs": [
+								{
+									"encodeMs": 249.65045800000001,
+									"hashMs": 19.041457999999977
+								},
+								{
+									"encodeMs": 228.46079099999997,
+									"hashMs": 16.335125000000062
+								},
+								{
+									"encodeMs": 216.54049999999995,
+									"hashMs": 14.866792000000032
+								}
+							]
+						}
+					],
+					[
+						{
+							"host": "node",
+							"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+							"processWallMs": 816.492499999993,
+							"readyMs": 36.480542,
+							"coldEncodeMs": 254.003417,
+							"coldHashMs": 20.04137499999996,
+							"coldTotalMs": 274.044792,
+							"warmEncodeMs": 224.43679199999997,
+							"warmHashMs": 15.867729000000054,
+							"warmTotalMs": 240.30452100000002,
+							"runs": [
+								{
+									"encodeMs": 254.003417,
+									"hashMs": 20.04137499999996
+								},
+								{
+									"encodeMs": 224.964792,
+									"hashMs": 16.340000000000032
+								},
+								{
+									"encodeMs": 223.90879199999995,
+									"hashMs": 15.395458000000076
+								}
+							]
+						},
+						{
+							"host": "node",
+							"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+							"processWallMs": 811.3542090000119,
+							"readyMs": 36.016333,
+							"coldEncodeMs": 250.550542,
+							"coldHashMs": 19.720582999999976,
+							"coldTotalMs": 270.271125,
+							"warmEncodeMs": 223.09110400000003,
+							"warmHashMs": 15.641145999999935,
+							"warmTotalMs": 238.73224999999996,
+							"runs": [
+								{
+									"encodeMs": 250.550542,
+									"hashMs": 19.720582999999976
+								},
+								{
+									"encodeMs": 229.26070800000002,
+									"hashMs": 16.28654199999994
+								},
+								{
+									"encodeMs": 216.92150000000004,
+									"hashMs": 14.99574999999993
+								}
+							]
+						}
+					],
+					[
+						{
+							"host": "node",
+							"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+							"processWallMs": 825.6139170000097,
+							"readyMs": 39.313667,
+							"coldEncodeMs": 251.012875,
+							"coldHashMs": 19.195708000000025,
+							"coldTotalMs": 270.20858300000003,
+							"warmEncodeMs": 227.657791,
+							"warmHashMs": 16.10585450000002,
+							"warmTotalMs": 243.76364550000002,
+							"runs": [
+								{
+									"encodeMs": 251.012875,
+									"hashMs": 19.195708000000025
+								},
+								{
+									"encodeMs": 227.30316599999998,
+									"hashMs": 16.686792000000082
+								},
+								{
+									"encodeMs": 228.01241600000003,
+									"hashMs": 15.52491699999996
+								}
+							]
+						},
+						{
+							"host": "node",
+							"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+							"processWallMs": 806.4631669999799,
+							"readyMs": 35.995,
+							"coldEncodeMs": 249.67241700000002,
+							"coldHashMs": 19.671541999999988,
+							"coldTotalMs": 269.34395900000004,
+							"warmEncodeMs": 221.51837500000005,
+							"warmHashMs": 15.80043749999993,
+							"warmTotalMs": 237.31881249999998,
+							"runs": [
+								{
+									"encodeMs": 249.67241700000002,
+									"hashMs": 19.671541999999988
+								},
+								{
+									"encodeMs": 225.09391600000004,
+									"hashMs": 16.606791999999928
+								},
+								{
+									"encodeMs": 217.94283400000006,
+									"hashMs": 14.994082999999932
+								}
+							]
+						}
+					]
+				],
+				"pairs": [
+					[
+						{
+							"host": "node",
+							"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+							"processWallMs": 804.0992499999993,
+							"readyMs": 34.055541,
+							"coldEncodeMs": 249.503958,
+							"coldHashMs": 19.150959,
+							"coldTotalMs": 268.654917,
+							"warmEncodeMs": 221.721604,
+							"warmHashMs": 15.838729,
+							"warmTotalMs": 237.560333,
+							"runs": [
+								{
+									"encodeMs": 249.503958,
+									"hashMs": 19.150959
+								},
+								{
+									"encodeMs": 227.671375,
+									"hashMs": 16.572457999999983
+								},
+								{
+									"encodeMs": 215.77183300000002,
+									"hashMs": 15.105000000000018
+								}
+							]
+						},
+						{
+							"host": "native",
+							"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+							"processWallMs": 997.4800830000022,
+							"readyMs": 0.341042,
+							"coldEncodeMs": 310.927209,
+							"coldHashMs": 12.067666000000031,
+							"coldTotalMs": 322.99487500000004,
+							"warmEncodeMs": 322.2345005,
+							"warmHashMs": 12.836645499999975,
+							"warmTotalMs": 335.071146,
+							"runs": [
+								{
+									"encodeMs": 310.927209,
+									"hashMs": 12.067666000000031
+								},
+								{
+									"encodeMs": 311.20395900000005,
+									"hashMs": 11.468499999999949
+								},
+								{
+									"encodeMs": 333.265042,
+									"hashMs": 14.204791
+								}
+							]
+						}
+					],
+					[
+						{
+							"host": "node",
+							"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+							"processWallMs": 813.3067080000183,
+							"readyMs": 38.2965,
+							"coldEncodeMs": 249.327333,
+							"coldHashMs": 18.962499999999977,
+							"coldTotalMs": 268.289833,
+							"warmEncodeMs": 224.8186875,
+							"warmHashMs": 15.492707999999936,
+							"warmTotalMs": 240.31139549999995,
+							"runs": [
+								{
+									"encodeMs": 249.327333,
+									"hashMs": 18.962499999999977
+								},
+								{
+									"encodeMs": 229.49287500000003,
+									"hashMs": 16.05504099999996
+								},
+								{
+									"encodeMs": 220.1445,
+									"hashMs": 14.930374999999913
+								}
+							]
+						},
+						{
+							"host": "native",
+							"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+							"processWallMs": 1163.7771249999932,
+							"readyMs": 0.355166,
+							"coldEncodeMs": 475.045334,
+							"coldHashMs": 15.312000000000012,
+							"coldTotalMs": 490.35733400000004,
+							"warmEncodeMs": 323.315333,
+							"warmHashMs": 11.216500000000053,
+							"warmTotalMs": 334.53183300000006,
+							"runs": [
+								{
+									"encodeMs": 475.045334,
+									"hashMs": 15.312000000000012
+								},
+								{
+									"encodeMs": 336.43925,
+									"hashMs": 11.26724999999999
+								},
+								{
+									"encodeMs": 310.191416,
+									"hashMs": 11.165750000000116
+								}
+							]
+						}
+					],
+					[
+						{
+							"host": "node",
+							"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+							"processWallMs": 814.5329999999958,
+							"readyMs": 38.988959,
+							"coldEncodeMs": 248.918792,
+							"coldHashMs": 19.40758299999999,
+							"coldTotalMs": 268.326375,
+							"warmEncodeMs": 224.033333,
+							"warmHashMs": 15.763041999999984,
+							"warmTotalMs": 239.79637499999998,
+							"runs": [
+								{
+									"encodeMs": 248.918792,
+									"hashMs": 19.40758299999999
+								},
+								{
+									"encodeMs": 226.950583,
+									"hashMs": 16.51670899999999
+								},
+								{
+									"encodeMs": 221.116083,
+									"hashMs": 15.009374999999977
+								}
+							]
+						},
+						{
+							"host": "native",
+							"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+							"processWallMs": 975.9505409999983,
+							"readyMs": 0.355833,
+							"coldEncodeMs": 309.009417,
+							"coldHashMs": 12.119875000000036,
+							"coldTotalMs": 321.129292,
+							"warmEncodeMs": 313.7302705,
+							"warmHashMs": 11.460937499999943,
+							"warmTotalMs": 325.19120799999996,
+							"runs": [
+								{
+									"encodeMs": 309.009417,
+									"hashMs": 12.119875000000036
+								},
+								{
+									"encodeMs": 309.40591600000005,
+									"hashMs": 11.500291999999945
+								},
+								{
+									"encodeMs": 318.054625,
+									"hashMs": 11.421582999999941
+								}
+							]
+						}
+					],
+					[
+						{
+							"host": "node",
+							"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+							"processWallMs": 809.7128749999974,
+							"readyMs": 39.935417,
+							"coldEncodeMs": 247.4125,
+							"coldHashMs": 18.994665999999995,
+							"coldTotalMs": 266.40716599999996,
+							"warmEncodeMs": 221.41552099999998,
+							"warmHashMs": 17.275916499999994,
+							"warmTotalMs": 238.69143749999998,
+							"runs": [
+								{
+									"encodeMs": 247.4125,
+									"hashMs": 18.994665999999995
+								},
+								{
+									"encodeMs": 226.82816699999995,
+									"hashMs": 18.130750000000035
+								},
+								{
+									"encodeMs": 216.00287500000002,
+									"hashMs": 16.421082999999953
+								}
+							]
+						},
+						{
+							"host": "native",
+							"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+							"processWallMs": 967.6165409999958,
+							"readyMs": 0.324625,
+							"coldEncodeMs": 311.96270799999996,
+							"coldHashMs": 12.11283400000002,
+							"coldTotalMs": 324.075542,
+							"warmEncodeMs": 308.2316249999999,
+							"warmHashMs": 11.336938000000032,
+							"warmTotalMs": 319.5685629999999,
+							"runs": [
+								{
+									"encodeMs": 311.96270799999996,
+									"hashMs": 12.11283400000002
+								},
+								{
+									"encodeMs": 307.07137499999993,
+									"hashMs": 11.310042000000067
+								},
+								{
+									"encodeMs": 309.3918749999999,
+									"hashMs": 11.363833999999997
+								}
+							]
+						}
+					],
+					[
+						{
+							"host": "node",
+							"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+							"processWallMs": 807.885209,
+							"readyMs": 34.410542,
+							"coldEncodeMs": 249.79008299999998,
+							"coldHashMs": 19.27754200000004,
+							"coldTotalMs": 269.067625,
+							"warmEncodeMs": 223.9117295,
+							"warmHashMs": 16.02716700000002,
+							"warmTotalMs": 239.93889650000003,
+							"runs": [
+								{
+									"encodeMs": 249.79008299999998,
+									"hashMs": 19.27754200000004
+								},
+								{
+									"encodeMs": 228.715084,
+									"hashMs": 16.784250000000043
+								},
+								{
+									"encodeMs": 219.10837500000002,
+									"hashMs": 15.270083999999997
+								}
+							]
+						},
+						{
+							"host": "native",
+							"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+							"processWallMs": 987.4299170000013,
+							"readyMs": 0.313917,
+							"coldEncodeMs": 308.792333,
+							"coldHashMs": 12.238584000000003,
+							"coldTotalMs": 321.030917,
+							"warmEncodeMs": 318.629271,
+							"warmHashMs": 12.341250000000002,
+							"warmTotalMs": 330.970521,
+							"runs": [
+								{
+									"encodeMs": 308.792333,
+									"hashMs": 12.238584000000003
+								},
+								{
+									"encodeMs": 308.527458,
+									"hashMs": 12.26604199999997
+								},
+								{
+									"encodeMs": 328.731084,
+									"hashMs": 12.416458000000034
+								}
+							]
+						}
+					],
+					[
+						{
+							"host": "node",
+							"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+							"processWallMs": 854.4021250000224,
+							"readyMs": 36.527209,
+							"coldEncodeMs": 268.82858300000004,
+							"coldHashMs": 19.47999999999996,
+							"coldTotalMs": 288.308583,
+							"warmEncodeMs": 234.86918749999998,
+							"warmHashMs": 16.134687499999984,
+							"warmTotalMs": 251.00387499999997,
+							"runs": [
+								{
+									"encodeMs": 268.82858300000004,
+									"hashMs": 19.47999999999996
+								},
+								{
+									"encodeMs": 238.55958300000003,
+									"hashMs": 17.05966699999999
+								},
+								{
+									"encodeMs": 231.17879199999993,
+									"hashMs": 15.209707999999978
+								}
+							]
+						},
+						{
+							"host": "native",
+							"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+							"processWallMs": 1055.1589159999858,
+							"readyMs": 0.330292,
+							"coldEncodeMs": 347.225958,
+							"coldHashMs": 14.302374999999984,
+							"coldTotalMs": 361.528333,
+							"warmEncodeMs": 332.79306249999996,
+							"warmHashMs": 11.68904150000003,
+							"warmTotalMs": 344.482104,
+							"runs": [
+								{
+									"encodeMs": 347.225958,
+									"hashMs": 14.302374999999984
+								},
+								{
+									"encodeMs": 339.36137499999995,
+									"hashMs": 12.379666000000043
+								},
+								{
+									"encodeMs": 326.22475,
+									"hashMs": 10.998417000000018
+								}
+							]
+						}
+					],
+					[
+						{
+							"host": "node",
+							"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+							"processWallMs": 846.0631670000148,
+							"readyMs": 38.738,
+							"coldEncodeMs": 259.674917,
+							"coldHashMs": 19.514749999999992,
+							"coldTotalMs": 279.189667,
+							"warmEncodeMs": 233.625604,
+							"warmHashMs": 16.014646000000027,
+							"warmTotalMs": 249.64025000000004,
+							"runs": [
+								{
+									"encodeMs": 259.674917,
+									"hashMs": 19.514749999999992
+								},
+								{
+									"encodeMs": 238.64437499999997,
+									"hashMs": 16.719583000000057
+								},
+								{
+									"encodeMs": 228.60683300000005,
+									"hashMs": 15.309708999999998
+								}
+							]
+						},
+						{
+							"host": "native",
+							"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+							"processWallMs": 1012.6075410000049,
+							"readyMs": 0.36075,
+							"coldEncodeMs": 328.36424999999997,
+							"coldHashMs": 12.640417000000014,
+							"coldTotalMs": 341.004667,
+							"warmEncodeMs": 322.1157085,
+							"warmHashMs": 11.420374999999979,
+							"warmTotalMs": 333.53608349999996,
+							"runs": [
+								{
+									"encodeMs": 328.36424999999997,
+									"hashMs": 12.640417000000014
+								},
+								{
+									"encodeMs": 316.02137500000003,
+									"hashMs": 11.412124999999946
+								},
+								{
+									"encodeMs": 328.21004199999993,
+									"hashMs": 11.428625000000011
+								}
+							]
+						}
+					]
+				]
+			}
+		},
+		"typedArray": {
+			"argv": {
+				"node": [
+					"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
+					"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/native-host/typed-array.ts",
+					"1200000",
+					"10",
+					"9"
+				],
+				"native": [
+					"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/typed-array-34f25c308668848c/typed-array",
+					"1200000",
+					"10",
+					"9"
+				]
+			},
+			"workload": {
+				"elements": 1200000,
+				"passes": 10,
+				"rounds": 9
+			},
+			"checksums": [
+				-618540308
+			],
+			"checksumsMatch": true,
+			"node": {
+				"processes": 13,
+				"kernelMediansMs": {
+					"local": 9.837791999999979,
+					"field": 9.832958000000005,
+					"hoisted": 9.821750000000009,
+					"parameter": 9.832499999999982
+				},
+				"fieldVsLocal": {
+					"baselineMedian": 9.837791999999979,
+					"candidateMedian": 9.832958000000005,
+					"pairs": 117,
+					"medianDelta": 0.008208999999993694,
+					"low": -0.005624999999980673,
+					"high": 0.018041999999979907,
+					"medianRatio": 1.0008378276371457
+				},
+				"parameterVsLocal": {
+					"baselineMedian": 9.837791999999979,
+					"candidateMedian": 9.832499999999982,
+					"pairs": 117,
+					"medianDelta": 0.0015829999999823485,
+					"low": -0.021208999999984712,
+					"high": 0.012208999999984371,
+					"medianRatio": 1.0001617975120982
+				},
+				"hoistedVsLocal": {
+					"baselineMedian": 9.837791999999979,
+					"candidateMedian": 9.821750000000009,
+					"pairs": 117,
+					"medianDelta": -0.014499999999998181,
+					"low": -0.032292000000040844,
+					"high": 0.0006249999999852207,
+					"medianRatio": 0.9985179634078013
+				}
+			},
+			"native": {
+				"processes": 7,
+				"kernelMediansMs": {
+					"local": 9.765541999999868,
+					"field": 128.0132920000001,
+					"hoisted": 17.80641700000001,
+					"parameter": 17.789874999999995
+				},
+				"fieldVsLocal": {
+					"baselineMedian": 9.765541999999868,
+					"candidateMedian": 128.0132920000001,
+					"pairs": 63,
+					"medianDelta": 118.2142510000001,
+					"low": 118.11924999999997,
+					"high": 118.62262499999997,
+					"medianRatio": 13.12265656774074
+				},
+				"parameterVsLocal": {
+					"baselineMedian": 9.765541999999868,
+					"candidateMedian": 17.789874999999995,
+					"pairs": 63,
+					"medianDelta": 8.02883399999996,
+					"low": 8.013417000000004,
+					"high": 8.045624999999973,
+					"medianRatio": 1.8227577814793539
+				},
+				"hoistedVsLocal": {
+					"baselineMedian": 9.765541999999868,
+					"candidateMedian": 17.80641700000001,
+					"pairs": 63,
+					"medianDelta": 8.043250000000171,
+					"low": 8.017833999999993,
+					"high": 8.091542000000004,
+					"medianRatio": 1.8251506871584213
+				}
+			},
+			"noise": {
+				"local": {
+					"baselineMedian": 9.851540999999997,
+					"candidateMedian": 9.805833000000007,
+					"pairs": 3,
+					"medianDelta": -0.06945899999999483,
+					"low": -0.07758300000000418,
+					"high": 0.05416700000003516,
+					"medianRatio": 0.9929663851965091
+				},
+				"field": {
+					"baselineMedian": 9.835875000000016,
+					"candidateMedian": 9.825458000000026,
+					"pairs": 3,
+					"medianDelta": -0.01645899999999756,
+					"low": -0.03274999999996453,
+					"high": 0.019332999999988942,
+					"medianRatio": 0.9983266359119044
+				},
+				"hoisted": {
+					"baselineMedian": 9.836625000000012,
+					"candidateMedian": 9.812665999999979,
+					"pairs": 3,
+					"medianDelta": -0.026834000000008018,
+					"low": -0.047582000000019775,
+					"high": -0.0064580000000233895,
+					"medianRatio": 0.9972728289039069
+				},
+				"parameter": {
+					"baselineMedian": 9.826707999999996,
+					"candidateMedian": 9.81091699999996,
+					"pairs": 3,
+					"medianDelta": -0.015791000000035638,
+					"low": -0.059749999999993975,
+					"high": -0.013623999999992975,
+					"medianRatio": 0.9983930528921755
+				}
+			},
+			"nativeVsNode": {
+				"local": {
+					"baselineMedian": 9.826083000000011,
+					"candidateMedian": 9.767708000000027,
+					"pairs": 7,
+					"medianDelta": -0.06141599999997993,
+					"low": -0.0871670000000222,
+					"high": -0.03795900000008601,
+					"medianRatio": 0.9937496965983312
+				},
+				"field": {
+					"baselineMedian": 9.829000000000008,
+					"candidateMedian": 127.868833,
+					"pairs": 7,
+					"medianDelta": 118.01320699999994,
+					"low": 118.00004099999998,
+					"high": 118.87045800000004,
+					"medianRatio": 13.006650601958524
+				},
+				"hoisted": {
+					"baselineMedian": 9.81774999999999,
+					"candidateMedian": 17.786000000000058,
+					"pairs": 7,
+					"medianDelta": 7.9665410000000065,
+					"low": 7.897083000000009,
+					"high": 8.028750000000002,
+					"medianRatio": 1.8114426421532444
+				},
+				"parameter": {
+					"baselineMedian": 9.856625000000008,
+					"candidateMedian": 17.789874999999995,
+					"pairs": 7,
+					"medianDelta": 7.935999999999922,
+					"low": 7.885041000000001,
+					"high": 7.999583999999999,
+					"medianRatio": 1.8051437484940247
+				}
+			},
+			"raw": {
+				"noise": [
+					[
+						{
+							"host": "node",
+							"checksum": -618540308,
+							"medians": {
+								"local": 9.826332999999977,
+								"field": 9.85820799999999,
+								"hoisted": 9.836625000000012,
+								"parameter": 9.888750000000002
+							},
+							"times": {
+								"local": [
+									12.656124999999996,
+									9.808249999999987,
+									9.869500000000016,
+									9.780417,
+									9.794916999999998,
+									9.77520800000002,
+									9.826332999999977,
+									19.46062500000005,
+									19.429250000000025
+								],
+								"field": [
+									11.972458000000003,
+									9.823291999999995,
+									9.790791000000013,
+									9.779540999999995,
+									9.876582999999982,
+									9.85820799999999,
+									10.978625000000022,
+									9.791958000000022,
+									19.582290999999998
+								],
+								"hoisted": [
+									12.269458000000007,
+									9.836625000000012,
+									9.826332999999991,
+									9.87254200000001,
+									9.782458999999989,
+									9.75124999999997,
+									11.020208000000025,
+									9.789375000000007,
+									19.532125000000008
+								],
+								"parameter": [
+									11.881416000000002,
+									9.888750000000002,
+									9.90391600000001,
+									9.785667000000018,
+									9.822249999999997,
+									9.787417000000005,
+									10.928375000000017,
+									9.839375000000018,
+									19.60816699999998
+								]
+							}
+						},
+						{
+							"host": "node",
+							"checksum": -618540308,
+							"medians": {
+								"local": 9.880500000000012,
+								"field": 9.825458000000026,
+								"hoisted": 9.830166999999989,
+								"parameter": 9.829000000000008
+							},
+							"times": {
+								"local": [
+									13.754750000000001,
+									9.880500000000012,
+									9.953749999999985,
+									9.802833000000021,
+									9.769125000000003,
+									9.795417000000043,
+									9.775291999999979,
+									19.393374999999992,
+									19.457499999999982
+								],
+								"field": [
+									12.601875,
+									10.150500000000008,
+									9.795792000000006,
+									9.769415999999978,
+									9.801541000000014,
+									9.825458000000026,
+									10.997250000000008,
+									9.784667000000013,
+									19.730875000000026
+								],
+								"hoisted": [
+									12.513957999999988,
+									9.867125000000001,
+									9.816666999999995,
+									9.830166999999989,
+									9.768999999999977,
+									9.754750000000001,
+									11.007499999999993,
+									9.781791999999996,
+									19.457290999999998
+								],
+								"parameter": [
+									13.812791000000004,
+									9.860167000000004,
+									9.806667000000004,
+									9.829000000000008,
+									9.806166999999988,
+									9.76520800000003,
+									11.071708000000001,
+									9.808791999999983,
+									19.554208000000017
+								]
+							}
+						}
+					],
+					[
+						{
+							"host": "node",
+							"checksum": -618540308,
+							"medians": {
+								"local": 9.851540999999997,
+								"field": 9.835875000000016,
+								"hoisted": 9.824291000000002,
+								"parameter": 9.796166
+							},
+							"times": {
+								"local": [
+									12.503125000000004,
+									9.801834,
+									9.916541999999993,
+									9.810291000000007,
+									9.788832999999983,
+									9.851540999999997,
+									9.841166999999984,
+									19.405208000000016,
+									19.328374999999994
+								],
+								"field": [
+									11.836999999999996,
+									9.813040999999998,
+									9.910917000000012,
+									9.794291000000015,
+									9.819292000000019,
+									9.835875000000016,
+									11.116084,
+									9.784042,
+									19.596124999999972
+								],
+								"hoisted": [
+									11.755958000000007,
+									9.824291000000002,
+									9.77966699999999,
+									9.77687499999999,
+									9.87575000000001,
+									9.785582999999974,
+									10.965125,
+									9.796124999999961,
+									19.855875000000026
+								],
+								"parameter": [
+									11.815375000000003,
+									9.788542000000007,
+									9.796166,
+									9.784208999999976,
+									9.772375000000011,
+									9.756916999999987,
+									10.910624999999982,
+									9.810667000000024,
+									19.468416000000047
+								]
+							}
+						},
+						{
+							"host": "node",
+							"checksum": -618540308,
+							"medians": {
+								"local": 9.773957999999993,
+								"field": 9.819416000000018,
+								"hoisted": 9.776708999999983,
+								"parameter": 9.782542000000007
+							},
+							"times": {
+								"local": [
+									12.494499999999995,
+									9.773957999999993,
+									9.766707999999994,
+									9.767167,
+									9.809374999999989,
+									9.767125000000021,
+									9.764749999999992,
+									19.34183300000001,
+									19.37020799999999
+								],
+								"field": [
+									11.817792000000004,
+									9.774290999999991,
+									9.819416000000018,
+									9.903957999999989,
+									9.806375000000003,
+									9.775667000000027,
+									10.896333000000027,
+									9.782709000000011,
+									19.619916999999987
+								],
+								"hoisted": [
+									11.683999999999997,
+									9.769625000000005,
+									9.784834000000004,
+									9.775291999999979,
+									9.776708999999983,
+									9.775374999999997,
+									10.948292000000038,
+									9.769625000000019,
+									19.420540999999957
+								],
+								"parameter": [
+									11.570291999999995,
+									9.782542000000007,
+									9.774457999999981,
+									9.874167,
+									9.749708999999996,
+									9.76849999999996,
+									11.242166999999995,
+									9.77154200000001,
+									19.563416000000018
+								]
+							}
+						}
+					],
+					[
+						{
+							"host": "node",
+							"checksum": -618540308,
+							"medians": {
+								"local": 9.875292000000002,
+								"field": 9.810125,
+								"hoisted": 9.839499999999987,
+								"parameter": 9.826707999999996
+							},
+							"times": {
+								"local": [
+									12.578792,
+									9.854124999999996,
+									9.787958000000003,
+									9.875292000000002,
+									9.828292000000005,
+									9.790665999999987,
+									9.899583000000007,
+									19.618458000000032,
+									19.330708000000016
+								],
+								"field": [
+									11.761165999999996,
+									9.810125,
+									9.808999999999997,
+									9.866957999999983,
+									9.792917000000017,
+									9.803875000000033,
+									10.986167000000023,
+									9.781457999999986,
+									19.56970799999999
+								],
+								"hoisted": [
+									11.673292000000004,
+									9.820999999999998,
+									9.88525,
+									9.76962499999999,
+									9.780624999999986,
+									9.821750000000009,
+									10.948042000000044,
+									9.839499999999987,
+									19.443042000000048
+								],
+								"parameter": [
+									11.770875000000004,
+									9.881124999999997,
+									9.808917000000008,
+									9.826707999999996,
+									9.802500000000009,
+									9.804374999999993,
+									10.903333999999973,
+									9.780624999999986,
+									19.653332999999975
+								]
+							}
+						},
+						{
+							"host": "node",
+							"checksum": -618540308,
+							"medians": {
+								"local": 9.805833000000007,
+								"field": 9.829457999999988,
+								"hoisted": 9.812665999999979,
+								"parameter": 9.81091699999996
+							},
+							"times": {
+								"local": [
+									13.244041000000003,
+									9.806749999999994,
+									9.805833000000007,
+									9.78733299999999,
+									9.783834000000013,
+									9.79279200000002,
+									9.750459000000035,
+									19.33974999999998,
+									19.393584000000033
+								],
+								"field": [
+									12.567374999999998,
+									9.809958999999992,
+									9.837917000000004,
+									9.829457999999988,
+									9.795207999999974,
+									9.802917000000008,
+									10.989791999999966,
+									9.764250000000004,
+									19.570375000000013
+								],
+								"hoisted": [
+									12.009084000000001,
+									9.798790999999994,
+									9.779666000000006,
+									9.886042000000003,
+									9.769334000000015,
+									9.760499999999979,
+									11.038333000000023,
+									9.812665999999979,
+									19.57258300000001
+								],
+								"parameter": [
+									11.672749999999994,
+									9.78554100000001,
+									9.762957999999998,
+									9.779541999999992,
+									9.785416999999995,
+									9.824374999999975,
+									10.891374999999982,
+									9.81091699999996,
+									19.499415999999997
+								]
+							}
+						}
+					]
+				],
+				"pairs": [
+					[
+						{
+							"host": "node",
+							"checksum": -618540308,
+							"medians": {
+								"local": 9.841000000000008,
+								"field": 9.868792000000013,
+								"hoisted": 9.81774999999999,
+								"parameter": 9.893249999999995
+							},
+							"times": {
+								"local": [
+									12.519666999999998,
+									9.838375,
+									9.769958000000003,
+									9.841000000000008,
+									9.891208000000006,
+									9.765417000000014,
+									9.751708000000008,
+									19.380165999999974,
+									19.322749999999985
+								],
+								"field": [
+									11.826667,
+									9.832958000000005,
+									9.787999999999982,
+									9.789041999999995,
+									9.868792000000013,
+									10.128082999999975,
+									10.972082999999998,
+									9.806874999999991,
+									19.560959000000025
+								],
+								"hoisted": [
+									11.868375,
+									9.771791000000007,
+									9.82737499999999,
+									9.778834000000018,
+									9.76475000000002,
+									9.81774999999999,
+									10.951999999999998,
+									9.796042,
+									19.419959000000006
+								],
+								"parameter": [
+									11.648583000000002,
+									9.841875000000002,
+									9.762250000000023,
+									9.941292000000004,
+									9.893249999999995,
+									9.779749999999979,
+									10.910584000000028,
+									9.809124999999995,
+									19.452541999999994
+								]
+							}
+						},
+						{
+							"host": "native",
+							"checksum": -618540308,
+							"medians": {
+								"local": 9.753832999999986,
+								"field": 127.868833,
+								"hoisted": 17.784290999999996,
+								"parameter": 17.78749999999991
+							},
+							"times": {
+								"local": [
+									9.692625,
+									9.781999999999982,
+									9.72195800000003,
+									9.753832999999986,
+									9.760125000000016,
+									9.827750000000151,
+									9.784042,
+									9.72720900000013,
+									9.74087499999996
+								],
+								"field": [
+									127.56920799999999,
+									127.55400000000003,
+									127.57791600000002,
+									128.92262500000004,
+									127.868833,
+									128.84400000000005,
+									128.40666699999997,
+									127.90658299999996,
+									127.64824999999996
+								],
+								"hoisted": [
+									17.754624999999976,
+									17.784290999999996,
+									27.565499999999986,
+									17.821790999999962,
+									17.791375000000016,
+									17.755584,
+									29.183084000000008,
+									17.742917000000034,
+									17.747833000000128
+								],
+								"parameter": [
+									17.74475000000001,
+									17.758542000000034,
+									17.798541,
+									17.778875000000085,
+									17.813999999999965,
+									17.780624999999873,
+									17.82720900000004,
+									17.844125000000076,
+									17.78749999999991
+								]
+							}
+						}
+					],
+					[
+						{
+							"host": "node",
+							"checksum": -618540308,
+							"medians": {
+								"local": 9.848584000000017,
+								"field": 9.808459,
+								"hoisted": 9.800083,
+								"parameter": 9.826959000000016
+							},
+							"times": {
+								"local": [
+									12.598584000000002,
+									9.759874999999994,
+									9.826917000000009,
+									10.898665999999992,
+									9.778791000000012,
+									9.776250000000005,
+									9.848584000000017,
+									19.34220899999997,
+									19.47008299999999
+								],
+								"field": [
+									11.759667,
+									9.760499999999993,
+									9.785166000000004,
+									9.798916999999989,
+									9.808459,
+									9.789541000000014,
+									11.092833999999982,
+									9.937457999999992,
+									19.82770899999997
+								],
+								"hoisted": [
+									11.828583000000002,
+									9.828041999999996,
+									9.776291000000015,
+									9.750749999999982,
+									9.800083,
+									9.773708,
+									10.95799999999997,
+									9.760749999999973,
+									19.488417000000027
+								],
+								"parameter": [
+									11.592332999999996,
+									9.754082999999994,
+									9.826959000000016,
+									10.228459000000015,
+									9.781666999999999,
+									9.803625000000011,
+									11.055667000000028,
+									9.777083000000005,
+									19.546875
+								]
+							}
+						},
+						{
+							"host": "native",
+							"checksum": -618540308,
+							"medians": {
+								"local": 9.767708000000027,
+								"field": 127.82166599999994,
+								"hoisted": 17.828833000000003,
+								"parameter": 17.78112500000003
+							},
+							"times": {
+								"local": [
+									9.768417,
+									9.759957999999983,
+									9.767708000000027,
+									9.734667000000059,
+									9.78566699999999,
+									9.780750000000126,
+									9.750459000000092,
+									9.790124999999989,
+									9.738125000000082
+								],
+								"field": [
+									127.89500000000001,
+									127.68745800000002,
+									127.48658300000005,
+									127.82166599999994,
+									127.76254199999994,
+									129.07741699999997,
+									128.06899999999996,
+									127.74866700000007,
+									129.30150000000003
+								],
+								"hoisted": [
+									17.828833000000003,
+									17.79333300000002,
+									27.901917000000026,
+									17.80641700000001,
+									17.782083000000057,
+									18.270665999999892,
+									27.91008399999987,
+									17.763582999999926,
+									17.834084000000075
+								],
+								"parameter": [
+									17.760458999999997,
+									17.769417000000033,
+									17.78112500000003,
+									17.796749999999975,
+									17.612082999999984,
+									17.941583000000037,
+									17.83445800000004,
+									17.78429099999994,
+									17.766959000000043
+								]
+							}
+						}
+					],
+					[
+						{
+							"host": "node",
+							"checksum": -618540308,
+							"medians": {
+								"local": 9.808209000000005,
+								"field": 9.81491699999998,
+								"hoisted": 9.814458000000002,
+								"parameter": 9.803583000000003
+							},
+							"times": {
+								"local": [
+									12.703167,
+									9.758583000000002,
+									9.808209000000005,
+									9.825707999999992,
+									9.776624999999996,
+									9.805499999999995,
+									9.779540999999995,
+									19.328499999999963,
+									19.363167000000033
+								],
+								"field": [
+									11.847917000000002,
+									9.872040999999996,
+									9.81491699999998,
+									9.814458000000002,
+									9.777040999999997,
+									9.787000000000006,
+									10.904750000000035,
+									9.795583000000022,
+									19.532500000000027
+								],
+								"hoisted": [
+									11.784042,
+									9.820999999999998,
+									9.771415999999988,
+									9.814458000000002,
+									9.759165999999993,
+									9.767957999999965,
+									10.988084000000015,
+									9.805416999999977,
+									19.824291999999957
+								],
+								"parameter": [
+									11.596791999999994,
+									9.767499999999998,
+									9.767875000000004,
+									9.777040999999997,
+									9.803583000000003,
+									9.754165999999998,
+									10.930416999999977,
+									9.882457999999986,
+									19.472417000000007
+								]
+							}
+						},
+						{
+							"host": "native",
+							"checksum": -618540308,
+							"medians": {
+								"local": 9.799040999999988,
+								"field": 129.64999999999998,
+								"hoisted": 17.860165999999936,
+								"parameter": 17.908582999999908
+							},
+							"times": {
+								"local": [
+									9.752167,
+									10.032792000000029,
+									9.793875000000014,
+									10.049708999999893,
+									10.246915999999942,
+									9.929750000000013,
+									9.760708000000022,
+									9.752790999999888,
+									9.799040999999988
+								],
+								"field": [
+									128.421292,
+									129.64999999999998,
+									131.93237499999998,
+									132.230542,
+									133.09112500000003,
+									132.13591599999995,
+									128.13975000000005,
+									127.8994580000001,
+									128.0132920000001
+								],
+								"hoisted": [
+									17.734999999999985,
+									17.742958999999985,
+									28.584333000000015,
+									18.44120900000007,
+									19.117457999999942,
+									17.780166999999892,
+									27.605082999999922,
+									17.860165999999936,
+									17.787500000000136
+								],
+								"parameter": [
+									17.86545799999999,
+									18.678583000000003,
+									18.022167000000024,
+									18.346541000000002,
+									18.67933400000004,
+									17.908582999999908,
+									17.806332999999995,
+									17.773833000000195,
+									17.755750000000035
+								]
+							}
+						}
+					],
+					[
+						{
+							"host": "node",
+							"checksum": -618540308,
+							"medians": {
+								"local": 9.896875000000023,
+								"field": 9.87591599999999,
+								"hoisted": 9.935125000000028,
+								"parameter": 9.883375000000001
+							},
+							"times": {
+								"local": [
+									12.485917,
+									9.792666999999994,
+									9.789625000000001,
+									9.928375000000017,
+									9.890792000000005,
+									9.83945799999998,
+									9.896875000000023,
+									19.364915999999994,
+									19.460375
+								],
+								"field": [
+									11.743000000000002,
+									9.770124999999993,
+									9.781708000000009,
+									9.992791000000011,
+									9.87591599999999,
+									9.809207999999984,
+									11.073125000000005,
+									9.804290999999978,
+									19.585833999999977
+								],
+								"hoisted": [
+									11.805250000000008,
+									9.7975,
+									9.767832999999996,
+									9.935125000000028,
+									10.006583000000006,
+									9.761707999999999,
+									11.051832999999988,
+									9.774292000000003,
+									19.709165999999982
+								],
+								"parameter": [
+									11.661042000000009,
+									9.885042000000013,
+									9.75,
+									9.78762500000002,
+									9.802208000000007,
+									9.793542000000002,
+									11.04162500000001,
+									9.883375000000001,
+									19.512749999999983
+								]
+							}
+						},
+						{
+							"host": "native",
+							"checksum": -618540308,
+							"medians": {
+								"local": 9.78233299999988,
+								"field": 127.82291600000008,
+								"hoisted": 17.82154199999991,
+								"parameter": 17.768416000000002
+							},
+							"times": {
+								"local": [
+									9.745708,
+									9.789541999999983,
+									9.741582999999991,
+									9.709541999999942,
+									9.715417000000002,
+									9.91537500000004,
+									9.78670800000009,
+									9.78233299999988,
+									9.865624999999909
+								],
+								"field": [
+									127.70541700000001,
+									127.71175000000002,
+									127.76241599999997,
+									127.713708,
+									127.83466699999997,
+									128.225417,
+									129.96341699999994,
+									128.7805420000002,
+									127.82291600000008
+								],
+								"hoisted": [
+									17.74879200000001,
+									18.083708,
+									27.608375000000024,
+									17.745499999999993,
+									17.802374999999984,
+									18.391707999999994,
+									27.867209000000003,
+									17.816041999999925,
+									17.82154199999991
+								],
+								"parameter": [
+									17.782291999999984,
+									17.768416000000002,
+									17.750917000000015,
+									17.727750000000015,
+									17.76241600000003,
+									17.75412499999993,
+									17.82795800000008,
+									18.612957999999935,
+									17.78125
+								]
+							}
+						}
+					],
+					[
+						{
+							"host": "node",
+							"checksum": -618540308,
+							"medians": {
+								"local": 9.812457999999992,
+								"field": 9.829000000000008,
+								"hoisted": 9.80370899999997,
+								"parameter": 10.248165999999998
+							},
+							"times": {
+								"local": [
+									12.638708999999999,
+									9.782583000000002,
+									10.107709,
+									9.812457999999992,
+									9.778542000000016,
+									9.79341599999998,
+									9.809792000000016,
+									19.307458999999994,
+									19.362124999999992
+								],
+								"field": [
+									11.764291999999998,
+									9.806167000000002,
+									10.111000000000018,
+									9.829000000000008,
+									9.81566699999999,
+									9.776083,
+									11.328125,
+									9.778625000000034,
+									19.58583299999998
+								],
+								"hoisted": [
+									12.023792,
+									9.753833,
+									9.776292000000012,
+									9.780333000000013,
+									9.818332999999996,
+									9.80370899999997,
+									11.016250000000014,
+									9.773374999999987,
+									19.427707999999996
+								],
+								"parameter": [
+									11.495166999999995,
+									9.760209000000003,
+									10.21437499999999,
+									10.248165999999998,
+									9.909749999999974,
+									10.529333000000008,
+									11.172958000000051,
+									9.807749999999999,
+									19.492582999999968
+								]
+							}
+						},
+						{
+							"host": "native",
+							"checksum": -618540308,
+							"medians": {
+								"local": 9.764958999999862,
+								"field": 128.69945800000005,
+								"hoisted": 17.7827920000002,
+								"parameter": 17.789874999999995
+							},
+							"times": {
+								"local": [
+									9.776625,
+									9.853084000000024,
+									9.76437500000003,
+									9.742624999999975,
+									9.752875000000017,
+									9.75850000000014,
+									9.771834000000126,
+									9.825250000000096,
+									9.764958999999862
+								],
+								"field": [
+									130.700375,
+									128.533208,
+									128.01487499999996,
+									131.86987499999998,
+									129.11537499999997,
+									127.84458400000005,
+									128.69945800000005,
+									128.7216249999999,
+									128.53112499999997
+								],
+								"hoisted": [
+									17.771834000000013,
+									17.812625000000025,
+									27.636500000000012,
+									17.83416699999998,
+									17.766666999999984,
+									17.778542000000016,
+									27.583499999999958,
+									17.76304200000004,
+									17.7827920000002
+								],
+								"parameter": [
+									17.733874999999983,
+									17.847874999999988,
+									17.789874999999995,
+									17.78966700000001,
+									17.80845899999997,
+									17.759874999999965,
+									17.74366699999996,
+									17.832583999999997,
+									17.95662500000003
+								]
+							}
+						}
+					],
+					[
+						{
+							"host": "node",
+							"checksum": -618540308,
+							"medians": {
+								"local": 9.826083000000011,
+								"field": 9.869833,
+								"hoisted": 9.840333000000015,
+								"parameter": 9.811666000000002
+							},
+							"times": {
+								"local": [
+									12.746417000000001,
+									9.795457999999996,
+									9.797459000000003,
+									9.826083000000011,
+									9.761790999999988,
+									9.837791999999979,
+									9.788499999999999,
+									19.294624999999996,
+									19.343792000000008
+								],
+								"field": [
+									11.885208000000006,
+									9.855667000000011,
+									9.869833,
+									9.776750000000021,
+									9.773124999999993,
+									9.869916999999987,
+									11.034459000000027,
+									9.825167000000022,
+									19.546749999999975
+								],
+								"hoisted": [
+									11.723750000000003,
+									9.779332999999994,
+									9.787207999999993,
+									9.751749999999987,
+									9.840333000000015,
+									9.82262499999996,
+									11.068415999999957,
+									9.922166999999945,
+									19.511874999999975
+								],
+								"parameter": [
+									11.520583000000002,
+									9.791083,
+									9.832499999999982,
+									9.80291600000001,
+									9.767791000000017,
+									9.788624999999968,
+									10.940124999999966,
+									9.811666000000002,
+									19.57291699999996
+								]
+							}
+						},
+						{
+							"host": "native",
+							"checksum": -618540308,
+							"medians": {
+								"local": 9.764667000000031,
+								"field": 127.88866699999994,
+								"hoisted": 17.786000000000058,
+								"parameter": 17.81125
+							},
+							"times": {
+								"local": [
+									9.770458000000001,
+									9.751958000000002,
+									9.760125000000016,
+									9.749208000000067,
+									9.764667000000031,
+									10.523000000000138,
+									9.794750000000022,
+									9.765541999999868,
+									9.735666000000037
+								],
+								"field": [
+									129.377916,
+									128.32333300000002,
+									127.63787500000001,
+									129.65858400000002,
+									127.88866699999994,
+									127.525125,
+									127.83858400000008,
+									127.69475000000011,
+									128.0435
+								],
+								"hoisted": [
+									17.762583000000006,
+									17.769791999999995,
+									27.99904200000003,
+									17.786000000000058,
+									17.924540999999977,
+									17.76425000000006,
+									28.011250000000018,
+									17.82170800000017,
+									17.763374999999996
+								],
+								"parameter": [
+									17.81125,
+									17.784042,
+									17.797000000000025,
+									17.758249999999975,
+									17.840374999999995,
+									18.102959000000055,
+									17.81766700000003,
+									17.758041999999932,
+									17.830166999999847
+								]
+							}
+						}
+					],
+					[
+						{
+							"host": "node",
+							"checksum": -618540308,
+							"medians": {
+								"local": 9.806542000000007,
+								"field": 9.828584000000006,
+								"hoisted": 9.879000000000019,
+								"parameter": 9.856625000000008
+							},
+							"times": {
+								"local": [
+									12.618457999999997,
+									9.828666999999996,
+									9.800375000000003,
+									9.806542000000007,
+									9.771917000000002,
+									9.797957999999994,
+									9.788625000000025,
+									23.04608300000001,
+									19.379958999999985
+								],
+								"field": [
+									11.844915999999998,
+									9.806083999999998,
+									9.756541999999996,
+									9.828584000000006,
+									9.789083999999974,
+									9.806166999999988,
+									10.969167000000027,
+									10.656667000000027,
+									19.61287500000003
+								],
+								"hoisted": [
+									11.761957999999993,
+									9.763582999999997,
+									9.775790999999984,
+									9.757125000000002,
+									9.772541999999987,
+									9.879000000000019,
+									11.024625000000015,
+									10.060584000000006,
+									19.57091600000001
+								],
+								"parameter": [
+									11.64583300000001,
+									9.752250000000004,
+									9.786709000000002,
+									9.775666999999999,
+									9.856625000000008,
+									9.801249999999982,
+									10.928499999999985,
+									10.459749999999985,
+									19.54116700000003
+								]
+							}
+						},
+						{
+							"host": "native",
+							"checksum": -618540308,
+							"medians": {
+								"local": 9.768582999999921,
+								"field": 127.83695800000001,
+								"hoisted": 17.77608300000003,
+								"parameter": 17.79262499999993
+							},
+							"times": {
+								"local": [
+									9.825958,
+									9.716707999999983,
+									9.77495799999997,
+									9.768582999999921,
+									9.747624999999971,
+									9.801083999999946,
+									9.71220900000003,
+									9.894666000000143,
+									9.721458999999868
+								],
+								"field": [
+									128.20616700000002,
+									127.83695800000001,
+									129.860209,
+									127.97904099999994,
+									127.768417,
+									129.08474999999999,
+									127.82991700000002,
+									127.81758300000001,
+									127.65483300000005
+								],
+								"hoisted": [
+									17.830792000000002,
+									17.77608300000003,
+									27.65516699999995,
+									17.760208000000034,
+									17.734417000000008,
+									18.968958999999927,
+									27.616708000000017,
+									17.757917000000134,
+									17.76470900000004
+								],
+								"parameter": [
+									17.84579199999999,
+									17.804834000000028,
+									17.746541000000036,
+									17.79262499999993,
+									17.738709000000085,
+									17.872416999999814,
+									17.780958000000055,
+									17.80099999999993,
+									17.757875000000013
+								]
+							}
+						}
+					]
+				]
+			}
+		},
+		"verifier": {
+			"argv": [
+				"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
+				"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/native-host/verifier.ts",
+				"20000",
+				"1200000",
+				"4"
+			],
+			"workload": {
+				"functions": 20000,
+				"operations": 1205620,
+				"blocks": 303626,
+				"operandEntries": 348274,
+				"objectBytes": 95214760,
+				"largestFunction": 12574
+			},
+			"budgetMs": 200,
+			"cold": {
+				"ssa": {
+					"wallMs": {
+						"median": 124.74512499999992,
+						"min": 123.36562499999991,
+						"max": 131.95508300000006
+					},
+					"cpuMs": {
+						"median": 156.287,
+						"min": 154.847,
+						"max": 165.356
+					},
+					"mainThreadCpuMs": {
+						"median": 124.546,
+						"min": 123.238,
+						"max": 131.945
+					}
+				},
+				"object": {
+					"wallMs": {
+						"median": 206.50741599999992,
+						"min": 205.36129100000016,
+						"max": 210.6645000000001
+					},
+					"cpuMs": {
+						"median": 254.587,
+						"min": 251.869,
+						"max": 256.086
+					},
+					"mainThreadCpuMs": {
+						"median": 206.518,
+						"min": 205.377,
+						"max": 210.472
+					}
+				},
+				"total": {
+					"wallMs": {
+						"median": 330.23787400000015,
+						"min": 329.87304099999983,
+						"max": 342.61958300000015
+					},
+					"cpuMs": {
+						"median": 410.891,
+						"min": 409.43399999999997,
+						"max": 417.225
+					},
+					"mainThreadCpuMs": {
+						"median": 330.19599999999997,
+						"min": 329.756,
+						"max": 342.41700000000003
+					}
+				}
+			},
+			"warm": {
+				"ssa": {
+					"wallMs": {
+						"median": 117.16779100000008,
+						"min": 116.2371250000001,
+						"max": 119.87570899999992
+					},
+					"cpuMs": {
+						"median": 119.338,
+						"min": 118.226,
+						"max": 122.143
+					},
+					"mainThreadCpuMs": {
+						"median": 117.195,
+						"min": 116.263,
+						"max": 119.908
+					}
+				},
+				"object": {
+					"wallMs": {
+						"median": 180.17200000000003,
+						"min": 177.08862500000032,
+						"max": 181.89995799999997
+					},
+					"cpuMs": {
+						"median": 180.132,
+						"min": 177.238,
+						"max": 182.074
+					},
+					"mainThreadCpuMs": {
+						"median": 180.008,
+						"min": 177.104,
+						"max": 181.921
+					}
+				},
+				"total": {
+					"wallMs": {
+						"median": 298.1131660000001,
+						"min": 294.16724999999997,
+						"max": 300.50824999999986
+					},
+					"cpuMs": {
+						"median": 300.3,
+						"min": 296.28,
+						"max": 302.491
+					},
+					"mainThreadCpuMs": {
+						"median": 298.15999999999997,
+						"min": 294.197,
+						"max": 300.36
+					}
+				}
+			},
+			"raw": [
+				{
+					"functions": 20000,
+					"operations": 1205620,
+					"blocks": 303626,
+					"operandEntries": 348274,
+					"objectBytes": 95214760,
+					"largestFunction": 12574,
+					"setupMs": 1280.0647920000001,
+					"runs": [
+						{
+							"ssa": {
+								"wallMs": 125.68875000000003,
+								"cpuMs": 157.004,
+								"mainThreadCpuMs": 125.6
+							},
+							"object": {
+								"wallMs": 207.72083300000008,
+								"cpuMs": 256.086,
+								"mainThreadCpuMs": 207.721
+							}
+						},
+						{
+							"ssa": {
+								"wallMs": 118.99025000000006,
+								"cpuMs": 120.901,
+								"mainThreadCpuMs": 119.021
+							},
+							"object": {
+								"wallMs": 179.98924999999986,
+								"cpuMs": 180.125,
+								"mainThreadCpuMs": 179.995
+							}
+						},
+						{
+							"ssa": {
+								"wallMs": 118.49420800000007,
+								"cpuMs": 120.583,
+								"mainThreadCpuMs": 118.523
+							},
+							"object": {
+								"wallMs": 180.17200000000003,
+								"cpuMs": 180.132,
+								"mainThreadCpuMs": 180.008
+							}
+						},
+						{
+							"ssa": {
+								"wallMs": 120.5799579999998,
+								"cpuMs": 122.73,
+								"mainThreadCpuMs": 120.426
+							},
+							"object": {
+								"wallMs": 180.54595800000016,
+								"cpuMs": 180.66,
+								"mainThreadCpuMs": 180.56
+							}
+						}
+					]
+				},
+				{
+					"functions": 20000,
+					"operations": 1205620,
+					"blocks": 303626,
+					"operandEntries": 348274,
+					"objectBytes": 95214760,
+					"largestFunction": 12574,
+					"setupMs": 1272.7335409999998,
+					"runs": [
+						{
+							"ssa": {
+								"wallMs": 124.18116600000008,
+								"cpuMs": 155.427,
+								"mainThreadCpuMs": 124.115
+							},
+							"object": {
+								"wallMs": 206.05670800000007,
+								"cpuMs": 254.364,
+								"mainThreadCpuMs": 206.081
+							}
+						},
+						{
+							"ssa": {
+								"wallMs": 118.03324999999995,
+								"cpuMs": 119.982,
+								"mainThreadCpuMs": 117.829
+							},
+							"object": {
+								"wallMs": 180.5525409999998,
+								"cpuMs": 180.705,
+								"mainThreadCpuMs": 180.57
+							}
+						},
+						{
+							"ssa": {
+								"wallMs": 116.2996250000001,
+								"cpuMs": 118.437,
+								"mainThreadCpuMs": 116.331
+							},
+							"object": {
+								"wallMs": 179.8674170000004,
+								"cpuMs": 180.013,
+								"mainThreadCpuMs": 179.883
+							}
+						},
+						{
+							"ssa": {
+								"wallMs": 116.74595899999986,
+								"cpuMs": 118.731,
+								"mainThreadCpuMs": 116.758
+							},
+							"object": {
+								"wallMs": 179.54979100000037,
+								"cpuMs": 179.65,
+								"mainThreadCpuMs": 179.561
+							}
+						}
+					]
+				},
+				{
+					"functions": 20000,
+					"operations": 1205620,
+					"blocks": 303626,
+					"operandEntries": 348274,
+					"objectBytes": 95214760,
+					"largestFunction": 12574,
+					"setupMs": 1271.120125,
+					"runs": [
+						{
+							"ssa": {
+								"wallMs": 123.36562499999991,
+								"cpuMs": 154.847,
+								"mainThreadCpuMs": 123.238
+							},
+							"object": {
+								"wallMs": 206.50741599999992,
+								"cpuMs": 254.587,
+								"mainThreadCpuMs": 206.518
+							}
+						},
+						{
+							"ssa": {
+								"wallMs": 116.2371250000001,
+								"cpuMs": 118.178,
+								"mainThreadCpuMs": 116.263
+							},
+							"object": {
+								"wallMs": 182.33120799999983,
+								"cpuMs": 182.477,
+								"mainThreadCpuMs": 182.348
+							}
+						},
+						{
+							"ssa": {
+								"wallMs": 116.21320800000012,
+								"cpuMs": 118.226,
+								"mainThreadCpuMs": 116.239
+							},
+							"object": {
+								"wallMs": 181.89995799999997,
+								"cpuMs": 182.074,
+								"mainThreadCpuMs": 181.921
+							}
+						},
+						{
+							"ssa": {
+								"wallMs": 116.72966700000006,
+								"cpuMs": 118.88,
+								"mainThreadCpuMs": 116.731
+							},
+							"object": {
+								"wallMs": 181.2347910000003,
+								"cpuMs": 181.328,
+								"mainThreadCpuMs": 181.247
+							}
+						}
+					]
+				},
+				{
+					"functions": 20000,
+					"operations": 1205620,
+					"blocks": 303626,
+					"operandEntries": 348274,
+					"objectBytes": 95214760,
+					"largestFunction": 12574,
+					"setupMs": 1308.238042,
+					"runs": [
+						{
+							"ssa": {
+								"wallMs": 131.95508300000006,
+								"cpuMs": 165.356,
+								"mainThreadCpuMs": 131.945
+							},
+							"object": {
+								"wallMs": 210.6645000000001,
+								"cpuMs": 251.869,
+								"mainThreadCpuMs": 210.472
+							}
+						},
+						{
+							"ssa": {
+								"wallMs": 125.95441600000004,
+								"cpuMs": 128.421,
+								"mainThreadCpuMs": 125.867
+							},
+							"object": {
+								"wallMs": 182.867708,
+								"cpuMs": 183.087,
+								"mainThreadCpuMs": 182.869
+							}
+						},
+						{
+							"ssa": {
+								"wallMs": 119.87570899999992,
+								"cpuMs": 122.143,
+								"mainThreadCpuMs": 119.908
+							},
+							"object": {
+								"wallMs": 179.98733300000004,
+								"cpuMs": 180.103,
+								"mainThreadCpuMs": 180.01
+							}
+						},
+						{
+							"ssa": {
+								"wallMs": 118.78237499999977,
+								"cpuMs": 120.838,
+								"mainThreadCpuMs": 118.797
+							},
+							"object": {
+								"wallMs": 181.7258750000001,
+								"cpuMs": 181.653,
+								"mainThreadCpuMs": 181.563
+							}
+						}
+					]
+				},
+				{
+					"functions": 20000,
+					"operations": 1205620,
+					"blocks": 303626,
+					"operandEntries": 348274,
+					"objectBytes": 95214760,
+					"largestFunction": 12574,
+					"setupMs": 1270.178875,
+					"runs": [
+						{
+							"ssa": {
+								"wallMs": 124.74512499999992,
+								"cpuMs": 156.287,
+								"mainThreadCpuMs": 124.546
+							},
+							"object": {
+								"wallMs": 205.36129100000016,
+								"cpuMs": 254.604,
+								"mainThreadCpuMs": 205.377
+							}
+						},
+						{
+							"ssa": {
+								"wallMs": 118.04541699999982,
+								"cpuMs": 120.059,
+								"mainThreadCpuMs": 118.068
+							},
+							"object": {
+								"wallMs": 179.1036670000001,
+								"cpuMs": 179.09,
+								"mainThreadCpuMs": 178.817
+							}
+						},
+						{
+							"ssa": {
+								"wallMs": 117.16779100000008,
+								"cpuMs": 119.338,
+								"mainThreadCpuMs": 117.195
+							},
+							"object": {
+								"wallMs": 176.8109589999999,
+								"cpuMs": 176.877,
+								"mainThreadCpuMs": 176.828
+							}
+						},
+						{
+							"ssa": {
+								"wallMs": 117.07862499999965,
+								"cpuMs": 119.042,
+								"mainThreadCpuMs": 117.093
+							},
+							"object": {
+								"wallMs": 177.08862500000032,
+								"cpuMs": 177.238,
+								"mainThreadCpuMs": 177.104
+							}
+						}
+					]
+				}
+			]
+		}
+	}
+}
