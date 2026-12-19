@@ -1,10 +1,21 @@
+import {
+	DEFINITION_SECTION,
+	DEFINITION_SEGMENT,
+	DEFINITION_SIZE,
+	definitionSymbol,
+} from "./abi.ts";
 import { CodegenLimit, generate } from "./codegen.ts";
 import { CompileError } from "./diagnostics.ts";
+import { decodeConstant } from "./facts.ts";
+import type { FamilyInputs } from "./facts.ts";
 import { familySymbol } from "./graph.ts";
-import type { ExportInterface } from "./graph.ts";
-import { Op } from "./ir.ts";
 import { writeObject } from "./macho.ts";
+import { optimize } from "./optimize.ts";
+import type { ConstantValue } from "./optimize.ts";
+import { stageTimer } from "./profile.ts";
+import type { StageProfile } from "./profile.ts";
 import type { AnalyzedModule } from "./source.ts";
+import { verifyObject, verifySsa } from "./verify.ts";
 
 /**
  * The portable compile entry points a worker runs. They take bytes, ids and facts
@@ -12,18 +23,21 @@ import type { AnalyzedModule } from "./source.ts";
  */
 
 export { analyzeModule } from "./source.ts";
-export type { AnalyzedModule, FamilySummary, ModuleOutline } from "./source.ts";
+export type {
+	AnalyzedModule,
+	AnalyzeOptions,
+	FamilySummary,
+	ModuleConstant,
+	ModuleOutline,
+} from "./source.ts";
+export { familyInputs, localInputs, needsProgramFacts, solveProgram } from "./facts.ts";
+export type { FamilyInputs, ProgramFacts } from "./facts.ts";
+export { verifyLinkSet, verifySymbolClosure } from "./verify.ts";
+export type { StageProfile } from "./profile.ts";
 
 export interface TargetOptions {
 	readonly minimumOs: string;
 	readonly sdk: string;
-}
-
-/** The interface of one import binding a family consumes, as the coordinator resolved it. */
-export interface ImportFact {
-	readonly specifier: string;
-	readonly imported: string;
-	readonly interface: ExportInterface;
 }
 
 export interface EmittedFamily {
@@ -31,77 +45,144 @@ export interface EmittedFamily {
 	readonly symbol: string;
 	/** A complete MH_OBJECT holding only this family. */
 	readonly object: Uint8Array;
-	/** The unplaced `__text` bytes; branch displacements are still zero. */
+	/** The unplaced `__text` bytes; relocated fields are still zero. */
 	readonly text: Uint8Array;
 	readonly relocations: number;
 	readonly frameSize: number;
+	/** Symbols the object defines. */
+	readonly defines: ReadonlyArray<string>;
+	/** Symbols the object references besides the pack's helpers. */
+	readonly references: ReadonlyArray<string>;
 }
 
+/**
+ * Emits one family from its module's resident SSA and its explicit inputs. Nothing
+ * else reaches the bytes: constants are folded in from `inputs`, callee symbols
+ * come from `inputs` or from the module's own identity, and the capture layout or
+ * slots from `inputs`. The object is verified before it is returned.
+ */
 export function emitFamily(
 	module: AnalyzedModule,
 	name: string,
-	facts: ReadonlyArray<ImportFact>,
+	inputs: FamilyInputs,
 	target: TargetOptions,
+	profile?: StageProfile,
 ): EmittedFamily {
-	const ir = module.families.get(name);
-	if (!ir) throw new Error(`${module.outline.id} has no family ${name}`);
+	const lowered = module.families.get(name);
+	if (!lowered) throw new Error(`${module.outline.id} has no family ${name}`);
 	const { id, role } = module.outline;
-	const locate = (position: number) => {
-		const before = module.text.slice(0, position).split("\n");
-		return { line: before.length, column: before[before.length - 1]!.length + 1 };
-	};
+	const lap = stageTimer(profile);
 
-	const resolveCallee = (index: number): string => {
-		const callee = ir.callees[index]!;
+	let ir = lowered;
+	if (ir.constantRefs.length > 0) {
+		const constants: Array<ConstantValue> = ir.constantRefs.map((ref) => {
+			const input = inputs.constants.find(
+				(entry) => entry.specifier === ref.specifier && entry.name === ref.name,
+			);
+			if (!input) throw new Error(`${id}#${name}: no input for constant ${ref.name}`);
+			return decodeConstant(input.value);
+		});
+		ir = optimize(ir, { constants });
+		lap("optimize");
+		verifySsa(ir);
+		lap("verify");
+	}
+
+	const symbol = familySymbol(id, role, name);
+	const references = new Set<string>();
+	const callees = ir.callees.map((callee) => {
 		if (callee.kind === "local") return familySymbol(id, role, callee.family);
-		const fact = facts.find(
+		const input = inputs.calls.find(
 			(entry) =>
 				entry.specifier === callee.specifier && entry.imported === callee.imported,
 		);
-		if (!fact) {
-			throw new Error(
-				`no fact for ${callee.specifier}#${callee.imported} in ${id}#${name}`,
-			);
-		}
-		if (fact.interface.kind === "function") return fact.interface.symbol;
-		const position =
-			ir.position[
-				ir.a.findIndex((value, op) => ir.op[op] === Op.Call && value === index)
-			];
-		throw new CompileError([
-			{
-				file: id,
-				...locate(position ?? 0),
-				message: `${JSON.stringify(callee.specifier)} has no exported function \`${callee.imported}\``,
-			},
-		]);
-	};
-
+		if (!input) throw new Error(`${id}#${name}: no input for call of ${callee.imported}`);
+		return input.symbol;
+	});
+	const definitions = ir.closures.map((closure) =>
+		definitionSymbol(familySymbol(id, role, closure)),
+	);
 	let machine;
 	try {
-		machine = generate(ir, resolveCallee);
+		machine = generate(ir, {
+			callee: (index) => {
+				references.add(callees[index]!);
+				return callees[index]!;
+			},
+			definition: (index) => {
+				references.add(definitions[index]!);
+				return definitions[index]!;
+			},
+			layout: inputs.layout,
+			slots: new Map(inputs.slots),
+		});
 	} catch (error) {
 		if (error instanceof CodegenLimit) {
+			const before = module.text.slice(0, error.position).split("\n");
 			throw new CompileError([
-				{ file: id, ...locate(error.position), message: error.message },
+				{
+					file: id,
+					line: before.length,
+					column: before[before.length - 1]!.length + 1,
+					message: error.message,
+				},
 			]);
 		}
 		throw error;
 	}
-	const symbol = familySymbol(id, role, name);
-	const object = writeObject({
-		symbol,
-		code: machine.code,
-		externals: machine.externals,
+	references.delete(symbol);
+	lap("encode");
+
+	// A closure family carries its definition row, which the pack turns into a
+	// runtime function before the program starts.
+	const definition = ir.kind === "closure" ? definitionSymbol(symbol) : undefined;
+	let data;
+	if (definition) {
+		const row = new Uint8Array(DEFINITION_SIZE);
+		const view = new DataView(row.buffer);
+		view.setInt32(8, ir.params, true);
+		view.setInt32(12, ir.params, true);
+		data = {
+			segment: DEFINITION_SEGMENT,
+			name: DEFINITION_SECTION,
+			bytes: row,
+			relocations: [{ offset: 0, symbol, kind: "pointer64" as const }],
+		};
+	}
+	const written = writeObject({
+		text: {
+			segment: "__TEXT",
+			name: "__text",
+			bytes: machine.code,
+			relocations: machine.relocations,
+		},
+		...(data ? { data } : {}),
+		symbols: [
+			{ name: symbol, section: "text", offset: 0 },
+			...(definition ? [{ name: definition, section: "data" as const, offset: 0 }] : []),
+		],
 		minimumOs: target.minimumOs,
 		sdk: target.sdk,
 	});
+	lap("object");
+	verifyObject(written.bytes, {
+		symbol,
+		...(definition ? { definition } : {}),
+		references: new Set([...references, symbol]),
+		frameSize: machine.frameSize,
+	});
+	lap("verify");
 	return {
 		name,
 		symbol,
-		object: object.bytes,
-		text: object.bytes.subarray(object.textOffset, object.textOffset + object.textSize),
-		relocations: machine.externals.length,
+		object: written.bytes,
+		text: written.bytes.subarray(
+			written.textOffset,
+			written.textOffset + written.textSize,
+		),
+		relocations: machine.relocations.length + (definition ? 1 : 0),
 		frameSize: machine.frameSize,
+		defines: definition ? [symbol, definition] : [symbol],
+		references: [...references].sort(),
 	};
 }

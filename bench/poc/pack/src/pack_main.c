@@ -1,8 +1,13 @@
 #include "mal_poc.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include <stddef.h>
+
+#include "array_object.h"
+#include "builtin_iterator.h"
 #include "gc.h"
 #include "intrinsics.h"
 #include "utf8.h"
@@ -19,7 +24,57 @@
 extern const MalRuntimeImage mal_runtime_image;
 
 static_assert(MAL_POC_UNDEFINED == MAL_VALUE_UNDEFINED, "mal_poc.h undefined encoding");
+static_assert(MAL_POC_TRUE == MAL_VALUE_TRUE, "mal_poc.h true encoding");
+static_assert(MAL_POC_FALSE == MAL_VALUE_FALSE, "mal_poc.h false encoding");
 static_assert(MAL_POC_INT32_TAG == MAL_VALUE_INT32, "mal_poc.h int32 encoding");
+static_assert(MAL_POC_CAPTURE_SLOTS_OFFSET == offsetof(MalEnv, slots), "mal_poc.h capture slots");
+static_assert(sizeof(MalPocDefinition) == 16, "mal_poc.h definition row size");
+static_assert(offsetof(MalPocDefinition, length) == 8, "mal_poc.h definition row layout");
+
+/*
+ * The definition rows of every linked closure family. `ld` synthesizes the section
+ * bounds, including an empty range when no object contributes a row.
+ */
+extern const MalPocDefinition mal_poc_definitions_start __asm("section$start$__DATA$__mal_poc_defs");
+extern const MalPocDefinition mal_poc_definitions_end __asm("section$end$__DATA$__mal_poc_defs");
+
+/*
+ * The image the VM runs: the linked image's functions, then one row per closure
+ * definition. Function i + 1 is definition i, so a closure's index follows from
+ * its row's address and no family needs an index assigned across the program.
+ */
+static MalRuntimeImage image_with_definitions;
+
+static const MalRuntimeImage *mal_poc_image(void) {
+    const MalPocDefinition *start = &mal_poc_definitions_start;
+    i32 count = (i32) (&mal_poc_definitions_end - start);
+    if (count == 0) return &mal_runtime_image;
+    if (mal_runtime_image.function_count != 1 || mal_runtime_image.native_function_rows) {
+        // Definitions number from 1; another image layout would shift every index.
+        fprintf(stderr, "mal_poc: closure definitions need the pack's one-row image\n");
+        abort();
+    }
+    MalFunction *functions = calloc((usize) count + 1, sizeof(MalFunction));
+    if (functions == nullptr) abort();
+    functions[0] = mal_runtime_image.functions[0];
+    for (i32 i = 0; i < count; i++) {
+        functions[i + 1] = (MalFunction) {
+            .compiled = (MalCompiledFunction) start[i].entry,
+            .name_string_index = -1,
+            .kind = MAL_FUNCTION_KIND_NORMAL,
+            .parameter_count = start[i].parameter_count,
+            .length = start[i].length,
+            .closure_capture_owner_count = -1,
+            .argument_retention_limit = -1,
+            .file_index = -1,
+            .strict = true,
+        };
+    }
+    image_with_definitions = mal_runtime_image;
+    image_with_definitions.functions = functions;
+    image_with_definitions.function_count = count + 1;
+    return &image_with_definitions;
+}
 
 MalValue mal_poc_entry(
     MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target,
@@ -36,11 +91,12 @@ MalValue mal_poc_entry(
 
 int main(int argc, char **argv) {
     MalVm vm;
-    mal_vm_init(&vm, &mal_runtime_image);
+    const MalRuntimeImage *image = mal_poc_image();
+    mal_vm_init(&vm, image);
     MalHostLaunchContext launch = {
         .argc = argc,
         .argv = argv,
-        .script_path = mal_runtime_image.entry_path,
+        .script_path = image->entry_path,
     };
     mal_vm_run_host_installs(&vm, &launch);
     // Running function 0 as the image entry gives the application the runtime's own
@@ -88,6 +144,36 @@ MalValue mal_poc_to_number(MalVm *vm, MalValue value) {
     return mal_ops_number_value(number);
 }
 
+static const MalBinaryOp binary_ops[] = {
+    [MAL_POC_ADD] = MAL_BIN_ADD,
+    [MAL_POC_SUB] = MAL_BIN_SUB,
+    [MAL_POC_MUL] = MAL_BIN_MUL,
+    [MAL_POC_DIV] = MAL_BIN_DIV,
+    [MAL_POC_MOD] = MAL_BIN_REM,
+    [MAL_POC_LT] = MAL_BIN_LT,
+    [MAL_POC_LE] = MAL_BIN_LTE,
+    [MAL_POC_GT] = MAL_BIN_GT,
+    [MAL_POC_GE] = MAL_BIN_GTE,
+    [MAL_POC_EQ] = MAL_BIN_EQ,
+    [MAL_POC_NE] = MAL_BIN_NEQ,
+    [MAL_POC_STRICT_EQ] = MAL_BIN_STRICT_EQ,
+    [MAL_POC_STRICT_NE] = MAL_BIN_STRICT_NEQ,
+};
+
+MalValue mal_poc_binary(MalVm *vm, int32_t op, MalValue left, MalValue right) {
+    if (op < 0 || op >= (int32_t) countof(binary_ops)) abort();
+    return mal_vm_binary_op(vm, binary_ops[op], left, right);
+}
+
+MalValue mal_poc_negate(MalVm *vm, MalValue value) {
+    return mal_vm_unary_op(vm, MAL_UNARY_NEGATE, value);
+}
+
+bool mal_poc_to_boolean(MalVm *vm, MalValue value) {
+    (void) vm;
+    return mal_value_is_truthy(value);
+}
+
 MalValue mal_poc_add(MalVm *vm, MalValue left, MalValue right) {
     return mal_vm_binary_op(vm, MAL_BIN_ADD, left, right);
 }
@@ -111,6 +197,61 @@ void mal_poc_console_log(MalVm *vm, const MalValue *args, int32_t count) {
         } else {
             mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, (const byte *) "console.log is not a function");
         }
+    }
+    mal_gc_unroot(&span);
+}
+
+MalValue mal_poc_call(MalVm *vm, MalValue callee, const MalValue *args, int32_t count) {
+    if (!mal_value_is_callable(callee)) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, (const byte *) "value is not a function");
+        return MAL_VALUE_UNDEFINED;
+    }
+    MalCompletion completion = mal_vm_call_value(vm, callee, MAL_VALUE_UNDEFINED, args, count);
+    return completion.kind == MAL_COMPLETION_THROW ? MAL_VALUE_UNDEFINED : completion.value;
+}
+
+MalEnv *mal_poc_captures_new(MalVm *vm, int32_t count) {
+    // A negative scope id marks a synthetic scope that no bytecode capture op matches.
+    MalEnv *env = mal_env_new(vm, nullptr, -1, count);
+    for (int32_t slot = 0; slot < count; slot++) mal_env_slot_store(env, slot, MAL_VALUE_UNDEFINED);
+    return env;
+}
+
+void mal_poc_captures_store(MalVm *vm, MalEnv *captures, int32_t slot, MalValue value) {
+    (void) vm;
+    if (slot < 0 || slot >= captures->slot_count) abort();
+    mal_vm_replace_capture(captures, slot, value);
+    mal_gc_card(&captures->header, value);
+}
+
+MalValue mal_poc_closure_new(MalVm *vm, const MalPocDefinition *definition, MalEnv *captures) {
+    ptrdiff_t row = definition - &mal_poc_definitions_start;
+    if (row < 0 || definition >= &mal_poc_definitions_end) abort();
+    return mal_vm_op_create_function(vm, (i32) row + 1, captures);
+}
+
+MalValue mal_poc_array_new(MalVm *vm, const MalValue *values, int32_t count) {
+    MalArrayObject *array = mal_array_object_new_from_values(
+        &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), values,
+        (u32) count);
+    return mal_value_from_array_object(array);
+}
+
+void mal_poc_destructure(MalVm *vm, MalValue iterable, MalValue *out, int32_t count) {
+    for (int32_t index = 0; index < count; index++) out[index] = MAL_VALUE_UNDEFINED;
+    // The record's iterator and next method stay rooted while the protocol runs code.
+    MalIteratorRecord record = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    MalRootSpan span;
+    mal_gc_root(&span, (MalValue *) &record, 2);
+    bool done = false;
+    if (mal_vm_get_iterator(vm, iterable, &record)) {
+        for (int32_t index = 0; index < count && !done; index++) {
+            if (!mal_vm_iterator_step(vm, &record, &out[index], &done)) {
+                done = true;
+                break;
+            }
+        }
+        if (!done) (void) mal_vm_iterator_close_normal(vm, &record);
     }
     mal_gc_unroot(&span);
 }

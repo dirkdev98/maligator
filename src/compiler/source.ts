@@ -2,19 +2,36 @@ import { isParseError, parseModule } from "meriyah";
 import type { ESTree } from "meriyah";
 import { CompileError } from "./diagnostics.ts";
 import type { Diagnostic } from "./diagnostics.ts";
+import { encodeConstant } from "./facts.ts";
+import type { ConstantExpression } from "./facts.ts";
 import { familySymbol, MODULE_BODY, resolveSpecifier } from "./graph.ts";
 import type { ExportInterface, ModuleRole } from "./graph.ts";
-import { IrBuilder, Op } from "./ir.ts";
-import type { CalleeRef, FamilyIr } from "./ir.ts";
+import { canonicalBytes, Op } from "./ir.ts";
+import type { FamilyIr, FamilyKind, OpCode } from "./ir.ts";
+import { optimize } from "./optimize.ts";
+import { stageTimer } from "./profile.ts";
+import type { StageProfile } from "./profile.ts";
+import { SsaBuilder } from "./ssa.ts";
+import { verifySsa } from "./verify.ts";
 
 /**
- * Parses one module and lowers every function family it declares. The accepted
- * subset is deliberately small: named relative imports, exported or private
- * function declarations, `const`/`let` without reassignment, number literals,
- * `+`, `*`, direct calls, `Number(x)`, `process.argv[k]` and `console.log`.
- * Anything else is rejected with a diagnostic naming the construct and its location,
- * never silently compiled into something else.
+ * Parses one module, lowers every function family it declares to SSA, optimizes
+ * each family on its own and summarizes it. The accepted subset: named relative
+ * imports of functions and constants, function declarations, module constants with
+ * constant initializers, `const`/`let` locals with assignment and update, `if`,
+ * `?:`, `&&`, `||`, `while`, `do`/`while`, `for`, `break`, `continue`, arithmetic
+ * and comparison operators, direct calls, calls of function values, arrow functions
+ * over the bindings of the function that creates them, array literals, array
+ * destructuring in declarations, `Number(x)`, `process.argv[k]` and `console.log`.
+ * Anything else is rejected with a diagnostic naming the construct, never compiled
+ * into something else.
  */
+
+export interface AnalyzeOptions {
+	/** Digests a family's canonical bytes; the host owns hashing. */
+	readonly digest: (bytes: Uint8Array) => string;
+	readonly profile?: StageProfile;
+}
 
 export interface ImportRecord {
 	readonly specifier: string;
@@ -23,19 +40,58 @@ export interface ImportRecord {
 	readonly names: ReadonlyArray<string>;
 }
 
+/** A module-level `const` with a constant initializer: a fact other families read. */
+export interface ModuleConstant {
+	readonly name: string;
+	readonly exported: boolean;
+	readonly line: number;
+	readonly column: number;
+	/** Declaration order within the module; an initializer may only read earlier constants. */
+	readonly ordinal: number;
+	/**
+	 * Whether the constant is initialized before any function of the program can run.
+	 * Only the entry body calls functions, so this is false only for an entry constant
+	 * declared after the body's first statement that is not a declaration.
+	 */
+	readonly early: boolean;
+	readonly expression: ConstantExpression;
+}
+
 export interface FamilySummary {
 	readonly name: string;
 	readonly symbol: string;
+	readonly kind: FamilyKind;
+	/** The family that creates this closure, or null. */
+	readonly owner: string | null;
 	readonly exported: boolean;
 	readonly params: number;
-	/** Import bindings this family calls; their interfaces are the facts it consumes. */
+	/**
+	 * The digest of the optimized body: operations, constants and the names it refers
+	 * to, without source positions, so an edit to a sibling leaves it unchanged.
+	 */
+	readonly body: string;
+	/** Import bindings this family calls. */
 	readonly consumes: ReadonlyArray<{
 		readonly specifier: string;
 		readonly imported: string;
 	}>;
-	readonly localCalls: ReadonlyArray<string>;
-	readonly helpers: ReadonlyArray<string>;
+	/** Module constants this family reads; `specifier` is null for its own module's. */
+	readonly reads: ReadonlyArray<{
+		readonly specifier: string | null;
+		readonly name: string;
+	}>;
+	/** Closure families this family creates. */
+	readonly closures: ReadonlyArray<string>;
+	/** In a closure: the owner bindings its optimized body still reads. */
+	readonly captures: ReadonlyArray<string>;
+	/**
+	 * In an owner: its capture vector, one binding per slot, in declaration order.
+	 * It is the union of what the owner's closures still read after optimization, so
+	 * an edit to one closure can move the slots another one reads.
+	 */
+	readonly layout: ReadonlyArray<string>;
 	readonly operations: number;
+	readonly blocks: number;
 }
 
 export interface ModuleOutline {
@@ -46,52 +102,89 @@ export interface ModuleOutline {
 		readonly name: string;
 		readonly interface: ExportInterface;
 	}>;
+	readonly constants: ReadonlyArray<ModuleConstant>;
 	readonly families: ReadonlyArray<FamilySummary>;
 }
 
 export interface AnalyzedModule {
 	readonly outline: ModuleOutline;
+	/** Optimized SSA per family, before facts specialize it. */
 	readonly families: ReadonlyMap<string, FamilyIr>;
 	readonly text: string;
 }
 
-/** The runtime helper each operation may call; see the runtime pack contract. */
-export const HELPERS = {
-	add: "_mal_poc_add",
-	mul: "_mal_poc_mul",
-	toNumber: "_mal_poc_to_number",
-	processArgv: "_mal_poc_process_argv",
-	consoleLog: "_mal_poc_console_log",
-	exceptionPending: "_mal_poc_exception_pending",
-} as const;
-
 type ModuleBinding =
 	| { readonly kind: "import"; readonly specifier: string; readonly imported: string }
 	| { readonly kind: "function"; readonly family: string }
+	| { readonly kind: "constant"; readonly early: boolean }
 	| { readonly kind: "module-lexical" };
 
-type LocalBinding =
-	| { readonly kind: "value"; readonly value: number }
-	| { readonly kind: "tdz" };
+interface ModuleContext {
+	readonly scope: ReadonlyMap<string, ModuleBinding>;
+	readonly reject: (node: ESTree._Node, message: string) => void;
+	readonly lowered: Map<
+		string,
+		{ ir: FamilyIr; lowering: FamilyLowering; exported: boolean }
+	>;
+}
+
+interface Binding {
+	readonly variable: number;
+	/** Unique within the declaring family; names its capture slot. */
+	readonly key: string;
+	readonly kind: "const" | "let" | "param";
+	initialized: boolean;
+	captured: boolean;
+}
 
 const GLOBALS = new Set(["Number", "process", "console", "undefined"]);
+
+const BINARY: Readonly<Record<string, OpCode>> = {
+	"+": Op.Add,
+	"-": Op.Sub,
+	"*": Op.Mul,
+	"/": Op.Div,
+	"%": Op.Mod,
+	"<": Op.Lt,
+	"<=": Op.Le,
+	">": Op.Gt,
+	">=": Op.Ge,
+	"==": Op.Eq,
+	"!=": Op.Ne,
+	"===": Op.StrictEq,
+	"!==": Op.StrictNe,
+};
+
+const COMPOUND: Readonly<Record<string, OpCode>> = {
+	"+=": Op.Add,
+	"-=": Op.Sub,
+	"*=": Op.Mul,
+	"/=": Op.Div,
+	"%=": Op.Mod,
+};
+
+type ConstantDeclarator = ESTree.VariableDeclarator & {
+	readonly id: ESTree.Identifier;
+	readonly init: ESTree.Expression;
+};
 
 export function analyzeModule(
 	id: string,
 	role: ModuleRole,
 	text: string,
+	options: AnalyzeOptions,
 ): AnalyzedModule {
 	const diagnostics: Array<Diagnostic> = [];
-	const at = (node: ESTree._Node, message: string): Diagnostic => ({
-		file: id,
-		line: node.loc?.start.line ?? 0,
-		column: (node.loc?.start.column ?? 0) + 1,
-		message,
-	});
 	const reject = (node: ESTree._Node, message: string): void => {
-		diagnostics.push(at(node, message));
+		diagnostics.push({
+			file: id,
+			line: node.loc?.start.line ?? 0,
+			column: (node.loc?.start.column ?? 0) + 1,
+			message,
+		});
 	};
 
+	const lap = stageTimer(options.profile);
 	let program: ESTree.Program;
 	try {
 		program = parseModule(text, { loc: true, ranges: true });
@@ -109,31 +202,101 @@ export function analyzeModule(
 		throw error;
 	}
 
+	lap("parse");
+	const scope = new Map<string, ModuleBinding>();
 	const imports: Array<ImportRecord> = [];
-	const moduleScope = new Map<string, ModuleBinding>();
 	const functions: Array<{ node: ESTree.FunctionDeclaration; exported: boolean }> = [];
-	const bodyStatements: Array<ESTree.Statement> = [];
+	const constantDeclarators: Array<{ node: ConstantDeclarator; exported: boolean }> = [];
+	const body: Array<ESTree.Statement> = [];
+
+	for (const statement of program.body) {
+		if (statement.type === "ImportDeclaration") collectImport(statement);
+		const declaration = declarationOf(statement);
+		if (declaration?.type === "FunctionDeclaration" && declaration.id) {
+			scope.set(declaration.id.name, { kind: "function", family: declaration.id.name });
+		} else if (declaration?.type === "VariableDeclaration") {
+			for (const declarator of declaration.declarations)
+				for (const name of boundNames(declarator.id))
+					scope.set(name, { kind: "module-lexical" });
+		}
+	}
+	// Whether an initializer is constant depends on the other constants, so decide to
+	// a fixed point: a `const` is a module constant once every name it reads is one.
+	const candidates: Array<ConstantDeclarator> = [];
+	for (const statement of program.body) {
+		const declaration = declarationOf(statement);
+		if (declaration?.type !== "VariableDeclaration" || declaration.kind !== "const")
+			continue;
+		for (const declarator of declaration.declarations) {
+			if (declarator.id.type === "Identifier" && declarator.init !== null)
+				candidates.push(declarator as ConstantDeclarator);
+		}
+	}
+	const constantNames = new Set<string>();
+	const isConstantName = (name: string) => constantNames.has(name);
+	for (let changed = true; changed;) {
+		changed = false;
+		for (const declarator of candidates) {
+			if (constantNames.has(declarator.id.name)) continue;
+			if (constantExpression(declarator.init, isConstantName)) {
+				constantNames.add(declarator.id.name);
+				changed = true;
+			}
+		}
+	}
+	const isConstantDeclaration = (statement: ESTree.Node | null) =>
+		statement?.type === "VariableDeclaration" &&
+		statement.kind === "const" &&
+		statement.declarations.every(
+			(declarator) =>
+				declarator.id.type === "Identifier" && constantNames.has(declarator.id.name),
+		);
+	const firstEffect =
+		role === "entry"
+			? (program.body.find((statement) => {
+					const declaration = declarationOf(statement);
+					return (
+						statement.type !== "ImportDeclaration" &&
+						declaration?.type !== "FunctionDeclaration" &&
+						!isConstantDeclaration(declaration)
+					);
+				})?.start ?? Number.POSITIVE_INFINITY)
+			: Number.POSITIVE_INFINITY;
+	for (const declarator of candidates) {
+		if (constantNames.has(declarator.id.name)) {
+			scope.set(declarator.id.name, {
+				kind: "constant",
+				early: (declarator.start ?? 0) < firstEffect,
+			});
+		}
+	}
 
 	for (const statement of program.body) {
 		switch (statement.type) {
 			case "ImportDeclaration":
-				collectImport(statement);
 				break;
-			case "ExportNamedDeclaration":
-				if (
-					statement.declaration?.type === "FunctionDeclaration" &&
-					statement.source === null
+			case "ExportNamedDeclaration": {
+				const declaration = statement.declaration;
+				if (statement.source === null && declaration?.type === "FunctionDeclaration") {
+					collectFunction(declaration, true);
+				} else if (
+					statement.source === null &&
+					declaration?.type === "VariableDeclaration"
 				) {
-					collectFunction(statement.declaration, true);
+					collectDeclaration(declaration, true);
 				} else {
 					reject(
 						statement,
-						"unsupported export form: only `export function` declarations",
+						"unsupported export form: only `export function` and `export const` declarations",
 					);
 				}
 				break;
+			}
 			case "FunctionDeclaration":
 				collectFunction(statement, false);
+				break;
+			case "VariableDeclaration":
+				collectDeclaration(statement, false);
 				break;
 			case "ExportDefaultDeclaration":
 			case "ExportAllDeclaration":
@@ -143,53 +306,107 @@ export function analyzeModule(
 				if (role === "dependency") {
 					reject(
 						statement,
-						`unsupported top-level ${statement.type} in a dependency module: only imports and function declarations`,
+						`unsupported top-level ${statement.type} in a dependency module: only imports, function declarations and constants`,
 					);
-				} else {
-					bodyStatements.push(statement);
-					if (statement.type === "VariableDeclaration") {
-						for (const declarator of statement.declarations) {
-							if (declarator.id.type === "Identifier") {
-								moduleScope.set(declarator.id.name, { kind: "module-lexical" });
-							}
-						}
-					}
-				}
+				} else body.push(statement);
 		}
 	}
 	if (diagnostics.length > 0) throw new CompileError(diagnostics);
 
-	const lowered = new Map<string, FamilyIr>();
-	const summaries: Array<FamilySummary> = [];
-	const exports: Array<{ name: string; interface: ExportInterface }> = [];
-
-	if (role === "entry") {
-		const builder = new IrBuilder(MODULE_BODY, 0);
-		lowerBody(builder, new Map(), bodyStatements, true);
-		finish(builder, false);
-	}
+	const context: ModuleContext = { scope, reject, lowered: new Map() };
+	if (role === "entry")
+		new FamilyLowering(context, MODULE_BODY, "module", null, 0).lowerModuleBody(body);
 	for (const { node, exported } of functions) {
-		const name = node.id!.name;
-		const builder = new IrBuilder(name, node.params.length);
-		const scope = new Map<string, LocalBinding>();
-		node.params.forEach((param, index) => {
-			const value = builder.emit(Op.Param, param.start ?? 0, index);
-			if (param.type === "Identifier") scope.set(param.name, { kind: "value", value });
-		});
-		lowerBody(builder, scope, node.body?.body ?? [], false);
-		finish(builder, exported);
-		if (exported) {
-			exports.push({
-				name,
-				interface: { kind: "function", symbol: familySymbol(id, role, name) },
-			});
-		}
+		new FamilyLowering(
+			context,
+			node.id!.name,
+			"function",
+			null,
+			node.params.length,
+		).lowerFunction(node, exported);
 	}
 	if (diagnostics.length > 0) throw new CompileError(diagnostics);
+	lap("ssa");
 
+	const exports: Array<{ name: string; interface: ExportInterface }> = [];
+	for (const { node, exported } of functions) {
+		if (!exported) continue;
+		exports.push({
+			name: node.id!.name,
+			interface: { kind: "function", symbol: familySymbol(id, role, node.id!.name) },
+		});
+	}
+	const constants: Array<ModuleConstant> = constantDeclarators.map(
+		({ node, exported }, ordinal) => ({
+			name: node.id.name,
+			exported,
+			line: node.loc?.start.line ?? 0,
+			column: (node.loc?.start.column ?? 0) + 1,
+			ordinal,
+			early: (node.start ?? 0) < firstEffect,
+			expression: constantExpression(node.init, isConstantName)!,
+		}),
+	);
+	if (constants.some((constant) => constant.exported)) {
+		// Positions only place diagnostics, so moving a declaration keeps importers valid.
+		const definitions = options.digest(
+			new TextEncoder().encode(
+				JSON.stringify(
+					constants.map(({ line: _line, column: _column, ...definition }) => definition),
+				),
+			),
+		);
+		for (const constant of constants) {
+			if (constant.exported)
+				exports.push({
+					name: constant.name,
+					interface: { kind: "constant", definitions },
+				});
+		}
+	}
+
+	// Each family is optimized on its own; an owner's capture vector then holds what
+	// its surviving closures still read.
+	const optimized = new Map<string, FamilyIr>();
+	for (const [name, { ir }] of context.lowered) {
+		lap("ssa");
+		verifySsa(ir);
+		lap("verify");
+		const result = optimize(ir);
+		lap("optimize");
+		verifySsa(result);
+		lap("verify");
+		optimized.set(name, result);
+	}
+	const created = new Set<string>();
+	for (const ir of optimized.values()) {
+		for (let index = 0; index < ir.length; index++)
+			if (ir.op[index] === Op.Closure) created.add(ir.closures[ir.a[index]!]!);
+	}
+	const families: Array<FamilySummary> = [];
+	for (const [name, { lowering, exported }] of context.lowered) {
+		const ir = optimized.get(name)!;
+		if (ir.kind === "closure" && !created.has(name)) {
+			// Optimization removed every creation site, so the family has nothing to emit.
+			optimized.delete(name);
+			continue;
+		}
+		const captured = new Set<string>();
+		for (const closure of lowering.closures) {
+			const child = optimized.get(closure);
+			if (child && created.has(closure))
+				for (const key of capturesOf(child)) captured.add(key);
+		}
+		const layout = [...captured].sort(
+			(left, right) => lowering.ordinalOf(left) - lowering.ordinalOf(right),
+		);
+		families.push(summarize(ir, exported, lowering.owner, capturesOf(ir), layout));
+	}
+
+	lap("summarize");
 	return {
-		outline: { id, role, imports, exports, families: summaries },
-		families: lowered,
+		outline: { id, role, imports, exports, constants, families },
+		families: optimized,
 		text,
 	};
 
@@ -213,21 +430,24 @@ export function analyzeModule(
 				continue;
 			}
 			names.push(clause.imported.name);
-			moduleScope.set(clause.local.name, {
+			scope.set(clause.local.name, {
 				kind: "import",
 				specifier,
 				imported: clause.imported.name,
 			});
 		}
 		const existing = imports.findIndex((record) => record.specifier === specifier);
-		const record: ImportRecord = {
-			specifier,
-			line: statement.loc?.start.line ?? 0,
-			column: (statement.loc?.start.column ?? 0) + 1,
-			names: existing === -1 ? names : [...imports[existing]!.names, ...names],
-		};
-		if (existing === -1) imports.push(record);
-		else imports[existing] = record;
+		if (existing === -1) {
+			imports.push({
+				specifier,
+				line: statement.loc?.start.line ?? 0,
+				column: (statement.loc?.start.column ?? 0) + 1,
+				names,
+			});
+		} else {
+			const record = imports[existing]!;
+			imports[existing] = { ...record, names: [...record.names, ...names] };
+		}
 	}
 
 	function collectFunction(node: ESTree.FunctionDeclaration, exported: boolean): void {
@@ -235,312 +455,879 @@ export function analyzeModule(
 			reject(node, `unsupported ${node.async ? "async" : "generator"} function`);
 			return;
 		}
-		for (const param of node.params) {
-			if (param.type !== "Identifier")
-				reject(param, `unsupported parameter form ${param.type}`);
-		}
 		functions.push({ node, exported });
-		moduleScope.set(node.id!.name, { kind: "function", family: node.id!.name });
 	}
 
-	function finish(builder: IrBuilder, exported: boolean): void {
-		if (!builder.terminated) {
-			builder.emit(Op.Return, 0, builder.emit(Op.Undefined, 0));
+	function collectDeclaration(
+		declaration: ESTree.VariableDeclaration,
+		exported: boolean,
+	): void {
+		if (isConstantDeclaration(declaration)) {
+			for (const declarator of declaration.declarations)
+				constantDeclarators.push({ node: declarator as ConstantDeclarator, exported });
+			// The entry body still evaluates its constants, so its own reads stay local.
+			if (role === "entry") body.push(declaration);
+			return;
 		}
-		const ir = builder.seal();
-		lowered.set(ir.name, ir);
-		summaries.push(summarize(ir, exported));
+		if (exported || role === "dependency") {
+			reject(
+				declaration,
+				`unsupported ${exported ? "exported " : ""}module-level \`${declaration.kind}\`: only \`const\` bindings with constant initializers`,
+			);
+			return;
+		}
+		body.push(declaration);
 	}
 
-	function summarize(ir: FamilyIr, exported: boolean): FamilySummary {
-		const helpers = new Set<string>();
-		for (let index = 0; index < ir.length; index++) {
-			for (const helper of helpersOf(ir.op[index]!)) helpers.add(helper);
+	/**
+	 * The constant expression of an initializer, or undefined when it is not one.
+	 * `isConstant` says which same-module names are constants so far.
+	 */
+	function constantExpression(
+		node: ESTree.Expression,
+		isConstant: (name: string) => boolean,
+	): ConstantExpression | undefined {
+		switch (node.type) {
+			case "Literal":
+				if (typeof node.value === "number" || typeof node.value === "boolean")
+					return { kind: "literal", value: encodeConstant(node.value) };
+				return undefined;
+			case "Identifier": {
+				const binding = scope.get(node.name);
+				if (binding?.kind === "import")
+					return { kind: "read", specifier: binding.specifier, name: binding.imported };
+				if (
+					(binding?.kind === "module-lexical" || binding?.kind === "constant") &&
+					isConstant(node.name)
+				)
+					return { kind: "read", specifier: null, name: node.name };
+				if (binding === undefined && node.name === "undefined")
+					return { kind: "literal", value: encodeConstant(undefined) };
+				return undefined;
+			}
+			case "UnaryExpression": {
+				if (node.operator !== "-" && node.operator !== "+" && node.operator !== "!")
+					return undefined;
+				const argument = constantExpression(node.argument, isConstant);
+				return argument && { kind: "unary", operator: node.operator, argument };
+			}
+			case "BinaryExpression": {
+				if (!(node.operator in BINARY) || node.left.type === "PrivateIdentifier")
+					return undefined;
+				const left = constantExpression(node.left, isConstant);
+				const right = constantExpression(node.right, isConstant);
+				return left && right && { kind: "binary", operator: node.operator, left, right };
+			}
+			case "ConditionalExpression": {
+				const test = constantExpression(node.test, isConstant);
+				const then = constantExpression(node.consequent, isConstant);
+				const otherwise = constantExpression(node.alternate, isConstant);
+				return (
+					test && then && otherwise && { kind: "conditional", test, then, otherwise }
+				);
+			}
+			default:
+				return undefined;
 		}
+	}
+
+	function summarize(
+		ir: FamilyIr,
+		exported: boolean,
+		owner: string | null,
+		captures: ReadonlyArray<string>,
+		layout: ReadonlyArray<string>,
+	): FamilySummary {
 		const consumes: Array<{ specifier: string; imported: string }> = [];
-		const localCalls: Array<string> = [];
-		for (const callee of ir.callees) {
-			if (callee.kind === "import") {
-				consumes.push({ specifier: callee.specifier, imported: callee.imported });
-			} else localCalls.push(callee.family);
+		const reads: Array<{ specifier: string | null; name: string }> = [];
+		const closures: Array<string> = [];
+		const seen = new Set<string>();
+		const first = (key: string) => {
+			if (seen.has(key)) return false;
+			seen.add(key);
+			return true;
+		};
+		for (let index = 0; index < ir.length; index++) {
+			const op = ir.op[index]!;
+			const a = ir.a[index]!;
+			if (op === Op.Call) {
+				const callee = ir.callees[a]!;
+				if (callee.kind === "import" && first(`call ${a}`))
+					consumes.push({ specifier: callee.specifier, imported: callee.imported });
+			} else if (op === Op.ConstantRead && first(`read ${a}`)) {
+				reads.push(ir.constantRefs[a]!);
+			} else if (op === Op.Closure && first(`closure ${a}`)) {
+				closures.push(ir.closures[a]!);
+			}
 		}
 		return {
 			name: ir.name,
 			symbol: familySymbol(id, role, ir.name),
+			kind: ir.kind,
+			owner,
 			exported,
 			params: ir.params,
+			body: options.digest(canonicalBytes(ir)),
 			consumes,
-			localCalls,
-			helpers: [...helpers].sort(),
+			reads,
+			closures,
+			captures,
+			layout,
 			operations: ir.length,
+			blocks: ir.blocks,
 		};
 	}
+}
 
-	function lowerBody(
-		builder: IrBuilder,
-		scope: Map<string, LocalBinding>,
-		statements: ReadonlyArray<ESTree.Statement>,
-		isModuleBody: boolean,
-	): void {
-		// Lexical declarations are visible, but uninitialized, from the start of the block.
-		for (const statement of statements) {
-			if (statement.type !== "VariableDeclaration") continue;
-			for (const declarator of statement.declarations) {
-				if (declarator.id.type === "Identifier")
-					scope.set(declarator.id.name, { kind: "tdz" });
-			}
+function declarationOf(
+	statement: ESTree.Statement | ESTree.ModuleDeclaration,
+): ESTree.Node | null {
+	return statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
+}
+
+function capturesOf(ir: FamilyIr): Array<string> {
+	const read = new Set<string>();
+	for (let index = 0; index < ir.length; index++)
+		if (ir.op[index] === Op.CaptureRead) read.add(ir.bindings[ir.a[index]!]!);
+	return [...read];
+}
+
+/** Lowers one family: the entry body, a function declaration or an arrow function. */
+class FamilyLowering {
+	readonly builder: SsaBuilder;
+	readonly name: string;
+	readonly kind: FamilyKind;
+	readonly owner: string | null;
+	/** Closure families this family creates, in creation order. */
+	readonly closures: Array<string> = [];
+	/** In a closure: the owner bindings it reads. */
+	readonly captures = new Set<Binding>();
+	readonly #context: ModuleContext;
+	readonly #outer: FamilyLowering | undefined;
+	readonly #scopes: Array<Map<string, Binding>> = [];
+	readonly #loops: Array<{
+		readonly breakTarget: number;
+		readonly continueTarget: number;
+	}> = [];
+	readonly #ordinals = new Map<string, number>();
+	/** Declarations per source name; a shadowing declaration gets a numbered key. */
+	readonly #declarations = new Map<string, number>();
+	#arrows = 0;
+
+	constructor(
+		context: ModuleContext,
+		name: string,
+		kind: FamilyKind,
+		outer: FamilyLowering | null,
+		params: number,
+	) {
+		this.#context = context;
+		this.name = name;
+		this.kind = kind;
+		this.owner = outer?.name ?? null;
+		this.#outer = outer ?? undefined;
+		this.builder = new SsaBuilder(name, kind, params);
+	}
+
+	ordinalOf(key: string): number {
+		const ordinal = this.#ordinals.get(key);
+		if (ordinal === undefined) throw new Error(`${this.name} has no binding ${key}`);
+		return ordinal;
+	}
+
+	lowerModuleBody(statements: ReadonlyArray<ESTree.Statement>): void {
+		this.#scopes.push(new Map());
+		this.#statements(statements);
+		this.#finish(false);
+	}
+
+	lowerFunction(node: ESTree.FunctionDeclaration, exported: boolean): void {
+		this.#scopes.push(new Map());
+		this.#parameters(node.params);
+		this.#scopes.push(new Map());
+		this.#statements(node.body?.body ?? []);
+		this.#finish(exported);
+	}
+
+	#lowerArrow(node: ESTree.ArrowFunctionExpression): void {
+		this.#scopes.push(new Map());
+		this.#parameters(node.params);
+		if (node.body.type === "BlockStatement") {
+			this.#scopes.push(new Map());
+			this.#statements(node.body.body);
+		} else {
+			const value = this.#expression(node.body);
+			this.builder.emit(Op.Return, node.body.start ?? 0, value);
 		}
-		for (const statement of statements) {
-			if (builder.terminated) {
-				reject(statement, "unsupported unreachable statement after return");
+		this.#finish(false);
+	}
+
+	#reject(node: ESTree._Node, message: string): number {
+		this.#context.reject(node, message);
+		// Lowering continues so one pass reports every diagnostic; the module is
+		// rejected before any of this code is emitted.
+		return this.builder.emit(Op.Undefined, node.start ?? 0);
+	}
+
+	#finish(exported: boolean): void {
+		if (!this.builder.terminated)
+			this.builder.emit(Op.Return, 0, this.builder.emit(Op.Undefined, 0));
+		this.#context.lowered.set(this.name, {
+			ir: this.builder.finish(),
+			lowering: this,
+			exported,
+		});
+	}
+
+	#parameters(params: ReadonlyArray<ESTree.Parameter>): void {
+		params.forEach((param, index) => {
+			if (param.type !== "Identifier") {
+				this.#reject(param, `unsupported parameter form ${param.type}`);
 				return;
 			}
-			lowerStatement(statement);
-		}
+			const binding = this.#declare(param.name, "param");
+			binding.initialized = true;
+			this.builder.write(
+				binding.variable,
+				this.builder.emit(Op.Param, param.start ?? 0, index),
+			);
+		});
+	}
 
-		function lowerStatement(statement: ESTree.Statement): void {
-			switch (statement.type) {
-				case "EmptyStatement":
-					return;
-				case "ExpressionStatement":
-					expression(statement.expression);
-					return;
-				case "ReturnStatement": {
-					const value = statement.argument
-						? expression(statement.argument)
-						: builder.emit(Op.Undefined, statement.start ?? 0);
-					builder.emit(Op.Return, statement.start ?? 0, value);
+	#declare(name: string, kind: Binding["kind"]): Binding {
+		const declared = (this.#declarations.get(name) ?? 0) + 1;
+		this.#declarations.set(name, declared);
+		const key = declared === 1 ? name : `${name}#${declared}`;
+		const binding: Binding = {
+			variable: this.builder.newVariable(),
+			key,
+			kind,
+			initialized: false,
+			captured: false,
+		};
+		this.#ordinals.set(key, this.#ordinals.size);
+		this.#scopes[this.#scopes.length - 1]!.set(name, binding);
+		return binding;
+	}
+
+	#lookup(name: string): Binding | undefined {
+		for (let index = this.#scopes.length - 1; index >= 0; index--) {
+			const binding = this.#scopes[index]!.get(name);
+			if (binding) return binding;
+		}
+		return undefined;
+	}
+
+	/** A binding of the family that creates this closure. */
+	#outerBinding(name: string): Binding | undefined {
+		return this.#outer === undefined ? undefined : this.#outer.#lookup(name);
+	}
+
+	/** Whether `name` resolves to no local, captured or module binding. */
+	#isGlobal(name: string): boolean {
+		return (
+			this.#lookup(name) === undefined &&
+			this.#outerBinding(name) === undefined &&
+			!this.#context.scope.has(name)
+		);
+	}
+
+	#block(statements: ReadonlyArray<ESTree.Statement>): void {
+		this.#scopes.push(new Map());
+		this.#statements(statements);
+		this.#scopes.pop();
+	}
+
+	#statements(statements: ReadonlyArray<ESTree.Statement>): void {
+		// Lexical declarations are in scope, but uninitialized, from the start of their block.
+		for (const statement of statements) {
+			if (statement.type !== "VariableDeclaration") continue;
+			if (statement.kind !== "const" && statement.kind !== "let") continue;
+			for (const declarator of statement.declarations)
+				for (const name of boundNames(declarator.id)) this.#declare(name, statement.kind);
+		}
+		for (const statement of statements) this.#statement(statement);
+	}
+
+	#statement(statement: ESTree.Statement): void {
+		const builder = this.builder;
+		const position = statement.start ?? 0;
+		switch (statement.type) {
+			case "EmptyStatement":
+				return;
+			case "ExpressionStatement":
+				this.#expression(statement.expression);
+				return;
+			case "BlockStatement":
+				this.#block(statement.body);
+				return;
+			case "ReturnStatement": {
+				if (this.kind === "module") {
+					this.#reject(statement, "unsupported `return` at module level");
 					return;
 				}
-				case "VariableDeclaration": {
-					if (statement.kind !== "const" && statement.kind !== "let") {
-						reject(statement, `unsupported \`${statement.kind}\` declaration`);
-						return;
+				const value = statement.argument
+					? this.#expression(statement.argument)
+					: builder.emit(Op.Undefined, position);
+				builder.emit(Op.Return, position, value);
+				return;
+			}
+			case "VariableDeclaration":
+				this.#declaration(statement);
+				return;
+			case "IfStatement": {
+				const condition = this.#expression(statement.test);
+				const then = builder.newBlock();
+				const otherwise = builder.newBlock();
+				const join = statement.alternate ? builder.newBlock() : otherwise;
+				builder.branch(condition, then, otherwise, position);
+				builder.seal(then);
+				builder.switchTo(then);
+				this.#nested(statement.consequent);
+				builder.jump(join, position);
+				if (statement.alternate) {
+					builder.seal(otherwise);
+					builder.switchTo(otherwise);
+					this.#nested(statement.alternate);
+					builder.jump(join, position);
+				}
+				builder.seal(join);
+				builder.switchTo(join);
+				return;
+			}
+			case "WhileStatement": {
+				const header = builder.newBlock();
+				const body = builder.newBlock();
+				const exit = builder.newBlock();
+				builder.jump(header, position);
+				builder.switchTo(header);
+				builder.branch(this.#expression(statement.test), body, exit, position);
+				builder.seal(body);
+				builder.switchTo(body);
+				this.#loopBody(statement.body, exit, header);
+				builder.jump(header, position);
+				builder.seal(header);
+				builder.seal(exit);
+				builder.switchTo(exit);
+				return;
+			}
+			case "DoWhileStatement": {
+				const body = builder.newBlock();
+				const test = builder.newBlock();
+				const exit = builder.newBlock();
+				builder.jump(body, position);
+				builder.switchTo(body);
+				this.#loopBody(statement.body, exit, test);
+				builder.jump(test, position);
+				builder.seal(test);
+				builder.switchTo(test);
+				builder.branch(this.#expression(statement.test), body, exit, position);
+				builder.seal(body);
+				builder.seal(exit);
+				builder.switchTo(exit);
+				return;
+			}
+			case "ForStatement": {
+				this.#scopes.push(new Map());
+				const init = statement.init;
+				if (init?.type === "VariableDeclaration") {
+					if (init.kind === "let" || init.kind === "const") {
+						for (const declarator of init.declarations)
+							for (const name of boundNames(declarator.id))
+								this.#declare(name, init.kind);
 					}
-					for (const declarator of statement.declarations) {
-						if (declarator.id.type !== "Identifier") {
-							reject(declarator.id, `unsupported binding pattern ${declarator.id.type}`);
-							continue;
-						}
-						const value = declarator.init
-							? expression(declarator.init)
-							: builder.emit(Op.Undefined, declarator.start ?? 0);
-						scope.set(declarator.id.name, { kind: "value", value });
-					}
+					this.#declaration(init);
+				} else if (init) this.#expression(init);
+				const header = builder.newBlock();
+				const body = builder.newBlock();
+				const update = builder.newBlock();
+				const exit = builder.newBlock();
+				builder.jump(header, position);
+				builder.switchTo(header);
+				if (statement.test)
+					builder.branch(this.#expression(statement.test), body, exit, position);
+				else builder.jump(body, position);
+				builder.seal(body);
+				builder.switchTo(body);
+				this.#loopBody(statement.body, exit, update);
+				builder.jump(update, position);
+				builder.seal(update);
+				builder.switchTo(update);
+				if (statement.update) this.#expression(statement.update);
+				builder.jump(header, position);
+				builder.seal(header);
+				builder.seal(exit);
+				builder.switchTo(exit);
+				this.#scopes.pop();
+				return;
+			}
+			case "BreakStatement":
+			case "ContinueStatement": {
+				if (statement.label) {
+					this.#reject(statement, `unsupported labeled ${statement.type}`);
 					return;
 				}
-				default:
-					reject(statement, `unsupported statement ${statement.type}`);
+				const loop = this.#loops[this.#loops.length - 1];
+				if (!loop) {
+					this.#reject(statement, `unsupported ${statement.type} outside a loop`);
+					return;
+				}
+				builder.jump(
+					statement.type === "BreakStatement" ? loop.breakTarget : loop.continueTarget,
+					position,
+				);
+				return;
+			}
+			case "FunctionDeclaration":
+				this.#reject(statement, "unsupported nested function declaration");
+				return;
+			default:
+				this.#reject(statement, `unsupported statement ${statement.type}`);
+		}
+	}
+
+	/** The body of `if` or a loop: a statement in its own block scope. */
+	#nested(statement: ESTree.Statement): void {
+		if (statement.type === "BlockStatement") this.#block(statement.body);
+		else if (statement.type === "VariableDeclaration")
+			this.#reject(statement, "unsupported lexical declaration as a single statement");
+		else this.#statement(statement);
+	}
+
+	#loopBody(
+		statement: ESTree.Statement,
+		breakTarget: number,
+		continueTarget: number,
+	): void {
+		this.#loops.push({ breakTarget, continueTarget });
+		this.#nested(statement);
+		this.#loops.pop();
+	}
+
+	#declaration(statement: ESTree.VariableDeclaration): void {
+		if (statement.kind !== "const" && statement.kind !== "let") {
+			this.#reject(statement, `unsupported \`${statement.kind}\` declaration`);
+			return;
+		}
+		for (const declarator of statement.declarations) {
+			const { id: target, init } = declarator;
+			if (target.type === "Identifier") {
+				const value = init
+					? this.#expression(init, target.name)
+					: this.builder.emit(Op.Undefined, declarator.start ?? 0);
+				this.#initialize(target.name, value);
+			} else if (target.type === "ArrayPattern" && init) {
+				this.#destructure(target, this.#expression(init));
+			} else {
+				this.#reject(target, `unsupported binding pattern ${target.type}`);
 			}
 		}
+	}
 
-		function expression(
-			node: ESTree.Expression | ESTree.SpreadElement | ESTree.Super,
-		): number {
-			const position = node.start ?? 0;
-			switch (node.type) {
-				case "Literal":
-					if (typeof node.value === "number") return builder.number(node.value, position);
-					reject(node, `unsupported ${literalKind(node)} literal`);
-					return poison();
-				case "UnaryExpression":
-					if (
-						node.operator === "-" &&
-						node.argument.type === "Literal" &&
-						typeof node.argument.value === "number"
-					) {
-						return builder.number(-node.argument.value, position);
-					}
-					reject(node, `unsupported unary operator \`${node.operator}\``);
-					return poison();
-				case "Identifier":
-					return identifier(node);
-				case "BinaryExpression": {
-					if (node.operator !== "+" && node.operator !== "*") {
-						reject(node, `unsupported binary operator \`${node.operator}\``);
-						return poison();
-					}
-					if (node.left.type === "PrivateIdentifier") {
-						reject(node.left, "unsupported private name");
-						return poison();
-					}
-					const left = expression(node.left);
-					const right = expression(node.right);
-					return builder.emit(
-						node.operator === "+" ? Op.Add : Op.Mul,
-						position,
-						left,
-						right,
+	#destructure(pattern: ESTree.ArrayPattern, value: number): void {
+		const names: Array<{ name: string; index: number }> = [];
+		pattern.elements.forEach((element, index) => {
+			if (element === null) return;
+			if (element.type !== "Identifier") {
+				this.#reject(element, `unsupported destructuring element ${element.type}`);
+				return;
+			}
+			names.push({ name: element.name, index });
+		});
+		const position = pattern.start ?? 0;
+		const result = this.builder.emit(
+			Op.Destructure,
+			position,
+			value,
+			0,
+			pattern.elements.length,
+		);
+		for (const { name, index } of names)
+			this.#initialize(name, this.builder.emit(Op.Element, position, result, index));
+	}
+
+	#initialize(name: string, value: number): void {
+		const binding = this.#lookup(name);
+		if (!binding) throw new Error(`${this.name}: \`${name}\` was not declared`);
+		binding.initialized = true;
+		this.#assign(binding, value);
+	}
+
+	#assign(binding: Binding, value: number): void {
+		this.builder.write(binding.variable, value);
+		if (binding.captured) this.#publish(binding, value);
+	}
+
+	#publish(binding: Binding, value: number): void {
+		this.builder.emit(Op.CaptureStore, 0, this.builder.binding(binding.key), value);
+	}
+
+	#expression(
+		node: ESTree.Expression | ESTree.SpreadElement | ESTree.PrivateIdentifier,
+		bindingName?: string,
+	): number {
+		const builder = this.builder;
+		const position = node.start ?? 0;
+		switch (node.type) {
+			case "Literal":
+				if (typeof node.value === "number") return builder.number(node.value, position);
+				if (typeof node.value === "boolean")
+					return builder.emit(Op.Boolean, position, node.value ? 1 : 0);
+				return this.#reject(node, `unsupported ${literalKind(node)} literal`);
+			case "Identifier":
+				return this.#identifier(node);
+			case "UnaryExpression": {
+				const op =
+					node.operator === "-"
+						? Op.Neg
+						: node.operator === "!"
+							? Op.Not
+							: node.operator === "+"
+								? Op.ToNumber
+								: undefined;
+				if (op === undefined)
+					return this.#reject(node, `unsupported unary operator \`${node.operator}\``);
+				return builder.emit(op, position, this.#expression(node.argument));
+			}
+			case "BinaryExpression": {
+				const op = BINARY[node.operator];
+				if (op === undefined)
+					return this.#reject(node, `unsupported binary operator \`${node.operator}\``);
+				const left = this.#expression(node.left);
+				const right = this.#expression(node.right);
+				return builder.emit(op, position, left, right);
+			}
+			case "LogicalExpression": {
+				if (node.operator === "??")
+					return this.#reject(node, "unsupported operator `??`");
+				const result = builder.newVariable();
+				const left = this.#expression(node.left);
+				builder.write(result, left);
+				const right = builder.newBlock();
+				const join = builder.newBlock();
+				if (node.operator === "&&") builder.branch(left, right, join, position);
+				else builder.branch(left, join, right, position);
+				builder.seal(right);
+				builder.switchTo(right);
+				builder.write(result, this.#expression(node.right));
+				builder.jump(join, position);
+				builder.seal(join);
+				builder.switchTo(join);
+				return builder.read(result, position);
+			}
+			case "ConditionalExpression": {
+				const result = builder.newVariable();
+				const condition = this.#expression(node.test);
+				const then = builder.newBlock();
+				const otherwise = builder.newBlock();
+				const join = builder.newBlock();
+				builder.branch(condition, then, otherwise, position);
+				builder.seal(then);
+				builder.seal(otherwise);
+				builder.switchTo(then);
+				builder.write(result, this.#expression(node.consequent));
+				builder.jump(join, position);
+				builder.switchTo(otherwise);
+				builder.write(result, this.#expression(node.alternate));
+				builder.jump(join, position);
+				builder.seal(join);
+				builder.switchTo(join);
+				return builder.read(result, position);
+			}
+			case "AssignmentExpression":
+				return this.#assignment(node);
+			case "UpdateExpression":
+				return this.#update(node);
+			case "CallExpression":
+				return this.#call(node);
+			case "MemberExpression": {
+				const index = this.#processArgvIndex(node);
+				if (index !== undefined) return builder.emit(Op.ProcessArgv, position, index);
+				return this.#reject(
+					node,
+					"unsupported member expression: only `process.argv[<integer>]`",
+				);
+			}
+			case "ArrayExpression": {
+				const values: Array<number> = [];
+				for (const element of node.elements) {
+					if (element === null || element.type === "SpreadElement")
+						return this.#reject(
+							element ?? node,
+							"unsupported array hole or spread element",
+						);
+					values.push(this.#expression(element));
+				}
+				return builder.emit(
+					Op.Array,
+					position,
+					0,
+					builder.operandList(values),
+					values.length,
+				);
+			}
+			case "ArrowFunctionExpression":
+				return this.#arrow(node, bindingName);
+			default:
+				return this.#reject(node, `unsupported expression ${node.type}`);
+		}
+	}
+
+	#identifier(node: ESTree.Identifier): number {
+		const builder = this.builder;
+		const position = node.start ?? 0;
+		const local = this.#lookup(node.name);
+		if (local) {
+			if (!local.initialized)
+				return this.#reject(
+					node,
+					`unsupported read of \`${node.name}\` before its declaration`,
+				);
+			return builder.read(local.variable, position);
+		}
+		const outer = this.#outerBinding(node.name);
+		if (outer) {
+			if (!outer.initialized)
+				return this.#reject(
+					node,
+					`unsupported capture of \`${node.name}\` before its declaration`,
+				);
+			this.captures.add(outer);
+			return builder.emit(Op.CaptureRead, position, builder.binding(outer.key));
+		}
+		const binding = this.#context.scope.get(node.name);
+		switch (binding?.kind) {
+			case "import":
+				// Reading an imported function as a value is rejected once facts say it is one.
+				return builder.emit(
+					Op.ConstantRead,
+					position,
+					builder.constantRef({ specifier: binding.specifier, name: binding.imported }),
+				);
+			case "constant":
+				if (!binding.early) {
+					return this.#reject(
+						node,
+						`unsupported read of \`${node.name}\` in a function: the module body may call it before \`${node.name}\` is initialized`,
 					);
 				}
-				case "CallExpression":
-					return call(node);
-				case "MemberExpression": {
-					const index = processArgvIndex(node);
-					if (index !== undefined) return builder.emit(Op.ProcessArgv, position, index);
-					reject(node, "unsupported member expression: only `process.argv[<integer>]`");
-					return poison();
-				}
-				default:
-					reject(node, `unsupported expression ${node.type}`);
-					return poison();
-			}
-		}
-
-		function identifier(node: ESTree.Identifier): number {
-			const local = scope.get(node.name);
-			if (local?.kind === "value") return local.value;
-			if (local?.kind === "tdz") {
-				reject(node, `unsupported read of \`${node.name}\` before its declaration`);
-				return poison();
-			}
-			const binding = moduleScope.get(node.name);
-			if (binding?.kind === "module-lexical" && !isModuleBody) {
-				reject(
-					node,
-					`unsupported capture of module binding \`${node.name}\` in a function`,
+				return builder.emit(
+					Op.ConstantRead,
+					position,
+					builder.constantRef({ specifier: null, name: node.name }),
 				);
-				return poison();
-			}
-			if (binding?.kind === "import" || binding?.kind === "function") {
-				reject(node, `unsupported use of function \`${node.name}\` as a value`);
-				return poison();
-			}
-			if (binding === undefined && node.name === "undefined") {
-				return builder.emit(Op.Undefined, node.start ?? 0);
-			}
-			reject(
-				node,
-				GLOBALS.has(node.name)
-					? `unsupported use of global \`${node.name}\` as a value`
-					: `unsupported reference to unknown binding \`${node.name}\``,
-			);
-			return poison();
+			case "module-lexical":
+				return this.#reject(
+					node,
+					`unsupported read of module binding \`${node.name}\` in a function`,
+				);
+			case "function":
+				return this.#reject(
+					node,
+					`unsupported use of function \`${node.name}\` as a value`,
+				);
+			default:
+				if (node.name === "undefined") return builder.emit(Op.Undefined, position);
+				return this.#reject(
+					node,
+					GLOBALS.has(node.name)
+						? `unsupported use of global \`${node.name}\` as a value`
+						: `unsupported reference to unknown binding \`${node.name}\``,
+				);
 		}
+	}
 
-		function call(node: ESTree.CallExpression): number {
-			const position = node.start ?? 0;
-			if (node.optional) {
-				reject(node, "unsupported optional call");
-				return poison();
-			}
-			const spread = node.arguments.find((argument) => argument.type === "SpreadElement");
-			if (spread) {
-				reject(spread, "unsupported spread argument");
-				return poison();
-			}
-			const { callee } = node;
-			if (callee.type === "Identifier" && !scope.has(callee.name)) {
-				const binding = moduleScope.get(callee.name);
-				let ref: CalleeRef | undefined;
-				if (binding?.kind === "import") {
-					ref = {
+	#assignment(node: ESTree.AssignmentExpression): number {
+		const position = node.start ?? 0;
+		if (node.left.type !== "Identifier")
+			return this.#reject(node.left, `unsupported assignment target ${node.left.type}`);
+		const binding = this.#assignable(node.left);
+		if (!binding) return this.builder.emit(Op.Undefined, position);
+		let value: number;
+		if (node.operator === "=") value = this.#expression(node.right);
+		else {
+			const op = COMPOUND[node.operator];
+			if (op === undefined)
+				return this.#reject(node, `unsupported assignment operator \`${node.operator}\``);
+			const current = this.builder.read(binding.variable, position);
+			value = this.builder.emit(op, position, current, this.#expression(node.right));
+		}
+		this.#assign(binding, value);
+		return value;
+	}
+
+	#update(node: ESTree.UpdateExpression): number {
+		const position = node.start ?? 0;
+		if (node.argument.type !== "Identifier")
+			return this.#reject(
+				node.argument,
+				`unsupported update target ${node.argument.type}`,
+			);
+		const binding = this.#assignable(node.argument);
+		if (!binding) return this.builder.emit(Op.Undefined, position);
+		// `x++` applies ToNumeric and yields the converted old value; the subset has no BigInt.
+		const old = this.builder.emit(
+			Op.ToNumber,
+			position,
+			this.builder.read(binding.variable, position),
+		);
+		const value = this.builder.emit(
+			node.operator === "++" ? Op.Add : Op.Sub,
+			position,
+			old,
+			this.builder.number(1, position),
+		);
+		this.#assign(binding, value);
+		return node.prefix ? value : old;
+	}
+
+	#assignable(node: ESTree.Identifier): Binding | undefined {
+		const binding = this.#lookup(node.name);
+		if (!binding) {
+			this.#reject(
+				node,
+				this.#outerBinding(node.name)
+					? `unsupported assignment to captured binding \`${node.name}\``
+					: `unsupported assignment to \`${node.name}\`: only local \`let\` bindings and parameters`,
+			);
+			return undefined;
+		}
+		if (binding.kind === "const") {
+			this.#reject(node, `unsupported assignment to constant \`${node.name}\``);
+			return undefined;
+		}
+		if (!binding.initialized) {
+			this.#reject(
+				node,
+				`unsupported assignment to \`${node.name}\` before its declaration`,
+			);
+			return undefined;
+		}
+		return binding;
+	}
+
+	#arrow(node: ESTree.ArrowFunctionExpression, bindingName: string | undefined): number {
+		if (node.async) return this.#reject(node, "unsupported async arrow function");
+		if (this.kind === "closure")
+			return this.#reject(node, "unsupported closure inside a closure");
+		// A closure created in a loop would need a capture vector per iteration.
+		if (this.#loops.length > 0)
+			return this.#reject(node, "unsupported closure inside a loop");
+		const base = `${this.name}/${bindingName ?? `<arrow ${++this.#arrows}>`}`;
+		let name = base;
+		for (let suffix = 2; this.closures.includes(name); suffix++)
+			name = `${base}#${suffix}`;
+		this.closures.push(name);
+		const child = new FamilyLowering(
+			this.#context,
+			name,
+			"closure",
+			this,
+			node.params.length,
+		);
+		child.#lowerArrow(node);
+		// From here on the vector holds each captured binding's current value.
+		const position = node.start ?? 0;
+		for (const binding of child.captures) {
+			binding.captured = true;
+			this.#publish(binding, this.builder.read(binding.variable, position));
+		}
+		return this.builder.emit(Op.Closure, position, this.builder.closure(name));
+	}
+
+	#call(node: ESTree.CallExpression): number {
+		const builder = this.builder;
+		const position = node.start ?? 0;
+		if (node.optional) return this.#reject(node, "unsupported optional call");
+		const spread = node.arguments.find((argument) => argument.type === "SpreadElement");
+		if (spread) return this.#reject(spread, "unsupported spread argument");
+		const { callee } = node;
+		const argumentsOf = () =>
+			node.arguments.map((argument) => this.#expression(argument));
+		const call = (op: OpCode, a: number) => {
+			const values = argumentsOf();
+			return builder.emit(op, position, a, builder.operandList(values), values.length);
+		};
+		if (
+			callee.type === "Identifier" &&
+			!this.#lookup(callee.name) &&
+			!this.#outerBinding(callee.name)
+		) {
+			const binding = this.#context.scope.get(callee.name);
+			if (binding?.kind === "import") {
+				return call(
+					Op.Call,
+					builder.callee({
 						kind: "import",
 						specifier: binding.specifier,
 						imported: binding.imported,
-					};
-				} else if (binding?.kind === "function") {
-					ref = { kind: "local", family: binding.family };
-				}
-				if (ref) {
-					const args = node.arguments.map((argument) => expression(argument));
-					return builder.emit(
-						Op.Call,
-						position,
-						builder.callee(ref),
-						builder.operandList(args),
-						args.length,
-					);
-				}
-				if (binding === undefined && callee.name === "Number") {
-					const [first] = node.arguments.map((argument) => expression(argument));
-					return first === undefined
-						? builder.number(0, position)
-						: builder.emit(Op.ToNumber, position, first);
-				}
-			}
-			if (
-				callee.type === "MemberExpression" &&
-				!callee.computed &&
-				!callee.optional &&
-				isGlobal(callee.object, "console") &&
-				callee.property.type === "Identifier" &&
-				callee.property.name === "log"
-			) {
-				const args = node.arguments.map((argument) => expression(argument));
-				return builder.emit(
-					Op.ConsoleLog,
-					position,
-					0,
-					builder.operandList(args),
-					args.length,
+					}),
 				);
 			}
-			reject(
-				callee,
-				"unsupported call target: only declared functions, `Number` and `console.log`",
-			);
-			return poison();
-		}
-
-		function processArgvIndex(node: ESTree.MemberExpression): number | undefined {
-			const { object, property } = node;
-			if (!node.computed || node.optional || property.type !== "Literal")
-				return undefined;
-			if (typeof property.value !== "number" || !Number.isInteger(property.value))
-				return undefined;
-			if (property.value < 0 || property.value > 0x7fff_ffff) return undefined;
-			if (
-				object.type !== "MemberExpression" ||
-				object.computed ||
-				object.optional ||
-				!isGlobal(object.object, "process") ||
-				object.property.type !== "Identifier" ||
-				object.property.name !== "argv"
-			) {
-				return undefined;
+			if (binding?.kind === "function")
+				return call(Op.Call, builder.callee({ kind: "local", family: binding.family }));
+			if (binding?.kind === "constant")
+				return this.#reject(callee, `unsupported call of constant \`${callee.name}\``);
+			if (binding === undefined && callee.name === "Number") {
+				const [first] = argumentsOf();
+				return first === undefined
+					? builder.number(0, position)
+					: builder.emit(Op.ToNumber, position, first);
 			}
-			return property.value;
 		}
-
-		function isGlobal(node: ESTree.Expression | ESTree.Super, name: string): boolean {
-			return (
-				node.type === "Identifier" &&
-				node.name === name &&
-				!scope.has(name) &&
-				!moduleScope.has(name)
-			);
+		if (
+			callee.type === "MemberExpression" &&
+			!callee.computed &&
+			!callee.optional &&
+			callee.object.type === "Identifier" &&
+			callee.object.name === "console" &&
+			this.#isGlobal("console") &&
+			callee.property.type === "Identifier" &&
+			callee.property.name === "log"
+		) {
+			return call(Op.ConsoleLog, 0);
 		}
-
-		// Keeps lowering going after a rejected construct so one pass reports every
-		// diagnostic; the module is rejected before any of this code is emitted.
-		function poison(): number {
-			return builder.terminated ? 0 : builder.emit(Op.Undefined, 0);
-		}
+		if (callee.type === "Identifier" || callee.type === "CallExpression")
+			return call(Op.CallValue, this.#expression(callee));
+		return this.#reject(
+			callee,
+			"unsupported call target: only declared functions, function values, `Number` and `console.log`",
+		);
 	}
+
+	#processArgvIndex(node: ESTree.MemberExpression): number | undefined {
+		const { object, property } = node;
+		if (!node.computed || node.optional || property.type !== "Literal") return undefined;
+		const index = property.value;
+		if (
+			typeof index !== "number" ||
+			!Number.isInteger(index) ||
+			index < 0 ||
+			index > 0x7fff_ffff
+		)
+			return undefined;
+		const isArgv =
+			object.type === "MemberExpression" &&
+			!object.computed &&
+			!object.optional &&
+			object.object.type === "Identifier" &&
+			object.object.name === "process" &&
+			this.#isGlobal("process") &&
+			object.property.type === "Identifier" &&
+			object.property.name === "argv";
+		return isArgv ? index : undefined;
+	}
+}
+
+function boundNames(pattern: ESTree.BindingPattern | ESTree.Pattern): Array<string> {
+	if (pattern.type === "Identifier") return [pattern.name];
+	if (pattern.type === "ArrayPattern")
+		return pattern.elements.flatMap((element) => (element ? boundNames(element) : []));
+	return [];
 }
 
 function literalKind(node: ESTree.Literal): string {
 	if (node.value === null) return "null";
 	if (node.value instanceof RegExp) return "regular expression";
 	return typeof node.value;
-}
-
-function helpersOf(op: number): ReadonlyArray<string> {
-	switch (op) {
-		case Op.Add:
-			return [HELPERS.add, HELPERS.exceptionPending];
-		case Op.Mul:
-			return [HELPERS.mul, HELPERS.exceptionPending];
-		case Op.ToNumber:
-			return [HELPERS.toNumber, HELPERS.exceptionPending];
-		case Op.ProcessArgv:
-			return [HELPERS.processArgv, HELPERS.exceptionPending];
-		case Op.ConsoleLog:
-			return [HELPERS.consoleLog, HELPERS.exceptionPending];
-		case Op.Call:
-			return [HELPERS.exceptionPending];
-		default:
-			return [];
-	}
 }

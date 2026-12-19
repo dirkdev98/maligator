@@ -1,10 +1,10 @@
-import type { ExternalBranch } from "./arm64.ts";
+import type { Relocation } from "./arm64.ts";
 
 /**
- * A minimal arm64 Mach-O MH_OBJECT writer for one function per object, and a
- * reader for the objects and linked images it is checked against. One family per
- * object keeps each machine record independently reusable: an edit replaces only
- * the edited family's object and the linker reapplies every branch relocation.
+ * A minimal arm64 Mach-O MH_OBJECT writer for one family per object, and a reader
+ * for the objects and linked images it is checked against. One family per object
+ * keeps each machine record independently reusable: an edit replaces only the
+ * edited family's object, and the linker reapplies every relocation.
  */
 
 const MH_MAGIC_64 = 0xfeedfacf;
@@ -22,12 +22,40 @@ const N_EXT = 0x01;
 const N_SECT = 0x0e;
 const N_TYPE = 0x0e;
 const N_STAB = 0xe0;
-const ARM64_RELOC_BRANCH26 = 2;
+
+export const RelocationType = {
+	unsigned: 0,
+	branch26: 2,
+	page21: 3,
+	pageoff12: 4,
+} as const;
+
+const RELOCATION_FORMS: Readonly<
+	Record<Relocation["kind"], { type: number; pcRelative: boolean; length: number }>
+> = {
+	branch26: { type: RelocationType.branch26, pcRelative: true, length: 2 },
+	page21: { type: RelocationType.page21, pcRelative: true, length: 2 },
+	pageoff12: { type: RelocationType.pageoff12, pcRelative: false, length: 2 },
+	pointer64: { type: RelocationType.unsigned, pcRelative: false, length: 3 },
+};
+
+export interface SectionSpec {
+	readonly segment: string;
+	readonly name: string;
+	readonly bytes: Uint8Array;
+	readonly relocations: ReadonlyArray<Relocation>;
+}
 
 export interface ObjectSpec {
-	readonly symbol: string;
-	readonly code: Uint8Array;
-	readonly externals: ReadonlyArray<ExternalBranch>;
+	readonly text: SectionSpec;
+	/** A second section, for data the family's code or the runtime pack reads. */
+	readonly data?: SectionSpec;
+	/** Defined external symbols and where they point. */
+	readonly symbols: ReadonlyArray<{
+		readonly name: string;
+		readonly section: "text" | "data";
+		readonly offset: number;
+	}>;
 	/** `major.minor[.patch]`, matching the runtime pack the object links against. */
 	readonly minimumOs: string;
 	readonly sdk: string;
@@ -54,11 +82,22 @@ export function encodeVersion(version: string): number {
 }
 
 export function writeObject(spec: ObjectSpec): WrittenObject {
-	// A recursive call relocates against the object's own defined symbol.
-	const undefinedSymbols = [...new Set(spec.externals.map((branch) => branch.symbol))]
-		.filter((name) => name !== spec.symbol)
-		.sort();
-	const names = [spec.symbol, ...undefinedSymbols];
+	const sections = spec.data ? [spec.text, spec.data] : [spec.text];
+	const defined = [...spec.symbols].sort((left, right) => compare(left.name, right.name));
+	const definedNames = new Set(defined.map((symbol) => symbol.name));
+	// A reference to a symbol the object defines, such as a recursive call, stays
+	// external so the linker resolves it like any other.
+	const undefinedNames = [
+		...new Set(
+			sections.flatMap((section) =>
+				section.relocations.map((relocation) => relocation.symbol),
+			),
+		),
+	]
+		.filter((name) => !definedNames.has(name))
+		.sort(compare);
+	const names = [...defined.map((symbol) => symbol.name), ...undefinedNames];
+	const symbolIndex = new Map(names.map((name, index) => [name, index]));
 	const strings: Array<number> = [0];
 	const stringIndex: Array<number> = [];
 	const encoder = new TextEncoder();
@@ -67,12 +106,24 @@ export function writeObject(spec: ObjectSpec): WrittenObject {
 		strings.push(...encoder.encode(name), 0);
 	}
 
-	const segmentCommandSize = 72 + 80;
+	const segmentCommandSize = 72 + 80 * sections.length;
 	const commandsSize = segmentCommandSize + 24 + 24 + 80;
-	const textOffset = 32 + commandsSize;
-	const textSize = spec.code.length;
-	const relocationOffset = align(textOffset + textSize, 8);
-	const symbolOffset = relocationOffset + spec.externals.length * 8;
+	const contentOffset = 32 + commandsSize;
+	// Sections are laid out back to back from address 0, each 8-byte aligned.
+	const addresses: Array<number> = [];
+	let size = 0;
+	for (const section of sections) {
+		size = align(size, 8);
+		addresses.push(size);
+		size += section.bytes.length;
+	}
+	let relocationOffset = align(contentOffset + size, 8);
+	const relocationOffsets = sections.map((section) => {
+		const offset = relocationOffset;
+		relocationOffset += section.relocations.length * 8;
+		return offset;
+	});
+	const symbolOffset = relocationOffset;
 	const stringOffset = symbolOffset + names.length * 16;
 	const stringSize = align(strings.length, 8);
 	const bytes = new Uint8Array(stringOffset + stringSize);
@@ -97,26 +148,46 @@ export function writeObject(spec: ObjectSpec): WrittenObject {
 	let at = 32;
 	u32(at, LC_SEGMENT_64, segmentCommandSize);
 	u64(at + 24, 0);
-	u64(at + 32, textSize);
-	u64(at + 40, textOffset);
-	u64(at + 48, textSize);
-	u32(at + 56, 7, 7, 1, 0);
-	const section = at + 72;
-	name16(section, "__text");
-	name16(section + 16, "__TEXT");
-	u64(section + 32, 0);
-	u64(section + 40, textSize);
-	u32(
-		section + 48,
-		textOffset,
-		2,
-		spec.externals.length > 0 ? relocationOffset : 0,
-		spec.externals.length,
-		S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS,
-		0,
-		0,
-		0,
-	);
+	u64(at + 32, size);
+	u64(at + 40, contentOffset);
+	u64(at + 48, size);
+	u32(at + 56, 7, 7, sections.length, 0);
+	sections.forEach((section, index) => {
+		const header = at + 72 + index * 80;
+		name16(header, section.name);
+		name16(header + 16, section.segment);
+		u64(header + 32, addresses[index]!);
+		u64(header + 40, section.bytes.length);
+		u32(
+			header + 48,
+			contentOffset + addresses[index]!,
+			index === 0 ? 2 : 3,
+			section.relocations.length > 0 ? relocationOffsets[index]! : 0,
+			section.relocations.length,
+			index === 0 ? S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS : 0,
+			0,
+			0,
+			0,
+		);
+		bytes.set(section.bytes, contentOffset + addresses[index]!);
+		// Descending addresses, as Apple's assembler writes them.
+		const relocations = [...section.relocations].sort(
+			(left, right) => right.offset - left.offset,
+		);
+		relocations.forEach((relocation, entry) => {
+			const form = RELOCATION_FORMS[relocation.kind];
+			// r_symbolnum:24, r_pcrel:1, r_length:2, r_extern:1, r_type:4
+			u32(
+				relocationOffsets[index]! + entry * 8,
+				relocation.offset,
+				symbolIndex.get(relocation.symbol)! |
+					((form.pcRelative ? 1 : 0) << 24) |
+					(form.length << 25) |
+					(1 << 27) |
+					(form.type << 28),
+			);
+		});
+	});
 	at += segmentCommandSize;
 
 	u32(
@@ -131,30 +202,34 @@ export function writeObject(spec: ObjectSpec): WrittenObject {
 	at += 24;
 	u32(at, LC_SYMTAB, 24, symbolOffset, names.length, stringOffset, stringSize);
 	at += 24;
-	u32(at, LC_DYSYMTAB, 80, 0, 0, 0, 1, 1, undefinedSymbols.length);
-
-	bytes.set(spec.code, textOffset);
-
-	// Descending addresses, as Apple's assembler writes them.
-	const branches = [...spec.externals].sort((left, right) => right.offset - left.offset);
-	branches.forEach((branch, index) => {
-		const symbolNumber = names.indexOf(branch.symbol);
-		// r_symbolnum:24, r_pcrel:1, r_length:2 (4 bytes), r_extern:1, r_type:4
-		u32(
-			relocationOffset + index * 8,
-			branch.offset,
-			symbolNumber | (1 << 24) | (2 << 25) | (1 << 27) | (ARM64_RELOC_BRANCH26 << 28),
-		);
-	});
+	u32(
+		at,
+		LC_DYSYMTAB,
+		80,
+		0,
+		0,
+		0,
+		defined.length,
+		defined.length,
+		undefinedNames.length,
+	);
 
 	names.forEach((_, index) => {
 		const entry = symbolOffset + index * 16;
 		u32(entry, stringIndex[index]!);
-		bytes[entry + 4] = index === 0 ? N_SECT | N_EXT : N_EXT;
-		bytes[entry + 5] = index === 0 ? 1 : 0;
+		const symbol = index < defined.length ? defined[index]! : undefined;
+		bytes[entry + 4] = symbol ? N_SECT | N_EXT : N_EXT;
+		bytes[entry + 5] = symbol ? (symbol.section === "text" ? 1 : 2) : 0;
+		if (symbol)
+			u64(entry + 8, addresses[symbol.section === "text" ? 0 : 1]! + symbol.offset);
 	});
 	bytes.set(strings, stringOffset);
-	return { bytes, textOffset, textSize };
+	return { bytes, textOffset: contentOffset, textSize: spec.text.bytes.length };
+}
+
+/** Byte order, which is how `ld` and `nm` sort symbol names. */
+function compare(left: string, right: string): number {
+	return left < right ? -1 : left > right ? 1 : 0;
 }
 
 export interface MachSection {

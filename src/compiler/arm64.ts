@@ -1,8 +1,8 @@
 /**
  * A64 instruction encoders and a single-pass assembler with local labels and
- * external branch relocations. Only the forms the code generator selects exist;
- * every immediate is range-checked so an out-of-range operand fails at encoding
- * instead of producing a different instruction.
+ * relocations against external symbols. Only the forms the code generator selects
+ * exist; every immediate is range-checked so an out-of-range operand fails at
+ * encoding instead of producing a different instruction.
  */
 
 export type Register = number;
@@ -17,8 +17,14 @@ export const Cond = {
 	NE: 1,
 	HS: 2,
 	LO: 3,
+	MI: 4,
+	PL: 5,
 	VS: 6,
 	VC: 7,
+	HI: 8,
+	LS: 9,
+	GE: 10,
+	LT: 11,
 	GT: 12,
 	LE: 13,
 } as const;
@@ -234,6 +240,87 @@ export function ldr(t: Register, n: Register, offset: number): number {
 	);
 }
 
+/** ADD x<d>, x<n>, #imm, LSL #12 (SP allowed for d and n). */
+export function addImmHigh(d: Register, n: Register, imm: number): number {
+	return (
+		(0x91400000 |
+			(unsigned(imm, 12, "add immediate") << 10) |
+			(register(n) << 5) |
+			register(d)) >>>
+		0
+	);
+}
+
+/** SUB x<d>, x<n>, #imm, LSL #12 (SP allowed for d and n). */
+export function subImmHigh(d: Register, n: Register, imm: number): number {
+	return (
+		(0xd1400000 |
+			(unsigned(imm, 12, "sub immediate") << 10) |
+			(register(n) << 5) |
+			register(d)) >>>
+		0
+	);
+}
+
+/** SUB x<d>, x<n>, x<m> */
+export function sub(d: Register, n: Register, m: Register): number {
+	return (0xcb000000 | (register(m) << 16) | (register(n) << 5) | register(d)) >>> 0;
+}
+
+/** SUBS w<d>, w<n>, w<m>: sets V on signed 32-bit overflow. */
+export function subsW(d: Register, n: Register, m: Register): number {
+	return (0x6b000000 | (register(m) << 16) | (register(n) << 5) | register(d)) >>> 0;
+}
+
+/** NEGS w<d>, w<m>: sets V when w<m> is INT32_MIN. */
+export function negsW(d: Register, m: Register): number {
+	return subsW(d, ZR, m);
+}
+
+/** CMP w<n>, w<m> */
+export function cmpW(n: Register, m: Register): number {
+	return subsW(ZR, n, m);
+}
+
+/** SDIV w<d>, w<n>, w<m> */
+export function sdivW(d: Register, n: Register, m: Register): number {
+	return (0x1ac00c00 | (register(m) << 16) | (register(n) << 5) | register(d)) >>> 0;
+}
+
+/** MSUB w<d>, w<n>, w<m>, w<a>: w<a> - w<n> * w<m>. */
+export function msubW(d: Register, n: Register, m: Register, a: Register): number {
+	return (
+		(0x1b008000 |
+			(register(m) << 16) |
+			(register(a) << 10) |
+			(register(n) << 5) |
+			register(d)) >>>
+		0
+	);
+}
+
+/** CSET w<d>, <cond>: 1 when the condition holds, else 0. */
+export function cset(d: Register, cond: Condition): number {
+	// CSINC w<d>, wzr, wzr, <inverted cond>
+	return (0x1a9f07e0 | ((cond ^ 1) << 12) | register(d)) >>> 0;
+}
+
+/** LSR x<d>, x<n>, #shift */
+export function lsr(d: Register, n: Register, shift: number): number {
+	unsigned(shift, 6, "lsr shift");
+	return (0xd340fc00 | (shift << 16) | (register(n) << 5) | register(d)) >>> 0;
+}
+
+/** EOR x<d>, x<n>, #1 */
+export function eorOne(d: Register, n: Register): number {
+	return (0xd2400000 | (register(n) << 5) | register(d)) >>> 0;
+}
+
+/** MOV to or from SP, which the ORR form of MOV cannot name: ADD x<d>, x<n>, #0. */
+export function movSp(d: Register, n: Register): number {
+	return addImm(d, n, 0);
+}
+
 export const RET = 0xd65f03c0;
 
 /** Sign-extends the low `bits` of an encoded field. */
@@ -249,14 +336,40 @@ export function decodeBranch26(word: number, pc: number): number | undefined {
 	return pc + signExtend(word & 0x3ffffff, 26) * 4;
 }
 
+/** The target of a local branch at `pc`: B, B.cond, CBZ/CBNZ or TBZ/TBNZ. BL is not local. */
+export function decodeLocalBranch(word: number, pc: number): number | undefined {
+	if (word >>> 26 === 0b000101) return pc + signExtend(word & 0x3ffffff, 26) * 4;
+	if ((word & 0xff000010) >>> 0 === 0x54000000)
+		return pc + signExtend((word >>> 5) & 0x7ffff, 19) * 4;
+	if ((word & 0x7e000000) >>> 0 === 0x34000000)
+		return pc + signExtend((word >>> 5) & 0x7ffff, 19) * 4;
+	if ((word & 0x7e000000) >>> 0 === 0x36000000)
+		return pc + signExtend((word >>> 5) & 0x3fff, 14) * 4;
+	return undefined;
+}
+
 export function isBl(word: number): boolean {
 	return word >>> 26 === 0b100101;
 }
 
-export interface ExternalBranch {
-	/** Byte offset of the BL in the function's code. */
+export function isAdrp(word: number): boolean {
+	return (word & 0x9f000000) >>> 0 === 0x90000000;
+}
+
+/** ADD x<d>, x<n>, #imm (64-bit, unshifted), the second half of an ADRP pair. */
+export function isAddImm(word: number): boolean {
+	return (word & 0xffc00000) >>> 0 === 0x91000000;
+}
+
+/**
+ * A reference from code or data to a symbol the linker resolves: a BL, an
+ * ADRP/ADD pair's page and page offset, or a 64-bit pointer.
+ */
+export interface Relocation {
+	/** Byte offset of the instruction or pointer in its section. */
 	readonly offset: number;
 	readonly symbol: string;
+	readonly kind: "branch26" | "page21" | "pageoff12" | "pointer64";
 }
 
 type LabelFixup =
@@ -270,23 +383,23 @@ type LabelFixup =
 	| {
 			readonly at: number;
 			readonly label: number;
-			readonly kind: "tbnz";
+			readonly kind: "tbz" | "tbnz";
 			readonly reg: Register;
 			readonly bit: number;
 	  }
 	| {
 			readonly at: number;
 			readonly label: number;
-			readonly kind: "cbnz";
+			readonly kind: "cbz" | "cbnz";
 			readonly reg: Register;
 	  };
 
-/** Collects instructions, binds local labels and records external calls as relocations. */
+/** Collects instructions, binds local labels and records relocations. */
 export class Assembler {
 	#words: Array<number> = [];
 	#labels: Array<number> = [];
 	#fixups: Array<LabelFixup> = [];
-	#externals: Array<ExternalBranch> = [];
+	#relocations: Array<Relocation> = [];
 
 	get offset(): number {
 		return this.#words.length * 4;
@@ -311,18 +424,37 @@ export class Assembler {
 		this.#words.push(0);
 	}
 
+	/** B.cond to a nearby label (within 1 MiB). */
 	bcond(cond: Condition, label: number): void {
 		this.#fixups.push({ at: this.#words.length, label, kind: "bcond", cond });
 		this.#words.push(0);
 	}
 
-	/** TBNZ w<reg>, #bit, label */
+	/** A conditional branch to any label of the function: B.<inverse> over a B. */
+	bcondFar(cond: Condition, label: number): void {
+		this.emit(0x54000000 | (2 << 5) | (cond ^ 1));
+		this.b(label);
+	}
+
+	/** TBZ w<reg>, #bit, label (within 32 KiB). */
+	tbz(reg: Register, bit: number, label: number): void {
+		this.#fixups.push({ at: this.#words.length, label, kind: "tbz", reg, bit });
+		this.#words.push(0);
+	}
+
+	/** TBNZ w<reg>, #bit, label (within 32 KiB). */
 	tbnz(reg: Register, bit: number, label: number): void {
 		this.#fixups.push({ at: this.#words.length, label, kind: "tbnz", reg, bit });
 		this.#words.push(0);
 	}
 
-	/** CBNZ w<reg>, label */
+	/** CBZ w<reg>, label (within 1 MiB). */
+	cbzW(reg: Register, label: number): void {
+		this.#fixups.push({ at: this.#words.length, label, kind: "cbz", reg });
+		this.#words.push(0);
+	}
+
+	/** CBNZ w<reg>, label (within 1 MiB). */
 	cbnzW(reg: Register, label: number): void {
 		this.#fixups.push({ at: this.#words.length, label, kind: "cbnz", reg });
 		this.#words.push(0);
@@ -330,8 +462,16 @@ export class Assembler {
 
 	/** BL to an external symbol; the linker fills the displacement. */
 	bl(symbol: string): void {
-		this.#externals.push({ offset: this.offset, symbol });
+		this.#relocations.push({ offset: this.offset, symbol, kind: "branch26" });
 		this.#words.push(0x94000000);
+	}
+
+	/** x<d> = the address of an external symbol, through ADRP and ADD. */
+	address(d: Register, symbol: string): void {
+		this.#relocations.push({ offset: this.offset, symbol, kind: "page21" });
+		this.#words.push((0x90000000 | register(d)) >>> 0);
+		this.#relocations.push({ offset: this.offset, symbol, kind: "pageoff12" });
+		this.#words.push(addImm(d, d, 0));
 	}
 
 	/** Materializes a 64-bit constant with MOVZ and the fewest MOVKs. */
@@ -362,7 +502,7 @@ export class Assembler {
 		}
 	}
 
-	finish(): { code: Uint8Array; externals: ReadonlyArray<ExternalBranch> } {
+	finish(): { code: Uint8Array; relocations: ReadonlyArray<Relocation> } {
 		for (const fixup of this.#fixups) {
 			const target = this.#labels[fixup.label];
 			check(target !== undefined && target >= 0, `unbound label ${fixup.label}`);
@@ -377,15 +517,26 @@ export class Assembler {
 					check(delta >= -(2 ** 18) && delta < 2 ** 18, `b.cond displacement ${delta}`);
 					word = 0x54000000 | ((delta & 0x7ffff) << 5) | fixup.cond;
 					break;
+				case "cbz":
 				case "cbnz":
-					check(delta >= -(2 ** 18) && delta < 2 ** 18, `cbnz displacement ${delta}`);
-					word = 0x35000000 | ((delta & 0x7ffff) << 5) | register(fixup.reg);
-					break;
-				case "tbnz":
-					check(delta >= -(2 ** 13) && delta < 2 ** 13, `tbnz displacement ${delta}`);
-					unsigned(fixup.bit, 5, "tbnz bit");
+					check(
+						delta >= -(2 ** 18) && delta < 2 ** 18,
+						`${fixup.kind} displacement ${delta}`,
+					);
 					word =
-						0x37000000 |
+						(fixup.kind === "cbz" ? 0x34000000 : 0x35000000) |
+						((delta & 0x7ffff) << 5) |
+						register(fixup.reg);
+					break;
+				case "tbz":
+				case "tbnz":
+					check(
+						delta >= -(2 ** 13) && delta < 2 ** 13,
+						`${fixup.kind} displacement ${delta}`,
+					);
+					unsigned(fixup.bit, 5, `${fixup.kind} bit`);
+					word =
+						(fixup.kind === "tbz" ? 0x36000000 : 0x37000000) |
 						(fixup.bit << 19) |
 						((delta & 0x3fff) << 5) |
 						register(fixup.reg);
@@ -396,6 +547,6 @@ export class Assembler {
 		const code = new Uint8Array(this.#words.length * 4);
 		const view = new DataView(code.buffer);
 		this.#words.forEach((word, index) => view.setUint32(index * 4, word, true));
-		return { code, externals: this.#externals };
+		return { code, relocations: this.#relocations };
 	}
 }

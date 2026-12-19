@@ -1,41 +1,94 @@
 /**
- * Compact SSA for one function family. The supported subset has no control flow,
- * so a family is a single block: every operation defines the value with its own
- * index and reads only earlier values. Operands live in packed numeric columns;
- * only callee references and constants use side tables.
+ * Compact SSA for one function family: a control-flow graph whose blocks own a
+ * contiguous range of operations, phis first and one terminator last. Every
+ * operation defines the value with its own index. A phi is a block parameter; its
+ * incoming values are the arguments of the predecessors' jumps, and a branch never
+ * targets a block with phis, so every join is fed by explicit jump arguments.
+ * Operands live in packed numeric columns; only names and constants use side tables.
  */
 
 export const Op = {
-	/** a: parameter index. Missing arguments read as undefined. */
+	/** a: parameter index. Missing arguments read as undefined. Entry block only. */
 	Param: 1,
+	/** A block parameter, fed by the jump arguments of each predecessor. */
+	Phi: 2,
 	/** a: index into `constants`. */
-	Number: 2,
-	Undefined: 3,
-	/** a, b: operand values. JS `+`. */
-	Add: 4,
-	/** a, b: operand values. JS `*`. */
-	Mul: 5,
-	/** a: operand value. ToNumber. */
-	ToNumber: 6,
+	Number: 3,
+	Undefined: 4,
+	/** a: 0 or 1. */
+	Boolean: 5,
+	/** a, b: operands. JS `+`. */
+	Add: 6,
+	Sub: 7,
+	Mul: 8,
+	Div: 9,
+	Mod: 10,
+	Lt: 11,
+	Le: 12,
+	Gt: 13,
+	Ge: 14,
+	Eq: 15,
+	Ne: 16,
+	StrictEq: 17,
+	StrictNe: 18,
+	/** a: operand. Unary `-`. */
+	Neg: 19,
+	/** a: operand. `!`, which never runs user code. */
+	Not: 20,
+	/** a: operand. ToNumber, as unary `+` and the update operators apply it. */
+	ToNumber: 21,
 	/** a: process.argv index. */
-	ProcessArgv: 7,
+	ProcessArgv: 22,
 	/** a: callee index, b: first entry in `operands`, c: argument count. */
-	Call: 8,
-	/** b: first entry in `operands`, c: argument count. */
-	ConsoleLog: 9,
-	/** a: returned value. Terminates the family. */
-	Return: 10,
+	Call: 23,
+	/** a: callee value, b: first entry in `operands`, c: argument count. */
+	CallValue: 24,
+	/** b: first entry in `operands`, c: argument count. Its value is undefined. */
+	ConsoleLog: 25,
+	/** a: index into `closures`. A new closure over the family's capture vector. */
+	Closure: 26,
+	/** a: index into `bindings`. A closure's read of an owner binding. */
+	CaptureRead: 27,
+	/** a: index into `bindings`, b: value. Publishes an owner binding to its closures. */
+	CaptureStore: 28,
+	/** a: index into `constantRefs`. Resolved through facts before emission. */
+	ConstantRead: 29,
+	/** b: first entry in `operands`, c: element count. An array literal. */
+	Array: 30,
+	/** a: iterable, c: element count. Array destructuring through the iterator protocol. */
+	Destructure: 31,
+	/** a: a Destructure value, b: element index. */
+	Element: 32,
+	/** a: returned value. */
+	Return: 33,
+	/** a: target block, b: first argument in `operands`, c: argument count. */
+	Jump: 34,
+	/** a: condition, b: block when truthy, c: block when falsy. */
+	Branch: 35,
 } as const;
 
 export type OpCode = (typeof Op)[keyof typeof Op];
+
+export const OP_NAMES: Readonly<Record<number, string>> = Object.fromEntries(
+	Object.entries(Op).map(([name, code]) => [code, name]),
+);
 
 /** A direct call target: an import binding resolved through facts, or a family of the same module. */
 export type CalleeRef =
 	| { readonly kind: "import"; readonly specifier: string; readonly imported: string }
 	| { readonly kind: "local"; readonly family: string };
 
+/** A module constant: an import binding, or a constant of the same module when `specifier` is null. */
+export interface ConstantRef {
+	readonly specifier: string | null;
+	readonly name: string;
+}
+
+export type FamilyKind = "module" | "function" | "closure";
+
 export interface FamilyIr {
 	readonly name: string;
+	readonly kind: FamilyKind;
 	readonly params: number;
 	readonly length: number;
 	readonly op: Uint8Array;
@@ -44,83 +97,512 @@ export interface FamilyIr {
 	readonly c: Int32Array;
 	/** Source offset of each operation, for diagnostics raised after lowering. */
 	readonly position: Int32Array;
+	readonly blocks: number;
+	/** Block `k` owns operations `[blockStart[k], blockStart[k + 1])`; block 0 is the entry. */
+	readonly blockStart: Int32Array;
 	readonly operands: Int32Array;
 	readonly constants: Float64Array;
 	readonly callees: ReadonlyArray<CalleeRef>;
+	/** Owner binding keys: captured reads in a closure, published bindings in an owner. */
+	readonly bindings: ReadonlyArray<string>;
+	/** Child closure families this family creates. */
+	readonly closures: ReadonlyArray<string>;
+	readonly constantRefs: ReadonlyArray<ConstantRef>;
 }
 
-export class IrBuilder {
-	readonly #name: string;
-	readonly #params: number;
-	#op: Array<number> = [];
-	#a: Array<number> = [];
-	#b: Array<number> = [];
-	#c: Array<number> = [];
-	#position: Array<number> = [];
-	#operands: Array<number> = [];
-	#constants: Array<number> = [];
-	#callees: Array<CalleeRef> = [];
-	#calleeKeys = new Map<string, number>();
-	#terminated = false;
+export function isTerminator(op: number): boolean {
+	return op === Op.Return || op === Op.Jump || op === Op.Branch;
+}
 
-	constructor(name: string, params: number) {
-		this.#name = name;
-		this.#params = params;
+/** Whether an operation defines a value that other operations may read. */
+export function definesValue(op: number): boolean {
+	return !isTerminator(op) && op !== Op.CaptureStore;
+}
+
+export function isBinary(op: number): boolean {
+	return op >= Op.Add && op <= Op.StrictNe;
+}
+
+export function isComparison(op: number): boolean {
+	return op >= Op.Lt && op <= Op.StrictNe;
+}
+
+/** Calls `visit` with every value operand of operation `index`, and its slot for rewriting. */
+export function forEachValueOperand(
+	ir: {
+		readonly op: ArrayLike<number>;
+		readonly a: ArrayLike<number>;
+		readonly b: ArrayLike<number>;
+		readonly c: ArrayLike<number>;
+		readonly operands: ArrayLike<number>;
+	},
+	index: number,
+	visit: (value: number, slot: OperandSlot) => void,
+): void {
+	const op = ir.op[index]!;
+	const a = ir.a[index]!;
+	const b = ir.b[index]!;
+	const c = ir.c[index]!;
+	const list = (start: number, count: number) => {
+		for (let entry = start; entry < start + count; entry++)
+			visit(ir.operands[entry]!, { list: entry });
+	};
+	if (isBinary(op)) {
+		visit(a, "a");
+		visit(b, "b");
+		return;
 	}
-
-	get terminated(): boolean {
-		return this.#terminated;
+	switch (op) {
+		case Op.Neg:
+		case Op.Not:
+		case Op.ToNumber:
+		case Op.Destructure:
+		case Op.Element:
+		case Op.Return:
+		case Op.Branch:
+			visit(a, "a");
+			return;
+		case Op.CaptureStore:
+			visit(b, "b");
+			return;
+		case Op.CallValue:
+			visit(a, "a");
+			list(b, c);
+			return;
+		case Op.Call:
+		case Op.ConsoleLog:
+		case Op.Array:
+		case Op.Jump:
+			list(b, c);
+			return;
+		default:
+			return;
 	}
+}
 
-	emit(op: OpCode, position: number, a = 0, b = 0, c = 0): number {
-		if (this.#terminated) throw new Error(`operation after return in ${this.#name}`);
-		if (op === Op.Return) this.#terminated = true;
-		this.#op.push(op);
-		this.#a.push(a);
-		this.#b.push(b);
-		this.#c.push(c);
-		this.#position.push(position);
-		return this.#op.length - 1;
+export type OperandSlot = "a" | "b" | { readonly list: number };
+
+export function successors(ir: FamilyIr, block: number): ReadonlyArray<number> {
+	const last = ir.blockStart[block + 1]! - 1;
+	switch (ir.op[last]) {
+		case Op.Jump:
+			return [ir.a[last]!];
+		case Op.Branch:
+			return [ir.b[last]!, ir.c[last]!];
+		default:
+			return [];
 	}
+}
 
-	number(value: number, position: number): number {
-		const index = this.#constants.length;
-		this.#constants.push(value);
-		return this.emit(Op.Number, position, index);
+/** The block of each operation. */
+export function blockOf(ir: FamilyIr): Int32Array {
+	const block = new Int32Array(ir.length);
+	for (let index = 0; index < ir.blocks; index++)
+		block.fill(index, ir.blockStart[index], ir.blockStart[index + 1]);
+	return block;
+}
+
+/**
+ * A mutable family under construction or rewriting. Blocks list their operations in
+ * order; `compact` lays them out in reverse postorder, drops unreachable blocks,
+ * splits branch edges into blocks with phis and renumbers every reference.
+ */
+export interface Graph {
+	readonly name: string;
+	readonly kind: FamilyKind;
+	readonly params: number;
+	readonly op: Array<number>;
+	readonly a: Array<number>;
+	readonly b: Array<number>;
+	readonly c: Array<number>;
+	readonly position: Array<number>;
+	readonly operands: Array<number>;
+	readonly constants: Array<number>;
+	readonly callees: Array<CalleeRef>;
+	readonly bindings: Array<string>;
+	readonly closures: Array<string>;
+	readonly constantRefs: Array<ConstantRef>;
+	/** Per block: phis first, then the body ending in exactly one terminator. */
+	readonly blocks: Array<Array<number>>;
+	/** Predecessor edges of each block, in the order phi inputs list them. */
+	readonly edges: Array<Array<{ readonly from: number; readonly slot: number }>>;
+	/** Incoming values of each phi, by predecessor edge, before `compact` turns them into jump arguments. */
+	readonly phiInputs: Map<number, Array<number>>;
+}
+
+export function emptyGraph(name: string, kind: FamilyKind, params: number): Graph {
+	return {
+		name,
+		kind,
+		params,
+		op: [],
+		a: [],
+		b: [],
+		c: [],
+		position: [],
+		operands: [],
+		constants: [],
+		callees: [],
+		bindings: [],
+		closures: [],
+		constantRefs: [],
+		blocks: [],
+		edges: [],
+		phiInputs: new Map(),
+	};
+}
+
+function graphSuccessors(graph: Graph, block: number): Array<number> {
+	const body = graph.blocks[block]!;
+	const last = body[body.length - 1];
+	if (last === undefined)
+		throw new Error(`${graph.name}: block ${block} has no terminator`);
+	switch (graph.op[last]) {
+		case Op.Jump:
+			return [graph.a[last]!];
+		case Op.Branch:
+			return [graph.b[last]!, graph.c[last]!];
+		default:
+			return [];
 	}
+}
 
-	operandList(values: ReadonlyArray<number>): number {
-		const start = this.#operands.length;
-		this.#operands.push(...values);
-		return start;
-	}
-
-	callee(ref: CalleeRef): number {
-		const key =
-			ref.kind === "import" ? `i\0${ref.specifier}\0${ref.imported}` : `l\0${ref.family}`;
-		let index = this.#calleeKeys.get(key);
-		if (index === undefined) {
-			index = this.#callees.length;
-			this.#callees.push(ref);
-			this.#calleeKeys.set(key, index);
+/**
+ * Lays a graph out as compact SSA. `replace` forwards removed values (collapsed
+ * phis, folded operations) to their replacement. A phi's inputs come from
+ * `phiInputs`, aligned with the predecessor edges in `edges`, or, for a graph read
+ * back from compact SSA, from the predecessors' existing jump arguments.
+ */
+export function compact(
+	graph: Graph,
+	replace: (value: number) => number = (value) => value,
+): FamilyIr {
+	// Reverse postorder over reachable blocks.
+	const visited = new Uint8Array(graph.blocks.length);
+	const postorder: Array<number> = [];
+	const stack: Array<[number, number]> = [[0, 0]];
+	visited[0] = 1;
+	while (stack.length > 0) {
+		const top = stack[stack.length - 1]!;
+		const next = graphSuccessors(graph, top[0]);
+		if (top[1] < next.length) {
+			const successor = next[top[1]++]!;
+			if (visited[successor] === 0) {
+				visited[successor] = 1;
+				stack.push([successor, 0]);
+			}
+		} else {
+			postorder.push(top[0]);
+			stack.pop();
 		}
-		return index;
+	}
+	const order = postorder.reverse();
+	// Predecessor edges in layout order, for phis whose inputs are read back from
+	// existing jump arguments; scanning every block per phi block would be quadratic.
+	const predecessors = new Map<number, Array<{ from: number; slot: number }>>();
+	for (const from of order) {
+		graphSuccessors(graph, from).forEach((target, slot) => {
+			const list = predecessors.get(target);
+			if (list) list.push({ from, slot });
+			else predecessors.set(target, [{ from, slot }]);
+		});
 	}
 
-	seal(): FamilyIr {
-		if (!this.#terminated) throw new Error(`family ${this.#name} has no return`);
-		return {
-			name: this.#name,
-			params: this.#params,
-			length: this.#op.length,
-			op: Uint8Array.from(this.#op),
-			a: Int32Array.from(this.#a),
-			b: Int32Array.from(this.#b),
-			c: Int32Array.from(this.#c),
-			position: Int32Array.from(this.#position),
-			operands: Int32Array.from(this.#operands),
-			constants: Float64Array.from(this.#constants),
-			callees: this.#callees,
-		};
+	const op = [...graph.op];
+	const a = [...graph.a];
+	const b = [...graph.b];
+	const c = [...graph.c];
+	const position = [...graph.position];
+	const blocks = graph.blocks.map((body) => [...body]);
+	const jumpArguments = new Map<number, Array<number>>();
+	/** The block that carries a branch edge into a block with phis, keyed by branch block. */
+	const edgeBlocks = new Map<number, Array<number>>();
+
+	for (const block of order) {
+		const phis = blocks[block]!.filter((index) => op[index] === Op.Phi);
+		if (phis.length === 0) continue;
+		const fromBuilder = phis.some((phi) => graph.phiInputs.has(phi));
+		const incoming: Array<{ from: number; slot: number; edge: number }> = [];
+		if (fromBuilder) {
+			graph.edges[block]!.forEach((edge, index) => {
+				if (visited[edge.from] === 1) incoming.push({ ...edge, edge: index });
+			});
+		} else {
+			for (const { from, slot } of predecessors.get(block) ?? [])
+				incoming.push({ from, slot, edge: -1 });
+		}
+		for (const { from, slot, edge } of incoming) {
+			const args = phis.map((phi, phiIndex) => {
+				const inputs = graph.phiInputs.get(phi);
+				return inputs
+					? inputs[edge]!
+					: existingJumpArgument(graph, from, block, phiIndex);
+			});
+			const body = blocks[from]!;
+			const last = body[body.length - 1]!;
+			if (op[last] === Op.Jump) {
+				jumpArguments.set(last, args);
+				continue;
+			}
+			// A branch edge: route it through a block that only jumps.
+			const edgeBlock = blocks.length;
+			op.push(Op.Jump);
+			a.push(block);
+			b.push(0);
+			c.push(0);
+			position.push(position[last]!);
+			const jump = op.length - 1;
+			jumpArguments.set(jump, args);
+			blocks.push([jump]);
+			if (slot === 0) b[last] = edgeBlock;
+			else c[last] = edgeBlock;
+			const list = edgeBlocks.get(from) ?? [];
+			list.push(edgeBlock);
+			edgeBlocks.set(from, list);
+		}
 	}
+	// Edge blocks follow the branch that owns them.
+	const layout: Array<number> = [];
+	for (const block of order) layout.push(block, ...(edgeBlocks.get(block) ?? []));
+	const blockIndex = new Int32Array(blocks.length).fill(-1);
+	layout.forEach((block, index) => {
+		blockIndex[block] = index;
+	});
+
+	const valueIndex = new Int32Array(op.length).fill(-1);
+	let length = 0;
+	for (const block of layout) {
+		for (const index of blocks[block]!) valueIndex[index] = length++;
+	}
+	const resolve = (value: number): number => {
+		const mapped = valueIndex[replace(value)];
+		if (mapped === undefined || mapped < 0)
+			throw new Error(`${graph.name}: operand v${value} is not laid out`);
+		return mapped;
+	};
+
+	const out = {
+		op: new Uint8Array(length),
+		a: new Int32Array(length),
+		b: new Int32Array(length),
+		c: new Int32Array(length),
+		position: new Int32Array(length),
+	};
+	const outOperands: Array<number> = [];
+	const blockStart = new Int32Array(layout.length + 1);
+	const tables = { op, a, b, c, operands: graph.operands };
+	let at = 0;
+	layout.forEach((block, blockPosition) => {
+		blockStart[blockPosition] = at;
+		for (const index of blocks[block]!) {
+			const code = op[index]!;
+			let outA = a[index]!;
+			let outB = b[index]!;
+			let outC = c[index]!;
+			if (code === Op.Jump) {
+				const args =
+					jumpArguments.get(index) ??
+					Array.from({ length: outC }, (_, entry) => graph.operands[outB + entry]!);
+				outB = outOperands.length;
+				for (const value of args) outOperands.push(resolve(value));
+				outC = args.length;
+				outA = blockIndex[outA]!;
+			} else if (code === Op.Branch) {
+				outA = resolve(outA);
+				outB = blockIndex[outB]!;
+				outC = blockIndex[outC]!;
+			} else {
+				const listStart = outOperands.length;
+				let isList = false;
+				forEachValueOperand(tables, index, (value, slot) => {
+					if (slot === "a") outA = resolve(value);
+					else if (slot === "b") outB = resolve(value);
+					else {
+						isList = true;
+						outOperands.push(resolve(value));
+					}
+				});
+				if (
+					isList ||
+					code === Op.Call ||
+					code === Op.ConsoleLog ||
+					code === Op.Array ||
+					code === Op.CallValue
+				)
+					outB = listStart;
+			}
+			out.op[at] = code;
+			out.a[at] = outA;
+			out.b[at] = outB;
+			out.c[at] = outC;
+			out.position[at] = position[index]!;
+			at++;
+		}
+	});
+	blockStart[layout.length] = at;
+	return {
+		name: graph.name,
+		kind: graph.kind,
+		params: graph.params,
+		length,
+		...out,
+		blocks: layout.length,
+		blockStart,
+		operands: Int32Array.from(outOperands),
+		constants: Float64Array.from(graph.constants),
+		callees: graph.callees,
+		bindings: graph.bindings,
+		closures: graph.closures,
+		constantRefs: graph.constantRefs,
+	};
+}
+
+function existingJumpArgument(
+	graph: Graph,
+	predecessor: number,
+	block: number,
+	phi: number,
+): number {
+	const body = graph.blocks[predecessor]!;
+	const last = body[body.length - 1]!;
+	if (graph.op[last] !== Op.Jump || graph.a[last] !== block)
+		throw new Error(`${graph.name}: phi input from block ${predecessor} has no jump`);
+	return graph.operands[graph.b[last]! + phi]!;
+}
+
+/** A graph holding the operations of a compact family, for rewriting passes. */
+export function toGraph(ir: FamilyIr): Graph {
+	const graph = emptyGraph(ir.name, ir.kind, ir.params);
+	graph.op.push(...ir.op);
+	graph.a.push(...ir.a);
+	graph.b.push(...ir.b);
+	graph.c.push(...ir.c);
+	graph.position.push(...ir.position);
+	graph.operands.push(...ir.operands);
+	graph.constants.push(...ir.constants);
+	graph.callees.push(...ir.callees);
+	graph.bindings.push(...ir.bindings);
+	graph.closures.push(...ir.closures);
+	graph.constantRefs.push(...ir.constantRefs);
+	for (let block = 0; block < ir.blocks; block++) {
+		const body: Array<number> = [];
+		for (let index = ir.blockStart[block]!; index < ir.blockStart[block + 1]!; index++)
+			body.push(index);
+		graph.blocks.push(body);
+		graph.edges.push([]);
+	}
+	return graph;
+}
+
+/**
+ * The canonical bytes of a family: every operation, operand, constant and name it
+ * refers to, without source positions. Two families with equal bytes compile to the
+ * same code under equal inputs, so a digest of these bytes identifies the body
+ * independently of its siblings and of where it sits in the file.
+ */
+export function canonicalBytes(ir: FamilyIr): Uint8Array {
+	const words: Array<number> = [];
+	const text: Array<string> = [];
+	const string = (value: string) => {
+		words.push(text.length);
+		text.push(value);
+	};
+	string(ir.name);
+	string(ir.kind);
+	words.push(ir.params, ir.length, ir.blocks);
+	for (let index = 0; index < ir.length; index++)
+		words.push(ir.op[index]!, ir.a[index]!, ir.b[index]!, ir.c[index]!);
+	words.push(...ir.blockStart, ir.operands.length, ...ir.operands);
+	words.push(ir.constants.length);
+	for (const callee of ir.callees) {
+		if (callee.kind === "import") {
+			string("import");
+			string(callee.specifier);
+			string(callee.imported);
+		} else {
+			string("local");
+			string(callee.family);
+		}
+	}
+	words.push(ir.bindings.length);
+	for (const binding of ir.bindings) string(binding);
+	words.push(ir.closures.length);
+	for (const closure of ir.closures) string(closure);
+	words.push(ir.constantRefs.length);
+	for (const ref of ir.constantRefs) {
+		string(ref.specifier ?? "");
+		words.push(ref.specifier === null ? 0 : 1);
+		string(ref.name);
+	}
+	const encoder = new TextEncoder();
+	const encodedText = encoder.encode(JSON.stringify(text));
+	const bytes = new Uint8Array(
+		words.length * 4 + ir.constants.byteLength + encodedText.length,
+	);
+	const view = new DataView(bytes.buffer);
+	words.forEach((word, index) => view.setInt32(index * 4, word, true));
+	bytes.set(
+		new Uint8Array(ir.constants.buffer, ir.constants.byteOffset, ir.constants.byteLength),
+		words.length * 4,
+	);
+	bytes.set(encodedText, words.length * 4 + ir.constants.byteLength);
+	return bytes;
+}
+
+/** A readable listing for diagnostics and tests. */
+export function formatIr(ir: FamilyIr): string {
+	const lines = [`family ${ir.name} (${ir.kind}, ${ir.params} params)`];
+	for (let block = 0; block < ir.blocks; block++) {
+		lines.push(`b${block}:`);
+		for (let index = ir.blockStart[block]!; index < ir.blockStart[block + 1]!; index++) {
+			const op = ir.op[index]!;
+			const parts: Array<string> = [];
+			const operandsOf = (start: number, count: number) =>
+				Array.from(
+					{ length: count },
+					(_, entry) => `v${ir.operands[start + entry]}`,
+				).join(", ");
+			switch (op) {
+				case Op.Number:
+					parts.push(String(ir.constants[ir.a[index]!]));
+					break;
+				case Op.Boolean:
+					parts.push(ir.a[index] === 1 ? "true" : "false");
+					break;
+				case Op.Param:
+				case Op.ProcessArgv:
+					parts.push(String(ir.a[index]));
+					break;
+				case Op.Jump:
+					parts.push(`b${ir.a[index]}(${operandsOf(ir.b[index]!, ir.c[index]!)})`);
+					break;
+				case Op.Branch:
+					parts.push(`v${ir.a[index]}, b${ir.b[index]}, b${ir.c[index]}`);
+					break;
+				case Op.Call:
+					parts.push(
+						`${JSON.stringify(ir.callees[ir.a[index]!])}(${operandsOf(ir.b[index]!, ir.c[index]!)})`,
+					);
+					break;
+				case Op.Closure:
+					parts.push(ir.closures[ir.a[index]!]!);
+					break;
+				case Op.CaptureRead:
+					parts.push(ir.bindings[ir.a[index]!]!);
+					break;
+				case Op.CaptureStore:
+					parts.push(ir.bindings[ir.a[index]!]!, `v${ir.b[index]}`);
+					break;
+				case Op.ConstantRead:
+					parts.push(JSON.stringify(ir.constantRefs[ir.a[index]!]));
+					break;
+				default:
+					forEachValueOperand(ir, index, (value) => parts.push(`v${value}`));
+					if (op === Op.Destructure || op === Op.Element)
+						parts.push(String(op === Op.Element ? ir.b[index] : ir.c[index]));
+			}
+			lines.push(`  v${index} = ${OP_NAMES[op]} ${parts.join(", ")}`.trimEnd());
+		}
+	}
+	return lines.join("\n");
 }

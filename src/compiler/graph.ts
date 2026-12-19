@@ -15,9 +15,14 @@ export type ModuleRole = "entry" | "dependency";
 /**
  * What an importer may assume about one export. A caller compiled against an
  * interface stays valid while the interface is unchanged, whatever the body does.
+ * A constant's value is a fact of its own, solved over the whole program; its
+ * interface carries a digest of every constant definition in the module, since a
+ * private constant can feed an exported one, so an edit that may change any
+ * exported value also changes the interface.
  */
 export type ExportInterface =
 	| { readonly kind: "function"; readonly symbol: string }
+	| { readonly kind: "constant"; readonly definitions: string }
 	| { readonly kind: "missing" };
 
 /** Resolves a relative import against its importer, or returns undefined for unsupported specifiers. */

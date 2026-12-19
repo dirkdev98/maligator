@@ -1,13 +1,22 @@
-import { analyzeModule, emitFamily } from "../compiler/compile.ts";
-import type { AnalyzedModule, ImportFact, TargetOptions } from "../compiler/compile.ts";
+import {
+	analyzeModule,
+	emitFamily,
+	localInputs,
+	needsProgramFacts,
+} from "../compiler/compile.ts";
+import type { AnalyzedModule, FamilyInputs, TargetOptions } from "../compiler/compile.ts";
 import { isCompileError } from "../compiler/diagnostics.ts";
 import { sha256, Store } from "../store/store.ts";
 import type { FamilyOutput, JobReply, JobRequest, JobStats } from "./protocol.ts";
 
+type UnplacedOutput = Omit<FamilyOutput, "segment" | "offset">;
+
 /**
  * Runs compile jobs for the modules a worker owns. The analyzed module, with its
- * lowered SSA, stays resident here between the outline and the emission of
- * families that waited for import facts, so the body never crosses threads.
+ * lowered SSA, stays resident here from its outline until the coordinator releases
+ * it, so families that wait for import facts, or that the coordinator decides to
+ * emit only after comparing the outline with its records, are emitted without the
+ * body ever crossing threads.
  */
 export class JobHandler {
 	readonly #store: Store;
@@ -25,12 +34,24 @@ export class JobHandler {
 			parses: 0,
 			lowerings: 0,
 			emissions: 0,
-			blobWrites: 0,
+			segmentWrites: 0,
 			bytesWritten: 0,
 			analyzeMs: 0,
 			emitMs: 0,
 		};
 		try {
+			if (request.type === "release") {
+				for (const { moduleId, digest } of request.modules)
+					this.#resident.delete(`${moduleId}@${digest}`);
+				return {
+					ok: true,
+					job: request.job,
+					threadId: this.#threadId,
+					emitted: [],
+					pending: [],
+					stats,
+				};
+			}
 			const key = `${request.moduleId}@${request.digest}`;
 			let module = this.#resident.get(key);
 			if (request.type === "compile") {
@@ -45,6 +66,7 @@ export class JobHandler {
 					request.moduleId,
 					request.role,
 					new TextDecoder().decode(request.source),
+					{ digest: sha256 },
 				);
 				stats.parses++;
 				stats.lowerings += module.families.size;
@@ -58,21 +80,37 @@ export class JobHandler {
 				request.type === "compile" && request.want !== null
 					? new Set(request.want)
 					: null;
-			const emitted: Array<FamilyOutput> = [];
+			const families: Array<{ output: UnplacedOutput; object: Uint8Array }> = [];
 			const pending: Array<string> = [];
 			const started = performance.now();
 			for (const family of module.outline.families) {
 				if (request.type === "emit" && !(family.name in request.facts)) continue;
 				if (wanted !== null && !wanted.has(family.name)) continue;
-				const facts = family.consumes.length === 0 ? [] : request.facts[family.name];
-				if (facts === undefined) {
+				// A family that reads no other module's facts needs nothing from the coordinator.
+				const inputs =
+					request.facts[family.name] ??
+					(needsProgramFacts(family) ? undefined : localInputs(module.outline, family));
+				if (inputs === undefined) {
 					pending.push(family.name);
 					continue;
 				}
-				emitted.push(this.#emit(module, family.name, facts, request.target, stats));
+				families.push(this.#emit(module, family.name, inputs, request.target, stats));
 			}
+			// One segment per job: a file per object costs more than emitting it.
+			const stored =
+				families.length === 0
+					? undefined
+					: this.#store.putSegment(families.map((family) => family.object));
+			if (stored?.written) {
+				stats.segmentWrites++;
+				stats.bytesWritten += stored.size;
+			}
+			const emitted: Array<FamilyOutput> = families.map((family, index) => ({
+				...family.output,
+				segment: stored!.segment,
+				offset: stored!.entries[index]!.offset,
+			}));
 			stats.emitMs = performance.now() - started;
-			if (pending.length === 0) this.#resident.delete(key);
 			return {
 				ok: true,
 				job: request.job,
@@ -103,26 +141,26 @@ export class JobHandler {
 	#emit(
 		module: AnalyzedModule,
 		name: string,
-		facts: ReadonlyArray<ImportFact>,
+		inputs: FamilyInputs,
 		target: TargetOptions,
 		stats: JobStats,
-	): FamilyOutput {
-		const family = emitFamily(module, name, facts, target);
+	): { output: UnplacedOutput; object: Uint8Array } {
+		const family = emitFamily(module, name, inputs, target);
 		stats.emissions++;
-		const stored = this.#store.putBlob(family.object);
-		if (stored.written) {
-			stats.blobWrites++;
-			stats.bytesWritten += family.object.length;
-		}
 		return {
-			name,
-			symbol: family.symbol,
-			object: stored.digest,
-			objectSize: family.object.length,
-			text: sha256(family.text),
-			textSize: family.text.length,
-			relocations: family.relocations,
-			worker: this.#threadId,
+			output: {
+				name,
+				symbol: family.symbol,
+				object: sha256(family.object),
+				objectSize: family.object.length,
+				text: sha256(family.text),
+				textSize: family.text.length,
+				relocations: family.relocations,
+				defines: family.defines,
+				references: family.references,
+				worker: this.#threadId,
+			},
+			object: family.object,
 		};
 	}
 }

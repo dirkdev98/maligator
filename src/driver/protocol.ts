@@ -1,11 +1,12 @@
-import type { ImportFact, ModuleOutline, TargetOptions } from "../compiler/compile.ts";
+import type { FamilyInputs, ModuleOutline, TargetOptions } from "../compiler/compile.ts";
 import type { Diagnostic } from "../compiler/diagnostics.ts";
 import type { ModuleRole } from "../compiler/graph.ts";
 
 /**
- * Messages between the coordinator and the worker that owns a module's families.
- * A request carries source bytes and facts; a reply carries only the outline,
- * summaries and store handles of emitted records, never lowered bodies or code.
+ * Messages between the coordinator and the participant that owns a module's
+ * families. A request carries source bytes and facts; a reply carries only the
+ * outline, summaries and store handles of emitted records, never lowered bodies or
+ * code.
  */
 
 export interface CompileRequest {
@@ -15,36 +16,56 @@ export interface CompileRequest {
 	readonly role: ModuleRole;
 	readonly digest: string;
 	readonly source: Uint8Array;
-	/** Families to emit; null emits every family whose facts are available. */
+	/**
+	 * Families to emit; null emits every family whose facts are available, and an
+	 * empty list only returns the outline and keeps the module resident.
+	 */
 	readonly want: ReadonlyArray<string> | null;
-	/** Facts per family, when the coordinator already resolved them. */
-	readonly facts: Readonly<Record<string, ReadonlyArray<ImportFact>>>;
+	/** Inputs per family, when the coordinator already resolved them. */
+	readonly facts: Readonly<Record<string, FamilyInputs>>;
 	readonly target: TargetOptions;
 }
 
-/** Emits families that a previous compile request on the same worker left pending. */
+/**
+ * Emits families of a module resident on the same participant: ones a compile
+ * request left pending, or ones the coordinator chose after reading the outline.
+ */
 export interface EmitRequest {
 	readonly type: "emit";
 	readonly job: number;
 	readonly moduleId: string;
 	readonly digest: string;
-	readonly facts: Readonly<Record<string, ReadonlyArray<ImportFact>>>;
+	readonly facts: Readonly<Record<string, FamilyInputs>>;
 	readonly target: TargetOptions;
 }
 
-export type JobRequest = CompileRequest | EmitRequest;
+/** Drops resident modules; the coordinator releases every module it compiled once a build ends. */
+export interface ReleaseRequest {
+	readonly type: "release";
+	readonly job: number;
+	readonly modules: ReadonlyArray<{ readonly moduleId: string; readonly digest: string }>;
+}
+
+export type JobRequest = CompileRequest | EmitRequest | ReleaseRequest;
 
 /** The output handle of one emitted family. */
 export interface FamilyOutput {
 	readonly name: string;
 	readonly symbol: string;
-	/** Store digest of the complete MH_OBJECT. */
+	/** SHA-256 of the complete MH_OBJECT. */
 	readonly object: string;
 	readonly objectSize: number;
+	/** The store segment holding the object, and the object's offset inside it. */
+	readonly segment: string;
+	readonly offset: number;
 	/** Digest of the unplaced `__text` bytes, before the linker applies relocations. */
 	readonly text: string;
 	readonly textSize: number;
 	readonly relocations: number;
+	/** Symbols the object defines, and those it references besides the pack's helpers. */
+	readonly defines: ReadonlyArray<string>;
+	readonly references: ReadonlyArray<string>;
+	/** Thread that emitted the family; trace-only, never part of a record. */
 	readonly worker: number;
 }
 
@@ -53,7 +74,7 @@ export interface JobStats {
 	parses: number;
 	lowerings: number;
 	emissions: number;
-	blobWrites: number;
+	segmentWrites: number;
 	bytesWritten: number;
 	analyzeMs: number;
 	emitMs: number;
@@ -76,3 +97,51 @@ export type JobReply =
 			readonly diagnostics?: ReadonlyArray<Diagnostic>;
 			readonly error?: string;
 	  };
+
+/**
+ * Who asked for a job. The coordinator accepts at most one reply per job, and only
+ * from the attempt and generation it is still waiting for, so a duplicated, late or
+ * replayed reply can never replace a newer result.
+ */
+export interface JobIdentity {
+	/** Random per scheduler instance; a reply from another session is foreign. */
+	readonly session: string;
+	/** Build number within the session; a watch session increments it per rebuild. */
+	readonly generation: number;
+	readonly job: number;
+	readonly attempt: number;
+}
+
+/** What a thread posts to a worker. Timestamps are epoch milliseconds, comparable across threads. */
+export interface RequestEnvelope {
+	readonly identity: JobIdentity;
+	readonly request: JobRequest;
+	readonly postedAt: number;
+	/** Test-only delay before the worker starts the job, to perturb completion order. */
+	readonly delayMs?: number;
+}
+
+export interface ReplyEnvelope {
+	readonly identity: JobIdentity;
+	readonly reply: JobReply;
+	readonly startedAt: number;
+	readonly finishedAt: number;
+	/** CPU the worker thread spent on the job, in microseconds. */
+	readonly cpuUs: number;
+}
+
+/** A worker announces it has loaded the compiler and can take jobs. */
+export interface ReadyMessage {
+	readonly ready: true;
+	readonly threadId: number;
+	readonly at: number;
+}
+
+/** A worker's totals, posted when the pool closes it. `postMs` includes serializing replies. */
+export interface WorkerTotals {
+	readonly totals: true;
+	readonly threadId: number;
+	readonly jobs: number;
+	readonly cpuUs: number;
+	readonly postMs: number;
+}

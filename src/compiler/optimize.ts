@@ -1,0 +1,470 @@
+import {
+	blockOf,
+	compact,
+	definesValue,
+	forEachValueOperand,
+	isBinary,
+	isComparison,
+	Op,
+	toGraph,
+} from "./ir.ts";
+import type { FamilyIr } from "./ir.ts";
+
+/** A compile-time JavaScript value. The supported subset has no string or object constants. */
+export type ConstantValue = number | boolean | undefined;
+
+export interface OptimizeOptions {
+	/** The value of each `constantRefs` entry, when facts resolved it. */
+	readonly constants?: ReadonlyArray<ConstantValue>;
+}
+
+const TOP = 0;
+const CONSTANT = 1;
+const BOTTOM = 2;
+
+/**
+ * Sparse conditional constant propagation followed by dead-code removal, in one
+ * forward pass over executable blocks and one backward liveness sweep. A branch on a
+ * constant keeps only its taken edge, so `false ? a : 0` folds to 0 and the read of
+ * `a` disappears with its block. Folding evaluates the operation with JavaScript's
+ * own semantics, so NaN, -0 and coercions of booleans and undefined stay exact.
+ */
+export function optimize(ir: FamilyIr, options: OptimizeOptions = {}): FamilyIr {
+	const block = blockOf(ir);
+	const state = new Uint8Array(ir.length);
+	const value = new Array<ConstantValue>(ir.length);
+	const executable = new Uint8Array(ir.blocks);
+
+	// Users of each value, and the jumps feeding each block's phis.
+	const users: Array<Array<number>> = Array.from({ length: ir.length }, () => []);
+	const incoming: Array<Array<number>> = Array.from({ length: ir.blocks }, () => []);
+	for (let index = 0; index < ir.length; index++) {
+		forEachValueOperand(ir, index, (operand) => users[operand]!.push(index));
+		if (ir.op[index] === Op.Jump) incoming[ir.a[index]!]!.push(index);
+	}
+	const phisOf = (target: number) => {
+		const phis: Array<number> = [];
+		for (
+			let index = ir.blockStart[target]!;
+			index < ir.blockStart[target + 1]!;
+			index++
+		) {
+			if (ir.op[index] !== Op.Phi) break;
+			phis.push(index);
+		}
+		return phis;
+	};
+
+	const blockWork: Array<number> = [];
+	const valueWork: Array<number> = [];
+	const lower = (index: number, nextState: number, nextValue?: ConstantValue) => {
+		if (state[index] === BOTTOM) return;
+		if (nextState === CONSTANT && state[index] === CONSTANT) {
+			if (sameValue(value[index], nextValue)) return;
+			nextState = BOTTOM;
+		}
+		if (nextState === state[index]) return;
+		state[index] = nextState;
+		value[index] = nextValue;
+		valueWork.push(index);
+	};
+	const reach = (target: number) => {
+		if (executable[target] === 1) {
+			for (const phi of phisOf(target)) evaluatePhi(phi);
+			return;
+		}
+		executable[target] = 1;
+		blockWork.push(target);
+	};
+	const evaluatePhi = (phi: number) => {
+		const target = block[phi]!;
+		const position = phi - ir.blockStart[target]!;
+		let merged = TOP;
+		let mergedValue: ConstantValue;
+		for (const jump of incoming[target]!) {
+			if (executable[block[jump]!] === 0) continue;
+			const input = ir.operands[ir.b[jump]! + position]!;
+			const inputState = state[input]!;
+			if (inputState === TOP) continue;
+			if (inputState === BOTTOM) {
+				merged = BOTTOM;
+				break;
+			}
+			if (merged === TOP) {
+				merged = CONSTANT;
+				mergedValue = value[input];
+			} else if (!sameValue(mergedValue, value[input])) {
+				merged = BOTTOM;
+				break;
+			}
+		}
+		if (merged !== TOP) lower(phi, merged, mergedValue);
+	};
+	const evaluate = (index: number) => {
+		const op = ir.op[index]!;
+		const a = ir.a[index]!;
+		switch (op) {
+			case Op.Phi:
+				evaluatePhi(index);
+				return;
+			case Op.Number:
+				lower(index, CONSTANT, ir.constants[a]);
+				return;
+			case Op.Boolean:
+				lower(index, CONSTANT, a === 1);
+				return;
+			case Op.Undefined:
+			case Op.ConsoleLog:
+				lower(index, CONSTANT, undefined);
+				return;
+			case Op.ConstantRead: {
+				const known = options.constants;
+				if (known !== undefined && a < known.length) lower(index, CONSTANT, known[a]);
+				else lower(index, BOTTOM);
+				return;
+			}
+			case Op.Neg:
+			case Op.Not:
+			case Op.ToNumber: {
+				const operandState = state[a]!;
+				if (operandState === TOP) return;
+				if (operandState === BOTTOM) lower(index, BOTTOM);
+				else lower(index, CONSTANT, foldUnary(op, value[a]));
+				return;
+			}
+			case Op.Jump:
+				reach(ir.a[index]!);
+				return;
+			case Op.Branch: {
+				const condition = state[a]!;
+				if (condition === TOP) return;
+				if (condition === CONSTANT) {
+					reach(value[a] ? ir.b[index]! : ir.c[index]!);
+				} else {
+					reach(ir.b[index]!);
+					reach(ir.c[index]!);
+				}
+				return;
+			}
+			default:
+				if (isBinary(op)) {
+					const b = ir.b[index]!;
+					if (state[a] === TOP || state[b] === TOP) return;
+					if (state[a] === BOTTOM || state[b] === BOTTOM) lower(index, BOTTOM);
+					else lower(index, CONSTANT, foldBinary(op, value[a], value[b]));
+					return;
+				}
+				if (definesValue(op)) lower(index, BOTTOM);
+		}
+	};
+
+	executable[0] = 1;
+	blockWork.push(0);
+	while (blockWork.length > 0 || valueWork.length > 0) {
+		while (blockWork.length > 0) {
+			const current = blockWork.pop()!;
+			for (
+				let index = ir.blockStart[current]!;
+				index < ir.blockStart[current + 1]!;
+				index++
+			)
+				evaluate(index);
+		}
+		while (valueWork.length > 0 && blockWork.length === 0) {
+			const changed = valueWork.pop()!;
+			for (const user of users[changed]!) {
+				if (executable[block[user]!] === 0) continue;
+				if (ir.op[user] === Op.Jump) {
+					for (const phi of phisOf(ir.a[user]!)) evaluatePhi(phi);
+				} else evaluate(user);
+			}
+		}
+	}
+
+	return rewrite(ir, block, state, value, executable, phisOf, incoming);
+}
+
+function rewrite(
+	ir: FamilyIr,
+	block: Int32Array,
+	state: Uint8Array,
+	value: ReadonlyArray<ConstantValue>,
+	executable: Uint8Array,
+	phisOf: (target: number) => Array<number>,
+	incoming: ReadonlyArray<ReadonlyArray<number>>,
+): FamilyIr {
+	const reachable = (index: number) => executable[block[index]!] === 1;
+	const liveIncoming = (target: number) =>
+		incoming[target]!.filter((jump) => executable[block[jump]!] === 1);
+	const argumentOf = (jump: number, position: number) =>
+		ir.operands[ir.b[jump]! + position]!;
+
+	// Which values are primitives, so that coercing them cannot run user code.
+	const primitive = new Uint8Array(ir.length);
+	for (let index = 0; index < ir.length; index++) {
+		const op = ir.op[index]!;
+		primitive[index] =
+			op === Op.Phi ||
+			op === Op.Number ||
+			op === Op.Boolean ||
+			op === Op.Undefined ||
+			isBinary(op) ||
+			op === Op.Neg ||
+			op === Op.Not ||
+			op === Op.ToNumber ||
+			op === Op.ProcessArgv ||
+			op === Op.ConsoleLog ||
+			op === Op.ConstantRead
+				? 1
+				: 0;
+	}
+	for (let changed = true; changed;) {
+		changed = false;
+		for (let index = 0; index < ir.length; index++) {
+			if (ir.op[index] !== Op.Phi || primitive[index] === 0 || !reachable(index))
+				continue;
+			const position = index - ir.blockStart[block[index]!]!;
+			for (const jump of liveIncoming(block[index]!)) {
+				if (primitive[argumentOf(jump, position)] === 0) {
+					primitive[index] = 0;
+					changed = true;
+					break;
+				}
+			}
+		}
+	}
+	const hasEffect = (index: number): boolean => {
+		const op = ir.op[index]!;
+		switch (op) {
+			case Op.Call:
+			case Op.CallValue:
+			case Op.ConsoleLog:
+			case Op.CaptureStore:
+			case Op.Destructure:
+			case Op.ProcessArgv:
+				return true;
+			case Op.Neg:
+			case Op.ToNumber:
+				return primitive[ir.a[index]!] === 0;
+			case Op.StrictEq:
+			case Op.StrictNe:
+				return false;
+			default:
+				return (
+					isBinary(op) && (primitive[ir.a[index]!] === 0 || primitive[ir.b[index]!] === 0)
+				);
+		}
+	};
+
+	const graph = toGraph(ir);
+	const forward: Array<number> = Array.from({ length: ir.length }, (_, index) => index);
+	const find = (index: number): number => {
+		while (forward[index] !== index) index = forward[index]!;
+		return index;
+	};
+	const setConstant = (at: number, constant: ConstantValue) => {
+		if (constant === undefined) {
+			graph.op[at] = Op.Undefined;
+			graph.a[at] = 0;
+		} else if (typeof constant === "boolean") {
+			graph.op[at] = Op.Boolean;
+			graph.a[at] = constant ? 1 : 0;
+		} else {
+			graph.op[at] = Op.Number;
+			graph.constants.push(constant);
+			graph.a[at] = graph.constants.length - 1;
+		}
+		graph.b[at] = 0;
+		graph.c[at] = 0;
+	};
+
+	// Known values become constant operations. An effectful operation with a known
+	// result keeps running, and its users read a constant placed right after it.
+	const foldedPhis: Array<Array<number>> = Array.from({ length: ir.blocks }, () => []);
+	const insertedAfter = new Map<number, number>();
+	for (let index = 0; index < ir.length; index++) {
+		if (!reachable(index) || state[index] !== CONSTANT) continue;
+		const op = ir.op[index]!;
+		if (op === Op.Number || op === Op.Boolean || op === Op.Undefined) continue;
+		if (!hasEffect(index)) {
+			setConstant(index, value[index]);
+			if (op === Op.Phi) foldedPhis[block[index]!]!.push(index);
+			continue;
+		}
+		graph.op.push(Op.Undefined);
+		graph.a.push(0);
+		graph.b.push(0);
+		graph.c.push(0);
+		graph.position.push(ir.position[index]!);
+		const constant = graph.op.length - 1;
+		forward.push(constant);
+		setConstant(constant, value[index]);
+		forward[index] = constant;
+		insertedAfter.set(index, constant);
+	}
+
+	// A phi whose reachable inputs are one value besides itself forwards to it.
+	for (let changed = true; changed;) {
+		changed = false;
+		for (let target = 0; target < ir.blocks; target++) {
+			if (executable[target] === 0) continue;
+			phisOf(target).forEach((phi, position) => {
+				if (graph.op[phi] !== Op.Phi || find(phi) !== phi) return;
+				let same = -1;
+				for (const jump of liveIncoming(target)) {
+					const input = find(argumentOf(jump, position));
+					if (input === phi || input === same) continue;
+					if (same !== -1) return;
+					same = input;
+				}
+				if (same !== -1) {
+					forward[phi] = same;
+					changed = true;
+				}
+			});
+		}
+	}
+
+	// Backward liveness from effects and terminators. A jump argument is read only
+	// through the phi it feeds, so a dead phi takes its inputs with it.
+	const live = new Uint8Array(graph.op.length);
+	const work: Array<number> = [];
+	const markLive = (index: number) => {
+		const resolved = find(index);
+		if (live[resolved] === 1) return;
+		live[resolved] = 1;
+		work.push(resolved);
+	};
+	for (let index = 0; index < ir.length; index++) {
+		if (!reachable(index)) continue;
+		const op = ir.op[index]!;
+		if (op === Op.Return || op === Op.Branch || op === Op.Jump || hasEffect(index)) {
+			live[index] = 1;
+			work.push(index);
+		}
+	}
+	while (work.length > 0) {
+		const index = work.pop()!;
+		if (index >= ir.length) continue;
+		const op = graph.op[index]!;
+		if (op === Op.Jump) continue;
+		if (op === Op.Phi) {
+			const target = block[index]!;
+			const position = index - ir.blockStart[target]!;
+			for (const jump of liveIncoming(target)) markLive(argumentOf(jump, position));
+			continue;
+		}
+		if (op === Op.Branch && state[ir.a[index]!] === CONSTANT) continue;
+		// Operations folded to constants read nothing any more.
+		if (op !== ir.op[index]) continue;
+		forEachValueOperand(ir, index, (operand) => markLive(operand));
+	}
+
+	const keptPhi = (phi: number) =>
+		graph.op[phi] === Op.Phi && find(phi) === phi && live[phi] === 1;
+	for (let target = 0; target < ir.blocks; target++) {
+		if (executable[target] === 0) continue;
+		const phis = phisOf(target);
+		const body: Array<number> = phis.filter(keptPhi);
+		body.push(...foldedPhis[target]!.filter((phi) => live[phi] === 1));
+		for (
+			let index = ir.blockStart[target]! + phis.length;
+			index < ir.blockStart[target + 1]!;
+			index++
+		) {
+			const op = ir.op[index]!;
+			if (op === Op.Branch && state[ir.a[index]!] === CONSTANT) {
+				graph.op[index] = Op.Jump;
+				graph.a[index] = value[ir.a[index]!] ? ir.b[index]! : ir.c[index]!;
+				graph.b[index] = 0;
+				graph.c[index] = 0;
+				body.push(index);
+			} else if (op === Op.Jump) {
+				const args: Array<number> = [];
+				phisOf(ir.a[index]!).forEach((phi, position) => {
+					if (keptPhi(phi)) args.push(find(argumentOf(index, position)));
+				});
+				graph.b[index] = graph.operands.length;
+				graph.c[index] = args.length;
+				graph.operands.push(...args);
+				body.push(index);
+			} else if (live[index] === 1) {
+				body.push(index);
+			}
+			const constant = insertedAfter.get(index);
+			if (constant !== undefined && live[constant] === 1) body.push(constant);
+		}
+		graph.blocks[target] = body;
+	}
+	return compact(graph, find);
+}
+
+/** SameValue: distinguishes -0 from +0 and treats NaN as equal to itself. */
+export function sameValue(left: ConstantValue, right: ConstantValue): boolean {
+	return Object.is(left, right);
+}
+
+export function foldUnary(op: number, operand: ConstantValue): ConstantValue {
+	switch (op) {
+		case Op.Neg:
+			return -Number(operand);
+		case Op.Not:
+			return !operand;
+		case Op.ToNumber:
+			return Number(operand);
+		default:
+			throw new Error(`not a unary operation: ${op}`);
+	}
+}
+
+/**
+ * Applies a binary operator to primitives that are not strings, which is exactly
+ * the domain of compile-time values: both operands convert with ToNumber, except
+ * that the equality operators compare types first.
+ */
+export function foldBinary(
+	op: number,
+	left: ConstantValue,
+	right: ConstantValue,
+): ConstantValue {
+	if (isComparison(op) && op >= Op.Eq) {
+		const strict = left === right;
+		switch (op) {
+			case Op.StrictEq:
+				return strict;
+			case Op.StrictNe:
+				return !strict;
+			default: {
+				const loose =
+					typeof left === typeof right
+						? strict
+						: left !== undefined && right !== undefined && Number(left) === Number(right);
+				return op === Op.Eq ? loose : !loose;
+			}
+		}
+	}
+	const x = Number(left);
+	const y = Number(right);
+	switch (op) {
+		case Op.Add:
+			return x + y;
+		case Op.Sub:
+			return x - y;
+		case Op.Mul:
+			return x * y;
+		case Op.Div:
+			return x / y;
+		case Op.Mod:
+			return x % y;
+		case Op.Lt:
+			return x < y;
+		case Op.Le:
+			return x <= y;
+		case Op.Gt:
+			return x > y;
+		case Op.Ge:
+			return x >= y;
+		default:
+			throw new Error(`not a binary operation: ${op}`);
+	}
+}

@@ -1,0 +1,136 @@
+import { describe, expect, test } from "vitest";
+import {
+	emitFamily,
+	familyInputs,
+	solveProgram,
+	verifySymbolClosure,
+} from "../../src/compiler/compile.ts";
+import type {
+	AnalyzedModule,
+	EmittedFamily,
+	ProgramFacts,
+} from "../../src/compiler/compile.ts";
+import { Op } from "../../src/compiler/ir.ts";
+import { readMachO } from "../../src/compiler/macho.ts";
+import { verifyObject, verifySsa } from "../../src/compiler/verify.ts";
+import { analyzeProgram } from "./program.ts";
+
+const TARGET = { minimumOs: "15.0", sdk: "15.0" };
+
+function compile(files: Record<string, string>): {
+	modules: Map<string, AnalyzedModule>;
+	program: ProgramFacts;
+	emit(moduleId: string, family: string): EmittedFamily;
+} {
+	const modules = analyzeProgram(new Map(Object.entries(files)), "main.js");
+	const program = solveProgram(
+		"main.js",
+		new Map([...modules].map(([id, module]) => [id, module.outline])),
+	);
+	expect(program.diagnostics).toEqual([]);
+	return {
+		modules,
+		program,
+		emit(moduleId, family) {
+			const module = modules.get(moduleId)!;
+			const summary = module.outline.families.find((entry) => entry.name === family)!;
+			return emitFamily(
+				module,
+				family,
+				familyInputs(program, module.outline, summary),
+				TARGET,
+			);
+		},
+	};
+}
+
+function undefinedSymbols(object: Uint8Array): Array<string> {
+	return readMachO(object)
+		.symbols.filter((symbol) => (symbol.type & 0x0e) === 0)
+		.map((symbol) => symbol.name);
+}
+
+const pair = (body: string) => ({
+	"main.js": `import { pair } from "./pair.js"\nconst [f, g] = pair(2, 7)\nconsole.log(f(), g())\n`,
+	"pair.js": `export function pair(a, c) {\n  const f = () => ${body}\n  const g = () => c * 10\n  return [f, g]\n}\n`,
+});
+
+const debugProgram = (debug: boolean) => ({
+	"main.js": `import { step } from "./lib.js"\nconsole.log(step(1))\n`,
+	"lib.js": `import { DEBUG } from "./config.js"\nexport function step(n) {\n  if (DEBUG) { console.log(n) }\n  return n + 1\n}\n`,
+	"config.js": `export const DEBUG = ${debug}\n`,
+});
+
+describe("optimization", () => {
+	test("an owner lays out a capture slot only for bindings its surviving closures read", () => {
+		const layoutOf = (body: string) =>
+			compile(pair(body))
+				.modules.get("pair.js")!
+				.outline.families.find((family) => family.name === "pair")!.layout;
+		expect(layoutOf("a + c")).toEqual(["a", "c"]);
+		expect(layoutOf("(false ? a : 0) + c")).toEqual(["c"]);
+	});
+
+	test("an imported constant that guards a branch removes the branch's code", () => {
+		const helpersOf = (debug: boolean) =>
+			undefinedSymbols(compile(debugProgram(debug)).emit("lib.js", "step").object);
+		expect(helpersOf(true)).toContain("_mal_poc_console_log");
+		expect(helpersOf(false)).not.toContain("_mal_poc_console_log");
+	});
+});
+
+describe("verification", () => {
+	test("an operand that its definition does not dominate is rejected", () => {
+		const ir = compile({
+			"main.js": "function f(n) { return n + 1 }\nconsole.log(f(2))\n",
+		})
+			.modules.get("main.js")!
+			.families.get("f")!;
+		const add = ir.op.indexOf(Op.Add);
+		const a = Int32Array.from(ir.a);
+		a[add] = add;
+		expect(() => verifySsa({ ...ir, a })).toThrow(/verification failed for f/);
+	});
+
+	test("an object whose prologue frame differs from its recorded frame size is rejected", () => {
+		const family = compile(pair("a + c")).emit("pair.js", "pair");
+		const expectation = { symbol: family.symbol, references: new Set(family.references) };
+		expect(() =>
+			verifyObject(family.object, { ...expectation, frameSize: family.frameSize }),
+		).not.toThrow();
+		expect(() =>
+			verifyObject(family.object, { ...expectation, frameSize: family.frameSize + 16 }),
+		).toThrow(/prologue reserves \d+ bytes, expected \d+/);
+	});
+
+	test("an object that references a symbol outside its inputs is rejected", () => {
+		const compiled = compile(pair("a + c"));
+		const family = compiled.emit("main.js", "<module>");
+		const callee = compiled.modules
+			.get("pair.js")!
+			.outline.families.find((entry) => entry.name === "pair")!.symbol;
+		expect(family.references).toContain(callee);
+		expect(() =>
+			verifyObject(family.object, {
+				symbol: family.symbol,
+				references: new Set(),
+				frameSize: family.frameSize,
+			}),
+		).toThrow(/verification failed/);
+	});
+
+	test("a product links only when every reference resolves to one definition", () => {
+		const families = [
+			{ name: "main.js#<module>", defines: ["_main"], references: ["_lib_step"] },
+			{ name: "lib.js#step", defines: ["_lib_step"], references: [] },
+		];
+		expect(() => verifySymbolClosure(families)).not.toThrow();
+		expect(() => verifySymbolClosure(families.slice(0, 1))).toThrow(
+			"unresolved symbol _lib_step",
+		);
+		expect(() => verifySymbolClosure(families.slice(0, 1), ["_lib_step"])).not.toThrow();
+		expect(() => verifySymbolClosure([...families, families[1]!])).toThrow(
+			"_lib_step is also defined by lib.js#step",
+		);
+	});
+});

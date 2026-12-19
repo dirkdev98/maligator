@@ -1,0 +1,196 @@
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import * as path from "node:path";
+import {
+	analyzeModule,
+	emitFamily,
+	familyInputs,
+	solveProgram,
+	verifyLinkSet,
+} from "../../src/compiler/compile.ts";
+import type {
+	AnalyzedModule,
+	FamilyInputs,
+	FamilySummary,
+	ProgramFacts,
+	TargetOptions,
+} from "../../src/compiler/compile.ts";
+import { CompileError } from "../../src/compiler/diagnostics.ts";
+import { resolveSpecifier } from "../../src/compiler/graph.ts";
+import type { ModuleRole } from "../../src/compiler/graph.ts";
+
+/**
+ * Compiles a program through the portable compiler API alone: analyze every module
+ * reachable from the entry, solve the program's facts, emit each family whose
+ * record key has no cached object, and link with a prepared runtime pack. The
+ * object cache lives as long as the harness, so consecutive builds behave like a
+ * persistent build cache keyed by `keyOf`.
+ */
+
+export const repositoryRoot = path.resolve(import.meta.dirname, "../..");
+export const canLink = process.platform === "darwin" && process.arch === "arm64";
+
+export function sha256(bytes: Uint8Array | string): string {
+	return createHash("sha256").update(bytes).digest("hex");
+}
+
+export interface RuntimePack {
+	readonly linkInputs: ReadonlyArray<string>;
+	readonly linkArgs: ReadonlyArray<string>;
+	readonly minimumOs: string;
+	readonly sdk: { readonly version: string };
+}
+
+/** Prepares (or reuses) the PoC runtime pack, honoring `MALIGATOR_POC_PACK`. */
+export function preparedPack(): RuntimePack {
+	const file =
+		process.env.MALIGATOR_POC_PACK ??
+		spawnSync(
+			process.execPath,
+			[path.join(repositoryRoot, "bench/poc/pack/prepare.ts")],
+			{
+				encoding: "utf8",
+			},
+		)
+			.stdout.trim()
+			.split("\n")
+			.at(-1);
+	if (!file) throw new Error("runtime pack preparation printed no pack.json");
+	return JSON.parse(readFileSync(file, "utf8")) as RuntimePack;
+}
+
+export type KeyFunction = (
+	moduleId: string,
+	role: ModuleRole,
+	summary: FamilySummary,
+	inputs: FamilyInputs,
+	target: TargetOptions,
+) => string;
+
+/** A record key over everything emission reads: identity, body digest, inputs and target. */
+export const completeKey: KeyFunction = (moduleId, role, summary, inputs, target) =>
+	sha256(JSON.stringify([moduleId, role, summary.name, summary.body, inputs, target]));
+
+export interface ProgramBuild {
+	readonly executable: string;
+	/** `module#family` of every family this build emitted rather than reused. */
+	readonly emitted: ReadonlyArray<string>;
+	readonly program: ProgramFacts;
+	readonly modules: ReadonlyMap<string, AnalyzedModule>;
+}
+
+export class ProgramHarness {
+	readonly #pack: RuntimePack;
+	readonly #keyOf: KeyFunction;
+	readonly #objects = new Map<string, Uint8Array>();
+	readonly #directory = mkdtempSync(path.join(tmpdir(), "mal-compiler-program-"));
+	#builds = 0;
+
+	constructor(pack: RuntimePack, keyOf: KeyFunction = completeKey) {
+		this.#pack = pack;
+		this.#keyOf = keyOf;
+	}
+
+	get target(): TargetOptions {
+		return { minimumOs: this.#pack.minimumOs, sdk: this.#pack.sdk.version };
+	}
+
+	/** Compiles and links `files` (module id to source) from `entry`. */
+	build(files: ReadonlyMap<string, string>, entry: string): ProgramBuild {
+		const modules = analyzeProgram(files, entry);
+		const program = solveProgram(
+			entry,
+			new Map([...modules].map(([id, module]) => [id, module.outline])),
+		);
+		if (program.diagnostics.length > 0) throw new CompileError(program.diagnostics);
+		const objects: Array<{ name: string; bytes: Uint8Array }> = [];
+		const emitted: Array<string> = [];
+		for (const module of modules.values()) {
+			for (const summary of module.outline.families) {
+				const inputs = familyInputs(program, module.outline, summary);
+				const { id, role } = module.outline;
+				const key = this.#keyOf(id, role, summary, inputs, this.target);
+				let object = this.#objects.get(key);
+				if (!object) {
+					object = emitFamily(module, summary.name, inputs, this.target).object;
+					this.#objects.set(key, object);
+					emitted.push(`${id}#${summary.name}`);
+				}
+				objects.push({ name: `${id}#${summary.name}`, bytes: object });
+			}
+		}
+		verifyLinkSet(objects);
+		const build = path.join(this.#directory, `build-${++this.#builds}`);
+		const inputs = objects.map((object, index) => {
+			const file = `${build}-${index}.o`;
+			writeFileSync(file, object.bytes);
+			return file;
+		});
+		const executable = `${build}.out`;
+		const ld = spawnSync("/usr/bin/xcrun", ["--sdk", "macosx", "--find", "ld"], {
+			encoding: "utf8",
+		}).stdout.trim();
+		const linked = spawnSync(
+			ld,
+			["-o", executable, ...inputs, ...this.#pack.linkInputs, ...this.#pack.linkArgs],
+			{ encoding: "utf8" },
+		);
+		if (linked.status !== 0) throw new Error(`ld failed:\n${linked.stderr}`);
+		for (const file of inputs) rmSync(file);
+		return { executable, emitted, program, modules };
+	}
+
+	dispose(): void {
+		rmSync(this.#directory, { recursive: true, force: true });
+	}
+}
+
+/** Analyzes every module reachable from `entry`, without solving facts. */
+export function analyzeProgram(
+	files: ReadonlyMap<string, string>,
+	entry: string,
+): Map<string, AnalyzedModule> {
+	const modules = new Map<string, AnalyzedModule>();
+	const pending = [entry];
+	while (pending.length > 0) {
+		const id = pending.pop()!;
+		if (modules.has(id)) continue;
+		const text = files.get(id);
+		if (text === undefined) throw new Error(`no module ${id}`);
+		const role: ModuleRole = id === entry ? "entry" : "dependency";
+		const module = analyzeModule(id, role, text, { digest: sha256 });
+		modules.set(id, module);
+		for (const record of module.outline.imports)
+			pending.push(resolveSpecifier(id, record.specifier)!);
+	}
+	return modules;
+}
+
+export function run(
+	executable: string,
+	args: ReadonlyArray<string> = [],
+): { stdout: string; stderr: string; status: number | null } {
+	const result = spawnSync(executable, args, { encoding: "utf8", timeout: 30_000 });
+	return { stdout: result.stdout, stderr: result.stderr, status: result.status };
+}
+
+/** Runs the same program under Node, from a temporary directory holding `files`. */
+export function runNode(
+	files: ReadonlyMap<string, string>,
+	entry: string,
+	args: ReadonlyArray<string> = [],
+): { stdout: string; stderr: string; status: number | null } {
+	const directory = mkdtempSync(path.join(tmpdir(), "mal-compiler-node-"));
+	try {
+		writeFileSync(path.join(directory, "package.json"), '{ "type": "module" }\n');
+		for (const [id, text] of files) writeFileSync(path.join(directory, id), text);
+		const result = spawnSync(process.execPath, [path.join(directory, entry), ...args], {
+			encoding: "utf8",
+		});
+		return { stdout: result.stdout, stderr: result.stderr, status: result.status };
+	} finally {
+		rmSync(directory, { recursive: true, force: true });
+	}
+}
