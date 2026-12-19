@@ -47,7 +47,7 @@ import type { CoreInstructionFacts } from "../core/core-native-instruction-facts
 import type { CorePrivatePackedRestArrayElementPlan } from "../core/core-native-numeric-analysis.ts";
 import { assertCoreOptimizationPlanCertificate } from "../core/core-optimization-plan-certificate.ts";
 import { extractCoreProgramFlowLocalTransfers } from "../core/core-program-flow.ts";
-import type { CoreRecordStorageWidths } from "../core/core-record-storage-widths.ts";
+import type { CoreRecordStorageField } from "../core/core-record-storage-widths.ts";
 import {
 	coreSpecializationRecipeAdmissionAt,
 	coreSpecializationRecipeAnchorsAt,
@@ -69,6 +69,7 @@ import type { CompilerSiteFacts } from "../shared/compiler-facts.ts";
 import { knownFact } from "../shared/compiler-facts.ts";
 import { COMPILER_TWO_ADDRESS_OPERANDS } from "../shared/compiler-instruction.ts";
 import type {
+	CompilerClassLayoutSite,
 	CompilerImmediateValue,
 	CompilerInstruction,
 	CompilerNumericSortCallback,
@@ -96,6 +97,8 @@ import {
 	entrySuppliedArgumentRead,
 	requireCoreTargetOperationContract,
 } from "./core-operation-contract.ts";
+import type { CoreTargetFamilySchedule } from "./core-target-family-job.ts";
+import { serialCoreTargetFamilySchedule } from "./core-target-family-job.ts";
 import type {
 	CoreTargetBlockOrderSpan,
 	CoreTargetDirectEntry,
@@ -117,7 +120,6 @@ import {
 	executionLoopBackedgeInstructions,
 	executionSafepointRoots,
 } from "./execution-liveness.ts";
-import type { CoreClassLayoutPlan } from "./lower-class-layouts.ts";
 import { planCoreClassLayouts } from "./lower-class-layouts.ts";
 import { planCoreExactArrayAccesses } from "./lower-exact-arrays.ts";
 import type { CoreExactArrayAccess } from "./lower-exact-arrays.ts";
@@ -162,6 +164,8 @@ export interface LowerCoreToCoreTargetOptions {
 	/** Native callers can enter a closure without its function object. */
 	readonly planDirectClosures?: boolean;
 	readonly functionKeys?: NativeFunctionKeyRequest;
+	/** Runs the family jobs; the default runs them in function order. */
+	readonly familySchedule?: CoreTargetFamilySchedule;
 }
 
 export interface CoreStorageAssignment {
@@ -1844,6 +1848,10 @@ interface CoreRecordCalls {
 }
 
 const NO_CORE_RECORD_CALLS: CoreRecordCalls = { calls: new Map(), objects: new Map() };
+const NO_RECORD_OBJECT_WIDTHS: ReadonlyMap<
+	CoreInstructionId,
+	ReadonlyArray<CoreRecordStorageField>
+> = new Map();
 
 function lowerRecordUses(
 	uses: CoreRecordUses,
@@ -1900,35 +1908,117 @@ function lowerInstructionFacts(
 	};
 }
 
-function prepareFunctionForTargets(
-	coreFunction: CoreFunctionStore,
-	mappedCallHints: ReadonlyMap<CoreInstructionId, ReadonlyArray<CoreFunctionId>>,
-	executionFunction: number,
-	functionMap: CoreTargetFunctionMap,
-	directEntryIds: ReadonlyMap<CoreInstructionId, number>,
-	numericSortCallbacks: ReadonlyMap<CoreInstructionId, CompilerNumericSortCallback>,
-	directEntryTargets: ReadonlyMap<
+/**
+ * The plan rows one function family's preparation and lowering read besides its Core
+ * function and the shared tables. The owner splits them from the whole-program plan;
+ * they hold plain data only.
+ */
+export interface CoreTargetFamilyRows {
+	readonly functionIndex: number;
+	readonly mappedCallHints: ReadonlyMap<CoreInstructionId, ReadonlyArray<CoreFunctionId>>;
+	readonly directEntryIds: ReadonlyMap<CoreInstructionId, number>;
+	readonly numericSortCallbacks: ReadonlyMap<
+		CoreInstructionId,
+		CompilerNumericSortCallback
+	>;
+	readonly directEntryTargets: ReadonlyMap<
 		CoreInstructionId,
 		{ target: CoreFunctionId; guarded: boolean }
-	>,
-	directEntryPlans: ReadonlyArray<CoreDirectEntryPlan>,
-	directBuiltinCallbacks: ReadonlyMap<CoreInstructionId, CoreFunctionId>,
-	fieldCallPlans: ReadonlyArray<CoreFieldCall>,
-	recordCalls: CoreRecordCalls,
-	recordStorageWidths: CoreRecordStorageWidths | undefined,
-	unsignedArithmetic: ReadonlySet<CoreInstructionId>,
-	privateNumericArrayElements: ReadonlySet<CoreInstructionId>,
-	privatePackedRestArrayElements: ReadonlyArray<CorePrivatePackedRestArrayElementPlan>,
-	instructionFacts: ReadonlyArray<CoreInstructionFacts | undefined>,
-	recipeTable: CoreSpecializationRecipeTable,
-	recipeRows: ReadonlyArray<number>,
-	blockOrder: ReadonlyArray<CoreBlockId>,
-	siteFacts: ReadonlyMap<string, CompilerSiteFacts>,
-	instructionSites: WeakMap<object, CompilerSiteFacts>,
-	classLayouts: CoreClassLayoutPlan,
-	exactArrayAccesses: ReadonlyMap<CoreInstructionId, CoreExactArrayAccess>,
-	foreignCalls: ReadonlyMap<CoreInstructionId, FfiDirectEntry>,
+	>;
+	readonly directEntryPlans: ReadonlyArray<CoreDirectEntryPlan>;
+	/**
+	 * The ordinary control-flow edges of each direct entry, aligned with
+	 * `directEntryPlans`. The owner resolves them, since the proof behind them is keyed
+	 * by its own plan and Core function objects.
+	 */
+	readonly directEntryOrdinaryEdges: ReadonlyArray<ReadonlySet<number> | undefined>;
+	/**
+	 * Storage widths of each direct entry's record result and record parameters,
+	 * aligned with `directEntryPlans` and their `recordParameters`.
+	 */
+	readonly directEntryRecordWidths: ReadonlyArray<
+		CoreTargetEntryRecordWidths | undefined
+	>;
+	readonly directBuiltinCallbacks: ReadonlyMap<CoreInstructionId, CoreFunctionId>;
+	readonly fieldCallPlans: ReadonlyArray<CoreFieldCall>;
+	readonly recordCalls: CoreRecordCalls;
+	/** Storage widths of each record object in `recordCalls`, by allocation. */
+	readonly recordObjectWidths: ReadonlyMap<
+		CoreInstructionId,
+		ReadonlyArray<CoreRecordStorageField> | undefined
+	>;
+	readonly unsignedArithmetic: ReadonlySet<CoreInstructionId>;
+	readonly privateNumericArrayElements: ReadonlySet<CoreInstructionId>;
+	readonly privatePackedRestArrayElements: ReadonlyArray<CorePrivatePackedRestArrayElementPlan>;
+	readonly instructionFacts: ReadonlyArray<CoreInstructionFacts | undefined>;
+	readonly recipeRows: ReadonlyArray<number>;
+	readonly blockOrder: ReadonlyArray<CoreBlockId>;
+	readonly exactArrayAccesses: ReadonlyMap<CoreInstructionId, CoreExactArrayAccess>;
+	readonly classLayoutSites:
+		| ReadonlyMap<CoreInstructionId, CompilerClassLayoutSite>
+		| undefined;
+	readonly classLayoutCalls:
+		| ReadonlyMap<CoreInstructionId, ReadonlyArray<number>>
+		| undefined;
+	readonly receiverReserve: number | undefined;
+	readonly prototypeCallTargets:
+		| ReadonlyMap<CoreInstructionId, CoreFunctionId>
+		| undefined;
+}
+
+export interface CoreTargetEntryRecordWidths {
+	readonly result: ReadonlyArray<CoreRecordStorageField> | undefined;
+	readonly parameters: ReadonlyArray<ReadonlyArray<CoreRecordStorageField> | undefined>;
+}
+
+/** Whole-program tables every family job reads, complete before the first job runs. */
+export interface CoreTargetSharedTables {
+	readonly functionMap: CoreTargetFunctionMap;
+	/** Its storage is keyed by the table's identity, so it is shared by reference. */
+	readonly recipeTable: CoreSpecializationRecipeTable;
+	readonly siteFacts: ReadonlyMap<string, CompilerSiteFacts>;
+	readonly foreignSlots: ReadonlyMap<number, FfiDirectEntry>;
+}
+
+/** One family job's own inputs: its Core function and its plan rows. */
+export interface CoreTargetFamilyInput {
+	readonly coreFunction: CoreFunctionStore;
+	readonly rows: CoreTargetFamilyRows;
+}
+
+/**
+ * Prepare one family for both targets. `profileSites` is the one shared write: a build
+ * with per-site profile facts records each lowered instruction's site in the owner's
+ * identity-keyed table, so such builds run their jobs on the owner.
+ */
+function prepareFunctionForTargets(
+	{ coreFunction, rows }: CoreTargetFamilyInput,
+	shared: CoreTargetSharedTables,
+	profileSites: WeakMap<object, CompilerSiteFacts> | undefined,
 ) {
+	const {
+		functionIndex: executionFunction,
+		mappedCallHints,
+		directEntryIds,
+		numericSortCallbacks,
+		directEntryTargets,
+		directEntryPlans,
+		directEntryOrdinaryEdges,
+		directEntryRecordWidths,
+		directBuiltinCallbacks,
+		fieldCallPlans,
+		recordCalls,
+		recordObjectWidths,
+		unsignedArithmetic,
+		privateNumericArrayElements,
+		privatePackedRestArrayElements,
+		instructionFacts,
+		recipeRows,
+		blockOrder,
+		exactArrayAccesses,
+	} = rows;
+	const { functionMap, recipeTable, siteFacts } = shared;
+	const foreignCalls = coreForeignCalls(coreFunction, shared.foreignSlots);
 	const privatePackedRestElements = new Map(
 		privatePackedRestArrayElements.map((plan) => [plan.instruction, plan]),
 	);
@@ -2107,9 +2197,7 @@ function prepareFunctionForTargets(
 				"functionCall",
 			);
 			plannedDirectFunctionCalls.set(call.call, true);
-			const target =
-				call.targetFunction ??
-				classLayouts.prototypeCallTargets.get(coreFunction.id)?.get(call.call);
+			const target = call.targetFunction ?? rows.prototypeCallTargets?.get(call.call);
 			if (target !== undefined) plannedDirectCallTargets.set(call.call, target);
 		}
 	}
@@ -2172,10 +2260,12 @@ function prepareFunctionForTargets(
 		functionMap,
 		numericSortCallbacks,
 		directEntryPlans,
+		directEntryOrdinaryEdges,
+		directEntryRecordWidths,
 		directBuiltinCallbacks,
 		fieldCallPlans,
 		recordCalls,
-		recordStorageWidths,
+		recordObjectWidths,
 		unsignedArithmetic,
 		privateNumericArrayElements,
 		instructionFacts,
@@ -2183,10 +2273,10 @@ function prepareFunctionForTargets(
 		recipeRows,
 		blockOrder,
 		siteFacts,
-		instructionSites,
-		classLayoutSites: classLayouts.sites.get(coreFunction.id),
-		classLayoutCalls: classLayouts.methodCalls.get(coreFunction.id),
-		receiverReserve: classLayouts.receiverReserves.get(coreFunction.id),
+		profileSites,
+		classLayoutSites: rows.classLayoutSites,
+		classLayoutCalls: rows.classLayoutCalls,
+		receiverReserve: rows.receiverReserve,
 		exactArrayAccesses,
 		privatePackedRestElements,
 		privatePackedRestAllocations,
@@ -2202,7 +2292,7 @@ function prepareFunctionForTargets(
 			directEntryTargets,
 			foreignCalls,
 			privatePackedRestArrayElements,
-			prototypeCallTargets: classLayouts.prototypeCallTargets.get(coreFunction.id),
+			prototypeCallTargets: rows.prototypeCallTargets,
 		},
 	};
 }
@@ -2284,10 +2374,12 @@ function lowerFunctionToTarget(
 		functionMap,
 		numericSortCallbacks,
 		directEntryPlans,
+		directEntryOrdinaryEdges,
+		directEntryRecordWidths,
 		directBuiltinCallbacks,
 		fieldCallPlans,
 		recordCalls,
-		recordStorageWidths,
+		recordObjectWidths,
 		unsignedArithmetic,
 		privateNumericArrayElements,
 		instructionFacts,
@@ -2295,7 +2387,7 @@ function lowerFunctionToTarget(
 		recipeRows,
 		blockOrder,
 		siteFacts,
-		instructionSites,
+		profileSites,
 		classLayoutSites,
 		classLayoutCalls,
 		receiverReserve,
@@ -2808,7 +2900,7 @@ function lowerFunctionToTarget(
 			loweredInstructions.set(instruction, lowered);
 			if (targetInstructionUsesPropertyCache(lowered))
 				propertyCacheOrigins.push({ instruction: lowered, coreInstruction: instruction });
-			if (siteFacts.size > 0) {
+			if (profileSites !== undefined) {
 				const site = siteFacts.get(
 					coreCompilerSiteId(
 						coreFunction.id,
@@ -2817,7 +2909,7 @@ function lowerFunctionToTarget(
 						coreFunction.instructionOpcodeName(instruction),
 					),
 				);
-				if (site !== undefined) instructionSites.set(lowered, site);
+				if (site !== undefined) profileSites.set(lowered, site);
 			}
 			let resultMove: CompilerInstruction | undefined;
 			const twoAddress = COMPILER_TWO_ADDRESS_OPERANDS[lowered.type];
@@ -3239,14 +3331,14 @@ function lowerFunctionToTarget(
 	if (safepoints.length !== pendingByInstruction.size)
 		throw new Error("Recorded safepoint does not belong to this function");
 	const directEntries = directEntryPlans.map((entry, entryIndex) => {
-		const control =
+		const ordinaryEdges =
 			allocation.storageValues === undefined
 				? undefined
-				: coreNativeEntryControlFlow(coreFunction, entry);
+				: directEntryOrdinaryEdges[entryIndex];
 		const unreachableCopies =
-			control === undefined
+			ordinaryEdges === undefined
 				? []
-				: edgeCopies.filter(({ edge }) => !control.ordinaryEdges.has(edge));
+				: edgeCopies.filter(({ edge }) => !ordinaryEdges.has(edge));
 		const unreachableMoves = new Set(unreachableCopies.flatMap(({ copy }) => copy.moves));
 		const suppliedArguments = entry.argumentRepresentations?.length;
 		const dischargedArgumentRead = (safepoint: CoreTargetSafepoint): boolean =>
@@ -3416,7 +3508,9 @@ function lowerFunctionToTarget(
 				? {}
 				: {
 						resultFields: {
-							storage: recordStorageWidths!.result(entry)!.map(lowerRecordStorageField),
+							storage: directEntryRecordWidths[entryIndex]!.result!.map(
+								lowerRecordStorageField,
+							),
 							keys: entry.resultFields.keys,
 							allocations: entry.resultFields.allocations.map((allocation) =>
 								loweredInstructions.get(allocation)!,
@@ -3442,10 +3536,10 @@ function lowerFunctionToTarget(
 			...(entry.recordParameters === undefined
 				? {}
 				: {
-						recordParameters: entry.recordParameters.map((parameter) => ({
-							storage: recordStorageWidths!
-								.parameter(entry, parameter.index)!
-								.map(lowerRecordStorageField),
+						recordParameters: entry.recordParameters.map((parameter, position) => ({
+							storage: directEntryRecordWidths[entryIndex]!.parameters[position]!.map(
+								lowerRecordStorageField,
+							),
 							index: parameter.index,
 							keys: parameter.keys,
 							...(parameter.shapes === undefined ? {} : { shapes: parameter.shapes }),
@@ -3527,9 +3621,7 @@ function lowerFunctionToTarget(
 			: {
 					recordObjects: [...recordCalls.objects].map(([allocation, uses]) => ({
 						allocation: loweredInstructions.get(allocation)!,
-						storage: recordStorageWidths!
-							.object(coreFunction.id, allocation)!
-							.map(lowerRecordStorageField),
+						storage: recordObjectWidths.get(allocation)!.map(lowerRecordStorageField),
 						...lowerRecordUses(uses, loweredInstructions),
 					})),
 				}),
@@ -3582,12 +3674,17 @@ function exactCoreCallTargets(
 	return exact;
 }
 
+/**
+ * Split the whole-program plan into per-family rows and frozen shared tables, then
+ * prepare every family as a job. Both targets lower from the same preparation.
+ */
 export function prepareCoreCompilationToTargets(
 	compilation: CoreCompilation,
 	options: {
 		readonly excludeGuardedDirectCalls?: boolean;
 		readonly excludeClassAccessorSites?: boolean;
 		readonly mappedFunctionArrayCallHints?: typeof mappedFunctionArrayCallHints;
+		readonly familySchedule?: CoreTargetFamilySchedule;
 	} = {},
 ) {
 	assertCoreOptimizationPlanCertificate(compilation.program, compilation.plan);
@@ -3757,49 +3854,96 @@ export function prepareCoreCompilationToTargets(
 		functionMap,
 		options.excludeClassAccessorSites === true,
 	);
-	const foreignSlots = coreForeignSlots(compilation.context.data.hostInstallCandidates);
-	const functions = functionMap.executionToCore.map((core, execution) => {
-		if (!hasBody(core)) return undefined;
-		return prepareFunctionForTargets(
-			compilation.program.function(core),
-			options.excludeGuardedDirectCalls === true ||
-				options.mappedFunctionArrayCallHints === undefined
-				? new Map()
-				: options.mappedFunctionArrayCallHints(
-						compilation,
-						compilation.program.function(core),
-						functionMap.coreToExecution,
-					),
-			execution,
-			functionMap,
-			directEntryIds.get(core) ?? new Map(),
-			numericSortCallbacks.get(core) ?? new Map(),
-			directEntryTargets.get(core) ?? new Map(),
-			directEntryPlans.get(core) ?? [],
-			directBuiltinCallbacks.get(core) ?? new Map(),
-			[...(fieldCallPlans.get(core)?.values() ?? [])],
-			recordCalls.get(core) ?? NO_CORE_RECORD_CALLS,
-			compilation.plan.recordStorageWidths,
-			unsignedArithmetic.get(core) ?? new Set(),
-			privateNumericArrayElements.get(core) ?? new Set(),
-			privatePackedRestArrayElements.get(core) ?? [],
-			instructionFacts.get(core) ?? [],
-			compilation.plan.recipes,
-			specializationRows.get(core) ?? [],
-			blockOrders.get(core)!,
-			compilation.context.facts.sites,
-			compilation.context.facts.instructionSites,
-			classLayouts,
-			planCoreExactArrayAccesses(compilation, core),
-			coreForeignCalls(compilation.program.function(core), foreignSlots),
-		);
+	const shared: CoreTargetSharedTables = Object.freeze({
+		functionMap,
+		recipeTable: compilation.plan.recipes,
+		siteFacts: compilation.context.facts.sites,
+		foreignSlots: coreForeignSlots(compilation.context.data.hostInstallCandidates),
 	});
+	const profileSites =
+		shared.siteFacts.size > 0 ? compilation.context.facts.instructionSites : undefined;
+	const widths = compilation.plan.recordStorageWidths;
+	const families = functionMap.executionToCore.map(
+		(core, execution): CoreTargetFamilyInput | undefined => {
+			if (!hasBody(core)) return undefined;
+			const coreFunction = compilation.program.function(core);
+			const entries = directEntryPlans.get(core) ?? [];
+			const records = recordCalls.get(core) ?? NO_CORE_RECORD_CALLS;
+			return {
+				coreFunction,
+				rows: {
+					functionIndex: execution,
+					mappedCallHints:
+						options.excludeGuardedDirectCalls === true ||
+						options.mappedFunctionArrayCallHints === undefined
+							? new Map()
+							: options.mappedFunctionArrayCallHints(
+									compilation,
+									coreFunction,
+									functionMap.coreToExecution,
+								),
+					directEntryIds: directEntryIds.get(core) ?? new Map(),
+					numericSortCallbacks: numericSortCallbacks.get(core) ?? new Map(),
+					directEntryTargets: directEntryTargets.get(core) ?? new Map(),
+					directEntryPlans: entries,
+					directEntryOrdinaryEdges: entries.map(
+						(entry) => coreNativeEntryControlFlow(coreFunction, entry)?.ordinaryEdges,
+					),
+					directEntryRecordWidths: entries.map((entry) =>
+						entry.resultFields === undefined && entry.recordParameters === undefined
+							? undefined
+							: {
+									result:
+										entry.resultFields === undefined ? undefined : widths?.result(entry),
+									parameters: (entry.recordParameters ?? []).map((parameter) =>
+										widths?.parameter(entry, parameter.index),
+									),
+								},
+					),
+					directBuiltinCallbacks: directBuiltinCallbacks.get(core) ?? new Map(),
+					fieldCallPlans: [...(fieldCallPlans.get(core)?.values() ?? [])],
+					recordCalls: records,
+					recordObjectWidths:
+						records.objects.size === 0
+							? NO_RECORD_OBJECT_WIDTHS
+							: new Map(
+									[...records.objects.keys()].map((allocation) => [
+										allocation,
+										widths?.object(core, allocation),
+									]),
+								),
+					unsignedArithmetic: unsignedArithmetic.get(core) ?? new Set(),
+					privateNumericArrayElements: privateNumericArrayElements.get(core) ?? new Set(),
+					privatePackedRestArrayElements: privatePackedRestArrayElements.get(core) ?? [],
+					instructionFacts: instructionFacts.get(core) ?? [],
+					recipeRows: specializationRows.get(core) ?? [],
+					blockOrder: blockOrders.get(core)!,
+					exactArrayAccesses: planCoreExactArrayAccesses(compilation, core),
+					classLayoutSites: classLayouts.sites.get(core),
+					classLayoutCalls: classLayouts.methodCalls.get(core),
+					receiverReserve: classLayouts.receiverReserves.get(core),
+					prototypeCallTargets: classLayouts.prototypeCallTargets.get(core),
+				},
+			};
+		},
+	);
+	const functions = (options.familySchedule ?? serialCoreTargetFamilySchedule).run(
+		families.length,
+		(index) => {
+			const family = families[index];
+			return family === undefined
+				? undefined
+				: prepareFunctionForTargets(family, shared, profileSites);
+		},
+	);
 	return Object.freeze({
 		compilation,
 		excludeGuardedDirectCalls: options.excludeGuardedDirectCalls === true,
 		mappedFunctionArrayCallHints: options.mappedFunctionArrayCallHints,
 		functionMap,
 		reachability,
+		families,
+		shared,
 		functions,
 		classLayouts,
 		specializedOnly,
@@ -3856,26 +4000,30 @@ export function lowerCoreCompilationToTargetProgram(
 					(runnable !== undefined && !runnable.has(fn) ? 8 : 0),
 			),
 		);
-	const functions = prepared.functions.map((fn, index) => {
-		if (fn === undefined)
-			return lowerOmittedMethod(
-				compilation.program.function(functionMap.executionToCore[index]!),
-				index,
-			);
-		return {
-			...(runOnce.has(fn.coreFunction.id) ? { runOnce: true as const } : {}),
-			...(commonJsInitializers.has(fn.coreFunction.id)
-				? { commonJsInitializer: true as const }
-				: {}),
-			...(prepared.specializedOnly.has(fn.coreFunction.id)
-				? { specializedOnly: true as const }
-				: {}),
-			...(runnable !== undefined && !runnable.has(fn.coreFunction.id)
-				? { unreachable: true as const }
-				: {}),
-			...lowerFunctionToTarget(fn, options, directClosures?.get(fn.coreFunction.id)),
-		};
-	});
+	const functions = (options.familySchedule ?? serialCoreTargetFamilySchedule).run(
+		prepared.functions.length,
+		(index): CoreTargetFunction => {
+			const fn = prepared.functions[index];
+			if (fn === undefined)
+				return lowerOmittedMethod(
+					compilation.program.function(functionMap.executionToCore[index]!),
+					index,
+				);
+			return {
+				...(runOnce.has(fn.coreFunction.id) ? { runOnce: true as const } : {}),
+				...(commonJsInitializers.has(fn.coreFunction.id)
+					? { commonJsInitializer: true as const }
+					: {}),
+				...(prepared.specializedOnly.has(fn.coreFunction.id)
+					? { specializedOnly: true as const }
+					: {}),
+				...(runnable !== undefined && !runnable.has(fn.coreFunction.id)
+					? { unreachable: true as const }
+					: {}),
+				...lowerFunctionToTarget(fn, options, directClosures?.get(fn.coreFunction.id)),
+			};
+		},
+	);
 	return Object.freeze({
 		core: compilation.program,
 		context: compilation.context,

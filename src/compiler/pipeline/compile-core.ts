@@ -4,6 +4,7 @@ import type {
 } from "../core/core-compilation.ts";
 import { lowerPrivateRestIteration } from "../core/core-rest-iteration.ts";
 import type { SemanticProgram } from "../frontend/semantic-analysis.ts";
+import type { CoreTargetFamilySchedule } from "../target/core-target-family-job.ts";
 import type { ExecutionProgram } from "../target/execution-ir.ts";
 import type { CoreTargetPreparation } from "../target/lower-core-target.ts";
 import { prepareCoreCompilationToTargets } from "../target/lower-core-target.ts";
@@ -32,6 +33,8 @@ export type { CompileCoreOptions, CompileCorePhase } from "./compile-core-common
 export interface CompileProgramImageOptions extends CompileCoreOptions {
 	/** Keys each native function before lowering, for reuse across builds. */
 	readonly nativeFunctionKeys?: NativeFunctionKeyRequest;
+	/** Runs per-family preparation and lowering; the default runs them in function order. */
+	readonly targetFamilySchedule?: CoreTargetFamilySchedule;
 }
 
 /** Pure semantic-program pipeline for native products and compiler artifacts. */
@@ -139,11 +142,13 @@ function lowerCoreToTargets<Targets>(
 			excludeClassAccessorSites:
 				options.coreOptimizationBenchmarkAblation?.family === "class-read-accessors",
 			mappedFunctionArrayCallHints,
+			familySchedule: options.targetFamilySchedule,
 		});
 		return lowerCoreCompilationToExecution(optimized, {
 			preparation,
 			reuseRegisters: options.optimization !== "development",
 			excludeGuardedDirectCalls,
+			familySchedule: options.targetFamilySchedule,
 		});
 	});
 	return runPhase("core to native", () =>
@@ -153,6 +158,7 @@ function lowerCoreToTargets<Targets>(
 				preparation,
 				excludeGuardedDirectCalls,
 				functionKeys: options.nativeFunctionKeys,
+				familySchedule: options.targetFamilySchedule,
 			}),
 		),
 	);

@@ -23,6 +23,7 @@ export interface LowerCoreToExecutionOptions {
 	readonly reuseRegisters?: boolean;
 	readonly excludeGuardedDirectCalls?: boolean;
 	readonly mappedFunctionArrayCallHints?: LowerCoreToCoreTargetOptions["mappedFunctionArrayCallHints"];
+	readonly familySchedule?: LowerCoreToCoreTargetOptions["familySchedule"];
 }
 export function lowerCoreCompilationToExecutionProgram(
 	compilation: CoreCompilation,
