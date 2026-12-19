@@ -1,5 +1,4 @@
 import { expect, test } from "vitest";
-import { lowerSemanticProgramToCore } from "../src/compiler/core/core-frontend.ts";
 import type {
 	CoreDirectEntryPlan,
 	CoreOptimizationPlan,
@@ -11,9 +10,8 @@ import { buildCoreSpecializationRecipeTable } from "../src/compiler/core/core-sp
 import type { CoreProgram } from "../src/compiler/core/core-store.ts";
 import { parseModule } from "../src/compiler/frontend/parser.ts";
 import { analyzeSourceAndRunSemanticAnalysis } from "../src/compiler/frontend/semantic-analysis.ts";
-import type { SourceRecordReferences } from "../src/compiler/frontend/source-function-origins.ts";
-import { compileConstructedCoreToProgramImage } from "../src/compiler/pipeline/compile-core.ts";
-import { nativeFunctionKeyOrigins } from "../src/compiler/target/native-function-key-origins.ts";
+import { compileSemanticProgramToProgramImage } from "../src/compiler/pipeline/compile-core.ts";
+import { nativeFunctionKeyRequest } from "../src/compiler/target/native-function-key-origins.ts";
 import {
 	nativeFunctionKey,
 	sealNativeFunctionKeyIdentities,
@@ -28,31 +26,13 @@ function nativeKeys(
 		"/native-function-key.mjs",
 		parseModule(source),
 	);
-	let references: SourceRecordReferences | undefined;
 	let keys: ReadonlyArray<string | undefined> = [];
-	const image = compileConstructedCoreToProgramImage(
-		() =>
-			lowerSemanticProgramToCore(semantic, {
-				sourceOrigins: {
-					recordReferences: (recorded) => {
-						references = recorded;
-					},
-				},
-			}),
-		{
-			nativeFunctionKeys: {
-				origins: (program) =>
-					references === undefined
-						? undefined
-						: nativeFunctionKeyOrigins(program, references),
-				receive: (received) => {
-					keys = received;
-				},
-			},
-			afterCoreOptimization: (program, _context, _report, plan) =>
-				inspect?.(program, plan),
-		},
-	);
+	const image = compileSemanticProgramToProgramImage(semantic, {
+		nativeFunctionKeys: nativeFunctionKeyRequest((received) => {
+			keys = received;
+		}),
+		afterCoreOptimization: (program, _context, _report, plan) => inspect?.(program, plan),
+	});
 	const names = new Map<string, string | undefined>();
 	image.runtime.functions.forEach((fn, index) => {
 		const name = String.fromCharCode(

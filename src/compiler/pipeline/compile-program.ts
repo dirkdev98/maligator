@@ -1,7 +1,9 @@
 import type { ConstructedCoreCompilation } from "../core/core-compilation.ts";
 import { lowerSemanticProgramToCore } from "../core/core-frontend.ts";
 import { lowerPortableOverlayToProgramImage } from "../target/lower-native-program-image.ts";
+import type { NativeFunctionKeyRequest } from "../target/native-function-key.ts";
 import type { ProgramImage } from "../target/program-image.ts";
+import { coreSourceOrigins } from "./compile-core-common.ts";
 import type { CompileCoreOptions, CompileCorePhase } from "./compile-core.ts";
 import {
 	compileConstructedCoreToOverlayTargets,
@@ -21,10 +23,16 @@ export type {
 } from "./compile-program-common.ts";
 export { compileEntrypointToBuffer } from "./compile-runtime-program.ts";
 
+/** Entrypoint options with the requests only native program images answer. */
+export interface CompileEntrypointImageOptions extends CompileEntrypointOptions {
+	/** Keys each native function before lowering, for reuse across builds. */
+	readonly nativeFunctionKeys?: NativeFunctionKeyRequest;
+}
+
 /** Compile an on-disk entrypoint and its module graph to a full Program Image. */
 export function compileEntrypoint(
 	entrypointPath: string,
-	options: CompileEntrypointOptions = {},
+	options: CompileEntrypointImageOptions = {},
 ): ProgramImage {
 	const runPhase =
 		options.runPhase ?? (<T>(_phase: CompileEntrypointPhase, run: () => T): T => run());
@@ -56,7 +64,7 @@ export function compileEntrypointForNativeOverlay(
 
 function compileEntrypointCore<Product>(
 	entrypointPath: string,
-	options: CompileEntrypointOptions,
+	options: CompileEntrypointImageOptions,
 	runPhase: <T>(phase: CompileEntrypointPhase, run: () => T) => T,
 	compile: (
 		constructCore: () => ConstructedCoreCompilation,
@@ -72,10 +80,12 @@ function compileEntrypointCore<Product>(
 				intrinsicGlobalReads: options.intrinsicGlobalReads,
 				entryResultExport: options.entryResultExport,
 				facts,
+				sourceOrigins: coreSourceOrigins(options),
 				runPhase,
 			});
 		},
 		{
+			nativeFunctionKeys: options.nativeFunctionKeys,
 			optimization: options.optimization,
 			coreVerification: options.coreVerification,
 			coreInstrumentation: options.coreInstrumentation,

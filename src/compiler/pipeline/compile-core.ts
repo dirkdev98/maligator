@@ -17,7 +17,6 @@ import {
 } from "../target/lower-native-program-image.ts";
 import { lowerCoreCompilationToNativeProgram } from "../target/lower-native.ts";
 import { mappedFunctionArrayCallHints } from "../target/mapped-function-array-hints.ts";
-import type { NativeFunctionKeyRequest } from "../target/native-function-key.ts";
 import type { NativeProgram } from "../target/native-ir.ts";
 import type { ProgramImage } from "../target/program-image.ts";
 import type { RuntimeImageSource } from "../target/runtime-image.ts";
@@ -31,8 +30,6 @@ export type { CompileCoreOptions, CompileCorePhase } from "./compile-core-common
 
 /** Core compile options with the requests only native program images answer. */
 export interface CompileProgramImageOptions extends CompileCoreOptions {
-	/** Keys each native function before lowering, for reuse across builds. */
-	readonly nativeFunctionKeys?: NativeFunctionKeyRequest;
 	/** Runs per-family preparation and lowering; the default runs them in function order. */
 	readonly targetFamilySchedule?: CoreTargetFamilySchedule;
 }

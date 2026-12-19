@@ -67,8 +67,14 @@ export interface NativeFunctionKeyOrigins {
 	readonly functionOrigin: (id: CoreFunctionId) => string | undefined;
 }
 
-/** Asks native lowering for one key per execution slot. */
+/**
+ * Asks native lowering for one key per execution slot. `nativeFunctionKeyRequest`
+ * builds one that names functions and globals by the references Core construction
+ * records.
+ */
 export interface NativeFunctionKeyRequest {
+	/** Receives the stable references Core construction records for this build. */
+	readonly references?: (references: SourceRecordReferences) => void;
 	/**
 	 * Origins of the optimized program. Without them, functions are named by path,
 	 * name and ordinal, and globals by slot number.

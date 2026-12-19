@@ -19,9 +19,11 @@ import type { CorePrimaryTrace } from "../core/core-primary-trace.ts";
 import { optimizeCore } from "../core/optimize.ts";
 import type { DirectEvalContext } from "../frontend/direct-eval-context.ts";
 import type { SemanticProgram } from "../frontend/semantic-analysis.ts";
+import type { SourceFunctionOriginOptions } from "../frontend/source-function-origins.ts";
 import { conservativeCompilerProgramFacts } from "../shared/compiler-facts.ts";
 import type { CompilerProgramFacts } from "../shared/compiler-facts.ts";
 import type { PackageRootLowering } from "../shared/module-path-values.ts";
+import type { NativeFunctionKeyRequest } from "../target/native-function-key.ts";
 
 export type CompileCorePhase =
 	| "construct core ir"
@@ -37,6 +39,12 @@ export interface CompileCoreOptions {
 	/** Derive source-site identities and compiler remarks for a profiled image. */
 	profile?: boolean;
 	profileModuleKeys?: ReadonlyMap<string, string>;
+	/**
+	 * Keys each native function before lowering, for reuse across builds. Core
+	 * construction then records the stable references the keys name functions and
+	 * globals by; a build without keys records none.
+	 */
+	readonly nativeFunctionKeys?: NativeFunctionKeyRequest;
 	/**
 	 * Core verification depth. Boundary verification is unconditional; `per-pass`
 	 * additionally attributes an invalid graph to the pass that produced it.
@@ -67,6 +75,26 @@ export interface CompileCoreOptions {
 	runPhase?: <T>(phase: CompileCorePhase, run: () => T) => T;
 }
 
+/**
+ * What Core construction records about source origins: a profile's site identities,
+ * and the record references native function keys name functions and globals by.
+ */
+export function coreSourceOrigins(
+	options: Pick<
+		CompileCoreOptions,
+		"profile" | "profileModuleKeys" | "nativeFunctionKeys"
+	>,
+): SourceFunctionOriginOptions | undefined {
+	const references = options.nativeFunctionKeys?.references;
+	return options.profile === true || references !== undefined
+		? {
+				moduleKeys: options.profileModuleKeys,
+				profile: options.profile === true,
+				recordReferences: references,
+			}
+		: undefined;
+}
+
 /** Construct Core; callers that drop the semantic program afterwards spare the optimizer's peak. */
 export function constructSemanticProgramCore(
 	semantic: SemanticProgram,
@@ -75,8 +103,7 @@ export function constructSemanticProgramCore(
 ): ConstructedCoreCompilation {
 	return lowerSemanticProgramToCore(semantic, {
 		...options.semanticLowering,
-		sourceOrigins:
-			options.profile === true ? { moduleKeys: options.profileModuleKeys } : undefined,
+		sourceOrigins: coreSourceOrigins(options),
 		facts: {
 			...(options.facts ?? conservativeCompilerProgramFacts()),
 			compilationMode: options.optimization ?? "full",
