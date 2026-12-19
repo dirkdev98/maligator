@@ -67,11 +67,12 @@ import {
 } from "./native-render-job.ts";
 import type {
 	NativeCompilationAvailability,
-	NativeFastTryReads,
 	NativeRenderResult,
 	NativeRenderSchedule,
 	NativeRenderTables,
 } from "./native-render-job.ts";
+import { NativeRenderStoreSession } from "./native-render-store.ts";
+import type { NativeRenderStore } from "./native-render-store.ts";
 import { shiftNativeSourceRanges } from "./native-source-map.ts";
 import type { NativeSourceRange } from "./native-source-map.ts";
 import { finalizeCompilerRemarks } from "./profile-metadata.ts";
@@ -197,6 +198,13 @@ export interface EmitOptions {
 	 * on it; tests and helper experiments use it to exercise and price the job protocol.
 	 */
 	nativeRenderSchedule?: NativeRenderSchedule;
+
+	/**
+	 * Restores renders from an earlier build by native function key and stores this
+	 * build's renders. Applies to split emission, whose bodies name image indices only
+	 * through link tables; restored and rendered output are identical.
+	 */
+	nativeRenderStore?: NativeRenderStore;
 }
 
 /** Escape a string for a C string literal. */
@@ -1529,6 +1537,7 @@ function prepareNativeFunctionEmission(
 		nativeFunctionSplit?: NativeSplitPolicy;
 		onRendererBailout?: EmitOptions["onRendererBailout"];
 		nativeRenderSchedule?: NativeRenderSchedule;
+		nativeRenderStore?: NativeRenderStore;
 	},
 ): (excludedSymbols?: ReadonlySet<string>) => NativeFunctionEmission {
 	const headerCodeUnits = NATIVE_C_HEADER_LINES.join("\n").length + 1;
@@ -1543,9 +1552,7 @@ function prepareNativeFunctionEmission(
 	}
 	const cached: Array<
 		| {
-				readonly reads: string;
-				readonly raw: CompiledFunction | null;
-				readonly lookups: NativeFastTryReads | undefined;
+				readonly result: NativeRenderResult;
 				excludedSymbols: ReadonlySet<string> | undefined;
 				emitted: CompiledFunction | null;
 		  }
@@ -1610,7 +1617,22 @@ function prepareNativeFunctionEmission(
 		seededPropertySites,
 		elidableClosureTargets,
 	};
-	const renderer = createNativeRenderer(tables);
+	const store =
+		options.nativeRenderStore === undefined
+			? undefined
+			: new NativeRenderStoreSession(
+					options.nativeRenderStore,
+					tables,
+					{
+						strings: image.runtime.stringConstants,
+						bigints: image.runtime.bigintConstants,
+						templates: image.runtime.literalTemplateData,
+					},
+					JSON.stringify([options.debug, options.captureSourceMap === true]),
+				);
+	// Store renders read recording tables, so their records can recheck what they read.
+	const renderTables = store?.tables ?? tables;
+	const renderer = createNativeRenderer(renderTables);
 	const candidates: NativeCompilationAvailability = {
 		directCompiledTargets: candidateTargets,
 		// Frameless entries need a base proof; recursive calls cannot certify one another.
@@ -1653,13 +1675,12 @@ function prepareNativeFunctionEmission(
 	return (excludedSymbols) => {
 		const onBailout = options.onRendererBailout;
 		const bailouts = onBailout === undefined ? undefined : new Set<number>();
-		const job = createNativeRenderJob(tables, excludedSymbols, renderer);
+		const ownJob = createNativeRenderJob(renderTables, excludedSymbols, renderer);
+		const job = store === undefined ? ownJob : store.job(ownJob, excludedSymbols);
 		const accept = (result: NativeRenderResult): CompiledFunction | null => {
 			// A newly admitted fast path can expose further dependencies.
 			cached[result.functionIndex] = {
-				reads: result.reads,
-				raw: result.raw,
-				lookups: result.lookups,
+				result,
 				excludedSymbols,
 				emitted: result.emitted,
 			};
@@ -1672,20 +1693,20 @@ function prepareNativeFunctionEmission(
 			const record = cached[functionIndex];
 			if (
 				record === undefined ||
-				record.reads !==
-					nativeRenderReads(tables, functionIndex, availability, record.lookups)
+				record.result.reads !==
+					nativeRenderReads(tables, functionIndex, availability, record.result.lookups)
 			)
 				return accept(job(functionIndex, availability));
 			if (record.excludedSymbols !== excludedSymbols) {
 				record.excludedSymbols = excludedSymbols;
-				record.emitted = fitNativeRender(tables, record.raw, excludedSymbols);
+				record.emitted = fitNativeRender(tables, record.result.raw, excludedSymbols);
 			}
 			return record.emitted;
 		};
 		const reported = (functionIndex: number): CompiledFunction | null => {
 			const record = cached[functionIndex];
 			if (record === undefined) return null;
-			if (record.raw === null && bailouts?.has(functionIndex) === false) {
+			if (record.result.raw === null && bailouts?.has(functionIndex) === false) {
 				bailouts.add(functionIndex);
 				const fn = image.runtime.functions[functionIndex]!;
 				onBailout?.({
@@ -1758,6 +1779,7 @@ function prepareNativeFunctionEmission(
 				return reported(index);
 			});
 			if (compiledAvailabilityMatches(next, compiled)) {
+				store?.settle(cached.map((record) => record?.result));
 				const stripped = omitUnreachableCanonicalBodies(next, plan);
 				return {
 					compiled: stripped,
@@ -1953,7 +1975,10 @@ function prepareProgramImageNativeEmission(
 		nativeRenderSchedule: options.nativeRenderSchedule,
 		// Split units can reuse the same object when a different image index names the body.
 		...(splitCompiledFunctions
-			? { symbolStems: splitEmissionSymbolStems(image, options.partitionRoot) }
+			? {
+					symbolStems: splitEmissionSymbolStems(image, options.partitionRoot),
+					nativeRenderStore: options.nativeRenderStore,
+				}
 			: {}),
 	});
 }
