@@ -1,0 +1,500 @@
+{
+	"manifest": {
+		"experiment": "publication-atomic",
+		"command": [
+			"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
+			"--max-old-space-size=8192",
+			"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/publication/run.ts",
+			"atomic"
+		],
+		"startedAt": "2026-12-19T20:23:34.930Z",
+		"revision": "eecc27e6be416594e9b20363533bf8d1b6d48e48",
+		"dirty": [
+			"?? bench/poc/controls/",
+			"?? bench/poc/fixtures/legacy-graph/",
+			"?? bench/poc/publication/",
+			"?? bench/poc/results/controls-address-movement/",
+			"?? bench/poc/results/controls-cycle-reset/",
+			"?? bench/poc/results/controls-dependencies/",
+			"?? bench/poc/results/controls-io-cost/",
+			"?? bench/poc/results/controls-probes/",
+			"?? bench/poc/results/legacy-build-fixture-development/",
+			"?? bench/poc/results/legacy-build-fixture-production/",
+			"?? bench/poc/results/legacy-capture-slot/",
+			"?? bench/poc/results/legacy-graph/",
+			"?? bench/poc/results/publication-atomic/",
+			"?? bench/poc/results/publication-growth/",
+			"?? bench/poc/results/publication-paths/",
+			"?? bench/poc/results/two-function/",
+			"?? bench/poc/two-function/",
+			"?? src/compiler/",
+			"?? src/driver/",
+			"?? src/store/",
+			"?? tests/poc/two-function.test.ts"
+		],
+		"host": {
+			"platform": "darwin",
+			"arch": "arm64",
+			"os": "Darwin 27.2.0",
+			"cpu": "Apple M3 Pro",
+			"cores": 11,
+			"performanceCores": 5,
+			"memoryBytes": 19327352832,
+			"power": "Now drawing from 'AC Power'",
+			"load": [
+				2.99853515625,
+				3.2529296875,
+				3.85595703125
+			]
+		},
+		"node": "v26.13.0",
+		"sdk": {
+			"version": "27.3",
+			"path": "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.3.sdk"
+		},
+		"linker": {
+			"path": "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ld",
+			"version": ""
+		},
+		"extra": {
+			"textBytes": 26486112,
+			"imageBytes": 134055688,
+			"reclaim": "deferred"
+		}
+	},
+	"data": {
+		"config": {
+			"seed": 1,
+			"generations": 6,
+			"paths": [
+				"clone-reuse",
+				"write-reuse",
+				"copy-reuse",
+				"write-full",
+				"link-prepared"
+			],
+			"durable": false,
+			"reclaim": "deferred",
+			"runtime": false
+		},
+		"image": {
+			"file": ".cache/poc/publication/atomic/base/grouped",
+			"imageBytes": 134014136,
+			"textSectionBytes": 27754904,
+			"generatedSectionBytes": 27754496,
+			"functionBytes": 26488028,
+			"paddingBytes": 217892,
+			"freeBytes": 1048576,
+			"packBytes": 105078784,
+			"functions": 25375,
+			"groups": 100,
+			"functionSize": {
+				"p10": 48,
+				"p50": 300,
+				"p90": 2308,
+				"p99": 11580,
+				"max": 103792,
+				"mean": 1044
+			},
+			"callSites": 25026,
+			"helperSites": 20393,
+			"helpers": 48,
+			"veneers": 0,
+			"island": null,
+			"codeSignatureBytes": 1039000,
+			"pages": 32465,
+			"baseLinkMs": 90
+		},
+		"oldGeneration": {
+			"line": "gen=0000000grouped-0 sum=5ec8743f77969c50",
+			"inode": 5421028853,
+			"digestBefore": "5880e3dd64823c5d055b0e52a98c59f734b317f1f085f7f353eed37b9e886b53",
+			"digestAfter": "5880e3dd64823c5d055b0e52a98c59f734b317f1f085f7f353eed37b9e886b53",
+			"unchanged": true,
+			"exitCode": 0
+		},
+		"publishMs": {
+			"clone-reuse": {
+				"n": 1,
+				"median": 3.855,
+				"p95": 3.855,
+				"max": 3.855,
+				"min": 3.855
+			},
+			"write-reuse": {
+				"n": 1,
+				"median": 214.203,
+				"p95": 214.203,
+				"max": 214.203,
+				"min": 214.203
+			},
+			"copy-reuse": {
+				"n": 1,
+				"median": 247.536,
+				"p95": 247.536,
+				"max": 247.536,
+				"min": 247.536
+			},
+			"write-full": {
+				"n": 1,
+				"median": 93.483,
+				"p95": 93.483,
+				"max": 93.483,
+				"min": 93.483
+			},
+			"link-prepared": {
+				"n": 1,
+				"median": 196.25,
+				"p95": 196.25,
+				"max": 196.25,
+				"min": 196.25
+			},
+			"clone-codesign": {
+				"n": 1,
+				"median": 538.395,
+				"p95": 538.395,
+				"max": 538.395,
+				"min": 538.395
+			}
+		},
+		"generations": [
+			{
+				"generation": 1,
+				"path": "clone-reuse",
+				"case": "equal",
+				"edit": {
+					"index": 20718,
+					"size": 48,
+					"seed": 2591577567
+				},
+				"relocated": false,
+				"publishMs": 3.8548749999999927,
+				"steps": {
+					"clone": 0.3775829999999587,
+					"write": 2.704250000000229,
+					"sign": 0.10941700000012133,
+					"close": 0.19804199999998673,
+					"retire": 0.32249999999976353,
+					"rename": 0.12320799999997689
+				},
+				"reclaimAfterActivationMs": 0.1608329999999114,
+				"newInode": 5421028856,
+				"inodeChanged": true,
+				"oldProcessOutput": "gen=0000000grouped-0 sum=5ec8743f77969c50",
+				"oldProcessUnaffected": true,
+				"verification": {
+					"codesignMs": 328.02591600000005,
+					"launches": [
+						{
+							"args": [
+								"0",
+								"25375"
+							],
+							"output": "gen=00000000atomic-1 sum=db052c0f30386408",
+							"ms": 1352.824791
+						},
+						{
+							"args": [
+								"20418",
+								"600"
+							],
+							"output": "gen=00000000atomic-1 sum=52fbc8b03a038e8c",
+							"ms": 3.5765000000001237
+						},
+						{
+							"args": [
+								"16467",
+								"1000"
+							],
+							"output": "gen=00000000atomic-1 sum=72d692f35a02cf51",
+							"ms": 3.1755000000002838
+						}
+					]
+				}
+			},
+			{
+				"generation": 2,
+				"path": "write-reuse",
+				"case": "grow32",
+				"edit": {
+					"index": 9403,
+					"size": 212,
+					"seed": 854415194
+				},
+				"relocated": false,
+				"publishMs": 214.20316599999933,
+				"steps": {
+					"sign": 0.3091659999990952,
+					"write": 210.19875000000047,
+					"close": 0.9113340000003518,
+					"retire": 0.3764579999997295,
+					"rename": 2.3831669999999576
+				},
+				"reclaimAfterActivationMs": 4.834375000000364,
+				"newInode": 5421028864,
+				"inodeChanged": true,
+				"oldProcessOutput": "gen=0000000grouped-0 sum=5ec8743f77969c50",
+				"oldProcessUnaffected": true,
+				"verification": {
+					"codesignMs": 76.87870800000019,
+					"launches": [
+						{
+							"args": [
+								"0",
+								"25375"
+							],
+							"output": "gen=00000000atomic-2 sum=b33f71c6869b115f",
+							"ms": 891.139666
+						},
+						{
+							"args": [
+								"9103",
+								"600"
+							],
+							"output": "gen=00000000atomic-2 sum=90a2d9ed9ca6a2fa",
+							"ms": 3.693457999999737
+						},
+						{
+							"args": [
+								"12107",
+								"1000"
+							],
+							"output": "gen=00000000atomic-2 sum=a9291f51571c1c8f",
+							"ms": 3.1019999999998618
+						}
+					]
+				}
+			},
+			{
+				"generation": 3,
+				"path": "copy-reuse",
+				"case": "grow256",
+				"edit": {
+					"index": 19595,
+					"size": 324,
+					"seed": 2285819298
+				},
+				"relocated": false,
+				"publishMs": 247.5362499999992,
+				"steps": {
+					"copy": 242.70937499999945,
+					"write": 0.6721669999997175,
+					"sign": 0.30675000000064756,
+					"close": 0.24495800000022427,
+					"retire": 0.28158299999995506,
+					"rename": 3.290624999999636
+				},
+				"reclaimAfterActivationMs": 3.0088749999995343,
+				"newInode": 5421028873,
+				"inodeChanged": true,
+				"oldProcessOutput": "gen=0000000grouped-0 sum=5ec8743f77969c50",
+				"oldProcessUnaffected": true,
+				"verification": {
+					"codesignMs": 74.06404099999963,
+					"launches": [
+						{
+							"args": [
+								"0",
+								"25375"
+							],
+							"output": "gen=00000000atomic-3 sum=613a1b18898e2c3a",
+							"ms": 897.1939169999996
+						},
+						{
+							"args": [
+								"19295",
+								"600"
+							],
+							"output": "gen=00000000atomic-3 sum=8d62166a2ee0318b",
+							"ms": 3.7640419999997903
+						},
+						{
+							"args": [
+								"4680",
+								"1000"
+							],
+							"output": "gen=00000000atomic-3 sum=852a7fd8d6bfbded",
+							"ms": 3.1054999999996653
+						}
+					]
+				}
+			},
+			{
+				"generation": 4,
+				"path": "write-full",
+				"case": "overflow",
+				"edit": {
+					"index": 4110,
+					"size": 8412,
+					"seed": 899025362
+				},
+				"relocated": true,
+				"publishMs": 93.48308300000008,
+				"steps": {
+					"sign": 61.14258300000074,
+					"write": 24.6899999999996,
+					"close": 4.828958000000057,
+					"retire": 0.3391670000000886,
+					"rename": 2.4596249999995052
+				},
+				"reclaimAfterActivationMs": 2.573500000000422,
+				"newInode": 5421028956,
+				"inodeChanged": true,
+				"oldProcessOutput": "gen=0000000grouped-0 sum=5ec8743f77969c50",
+				"oldProcessUnaffected": true,
+				"verification": {
+					"codesignMs": 73.17866700000013,
+					"launches": [
+						{
+							"args": [
+								"0",
+								"25375"
+							],
+							"output": "gen=00000000atomic-4 sum=48d50b92d5b1a520",
+							"ms": 888.1407499999996
+						},
+						{
+							"args": [
+								"3810",
+								"600"
+							],
+							"output": "gen=00000000atomic-4 sum=03c4336c8da1fc64",
+							"ms": 3.931624999999258
+						},
+						{
+							"args": [
+								"16340",
+								"1000"
+							],
+							"output": "gen=00000000atomic-4 sum=abf2445001d1f611",
+							"ms": 3.215791000000536
+						}
+					]
+				}
+			},
+			{
+				"generation": 5,
+				"path": "link-prepared",
+				"case": "shrink",
+				"edit": {
+					"index": 17609,
+					"size": 692,
+					"seed": 2351781700
+				},
+				"relocated": false,
+				"publishMs": 196.25045900000077,
+				"steps": {
+					"link": 192.74325000000135,
+					"close": 0.13558399999965332,
+					"retire": 0.29079099999944447,
+					"rename": 3.056542000000263
+				},
+				"reclaimAfterActivationMs": 2.632833000001483,
+				"newInode": 5421028963,
+				"inodeChanged": true,
+				"oldProcessOutput": "gen=0000000grouped-0 sum=5ec8743f77969c50",
+				"oldProcessUnaffected": true,
+				"verification": {
+					"codesignMs": 73.16812500000015,
+					"launches": [
+						{
+							"args": [
+								"0",
+								"25375"
+							],
+							"output": "gen=00000000atomic-5 sum=2b929c3bc311aab6",
+							"ms": 893.4294170000012
+						},
+						{
+							"args": [
+								"17309",
+								"600"
+							],
+							"output": "gen=00000000atomic-5 sum=2b3bffb3fa213e7b",
+							"ms": 3.8402079999996204
+						},
+						{
+							"args": [
+								"10046",
+								"1000"
+							],
+							"output": "gen=00000000atomic-5 sum=bc1e4bd89c720706",
+							"ms": 3.231667000000016
+						}
+					]
+				}
+			},
+			{
+				"generation": 6,
+				"path": "clone-codesign",
+				"case": "grow4k",
+				"edit": {
+					"index": 22639,
+					"size": 4152,
+					"seed": 2182830337
+				},
+				"relocated": true,
+				"publishMs": 538.3948329999985,
+				"steps": {
+					"clone": 0.39949999999953434,
+					"write": 3.8333330000004935,
+					"codesign": 531.7324169999993,
+					"close": 0.05062499999985448,
+					"retire": 0.28641699999934644,
+					"rename": 2.0643330000002607
+				},
+				"reclaimAfterActivationMs": 1.9139999999988504,
+				"newInode": 5421028970,
+				"inodeChanged": true,
+				"oldProcessOutput": "gen=0000000grouped-0 sum=5ec8743f77969c50",
+				"oldProcessUnaffected": true,
+				"verification": {
+					"codesignMs": 66.23279100000036,
+					"launches": [
+						{
+							"args": [
+								"0",
+								"25375"
+							],
+							"output": "gen=00000000atomic-6 sum=1dca25f017eac2c6",
+							"ms": 876.4775000000009
+						},
+						{
+							"args": [
+								"22339",
+								"600"
+							],
+							"output": "gen=00000000atomic-6 sum=e5cc46dcfc7b7b36",
+							"ms": 3.8802919999998267
+						},
+						{
+							"args": [
+								"3866",
+								"1000"
+							],
+							"output": "gen=00000000atomic-6 sum=e31d8b914837e8a4",
+							"ms": 3.196541999999681
+						}
+					]
+				}
+			}
+		],
+		"inPlaceControl": {
+			"runningProcess": {
+				"before": "gen=0000000grouped-0 sum=5ec8743f77969c50",
+				"after": "gen=0000000grouped-0 sum=5ec8743f77969c50",
+				"unchangedOutput": true,
+				"exit": {
+					"code": 0,
+					"signal": null
+				}
+			},
+			"freshLaunch": {
+				"status": null,
+				"signal": "SIGKILL",
+				"output": ""
+			},
+			"expectedNewChecksum": "sum=926101424337b535"
+		}
+	}
+}
