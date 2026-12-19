@@ -12,6 +12,33 @@ export interface CoreSpecializationRecipeTable {
 	readonly [CORE_SPECIALIZATION_RECIPE_TABLE]: true;
 }
 
+/**
+ * A recipe table's rows as columns, for readers such as native function keys that
+ * visit every row and would otherwise pay for a projected object per row. The arrays
+ * are the table's own storage and must not be written. A row's ranges span
+ * `offsets[row]` to `offsets[row + 1]`. `payload` holds the row's kind-specific fields
+ * as one object in the `CoreSpecializationRecipePayloadTag` encoding: an object is
+ * its entry count, then per entry a key string id and the value; strings, guards and
+ * proofs are ids into `strings`, `guards` and `proofs`.
+ */
+export type CoreSpecializationRecipeColumns = Readonly<
+	Omit<
+		CoreSpecializationRecipeStorage,
+		| "keyStringIds"
+		| "generatedCodeCosts"
+		| "compilerWorkCosts"
+		| "runtimeBenefits"
+		| "guardIds"
+		| "proofIds"
+	>
+>;
+
+export function coreSpecializationRecipeColumns(
+	table: CoreSpecializationRecipeTable,
+): CoreSpecializationRecipeColumns {
+	return recipeStorage(table);
+}
+
 interface CoreSpecializationRecipeStorage {
 	readonly kindIds: Uint8Array;
 	readonly functions: Int32Array;
@@ -105,7 +132,7 @@ const COMMON_FIELDS = new Set([
 	"cost",
 ]);
 
-const PayloadTag = Object.freeze({
+export const CoreSpecializationRecipePayloadTag = Object.freeze({
 	Undefined: 0,
 	False: 1,
 	True: 2,
@@ -116,6 +143,7 @@ const PayloadTag = Object.freeze({
 	Guard: 7,
 	Proof: 8,
 });
+const PayloadTag = CoreSpecializationRecipePayloadTag;
 
 function isObject(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null;

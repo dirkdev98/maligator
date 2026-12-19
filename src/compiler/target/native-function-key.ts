@@ -14,7 +14,14 @@ import type {
 import { coreFunctionId } from "../core/core-ir.ts";
 import type { CoreInstructionFacts } from "../core/core-native-instruction-facts.ts";
 import * as Op from "../core/core-opcode-ids.ts";
-import { projectCoreSpecializationRecipe } from "../core/core-specialization-recipes.ts";
+import type {
+	CoreSpecializationRecipeColumns,
+	CoreSpecializationRecipeTable,
+} from "../core/core-specialization-recipes.ts";
+import {
+	CoreSpecializationRecipePayloadTag as RecipeTag,
+	coreSpecializationRecipeColumns,
+} from "../core/core-specialization-recipes.ts";
 import type { CoreFunctionStore, CoreProgram } from "../core/core-store.ts";
 import type { SourceRecordReferences } from "../frontend/source-function-origins.ts";
 import type { CompilerIntegerRange } from "../shared/integer-range.ts";
@@ -46,6 +53,8 @@ export interface NativeFunctionKeyIdentities {
 	readonly globals: Map<number, readonly [number, number]>;
 	/** Lanes of plan objects that many keys share, by object. */
 	readonly sharedObjects: Map<object, readonly [number, number]>;
+	/** Each recipe table's strings and payload keys, resolved on first use. */
+	readonly recipes: Map<CoreSpecializationRecipeTable, RecipeIdentities>;
 	/** Shared program tables every function's lowering consults. */
 	readonly rootA: number;
 	readonly rootB: number;
@@ -74,7 +83,7 @@ export interface NativeFunctionKeyInputs {
 	readonly fn: CoreFunctionStore;
 	readonly flags: number;
 	readonly blockOrder: ReadonlyArray<CoreBlockId>;
-	readonly recipeTable: Parameters<typeof projectCoreSpecializationRecipe>[0];
+	readonly recipeTable: CoreSpecializationRecipeTable;
 	readonly recipeRows: ReadonlyArray<number>;
 	/** Facts by instruction ID. */
 	readonly instructionFacts: ReadonlyArray<CoreInstructionFacts | undefined>;
@@ -416,9 +425,15 @@ const PLAN_STRING = 3;
 const PLAN_UNREAD = 4;
 // Plan rows name Core functions under these fields and execution slots as `functionIndex`.
 const PLAN_FIELD_KINDS: ReadonlyMap<string, number> = new Map([
-	...["function", "caller", "target", "owner", "targets", "targetFunctions"].map(
-		(field) => [field, PLAN_CORE_FUNCTION] as const,
-	),
+	...[
+		"function",
+		"caller",
+		"target",
+		"owner",
+		"targets",
+		"targetFunction",
+		"targetFunctions",
+	].map((field) => [field, PLAN_CORE_FUNCTION] as const),
 	["functionIndex", PLAN_EXECUTION_FUNCTION],
 	...[...STRING_ATTRIBUTES, ...STRING_LIST_ATTRIBUTES].map(
 		(field) => [field, PLAN_STRING] as const,
@@ -527,6 +542,7 @@ export function sealNativeFunctionKeyIdentities(
 		hashers,
 		globals: new Map(),
 		sharedObjects: new Map(),
+		recipes: new Map(),
 		layoutIdentities: new IdentityTable(layouts.length, hashers, (index, hasher) => {
 			const layout = layouts[index]!;
 			executionFunction(identities, hasher, layout.constructor);
@@ -1110,6 +1126,255 @@ function immediate(
 	} else structural(hasher, value);
 }
 
+/** A recipe table's strings and key classifications, resolved once per root. */
+interface RecipeIdentities {
+	readonly columns: CoreSpecializationRecipeColumns;
+	/** The table's strings by content. */
+	readonly strings: IdentityTable;
+	/** Payload object keys by string id. */
+	readonly fields: Array<FieldName | undefined>;
+	/** String ids of the keys and kinds `planObject` treats specially, or -1. */
+	readonly kindKey: number;
+	readonly idKey: number;
+	readonly functionKind: number;
+	readonly fallbackKind: number;
+	readonly materializeKind: number;
+}
+
+function recipeIdentities(
+	identities: NativeFunctionKeyIdentities,
+	table: CoreSpecializationRecipeTable,
+): RecipeIdentities {
+	let recipes = identities.recipes.get(table);
+	if (recipes === undefined) {
+		const columns = coreSpecializationRecipeColumns(table);
+		const texts = columns.strings;
+		recipes = {
+			columns,
+			strings: new IdentityTable(texts.length, identities.hashers, (id, hasher) =>
+				hasher.string(texts[id]!),
+			),
+			fields: new Array<FieldName | undefined>(texts.length),
+			kindKey: texts.indexOf("kind"),
+			idKey: texts.indexOf("id"),
+			functionKind: texts.indexOf("function"),
+			fallbackKind: texts.indexOf("fallback"),
+			materializeKind: texts.indexOf("materialize"),
+		};
+		identities.recipes.set(table, recipes);
+	}
+	return recipes;
+}
+
+/**
+ * One recipe row straight from the table's columns. The row's id names its function
+ * and anchors by number and its costs only rank rows, so neither is hashed; the other
+ * columns carry the same facts under stable identities.
+ */
+function recipeRow(
+	identities: NativeFunctionKeyIdentities,
+	hasher: KeyHasher,
+	recipes: RecipeIdentities,
+	row: number,
+): void {
+	const columns = recipes.columns;
+	hasher.int(columns.kindIds[row]!);
+	identities.functions.write(hasher, columns.functions[row]!);
+	recipes.strings.write(hasher, columns.representationStringIds[row]!);
+	recipeRange(hasher, columns.anchorOffsets, columns.anchors, row);
+	recipeRange(hasher, columns.claimOffsets, columns.claims, row);
+	recipeRange(hasher, columns.ordinaryBlockOffsets, columns.ordinaryBlocks, row);
+	recipeRange(hasher, columns.exceptionalBlockOffsets, columns.exceptionalBlocks, row);
+	const requirementStart = columns.requirementOffsets[row]!;
+	const requirementEnd = columns.requirementOffsets[row + 1]!;
+	hasher.int(requirementEnd - requirementStart);
+	for (let index = requirementStart; index < requirementEnd; index++) {
+		hasher.int(columns.requirementValues[index]!);
+		recipes.strings.write(hasher, columns.requirementRepresentationStringIds[index]!);
+	}
+	const targetStart = columns.targetFunctionOffsets[row]!;
+	const targetEnd = columns.targetFunctionOffsets[row + 1]!;
+	hasher.int(targetEnd - targetStart);
+	for (let index = targetStart; index < targetEnd; index++)
+		identities.functions.write(hasher, columns.targetFunctions[index]!);
+	const words = hasher.reserve(3);
+	words[hasher.length] = columns.admissionModes[row]!;
+	words[hasher.length + 1] = columns.admissionAnchors[row]!;
+	words[hasher.length + 2] = columns.compositions[row]!;
+	hasher.length += 3;
+	const end = recipePayload(
+		identities,
+		hasher,
+		recipes,
+		columns.payloadOffsets[row]!,
+		PLAN_PLAIN,
+	);
+	if (end !== columns.payloadOffsets[row + 1])
+		throw new Error(`Native function keys misread recipe row ${row}`);
+}
+
+function recipeRange(
+	hasher: KeyHasher,
+	offsets: Uint32Array,
+	values: Int32Array,
+	row: number,
+): void {
+	const start = offsets[row]!;
+	const end = offsets[row + 1]!;
+	const words = hasher.reserve(1 + end - start);
+	let length = hasher.length;
+	words[length++] = end - start;
+	for (let index = start; index < end; index++) words[length++] = values[index]!;
+	hasher.length = length;
+}
+
+/**
+ * The encoded payload value at `cursor`, classified like `planWalk` classifies the
+ * projected value; returns the cursor after it. Guards and proofs are objects the
+ * table shares across rows, so they enter once per root.
+ */
+function recipePayload(
+	identities: NativeFunctionKeyIdentities,
+	hasher: KeyHasher,
+	recipes: RecipeIdentities,
+	cursor: number,
+	kind: number,
+): number {
+	const { payload } = recipes.columns;
+	const tag = payload[cursor++]!;
+	switch (tag) {
+		case RecipeTag.Undefined:
+			hasher.int(TAG_UNDEFINED);
+			return cursor;
+		case RecipeTag.False:
+			hasher.int(TAG_FALSE);
+			return cursor;
+		case RecipeTag.True:
+			hasher.int(TAG_TRUE);
+			return cursor;
+		case RecipeTag.Number: {
+			const value = payload[cursor++]!;
+			if (kind === PLAN_CORE_FUNCTION) identities.functions.write(hasher, value);
+			else if (kind === PLAN_EXECUTION_FUNCTION)
+				executionFunction(identities, hasher, value);
+			else if (kind === PLAN_STRING && value >= 0)
+				identities.strings.write(hasher, value);
+			else hasher.number(value);
+			return cursor;
+		}
+		case RecipeTag.String:
+			hasher.int(9);
+			recipes.strings.write(hasher, payload[cursor++]!);
+			return cursor;
+		case RecipeTag.Guard:
+			sharedPlanObject(
+				identities,
+				hasher,
+				recipes.columns.guards[payload[cursor++]!]!,
+				undefined,
+				undefined,
+			);
+			return cursor;
+		case RecipeTag.Proof:
+			sharedPlanObject(
+				identities,
+				hasher,
+				recipes.columns.proofs[payload[cursor++]!]!,
+				undefined,
+				undefined,
+			);
+			return cursor;
+		case RecipeTag.Array: {
+			const length = payload[cursor++]!;
+			hasher.pair(TAG_ARRAY, length);
+			for (let index = 0; index < length; index++)
+				cursor = recipePayload(identities, hasher, recipes, cursor, kind);
+			return cursor;
+		}
+		case RecipeTag.Object:
+			return recipePayloadObject(identities, hasher, recipes, cursor);
+	}
+	throw new Error(`Native function keys cannot read recipe payload tag ${tag}`);
+}
+
+/** An encoded payload object, with `planObject`'s function scopes and obligation ids. */
+function recipePayloadObject(
+	identities: NativeFunctionKeyIdentities,
+	hasher: KeyHasher,
+	recipes: RecipeIdentities,
+	start: number,
+): number {
+	const { payload, strings } = recipes.columns;
+	const count = payload[start]!;
+	let objectKind = -1;
+	if (recipes.kindKey >= 0) {
+		let cursor = start + 1;
+		for (let entry = 0; entry < count; entry++) {
+			const key = payload[cursor++]!;
+			if (key === recipes.kindKey && payload[cursor] === RecipeTag.String)
+				objectKind = payload[cursor + 1]!;
+			cursor = skipRecipePayload(payload, cursor);
+		}
+	}
+	const functionScope = objectKind >= 0 && objectKind === recipes.functionKind;
+	const obligation =
+		objectKind >= 0 &&
+		(objectKind === recipes.fallbackKind || objectKind === recipes.materializeKind);
+	const pool = identities.hashers;
+	hasher.int(TAG_OBJECT);
+	let cursor = start + 1;
+	for (let entry = 0; entry < count; entry++) {
+		const key = payload[cursor++]!;
+		const field = (recipes.fields[key] ??= pool.field(strings[key]!));
+		if (field.plan === PLAN_UNREAD) {
+			cursor = skipRecipePayload(payload, cursor);
+			continue;
+		}
+		hasher.pair(field.a, field.b);
+		if (obligation && key === recipes.idKey && payload[cursor] === RecipeTag.String) {
+			obligationId(identities, hasher, strings[payload[cursor + 1]!]!);
+			cursor += 2;
+		} else
+			cursor = recipePayload(
+				identities,
+				hasher,
+				recipes,
+				cursor,
+				functionScope && key === recipes.idKey ? PLAN_CORE_FUNCTION : field.plan,
+			);
+	}
+	hasher.int(TAG_END);
+	return cursor;
+}
+
+function skipRecipePayload(payload: Float64Array, cursor: number): number {
+	const tag = payload[cursor++]!;
+	switch (tag) {
+		case RecipeTag.Undefined:
+		case RecipeTag.False:
+		case RecipeTag.True:
+			return cursor;
+		case RecipeTag.Number:
+		case RecipeTag.String:
+		case RecipeTag.Guard:
+		case RecipeTag.Proof:
+			return cursor + 1;
+		case RecipeTag.Array: {
+			const length = payload[cursor++]!;
+			for (let index = 0; index < length; index++)
+				cursor = skipRecipePayload(payload, cursor);
+			return cursor;
+		}
+		case RecipeTag.Object: {
+			const count = payload[cursor++]!;
+			for (let entry = 0; entry < count; entry++)
+				cursor = skipRecipePayload(payload, cursor + 1);
+			return cursor;
+		}
+	}
+	throw new Error(`Native function keys cannot read recipe payload tag ${tag}`);
+}
+
 /** Key one function from its Core body and the plan rows lowering reads. */
 export function nativeFunctionKey(
 	identities: NativeFunctionKeyIdentities,
@@ -1164,16 +1429,10 @@ function functionKey(
 	hasher.int(inputs.blockOrder.length);
 	for (const block of inputs.blockOrder) coreBlock(identities, hasher, fn, block);
 	hasher.int(inputs.recipeRows.length);
-	for (const row of inputs.recipeRows)
-		// The id names the row's function and anchors by number; the projection's other
-		// fields carry the same facts under stable identities.
-		planObject(
-			identities,
-			hasher,
-			projectCoreSpecializationRecipe(inputs.recipeTable, row),
-			"id",
-			"cost",
-		);
+	if (inputs.recipeRows.length > 0) {
+		const recipes = recipeIdentities(identities, inputs.recipeTable);
+		for (const row of inputs.recipeRows) recipeRow(identities, hasher, recipes, row);
+	}
 	instructionFacts(hasher, inputs.instructionFacts);
 	for (const [field, value] of inputs.plans) {
 		const lanes = identities.hashers.field(field);

@@ -3,9 +3,11 @@ import { lowerSemanticProgramToCore } from "../src/compiler/core/core-frontend.t
 import type {
 	CoreDirectEntryPlan,
 	CoreOptimizationPlan,
+	CorePlanRepresentation,
+	CorePlanSpecialization,
 } from "../src/compiler/core/core-ir-regions.ts";
-import type { CorePlanRepresentation } from "../src/compiler/core/core-ir-regions.ts";
 import { coreFunctionId, coreInstructionId } from "../src/compiler/core/core-ir.ts";
+import { buildCoreSpecializationRecipeTable } from "../src/compiler/core/core-specialization-recipes.ts";
 import type { CoreProgram } from "../src/compiler/core/core-store.ts";
 import { parseModule } from "../src/compiler/frontend/parser.ts";
 import { analyzeSourceAndRunSemanticAnalysis } from "../src/compiler/frontend/semantic-analysis.ts";
@@ -95,7 +97,8 @@ test("a callee whose result range changes changes its caller's key", () => {
 	expect(edited.get("order")).not.toBe(original.get("order"));
 });
 
-test("a callee entry whose ABI changes changes its caller's key", () => {
+/** The comparator's optimized Core and plan, with a lookup of its functions by name. */
+function optimizedComparator() {
 	let optimized: { program: CoreProgram; plan: CoreOptimizationPlan } | undefined;
 	nativeKeys(comparator, (program, plan) => {
 		optimized = { program, plan };
@@ -108,6 +111,11 @@ test("a callee entry whose ABI changes changes its caller's key", () => {
 				program.stringConstantText(program.function(id).metadata.nameStringIndex) ===
 					name,
 		)!;
+	return { program, plan, named };
+}
+
+test("a callee entry whose ABI changes changes its caller's key", () => {
+	const { program, plan, named } = optimizedComparator();
 	const caller = named("order");
 	const callee = named("compare");
 	const call = coreInstructionId(0);
@@ -145,4 +153,65 @@ test("a callee entry whose ABI changes changes its caller's key", () => {
 	};
 	expect(key(["i32", "i32"])).toBe(key(["i32", "i32"]));
 	expect(key(["f64", "i32"])).not.toBe(key(["i32", "i32"]));
+});
+
+function recipeRowKey(id: (caller: number) => string, targetName: string): string {
+	const { program, plan, named } = optimizedComparator();
+	const caller = named("order");
+	const target = named(targetName);
+	const recipe = {
+		id: id(caller),
+		kind: "function-call-chain",
+		function: caller,
+		anchors: [coreInstructionId(0)],
+		claimedInstructions: [coreInstructionId(0), coreInstructionId(1)],
+		ordinaryBlocks: [],
+		exceptionalBlocks: [],
+		representation: "tagged",
+		requiredRepresentations: [],
+		target: "native",
+		fallback: "canonical-core",
+		semanticProtectors: [],
+		targetFunctions: [target],
+		admission: { anchor: coreInstructionId(0), mode: "stable" },
+		composition: "exclusive",
+		cost: { generatedCode: 1, compilerWork: 1, runtimeBenefit: 1 },
+		functionCall: {
+			property: coreInstructionId(0),
+			call: coreInstructionId(1),
+			targetFunction: target,
+		},
+	} as unknown as CorePlanSpecialization;
+	const identities = sealNativeFunctionKeyIdentities(
+		program,
+		plan,
+		[...program.functionIds()].map((fn) => coreFunctionId(fn)),
+		[],
+	);
+	return nativeFunctionKey(identities, {
+		fn: program.function(caller),
+		flags: 0,
+		blockOrder: plan.blockOrders.find((order) => order.function === caller)!.blocks,
+		recipeTable: buildCoreSpecializationRecipeTable([recipe]),
+		recipeRows: [0],
+		instructionFacts: [],
+		directEntryPlans: [],
+		plans: [],
+		directEntryTargets: new Map(),
+		directEntryIds: new Map(),
+		layoutSites: undefined,
+		layoutMethodCalls: undefined,
+	});
+}
+
+test("a recipe row's id, which numbers its function, stays out of the key", () => {
+	expect(recipeRowKey((caller) => `function-call-chain:${caller}:0`, "compare")).toBe(
+		recipeRowKey((caller) => `function-call-chain:${caller + 7}:0`, "compare"),
+	);
+});
+
+test("a recipe row whose target function changes changes its function's key", () => {
+	expect(recipeRowKey((caller) => `function-call-chain:${caller}:0`, "main")).not.toBe(
+		recipeRowKey((caller) => `function-call-chain:${caller}:0`, "compare"),
+	);
 });
