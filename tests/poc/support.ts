@@ -33,6 +33,13 @@ export function removeProjects(): void {
 	for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 }
 
+/** A temporary directory that `removeProjects` deletes, for fixtures that write their own sources. */
+export function scratchRoot(): string {
+	const root = mkdtempSync(path.join(tmpdir(), "mal-poc-test-"));
+	roots.push(root);
+	return root;
+}
+
 /** A generated program small enough that a build takes a fraction of a second. */
 export function project(overrides: Partial<GraphOptions> = {}): Project {
 	const root = mkdtempSync(path.join(tmpdir(), "mal-poc-test-"));
@@ -90,4 +97,35 @@ export function matchesNode(target: Project): boolean {
 
 export function executableDigest(target: Project): string | undefined {
 	return existsSync(target.output) ? sha256(readFileSync(target.output)) : undefined;
+}
+
+/** What a build handed to `ld`: the order file and the archives, in command-line order. */
+export interface LinkCommand {
+	readonly orderFile: string;
+	readonly archives: ReadonlyArray<string>;
+}
+
+export function linkCommand(result: CliBuild, store: string): LinkCommand | undefined {
+	const launches = (
+		result.trace as { launches?: ReadonlyArray<{ purpose: string; argv: Array<string> }> }
+	).launches;
+	const argv = launches?.find((launch) => launch.purpose === "link")?.argv;
+	if (!argv) return undefined;
+	const segments = path.join(path.resolve(store), "segments") + path.sep;
+	return {
+		orderFile: argv[argv.indexOf("-order_file") + 1]!,
+		archives: argv.filter((argument) => argument.startsWith(segments)),
+	};
+}
+
+/** The digest that names a content-addressed store file: its directory plus its file name. */
+export function storeName(file: string): string {
+	return path.basename(path.dirname(file)) + path.basename(file);
+}
+
+/** Store files of a link command whose bytes no longer hash to their name. */
+export function damagedLinkInputs(command: LinkCommand): Array<string> {
+	return [command.orderFile, ...command.archives].filter(
+		(file) => !existsSync(file) || sha256(readFileSync(file)) !== storeName(file),
+	);
 }

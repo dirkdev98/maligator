@@ -27,7 +27,9 @@ const usage = `usage: node src/driver/cli.ts build <entry.js> -o <exe> [options]
 
   testing only:
   --perturb <seed>         shuffle job order and delay completions; output must not change
-  --fault <name>           duplicate-late-reply, kill-before-publish or kill-after-publish
+  --fault <name>           duplicate-late-reply, stop-before-publish (SIGSTOP once linked,
+                           to race or cancel the build), kill-before-publish or
+                           kill-after-publish
 
 watch keeps workers warm, rebuilds after a change to any observed input, and prints
 one JSON report per generation on stdout. It reads commands from stdin: \`rebuild\`,
@@ -36,6 +38,7 @@ one JSON report per generation on stdout. It reads commands from stdin: \`rebuil
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 const FAULTS = [
 	"duplicate-late-reply",
+	"stop-before-publish",
 	"kill-before-publish",
 	"kill-after-publish",
 ] as const;

@@ -85,7 +85,7 @@ describe("verification", () => {
 			"main.js": "function f(n) { return n + 1 }\nconsole.log(f(2))\n",
 		})
 			.modules.get("main.js")!
-			.families.get("f")!;
+			.family("f");
 		const add = ir.op.indexOf(Op.Add);
 		const a = Int32Array.from(ir.a);
 		a[add] = add;

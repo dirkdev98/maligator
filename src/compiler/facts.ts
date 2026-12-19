@@ -248,6 +248,8 @@ export interface ProgramFacts {
 	readonly evaluation: ReadonlyMap<string, number>;
 	readonly constants: FactSolution<ConstantLattice>;
 	readonly diagnostics: ReadonlyArray<Diagnostic>;
+	/** Transfer evaluations the solve ran, so a trace can tell a refresh from a full solve. */
+	readonly visits: number;
 }
 
 export function bindingKey(moduleId: string, name: string): string {
@@ -275,6 +277,7 @@ export function solveProgram(
 	}
 	const diagnostics: Array<Diagnostic> = [];
 	const causes = new Map<string, string>();
+	let visits = 0;
 
 	/** Where a read inside `module` lands: a constant node, a function or nothing. */
 	const target = (module: ModuleOutline, specifier: string | null, name: string) => {
@@ -332,6 +335,7 @@ export function solveProgram(
 		},
 		equal: sameFact,
 		transfer: (node, value) => {
+			visits++;
 			const { module, constant } = definitions.get(node)!;
 			const fail = (message: string): ConstantFact => {
 				causes.set(node, message);
@@ -485,7 +489,7 @@ export function solveProgram(
 		for (const family of module.families)
 			diagnostics.push(...familyDiagnostics(module, family));
 	}
-	return { entry, outlines, evaluation, constants, diagnostics };
+	return { entry, outlines, evaluation, constants, diagnostics, visits };
 
 	function familyDiagnostics(
 		module: ModuleOutline,

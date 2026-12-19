@@ -1,20 +1,31 @@
+import { randomBytes } from "node:crypto";
 import {
+	accessSync,
+	constants,
+	linkSync,
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
 	renameSync,
 	rmSync,
+	writeFileSync,
 } from "node:fs";
 import * as path from "node:path";
-import { sha256 } from "../store/store.ts";
+import { isMissing, sha256 } from "../store/store.ts";
 import type { Store } from "../store/store.ts";
 import type { RuntimePack } from "./pack.ts";
 import { launch } from "./tools.ts";
 import type { Trace } from "./trace.ts";
 
-/** Test-only: kill the build right before or right after the executable is replaced. */
-export type PublishFault = "kill-before-publish" | "kill-after-publish";
+/**
+ * Test-only: stop the build once it linked, so a test can resume, race or cancel it,
+ * or kill it right before or right after the executable is replaced.
+ */
+export type PublishFault =
+	| "stop-before-publish"
+	| "kill-before-publish"
+	| "kill-after-publish";
 
 export interface LinkRequest {
 	readonly pack: RuntimePack;
@@ -24,6 +35,13 @@ export interface LinkRequest {
 	readonly order: ReadonlyArray<string>;
 	readonly output: string;
 	readonly store: Store;
+	/**
+	 * Rereads the build's inputs and returns the first one whose bytes differ from what
+	 * the build read. A build with a changed input is stale and publishes nothing.
+	 */
+	readonly changedInput: () => string | undefined;
+	/** Persists the records that describe the published product. */
+	readonly commit: (product: PublishedProduct) => void;
 	readonly fault?: PublishFault;
 }
 
@@ -37,9 +55,14 @@ export interface PublishedProduct {
  * Links with Apple `ld`, found by name through `xcrun`, and publishes atomically.
  * `ld` writes into a private directory next to the destination under the final file
  * name, because its ad hoc signature embeds that name; the rename then replaces the
- * previous executable in one step, so a failed or killed build leaves the last good
- * one intact. The staging directory carries the builder's pid, so a later build can
- * remove what a killed one left behind.
+ * previous executable in one step, so a failed, cancelled or killed build leaves the
+ * last good one intact. The staging directory carries the builder's pid, so a later
+ * build can remove what a killed one left behind.
+ *
+ * Builds publishing to one destination take turns under its lock, which covers the
+ * input recheck, the rename and the commit. A build that linked from inputs that
+ * changed since therefore cannot replace a product that a newer build published,
+ * and records always describe the executable they sit next to.
  */
 export function linkAndPublish(trace: Trace, request: LinkRequest): PublishedProduct {
 	const ld = findLinker(trace);
@@ -78,11 +101,27 @@ export function linkAndPublish(trace: Trace, request: LinkRequest): PublishedPro
 			trace.count("productBytesHashed", bytes.length);
 			trace.count("outputBytes", bytes.length);
 			const digest = sha256(bytes);
-			if (request.fault === "kill-before-publish") process.kill(process.pid, "SIGKILL");
-			renameSync(staged, request.output);
-			if (request.fault === "kill-after-publish") process.kill(process.pid, "SIGKILL");
-			trace.mark("published");
-			return { path: request.output, digest, size: bytes.length };
+			if (!isExecutable(staged))
+				throw new Error(`ld produced ${request.output} without execute permission`);
+			if (request.fault === "stop-before-publish") process.kill(process.pid, "SIGSTOP");
+			const unlock = lockDestination(directory, name, trace);
+			try {
+				const changed = request.changedInput();
+				if (changed !== undefined) {
+					throw new Error(
+						`${changed} changed during the build; ${request.output} was not replaced, build again to publish the change`,
+					);
+				}
+				if (request.fault === "kill-before-publish") process.kill(process.pid, "SIGKILL");
+				renameSync(staged, request.output);
+				if (request.fault === "kill-after-publish") process.kill(process.pid, "SIGKILL");
+				trace.mark("published");
+				const product = { path: request.output, digest, size: bytes.length };
+				request.commit(product);
+				return product;
+			} finally {
+				unlock();
+			}
 		});
 	} finally {
 		rmSync(staging, { recursive: true, force: true });
@@ -105,7 +144,94 @@ function findLinker(trace: Trace): string {
 	return linker;
 }
 
-/** Removes staging directories of builds for this destination whose process is gone. */
+/**
+ * Takes the destination's publication lock, `.<name>.lock`, which holds its owner's
+ * pid. It appears atomically with that content, as a hard link to a claim file the
+ * build wrote first. A live owner holds it only to recheck, rename and commit, so it
+ * is waited for; a dead owner's lock is broken.
+ */
+function lockDestination(directory: string, name: string, trace: Trace): () => void {
+	const lock = path.join(directory, `.${name}.lock`);
+	const claim = path.join(
+		directory,
+		`.${name}.${process.pid}.${randomBytes(4).toString("hex")}.claim`,
+	);
+	writeFileSync(claim, `${process.pid}\n`);
+	const pause = new Int32Array(new SharedArrayBuffer(4));
+	try {
+		for (let attempt = 0; ; attempt++) {
+			try {
+				linkSync(claim, lock);
+				return () => rmSync(lock, { force: true });
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+			}
+			const owner = lockOwner(lock);
+			if (owner === undefined) continue;
+			// Publications never nest, so this process's own pid on the lock is a dead build's.
+			if (owner === 0 || owner === process.pid || !isAlive(owner)) {
+				breakLock(directory, name, lock, owner);
+				continue;
+			}
+			if (attempt === 0) trace.count("publishWaits");
+			Atomics.wait(pause, 0, 0, 5);
+		}
+	} finally {
+		rmSync(claim, { force: true });
+	}
+}
+
+/**
+ * Removes a dead owner's lock. It is renamed aside first, so of two builds breaking
+ * it at once only one removes it. If the file renamed aside names another owner, a
+ * concurrent build broke the lock and took it in between, and it is linked back.
+ */
+function breakLock(directory: string, name: string, lock: string, owner: number): void {
+	const aside = path.join(
+		directory,
+		`.${name}.${process.pid}.${randomBytes(4).toString("hex")}.broken`,
+	);
+	try {
+		renameSync(lock, aside);
+	} catch (error) {
+		if (isMissing(error)) return;
+		throw error;
+	}
+	try {
+		if (lockOwner(aside) !== owner) linkSync(aside, lock);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+	} finally {
+		rmSync(aside, { force: true });
+	}
+}
+
+/** The pid a lock names, 0 when it names none, or undefined when the lock is gone. */
+function lockOwner(lock: string): number | undefined {
+	let text: string;
+	try {
+		text = readFileSync(lock, "utf8");
+	} catch (error) {
+		if (isMissing(error)) return undefined;
+		throw error;
+	}
+	const pid = Number(text.trim());
+	return Number.isInteger(pid) && pid > 0 ? pid : 0;
+}
+
+function isExecutable(file: string): boolean {
+	try {
+		accessSync(file, constants.X_OK);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Removes what builds for this destination left behind when their process died:
+ * staging directories, lock claims and broken locks, all named after their pid.
+ */
 function reclaimStaging(directory: string, name: string): void {
 	const prefix = `.${name}.`;
 	for (const entry of readdirSync(directory)) {

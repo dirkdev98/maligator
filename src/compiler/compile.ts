@@ -68,8 +68,7 @@ export function emitFamily(
 	target: TargetOptions,
 	profile?: StageProfile,
 ): EmittedFamily {
-	const lowered = module.families.get(name);
-	if (!lowered) throw new Error(`${module.outline.id} has no family ${name}`);
+	const lowered = module.family(name);
 	const { id, role } = module.outline;
 	const lap = stageTimer(profile);
 

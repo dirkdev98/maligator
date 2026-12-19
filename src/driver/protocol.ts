@@ -1,4 +1,9 @@
-import type { FamilyInputs, ModuleOutline, TargetOptions } from "../compiler/compile.ts";
+import type {
+	FamilyInputs,
+	FamilySummary,
+	ModuleOutline,
+	TargetOptions,
+} from "../compiler/compile.ts";
 import type { Diagnostic } from "../compiler/diagnostics.ts";
 import type { ModuleRole } from "../compiler/graph.ts";
 
@@ -16,6 +21,11 @@ export interface CompileRequest {
 	readonly role: ModuleRole;
 	readonly digest: string;
 	readonly source: Uint8Array;
+	/**
+	 * Family summaries of a revision of this module that the coordinator holds a
+	 * record of; declarations they still describe are not lowered unless emitted.
+	 */
+	readonly previous: ReadonlyArray<FamilySummary>;
 	/**
 	 * Families to emit; null emits every family whose facts are available, and an
 	 * empty list only returns the outline and keeps the module resident.
@@ -70,8 +80,12 @@ export interface FamilyOutput {
 }
 
 export interface JobStats {
+	/** Module sources opened and parsed. */
 	bodyOpens: number;
 	parses: number;
+	/** Top-level declarations lowered, each with its closures. */
+	bodyLoads: number;
+	/** Families lowered to SSA. */
 	lowerings: number;
 	emissions: number;
 	segmentWrites: number;

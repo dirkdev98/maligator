@@ -57,6 +57,7 @@ export function probeTransfer(graph: GeneratedGraph, pack: string) {
 				role,
 				digest: sha256(source),
 				source,
+				previous: [],
 				want: null,
 				facts: {},
 				target,

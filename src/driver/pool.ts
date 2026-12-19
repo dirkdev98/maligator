@@ -502,6 +502,7 @@ export class Scheduler {
 		}
 		trace.count("bodyOpens", reply.stats.bodyOpens);
 		trace.count("parses", reply.stats.parses);
+		trace.count("bodyLoads", reply.stats.bodyLoads);
 		trace.count("lowerings", reply.stats.lowerings);
 		trace.count("emissions", reply.stats.emissions);
 		trace.count("segmentWrites", reply.stats.segmentWrites);

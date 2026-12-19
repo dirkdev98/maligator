@@ -1,4 +1,12 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+	accessSync,
+	constants,
+	lstatSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	statSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import {
@@ -121,7 +129,7 @@ interface ProductHead {
 	readonly root: string;
 	readonly entry: string;
 	readonly observations: ReadonlyArray<Observation>;
-	/** In discovery order, which is also link order. */
+	/** In link order. */
 	readonly modules: ReadonlyArray<HeadModule>;
 	readonly product: { readonly digest: string; readonly size: number };
 }
@@ -140,13 +148,7 @@ class Observer {
 	peek(file: string): { bytes: Uint8Array | null; digest: string | null } {
 		let seen = this.#seen.get(file);
 		if (seen) return seen;
-		let bytes: Uint8Array | null = null;
-		try {
-			bytes = readFileSync(file);
-		} catch (error) {
-			const code = (error as NodeJS.ErrnoException).code;
-			if (code !== "ENOENT" && code !== "EISDIR" && code !== "ENOTDIR") throw error;
-		}
+		const bytes = readInput(file);
 		this.#trace.count("sourceChecks");
 		this.#trace.count("sourceBytesRead", bytes?.length ?? 0);
 		seen = { bytes, digest: bytes === null ? null : sha256(bytes) };
@@ -271,6 +273,9 @@ interface Node {
 	bucket: Bucket | undefined;
 	record: ModuleRecord | undefined;
 	recordLoaded: boolean;
+	/** The record of the revision the previous head linked, when the source changed since. */
+	priorRecord: ModuleRecord | undefined;
+	priorRecordLoaded: boolean;
 	resolving: boolean;
 	/** The module record must be rewritten: new outline or new families. */
 	changed: boolean;
@@ -307,6 +312,8 @@ class BuildRun {
 	readonly #diagnostics: Array<Diagnostic> = [];
 	readonly #segments = new Map<string, Uint8Array | null>();
 	readonly #freshSegments = new Map<string, number>();
+	/** Objects whose stored bytes failed verification: no record may supply them again. */
+	readonly #unreadable = new Set<string>();
 	/** Solved once per build, only when some module defines or reads constants. */
 	#program: ProgramFacts | undefined;
 	/** Modules whose resolution waits for the program's facts. */
@@ -330,6 +337,7 @@ class BuildRun {
 				),
 			);
 			trace.details.changedInputs = changed.map((entry) => entry.path);
+			trace.count("changedFiles", changed.length);
 			if (changed.length === 0) {
 				const intact = trace.stage("verify-product", () =>
 					productIntact(this.#c.output, previous.product, trace),
@@ -469,6 +477,8 @@ class BuildRun {
 			bucket: undefined,
 			record: undefined,
 			recordLoaded: false,
+			priorRecord: undefined,
+			priorRecordLoaded: false,
 			resolving: false,
 			changed: false,
 		};
@@ -570,6 +580,7 @@ class BuildRun {
 					role: node.role,
 					digest: node.digest,
 					source: node.source,
+					previous: this.#previousSummaries(node),
 					want: request.want,
 					facts: request.facts ?? {},
 					target: this.#c.target,
@@ -590,8 +601,23 @@ class BuildRun {
 		);
 	}
 
+	/**
+	 * Summaries the compile job may reuse instead of lowering: this revision's own,
+	 * or the previous revision's, whose unedited declarations still match.
+	 */
+	#previousSummaries(node: Node): ReadonlyArray<FamilySummary> {
+		return (
+			(
+				node.outline ??
+				this.#moduleRecord(node)?.outline ??
+				this.#priorRecord(node)?.outline
+			)?.families ?? []
+		);
+	}
+
 	/** Re-resolves an unchanged module whose imported interfaces changed. */
 	#reopen(node: Node): void {
+		this.#c.trace.count("modulesReopened");
 		// A changed module resolves after every outline arrived, so it already read the new interfaces.
 		if (node.resolving) return;
 		if (node.outline === undefined) {
@@ -672,7 +698,11 @@ class BuildRun {
 				});
 				continue;
 			}
-			const reusable = key === "" ? undefined : known.get(key);
+			const candidate = key === "" ? undefined : known.get(key);
+			const reusable =
+				candidate && !this.#unreadable.has(candidate.output.object)
+					? candidate
+					: undefined;
 			if (reusable) {
 				slots.push({ state: reusable, fresh: false });
 				continue;
@@ -730,6 +760,7 @@ class BuildRun {
 					role: node.role,
 					digest: node.digest,
 					source: node.source,
+					previous: this.#previousSummaries(node),
 					want: names,
 					facts: missing,
 					target,
@@ -819,6 +850,7 @@ class BuildRun {
 			new Map(nodes.map((node) => [node.id, node.outline!])),
 		);
 		this.#c.trace.count("programSolves");
+		this.#c.trace.count("solverVisits", this.#program.visits);
 		const reported = new Set(
 			this.#diagnostics.map((diagnostic) => JSON.stringify(diagnostic)),
 		);
@@ -845,14 +877,18 @@ class BuildRun {
 	/** The record of the module's previous revision, whose unchanged families still match by key. */
 	#priorRecord(node: Node): ModuleRecord | undefined {
 		if (!node.prior || node.prior.digest === node.digest) return undefined;
-		return this.#c.durable?.getRecord<ModuleRecord>(
-			"module",
-			moduleKey(this.#c.compiler, {
-				id: node.id,
-				role: node.role,
-				digest: node.prior.digest,
-			}),
-		);
+		if (!node.priorRecordLoaded) {
+			node.priorRecordLoaded = true;
+			node.priorRecord = this.#c.durable?.getRecord<ModuleRecord>(
+				"module",
+				moduleKey(this.#c.compiler, {
+					id: node.id,
+					role: node.role,
+					digest: node.prior.digest,
+				}),
+			);
+		}
+		return node.priorRecord;
 	}
 
 	async #run(
@@ -920,11 +956,13 @@ class BuildRun {
 			});
 			lost = trace.stage("buckets", () => this.#assembleBuckets());
 			if (lost.length > 0)
-				throw new Error(`cannot recover ${lost.map((node) => node.id).join(", ")}`);
+				throw new Error(
+					`stored objects of ${lost.map((node) => node.id).join(", ")} failed verification again after they were emitted anew; nothing was linked`,
+				);
 		}
 		trace.mark("records");
 		await trace.stageAsync("release", () => scheduler.releaseAll());
-		const modules = [...this.#nodes.values()];
+		const modules = this.#linkOrder();
 		// Nothing links, publishes or persists unless every reference resolves.
 		verifySymbolClosure(
 			modules.flatMap((node) =>
@@ -936,18 +974,26 @@ class BuildRun {
 			),
 			modules.flatMap((node) => (node.families ? [] : node.prior!.symbols)),
 		);
+		const inputs = modules.map((node) => store.segmentPath(node.bucket!.archive));
+		for (const input of [...inputs, ...this.#c.pack.linkInputs]) {
+			trace.count("linkInputs");
+			trace.count("linkInputBytes", statSync(input).size);
+		}
+		this.#countChangedObjects();
+		const observations = this.#observations ?? this.#observer.observations();
+		const { fault } = this.#c.options;
 		const product = linkAndPublish(trace, {
 			pack: this.#c.pack,
-			inputs: modules.map((node) => store.segmentPath(node.bucket!.archive)),
+			inputs,
 			order: modules.flatMap((node) => this.#symbols(node)),
 			output: this.#c.output,
 			store,
-			...(this.#c.options.fault === "kill-before-publish" ||
-			this.#c.options.fault === "kill-after-publish"
-				? { fault: this.#c.options.fault }
-				: {}),
+			changedInput: () =>
+				trace.stage("recheck-inputs", () => this.#changedInput(observations)),
+			commit: (published) =>
+				trace.stage("persist", () => this.#persist(modules, observations, published)),
+			...(fault === undefined || fault === "duplicate-late-reply" ? {} : { fault }),
 		});
-		trace.stage("persist", () => this.#persist(modules, product));
 		return this.#finish(
 			modules.some((node) => node.compileJob !== undefined || node.changed) ||
 				trace.counters.emissions > 0
@@ -957,9 +1003,75 @@ class BuildRun {
 		);
 	}
 
+	/**
+	 * Modules in JavaScript evaluation order: depth first from the entry, each module
+	 * after the modules it imports, in the order its source imports them. Discovery
+	 * follows whichever compile reply arrives first, so linking in discovery order
+	 * would make the executable depend on the schedule.
+	 */
+	#linkOrder(): Array<Node> {
+		const entry = [...this.#nodes.values()].find((node) => node.role === "entry")!;
+		const ordered: Array<Node> = [];
+		const visited = new Set([entry.id]);
+		// Iterative, because an import chain can be as long as the program.
+		const stack = [{ node: entry, next: 0 }];
+		while (stack.length > 0) {
+			const top = stack.at(-1)!;
+			const imports = top.node.imports ?? top.node.prior!.imports;
+			if (top.next === imports.length) {
+				ordered.push(top.node);
+				stack.pop();
+				continue;
+			}
+			const imported = this.#nodes.get(imports[top.next++]!)!;
+			if (visited.has(imported.id)) continue;
+			visited.add(imported.id);
+			stack.push({ node: imported, next: 0 });
+		}
+		if (ordered.length !== this.#nodes.size)
+			throw new Error(
+				`${this.#nodes.size - ordered.length} modules are not reachable from the entry`,
+			);
+		return ordered;
+	}
+
+	/** The first observed input whose bytes on disk differ from what this build read. */
+	#changedInput(observations: ReadonlyArray<Observation>): string | undefined {
+		const { trace } = this.#c;
+		for (const observation of observations) {
+			const bytes = readInput(observation.path);
+			trace.count("inputsRechecked");
+			trace.count("inputBytesRechecked", bytes?.length ?? 0);
+			if ((bytes === null ? null : sha256(bytes)) !== observation.digest)
+				return observation.path;
+		}
+		return undefined;
+	}
+
 	#symbols(node: Node): Array<string> {
 		if (node.families) return node.families.map((family) => family.state.output.symbol);
 		return [...node.prior!.symbols];
+	}
+
+	/** Counts families whose object differs from the one the previous product linked under their symbol. */
+	#countChangedObjects(): void {
+		for (const node of this.#nodes.values()) {
+			if (!node.families) continue;
+			const linked = new Map<string, string>();
+			const prior = node.prior;
+			if (prior) {
+				const record =
+					prior.digest === node.digest
+						? this.#moduleRecord(node)
+						: this.#priorRecord(node);
+				for (const family of (record && linkedFamilies(record, prior)) ?? [])
+					linked.set(family.output.symbol, family.output.object);
+			}
+			for (const { state } of node.families) {
+				if (linked.get(state.output.symbol) !== state.output.object)
+					this.#c.trace.count("objectsChanged");
+			}
+		}
 	}
 
 	/**
@@ -977,6 +1089,8 @@ class BuildRun {
 				if (family.fresh) {
 					const segment = family.state.output.segment;
 					this.#freshSegments.set(segment, (this.#freshSegments.get(segment) ?? 0) + 1);
+					// The emitting job wrote or compared these bytes, so an earlier failed read is stale.
+					this.#segments.delete(segment);
 				}
 			}
 		}
@@ -1059,45 +1173,53 @@ class BuildRun {
 
 	#member(output: FamilyRecord): Uint8Array | undefined {
 		const segment = this.#segment(output.segment);
-		if (segment === undefined) return undefined;
-		return segmentPayload(segment, {
+		if (segment === undefined) {
+			this.#unreadable.add(output.object);
+			return undefined;
+		}
+		const bytes = segmentPayload(segment, {
 			offset: output.offset,
 			length: output.objectSize,
 			digest: output.object,
 		});
+		if (bytes !== undefined) {
+			this.#c.trace.count("cachedObjectReads");
+			this.#c.trace.count("cachedObjectBytesRead", bytes.length);
+		} else this.#unreadable.add(output.object);
+		return bytes;
 	}
 
-	/** Re-emits every family of a module whose stored bytes failed verification. */
+	/**
+	 * Re-emits the families of a module whose stored bytes failed verification. Every
+	 * family its records offer, for this revision or the previous one, is verified
+	 * first, so resolution emits each one whose bytes are gone instead of reusing it.
+	 */
 	#recover(node: Node): void {
 		const { trace } = this.#c;
 		trace.count("moduleVisits");
-		const unreadable = (node.families ?? []).filter(
-			(family) => this.#member(family.state.output) === undefined,
-		);
-		const record = this.#moduleRecord(node) ?? this.#priorRecord(node);
-		if (node.outline === undefined && record) node.outline = record.outline;
+		const record = this.#moduleRecord(node);
+		const prior = this.#priorRecord(node);
+		for (const family of [
+			...(node.families ?? []).map((slot) => slot.state),
+			...(record?.families ?? []),
+			...(prior?.families ?? []),
+		])
+			this.#member(family.output);
+		node.outline ??= (record ?? prior)?.outline;
 		node.families = undefined;
 		node.bucket = undefined;
 		node.resolving = false;
 		node.emitted.clear();
-		const skip = new Set(unreadable.map((family) => family.state.key));
-		// Forget records whose bytes are gone, so resolution emits those families again.
-		node.record = record
-			? {
-					outline: record.outline,
-					families: record.families.filter(
-						(family) =>
-							!skip.has(family.key) && this.#member(family.output) !== undefined,
-					),
-				}
-			: undefined;
-		node.recordLoaded = true;
 		if (node.outline === undefined) {
 			this.#compile(node, { want: [], afterOutline: () => this.#resolve(node) });
 		} else this.#resolve(node);
 	}
 
-	#persist(modules: ReadonlyArray<Node>, product: PublishedProduct): void {
+	#persist(
+		modules: ReadonlyArray<Node>,
+		observations: ReadonlyArray<Observation>,
+		product: PublishedProduct,
+	): void {
 		const { options, compiler, productKey, store, trace } = this.#c;
 		if (options.persistence === "off") return;
 		const records: Array<{ kind: string; key: string; value: unknown }> = [];
@@ -1119,7 +1241,7 @@ class BuildRun {
 			schema: 2,
 			root: this.#rootDirectory,
 			entry: this.#c.entry,
-			observations: this.#observations ?? this.#observer.observations(),
+			observations,
 			modules: modules.map((node) => ({
 				id: node.id,
 				path: node.path,
@@ -1158,6 +1280,13 @@ class BuildRun {
 				store.counters.recordBytesWritten,
 		});
 		trace.counters.segmentWrites += store.counters.segmentWrites;
+		// Validation hashing only: observed inputs, verified store reads and the product.
+		trace.counters.bytesHashed =
+			trace.counters.sourceBytesRead +
+			trace.counters.inputBytesRechecked +
+			store.counters.segmentBytesRead +
+			store.counters.blobBytesRead +
+			trace.counters.productBytesHashed;
 		trace.details.mode = mode;
 		trace.details.storeCounters = { ...store.counters };
 		if (!this.#c.options.listFamilies) return { mode, product, trace };
@@ -1197,18 +1326,8 @@ class BuildRun {
 			"module",
 			moduleKey(this.#c.compiler, node),
 		);
-		if (!prior || !record) return [];
-		const bySymbol = new Map<string, FamilyState>();
-		for (const family of [...record.families].reverse())
-			bySymbol.set(family.output.symbol, family);
-		const current = prior.symbols.map((symbol) => bySymbol.get(symbol));
-		if (current.some((family) => family === undefined)) return [];
-		if (
-			membersDigest(current.map((family) => family!.output.object)) !==
-			prior.bucket.members
-		)
-			return [];
-		return current.map((state) => ({ state: state!, fresh: false, action }));
+		const current = prior && record && linkedFamilies(record, prior);
+		return (current ?? []).map((state) => ({ state, fresh: false, action }));
 	}
 }
 
@@ -1233,6 +1352,27 @@ function familyRecordKey(
 		inputs,
 		target,
 	);
+}
+
+/**
+ * The families a head module linked, found in its record by symbol, or undefined
+ * when the record no longer holds exactly the bucket's members.
+ */
+function linkedFamilies(
+	record: ModuleRecord,
+	prior: HeadModule,
+): Array<FamilyState> | undefined {
+	const bySymbol = new Map<string, FamilyState>();
+	for (const family of [...record.families].reverse())
+		bySymbol.set(family.output.symbol, family);
+	const current: Array<FamilyState> = [];
+	for (const symbol of prior.symbols) {
+		const family = bySymbol.get(symbol);
+		if (family === undefined) return undefined;
+		current.push(family);
+	}
+	const members = membersDigest(current.map((family) => family.output.object));
+	return members === prior.bucket.members ? current : undefined;
 }
 
 function moduleKey(
@@ -1274,6 +1414,11 @@ function estimateEmitUs(families: number): number {
 	return 50 * families;
 }
 
+/**
+ * Whether the destination still is the published product: a regular file, not a
+ * link to one, that this user can execute and that holds the published bytes.
+ * Anything else is relinked, so a successful build always leaves a runnable product.
+ */
 function productIntact(
 	output: string,
 	product: { readonly digest: string; readonly size: number },
@@ -1281,12 +1426,26 @@ function productIntact(
 ): boolean {
 	let bytes: Uint8Array;
 	try {
+		const stat = lstatSync(output);
+		if (!stat.isFile() || stat.size !== product.size) return false;
+		accessSync(output, constants.X_OK);
 		bytes = readFileSync(output);
 	} catch {
 		return false;
 	}
 	trace.count("productBytesHashed", bytes.length);
-	return bytes.length === product.size && sha256(bytes) === product.digest;
+	return sha256(bytes) === product.digest;
+}
+
+/** The bytes of an input, or null when nothing readable is at that path. */
+function readInput(file: string): Uint8Array | null {
+	try {
+		return readFileSync(file);
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code !== "ENOENT" && code !== "EISDIR" && code !== "ENOTDIR") throw error;
+		return null;
+	}
 }
 
 /**

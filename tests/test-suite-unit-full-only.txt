@@ -35,6 +35,9 @@ tests/poc/pack-runtime-boundary.test.ts
 tests/poc/two-function.test.ts
 tests/compiler/cli-language.test.ts
 tests/poc/restart.test.ts
+tests/poc/integrity.test.ts
+tests/poc/link-order.test.ts
+tests/poc/locality.test.ts
 tests/poc/semantic.test.ts
 tests/poc/scheduling.test.ts
 tests/poc/watch.test.ts

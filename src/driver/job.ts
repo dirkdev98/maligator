@@ -13,10 +13,10 @@ type UnplacedOutput = Omit<FamilyOutput, "segment" | "offset">;
 
 /**
  * Runs compile jobs for the modules a worker owns. The analyzed module, with its
- * lowered SSA, stays resident here from its outline until the coordinator releases
- * it, so families that wait for import facts, or that the coordinator decides to
- * emit only after comparing the outline with its records, are emitted without the
- * body ever crossing threads.
+ * parse and whatever SSA it lowered, stays resident here from its outline until the
+ * coordinator releases it, so families that wait for import facts, or that the
+ * coordinator decides to emit only after comparing the outline with its records,
+ * are lowered and emitted without the body ever crossing threads.
  */
 export class JobHandler {
 	readonly #store: Store;
@@ -32,6 +32,7 @@ export class JobHandler {
 		const stats: JobStats = {
 			bodyOpens: 0,
 			parses: 0,
+			bodyLoads: 0,
 			lowerings: 0,
 			emissions: 0,
 			segmentWrites: 0,
@@ -54,6 +55,11 @@ export class JobHandler {
 			}
 			const key = `${request.moduleId}@${request.digest}`;
 			let module = this.#resident.get(key);
+			// A resident module lowers declarations on demand, so emit jobs lower too.
+			const before =
+				request.type === "compile" || !module
+					? { declarations: 0, families: 0 }
+					: { ...module.work };
 			if (request.type === "compile") {
 				const started = performance.now();
 				stats.bodyOpens++;
@@ -66,10 +72,9 @@ export class JobHandler {
 					request.moduleId,
 					request.role,
 					new TextDecoder().decode(request.source),
-					{ digest: sha256 },
+					{ digest: sha256, previous: request.previous },
 				);
 				stats.parses++;
-				stats.lowerings += module.families.size;
 				stats.analyzeMs = performance.now() - started;
 				this.#resident.set(key, module);
 			} else if (!module) {
@@ -111,6 +116,8 @@ export class JobHandler {
 				offset: stored!.entries[index]!.offset,
 			}));
 			stats.emitMs = performance.now() - started;
+			stats.bodyLoads = module.work.declarations - before.declarations;
+			stats.lowerings = module.work.families - before.families;
 			return {
 				ok: true,
 				job: request.job,

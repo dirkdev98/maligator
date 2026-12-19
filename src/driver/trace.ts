@@ -80,17 +80,33 @@ export interface JobSpan {
 	readonly postMs: number | undefined;
 }
 
+/**
+ * Work counters of one build. An edit is judged by them separately: `sourceChecks`
+ * observations checked and `changedFiles` that differed; `bodyOpens` modules parsed,
+ * `bodyLoads` declarations lowered and `lowerings` families lowered; `solverVisits`
+ * fact evaluations; `emissions` and `objectsChanged` against the previous product;
+ * `cachedObjectReads` stored objects read back to assemble link inputs;
+ * `bytesHashed` by the coordinator. Dependency traversal (`moduleVisits`,
+ * `modulesReopened`, `familyVisits`), integrity verification (`linkInputsVerified`,
+ * `productBytesHashed`, and `inputsRechecked` right before publication) and what `ld`
+ * reads (`linkInputs`) stay separate.
+ */
 export const COUNTERS = [
 	"sourceChecks",
 	"sourceBytesRead",
+	"changedFiles",
 	"bodyOpens",
 	"parses",
+	"bodyLoads",
 	"lowerings",
+	"solverVisits",
 	"emissions",
+	"objectsChanged",
 	"workerLaunches",
 	"jobs",
 	"rejectedReplies",
 	"moduleVisits",
+	"modulesReopened",
 	"familyVisits",
 	"familyKeys",
 	"programSolves",
@@ -101,14 +117,22 @@ export const COUNTERS = [
 	"segmentWrites",
 	"blobReads",
 	"blobWrites",
+	"cachedObjectReads",
+	"cachedObjectBytesRead",
 	"bucketsAssembled",
 	"bucketsReused",
 	"linkInputsVerified",
 	"linkInputBytesVerified",
 	"linkJobs",
+	"linkInputs",
+	"linkInputBytes",
 	"toolLaunches",
 	"outputBytes",
 	"productBytesHashed",
+	"inputsRechecked",
+	"inputBytesRechecked",
+	"publishWaits",
+	"bytesHashed",
 ] as const;
 
 export type Counter = (typeof COUNTERS)[number];

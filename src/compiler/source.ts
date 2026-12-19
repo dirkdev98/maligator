@@ -15,22 +15,31 @@ import { SsaBuilder } from "./ssa.ts";
 import { verifySsa } from "./verify.ts";
 
 /**
- * Parses one module, lowers every function family it declares to SSA, optimizes
- * each family on its own and summarizes it. The accepted subset: named relative
- * imports of functions and constants, function declarations, module constants with
- * constant initializers, `const`/`let` locals with assignment and update, `if`,
- * `?:`, `&&`, `||`, `while`, `do`/`while`, `for`, `break`, `continue`, arithmetic
- * and comparison operators, direct calls, calls of function values, arrow functions
- * over the bindings of the function that creates them, array literals, array
- * destructuring in declarations, `Number(x)`, `process.argv[k]` and `console.log`.
- * Anything else is rejected with a diagnostic naming the construct, never compiled
- * into something else.
+ * Parses one module and lowers its top-level declarations to SSA, optimizes each
+ * family on its own and summarizes it. A declaration whose summaries an earlier
+ * revision supplies is lowered only once one of its families is emitted; parsing
+ * always covers the whole module, so every early error is still reported.
+ *
+ * The accepted subset: named relative imports of functions and constants, function
+ * declarations, module constants with constant initializers, `const`/`let` locals
+ * with assignment and update, `if`, `?:`, `&&`, `||`, `while`, `do`/`while`, `for`,
+ * `break`, `continue`, arithmetic and comparison operators, direct calls, calls of
+ * function values, arrow functions over the bindings of the function that creates
+ * them, array literals, array destructuring in declarations, `Number(x)`,
+ * `process.argv[k]` and `console.log`. Anything else is rejected with a diagnostic
+ * naming the construct, never compiled into something else.
  */
 
 export interface AnalyzeOptions {
 	/** Digests a family's canonical bytes; the host owns hashing. */
 	readonly digest: (bytes: Uint8Array) => string;
 	readonly profile?: StageProfile;
+	/**
+	 * Family summaries of an earlier revision of the module. A declaration whose
+	 * identity matches one of theirs takes its summaries from there, and its body is
+	 * lowered only when one of its families is emitted.
+	 */
+	readonly previous?: ReadonlyArray<FamilySummary>;
 }
 
 export interface ImportRecord {
@@ -70,6 +79,12 @@ export interface FamilySummary {
 	 * to, without source positions, so an edit to a sibling leaves it unchanged.
 	 */
 	readonly body: string;
+	/**
+	 * Identity of the top-level declaration whose lowering produces this family: its
+	 * source text, export and the module bindings its names resolve to. An equal
+	 * identity lowers to equal summaries, so a later revision reuses them unlowered.
+	 */
+	readonly declaration: string;
 	/** Import bindings this family calls. */
 	readonly consumes: ReadonlyArray<{
 		readonly specifier: string;
@@ -108,9 +123,14 @@ export interface ModuleOutline {
 
 export interface AnalyzedModule {
 	readonly outline: ModuleOutline;
-	/** Optimized SSA per family, before facts specialize it. */
-	readonly families: ReadonlyMap<string, FamilyIr>;
 	readonly text: string;
+	/**
+	 * The optimized SSA of a family, before facts specialize it. A declaration whose
+	 * summaries were reused is lowered on first use and must reproduce them.
+	 */
+	family(name: string): FamilyIr;
+	/** Declarations lowered so far, and the families their lowering produced. */
+	readonly work: { readonly declarations: number; readonly families: number };
 }
 
 type ModuleBinding =
@@ -126,6 +146,15 @@ interface ModuleContext {
 		string,
 		{ ir: FamilyIr; lowering: FamilyLowering; exported: boolean }
 	>;
+}
+
+/** A top-level declaration and everything its lowering produces. */
+interface LoweringUnit {
+	readonly name: string;
+	readonly identity: string;
+	readonly run: (context: ModuleContext) => void;
+	summaries: ReadonlyArray<FamilySummary> | undefined;
+	lowered: ReadonlyMap<string, FamilyIr> | undefined;
 }
 
 interface Binding {
@@ -313,21 +342,6 @@ export function analyzeModule(
 	}
 	if (diagnostics.length > 0) throw new CompileError(diagnostics);
 
-	const context: ModuleContext = { scope, reject, lowered: new Map() };
-	if (role === "entry")
-		new FamilyLowering(context, MODULE_BODY, "module", null, 0).lowerModuleBody(body);
-	for (const { node, exported } of functions) {
-		new FamilyLowering(
-			context,
-			node.id!.name,
-			"function",
-			null,
-			node.params.length,
-		).lowerFunction(node, exported);
-	}
-	if (diagnostics.length > 0) throw new CompileError(diagnostics);
-	lap("ssa");
-
 	const exports: Array<{ name: string; interface: ExportInterface }> = [];
 	for (const { node, exported } of functions) {
 		if (!exported) continue;
@@ -365,50 +379,179 @@ export function analyzeModule(
 		}
 	}
 
-	// Each family is optimized on its own; an owner's capture vector then holds what
-	// its surviving closures still read.
-	const optimized = new Map<string, FamilyIr>();
-	for (const [name, { ir }] of context.lowered) {
-		lap("ssa");
-		verifySsa(ir);
-		lap("verify");
-		const result = optimize(ir);
-		lap("optimize");
-		verifySsa(result);
-		lap("verify");
-		optimized.set(name, result);
-	}
-	const created = new Set<string>();
-	for (const ir of optimized.values()) {
-		for (let index = 0; index < ir.length; index++)
-			if (ir.op[index] === Op.Closure) created.add(ir.closures[ir.a[index]!]!);
-	}
-	const families: Array<FamilySummary> = [];
-	for (const [name, { lowering, exported }] of context.lowered) {
-		const ir = optimized.get(name)!;
-		if (ir.kind === "closure" && !created.has(name)) {
-			// Optimization removed every creation site, so the family has nothing to emit.
-			optimized.delete(name);
-			continue;
-		}
-		const captured = new Set<string>();
-		for (const closure of lowering.closures) {
-			const child = optimized.get(closure);
-			if (child && created.has(closure))
-				for (const key of capturesOf(child)) captured.add(key);
-		}
-		const layout = [...captured].sort(
-			(left, right) => lowering.ordinalOf(left) - lowering.ordinalOf(right),
+	// One unit per top-level declaration, its closures included, listed in the order
+	// a complete lowering lists their families: the entry body first, then functions.
+	const units: Array<LoweringUnit> = [];
+	if (role === "entry") {
+		units.push(
+			loweringUnit(MODULE_BODY, "module", false, body, (context) =>
+				new FamilyLowering(context, MODULE_BODY, "module", null, 0).lowerModuleBody(body),
+			),
 		);
-		families.push(summarize(ir, exported, lowering.owner, capturesOf(ir), layout));
+	}
+	for (const { node, exported } of functions) {
+		const name = node.id!.name;
+		units.push(
+			loweringUnit(name, "function", exported, [node], (context) =>
+				new FamilyLowering(
+					context,
+					name,
+					"function",
+					null,
+					node.params.length,
+				).lowerFunction(node, exported),
+			),
+		);
+	}
+	lap("identify");
+
+	const previous = new Map<string, Array<FamilySummary>>();
+	for (const summary of options.previous ?? []) {
+		const group = previous.get(summary.declaration);
+		if (group) group.push(summary);
+		else previous.set(summary.declaration, [summary]);
+	}
+	const work = { declarations: 0, families: 0 };
+	const unitOf = new Map<string, LoweringUnit>();
+	for (const unit of units) {
+		const reused = previous.get(unit.identity);
+		if (reused) unit.summaries = reused;
+	}
+	lower(
+		units.filter((unit) => unit.summaries === undefined),
+		lap,
+	);
+	for (const unit of units)
+		for (const summary of unit.summaries!) unitOf.set(summary.name, unit);
+
+	return {
+		outline: {
+			id,
+			role,
+			imports,
+			exports,
+			constants,
+			families: units.flatMap((unit) => unit.summaries!),
+		},
+		text,
+		work,
+		family(name: string): FamilyIr {
+			const unit = unitOf.get(name);
+			if (!unit) throw new Error(`${id} has no family ${name}`);
+			if (unit.lowered === undefined) {
+				const reused = unit.summaries;
+				lower([unit], stageTimer(options.profile));
+				// The reused summaries chose this family's record key, so the body about to
+				// be emitted must be the one they describe.
+				if (JSON.stringify(unit.summaries) !== JSON.stringify(reused))
+					throw new Error(
+						`${id}: declaration ${unit.name} no longer lowers to the summaries recorded for it`,
+					);
+			}
+			return unit.lowered!.get(name)!;
+		},
+	};
+
+	/**
+	 * What lowering a declaration reads: its source text and export, and the module
+	 * binding of every name it mentions, a name with no module binding included, since
+	 * declaring that name later changes what the body refers to.
+	 */
+	function loweringUnit(
+		name: string,
+		kind: FamilyKind,
+		exported: boolean,
+		nodes: ReadonlyArray<ESTree.Node>,
+		run: (context: ModuleContext) => void,
+	): LoweringUnit {
+		const names = new Set<string>();
+		const slices = nodes.map((node) => {
+			if (node.start === undefined || node.end === undefined)
+				throw new Error(`${id}: ${node.type} has no source range`);
+			collectNames(node, names);
+			return text.slice(node.start, node.end);
+		});
+		const bindings = [...names].sort().map((bound) => [bound, scope.get(bound) ?? null]);
+		const identity = options.digest(
+			encoder.encode(JSON.stringify([id, role, kind, name, exported, slices, bindings])),
+		);
+		return { name, identity, run, summaries: undefined, lowered: undefined };
 	}
 
-	lap("summarize");
-	return {
-		outline: { id, role, imports, exports, constants, families },
-		families: optimized,
-		text,
-	};
+	/**
+	 * Lowers declarations to optimized SSA and summarizes their families. Every
+	 * declaration is lowered before diagnostics are thrown, so one pass reports them all.
+	 */
+	function lower(batch: ReadonlyArray<LoweringUnit>, lap: (stage: string) => void): void {
+		if (batch.length === 0) return;
+		const contexts = batch.map((unit) => {
+			const context: ModuleContext = { scope, reject, lowered: new Map() };
+			unit.run(context);
+			work.declarations++;
+			work.families += context.lowered.size;
+			return context;
+		});
+		if (diagnostics.length > 0) throw new CompileError(diagnostics);
+		lap("ssa");
+		batch.forEach((unit, index) => {
+			const { summaries, lowered } = optimizeUnit(contexts[index]!, unit.identity, lap);
+			unit.summaries = summaries;
+			unit.lowered = lowered;
+		});
+		lap("summarize");
+	}
+
+	/**
+	 * Optimizes each family of one declaration on its own; an owner's capture vector
+	 * then holds what its surviving closures still read.
+	 */
+	function optimizeUnit(
+		context: ModuleContext,
+		declaration: string,
+		lap: (stage: string) => void,
+	): {
+		summaries: Array<FamilySummary>;
+		lowered: Map<string, FamilyIr>;
+	} {
+		const optimized = new Map<string, FamilyIr>();
+		for (const [name, { ir }] of context.lowered) {
+			lap("ssa");
+			verifySsa(ir);
+			lap("verify");
+			const result = optimize(ir);
+			lap("optimize");
+			verifySsa(result);
+			lap("verify");
+			optimized.set(name, result);
+		}
+		const created = new Set<string>();
+		for (const ir of optimized.values()) {
+			for (let index = 0; index < ir.length; index++)
+				if (ir.op[index] === Op.Closure) created.add(ir.closures[ir.a[index]!]!);
+		}
+		const summaries: Array<FamilySummary> = [];
+		for (const [name, { lowering, exported }] of context.lowered) {
+			const ir = optimized.get(name)!;
+			if (ir.kind === "closure" && !created.has(name)) {
+				// Optimization removed every creation site, so the family has nothing to emit.
+				optimized.delete(name);
+				continue;
+			}
+			const captured = new Set<string>();
+			for (const closure of lowering.closures) {
+				const child = optimized.get(closure);
+				if (child && created.has(closure))
+					for (const key of capturesOf(child)) captured.add(key);
+			}
+			const layout = [...captured].sort(
+				(left, right) => lowering.ordinalOf(left) - lowering.ordinalOf(right),
+			);
+			summaries.push(
+				summarize(ir, exported, lowering.owner, capturesOf(ir), layout, declaration),
+			);
+		}
+		return { summaries, lowered: optimized };
+	}
 
 	function collectImport(statement: ESTree.ImportDeclaration): void {
 		const specifier = String(statement.source.value);
@@ -537,6 +680,7 @@ export function analyzeModule(
 		owner: string | null,
 		captures: ReadonlyArray<string>,
 		layout: ReadonlyArray<string>,
+		declaration: string,
 	): FamilySummary {
 		const consumes: Array<{ specifier: string; imported: string }> = [];
 		const reads: Array<{ specifier: string | null; name: string }> = [];
@@ -568,6 +712,7 @@ export function analyzeModule(
 			exported,
 			params: ir.params,
 			body: options.digest(canonicalBytes(ir)),
+			declaration,
 			consumes,
 			reads,
 			closures,
@@ -583,6 +728,25 @@ function declarationOf(
 	statement: ESTree.Statement | ESTree.ModuleDeclaration,
 ): ESTree.Node | null {
 	return statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
+}
+
+const encoder = new TextEncoder();
+
+/** Adds the name of every identifier in a syntax tree, whatever role it plays there. */
+function collectNames(node: unknown, names: Set<string>): void {
+	if (Array.isArray(node)) {
+		for (const child of node) collectNames(child, names);
+		return;
+	}
+	if (node === null || typeof node !== "object") return;
+	const fields = node as Record<string, unknown>;
+	if (fields.type === "Identifier" && typeof fields.name === "string")
+		names.add(fields.name);
+	for (const key in fields) {
+		if (key === "loc") continue;
+		const value = fields[key];
+		if (value !== null && typeof value === "object") collectNames(value, names);
+	}
 }
 
 function capturesOf(ir: FamilyIr): Array<string> {

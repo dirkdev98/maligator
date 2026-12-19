@@ -1,19 +1,14 @@
 import { createHash, randomBytes } from "node:crypto";
-import {
-	mkdirSync,
-	readFileSync,
-	renameSync,
-	rmSync,
-	statSync,
-	writeFileSync,
-} from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 
 /**
  * A private, single-writer content-addressed store. Immutable files are named by
  * the SHA-256 of their bytes; keyed records are small JSON documents that point at
  * them. Every read of an immutable file is verified against its name, so damage is a
- * miss and never executable input. Writes go to a private temporary file first and
+ * miss and never executable input. A write whose name already exists compares the
+ * stored bytes with the new ones and replaces a damaged file, because the name alone
+ * proves nothing about bytes on disk. Writes go to a private temporary file first and
  * are then renamed into place, so a reader sees either nothing or the complete bytes.
  *
  * Small payloads are packed into segments, because one file per payload costs more
@@ -45,6 +40,9 @@ export interface StoreCounters {
 	recordMisses: number;
 	recordWrites: number;
 	recordBytesWritten: number;
+	/** Bytes of existing immutable files compared with new bytes of the same name. */
+	bytesCompared: number;
+	/** Damaged files found, on reads and on writes that replaced them. */
 	corrupt: number;
 }
 
@@ -90,6 +88,7 @@ export class Store {
 		recordMisses: 0,
 		recordWrites: 0,
 		recordBytesWritten: 0,
+		bytesCompared: 0,
 		corrupt: 0,
 	};
 	readonly #directories = new Set<string>();
@@ -106,11 +105,11 @@ export class Store {
 		return this.#immutablePath("segments", digest);
 	}
 
-	/** Stores bytes under their digest. An existing blob is kept: equal names mean equal bytes. */
+	/** Stores bytes under their digest, keeping an existing blob only when it holds them. */
 	putBlob(bytes: Uint8Array): { digest: string; path: string; written: boolean } {
 		const digest = sha256(bytes);
 		const file = this.blobPath(digest);
-		if (isFile(file)) {
+		if (this.#holds(file, bytes)) {
 			this.counters.blobHits++;
 			return { digest, path: file, written: false };
 		}
@@ -145,7 +144,7 @@ export class Store {
 			entries: encoded.entries,
 			size: encoded.bytes.length,
 		};
-		if (isFile(file)) {
+		if (this.#holds(file, encoded.bytes)) {
 			this.counters.segmentHits++;
 			return { ...base, written: false };
 		}
@@ -216,6 +215,21 @@ export class Store {
 			throw new Error(`invalid record address ${kind}/${key}`);
 		}
 		return path.join(this.root, "records", kind, `${key}.json`);
+	}
+
+	/** Whether `file` exists with exactly `bytes`; a different file under that name is damage. */
+	#holds(file: string, bytes: Uint8Array): boolean {
+		let existing: Buffer;
+		try {
+			existing = readFileSync(file);
+		} catch (error) {
+			if (isMissing(error)) return false;
+			throw error;
+		}
+		this.counters.bytesCompared += existing.length;
+		if (existing.equals(bytes)) return true;
+		this.counters.corrupt++;
+		return false;
 	}
 
 	#readVerified(file: string, digest: string): Uint8Array | undefined {
@@ -327,15 +341,6 @@ export function segmentPayload(
 
 function padded(length: number): number {
 	return Math.ceil(length / 8) * 8;
-}
-
-function isFile(file: string): boolean {
-	try {
-		return statSync(file).isFile();
-	} catch (error) {
-		if (isMissing(error)) return false;
-		throw error;
-	}
 }
 
 export function isMissing(error: unknown): boolean {

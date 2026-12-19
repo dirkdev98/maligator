@@ -86,25 +86,35 @@ const BUDGETS = {
 const COUNTERS = [
 	"sourceChecks",
 	"sourceBytesRead",
+	"changedFiles",
 	"bodyOpens",
 	"parses",
+	"bodyLoads",
 	"lowerings",
 	"moduleVisits",
+	"modulesReopened",
 	"familyVisits",
 	"programSolves",
+	"solverVisits",
 	"emissions",
+	"objectsChanged",
 	"workerLaunches",
 	"linkJobs",
+	"linkInputs",
+	"linkInputBytes",
 	"outputBytes",
 	"recordReads",
 	"recordWrites",
 	"segmentReads",
 	"segmentBytesRead",
+	"cachedObjectReads",
+	"cachedObjectBytesRead",
 	"bucketsAssembled",
 	"bucketsReused",
 	"linkInputsVerified",
 	"linkInputBytesVerified",
 	"productBytesHashed",
+	"bytesHashed",
 ] as const;
 
 const pack = resolvePack(values.pack);
@@ -314,14 +324,16 @@ function restartSection(leaves: number) {
 				checks: {
 					matchesNode: matchesNode(ws),
 					oneFamilyEmitted: edit.trace!.counters.emissions === 1,
-					noUnrelatedBodyLoads: edit.trace!.counters.bodyOpens === 1,
-					noFullGraphWalk: (edit.trace!.counters.moduleVisits ?? 0) <= 1,
+					oneFamilyLowered: edit.trace!.counters.lowerings === 1,
+					noUnrelatedBodyLoads: edit.trace!.counters.bodyLoads === 1,
+					oneObjectChanged: edit.trace!.counters.objectsChanged === 1,
+					noFullGraphWalk: (edit.trace!.counters.moduleVisits ?? 0) === 0,
 				},
 			},
 			independentClean: independentClean(ws),
 		};
 		process.stdout.write(
-			`restart ${leaves}: unchanged ${result.unchanged.wallMs} ms ${JSON.stringify(result.unchanged.checks)}, missing ${result.missingExecutable.wallMs} ms ${JSON.stringify(result.missingExecutable.checks)}, edit ${result.privateEdit.wallMs} ms emitted ${result.privateEdit.counters.emissions}/${families + 2} bodyOpens ${result.privateEdit.counters.bodyOpens} validate ${result.privateEdit.validateInputsMs} ms ${JSON.stringify(result.privateEdit.checks)}, clean identical ${result.independentClean.identical}\n`,
+			`restart ${leaves}: unchanged ${result.unchanged.wallMs} ms ${JSON.stringify(result.unchanged.checks)}, missing ${result.missingExecutable.wallMs} ms ${JSON.stringify(result.missingExecutable.checks)}, edit ${result.privateEdit.wallMs} ms emitted ${result.privateEdit.counters.emissions}/${families + 2} lowered ${result.privateEdit.counters.lowerings} bodyLoads ${result.privateEdit.counters.bodyLoads} validate ${result.privateEdit.validateInputsMs} ms ${JSON.stringify(result.privateEdit.checks)}, clean identical ${result.independentClean.identical}\n`,
 		);
 		return result;
 	} finally {
