@@ -1,8 +1,8 @@
 /**
- * Runs one job per function family: preparing its Core function for both targets, or
- * lowering it to one. A job reads only its family's inputs and the frozen shared tables
- * and writes nothing another job reads, and the owner joins results by function index, so
- * a schedule changes cost and never output.
+ * Runs one job per function family, from Core target preparation through image body
+ * conversion. A job reads only its family's inputs and the frozen shared tables and
+ * writes nothing another job reads, and the owner joins results by function index, so a
+ * schedule changes cost and never output.
  */
 export interface CoreTargetFamilySchedule {
 	/** Runs `job` once for every function index below `count`; results align with indices. */

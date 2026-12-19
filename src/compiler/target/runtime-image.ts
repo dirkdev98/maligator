@@ -72,6 +72,8 @@ import { staticDataQueryKinds } from "../shared/static-data-query.ts";
 import type { StaticDataQueryKind } from "../shared/static-data-query.ts";
 import { isStringCollationPlan } from "../shared/string-collation-plan.ts";
 import { compactRuntimeCaptureStorage } from "./compact-capture-storage.ts";
+import type { CoreTargetFamilySchedule } from "./core-target-family-job.ts";
+import { serialCoreTargetFamilySchedule } from "./core-target-family-job.ts";
 import { targetInstructionUsesPropertyCache } from "./core-target-ir.ts";
 import { executionFunctionIndex } from "./execution-ir.ts";
 import type { ExecutionFunction, ExecutionProgram } from "./execution-ir.ts";
@@ -3487,16 +3489,21 @@ export function compactRuntimeImageConstants(
 	return { runtime, report, ...relocation };
 }
 
+const NO_CACHE_POSITIONS: ReadonlyMap<number, number> = new Map();
+
+/**
+ * Number each function's property caches by semantic site. Bodies read the indices by
+ * instruction position in block order, so a body converts from plain rows.
+ */
 function buildPropertyCacheLayout(programs: ReadonlyArray<RuntimeImageSource>) {
 	const origins: Array<Set<number>> = [];
 	const meanings: Array<Map<number, string>> = [];
-	const sites: Array<{
-		instruction: CompilerInstruction;
-		functionIndex: number;
-		origin: number;
-	}> = [];
-	for (const { functions } of programs) {
-		for (const fn of functions) {
+	// Per program and function: pairs of instruction position and site origin.
+	const sites = programs.map(({ functions }) =>
+		functions.map((): Array<number> | undefined => undefined),
+	);
+	for (const [programIndex, { functions }] of programs.entries()) {
+		for (const [index, fn] of functions.entries()) {
 			const functionOrigins = origins[fn.functionIndex] ?? new Set<number>();
 			origins[fn.functionIndex] = functionOrigins;
 			const byInstruction = new Map(
@@ -3508,9 +3515,12 @@ function buildPropertyCacheLayout(programs: ReadonlyArray<RuntimeImageSource>) {
 				);
 			const functionMeanings = meanings[fn.functionIndex] ?? new Map<number, string>();
 			meanings[fn.functionIndex] = functionMeanings;
+			const programSites = sites[programIndex]!;
 			const seen = new Set<number>();
+			let position = -1;
 			for (const { instructions } of fn.blocks) {
 				for (const instruction of instructions) {
+					position++;
 					if (!targetInstructionUsesPropertyCache(instruction)) continue;
 					const origin = byInstruction.get(instruction);
 					if (
@@ -3540,7 +3550,7 @@ function buildPropertyCacheLayout(programs: ReadonlyArray<RuntimeImageSource>) {
 					functionMeanings.set(origin, meaning);
 					seen.add(origin);
 					functionOrigins.add(origin);
-					sites.push({ instruction, functionIndex: fn.functionIndex, origin });
+					(programSites[index] ??= []).push(position, origin);
 				}
 			}
 			if (byInstruction.size !== seen.size)
@@ -3553,11 +3563,19 @@ function buildPropertyCacheLayout(programs: ReadonlyArray<RuntimeImageSource>) {
 			new Map([...origins].sort((a, b) => a - b).map((origin, index) => [origin, index])),
 	);
 	return {
-		indexByInstruction: new Map(
-			sites.map((site) => [
-				site.instruction,
-				indices[site.functionIndex]!.get(site.origin)!,
-			]),
+		indexByPosition: programs.map(({ functions }, programIndex) =>
+			functions.map((fn, index): ReadonlyMap<number, number> => {
+				const functionSites = sites[programIndex]![index];
+				if (functionSites === undefined) return NO_CACHE_POSITIONS;
+				const functionIndices = indices[fn.functionIndex]!;
+				const byPosition = new Map<number, number>();
+				for (let site = 0; site < functionSites.length; site += 2)
+					byPosition.set(
+						functionSites[site]!,
+						functionIndices.get(functionSites[site + 1]!)!,
+					);
+				return byPosition;
+			}),
 		),
 		counts: origins.map((origins) => origins.size),
 	};
@@ -3570,63 +3588,83 @@ interface VmKnownShapeOrigin {
 
 interface VmKnownShapeLayout {
 	readonly origins: ReadonlyArray<ReadonlyMap<number, VmKnownShapeOrigin>>;
-	readonly cacheIndexByInstruction: ReadonlyMap<CompilerInstruction, number>;
+	/** Per program and function: shape cache index by literal instruction position. */
+	readonly cacheIndexByPosition: ReadonlyArray<
+		ReadonlyArray<ReadonlyMap<number, number>>
+	>;
 	readonly literalShapeCounts: ReadonlyArray<number>;
 	readonly precompiledLiteralShapes: ReadonlyArray<VmPrecompiledLiteralShape>;
+}
+
+function isShapedLiteral(
+	instruction: CompilerInstruction,
+): instruction is Extract<
+	CompilerInstruction,
+	{ type: "createObjectShaped" | "createObjectWithStaticKeys" }
+> {
+	return (
+		instruction.type === "createObjectShaped" ||
+		instruction.type === "createObjectWithStaticKeys"
+	);
 }
 
 function buildKnownShapeLayout(
 	programs: ReadonlyArray<RuntimeImageSource>,
 ): VmKnownShapeLayout {
-	const functions = programs.flatMap((program) => program.functions);
 	const origins: Array<Map<number, VmKnownShapeOrigin>> = [];
-	const cacheIndexByInstruction = new Map<CompilerInstruction, number>();
 	const literalShapeCounts: Array<number> = [];
 	const referencedOrigins = new Set<string>();
-	for (const fn of functions) {
-		for (const block of fn.blocks) {
-			for (const instruction of block.instructions) {
-				const candidates =
-					instruction.type === "selectShapeCase"
-						? instruction.shapeCaseCandidates
-						: (instruction.type === "loadPropertyStatic" ||
-									instruction.type === "storePropertyStatic") &&
-							  instruction.knownOwnSlot !== undefined
-							? instruction.knownOwnSlot.candidates
-							: [];
-				for (const candidate of candidates) {
-					referencedOrigins.add(
-						`${candidate.shapeFunctionIndex}\0${candidate.shapeInstruction}`,
-					);
+	// Per program and function: block-order position of each shaped literal.
+	const literalPositions = programs.map(({ functions }) =>
+		functions.map((): Map<CompilerInstruction, number> | undefined => undefined),
+	);
+	for (const [programIndex, { functions }] of programs.entries()) {
+		for (const [index, fn] of functions.entries()) {
+			const programPositions = literalPositions[programIndex]!;
+			let position = -1;
+			for (const block of fn.blocks) {
+				for (const instruction of block.instructions) {
+					position++;
+					if (isShapedLiteral(instruction))
+						(programPositions[index] ??= new Map()).set(instruction, position);
+					const candidates =
+						instruction.type === "selectShapeCase"
+							? instruction.shapeCaseCandidates
+							: (instruction.type === "loadPropertyStatic" ||
+										instruction.type === "storePropertyStatic") &&
+								  instruction.knownOwnSlot !== undefined
+								? instruction.knownOwnSlot.candidates
+								: [];
+					for (const candidate of candidates) {
+						referencedOrigins.add(
+							`${candidate.shapeFunctionIndex}\0${candidate.shapeInstruction}`,
+						);
+					}
 				}
 			}
-		}
-		const functionOrigins =
-			origins[fn.functionIndex] ?? new Map<number, VmKnownShapeOrigin>();
-		origins[fn.functionIndex] = functionOrigins;
-		for (const safepoint of fn.gc.safepoints) {
-			if (
-				safepoint.kind !== "operation" ||
-				(safepoint.instruction.type !== "createObjectShaped" &&
-					safepoint.instruction.type !== "createObjectWithStaticKeys")
-			)
-				continue;
-			const keys =
-				safepoint.instruction.type === "createObjectShaped"
-					? safepoint.instruction.keyStringIndices
-					: safepoint.instruction.keyIndices;
-			const previous = functionOrigins.get(safepoint.coreInstruction);
-			if (
-				previous !== undefined &&
-				(previous.keyIndices.length !== keys.length ||
-					previous.keyIndices.some((key, index) => key !== keys[index]))
-			) {
-				throw new Error("Runtime targets disagree on a shared literal shape");
+			const functionOrigins =
+				origins[fn.functionIndex] ?? new Map<number, VmKnownShapeOrigin>();
+			origins[fn.functionIndex] = functionOrigins;
+			for (const safepoint of fn.gc.safepoints) {
+				if (safepoint.kind !== "operation" || !isShapedLiteral(safepoint.instruction))
+					continue;
+				const keys =
+					safepoint.instruction.type === "createObjectShaped"
+						? safepoint.instruction.keyStringIndices
+						: safepoint.instruction.keyIndices;
+				const previous = functionOrigins.get(safepoint.coreInstruction);
+				if (
+					previous !== undefined &&
+					(previous.keyIndices.length !== keys.length ||
+						previous.keyIndices.some((key, index) => key !== keys[index]))
+				) {
+					throw new Error("Runtime targets disagree on a shared literal shape");
+				}
+				functionOrigins.set(safepoint.coreInstruction, {
+					keyIndices: keys,
+					shapeCacheIndex: -1,
+				});
 			}
-			functionOrigins.set(safepoint.coreInstruction, {
-				keyIndices: keys,
-				shapeCacheIndex: -1,
-			});
 		}
 	}
 	const precompiledLiteralShapes: Array<VmPrecompiledLiteralShape> = [];
@@ -3650,29 +3688,33 @@ function buildKnownShapeLayout(
 		}
 		literalShapeCounts[functionIndex] = functionOrigins.size;
 	}
-	for (const fn of functions) {
-		const seen = new Set<number>();
-		for (const safepoint of fn.gc.safepoints) {
-			if (
-				safepoint.kind !== "operation" ||
-				(safepoint.instruction.type !== "createObjectShaped" &&
-					safepoint.instruction.type !== "createObjectWithStaticKeys")
-			)
-				continue;
-			if (seen.has(safepoint.coreInstruction))
-				throw new Error(
-					`Duplicate shaped-literal origin ${fn.functionIndex}:${safepoint.coreInstruction}`,
-				);
-			seen.add(safepoint.coreInstruction);
-			cacheIndexByInstruction.set(
-				safepoint.instruction,
-				origins[fn.functionIndex]!.get(safepoint.coreInstruction)!.shapeCacheIndex,
-			);
-		}
-	}
+	const cacheIndexByPosition = programs.map(({ functions }, programIndex) =>
+		functions.map((fn, index) => {
+			const positions = literalPositions[programIndex]![index];
+			let byPosition: Map<number, number> | undefined;
+			const seen = new Set<number>();
+			for (const safepoint of fn.gc.safepoints) {
+				if (safepoint.kind !== "operation" || !isShapedLiteral(safepoint.instruction))
+					continue;
+				if (seen.has(safepoint.coreInstruction))
+					throw new Error(
+						`Duplicate shaped-literal origin ${fn.functionIndex}:${safepoint.coreInstruction}`,
+					);
+				seen.add(safepoint.coreInstruction);
+				const position = positions?.get(safepoint.instruction);
+				// Bodies convert only block instructions; a safepoint outside them names no cache.
+				if (position !== undefined)
+					(byPosition ??= new Map()).set(
+						position,
+						origins[fn.functionIndex]!.get(safepoint.coreInstruction)!.shapeCacheIndex,
+					);
+			}
+			return byPosition ?? NO_CACHE_POSITIONS;
+		}),
+	);
 	return {
 		origins,
-		cacheIndexByInstruction,
+		cacheIndexByPosition,
 		literalShapeCounts,
 		precompiledLiteralShapes,
 	};
@@ -3797,10 +3839,52 @@ export type RuntimeImageSource = Omit<ExecutionProgram, "core"> & {
 	>;
 };
 
+/** One target body's conversion inputs, with caches keyed by instruction position in block order. */
+interface RuntimeImageBodyRow {
+	readonly fileIndex: number;
+	readonly literalShapeCount: number;
+	readonly propertyIcCount: number;
+	readonly shapeCacheIndexByPosition: ReadonlyMap<number, number>;
+	readonly propertyCacheIndexByPosition: ReadonlyMap<number, number>;
+}
+
+/**
+ * One family's conversion inputs: its portable function and, when the native target
+ * lowered separately, its native function. Plain data, so a family converts wherever
+ * its inputs are sent.
+ */
+interface RuntimeImageFamilyInput {
+	readonly runtime: RuntimeImageFamilyTarget | undefined;
+	readonly native: RuntimeImageFamilyTarget | undefined;
+}
+
+interface RuntimeImageFamilyTarget {
+	readonly fn: ExecutionFunction;
+	readonly row: RuntimeImageBodyRow;
+}
+
+/** What every family's conversion reads, complete before the first job. */
+interface RuntimeImageSharedTables {
+	readonly stringConstants: ReadonlyArray<ReadonlyArray<number>>;
+	/** Literal shape origins of every function, which known-shape candidates name. */
+	readonly knownShapeOrigins: ReadonlyArray<ReadonlyMap<number, VmKnownShapeOrigin>>;
+}
+
+interface RuntimeImageFamilyBodies<T> {
+	readonly runtime: BytecodeFunction | undefined;
+	readonly instructionIps: ReadonlyMap<CompilerInstruction, number> | undefined;
+	readonly native: { readonly body: BytecodeFunction; readonly plan: T } | undefined;
+}
+
 /**
  * Build the native plan while its function's IP index and original constant IDs
  * are available. The callback borrows the index and returns a product referring
  * to the body, which this builder relocates before publication.
+ *
+ * The owner numbers files, shapes and property caches over all programs first. Each
+ * family then converts in a job that reads only its own rows and the shared tables,
+ * and the owner joins the bodies in function order. Constant relocation is planned
+ * over the joined image and applied per family in a second job round.
  */
 export function buildVerifiedRuntimeProducts<T>(
 	program: RuntimeImageSource,
@@ -3809,6 +3893,7 @@ export function buildVerifiedRuntimeProducts<T>(
 		readonly lower: (fn: ExecutionFunction, plan: RuntimeFunctionLoweringPlan) => T;
 	},
 	trackInstructions = false,
+	familySchedule: CoreTargetFamilySchedule = serialCoreTargetFamilySchedule,
 ) {
 	const { core, context } = program;
 	if (
@@ -3819,8 +3904,6 @@ export function buildVerifiedRuntimeProducts<T>(
 	const sharedTarget = native?.program === program;
 	const programs =
 		native === undefined || sharedTarget ? [program] : [program, native.program];
-	// Files are numbered in function order before any body converts, so conversion only
-	// reads shared tables and each body's lowering is independent of the others.
 	const files: Array<string> = [];
 	const fileToIndex = new Map<string, number>();
 	for (const { functions } of programs)
@@ -3829,42 +3912,67 @@ export function buildVerifiedRuntimeProducts<T>(
 				fileToIndex.set(sourcePath, files.push(sourcePath) - 1);
 	const layout = buildKnownShapeLayout(programs);
 	const propertyCaches = buildPropertyCacheLayout(programs);
-	const lowerBody = (fn: ExecutionFunction, fullIndex: boolean) =>
-		lowerExecutionFunctionToBytecode(
-			fn,
-			fileToIndex.get(fn.sourcePath)!,
-			core.stringConstants,
-			layout.origins,
-			layout.cacheIndexByInstruction,
-			layout.literalShapeCounts[fn.functionIndex]!,
-			propertyCaches.indexByInstruction,
-			propertyCaches.counts[fn.functionIndex]!,
-			fullIndex,
-		);
+	const target = (
+		programIndex: number,
+		index: number,
+	): RuntimeImageFamilyTarget | undefined => {
+		const fn = programs[programIndex]?.functions[index];
+		return fn === undefined
+			? undefined
+			: {
+					fn,
+					row: {
+						fileIndex: fileToIndex.get(fn.sourcePath)!,
+						literalShapeCount: layout.literalShapeCounts[fn.functionIndex]!,
+						propertyIcCount: propertyCaches.counts[fn.functionIndex]!,
+						shapeCacheIndexByPosition: layout.cacheIndexByPosition[programIndex]![index]!,
+						propertyCacheIndexByPosition:
+							propertyCaches.indexByPosition[programIndex]![index]!,
+					},
+				};
+	};
+	const families = Array.from(
+		{ length: Math.max(...programs.map(({ functions }) => functions.length)) },
+		(_, index): RuntimeImageFamilyInput => ({
+			runtime: target(0, index),
+			native: target(1, index),
+		}),
+	);
+	const shared: RuntimeImageSharedTables = Object.freeze({
+		stringConstants: core.stringConstants,
+		knownShapeOrigins: layout.origins,
+	});
+	// Profiles read the identity-keyed instruction sites and return instruction IPs by
+	// identity, so their families convert on the owner in function order.
+	const schedule = trackInstructions ? serialCoreTargetFamilySchedule : familySchedule;
+	const converted = schedule.run(families.length, (index) =>
+		convertRuntimeImageFamily(
+			families[index]!,
+			shared,
+			native?.lower,
+			sharedTarget,
+			trackInstructions,
+		),
+	);
 	const instructionIps: Array<ReadonlyMap<CompilerInstruction, number>> = [];
 	const nativeFunctions: Array<T> = [];
 	const nativeBodies: Array<BytecodeFunction> = [];
-	const runtimeFunctions = program.functions.map((fn) => {
-		const plan = lowerBody(fn, trackInstructions || sharedTarget);
-		if (sharedTarget) {
-			const body = { ...plan.bytecode };
-			nativeBodies.push(body);
-			nativeFunctions.push(native.lower(fn, { ...plan, bytecode: body }));
-		}
-		materializePortableSuspensionCleanup(
-			fn,
-			plan.bytecode,
-			plan.instructionIndexByTargetInstruction,
-			trackInstructions,
-		);
-		if (trackInstructions) instructionIps.push(plan.instructionIndexByTargetInstruction);
-		return plan.bytecode;
-	});
-	if (native !== undefined && !sharedTarget) {
-		for (const fn of native.program.functions) {
-			const plan = lowerBody(fn, true);
-			nativeFunctions.push(native.lower(fn, plan));
-			nativeBodies.push(plan.bytecode);
+	const runtimeFunctions: Array<BytecodeFunction> = [];
+	for (const [index, family] of converted.entries()) {
+		const input = families[index]!;
+		if (
+			family === undefined ||
+			(family.runtime === undefined) !== (input.runtime === undefined) ||
+			(family.native === undefined) !==
+				(native === undefined ||
+					(sharedTarget ? input.runtime : input.native) === undefined)
+		)
+			throw new Error(`Runtime image family ${index} did not convert every target`);
+		if (family.runtime !== undefined) runtimeFunctions.push(family.runtime);
+		if (family.instructionIps !== undefined) instructionIps.push(family.instructionIps);
+		if (family.native !== undefined) {
+			nativeBodies.push(family.native.body);
+			nativeFunctions.push(family.native.plan);
 		}
 	}
 	// Portable cleanup replaces positions and control transfers. A shared native
@@ -3931,15 +4039,20 @@ export function buildVerifiedRuntimeProducts<T>(
 		// Shape proofs name exact string IDs. Deduplication could hide a mismatch.
 		if (stringOldToNew.size !== plan.stringPool.values.length)
 			validateVmShapeCases(runtime);
-		for (const body of nativeBodies) {
-			// A native overlay over the portable target can borrow its instructions.
-			// Detach those before relocating the portable body.
-			if (sharedTarget)
-				Object.assign(body, relocateRuntimeFunctionConstants(body, relocation, false));
-			else relocateRuntimeFunctionConstants(body, relocation, true);
-		}
-		for (const body of runtimeFunctions)
-			relocateRuntimeFunctionConstants(body, relocation, true);
+		schedule.run(converted.length, (index) => {
+			const { runtime: body, native: nativeFamily } = converted[index]!;
+			if (nativeFamily !== undefined) {
+				// A native overlay over the portable target can borrow its instructions.
+				// Detach those before relocating the portable body in place.
+				if (sharedTarget)
+					Object.assign(
+						nativeFamily.body,
+						relocateRuntimeFunctionConstants(nativeFamily.body, relocation, false),
+					);
+				else relocateRuntimeFunctionConstants(nativeFamily.body, relocation, true);
+			}
+			if (body !== undefined) relocateRuntimeFunctionConstants(body, relocation, true);
+		});
 		Object.assign(runtime, relocateRuntimeConstantPools(runtime, plan));
 	}
 	validateRuntimeImageMetadata(runtime);
@@ -3948,6 +4061,52 @@ export function buildVerifiedRuntimeProducts<T>(
 	for (const fn of runtimeFunctions)
 		trustedVmSafepointRootMaps.set(fn, vmSafepointRootMapTrustFingerprint(fn));
 	return { runtime, relocation, nativeFunctions, instructionIps };
+}
+
+/**
+ * Convert one family to bytecode for both targets and build its native plan. Reads
+ * only the family's input and the shared tables and writes only the bodies it returns.
+ */
+function convertRuntimeImageFamily<T>(
+	{ runtime, native }: RuntimeImageFamilyInput,
+	shared: RuntimeImageSharedTables,
+	lowerNative:
+		| ((fn: ExecutionFunction, plan: RuntimeFunctionLoweringPlan) => T)
+		| undefined,
+	sharedTarget: boolean,
+	trackInstructions: boolean,
+): RuntimeImageFamilyBodies<T> {
+	let nativeFamily: RuntimeImageFamilyBodies<T>["native"];
+	let runtimeBody: BytecodeFunction | undefined;
+	let instructionIps: ReadonlyMap<CompilerInstruction, number> | undefined;
+	if (runtime !== undefined) {
+		const plan = lowerExecutionFunctionToBytecode(
+			runtime.fn,
+			runtime.row,
+			shared,
+			trackInstructions || sharedTarget,
+		);
+		if (sharedTarget) {
+			const body = { ...plan.bytecode };
+			nativeFamily = {
+				body,
+				plan: lowerNative!(runtime.fn, { ...plan, bytecode: body }),
+			};
+		}
+		materializePortableSuspensionCleanup(
+			runtime.fn,
+			plan.bytecode,
+			plan.instructionIndexByTargetInstruction,
+			trackInstructions,
+		);
+		runtimeBody = plan.bytecode;
+		if (trackInstructions) instructionIps = plan.instructionIndexByTargetInstruction;
+	}
+	if (native !== undefined) {
+		const plan = lowerExecutionFunctionToBytecode(native.fn, native.row, shared, true);
+		nativeFamily = { body: plan.bytecode, plan: lowerNative!(native.fn, plan) };
+	}
+	return { runtime: runtimeBody, instructionIps, native: nativeFamily };
 }
 
 /** Portable images cannot rely on trusted root maps to expire dead suspended temporaries. */
@@ -4246,13 +4405,14 @@ function buildHostInstalls(
 
 function lowerExecutionFunctionToBytecode(
 	fn: ExecutionFunction,
-	fileIndex: number,
-	stringConstants: ReadonlyArray<ReadonlyArray<number>>,
-	knownShapeOrigins: ReadonlyArray<ReadonlyMap<number, VmKnownShapeOrigin>>,
-	shapeCacheIndices: ReadonlyMap<CompilerInstruction, number>,
-	literalShapeCount: number,
-	propertyCacheIndices: ReadonlyMap<CompilerInstruction, number>,
-	propertyIcCount: number,
+	{
+		fileIndex,
+		literalShapeCount,
+		propertyIcCount,
+		shapeCacheIndexByPosition,
+		propertyCacheIndexByPosition,
+	}: RuntimeImageBodyRow,
+	{ stringConstants, knownShapeOrigins }: RuntimeImageSharedTables,
 	fullIndex: boolean,
 ) {
 	// Compile-only reachability, source-position, and exception-range markers carry
@@ -4288,9 +4448,11 @@ function lowerExecutionFunctionToBytecode(
 			instructionIndexByTargetInstruction.set(instruction, -1);
 	}
 	let currentPos = -1;
+	let position = -1;
 	for (const block of fn.blocks) {
 		currentPos = block.sourcePosition ?? currentPos;
 		for (const instruction of block.instructions) {
+			position++;
 			if (instruction.type === "sourcePos") {
 				currentPos = instruction.pos;
 				continue;
@@ -4390,9 +4552,9 @@ function lowerExecutionFunctionToBytecode(
 							};
 			}
 			if (vmInstructionUsesPropertyCache(vmInstruction)) {
-				vmInstruction.icIndex = propertyCacheIndices.get(instruction)!;
+				vmInstruction.icIndex = propertyCacheIndexByPosition.get(position)!;
 			} else if (vmInstruction.opcode === "CREATE_OBJECT_SHAPED") {
-				const index = shapeCacheIndices.get(instruction);
+				const index = shapeCacheIndexByPosition.get(position);
 				if (index === undefined)
 					throw new Error(
 						`Missing shaped-literal origin in function ${fn.functionIndex}`,

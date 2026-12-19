@@ -8,6 +8,7 @@ import {
 } from "./analyze-closure-capture-values.ts";
 import { analyzeClosureCaptures } from "./analyze-closure-captures.ts";
 import { compactCaptureStorage } from "./compact-capture-storage.ts";
+import type { CoreTargetFamilySchedule } from "./core-target-family-job.ts";
 import type { ExecutionProgram } from "./execution-ir.ts";
 import { lowerNativeStorage } from "./lower-native-storage.ts";
 import type { NativeProgram } from "./native-ir.ts";
@@ -107,8 +108,9 @@ export function detachCoreTargets(
  */
 export function lowerProgramImageTargets(
 	takeTargets: () => ProgramImageTargets,
+	familySchedule?: CoreTargetFamilySchedule,
 ): ProgramImage {
-	const { image, context } = lowerVerifiedTargets(takeTargets);
+	const { image, context } = lowerVerifiedTargets(takeTargets, familySchedule);
 	return withModuleInterfaces(
 		lowerNativeStorage(
 			analyzeClosureCaptures(compactCaptureStorage(image, context), context),
@@ -119,12 +121,20 @@ export function lowerProgramImageTargets(
 	);
 }
 
-function lowerVerifiedTargets(takeTargets: () => ProgramImageTargets): {
+function lowerVerifiedTargets(
+	takeTargets: () => ProgramImageTargets,
+	familySchedule: CoreTargetFamilySchedule | undefined,
+): {
 	image: ProgramImage;
 	context: CoreCompilationContext;
 } {
 	const { execution, native, closureCaptureValues, profileCore } = takeTargets();
-	const image = lowerVerifiedExecutionToProgramImage(execution, native, profileCore);
+	const image = lowerVerifiedExecutionToProgramImage(
+		execution,
+		native,
+		profileCore,
+		familySchedule,
+	);
 	return {
 		image: applyClosureCaptureValues(image, closureCaptureValues),
 		context: execution.context,

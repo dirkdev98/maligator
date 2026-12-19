@@ -30,7 +30,10 @@ export type { CompileCoreOptions, CompileCorePhase } from "./compile-core-common
 
 /** Core compile options with the requests only native program images answer. */
 export interface CompileProgramImageOptions extends CompileCoreOptions {
-	/** Runs per-family preparation and lowering; the default runs them in function order. */
+	/**
+	 * Runs per-family preparation, lowering and image body conversion; the default runs
+	 * them in function order.
+	 */
 	readonly targetFamilySchedule?: CoreTargetFamilySchedule;
 }
 
@@ -115,7 +118,7 @@ function compileCoreToProgramImage(
 			// Verified lowering is their last reader; native storage planning must not carry them.
 			targets = undefined;
 			return prepared;
-		}),
+		}, options.targetFamilySchedule),
 	);
 }
 

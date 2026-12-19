@@ -56,6 +56,7 @@ import type { InstructionFacts } from "../shared/instruction-facts.ts";
 import type { CompilerIntegerRange } from "../shared/integer-range.ts";
 import { NATIVE_STRING_SWITCH_CASE_LIMIT } from "../shared/native-string-switch.ts";
 import { primordialNodeAt } from "../shared/primordial-catalog.ts";
+import type { CoreTargetFamilySchedule } from "./core-target-family-job.ts";
 import {
 	targetRecordStorageFieldsAreValid,
 	targetRecordShapeIndicesFitInt32,
@@ -3722,6 +3723,7 @@ export function lowerVerifiedExecutionToProgramImage(
 	program: RuntimeImageSource,
 	nativeProgram: RuntimeImageSource,
 	profileCore?: SealedCoreProgram,
+	familySchedule?: CoreTargetFamilySchedule,
 ): ProgramImage {
 	const context = program.context;
 	const profile = profileCore !== undefined;
@@ -3740,6 +3742,7 @@ export function lowerVerifiedExecutionToProgramImage(
 					),
 			},
 			profile,
+			familySchedule,
 		);
 	const semanticProtectors = (
 		["primitive-methods", "watched-methods", "array-elements"] as const
