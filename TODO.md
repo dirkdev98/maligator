@@ -747,15 +747,21 @@ Runtime eval may remove source closure without invalidating authority closure.
       the rest have new keys. On the native driver C emission drops from 9.0 to 3.1 s
       and from 10.4 to 2.6 s, wall by 5.0 and 8.9 s of about 80 and instructions by
       6.6 and 6.9%, so the saving approaches the emission it removes, less the key
-      request. Cold, the store costs 2.9 to 3.6% more instructions: the key request
-      adds 1.2 to 1.8 s, and writing 237 MB takes 2.0 to 2.1 s, nearly all of it
-      encoding, which Node does in 0.6 to 0.8 s. Warm emission still spends 0.8 to
-      1.1 s reading and decoding records and 1.6 s outside rendering: image
-      validation, partition hashing, image parts and reference preparation. The store
-      adds four modules to the CLI's static imports; in source mode `bench:dx`'s dev
-      leaf edit may run 15 to 20 ms slower (ranges overlap), and the native CLI pair
-      is unmeasured. Then make the key request and the native encoder cheap enough to
-      run the store by default, and store lowered functions by the same key.
+      request. Cold, the store costs 2.9 to 3.0% more instructions on the native
+      driver (+31.5 to 32.8 G). Writing 237 MB takes 0.77 to 0.87 s, close to Node's
+      0.6 to 0.8 s: file writes 0.16 s, SHA-256 0.08 s, encoding about 0.19 s, and
+      about 0.2 s of lazy sweep from an earlier collection, which a store-off run
+      leaves unpaid at exit. Even a free write would leave about +2%, nearly all of it
+      the key request, which adds 1.0 to 1.2 s natively (its hasher runs 4 to 7 times
+      slower than on Node; see "Give the native key hasher Node's speed"). Warm
+      emission still spends 0.8 to 1.1 s reading and decoding records and 1.6 s
+      outside rendering: image validation, partition hashing, image parts and
+      reference preparation. The store adds four modules to the CLI's static imports;
+      in source mode `bench:dx`'s dev leaf edit may run 15 to 20 ms slower (ranges
+      overlap), and the native CLI pair is unmeasured. Overlapping the write with
+      clang in `build` saves at most the write, and only on the native CLI, whose
+      waits poll. Then run the store by default once the key request is cheap, and
+      store lowered functions by the same key.
 
 - [ ] Make the analyses behind `value-kind-observation-folding` and
       `fold-static-property-reads` cheaper. No check without an analysis skips their
@@ -782,6 +788,17 @@ Runtime eval may remove source closure without invalidating authority closure.
       once the passes that wake on `cfg` are audited. Only 7.7% of CFG commits change
       edge arguments alone, so reuse needs editors that patch the adjacency, or a CSR
       adjacency they can patch; the adjacency arrays have about 160 readers.
+
+- [ ] Give the native key hasher Node's speed. The render store's function key request
+      (`native-function-key.ts`) runs 4 to 7 times slower natively than on Node, 1.0
+      to 1.2 s on the frozen self-compile, and `attributeObject`'s for-in walk is its
+      largest part. Generated code keeps public class fields and the numeric arguments
+      of methods boxed, since public fields get no value-kind facts and a method
+      called with boxed numbers gets a generic entry. It reaches typed-array
+      `.length`, typed-array element stores, `charCodeAt` and missing-property loads
+      through runtime calls. Give public fields value-kind facts, methods called with
+      numbers a direct numeric entry, and typed arrays and `charCodeAt` inline fast
+      paths; every compiled program that hashes or packs bytes pays the same calls.
 
 - [ ] Keep Core function store columns in typed arrays. The columns are growable JS
       arrays that scavenges copy and promote: 1.3 of 12.3 GB sampled survivors on the
