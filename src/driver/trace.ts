@@ -1,0 +1,117 @@
+/**
+ * The build trace: what ran, what was skipped and how long the user waited. Times
+ * are milliseconds since the process time origin, so they include Node startup and
+ * module loading before the build function runs.
+ */
+
+export interface StageSpan {
+	readonly name: string;
+	readonly startMs: number;
+	readonly endMs: number;
+}
+
+export interface ToolLaunch {
+	readonly purpose: string;
+	readonly argv: ReadonlyArray<string>;
+	readonly startMs: number;
+	readonly durationMs: number;
+	readonly status: number | null;
+}
+
+export interface FamilyTrace {
+	readonly id: string;
+	readonly symbol: string;
+	/** `emitted` in this build, or reused from the previous product or a store record. */
+	readonly action: "emitted" | "reused-product" | "reused-record";
+	/** Thread that lowered and encoded the family; 0 is the coordinator thread. */
+	readonly worker?: number;
+	readonly object: string;
+	readonly text: string;
+	readonly textSize: number;
+}
+
+export interface WorkerLaunch {
+	readonly index: number;
+	readonly threadId: number;
+	readonly startMs: number;
+	/** When the worker finished loading the compiler and reported ready. */
+	readyMs: number | undefined;
+}
+
+/** One worker job: time spent on the owner versus time the coordinator waited for it. */
+export interface JobSpan {
+	readonly job: number;
+	readonly type: string;
+	readonly module: string;
+	readonly threadId: number;
+	readonly submittedMs: number;
+	readonly repliedMs: number;
+	readonly analyzeMs: number | undefined;
+	readonly emitMs: number | undefined;
+}
+
+export const COUNTERS = [
+	"sourceChecks",
+	"sourceBytesRead",
+	"bodyOpens",
+	"parses",
+	"lowerings",
+	"emissions",
+	"workerLaunches",
+	"jobs",
+	"requestBytes",
+	"replyBytes",
+	"recordReads",
+	"recordWrites",
+	"blobReads",
+	"blobWrites",
+	"linkJobs",
+	"toolLaunches",
+	"outputBytes",
+	"productBytesHashed",
+] as const;
+
+export type Counter = (typeof COUNTERS)[number];
+
+export class Trace {
+	readonly stages: Array<StageSpan> = [];
+	readonly marks: Record<string, number> = {};
+	readonly launches: Array<ToolLaunch> = [];
+	readonly families: Array<FamilyTrace> = [];
+	readonly workers: Array<WorkerLaunch> = [];
+	readonly jobs: Array<JobSpan> = [];
+	readonly counters: Record<Counter, number> = Object.fromEntries(
+		COUNTERS.map((name) => [name, 0]),
+	) as Record<Counter, number>;
+	readonly details: Record<string, unknown> = {};
+
+	now(): number {
+		return performance.now();
+	}
+
+	mark(name: string): void {
+		this.marks[name] = this.now();
+	}
+
+	count(name: Counter, amount = 1): void {
+		this.counters[name] += amount;
+	}
+
+	stage<T>(name: string, run: () => T): T {
+		const startMs = this.now();
+		try {
+			return run();
+		} finally {
+			this.stages.push({ name, startMs, endMs: this.now() });
+		}
+	}
+
+	async stageAsync<T>(name: string, run: () => Promise<T>): Promise<T> {
+		const startMs = this.now();
+		try {
+			return await run();
+		} finally {
+			this.stages.push({ name, startMs, endMs: this.now() });
+		}
+	}
+}
