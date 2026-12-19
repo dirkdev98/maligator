@@ -612,28 +612,35 @@ Runtime eval may remove source closure without invalidating authority closure.
       exhaustion. Add only counters needed to prove limits and require end-to-end evidence
       before narrowing indexes or growing caches.
 
-- [ ] Reprice the primary worker pilot before building full replicas. Lookahead 32
-      commits 12,304 of 12,593 frozen self-compile attempts, and the experimental
-      `helper` option runs attempts on one `node:worker_threads` helper with parity,
-      but a one-function replica answers only 528 attempts: workers need the whole
-      committed program installed at setup and every commit applied in order. Three
-      quiet native pairs matched the serial oracle, but the serial primary loop is now
-      about 14.2 s, not 17.6 s. With the current serial trace, native clone transport,
-      full replica setup and refresh, and owner re-verification, the four-participant
-      replay saves 2.67-3.10 s with largest-ready-first against a 4.01 s gate; the
-      Node-measured replica channel raises that to 3.21-3.64 s. Price a cheaper
-      ordered refresh and receiver path on the current serial reference before
-      reopening the pilot.
+- [ ] Find 0.1 to 0.8 s more in the primary worker pilot before building replicas.
+      Shipping each committed session's edited body as an ordered delta (10,774 of
+      12,593 sessions) instead of a full replica refresh, with the owner forwarding
+      worker-encoded deltas, lifts the four-participant largest-ready-first replay to
+      3.35, 3.44 and 3.80 s against per-pair gates of 3.65, 3.54 and 3.61 s; with the
+      owner re-encoding every delta it saves 2.87 to 3.32 s. Read journals cost 33 ms
+      to encode and 41 ms to take in. Owner re-verification (0.71 s) is the largest
+      remaining charge.
 
-- [ ] Bound the serialized read and effect payload for the primary worker join.
-      Reads are closures and effects hold store references and identity tokens, so a
-      worker result needs its read set as (kind, key, observed answer) with an
-      owner-side validator per kind, and its staged writes, witness forks and
-      static-cell attempt as data with numbered revisions. Static-cell attempts hold
-      76% of attempt time, and their journals carry about 800,000 entries over the
-      loop (81,350 queries naming 713,492 functions). Measure static-cell journal
-      encoding and ordered application first and include those costs in the replay
-      before building the full-replica join.
+- [ ] Bound the staged-write and witness payload for the primary worker join. The
+      read journal of the frozen self-compile (98,659 reads and 81,384 static-cell
+      answers, 4.6 MB) encodes in 33 ms and is taken in order in 41 ms on Node.
+      Staged writes, witness forks and static-cell attempts still need a data form
+      with numbered revisions and a priced validator.
+
+- [ ] Lower and render each function family on one compiler participant. A model of
+      the frozen self-compile saves 6.2 to 12.5 s with four participants against a
+      3.6 s gate, with native clone transport, ordered joins, a 5% to 15% bandwidth
+      stretch and a serial owner floor of 5.3 s charged. Lowering alone or rendering
+      alone misses at native transport rates, because 355 MB of native plans then
+      cross a port. It needs a file-table pre-pass, owner joins in function order for
+      shape and property layouts, constant relocation, captures and native entries,
+      direct closures solved before native lowering, and pass-0 fast-try proofs
+      exposed by callee-first position. Measure heap growth per participant first.
+
+- [ ] Validate the runtime image once per self-compile. `validateRuntimeImageMetadata`
+      runs three times (image build, emission, wire serialization) and
+      `validateVmShapeCases` four times: about 1.0 s of serial owner time on the frozen
+      self-compile. Certify the validated image by identity, as native storage is.
 
 - [ ] Persist the input revision and effects of a primary session around its symbolic
       function record. Canonicalize retired instruction storage and relocate staged
