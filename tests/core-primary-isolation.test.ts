@@ -11,9 +11,12 @@ import { coreInstructionId, formatCoreProgram } from "../src/compiler/core/core-
 import { coreEvaluatorGlobalWrites } from "../src/compiler/core/core-module-globals.ts";
 import type { CoreInstrumentationMode } from "../src/compiler/core/core-optimization-report.ts";
 import {
-	captureCorePrimaryAttempt,
+	corePrimaryAttemptCodec,
 	decodeCorePrimaryAttempt,
 	encodeCorePrimaryAttempt,
+} from "../src/compiler/core/core-primary-attempt-record-codec.ts";
+import {
+	captureCorePrimaryAttempt,
 	restoreCorePrimaryAttempt,
 } from "../src/compiler/core/core-primary-attempt-record.ts";
 import type {
@@ -1008,7 +1011,7 @@ it("commits finished attempts from their decoded bytes without changing the imag
 		{
 			mode: "ahead",
 			lookahead: 4,
-			roundTripAttempts: true,
+			roundTripAttempts: corePrimaryAttemptCodec,
 			onSession: (sample) => samples.push(sample),
 		},
 		undefined,

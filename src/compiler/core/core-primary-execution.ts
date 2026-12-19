@@ -1,5 +1,6 @@
 import type { CoreFunctionRecord } from "./core-function-record.ts";
 import type { CoreFunctionId } from "./core-ir.ts";
+import type { CorePrimaryAttemptData } from "./core-primary-attempt-record.ts";
 import type {
 	CorePrimaryHelperMessage,
 	CorePrimaryHelperResult,
@@ -114,6 +115,17 @@ export interface CorePrimaryHelperExecutor {
 	};
 }
 
+/**
+ * The bytes form of finished primary attempts. The driver supplies it, so Core loads no
+ * codec: the codec's text encoding is a host API the wasm32-wasip1 compiler lacks.
+ */
+export interface CorePrimaryAttemptCodec {
+	/** The attempt's bytes, or which of its parts has no encoding. */
+	encode(data: CorePrimaryAttemptData): Uint8Array | { readonly unencodable: string };
+	/** Decodes `encode`'s bytes; malformed bytes throw. */
+	decode(bytes: Uint8Array): CorePrimaryAttemptData;
+}
+
 export interface CorePrimaryExecutionOptions {
 	readonly mode: "serial" | "inline" | "ahead";
 	/** Dispatch ordinal k after k - lookahead commits. Dispatch the prefix before turn zero. */
@@ -132,11 +144,11 @@ export interface CorePrimaryExecutionOptions {
 	) => void;
 	/**
 	 * Experimental: commit each finished private attempt from bytes. The join encodes the
-	 * attempt's data form, decodes it, checks the decoded reads at the serial position and
-	 * publishes the decoded result and writes through the ordinary commit. An attempt
-	 * without a data form settles through its closures.
+	 * attempt's data form with this codec, decodes it, checks the decoded reads at the
+	 * serial position and publishes the decoded result and writes through the ordinary
+	 * commit. An attempt without a data form or bytes settles through its closures.
 	 */
-	readonly roundTripAttempts?: boolean;
+	readonly roundTripAttempts?: CorePrimaryAttemptCodec;
 	/** A monotonic clock in nanoseconds supplied by the compiler host. */
 	readonly now?: () => number;
 	readonly onSession?: (measurement: CorePrimarySessionMeasurement) => void;

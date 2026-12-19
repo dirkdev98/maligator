@@ -11,7 +11,6 @@ import type {
 	CoreFunctionOptimizationPhaseRunner,
 	CoreFunctionOptimizationSessionOptions,
 } from "./core-function-optimization-session.ts";
-import { CoreFunctionRecordCodecError } from "./core-function-record-codec.ts";
 import type { CoreFunctionRecord } from "./core-function-record.ts";
 import { verifyCoreFunction } from "./core-ir-verifier.ts";
 import type { CoreFunctionId } from "./core-ir.ts";
@@ -22,11 +21,10 @@ import type {
 import {
 	captureCorePrimaryAttempt,
 	corePrimaryReadChecker,
-	decodeCorePrimaryAttempt,
-	encodeCorePrimaryAttempt,
 	restoreCorePrimaryAttempt,
 } from "./core-primary-attempt-record.ts";
 import type {
+	CorePrimaryAttemptCodec,
 	CorePrimaryAttemptRecordMeasurement,
 	CorePrimaryBlocker,
 	CorePrimaryExecutionOptions,
@@ -91,8 +89,8 @@ export function runCorePrimaryLoop(
 		throw new Error(
 			"The Core primary helper requires run-ahead isolation without a trace, diagnosis or discards",
 		);
-	const roundTrip = execution?.roundTripAttempts === true;
-	if (roundTrip && (!canProject || diagnose || helper !== undefined))
+	const roundTrip = execution?.roundTripAttempts;
+	if (roundTrip !== undefined && (!canProject || diagnose || helper !== undefined))
 		throw new Error(
 			"Core primary attempt round trips require isolated execution without a trace, diagnosis or helper",
 		);
@@ -229,13 +227,14 @@ export function runCorePrimaryLoop(
 					attempt?.result !== undefined;
 				const commitStartedAt = now();
 				const trip =
-					roundTrip &&
+					roundTrip !== undefined &&
 					!discarded &&
 					attempt?.result !== undefined &&
 					attempt.turn !== undefined
 						? roundTripCorePrimaryAttempt(
 								program,
 								context,
+								roundTrip,
 								attempt,
 								now,
 								execution.onSession === undefined ? undefined : now,
@@ -536,7 +535,7 @@ function dispatchCorePrimaryAttempt(
 		now: measuredNow,
 		pending,
 		diagnose: options.diagnose,
-		journal: options.roundTripAttempts,
+		journal: options.roundTripAttempts !== undefined,
 	});
 	const runStartedAt = now();
 	let turn: CorePrimaryAttempt["turn"];
@@ -599,6 +598,7 @@ interface CorePrimaryAttemptTrip {
 function roundTripCorePrimaryAttempt(
 	program: CoreProgram,
 	context: CoreCompilationContext,
+	codec: CorePrimaryAttemptCodec,
 	attempt: CorePrimaryAttempt,
 	now: () => number,
 	measuredNow: (() => number) | undefined,
@@ -623,22 +623,18 @@ function roundTripCorePrimaryAttempt(
 			},
 		};
 	const startedAt = now();
-	let bytes: Uint8Array;
-	try {
-		bytes = encodeCorePrimaryAttempt(capture.data);
-	} catch (error) {
-		if (!(error instanceof CoreFunctionRecordCodecError)) throw error;
+	const bytes = codec.encode(capture.data);
+	if ("unencodable" in bytes)
 		return {
 			measurement: {
 				outcome: "uncacheable",
 				reason: "unencodable",
-				key: error.message,
+				key: bytes.unencodable,
 				...unmeasured,
 			},
 		};
-	}
 	const encodedAt = now();
-	const data = decodeCorePrimaryAttempt(bytes);
+	const data = codec.decode(bytes);
 	const decodedAt = now();
 	const isCurrent = corePrimaryReadChecker(program, context);
 	const dataStale = data.reads.some((read) => !isCurrent(read.data));

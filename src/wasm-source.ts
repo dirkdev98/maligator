@@ -13,12 +13,8 @@ import { emitProgramTranslationUnits } from "./compiler/target/emit-program-imag
 import { lowerNativeStorage } from "./compiler/target/lower-native-storage.ts";
 import { executionTarget, resolveExecution } from "./platform/execution.ts";
 
-export function prepareWasmSource(
-	root: string,
-	entry: string,
-	config: ResolvedBuildConfig,
-	cache: string,
-) {
+/** How the Wasm engine build compiles its entry for wasm32-wasip1. */
+export function wasmCompileOptions(root: string, config: ResolvedBuildConfig) {
 	const command = parseCliArgs(["build"]);
 	if (command.kind !== "build") throw new Error("Expected build command");
 	const execution = resolveExecution(command, config, {
@@ -26,7 +22,7 @@ export function prepareWasmSource(
 		optimization: "full",
 		target: executionTarget("wasm32-wasip1"),
 	});
-	const compileOptions = {
+	return {
 		buildConfig: config,
 		execution,
 		stripTypes: stripCompactTypes,
@@ -39,6 +35,15 @@ export function prepareWasmSource(
 				"export const debugEnabled = false;\nexport function verificationEnabled() { return false; }",
 		},
 	};
+}
+
+export function prepareWasmSource(
+	root: string,
+	entry: string,
+	config: ResolvedBuildConfig,
+	cache: string,
+) {
+	const compileOptions = wasmCompileOptions(root, config);
 	const entryPath = path.resolve(root, entry);
 	const graph = buildModuleGraph(entryPath, compileOptions);
 	let pathSensitive = false;

@@ -4,8 +4,11 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { artifactDigest } from "../src/artifact-store.ts";
 import { resolveBuildConfig } from "../src/build-config.ts";
+import { runSemanticAnalysisForGraph } from "../src/compiler/frontend/analyze-module-graph.ts";
 import { INTRINSIC_INSTALLERS } from "../src/compiler/frontend/engine-components.ts";
-import { prepareWasmSource } from "../src/wasm-source.ts";
+import { linkModules } from "../src/compiler/frontend/linker.ts";
+import { buildModuleGraph } from "../src/compiler/frontend/module-graph.ts";
+import { prepareWasmSource, wasmCompileOptions } from "../src/wasm-source.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
 const config = resolveBuildConfig({
@@ -106,6 +109,15 @@ describe("Wasm reactor capabilities", () => {
 		expect(() => project.prepare().compile(() => {})).toThrow(
 			`Host API '${name}' is unavailable on wasm32-wasip1`,
 		);
+	});
+
+	// The linker rejects host APIs before Core runs, so the check needs no full compile.
+	it("links the explorer's embedded compiler without unavailable host APIs", () => {
+		const graph = buildModuleGraph(
+			path.join(root, "src/explorer/wasm-entry.mts"),
+			wasmCompileOptions(root, config),
+		);
+		expect(() => linkModules(runSemanticAnalysisForGraph(graph))).not.toThrow();
 	});
 
 	it("links language components for computed global reads", () => {

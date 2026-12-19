@@ -28,6 +28,7 @@ import type {
 	CoreOptimizationPhase,
 	CoreOptimizationReport,
 } from "../src/compiler/core/core-optimization-report.ts";
+import { corePrimaryAttemptCodec } from "../src/compiler/core/core-primary-attempt-record-codec.ts";
 import type {
 	CorePrimaryExecutionOptions,
 	CorePrimarySessionMeasurement,
@@ -199,7 +200,7 @@ const primaryExecution: CorePrimaryExecutionOptions | undefined =
 						}
 					: undefined,
 				roundTripRecord: verifyRecords ? roundTripRecord : undefined,
-				roundTripAttempts,
+				roundTripAttempts: roundTripAttempts ? corePrimaryAttemptCodec : undefined,
 				helper: primaryHelper,
 				verifyRoundTrip: verifyRecords
 					? (input: unknown, rebuilt: unknown) => {
