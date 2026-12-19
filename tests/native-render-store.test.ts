@@ -16,6 +16,7 @@ import type { ProgramImage } from "../src/compiler/target/program-image.ts";
 interface KeyedBuild {
 	readonly image: ProgramImage;
 	readonly keys: ReadonlyArray<string | undefined>;
+	readonly identities: ReadonlyArray<string | undefined>;
 	readonly globals: ReadonlyMap<number, string>;
 }
 
@@ -27,6 +28,7 @@ function build(source: string): KeyedBuild {
 	);
 	let references: SourceRecordReferences | undefined;
 	let keys: ReadonlyArray<string | undefined> = [];
+	let identities: ReadonlyArray<string | undefined> = [];
 	const image = compileConstructedCoreToProgramImage(
 		() =>
 			lowerSemanticProgramToCore(semantic, {
@@ -42,13 +44,16 @@ function build(source: string): KeyedBuild {
 					references === undefined
 						? undefined
 						: nativeFunctionKeyOrigins(program, references),
+				identities: (received) => {
+					identities = received;
+				},
 				receive: (received) => {
 					keys = received;
 				},
 			},
 		},
 	);
-	return { image, keys, globals: references?.globals ?? new Map() };
+	return { image, keys, identities, globals: references?.globals ?? new Map() };
 }
 
 /** An in-memory store over `records`, reporting the last emission attempt's counts. */
@@ -59,6 +64,7 @@ function memoryStore(
 ): NativeRenderStore & { counts?: NativeRenderStoreCounts } {
 	const store: NativeRenderStore & { counts?: NativeRenderStoreCounts } = {
 		keys,
+		identities: keyed.identities,
 		globals: keyed.globals,
 		get: (key) => records.get(key),
 		set: (key, record) => records.set(key, record),

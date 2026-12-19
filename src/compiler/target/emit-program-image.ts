@@ -1627,6 +1627,18 @@ function prepareNativeFunctionEmission(
 						strings: image.runtime.stringConstants,
 						bigints: image.runtime.bigintConstants,
 						templates: image.runtime.literalTemplateData,
+						entries: new Map(
+							image.native.functions.flatMap((native, index) =>
+								native.directEntries.map(
+									(entry) => [directCompiledEntryKey(index, entry.id), entry] as const,
+								),
+							),
+						),
+						closures: new Map(
+							[...closureSites].flatMap(([key, site]) =>
+								site.environment === undefined ? [] : [[key, site.environment] as const],
+							),
+						),
 					},
 					JSON.stringify([options.debug, options.captureSourceMap === true]),
 				);

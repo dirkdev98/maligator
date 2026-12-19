@@ -7,25 +7,37 @@ import type {
 	NativeRenderResult,
 	NativeRenderTables,
 } from "./native-render-job.ts";
-import type { NativeFunctionPlan } from "./program-image.ts";
-import type { CompiledFunction, NativeLinkSlot } from "./render-native-c.ts";
+import type { NativeDirectEntryPlan, NativeFunctionPlan } from "./program-image.ts";
+import type {
+	CompiledFunction,
+	NativeDirectClosureEnvironment,
+	NativeLinkSlot,
+} from "./render-native-c.ts";
 
 /**
  * Rendered C kept across builds by native function key, so a function whose key
  * recurs skips rendering. A record holds no build's numbering: link slots name
  * strings, bigints and templates by content and globals by binding key, and every
- * function the render read about is named by its symbol stem and key. Restoring
- * rebuilds the link table under the current numbering after the record's reads
- * (availability, reference lists and cross-function tables) recur in this build.
+ * function the render read about is named by its symbol stem and its identity.
+ * Restoring rebuilds the link table under the current numbering after the record's
+ * reads (availability, reference lists, cross-function tables, and the entry plans
+ * and closure environments of the functions it calls) recur in this build.
  *
- * The 64-bit key never admits a record alone: the function's symbol stem, the shape
- * of its native plan and the key of every function the render named must recur too.
+ * The rendered C spells other functions by stem, but a stem numbers functions of one
+ * name per file in order, so an edit can hand it to another function. A named
+ * function must therefore keep both its stem and its identity, the lanes keys hash
+ * references to it by. Its key may change: what a render reads about it is in the
+ * reads above, so a caller restores after a callee's body changes as long as
+ * everything it read about the callee recurs. The 64-bit key never admits a record
+ * alone: the function's own stem and the shape of its native plan must recur too.
  * Records hold one compiler build's output, so the store's owner keys the store by
  * compiler identity.
  */
 export interface NativeRenderStore {
 	/** Native function key by image function index; undefined for unkeyed functions. */
 	readonly keys: ReadonlyArray<string | undefined>;
+	/** Each image function's identity as other functions' keys name it. */
+	readonly identities: ReadonlyArray<string | undefined>;
 	/** Binding key by global slot, the identity link slots name globals by. */
 	readonly globals: ReadonlyMap<number, string>;
 	get(key: string): NativeRenderRecord | undefined;
@@ -88,8 +100,8 @@ export interface NativeRenderRecord {
 	readonly context: string;
 	/** Digest of the plan's opcode stream, checked beside the key. */
 	readonly shape: string;
-	/** Functions the render named, as stem and key; record function numbers index it. */
-	readonly functions: ReadonlyArray<readonly [stem: string, key: string]>;
+	/** Stem and identity of each function the render named, by record function number. */
+	readonly functions: ReadonlyArray<readonly [stem: string, identity: string]>;
 	readonly self: number;
 	readonly raw: NativeStoredRender | null;
 	readonly reads: string;
@@ -98,6 +110,8 @@ export interface NativeRenderRecord {
 	>;
 	/** The render's reference lists, which give `reads` its positions. */
 	readonly references: string;
+	/** Digest of the referenced entry plans and closure environments, by identity. */
+	readonly callees: string;
 	readonly tables: ReadonlyArray<NativeStoredTableRead>;
 }
 
@@ -113,11 +127,18 @@ const STEM = 8;
 
 type TableRead = readonly [table: number, fn: number, entry: number];
 
-/** The image's constant pools, whose entries link slots name by content. */
+/**
+ * The image's constant pools, whose entries link slots name by content, and the
+ * plans of other functions a render reads beyond its availability reads.
+ */
 interface NativeRenderConstants {
 	readonly strings: ReadonlyArray<ReadonlyArray<number>>;
 	readonly bigints: ReadonlyArray<bigint>;
 	readonly templates: ReadonlyArray<number>;
+	/** Direct entry plans by `directCompiledEntryKey`. */
+	readonly entries: ReadonlyMap<string, NativeDirectEntryPlan>;
+	/** Direct closure environments by `nativeDirectClosureKey`. */
+	readonly closures: ReadonlyMap<string, NativeDirectClosureEnvironment>;
 }
 
 interface VerifiedRender {
@@ -276,6 +297,10 @@ export class NativeRenderStoreSession {
 	readonly #strings: ReadonlyArray<ReadonlyArray<number>>;
 	readonly #bigints: ReadonlyArray<bigint>;
 	readonly #templates: ReadonlyArray<number>;
+	readonly #entries: ReadonlyMap<string, NativeDirectEntryPlan>;
+	readonly #closures: ReadonlyMap<string, NativeDirectClosureEnvironment>;
+	/** Each entry plan's and closure environment's identity digest, by key. */
+	readonly #calleeIdentities = new Map<string, string>();
 	readonly #stringTexts: Array<string | undefined> = [];
 	#stringIndex: Map<string, number> | undefined;
 	#bigintIndex: Map<string, number> | undefined;
@@ -307,6 +332,8 @@ export class NativeRenderStoreSession {
 		this.#strings = constants.strings;
 		this.#bigints = constants.bigints;
 		this.#templates = constants.templates;
+		this.#entries = constants.entries;
+		this.#closures = constants.closures;
 		this.#context = hashText(
 			JSON.stringify([
 				context,
@@ -476,9 +503,9 @@ export class NativeRenderStoreSession {
 			return this.#reject("plan shape");
 		const current: Array<number> = [];
 		const local = new Map<number, number>();
-		for (const [position, [stem, functionKey]] of record.functions.entries()) {
+		for (const [position, [stem, identity]] of record.functions.entries()) {
 			const index = this.#stemIndex.get(stem);
-			if (index === undefined || this.#store.keys[index] !== functionKey)
+			if (index === undefined || this.#store.identities[index] !== identity)
 				return this.#reject("named function");
 			current.push(index);
 			local.set(index, position);
@@ -486,6 +513,8 @@ export class NativeRenderStoreSession {
 		if (current[record.self] !== functionIndex) return this.#reject("stem");
 		const references = this.#referenceIdentity(functionIndex, local);
 		if (references !== record.references) return this.#reject("references");
+		if (this.#calleeDigest(functionIndex) !== record.callees)
+			return this.#reject("callee plans");
 		for (const [table, fn, entry, answer] of record.tables)
 			if (tableAnswer(tables, table, current[fn]!, entry) !== answer)
 				return this.#reject("table read");
@@ -546,11 +575,11 @@ export class NativeRenderStoreSession {
 		const fn = (index: number): number => {
 			let position = local.get(index);
 			if (position === undefined) {
-				const key = keys[index];
 				const stem = this.#stems[index];
-				if (key === undefined || stem === undefined)
+				const identity = this.#store.identities[index];
+				if (keys[index] === undefined || stem === undefined || identity === undefined)
 					throw new Unstorable("names an unkeyed function");
-				position = functions.push([stem, key]) - 1;
+				position = functions.push([stem, identity]) - 1;
 				local.set(index, position);
 			}
 			return position;
@@ -581,6 +610,8 @@ export class NativeRenderStoreSession {
 		);
 		const references = this.#referenceIdentity(functionIndex, local);
 		if (references.startsWith("!")) throw new Unstorable(references.slice(1));
+		const callees = this.#calleeDigest(functionIndex);
+		if (callees.startsWith("!")) throw new Unstorable(callees.slice(1));
 		return {
 			context: this.#context,
 			shape: planShape(this.#base.plans[functionIndex]!),
@@ -590,8 +621,112 @@ export class NativeRenderStoreSession {
 			reads: result.reads,
 			lookups,
 			references,
+			callees,
 			tables,
 		};
+	}
+
+	/**
+	 * What the render can read about the functions it calls beyond its availability
+	 * reads: the plan of every entry it references and the environment of every
+	 * closure site, with functions by stem and identity, property keys by content and
+	 * globals by binding. Another number in a plan stays as it is, so a shift there is
+	 * a miss.
+	 */
+	#calleeDigest(functionIndex: number): string {
+		const referenced = this.#base.references[functionIndex]!;
+		let digest = "";
+		try {
+			for (const entry of [...referenced.entries, ...(referenced.sortEntries ?? [])])
+				digest += `${this.#calleeIdentity(entry, "entry")};`;
+			for (const closure of referenced.closures ?? [])
+				digest += `${this.#calleeIdentity(closure, "closure")};`;
+		} catch (error) {
+			if (error instanceof Unstorable) return `!${error.message}`;
+			throw error;
+		}
+		return digest;
+	}
+
+	#calleeIdentity(key: string, kind: "entry" | "closure"): string {
+		const memo = `${kind}:${key}`;
+		let identity = this.#calleeIdentities.get(memo);
+		if (identity === undefined) {
+			const owner = (index: number): string => {
+				const name = this.#functionName(index);
+				if (name === undefined) throw new Unstorable("callee without a stem");
+				return name;
+			};
+			let text: string;
+			if (kind === "closure") {
+				const environment = this.#closures.get(key);
+				// `layout` lists the owner chain as indices joined by commas. An index
+				// without a stem names no function, so it stays a number.
+				text =
+					environment === undefined
+						? "-"
+						: JSON.stringify({
+								...environment,
+								...("owner" in environment ? { owner: owner(environment.owner) } : {}),
+								...("layout" in environment
+									? {
+											layout: environment.layout
+												.split(",")
+												.map((index) => this.#functionName(Number(index)) ?? index),
+										}
+									: {}),
+							});
+			} else {
+				const entry = this.#entries.get(key);
+				text = entry === undefined ? "-" : this.#entryText(entry);
+			}
+			identity = hashText(text);
+			this.#calleeIdentities.set(memo, identity);
+		}
+		return identity;
+	}
+
+	/**
+	 * The entry plan as text, naming fields the way native function keys classify
+	 * them: `functionIndex` and `ownerFunctionIndex` are functions, and so is a
+	 * capture plan's `layout` of owners; non-negative `key`, `keys` and
+	 * `stringIndex` values are string constants. Any other number stays as it is.
+	 */
+	#entryText(entry: NativeDirectEntryPlan): string {
+		const string = (index: unknown): unknown =>
+			typeof index === "number" && index >= 0 ? `s${this.#stringText(index)}` : index;
+		// An index without a stem names no function, so it stays a number.
+		const fn = (index: unknown): unknown =>
+			typeof index === "number" ? (this.#functionName(index) ?? index) : index;
+		return JSON.stringify(entry, function (this: unknown, name, value: unknown): unknown {
+			if (typeof value === "number") {
+				if (name === "functionIndex" || name === "ownerFunctionIndex") return fn(value);
+				if (name === "key" || name === "stringIndex") return string(value);
+				return Number.isFinite(value) ? value : String(value);
+			}
+			if (Array.isArray(value)) {
+				if (name === "keys") return value.map(string);
+				if (
+					name === "layout" &&
+					typeof this === "object" &&
+					this !== null &&
+					"owners" in this
+				)
+					return value.map(fn);
+			}
+			if (typeof value === "bigint") return `${value}n`;
+			if (value instanceof Map || value instanceof Set)
+				return [...(value as Iterable<unknown>)];
+			return value;
+		});
+	}
+
+	/** A function the way records name it, by stem and identity. */
+	#functionName(index: number): string | undefined {
+		const stem = this.#stems[index];
+		return stem === undefined
+			? undefined
+			: `${stem}/${this.#store.identities[index] ?? ""}`;
 	}
 
 	#unlinkSlot(slot: NativeLinkSlot, fn: (index: number) => number): NativeStoredLinkSlot {
