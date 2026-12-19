@@ -1,9 +1,3 @@
-import {
-	NO_EFFECT_SUMMARY,
-	EVERY_EFFECT_SUMMARY,
-} from "../compiler/shared/effect-summary.ts";
-import type { EffectSummary } from "../compiler/shared/effect-summary.ts";
-
 export type PlatformData =
 	| null
 	| boolean
@@ -55,7 +49,6 @@ export interface PlatformExport extends PlatformDocumentation {
 		/** The compiler replaces each literal call with what it declares. */
 		readonly declaration?: "worker-entry" | "embed";
 		readonly workerSource?: string;
-		readonly effects: EffectSummary;
 	};
 }
 
@@ -551,7 +544,6 @@ function embedExport(
 			phase: "preparation",
 			value: "callable",
 			identity: "module",
-			effects: NO_EFFECT_SUMMARY,
 			declaration: "embed",
 		},
 	};
@@ -916,7 +908,6 @@ function workerExport(
 			phase: "runtime",
 			value: "callable",
 			identity: "module",
-			effects: EVERY_EFFECT_SUMMARY,
 			...(declaration ? { declaration: "worker-entry" as const } : {}),
 		},
 	};
@@ -948,7 +939,6 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 					phase: "runtime",
 					value: "callable",
 					identity: "module",
-					effects: EVERY_EFFECT_SUMMARY,
 				},
 			},
 		],
@@ -1029,7 +1019,6 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 					phase: "runtime",
 					value: "runtime-data",
 					identity: "module",
-					effects: NO_EFFECT_SUMMARY,
 				},
 			},
 			{
@@ -1041,7 +1030,6 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 					phase: "runtime",
 					value: "runtime-data",
 					identity: "module",
-					effects: NO_EFFECT_SUMMARY,
 				},
 			},
 		],
@@ -1106,7 +1094,6 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 					phase: "runtime",
 					value: "runtime-data",
 					identity: "module",
-					effects: NO_EFFECT_SUMMARY,
 				},
 			})),
 			{
@@ -1117,7 +1104,6 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 					phase: "runtime",
 					value: "runtime-data",
 					identity: "module",
-					effects: NO_EFFECT_SUMMARY,
 					declaration: "worker-entry",
 					workerSource: "workers/pool-worker.ts",
 				},
@@ -1177,7 +1163,6 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 					phase: "runtime",
 					value: "callable",
 					identity: "module",
-					effects: EVERY_EFFECT_SUMMARY,
 				},
 			},
 			{
@@ -1196,7 +1181,6 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 					phase: "runtime",
 					value: "callable",
 					identity: "module",
-					effects: EVERY_EFFECT_SUMMARY,
 				},
 			},
 			{
@@ -1208,7 +1192,6 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 					phase: "runtime",
 					value: "callable",
 					identity: "module",
-					effects: EVERY_EFFECT_SUMMARY,
 				},
 			},
 			{
@@ -1223,7 +1206,6 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 					phase: "runtime",
 					value: "callable",
 					identity: "module",
-					effects: EVERY_EFFECT_SUMMARY,
 				},
 			},
 		],
@@ -1287,7 +1269,6 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 					phase: "runtime",
 					value: "runtime-data",
 					identity: "module",
-					effects: NO_EFFECT_SUMMARY,
 				},
 			},
 		],
@@ -1361,7 +1342,6 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 					phase: "runtime",
 					value: "callable",
 					identity: "module",
-					effects: EVERY_EFFECT_SUMMARY,
 				},
 			},
 			{
@@ -1376,7 +1356,6 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 					phase: "runtime",
 					value: "callable",
 					identity: "module",
-					effects: EVERY_EFFECT_SUMMARY,
 				},
 			},
 			workerExport(
@@ -1427,7 +1406,6 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 					phase: "runtime",
 					value: "callable",
 					identity: "module",
-					effects: EVERY_EFFECT_SUMMARY,
 				},
 			},
 		],
@@ -1638,7 +1616,6 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 					value: "deep-frozen-data",
 					identity: "application-context",
 					provider: "execution",
-					effects: NO_EFFECT_SUMMARY,
 				},
 			},
 		],
@@ -1804,7 +1781,6 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 				phase: "runtime",
 				value: "callable",
 				identity: "module",
-				effects: EVERY_EFFECT_SUMMARY,
 			},
 		})),
 	},

@@ -1,6 +1,4 @@
-import { debugEnabled } from "./compiler/shared/debug-env.ts";
-
-export { debugEnabled };
+export const debugEnabled = process.env.MAL_DEBUG === "true";
 
 export const log = {
 	debug(args: unknown, depth: number | null = null) {

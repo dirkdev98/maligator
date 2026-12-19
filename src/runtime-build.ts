@@ -7,7 +7,6 @@ import {
 	readFileSync,
 	rmSync,
 	statSync,
-	writeFileSync,
 } from "node:fs";
 import * as path from "node:path";
 import { performance } from "node:perf_hooks";
@@ -24,19 +23,8 @@ import {
 	ccExtraFlags,
 	runtimeOptimizationFlags,
 	runtimeSectionFlags,
-	sanitizerMode,
 } from "./build-flags.ts";
-import {
-	compileArgumentsEmitDebugInfo,
-	expandedGeneratedUnitDigest,
-} from "./c-declaration-slice.ts";
-import type { PreludeDeclarations } from "./c-declaration-slice.ts";
-import { ensureCompilerArtifacts } from "./compiler-bake.ts";
-import {
-	packPrimordialCatalogPayload,
-	primordialCatalogCompatibility,
-	primordialCatalogPayload,
-} from "./compiler/shared/primordial-catalog-contract.ts";
+import { compileArgumentsEmitDebugInfo } from "./c-declaration-slice.ts";
 import { hashDirectoryTrees, hashDirectoryTreesCached } from "./file-tree.ts";
 import type { NativeBuildContext } from "./native-build-context.ts";
 import { normalizeRuntimeBuildArgument } from "./native-cache-identity.ts";
@@ -46,7 +34,6 @@ import {
 	runNativeCommands,
 } from "./native-command.ts";
 import {
-	generatedProfileCompileArguments,
 	profileCompileArguments,
 	profileLinkArguments,
 	resolveNativeProfile,
@@ -71,7 +58,6 @@ import { clangMajorVersion, toolArguments } from "./toolchain.ts";
 
 const RUNTIME_OBJECT_PRODUCER = artifactProducer("runtime-object", 3, "cc");
 const RUNTIME_ARCHIVE_PRODUCER = artifactProducer("runtime-archive", 6, "ar");
-const EVAL_COMPONENT_PRODUCER = artifactProducer("eval-component", 2, "ar");
 
 function runtimeSourceSnapshot(
 	runtimeDirectory: string,
@@ -208,8 +194,6 @@ export interface RuntimeArchives {
 
 export interface NativeArtifacts {
 	c: RuntimeArchives;
-	/** The eval component's archive, present only for `engine.eval: true`. */
-	eval?: string;
 	rust: RustArtifacts;
 	/** Complete final-link order, including Rust and its platform libraries. */
 	linkArgs: Array<string>;
@@ -228,28 +212,13 @@ interface RuntimeLayout {
 	sourceVersion: string;
 }
 
-interface EvalComponentLayout extends RuntimeLayout {
-	catalog: string;
-	sources: Array<RuntimeSource>;
-}
-
 interface RuntimeSource {
 	name: string;
 	path: string;
-	layer: "engine" | "host" | "runtime" | "eval";
+	layer: "engine" | "host" | "runtime";
 	layerDirectory: string;
 	logicalPath: string;
 	includeArguments?: Array<string>;
-	compileFlags?: Array<string>;
-	objectStage?: "compiler-overlay-object";
-}
-
-export function compilerNativeOverlayEnabled(
-	profileEnabled: boolean,
-	environment: NodeJS.ProcessEnv,
-): boolean {
-	// Sanitizers cover the compiler wire through the VM; normal lanes cover its 40 MiB C companion.
-	return !profileEnabled && sanitizerMode(environment) === "none";
 }
 
 function runtimeLayout(context: NativeBuildContext): RuntimeLayout {
@@ -319,79 +288,6 @@ function runtimeLayout(context: NativeBuildContext): RuntimeLayout {
 		compileArguments,
 		sourceDigest: source.digest,
 		sourceVersion: source.version,
-	};
-}
-
-/**
- * The eval component: the baked compiler wire, its optional native overlay, and the
- * unit that registers them with the runtime. Only `engine.eval: true` builds it, so
- * the runtime archive's identity never includes the compiler.
- */
-function evalComponentLayout(
-	context: NativeBuildContext,
-	runtime: RuntimeLayout,
-): EvalComponentLayout | undefined {
-	if (!context.features.evalEnabled) return undefined;
-	if (context.compilerBake === undefined) {
-		throw new Error("eval-enabled build requires an explicit compiler wire input");
-	}
-	const useNativeOverlay = compilerNativeOverlayEnabled(
-		context.features.profileEnabled,
-		context.environment,
-	);
-	const compiler = ensureCompilerArtifacts(
-		useNativeOverlay || context.compilerBake.kind !== "source"
-			? context.compilerBake
-			: { ...context.compilerBake, bakeProgram: undefined },
-	);
-	const nativeSources = useNativeOverlay ? compiler.nativeSourcePaths : [];
-	const nativeDigest = useNativeOverlay ? compiler.nativeDigest : undefined;
-	if ((nativeDigest === undefined) !== (nativeSources.length === 0)) {
-		throw new Error("native compiler manifest is missing its source set or digest");
-	}
-	const payload = primordialCatalogPayload();
-	const catalogData = packPrimordialCatalogPayload(payload);
-	const catalogDigest = artifactDigest(catalogData);
-	const componentDirectory = path.join(context.runtimeDirectory, "src", "eval");
-	const sources: Array<RuntimeSource> = [
-		{
-			name: "eval_component.c",
-			path: path.join(componentDirectory, "eval_component.c"),
-			layer: "eval",
-			layerDirectory: componentDirectory,
-			logicalPath: path.posix.join("<runtime>", "src", "eval", "eval_component.c"),
-			compileFlags: [
-				`-DMAL_EVAL_CATALOG_COMPATIBILITY="${primordialCatalogCompatibility(payload)}"`,
-				`-DMAL_COMPILER_WIRE="${compiler.wirePath}"`,
-				...(nativeDigest === undefined
-					? []
-					: [`-DMAL_COMPILER_WIRE_DIGEST="${compiler.wireDigest}"`]),
-			],
-		},
-		...nativeSources.map((source) => ({
-			name: path.basename(source),
-			path: source,
-			layer: "eval" as const,
-			layerDirectory: componentDirectory,
-			logicalPath: path.posix.join("<eval-compiler>", path.basename(source)),
-			objectStage: "compiler-overlay-object" as const,
-		})),
-	];
-	return {
-		...runtime,
-		flags:
-			nativeDigest === undefined
-				? runtime.flags
-				: [...runtime.flags, "-DMAL_COMPILER_NATIVE=1"],
-		catalog: catalogData,
-		sources,
-		// The runtime key covers the component's own source, the flags and the tools.
-		cacheKey: artifactActionKey(EVAL_COMPONENT_PRODUCER, {
-			runtime: runtime.cacheKey,
-			compilerWireDigest: compiler.wireDigest,
-			catalogDigest,
-			compilerNativeDigest: nativeDigest,
-		}),
 	};
 }
 
@@ -473,7 +369,7 @@ function objectActionKey(
 		source: source.logicalPath,
 		preprocessedDigest,
 		relativeInput: layout.flags.includes("-flto=thin") || undefined,
-		arguments: runtimeObjectCodegenArguments(context, layout, source),
+		arguments: runtimeObjectCodegenArguments(context, layout),
 		environment: context.environmentFingerprint,
 		cc: context.toolchain.ccFingerprint,
 		target: context.toolchain.target,
@@ -501,47 +397,29 @@ function sourceIncludeArguments(
 	);
 }
 
-function runtimeSourceCompileFlags(
+function runtimeCompileFlags(
 	context: NativeBuildContext,
 	layout: RuntimeLayout,
-	source: RuntimeSource,
 ): Array<string> {
-	return source.objectStage === "compiler-overlay-object"
-		? layout.flags
-		: [...layout.flags, ...runtimeOptimizationFlags(context.environment)];
-}
-
-/**
- * The eval compiler's overlay units are generated code, which only an application's
- * profile covers.
- */
-function runtimeSourceProfileArguments(
-	layout: RuntimeLayout,
-	source: RuntimeSource,
-	identity = false,
-): Array<string> {
-	return source.objectStage === "compiler-overlay-object"
-		? generatedProfileCompileArguments(layout.profile, identity)
-		: profileCompileArguments(layout.profile, identity);
+	return [...layout.flags, ...runtimeOptimizationFlags(context.environment)];
 }
 
 function runtimeObjectCodegenArguments(
 	context: NativeBuildContext,
 	layout: RuntimeLayout,
-	source: RuntimeSource,
 ): Array<string> {
 	return [
 		"-std=c2x",
-		...runtimeSourceCompileFlags(context, layout, source)
-			// Feature and GC macros, the compiler-wire include, and header search paths
-			// have already been projected into the preprocessed source digest. Keep
-			// every code-generation-affecting flag so optimization, sanitizer, LTO,
-			// target, and debug variants can never share incompatible objects.
+		...runtimeCompileFlags(context, layout)
+			// Feature and GC macros and header search paths have already been projected
+			// into the preprocessed source digest. Keep every code-generation-affecting
+			// flag so optimization, sanitizer, LTO, target, and debug variants can never
+			// share incompatible objects.
 			.filter((argument) => !argument.startsWith("-DMAL_"))
 			.map((argument) =>
 				normalizeRuntimeBuildArgument(context.runtimeDirectory, argument),
 			),
-		...runtimeSourceProfileArguments(layout, source, true),
+		...profileCompileArguments(layout.profile, true),
 	];
 }
 
@@ -571,8 +449,7 @@ function projectRuntimeSources(
 			tool: context.toolchain.tools.cc.path,
 			args: toolArguments(context.toolchain.tools.cc, [
 				"-std=c2x",
-				...runtimeSourceCompileFlags(context, layout, source),
-				...(source.compileFlags ?? []),
+				...runtimeCompileFlags(context, layout),
 				...sourceIncludeArguments(layout, source),
 				"-E",
 				...(compileArgumentsEmitDebugInfo(layout.flags) ? [] : ["-P"]),
@@ -583,17 +460,10 @@ function projectRuntimeSources(
 		})),
 		{ verbose, jobs },
 	);
-	// Overlay units are generated like program units, so they are keyed by the prelude
-	// declarations they reach; handwritten runtime sources keep their whole expansion.
-	const sliced = !compileArgumentsEmitDebugInfo(layout.flags);
-	const preludes = new Map<string, PreludeDeclarations>();
 	const projected = outputs.map(({ source, path: output }) => ({
 		source,
 		path: output,
-		digest:
-			source.objectStage === "compiler-overlay-object" && sliced
-				? expandedGeneratedUnitDigest(readFileSync(output, "utf8"), preludes)
-				: artifactDigest(new Uint8Array(readFileSync(output))),
+		digest: artifactDigest(new Uint8Array(readFileSync(output))),
 	}));
 	context.onBuildPhase?.({
 		phase: "runtime C projection",
@@ -639,7 +509,7 @@ function ensureRuntimeObjects(
 		const action = objectActionKey(context, layout, source, digest);
 		const cached = readArtifactAction(
 			context.cacheDirectory,
-			source.objectStage ?? "runtime-object",
+			"runtime-object",
 			RUNTIME_OBJECT_PRODUCER,
 			action,
 		);
@@ -667,22 +537,14 @@ function ensureRuntimeObjects(
 				(left, right) =>
 					statSync(right.source.path).size - statSync(left.source.path).size,
 			)
-			.map(({ source, output, projectedPath }) => ({
+			.map(({ output, projectedPath }) => ({
 				tool: compiler.path,
 				args: toolArguments(compiler, [
 					"-std=c2x",
-					...runtimeSourceCompileFlags(context, layout, source),
-					...runtimeSourceProfileArguments(layout, source),
+					...runtimeCompileFlags(context, layout),
+					...profileCompileArguments(layout.profile),
 					// Expansion loses macro provenance, so Clang warns on intentional macro parentheses.
 					...(clangVersion === undefined ? [] : ["-Wno-parentheses-equality"]),
-					// Older Clang expands high #embed bytes as large unsigned integers;
-					// conversion to u8 restores the bytes but warns once per high byte.
-					// https://github.com/llvm/llvm-project/issues/102798
-					...(source.name === "eval_component.c" &&
-					clangVersion !== undefined &&
-					Number(clangVersion) < 20
-						? ["-Wno-constant-conversion"]
-						: []),
 					"-c",
 					// The .i suffix selects preprocessed C across drivers; compile the keyed snapshot.
 					compileDirectory === undefined ? projectedPath : path.basename(projectedPath),
@@ -702,7 +564,7 @@ function ensureRuntimeObjects(
 	for (const { source, action, output } of pending) {
 		const published = publishArtifactAction(
 			context.cacheDirectory,
-			source.objectStage ?? "runtime-object",
+			"runtime-object",
 			RUNTIME_OBJECT_PRODUCER,
 			action,
 			[{ name: "object.o", file: output }],
@@ -788,108 +650,6 @@ function buildRuntimeArchives(
 	}
 }
 
-const EVAL_COMPONENT_ARCHIVE = "libmaligator_eval.a";
-
-function buildEvalComponent(
-	context: NativeBuildContext,
-	layout: EvalComponentLayout,
-	verbose: boolean,
-): string {
-	const workRoot = path.join(context.cacheDirectory, "work", "runtime");
-	mkdirSync(workRoot, { recursive: true });
-	const temporaryDirectory = mkdtempSync(path.join(workRoot, "eval-"));
-	try {
-		const catalogPath = path.join(temporaryDirectory, "primordial-catalog.json");
-		writeFileSync(catalogPath, layout.catalog);
-		const sources = layout.sources.map((source) =>
-			source.compileFlags === undefined
-				? source
-				: {
-						...source,
-						compileFlags: [...source.compileFlags, `-DMAL_EVAL_CATALOG="${catalogPath}"`],
-					},
-		);
-		const objects = ensureRuntimeObjects(
-			context,
-			layout,
-			sources,
-			path.join(temporaryDirectory, "compiled"),
-			verbose,
-		);
-		const objectDirectory = path.join(temporaryDirectory, "objects");
-		mkdirSync(objectDirectory, { recursive: true });
-		const materialized = objects.map((object, index) => {
-			const destination = path.join(
-				objectDirectory,
-				`${String(index).padStart(4, "0")}-${object.source.name.slice(0, -2)}.o`,
-			);
-			copyFileSync(object.path, destination);
-			return destination;
-		});
-		const archive = path.join(temporaryDirectory, EVAL_COMPONENT_ARCHIVE);
-		runNativeCommand(
-			context,
-			context.toolchain.tools.ar.path,
-			toolArguments(context.toolchain.tools.ar, ["rcs", archive, ...materialized]),
-			{ verbose },
-		);
-		const published = publishArtifactAction(
-			context.cacheDirectory,
-			"eval-component",
-			EVAL_COMPONENT_PRODUCER,
-			layout.cacheKey,
-			[{ name: EVAL_COMPONENT_ARCHIVE, file: archive }],
-			objects.map((object) => object.action),
-		);
-		return artifactOutput(published, EVAL_COMPONENT_ARCHIVE).path;
-	} finally {
-		rmSync(temporaryDirectory, { recursive: true, force: true });
-	}
-}
-
-/**
- * The eval component's link arguments. Nothing in the runtime references the
- * component, which registers itself from a constructor, so the link names one of
- * its symbols to load the registering member. Code compiled at run time carries no
- * host manifest, so the link also names the engines the policy lets it reach.
- */
-function ensureEvalComponent(
-	context: NativeBuildContext,
-	layout: EvalComponentLayout,
-	verbose: boolean,
-): { archive: string; linkArgs: Array<string> } {
-	const load = () => {
-		const cached = readArtifactAction(
-			context.cacheDirectory,
-			"eval-component",
-			EVAL_COMPONENT_PRODUCER,
-			layout.cacheKey,
-		);
-		return cached === undefined
-			? undefined
-			: artifactOutput(cached, EVAL_COMPONENT_ARCHIVE).path;
-	};
-	const archive =
-		load() ??
-		withArtifactActionLock(
-			context.cacheDirectory,
-			"eval-component",
-			EVAL_COMPONENT_PRODUCER,
-			layout.cacheKey,
-			() => load() ?? buildEvalComponent(context, layout, verbose),
-		);
-	const prefix = (context.toolchain.platform ?? process.platform) === "darwin" ? "_" : "";
-	const symbols = [
-		"mal_compiler_wire_data",
-		"mal_host_install_unicode_normalization",
-		...(context.features.regexpEnabled ? ["mal_host_install_regexp"] : []),
-	];
-	return {
-		archive,
-		linkArgs: [...symbols.map((symbol) => `-Wl,-u,${prefix}${symbol}`), archive],
-	};
-}
-
 /**
  * The build jobs of a Cargo build and of the runtime C compile running beside it.
  * Cargo's crate graph keeps about two jobs busy, so it takes half of the budget,
@@ -940,8 +700,7 @@ function publishRuntimeArchives(
 /**
  * Ensure the C and Rust runtime artifacts selected by one resolved context. A cold
  * runtime starts Cargo in the background first, so that it runs beside the runtime
- * C compile and the compiler bake on its share of the build jobs. The eval component
- * compiles once Cargo has finished, so a native compiler overlay gets every job.
+ * C compile on its share of the build jobs.
  */
 export function ensureNativeArtifacts(
 	context: NativeBuildContext,
@@ -987,7 +746,6 @@ export function ensureNativeArtifacts(
 			? undefined
 			: startRustArtifacts(context, verbose, bundle, split.rust);
 	let c: RuntimeArchives;
-	let evalLayout: EvalComponentLayout | undefined;
 	try {
 		c =
 			cached === undefined
@@ -1012,7 +770,6 @@ export function ensureNativeArtifacts(
 			cache: cacheHit ? "hit" : "miss",
 			path: c.runtime,
 		});
-		evalLayout = evalComponentLayout(context, layout);
 	} catch (error) {
 		try {
 			rustBuild?.finish();
@@ -1023,21 +780,10 @@ export function ensureNativeArtifacts(
 		throw error;
 	}
 	const rust = rustBuild?.finish() ?? ensureRustArtifacts(context, verbose, bundle);
-	const evalComponent =
-		evalLayout === undefined
-			? undefined
-			: ensureEvalComponent(context, evalLayout, verbose);
 	return {
 		c,
-		...(evalComponent === undefined ? {} : { eval: evalComponent.archive }),
 		rust,
-		// The component precedes the archives that resolve its runtime references.
-		linkArgs: [
-			...(evalComponent?.linkArgs ?? []),
-			...c.linkArgs,
-			...rust.linkArgs,
-			...profileLinkArguments(layout.profile),
-		],
+		linkArgs: [...c.linkArgs, ...rust.linkArgs, ...profileLinkArguments(layout.profile)],
 		profile: layout.profile,
 	};
 }

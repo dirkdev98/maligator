@@ -7,7 +7,6 @@ import type {
 	NativeFeatureSpec,
 } from "./build-flags.ts";
 import { maligatorCacheDirectory } from "./cache-root.ts";
-import type { CompilerBakeInput } from "./compiler-bake.ts";
 import type { ProgramProfileRequest } from "./native-profile.ts";
 import { RELEASE_MACOS_VERSION } from "./prebuilt-runtime.ts";
 import { packagedRuntimeRust } from "./rust-build.ts";
@@ -69,7 +68,6 @@ export interface NativeBuildContext {
 	readonly toolchain: Toolchain;
 	readonly runtimeObjectCompiler?: ToolExecutable;
 	readonly plan: NativeBuildPlan;
-	readonly compilerBake?: Readonly<CompilerBakeInput>;
 	readonly programProfile?: ProgramProfileRequest;
 	readonly environment: Readonly<NodeJS.ProcessEnv>;
 	readonly environmentFingerprint: string;
@@ -92,7 +90,6 @@ export interface NativeBuildContextOptions {
 	production?: boolean;
 	/** Rust target triple. Explicit targets are cross-built through Zig. */
 	target?: string;
-	compilerBake?: CompilerBakeInput;
 	/** An application's own profile request; production builds only. */
 	programProfile?: ProgramProfileRequest;
 	/** Environment snapshot used for discovery and all native subprocesses. */
@@ -311,13 +308,6 @@ export function resolveNativeBuildContext(
 		ltoFlags: Object.freeze([...selectedPlan.ltoFlags]),
 		warnings: Object.freeze([...selectedPlan.warnings]),
 	}) as NativeBuildPlan;
-	const compilerBake =
-		options.compilerBake === undefined
-			? undefined
-			: Object.freeze({
-					...options.compilerBake,
-					cacheRoot: path.join(cacheDirectory, "compiler-wire"),
-				});
 
 	return Object.freeze({
 		runtimeDirectory,
@@ -326,7 +316,6 @@ export function resolveNativeBuildContext(
 		toolchain,
 		runtimeObjectCompiler: options.runtimeObjectCompiler,
 		plan,
-		compilerBake,
 		programProfile:
 			options.programProfile === undefined
 				? undefined
