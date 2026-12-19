@@ -1377,7 +1377,9 @@ distinct when measuring text work.
       resolve when the specifier and options are literals; computed options still load
       the JavaScript module. `import()` from eval code and computed specifiers need
       runtime loading of targets outside the static graph. Preserve top-level-await
-      sibling scheduling and fulfillment/rejection order.
+      sibling scheduling and fulfillment/rejection order. A compiled Prettier CLI
+      rejects every JavaScript config file (`prettier.config.js` and friends) and
+      plugin package, because it imports them with `import(pathToFileURL(file).href)`.
 
 - [ ] Check a project's own files before its packages in `dependenciesUnchanged`.
       Modules are keyed by their real path, so linked package files now sort before
@@ -1762,6 +1764,11 @@ The target is the complete ECMA-429 server surface except WebAssembly.
 
 # Node and ecosystem compatibility
 
+- [ ] process.stdin: build it as a Readable stream, like Node's `tty.ReadStream`,
+      `fs.ReadStream` or pipe socket by descriptor type, created on first access.
+      It is an EventEmitter with only `fd` and `isTTY` now, so `setEncoding`, `read`
+      and async iteration throw. Prettier's `--stdin-filepath` (get-stdin) fails on it.
+
 - [ ] Reduce the 81-instruction warm dispatch of a native method on a watched
       prototype only together with a workload that pays. A receiver-identity row
       cut the 57-instruction lookup to 35 and buffer-frame-parser instructions by
@@ -1933,6 +1940,8 @@ The target is the complete ECMA-429 server surface except WebAssembly.
 - [ ] undici as an npm package (apns2, the Elasticsearch client): its HTTP/2 path
       works. Its HTTP/1 parser ships only as WebAssembly: implement the WebAssembly
       JS API or resolve `undici` to a module backed by the native HTTP client.
+      Prettier's flow parser also ships as WebAssembly: a compiled Prettier aborts on
+      Markdown code blocks marked `flow` and leaves them unformatted.
 
 - [ ] errors: use V8's TypeError messages for property reads on null or undefined
       ("Cannot read properties of undefined (reading 'x')") and for iterating a
