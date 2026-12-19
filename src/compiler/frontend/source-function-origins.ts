@@ -430,56 +430,67 @@ function resolveRecordNames(names: ReadonlyArray<NameNode>, contents: string): v
 	const count = (
 		counts: Map<NameNode | undefined, Map<string, number>>,
 		name: NameNode,
-		role: Role,
+		key: string,
 	): void => {
 		let siblings = counts.get(name.container);
 		if (siblings === undefined)
 			counts.set(name.container, (siblings = new Map<string, number>()));
-		const key = JSON.stringify(role);
 		siblings.set(key, (siblings.get(key) ?? 0) + 1);
 	};
 	const repeated = (
 		counts: Map<NameNode | undefined, Map<string, number>>,
 		name: NameNode,
-		role: Role,
-	): boolean => counts.get(name.container)!.get(JSON.stringify(role))! > 1;
+		key: string,
+	): boolean => counts.get(name.container)!.get(key)! > 1;
+	// Roles and elements compare by their JSON text, written once per name.
+	const roleKeys = names.map((name) => JSON.stringify(name.recordRole!));
 	const roles = new Map<NameNode | undefined, Map<string, number>>();
-	for (const name of names) count(roles, name, name.recordRole!);
-	const elements = new Map<NameNode, Role | undefined>();
+	names.forEach((name, index) => count(roles, name, roleKeys[index]!));
+	const elements = new Array<Role | undefined>(names.length);
+	const elementKeys = new Array<string | undefined>(names.length);
 	const texts = new Map<NameNode | undefined, Map<string, number>>();
-	for (const name of names) {
+	names.forEach((name, index) => {
 		const role = name.recordRole!;
 		let element: Role | undefined = role;
-		if (repeated(roles, name, role) || !recordRoleIsNamed(role))
+		let elementKey: string | undefined = roleKeys[index];
+		if (repeated(roles, name, roleKeys[index]!) || !recordRoleIsNamed(role)) {
 			element =
 				name.span === undefined
 					? undefined
 					: [...role, ["text", textDigest(contents.slice(name.span[0], name.span[1]))]];
-		elements.set(name, element);
-		if (element !== undefined) count(texts, name, element);
-	}
+			elementKey = element === undefined ? undefined : JSON.stringify(element);
+		}
+		elements[index] = element;
+		elementKeys[index] = elementKey;
+		if (elementKey !== undefined) count(texts, name, elementKey);
+	});
 	const copies = new Map<NameNode | undefined, Map<string, number>>();
 	// Pre-order: every container has its path and failure before its members.
-	for (const name of names) {
+	names.forEach((name, index) => {
 		const role = name.recordRole!;
-		let element = elements.get(name);
-		if (element !== undefined && repeated(texts, name, element)) {
+		let element = elements[index];
+		const elementKey = elementKeys[index];
+		if (
+			element !== undefined &&
+			elementKey !== undefined &&
+			repeated(texts, name, elementKey)
+		) {
 			let seen = copies.get(name.container);
 			if (seen === undefined)
 				copies.set(name.container, (seen = new Map<string, number>()));
-			const key = JSON.stringify(element);
-			const ordinal = seen.get(key) ?? 0;
-			seen.set(key, ordinal + 1);
+			const ordinal = seen.get(elementKey) ?? 0;
+			seen.set(elementKey, ordinal + 1);
 			element = [...element, ["copy", ordinal]];
 		}
 		const containerPath = name.container?.recordPath ?? [];
 		name.recordPath = [...containerPath, element ?? role];
-		if (repeated(roles, name, role)) name.recordAmbiguousPath = [...containerPath, role];
+		if (repeated(roles, name, roleKeys[index]!))
+			name.recordAmbiguousPath = [...containerPath, role];
 		const failure =
 			name.container?.recordFailure ??
 			(element === undefined ? "missing-source-span" : undefined);
 		if (failure !== undefined) name.recordFailure = failure;
-	}
+	});
 }
 
 function uniqueFields(
@@ -522,7 +533,7 @@ function recordBlockScopeElements(
 ): ReadonlyMap<Scope, Role> {
 	const groups = new Map<
 		FunctionDraft | undefined,
-		Map<string, Array<{ scope: Scope; start: number }>>
+		Map<string, { element: Role; scopes: Array<{ scope: Scope; start: number }> }>
 	>();
 	for (const scope of scopes) {
 		const node = scope.node;
@@ -538,24 +549,24 @@ function recordBlockScopeElements(
 		const start = sourceOffset(offsets, node.loc?.start);
 		const end = sourceOffset(offsets, node.loc?.end);
 		if (start === undefined || end === undefined) continue;
-		const key = JSON.stringify([
-			node.type,
-			["text", textDigest(contents.slice(start, end))],
-		]);
+		const element: Role = [node.type, ["text", textDigest(contents.slice(start, end))]];
+		const key = JSON.stringify(element);
 		let byText = groups.get(owner);
 		if (byText === undefined)
 			groups.set(
 				owner,
-				(byText = new Map<string, Array<{ scope: Scope; start: number }>>()),
+				(byText = new Map<
+					string,
+					{ element: Role; scopes: Array<{ scope: Scope; start: number }> }
+				>()),
 			);
-		let group = byText.get(key);
-		if (group === undefined) byText.set(key, (group = []));
-		group.push({ scope, start });
+		let entry = byText.get(key);
+		if (entry === undefined) byText.set(key, (entry = { element, scopes: [] }));
+		entry.scopes.push({ scope, start });
 	}
 	const elements = new Map<Scope, Role>();
 	for (const byText of groups.values())
-		for (const [key, group] of byText) {
-			const element = JSON.parse(key) as Role;
+		for (const { element, scopes: group } of byText.values()) {
 			group.sort((left, right) => left.start - right.start);
 			group.forEach(({ scope }, ordinal) =>
 				elements.set(
@@ -695,12 +706,36 @@ export function collectSourceFunctionOrigins(
 			generator: false,
 		};
 		functions.set(file.ast, moduleBody);
+		const reference = (node: ESTree.Node, owner: FunctionDraft | undefined): void => {
+			if (file.withDynamicNodes.has(node)) {
+				if (owner === undefined) moduleBody.dynamic = true;
+				for (let fn = owner; fn !== undefined; fn = fn.parent) fn.dynamic = true;
+			}
+			if (!profile) return;
+			const binding = file.nodeToBinding.get(node);
+			if (binding !== undefined) {
+				moduleBody.references.add(binding);
+				for (let fn = owner; fn !== undefined; fn = fn.parent) fn.references.add(binding);
+			}
+		};
 		const visit = (
 			node: ESTree.Node,
 			owner: FunctionDraft | undefined,
 			container: NameNode | undefined,
 			classContext: ClassContext | undefined,
 		): void => {
+			// Leaves are most of the tree and name no function, scope or call site, so
+			// they only mark dynamic scopes and binding references.
+			switch (node.type) {
+				case "Identifier":
+				case "Literal":
+				case "ThisExpression":
+				case "TemplateElement":
+				case "PrivateIdentifier":
+				case "Super":
+					reference(node, owner);
+					return;
+			}
 			stack.push(node);
 			if (node.type === "ClassDeclaration" || node.type === "ClassExpression") {
 				const start = sourceOffset(offsets, node.loc?.start);
@@ -784,10 +819,10 @@ export function collectSourceFunctionOrigins(
 				owners.set(node, owner);
 				classes.set(node, classContext);
 			}
+			// Without a profile, only tagged templates' cache slots name their call site.
 			if (
-				node.type === "CallExpression" ||
-				node.type === "NewExpression" ||
-				node.type === "TaggedTemplateExpression"
+				node.type === "TaggedTemplateExpression" ||
+				(profile && (node.type === "CallExpression" || node.type === "NewExpression"))
 			) {
 				callIds.set(node, calls.length);
 				const start = sourceOffset(offsets, node.loc?.start);
@@ -815,17 +850,9 @@ export function collectSourceFunctionOrigins(
 					lowered: false,
 				});
 			}
-			if (file.withDynamicNodes.has(node)) {
-				if (owner === undefined) moduleBody.dynamic = true;
-				for (let fn = owner; fn !== undefined; fn = fn.parent) fn.dynamic = true;
-			}
+			reference(node, owner);
 			if (recordReferences && node.type === "WithStatement")
 				(owner ?? moduleBody).recordDynamic = true;
-			const binding = file.nodeToBinding.get(node);
-			if (profile && binding !== undefined) {
-				moduleBody.references.add(binding);
-				for (let fn = owner; fn !== undefined; fn = fn.parent) fn.references.add(binding);
-			}
 			forEachEstreeChild(node, (child) => visit(child, owner, container, classContext));
 			stack.pop();
 		};
@@ -862,41 +889,45 @@ export function collectSourceFunctionOrigins(
 			for (let parent: Scope | null = scope; parent !== null; parent = parent.parent) {
 				if (parent.dynamic === true) dynamic = true;
 			}
-			for (const binding of scope.bindings) {
+			// The JSON of a binding's key up to its scope, without the closing bracket; the
+			// binding's own fields complete the same array text.
+			let recordScopeKey: string | undefined;
+			if (
+				recordReferences &&
+				!ambiguousModules.has(source.moduleKey) &&
+				!dynamic &&
+				knownOwner
+			) {
+				const container =
+					scope.node.type === "ClassDeclaration" || scope.node.type === "ClassExpression"
+						? classContext?.name
+						: owner?.name;
 				if (
-					recordReferences &&
-					!ambiguousModules.has(source.moduleKey) &&
-					!dynamic &&
-					knownOwner &&
-					!binding.imported
-				) {
-					const container =
-						scope.node.type === "ClassDeclaration" ||
-						scope.node.type === "ClassExpression"
-							? classContext?.name
-							: owner?.name;
-					if (
-						container === undefined ||
-						(container.recordPath !== undefined && container.recordFailure === undefined)
-					) {
-						const key = JSON.stringify([
-							source.moduleKey,
-							container?.recordPath ?? [["module"]],
-							typeof scopeRole === "string"
-								? scopeRole
-								: (blockElements!.get(scope) ?? scope.node.type),
-							binding.name,
-							binding.kind,
-							binding.implicit ?? null,
-							binding.immutableSelfReference === true,
-						]);
-						const previous = bindingsByKey.get(key);
-						if (previous === undefined || previous === binding) {
-							bindingsByKey.set(key, binding);
-							recordBindings.set(binding, key);
-						} else {
-							bindingsByKey.set(key, null);
-						}
+					container === undefined ||
+					(container.recordPath !== undefined && container.recordFailure === undefined)
+				)
+					recordScopeKey = JSON.stringify([
+						source.moduleKey,
+						container?.recordPath ?? [["module"]],
+						typeof scopeRole === "string"
+							? scopeRole
+							: (blockElements!.get(scope) ?? scope.node.type),
+					]).slice(0, -1);
+			}
+			for (const binding of scope.bindings) {
+				if (recordScopeKey !== undefined && !binding.imported) {
+					const key = `${recordScopeKey},${JSON.stringify([
+						binding.name,
+						binding.kind,
+						binding.implicit ?? null,
+						binding.immutableSelfReference === true,
+					]).slice(1)}`;
+					const previous = bindingsByKey.get(key);
+					if (previous === undefined || previous === binding) {
+						bindingsByKey.set(key, binding);
+						recordBindings.set(binding, key);
+					} else {
+						bindingsByKey.set(key, null);
 					}
 				}
 				if (profile)
