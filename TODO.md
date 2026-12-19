@@ -704,10 +704,24 @@ Runtime eval may remove source closure without invalidating authority closure.
       costs more. The levers left are interning instruction payloads by content in
       the Core store, so each distinct payload (131k of 556k) hashes once, and
       recording references during semantic analysis instead of a separate walk.
-      Then store lowered functions and rendered C by key with byte verification,
-      rebuild link tables through the same identities, and measure the edited-build
-      saving and the cold price with the store. The edit fuzz compares warm and
-      empty-cache emitted C in one process; extend it to the restarted-process arm.
+      Rendered C is stored by key: `EmitOptions.nativeRenderStore` (bench mode
+      `MAL_SELF_COMPILE_RENDER_STORE`) keeps each render with its link table and the
+      reads that admit it in identity form, and warm builds emit C byte-identical to
+      a cache-disabled build. After the ID-shifting edit 12,066 of 12,180 renders
+      restore and C emission drops from 8.5 to 2.1 s; after compareKeys 12,174 and
+      8.2 to 1.9 s. The store's own cold work is about 0.2 s, but the bench's single
+      236 MB JSON file costs 0.8 s to save cold and 1.8 s to load and save warm (v8
+      serialization would take 0.5 s): give records a binary format under the
+      Maligator cache, keyed by compiler identity, that writes only new records, and
+      wire it into `build`. Records name other functions by whole key, so the 100
+      callers of the shift edit's 14 changed functions render again; naming them by
+      the key's own-identity lanes would restore them. Warm emission still spends
+      1.8 s outside rendering: image validation 0.28 s, partition hashing 0.32 s,
+      image parts 0.28 s, reference preparation 0.19 s. The native driver restores
+      the same counts and emits C in 1.8 to 2.0 s instead of 9.5 s, but its wall
+      drops only 3 s of 79: the JSON codec takes 1.9 to 2.3 s and the key request
+      1.1 s. Then store lowered functions by the same key, and run the edit fuzz
+      with the render store, including a restarted process.
 
 - [ ] Make the analyses behind `value-kind-observation-folding` and
       `fold-static-property-reads` cheaper. No check without an analysis skips their
