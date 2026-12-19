@@ -105,6 +105,8 @@ export function detachCoreTargets(
  * Lower prepared targets to the complete native product contract. Verified
  * lowering is their last reader, so a caller that hands them over through
  * `takeTargets` and keeps no reference spares native storage planning their heap.
+ * Storage plans read the compacted capture slots and closure owners, so both
+ * whole-program passes finish before the first storage job.
  */
 export function lowerProgramImageTargets(
 	takeTargets: () => ProgramImageTargets,
@@ -116,6 +118,7 @@ export function lowerProgramImageTargets(
 			analyzeClosureCaptures(compactCaptureStorage(image, context), context),
 			// The native runtime scans its C stacks; Wasm emission relowers with precise roots.
 			"conservative",
+			familySchedule,
 		),
 		context,
 	);

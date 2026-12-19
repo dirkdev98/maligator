@@ -59,11 +59,16 @@ describe("native typed stack fields", () => {
 			image.native.functions.map((fn) => fn.body),
 			image.runtime.stringConstants,
 		).functions[1]!;
-		const native = lowerNativeFunctionStorage({
-			...original,
-			gc: boxed.gc,
-			registerRepresentations: boxed.registerRepresentations,
-		});
+		const native = lowerNativeFunctionStorage(
+			{
+				...original,
+				gc: boxed.gc,
+				registerRepresentations: boxed.registerRepresentations,
+			},
+			undefined,
+			undefined,
+			original.storage!.stackRoots,
+		);
 		expect(native.storage!.stackObjects[0]!.slotRepresentations).toEqual([
 			"number",
 			"int32",

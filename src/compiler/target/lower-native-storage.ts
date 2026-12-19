@@ -4,6 +4,8 @@ import {
 	instructionResultKind,
 } from "../shared/instruction-facts.ts";
 import type { InstructionFacts } from "../shared/instruction-facts.ts";
+import { serialCoreTargetFamilySchedule } from "./core-target-family-job.ts";
+import type { CoreTargetFamilySchedule } from "./core-target-family-job.ts";
 import {
 	nativeCallbackTransportsMatch,
 	selectNativeCallbackTransports,
@@ -1686,20 +1688,68 @@ function lowerStorage(
 	};
 }
 
-export function lowerNativeFunctionStorage(
+/**
+ * What one family's storage job reads besides its own plan, complete and frozen before
+ * the first job runs.
+ */
+interface NativeStorageSharedTables {
+	readonly stringConstants: ReadonlyArray<ReadonlyArray<number>>;
+	readonly stackRoots: NativeStackRoots;
+}
+
+/**
+ * One family's storage job input. Other families appear only as rows keyed by function
+ * index and entry ID, so a job reads nothing through the owner's object identity and
+ * nothing another job writes.
+ */
+interface NativeStorageFamilyInput {
+	readonly native: NativeFunctionPlan;
+	/** Direct entries of every function the family's calls, callbacks and entry overrides name. */
+	readonly entries: NativeEntryLookup;
+	/** Runtime functions the family creates closures of, at their indices; others are holes. */
+	readonly functions: ReadonlyArray<BytecodeFunction>;
+}
+
+/** Storage a job planned for one family, with the IDs the owner checks coverage against. */
+export interface NativeStorageFamilyResult {
+	readonly functionIndex: number;
+	readonly storage: NativeStoragePlan;
+	readonly directEntries: ReadonlyArray<{
+		readonly id: number;
+		readonly storage: NativeStoragePlan;
+	}>;
+}
+
+const NO_FUNCTIONS: ReadonlyArray<BytecodeFunction> = Object.freeze([]);
+
+/** Plans canonical and direct-entry storage for one family from its input alone. */
+function planNativeStorageFamily(
+	family: NativeStorageFamilyInput,
+	shared: NativeStorageSharedTables,
+): NativeStorageFamilyResult {
+	return planFunctionStorage(
+		family.native,
+		family.entries,
+		shared.stringConstants,
+		shared.stackRoots,
+		family.functions,
+	);
+}
+
+function planFunctionStorage(
 	native: NativeFunctionPlan,
-	entries: NativeEntryLookup = new Map(),
-	stringConstants: ReadonlyArray<ReadonlyArray<number>> = [],
-	stackRoots: NativeStackRoots = "precise",
-	functions: ReadonlyArray<BytecodeFunction> = [],
-): NativeFunctionPlan {
+	entries: NativeEntryLookup,
+	stringConstants: ReadonlyArray<ReadonlyArray<number>>,
+	stackRoots: NativeStackRoots,
+	functions: ReadonlyArray<BytecodeFunction>,
+): NativeStorageFamilyResult {
 	const body = storageBodyFacts(
 		native,
 		undefined,
 		selectNativeCaptureAccess(native, functions),
 	);
 	return {
-		...native,
+		functionIndex: native.functionIndex,
 		storage: lowerStorage(
 			native,
 			body,
@@ -1712,7 +1762,7 @@ export function lowerNativeFunctionStorage(
 			functions,
 		),
 		directEntries: native.directEntries.map((entry) => ({
-			...entry,
+			id: entry.id,
 			storage: lowerStorage(
 				nativeVariantContract(native, entry),
 				body,
@@ -1728,46 +1778,215 @@ export function lowerNativeFunctionStorage(
 	};
 }
 
+function withFamilyStorage(
+	native: NativeFunctionPlan,
+	planned: NativeStorageFamilyResult,
+): NativeFunctionPlan {
+	return {
+		...native,
+		storage: planned.storage,
+		directEntries: native.directEntries.map((entry, index) => ({
+			...entry,
+			storage: planned.directEntries[index]!.storage,
+		})),
+	};
+}
+
+export function lowerNativeFunctionStorage(
+	native: NativeFunctionPlan,
+	entries: NativeEntryLookup = new Map(),
+	stringConstants: ReadonlyArray<ReadonlyArray<number>> = [],
+	stackRoots: NativeStackRoots = "precise",
+	functions: ReadonlyArray<BytecodeFunction> = [],
+): NativeFunctionPlan {
+	return withFamilyStorage(
+		native,
+		planFunctionStorage(native, entries, stringConstants, stackRoots, functions),
+	);
+}
+
+/**
+ * Splits the planner's whole-image reads into per-family rows. Storage reads another
+ * function's direct entries only through its own call, callback and entry-override
+ * targets, and another runtime function only where it creates that function's closure.
+ */
+function nativeStorageFamilyInputs(
+	image: ProgramImage,
+): ReadonlyArray<NativeStorageFamilyInput> {
+	const nativeByIndex = new Map(
+		image.native.functions.map((fn) => [fn.functionIndex, fn]),
+	);
+	const runtimeFunctions = image.runtime.functions;
+	return image.native.functions.map((native) => {
+		const named = new Set<number>();
+		for (const plan of native.instructions) {
+			if (plan?.kind !== "call") continue;
+			if (plan.directFunctionIndex !== undefined) named.add(plan.directFunctionIndex);
+			for (const target of plan.guardedFunctionIndices ?? []) named.add(target);
+			if (plan.directCallbackFunctionIndex !== undefined)
+				named.add(plan.directCallbackFunctionIndex);
+		}
+		for (const site of native.fieldCalls ?? [])
+			for (const entry of site.entries) named.add(entry.functionIndex);
+		for (const entry of native.directEntries)
+			for (const call of entry.callOverrides ?? []) named.add(call.functionIndex);
+		const entries = new Map<string, NativeDirectEntryPlan>();
+		for (const functionIndex of named)
+			for (const entry of nativeByIndex.get(functionIndex)?.directEntries ?? [])
+				entries.set(`${functionIndex}:${entry.id}`, entry);
+		let functions = NO_FUNCTIONS;
+		for (const instruction of native.body.instructions) {
+			if (instruction.opcode !== "CREATE_FUNCTION") continue;
+			const target = runtimeFunctions[instruction.functionIndex];
+			if (target === undefined) continue;
+			if (functions === NO_FUNCTIONS) functions = [];
+			(functions as Array<BytecodeFunction>)[instruction.functionIndex] = target;
+		}
+		return { native, entries, functions };
+	});
+}
+
 // Like verified execution programs, storage trust follows object identity: a replaced
 // program or string table revalidates, and frozen function lists reject in-place swaps.
+// The root policy is part of the trust: a certificate for one policy never vouches for
+// a consumer that expects the other.
 const certifiedNativeStorage = new WeakMap<
 	ProgramImage["native"],
-	ReadonlyArray<ReadonlyArray<number>>
+	{
+		readonly stringConstants: ReadonlyArray<ReadonlyArray<number>>;
+		readonly stackRoots: NativeStackRoots | undefined;
+	}
 >();
 
 /**
- * Marks a native program's storage as already checked against its string table, so
- * emission and validation skip re-deriving it. Only for a program this compiler build
- * lowered, validated, or serialized itself.
+ * The policy a program's first storage row claims. Checks that take it as their
+ * expectation in place of a caller's still require every other row to match: native
+ * code either scans C stacks or publishes shadow frames, so no function can opt out.
+ */
+function firstNativeStackRoots(
+	native: ProgramImage["native"],
+): NativeStackRoots | undefined {
+	return native.functions.find((fn) => fn.storage !== undefined)?.storage?.stackRoots;
+}
+
+function requireNativeProgramStackRoots(
+	native: ProgramImage["native"],
+	expected: NativeStackRoots,
+): void {
+	for (const fn of native.functions) requireNativeFunctionStackRoots(fn, expected);
+}
+
+function requireNativeFunctionStackRoots(
+	native: NativeFunctionPlan,
+	expected: NativeStackRoots,
+): void {
+	const check = (storage: NativeStoragePlan | undefined, row: string) => {
+		if (storage !== undefined && storage.stackRoots !== expected)
+			throw new Error(
+				`Native storage of function ${native.functionIndex} ${row} has ${storage.stackRoots} stack roots; expected ${expected}`,
+			);
+	};
+	check(native.storage, "canonical");
+	for (const entry of native.directEntries) check(entry.storage, `entry ${entry.id}`);
+}
+
+/**
+ * Marks a native program's storage as already checked against its string table and
+ * root policy, so emission and validation skip re-deriving it. Only for a program this
+ * compiler build lowered, validated, or serialized itself.
  */
 export function certifyNativeStorage(
 	native: ProgramImage["native"],
 	stringConstants: ReadonlyArray<ReadonlyArray<number>>,
+	stackRoots = firstNativeStackRoots(native),
+): void {
+	if (stackRoots !== undefined) requireNativeProgramStackRoots(native, stackRoots);
+	recordNativeStorageCertificate(native, stringConstants, stackRoots);
+}
+
+function recordNativeStorageCertificate(
+	native: ProgramImage["native"],
+	stringConstants: ReadonlyArray<ReadonlyArray<number>>,
+	stackRoots: NativeStackRoots | undefined,
 ): void {
 	Object.freeze(native.functions);
 	Object.freeze(native);
-	certifiedNativeStorage.set(native, stringConstants);
+	certifiedNativeStorage.set(native, { stringConstants, stackRoots });
 }
 
+/**
+ * Plans every family's storage as a job through `familySchedule` and joins the plans
+ * in native function order. Planning reads the entry lookup of the image as it arrives,
+ * before any family's storage, so no job waits on another.
+ */
 export function lowerNativeStorage(
 	image: ProgramImage,
 	stackRoots: NativeStackRoots = "precise",
+	familySchedule: CoreTargetFamilySchedule = serialCoreTargetFamilySchedule,
 ): ProgramImage {
-	const entries = nativeEntryLookup(image.native.functions);
-	const native = {
-		...image.native,
-		functions: image.native.functions.map((native) =>
-			lowerNativeFunctionStorage(
-				native,
-				entries,
-				image.runtime.stringConstants,
-				stackRoots,
-				image.runtime.functions,
-			),
+	const families = nativeStorageFamilyInputs(image);
+	const shared: NativeStorageSharedTables = Object.freeze({
+		stringConstants: image.runtime.stringConstants,
+		stackRoots,
+	});
+	const planned = familySchedule.run(families.length, (index) =>
+		planNativeStorageFamily(families[index]!, shared),
+	);
+	return {
+		...image,
+		native: joinNativeStorage(
+			image,
+			planned,
+			stackRoots,
+			familySchedule === serialCoreTargetFamilySchedule,
 		),
 	};
-	certifyNativeStorage(native, image.runtime.stringConstants);
-	return { ...image, native };
+}
+
+/**
+ * The owner's join checks function and entry coverage and the expected root policy of
+ * every row, and certifies the joined program itself. Plans the serial schedule made
+ * are the owner's own planner output over its own image, strings and policy, the
+ * trust the whole-image planner had. Plans from any other schedule stand in for a
+ * participant's: newly assembled, they validate in full against the owner's image
+ * and strings first, whatever they claim.
+ */
+function joinNativeStorage(
+	image: ProgramImage,
+	planned: ReadonlyArray<NativeStorageFamilyResult | undefined>,
+	stackRoots: NativeStackRoots,
+	ownerPlanned: boolean,
+): ProgramImage["native"] {
+	const owner = image.native.functions;
+	if (planned.length !== owner.length)
+		throw new Error("Native storage join needs exactly one plan per function");
+	const functions = owner.map((native, index) => {
+		const result = planned[index];
+		if (
+			result === undefined ||
+			result.functionIndex !== native.functionIndex ||
+			result.directEntries.length !== native.directEntries.length ||
+			result.directEntries.some((entry, at) => entry.id !== native.directEntries[at]!.id)
+		)
+			throw new Error(
+				`Native storage plans do not cover function ${native.functionIndex} and its entries`,
+			);
+		return withFamilyStorage(native, result);
+	});
+	const native = { ...image.native, functions };
+	if (!ownerPlanned) {
+		const entries = nativeEntryLookup(owner);
+		for (const fn of functions)
+			validateNativeStorage(
+				fn,
+				entries,
+				image.runtime.stringConstants,
+				image.runtime.functions,
+				stackRoots,
+			);
+	}
+	certifyNativeStorage(native, image.runtime.stringConstants, stackRoots);
+	return native;
 }
 
 /** Wire-loaded overlays keep lexical chains because wire omits native capture metadata. */
@@ -1804,25 +2023,45 @@ export function lowerNativeOverlayStorage(image: ProgramImage): ProgramImage {
 	);
 }
 
-/** Validate every storage plan of a program unless this exact program already passed. */
+/**
+ * Validates every storage plan of a program against `stackRoots`, the root policy the
+ * caller expects, unless this exact program already passed for the same string table
+ * and policy. Without an expectation, the first row's policy is the expectation, so a
+ * program that mixes policies fails. The policy check runs on certified programs too,
+ * since their function plans stay mutable.
+ */
 export function validateNativeProgramStorage(
 	native: ProgramImage["native"],
 	stringConstants: ReadonlyArray<ReadonlyArray<number>>,
+	stackRoots = firstNativeStackRoots(native),
 ): void {
-	if (certifiedNativeStorage.get(native) === stringConstants) return;
+	if (stackRoots !== undefined) requireNativeProgramStackRoots(native, stackRoots);
+	const certificate = certifiedNativeStorage.get(native);
+	if (
+		certificate?.stringConstants === stringConstants &&
+		certificate.stackRoots === stackRoots
+	)
+		return;
 	const entries = nativeEntryLookup(native.functions);
 	const functions = native.functions.map((fn) => fn.body);
 	for (const fn of native.functions)
-		validateNativeStorage(fn, entries, stringConstants, functions);
-	certifyNativeStorage(native, stringConstants);
+		validateNativeStorage(fn, entries, stringConstants, functions, stackRoots);
+	recordNativeStorageCertificate(native, stringConstants, stackRoots);
 }
 
+/**
+ * Re-derives every storage row of `native` under `stackRoots`, the root policy the
+ * caller expects, and throws unless each stored row matches. Without an expectation,
+ * the canonical row's policy is the one its direct rows must share.
+ */
 export function validateNativeStorage(
 	native: NativeFunctionPlan,
 	entries: NativeEntryLookup = new Map(),
 	stringConstants: ReadonlyArray<ReadonlyArray<number>> = [],
 	functions: ReadonlyArray<BytecodeFunction> = [],
+	stackRoots = native.storage?.stackRoots,
 ): void {
+	if (stackRoots !== undefined) requireNativeFunctionStackRoots(native, stackRoots);
 	validateNativeInstructionFacts(native.body, native.facts, native.instructions);
 	// Recompute body facts at this trust boundary; callers can replace or mutate an image.
 	const body = storageBodyFacts(
@@ -2370,8 +2609,7 @@ export function validateNativeStorage(
 		);
 	};
 	const matches = (variant: NativeFunctionPlan, entry?: NativeDirectEntryPlan) => {
-		if (variant.storage === undefined) return false;
-		const stackRoots = variant.storage.stackRoots;
+		if (variant.storage === undefined || stackRoots === undefined) return false;
 		const suspension = lowerNativeSuspension(variant, body);
 		const selected = lowerStorage(
 			variant,
