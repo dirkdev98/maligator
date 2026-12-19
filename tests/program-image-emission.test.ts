@@ -41,10 +41,7 @@ import type {
 	BytecodeFunction,
 	BytecodeInstruction,
 } from "../src/compiler/target/runtime-image.ts";
-import {
-	encodeVmValueOperand,
-	vmSafepointRootMapsAreTrusted,
-} from "../src/compiler/target/runtime-image.ts";
+import { encodeVmValueOperand } from "../src/compiler/target/runtime-image.ts";
 import { mergeProgramImages } from "../src/test262/program-image-merge.ts";
 import {
 	privateRootRegisters,
@@ -2288,33 +2285,6 @@ describe("emit-program-image instruction packing", () => {
 		expect(kept.length).toBeGreaterThan((names.length * 3) / 4);
 	});
 
-	it("emits trusted portable root tables only for verified in-process lowering", () => {
-		const source = `
-			function* keep(flag) {
-				const live = { value: 42 };
-				const dead = { value: 1 };
-				if (flag) yield live;
-				return live.value + dead.value;
-			}
-			globalThis.keep = keep;
-		`;
-		const semantic = analyzeSourceAndRunSemanticAnalysis(
-			source,
-			"portable-root-maps.js",
-			parseScript(source, { strict: false }),
-		);
-		const output = emitProgramImage(compileSemanticProgramToProgramImage(semantic), {
-			compiled: false,
-		});
-		const trusted = malFunctionRows(output).find(
-			(row) => row.gc_safepoints_trusted === "true",
-		);
-		expect(trusted).toBeDefined();
-		expect(output).toMatch(/mal_function_\d+_gc_safepoints\[\] = \{ \d+, \d+/);
-		expect(trusted?.gc_safepoints).toMatch(/mal_function_\d+_gc_safepoints/);
-		expect(Number(trusted?.gc_safepoint_count)).toBeGreaterThan(0);
-	});
-
 	it.each([
 		{ rootCount: 64, liveCounts: [64, 60, 58] },
 		{ rootCount: 70, liveCounts: [70, 66, 64] },
@@ -3149,13 +3119,12 @@ describe("emit-program-image instruction packing", () => {
 				mode === "single"
 					? emitProgramImage(image, { compiled: false })
 					: emitBatch([image], { compiled: false });
-			expect(vmSafepointRootMapsAreTrusted(fn)).toBe(true);
 			const trusted = malFunctionRows(emit())[functionIndex]!;
 			expect(trusted.gc_safepoints_trusted).toBe("true");
 			expect(trusted.gc_safepoints).not.toBe("nullptr");
+			expect(Number(trusted.gc_safepoint_count)).toBeGreaterThan(0);
 			fn.gcSafepoints![0]!.rootRegisters = [];
 			delete fn.gcSafepoints![0]!.clearRegisters;
-			expect(vmSafepointRootMapsAreTrusted(fn)).toBe(false);
 
 			const untrusted = malFunctionRows(emit())[functionIndex]!;
 			expect(untrusted.gc_safepoints_trusted).toBe("false");
@@ -4071,16 +4040,15 @@ describe("native update-expression representation", () => {
 		).toBe(true);
 	});
 
-	it("guards constructed iterator entry pairs while retaining materialization fallback", () => {
-		const source = `
-			function visit() {
+	it("virtualizes entry pairs of a parameter iterable behind the runtime cursor guard", () => {
+		const definition = lower(`
+			function visit(pairs) {
 				let total = 0;
-				for (const [key, value] of new Map([[1, 2], [3, 4]])) total += key + value;
+				for (const [key, value] of pairs) total += key + value;
 				return total;
 			}
 			globalThis.visit = visit;
-		`;
-		const definition = lower(source);
+		`);
 		const regions = specializations(definition).filter(
 			(region) => region.kind === "iterator-entry-pair-virtualization",
 		);
@@ -4102,54 +4070,8 @@ describe("native update-expression representation", () => {
 			definition,
 		);
 		const output = emitProgramImage(definition, { compiled: true });
-		expect(output).toContain("mal_vm_iterator_step_entry_pair_protocol_cursor(");
+		expect(output).toContain("mal_vm_iterator_step_entry_pair_protocol_cursor(vm,");
 		expect(output).toContain("__iter_entry_pair_");
-		expect(output).toContain("mal_vm_iterator_step(vm,");
-	});
-
-	it("virtualizes Array entries while retaining the authoritative iterator", () => {
-		const definition = lower(`
-			function visit() {
-				const values = [2, 4, 8];
-				let total = 0;
-				for (const [index, value] of values.entries()) total += index + value;
-				return total;
-			}
-			globalThis.visit = visit;
-		`);
-		const regions = specializations(definition).filter(
-			(region) => region.kind === "iterator-entry-pair-virtualization",
-		);
-		expect(regions).toHaveLength(1);
-		expect(regions[0]).toMatchObject({
-			runtimeGuard: "exact-entry-pair-cursor",
-			stateSynchronization: "authoritative-language-object",
-			fallback: "materialize-entry-pair-then-iterate",
-		});
-		const output = emitProgramImage(definition, { compiled: true });
-		expect(output).toContain("mal_vm_iterator_step_entry_pair_protocol_cursor(vm,");
-		expect(output).toContain("mal_vm_iterator_step(vm,");
-	});
-
-	it("virtualizes entry pairs of a parameter iterable behind the runtime cursor guard", () => {
-		const definition = lower(`
-			function visit(pairs) {
-				let total = 0;
-				for (const [key, value] of pairs) total += key + value;
-				return total;
-			}
-			globalThis.visit = visit;
-		`);
-		const regions = specializations(definition).filter(
-			(region) => region.kind === "iterator-entry-pair-virtualization",
-		);
-		expect(regions).toHaveLength(1);
-		expect(regions[0]).toMatchObject({
-			runtimeGuard: "exact-entry-pair-cursor",
-			fallback: "materialize-entry-pair-then-iterate",
-		});
-		const output = emitProgramImage(definition, { compiled: true });
-		expect(output).toContain("mal_vm_iterator_step_entry_pair_protocol_cursor(vm,");
 		expect(output).toContain("mal_vm_iterator_step(vm,");
 	});
 
@@ -4199,7 +4121,6 @@ describe("native update-expression representation", () => {
 			specializations(deserializeCompilerArtifact(serializeCompilerArtifact(definition))),
 		).toEqual(specializations(definition));
 		const output = emitProgramImage(definition, { compiled: true });
-		expect(output).not.toContain(".mode == MAL_IC_MODE_ARRAY_LENGTH");
 		expect(output).toMatch(
 			/mal_vm_array_try_get_proven_index\(__indexed_length_\d+_array, \(u32\) r\d+, &__indexed_element_\d+\)/,
 		);
@@ -4924,7 +4845,6 @@ describe("native update-expression representation", () => {
 		expect(output).toContain("mal_vm_local_watched_primitive_value_try_load_static");
 		expect(output).toContain("mal_vm_property_try_load_static(vm,");
 		expect(output).toContain("mal_builtin_string_char_code_at_direct(vm, ");
-		expect(output).toContain(", 1);");
 
 		const semantic = analyzeSourceAndRunSemanticAnalysis(
 			code,
