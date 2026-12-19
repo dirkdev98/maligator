@@ -147,26 +147,7 @@ they want before adding the test.
 
 ## Focused optimizer verification
 
-When adding or changing a Core pass, check its integration contracts before the
-normal gate:
-
-```sh
-npm run test:unit -- --run tests/core-pass-contracts.test.ts tests/core-optimizer-infrastructure.test.ts
-```
-
-Add the affected pass's existing unit file to that command, such as
-`tests/core-memory-passes.test.ts` or `tests/rest-forwarding.test.ts`. These checks
-cover registration uniqueness, analysis admission, profitability ownership, and
-analysis invalidation without requiring a native build.
-
-A planner, optimizer or host-object change reaches more unit files than the ones that
-name it. Many unit tests round-trip images through `deserializeCompilerArtifact`, whose
-storage validator recomputes every native plan and rejects a stale one, and
-`tests/host-result-contracts.test.ts` covers how host results specialize the optimizer.
-Before pushing such a change, run `npm run test:unit:fast`: the regular `tests/core-*`
-and `tests/native-*` unit files plus the host result contracts.
-
-Then run the fixture that observes the affected behavior. For example:
+Run the native fixture that observes the affected behavior.
 
 ```sh
 npm run test:native -- tests/native/rest-forwarding.test.ts
@@ -194,75 +175,6 @@ reproduce it through `scripts/test262.ts --filter <path> --variant strict --poli
 instead of assuming it can be built as a standalone program. Select the intended
 dimensions with explicit `--backend` and `--mode` arguments.
 
-## Host result contracts
-
-Add results in [host-result-contracts.ts](../src/compiler/shared/host-result-contracts.ts).
-Trace the installed callable through the native implementation and check every
-normal exit. If the API returns a Promise, check how the runtime settles it.
-Direct fulfillment stores the payload. Resolution can read and invoke its
-`then` method.
-
-Give each supported overload its successful result kinds. Use a selector for
-argument-dependent results and leave the union in place when the caller cannot
-prove the selector. Options read by queued work need a stability proof through
-that read.
-
-Set `integerRange` when every numeric completion in an overload is an exact safe
-integer and excludes negative zero. Trace the final boxing as well as the
-underlying C value. For argument-selected widths, use the widest successful
-width when the caller supplies an unknown value. Record why a numeric outcome
-can fall outside this domain when it has no range.
-
-Use `onTrue` and `onFalse` for implications of a predicate's Boolean result.
-Use `onReturn` for validation before normal return and `onFulfill` when the
-runtime can return a Promise that rejects invalid inputs. Check the original
-operand in the implementation. A coercion may accept values of many different
-kinds even when its converted value has a single kind. Use an unavailable
-reason when an otherwise applicable API supplies no input implication.
-A brand fact describes the object's native kind. Property identity, storage
-ownership and bounds require separate proofs.
-
-Describe invocation behavior in
-[host-invocation-contracts.ts](../src/compiler/shared/host-invocation-contracts.ts).
-Trace the native body, including validation failures, property access, argument
-conversion, and callbacks. List argument requirements for a narrower overload and
-give a reason for the remaining cases. Record retention and mutation separately.
-A concrete reason for an entirely broad installer or member belongs in
-[host-invocation-dispositions.ts](../src/compiler/shared/host-invocation-dispositions.ts).
-The installed API checks read that inventory without loading it in the compiler.
-A return identity needs its own proof, especially for views over existing storage.
-The compiler keeps the generic call bridge's exception, collection, and scheduling
-effects. A borrowing call can preserve a private allocation's fields across the
-bridge because other fibers cannot access the allocation.
-
-Use `initialContents` for packed arrays and guaranteed own record fields. Trace
-every successful allocation and store, including option-selected overloads.
-Declare a fixed array length only when every successful result has that length.
-An array brand alone requires a `contentsUnavailable` reason when elements or
-density depend on the caller, mutable host state, or user code. Use an argument
-projection for a returned field that holds the original input object.
-
-The compiler consumes these facts while the result stays private. Element
-specialization needs an independent bounds proof, such as the taken edge of a
-counted loop over the same array's length. Writes and escapes widen the facts.
-An own native field can be read-only, so a recorded initial value does not
-license a specialized store or a post-write value.
-For a nullable producer such as `RegExp.prototype.exec`, normal-result facts
-keep the property access's original exception path.
-A fulfilled result also needs proof that another observer cannot receive and
-modify its payload before the access. Test an ordinary loop or field consumer
-alongside an access that loses the proof through an escape, write, or wider bound.
-
-Connect the contract to an installer-backed binding or a proved member lookup.
-Use the captured installer identity for nested exports and aliases. For an object
-created after startup, verify the allocator and its method registration. Source
-wrappers need provenance from the module resolver before they can supply facts.
-Check the installed inventory and add an optimized-output test for the ordinary
-call path in [host-result-contracts.test.ts](../tests/host-result-contracts.test.ts).
-Pair it with an executable case that preserves the relevant call, suspension,
-or failure. Include a replacement or uncertain receiver when member identity
-is part of the proof.
-
 ## Tiers
 
 | Tier  | Command              | Policy                                 | Intended use                                                                                     |
@@ -276,13 +188,6 @@ Smoke and check own disjoint unit selections: the small
 the complete regular-unit complement. `test:check` excludes every entry in
 `tests/test-suite-unit-full-only.txt`; select those slower tests explicitly when
 relevant, or through the full gate.
-
-The full gate runs the self-hosted frontend, native-build, and CLI checks before
-the broad native and standards matrices. The native-build check requires the
-self-hosted compiler's serialized native plans and emitted C to match the Node-hosted
-compiler byte for byte, then runs each self-hosted binary normally and under GC stress. The much slower whole-compiler
-differential follows the regular check matrix, before the remaining exhaustive
-lanes. This keeps fast self-host transfer failures high in the fail-fast order.
 
 The standalone smoke fuse measures its cumulative stages and fails if they exceed
 20 seconds on a warm four-worker run. It allows fifteen minutes when the reusable
@@ -319,8 +224,8 @@ Smoke, check, and full retain a complete disjoint partition, so semantic API
 breadth is not recompiled under a sanitizer without an ownership-risk reason. A test
 belongs in both dimensions only through an explicit focused command for a
 mode-sensitive regression. Compiler-semantic native matrices run in the normal
-dimension, and exhaustive call-profile matrices run in the full normal lane; focused
-Core suites and smaller native fixtures cover those operations in the developer gate.
+dimension, and exhaustive call-profile matrices run in the full normal lane; smaller
+native fixtures cover those operations in the developer gate.
 
 Native GC worker races use a separate focused ThreadSanitizer lane on supported
 macOS/Linux toolchains: `npm run test:tsan -- tests/native/gc.test.ts`. It instruments
@@ -417,13 +322,11 @@ queues so a push cannot replace them while they wait.
 Extended CI also runs on pushes to `main` and manual dispatch. Its slow-unit job
 prepares the compiled Test262 runtime before Vitest, keeping cold native compiler
 builds outside the execution-contract hook budget. The contract still exercises
-compiled, interpreted and wire backends. Independent Linux jobs exercise the full-only unit manifest, Wasm build and parity, the self-hosted
-native-build and CLI checks, the self-hosted compiler differential, and compiled WPT. One job runs the
-short checks in sequence: the self-hosted frontend, strip and wire differentials,
-Rust runtime tests, the focused Test262 and WPT GC dimensions, and the GC helper
-race check under ThreadSanitizer. The slow-unit and
-Wasm jobs install WASI SDK 34. Compiler logs, CLI acceptance records, parity output, and
-standards reports remain tied to the tested revision. The full Test262 corpus runs in
+compiled, interpreted and wire backends. Independent Linux jobs build Wasm and
+run the self-hosted CLI check and compiled WPT. The short checks run the strip
+and wire differentials, Rust runtime tests, focused Test262 and WPT GC coverage,
+and the GC helper race check under ThreadSanitizer. The slow-unit and Wasm jobs
+install WASI SDK 34. The full Test262 corpus runs in
 its own workflow after CI; these jobs do not update either baseline.
 
 The **Primordial catalog** workflow runs on manual dispatch and on pushes to `main`
@@ -449,7 +352,7 @@ CI caches npm downloads, the pinned Test262 corpus, and the content-addressed na
 actions a job built: Rust runtime libraries, eval-compiler overlay objects, runtime C
 objects and the archives linked from them, generated C objects, the Wasm runtime's Rust library, objects, archive
 and link, and the Test262 input index. Eval-compiler bakes travel with them. The
-packaged CLI and native self-host check reuse a portable wire keyed by the eval
+packaged CLI check reuses a portable wire keyed by the eval
 compiler sources and the bootstrap compiler that produces it. The ThinLTO cache
 rides along after the bakes, newest entries first, because a production link
 otherwise recompiles every module. The Rust sources rarely change
@@ -1177,7 +1080,6 @@ fixture, answer an exploratory question, or analyze an existing cache:
 
 ```sh
 node scripts/diff-compiled.ts tests/local/constant_fold.js --stress
-node scripts/diff-script.ts tests/local/constant_fold.js --strict --stress
 node scripts/test262-code-stats.ts --variant both --limit 30
 node scripts/test262-failure-clusters.ts --report <variant-report.json>
 ```
@@ -1203,8 +1105,6 @@ checkout, so capture and regenerate before any other edit:
 
 ```sh
 node scripts/generate-primordial-catalog.ts .cache/primordial-inventory
-node scripts/generate-static-value-coverage.ts
-npm run test:unit -- --run tests/primordial-catalog.test.ts
 ```
 
 Generated C and program images embed catalog node indices, so generation keeps the

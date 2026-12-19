@@ -30,18 +30,16 @@ and a resource manifest are generated under `.cache/documentation/plain`. All
 internal links and fragments are checked during generation. Plain previews support
 symbol lookup; they contain neither Shiki markup nor a Pagefind index.
 
-`npm run site:update` also updates Overview, Compatibility, and Explorer HTML. Those
-three tracked outputs remain owned by `templates/` and `scripts/site-data.ts`.
+`npm run site:update` also updates Overview and Compatibility HTML. Those
+tracked outputs remain owned by `templates/` and `scripts/site-data.ts`.
 Documentation HTML is generated only in ignored staging. Do not restore the retired
 `maligator-*.html` outputs or commit a search index.
 
 ## Prepare the container
 
 ```shell
-WASI_SDK_PATH=/path/to/wasi-sdk-34.0 npm run site:container
+npm run site:container
 ```
-
-Use WASI SDK 34.0 to build the Explorer engine; `WASI_SDK_PATH` must point to the directory containing its `bin/clang` and `bin/llvm-ar`.
 
 This is the production container preparation boundary. It regenerates plain pages,
 copies them to `.cache/documentation/container`, highlights code with Shiki in the
@@ -49,7 +47,7 @@ website palette, and indexes the finished articles with Pagefind. Search exclude
 navigation, copy controls, and footers. The index and all JavaScript/WASM files are
 served from the website origin; no hosted search service is used.
 
-The command builds Explorer assets, cross-builds the website for
+The command cross-builds the website for
 `x86_64-unknown-linux-gnu`, and embeds the prepared documentation manifest and assets.
 Use `npm run site:container -- --target aarch64-unknown-linux-gnu` for an ARM64 Linux
 container. The prepared Docker context is printed at completion. Build the image
@@ -58,13 +56,13 @@ publish or deploy it.
 
 The [**Deploy website** workflow](../.github/workflows/website-build.yml) checks
 pushes to `main` that change website inputs. It fingerprints
-website sources, compiler/runtime sources (including Explorer), build scripts,
+website sources, compiler/runtime sources, build scripts,
 dependencies, toolchain configuration, compatibility data, and complete chart history.
 It compares that fingerprint with `/.well-known/maligator-site.json`, served by the
 production container. Unchanged inputs skip the build. A missing marker bootstraps
 deployment; other HTTP errors fail the check.
 
-Changed inputs run the Linux build with pinned Zig and WASI SDK toolchains, restoring
+Changed inputs run the Linux build with the pinned Zig toolchain, restoring
 and saving the `linux-website` native cache line like the CI lanes. Before
 deployment, every native page and manifest asset is compared with the prepared files.
 The workflow deploys through the versioned [Cloudflare configuration](cloudflare/wrangler.jsonc),
@@ -126,23 +124,4 @@ parity, manifest integrity, and tracked-input preservation. Inspect desktop/mobi
 pages and test keyboard search, copy, and deep links against prepared assets. Public
 worker examples also run in the native developer gate.
 
-Favicon files are resized from `mascot.webp` and served at the site root. Explorer
-assets are built into `.cache/explorer-site/current`; its external CSS keeps its own
-CSP free of inline scripts and styles.
-
-The Explorer compares editable JavaScript/TypeScript with emitted C. Statement
-selections and optional linked scrolling use metadata collected by the native C
-renderer. Native functions are shown initially; the runtime tables toggle reveals
-the complete translation unit. Copy and Download always include the complete C.
-Editing source or build settings pauses linking until recompilation. Outlined native
-bodies report function-level attribution; other mappings retain statement positions
-and inline caller chains. Compiler stages remain available through `npm run explore:outputs`.
-
-A source location can own several separate C regions. The matching-region controls
-cycle between them, including blocks placed after a jump, while the source selection
-highlights every match. Loop initializer, condition, and update expressions retain
-their own positions; C navigation reports both source line and column.
-
-Fused numeric-loop and number-record regions retain the positions of all instructions
-claimed by their native plan and are labelled as combined source regions. Their C
-can correspond to several JavaScript locations at once.
+Favicon files are resized from `mascot.webp` and served at the site root.

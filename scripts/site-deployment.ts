@@ -4,7 +4,6 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { brotliDecompressSync } from "node:zlib";
 import type { ExplorerAsset } from "../website/responses.ts";
 
 export const DEPLOYMENT_FILE = ".cache/website-build/deployment.json";
@@ -91,30 +90,24 @@ export async function verifySiteResponses(
 	origin: string,
 	root = process.cwd(),
 ): Promise<void> {
-	const files: Array<{ url: string; file: string; encoding?: "br" }> = [
+	const files = [
 		{ url: DEPLOYMENT_ROUTE, file: DEPLOYMENT_FILE },
 		{ url: "/", file: "website/index.html" },
 		{ url: "/compatibility", file: "website/compatibility.html" },
-		{ url: "/explorer", file: ".cache/explorer-site/current/index.html" },
 		{ url: "/favicon.ico", file: "website/favicon.ico" },
 		{ url: "/favicon-32x32.png", file: "website/favicon-32x32.png" },
 		{ url: "/apple-touch-icon.png", file: "website/apple-touch-icon.png" },
 	];
-	for (const directory of [
-		".cache/explorer-site/current",
-		".cache/documentation/container",
-	]) {
-		const assets = JSON.parse(
-			readFileSync(path.join(root, directory, "manifest.json"), "utf8"),
-		) as Array<ExplorerAsset>;
-		files.push(
-			...assets.map((asset) => ({
-				url: asset.url,
-				file: path.join(directory, asset.file),
-				encoding: asset.encoding,
-			})),
-		);
-	}
+	const directory = ".cache/documentation/container";
+	const assets = JSON.parse(
+		readFileSync(path.join(root, directory, "manifest.json"), "utf8"),
+	) as Array<ExplorerAsset>;
+	files.push(
+		...assets.map((asset) => ({
+			url: asset.url,
+			file: path.join(directory, asset.file),
+		})),
+	);
 	const results: Array<{ url: string; digest: string }> = [];
 	for (let start = 0; start < files.length; start += 8) {
 		results.push(
@@ -125,8 +118,7 @@ export async function verifySiteResponses(
 						signal: AbortSignal.timeout(30_000),
 					});
 					if (!response.ok) throw new Error(`${file.url}: HTTP ${response.status}`);
-					const stored = readFileSync(path.join(root, file.file));
-					const expected = file.encoding === "br" ? brotliDecompressSync(stored) : stored;
+					const expected = readFileSync(path.join(root, file.file));
 					const actual = Buffer.from(await response.arrayBuffer());
 					if (!actual.equals(expected))
 						throw new Error(`${file.url}: response differs from build`);

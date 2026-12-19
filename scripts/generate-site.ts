@@ -1,26 +1,14 @@
-import { readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { renderSiteTemplate } from "../website/templates/layout.ts";
 import { generateDocumentation } from "./generate-documentation.ts";
 import { generatePlatformApi } from "./generate-platform-api.ts";
-import { formatSiteFiles, updateSite } from "./site-data.ts";
+import { updateSite } from "./site-data.ts";
 
 export async function generateSite(): Promise<void> {
 	updateSite();
-	writeFileSync(
-		"website/explorer.html",
-		renderSiteTemplate(
-			readFileSync("website/templates/explorer.html", "utf8"),
-			"explorer",
-		),
-	);
-	formatSiteFiles(["website/explorer.html"]);
 	await generatePlatformApi();
 	await generateDocumentation();
-	console.log(
-		"[site-update] Generated Overview, Explorer, Compatibility and plain documentation.",
-	);
+	console.log("[site-update] Generated Overview, Compatibility and plain documentation.");
 }
 
 if (

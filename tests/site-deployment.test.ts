@@ -4,7 +4,6 @@ import { createServer } from "node:http";
 import type { Server } from "node:http";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
-import { brotliCompressSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
 	DEPLOYMENT_FILE,
@@ -41,15 +40,11 @@ function commit(): void {
 }
 
 async function serve(
-	resources: Map<
-		string,
-		{ body: string | Uint8Array; status?: number; encoding?: string }
-	>,
+	resources: Map<string, { body: string | Uint8Array; status?: number }>,
 ): Promise<string> {
 	server = createServer((request, response) => {
 		const resource = resources.get(request.url!);
 		response.statusCode = resource?.status ?? (resource === undefined ? 404 : 200);
-		if (resource?.encoding) response.setHeader("Content-Encoding", resource.encoding);
 		response.end(resource?.body);
 	});
 	await new Promise<void>((resolve) => {
@@ -120,13 +115,12 @@ describe("live website deployment", () => {
 		);
 	});
 
-	it("compares decoded container responses, including documentation and compressed Explorer assets", async () => {
-		const resources = new Map<string, { body: string | Uint8Array; encoding?: string }>();
+	it("compares container responses with the built pages and documentation", async () => {
+		const resources = new Map<string, { body: string | Uint8Array }>();
 		const pages = [
 			[DEPLOYMENT_ROUTE, DEPLOYMENT_FILE],
 			["/", "website/index.html"],
 			["/compatibility", "website/compatibility.html"],
-			["/explorer", ".cache/explorer-site/current/index.html"],
 			["/favicon.ico", "website/favicon.ico"],
 			["/favicon-32x32.png", "website/favicon-32x32.png"],
 			["/apple-touch-icon.png", "website/apple-touch-icon.png"],
@@ -135,19 +129,6 @@ describe("live website deployment", () => {
 			write(file!, `contents of ${url}`);
 			resources.set(url!, { body: readFileSync(path.join(root, file!)) });
 		}
-		const wasm = brotliCompressSync(Buffer.from("Explorer compiler bytes"));
-		write(".cache/explorer-site/current/compiler.wasm.br", wasm);
-		write(
-			".cache/explorer-site/current/manifest.json",
-			JSON.stringify([
-				{
-					url: "/explorer/assets/compiler.wasm",
-					file: "compiler.wasm.br",
-					encoding: "br",
-				},
-			]),
-		);
-		resources.set("/explorer/assets/compiler.wasm", { body: wasm, encoding: "br" });
 		write(".cache/documentation/container/docs.html", "<h1>Documentation</h1>");
 		write(
 			".cache/documentation/container/manifest.json",
@@ -161,8 +142,10 @@ describe("live website deployment", () => {
 				path.join(root, ".cache/website-build/verification-127.0.0.1.json"),
 				"utf8",
 			),
-		) as { results: Array<unknown> };
-		expect(report.results).toHaveLength(9);
+		) as { results: Array<{ url: string }> };
+		expect(report.results.map(({ url }) => url).sort()).toEqual(
+			[...resources.keys()].sort(),
+		);
 		resources.set("/docs", { body: "Stale documentation" });
 		await expect(verifySiteResponses(origin, root)).rejects.toThrow(
 			"/docs: response differs from build",

@@ -94,13 +94,10 @@ jobs:
           echo "$RUNNER_TEMP/zig-x86_64-linux-0.17.1" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/zig-x86_64-linux-0.17.1/zig" version
 
-      - name: Install the pinned WASI toolchain
-        uses: ./.github/actions/setup-wasi
-
       - name: Check the runner environment
         run: npm run env:check -- --json
 
-      - name: Build the production website and Explorer
+      - name: Build the production website
         run: npm run site:container
 
       - name: Retain native libraries for later runs
@@ -126,12 +123,12 @@ jobs:
         run: |
           git rev-parse HEAD > .cache/website-build/revision.txt
           git diff --binary > .cache/website-build/generated.patch
-          sha256sum .cache/site-container/current/maligator-site .cache/explorer-site/current/manifest.json \
+          sha256sum .cache/site-container/current/maligator-site \
             .cache/documentation/container/manifest.json website/index.html website/site-meta.json \
             > .cache/website-build/SHA256SUMS
           tar -czf "$RUNNER_TEMP/website-build.tar.gz" .cache/site-container/current \
-            .cache/explorer-site/current .cache/documentation/container .cache/website-build \
-            website/index.html website/compatibility.html website/explorer.html website/site-meta.json
+            .cache/documentation/container .cache/website-build \
+            website/index.html website/compatibility.html website/site-meta.json
 
       - name: Install the pinned Cloudflare deployment tools
         if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.deploy)

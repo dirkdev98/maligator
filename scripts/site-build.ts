@@ -13,7 +13,6 @@ import {
 import { buildModuleGraph } from "../src/compiler/frontend/module-graph.ts";
 import { FrontendCompilationSession } from "../src/frontend-cache.ts";
 import { requireToolchain } from "../src/toolchain.ts";
-import { buildExplorerSite } from "./build-explorer-site.ts";
 import { generateSite } from "./generate-site.ts";
 import { readElfText } from "./native-micro-diagnostics.ts";
 import { prepareContainerDocumentation } from "./prepare-site-container.ts";
@@ -80,7 +79,6 @@ progress.start("update generated site data and build the native server");
 writeSiteDeployment();
 await generateSite();
 if (container) await prepareContainerDocumentation();
-await buildExplorerSite();
 for (let attempt = 0; attempt < 4; attempt++) {
 	progress.stage(attempt + 1, 4, `stabilize site metadata (attempt ${attempt + 1})`);
 	updateSite();

@@ -84,18 +84,17 @@ locally for extra confidence; push, or ask to, and let CI run them. Use bounded,
 one-shot commands: `npm test` and `npm run test:unit` run once by default, so pass
 `-- --watch` only when requested.
 
-| Purpose                                                   | Command                                 |
-| --------------------------------------------------------- | --------------------------------------- |
-| Inspect the normal gate without running it                | `npm run test:check -- --plan=json`     |
-| Focused unit tests                                        | `npm run test:unit -- <file>`           |
-| Before pushing a planner, optimizer or host-object change | `npm run test:unit:fast`                |
-| Focused slow unit/integration test                        | `npm run test:unit:full-only -- <file>` |
-| Focused native behavior                                   | `npm run test:native -- <file>`         |
-| Native memory/UB checks                                   | `npm run test:sanitize -- <file>`       |
-| Type checking                                             | `npm run type-check`                    |
-| Lint and formatting without source edits                  | `npm run lint:ci`                       |
-| Format the files you changed                              | `npx oxfmt <files>`                     |
-| CI result of a pushed commit                              | `npm run ci:status -- <sha>`            |
+| Purpose                                    | Command                                 |
+| ------------------------------------------ | --------------------------------------- |
+| Inspect the normal gate without running it | `npm run test:check -- --plan=json`     |
+| Focused unit tests                         | `npm run test:unit -- <file>`           |
+| Focused slow unit/integration test         | `npm run test:unit:full-only -- <file>` |
+| Focused native behavior                    | `npm run test:native -- <file>`         |
+| Native memory/UB checks                    | `npm run test:sanitize -- <file>`       |
+| Type checking                              | `npm run type-check`                    |
+| Lint and formatting without source edits   | `npm run lint:ci`                       |
+| Format the files you changed               | `npx oxfmt <files>`                     |
+| CI result of a pushed commit               | `npm run ci:status -- <sha>`            |
 
 Documentation-only changes need formatting, links, and command checks; website
 changes also need relevant generation, routes, and behavior. Do not rebuild the
@@ -120,11 +119,7 @@ is a curated gate, not every native fixture or the full standards corpus; use
 Captures run on CI too. The Primordial catalog workflow commits a refreshed catalog
 after a push to `main` changes the descriptor graph. Dispatch it with `force` when
 authorized to for a change only the macOS runtime installs; see
-[inventory captures](docs/testing.md#inventory-captures). A change that adds a built-in
-method or getter adds its entries to `src/compiler/shared/host-result-contracts.ts` and
-`src/compiler/shared/host-invocation-dispositions.ts` in the same commit. Otherwise the
-catalog refresh records the member without a contract, and the host contract audit
-fails Linux quality on `main`.
+[inventory captures](docs/testing.md#inventory-captures).
 
 Follow [test placement](docs/testing.md#test-placement) when adding tests. Ask if the
 acceptance boundary could reasonably belong in multiple lanes. Slow unit/subprocess

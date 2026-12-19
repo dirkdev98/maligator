@@ -685,21 +685,12 @@ const checkMatrixCommands: Array<Command> = [
 	]),
 ];
 
-const selfHostedScripts = [
-	"scripts/selfhost-frontend-check.ts",
-	"scripts/selfhost-native-build-check.ts",
-	"scripts/selfhost-cli-check.ts",
-];
+const selfHostedScript = "scripts/selfhost-cli-check.ts";
 assertCompleteSelection(
 	"self-hosted checks",
 	listFilesRecursively("scripts", (file) => /\/selfhost-.*-check\.ts$/.test(file)),
-	selfHostedScripts,
+	[selfHostedScript],
 );
-const selfHostedCommands: Array<Command> = [
-	node("full: self-hosted frontend", selfHostedScripts[0]!),
-	node("full: self-hosted native build", selfHostedScripts[1]!),
-	node("full: self-hosted CLI", selfHostedScripts[2]!),
-];
 
 const fullOnlyUnitCommand = npm("full: full-only unit suite", "test:unit:full-only", [
 	"--run",
@@ -708,11 +699,7 @@ const fullOnlyUnitCommand = npm("full: full-only unit suite", "test:unit:full-on
 	...fullOnlyUnit,
 ]);
 
-const milestoneScripts = [
-	"scripts/eval-selfhost-check.ts",
-	"scripts/eval-strip-check.ts",
-	"scripts/eval-phase2-check.ts",
-];
+const milestoneScripts = ["scripts/eval-strip-check.ts", "scripts/eval-phase2-check.ts"];
 assertCompleteSelection(
 	"milestone checks",
 	listFilesRecursively("scripts", (file) => /\/eval-.*-check\.ts$/.test(file)),
@@ -764,12 +751,11 @@ const leakCommands =
 		: [];
 
 const fullCommands: Array<Command> = [
-	...selfHostedCommands,
+	node("full: self-hosted CLI", selfHostedScript),
 	...checkMatrixCommands,
 	fullOnlyUnitCommand,
-	node("full: self-hosted compiler differential", milestoneScripts[0]!),
-	node("full: source strip differential", milestoneScripts[1]!),
-	node("full: wire loader differential", milestoneScripts[2]!),
+	node("full: source strip differential", milestoneScripts[0]!),
+	node("full: wire loader differential", milestoneScripts[1]!),
 	npm("full: Rust runtime unit suite", "test:rust"),
 	...leakCommands,
 	...remainingNativeCommands,

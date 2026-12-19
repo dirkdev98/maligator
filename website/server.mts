@@ -3,12 +3,9 @@ import { serve } from "maligator:http";
 import { siteResponse } from "./responses.ts";
 import type { ExplorerAsset, SiteResource } from "./responses.ts";
 
-const explorer = embedDirectory("../.cache/explorer-site/current", {
-	include: ["index.html", "manifest.json", "*.js", "*.css", "*.wasm.br", "*.txt"],
-});
 const documentation = embedDirectory("maligator-site:documentation");
-const member = (directory: typeof explorer, path: string) => {
-	const file = directory.get(path);
+const documentationFile = (path: string) => {
+	const file = documentation.get(path);
 	if (file === undefined) throw new Error(`The site build did not produce ${path}`);
 	return file;
 };
@@ -41,32 +38,10 @@ const pages = new Map<string, SiteResource>([
 			type: "text/html; charset=utf-8",
 		},
 	],
-	[
-		"/explorer",
-		{
-			content: member(explorer, "index.html").text(),
-			type: "text/html; charset=utf-8",
-			explorer: true,
-		},
-	],
 ]);
-for (const asset of member(explorer, "manifest.json").json() as Array<ExplorerAsset>) {
+for (const asset of documentationFile("manifest.json").json() as Array<ExplorerAsset>) {
 	pages.set(asset.url, {
-		content: member(explorer, asset.file).bytes(),
-		type: asset.type,
-		bytes: asset.bytes,
-		etag: `"${asset.digest}"`,
-		encoding: asset.encoding,
-		immutable: true,
-		explorer: true,
-	});
-}
-for (const asset of member(
-	documentation,
-	"manifest.json",
-).json() as Array<ExplorerAsset>) {
-	pages.set(asset.url, {
-		content: member(documentation, asset.file).bytes(),
+		content: documentationFile(asset.file).bytes(),
 		type: asset.type,
 		bytes: asset.bytes,
 		etag: `"${asset.digest}"`,

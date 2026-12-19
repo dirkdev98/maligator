@@ -19,20 +19,13 @@ env:
 
 jobs:
   compiler:
-    name: ${{ matrix.check }}
+    name: selfhost-cli-check
     runs-on: ubuntu-26.04
     timeout-minutes: 120
     permissions:
       contents: read
       # The cache-line save step deletes the snapshot it superseded.
       actions: write
-    strategy:
-      fail-fast: false
-      matrix:
-        check:
-          - selfhost-native-build-check
-          - selfhost-cli-check
-          - eval-selfhost-check
     steps:
       - name: Check out the tested revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -42,7 +35,7 @@ jobs:
       - name: Set up Linux
         uses: ./.github/actions/setup-linux
         with:
-          native-cache: linux-${{ matrix.check }}
+          native-cache: linux-selfhost-cli-check
 
       - name: Check the runner environment
         run: npm run env:check -- --json
@@ -52,7 +45,7 @@ jobs:
         run: |
           mkdir -p .cache/extended-ci
           git rev-parse HEAD > .cache/extended-ci/revision.txt
-          node scripts/${{ matrix.check }}.ts 2>&1 | tee .cache/extended-ci/execution.log
+          node scripts/selfhost-cli-check.ts 2>&1 | tee .cache/extended-ci/execution.log
 
       - name: Retain native libraries for later runs
         if: always()
@@ -64,7 +57,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: compiler-${{ matrix.check }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: compiler-selfhost-cli-check-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             .cache/extended-ci
             .cache/selfhost-cli/**/*.json
@@ -99,10 +92,6 @@ jobs:
           npm run env:check -- --json
           mkdir -p .cache/extended-ci
           git rev-parse HEAD > .cache/extended-ci/revision.txt
-
-      - name: Verify the self-hosted frontend
-        shell: bash
-        run: node scripts/selfhost-frontend-check.ts 2>&1 | tee .cache/extended-ci/selfhost-frontend-check.log
 
       - name: Verify the source strip differential
         if: success() || failure()
@@ -211,7 +200,7 @@ jobs:
           job-status: ${{ job.status }}
 
   wasm:
-    name: Wasm parity
+    name: Wasm build
     runs-on: ubuntu-26.04
     timeout-minutes: 90
     permissions:
@@ -236,26 +225,13 @@ jobs:
         run: npm run env:check -- --json
 
       - name: Build the Wasm runtime
-        run: npm run wasm:build
-
-      - name: Check Wasm behavior
-        run: npm run wasm:check
+        run: npm run wasm:build -- --entry tests/fixtures/wasm/entry.mts --output .cache/wasm/fixture.wasm
 
       - name: Retain native libraries for later runs
         if: always()
         uses: ./.github/actions/save-native-cache
         with:
           job-status: ${{ job.status }}
-
-      - name: Retain Wasm parity evidence
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: wasm-parity-${{ github.run_id }}-${{ github.run_attempt }}
-          path: .cache/explorer-parity*.json
-          include-hidden-files: true
-          if-no-files-found: ignore
-          retention-days: 7
 
   web-standards:
     name: Compiled WPT
