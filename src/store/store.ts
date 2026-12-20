@@ -146,6 +146,16 @@ export function identityOf(file: string): FileIdentity | undefined {
 	}
 }
 
+export function sameIdentity(left: FileIdentity, right: FileIdentity): boolean {
+	return (
+		left.dev === right.dev &&
+		left.ino === right.ino &&
+		left.size === right.size &&
+		left.mtimeNs === right.mtimeNs &&
+		left.ctimeNs === right.ctimeNs
+	);
+}
+
 /**
  * Whether a file still holds the bytes it held when `recorded` was taken, judged
  * from `current`, its identity now, without reading it. `writtenNs` is the
@@ -181,11 +191,7 @@ export function unchangedSince(
 	return (
 		current !== undefined &&
 		recorded !== undefined &&
-		current.dev === recorded.dev &&
-		current.ino === recorded.ino &&
-		current.size === recorded.size &&
-		current.mtimeNs === recorded.mtimeNs &&
-		current.ctimeNs === recorded.ctimeNs &&
+		sameIdentity(current, recorded) &&
 		BigInt(recorded.ctimeNs) < writtenNs
 	);
 }

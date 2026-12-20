@@ -82,7 +82,8 @@ Synchronous applications can link the smaller `test262_main.c` driver.
 ## Cross builds
 
 An explicit `build --target <rust-triple>` links against the runtime pack prepared
-for that target. The arm64 and x86-64 Linux packs build the runtime with Zig.
+for that target. A source checkout prepares the selected pack automatically. The
+arm64 and x86-64 Linux packs build the runtime with Zig.
 Linking against a prepared Linux pack needs `ld.lld`. Cross-built executables live under
 `.cache/mal-build/production/<rust-triple>/`; `maligator run` remains a native-host
 command.
@@ -107,9 +108,12 @@ directories out of its panic locations and debug info.
 
 `pack.json` records the size and SHA-256 of every file a link reads from the pack,
 including the glibc stubs. Preparation checks them before it reuses a pack and
-replaces a damaged one. The driver checks them before it reuses a build or links,
-and names a missing or damaged file. It rehashes only files whose device, inode,
-size, modification and change times differ from its last check in the current boot.
+replaces a damaged one. Before reusing a product or linking, the driver verifies the
+pack files and names any missing or damaged file. It can reuse digests for files
+with unchanged identities recorded in the current boot. Before accepting a cached
+executable or publishing a build, it rechecks the verified identities of the manifest
+and pack files. A change at that point leaves the previous executable and cache head
+in place.
 
 `maligator build` and `maligator run` take their pack from the CLI's installation
 (`runtimePack` in [`src/cli-commands.ts`](../src/cli-commands.ts)). The CLI in a

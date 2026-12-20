@@ -4,12 +4,14 @@ import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { prepareLinuxPack } from "../../bench/poc/pack/prepare.ts";
 import { prepareRunner } from "../../bench/poc/runner/prepare.ts";
+import { maligatorBuildDirectory } from "../../src/cache-root.ts";
 import { PACK_ABI_VERSION } from "../../src/compiler/abi.ts";
 import { PACK_MANIFEST_SCHEMA, readPack } from "../../src/driver/pack.ts";
 import { Arm64Rela, relocateArm64 } from "../../src/driver/standalone/arm64-elf.ts";
 import {
 	ElfType,
 	EM_AARCH64,
+	EM_X86_64,
 	SegmentType,
 	readElfFile,
 } from "../../src/driver/standalone/elf.ts";
@@ -92,8 +94,18 @@ test.each([
 	},
 );
 
-function run(command: string, args: ReadonlyArray<string>, env = process.env) {
-	const result = spawnSync(command, args, { encoding: "utf8", timeout: 30_000, env });
+function run(
+	command: string,
+	args: ReadonlyArray<string>,
+	env = process.env,
+	cwd?: string,
+) {
+	const result = spawnSync(command, args, {
+		encoding: "utf8",
+		timeout: 30_000,
+		env,
+		cwd,
+	});
 	if (result.error !== undefined) throw result.error;
 	return result;
 }
@@ -304,6 +316,99 @@ describe.skipIf(!runnable || !canLinkLinuxPack(target))("ARM64 Linux native PIE"
 		);
 	});
 });
+
+const x64Target = "x86_64-unknown-linux-gnu";
+const onX64Linux = process.platform === "linux" && process.arch === "x64";
+
+function publicOutput(scratch: string, triple: string) {
+	const isHost =
+		(onArm64Linux && triple === target) || (onX64Linux && triple === x64Target);
+	return path.join(
+		maligatorBuildDirectory(scratch),
+		"production",
+		...(isHost ? [] : [triple]),
+		"app",
+	);
+}
+
+function publicBuild(scratch: string, triple: string, pack?: string) {
+	const env = { ...process.env };
+	delete env.MALIGATOR_RUNTIME_PACK;
+	if (pack !== undefined) env.MALIGATOR_RUNTIME_PACK = pack;
+	return run(
+		process.execPath,
+		[
+			path.join(root, "src/index.ts"),
+			"build",
+			"main.js",
+			"--target",
+			triple,
+			"--name",
+			"app",
+		],
+		env,
+		scratch,
+	);
+}
+
+test.skipIf(!runnable || !canLinkLinuxPack(target))(
+	"the public build selects the arm64 Linux pack",
+	() => {
+		const scratch = realpathSync(scratchRoot());
+		cpSync(path.dirname(path.join(root, twoFunction)), scratch, { recursive: true });
+		const pack = prepareLinuxPack({ target });
+		expect(readPack(pack.packJson).target).toBe(target);
+		const built = publicBuild(scratch, target);
+		expect(built.status, built.stderr).toBe(0);
+		const output = publicOutput(scratch, target);
+		expect(readElfFile(readFileSync(output)).machine).toBe(EM_AARCH64);
+		const args = ["7"];
+		const expected = run(process.execPath, [path.join(scratch, "main.js"), ...args]);
+		expect(expected.status, expected.stderr).toBe(0);
+		for (const { label, image } of platforms) {
+			const actual = runIn(scratch, image, path.relative(scratch, output), args);
+			expect(
+				{ status: actual.status, stdout: actual.stdout },
+				`${label}: ${actual.stderr}`,
+			).toEqual({
+				status: expected.status,
+				stdout: expected.stdout,
+			});
+		}
+	},
+);
+
+test.skipIf(!onX64Linux || !canLinkLinuxPack(x64Target))(
+	"the public build selects the x86-64 Linux pack on x86-64 Linux",
+	() => {
+		const scratch = scratchRoot();
+		cpSync(path.dirname(path.join(root, twoFunction)), scratch, { recursive: true });
+		const pack = prepareLinuxPack({ target: x64Target });
+		expect(readPack(pack.packJson).target).toBe(x64Target);
+		const built = publicBuild(scratch, x64Target);
+		expect(built.status, built.stderr).toBe(0);
+		const output = publicOutput(scratch, x64Target);
+		expect(readElfFile(readFileSync(output)).machine).toBe(EM_X86_64);
+		const actual = run(output, ["7"]);
+		expect({ status: actual.status, stdout: actual.stdout }, actual.stderr).toEqual({
+			status: 0,
+			stdout: "8 14\n",
+		});
+	},
+);
+
+test.skipIf(!canLinkLinuxPack(x64Target))(
+	"the public build refuses an x86-64 pack for an arm64 Linux executable",
+	() => {
+		const scratch = scratchRoot();
+		writeFileSync(path.join(scratch, "main.js"), 'console.log("hello");');
+		const pack = prepareLinuxPack({ target: x64Target });
+		const rejected = publicBuild(scratch, target, pack.packJson);
+		expect(rejected.status, rejected.stderr).toBe(1);
+		expect(rejected.stderr).toContain(`runtime pack for ${x64Target}, not ${target}`);
+		expect(existsSync(publicOutput(scratch, target))).toBe(false);
+	},
+);
 
 test.skipIf(!onArm64Mac)("baseline arm64 Mach-O bitwise conversion matches Node", () => {
 	const pack = preparedPack();

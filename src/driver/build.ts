@@ -58,6 +58,7 @@ import {
 	identityOf,
 	readWithIdentity,
 	recordKey,
+	sameIdentity,
 	segmentPayload,
 	sha256,
 	Store,
@@ -67,12 +68,7 @@ import {
 } from "../store/store.ts";
 import type { FileIdentity, StoreFault } from "../store/store.ts";
 import { compilerIdentity } from "./identity.ts";
-import {
-	PatchDeclined,
-	PublishedImage,
-	sameIdentity,
-	verifiedDigest,
-} from "./image/image.ts";
+import { PatchDeclined, PublishedImage, verifiedDigest } from "./image/image.ts";
 import type { FamilyChange } from "./image/image.ts";
 import { mergeGlobals, selectInstallers } from "./image/installers.ts";
 import type { GlobalUse } from "./image/installers.ts";
@@ -93,7 +89,7 @@ import type {
 	PublishFault,
 	PublishedProduct,
 } from "./link.ts";
-import { readPack } from "./pack.ts";
+import { readVerifiedPack } from "./pack.ts";
 import type { PackTarget, RuntimePack } from "./pack.ts";
 import { LostJob, SCHEDULER_FAULTS, Scheduler } from "./pool.ts";
 import type { JobPlacement, JobResult, SchedulePolicy, SchedulerFault } from "./pool.ts";
@@ -739,6 +735,7 @@ type Product =
 	| {
 			readonly kind: "native";
 			readonly pack: RuntimePack;
+			readonly changedPackFile: () => string | undefined;
 			readonly request: OutputRequest & { readonly kind: "native" };
 			readonly placement: Placement;
 	  }
@@ -771,8 +768,8 @@ function productOf(
 	if (options.pack === undefined) throw new Error("a native build needs a runtime pack");
 	const file = options.pack;
 	enterOutput(options, "native", "runtime pack");
-	const pack = trace.stage("pack", () =>
-		readPack(
+	const { pack, changedFile: changedPackFile } = trace.stage("pack", () =>
+		readVerifiedPack(
 			file,
 			store === undefined
 				? undefined
@@ -794,6 +791,7 @@ function productOf(
 		return {
 			kind,
 			pack,
+			changedPackFile,
 			request: { kind, target: { arch: "x86-64", sse41: false } },
 			placement: "production",
 		};
@@ -805,6 +803,7 @@ function productOf(
 		return {
 			kind,
 			pack,
+			changedPackFile,
 			request: { kind, target: { arch: "arm64", format: "elf", ...allocationOption } },
 			placement: "production",
 		};
@@ -817,6 +816,7 @@ function productOf(
 	return {
 		kind,
 		pack,
+		changedPackFile,
 		request: { kind, target },
 		placement: placement === "auto" ? "development" : placement,
 	};
@@ -1018,7 +1018,9 @@ class BuildRun {
 			) {
 				const verified = trace.stage("verify-product", () => this.#verifiedProduct());
 				if (verified) {
-					confirmUnchanged(trace, this.#c.destination, verified.product);
+					confirmUnchanged(trace, this.#c.destination, verified.product, () =>
+						this.#changedPackFile(),
+					);
 					const stored = this.#c.previous;
 					// A product whose bytes still match under a new identity, such as after a
 					// `touch`, gets the new one recorded, so the next build need not hash it.
@@ -2161,6 +2163,12 @@ class BuildRun {
 		}
 	}
 
+	#changedPackFile(): string | undefined {
+		const { product, trace } = this.#c;
+		if (product.kind === "native")
+			return trace.stage("recheck-pack", product.changedPackFile);
+	}
+
 	/** Assembles buckets, links, publishes, and only then commits records and the head. */
 	async #publish(): Promise<BuildOutcome> {
 		const { trace, scheduler } = this.#c;
@@ -2196,7 +2204,7 @@ class BuildRun {
 			changedInput: () =>
 				trace.stage("recheck-inputs", () =>
 					this.#changedInput(observations, resolutions),
-				),
+				) ?? this.#changedPackFile(),
 			prepare: () => trace.stage("persist-modules", () => this.#persistModules()),
 			commit: (product) =>
 				trace.stage("persist", () =>

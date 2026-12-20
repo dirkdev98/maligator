@@ -17,7 +17,7 @@ import {
 	SITE_SYMBOL,
 } from "../../compiler/abi.ts";
 import { readMachO, relocationsOf, RelocationType } from "../../compiler/macho.ts";
-import { fileIdentity, identityOf } from "../../store/store.ts";
+import { fileIdentity, identityOf, sameIdentity } from "../../store/store.ts";
 import type { FileIdentity, Store } from "../../store/store.ts";
 import { launch } from "../tools.ts";
 import type { Trace } from "../trace.ts";
@@ -1542,16 +1542,6 @@ function sameCode(placed: Buffer, object: FamilyObject): boolean {
 			return false;
 	}
 	return true;
-}
-
-export function sameIdentity(left: FileIdentity, right: FileIdentity): boolean {
-	return (
-		left.dev === right.dev &&
-		left.ino === right.ino &&
-		left.size === right.size &&
-		left.mtimeNs === right.mtimeNs &&
-		left.ctimeNs === right.ctimeNs
-	);
 }
 
 function writeAll(fd: number, bytes: Uint8Array, position: number): void {

@@ -18,9 +18,9 @@ import { pathToFileURL } from "node:url";
 import { SOURCE_ROOT_SYMBOL } from "../compiler/abi.ts";
 import { writeObject } from "../compiler/macho.ts";
 import { EM_AARCH64, elfSymbol, writeElfObject } from "../compiler/x64/elf.ts";
-import { identityOf, isAlive, isMissing, sha256 } from "../store/store.ts";
+import { identityOf, isAlive, isMissing, sameIdentity, sha256 } from "../store/store.ts";
 import type { FileIdentity, Store } from "../store/store.ts";
-import { productDigest, sameIdentity } from "./image/image.ts";
+import { productDigest } from "./image/image.ts";
 import type { PreparedPatch, PublishedImage } from "./image/image.ts";
 import {
 	INSTALLER_COUNT_SYMBOL,
@@ -51,8 +51,8 @@ export interface Publication {
 	/** The build's request for `output`, which must still be the latest to publish. */
 	readonly destination: DestinationRequest;
 	/**
-	 * Rereads the build's inputs and returns the first one whose bytes differ from what
-	 * the build read. A build with a changed input is stale and publishes nothing.
+	 * Rechecks the inputs the build read and returns the first changed path.
+	 * A build with a changed input is stale and publishes nothing.
 	 */
 	readonly changedInput: () => string | undefined;
 	/**
@@ -374,12 +374,16 @@ export function confirmUnchanged(
 	trace: Trace,
 	destination: DestinationRequest,
 	current: PublishedProduct,
+	changedInput: () => string | undefined,
 ): void {
 	const { output } = destination;
 	trace.stage("publish", () => {
 		const unlock = lockDestination(path.dirname(output), path.basename(output), trace);
 		try {
 			destination.verify();
+			const changed = changedInput();
+			if (changed !== undefined)
+				throw new Error(`${changed} changed during the build; build again`);
 			const identity = identityOf(output);
 			if (identity === undefined || !sameIdentity(identity, current.identity))
 				throw new Error(`${output} changed during the build; build again`);

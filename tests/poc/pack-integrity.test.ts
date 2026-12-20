@@ -21,6 +21,7 @@ import {
 	test,
 } from "vitest";
 import { WatchProcess } from "../../bench/poc/scaling/harness.ts";
+import type { TraceDocument } from "../../bench/poc/scaling/harness.ts";
 import { PACK_ABI_VERSION } from "../../src/compiler/abi.ts";
 import { Assembler as ArmAssembler, movzW, RET } from "../../src/compiler/arm64.ts";
 import { writeObject } from "../../src/compiler/macho.ts";
@@ -32,10 +33,16 @@ import { Store } from "../../src/store/store.ts";
 import {
 	build,
 	buildsNative,
+	executableDigest,
+	exited,
+	linkCommand,
 	preparedPack,
 	prepareHostPack,
+	recordFiles,
 	removeProjects,
 	sourceProject,
+	startBuild,
+	stopped,
 } from "./support.ts";
 import type { Project } from "./support.ts";
 
@@ -160,9 +167,11 @@ describe.skipIf(!buildsNative)("a damaged prepared pack", () => {
 		if (store !== undefined) rmSync(store, { recursive: true, force: true });
 	});
 
-	test("an intact rebuild trusts the pack files instead of hashing them", () => {
+	test("an intact rebuild skips hashing pack files and skips linking", () => {
 		expect(build(target, packJson).status).toBe(0);
-		const { trace } = build(target, packJson);
+		const restarted = build(target, packJson);
+		const { trace } = restarted;
+		expect(linkCommand(restarted, target.store)).toBeUndefined();
 		const recorded = readPack(packJson).files.length;
 		expect({
 			mode: trace!.mode,
@@ -225,26 +234,27 @@ function exitMain(pack: RuntimePack, status: number): Uint8Array {
 	}).bytes;
 }
 
-function packWithReplaceableMain(original: string) {
+function packWithReplaceableMain(original: string, initialStatus = 0) {
 	const directory = path.join(scratch, "pack");
 	cpSync(path.dirname(original), directory, { recursive: true });
 	const manifest = path.join(directory, "pack.json");
 	const pack = readPack(manifest);
 	const main = "objects/fixture-main.o";
-	writeFileSync(path.join(directory, main), exitMain(pack, 0));
+	writeFileSync(path.join(directory, main), exitMain(pack, initialStatus));
 	rewriteManifest(manifest, (value) => {
 		(value.linkArgs as Array<unknown>).push({ file: main });
 		(value.files as Array<PackFile>).push(packFile(directory, main));
 	});
-	const replaceMain = () => {
-		writeFileSync(path.join(directory, main), exitMain(pack, 23));
+	const mainFile = path.join(directory, main);
+	const replaceMain = (status = 23) => {
+		writeFileSync(mainFile, exitMain(pack, status));
 		rewriteManifest(manifest, (value) => {
 			value.files = (value.files as Array<PackFile>).map((entry) =>
 				entry.path === main ? packFile(directory, main) : entry,
 			);
 		});
 	};
-	return { manifest, replaceMain };
+	return { manifest, mainFile, replaceMain };
 }
 
 function exitStatus(target: Project): number | null {
@@ -306,4 +316,55 @@ describe.skipIf(!buildsNative)("same-identity pack replacement", () => {
 		}
 		expectReplacement(target, manifest);
 	});
+});
+
+describe.skipIf(!buildsNative)("pack changes during publication", () => {
+	let original: string;
+
+	beforeAll(() => {
+		original = preparedPack();
+	}, 30 * 60_000);
+
+	afterAll(removeProjects);
+
+	test.each(["damaged", "replaced"] as const)(
+		"preserves the published executable and cache head when a link operand is %s",
+		async (change) => {
+			const target = sourceProject({
+				"main.js": 'import { answer } from "./leaf.js"; console.log(answer);',
+				"leaf.js": "export const answer = 7;",
+			});
+			const { manifest, mainFile, replaceMain } = packWithReplaceableMain(original, 23);
+			const first = build(target, manifest);
+			expect(first.status, first.stderr).toBe(0);
+			const previous = executableDigest(target);
+			const heads = recordFiles(target.store, "product");
+			expect(heads).toHaveLength(1);
+			expect(exitStatus(target)).toBe(23);
+
+			writeFileSync(path.join(target.graph.root, "leaf.js"), "export const answer = 11;");
+			const paused = startBuild(target, manifest, ["--fault", "stop-before-publish"]);
+			try {
+				await stopped(paused.child, 10_000);
+				if (change === "damaged") truncateSync(mainFile, 0);
+				else replaceMain(41);
+				paused.child.kill("SIGCONT");
+				const { code } = await exited(paused.child);
+				const trace = JSON.parse(readFileSync(paused.traceFile, "utf8")) as TraceDocument;
+				const observed = {
+					code,
+					digest: executableDigest(target),
+					status: exitStatus(target),
+				};
+				expect(observed).toEqual({ code: 1, digest: previous, status: 23 });
+				expect(trace.error).toContain(mainFile);
+				expect(recordFiles(target.store, "product")).toEqual(heads);
+			} finally {
+				if (paused.child.exitCode === null && paused.child.signalCode === null) {
+					paused.child.kill("SIGKILL");
+					await exited(paused.child);
+				}
+			}
+		},
+	);
 });

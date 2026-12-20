@@ -84,7 +84,7 @@ export function developmentInstallation(moduleDirectory: string): CliInstallatio
 							...options,
 							sanitizer: sanitizerMode() === "ubsan" ? "ubsan" : "none",
 						})
-					: prepareLinuxPack(options)
+					: prepareLinuxPack({ ...options, target })
 			).packJson;
 		},
 	};

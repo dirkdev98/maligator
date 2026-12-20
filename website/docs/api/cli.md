@@ -30,20 +30,20 @@ Compiles a native executable and prints its path on stdout. Progress goes to std
 
 A program outside the subset the compiler supports fails with exit status 1 and one `file:line:column: message` line per diagnostic on stderr, and publishes no executable. Diagnostic paths are relative to the package root.
 
-| Flag                    | Behavior                                                                                                                      |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `--target`              | `aarch64-apple-darwin` or `x86_64-unknown-linux-gnu`. Defaults to the host. Linux executables link with `ld.lld` from `PATH`. |
-| `--production`          | Accepted for compatibility. Every build uses production placement.                                                            |
-| `--compile-concurrency` | Use 1..3 compiler participants, including the coordinator. Requires `--production`.                                           |
-| `--compile-auto`        | Start up to three helpers once there is enough queued work and CPU capacity. Mutually exclusive with `--compile-concurrency`. |
-| `--persist`             | Read and write compiler records for reuse across invocations.                                                                 |
-| `--verbose`             | Report the build outcome, driver time, and compiler helpers started.                                                          |
+| Flag                    | Behavior                                                                                                                                                   |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--target`              | `aarch64-apple-darwin`, `aarch64-unknown-linux-gnu` or `x86_64-unknown-linux-gnu`. Defaults to the host. Linux executables link with `ld.lld` from `PATH`. |
+| `--production`          | Accepted for compatibility. Every build uses production placement.                                                                                         |
+| `--compile-concurrency` | Use 1..3 compiler participants, including the coordinator. Requires `--production`.                                                                        |
+| `--compile-auto`        | Start up to three helpers once there is enough queued work and CPU capacity. Mutually exclusive with `--compile-concurrency`.                              |
+| `--persist`             | Read and write compiler records for reuse across invocations.                                                                                              |
+| `--verbose`             | Report the build outcome, driver time, and compiler helpers started.                                                                                       |
 
 By default the coordinator compiles alone and the compiler uses temporary storage. To time a complete build from process entry through exit, use `/usr/bin/time -p maligator build [entry]`. The verbose driver time starts after runtime-pack lookup and module loading.
 
 Other build options, and build configuration settings that differ from the defaults under `modules` and `engine` or declare `ffi` libraries, are not available with the new compiler yet. The command then stops with a one-line error that names the option and `MAL_COMPILER_UNAVAILABLE`, before it reads the program or writes any output.
 
-Builds link against a runtime pack prepared for the target. The CLI in a source checkout prepares it from the checkout's runtime sources and reuses it from the user cache, so only the first build after a runtime change compiles the runtime. `MALIGATOR_RUNTIME_PACK` names a prepared `pack.json` to link against instead; a missing file is an error.
+Builds link against a runtime pack prepared for the target. The CLI in a source checkout prepares it from the checkout's runtime sources and reuses it from the user cache, so only the first build after a runtime change compiles the runtime. `MALIGATOR_RUNTIME_PACK` names a prepared `pack.json` to link against instead; the manifest must exist and match the build target.
 
 ## run {#run}
 

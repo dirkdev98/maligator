@@ -1,9 +1,14 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import * as path from "node:path";
 import { PACK_ABI_VERSION } from "../compiler/abi.ts";
 import { prebuiltRuntimeTarget } from "../prebuilt-runtime.ts";
-import { identityOf, readWithIdentity, unchangedSince } from "../store/store.ts";
+import {
+	fileIdentity,
+	readWithIdentity,
+	sameIdentity,
+	unchangedSince,
+} from "../store/store.ts";
 import type { FileIdentity, Store } from "../store/store.ts";
 
 /** The targets a runtime pack can be prepared for, named by their Rust target triple. */
@@ -120,7 +125,17 @@ type TrustedFiles = Record<
  * against it or links a new one.
  */
 export function readPack(file: string, trust?: PackTrust): RuntimePack {
-	const pack: unknown = JSON.parse(readFileSync(file, "utf8"));
+	return readVerifiedPack(file, trust).pack;
+}
+
+/** Binds the manifest and operands to the identities whose bytes were verified. */
+export function readVerifiedPack(
+	manifest: string,
+	trust?: PackTrust,
+): { pack: RuntimePack; changedFile: () => string | undefined } {
+	const file = path.resolve(manifest);
+	const { bytes, identity } = readWithIdentity(file);
+	const pack: unknown = JSON.parse(bytes.toString("utf8"));
 	if (!isRuntimePack(pack)) {
 		throw new Error(
 			`${file}: not a runtime pack manifest with schema ${PACK_MANIFEST_SCHEMA} and ABI version ${PACK_ABI_VERSION} for ${PACK_TARGETS.join(" or ")}`,
@@ -133,8 +148,26 @@ export function readPack(file: string, trust?: PackTrust): RuntimePack {
 				`${file}: ${pack.target} requires glibc ${glibc} and CPU ${cpu}; manifest has glibc ${pack.glibc} and CPU ${pack.cpu}`,
 			);
 	}
-	verifyPackFiles(file, pack, trust);
-	return resolvePack(file, pack) as RuntimePack;
+	const verified = verifyPackFiles(file, pack, trust);
+	return {
+		pack: resolvePack(file, pack) as RuntimePack,
+		changedFile() {
+			for (const operand in verified)
+				if (!matchesPackIdentity(operand, verified[operand]!.identity)) return operand;
+			if (!matchesPackIdentity(file, identity)) return file;
+		},
+	};
+}
+
+function packIdentity(file: string): FileIdentity | undefined {
+	// Match the descriptor used for verification and the linker's path lookup.
+	const stat = statSync(file, { bigint: true, throwIfNoEntry: false });
+	return stat === undefined ? undefined : fileIdentity(stat);
+}
+
+function matchesPackIdentity(file: string, known: FileIdentity): boolean {
+	const current = packIdentity(file);
+	return current !== undefined && sameIdentity(current, known);
 }
 
 /**
@@ -175,7 +208,11 @@ export function packFile(directory: string, file: string): PackFile {
  * bytes and each link input is one of them. With `trust`, a file whose identity is
  * unchanged since a build verified it is not read again.
  */
-function verifyPackFiles(manifest: string, pack: PackManifest, trust?: PackTrust): void {
+function verifyPackFiles(
+	manifest: string,
+	pack: PackManifest,
+	trust?: PackTrust,
+): TrustedFiles {
 	const listed = new Set(pack.files.map((entry) => entry.path));
 	const inputs = [
 		...pack.linkInputs,
@@ -201,7 +238,7 @@ function verifyPackFiles(manifest: string, pack: PackManifest, trust?: PackTrust
 			recorded !== undefined &&
 			known?.sha256 === entry.sha256 &&
 			known.identity.size === entry.size &&
-			unchangedSince(identityOf(file), known.identity, recorded.writtenNs)
+			unchangedSince(packIdentity(file), known.identity, recorded.writtenNs)
 		) {
 			trust?.count?.("packFilesTrusted", 1);
 			trusted[file] = known;
@@ -227,6 +264,7 @@ function verifyPackFiles(manifest: string, pack: PackManifest, trust?: PackTrust
 	}
 	if (trust !== undefined && verified > 0)
 		trust.store.putLocal("pack-files", key, trusted);
+	return trusted;
 }
 
 function isRuntimePack(value: unknown): value is DarwinPackManifest | LinuxPackManifest {
