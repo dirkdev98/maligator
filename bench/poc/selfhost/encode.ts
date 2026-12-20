@@ -16,8 +16,11 @@ const sizesFile = process.argv[2];
 if (sizesFile === undefined) throw new Error("usage: encode.ts <sizes.json>");
 const sizes = JSON.parse(readFileSync(sizesFile, "utf8")) as Array<number>;
 const readyMs = performance.now();
+const encodeStart = process.cpuUsage();
 const objects = encodeBatch(sizes, 0, sizes.length);
+const encodeCpu = process.cpuUsage(encodeStart);
 const encodedMs = performance.now();
+const hashStart = process.cpuUsage();
 const combined = createHash("sha256");
 let objectBytes = 0;
 for (const object of objects) {
@@ -25,6 +28,7 @@ for (const object of objects) {
 	objectBytes += object.length;
 }
 const checksum = combined.digest("hex");
+const hashCpu = process.cpuUsage(hashStart);
 const hashedMs = performance.now();
 console.log(
 	JSON.stringify({
@@ -34,5 +38,7 @@ console.log(
 		readyMs,
 		encodeMs: encodedMs - readyMs,
 		hashMs: hashedMs - encodedMs,
+		encodeCpuUs: encodeCpu.user + encodeCpu.system,
+		hashCpuUs: hashCpu.user + hashCpu.system,
 	}),
 );
