@@ -97,6 +97,7 @@ function runtimelessPack(
 			identity: "no-link-inputs",
 			linkInputs: [],
 			linkArgs: [],
+			files: [],
 			...target,
 		}),
 	);
