@@ -500,7 +500,7 @@ export async function build(
 	try {
 		if (durable) trace.stage("reclaim-temporaries", () => durable.reclaimTemporaries());
 		const compiler = trace.stage("identity", compilerIdentity);
-		const product = productOf(options, trace);
+		const product = productOf(options, trace, durable);
 		const entry = path.resolve(options.entry);
 		const output = path.resolve(options.output);
 		const productKey = recordKey(
@@ -549,7 +549,15 @@ type Product =
 	  }
 	| { readonly kind: "portable"; readonly request: OutputRequest & { kind: "portable" } };
 
-function productOf(options: BuildOptions, trace: Trace): Product {
+/**
+ * With a `store`, the pack files a build verified stay trusted while their file
+ * identities are unchanged; without one, every build hashes them.
+ */
+function productOf(
+	options: BuildOptions,
+	trace: Trace,
+	store: Store | undefined,
+): Product {
 	const kind = options.product ?? "native";
 	if (kind === "portable") {
 		if (options.development)
@@ -561,7 +569,14 @@ function productOf(options: BuildOptions, trace: Trace): Product {
 	if (options.pack === undefined) throw new Error("a native build needs a runtime pack");
 	const file = options.pack;
 	enterOutput(options, "native", "runtime pack");
-	const pack = trace.stage("pack", () => readPack(file));
+	const pack = trace.stage("pack", () =>
+		readPack(
+			file,
+			store === undefined
+				? undefined
+				: { store, count: (counter, amount) => trace.count(counter, amount) },
+		),
+	);
 	if (options.target !== undefined && options.target !== pack.target)
 		throw new Error(
 			`${file} is a runtime pack for ${pack.target}, not ${options.target}`,

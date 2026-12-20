@@ -124,7 +124,9 @@ export interface JobSpan {
  * verification (`linkInputsVerified`,
  * `productBytesHashed`, and `inputsRechecked` right before publication), what the
  * build trusted from unchanged file identities instead of hashing (`linkInputsTrusted`,
- * `productBytesTrusted`, `sourceChecksTrusted`) and what `ld` reads (`linkInputs`) stay
+ * `productBytesTrusted`, `sourceChecksTrusted`), the runtime pack's files hashed
+ * (`packFilesVerified`, `packBytesVerified`) or trusted (`packFilesTrusted`) before
+ * the build uses the pack, and what `ld` reads (`linkInputs`) stay
  * separate. A portable image is written from the module buckets (`imageWrites`), an
  * executable through `ld` (`linkJobs`) or, in a watch build, by patching
  * the previous executable (`patchJobs`, `patchBytesWritten`); `cloneFallbacks` counts
@@ -182,6 +184,9 @@ export const COUNTERS = [
 	"linkInputBytesVerified",
 	"linkInputsTrusted",
 	"linkInputBytesTrusted",
+	"packFilesVerified",
+	"packBytesVerified",
+	"packFilesTrusted",
 	"linkJobs",
 	"imageWrites",
 	"patchJobs",

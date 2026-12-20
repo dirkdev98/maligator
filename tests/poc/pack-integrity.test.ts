@@ -22,7 +22,6 @@ import {
 import { preparePack } from "../../bench/poc/pack/prepare.ts";
 import { PACK_ABI_VERSION } from "../../src/compiler/abi.ts";
 import { packFile, readPack } from "../../src/driver/pack.ts";
-import type { PackCounter } from "../../src/driver/pack.ts";
 import { Store } from "../../src/store/store.ts";
 import { build, canLink, removeProjects, sourceProject } from "./support.ts";
 import type { Project } from "./support.ts";
@@ -73,19 +72,6 @@ function rewriteManifest(
 	writeFileSync(manifest, JSON.stringify(value));
 }
 
-function countingTrust(store: Store) {
-	const counts: Partial<Record<PackCounter, number>> = {};
-	return {
-		counts,
-		trust: {
-			store,
-			count(counter: PackCounter, amount: number) {
-				counts[counter] = (counts[counter] ?? 0) + amount;
-			},
-		},
-	};
-}
-
 test("names a damaged glibc stub that only the link arguments mention", () => {
 	const { manifest, files } = linuxPack();
 	writeFileSync(files.stub, "x".repeat(statSync(files.stub).size));
@@ -106,25 +92,6 @@ test("rejects a link input the manifest records no digest for", () => {
 		value.linkInputs = [...(value.linkInputs as Array<string>), unrecorded];
 	});
 	expect(() => readPack(manifest)).toThrow(`${unrecorded} has no recorded digest`);
-});
-
-test("trusts pack files unchanged since a verified read instead of hashing them again", () => {
-	const { manifest, files } = linuxPack();
-	const store = new Store(path.join(scratch, "store"));
-	const first = countingTrust(store);
-	readPack(manifest, first.trust);
-	const second = countingTrust(store);
-	readPack(manifest, second.trust);
-	expect([first.counts, second.counts]).toEqual([
-		{
-			packFilesVerified: Object.keys(files).length,
-			packBytesVerified: Object.values(files).reduce(
-				(total, file) => total + statSync(file).size,
-				0,
-			),
-		},
-		{ packFilesTrusted: Object.keys(files).length },
-	]);
 });
 
 test("hashes a trusted file again once it is rewritten, and names its damage", () => {
@@ -156,6 +123,17 @@ describe.skipIf(!canLink)("a damaged prepared pack", () => {
 	afterAll(() => {
 		removeProjects();
 		if (store !== undefined) rmSync(store, { recursive: true, force: true });
+	});
+
+	test("an intact rebuild trusts the pack files instead of hashing them", () => {
+		expect(build(target, packJson).status).toBe(0);
+		const { trace } = build(target, packJson);
+		const recorded = readPack(packJson).files.length;
+		expect({
+			mode: trace!.mode,
+			hashed: trace!.counters.packBytesVerified,
+			trusted: trace!.counters.packFilesTrusted,
+		}).toEqual({ mode: "unchanged", hashed: 0, trusted: recorded });
 	});
 
 	test("stops the next build before linking, and the previous executable survives", () => {
