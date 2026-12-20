@@ -1120,13 +1120,16 @@ class BuildRun {
 			for (const binding of newlyChanged) {
 				for (const reader of own(previous.index.constantReaders, binding) ?? []) {
 					const module = bindingModule(reader);
-					if (open.has(module)) continue;
-					const outline = this.#moduleRecord(this.#node(module))?.outline;
-					if (outline === undefined) {
-						trace.details.rediscoverBecause = `the record of ${module} is missing`;
-						return undefined;
+					if (!open.has(module)) {
+						const outline = this.#moduleRecord(this.#node(module))?.outline;
+						if (outline === undefined) {
+							trace.details.rediscoverBecause = `the record of ${module} is missing`;
+							return undefined;
+						}
+						open.set(module, outline);
 					}
-					open.set(module, outline);
+					// The solver already sees the changed binding's new value, so a reader that
+					// isn't dirty keeps its previous answer, also when its module is open.
 					dirty.add(reader);
 				}
 			}

@@ -171,6 +171,22 @@ describe.skipIf(!buildsNative)("R10 reverse dependencies", () => {
 		expectCorrect(target, pack);
 	});
 
+	test("every constant of one module that reads a changed constant takes its new value", () => {
+		const target = sourceProject({
+			"base.js": "export const K = 1\n",
+			"mid.js":
+				'import { K } from "./base.js"\nexport const A = K + 1\nexport const B = K + 2\n',
+			"top.js":
+				'import { A, B } from "./mid.js"\nexport function fa(x) {\n\treturn x + A\n}\nexport function fb(x) {\n\treturn x + B\n}\n',
+			"main.js":
+				'import { fa, fb } from "./top.js"\nconst n = Number(process.argv[2])\nconsole.log(fa(n), fb(n))\n',
+		});
+		traced(target, pack);
+		rewrite(target, "base.js", "export const K = 1\n", "export const K = 10\n");
+		traced(target, pack);
+		expectCorrect(target, pack);
+	});
+
 	test("a constant rewritten to the same value re-solves only itself", () => {
 		const target = chain();
 		traced(target, pack);
