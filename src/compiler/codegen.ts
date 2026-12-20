@@ -1,58 +1,145 @@
 import {
+	ARRAY_DENSE_COUNT_OFFSET,
+	ARRAY_ELEMENTS_OFFSET,
+	ARRAY_FLAGS_OFFSET,
+	ARRAY_WRITABLE_FLAG,
 	BinaryCode,
 	boxNumber,
+	CACHE_MODE_OFFSET,
+	CACHE_MODE_SHAPE,
+	CACHE_SHAPE_OFFSET,
+	CACHE_SLOT_OFFSET,
 	CAPTURE_SLOTS_OFFSET,
+	COMPLETION_THROW,
+	HEAP_TYPE_OFFSET,
+	HeapType,
 	HELPERS,
 	INT32_CLASS,
+	int32Of,
 	LITERAL_ENTRY_SIZE,
 	LITERAL_HEADER_SIZE,
 	LiteralKind,
 	NAME_SIZE,
+	OBJECT_COMPACT_FIELDS_OFFSET,
+	OBJECT_FLAGS_OFFSET,
+	OBJECT_PROTOTYPE_FLAG,
+	OBJECT_SHAPE_OFFSET,
+	OBJECT_STORAGE_MASK,
+	SEMANTIC_EPOCH_INITIAL,
+	SITE_CACHE_OFFSET,
 	SITE_SIZE,
 	SITE_SYMBOL,
+	STATIC_CLASS_HIGH,
 	Value,
+	VM_COMPLETION_KIND_OFFSET,
+	VM_PRIMORDIAL_EPOCH_OFFSET,
 } from "./abi.ts";
 import {
 	addImm,
 	addImmHigh,
+	addLsl,
+	addLsr,
+	addsImm,
+	add,
 	addsW,
+	addsWImm,
+	andImm,
+	andWLowBits,
 	asr,
 	Assembler,
 	cmnImm,
 	cmp,
+	cmpImm,
+	cmpLsr,
 	cmpSxtw,
 	cmpW,
 	cmpWImm,
 	Cond,
 	cset,
+	csnegW,
+	fabs,
+	fadd,
+	fcmp,
+	fcmpZero,
+	fcsel,
+	fcvtzsW,
+	fcvtzsX,
+	fdiv,
+	fmax,
+	fmin,
+	fmovD,
+	fmovFromX,
+	fmovImm,
+	fmovImmediate,
+	fmovToX,
+	fmul,
+	fneg,
 	FP,
+	frintm,
+	frintp,
+	frintz,
+	fsqrt,
+	fsub,
 	LR,
 	ldpPost,
 	ldr,
-	lsr,
+	ldrb,
+	ldrD,
+	ldrh,
+	ldrIndexed,
+	ldrW,
 	mov,
+	movk,
 	movSp,
 	movW,
+	movz,
+	msub,
 	msubW,
 	negsW,
-	orr,
 	orrW,
 	RET,
+	scvtfW,
+	scvtfX,
+	sdiv,
 	sdivW,
-	SP,
+	smulh,
 	smull,
+	SP,
 	stpPre,
 	str,
+	strD,
+	strIndexed,
 	sub,
 	subImm,
 	subImmHigh,
 	subsW,
+	subsWImm,
+	sxtw,
 	tstByte,
+	tstWImm,
 	ZR,
 } from "./arm64.ts";
-import type { Condition, Register, Relocation } from "./arm64.ts";
-import { Op } from "./ir.ts";
+import type { Condition, FRegister, Register, Relocation } from "./arm64.ts";
+import {
+	definesValue,
+	forEachValueOperand,
+	isBinary,
+	isComparison,
+	MATH_INTRINSICS,
+	Op,
+} from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
+import {
+	allocate,
+	DOUBLE_BASE,
+	IN_SLOT,
+	liveAfter,
+	liveness,
+	NO_LOCATION,
+	RegClass,
+} from "./regalloc.ts";
+import type { Allocation, Liveness } from "./regalloc.ts";
+import { analyzeInt32, Hazard, inferInt32, inferTypes, Type } from "./types.ts";
 
 /**
  * Lowers one family to A64 for the runtime's `MalCompiledFunction` ABI (AAPCS64):
@@ -61,11 +148,16 @@ import type { FamilyIr } from "./ir.ts";
  * runtime's pending exception, tested after every helper that can throw. The entry
  * body is `mal_app_main(vm)` and reads only x0.
  *
- * This is the spill-everything reference backend: every SSA value owns a frame
- * slot, so values stay visible to the runtime's conservative stack scan across
- * helper calls and no register allocator is needed. Arithmetic and comparisons
- * take an inline int32 path and leave everything else, including overflow and -0,
- * to the runtime's generic helper.
+ * Values inferred to be Numbers live unboxed in double registers; every other value
+ * keeps the runtime's NaN-boxed word. Registers come from linear scan, with each
+ * value's frame slot as its home when none is free. Arithmetic, comparisons and
+ * `Math` builtins run inline on Numbers and leave every other operand to the
+ * runtime's generic helper on an out-of-line path.
+ *
+ * A `MathCall` is typed Number. When `Math` was modified and the call it then makes
+ * returns something else, the code exits to a generic version of the same family,
+ * emitted after it in the same function: every value lives boxed in its slot there,
+ * so the exit stores the live values and continues at the next operation.
  */
 
 export interface CodegenInputs {
@@ -105,7 +197,32 @@ const MAX_FRAME = 4095 * 4096;
 /** Largest SP-relative offset `ldr`/`str` encode directly. */
 const DIRECT_OFFSET = 4095 * 8;
 const PROBE_STEP = 4096;
+
+/** The VM pointer, in a callee-saved register for the whole body. */
+const VM = 19;
+/** Frame addressing beyond `DIRECT_OFFSET`; the verifier tracks it as a frame base. */
 const SCRATCH = 17;
+/** General temporaries no value is allocated to. x16 is reserved for tag tests. */
+const T0 = 9;
+const T1 = 10;
+const T2 = 11;
+const TAG = 16;
+/** Double temporaries: operands and results, then the conversions' own. */
+const D0 = 0;
+const D1 = 1;
+const D2 = 2;
+const D3 = 3;
+const D4 = 4;
+const SLOT_DOUBLE = 28;
+const CYCLE_DOUBLE = 29;
+const UNBOX_DOUBLE = 30;
+const BOX_DOUBLE = 31;
+const CYCLE_GENERAL = 11;
+
+const BOXED = 0;
+const DOUBLE = 1;
+/** An int32 in the low half of a general register or slot; the high half is unspecified. */
+const INT32 = 2;
 
 const BINARY_CODES: Readonly<Record<number, number>> = {
 	[Op.Add]: BinaryCode.add,
@@ -123,7 +240,8 @@ const BINARY_CODES: Readonly<Record<number, number>> = {
 	[Op.StrictNe]: BinaryCode.strictNe,
 };
 
-const COMPARISONS: Readonly<Record<number, Condition>> = {
+/** Signed int32 comparison conditions. */
+const INT_CONDITIONS: Readonly<Record<number, Condition>> = {
 	[Op.Lt]: Cond.LT,
 	[Op.Le]: Cond.LE,
 	[Op.Gt]: Cond.GT,
@@ -134,11 +252,243 @@ const COMPARISONS: Readonly<Record<number, Condition>> = {
 	[Op.StrictNe]: Cond.NE,
 };
 
+/** FCMP conditions that are false when either operand is NaN, except `!=`. */
+const DOUBLE_CONDITIONS: Readonly<Record<number, Condition>> = {
+	[Op.Lt]: Cond.MI,
+	[Op.Le]: Cond.LS,
+	[Op.Gt]: Cond.GT,
+	[Op.Ge]: Cond.GE,
+	[Op.Eq]: Cond.EQ,
+	[Op.Ne]: Cond.NE,
+	[Op.StrictEq]: Cond.EQ,
+	[Op.StrictNe]: Cond.NE,
+};
+
+interface BranchTargets {
+	readonly truthy: number;
+	readonly falsy: number;
+	/** The label of the block emitted right after the branch, if any. */
+	readonly next: number | undefined;
+}
+
+/** The condition that holds exactly when `cond` does not, NaN included. */
+function invert(cond: Condition): Condition {
+	return (cond ^ 1) as Condition;
+}
+
+/** How one version of the body represents and places each value. */
+interface Plan {
+	/** `MathCall` results are taken to be Numbers; the code exits when one is not. */
+	readonly mathNumbers: boolean;
+	readonly types: Uint8Array;
+	/** Values speculated to stay int32; the code exits when one does not. */
+	readonly int32: Uint8Array;
+	/** The `Hazard` exits each int32 operation needs. */
+	readonly hazards: Uint8Array;
+	/** Int32 values that are never negative. */
+	readonly nonNegative: Uint8Array;
+	/** `INT32` for a speculated int32, `DOUBLE` for an unboxed Number, else `BOXED`. */
+	readonly rep: Uint8Array;
+	/** A comparison emitted as part of the branch that follows it. */
+	readonly fused: Uint8Array;
+	readonly allocation: Allocation;
+}
+
+function isConstant(op: number): boolean {
+	return op === Op.Number || op === Op.Boolean || op === Op.Undefined;
+}
+
+/** What the versions of one body share, since none of it depends on representations. */
+interface Body {
+	readonly numericUse: Uint8Array;
+	readonly fused: Uint8Array;
+	/** `RegClass.general` for each value that needs a location, else `RegClass.none`. */
+	readonly located: Uint8Array;
+	readonly live: Liveness;
+}
+
+function analyzeBody(ir: FamilyIr): Body {
+	const users = new Int32Array(ir.length);
+	const numericUse = new Uint8Array(ir.length);
+	for (let index = 0; index < ir.length; index++) {
+		const op = ir.op[index]!;
+		const numeric =
+			isBinary(op) ||
+			op === Op.Neg ||
+			op === Op.ToNumber ||
+			op === Op.Not ||
+			op === Op.Branch ||
+			op === Op.MathCall ||
+			op === Op.Jump;
+		forEachValueOperand(ir, index, (value) => {
+			users[value] = users[value]! + 1;
+			if (numeric) numericUse[value] = 1;
+		});
+	}
+	const fused = new Uint8Array(ir.length);
+	const located = new Uint8Array(ir.length);
+	for (let index = 0; index < ir.length; index++) {
+		const op = ir.op[index]!;
+		if (
+			isComparison(op) &&
+			users[index] === 1 &&
+			ir.op[index + 1] === Op.Branch &&
+			ir.a[index + 1] === index
+		)
+			fused[index] = 1;
+		located[index] =
+			!definesValue(op) ||
+			users[index] === 0 ||
+			isConstant(op) ||
+			fused[index] === 1 ||
+			op === Op.Destructure
+				? RegClass.none
+				: RegClass.general;
+	}
+	return { numericUse, fused, located, live: liveness(ir, located) };
+}
+
+/**
+ * Plans one version. `previous`, the version exits come from, lends its types when
+ * it makes the same `MathCall` assumption and its registers as allocation hints.
+ */
+function plan(
+	ir: FamilyIr,
+	body: Body,
+	mathNumbers: boolean,
+	speculateInt32: boolean,
+	previous?: Plan,
+): Plan {
+	const { numericUse, fused, located } = body;
+	const types =
+		previous?.mathNumbers === mathNumbers ? previous.types : inferTypes(ir, mathNumbers);
+	const int32 = speculateInt32 ? inferInt32(ir) : new Uint8Array(ir.length);
+	const rep = new Uint8Array(ir.length);
+	const regClass = new Uint8Array(ir.length);
+	for (let index = 0; index < ir.length; index++) {
+		const op = ir.op[index]!;
+		if (int32[index] === 1) rep[index] = INT32;
+		else if (types[index] === Type.number && (op === Op.Phi || numericUse[index] === 1))
+			rep[index] = DOUBLE;
+		regClass[index] =
+			located[index] === RegClass.none
+				? RegClass.none
+				: rep[index] === DOUBLE
+					? RegClass.double
+					: RegClass.general;
+	}
+	const mayCall = new Uint8Array(ir.length);
+	for (let index = 0; index < ir.length; index++)
+		mayCall[index] = mayCallAt(ir, index, types, int32, fused) ? 1 : 0;
+	return {
+		mathNumbers,
+		types,
+		int32,
+		...analyzeInt32(ir, int32),
+		rep,
+		fused,
+		allocation: allocate(ir, body.live, regClass, mayCall, previous?.allocation.location),
+	};
+}
+
+/** Whether an operation's code, fast or slow path, can call a helper. */
+function mayCallAt(
+	ir: FamilyIr,
+	index: number,
+	types: Uint8Array,
+	int32: Uint8Array,
+	fused: Uint8Array,
+): boolean {
+	const number = (value: number) => types[value] === Type.number;
+	const a = ir.a[index]!;
+	const b = ir.b[index]!;
+	// An int32 operation's exits compute their result inline.
+	if (int32[index] === 1) return false;
+	switch (ir.op[index]) {
+		case Op.Phi:
+		case Op.Number:
+		case Op.Boolean:
+		case Op.Undefined:
+		case Op.Param:
+		case Op.Element:
+		case Op.This:
+		case Op.CaptureRead:
+		case Op.Jump:
+			return false;
+		case Op.Add:
+		case Op.Sub:
+		case Op.Mul:
+		case Op.Div:
+		case Op.Lt:
+		case Op.Le:
+		case Op.Gt:
+		case Op.Ge:
+		case Op.Eq:
+		case Op.Ne:
+			return !(number(a) && number(b));
+		case Op.StrictEq:
+		case Op.StrictNe:
+			return !(number(a) || number(b));
+		case Op.Neg:
+		case Op.ToNumber:
+			return !number(a);
+		case Op.Not:
+			return truthinessCalls(types[a]!);
+		case Op.Branch:
+			return fused[a] === 1 ? false : truthinessCalls(types[a]!);
+		default:
+			return true;
+	}
+}
+
+/** ToBoolean is inline for Numbers, booleans, undefined and null. */
+function truthinessCalls(type: number): boolean {
+	return (
+		type !== Type.number &&
+		(type & ~(Type.boolean | Type.undefined | Type.null | Type.number)) !== 0
+	);
+}
+
 export function generate(ir: FamilyIr, inputs: CodegenInputs): MachineFunction {
-	// Frame, from SP up: outgoing arguments, the saved entry registers, a staging area
-	// for jump arguments, destructuring outputs, then one slot per operation.
+	try {
+		return emit(ir, inputs, false);
+	} catch (error) {
+		// Conditional branches reach 1 MiB; a body beyond that takes the far forms.
+		if (error instanceof RangeError && error.message.includes("displacement"))
+			return emit(ir, inputs, true);
+		throw error;
+	}
+}
+
+interface ExitRequest {
+	readonly target: Plan;
+	/** The operation after which the target version continues. */
+	readonly after: number;
+	readonly label: number;
+}
+
+/**
+ * Up to three versions of the body share one frame: the first speculates int32
+ * values and `MathCall` results, the second only `MathCall` results, the third
+ * nothing. A failed int32 speculation exits to the second, a `MathCall` that returns
+ * something else than a Number to the third, so each exit lands in a version whose
+ * assumptions still hold. A version is emitted only when an exit targets it.
+ */
+function emit(ir: FamilyIr, inputs: CodegenInputs, far: boolean): MachineFunction {
+	const body = analyzeBody(ir);
+	const first = plan(ir, body, true, true);
+	const doubles = first.rep.includes(INT32) ? plan(ir, body, true, false, first) : first;
+	const generic = ir.op.includes(Op.MathCall)
+		? plan(ir, body, false, false, doubles)
+		: undefined;
+	const versions = [...new Set([first, doubles, generic])].filter(
+		(version): version is Plan => version !== undefined,
+	);
+
+	// Frame, from SP up: outgoing arguments, the saved entry registers, two words a
+	// `MathCall` fallback keeps its receiver and method in, destructuring outputs, the
+	// callee-saved registers, then one slot per operation.
 	let outgoing = 0;
-	let jumpArguments = 0;
 	const regions = new Map<number, number>();
 	let regionBytes = 0;
 	for (let index = 0; index < ir.length; index++) {
@@ -148,25 +498,33 @@ export function generate(ir: FamilyIr, inputs: CodegenInputs): MachineFunction {
 			op === Op.CallValue ||
 			op === Op.ConsoleLog ||
 			op === Op.Array ||
-			op === Op.Object
+			op === Op.Object ||
+			op === Op.MathCall
 		)
 			outgoing = Math.max(outgoing, ir.c[index]! * 8);
 		else if (op === Op.CallMethod) outgoing = Math.max(outgoing, (ir.c[index]! - 1) * 8);
-		else if (op === Op.Jump) jumpArguments = Math.max(jumpArguments, ir.c[index]! * 8);
 		else if (op === Op.Destructure) {
 			regions.set(index, regionBytes);
 			regionBytes += ir.c[index]! * 8;
 		}
 	}
-	const vmSlot = outgoing;
-	const argsSlot = vmSlot + 8;
-	const argcSlot = vmSlot + 16;
-	const envSlot = vmSlot + 24;
-	const vectorSlot = vmSlot + 32;
-	const thisSlot = vmSlot + 40;
-	const staging = vmSlot + 48;
-	const regionBase = staging + jumpArguments;
-	const slotBase = regionBase + regionBytes;
+	const argsSlot = outgoing;
+	const argcSlot = argsSlot + 8;
+	const envSlot = argsSlot + 16;
+	const vectorSlot = argsSlot + 24;
+	const thisSlot = argsSlot + 32;
+	const receiverSlot = argsSlot + 40;
+	const methodSlot = argsSlot + 48;
+	const regionBase = argsSlot + 56;
+	const savedGeneral = [
+		VM,
+		...new Set(versions.flatMap((version) => version.allocation.savedGeneral)),
+	].sort((left, right) => left - right);
+	const savedDouble = [
+		...new Set(versions.flatMap((version) => version.allocation.savedDouble)),
+	].sort((left, right) => left - right);
+	const saveBase = regionBase + regionBytes;
+	const slotBase = saveBase + (savedGeneral.length + savedDouble.length) * 8;
 	const slot = (value: number) => slotBase + value * 8;
 	const frameSize = Math.ceil(slot(ir.length) / 16) * 16;
 	if (frameSize > MAX_FRAME) {
@@ -190,71 +548,1656 @@ export function generate(ir: FamilyIr, inputs: CodegenInputs): MachineFunction {
 
 	const sites = layoutSites(ir);
 	const asm = new Assembler();
-	const exit = asm.label();
-	const blockLabels = Array.from({ length: ir.blocks }, () => asm.label());
+	const exceptionExit = asm.label();
+	let current = first;
+	let blockLabels: Array<number> = [];
+	let deferred: Array<() => void> = [];
+	const exits: Array<ExitRequest> = [];
 
-	const load = (reg: Register, offset: number) => {
-		if (offset <= DIRECT_OFFSET) asm.emit(ldr(reg, SP, offset));
+	const frameAccess = (
+		offset: number,
+		encode: (base: Register, at: number) => number,
+	): void => {
+		if (offset <= DIRECT_OFFSET) asm.emit(encode(SP, offset));
 		else
-			asm.emit(addImmHigh(SCRATCH, SP, offset >>> 12), ldr(reg, SCRATCH, offset & 0xfff));
+			asm.emit(addImmHigh(SCRATCH, SP, offset >>> 12), encode(SCRATCH, offset & 0xfff));
 	};
-	const store = (reg: Register, offset: number) => {
-		if (offset <= DIRECT_OFFSET) asm.emit(str(reg, SP, offset));
-		else
-			asm.emit(addImmHigh(SCRATCH, SP, offset >>> 12), str(reg, SCRATCH, offset & 0xfff));
-	};
+	const load = (reg: Register, offset: number) =>
+		frameAccess(offset, (base, at) => ldr(reg, base, at));
+	const store = (reg: Register, offset: number) =>
+		frameAccess(offset, (base, at) => str(reg, base, at));
+	const loadDouble = (reg: FRegister, offset: number) =>
+		frameAccess(offset, (base, at) => ldrD(reg, base, at));
+	const storeDouble = (reg: FRegister, offset: number) =>
+		frameAccess(offset, (base, at) => strD(reg, base, at));
 	const frameAddress = (reg: Register, offset: number) => {
 		if (offset <= 0xfff) asm.emit(addImm(reg, SP, offset));
 		else asm.emit(addImmHigh(reg, SP, offset >>> 12), addImm(reg, reg, offset & 0xfff));
 	};
-	const loadVm = () => load(0, vmSlot);
 	/** x<reg> = the address of a row in the site section. */
 	const siteAddress = (reg: Register, offset: number) => {
 		asm.address(reg, SITE_SYMBOL);
 		if (offset >>> 12 > 0) asm.emit(addImmHigh(reg, reg, offset >>> 12));
 		if ((offset & 0xfff) > 0) asm.emit(addImm(reg, reg, offset & 0xfff));
 	};
-	const checkException = () => {
-		loadVm();
-		asm.bl(HELPERS.exceptionPending);
-		asm.emit(tstByte(0));
-		asm.bcondFar(Cond.NE, exit);
+	/** A conditional branch to a label that may lie beyond the 1 MiB B.cond range. */
+	const branchTo = (cond: Condition, label: number) => {
+		if (far) asm.bcondFar(cond, label);
+		else asm.bcond(cond, label);
 	};
+	const callHelper = (symbol: string) => {
+		asm.emit(mov(0, VM));
+		asm.bl(symbol);
+	};
+	const checkException = () => {
+		asm.emit(ldrb(TAG, VM, VM_COMPLETION_KIND_OFFSET), cmpWImm(TAG, COMPLETION_THROW));
+		branchTo(Cond.EQ, exceptionExit);
+	};
+	const later = (code: () => void) => {
+		deferred.push(code);
+	};
+
 	/** Branches to `notInt32` unless x<reg> holds an int32. Clobbers x16. */
 	const requireInt32 = (reg: Register, notInt32: number) => {
-		asm.emit(asr(16, reg, 48), cmnImm(16, -INT32_CLASS));
-		asm.bcond(Cond.NE, notInt32);
+		asm.emit(asr(TAG, reg, 48), cmnImm(TAG, -INT32_CLASS));
+		branchTo(Cond.NE, notInt32);
 	};
-	/** x<reg> = the int32 in w<reg>, boxed. Clobbers x16. */
-	const boxInt32 = (reg: Register) => {
-		asm.movConstant(16, Value.int32Tag);
-		asm.emit(movW(reg, reg), orr(reg, reg, 16));
+	/** Branches to `notNumber` unless x<reg> holds a Number. Clobbers x16. */
+	const requireNumber = (reg: Register, notNumber: number) => {
+		asm.emit(movz(TAG, STATIC_CLASS_HIGH, 3), cmp(reg, TAG));
+		branchTo(Cond.HS, notNumber);
 	};
-	const storeArguments = (start: number, count: number) => {
-		for (let entry = 0; entry < count; entry++) {
-			load(9, slot(ir.operands[start + entry]!));
-			store(9, entry * 8);
+	/** d<to> = the Number boxed in x<from>, an int32 or a double. Clobbers x16 and d30. */
+	const unbox = (to: FRegister, from: Register) => {
+		asm.emit(
+			asr(TAG, from, 48),
+			cmnImm(TAG, -INT32_CLASS),
+			scvtfW(UNBOX_DOUBLE, from),
+			fmovFromX(to, from),
+			fcsel(to, UNBOX_DOUBLE, to, Cond.EQ),
+		);
+	};
+	/**
+	 * x<to> = d<from> boxed the runtime's canonical way: an int32 when integral, in
+	 * range and not -0, and NaN as the one quiet NaN. Clobbers x16 and d31.
+	 */
+	const box = (to: Register, from: FRegister) => {
+		const notInt = asm.label();
+		const isInt = asm.label();
+		const done = asm.label();
+		asm.emit(fcvtzsW(TAG, from), scvtfW(BOX_DOUBLE, TAG), fcmp(from, BOX_DOUBLE));
+		asm.bcond(Cond.NE, notInt);
+		asm.cbnzW(TAG, isInt);
+		asm.emit(fmovToX(to, from));
+		asm.tbnz(to, 63, done);
+		asm.bind(isInt);
+		asm.emit(movW(to, TAG), movk(to, 0xfff8, 3));
+		asm.b(done);
+		asm.bind(notInt);
+		asm.emit(fmovToX(to, from), fcmp(from, from));
+		asm.bcond(Cond.VC, done);
+		asm.movConstant(to, Value.nan);
+		asm.bind(done);
+	};
+	const materializeDouble = (to: FRegister, value: number) => {
+		const immediate = fmovImmediate(value);
+		if (immediate !== undefined) asm.emit(fmovImm(to, immediate));
+		else if (Object.is(value, 0)) asm.emit(fmovFromX(to, ZR));
+		else {
+			const view = new DataView(new ArrayBuffer(8));
+			view.setFloat64(0, value, true);
+			asm.movConstant(TAG, view.getBigUint64(0, true));
+			asm.emit(fmovFromX(to, TAG));
 		}
 	};
-	/** Branches on ToBoolean of x9; may call the pack, which never throws for it. */
-	const truthiness = (truthy: number, falsy: number) => {
-		const general = asm.label();
-		asm.movConstant(10, Value.true);
-		asm.emit(cmp(9, 10));
-		asm.bcond(Cond.EQ, truthy);
-		asm.movConstant(10, Value.false);
-		asm.emit(cmp(9, 10));
-		asm.bcond(Cond.EQ, falsy);
-		requireInt32(9, general);
-		asm.cbzW(9, falsy);
+	const constantBoxed = (index: number): bigint => {
+		switch (ir.op[index]) {
+			case Op.Number:
+				return boxNumber(ir.constants[ir.a[index]!]!);
+			case Op.Boolean:
+				return ir.a[index] === 1 ? Value.true : Value.false;
+			default:
+				return Value.undefined;
+		}
+	};
+	const constantNumber = (index: number): number => {
+		switch (ir.op[index]) {
+			case Op.Number:
+				return ir.constants[ir.a[index]!]!;
+			case Op.Boolean:
+				return ir.a[index] === 1 ? 1 : 0;
+			default:
+				return Number.NaN;
+		}
+	};
+
+	const locationOf = (value: number) => current.allocation.location[value]!;
+	const isNumber = (value: number) => current.types[value] === Type.number;
+	/** Whether the value is an int32 in this version: a speculated one or a constant. */
+	const isInt32 = (value: number) => current.int32[value] === 1;
+	/** w<reg> holding a value `isInt32` accepts. */
+	const readInt = (value: number, temp: Register): Register => {
+		if (ir.op[value] === Op.Number) {
+			asm.movInt32(temp, constantNumber(value));
+			return temp;
+		}
+		const at = locationOf(value);
+		if (at >= 0) return at;
+		load(temp, slot(value));
+		return temp;
+	};
+	/** x<to> = the int32 in w<from>, boxed. */
+	const boxInt32 = (to: Register, from: Register) => {
+		asm.emit(movW(to, from), movk(to, 0xfff8, 3));
+	};
+	/** x<reg> holding the boxed value, `temp` when it is not already in a register. */
+	const readBoxed = (value: number, temp: Register): Register => {
+		if (isConstant(ir.op[value]!)) {
+			asm.movConstant(temp, constantBoxed(value));
+			return temp;
+		}
+		const at = locationOf(value);
+		if (current.rep[value] === BOXED) {
+			if (at >= 0) return at;
+			load(temp, slot(value));
+			return temp;
+		}
+		if (current.rep[value] === INT32) {
+			boxInt32(temp, readInt(value, temp));
+			return temp;
+		}
+		let from: FRegister;
+		if (at >= DOUBLE_BASE) from = at - DOUBLE_BASE;
+		else {
+			loadDouble(SLOT_DOUBLE, slot(value));
+			from = SLOT_DOUBLE;
+		}
+		box(temp, from);
+		return temp;
+	};
+	/** d<reg> holding a value known to be a Number. */
+	const readDouble = (value: number, temp: FRegister, general = T1): FRegister => {
+		if (isConstant(ir.op[value]!)) {
+			materializeDouble(temp, constantNumber(value));
+			return temp;
+		}
+		const at = locationOf(value);
+		if (current.rep[value] === DOUBLE) {
+			if (at >= DOUBLE_BASE) return at - DOUBLE_BASE;
+			loadDouble(temp, slot(value));
+			return temp;
+		}
+		if (current.rep[value] === INT32) {
+			asm.emit(scvtfW(temp, readInt(value, general)));
+			return temp;
+		}
+		unbox(temp, readBoxed(value, general));
+		return temp;
+	};
+	/** d<reg> holding the value when it is a Number; otherwise branches to `notNumber`. */
+	const readNumber = (
+		value: number,
+		temp: FRegister,
+		notNumber: number,
+		general: Register,
+	): FRegister => {
+		if (isNumber(value)) return readDouble(value, temp, general);
+		const from = readBoxed(value, general);
+		requireNumber(from, notNumber);
+		unbox(temp, from);
+		return temp;
+	};
+
+	/** The register a general result is computed in, before `commitGeneral`. */
+	const defGeneral = (value: number): Register => {
+		const at = locationOf(value);
+		return at >= 0 && at < DOUBLE_BASE ? at : T0;
+	};
+	const commitGeneral = (value: number, reg: Register) => {
+		const at = locationOf(value);
+		if (at === IN_SLOT) store(reg, slot(value));
+		else if (at >= 0 && at !== reg) asm.emit(mov(at, reg));
+	};
+	const defDouble = (value: number): FRegister => {
+		const at = locationOf(value);
+		return at >= DOUBLE_BASE ? at - DOUBLE_BASE : D0;
+	};
+	const commitDouble = (value: number, reg: FRegister) => {
+		const at = locationOf(value);
+		if (at === IN_SLOT) storeDouble(reg, slot(value));
+		else if (at >= DOUBLE_BASE && at - DOUBLE_BASE !== reg)
+			asm.emit(fmovD(at - DOUBLE_BASE, reg));
+	};
+	/** Stores a boxed result; a Number held unboxed is unboxed on the way. */
+	const resultBoxed = (value: number, from: Register) => {
+		if (locationOf(value) === NO_LOCATION) return;
+		if (current.rep[value] === INT32) throw new Error(`${ir.name}: v${value} is int32`);
+		if (current.rep[value] === DOUBLE) {
+			const to = defDouble(value);
+			unbox(to, from);
+			commitDouble(value, to);
+		} else commitGeneral(value, from);
+	};
+	const resultDouble = (value: number, from: FRegister) => {
+		if (locationOf(value) === NO_LOCATION) return;
+		if (current.rep[value] === INT32) throw new Error(`${ir.name}: v${value} is int32`);
+		if (current.rep[value] === DOUBLE) commitDouble(value, from);
+		else {
+			const to = defGeneral(value);
+			box(to, from);
+			commitGeneral(value, to);
+		}
+	};
+	/** x<to> = true or false from a condition already in the flags. */
+	const booleanFromFlags = (to: Register, cond: Condition) => {
+		asm.emit(cset(TAG, cond));
+		asm.movConstant(to, Value.false);
+		asm.emit(sub(to, to, TAG));
+	};
+	const storeArguments = (start: number, count: number) => {
+		for (let entry = 0; entry < count; entry++)
+			store(readBoxed(ir.operands[start + entry]!, T0), entry * 8);
+	};
+
+	/**
+	 * Branches on ToBoolean of a value. Numbers, booleans, undefined and null answer
+	 * inline; anything else asks the pack, which never throws or runs code for it.
+	 */
+	const truthiness = (value: number, truthy: number, falsy: number) => {
+		if (current.rep[value] === INT32) {
+			asm.emit(cmpWImm(readInt(value, T0), 0));
+			branchTo(Cond.EQ, falsy);
+			asm.b(truthy);
+			return;
+		}
+		if (current.rep[value] === DOUBLE || isNumber(value)) {
+			const from = readDouble(value, D0);
+			asm.emit(fcmpZero(from));
+			branchTo(Cond.EQ, falsy);
+			branchTo(Cond.VS, falsy);
+			asm.b(truthy);
+			return;
+		}
+		const from = readBoxed(value, T0);
+		asm.movConstant(T1, Value.true);
+		asm.emit(cmp(from, T1));
+		branchTo(Cond.EQ, truthy);
+		asm.movConstant(T1, Value.false);
+		asm.emit(cmp(from, T1));
+		branchTo(Cond.EQ, falsy);
+		asm.movConstant(T1, Value.undefined);
+		asm.emit(cmp(from, T1));
+		branchTo(Cond.EQ, falsy);
+		asm.movConstant(T1, Value.null);
+		asm.emit(cmp(from, T1));
+		branchTo(Cond.EQ, falsy);
+		const notInt32 = asm.label();
+		requireInt32(from, notInt32);
+		asm.emit(cmpWImm(from, 0));
+		branchTo(Cond.EQ, falsy);
 		asm.b(truthy);
-		asm.bind(general);
-		loadVm();
-		asm.emit(mov(1, 9));
-		asm.bl(HELPERS.toBoolean);
+		asm.bind(notInt32);
+		if ((current.types[value]! & Type.number) !== 0) {
+			// A double is falsy as -0 or NaN.
+			const notNumber = asm.label();
+			requireNumber(from, notNumber);
+			unbox(D0, from);
+			asm.emit(fcmpZero(D0));
+			branchTo(Cond.EQ, falsy);
+			branchTo(Cond.VS, falsy);
+			asm.b(truthy);
+			asm.bind(notNumber);
+		}
+		if (!truthinessCalls(current.types[value]!)) {
+			asm.b(truthy);
+			return;
+		}
+		asm.emit(mov(1, from));
+		callHelper(HELPERS.toBoolean);
 		asm.emit(tstByte(0));
-		asm.bcond(Cond.NE, truthy);
+		branchTo(Cond.NE, truthy);
 		asm.b(falsy);
+	};
+
+	/**
+	 * The out-of-line path every binary operator shares: box both operands, apply
+	 * the operator with the complete language semantics and continue at `done`.
+	 */
+	const binarySlowPath = (index: number, slow: number, done: number) => {
+		later(() => {
+			asm.bind(slow);
+			const left = readBoxed(ir.a[index]!, 2);
+			if (left !== 2) asm.emit(mov(2, left));
+			const right = readBoxed(ir.b[index]!, 3);
+			if (right !== 3) asm.emit(mov(3, right));
+			asm.movInt32(1, BINARY_CODES[ir.op[index]!]!);
+			callHelper(HELPERS.binary);
+			checkException();
+			resultBoxed(index, 0);
+			asm.b(done);
+		});
+	};
+
+	/** w9 = left, w10 = right when both hold int32 values; else branches. */
+	const int32Operands = (index: number, notInt32: number): [Register, Register] => {
+		const operand = (value: number, temp: Register) => {
+			if (current.rep[value] === INT32) return readInt(value, temp);
+			const reg = readBoxed(value, temp);
+			if (!(isConstant(ir.op[value]!) && int32Of(constantNumber(value)) !== undefined))
+				requireInt32(reg, notInt32);
+			return reg;
+		};
+		return [operand(ir.a[index]!, T0), operand(ir.b[index]!, T1)];
+	};
+	const mayBeInt32 = (value: number) =>
+		isConstant(ir.op[value]!)
+			? ir.op[value] === Op.Number && int32Of(constantNumber(value)) !== undefined
+			: current.rep[value] === INT32 ||
+				(current.rep[value] === BOXED && (current.types[value]! & Type.number) !== 0);
+
+	/** The divisor of a `%` when it is a nonzero integral constant `remainder` can embed. */
+	const constantDivisor = (index: number): number | undefined => {
+		const divisor = ir.b[index]!;
+		if (ir.op[divisor] !== Op.Number) return undefined;
+		const value = constantNumber(divisor);
+		return Number.isSafeInteger(value) && value !== 0 ? value : undefined;
+	};
+
+	/**
+	 * Number % Number on int64 integers: both operands integral doubles in range, else
+	 * `slow`. The divisor is in d<right>, or a constant from `constantDivisor`.
+	 */
+	const remainder = (
+		index: number,
+		left: FRegister,
+		right: FRegister | undefined,
+		slow: number,
+	) => {
+		asm.emit(fcvtzsX(T0, left), scvtfX(D3, T0), fcmp(left, D3));
+		branchTo(Cond.NE, slow);
+		// FCVTZS saturates, and only 2^63 itself converts back equal from INT64_MAX.
+		asm.emit(addsImm(TAG, T0, 1));
+		branchTo(Cond.VS, slow);
+		const constant = constantDivisor(index);
+		if (constant === undefined) {
+			const divisor = right ?? D1;
+			asm.emit(fcvtzsX(T1, divisor), scvtfX(D3, T1), fcmp(divisor, D3));
+			branchTo(Cond.NE, slow);
+			asm.emit(addsImm(TAG, T1, 1));
+			branchTo(Cond.VS, slow);
+			asm.emit(cmpImm(T1, 0));
+			branchTo(Cond.EQ, slow);
+			// INT64_MIN % -1 leaves 0 here, the -0 the sign test below produces.
+			asm.emit(sdiv(T2, T0, T1), msub(T2, T2, T1, T0));
+		} else {
+			// The remainder's sign follows the dividend's alone, so x % -d is x % d.
+			const divisor = Math.abs(constant);
+			if (divisor === 1) asm.emit(mov(T2, ZR));
+			else {
+				const { multiplier, shift } = divisionMagic(BigInt(divisor));
+				asm.movConstant(T1, multiplier);
+				asm.emit(smulh(T2, T0, T1));
+				if (multiplier >= 1n << 63n) asm.emit(add(T2, T2, T0));
+				if (shift > 0) asm.emit(asr(T2, T2, shift));
+				asm.emit(addLsr(T2, T2, T2, 63));
+				asm.movConstant(T1, BigInt(divisor));
+				asm.emit(msub(T2, T2, T1, T0));
+			}
+		}
+		// A zero remainder takes the dividend's sign. The result may reuse the
+		// dividend's register, so the sign is read first.
+		asm.emit(fmovToX(TAG, left));
+		const done = asm.label();
+		if (
+			current.rep[index] === BOXED &&
+			constant !== undefined &&
+			Math.abs(constant) <= 2 ** 31
+		) {
+			// |remainder| < |divisor|, so a nonzero remainder is an int32.
+			const zero = asm.label();
+			const to = defGeneral(index);
+			asm.cbz(T2, zero);
+			asm.emit(movW(to, T2), movk(to, 0xfff8, 3));
+			asm.b(done);
+			asm.bind(zero);
+			asm.movConstant(to, Value.int32Tag);
+			asm.tbz(TAG, 63, done);
+			asm.movConstant(to, 0x8000_0000_0000_0000n);
+			asm.bind(done);
+			commitGeneral(index, to);
+			return;
+		}
+		const to = current.rep[index] === DOUBLE ? defDouble(index) : D2;
+		asm.emit(scvtfX(to, T2));
+		asm.cbnz(T2, done);
+		asm.tbz(TAG, 63, done);
+		asm.emit(fneg(to, to));
+		asm.bind(done);
+		resultDouble(index, to);
+	};
+
+	/**
+	 * The exit of a speculated int32 operation whose result is not an int32:
+	 * `result` boxes the right Number into x0 from the operands, which the fast path
+	 * left untouched, and the doubles version continues.
+	 */
+	const int32Exit = (index: number, result: () => void): number => {
+		const label = asm.label();
+		later(() => {
+			asm.bind(label);
+			result();
+			exitTo(doubles, index, 0);
+		});
+		return label;
+	};
+	const exitWith = (value: number) => () => asm.movConstant(0, boxNumber(value));
+
+	/** `+`, `-`, `*`, `%` and negation of int32 values, kept int32 or exiting. */
+	const emitInt32Arithmetic = (index: number) => {
+		if (locationOf(index) === NO_LOCATION) return;
+		const op = ir.op[index]!;
+		const a = ir.a[index]!;
+		const b = ir.b[index]!;
+		const left = readInt(a, T0);
+		const constant = op === Op.Mod ? constantDivisor(index) : undefined;
+		const immediate =
+			(op === Op.Add || op === Op.Sub) && ir.op[b] === Op.Number ? constantNumber(b) : -1;
+		const small = immediate >= 0 && immediate <= 0xfff;
+		const right = op === Op.Neg || constant !== undefined || small ? T1 : readInt(b, T1);
+		// The result goes straight to its register unless that holds an operand, which
+		// an exit still needs.
+		const dest = defGeneral(index);
+		const out =
+			current.hazards[index] === 0 || (dest !== T0 && dest !== left && dest !== right)
+				? dest
+				: T2;
+		const overflow = (combine: (to: FRegister, l: FRegister, r: FRegister) => number) =>
+			int32Exit(index, () => {
+				asm.emit(combine(D2, readDouble(a, D0, T0), readDouble(b, D1, T1)));
+				box(0, D2);
+			});
+		const hazard = (bit: number) => (current.hazards[index]! & bit) !== 0;
+		// For `%`, the -0 hazard means a dividend that can be negative.
+		const signedDividend = hazard(Hazard.negativeZero);
+		// The sign test is out of line, so the usual nonzero result branches nowhere.
+		const negativeZeroUnless = (nonzero: Register, sign: Register) => {
+			const check = asm.label();
+			const back = asm.label();
+			if (far) {
+				const skip = asm.label();
+				asm.cbnzW(nonzero, skip);
+				asm.b(check);
+				asm.bind(skip);
+			} else asm.cbzW(nonzero, check);
+			asm.bind(back);
+			later(() => {
+				asm.bind(check);
+				asm.emit(cmpWImm(sign, 0));
+				branchTo(Cond.LT, int32Exit(index, exitWith(-0)));
+				asm.b(back);
+			});
+		};
+		switch (op) {
+			case Op.Neg:
+				if (hazard(Hazard.negativeZero)) {
+					asm.emit(cmpWImm(left, 0));
+					branchTo(Cond.EQ, int32Exit(index, exitWith(-0)));
+				}
+				asm.emit(negsW(out, left));
+				if (hazard(Hazard.overflow))
+					branchTo(Cond.VS, int32Exit(index, exitWith(2 ** 31)));
+				break;
+			case Op.Add:
+				asm.emit(small ? addsWImm(out, left, immediate) : addsW(out, left, right));
+				if (hazard(Hazard.overflow)) branchTo(Cond.VS, overflow(fadd));
+				break;
+			case Op.Sub:
+				asm.emit(small ? subsWImm(out, left, immediate) : subsW(out, left, right));
+				if (hazard(Hazard.overflow)) branchTo(Cond.VS, overflow(fsub));
+				break;
+			case Op.Mul:
+				asm.emit(smull(out, left, right));
+				if (hazard(Hazard.overflow)) {
+					asm.emit(cmpSxtw(out, out));
+					branchTo(Cond.NE, overflow(fmul));
+				}
+				// A zero product with a negative factor is -0.
+				if (hazard(Hazard.negativeZero)) {
+					asm.emit(orrW(TAG, left, right));
+					negativeZeroUnless(out, TAG);
+				}
+				break;
+			default:
+				if (constant !== undefined) {
+					// The sign follows the dividend alone, so x % -d is x % d.
+					const divisor = Math.abs(constant);
+					const bits = Math.log2(divisor);
+					if (divisor === 1) asm.emit(movW(out, ZR));
+					else if (Number.isInteger(bits) && !signedDividend)
+						asm.emit(andWLowBits(out, left, bits));
+					else if (Number.isInteger(bits)) {
+						// Mask |x| and give it x's sign: N after NEGS means x > 0, and
+						// INT32_MIN, whose negation overflows, has no low bits to keep.
+						asm.emit(
+							negsW(TAG, left),
+							andWLowBits(T1, left, bits),
+							andWLowBits(TAG, TAG, bits),
+							csnegW(out, T1, TAG, Cond.MI),
+						);
+					} else {
+						const { multiplier, shift } = divisionMagic(BigInt(divisor));
+						asm.emit(sxtw(TAG, left));
+						asm.movConstant(T2, multiplier);
+						asm.emit(smulh(T2, TAG, T2));
+						if (multiplier >= 1n << 63n) asm.emit(add(T2, T2, TAG));
+						if (shift > 0) asm.emit(asr(T2, T2, shift));
+						// Truncation toward zero corrects a negative quotient by one.
+						if (signedDividend) asm.emit(addLsr(T2, T2, T2, 63));
+						asm.movConstant(T1, BigInt(divisor));
+						asm.emit(msub(out, T2, T1, TAG));
+					}
+				} else {
+					if (hazard(Hazard.zeroDivisor)) {
+						asm.emit(cmpWImm(right, 0));
+						branchTo(Cond.EQ, int32Exit(index, exitWith(Number.NaN)));
+					}
+					// INT32_MIN % -1 leaves 0 here, which the dividend's sign turns into -0.
+					asm.emit(sdivW(T2, left, right), msubW(out, T2, right, left));
+				}
+				if (signedDividend) negativeZeroUnless(out, left);
+		}
+		commitGeneral(index, out);
+	};
+
+	const emitArithmetic = (index: number) => {
+		if (current.rep[index] === INT32) {
+			emitInt32Arithmetic(index);
+			return;
+		}
+		const op = ir.op[index]!;
+		const a = ir.a[index]!;
+		const b = ir.b[index]!;
+		const slow = asm.label();
+		const done = asm.label();
+		const doubleOp = (to: FRegister, left: FRegister, right: FRegister) => {
+			switch (op) {
+				case Op.Add:
+					asm.emit(fadd(to, left, right));
+					break;
+				case Op.Sub:
+					asm.emit(fsub(to, left, right));
+					break;
+				case Op.Mul:
+					asm.emit(fmul(to, left, right));
+					break;
+				default:
+					asm.emit(fdiv(to, left, right));
+			}
+		};
+		const doublePath = () => {
+			const left = readNumber(a, D0, slow, T0);
+			if (op === Op.Mod) {
+				const right =
+					constantDivisor(index) === undefined ? readNumber(b, D1, slow, T1) : undefined;
+				remainder(index, left, right, slow);
+			} else {
+				const right = readNumber(b, D1, slow, T1);
+				const to = current.rep[index] === DOUBLE ? defDouble(index) : D2;
+				doubleOp(to, left, right);
+				resultDouble(index, to);
+			}
+		};
+		if (isNumber(a) && isNumber(b) && op !== Op.Mod) {
+			const left = readDouble(a, D0);
+			const right = readDouble(b, D1);
+			const to = current.rep[index] === DOUBLE ? defDouble(index) : D2;
+			doubleOp(to, left, right);
+			resultDouble(index, to);
+			return;
+		}
+		const numbers =
+			(current.types[a]! & Type.number) !== 0 && (current.types[b]! & Type.number) !== 0;
+		if (
+			numbers &&
+			op !== Op.Div &&
+			current.rep[index] === BOXED &&
+			mayBeInt32(a) &&
+			mayBeInt32(b)
+		) {
+			// Boxed int32 operands stay int32 unless the result leaves the range or is -0.
+			const notInt32 = asm.label();
+			const [left, right] = int32Operands(index, notInt32);
+			if (op === Op.Add || op === Op.Sub) {
+				asm.emit(op === Op.Add ? addsW(T2, left, right) : subsW(T2, left, right));
+				branchTo(Cond.VS, notInt32);
+			} else if (op === Op.Mul) {
+				const nonzero = asm.label();
+				asm.emit(smull(T2, left, right), cmpSxtw(T2, T2));
+				branchTo(Cond.NE, notInt32);
+				// A zero product with a negative factor is -0, which only a double holds.
+				asm.cbnzW(T2, nonzero);
+				asm.emit(orrW(TAG, left, right), cmpWImm(TAG, 0));
+				branchTo(Cond.LT, notInt32);
+				asm.bind(nonzero);
+			} else {
+				// A non-negative dividend keeps the result's sign and never meets INT32_MIN / -1.
+				asm.emit(cmpWImm(left, 0));
+				branchTo(Cond.LT, notInt32);
+				asm.emit(cmpWImm(right, 0));
+				branchTo(Cond.EQ, notInt32);
+				asm.emit(sdivW(T2, left, right), msubW(T2, T2, right, left));
+			}
+			asm.emit(movW(T2, T2), movk(T2, 0xfff8, 3));
+			resultBoxed(index, T2);
+			asm.bind(done);
+			later(() => {
+				asm.bind(notInt32);
+				doublePath();
+				asm.b(done);
+			});
+			binarySlowPath(index, slow, done);
+			return;
+		}
+		if (numbers) doublePath();
+		else asm.b(slow);
+		asm.bind(done);
+		binarySlowPath(index, slow, done);
+	};
+
+	/**
+	 * A comparison, as a branch when `targets` is given and as a boolean otherwise.
+	 * Numbers compare inline; boxed operands try int32, then Numbers, then the helper.
+	 */
+	const emitComparison = (index: number, targets?: BranchTargets) => {
+		const op = ir.op[index]!;
+		const a = ir.a[index]!;
+		const b = ir.b[index]!;
+		const done = asm.label();
+		/** `last` marks code the next block follows directly, which may fall through. */
+		const finish = (cond: Condition, last = false) => {
+			if (targets) {
+				const next = last ? targets.next : undefined;
+				if (targets.truthy === next) branchTo(invert(cond), targets.falsy);
+				else {
+					branchTo(cond, targets.truthy);
+					if (targets.falsy !== next) asm.b(targets.falsy);
+				}
+			} else {
+				const to = defGeneral(index);
+				booleanFromFlags(to, cond);
+				commitGeneral(index, to);
+			}
+		};
+		const constantResult = (value: boolean) => {
+			if (targets) asm.b(value ? targets.truthy : targets.falsy);
+			else {
+				const to = defGeneral(index);
+				asm.movConstant(to, value ? Value.true : Value.false);
+				commitGeneral(index, to);
+			}
+		};
+		if (isInt32(a) && isInt32(b)) {
+			const left = readInt(a, T0);
+			const immediate = ir.op[b] === Op.Number ? constantNumber(b) : -1;
+			if (immediate >= 0 && immediate <= 0xfff) asm.emit(cmpWImm(left, immediate));
+			else asm.emit(cmpW(left, readInt(b, T1)));
+			finish(INT_CONDITIONS[op]!, true);
+			return;
+		}
+		if (isNumber(a) && isNumber(b)) {
+			asm.emit(fcmp(readDouble(a, D0), readDouble(b, D1)));
+			finish(DOUBLE_CONDITIONS[op]!, true);
+			return;
+		}
+		const strict = op === Op.StrictEq || op === Op.StrictNe;
+		if (strict && (isNumber(a) || isNumber(b))) {
+			// A Number is strictly equal only to a Number.
+			const notNumber = asm.label();
+			const left = readNumber(a, D0, notNumber, T0);
+			const right = readNumber(b, D1, notNumber, T1);
+			asm.emit(fcmp(left, right));
+			finish(DOUBLE_CONDITIONS[op]!);
+			if (!targets) asm.b(done);
+			asm.bind(notNumber);
+			constantResult(op === Op.StrictNe);
+			asm.bind(done);
+			return;
+		}
+		const slow = asm.label();
+		const notInt32 = asm.label();
+		const numbers =
+			(current.types[a]! & Type.number) !== 0 && (current.types[b]! & Type.number) !== 0;
+		if (numbers && mayBeInt32(a) && mayBeInt32(b)) {
+			const [left, right] = int32Operands(index, notInt32);
+			asm.emit(cmpW(left, right));
+			finish(INT_CONDITIONS[op]!, true);
+			if (!targets) asm.b(done);
+		} else asm.b(notInt32);
+		later(() => {
+			asm.bind(notInt32);
+			if (numbers && op !== Op.Eq && op !== Op.Ne) {
+				asm.emit(fcmp(readNumber(a, D0, slow, T0), readNumber(b, D1, slow, T1)));
+				finish(DOUBLE_CONDITIONS[op]!);
+				if (!targets) asm.b(done);
+			} else asm.b(slow);
+			asm.bind(slow);
+			const left = readBoxed(a, 2);
+			if (left !== 2) asm.emit(mov(2, left));
+			const right = readBoxed(b, 3);
+			if (right !== 3) asm.emit(mov(3, right));
+			asm.movInt32(1, BINARY_CODES[op]!);
+			callHelper(HELPERS.binary);
+			checkException();
+			if (targets) {
+				asm.movConstant(T0, Value.true);
+				asm.emit(cmp(0, T0));
+				finish(Cond.EQ);
+			} else {
+				commitGeneral(index, 0);
+				asm.b(done);
+			}
+		});
+		asm.bind(done);
+	};
+
+	const emitNegate = (index: number) => {
+		if (current.rep[index] === INT32) {
+			emitInt32Arithmetic(index);
+			return;
+		}
+		const a = ir.a[index]!;
+		const slow = asm.label();
+		const done = asm.label();
+		if (isNumber(a)) {
+			const to = current.rep[index] === DOUBLE ? defDouble(index) : D2;
+			asm.emit(fneg(to, readDouble(a, D0)));
+			resultDouble(index, to);
+			return;
+		}
+		if (current.rep[index] === BOXED && mayBeInt32(a)) {
+			const notInt32 = asm.label();
+			const from = readBoxed(a, T0);
+			requireInt32(from, notInt32);
+			// -0 and -INT32_MIN are doubles.
+			asm.emit(cmpWImm(from, 0));
+			branchTo(Cond.EQ, notInt32);
+			asm.emit(negsW(T2, from));
+			branchTo(Cond.VS, notInt32);
+			asm.emit(movW(T2, T2), movk(T2, 0xfff8, 3));
+			resultBoxed(index, T2);
+			asm.b(done);
+			asm.bind(notInt32);
+		}
+		if ((current.types[a]! & Type.number) !== 0) {
+			const to = current.rep[index] === DOUBLE ? defDouble(index) : D2;
+			asm.emit(fneg(to, readNumber(a, D0, slow, T0)));
+			resultDouble(index, to);
+		} else asm.b(slow);
+		asm.bind(done);
+		later(() => {
+			asm.bind(slow);
+			const from = readBoxed(a, 1);
+			if (from !== 1) asm.emit(mov(1, from));
+			callHelper(HELPERS.negate);
+			checkException();
+			resultBoxed(index, 0);
+			asm.b(done);
+		});
+	};
+
+	const emitToNumber = (index: number) => {
+		const a = ir.a[index]!;
+		if (locationOf(index) === NO_LOCATION) return;
+		if (current.rep[index] === INT32) {
+			commitGeneral(index, readInt(a, T0));
+			return;
+		}
+		if (isNumber(a)) {
+			if (current.rep[index] === BOXED && current.rep[a] === BOXED)
+				commitGeneral(index, readBoxed(a, T0));
+			else resultDouble(index, readDouble(a, D0));
+			return;
+		}
+		const slow = asm.label();
+		const done = asm.label();
+		const from = readBoxed(a, T0);
+		requireNumber(from, slow);
+		resultBoxed(index, from);
+		asm.bind(done);
+		later(() => {
+			asm.bind(slow);
+			asm.emit(mov(1, from));
+			callHelper(HELPERS.toNumber);
+			checkException();
+			resultBoxed(index, 0);
+			asm.b(done);
+		});
+	};
+
+	/**
+	 * `Math.<name>(...)`: while the runtime's primordial-binding epoch is still the
+	 * initial one, `Math` and its members are the realm's own, so reading them runs
+	 * no code and the builtin can be computed here on Number arguments. Otherwise the
+	 * fallback reads both and calls the member, as the source does.
+	 */
+	const emitMathCall = (index: number) => {
+		const intrinsic = MATH_INTRINSICS[ir.a[index]!]!;
+		const start = ir.b[index]!;
+		const count = ir.c[index]!;
+		const fallback = asm.label();
+		const done = asm.label();
+		asm.emit(
+			addImmHigh(TAG, VM, VM_PRIMORDIAL_EPOCH_OFFSET >>> 12),
+			ldr(TAG, TAG, VM_PRIMORDIAL_EPOCH_OFFSET & 0xfff),
+			cmpImm(TAG, SEMANTIC_EPOCH_INITIAL),
+		);
+		branchTo(Cond.NE, fallback);
+		const argument = (entry: number, temp: FRegister) =>
+			readNumber(ir.operands[start + entry]!, temp, fallback, T0);
+		let result: FRegister;
+		const to = current.rep[index] === DOUBLE ? defDouble(index) : D2;
+		if (intrinsic.arity < 0) {
+			if (count === 0) {
+				materializeDouble(to, intrinsic.name === "max" ? -Infinity : Infinity);
+			} else {
+				let accumulator = argument(0, D0);
+				for (let entry = 1; entry < count; entry++) {
+					const next = argument(entry, D1);
+					asm.emit(
+						intrinsic.name === "max"
+							? fmax(D0, accumulator, next)
+							: fmin(D0, accumulator, next),
+					);
+					accumulator = D0;
+				}
+				if (accumulator !== to) asm.emit(fmovD(to, accumulator));
+			}
+			result = to;
+		} else {
+			const x = argument(0, D0);
+			switch (intrinsic.name) {
+				case "sqrt":
+					asm.emit(fsqrt(to, x));
+					break;
+				case "floor":
+					asm.emit(frintm(to, x));
+					break;
+				case "ceil":
+					asm.emit(frintp(to, x));
+					break;
+				case "trunc":
+					asm.emit(frintz(to, x));
+					break;
+				case "abs":
+					asm.emit(fabs(to, x));
+					break;
+				default: {
+					// round: floor(x), plus one when x - floor(x) >= 0.5, then a zero result
+					// takes x's sign; FRINTA would round -2.5 away from zero.
+					const floor = to === x ? D3 : to;
+					const skip = asm.label();
+					const keep = asm.label();
+					asm.emit(frintm(floor, x), fsub(D1, x, floor), fmovImm(D4, 0x60), fcmp(D1, D4));
+					asm.bcond(Cond.LT, skip);
+					asm.emit(fmovImm(D4, 0x70), fadd(floor, floor, D4));
+					asm.bind(skip);
+					asm.emit(fcmpZero(floor));
+					asm.bcond(Cond.NE, keep);
+					asm.emit(fcmpZero(x));
+					asm.bcond(Cond.PL, keep);
+					asm.emit(fneg(floor, floor));
+					asm.bind(keep);
+					if (floor !== to) asm.emit(fmovD(to, floor));
+				}
+			}
+			result = to;
+		}
+		resultDouble(index, result);
+		asm.bind(done);
+		const offset = sites.offsets.get(index)!;
+		const speculative = current.mathNumbers;
+		later(() => {
+			asm.bind(fallback);
+			storeArguments(start, count);
+			siteAddress(1, offset);
+			callHelper(HELPERS.global);
+			checkException();
+			store(0, receiverSlot);
+			asm.emit(mov(1, 0));
+			siteAddress(2, offset + SITE_SIZE);
+			callHelper(HELPERS.getNamed);
+			checkException();
+			store(0, methodSlot);
+			asm.emit(mov(1, 0));
+			load(2, receiverSlot);
+			asm.emit(movSp(3, SP));
+			asm.movInt32(4, count);
+			callHelper(HELPERS.callMethod);
+			checkException();
+			if (!speculative) {
+				resultBoxed(index, 0);
+				asm.b(done);
+				return;
+			}
+			const exit = asm.label();
+			requireNumber(0, exit);
+			resultBoxed(index, 0);
+			asm.b(done);
+			asm.bind(exit);
+			exitTo(generic, index, 0);
+		});
+	};
+
+	/**
+	 * Leaves the current version after `index`, whose boxed result is in x<result>,
+	 * for `target`: every value live past `index` moves to its place there, converted
+	 * to that version's representation, and `target` continues with the next
+	 * operation. Exits run no helper, so caller-saved registers still hold their
+	 * values here.
+	 */
+	const exitTo = (target: Plan | undefined, index: number, result: Register) => {
+		if (!target) throw new Error(`${ir.name}: exit from v${index} without a target`);
+		const label = asm.label();
+		exits.push({ target, after: index, label });
+		const place = (version: Plan, value: number): Place => ({
+			value,
+			at: version.allocation.location[value]!,
+			rep: version.rep[value]!,
+		});
+		const pending: Array<{ from: Place; to: Place }> = [];
+		if (target.allocation.location[index] !== NO_LOCATION)
+			pending.push({
+				from: { value: index, at: result, rep: BOXED },
+				to: place(target, index),
+			});
+		const here = current.allocation.location;
+		const there = target.allocation.location;
+		for (const value of liveAcross(2 * index + 1)) {
+			if (value === index) continue;
+			if (here[value] === there[value] && current.rep[value] === target.rep[value])
+				continue;
+			pending.push({ from: place(current, value), to: place(target, value) });
+		}
+		parallelMove(pending);
+		asm.b(label);
+	};
+
+	/**
+	 * The located values of the current version live across `position`, from a sweep
+	 * over the spans of their ranges sorted by start, then without the values in a
+	 * hole there, whose registers other values may hold. Exits ask in nearly
+	 * increasing order, so the sweep restarts only when a position goes backwards.
+	 */
+	let sweep = { version: undefined as Plan | undefined, position: -1, next: 0 };
+	let sweepOrder: Array<number> = [];
+	let sweepActive: Array<number> = [];
+	const liveAcross = (position: number): ReadonlyArray<number> => {
+		const { start, end } = current.allocation;
+		if (sweep.version !== current || position < sweep.position) {
+			if (sweep.version !== current) {
+				sweepOrder = [];
+				for (let value = 0; value < ir.length; value++)
+					if (locationOf(value) !== NO_LOCATION) sweepOrder.push(value);
+				sweepOrder.sort((left, right) => start[left]! - start[right]!);
+			}
+			sweep = { version: current, position: -1, next: 0 };
+			sweepActive = [];
+		}
+		while (sweep.next < sweepOrder.length && start[sweepOrder[sweep.next]!]! <= position)
+			sweepActive.push(sweepOrder[sweep.next++]!);
+		sweepActive = sweepActive.filter((value) => end[value]! > position);
+		sweep.position = position;
+		return sweepActive.filter((value) => liveAfter(current.allocation, value, position));
+	};
+
+	interface Place {
+		readonly value: number;
+		readonly at: number;
+		readonly rep: number;
+	}
+	/** One move between places, converting the representation on the way. */
+	const move = (from: Place, to: Place) => {
+		if (
+			from.at === to.at &&
+			from.rep === to.rep &&
+			(from.at >= 0 || from.value === to.value)
+		)
+			return;
+		const constant = from.at === NO_LOCATION && isConstant(ir.op[from.value]!);
+		if (to.rep === DOUBLE) {
+			const target = to.at >= DOUBLE_BASE ? to.at - DOUBLE_BASE : SLOT_DOUBLE;
+			if (constant) materializeDouble(target, constantNumber(from.value));
+			else if (from.rep === DOUBLE) {
+				if (from.at >= DOUBLE_BASE) {
+					if (from.at - DOUBLE_BASE !== target)
+						asm.emit(fmovD(target, from.at - DOUBLE_BASE));
+				} else loadDouble(target, slot(from.value));
+			} else {
+				const reg = from.at >= 0 ? from.at : T1;
+				if (from.at < 0) load(T1, slot(from.value));
+				if (from.rep === INT32) asm.emit(scvtfW(target, reg));
+				else unbox(target, reg);
+			}
+			if (to.at === IN_SLOT) storeDouble(target, slot(to.value));
+			return;
+		}
+		const target = to.at >= 0 ? to.at : T1;
+		if (to.rep === INT32) {
+			// Only int32 values and constants flow into an int32 phi.
+			if (constant) asm.movInt32(target, constantNumber(from.value));
+			else if (from.rep !== INT32)
+				throw new Error(`${ir.name}: v${from.value} moves into int32 v${to.value}`);
+			else if (from.at >= 0) {
+				if (from.at !== target) asm.emit(mov(target, from.at));
+			} else load(target, slot(from.value));
+		} else if (constant) asm.movConstant(target, constantBoxed(from.value));
+		else if (from.rep === BOXED) {
+			if (from.at >= 0) {
+				if (from.at !== target) asm.emit(mov(target, from.at));
+			} else load(target, slot(from.value));
+		} else if (from.rep === INT32) {
+			const reg = from.at >= 0 ? from.at : T1;
+			if (from.at < 0) load(T1, slot(from.value));
+			boxInt32(target, reg);
+		} else {
+			let source: FRegister;
+			if (from.at >= DOUBLE_BASE) source = from.at - DOUBLE_BASE;
+			else {
+				loadDouble(SLOT_DOUBLE, slot(from.value));
+				source = SLOT_DOUBLE;
+			}
+			box(target, source);
+		}
+		if (to.at === IN_SLOT) store(target, slot(to.value));
+	};
+
+	// Scratch for `parallelMove`, indexed by place key; every call leaves it reset.
+	const pendingReads = new Int32Array(64 + ir.length);
+	const writerOf = new Int32Array(64 + ir.length).fill(-1);
+	const firstReader = new Int32Array(64 + ir.length).fill(-1);
+	// Registers are numbered below 64 and slots above; -1 is no place, such as a
+	// constant source, and never blocks a move.
+	const placeKey = (place: Place) =>
+		place.at >= 0 ? place.at : place.at === IN_SLOT ? 64 + place.value : -1;
+
+	/**
+	 * Performs moves as if all at once: a move waits while another still reads its
+	 * destination, and a cycle parks one source in a register no move writes.
+	 *
+	 * Exits of wide functions move hundreds of values, so readiness is tracked with
+	 * reader counts per place instead of rescanning the pending moves. Every place
+	 * has at most one writer, so once no move is ready the rest form disjoint simple
+	 * cycles; parking one source lets its whole cycle drain before the next park
+	 * reuses the cycle register.
+	 */
+	const parallelMove = (moves: ReadonlyArray<{ from: Place; to: Place }>) => {
+		const count = moves.length;
+		const from = moves.map((entry) => entry.from);
+		const source = new Int32Array(count);
+		const destination = new Int32Array(count);
+		const nextReader = new Int32Array(count);
+		for (let index = 0; index < count; index++) {
+			const read = placeKey(from[index]!);
+			const write = placeKey(moves[index]!.to);
+			source[index] = read;
+			destination[index] = write;
+			if (read >= 0) {
+				pendingReads[read] = pendingReads[read]! + 1;
+				nextReader[index] = firstReader[read]!;
+				firstReader[read] = index;
+			}
+			if (write >= 0) {
+				// A second writer would never become ready, and the cycle breaking would spin.
+				if (writerOf[write]! >= 0)
+					throw new Error(
+						`${ir.name}: two moves write v${moves[index]!.to.value}'s place`,
+					);
+				writerOf[write] = index;
+			}
+		}
+		const done = new Uint8Array(count);
+		const isReady = (index: number) => {
+			const place = destination[index]!;
+			return place < 0 || pendingReads[place]! - (source[index] === place ? 1 : 0) === 0;
+		};
+		const ready: Array<number> = [];
+		for (let index = 0; index < count; index++) if (isReady(index)) ready.push(index);
+		const release = (place: number) => {
+			const freed = writerOf[place]!;
+			if (freed >= 0 && !done[freed] && isReady(freed)) ready.push(freed);
+		};
+		let remaining = count;
+		let scan = 0;
+		while (remaining > 0) {
+			const index = ready.pop();
+			if (index === undefined) {
+				while (done[scan]) scan++;
+				const parkedFrom = from[scan]!;
+				const parked: Place =
+					parkedFrom.rep === DOUBLE
+						? { value: parkedFrom.value, at: DOUBLE_BASE + CYCLE_DOUBLE, rep: DOUBLE }
+						: { value: parkedFrom.value, at: CYCLE_GENERAL, rep: parkedFrom.rep };
+				move(parkedFrom, parked);
+				const place = source[scan]!;
+				for (
+					let reader = firstReader[place]!;
+					reader >= 0;
+					reader = nextReader[reader]!
+				) {
+					if (done[reader]) continue;
+					from[reader] = parked;
+					source[reader] = -1;
+				}
+				pendingReads[place] = 0;
+				release(place);
+				continue;
+			}
+			if (done[index]) continue;
+			done[index] = 1;
+			remaining--;
+			move(from[index]!, moves[index]!.to);
+			const place = source[index]!;
+			if (place < 0) continue;
+			pendingReads[place] = pendingReads[place]! - 1;
+			release(place);
+		}
+		for (const { from: read, to: write } of moves) {
+			const readKey = placeKey(read);
+			const writeKey = placeKey(write);
+			if (readKey >= 0) {
+				pendingReads[readKey] = 0;
+				firstReader[readKey] = -1;
+			}
+			if (writeKey >= 0) writerOf[writeKey] = -1;
+		}
+	};
+
+	/** Moves the arguments of a jump into its target's phis. */
+	const jumpMoves = (index: number) => {
+		const target = ir.a[index]!;
+		const pending: Array<{ from: Place; to: Place }> = [];
+		for (let entry = 0; entry < ir.c[index]!; entry++) {
+			const phi = ir.blockStart[target]! + entry;
+			if (locationOf(phi) === NO_LOCATION) continue;
+			const value = ir.operands[ir.b[index]! + entry]!;
+			pending.push({
+				from: { value, at: locationOf(value), rep: current.rep[value]! },
+				to: { value: phi, at: locationOf(phi), rep: current.rep[phi]! },
+			});
+		}
+		parallelMove(pending);
+	};
+
+	/** Emits `version`, entered at the top or through the exits that target it. */
+	const emitVersion = (version: Plan) => {
+		current = version;
+		blockLabels = Array.from({ length: ir.blocks }, () => asm.label());
+		const entries = new Map<number, Array<number>>();
+		for (const exit of exits) {
+			if (exit.target !== version) continue;
+			const labels = entries.get(exit.after + 1) ?? [];
+			labels.push(exit.label);
+			entries.set(exit.after + 1, labels);
+		}
+		for (let block = 0; block < ir.blocks; block++) {
+			asm.bind(blockLabels[block]!);
+			for (
+				let index = ir.blockStart[block]!;
+				index < ir.blockStart[block + 1]!;
+				index++
+			) {
+				for (const label of entries.get(index) ?? []) asm.bind(label);
+				emitOperation(block, index);
+			}
+		}
+		while (deferred.length > 0) {
+			const pending = deferred;
+			deferred = [];
+			for (const code of pending) code();
+		}
+	};
+
+	/**
+	 * A property hit works in argument registers beside x16 and x17: no allocated value
+	 * lives in x0-x7, and the miss path's helper call sets them up anew.
+	 */
+	const CELL = 4;
+	const ROW = 5;
+	const WORD = 6;
+	const LOADED = 7;
+	/** Values that may be a heap reference, which a store hit can't take without a barrier. */
+	const mayBeHeap = (value: number) =>
+		current.rep[value] === BOXED &&
+		!isConstant(ir.op[value]!) &&
+		(current.types[value]! & (Type.string | Type.object | Type.bigint | Type.symbol)) !==
+			0;
+	/** Branches to `miss` when x<reg> is a heap reference; expects `Value.heapLow` in x16. */
+	const requireNotHeap = (reg: Register, miss: number) => {
+		asm.emit(cmp(reg, TAG));
+		branchTo(Cond.HS, miss);
+	};
+	const loadHeapLow = () => asm.emit(movz(TAG, Number(Value.heapLow >> 48n), 3));
+	/** x<cell> = the cell x<value> references when it has heap type `type`; else branches to `miss`. */
+	const requireCell = (cell: Register, value: Register, type: number, miss: number) => {
+		loadHeapLow();
+		asm.emit(cmp(value, TAG));
+		branchTo(Cond.LO, miss);
+		asm.emit(
+			andImm(cell, value, Value.payload),
+			ldrb(TAG, cell, HEAP_TYPE_OFFSET),
+			cmpWImm(TAG, type),
+		);
+		branchTo(Cond.NE, miss);
+	};
+	/**
+	 * x<CELL> = the address of the own data field a named access's site caches for the
+	 * object in x<object>, less `OBJECT_COMPACT_FIELDS_OFFSET`; otherwise branches to
+	 * `miss`. This is the runtime's monomorphic hit, `mal_vm_property_try_load_static`
+	 * or `mal_vm_object_try_store_static`, for compact storage only; a store also
+	 * needs an object that is no prototype.
+	 */
+	const namedField = (
+		object: Register,
+		siteOffset: number,
+		miss: number,
+		store: boolean,
+	) => {
+		requireCell(CELL, object, HeapType.object, miss);
+		// The site section's base reaches every cache field of the early sites directly.
+		let at = siteOffset + SITE_CACHE_OFFSET;
+		if (at + CACHE_MODE_OFFSET <= 0xfff) asm.address(ROW, SITE_SYMBOL);
+		else {
+			siteAddress(ROW, at);
+			at = 0;
+		}
+		asm.emit(ldrb(TAG, ROW, at + CACHE_MODE_OFFSET), cmpWImm(TAG, CACHE_MODE_SHAPE));
+		branchTo(Cond.NE, miss);
+		asm.emit(
+			ldr(TAG, CELL, OBJECT_SHAPE_OFFSET),
+			ldr(WORD, ROW, at + CACHE_SHAPE_OFFSET),
+			cmp(TAG, WORD),
+		);
+		branchTo(Cond.NE, miss);
+		asm.emit(ldrh(TAG, CELL, OBJECT_FLAGS_OFFSET), tstWImm(TAG, OBJECT_STORAGE_MASK));
+		branchTo(Cond.NE, miss);
+		if (store) {
+			asm.emit(tstWImm(TAG, OBJECT_PROTOTYPE_FLAG));
+			branchTo(Cond.NE, miss);
+		}
+		asm.emit(ldrb(TAG, ROW, at + CACHE_SLOT_OFFSET), addLsl(CELL, CELL, TAG, 3));
+	};
+	/**
+	 * A register whose low word holds an element access's key as an array index, when
+	 * the key is an int32 in [0, 2^31); otherwise branches to `miss`. `boxed` says
+	 * whether the register holds the boxed key, which the miss path passes on.
+	 */
+	const elementIndex = (key: number, miss: number): { reg: Register; boxed: boolean } => {
+		if (ir.op[key] === Op.Number && (int32Of(constantNumber(key)) ?? -1) >= 0) {
+			asm.movInt32(2, constantNumber(key));
+			return { reg: 2, boxed: false };
+		}
+		if (current.rep[key] === INT32) {
+			const reg = readInt(key, 2);
+			if (current.nonNegative[key] !== 1) {
+				asm.emit(cmpWImm(reg, 0));
+				branchTo(Cond.LT, miss);
+			}
+			return { reg, boxed: false };
+		}
+		const reg = readBoxed(key, 2);
+		// Bits 31-63 of such a key are the int32 tag followed by a clear sign bit.
+		asm.movConstant(TAG, Value.int32Tag >> 31n);
+		asm.emit(cmpLsr(TAG, reg, 31));
+		branchTo(Cond.NE, miss);
+		return { reg, boxed: true };
+	};
+	/** x2 = the boxed key `elementIndex` read. */
+	const boxedKey = ({ reg, boxed }: { reg: Register; boxed: boolean }) => {
+		if (!boxed) boxInt32(2, reg);
+		else if (reg !== 2) asm.emit(mov(2, reg));
+	};
+	/**
+	 * x<WORD> = the dense elements of the Array in x<object> when they hold a present
+	 * element at the index in w<index>, which is loaded into x<LOADED>; otherwise
+	 * branches to `miss`. `mal_array_object_dense_has` decides the same way.
+	 */
+	const denseElement = (object: Register, index: Register, miss: number) => {
+		requireCell(CELL, object, HeapType.array, miss);
+		asm.emit(ldrW(WORD, CELL, ARRAY_DENSE_COUNT_OFFSET), cmpW(WORD, index));
+		branchTo(Cond.LS, miss);
+		asm.emit(ldr(WORD, CELL, ARRAY_ELEMENTS_OFFSET), cmpImm(WORD, 0));
+		branchTo(Cond.EQ, miss);
+		asm.emit(ldrIndexed(LOADED, WORD, index));
+		asm.movConstant(TAG, Value.hole);
+		asm.emit(cmp(LOADED, TAG));
+		branchTo(Cond.EQ, miss);
+	};
+
+	const emitOperation = (block: number, index: number) => {
+		const op = ir.op[index]!;
+		const a = ir.a[index]!;
+		const b = ir.b[index]!;
+		const c = ir.c[index]!;
+		const helperResult = () => {
+			resultBoxed(index, 0);
+			checkException();
+		};
+		switch (op) {
+			case Op.Phi:
+			case Op.Number:
+			case Op.Boolean:
+			case Op.Undefined:
+				return;
+			case Op.Param: {
+				if (locationOf(index) === NO_LOCATION) return;
+				const missing = asm.label();
+				const to = defGeneral(index);
+				load(T1, argsSlot);
+				load(TAG, argcSlot);
+				asm.movConstant(to, Value.undefined);
+				asm.emit(cmpWImm(TAG, a));
+				asm.bcond(Cond.LE, missing);
+				asm.emit(ldr(to, T1, a * 8));
+				asm.bind(missing);
+				commitGeneral(index, to);
+				return;
+			}
+			case Op.Add:
+			case Op.Sub:
+			case Op.Mul:
+			case Op.Div:
+			case Op.Mod:
+				emitArithmetic(index);
+				return;
+			case Op.Lt:
+			case Op.Le:
+			case Op.Gt:
+			case Op.Ge:
+			case Op.Eq:
+			case Op.Ne:
+			case Op.StrictEq:
+			case Op.StrictNe:
+				if (current.fused[index] === 0) emitComparison(index);
+				return;
+			case Op.Neg:
+				emitNegate(index);
+				return;
+			case Op.Not: {
+				const truthy = asm.label();
+				const falsy = asm.label();
+				const done = asm.label();
+				const to = defGeneral(index);
+				truthiness(a, truthy, falsy);
+				asm.bind(truthy);
+				asm.movConstant(to, Value.false);
+				asm.b(done);
+				asm.bind(falsy);
+				asm.movConstant(to, Value.true);
+				asm.bind(done);
+				commitGeneral(index, to);
+				return;
+			}
+			case Op.ToNumber:
+				emitToNumber(index);
+				return;
+			case Op.MathCall:
+				emitMathCall(index);
+				return;
+			case Op.ProcessArgv:
+				asm.movInt32(1, a);
+				callHelper(HELPERS.processArgv);
+				helperResult();
+				return;
+			case Op.ConsoleLog:
+				storeArguments(b, c);
+				asm.emit(movSp(1, SP));
+				asm.movInt32(2, c);
+				callHelper(HELPERS.consoleLog);
+				checkException();
+				return;
+			case Op.Call:
+				storeArguments(b, c);
+				asm.emit(mov(0, VM));
+				asm.movConstant(1, Value.undefined);
+				asm.emit(movSp(2, SP));
+				asm.movInt32(3, c);
+				asm.movConstant(4, Value.undefined);
+				asm.movConstant(5, 0n);
+				asm.movConstant(6, Value.undefined);
+				asm.movConstant(7, 0n);
+				asm.bl(inputs.callee(a));
+				helperResult();
+				return;
+			case Op.CallValue: {
+				storeArguments(b, c);
+				const callee = readBoxed(a, 1);
+				if (callee !== 1) asm.emit(mov(1, callee));
+				asm.emit(movSp(2, SP));
+				asm.movInt32(3, c);
+				callHelper(HELPERS.call);
+				helperResult();
+				return;
+			}
+			case Op.Closure:
+				asm.address(1, inputs.definition(a));
+				if (inputs.layout.length > 0) load(2, vectorSlot);
+				else asm.movConstant(2, 0n);
+				callHelper(HELPERS.closure);
+				helperResult();
+				return;
+			case Op.CaptureRead: {
+				const vector = inputs.slots.get(ir.bindings[a]!);
+				if (vector === undefined)
+					throw new Error(`${ir.name}: no capture slot for ${ir.bindings[a]}`);
+				if (locationOf(index) === NO_LOCATION) return;
+				const to = defGeneral(index);
+				load(T1, envSlot);
+				asm.emit(ldr(to, T1, CAPTURE_SLOTS_OFFSET + vector * 8));
+				commitGeneral(index, to);
+				return;
+			}
+			case Op.CaptureStore: {
+				// A binding no live closure reads has no slot, and its stores vanish.
+				const vector = inputs.layout.indexOf(ir.bindings[a]!);
+				if (vector < 0) return;
+				const value = readBoxed(b, 3);
+				if (value !== 3) asm.emit(mov(3, value));
+				load(1, vectorSlot);
+				asm.movInt32(2, vector);
+				callHelper(HELPERS.captureStore);
+				return;
+			}
+			case Op.ConstantRead:
+				throw new Error(
+					`${ir.name}: constant read v${index} reached code generation unresolved`,
+				);
+			case Op.Array:
+				storeArguments(b, c);
+				asm.emit(movSp(1, SP));
+				asm.movInt32(2, c);
+				callHelper(HELPERS.array);
+				helperResult();
+				return;
+			case Op.Destructure: {
+				const iterable = readBoxed(a, 1);
+				if (iterable !== 1) asm.emit(mov(1, iterable));
+				frameAddress(2, regionBase + regions.get(index)!);
+				asm.movInt32(3, c);
+				callHelper(HELPERS.destructure);
+				checkException();
+				return;
+			}
+			case Op.Element: {
+				if (locationOf(index) === NO_LOCATION) return;
+				const to = defGeneral(index);
+				load(to, regionBase + regions.get(a)! + b * 8);
+				commitGeneral(index, to);
+				return;
+			}
+			case Op.This: {
+				if (locationOf(index) === NO_LOCATION) return;
+				const to = defGeneral(index);
+				load(to, thisSlot);
+				commitGeneral(index, to);
+				return;
+			}
+			case Op.Global:
+				siteAddress(1, sites.offsets.get(index)!);
+				callHelper(HELPERS.global);
+				helperResult();
+				return;
+			case Op.GetNamed: {
+				const siteOffset = sites.offsets.get(index)!;
+				const object = readBoxed(a, 1);
+				const miss = asm.label();
+				const done = asm.label();
+				namedField(object, siteOffset, miss, false);
+				const to = defGeneral(index);
+				asm.emit(ldr(to, CELL, OBJECT_COMPACT_FIELDS_OFFSET));
+				commitGeneral(index, to);
+				asm.bind(done);
+				later(() => {
+					asm.bind(miss);
+					if (object !== 1) asm.emit(mov(1, object));
+					siteAddress(2, siteOffset);
+					callHelper(HELPERS.getNamed);
+					helperResult();
+					asm.b(done);
+				});
+				return;
+			}
+			case Op.SetNamed: {
+				const siteOffset = sites.offsets.get(index)!;
+				const object = readBoxed(a, 1);
+				const value = readBoxed(c, 3);
+				const miss = asm.label();
+				const done = asm.label();
+				namedField(object, siteOffset, miss, true);
+				asm.emit(ldr(WORD, CELL, OBJECT_COMPACT_FIELDS_OFFSET));
+				loadHeapLow();
+				requireNotHeap(WORD, miss);
+				if (mayBeHeap(c)) requireNotHeap(value, miss);
+				asm.emit(str(value, CELL, OBJECT_COMPACT_FIELDS_OFFSET));
+				asm.bind(done);
+				later(() => {
+					asm.bind(miss);
+					if (object !== 1) asm.emit(mov(1, object));
+					if (value !== 3) asm.emit(mov(3, value));
+					siteAddress(2, siteOffset);
+					callHelper(HELPERS.setNamed);
+					checkException();
+					asm.b(done);
+				});
+				return;
+			}
+			case Op.GetElement: {
+				const object = readBoxed(a, 1);
+				const miss = asm.label();
+				const done = asm.label();
+				const key = elementIndex(b, miss);
+				denseElement(object, key.reg, miss);
+				commitGeneral(index, LOADED);
+				asm.bind(done);
+				later(() => {
+					asm.bind(miss);
+					if (object !== 1) asm.emit(mov(1, object));
+					boxedKey(key);
+					callHelper(HELPERS.getElement);
+					helperResult();
+					asm.b(done);
+				});
+				return;
+			}
+			case Op.PropertyKey: {
+				const object = readBoxed(a, 1);
+				const miss = asm.label();
+				const done = asm.label();
+				const key = elementIndex(b, miss);
+				// RequireObjectCoercible: null and undefined are the two words from null up.
+				asm.movConstant(TAG, Value.null);
+				asm.emit(sub(WORD, object, TAG), cmpImm(WORD, 1));
+				branchTo(Cond.LS, miss);
+				const to = defGeneral(index);
+				if (!key.boxed) boxInt32(to, key.reg);
+				else if (to !== key.reg) asm.emit(mov(to, key.reg));
+				commitGeneral(index, to);
+				asm.bind(done);
+				later(() => {
+					asm.bind(miss);
+					if (object !== 1) asm.emit(mov(1, object));
+					boxedKey(key);
+					callHelper(HELPERS.propertyKey);
+					helperResult();
+					asm.b(done);
+				});
+				return;
+			}
+			case Op.SetElement: {
+				const object = readBoxed(a, 1);
+				const miss = asm.label();
+				const done = asm.label();
+				const key = elementIndex(b, miss);
+				const value = readBoxed(c, 3);
+				denseElement(object, key.reg, miss);
+				asm.emit(ldrW(TAG, CELL, ARRAY_FLAGS_OFFSET), tstWImm(TAG, ARRAY_WRITABLE_FLAG));
+				branchTo(Cond.EQ, miss);
+				loadHeapLow();
+				requireNotHeap(LOADED, miss);
+				if (mayBeHeap(c)) requireNotHeap(value, miss);
+				asm.emit(strIndexed(value, WORD, key.reg));
+				asm.bind(done);
+				later(() => {
+					asm.bind(miss);
+					if (object !== 1) asm.emit(mov(1, object));
+					boxedKey(key);
+					if (value !== 3) asm.emit(mov(3, value));
+					callHelper(HELPERS.setElement);
+					checkException();
+					asm.b(done);
+				});
+				return;
+			}
+			case Op.Object:
+				storeArguments(b, c);
+				siteAddress(1, sites.offsets.get(index)!);
+				asm.emit(movSp(2, SP));
+				asm.movInt32(3, c);
+				callHelper(HELPERS.object);
+				helperResult();
+				return;
+			case Op.CallMethod: {
+				storeArguments(b + 1, c - 1);
+				const callee = readBoxed(a, 1);
+				if (callee !== 1) asm.emit(mov(1, callee));
+				const receiver = readBoxed(ir.operands[b]!, 2);
+				if (receiver !== 2) asm.emit(mov(2, receiver));
+				asm.emit(movSp(3, SP));
+				asm.movInt32(4, c - 1);
+				callHelper(HELPERS.callMethod);
+				helperResult();
+				return;
+			}
+			case Op.Return: {
+				const value = readBoxed(a, 0);
+				if (value !== 0) asm.emit(mov(0, value));
+				epilogue();
+				return;
+			}
+			case Op.Jump:
+				jumpMoves(index);
+				if (a !== block + 1) asm.b(blockLabels[a]!);
+				return;
+			case Op.Branch: {
+				const truthy = blockLabels[b]!;
+				const falsy = blockLabels[c]!;
+				if (current.fused[a] === 1)
+					emitComparison(a, { truthy, falsy, next: blockLabels[block + 1] });
+				else truthiness(a, truthy, falsy);
+				return;
+			}
+			default:
+				throw new Error(`${ir.name}: no code for operation ${op} at v${index}`);
+		}
 	};
 
 	// Prologue: frame record, then SP lowered in probed steps so no guard page is skipped.
@@ -266,7 +2209,11 @@ export function generate(ir: FamilyIr, inputs: CodegenInputs): MachineFunction {
 		remaining -= step;
 		if (frameSize > PROBE_STEP) asm.emit(str(ZR, SP, 0));
 	}
-	store(0, vmSlot);
+	savedGeneral.forEach((reg, entry) => store(reg, saveBase + entry * 8));
+	savedDouble.forEach((reg, entry) =>
+		storeDouble(reg, saveBase + (savedGeneral.length + entry) * 8),
+	);
+	asm.emit(mov(VM, 0));
 	if (ir.kind !== "module") {
 		store(2, argsSlot);
 		store(3, argcSlot);
@@ -274,373 +2221,20 @@ export function generate(ir: FamilyIr, inputs: CodegenInputs): MachineFunction {
 		if (ir.op.includes(Op.This)) store(1, thisSlot);
 	}
 	if (inputs.layout.length > 0) {
-		loadVm();
 		asm.movInt32(1, inputs.layout.length);
-		asm.bl(HELPERS.captures);
+		callHelper(HELPERS.captures);
 		store(0, vectorSlot);
 		checkException();
 	}
 
-	for (let block = 0; block < ir.blocks; block++) {
-		asm.bind(blockLabels[block]!);
-		for (let index = ir.blockStart[block]!; index < ir.blockStart[block + 1]!; index++) {
-			const op = ir.op[index]!;
-			const a = ir.a[index]!;
-			const b = ir.b[index]!;
-			const c = ir.c[index]!;
-			switch (op) {
-				case Op.Phi:
-					break;
-				case Op.Param: {
-					const missing = asm.label();
-					load(9, argsSlot);
-					load(10, argcSlot);
-					asm.movConstant(11, Value.undefined);
-					asm.emit(cmpWImm(10, a));
-					asm.bcond(Cond.LE, missing);
-					asm.emit(ldr(11, 9, a * 8));
-					asm.bind(missing);
-					store(11, slot(index));
-					break;
-				}
-				case Op.Number:
-					asm.movConstant(9, boxNumber(ir.constants[a]!));
-					store(9, slot(index));
-					break;
-				case Op.Boolean:
-					asm.movConstant(9, a === 1 ? Value.true : Value.false);
-					store(9, slot(index));
-					break;
-				case Op.Undefined:
-					asm.movConstant(9, Value.undefined);
-					store(9, slot(index));
-					break;
-				case Op.Add:
-				case Op.Sub:
-				case Op.Mul:
-				case Op.Div:
-				case Op.Mod:
-				case Op.Lt:
-				case Op.Le:
-				case Op.Gt:
-				case Op.Ge:
-				case Op.Eq:
-				case Op.Ne:
-				case Op.StrictEq:
-				case Op.StrictNe: {
-					const slow = asm.label();
-					const done = asm.label();
-					load(9, slot(a));
-					load(10, slot(b));
-					if (op !== Op.Div) {
-						requireInt32(9, slow);
-						requireInt32(10, slow);
-						if (op === Op.Add || op === Op.Sub) {
-							asm.emit(op === Op.Add ? addsW(11, 9, 10) : subsW(11, 9, 10));
-							asm.bcond(Cond.VS, slow);
-							boxInt32(11);
-						} else if (op === Op.Mul) {
-							const nonzero = asm.label();
-							asm.emit(smull(11, 9, 10), cmpSxtw(11, 11));
-							asm.bcond(Cond.NE, slow);
-							// A zero product with a negative factor is -0, which only a double holds.
-							asm.cbnzW(11, nonzero);
-							asm.emit(orrW(12, 9, 10));
-							asm.tbnz(12, 31, slow);
-							asm.bind(nonzero);
-							boxInt32(11);
-						} else if (op === Op.Mod) {
-							// A non-negative dividend keeps the result's sign and never meets INT32_MIN / -1.
-							asm.tbnz(9, 31, slow);
-							asm.cbzW(10, slow);
-							asm.emit(sdivW(11, 9, 10), msubW(11, 11, 10, 9));
-							boxInt32(11);
-						} else {
-							asm.emit(cmpW(9, 10), cset(11, COMPARISONS[op]!));
-							asm.movConstant(12, Value.false);
-							asm.emit(sub(11, 12, 11));
-						}
-						store(11, slot(index));
-						asm.b(done);
-					}
-					asm.bind(slow);
-					loadVm();
-					asm.movInt32(1, BINARY_CODES[op]!);
-					asm.emit(mov(2, 9), mov(3, 10));
-					asm.bl(HELPERS.binary);
-					store(0, slot(index));
-					checkException();
-					asm.bind(done);
-					break;
-				}
-				case Op.Neg: {
-					const slow = asm.label();
-					const done = asm.label();
-					load(9, slot(a));
-					requireInt32(9, slow);
-					// -0 and -INT32_MIN are doubles.
-					asm.cbzW(9, slow);
-					asm.emit(negsW(11, 9));
-					asm.bcond(Cond.VS, slow);
-					boxInt32(11);
-					store(11, slot(index));
-					asm.b(done);
-					asm.bind(slow);
-					loadVm();
-					asm.emit(mov(1, 9));
-					asm.bl(HELPERS.negate);
-					store(0, slot(index));
-					checkException();
-					asm.bind(done);
-					break;
-				}
-				case Op.Not: {
-					const truthy = asm.label();
-					const falsy = asm.label();
-					const done = asm.label();
-					load(9, slot(a));
-					truthiness(truthy, falsy);
-					asm.bind(truthy);
-					asm.movConstant(11, Value.false);
-					asm.b(done);
-					asm.bind(falsy);
-					asm.movConstant(11, Value.true);
-					asm.bind(done);
-					store(11, slot(index));
-					break;
-				}
-				case Op.ToNumber: {
-					const isNumber = asm.label();
-					const done = asm.label();
-					load(9, slot(a));
-					// Every double and the int32 class sit below the first non-number class.
-					asm.emit(lsr(10, 9, 48));
-					asm.movConstant(11, 0xfff8n);
-					asm.emit(cmp(10, 11));
-					asm.bcond(Cond.LS, isNumber);
-					loadVm();
-					asm.emit(mov(1, 9));
-					asm.bl(HELPERS.toNumber);
-					store(0, slot(index));
-					checkException();
-					asm.b(done);
-					asm.bind(isNumber);
-					store(9, slot(index));
-					asm.bind(done);
-					break;
-				}
-				case Op.ProcessArgv:
-					loadVm();
-					asm.movInt32(1, a);
-					asm.bl(HELPERS.processArgv);
-					store(0, slot(index));
-					checkException();
-					break;
-				case Op.ConsoleLog:
-					storeArguments(b, c);
-					loadVm();
-					asm.emit(movSp(1, SP));
-					asm.movInt32(2, c);
-					asm.bl(HELPERS.consoleLog);
-					checkException();
-					asm.movConstant(9, Value.undefined);
-					store(9, slot(index));
-					break;
-				case Op.Call:
-					storeArguments(b, c);
-					loadVm();
-					asm.movConstant(1, Value.undefined);
-					asm.emit(movSp(2, SP));
-					asm.movInt32(3, c);
-					asm.movConstant(4, Value.undefined);
-					asm.movConstant(5, 0n);
-					asm.movConstant(6, Value.undefined);
-					asm.movConstant(7, 0n);
-					asm.bl(inputs.callee(a));
-					store(0, slot(index));
-					checkException();
-					break;
-				case Op.CallValue:
-					storeArguments(b, c);
-					loadVm();
-					load(1, slot(a));
-					asm.emit(movSp(2, SP));
-					asm.movInt32(3, c);
-					asm.bl(HELPERS.call);
-					store(0, slot(index));
-					checkException();
-					break;
-				case Op.Closure:
-					loadVm();
-					asm.address(1, inputs.definition(a));
-					if (inputs.layout.length > 0) load(2, vectorSlot);
-					else asm.movConstant(2, 0n);
-					asm.bl(HELPERS.closure);
-					store(0, slot(index));
-					checkException();
-					break;
-				case Op.CaptureRead: {
-					const vector = inputs.slots.get(ir.bindings[a]!);
-					if (vector === undefined)
-						throw new Error(`${ir.name}: no capture slot for ${ir.bindings[a]}`);
-					load(9, envSlot);
-					asm.emit(ldr(10, 9, CAPTURE_SLOTS_OFFSET + vector * 8));
-					store(10, slot(index));
-					break;
-				}
-				case Op.CaptureStore: {
-					// A binding no live closure reads has no slot, and its stores vanish.
-					const vector = inputs.layout.indexOf(ir.bindings[a]!);
-					if (vector < 0) break;
-					loadVm();
-					load(1, vectorSlot);
-					asm.movInt32(2, vector);
-					load(3, slot(b));
-					asm.bl(HELPERS.captureStore);
-					break;
-				}
-				case Op.ConstantRead:
-					throw new Error(
-						`${ir.name}: constant read v${index} reached code generation unresolved`,
-					);
-				case Op.Array:
-					storeArguments(b, c);
-					loadVm();
-					asm.emit(movSp(1, SP));
-					asm.movInt32(2, c);
-					asm.bl(HELPERS.array);
-					store(0, slot(index));
-					checkException();
-					break;
-				case Op.Destructure:
-					loadVm();
-					load(1, slot(a));
-					frameAddress(2, regionBase + regions.get(index)!);
-					asm.movInt32(3, c);
-					asm.bl(HELPERS.destructure);
-					checkException();
-					break;
-				case Op.Element:
-					load(9, regionBase + regions.get(a)! + b * 8);
-					store(9, slot(index));
-					break;
-				case Op.This:
-					load(9, thisSlot);
-					store(9, slot(index));
-					break;
-				case Op.Global:
-					loadVm();
-					siteAddress(1, sites.offsets.get(index)!);
-					asm.bl(HELPERS.global);
-					store(0, slot(index));
-					checkException();
-					break;
-				case Op.GetNamed:
-					loadVm();
-					load(1, slot(a));
-					siteAddress(2, sites.offsets.get(index)!);
-					asm.bl(HELPERS.getNamed);
-					store(0, slot(index));
-					checkException();
-					break;
-				case Op.SetNamed:
-					loadVm();
-					load(1, slot(a));
-					siteAddress(2, sites.offsets.get(index)!);
-					load(3, slot(c));
-					asm.bl(HELPERS.setNamed);
-					checkException();
-					break;
-				case Op.GetElement:
-				case Op.PropertyKey:
-					loadVm();
-					load(1, slot(a));
-					load(2, slot(b));
-					asm.bl(op === Op.GetElement ? HELPERS.getElement : HELPERS.propertyKey);
-					store(0, slot(index));
-					checkException();
-					break;
-				case Op.SetElement:
-					loadVm();
-					load(1, slot(a));
-					load(2, slot(b));
-					load(3, slot(c));
-					asm.bl(HELPERS.setElement);
-					checkException();
-					break;
-				case Op.Object:
-					storeArguments(b, c);
-					loadVm();
-					siteAddress(1, sites.offsets.get(index)!);
-					asm.emit(movSp(2, SP));
-					asm.movInt32(3, c);
-					asm.bl(HELPERS.object);
-					store(0, slot(index));
-					checkException();
-					break;
-				case Op.CallMethod:
-					storeArguments(b + 1, c - 1);
-					loadVm();
-					load(1, slot(a));
-					load(2, slot(ir.operands[b]!));
-					asm.emit(movSp(3, SP));
-					asm.movInt32(4, c - 1);
-					asm.bl(HELPERS.callMethod);
-					store(0, slot(index));
-					checkException();
-					break;
-				case Op.Return:
-					load(0, slot(a));
-					epilogue();
-					break;
-				case Op.Jump: {
-					const target = a;
-					const phis: Array<number> = [];
-					for (let phi = ir.blockStart[target]!; ir.op[phi] === Op.Phi; phi++)
-						phis.push(phi);
-					const moves = phis
-						.map((phi, entry) => ({ to: slot(phi), from: slot(ir.operands[b + entry]!) }))
-						.filter((move) => move.to !== move.from);
-					// Arguments may name the target's own phis, as a loop's rotation does, so
-					// they are read before any phi is written.
-					const targets = new Set(moves.map((move) => move.to));
-					if (moves.some((move) => targets.has(move.from))) {
-						moves.forEach((move, entry) => {
-							load(9, move.from);
-							store(9, staging + entry * 8);
-						});
-						moves.forEach((move, entry) => {
-							load(9, staging + entry * 8);
-							store(9, move.to);
-						});
-					} else {
-						for (const move of moves) {
-							load(9, move.from);
-							store(9, move.to);
-						}
-					}
-					if (target !== block + 1) asm.b(blockLabels[target]!);
-					break;
-				}
-				case Op.Branch: {
-					const truthy = asm.label();
-					const falsy = asm.label();
-					load(9, slot(a));
-					truthiness(truthy, falsy);
-					asm.bind(truthy);
-					asm.b(blockLabels[b]!);
-					asm.bind(falsy);
-					if (c !== block + 1) asm.b(blockLabels[c]!);
-					break;
-				}
-				default:
-					throw new Error(`${ir.name}: no code for operation ${op} at v${index}`);
-			}
-		}
-	}
+	// The doubles version's own exits target the generic one, so it is emitted first.
+	emitVersion(first);
+	if (doubles !== first && exits.some((exit) => exit.target === doubles))
+		emitVersion(doubles);
+	if (generic && exits.some((exit) => exit.target === generic)) emitVersion(generic);
 
 	// A pending exception returns undefined; the caller's own check propagates it.
-	asm.bind(exit);
+	asm.bind(exceptionExit);
 	asm.movConstant(0, Value.undefined);
 	epilogue();
 
@@ -648,15 +2242,20 @@ export function generate(ir: FamilyIr, inputs: CodegenInputs): MachineFunction {
 	return { code, relocations, frameSize, sites: sites.bytes };
 
 	function epilogue(): void {
+		savedGeneral.forEach((reg, entry) => load(reg, saveBase + entry * 8));
+		savedDouble.forEach((reg, entry) =>
+			loadDouble(reg, saveBase + (savedGeneral.length + entry) * 8),
+		);
 		asm.emit(movSp(SP, FP), ldpPost(FP, LR, SP, 16), RET);
 	}
 }
 
 /**
  * The site section of a family, in the layout of `mal_poc.h`: one `MalPocSite` per
- * named access, one `MalPocLiteral` per object literal, then each distinct name's
- * UTF-8 bytes once. Every cache word starts zero; a name row points at its bytes by
- * an offset from itself, so the section needs no relocations.
+ * named access, two per `MathCall` for its fallback's reads of `Math` and the member,
+ * one `MalPocLiteral` per object literal, then each distinct name's UTF-8 bytes once.
+ * Every cache word starts zero; a name row points at its bytes by an offset from
+ * itself, so the section needs no relocations.
  */
 function layoutSites(ir: FamilyIr): {
 	bytes: Uint8Array;
@@ -674,6 +2273,13 @@ function layoutSites(ir: FamilyIr): {
 				name: ir.names[op === Op.Global ? ir.a[index]! : ir.b[index]!]!,
 			});
 			size += SITE_SIZE;
+		} else if (op === Op.MathCall) {
+			offsets.set(index, size);
+			names.push(
+				{ row: size, name: "Math" },
+				{ row: size + SITE_SIZE, name: MATH_INTRINSICS[ir.a[index]!]!.name },
+			);
+			size += 2 * SITE_SIZE;
 		}
 	}
 	const literals: Array<{ row: number; index: number }> = [];
@@ -722,4 +2328,38 @@ function layoutSites(ir: FamilyIr): {
 		});
 	}
 	return { bytes, offsets };
+}
+
+/**
+ * The multiplier and shift that turn signed 64-bit division by `divisor` (at least
+ * 2) into SMULH, an add when the multiplier is negative as a signed word, an
+ * arithmetic shift and a correction toward zero: Hacker's Delight's signed magic
+ * numbers, exact for every int64 dividend.
+ */
+function divisionMagic(divisor: bigint): { multiplier: bigint; shift: number } {
+	const two63 = 1n << 63n;
+	const anc = two63 - 1n - (two63 % divisor);
+	let p = 63;
+	let q1 = two63 / anc;
+	let r1 = two63 - q1 * anc;
+	let q2 = two63 / divisor;
+	let r2 = two63 - q2 * divisor;
+	let delta: bigint;
+	do {
+		p++;
+		q1 *= 2n;
+		r1 *= 2n;
+		if (r1 >= anc) {
+			q1++;
+			r1 -= anc;
+		}
+		q2 *= 2n;
+		r2 *= 2n;
+		if (r2 >= divisor) {
+			q2++;
+			r2 -= divisor;
+		}
+		delta = divisor - r2;
+	} while (q1 < delta || (q1 === delta && r1 === 0n));
+	return { multiplier: BigInt.asUintN(64, q2 + 1n), shift: p - 64 };
 }

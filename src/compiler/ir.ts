@@ -86,7 +86,30 @@ export const Op = {
 	Jump: 43,
 	/** a: condition, b: block when truthy, c: block when falsy. */
 	Branch: 44,
+	/**
+	 * a: index into `MATH_INTRINSICS`, b: first argument in `operands`, c: argument
+	 * count. `Math.<name>(...args)` on the global `Math`, which the optimizer forms
+	 * only where reading `Math` and its member later is unobservable. While the
+	 * runtime reports every primordial binding unmodified, it computes the builtin
+	 * directly; otherwise it reads `Math`, the member, and calls it.
+	 */
+	MathCall: 45,
 } as const;
+
+/** The `Math` members a `MathCall` names, and how many arguments each converts. */
+export const MATH_INTRINSICS = [
+	{ name: "sqrt", arity: 1 },
+	{ name: "floor", arity: 1 },
+	{ name: "ceil", arity: 1 },
+	{ name: "trunc", arity: 1 },
+	{ name: "round", arity: 1 },
+	{ name: "abs", arity: 1 },
+	{ name: "max", arity: -1 },
+	{ name: "min", arity: -1 },
+] as const;
+
+/** The highest operation code. */
+export const LAST_OP = Op.MathCall;
 
 export type OpCode = (typeof Op)[keyof typeof Op];
 
@@ -231,6 +254,7 @@ export function forEachValueOperand(
 		case Op.Array:
 		case Op.Object:
 		case Op.Jump:
+		case Op.MathCall:
 			list(b, c);
 			return;
 		default:
@@ -249,7 +273,8 @@ export function hasOperandList(op: number): boolean {
 		op === Op.ConsoleLog ||
 		op === Op.Array ||
 		op === Op.Object ||
-		op === Op.Jump
+		op === Op.Jump ||
+		op === Op.MathCall
 	);
 }
 
@@ -352,7 +377,11 @@ export function compact(
 	graph: Graph,
 	replace: (value: number) => number = (value) => value,
 ): FamilyIr {
-	// Reverse postorder over reachable blocks.
+	// Reverse postorder over reachable blocks. The search takes a branch's falsy
+	// successor first, so a loop body follows its header and a then-block precedes
+	// its else-block. Taking the body first would lay it out after all the code
+	// following the loop, and every value the loop carries would then stay live
+	// across that code.
 	const visited = new Uint8Array(graph.blocks.length);
 	const postorder: Array<number> = [];
 	const stack: Array<[number, number]> = [[0, 0]];
@@ -361,7 +390,7 @@ export function compact(
 		const top = stack[stack.length - 1]!;
 		const next = graphSuccessors(graph, top[0]);
 		if (top[1] < next.length) {
-			const successor = next[top[1]++]!;
+			const successor = next[next.length - 1 - top[1]++]!;
 			if (visited[successor] === 0) {
 				visited[successor] = 1;
 				stack.push([successor, 0]);
@@ -669,6 +698,11 @@ export function formatIr(ir: FamilyIr): string {
 					break;
 				case Op.Closure:
 					parts.push(ir.closures[ir.a[index]!]!);
+					break;
+				case Op.MathCall:
+					parts.push(
+						`${MATH_INTRINSICS[ir.a[index]!]!.name}(${operandsOf(ir.b[index]!, ir.c[index]!)})`,
+					);
 					break;
 				case Op.CaptureRead:
 					parts.push(ir.bindings[ir.a[index]!]!);

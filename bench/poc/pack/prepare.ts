@@ -15,6 +15,7 @@ import { parseArgs } from "node:util";
 import { artifactFileDigest, copyPrivately } from "../../../src/artifact-store.ts";
 import { ccExtraFlags, sanitizerMode } from "../../../src/build-flags.ts";
 import { maligatorCacheDirectory } from "../../../src/cache-root.ts";
+import { PACK_ABI_VERSION } from "../../../src/compiler/abi.ts";
 import { resolveNativeBuildContext } from "../../../src/native-build-context.ts";
 import { ensureNativeArtifacts, runtimeHeaderHash } from "../../../src/runtime-build.ts";
 import type { NativeArtifacts } from "../../../src/runtime-build.ts";
@@ -22,13 +23,13 @@ import { toolArguments } from "../../../src/toolchain.ts";
 import { repositoryRoot } from "../manifest.ts";
 
 /**
- * Everything an application link needs from a prepared runtime pack, contract v3.
+ * Everything an application link needs from a prepared runtime pack, contract v4.
  * An application links with Apple `ld` as `ld -o <out> <objects> <linkInputs>
  * <linkArgs>`. Inputs are absolute paths inside the content-addressed pack directory;
  * the default image is an archive member, so `-all_load` must not be added.
  */
 export interface RuntimePack {
-	readonly abiVersion: 3;
+	readonly abiVersion: typeof PACK_ABI_VERSION;
 	readonly identity: string;
 	readonly linkInputs: ReadonlyArray<string>;
 	readonly linkArgs: ReadonlyArray<string>;
@@ -59,7 +60,7 @@ export interface PreparedPack {
 	readonly phasesMs: Readonly<Record<string, number>>;
 }
 
-const PACK_SCHEMA = "maligator-poc-runtime-pack-3";
+const PACK_SCHEMA = `maligator-poc-runtime-pack-${PACK_ABI_VERSION}`;
 const sourceDirectory = path.join(import.meta.dirname, "src");
 const runtimeDirectory = path.join(repositoryRoot, "runtime");
 // The pack's runtime matches the PoC target: no eval, no realms, locked primordials.
@@ -180,7 +181,8 @@ function packEnvironment(options: PreparePackOptions): NodeJS.ProcessEnv {
 function readHit(packJson: string, identity: string): RuntimePack | undefined {
 	if (!existsSync(packJson)) return undefined;
 	const pack = JSON.parse(readFileSync(packJson, "utf8")) as RuntimePack;
-	if (pack.abiVersion !== 3 || pack.identity !== identity) return undefined;
+	if (pack.abiVersion !== PACK_ABI_VERSION || pack.identity !== identity)
+		return undefined;
 	return pack.linkInputs.every((input) => existsSync(input)) ? pack : undefined;
 }
 
@@ -351,7 +353,7 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 
 		const libraries = path.join(directory, "lib");
 		const pack: RuntimePack = {
-			abiVersion: 3,
+			abiVersion: PACK_ABI_VERSION,
 			identity,
 			linkInputs: [
 				path.join(directory, "objects", "pack_main.o"),

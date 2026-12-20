@@ -31,23 +31,26 @@ export const Cond = {
 
 export type Condition = (typeof Cond)[keyof typeof Cond];
 
-function check(condition: boolean, message: string): void {
-	if (!condition) throw new RangeError(`arm64: ${message}`);
+/** Messages are built only on failure, since encoders run for every instruction. */
+function fail(message: string): never {
+	throw new RangeError(`arm64: ${message}`);
 }
 
 function register(value: Register): number {
-	check(Number.isInteger(value) && value >= 0 && value <= 31, `register ${value}`);
+	if (!(Number.isInteger(value) && value >= 0 && value <= 31)) fail(`register ${value}`);
 	return value;
 }
 
 function unsigned(value: number, bits: number, what: string): number {
-	check(Number.isInteger(value) && value >= 0 && value < 2 ** bits, `${what} ${value}`);
+	if (!(Number.isInteger(value) && value >= 0 && value < 2 ** bits))
+		fail(`${what} ${value}`);
 	return value;
 }
 
 /** STP x<a>, x<b>, [x<base>, #offset]! */
 export function stpPre(a: Register, b: Register, base: Register, offset: number): number {
-	check(offset % 8 === 0 && offset >= -512 && offset <= 504, `stp offset ${offset}`);
+	if (!(offset % 8 === 0 && offset >= -512 && offset <= 504))
+		fail(`stp offset ${offset}`);
 	return (
 		(0xa9800000 |
 			(((offset / 8) & 0x7f) << 15) |
@@ -65,7 +68,8 @@ export function ldpPost(
 	base: Register,
 	offset: number,
 ): number {
-	check(offset % 8 === 0 && offset >= -512 && offset <= 504, `ldp offset ${offset}`);
+	if (!(offset % 8 === 0 && offset >= -512 && offset <= 504))
+		fail(`ldp offset ${offset}`);
 	return (
 		(0xa8c00000 |
 			(((offset / 8) & 0x7f) << 15) |
@@ -218,7 +222,7 @@ export function movkWHigh(d: Register, imm16: number): number {
 
 /** STR x<t>, [x<n>, #offset] with an unsigned, 8-byte scaled offset. */
 export function str(t: Register, n: Register, offset: number): number {
-	check(offset % 8 === 0, `str offset ${offset}`);
+	if (offset % 8 !== 0) fail(`str offset ${offset}`);
 	return (
 		(0xf9000000 |
 			(unsigned(offset / 8, 12, "str offset") << 10) |
@@ -230,7 +234,7 @@ export function str(t: Register, n: Register, offset: number): number {
 
 /** LDR x<t>, [x<n>, #offset] with an unsigned, 8-byte scaled offset. */
 export function ldr(t: Register, n: Register, offset: number): number {
-	check(offset % 8 === 0, `ldr offset ${offset}`);
+	if (offset % 8 !== 0) fail(`ldr offset ${offset}`);
 	return (
 		(0xf9400000 |
 			(unsigned(offset / 8, 12, "ldr offset") << 10) |
@@ -321,6 +325,308 @@ export function movSp(d: Register, n: Register): number {
 	return addImm(d, n, 0);
 }
 
+/** ADD x<d>, x<n>, x<m> */
+export function add(d: Register, n: Register, m: Register): number {
+	return (0x8b000000 | (register(m) << 16) | (register(n) << 5) | register(d)) >>> 0;
+}
+
+/** ADD x<d>, x<n>, x<m>, LSL #amount */
+export function addLsl(d: Register, n: Register, m: Register, amount: number): number {
+	return (
+		(0x8b000000 |
+			(register(m) << 16) |
+			(unsigned(amount, 6, "add shift") << 10) |
+			(register(n) << 5) |
+			register(d)) >>>
+		0
+	);
+}
+
+/** CMP x<n>, x<m>, LSR #amount */
+export function cmpLsr(n: Register, m: Register, amount: number): number {
+	return (
+		(0xeb40001f |
+			(register(m) << 16) |
+			(unsigned(amount, 6, "cmp shift") << 10) |
+			(register(n) << 5)) >>>
+		0
+	);
+}
+
+/** AND x<d>, x<n>, #bitmask */
+export function andImm(d: Register, n: Register, bitmask: bigint): number {
+	const encoded = logicalImmediate(bitmask);
+	if (encoded === undefined) fail(`and immediate ${bitmask.toString(16)}`);
+	return (0x92000000 | (encoded << 10) | (register(n) << 5) | register(d)) >>> 0;
+}
+
+/** TST w<n>, #bitmask */
+export function tstWImm(n: Register, bitmask: number): number {
+	const pattern = BigInt(bitmask >>> 0);
+	const encoded = logicalImmediate(pattern | (pattern << 32n));
+	if (encoded === undefined) fail(`tst immediate ${bitmask.toString(16)}`);
+	return (0x7200001f | (encoded << 10) | (register(n) << 5)) >>> 0;
+}
+
+/** LDRH w<t>, [x<n>, #offset] */
+export function ldrh(t: Register, n: Register, offset: number): number {
+	if (offset % 2 !== 0) fail(`ldrh offset ${offset}`);
+	return (
+		(0x79400000 |
+			(unsigned(offset / 2, 12, "ldrh offset") << 10) |
+			(register(n) << 5) |
+			register(t)) >>>
+		0
+	);
+}
+
+/** LDR w<t>, [x<n>, #offset] */
+export function ldrW(t: Register, n: Register, offset: number): number {
+	if (offset % 4 !== 0) fail(`ldr w offset ${offset}`);
+	return (
+		(0xb9400000 |
+			(unsigned(offset / 4, 12, "ldr w offset") << 10) |
+			(register(n) << 5) |
+			register(t)) >>>
+		0
+	);
+}
+
+/** LDR x<t>, [x<n>, w<m>, UXTW #3]: the 64-bit element at an unsigned 32-bit index. */
+export function ldrIndexed(t: Register, n: Register, m: Register): number {
+	return (0xf8605800 | (register(m) << 16) | (register(n) << 5) | register(t)) >>> 0;
+}
+
+/** STR x<t>, [x<n>, w<m>, UXTW #3] */
+export function strIndexed(t: Register, n: Register, m: Register): number {
+	return (0xf8205800 | (register(m) << 16) | (register(n) << 5) | register(t)) >>> 0;
+}
+
+/** ADD x<d>, x<n>, x<m>, LSR #amount */
+export function addLsr(d: Register, n: Register, m: Register, amount: number): number {
+	return (
+		(0x8b400000 |
+			(register(m) << 16) |
+			(unsigned(amount, 6, "add shift") << 10) |
+			(register(n) << 5) |
+			register(d)) >>>
+		0
+	);
+}
+
+/** AND w<d>, w<n>, #(2^bits - 1) */
+export function andWLowBits(d: Register, n: Register, bits: number): number {
+	if (!(bits >= 1 && bits <= 31)) fail(`and low bits ${bits}`);
+	return (0x12000000 | ((bits - 1) << 10) | (register(n) << 5) | register(d)) >>> 0;
+}
+
+/** CSNEG w<d>, w<n>, w<m>, <cond>: w<n> when the condition holds, else -w<m>. */
+export function csnegW(d: Register, n: Register, m: Register, cond: Condition): number {
+	return (
+		(0x5a800400 |
+			(register(m) << 16) |
+			(cond << 12) |
+			(register(n) << 5) |
+			register(d)) >>>
+		0
+	);
+}
+
+/** SXTW x<d>, w<n> */
+export function sxtw(d: Register, n: Register): number {
+	return (0x93407c00 | (register(n) << 5) | register(d)) >>> 0;
+}
+
+/** SMULH x<d>, x<n>, x<m>: the high 64 bits of the signed 128-bit product. */
+export function smulh(d: Register, n: Register, m: Register): number {
+	return (0x9b407c00 | (register(m) << 16) | (register(n) << 5) | register(d)) >>> 0;
+}
+
+/** ADDS x<d>, x<n>, #imm: sets V on signed 64-bit overflow. */
+export function addsImm(d: Register, n: Register, imm: number): number {
+	return (
+		(0xb1000000 |
+			(unsigned(imm, 12, "adds immediate") << 10) |
+			(register(n) << 5) |
+			register(d)) >>>
+		0
+	);
+}
+
+/** CMP x<n>, #imm */
+export function cmpImm(n: Register, imm: number): number {
+	return (
+		(0xf100001f | (unsigned(imm, 12, "cmp immediate") << 10) | (register(n) << 5)) >>> 0
+	);
+}
+
+/** SDIV x<d>, x<n>, x<m> */
+export function sdiv(d: Register, n: Register, m: Register): number {
+	return (0x9ac00c00 | (register(m) << 16) | (register(n) << 5) | register(d)) >>> 0;
+}
+
+/** MSUB x<d>, x<n>, x<m>, x<a>: x<a> - x<n> * x<m>. */
+export function msub(d: Register, n: Register, m: Register, a: Register): number {
+	return (
+		(0x9b008000 |
+			(register(m) << 16) |
+			(register(a) << 10) |
+			(register(n) << 5) |
+			register(d)) >>>
+		0
+	);
+}
+
+/** CSEL x<d>, x<n>, x<m>, <cond> */
+export function csel(d: Register, n: Register, m: Register, cond: Condition): number {
+	return (
+		(0x9a800000 |
+			(register(m) << 16) |
+			(cond << 12) |
+			(register(n) << 5) |
+			register(d)) >>>
+		0
+	);
+}
+
+/** LDRB w<t>, [x<n>, #offset] */
+export function ldrb(t: Register, n: Register, offset: number): number {
+	return (
+		(0x39400000 |
+			(unsigned(offset, 12, "ldrb offset") << 10) |
+			(register(n) << 5) |
+			register(t)) >>>
+		0
+	);
+}
+
+/** A double-precision register, v0-v31. */
+export type FRegister = number;
+
+function threeFp(base: number, d: FRegister, n: FRegister, m: FRegister): number {
+	return (base | (register(m) << 16) | (register(n) << 5) | register(d)) >>> 0;
+}
+
+function twoFp(base: number, d: FRegister, n: Register): number {
+	return (base | (register(n) << 5) | register(d)) >>> 0;
+}
+
+/** FADD d<d>, d<n>, d<m> */
+export const fadd = (d: FRegister, n: FRegister, m: FRegister) =>
+	threeFp(0x1e602800, d, n, m);
+/** FSUB d<d>, d<n>, d<m> */
+export const fsub = (d: FRegister, n: FRegister, m: FRegister) =>
+	threeFp(0x1e603800, d, n, m);
+/** FMUL d<d>, d<n>, d<m> */
+export const fmul = (d: FRegister, n: FRegister, m: FRegister) =>
+	threeFp(0x1e600800, d, n, m);
+/** FDIV d<d>, d<n>, d<m> */
+export const fdiv = (d: FRegister, n: FRegister, m: FRegister) =>
+	threeFp(0x1e601800, d, n, m);
+/** FMAX d<d>, d<n>, d<m>: NaN when either is NaN, and +0 above -0, as `Math.max`. */
+export const fmax = (d: FRegister, n: FRegister, m: FRegister) =>
+	threeFp(0x1e604800, d, n, m);
+/** FMIN d<d>, d<n>, d<m>: NaN when either is NaN, and -0 below +0, as `Math.min`. */
+export const fmin = (d: FRegister, n: FRegister, m: FRegister) =>
+	threeFp(0x1e605800, d, n, m);
+/** FSQRT d<d>, d<n> */
+export const fsqrt = (d: FRegister, n: FRegister) => twoFp(0x1e61c000, d, n);
+/** FABS d<d>, d<n> */
+export const fabs = (d: FRegister, n: FRegister) => twoFp(0x1e60c000, d, n);
+/** FNEG d<d>, d<n> */
+export const fneg = (d: FRegister, n: FRegister) => twoFp(0x1e614000, d, n);
+/** FMOV d<d>, d<n> */
+export const fmovD = (d: FRegister, n: FRegister) => twoFp(0x1e604000, d, n);
+/** FRINTM d<d>, d<n>: round toward minus infinity. */
+export const frintm = (d: FRegister, n: FRegister) => twoFp(0x1e654000, d, n);
+/** FRINTP d<d>, d<n>: round toward plus infinity. */
+export const frintp = (d: FRegister, n: FRegister) => twoFp(0x1e64c000, d, n);
+/** FRINTZ d<d>, d<n>: round toward zero. */
+export const frintz = (d: FRegister, n: FRegister) => twoFp(0x1e65c000, d, n);
+/** FMOV d<d>, x<n>: the bits of a general register. */
+export const fmovFromX = (d: FRegister, n: Register) => twoFp(0x9e670000, d, n);
+/** FMOV x<d>, d<n>: the bits of a double register. */
+export const fmovToX = (d: Register, n: FRegister) => twoFp(0x9e660000, d, n);
+/** SCVTF d<d>, w<n> */
+export const scvtfW = (d: FRegister, n: Register) => twoFp(0x1e620000, d, n);
+/** SCVTF d<d>, x<n> */
+export const scvtfX = (d: FRegister, n: Register) => twoFp(0x9e620000, d, n);
+/** FCVTZS w<d>, d<n>: truncates, saturating at the int32 bounds; NaN gives 0. */
+export const fcvtzsW = (d: Register, n: FRegister) => twoFp(0x1e780000, d, n);
+/** FCVTZS x<d>, d<n>: truncates, saturating at the int64 bounds; NaN gives 0. */
+export const fcvtzsX = (d: Register, n: FRegister) => twoFp(0x9e780000, d, n);
+
+/** FCMP d<n>, d<m>. Unordered sets C and V, so MI, LS, GT, GE and EQ are false for NaN. */
+export function fcmp(n: FRegister, m: FRegister): number {
+	return (0x1e602000 | (register(m) << 16) | (register(n) << 5)) >>> 0;
+}
+
+/** FCMP d<n>, #0.0 */
+export function fcmpZero(n: FRegister): number {
+	return (0x1e602008 | (register(n) << 5)) >>> 0;
+}
+
+/** FCSEL d<d>, d<n>, d<m>, <cond> */
+export function fcsel(d: FRegister, n: FRegister, m: FRegister, cond: Condition): number {
+	return (
+		(0x1e600c00 |
+			(register(m) << 16) |
+			(cond << 12) |
+			(register(n) << 5) |
+			register(d)) >>>
+		0
+	);
+}
+
+const doubleBits = new DataView(new ArrayBuffer(8));
+
+/** The FMOV immediate encoding of a double, or undefined when it has none. */
+export function fmovImmediate(value: number): number | undefined {
+	doubleBits.setFloat64(0, value, true);
+	const low = doubleBits.getUint32(0, true);
+	const high = doubleBits.getUint32(4, true);
+	// VFPExpandImm: sign a, exponent NOT(b):bbbbbbbb:cd, fraction efgh then 48 zeros.
+	if (low !== 0 || (high & 0xffff) !== 0) return undefined;
+	const exponent = (high >>> 20) & 0x7ff;
+	const top = exponent >> 2;
+	if (top !== 0b1_0000_0000 && top !== 0b0_1111_1111) return undefined;
+	return (
+		((high >>> 31) << 7) |
+		((top & 1) << 6) |
+		((exponent & 0b11) << 4) |
+		((high >>> 16) & 0xf)
+	);
+}
+
+/** FMOV d<d>, #imm8 */
+export function fmovImm(d: FRegister, imm8: number): number {
+	return (0x1e601000 | (unsigned(imm8, 8, "fmov immediate") << 13) | register(d)) >>> 0;
+}
+
+/** LDR d<t>, [x<n>, #offset] with an unsigned, 8-byte scaled offset. */
+export function ldrD(t: FRegister, n: Register, offset: number): number {
+	if (offset % 8 !== 0) fail(`ldr offset ${offset}`);
+	return (
+		(0xfd400000 |
+			(unsigned(offset / 8, 12, "ldr offset") << 10) |
+			(register(n) << 5) |
+			register(t)) >>>
+		0
+	);
+}
+
+/** STR d<t>, [x<n>, #offset] with an unsigned, 8-byte scaled offset. */
+export function strD(t: FRegister, n: Register, offset: number): number {
+	if (offset % 8 !== 0) fail(`str offset ${offset}`);
+	return (
+		(0xfd000000 |
+			(unsigned(offset / 8, 12, "str offset") << 10) |
+			(register(n) << 5) |
+			register(t)) >>>
+		0
+	);
+}
+
 export const RET = 0xd65f03c0;
 
 /** Sign-extends the low `bits` of an encoded field. */
@@ -392,9 +698,143 @@ type LabelFixup =
 			readonly label: number;
 			readonly kind: "cbz" | "cbnz";
 			readonly reg: Register;
+			/** The 64-bit form, testing all of x<reg>. */
+			readonly wide: boolean;
 	  };
 
 /** Collects instructions, binds local labels and records relocations. */
+/** `constantWords` for x0, per constant; a family repeats the same few constants. */
+const constantSequences = new Map<bigint, ReadonlyArray<number>>();
+
+/**
+ * The shortest sequence that puts a 64-bit constant in x<d>: MOVZ or MOVN with MOVKs
+ * for the remaining halfwords, or an ORR of a bitmask immediate, alone or followed by
+ * one MOVK. The ORR forms cover repeating patterns such as division multipliers.
+ */
+function constantWords(d: Register, value: bigint): Array<number> {
+	const parts = [0, 1, 2, 3].map((hw) => Number((value >> BigInt(16 * hw)) & 0xffffn));
+	const fill = (word: number, first: (part: number, hw: number) => number) => {
+		const words: Array<number> = [];
+		parts.forEach((part, hw) => {
+			if (part === word) return;
+			words.push(words.length === 0 ? first(part, hw) : movk(d, part, hw));
+		});
+		return words.length === 0 ? [first(word, 0)] : words;
+	};
+	let best = fill(0, (part, hw) => movz(d, part, hw));
+	const inverted = fill(0xffff, (part, hw) => movn(d, ~part & 0xffff, hw));
+	if (inverted.length < best.length) best = inverted;
+	if (best.length <= 1) return best;
+	const direct = logicalImmediate(value);
+	if (direct !== undefined) return [orrImmediate(d, direct)];
+	if (best.length <= 2) return best;
+	for (let hw = 0; hw < 4; hw++) {
+		const shift = BigInt(16 * hw);
+		const others = value & ~(0xffffn << shift);
+		for (const candidate of new Set([0, 0xffff, ...parts])) {
+			const encoded = logicalImmediate(others | (BigInt(candidate) << shift));
+			if (encoded !== undefined)
+				return [orrImmediate(d, encoded), movk(d, parts[hw]!, hw)];
+		}
+	}
+	return best;
+}
+
+/** MOVN x<d>, #imm16, LSL #(16 * hw) */
+function movn(d: Register, imm16: number, hw: number): number {
+	return (0x92800000 | (hw << 21) | (imm16 << 5) | register(d)) >>> 0;
+}
+
+/** ORR x<d>, xzr, #bitmask, with the N:immr:imms field `logicalImmediate` encodes. */
+function orrImmediate(d: Register, encoded: number): number {
+	return (0xb20003e0 | (encoded << 10) | register(d)) >>> 0;
+}
+
+/**
+ * The 13-bit N:immr:imms field of a 64-bit bitmask immediate: a rotated run of ones
+ * repeated in elements of 2 to 64 bits. Undefined when `value` has no such form,
+ * which includes all zeros and all ones. Constant materialization asks this for
+ * every candidate, so it works in constant time on 32-bit halves.
+ */
+function logicalImmediate(value: bigint): number | undefined {
+	const low = Number(value & 0xffff_ffffn);
+	const high = Number((value >> 32n) & 0xffff_ffffn);
+	if (low === high) return elementImmediate(low);
+	let start: number;
+	let ones: number;
+	if (isShiftedMask64(value)) {
+		start = trailingZeros64(low, high);
+		if (start < 32) {
+			ones = trailingOnes32(low >>> start);
+			if (ones === 32 - start) ones += trailingOnes32(high);
+		} else {
+			ones = trailingOnes32(high >>> (start - 32));
+		}
+	} else {
+		// 1^a 0^b 1^c: the complement must be one shifted run of ones.
+		if (!isShiftedMask64(~value & 0xffff_ffff_ffff_ffffn)) return undefined;
+		const leading = high === 0xffff_ffff ? 32 + Math.clz32(~low) : Math.clz32(~high);
+		const trailing =
+			low === 0xffff_ffff ? 32 + trailingZeros32(~high) : trailingZeros32(~low);
+		start = 64 - leading;
+		ones = leading + trailing;
+	}
+	return (1 << 12) | (((64 - start) & 63) << 6) | (ones - 1);
+}
+
+/** `logicalImmediate` for a value whose halves are equal: an element of at most 32 bits. */
+function elementImmediate(pattern: number): number | undefined {
+	let size = 32;
+	while (size > 2) {
+		const half = size / 2;
+		const mask = 2 ** half - 1;
+		if ((pattern & mask) !== ((pattern >>> half) & mask)) break;
+		size = half;
+	}
+	const mask = size === 32 ? 0xffff_ffff : 2 ** size - 1;
+	const element = (pattern & mask) >>> 0;
+	if (element === 0 || element === mask) return undefined;
+	let start: number;
+	let ones: number;
+	if (isShiftedMask32(element)) {
+		start = trailingZeros32(element);
+		ones = trailingZeros32(~(element >>> start));
+	} else {
+		// Fill the bits above the element so the wrapped run reads as 1^a 0^b 1^c in 32 bits.
+		const filled = (element | ~mask) >>> 0;
+		if (!isShiftedMask32(~filled >>> 0)) return undefined;
+		const leading = Math.clz32(~filled);
+		start = 32 - leading;
+		ones = leading + trailingZeros32(~filled) - (32 - size);
+	}
+	const immr = (size - start) & (size - 1);
+	const imms = ((~(size - 1) << 1) & 0x3f) | (ones - 1);
+	return (immr << 6) | imms;
+}
+
+function isShiftedMask32(value: number): boolean {
+	const filled = (value | (value - 1)) >>> 0;
+	return value !== 0 && ((filled + 1) & filled) === 0;
+}
+
+function isShiftedMask64(value: bigint): boolean {
+	const filled = value | (value - 1n);
+	return value !== 0n && ((filled + 1n) & filled) === 0n;
+}
+
+/** Trailing zeros of a nonzero 32-bit value. */
+function trailingZeros32(value: number): number {
+	return 31 - Math.clz32(value & -value);
+}
+
+function trailingOnes32(value: number): number {
+	return value === 0xffff_ffff ? 32 : trailingZeros32(~value);
+}
+
+function trailingZeros64(low: number, high: number): number {
+	return low !== 0 ? trailingZeros32(low) : 32 + trailingZeros32(high);
+}
+
 export class Assembler {
 	#words: Array<number> = [];
 	#labels: Array<number> = [];
@@ -415,7 +855,7 @@ export class Assembler {
 	}
 
 	bind(label: number): void {
-		check(this.#labels[label] === -1, `label ${label} bound twice`);
+		if (this.#labels[label] !== -1) fail(`label ${label} bound twice`);
 		this.#labels[label] = this.#words.length;
 	}
 
@@ -436,13 +876,13 @@ export class Assembler {
 		this.b(label);
 	}
 
-	/** TBZ w<reg>, #bit, label (within 32 KiB). */
+	/** TBZ <reg>, #bit, label (within 32 KiB); bits 32-63 test the x register. */
 	tbz(reg: Register, bit: number, label: number): void {
 		this.#fixups.push({ at: this.#words.length, label, kind: "tbz", reg, bit });
 		this.#words.push(0);
 	}
 
-	/** TBNZ w<reg>, #bit, label (within 32 KiB). */
+	/** TBNZ <reg>, #bit, label (within 32 KiB); bits 32-63 test the x register. */
 	tbnz(reg: Register, bit: number, label: number): void {
 		this.#fixups.push({ at: this.#words.length, label, kind: "tbnz", reg, bit });
 		this.#words.push(0);
@@ -450,13 +890,25 @@ export class Assembler {
 
 	/** CBZ w<reg>, label (within 1 MiB). */
 	cbzW(reg: Register, label: number): void {
-		this.#fixups.push({ at: this.#words.length, label, kind: "cbz", reg });
+		this.#fixups.push({ at: this.#words.length, label, kind: "cbz", reg, wide: false });
 		this.#words.push(0);
 	}
 
 	/** CBNZ w<reg>, label (within 1 MiB). */
 	cbnzW(reg: Register, label: number): void {
-		this.#fixups.push({ at: this.#words.length, label, kind: "cbnz", reg });
+		this.#fixups.push({ at: this.#words.length, label, kind: "cbnz", reg, wide: false });
+		this.#words.push(0);
+	}
+
+	/** CBZ x<reg>, label (within 1 MiB). */
+	cbz(reg: Register, label: number): void {
+		this.#fixups.push({ at: this.#words.length, label, kind: "cbz", reg, wide: true });
+		this.#words.push(0);
+	}
+
+	/** CBNZ x<reg>, label (within 1 MiB). */
+	cbnz(reg: Register, label: number): void {
+		this.#fixups.push({ at: this.#words.length, label, kind: "cbnz", reg, wide: true });
 		this.#words.push(0);
 	}
 
@@ -476,24 +928,20 @@ export class Assembler {
 
 	/** Materializes a 64-bit constant with MOVZ and the fewest MOVKs. */
 	movConstant(d: Register, value: bigint): void {
-		const parts = [0, 1, 2, 3].map((hw) => Number((value >> BigInt(16 * hw)) & 0xffffn));
-		const first = parts.findIndex((part) => part !== 0);
-		if (first === -1) {
-			this.emit(movz(d, 0, 0));
-			return;
+		const key = BigInt.asUintN(64, value);
+		let words = constantSequences.get(key);
+		if (words === undefined) {
+			words = constantWords(0, key);
+			constantSequences.set(key, words);
 		}
-		this.emit(movz(d, parts[first]!, first));
-		for (let hw = first + 1; hw < 4; hw++) {
-			if (parts[hw] !== 0) this.emit(movk(d, parts[hw]!, hw));
-		}
+		// Every form in the sequence names its destination in bits 0-4.
+		for (const word of words) this.emit((word | register(d)) >>> 0);
 	}
 
 	/** Materializes an int32 in w<d>, clearing the upper half of x<d>. */
 	movInt32(d: Register, value: number): void {
-		check(
-			Number.isInteger(value) && value >= -(2 ** 31) && value < 2 ** 31,
-			`int32 ${value}`,
-		);
+		if (!(Number.isInteger(value) && value >= -(2 ** 31) && value < 2 ** 31))
+			fail(`int32 ${value}`);
 		if (value >= 0 && value <= 0xffff) this.emit(movzW(d, value));
 		else if (value < 0 && value >= -0x10000) this.emit(movnW(d, ~value & 0xffff));
 		else {
@@ -505,39 +953,38 @@ export class Assembler {
 	finish(): { code: Uint8Array; relocations: ReadonlyArray<Relocation> } {
 		for (const fixup of this.#fixups) {
 			const target = this.#labels[fixup.label];
-			check(target !== undefined && target >= 0, `unbound label ${fixup.label}`);
-			const delta = target! - fixup.at;
+			if (target === undefined || target < 0) fail(`unbound label ${fixup.label}`);
+			const delta = target - fixup.at;
 			let word: number;
 			switch (fixup.kind) {
 				case "b":
-					check(delta >= -(2 ** 25) && delta < 2 ** 25, `b displacement ${delta}`);
+					if (!(delta >= -(2 ** 25) && delta < 2 ** 25)) fail(`b displacement ${delta}`);
 					word = 0x14000000 | (delta & 0x3ffffff);
 					break;
 				case "bcond":
-					check(delta >= -(2 ** 18) && delta < 2 ** 18, `b.cond displacement ${delta}`);
+					if (!(delta >= -(2 ** 18) && delta < 2 ** 18))
+						fail(`b.cond displacement ${delta}`);
 					word = 0x54000000 | ((delta & 0x7ffff) << 5) | fixup.cond;
 					break;
 				case "cbz":
 				case "cbnz":
-					check(
-						delta >= -(2 ** 18) && delta < 2 ** 18,
-						`${fixup.kind} displacement ${delta}`,
-					);
+					if (!(delta >= -(2 ** 18) && delta < 2 ** 18))
+						fail(`${fixup.kind} displacement ${delta}`);
 					word =
 						(fixup.kind === "cbz" ? 0x34000000 : 0x35000000) |
+						(fixup.wide ? 0x80000000 : 0) |
 						((delta & 0x7ffff) << 5) |
 						register(fixup.reg);
 					break;
 				case "tbz":
 				case "tbnz":
-					check(
-						delta >= -(2 ** 13) && delta < 2 ** 13,
-						`${fixup.kind} displacement ${delta}`,
-					);
-					unsigned(fixup.bit, 5, `${fixup.kind} bit`);
+					if (!(delta >= -(2 ** 13) && delta < 2 ** 13))
+						fail(`${fixup.kind} displacement ${delta}`);
+					unsigned(fixup.bit, 6, `${fixup.kind} bit`);
 					word =
 						(fixup.kind === "tbz" ? 0x36000000 : 0x37000000) |
-						(fixup.bit << 19) |
+						((fixup.bit >> 5) << 31) |
+						((fixup.bit & 31) << 19) |
 						((delta & 0x3fff) << 5) |
 						register(fixup.reg);
 					break;

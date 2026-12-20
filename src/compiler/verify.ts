@@ -13,6 +13,8 @@ import {
 	forEachValueOperand,
 	hasOperandList,
 	isTerminator,
+	LAST_OP,
+	MATH_INTRINSICS,
 	Op,
 } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
@@ -130,6 +132,12 @@ export function verifySsa(ir: FamilyIr): void {
 			case Op.CallMethod:
 				if (c < 1) fail(`v${index}: method call without a receiver`);
 				break;
+			case Op.MathCall: {
+				const intrinsic = MATH_INTRINSICS[a];
+				if (!inRange(a, MATH_INTRINSICS.length) || c < Math.max(intrinsic!.arity, 0))
+					fail(`v${index}: Math call ${a} with ${c} arguments`);
+				break;
+			}
 			case Op.Jump:
 				if (!inRange(a, ir.blocks)) fail(`v${index}: jump target ${a}`);
 				if (a === 0) fail(`v${index}: jump to the entry block`);
@@ -147,7 +155,7 @@ export function verifySsa(ir: FamilyIr): void {
 		}
 		if (hasOperandList(op) && !listInRange(b, c))
 			fail(`v${index}: operand list ${b}+${c} out of range`);
-		if (op < Op.Param || op > Op.Branch) fail(`v${index}: unknown operation ${op}`);
+		if (op < Op.Param || op > LAST_OP) fail(`v${index}: unknown operation ${op}`);
 	}
 
 	// Number each terminator's two possible edges. A predecessor list links edge
@@ -294,9 +302,21 @@ const LDP_FRAME = 0xa8c17bfd; // ldp x29, x30, [sp], #16
 const PROBE = 0xf90003ff; // str xzr, [sp]
 const SCRATCH_BASE = 17;
 const littleEndian = new Uint8Array(Uint32Array.of(1).buffer)[0] === 1;
-const instructionClass = { loadStore: 1, branch: 2, return: 3, addSub: 4 } as const;
+const instructionClass = {
+	loadStore: 1,
+	branch: 2,
+	return: 3,
+	addSub: 4,
+	otherLoadStore: 5,
+} as const;
 const instructionClasses = new Uint8Array(256);
+// 64-bit general and double loads and stores share the scaled unsigned-offset form.
 instructionClasses[0xf9] = instructionClass.loadStore;
+instructionClasses[0xfd] = instructionClass.loadStore;
+// Byte, halfword and word accesses and the register-offset and unscaled forms, which
+// code never bases on the frame, so they need no bounds of their own.
+for (const opcode of [0x38, 0x39, 0x78, 0x79, 0xb8, 0xb9, 0xf8])
+	instructionClasses[opcode] = instructionClass.otherLoadStore;
 // These ranges cover the high bytes accepted by decodeLocalBranch.
 for (const opcode of [0x14, 0x34, 0xb4])
 	instructionClasses.fill(instructionClass.branch, opcode, opcode + 4);
@@ -485,6 +505,11 @@ function verifyInstructions(
 					continue;
 				}
 				break;
+			case instructionClass.otherLoadStore: {
+				const rn = (instruction >>> 5) & 0x1f;
+				if (rn === 31 || rn === SCRATCH_BASE) fail(`unbounded frame access at ${offset}`);
+				break;
+			}
 			case instructionClass.branch: {
 				const target = decodeLocalBranch(instruction, offset);
 				if (target !== undefined && (target < 0 || target >= size || target % 4 !== 0))

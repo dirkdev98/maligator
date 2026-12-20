@@ -78,13 +78,16 @@ function build(space: ReturnType<typeof workspace>, pack: string) {
 	);
 }
 
+// The programs finish in milliseconds; a miscompiled loop fails instead of hanging.
+const RUN_TIMEOUT_MS = 10_000;
+
 function run(command: string, args: ReadonlyArray<string>) {
-	const result = spawnSync(command, args, { encoding: "utf8" });
-	return { stdout: result.stdout, status: result.status };
+	const result = spawnSync(command, args, { encoding: "utf8", timeout: RUN_TIMEOUT_MS });
+	return { stdout: result.stdout, status: result.status, signal: result.signal };
 }
 
 function errorOutput(command: string, args: ReadonlyArray<string>): string {
-	return spawnSync(command, args, { encoding: "utf8" }).stderr;
+	return spawnSync(command, args, { encoding: "utf8", timeout: RUN_TIMEOUT_MS }).stderr;
 }
 
 function buildMatchingNode(
@@ -217,6 +220,158 @@ console.log(values, values.length, values[-1], values[10], values[n])
 		buildMatchingNode(
 			program(`const n = Number(process.argv[2])
 console.log(Math.max(), Math.min(n, 3), Math.floor(Math.sqrt(Math.abs(n) * 10)), Math.round(n * Math.PI), Math.sign(-n))
+`),
+			pack,
+		);
+	});
+
+	test("Math builtins give Node's results for NaN, -0, infinities and halves", () => {
+		buildMatchingNode(
+			program(`const n = Number(process.argv[2])
+const values = [n, -n, n / 0, -n / 0, n - 0.5, n + 0.5, -n - 0.5, n * 0, -(n * 0), 2.5 + n * 0, -2.5 + n * 0, n * 1e300 * 1e10]
+for (let i = 0; i < values.length; i = i + 1) {
+  const v = values[i]
+  console.log(Math.sqrt(v), Math.floor(v), Math.ceil(v), Math.trunc(v), Math.round(v), Math.abs(v))
+  console.log(Math.max(v, -0), Math.min(v, 0), Math.max(v, n, 1), Math.min(v), Math.max(), Math.min())
+}
+`),
+			pack,
+		);
+	});
+
+	test("assigning a Math member throws the locked-primordial TypeError after Node's output before it", () => {
+		const space = workspace({
+			"main.js": `import { replaceSqrt } from "./replace.js"
+const n = Number(process.argv[2])
+const scaled = (x) => x * 100
+let total = 0
+for (let i = 0; i < 4; i = i + 1) total = total + Math.sqrt(i + n) + Math.round(n / 2)
+console.log(total)
+replaceSqrt(scaled)
+console.log(Math.sqrt(n))
+`,
+			"replace.js": "export function replaceSqrt(f) { Math.sqrt = f }\n",
+		});
+		const built = build(space, pack);
+		expect(built.status, built.stderr).toBe(0);
+		const node = run(process.execPath, [space.entry, "7"]);
+		expect(run(space.output, ["7"])).toEqual({
+			stdout: `${node.stdout.split("\n")[0]}\n`,
+			status: 1,
+			signal: null,
+		});
+		expect(errorOutput(space.output, ["7"])).toContain("TypeError");
+	});
+
+	test("int32 arithmetic that leaves the int32 range, makes -0 or divides by zero prints what Node prints", () => {
+		buildMatchingNode(
+			program(`const n = Number(process.argv[2])
+let edge = 0
+for (let i = 2147483640; i < 2147483647; i = i + 1) edge = i
+let j = 2147483645
+for (let k = 0; k < 4; k = k + 1) j = j + 1
+let product = 1
+for (let k = 0; k < 25; k = k + 1) product = product * 3
+let sign = 0
+for (let k = 0; k < 3; k = k + 1) sign = sign * -1
+let low = -2147483647
+for (let k = 0; k < 2; k = k + 1) low = low - 1
+let flipped = 0
+for (let k = 0; k < 2; k = k + 1) flipped = -(flipped - 2147483647 - 1)
+console.log(edge, j, product, sign, low, flipped)
+for (let k = -9; k < 10; k = k + 3) {
+  console.log(k % 4, k % 16, k % -16, k % 1, k % 0, (k * 100003) % 1009, k % n, -k, k * 0, k / 2)
+}
+`),
+			pack,
+		);
+	});
+
+	test("values read after a loop keep Node's results when the loop leaves int32 mid-body", () => {
+		buildMatchingNode(
+			program(`const n = Number(process.argv[2])
+let total = 0
+let grow = 2147483600
+let scaled = 0
+for (let i = 0; i < 40; i = i + 1) {
+  const a = total + i
+  const b = a * 3
+  grow = grow + i
+  scaled = scaled + b
+  total = (b + grow) % 1000
+}
+let sum = 0
+for (let i = 0; i < 30; i = i + 1) {
+  const root = Math.sqrt(i)
+  sum = sum + root + Math.floor(i / n)
+}
+console.log(total, grow, scaled, sum)
+`),
+			pack,
+		);
+	});
+
+	test("arithmetic converts strings, booleans, null and valueOf objects as Node does", () => {
+		buildMatchingNode(
+			program(`const text = process.argv[2]
+const n = Number(text)
+const boxed = { valueOf() { console.log(0); return 7 } }
+let total = 0
+for (let k = 0; k < 2; k = k + 1) total = total + text * k - boxed
+console.log(total, text - n, boxed * n, -text, +boxed, true + n, false * text, text % 5, text * 2)
+`),
+			pack,
+		);
+	});
+
+	test("property reads and writes keep Node's results when shape, storage, prototype role or value kind changes", () => {
+		buildMatchingNode(
+			program(`const n = Number(process.argv[2])
+const points = []
+for (let i = 0; i < 6; i = i + 1) points.push({ x: i, y: i * 2, hits: 0 })
+points.push({ y: 1, x: 2, hits: 0 })
+const grown = { x: 1 }
+grown.a = 1
+grown.b = 2
+grown.c = 3
+grown.y = 4
+grown.hits = 0
+points.push(grown)
+const base = { x: 10, y: 20, hits: 0 }
+const child = { __proto__: base }
+points.push(base)
+let sum = 0
+for (let i = 0; i < 40; i = i + 1) {
+  const point = points[i % points.length]
+  point.hits = point.hits + 1
+  point.x = (point.x + point.y + n) % 1000
+  sum = sum + point.x + child.x
+}
+const holder = { label: 0, inner: 0 }
+for (let i = 0; i < 3; i = i + 1) holder.label = [holder.label, i]
+holder.inner = { v: n }
+holder.inner = holder.inner.v
+console.log(sum, child.x, child.hits, points.map((point) => point.hits).join(), holder.label.join(), holder.inner)
+`),
+			pack,
+		);
+	});
+
+	test("element reads and writes keep Node's results for holes, odd keys and heap values", () => {
+		buildMatchingNode(
+			program(`const text = process.argv[2]
+const n = Number(text)
+const values = [n, n + 1, n + 2, n + 3]
+values[6] = n
+let sum = 0
+for (let i = 0; i < 8; i = i + 1) sum = sum + values[i]
+values[1] = [n]
+values[2] = { v: n }
+values[0] = values[0] + 1
+console.log(sum, values[5], values[-1], values[1.5], values[text], values[-0], values[2].v, values[n], values[1])
+const buckets = [0, 0, 0, 0]
+for (let i = -3; i < 9; i = i + 1) buckets[i % 4] = buckets[i % 4] + i
+console.log(buckets.join(), buckets[-1], buckets[-3])
 `),
 			pack,
 		);

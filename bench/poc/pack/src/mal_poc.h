@@ -5,13 +5,17 @@
 
 /*
  * The C ABI (AAPCS64) a prebuilt PoC runtime pack offers to application objects,
- * contract v3. MalValue is the runtime's NaN-boxed word (runtime/src/value.h) and
- * MalVm and MalEnv stay opaque: an application only passes on the pointers the pack
- * hands it. src/compiler/abi.ts mirrors every constant and layout here.
+ * contract v5. MalValue is the runtime's NaN-boxed word (runtime/src/value.h) and
+ * MalEnv stays opaque. Of MalVm, an application reads only the two words below and
+ * otherwise passes on the pointer the pack hands it. Of heap cells it reads only
+ * the object, array and inline cache fields below, to take a property access's
+ * monomorphic cache hit without a call. src/compiler/abi.ts mirrors every constant
+ * and layout here.
  *
  * Every helper may allocate, collect and run JavaScript unless it says otherwise. A
  * helper that throws leaves the exception pending and returns undefined; the caller
- * tests `mal_poc_exception_pending` before it uses the result. The default image
+ * tests `mal_poc_exception_pending`, or the completion byte below, before it uses
+ * the result. The default image
  * scans native stacks conservatively, so a live heap value must sit in a
  * callee-saved register or in the caller's own stack frame across every helper
  * call, never only in static or malloc'ed memory.
@@ -21,16 +25,68 @@ typedef struct MalVm MalVm;
 typedef struct MalEnv MalEnv;
 
 /* Immediate encodings from runtime/src/value.h that generated code embeds as constants. */
+#define MAL_POC_NULL ((MalValue) 0xFFF9000000000002u)
 #define MAL_POC_UNDEFINED ((MalValue) 0xFFF9000000000003u)
 #define MAL_POC_TRUE ((MalValue) 0xFFF9000000000004u)
 #define MAL_POC_FALSE ((MalValue) 0xFFF9000000000005u)
 #define MAL_POC_INT32_TAG ((MalValue) 0xFFF8000000000000u)
+#define MAL_POC_ARRAY_HOLE ((MalValue) 0xFFF900000000000Au)
+/* Heap references compare at or above this; the low 48 bits address the cell. */
+#define MAL_POC_HEAP_LOW ((MalValue) 0xFFFA000000000000u)
+#define MAL_POC_PAYLOAD_MASK ((MalValue) 0x0000FFFFFFFFFFFFu)
 static inline MalValue mal_poc_int32(int32_t value) {
     return MAL_POC_INT32_TAG | (uint32_t) value;
 }
 
 /* Where a capture vector's first slot lives: offsetof(MalEnv, slots). */
 #define MAL_POC_CAPTURE_SLOTS_OFFSET 24
+
+/*
+ * offsetof(MalVm, completion.kind): a byte that equals MAL_POC_COMPLETION_THROW
+ * exactly while an exception is pending.
+ */
+#define MAL_POC_VM_COMPLETION_KIND_OFFSET 0
+#define MAL_POC_COMPLETION_THROW 1
+
+/*
+ * offsetof(MalVm, semantic_epochs.primordial_bindings): a uint64_t that equals
+ * MAL_POC_SEMANTIC_EPOCH_INITIAL while every global primordial binding such as
+ * `Math` and every builtin it protects, such as `Math.sqrt`, is the realm's own.
+ * It never returns to that value once broken.
+ */
+#define MAL_POC_VM_PRIMORDIAL_EPOCH_OFFSET 110600
+#define MAL_POC_SEMANTIC_EPOCH_INITIAL 1
+
+/*
+ * Cell fields a property hit reads, from runtime/src/{heap,object,array_object}.h.
+ * A hit checks the heap type byte before it reads anything else of the cell: an
+ * ordinary object's shape, its flag halfword's is_prototype bit and storage_kind
+ * bits (zero for compact storage) and its compact fields, or an Array's dense
+ * elements. It stores only when neither the old nor the new value is a heap
+ * reference, which needs no barrier, and otherwise calls the helper.
+ */
+#define MAL_POC_HEAP_TYPE_OFFSET 0
+#define MAL_POC_HEAP_TYPE_OBJECT 4
+#define MAL_POC_HEAP_TYPE_ARRAY 9
+#define MAL_POC_OBJECT_FLAGS_OFFSET 4
+#define MAL_POC_OBJECT_PROTOTYPE_FLAG (1u << 5)
+#define MAL_POC_OBJECT_STORAGE_MASK (3u << 14)
+#define MAL_POC_OBJECT_SHAPE_OFFSET 8
+#define MAL_POC_OBJECT_COMPACT_FIELDS_OFFSET 24
+#define MAL_POC_ARRAY_ELEMENTS_OFFSET 24
+#define MAL_POC_ARRAY_DENSE_COUNT_OFFSET 40
+#define MAL_POC_ARRAY_FLAGS_OFFSET 44
+#define MAL_POC_ARRAY_WRITABLE_FLAG (1u << 4)
+
+/*
+ * The runtime's inline cache inside a MalPocSite: a row in MAL_POC_CACHE_MODE_SHAPE
+ * holds a receiver shape and the field index of the property's own data slot.
+ */
+#define MAL_POC_SITE_CACHE_OFFSET 16
+#define MAL_POC_CACHE_SHAPE_OFFSET 0
+#define MAL_POC_CACHE_SLOT_OFFSET 56
+#define MAL_POC_CACHE_MODE_OFFSET 67
+#define MAL_POC_CACHE_MODE_SHAPE 0
 
 /*
  * The runtime function a closure family compiles to. Each closure family's object

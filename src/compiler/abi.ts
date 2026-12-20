@@ -2,10 +2,11 @@
  * The runtime pack contract generated code is written against: helper symbols,
  * operator codes, value encodings and layouts from `bench/poc/pack/src/mal_poc.h`.
  * The pack checks each layout constant with a static assertion when it is prepared,
- * and a pack declaring another ABI version is rejected before anything links.
+ * or at startup for bitfields, which C cannot assert statically, and a pack
+ * declaring another ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 3;
+export const PACK_ABI_VERSION = 5;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -53,11 +54,18 @@ export const BinaryCode = {
 
 /** NaN-boxed immediates from `runtime/src/value.h`. */
 export const Value = {
+	null: 0xfff9_0000_0000_0002n,
 	undefined: 0xfff9_0000_0000_0003n,
 	true: 0xfff9_0000_0000_0004n,
 	false: 0xfff9_0000_0000_0005n,
 	nan: 0x7ff8_0000_0000_0000n,
 	int32Tag: 0xfff8_0000_0000_0000n,
+	/** An absent slot of an array's dense elements. */
+	hole: 0xfff9_0000_0000_000an,
+	/** The least heap reference; every heap reference compares at or above it, unsigned. */
+	heapLow: 0xfffa_0000_0000_0000n,
+	/** The bits of a heap reference that hold the cell address. */
+	payload: 0x0000_ffff_ffff_ffffn,
 } as const;
 
 /** `value >> 48` (arithmetic) of an int32-tagged value. */
@@ -67,6 +75,54 @@ export const STATIC_CLASS_HIGH = 0xfff9;
 
 /** `offsetof(MalEnv, slots)`: where a capture vector's first slot lives. */
 export const CAPTURE_SLOTS_OFFSET = 24;
+
+/**
+ * `offsetof(MalVm, completion.kind)`, a byte that is `MAL_COMPLETION_THROW` exactly
+ * while an exception is pending, so code tests it inline after a helper call.
+ */
+export const VM_COMPLETION_KIND_OFFSET = 0;
+export const COMPLETION_THROW = 1;
+
+/**
+ * `offsetof(MalVm, semantic_epochs.primordial_bindings)`, a u64 that holds
+ * `MAL_SEMANTIC_EPOCH_INITIAL` until the first write to a global primordial binding
+ * or one of the builtins it protects, and never returns to it. While it does,
+ * reading `Math` and its members runs no code and yields the realm's own builtins.
+ */
+export const VM_PRIMORDIAL_EPOCH_OFFSET = 110_600;
+export const SEMANTIC_EPOCH_INITIAL = 1;
+
+/**
+ * The cell layouts a property access reads inline before it falls back to its
+ * helper. A hit mirrors the runtime's monomorphic cache hit exactly, so it only
+ * reads cells whose heap type byte it has checked, and only stores where neither the
+ * old nor the new value is a heap reference, which needs no GC barrier.
+ */
+export const HEAP_TYPE_OFFSET = 0;
+/** `MalHeapType` bytes of an ordinary object and an Array. */
+export const HeapType = { object: 4, array: 9 } as const;
+/** `MalObject`'s flag halfword, holding `is_prototype` and `storage_kind`. */
+export const OBJECT_FLAGS_OFFSET = 4;
+export const OBJECT_PROTOTYPE_FLAG = 1 << 5;
+/** The `storage_kind` bits; they are zero for compact storage. */
+export const OBJECT_STORAGE_MASK = 3 << 14;
+export const OBJECT_SHAPE_OFFSET = 8;
+/** A compact object's first field, after the object and its prototype word. */
+export const OBJECT_COMPACT_FIELDS_OFFSET = 24;
+/** The `MalInlineCache` inside a `MalPocSite`, and the fields of a monomorphic row. */
+export const SITE_CACHE_OFFSET = 16;
+export const CACHE_SHAPE_OFFSET = 0;
+/** A byte: the field index of a monomorphic own-slot row. */
+export const CACHE_SLOT_OFFSET = 56;
+/** A byte that is `CACHE_MODE_SHAPE` for a monomorphic own-slot row. */
+export const CACHE_MODE_OFFSET = 67;
+export const CACHE_MODE_SHAPE = 0;
+/** `MalArrayObject`'s dense elements, the u32 count of leading dense slots, and flags. */
+export const ARRAY_ELEMENTS_OFFSET = 24;
+export const ARRAY_DENSE_COUNT_OFFSET = 40;
+export const ARRAY_FLAGS_OFFSET = 44;
+/** `dense_elements_writable` in the u32 at `ARRAY_FLAGS_OFFSET`. */
+export const ARRAY_WRITABLE_FLAG = 1 << 4;
 
 /**
  * The section holding one `MalPocDefinition` per closure family. The pack turns

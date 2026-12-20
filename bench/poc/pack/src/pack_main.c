@@ -23,11 +23,45 @@
  */
 extern const MalRuntimeImage mal_runtime_image;
 
+static_assert(MAL_POC_NULL == MAL_VALUE_NULL, "mal_poc.h null encoding");
 static_assert(MAL_POC_UNDEFINED == MAL_VALUE_UNDEFINED, "mal_poc.h undefined encoding");
 static_assert(MAL_POC_TRUE == MAL_VALUE_TRUE, "mal_poc.h true encoding");
 static_assert(MAL_POC_FALSE == MAL_VALUE_FALSE, "mal_poc.h false encoding");
 static_assert(MAL_POC_INT32_TAG == MAL_VALUE_INT32, "mal_poc.h int32 encoding");
+static_assert(MAL_POC_ARRAY_HOLE == MAL_VALUE_ARRAY_HOLE, "mal_poc.h hole encoding");
+static_assert(MAL_POC_HEAP_LOW == MAL_VALUE_STRING, "mal_poc.h least heap reference");
+static_assert(MAL_POC_PAYLOAD_MASK == MAKS_PTR, "mal_poc.h heap payload mask");
+static_assert(MAL_POC_HEAP_TYPE_OFFSET == offsetof(MalHeapHeader, type), "mal_poc.h heap type offset");
+static_assert(sizeof(MalHeapType) == 1, "mal_poc.h heap type size");
+static_assert(MAL_POC_HEAP_TYPE_OBJECT == MAL_HEAP_OBJECT, "mal_poc.h object heap type");
+static_assert(MAL_POC_HEAP_TYPE_ARRAY == MAL_HEAP_ARRAY_OBJECT, "mal_poc.h array heap type");
+static_assert(MAL_POC_OBJECT_SHAPE_OFFSET == offsetof(MalObject, shape), "mal_poc.h object shape");
+static_assert(MAL_POC_OBJECT_FLAGS_OFFSET == offsetof(MalObject, header) + sizeof(MalHeapHeader), "mal_poc.h object flags");
+static_assert(
+    MAL_POC_OBJECT_COMPACT_FIELDS_OFFSET == sizeof(MalObject) + sizeof(void *), "mal_poc.h compact fields");
+static_assert(MAL_OBJECT_COMPACT == 0, "mal_poc.h compact storage kind");
+static_assert(MAL_POC_SITE_CACHE_OFFSET == offsetof(MalPocSite, cache), "mal_poc.h site cache offset");
+static_assert(MAL_POC_CACHE_SHAPE_OFFSET == offsetof(MalInlineCache, shape), "mal_poc.h cache shape");
+static_assert(MAL_POC_CACHE_SLOT_OFFSET == offsetof(MalInlineCache, slot), "mal_poc.h cache slot");
+static_assert(sizeof(((MalInlineCache *) nullptr)->slot) == 1, "mal_poc.h cache slot size");
+static_assert(MAL_POC_CACHE_MODE_OFFSET == offsetof(MalInlineCache, mode), "mal_poc.h cache mode");
+static_assert(sizeof(((MalInlineCache *) nullptr)->mode) == 1, "mal_poc.h cache mode size");
+static_assert(MAL_POC_CACHE_MODE_SHAPE == MAL_IC_MODE_SHAPE, "mal_poc.h shape cache mode");
+static_assert(MAL_POC_ARRAY_ELEMENTS_OFFSET == offsetof(MalArrayObject, elements), "mal_poc.h array elements");
+static_assert(MAL_POC_ARRAY_DENSE_COUNT_OFFSET == offsetof(MalArrayObject, dense_count), "mal_poc.h dense count");
+static_assert(sizeof(((MalArrayObject *) nullptr)->dense_count) == 4, "mal_poc.h dense count size");
+static_assert(
+    MAL_POC_ARRAY_FLAGS_OFFSET == offsetof(MalArrayObject, dense_count) + sizeof(u32), "mal_poc.h array flags");
 static_assert(MAL_POC_CAPTURE_SLOTS_OFFSET == offsetof(MalEnv, slots), "mal_poc.h capture slots");
+static_assert(MAL_POC_VM_COMPLETION_KIND_OFFSET == offsetof(MalVm, completion.kind), "mal_poc.h completion kind");
+static_assert(sizeof(((MalVm *) nullptr)->completion.kind) == 1, "mal_poc.h completion kind size");
+static_assert(MAL_POC_COMPLETION_THROW == MAL_COMPLETION_THROW, "mal_poc.h throw completion");
+static_assert(
+    MAL_POC_VM_PRIMORDIAL_EPOCH_OFFSET == offsetof(MalVm, semantic_epochs.primordial_bindings),
+    "mal_poc.h primordial epoch"
+);
+static_assert(sizeof(((MalVm *) nullptr)->semantic_epochs.primordial_bindings) == 8, "mal_poc.h primordial epoch size");
+static_assert(MAL_POC_SEMANTIC_EPOCH_INITIAL == MAL_SEMANTIC_EPOCH_INITIAL, "mal_poc.h initial epoch");
 static_assert(sizeof(MalPocDefinition) == 16, "mal_poc.h definition row size");
 static_assert(offsetof(MalPocDefinition, length) == 8, "mal_poc.h definition row layout");
 static_assert(sizeof(MalPocName) == 16, "mal_poc.h name row size");
@@ -95,7 +129,32 @@ MalValue mal_poc_entry(
     return mal_app_main(vm);
 }
 
+/*
+ * Generated code tests these bitfields inline, and C can't assert a bitfield's
+ * position statically. A wrong position would read the wrong flag silently, so a
+ * mismatch stops the program before any application code runs.
+ */
+static void mal_poc_check_bitfields(void) {
+    MalObject object;
+    memset(&object, 0, sizeof object);
+    object.is_prototype = true;
+    object.storage_kind = 3;
+    uint16_t object_flags;
+    memcpy(&object_flags, (const byte *) &object + MAL_POC_OBJECT_FLAGS_OFFSET, sizeof object_flags);
+    MalArrayObject array;
+    memset(&array, 0, sizeof array);
+    array.dense_elements_writable = 1;
+    uint32_t array_flags;
+    memcpy(&array_flags, (const byte *) &array + MAL_POC_ARRAY_FLAGS_OFFSET, sizeof array_flags);
+    if (object_flags != (MAL_POC_OBJECT_PROTOTYPE_FLAG | MAL_POC_OBJECT_STORAGE_MASK) ||
+        array_flags != MAL_POC_ARRAY_WRITABLE_FLAG) {
+        fputs("mal_poc.h: object or array flag bits moved; rebuild the pack against them\n", stderr);
+        abort();
+    }
+}
+
 int main(int argc, char **argv) {
+    mal_poc_check_bitfields();
     MalVm vm;
     const MalRuntimeImage *image = mal_poc_image();
     mal_vm_init(&vm, image);
@@ -334,8 +393,16 @@ MalValue mal_poc_property_key(MalVm *vm, MalValue object, MalValue key) {
 
 MalValue mal_poc_object_new(MalVm *vm, MalPocLiteral *literal, const MalValue *values, int32_t count) {
     if (count != literal->count) abort();
-    MalValue object = mal_vm_op_create_object(vm);
-    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    // A field for every entry keeps the object's fields compact, the layout property
+    // hits in generated code read directly; growing an empty object externalizes them.
+    MalObject *created = mal_object_try_new_reserved(&vm->heap,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]),
+        (u8) (count < MAL_SHAPE_MAX_INLINE_SLOTS ? count : MAL_SHAPE_MAX_INLINE_SLOTS));
+    if (created == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        return MAL_VALUE_UNDEFINED;
+    }
+    MalValue object = mal_value_from_ordinary_object(created);
     MalRootSpan span;
     mal_gc_root(&span, &object, 1);
     for (int32_t index = 0; index < count && vm->completion.kind != MAL_COMPLETION_THROW; index++) {

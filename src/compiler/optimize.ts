@@ -5,10 +5,12 @@ import {
 	forEachValueOperand,
 	isBinary,
 	isComparison,
+	MATH_INTRINSICS,
 	Op,
 	toGraph,
 } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
+import { inferTypes, Type } from "./types.ts";
 
 /** A compile-time JavaScript value. The supported subset has no string or object constants. */
 export type ConstantValue = number | boolean | undefined;
@@ -181,7 +183,7 @@ export function optimize(ir: FamilyIr, options: OptimizeOptions = {}): FamilyIr 
 		}
 	}
 
-	return rewrite(ir, block, state, value, executable, phisOf, incoming);
+	return fuseMathCalls(rewrite(ir, block, state, value, executable, phisOf, incoming));
 }
 
 function rewrite(
@@ -199,43 +201,12 @@ function rewrite(
 	const argumentOf = (jump: number, position: number) =>
 		ir.operands[ir.b[jump]! + position]!;
 
-	// Which values are primitives, so that coercing them cannot run user code.
-	const primitive = new Uint8Array(ir.length);
-	for (let index = 0; index < ir.length; index++) {
-		const op = ir.op[index]!;
-		primitive[index] =
-			op === Op.Phi ||
-			op === Op.Number ||
-			op === Op.Boolean ||
-			op === Op.Undefined ||
-			isBinary(op) ||
-			op === Op.Neg ||
-			op === Op.Not ||
-			op === Op.ToNumber ||
-			op === Op.ProcessArgv ||
-			op === Op.ConsoleLog ||
-			op === Op.ConstantRead
-				? 1
-				: 0;
-	}
-	for (let changed = true; changed;) {
-		changed = false;
-		for (let index = 0; index < ir.length; index++) {
-			if (ir.op[index] !== Op.Phi || primitive[index] === 0 || !reachable(index))
-				continue;
-			const position = index - ir.blockStart[block[index]!]!;
-			for (const jump of liveIncoming(block[index]!)) {
-				if (primitive[argumentOf(jump, position)] === 0) {
-					primitive[index] = 0;
-					changed = true;
-					break;
-				}
-			}
-		}
-	}
+	const primitive = primitiveValues(ir, block, reachable, liveIncoming);
 	const hasEffect = (index: number): boolean => {
 		const op = ir.op[index]!;
 		switch (op) {
+			// A `MathCall`'s fallback calls whatever `Math` holds then.
+			case Op.MathCall:
 			case Op.Call:
 			case Op.CallValue:
 			case Op.CallMethod:
@@ -334,6 +305,14 @@ function rewrite(
 		}
 	}
 
+	// ToNumber of a Number is the Number itself, as the update operators leave it.
+	const types = inferTypes(ir, false);
+	for (let index = 0; index < ir.length; index++) {
+		if (reachable(index) && ir.op[index] === Op.ToNumber && find(index) === index) {
+			if (types[ir.a[index]!] === Type.number) forward[index] = find(ir.a[index]!);
+		}
+	}
+
 	// Backward liveness from effects and terminators. A jump argument is read only
 	// through the phi it feeds, so a dead phi takes its inputs with it.
 	const live = new Uint8Array(graph.op.length);
@@ -406,6 +385,134 @@ function rewrite(
 		graph.blocks[target] = body;
 	}
 	return compact(graph, find);
+}
+
+/**
+ * Which values are primitives, so that coercing them cannot run user code: a phi
+ * is one when every input that reaches it is.
+ */
+function primitiveValues(
+	ir: FamilyIr,
+	block: Int32Array,
+	reachable: (index: number) => boolean,
+	liveIncoming: (target: number) => ReadonlyArray<number>,
+): Uint8Array {
+	const primitive = new Uint8Array(ir.length);
+	for (let index = 0; index < ir.length; index++) {
+		const op = ir.op[index]!;
+		primitive[index] =
+			op === Op.Phi ||
+			op === Op.Number ||
+			op === Op.Boolean ||
+			op === Op.Undefined ||
+			isBinary(op) ||
+			op === Op.Neg ||
+			op === Op.Not ||
+			op === Op.ToNumber ||
+			op === Op.ProcessArgv ||
+			op === Op.ConsoleLog ||
+			op === Op.ConstantRead
+				? 1
+				: 0;
+	}
+	for (let changed = true; changed;) {
+		changed = false;
+		for (let index = 0; index < ir.length; index++) {
+			if (ir.op[index] !== Op.Phi || primitive[index] === 0 || !reachable(index))
+				continue;
+			const position = index - ir.blockStart[block[index]!]!;
+			for (const jump of liveIncoming(block[index]!)) {
+				if (primitive[ir.operands[ir.b[jump]! + position]!] === 0) {
+					primitive[index] = 0;
+					changed = true;
+					break;
+				}
+			}
+		}
+	}
+	return primitive;
+}
+
+/**
+ * Forms a `MathCall` from `Math.name(...args)`: a global read of `Math`, a member
+ * read on it and a method call of that member with `Math` as the receiver, all in
+ * one block and read by nothing else. Every operation between the global read and
+ * the call must be unable to run code or throw, so reading `Math` and the member
+ * at the call instead, as the `MathCall` fallback does, is unobservable; JavaScript
+ * reads the member before it evaluates the arguments.
+ */
+function fuseMathCalls(ir: FamilyIr): FamilyIr {
+	const mathName = ir.names.indexOf("Math");
+	if (mathName < 0 || !ir.op.includes(Op.CallMethod)) return ir;
+	const block = blockOf(ir);
+	const users = new Int32Array(ir.length);
+	const incoming: Array<Array<number>> = Array.from({ length: ir.blocks }, () => []);
+	for (let index = 0; index < ir.length; index++) {
+		forEachValueOperand(ir, index, (operand) => {
+			users[operand] = users[operand]! + 1;
+		});
+		if (ir.op[index] === Op.Jump) incoming[ir.a[index]!]!.push(index);
+	}
+	const primitive = primitiveValues(
+		ir,
+		block,
+		() => true,
+		(target) => incoming[target]!,
+	);
+	const pure = (index: number): boolean => {
+		const op = ir.op[index]!;
+		if (op === Op.Number || op === Op.Boolean || op === Op.Undefined || op === Op.Not)
+			return true;
+		if (op === Op.StrictEq || op === Op.StrictNe) return true;
+		if (isBinary(op))
+			return primitive[ir.a[index]!] === 1 && primitive[ir.b[index]!] === 1;
+		if (op === Op.Neg || op === Op.ToNumber) return primitive[ir.a[index]!] === 1;
+		return false;
+	};
+
+	const fused: Array<{
+		global: number;
+		member: number;
+		call: number;
+		intrinsic: number;
+	}> = [];
+	for (let call = 0; call < ir.length; call++) {
+		if (ir.op[call] !== Op.CallMethod) continue;
+		const member = ir.a[call]!;
+		const global = ir.operands[ir.b[call]!]!;
+		if (
+			ir.op[member] !== Op.GetNamed ||
+			ir.op[global] !== Op.Global ||
+			ir.a[global] !== mathName ||
+			ir.a[member] !== global ||
+			block[member] !== block[call] ||
+			block[global] !== block[call] ||
+			users[member] !== 1 ||
+			users[global] !== 2
+		)
+			continue;
+		const name = ir.names[ir.b[member]!];
+		const intrinsic = MATH_INTRINSICS.findIndex((entry) => entry.name === name);
+		if (intrinsic < 0 || ir.c[call]! - 1 < MATH_INTRINSICS[intrinsic]!.arity) continue;
+		let between = true;
+		for (let index = global + 1; index < call && between; index++)
+			between = index === member || pure(index);
+		if (between) fused.push({ global, member, call, intrinsic });
+	}
+	if (fused.length === 0) return ir;
+
+	const graph = toGraph(ir);
+	const removed = new Set<number>();
+	for (const { global, member, call, intrinsic } of fused) {
+		graph.op[call] = Op.MathCall;
+		graph.a[call] = intrinsic;
+		graph.b[call] = ir.b[call]! + 1;
+		graph.c[call] = ir.c[call]! - 1;
+		removed.add(global).add(member);
+	}
+	for (let index = 0; index < graph.blocks.length; index++)
+		graph.blocks[index] = graph.blocks[index]!.filter((op) => !removed.has(op));
+	return compact(graph);
 }
 
 /** SameValue: distinguishes -0 from +0 and treats NaN as equal to itself. */
