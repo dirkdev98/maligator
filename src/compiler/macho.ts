@@ -69,6 +69,8 @@ export interface WrittenObject {
 	/** File range of the unplaced `__TEXT,__text` content. */
 	readonly textOffset: number;
 	readonly textSize: number;
+	/** File offset of the data section's content, when the object has one. */
+	readonly dataOffset: number | undefined;
 }
 
 const align = (value: number, to: number) => Math.ceil(value / to) * to;
@@ -244,7 +246,13 @@ export function writeObject(spec: ObjectSpec): WrittenObject {
 		}
 	});
 	bytes.set(strings, stringOffset);
-	return { bytes, textOffset: contentOffset, textSize: spec.text.bytes.length };
+	const data = roles.indexOf("data");
+	return {
+		bytes,
+		textOffset: contentOffset,
+		textSize: spec.text.bytes.length,
+		dataOffset: data < 0 ? undefined : contentOffset + addresses[data]!,
+	};
 }
 
 /** Byte order, which is how `ld` and `nm` sort symbol names. */

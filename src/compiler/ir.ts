@@ -211,6 +211,31 @@ export interface FamilyIr extends FamilyHeader {
 	readonly literals: ReadonlyArray<ReadonlyArray<LiteralProperty>>;
 }
 
+/**
+ * The source positions a family's code reports in stack traces, one row per
+ * distinct position of an operation that may throw, counted from the origin of the
+ * declaration that lowered the family (see `POSITION_ROW_SIZE`). Rows depend only
+ * on the declaration's text, so moving the declaration keeps them.
+ */
+export interface PositionTable {
+	/** Module source offsets of the rows, ascending, which operations' positions name. */
+	readonly offsets: Int32Array;
+	/** Per row: lines after the origin's line, then the 1-based column. */
+	readonly rows: Int32Array;
+}
+
+/** The row of the position table at a source offset, or -1 when the table has none. */
+export function positionRow(table: PositionTable, offset: number): number {
+	let low = 0;
+	let high = table.offsets.length;
+	while (low < high) {
+		const middle = (low + high) >>> 1;
+		if (table.offsets[middle]! < offset) low = middle + 1;
+		else high = middle;
+	}
+	return table.offsets[low] === offset ? low : -1;
+}
+
 export function isTerminator(op: number): boolean {
 	return (
 		op === Op.Return ||

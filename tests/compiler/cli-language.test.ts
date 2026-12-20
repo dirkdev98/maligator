@@ -1,7 +1,15 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	realpathSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { canLink, repositoryRoot } from "./program.ts";
 
@@ -107,6 +115,55 @@ function buildMatchingNode(
 }
 
 const program = (text: string) => ({ "main.js": text });
+
+/** A throw two calls below a getter that a closure reads. */
+const THROWING_LIB = `function inner(x) {
+	const missing = x > 1 ? undefined : { v: x };
+	return missing.v;
+}
+
+export function outer(x) {
+	return inner(x + 1) * 2;
+}
+`;
+
+function throwingProgram(read: string) {
+	return {
+		"lib.js": THROWING_LIB,
+		"main.js": `import { outer } from "./lib.js";
+const holder = {
+	get value() {
+		return outer(Number(process.argv[2]));
+	},
+};
+function makeReader(target) {
+	return () => target.value;
+}
+const read = makeReader(holder);
+${read}
+`,
+	};
+}
+
+/**
+ * The frames of a stack trace that lie in the program's modules, as the function name
+ * and the location from the program's directory.
+ */
+function programFrames(
+	trace: string,
+	space: ReturnType<typeof workspace>,
+): Array<string> {
+	const root = `${pathToFileURL(realpathSync(path.dirname(space.entry))).href}/`;
+	const frames: Array<string> = [];
+	for (const line of trace.split("\n")) {
+		const match = /^\s+at (?:(.+) \()?(file:\/\/[^)]+)\)?$/.exec(line);
+		if (!match?.[2]?.startsWith(root)) continue;
+		// The runtime names an anonymous function `<anonymous>` where Node prints no name.
+		const name = match[1] === "<anonymous>" ? undefined : match[1];
+		frames.push(`${name ?? ""} ${match[2].slice(root.length)}`.trim());
+	}
+	return frames;
+}
 
 describe.skipIf(!canLink)("compiled language through the CLI", () => {
 	let pack = "";
@@ -779,6 +836,89 @@ console.log(total)
 			signal: stressed.signal,
 		}).toEqual(run(process.execPath, [space.entry]));
 		const collections = Number(/collections=(\d+)/.exec(stressed.stderr)?.[1]);
+		// One collection is the exit audit's own.
+		expect(collections).toBeGreaterThan(1);
+	});
+
+	test("a caught error's stack names each frame's function, file, line and column as Node does", () => {
+		const space = workspace(
+			throwingProgram(`try {
+	console.log(read());
+} catch (error) {
+	console.log(error.stack);
+}`),
+		);
+		const built = build(space, pack);
+		expect(built.status, built.stderr).toBe(0);
+		const frames = programFrames(run(space.output, ["7"]).stdout, space);
+		expect(frames).not.toHaveLength(0);
+		expect(frames).toEqual(
+			programFrames(run(process.execPath, [space.entry, "7"]).stdout, space),
+		);
+	});
+
+	test("an uncaught error reports each frame's function, file, line and column as Node does and exits 1", () => {
+		const space = workspace(throwingProgram("console.log(read());"));
+		const built = build(space, pack);
+		expect(built.status, built.stderr).toBe(0);
+		const compiled = spawnSync(space.output, ["7"], {
+			encoding: "utf8",
+			timeout: RUN_TIMEOUT_MS,
+		});
+		const node = spawnSync(process.execPath, [space.entry, "7"], { encoding: "utf8" });
+		expect(compiled.status).toBe(node.status);
+		const frames = programFrames(compiled.stderr, space);
+		expect(frames).not.toHaveLength(0);
+		expect(frames).toEqual(programFrames(node.stderr, space));
+	});
+
+	test("termination inside try and finally in a collecting getter runs no handler, balances the roots and exits with its status", () => {
+		const space = workspace(
+			program(`function pair(i) { return [i, i + 1] }
+function owner(seed) {
+  const kept = [seed, pair(seed)]
+  const advance = () => { kept[1] = pair(kept[1][1]); return kept[1][0] }
+  const source = {
+    get value() {
+      try {
+        try { while (advance() >= 0) {} } catch (e) { console.log(-1) }
+      } finally {
+        console.log(-2)
+      }
+      return kept[0]
+    },
+  }
+  return source.value
+}
+console.log(0)
+console.log(owner(Number(process.argv[2])))
+console.log(-3)
+`),
+		);
+		const built = build(space, pack);
+		expect(built.status, built.stderr).toBe(0);
+		const terminated = spawnSync(space.output, ["5"], {
+			encoding: "utf8",
+			timeout: RUN_TIMEOUT_MS,
+			env: {
+				...process.env,
+				// The pack requests termination with a terminated worker's status 1.
+				MAL_POC_WATCHDOG_MS: "300",
+				// MAL_GC_AT_EXIT also aborts when the run left the root stacks unbalanced.
+				MAL_GC_STRESS: "1",
+				MAL_GC_VERIFY: "1",
+				MAL_GC_AT_EXIT: "1",
+				MAL_GC_STATS: "1",
+			},
+		});
+		const report = terminated.stderr.replace(/^\[gc-stats\].*\n?/m, "");
+		expect({
+			stdout: terminated.stdout,
+			report,
+			status: terminated.status,
+			signal: terminated.signal,
+		}).toEqual({ stdout: "0\n", report: "", status: 1, signal: null });
+		const collections = Number(/collections=(\d+)/.exec(terminated.stderr)?.[1]);
 		// One collection is the exit audit's own.
 		expect(collections).toBeGreaterThan(1);
 	});

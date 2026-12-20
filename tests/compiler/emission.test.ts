@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
-import { decodeLocalBranch } from "../../src/compiler/arm64.ts";
+import { definitionSymbol, FrameRecord } from "../../src/compiler/abi.ts";
+import { decodeLocalBranch, FP, stur, ZR } from "../../src/compiler/arm64.ts";
 import {
 	emitFamily,
 	familyInputs,
@@ -125,7 +126,11 @@ describe("verification", () => {
 
 	test("an object whose prologue frame differs from its recorded frame size is rejected", () => {
 		const family = compile(pair("a + c")).emit("pair.js", "pair");
-		const expectation = { symbol: family.symbol, references: new Set(family.references) };
+		const expectation = {
+			symbol: family.symbol,
+			definition: definitionSymbol(family.symbol),
+			references: new Set(family.references),
+		};
 		expect(() =>
 			verifyObject(family.object, { ...expectation, frameSize: family.frameSize }),
 		).not.toThrow();
@@ -144,6 +149,7 @@ describe("verification", () => {
 		expect(() =>
 			verifyObject(family.object, {
 				symbol: family.symbol,
+				definition: definitionSymbol(family.symbol),
 				references: new Set(),
 				frameSize: family.frameSize,
 			}),
@@ -163,6 +169,7 @@ describe("verification", () => {
 		expect(() =>
 			verifyObject(object, {
 				symbol: family.symbol,
+				definition: definitionSymbol(family.symbol),
 				references: new Set(family.references),
 				frameSize: family.frameSize,
 			}),
@@ -190,10 +197,33 @@ describe("verification", () => {
 		expect(() =>
 			verifyObject(object, {
 				symbol: family.symbol,
+				definition: definitionSymbol(family.symbol),
 				references: new Set(family.references),
 				frameSize: family.frameSize,
 			}),
 		).toThrow(`branch at ${offset} leaves the function`);
+	});
+
+	test("a return that leaves its frame record for a later stack walk is rejected", () => {
+		const family = compile(pair("a + c")).emit("pair.js", "pair");
+		const object = family.object.slice();
+		const text = readMachO(object).sections[0]!;
+		const view = new DataView(object.buffer, object.byteOffset, object.byteLength);
+		const clear = stur(ZR, FP, FrameRecord.descriptor);
+		let offset = 0;
+		while (offset < text.size && view.getUint32(text.offset + offset, true) !== clear)
+			offset += 4;
+		expect(offset).toBeLessThan(text.size);
+		const NOP = 0xd503201f;
+		view.setUint32(text.offset + offset, NOP, true);
+		expect(() =>
+			verifyObject(object, {
+				symbol: family.symbol,
+				definition: definitionSymbol(family.symbol),
+				references: new Set(family.references),
+				frameSize: family.frameSize,
+			}),
+		).toThrow(/return at \d+ leaves its frame record/);
 	});
 
 	test("a product links only when every reference resolves to one definition", () => {

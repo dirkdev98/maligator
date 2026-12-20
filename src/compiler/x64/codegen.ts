@@ -3,6 +3,10 @@ import {
 	boxNumber,
 	CAPTURE_SLOTS_OFFSET,
 	COMPLETION_THROW,
+	DefinitionField,
+	FRAME_RECORD_SIZE,
+	FrameRecord,
+	FRAMES_SYMBOL,
 	HELPERS,
 	INT32_CLASS,
 	int32Of,
@@ -14,13 +18,14 @@ import {
 	SITE_SIZE,
 	SITE_SYMBOL,
 	STATIC_CLASS_HIGH,
+	UNPOSITIONED_HELPERS,
 	Value,
 	VM_COMPLETION_KIND_OFFSET,
 	VM_ENTRY_STACK_LIMIT_OFFSET,
 	VM_PRIMORDIAL_EPOCH_OFFSET,
 	VM_STACK_LIMIT_OFFSET,
 } from "../abi.ts";
-import { CodegenLimit } from "../codegen.ts";
+import { CodegenLimit, positionTableBytes } from "../codegen.ts";
 import {
 	definesValue,
 	indexFamily,
@@ -28,8 +33,9 @@ import {
 	MATH_INTRINSICS,
 	mayThrow,
 	Op,
+	positionRow,
 } from "../ir.ts";
-import type { FamilyIr } from "../ir.ts";
+import type { FamilyIr, PositionTable } from "../ir.ts";
 import { inferTypes, Type } from "../types.ts";
 import {
 	Assembler,
@@ -71,6 +77,10 @@ import { elfSymbol } from "./elf.ts";
  */
 
 export interface X64CodegenInputs {
+	/** The ELF symbol of the family's own definition row, whose function index its frame record holds. */
+	readonly row: string;
+	/** The family's position table, whose rows its frame record names during calls. */
+	readonly positions: PositionTable;
 	/** The ELF symbol each `callees` entry links to. */
 	readonly callee: (index: number) => string;
 	/** The ELF symbol of each `closures` entry's definition row. */
@@ -88,7 +98,10 @@ export interface X64Features {
 }
 
 export interface X64Function {
+	/** The instructions, padded with `int3` to the position table at `codeSize`. */
 	readonly code: Uint8Array;
+	readonly codeSize: number;
+	readonly positionCount: number;
 	readonly relocations: ReadonlyArray<X64Relocation>;
 	readonly frameSize: number;
 	/** Frame offset of the saved rbx, which the verifier checks every return restores. */
@@ -107,6 +120,10 @@ const PROBE_STEP = 4096;
 const STACK_ARGUMENTS = 16;
 
 const VM = RBX;
+const FRAMES_SYMBOL_ELF = elfSymbol(FRAMES_SYMBOL);
+/** Padding between the instructions and the position table, which never runs. */
+export const INT3 = 0xcc;
+const POSITION_TABLE_ALIGNMENT = 8;
 /** General scratch for tag tests and constants; no operand is ever loaded into it. */
 const TAG = R11;
 const XMM0 = 0;
@@ -195,7 +212,8 @@ export function generateX64(
 	// Frame, from RSP up: the stack arguments of a direct call, the argument vector
 	// helpers and calls read, the saved entry registers, two words a `MathCall`
 	// fallback keeps its receiver and method in, destructuring outputs, a staging
-	// area for phi moves, the saved rbx, then one slot per operation.
+	// area for phi moves, the saved rbx, one slot per operation, then the frame record
+	// right below the frame pointer.
 	let vectorBytes = 0;
 	let regionBytes = 0;
 	let stagingBytes = 0;
@@ -231,7 +249,7 @@ export function generateX64(
 	const stagingBase = regionBase + regionBytes;
 	const saveBase = stagingBase + stagingBytes;
 	const slotBase = saveBase + 8;
-	const frameSize = Math.ceil((slotBase + 8 * ir.length) / 16) * 16;
+	const frameSize = Math.ceil((slotBase + 8 * ir.length + FRAME_RECORD_SIZE) / 16) * 16;
 	if (frameSize > MAX_FRAME)
 		throw new CodegenLimit(
 			`unsupported function size: ${ir.length} operations need a ${frameSize}-byte frame (limit ${MAX_FRAME})`,
@@ -299,7 +317,14 @@ export function generateX64(
 	const storeResult = (value: number, reg: Gpr) => {
 		if (located[value] === 1) asm.mov(64, slot(value), reg);
 	};
+	const record = (field: number): Memory => memory(RBP, field);
+	/** Names the current operation's position in the frame record, for a stack trace captured during the call that follows. */
+	const storePosition = () => {
+		const entry = positionRow(inputs.positions, ir.position[site]!) + 1;
+		asm.storeImm(32, record(FrameRecord.position), entry);
+	};
 	const callHelper = (role: keyof typeof HELPERS) => {
+		if (!UNPOSITIONED_HELPERS.has(HELPERS[role])) storePosition();
 		asm.mov(64, RDI, VM);
 		asm.call(helper(role));
 	};
@@ -931,6 +956,7 @@ export function generateX64(
 				asm.movImm(RAX, Value.undefined);
 				asm.mov(64, at(0), RAX);
 				asm.storeImm(64, at(8), 0);
+				storePosition();
 				asm.call(inputs.callee(a));
 				helperResult(value);
 				return;
@@ -1095,6 +1121,7 @@ export function generateX64(
 	};
 
 	function epilogue(): void {
+		asm.storeImm(64, record(FrameRecord.descriptor), 0);
 		asm.load(64, RBX, at(saveBase));
 		asm.leave();
 		asm.ret();
@@ -1125,6 +1152,14 @@ export function generateX64(
 	}
 	asm.mov(64, at(saveBase), RBX);
 	asm.mov(64, VM, RDI);
+	// Before the entry check, whose stack overflow captures a trace through this frame.
+	asm.leaSymbol(RAX, FRAMES_SYMBOL_ELF, 0);
+	asm.mov(64, record(FrameRecord.descriptor), RAX);
+	asm.mov(64, record(FrameRecord.frame), RBP);
+	asm.leaSymbol(RAX, inputs.row, 0);
+	asm.load(32, RAX, memory(RAX, DefinitionField.function));
+	asm.mov(32, record(FrameRecord.function), RAX);
+	asm.storeImm(32, record(FrameRecord.position), 0);
 	if (ir.kind !== "module") {
 		asm.mov(64, at(argsSlot), RDX);
 		asm.mov(64, at(argcSlot), RCX);
@@ -1166,7 +1201,22 @@ export function generateX64(
 	epilogue();
 
 	const { code, relocations } = asm.finish();
-	return { code, relocations, frameSize, savedRbx: saveBase, sites: sites.bytes };
+	// Table rows are read as int32 pairs, so the table starts aligned.
+	const codeSize =
+		Math.ceil(code.length / POSITION_TABLE_ALIGNMENT) * POSITION_TABLE_ALIGNMENT;
+	const table = positionTableBytes(inputs.positions);
+	const text = new Uint8Array(codeSize + table.length).fill(INT3, code.length, codeSize);
+	text.set(code);
+	text.set(table, codeSize);
+	return {
+		code: text,
+		codeSize,
+		positionCount: inputs.positions.offsets.length,
+		relocations,
+		frameSize,
+		savedRbx: saveBase,
+		sites: sites.bytes,
+	};
 }
 
 function doubleBits(value: number): bigint {

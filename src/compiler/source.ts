@@ -1,18 +1,21 @@
 import { isParseError, parseModule } from "meriyah";
 import type { ESTree } from "meriyah";
+import { POSITION_LIMIT } from "./abi.ts";
+import type { SourceOrigin } from "./abi.ts";
 import { CompileError } from "./diagnostics.ts";
 import type { Diagnostic } from "./diagnostics.ts";
 import { encodeConstant } from "./facts.ts";
 import type { ConstantExpression } from "./facts.ts";
 import { familySymbol, MODULE_BODY, resolveSpecifier } from "./graph.ts";
 import type { ExportInterface, ModuleRole } from "./graph.ts";
-import { canonicalBytes, Op } from "./ir.ts";
+import { canonicalBytes, mayThrow, Op, positionRow } from "./ir.ts";
 import type {
 	FamilyHeader,
 	FamilyIr,
 	FamilyKind,
 	LiteralProperty,
 	OpCode,
+	PositionTable,
 } from "./ir.ts";
 import { optimize } from "./optimize.ts";
 import { stageTimer } from "./profile.ts";
@@ -91,8 +94,10 @@ export interface FamilySummary {
 	readonly exported: boolean;
 	readonly params: number;
 	/**
-	 * The digest of the optimized body: operations, constants and the names it refers
-	 * to, without source positions, so an edit to a sibling leaves it unchanged.
+	 * The digest of what the family's code is generated from: the optimized body's
+	 * operations, constants and the names it refers to, and the positions it reports,
+	 * counted from its declaration's origin. Positions in the file stay out, so an
+	 * edit to a sibling or a declaration inserted before it leaves it unchanged.
 	 */
 	readonly body: string;
 	/**
@@ -101,6 +106,8 @@ export interface FamilySummary {
 	 * identity lowers to equal summaries, so a later revision reuses them unlowered.
 	 */
 	readonly declaration: string;
+	/** Where the declaration starts in this revision of the file. */
+	readonly origin: SourceOrigin;
 	/** Import bindings this family calls. */
 	readonly consumes: ReadonlyArray<{
 		readonly specifier: string;
@@ -148,6 +155,10 @@ export interface AnalyzedModule {
 	 * summaries were reused is lowered on first use and must reproduce them.
 	 */
 	family(name: string): FamilyIr;
+	/** The position table of a family, which its code reports source positions from. */
+	positions(name: string): PositionTable;
+	/** Where the declaration that lowers a family starts in this revision. */
+	origin(name: string): SourceOrigin;
 	/** Declarations lowered so far, and the families their lowering produced. */
 	readonly work: { readonly declarations: number; readonly families: number };
 }
@@ -159,6 +170,7 @@ type ModuleBinding =
 	| { readonly kind: "module-lexical" };
 
 interface ModuleContext {
+	readonly text: string;
 	readonly scope: ReadonlyMap<string, ModuleBinding>;
 	readonly reject: (node: ESTree._Node, message: string) => void;
 	readonly lowered: Map<
@@ -167,13 +179,22 @@ interface ModuleContext {
 	>;
 }
 
+/** A family summary as lowering produces it, before the outline places it in the file. */
+type LoweredSummary = Omit<FamilySummary, "origin">;
+
 /** A top-level declaration and everything its lowering produces. */
 interface LoweringUnit {
 	readonly name: string;
 	readonly identity: string;
+	/** Where the declaration starts, which its families' positions count from. */
+	readonly origin: SourceOrigin;
+	/** The source offsets its statements span. */
+	readonly start: number;
+	readonly end: number;
 	readonly run: (context: ModuleContext) => void;
-	summaries: ReadonlyArray<FamilySummary> | undefined;
+	summaries: ReadonlyArray<LoweredSummary> | undefined;
 	lowered: ReadonlyMap<string, FamilyIr> | undefined;
+	positions: ReadonlyMap<string, PositionTable> | undefined;
 }
 
 /** A property reference whose object, and computed key, are already evaluated. */
@@ -302,6 +323,7 @@ export function analyzeModule(
 	}
 
 	lap("parse");
+	const lines = lineStarts(text);
 	const scope = new Map<string, ModuleBinding>();
 	const imports: Array<ImportRecord> = [];
 	const functions: Array<{ node: ESTree.FunctionDeclaration; exported: boolean }> = [];
@@ -490,8 +512,9 @@ export function analyzeModule(
 	lap("identify");
 	options.onShape?.({ id, role, imports, exports, constants });
 
-	const previous = new Map<string, Array<FamilySummary>>();
-	for (const summary of options.previous ?? []) {
+	// Origins are where this revision places the declarations, never reused.
+	const previous = new Map<string, Array<LoweredSummary>>();
+	for (const { origin: _origin, ...summary } of options.previous ?? []) {
 		const group = previous.get(summary.declaration);
 		if (group) group.push(summary);
 		else previous.set(summary.declaration, [summary]);
@@ -516,26 +539,39 @@ export function analyzeModule(
 			imports,
 			exports,
 			constants,
-			families: units.flatMap((unit) => unit.summaries!),
+			families: units.flatMap((unit) =>
+				unit.summaries!.map((summary) => ({ ...summary, origin: unit.origin })),
+			),
 		},
 		text,
 		work,
-		family(name: string): FamilyIr {
+		family,
+		positions(name: string): PositionTable {
+			family(name);
+			return unitOf.get(name)!.positions!.get(name)!;
+		},
+		origin(name: string): SourceOrigin {
 			const unit = unitOf.get(name);
 			if (!unit) throw new Error(`${id} has no family ${name}`);
-			if (unit.lowered === undefined) {
-				const reused = unit.summaries;
-				lower([unit], stageTimer(options.profile));
-				// The reused summaries chose this family's record key, so the body about to
-				// be emitted must be the one they describe.
-				if (JSON.stringify(unit.summaries) !== JSON.stringify(reused))
-					throw new Error(
-						`${id}: declaration ${unit.name} no longer lowers to the summaries recorded for it`,
-					);
-			}
-			return unit.lowered!.get(name)!;
+			return unit.origin;
 		},
 	};
+
+	function family(name: string): FamilyIr {
+		const unit = unitOf.get(name);
+		if (!unit) throw new Error(`${id} has no family ${name}`);
+		if (unit.lowered === undefined) {
+			const reused = unit.summaries;
+			lower([unit], stageTimer(options.profile));
+			// The reused summaries chose this family's record key, so the body about to
+			// be emitted must be the one they describe.
+			if (JSON.stringify(unit.summaries) !== JSON.stringify(reused))
+				throw new Error(
+					`${id}: declaration ${unit.name} no longer lowers to the summaries recorded for it`,
+				);
+		}
+		return unit.lowered!.get(name)!;
+	}
 
 	/**
 	 * What lowering a declaration reads: its source text and export, and the module
@@ -557,10 +593,60 @@ export function analyzeModule(
 			return text.slice(node.start, node.end);
 		});
 		const bindings = [...names].sort().map((bound) => [bound, scope.get(bound) ?? null]);
+		const start = nodes[0]?.start ?? 0;
+		const origin = locate(lines, start);
+		// Positions count from the first statement, so where the later statements of a
+		// unit start relative to it is part of what its lowering reads.
+		const layout = nodes.slice(1).map((node) => relativePosition(origin, node.start!));
 		const identity = options.digest(
-			encoder.encode(JSON.stringify([id, role, kind, name, exported, slices, bindings])),
+			encoder.encode(
+				JSON.stringify([id, role, kind, name, exported, slices, layout, bindings]),
+			),
 		);
-		return { name, identity, run, summaries: undefined, lowered: undefined };
+		return {
+			name,
+			identity,
+			origin,
+			start,
+			end: nodes[nodes.length - 1]?.end ?? start,
+			run,
+			summaries: undefined,
+			lowered: undefined,
+			positions: undefined,
+		};
+	}
+
+	/**
+	 * A source offset as a position table row: the lines after `origin`, then the
+	 * 1-based column, counted from the origin's column on the origin's own line.
+	 */
+	function relativePosition(origin: SourceOrigin, offset: number): [number, number] {
+		const { line, column } = locate(lines, offset);
+		const delta = line - origin.line;
+		return [delta, (delta === 0 ? column - origin.column : column) + 1];
+	}
+
+	/**
+	 * The positions a family's code can report: where each operation that may throw
+	 * sits in its declaration. A position beyond what a table row holds is left out,
+	 * so the code reports none there.
+	 */
+	function positionTable(ir: FamilyIr, unit: LoweringUnit): PositionTable {
+		const offsets = new Set<number>();
+		for (let index = 0; index < ir.length; index++) {
+			const offset = ir.position[index]!;
+			if (mayThrow(ir.op[index]!) && offset >= unit.start && offset < unit.end)
+				offsets.add(offset);
+		}
+		const kept: Array<number> = [];
+		const rows: Array<number> = [];
+		for (const offset of [...offsets].sort((left, right) => left - right)) {
+			const [line, column] = relativePosition(unit.origin, offset);
+			if (line > POSITION_LIMIT || column > POSITION_LIMIT) continue;
+			kept.push(offset);
+			rows.push(line, column);
+		}
+		return { offsets: Int32Array.from(kept), rows: Int32Array.from(rows) };
 	}
 
 	/**
@@ -570,7 +656,7 @@ export function analyzeModule(
 	function lower(batch: ReadonlyArray<LoweringUnit>, lap: (stage: string) => void): void {
 		if (batch.length === 0) return;
 		const contexts = batch.map((unit) => {
-			const context: ModuleContext = { scope, reject, lowered: new Map() };
+			const context: ModuleContext = { text, scope, reject, lowered: new Map() };
 			unit.run(context);
 			work.declarations++;
 			work.families += context.lowered.size;
@@ -579,9 +665,10 @@ export function analyzeModule(
 		if (diagnostics.length > 0) throw new CompileError(diagnostics);
 		lap("ssa");
 		batch.forEach((unit, index) => {
-			const { summaries, lowered } = optimizeUnit(contexts[index]!, unit.identity, lap);
+			const { summaries, lowered, positions } = optimizeUnit(contexts[index]!, unit, lap);
 			unit.summaries = summaries;
 			unit.lowered = lowered;
+			unit.positions = positions;
 		});
 		lap("summarize");
 	}
@@ -592,11 +679,12 @@ export function analyzeModule(
 	 */
 	function optimizeUnit(
 		context: ModuleContext,
-		declaration: string,
+		unit: LoweringUnit,
 		lap: (stage: string) => void,
 	): {
-		summaries: Array<FamilySummary>;
+		summaries: Array<LoweredSummary>;
 		lowered: Map<string, FamilyIr>;
+		positions: Map<string, PositionTable>;
 	} {
 		const optimized = new Map<string, FamilyIr>();
 		for (const [name, { ir }] of context.lowered) {
@@ -614,7 +702,8 @@ export function analyzeModule(
 			for (let index = 0; index < ir.length; index++)
 				if (ir.op[index] === Op.Closure) created.add(ir.closures[ir.a[index]!]!);
 		}
-		const summaries: Array<FamilySummary> = [];
+		const summaries: Array<LoweredSummary> = [];
+		const positions = new Map<string, PositionTable>();
 		for (const [name, { lowering, exported }] of context.lowered) {
 			const ir = optimized.get(name)!;
 			if (ir.kind === "closure" && !created.has(name)) {
@@ -631,11 +720,21 @@ export function analyzeModule(
 			const layout = [...captured].sort(
 				(left, right) => lowering.ordinalOf(left) - lowering.ordinalOf(right),
 			);
+			const table = positionTable(ir, unit);
+			positions.set(name, table);
 			summaries.push(
-				summarize(ir, exported, lowering.owner, capturesOf(ir), layout, declaration),
+				summarize(
+					ir,
+					exported,
+					lowering.owner,
+					capturesOf(ir),
+					layout,
+					unit.identity,
+					table,
+				),
 			);
 		}
-		return { summaries, lowered: optimized };
+		return { summaries, lowered: optimized, positions };
 	}
 
 	function collectImport(statement: ESTree.ImportDeclaration): void {
@@ -766,7 +865,8 @@ export function analyzeModule(
 		captures: ReadonlyArray<string>,
 		layout: ReadonlyArray<string>,
 		declaration: string,
-	): FamilySummary {
+		positions: PositionTable,
+	): LoweredSummary {
 		const consumes: Array<{ specifier: string; imported: string }> = [];
 		const reads: Array<{ specifier: string | null; name: string }> = [];
 		const closures: Array<string> = [];
@@ -796,7 +896,7 @@ export function analyzeModule(
 			owner,
 			exported,
 			params: ir.params,
-			body: options.digest(canonicalBytes(ir)),
+			body: options.digest(codeInputs(ir, positions)),
 			declaration,
 			consumes,
 			reads,
@@ -807,6 +907,76 @@ export function analyzeModule(
 			blocks: ir.blocks,
 		};
 	}
+}
+
+/**
+ * A family's canonical body followed by its position table and the row each
+ * operation that may throw reports, which together decide its code.
+ */
+function codeInputs(ir: FamilyIr, table: PositionTable): Uint8Array {
+	const canonical = canonicalBytes(ir);
+	const reported: Array<number> = [];
+	for (let index = 0; index < ir.length; index++)
+		if (mayThrow(ir.op[index]!)) reported.push(positionRow(table, ir.position[index]!));
+	const words = Int32Array.from([table.rows.length, ...table.rows, ...reported]);
+	const bytes = new Uint8Array(canonical.length + words.byteLength);
+	bytes.set(canonical);
+	bytes.set(new Uint8Array(words.buffer), canonical.length);
+	return bytes;
+}
+
+/**
+ * The offset of the next token at or after `from`, past whitespace, comments and,
+ * when `parens` is set, the closing parentheses of a parenthesized operand. It must
+ * be `token`, unless that is empty. Lowering places operators, element accesses and
+ * calls there, where V8 does.
+ */
+function tokenAt(text: string, from: number, token: string, parens: boolean): number {
+	let at = from;
+	while (at < text.length) {
+		const code = text.charCodeAt(at);
+		if (code === 0x2f && text.charCodeAt(at + 1) === 0x2f) {
+			at += 2;
+			while (at < text.length && !isLineTerminator(text.charCodeAt(at))) at++;
+		} else if (code === 0x2f && text.charCodeAt(at + 1) === 0x2a) {
+			const end = text.indexOf("*/", at + 2);
+			at = end < 0 ? text.length : end + 2;
+		} else if ((parens && code === 0x29) || /\s/.test(text[at]!)) at++;
+		else break;
+	}
+	if (!text.startsWith(token, at))
+		throw new Error(
+			`expected \`${token}\` at offset ${at}, found ${JSON.stringify(text.slice(at, at + 8))}`,
+		);
+	return at;
+}
+
+function isLineTerminator(code: number): boolean {
+	return code === 0x0a || code === 0x0d || code === 0x2028 || code === 0x2029;
+}
+
+/** Where each line of `text` starts, by ECMAScript's line terminators, as V8 counts lines. */
+function lineStarts(text: string): Int32Array {
+	const starts = [0];
+	for (let at = 0; at < text.length; at++) {
+		const code = text.charCodeAt(at);
+		if (!isLineTerminator(code)) continue;
+		if (code === 0x0d && text.charCodeAt(at + 1) === 0x0a) at++;
+		starts.push(at + 1);
+	}
+	return Int32Array.from(starts);
+}
+
+/** The 1-based line and 0-based UTF-16 column of a source offset. */
+function locate(starts: Int32Array, offset: number): SourceOrigin {
+	let low = 0;
+	let high = starts.length;
+	while (high - low > 1) {
+		const middle = (low + high) >>> 1;
+		if (starts[middle]! <= offset) low = middle;
+		else high = middle;
+	}
+	return { line: low + 1, column: offset - starts[low]! };
 }
 
 function declarationOf(
@@ -1491,14 +1661,21 @@ class FamilyLowering {
 					: this.builder.emit(Op.Undefined, declarator.start ?? 0);
 				this.#initialize(target.name, value);
 			} else if (target.type === "ArrayPattern" && init) {
-				this.#destructure(target, this.#expression(init));
+				const value = this.#expression(init);
+				// V8 iterates at the token after `=`, a parenthesis included.
+				const equals = tokenAt(this.#context.text, target.end ?? 0, "=", false);
+				this.#destructure(
+					target,
+					value,
+					tokenAt(this.#context.text, equals + 1, "", false),
+				);
 			} else {
 				this.#reject(target, `unsupported binding pattern ${target.type}`);
 			}
 		}
 	}
 
-	#destructure(pattern: ESTree.ArrayPattern, value: number): void {
+	#destructure(pattern: ESTree.ArrayPattern, value: number, at: number): void {
 		const names: Array<{
 			name: string;
 			index: number;
@@ -1525,7 +1702,7 @@ class FamilyLowering {
 		const position = pattern.start ?? 0;
 		const result = this.builder.emit(
 			Op.Destructure,
-			position,
+			at,
 			value,
 			0,
 			pattern.elements.length,
@@ -1652,7 +1829,7 @@ class FamilyLowering {
 					return this.#reject(node, `unsupported binary operator \`${node.operator}\``);
 				const left = this.#expression(node.left);
 				const right = this.#expression(node.right);
-				return builder.emit(op, position, left, right);
+				return builder.emit(op, this.#token(node.left.end, node.operator), left, right);
 			}
 			case "LogicalExpression": {
 				if (node.operator === "??")
@@ -1702,7 +1879,7 @@ class FamilyLowering {
 				if (index !== undefined) return builder.emit(Op.ProcessArgv, position, index);
 				const member = this.#member(node);
 				return member
-					? this.#get(member, position)
+					? this.#get(member, this.#positionOf(node))
 					: builder.emit(Op.Undefined, position);
 			}
 			case "ObjectExpression":
@@ -1948,7 +2125,7 @@ class FamilyLowering {
 
 	#call(node: ESTree.CallExpression): number {
 		const builder = this.builder;
-		const position = node.start ?? 0;
+		const position = this.#positionOf(node);
 		if (node.optional) return this.#reject(node, "unsupported optional call");
 		const spread = node.arguments.find((argument) => argument.type === "SpreadElement");
 		if (spread) return this.#reject(spread, "unsupported spread argument");
@@ -2006,7 +2183,7 @@ class FamilyLowering {
 			// the object is the receiver.
 			const member = this.#member(callee);
 			if (!member) return builder.emit(Op.Undefined, position);
-			const method = this.#get(member, callee.start ?? position);
+			const method = this.#get(member, this.#positionOf(callee));
 			const values = argumentsOf();
 			return builder.emit(
 				Op.CallMethod,
@@ -2088,11 +2265,12 @@ class FamilyLowering {
 		let value: number;
 		if (op === undefined) value = this.#expression(node.right);
 		else {
-			member = this.#readModifyWrite(member, position);
-			const current = this.#get(member, position);
-			value = this.builder.emit(op, position, current, this.#expression(node.right));
+			const read = this.#readPosition(target);
+			member = this.#readModifyWrite(member, read);
+			const current = this.#get(member, read);
+			value = this.builder.emit(op, read, current, this.#expression(node.right));
 		}
-		this.#set(member, value, position);
+		this.#set(member, value, this.#token(target.end, node.operator));
 		return value;
 	}
 
@@ -2100,16 +2278,59 @@ class FamilyLowering {
 		const position = node.start ?? 0;
 		const read = this.#member(target);
 		if (!read) return this.builder.emit(Op.Undefined, position);
-		const member = this.#readModifyWrite(read, position);
-		const old = this.builder.emit(Op.ToNumber, position, this.#get(member, position));
+		// V8 reads a prefix update of a named property at the operator, every other
+		// update where it reads a compound assignment's target.
+		const at = node.prefix && !target.computed ? position : this.#readPosition(target);
+		const member = this.#readModifyWrite(read, at);
+		const old = this.builder.emit(Op.ToNumber, at, this.#get(member, at));
 		const value = this.builder.emit(
 			node.operator === "++" ? Op.Add : Op.Sub,
-			position,
+			at,
 			old,
-			this.builder.number(1, position),
+			this.builder.number(1, at),
 		);
-		this.#set(member, value, position);
+		const write = !node.prefix
+			? this.#token(target.end, node.operator)
+			: target.computed
+				? this.#token(target.property.end, "]")
+				: (target.property.start ?? 0);
+		this.#set(member, value, write);
 		return node.prefix ? value : old;
+	}
+
+	/**
+	 * Where V8 places an expression's evaluation in a stack trace: a property access
+	 * at its name or its `[`, a call at its callee's name or its `(`, anything else
+	 * at its start.
+	 */
+	#positionOf(node: ESTree.Expression | ESTree.Super): number {
+		switch (node.type) {
+			case "MemberExpression":
+				return node.computed
+					? this.#token(node.object.end, "[")
+					: (node.property.start ?? 0);
+			case "CallExpression": {
+				const { callee } = node;
+				if (callee.type === "Identifier") return callee.start ?? 0;
+				if (callee.type === "MemberExpression" && !callee.computed)
+					return callee.property.start ?? 0;
+				return this.#token(callee.end, "(");
+			}
+			default:
+				return node.start ?? 0;
+		}
+	}
+
+	/** Where V8 reads the target of a compound assignment or update: its key or object. */
+	#readPosition(target: ESTree.MemberExpression): number {
+		return target.computed
+			? this.#positionOf(target.property as ESTree.Expression)
+			: this.#positionOf(target.object);
+	}
+
+	/** The offset of `token`, the next token at or after `from` past closing parentheses. */
+	#token(from: number | undefined, token: string): number {
+		return tokenAt(this.#context.text, from ?? 0, token, true);
 	}
 
 	/**

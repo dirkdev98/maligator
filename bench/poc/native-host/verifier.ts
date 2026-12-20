@@ -12,7 +12,13 @@
  *   node bench/poc/native-host/verifier.ts [functions] [operations] [passes]
  */
 import * as path from "node:path";
+import {
+	DEFINITION_SECTION,
+	DEFINITION_SEGMENT,
+	definitionSymbol,
+} from "../../../src/compiler/abi.ts";
 import { generate } from "../../../src/compiler/codegen.ts";
+import { definitionRow } from "../../../src/compiler/compile.ts";
 import { Op } from "../../../src/compiler/ir.ts";
 import type { CalleeRef, FamilyIr } from "../../../src/compiler/ir.ts";
 import { writeObject } from "../../../src/compiler/macho.ts";
@@ -178,7 +184,10 @@ const calleeSymbols = Array.from(
 );
 const objects = families.map((ir) => {
 	const symbol = `_mal_poc_${ir.name}`;
+	const definition = definitionSymbol(symbol);
 	const machine = generate(ir, {
+		row: definition,
+		positions: { offsets: new Int32Array(0), rows: new Int32Array(0) },
 		callee: (index) => calleeSymbols[index]!,
 		definition: () => {
 			throw new Error("synthetic families create no closures");
@@ -193,7 +202,21 @@ const objects = families.map((ir) => {
 			bytes: machine.code,
 			relocations: machine.relocations,
 		},
-		symbols: [{ name: symbol, section: "text", offset: 0 }],
+		data: {
+			segment: DEFINITION_SEGMENT,
+			name: DEFINITION_SECTION,
+			bytes: definitionRow(ir, {
+				file: "synthetic.js",
+				origin: { line: 1, column: 0 },
+				positionCount: 0,
+				positions: machine.codeSize,
+			}),
+			relocations: [{ offset: 0, symbol, kind: "pointer64" }],
+		},
+		symbols: [
+			{ name: symbol, section: "text", offset: 0 },
+			{ name: definition, section: "data", offset: 0 },
+		],
 		minimumOs: "15.0",
 		sdk: "26.0",
 	});
@@ -201,6 +224,7 @@ const objects = families.map((ir) => {
 		bytes: written.bytes,
 		expectation: {
 			symbol,
+			definition,
 			references: new Set([...calleeSymbols, symbol]),
 			frameSize: machine.frameSize,
 		},

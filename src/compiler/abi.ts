@@ -8,7 +8,7 @@
  * declaring another ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 8;
+export const PACK_ABI_VERSION = 9;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -142,9 +142,10 @@ export const ARRAY_FLAGS_OFFSET = 44;
 export const ARRAY_WRITABLE_FLAG = 1 << 4;
 
 /**
- * The section holding one `MalPocDefinition` per closure family. The pack turns
- * the section's rows into function definitions before the VM starts, so a closure
- * family's object carries everything the runtime needs to create its closures.
+ * The section holding one `MalPocDefinition` per family. The pack turns the
+ * section's rows into function definitions before the VM starts, so a family's
+ * object carries everything the runtime needs to create its closures and to name
+ * its frames in a stack trace.
  */
 export const DEFINITION_SEGMENT = "__DATA";
 export const DEFINITION_SECTION = "__mal_poc_defs";
@@ -157,11 +158,12 @@ export const ELF_DEFINITION_SECTION = "mal_poc_defs";
 /**
  * `sizeof(MalPocDefinition)`, the fixed part of a row: the entry pointer, then the
  * `int32_t` fields at `DefinitionField`. The function's `name` follows as Latin-1
- * bytes, or as UTF-16 units when any unit exceeds 0xFF, padded to
- * `DEFINITION_ALIGNMENT`. Rows differ in size, so the pack walks the section and
- * writes each row's function index into it before the VM starts.
+ * bytes, or as UTF-16 units when any unit exceeds 0xFF, then the module's file as
+ * UTF-8, each padded to `DEFINITION_ALIGNMENT`. Rows differ in size, so the pack
+ * walks the section and writes each row's function index into it before the VM
+ * starts.
  */
-export const DEFINITION_HEADER_SIZE = 32;
+export const DEFINITION_HEADER_SIZE = 48;
 export const DEFINITION_ALIGNMENT = 8;
 export const DefinitionField = {
 	length: 8,
@@ -172,7 +174,99 @@ export const DefinitionField = {
 	nameLength: 20,
 	/** 1 when the name is UTF-16, 0 when it is Latin-1. */
 	nameWide: 24,
+	/** Rows of the family's position table; see `POSITION_ROW_SIZE`. */
+	positionCount: 28,
+	/** Where the position table starts, in bytes from the entry. */
+	positions: 32,
+	/** The UTF-8 length of the module's URL path relative to the source root. */
+	fileLength: 36,
+	/**
+	 * The 1-based line and 0-based column of the declaration that lowered the
+	 * family, which its positions count from. They are the only fields that depend
+	 * on where the declaration sits in its file, so a build writes them into the row
+	 * at `FamilyOutput.origin` without emitting the family again; see `stampOrigin`.
+	 */
+	line: 40,
+	column: 44,
 } as const;
+
+/**
+ * A position table row: the lines after the family's origin line, then the 1-based
+ * column, counted from the origin's column on the origin's own line. Tables follow
+ * the family's code in its text, so a patch that moves the code moves its table.
+ * Lines and columns stay below 2^24, so no word of a table encodes a branch or an
+ * address computation, and a column is never zero, so neither is a table's last
+ * word.
+ */
+export const POSITION_ROW_SIZE = 8;
+/** The largest line delta or column a position table holds. */
+export const POSITION_LIMIT = 2 ** 24 - 1;
+
+/**
+ * `bytes` with the declaration's origin in the definition row field at `offset`: the
+ * same array when it already holds `origin`, otherwise a copy holding it.
+ */
+export function stampOrigin(
+	bytes: Uint8Array,
+	offset: number,
+	origin: SourceOrigin,
+): Uint8Array {
+	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	if (
+		view.getInt32(offset, true) === origin.line &&
+		view.getInt32(offset + 4, true) === origin.column
+	)
+		return bytes;
+	// A copy even of a Node Buffer, whose `slice` shares its memory.
+	const stamped = new Uint8Array(bytes);
+	const copy = new DataView(stamped.buffer);
+	copy.setInt32(offset, origin.line, true);
+	copy.setInt32(offset + 4, origin.column, true);
+	return stamped;
+}
+
+/** Where a declaration starts: a 1-based line and a 0-based UTF-16 column. */
+export interface SourceOrigin {
+	readonly line: number;
+	readonly column: number;
+}
+
+/**
+ * `MalPocFrame`: every compiled function keeps this record directly below its frame
+ * pointer while it runs, so the runtime's stack walk names its frames. It holds the
+ * pack's frame descriptor, the frame pointer, the function index from the family's
+ * definition row and one more than the position table row of the call in progress,
+ * zero for none. A function clears the descriptor before it returns, so no record
+ * outlives its activation where a C frame could later find it.
+ */
+export const FRAME_RECORD_SIZE = 24;
+export const FrameRecord = {
+	descriptor: -24,
+	frame: -16,
+	function: -8,
+	position: -4,
+} as const;
+/** `mal_poc_frames`, the descriptor every record names. */
+export const FRAMES_SYMBOL = "_mal_poc_frames";
+/**
+ * Helpers that neither run JavaScript nor throw, so no stack trace is captured
+ * while they run and a call needs no position.
+ */
+export const UNPOSITIONED_HELPERS: ReadonlySet<string> = new Set([
+	HELPERS.toBoolean,
+	HELPERS.captureStore,
+	HELPERS.exceptionPending,
+	HELPERS.throw,
+	HELPERS.catch,
+	HELPERS.enter,
+	HELPERS.stackOverflow,
+]);
+/**
+ * `mal_poc_source_root`: the file URL of the package root with a trailing slash,
+ * NUL-terminated, which a link defines in an object of its own. The pack prefixes it
+ * to each row's file, so family objects stay independent of where the package lives.
+ */
+export const SOURCE_ROOT_SYMBOL = "_mal_poc_source_root";
 
 /**
  * A family's property sites and object literal rows live in its own writable data
@@ -204,7 +298,7 @@ export const LiteralKind = {
 	prototype: 3,
 } as const;
 
-/** The symbol of a closure family's definition row. Family symbols hold two `$`, so this never collides. */
+/** The symbol of a family's definition row. Family symbols hold two `$`, so this never collides. */
 export function definitionSymbol(familySymbol: string): string {
 	return `${familySymbol}$def`;
 }

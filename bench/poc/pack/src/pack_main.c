@@ -1,8 +1,12 @@
 #include "mal_poc.h"
 
+#include <errno.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include <stddef.h>
 
@@ -74,13 +78,39 @@ static_assert(
 static_assert(sizeof(((MalVm *) nullptr)->semantic_epochs.primordial_bindings) == 8, "mal_poc.h primordial epoch size");
 static_assert(MAL_POC_SEMANTIC_EPOCH_INITIAL == MAL_SEMANTIC_EPOCH_INITIAL, "mal_poc.h initial epoch");
 static_assert(_Generic((MalPocEntry) nullptr, MalCompiledFunction: true, default: false), "mal_poc.h entry signature");
-static_assert(sizeof(MalPocDefinition) == 32, "mal_poc.h definition row size");
+static_assert(sizeof(MalPocDefinition) == 48, "mal_poc.h definition row size");
 static_assert(_Alignof(MalPocDefinition) == 8, "mal_poc.h definition row alignment");
 static_assert(offsetof(MalPocDefinition, length) == 8, "mal_poc.h definition length");
 static_assert(offsetof(MalPocDefinition, parameter_count) == 12, "mal_poc.h definition parameters");
 static_assert(offsetof(MalPocDefinition, function) == 16, "mal_poc.h definition function");
 static_assert(offsetof(MalPocDefinition, name_length) == 20, "mal_poc.h definition name length");
 static_assert(offsetof(MalPocDefinition, name_wide) == 24, "mal_poc.h definition name width");
+static_assert(offsetof(MalPocDefinition, position_count) == 28, "mal_poc.h definition position count");
+static_assert(offsetof(MalPocDefinition, positions) == 32, "mal_poc.h definition positions");
+static_assert(offsetof(MalPocDefinition, file_length) == 36, "mal_poc.h definition file length");
+static_assert(offsetof(MalPocDefinition, line) == 40, "mal_poc.h definition line");
+static_assert(offsetof(MalPocDefinition, column) == 44, "mal_poc.h definition column");
+static_assert(sizeof(MalPocPosition) == 8, "mal_poc.h position row size");
+#if !MAL_NATIVE_FRAME_WALK
+#error "compiled frames name themselves through frame records, which this target's stack walk does not read"
+#endif
+static_assert(sizeof(MalPocFrameDescriptor) == sizeof(MalCompiledFrameDesc), "mal_poc.h frame descriptor size");
+static_assert(offsetof(MalPocFrameDescriptor, code) == offsetof(MalCompiledFrameDesc, code), "mal_poc.h descriptor code");
+static_assert(
+    offsetof(MalPocFrameDescriptor, function_index_slot) == offsetof(MalCompiledFrameDesc, function_index_slot),
+    "mal_poc.h descriptor index slot");
+static_assert(
+    offsetof(MalPocFrameDescriptor, record_index) == offsetof(MalCompiledFrameDesc, record_index),
+    "mal_poc.h descriptor record index");
+static_assert(
+    offsetof(MalPocFrameDescriptor, frame_offset) == offsetof(MalCompiledFrameDesc, frame_offset),
+    "mal_poc.h descriptor frame offset");
+static_assert(sizeof(MalPocFrame) == sizeof(MalNativeFrame), "mal_poc.h frame record size");
+static_assert(offsetof(MalPocFrame, descriptor) == offsetof(MalNativeFrame, desc), "mal_poc.h record descriptor");
+static_assert(offsetof(MalPocFrame, frame) == offsetof(MalNativeFrame, frame), "mal_poc.h record frame");
+static_assert(offsetof(MalPocFrame, function) == offsetof(MalNativeFrame, function_index), "mal_poc.h record function");
+static_assert(
+    offsetof(MalPocFrame, position) == offsetof(MalNativeFrame, position_entry), "mal_poc.h record position");
 static_assert(sizeof(MalPocName) == 16, "mal_poc.h name row size");
 static_assert(sizeof(((MalPocSite *) nullptr)->cache) == sizeof(MalInlineCache), "mal_poc.h site cache size");
 static_assert(_Alignof(MalInlineCache) <= _Alignof(uint64_t), "mal_poc.h site cache alignment");
@@ -89,7 +119,32 @@ static_assert(sizeof(MalPocLiteral) == 8, "mal_poc.h literal header size");
 static_assert(sizeof(MalPocLiteralEntry) == 24, "mal_poc.h literal entry size");
 
 /*
- * The definition rows of every linked closure family. The linker synthesizes the
+ * The descriptor every compiled frame record names. A walk attributes a return
+ * address to the descriptor with the greatest code address at or below it, and
+ * compiled code shares its text section with the runtime's C code, so this one
+ * starts at address zero and covers every frame; the record check alone tells
+ * compiled frames apart. Its records carry their function's index, since the
+ * descriptor stands for every compiled function, all of which keep their record at
+ * the same offset from their frame pointer.
+ */
+#if defined(__APPLE__)
+#define MAL_POC_FRAMES_SECTION "__DATA,__mal_frames"
+#else
+#define MAL_POC_FRAMES_SECTION "mal_js_frames"
+#endif
+__attribute__((used, section(MAL_POC_FRAMES_SECTION), aligned(16))) MalPocFrameDescriptor mal_poc_frames = {
+    .code = nullptr,
+    .record_index = true,
+};
+
+/*
+ * The source root of a program linked without one: empty, so files stay relative.
+ * Weak and hidden, so the root a link defines replaces it without an export.
+ */
+__attribute__((weak, visibility("hidden"))) const char mal_poc_source_root[] = "";
+
+/*
+ * The definition rows of every linked family. The linker synthesizes the
  * section bounds. Each object's row is aligned and sized to the row alignment, so
  * the linker leaves no gaps.
  */
@@ -106,13 +161,30 @@ extern byte mal_poc_definitions_start[] __asm("__start_mal_poc_defs") __attribut
 extern byte mal_poc_definitions_end[] __asm("__stop_mal_poc_defs") __attribute__((weak));
 #endif
 
-/* The row after `row`, past its name, or nullptr when the row overruns the section. */
+static usize mal_poc_padded(usize bytes) {
+    return (bytes + _Alignof(MalPocDefinition) - 1) / _Alignof(MalPocDefinition) * _Alignof(MalPocDefinition);
+}
+
+static bool mal_poc_row_well_formed(const MalPocDefinition *row) {
+    return row->name_length >= 0 && (row->name_wide & ~1) == 0 && row->file_length >= 0 &&
+        row->position_count >= 0 && (row->position_count == 0 || row->positions > 0) && row->line >= 1 &&
+        row->column >= 0;
+}
+
+static usize mal_poc_name_bytes(const MalPocDefinition *row) {
+    return (usize) row->name_length * (row->name_wide ? sizeof(c16) : sizeof(u8));
+}
+
+/* The row's file, after its padded name. */
+static const char *mal_poc_row_file(const MalPocDefinition *row) {
+    return (const char *) (row + 1) + mal_poc_padded(mal_poc_name_bytes(row));
+}
+
+/* The row after `row`, past its name and file, or nullptr when the row overruns the section. */
 static MalPocDefinition *mal_poc_next_definition(MalPocDefinition *row) {
     usize left = (usize) (mal_poc_definitions_end - (byte *) row);
-    if (left < sizeof *row || row->name_length < 0 || (row->name_wide & ~1) != 0) return nullptr;
-    usize name = (usize) row->name_length * (row->name_wide ? sizeof(c16) : sizeof(u8));
-    usize size = sizeof *row + (name + _Alignof(MalPocDefinition) - 1) / _Alignof(MalPocDefinition) *
-        _Alignof(MalPocDefinition);
+    if (left < sizeof *row || !mal_poc_row_well_formed(row)) return nullptr;
+    usize size = sizeof *row + mal_poc_padded(mal_poc_name_bytes(row)) + mal_poc_padded((usize) row->file_length);
     return size <= left ? (MalPocDefinition *) ((byte *) row + size) : nullptr;
 }
 
@@ -139,39 +211,63 @@ static MalPocDefinition **definition_rows;
 static i32 definition_row_count;
 
 /*
- * The image the VM runs: the linked image's functions, then one row per closure
- * definition, the linked ones before those the launch added, and its strings, then
- * one per named definition. Definition i becomes function i + 1, which the pack
- * writes into the row, so creating a closure needs only its row's address and no
- * family needs an index assigned across the program.
+ * The image the VM runs: the linked image's functions, then one row per definition,
+ * the linked ones before those the launch added, and its strings, then one per
+ * named definition. Definition i becomes function i + 1, which the pack writes into
+ * the row, so creating a closure or naming a frame needs only the row's address and
+ * no family needs an index assigned across the program. Each distinct file becomes
+ * one of the image's files, and each position table row one source position.
  */
 static MalRuntimeImage image_with_definitions;
+
+/* A file of the image: the source root, then the row's file. */
+static char *mal_poc_file_name(const char *root, const MalPocDefinition *row) {
+    usize root_length = strlen(root);
+    char *name = malloc(root_length + (usize) row->file_length + 1);
+    if (name == nullptr) abort();
+    memcpy(name, root, root_length);
+    memcpy(name + root_length, mal_poc_row_file(row), (usize) row->file_length);
+    name[root_length + (usize) row->file_length] = '\0';
+    return name;
+}
+
+/*
+ * A linked row's table follows its function's code. A launch row has no code of its
+ * own to follow, so its table follows the row.
+ */
+static const MalPocPosition *mal_poc_row_positions(const MalPocDefinition *row, bool launched) {
+    const byte *base = launched ? (const byte *) row : (const byte *) row->entry;
+    return (const MalPocPosition *) (base + row->positions);
+}
 
 static const MalRuntimeImage *mal_poc_image(const MalPocLaunch *launch) {
     MalPocDefinition *start = (MalPocDefinition *) mal_poc_definitions_start;
     MalPocDefinition *end = (MalPocDefinition *) mal_poc_definitions_end;
-    i32 count = 0;
+    i32 linked = 0;
     for (MalPocDefinition *row = start; row != end; row = mal_poc_next_definition(row)) {
         if (row == nullptr) {
-            fprintf(stderr, "mal_poc: a closure definition row overruns its section\n");
+            fprintf(stderr, "mal_poc: a definition row is malformed or overruns its section\n");
             abort();
         }
-        count++;
+        linked++;
     }
-    bool malformed = launch->definition_count < 0 || (launch->definition_count > 0 && launch->definitions == nullptr);
+    bool malformed = launch->definition_count < 0 || (launch->definition_count > 0 && launch->definitions == nullptr) ||
+        launch->source_root == nullptr;
     for (i32 index = 0; !malformed && index < launch->definition_count; index++) {
         const MalPocDefinition *row = launch->definitions[index];
-        malformed = row == nullptr || row->entry == nullptr || row->name_length < 0 || (row->name_wide & ~1) != 0;
+        malformed = row == nullptr || row->entry == nullptr || !mal_poc_row_well_formed(row);
     }
     if (malformed) {
         fprintf(stderr, "mal_poc: the launch added a malformed definition row\n");
         abort();
     }
-    count += launch->definition_count;
+    i32 count = linked + launch->definition_count;
     if (count == 0) return &mal_runtime_image;
-    if (mal_runtime_image.function_count != 1 || mal_runtime_image.native_function_rows) {
-        // Definitions number from 1; another image layout would shift every index.
-        fprintf(stderr, "mal_poc: closure definitions need the pack's one-row image\n");
+    if (mal_runtime_image.function_count != 1 || mal_runtime_image.native_function_rows ||
+        mal_runtime_image.file_count != 0 || mal_runtime_image.source_position_count != 0) {
+        // Definitions number from 1 and bring their own files and positions; another
+        // image layout would shift every index.
+        fprintf(stderr, "mal_poc: definitions need the pack's one-row image\n");
         abort();
     }
     definition_rows = calloc((usize) count + 1, sizeof *definition_rows);
@@ -181,11 +277,19 @@ static const MalRuntimeImage *mal_poc_image(const MalPocLaunch *launch) {
     for (i32 index = 0; index < launch->definition_count; index++)
         definition_rows[++definition_row_count] = launch->definitions[index];
     i32 named = 0;
-    for (i32 index = 1; index <= count; index++)
+    i64 positions = 0;
+    for (i32 index = 1; index <= count; index++) {
         if (definition_rows[index]->name_length > 0) named++;
+        positions += definition_rows[index]->position_count;
+    }
+    if (positions > INT32_MAX) abort();
 
     MalFunction *functions = calloc((usize) count + 1, sizeof(MalFunction));
-    if (functions == nullptr) abort();
+    // A file per distinct row file at most, and one per row bounds that.
+    const char **files = calloc((usize) count, sizeof *files);
+    MalSourcePos *source_positions = calloc((usize) positions + 1, sizeof *source_positions);
+    MalLineEntry *line_entries = calloc((usize) positions + 1, sizeof *line_entries);
+    if (functions == nullptr || files == nullptr || source_positions == nullptr || line_entries == nullptr) abort();
     functions[0] = mal_runtime_image.functions[0];
     i32 base = mal_runtime_image.string_constant_count;
     MalString *strings = mal_runtime_image.string_constants;
@@ -195,6 +299,8 @@ static const MalRuntimeImage *mal_poc_image(const MalPocLaunch *launch) {
         if (base > 0) memcpy(strings, mal_runtime_image.string_constants, sizeof(MalString) * (usize) base);
     }
     i32 string = base;
+    i32 file_count = 0;
+    i32 position = 0;
     for (i32 index = 1; index <= count; index++) {
         MalPocDefinition *row = definition_rows[index];
         row->function = index;
@@ -203,15 +309,39 @@ static const MalRuntimeImage *mal_poc_image(const MalPocLaunch *launch) {
             name = string++;
             mal_poc_name_string(&strings[name], row);
         }
+        char *file = mal_poc_file_name(launch->source_root, row);
+        i32 file_index = 0;
+        while (file_index < file_count && strcmp(files[file_index], file) != 0) file_index++;
+        if (file_index == file_count) files[file_count++] = file;
+        else free(file);
+        const MalPocPosition *rows = mal_poc_row_positions(row, index > linked);
+        MalLineEntry *entries = &line_entries[position];
+        for (i32 entry = 0; entry < row->position_count; entry++) {
+            MalPocPosition at = rows[entry];
+            if (at.line < 0 || at.column < 1) {
+                fprintf(stderr, "mal_poc: a position table row is malformed\n");
+                abort();
+            }
+            source_positions[position] = (MalSourcePos) {
+                .line = row->line + at.line,
+                .column = (at.line == 0 ? row->column : 0) + at.column - 1,
+                .inlined_function_index = -1,
+                .caller_pos_id = -1,
+            };
+            entries[entry] = (MalLineEntry) {.start_ip = 0, .pos_id = position};
+            position++;
+        }
         functions[index] = (MalFunction) {
             .compiled = (MalCompiledFunction) row->entry,
+            .positions = entries,
             .name_string_index = name,
             .kind = MAL_FUNCTION_KIND_NORMAL,
             .parameter_count = row->parameter_count,
             .length = row->length,
             .closure_capture_owner_count = -1,
             .argument_retention_limit = -1,
-            .file_index = -1,
+            .file_index = file_index,
+            .position_count = row->position_count,
             .strict = true,
         };
     }
@@ -220,6 +350,10 @@ static const MalRuntimeImage *mal_poc_image(const MalPocLaunch *launch) {
     image_with_definitions.function_count = count + 1;
     image_with_definitions.string_constants = strings;
     image_with_definitions.string_constant_count = string;
+    image_with_definitions.files = files;
+    image_with_definitions.file_count = file_count;
+    image_with_definitions.source_positions = source_positions;
+    image_with_definitions.source_position_count = position;
     return &image_with_definitions;
 }
 
@@ -233,7 +367,98 @@ MalValue mal_poc_entry(
     (void) env;
     (void) callee;
     (void) entry_state;
-    return mal_app_main(vm);
+    MalValue result = mal_app_main(vm);
+    // A termination unwound every JavaScript frame with a completion no handler takes.
+    // Here it has, and the process exits with the requested status instead of
+    // reporting an uncaught exception.
+    if (mal_gc_terminating()) {
+        vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = MAL_VALUE_UNDEFINED};
+        return MAL_VALUE_UNDEFINED;
+    }
+    return result;
+}
+
+/*
+ * Where termination requests go: the VM's isolate, captured on its own thread
+ * before it runs, so a request from another thread reaches it.
+ */
+static MalGcTerminationTarget *termination_target;
+static MalGcPollTarget *termination_poll;
+static atomic_bool termination_requested;
+static atomic_int termination_status;
+
+void mal_poc_terminate(int32_t status) {
+    if (termination_target == nullptr) abort();
+    bool expected = false;
+    if (atomic_compare_exchange_strong(&termination_requested, &expected, true))
+        atomic_store(&termination_status, status);
+    mal_gc_request_termination(termination_target, termination_poll);
+}
+
+/* The MAL_POC_WATCHDOG_MS deadline: a thread that terminates the program unless the run ends first. */
+typedef struct MalPocWatchdog {
+    pthread_t thread;
+    pthread_mutex_t lock;
+    pthread_cond_t finished_changed;
+    struct timespec deadline;
+    bool finished;
+} MalPocWatchdog;
+
+static void *mal_poc_watchdog_run(void *data) {
+    MalPocWatchdog *watchdog = data;
+    pthread_mutex_lock(&watchdog->lock);
+    int waited = 0;
+    while (!watchdog->finished && waited != ETIMEDOUT)
+        waited = pthread_cond_timedwait(&watchdog->finished_changed, &watchdog->lock, &watchdog->deadline);
+    // Under the lock, so the run cannot finish and free the VM before the request lands.
+    if (!watchdog->finished) mal_poc_terminate(1);
+    pthread_mutex_unlock(&watchdog->lock);
+    return nullptr;
+}
+
+/* Starts the watchdog when MAL_POC_WATCHDOG_MS asks for one; false otherwise. */
+static bool mal_poc_watchdog_start(MalPocWatchdog *watchdog) {
+    const char *setting = getenv("MAL_POC_WATCHDOG_MS");
+    if (setting == nullptr) return false;
+    char *end = nullptr;
+    errno = 0;
+    long long milliseconds = strtoll(setting, &end, 10);
+    if (errno != 0 || end == setting || *end != '\0' || milliseconds <= 0 || milliseconds > INT32_MAX) {
+        fprintf(stderr, "mal_poc: MAL_POC_WATCHDOG_MS must be a positive number of milliseconds\n");
+        exit(2);
+    }
+    pthread_condattr_t attributes;
+    pthread_condattr_init(&attributes);
+#if !defined(__APPLE__)
+    // Darwin's timed wait reads the realtime clock; elsewhere a monotonic deadline is
+    // immune to clock changes.
+    pthread_condattr_setclock(&attributes, CLOCK_MONOTONIC);
+    clock_gettime(CLOCK_MONOTONIC, &watchdog->deadline);
+#else
+    clock_gettime(CLOCK_REALTIME, &watchdog->deadline);
+#endif
+    watchdog->deadline.tv_sec += (time_t) (milliseconds / 1000);
+    watchdog->deadline.tv_nsec += (long) (milliseconds % 1000) * 1000000L;
+    if (watchdog->deadline.tv_nsec >= 1000000000L) {
+        watchdog->deadline.tv_sec++;
+        watchdog->deadline.tv_nsec -= 1000000000L;
+    }
+    watchdog->finished = false;
+    if (pthread_mutex_init(&watchdog->lock, nullptr) != 0 ||
+        pthread_cond_init(&watchdog->finished_changed, &attributes) != 0 ||
+        pthread_create(&watchdog->thread, nullptr, mal_poc_watchdog_run, watchdog) != 0) abort();
+    pthread_condattr_destroy(&attributes);
+    return true;
+}
+
+static void mal_poc_watchdog_stop(MalPocWatchdog *watchdog) {
+    pthread_mutex_lock(&watchdog->lock);
+    watchdog->finished = true;
+    pthread_cond_signal(&watchdog->finished_changed);
+    pthread_mutex_unlock(&watchdog->lock);
+    pthread_join(watchdog->thread, nullptr);
+    pthread_cond_destroy(&watchdog->finished_changed);
+    pthread_mutex_destroy(&watchdog->lock);
 }
 
 /*
@@ -294,11 +519,13 @@ static bool mal_poc_stack_depths_equal(const MalPocStackDepths *before, const Ma
 
 int main(int argc, char **argv) {
     mal_poc_check_bitfields();
-    MalPocLaunch launch = {.argc = argc, .argv = argv};
+    MalPocLaunch launch = {.argc = argc, .argv = argv, .source_root = mal_poc_source_root};
     mal_poc_launch(&launch);
     MalVm vm;
     const MalRuntimeImage *image = mal_poc_image(&launch);
     mal_vm_init(&vm, image);
+    termination_target = mal_gc_current_termination_target();
+    termination_poll = mal_gc_current_poll_target();
     MalHostLaunchContext host = {
         .argc = launch.argc,
         .argv = launch.argv,
@@ -309,8 +536,12 @@ int main(int argc, char **argv) {
     // uncaught-exception report, microtask drain and entry completion checks.
     MalCallable *callable = mal_vm_create_callable(&vm, 0);
     MalPocStackDepths before = mal_poc_stack_depths(&vm);
+    MalPocWatchdog watchdog;
+    bool watched = mal_poc_watchdog_start(&watchdog);
     mal_vm_run(&vm, callable);
-    int status = vm.completion.kind == MAL_COMPLETION_THROW ? 1 : 0;
+    if (watched) mal_poc_watchdog_stop(&watchdog);
+    int status = atomic_load(&termination_requested) ? atomic_load(&termination_status)
+        : vm.completion.kind == MAL_COMPLETION_THROW ? 1 : 0;
     // Leak audits (MAL_GC_AT_EXIT) need every reclaimable allocation freed, which is
     // only sound once the run left the root stacks as it found them; a normal exit
     // leaves freeing to the operating system.

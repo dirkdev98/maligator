@@ -61,6 +61,48 @@ export function stpPre(a: Register, b: Register, base: Register, offset: number)
 	);
 }
 
+/** STP x<a>, x<b>, [x<base>, #offset] */
+export function stp(a: Register, b: Register, base: Register, offset: number): number {
+	if (!(offset % 8 === 0 && offset >= -512 && offset <= 504))
+		fail(`stp offset ${offset}`);
+	return (
+		(0xa9000000 |
+			(((offset / 8) & 0x7f) << 15) |
+			(register(b) << 10) |
+			(register(base) << 5) |
+			register(a)) >>>
+		0
+	);
+}
+
+/** STP w<a>, w<b>, [x<base>, #offset] */
+export function stpW(a: Register, b: Register, base: Register, offset: number): number {
+	if (!(offset % 4 === 0 && offset >= -256 && offset <= 252))
+		fail(`stp w offset ${offset}`);
+	return (
+		(0x29000000 |
+			(((offset / 4) & 0x7f) << 15) |
+			(register(b) << 10) |
+			(register(base) << 5) |
+			register(a)) >>>
+		0
+	);
+}
+
+/** STUR x<t>, [x<n>, #offset] with an unscaled signed 9-bit offset. */
+export function stur(t: Register, n: Register, offset: number): number {
+	if (!(Number.isInteger(offset) && offset >= -256 && offset <= 255))
+		fail(`stur offset ${offset}`);
+	return (0xf8000000 | ((offset & 0x1ff) << 12) | (register(n) << 5) | register(t)) >>> 0;
+}
+
+/** STUR w<t>, [x<n>, #offset] with an unscaled signed 9-bit offset. */
+export function sturW(t: Register, n: Register, offset: number): number {
+	if (!(Number.isInteger(offset) && offset >= -256 && offset <= 255))
+		fail(`stur w offset ${offset}`);
+	return (0xb8000000 | ((offset & 0x1ff) << 12) | (register(n) << 5) | register(t)) >>> 0;
+}
+
 /** LDP x<a>, x<b>, [x<base>], #offset */
 export function ldpPost(
 	a: Register,

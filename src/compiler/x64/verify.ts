@@ -1,5 +1,13 @@
-import { HELPER_SYMBOLS, SITE_SYMBOL } from "../abi.ts";
-import { VerificationError } from "../verify.ts";
+import {
+	DefinitionField,
+	FrameRecord,
+	FRAMES_SYMBOL,
+	HELPER_SYMBOLS,
+	POSITION_LIMIT,
+	POSITION_ROW_SIZE,
+	SITE_SYMBOL,
+} from "../abi.ts";
+import { VerificationError, verifyDefinitionRow } from "../verify.ts";
 import { decode, Opcode, RBP, RBX, RDI, RDX, RAX, RIP, RSP } from "./assembler.ts";
 import type { Decoded } from "./assembler.ts";
 import {
@@ -14,8 +22,8 @@ import {
 export interface X64ObjectExpectation {
 	/** The family's ELF symbol, defined at the start of its code. */
 	readonly symbol: string;
-	/** A closure family's definition row symbol and section. */
-	readonly definition?: { readonly symbol: string; readonly section: string };
+	/** The family's definition row symbol and section. */
+	readonly definition: { readonly symbol: string; readonly section: string };
 	/** The size of the family's site section, when it has one. */
 	readonly sites?: number;
 	/** ELF symbols the family may reference besides the pack's helpers. */
@@ -25,7 +33,10 @@ export interface X64ObjectExpectation {
 	readonly savedRbx: number;
 }
 
-const ELF_HELPERS: ReadonlySet<string> = new Set([...HELPER_SYMBOLS].map(elfSymbol));
+const ELF_HELPERS: ReadonlySet<string> = new Set(
+	[...HELPER_SYMBOLS, FRAMES_SYMBOL].map(elfSymbol),
+);
+const INT3 = 0xcc;
 const SITES = elfSymbol(SITE_SYMBOL);
 const CALLEE_SAVED = [RBX, RBP, 12, 13, 14, 15];
 
@@ -111,10 +122,22 @@ export function verifyX64Object(bytes: Uint8Array, expected: X64ObjectExpectatio
 	const text = sections[1];
 	if (!text || text.name !== ".text" || text.type !== SectionType.progbits)
 		fail("first section is not .text");
-	const data = expected.definition
-		? sections.find((section) => section.name === expected.definition!.section)
-		: undefined;
-	if (expected.definition && !data) fail("missing the definition section");
+	const data = sections.find((section) => section.name === expected.definition.section);
+	if (!data) return fail("missing the definition section");
+	const row = image.content(data);
+	const rowView = new DataView(row.buffer, row.byteOffset, row.byteLength);
+	if (row.length < DefinitionField.column + 4) fail("definition row is truncated");
+	const field = (offset: number) => rowView.getInt32(offset, true);
+	verifyDefinitionRow(field, row.length, fail);
+	// The instructions end where the position table starts, and the table ends the text.
+	const codeSize = field(DefinitionField.positions);
+	const positionCount = field(DefinitionField.positionCount);
+	if (codeSize <= 0 || positionCount < 0)
+		fail(`code size ${codeSize} with ${positionCount} positions`);
+	if (text!.size !== codeSize + positionCount * POSITION_ROW_SIZE)
+		fail(
+			`text of ${text!.size} bytes for ${codeSize} of code and ${positionCount} positions`,
+		);
 	const sites = sections.find((section) => section.name === ".data");
 	if ((expected.sites === undefined) !== (sites === undefined))
 		fail("site section presence");
@@ -144,11 +167,11 @@ export function verifyX64Object(bytes: Uint8Array, expected: X64ObjectExpectatio
 				symbol.type !== SymbolType.function ||
 				symbol.section !== text!.index ||
 				symbol.value !== 0 ||
-				symbol.size !== text!.size
+				symbol.size !== codeSize
 			)
 				fail("family symbol does not cover its code");
-		} else if (symbol.name === expected.definition?.symbol) {
-			if (local || symbol.section !== data!.index || symbol.value !== 0)
+		} else if (symbol.name === expected.definition.symbol) {
+			if (local || symbol.section !== data.index || symbol.value !== 0)
 				fail("definition symbol is not at its row");
 		} else if (symbol.name === SITES && sites) {
 			if (!local || symbol.section !== sites.index || symbol.value !== 0)
@@ -157,24 +180,39 @@ export function verifyX64Object(bytes: Uint8Array, expected: X64ObjectExpectatio
 	});
 	if (!defined.has(expected.symbol)) fail("family symbol is not defined");
 	if (sites && !defined.has(SITES)) fail("site symbol is not defined");
-	if (expected.definition && !defined.has(expected.definition.symbol))
-		fail("definition symbol is not defined");
-	if (data) {
-		const rows = image.relocations(data.index);
-		if (
-			rows.length !== 1 ||
-			rows[0]!.offset !== 0 ||
-			rows[0]!.type !== RelocationType.abs64 ||
-			rows[0]!.addend !== 0 ||
-			rows[0]!.symbol.name !== expected.symbol
-		)
-			fail("definition row does not point at the family");
-	}
+	if (!defined.has(expected.definition.symbol)) fail("definition symbol is not defined");
+	const rows = image.relocations(data.index);
+	if (
+		rows.length !== 1 ||
+		rows[0]!.offset !== 0 ||
+		rows[0]!.type !== RelocationType.abs64 ||
+		rows[0]!.addend !== 0 ||
+		rows[0]!.symbol.name !== expected.symbol
+	)
+		fail("definition row does not point at the family");
 
-	const code = image.content(text!);
+	const textBytes = image.content(text!);
+	const table = new DataView(
+		textBytes.buffer,
+		textBytes.byteOffset + codeSize,
+		textBytes.length - codeSize,
+	);
+	for (let entry = 0; entry < positionCount; entry++) {
+		const line = table.getInt32(entry * POSITION_ROW_SIZE, true);
+		const column = table.getInt32(entry * POSITION_ROW_SIZE + 4, true);
+		if (line < 0 || line > POSITION_LIMIT || column < 1 || column > POSITION_LIMIT)
+			fail(`position row ${entry} is ${line}:${column}`);
+	}
+	const code = textBytes.subarray(0, codeSize);
 	const instructions: Array<{ at: number; instruction: Decoded }> = [];
 	const starts = new Set<number>();
 	for (let at = 0; at < code.length;) {
+		// Padding up to the table, which no branch reaches.
+		if (code[at] === INT3) {
+			if (code.length - at >= 8 || code.subarray(at).some((byte) => byte !== INT3))
+				fail(`padding at ${at} is not a run of int3 before the table`);
+			break;
+		}
 		let instruction: Decoded;
 		try {
 			instruction = decode(code, at);
@@ -188,12 +226,19 @@ export function verifyX64Object(bytes: Uint8Array, expected: X64ObjectExpectatio
 
 	const relocated = new Map<number, number>();
 	for (const relocation of image.relocations(text!.index)) {
+		if (relocation.offset < 0 || relocation.offset + 4 > codeSize)
+			fail(`relocation at ${relocation.offset} is outside the code`);
 		relocated.set(relocation.offset, relocation.type);
 		const name = relocation.symbol.name;
 		if (relocation.type === RelocationType.plt32) {
 			if (relocation.addend !== -4)
 				fail(`PLT32 at ${relocation.offset} has addend ${relocation.addend}`);
-			if (name === SITES) fail(`call into the site section at ${relocation.offset}`);
+			if (
+				name === SITES ||
+				name === elfSymbol(FRAMES_SYMBOL) ||
+				name === expected.definition.symbol
+			)
+				fail(`call into data at ${relocation.offset}`);
 		} else if (relocation.type === RelocationType.pc32) {
 			const isSite = name === SITES;
 			const limit = isSite ? (expected.sites ?? 0) : 0;
@@ -285,12 +330,35 @@ export function verifyX64Object(bytes: Uint8Array, expected: X64ObjectExpectatio
 			continue;
 		}
 		if (instruction.opcode === Opcode.leave) {
-			// Before rbx is saved, only the large-frame check returns.
+			// Before rbx is saved, only the large-frame check returns, and no frame record
+			// exists yet. After it, a stale record could later pass for a C frame at the
+			// same address, so the epilogue clears it first.
 			if (!inPrologue && !isRestore(instructions[entry - 1]?.instruction))
 				fail(`epilogue at ${at} does not restore rbx`);
+			const clear = instructions[entry - 2]?.instruction;
+			if (
+				!inPrologue &&
+				!(
+					clear?.opcode === Opcode.movImm32 &&
+					clear.w &&
+					clear.memory?.base === RBP &&
+					clear.memory.disp === FrameRecord.descriptor &&
+					clear.immediate === 0
+				)
+			)
+				fail(`epilogue at ${at} leaves its frame record`);
 			continue;
 		}
 		const base = instruction.memory?.base;
+		// Code addresses only its frame record through the frame pointer, which keeps
+		// the saved frame pointer and return address above it out of reach.
+		if (base === RBP) {
+			const disp = instruction.memory!.disp;
+			const store =
+				instruction.opcode === Opcode.movStore || instruction.opcode === Opcode.movImm32;
+			if (!store || disp < FrameRecord.descriptor || disp + (instruction.w ? 8 : 4) > 0)
+				fail(`frame pointer access at ${at} outside the frame record`);
+		}
 		if (!inPrologue && base === RSP) {
 			const disp = instruction.memory!.disp;
 			if (disp < 0 || disp + 8 > expected.frameSize)

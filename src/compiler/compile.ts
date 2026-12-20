@@ -9,6 +9,7 @@ import {
 	SITE_SEGMENT,
 	SITE_SYMBOL,
 } from "./abi.ts";
+import type { SourceOrigin } from "./abi.ts";
 import { CodegenLimit, generate } from "./codegen.ts";
 import { CompileError } from "./diagnostics.ts";
 import { decodeConstant } from "./facts.ts";
@@ -70,6 +71,11 @@ export interface EmittedFamily {
 	readonly object: Uint8Array;
 	/** The unplaced text bytes; relocated fields are still zero. */
 	readonly text: Uint8Array;
+	/**
+	 * Where `object` holds its definition row's origin. A build that reuses the object
+	 * for a declaration that moved writes the new origin there with `stampOrigin`.
+	 */
+	readonly origin: number;
 	readonly relocations: number;
 	readonly frameSize: number;
 	/** Symbols the object defines. */
@@ -168,11 +174,15 @@ export function emitFamily(
 	const definitions = ir.closures.map((closure) =>
 		definitionSymbol(familySymbol(id, role, closure)),
 	);
+	const definition = definitionSymbol(symbol);
+	const positions = module.positions(name);
 	let machine;
 	try {
 		machine = generate(
 			ir,
 			{
+				row: definition,
+				positions,
 				callee: (index) => {
 					references.add(callees[index]!);
 					return callees[index]!;
@@ -192,20 +202,11 @@ export function emitFamily(
 		throw error;
 	}
 	references.delete(symbol);
+	references.delete(definition);
 	lap("encode");
 
-	// A closure family carries its definition row, which the pack turns into a
-	// runtime function before the program starts.
-	const definition = ir.kind === "closure" ? definitionSymbol(symbol) : undefined;
-	let data;
-	if (definition) {
-		data = {
-			segment: DEFINITION_SEGMENT,
-			name: DEFINITION_SECTION,
-			bytes: definitionRow(ir),
-			relocations: [{ offset: 0, symbol, kind: "pointer64" as const }],
-		};
-	}
+	// Every family carries its definition row, which the pack turns into a runtime
+	// function before the program starts, to create its closures and name its frames.
 	const sites = machine.sites.length > 0;
 	const written = writeObject({
 		text: {
@@ -214,7 +215,17 @@ export function emitFamily(
 			bytes: machine.code,
 			relocations: machine.relocations,
 		},
-		...(data ? { data } : {}),
+		data: {
+			segment: DEFINITION_SEGMENT,
+			name: DEFINITION_SECTION,
+			bytes: definitionRow(ir, {
+				file: moduleFile(id),
+				origin: module.origin(name),
+				positionCount: machine.positionCount,
+				positions: machine.codeSize,
+			}),
+			relocations: [{ offset: 0, symbol, kind: "pointer64" as const }],
+		},
 		...(sites
 			? {
 					sites: {
@@ -227,7 +238,7 @@ export function emitFamily(
 			: {}),
 		symbols: [
 			{ name: symbol, section: "text", offset: 0 },
-			...(definition ? [{ name: definition, section: "data" as const, offset: 0 }] : []),
+			{ name: definition, section: "data", offset: 0 },
 			...(sites
 				? [{ name: SITE_SYMBOL, section: "sites" as const, offset: 0, local: true }]
 				: []),
@@ -238,7 +249,7 @@ export function emitFamily(
 	lap("object");
 	verifyObject(written.bytes, {
 		symbol,
-		...(definition ? { definition } : {}),
+		definition,
 		...(sites ? { sites: machine.sites.length } : {}),
 		references: new Set([...references, symbol]),
 		frameSize: machine.frameSize,
@@ -252,34 +263,65 @@ export function emitFamily(
 			written.textOffset,
 			written.textOffset + written.textSize,
 		),
-		relocations: machine.relocations.length + (definition ? 1 : 0),
+		origin: written.dataOffset! + DefinitionField.line,
+		relocations: machine.relocations.length + 1,
 		frameSize: machine.frameSize,
-		defines: definition ? [symbol, definition] : [symbol],
+		defines: [symbol, definition],
 		references: [...references].sort(),
 	};
 }
 
+/** What a definition row says about the family's source besides its function. */
+export interface RowSource {
+	/** The module's file, as `moduleFile` writes it. */
+	readonly file: string;
+	readonly origin: SourceOrigin;
+	readonly positionCount: number;
+	/** Where the position table starts, in bytes from the entry or, at launch, the row. */
+	readonly positions: number;
+}
+
 /**
- * A closure family's `MalPocDefinition` row with a zero entry, which a relocation
- * fills in an object and a runner fills in when it loads the portable record.
+ * A family's `MalPocDefinition` row with a zero entry, which a relocation fills in
+ * an object and a runner fills in when it loads the portable record.
  */
-export function definitionRow(ir: FamilyIr): Uint8Array {
+export function definitionRow(ir: FamilyIr, source: RowSource): Uint8Array {
 	const name = ir.functionName;
 	let wide = false;
 	for (let index = 0; index < name.length; index++)
 		if (name.charCodeAt(index) > 0xff) wide = true;
-	const bytes = name.length * (wide ? 2 : 1);
-	const padded = Math.ceil(bytes / DEFINITION_ALIGNMENT) * DEFINITION_ALIGNMENT;
-	const row = new Uint8Array(DEFINITION_HEADER_SIZE + padded);
+	const nameBytes = name.length * (wide ? 2 : 1);
+	const file = new TextEncoder().encode(source.file);
+	const padded = (bytes: number) =>
+		Math.ceil(bytes / DEFINITION_ALIGNMENT) * DEFINITION_ALIGNMENT;
+	const fileAt = DEFINITION_HEADER_SIZE + padded(nameBytes);
+	const row = new Uint8Array(fileAt + padded(file.length));
 	const view = new DataView(row.buffer);
 	view.setInt32(DefinitionField.length, ir.functionLength, true);
 	view.setInt32(DefinitionField.parameterCount, ir.params, true);
 	view.setInt32(DefinitionField.nameLength, name.length, true);
 	view.setInt32(DefinitionField.nameWide, wide ? 1 : 0, true);
+	view.setInt32(DefinitionField.positionCount, source.positionCount, true);
+	view.setInt32(DefinitionField.positions, source.positions, true);
+	view.setInt32(DefinitionField.fileLength, file.length, true);
+	view.setInt32(DefinitionField.line, source.origin.line, true);
+	view.setInt32(DefinitionField.column, source.origin.column, true);
 	for (let index = 0; index < name.length; index++) {
 		if (wide)
 			view.setUint16(DEFINITION_HEADER_SIZE + 2 * index, name.charCodeAt(index), true);
 		else row[DEFINITION_HEADER_SIZE + index] = name.charCodeAt(index);
 	}
+	row.set(file, fileAt);
 	return row;
+}
+
+/**
+ * A module id as the path of a file URL relative to the source root, the way Node
+ * spells the module's URL in a stack trace.
+ */
+export function moduleFile(id: string): string {
+	const url = new URL("file:///");
+	// The pathname setter leaves these alone, though a file name may hold them.
+	url.pathname = `/${id.replace(/[%\\\n\r\t]/g, (character) => encodeURIComponent(character))}`;
+	return url.pathname.slice(1);
 }

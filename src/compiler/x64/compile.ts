@@ -1,6 +1,11 @@
-import { definitionSymbol, ELF_DEFINITION_SECTION, SITE_SYMBOL } from "../abi.ts";
+import {
+	DefinitionField,
+	definitionSymbol,
+	ELF_DEFINITION_SECTION,
+	SITE_SYMBOL,
+} from "../abi.ts";
 import { CodegenLimit } from "../codegen.ts";
-import { definitionRow, planFamily, sourceDiagnostic } from "../compile.ts";
+import { definitionRow, moduleFile, planFamily, sourceDiagnostic } from "../compile.ts";
 import type { EmittedFamily, FamilyInputs, StageProfile } from "../compile.ts";
 import { familySymbol } from "../graph.ts";
 import { stageTimer } from "../profile.ts";
@@ -31,12 +36,16 @@ export function emitFamilyX64(
 	const definitions = ir.closures.map((closure) =>
 		elfSymbol(definitionSymbol(familySymbol(id, role, closure))),
 	);
+	const definition = elfSymbol(definitionSymbol(plan.symbol));
+	const positions = module.positions(name);
 	const references = new Set<string>();
 	let machine;
 	try {
 		machine = generateX64(
 			ir,
 			{
+				row: definition,
+				positions,
 				callee: (index) => {
 					references.add(callees[index]!);
 					return callees[index]!;
@@ -56,29 +65,27 @@ export function emitFamilyX64(
 		throw error;
 	}
 	references.delete(symbol);
+	references.delete(definition);
 	lap("encode");
 
-	const definition =
-		ir.kind === "closure" ? elfSymbol(definitionSymbol(plan.symbol)) : undefined;
-	const row = definition ? definitionRow(ir) : undefined;
+	const row = definitionRow(ir, {
+		file: moduleFile(id),
+		origin: module.origin(name),
+		positionCount: machine.positionCount,
+		positions: machine.codeSize,
+	});
 	const sites = machine.sites.length > 0;
 	const written = writeElfObject({
 		text: { bytes: machine.code, relocations: machine.relocations },
-		...(row
-			? {
-					data: {
-						name: ELF_DEFINITION_SECTION,
-						bytes: row,
-						relocations: [{ offset: 0, symbol, kind: "abs64" as const, addend: 0 }],
-					},
-				}
-			: {}),
+		data: {
+			name: ELF_DEFINITION_SECTION,
+			bytes: row,
+			relocations: [{ offset: 0, symbol, kind: "abs64" as const, addend: 0 }],
+		},
 		...(sites ? { sites: { bytes: machine.sites, relocations: [] } } : {}),
 		symbols: [
-			{ name: symbol, section: "text", offset: 0, size: machine.code.length },
-			...(definition && row
-				? [{ name: definition, section: "data" as const, offset: 0, size: row.length }]
-				: []),
+			{ name: symbol, section: "text", offset: 0, size: machine.codeSize },
+			{ name: definition, section: "data", offset: 0, size: row.length },
 			...(sites
 				? [
 						{
@@ -95,9 +102,7 @@ export function emitFamilyX64(
 	lap("object");
 	verifyX64Object(written.bytes, {
 		symbol,
-		...(definition
-			? { definition: { symbol: definition, section: ELF_DEFINITION_SECTION } }
-			: {}),
+		definition: { symbol: definition, section: ELF_DEFINITION_SECTION },
 		...(sites ? { sites: machine.sites.length } : {}),
 		references: new Set([...references, symbol]),
 		frameSize: machine.frameSize,
@@ -112,9 +117,10 @@ export function emitFamilyX64(
 			written.textOffset,
 			written.textOffset + written.textSize,
 		),
-		relocations: machine.relocations.length + (definition ? 1 : 0),
+		origin: written.dataOffset! + DefinitionField.line,
+		relocations: machine.relocations.length + 1,
 		frameSize: machine.frameSize,
-		defines: definition ? [symbol, definition] : [symbol],
+		defines: [symbol, definition],
 		references: [...references].sort(),
 	};
 }

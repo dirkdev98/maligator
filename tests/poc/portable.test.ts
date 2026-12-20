@@ -5,11 +5,13 @@ import {
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
+	realpathSync,
 	rmSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { prepareRunner } from "../../bench/poc/runner/prepare.ts";
 import { canLink, preparedPack } from "./support.ts";
@@ -38,6 +40,50 @@ const accessor = Obj.getOwnPropertyDescriptor(point, Obj.keys(point)[2])
 console.log(reads[0](), reads[1](), reads[2](), point.sum(), point.twice, add(n), add.name, add.length)
 console.log(accessor.get.name, accessor.set.name, point.sum.name, [3, 1, 2].map((value) => value * scale).join())
 `;
+
+/** A caught throw two calls below a getter that a closure reads, in another module. */
+const NESTED = `function inner(x) {
+	const missing = x > 1 ? undefined : { v: x };
+	return missing.v;
+}
+
+export function outer(x) {
+	return inner(x + 1) * 2;
+}
+`;
+const CAUGHT = `import { outer } from "./nested.js"
+const holder = {
+  get value() {
+    return outer(Number(process.argv[2]))
+  },
+}
+function makeReader(target) {
+  return () => target.value
+}
+const read = makeReader(holder)
+try {
+  console.log(read())
+} catch (error) {
+  console.log(error.stack)
+}
+`;
+
+/**
+ * The frames of a stack trace that lie in the modules under `source`, as the function
+ * name and the location from `source`.
+ */
+function programFrames(trace: string, source: string): Array<string> {
+	const root = `${pathToFileURL(realpathSync(source)).href}/`;
+	const frames: Array<string> = [];
+	for (const line of trace.split("\n")) {
+		const match = /^\s+at (?:(.+) \()?(file:\/\/[^)]+)\)?$/.exec(line);
+		if (!match?.[2]?.startsWith(root)) continue;
+		// The runtime names an anonymous function `<anonymous>` where Node prints no name.
+		const name = match[1] === "<anonymous>" ? undefined : match[1];
+		frames.push(`${name ?? ""} ${match[2].slice(root.length)}`.trim());
+	}
+	return frames;
+}
 
 interface BuildTrace {
 	readonly mode: string;
@@ -161,6 +207,20 @@ describe.skipIf(!canLink)("portable two-function image", () => {
 				run(process.execPath, [main, ...args]),
 			);
 		}
+	});
+
+	test("a caught error's stack in an image names each frame's function, file, line and column as Node does", () => {
+		const space = workspace();
+		const main = path.join(space.source, "main.js");
+		writeFileSync(path.join(space.source, "nested.js"), NESTED);
+		writeFileSync(main, CAUGHT);
+		const { status, stderr } = buildImage(space);
+		expect(status, stderr).toBe(0);
+		const frames = programFrames(runImage(space, ["7"]).stdout, space.source);
+		expect(frames).not.toHaveLength(0);
+		expect(frames).toEqual(
+			programFrames(run(process.execPath, [main, "7"]).stdout, space.source),
+		);
 	});
 
 	test("editing left changes the image's output and re-emits only left", () => {

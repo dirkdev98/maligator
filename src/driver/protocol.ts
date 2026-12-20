@@ -111,6 +111,12 @@ interface EmittedArtifact {
 	/** The store segment holding the artifact, and the artifact's offset inside it. */
 	readonly segment: string;
 	readonly offset: number;
+	/**
+	 * Where the artifact holds its definition row's origin. The artifact carries the
+	 * origin its declaration had when it was emitted; a build that links it for a
+	 * declaration that has since moved writes the current one there.
+	 */
+	readonly origin: number;
 	/** Symbols the artifact defines, and those it references besides the pack's helpers. */
 	readonly defines: ReadonlyArray<string>;
 	readonly references: ReadonlyArray<string>;

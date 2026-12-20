@@ -12,6 +12,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
+import { stampOrigin } from "../compiler/abi.ts";
+import type { SourceOrigin } from "../compiler/abi.ts";
 import type {
 	AllocationMode,
 	FamilyInputs,
@@ -64,6 +66,7 @@ import {
 	patchAndPublish,
 	PUBLISH_FAULTS,
 	republish,
+	sourceRoot,
 	writeAndPublish,
 } from "./link.ts";
 import type {
@@ -203,7 +206,7 @@ interface ModuleRecord {
 
 /** One link input: an archive holding exactly the current families of a module. */
 interface Bucket {
-	/** Digest over the member object digests in link order. */
+	/** Digest over the member object digests, with the origins a link stamps, in link order. */
 	readonly members: string;
 	/** Store segment that is the archive. */
 	readonly archive: string;
@@ -1832,7 +1835,7 @@ class BuildRun {
 					);
 				records.push(...read);
 			}
-			return assembleImage(records);
+			return assembleImage(records, sourceRoot(this.#rootDirectory));
 		});
 		trace.details.publication = { path: "image" };
 		return await writeAndPublish(trace, publication, image);
@@ -1858,6 +1861,7 @@ class BuildRun {
 			pack: native.pack,
 			inputs,
 			order: modules.flatMap((node) => this.#symbols(node)),
+			sourceRoot: sourceRoot(this.#rootDirectory),
 			store,
 			...(reserve === undefined ? {} : { reserve }),
 		});
@@ -1988,8 +1992,8 @@ class BuildRun {
 	}
 
 	/**
-	 * The families whose object differs from the one the published product holds, with
-	 * both objects, or the reason that is not a code-only change.
+	 * The families whose object or origin differs from what the published product
+	 * holds, with both objects as linked, or the reason that is not a code-only change.
 	 */
 	#familyChanges(): Array<FamilyChange> | string {
 		const changes: Array<FamilyChange> = [];
@@ -2004,16 +2008,26 @@ class BuildRun {
 			const published = new Map(
 				((record && linkedFamilies(record, prior)) ?? []).map((family) => [
 					family.output.symbol,
-					family.output,
+					family,
 				]),
 			);
+			const publishedOrigins = record
+				? originsOf(record.outline)
+				: new Map<string, SourceOrigin>();
+			const origins = originsOf(node.outline!);
 			for (const { state } of node.families) {
 				const before = published.get(state.output.symbol);
 				if (before === undefined)
 					return `no record of ${state.output.symbol} as published`;
-				if (before.object === state.output.object) continue;
-				const previousObject = this.#member(before);
-				const nextObject = this.#member(state.output);
+				const previousOrigin = publishedOrigins.get(before.name)!;
+				const origin = origins.get(state.name)!;
+				if (
+					before.output.object === state.output.object &&
+					sameOrigin(previousOrigin, origin)
+				)
+					continue;
+				const previousObject = this.#linkedMember(before.output, previousOrigin);
+				const nextObject = this.#linkedMember(state.output, origin);
 				if (previousObject === undefined || nextObject === undefined)
 					return `the objects of ${state.output.symbol} failed verification`;
 				changes.push({
@@ -2147,8 +2161,15 @@ class BuildRun {
 				}
 			}
 			const families = node.families!;
-			const members = membersDigest(families.map((family) => family.state.output.object));
+			const origins = originsOf(node.outline!);
+			const members = membersDigest(
+				families.map((family) => ({
+					object: family.state.output.object,
+					origin: origins.get(family.state.name)!,
+				})),
+			);
 			const segment = families[0]?.state.output.segment;
+			// Fresh objects carry this revision's origins already.
 			const exact =
 				segment !== undefined &&
 				families.every(
@@ -2162,7 +2183,10 @@ class BuildRun {
 			}
 			const payloads: Array<Uint8Array> = [];
 			for (const family of families) {
-				const bytes = this.#member(family.state.output);
+				const bytes = this.#linkedMember(
+					family.state.output,
+					origins.get(family.state.name)!,
+				);
 				if (bytes === undefined) {
 					lost.push(node);
 					break;
@@ -2180,12 +2204,19 @@ class BuildRun {
 		return lost;
 	}
 
-	/** The previous bucket, when this build resolved the same members in the same order. */
+	/**
+	 * The previous bucket, when this build resolved the same members in the same order
+	 * for declarations at the same places.
+	 */
 	#reusableBucket(node: Node): Bucket | undefined {
 		const prior = node.prior?.bucket;
 		if (!prior || !node.families) return undefined;
+		const origins = originsOf(node.outline!);
 		const members = membersDigest(
-			node.families.map((family) => family.state.output.object),
+			node.families.map((family) => ({
+				object: family.state.output.object,
+				origin: origins.get(family.state.name)!,
+			})),
 		);
 		return members === prior.members ? prior : undefined;
 	}
@@ -2234,6 +2265,15 @@ class BuildRun {
 			this.#c.trace.count("segmentBytesRead", segment?.bytes.length ?? 0);
 		}
 		return segment ?? undefined;
+	}
+
+	/**
+	 * A family's object as a link holds it: the stored bytes with its declaration's
+	 * `origin`, which a family reused after its declaration moved does not carry yet.
+	 */
+	#linkedMember(output: FamilyRecord, origin: SourceOrigin): Uint8Array | undefined {
+		const bytes = this.#member(output);
+		return bytes && stampOrigin(bytes, output.origin, origin);
 	}
 
 	#member(output: FamilyRecord): Uint8Array | undefined {
@@ -2557,7 +2597,13 @@ function linkedFamilies(
 		if (family === undefined) return undefined;
 		current.push(family);
 	}
-	const members = membersDigest(current.map((family) => family.output.object));
+	const origins = originsOf(record.outline);
+	const members = membersDigest(
+		current.map((family) => ({
+			object: family.output.object,
+			origin: origins.get(family.name)!,
+		})),
+	);
 	return members === prior.bucket.members ? current : undefined;
 }
 
@@ -2568,8 +2614,23 @@ function moduleKey(
 	return recordKey(compiler, "module", node.id, node.role, node.digest);
 }
 
-function membersDigest(objects: ReadonlyArray<string>): string {
-	return sha256(objects.join("\n"));
+/** The digest of a bucket's members: each object, with the origin a link stamps into it. */
+function membersDigest(
+	members: ReadonlyArray<{ readonly object: string; readonly origin: SourceOrigin }>,
+): string {
+	return sha256(
+		members
+			.map(({ object, origin }) => `${object} ${origin.line}:${origin.column}`)
+			.join("\n"),
+	);
+}
+
+function originsOf(outline: ModuleOutline): Map<string, SourceOrigin> {
+	return new Map(outline.families.map((family) => [family.name, family.origin]));
+}
+
+function sameOrigin(left: SourceOrigin, right: SourceOrigin): boolean {
+	return left.line === right.line && left.column === right.column;
 }
 
 function toRecord(output: FamilyOutput): FamilyRecord {

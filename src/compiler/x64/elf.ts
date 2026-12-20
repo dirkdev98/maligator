@@ -61,6 +61,8 @@ export interface WrittenElf {
 	/** File range of the unplaced `.text` content. */
 	readonly textOffset: number;
 	readonly textSize: number;
+	/** File offset of the data section's content, when the object has one. */
+	readonly dataOffset: number | undefined;
 }
 
 const align = (value: number, to: number) => Math.ceil(value / to) * to;
@@ -290,7 +292,13 @@ export function writeElfObject(spec: ElfObjectSpec): WrittenElf {
 		view.setBigUint64(at + 48, BigInt(section.align), true);
 		view.setBigUint64(at + 56, BigInt(section.entrySize ?? 0), true);
 	});
-	return { bytes, textOffset: offsets[0]!, textSize: spec.text.bytes.length };
+	const data = roles.indexOf("data");
+	return {
+		bytes,
+		textOffset: offsets[0]!,
+		textSize: spec.text.bytes.length,
+		dataOffset: data < 0 ? undefined : offsets[data],
+	};
 }
 
 export interface ElfSection {

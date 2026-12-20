@@ -1,7 +1,9 @@
-import { definitionRow, planFamily } from "./compile.ts";
+import { DefinitionField } from "./abi.ts";
+import { positionTableBytes } from "./codegen.ts";
+import { definitionRow, moduleFile, planFamily } from "./compile.ts";
 import type { FamilyInputs } from "./facts.ts";
 import { familySymbol } from "./graph.ts";
-import { MATH_INTRINSICS, Op } from "./ir.ts";
+import { MATH_INTRINSICS, Op, positionRow } from "./ir.ts";
 import type { LiteralProperty } from "./ir.ts";
 import { stageTimer } from "./profile.ts";
 import type { StageProfile } from "./profile.ts";
@@ -22,14 +24,15 @@ import type { AnalyzedModule } from "./source.ts";
  * All integers are little-endian; a string is a u32 byte length and UTF-8 bytes, and
  * `bytes` a u32 length and that many bytes.
  *
- *     image   "MALIMAGE", u32 version, u32 family count, family records
+ *     image   "MALIMAGE", u32 version, u32 family count, string source root,
+ *             family records
  *     record  u32 byte length of the record, u32 kind (0 module body, 1 function,
  *             2 closure), u32 parameters, u32 capture slots, u32 operations,
  *             u32 blocks, u32 operand entries, u32 numbers, u32 callees,
  *             u32 closures, u32 names, u32 literals, string symbol,
  *             bytes definition, u8 op[], i32 a[], i32 b[], i32 c[],
- *             i32 blockStart[blocks + 1], i32 operands[], f64 numbers[],
- *             string callees[], string closures[], string names[],
+ *             i32 position[], i32 blockStart[blocks + 1], i32 operands[],
+ *             f64 numbers[], string callees[], string closures[], string names[],
  *             literals[]: u32 entries, then u32 kind and string name per entry
  *
  * Columns follow `FamilyIr`, except where an operation needs what the family's
@@ -38,18 +41,19 @@ import type { AnalyzedModule } from "./source.ts";
  * `Math` it calls. `CaptureRead` holds the vector slot it reads in `a`, and
  * `CaptureStore` the slot it writes, or -1 when no closure reads the binding and the
  * store does nothing. Every capture vector a family creates has `capture slots`
- * slots, and none when that is zero. A closure's `definition` is its
- * `MalPocDefinition` row as its object holds it, entry zero; other families have
- * none.
+ * slots, and none when that is zero. A family's `definition` is its
+ * `MalPocDefinition` row, entry zero, followed by its position table, which
+ * `positions` locates from the row's start; `position` holds one more than the
+ * table row each operation reports, or zero. The source root is
+ * `MalPocLaunch.source_root`.
  *
  * Callees and closures are symbols, which the runner resolves against the image's
  * families when it loads it, so a record stays valid wherever an edit moves the
  * families around it. The entry is the family whose symbol is `ENTRY_SYMBOL`.
  */
-export const PORTABLE_IMAGE_VERSION = 2;
+export const PORTABLE_IMAGE_VERSION = 3;
 
 const IMAGE_MAGIC = "MALIMAGE";
-const IMAGE_HEADER_SIZE = IMAGE_MAGIC.length + 8;
 
 /** The order of `MalPocLiteralKind`, which the runner hands to the runtime unchanged. */
 const LITERAL_KINDS: ReadonlyArray<LiteralProperty["kind"]> = [
@@ -88,6 +92,8 @@ export interface PortableFamily {
 	readonly symbol: string;
 	/** The family's record, which an image holds verbatim. */
 	readonly record: Uint8Array;
+	/** Where `record` holds its definition row's origin; see `EmittedFamily.origin`. */
+	readonly origin: number;
 	readonly defines: ReadonlyArray<string>;
 	/** Symbols of the families it calls or creates closures of, besides itself. */
 	readonly references: ReadonlyArray<string>;
@@ -150,13 +156,32 @@ export function emitPortableFamily(
 	out.u32(names.entries.length);
 	out.u32(ir.literals.length);
 	out.string(symbol);
-	const definition = ir.kind === "closure" ? definitionRow(ir) : new Uint8Array(0);
-	out.u32(definition.length);
+	const positions = module.positions(name);
+	const rows = new Int32Array(ir.length);
+	for (let index = 0; index < ir.length; index++)
+		rows[index] = positionRow(positions, ir.position[index]!) + 1;
+	const table = positionTableBytes(positions);
+	const definition = definitionRow(ir, {
+		file: moduleFile(id),
+		origin: module.origin(name),
+		positionCount: positions.offsets.length,
+		positions: 0,
+	});
+	// The table follows the row, which has no code of its own once a runner loads it.
+	new DataView(definition.buffer).setInt32(
+		DefinitionField.positions,
+		definition.length,
+		true,
+	);
+	out.u32(definition.length + table.length);
+	const origin = out.length + DefinitionField.line;
 	out.bytes(definition);
+	out.bytes(table);
 	out.bytes(ir.op.subarray(0, ir.length));
 	out.i32s(a);
 	out.i32s(ir.b.subarray(0, ir.length));
 	out.i32s(ir.c.subarray(0, ir.length));
+	out.i32s(rows);
 	out.i32s(ir.blockStart.subarray(0, ir.blocks + 1));
 	out.i32s(ir.operands);
 	for (const value of ir.constants) out.f64(value);
@@ -177,6 +202,7 @@ export function emitPortableFamily(
 		name,
 		symbol,
 		record,
+		origin,
 		defines: [symbol],
 		references: [...new Set([...called.entries, ...created.entries])]
 			.filter((reference) => reference !== symbol)
@@ -194,9 +220,17 @@ export function portableRecordLength(bytes: Uint8Array): number | undefined {
 	return length >= 4 && length <= bytes.length ? length : undefined;
 }
 
-/** An image of `records`, which a runner validates completely before running any. */
-export function assembleImage(records: ReadonlyArray<Uint8Array>): Uint8Array {
-	let size = IMAGE_HEADER_SIZE;
+/**
+ * An image of `records`, which a runner validates completely before running any.
+ * Its frames name files under `sourceRoot`, as `MalPocLaunch.source_root` describes.
+ */
+export function assembleImage(
+	records: ReadonlyArray<Uint8Array>,
+	sourceRoot: string,
+): Uint8Array {
+	const root = encoder.encode(sourceRoot);
+	const header = IMAGE_MAGIC.length + 12 + root.length;
+	let size = header;
 	for (const record of records) size += record.length;
 	const image = new Uint8Array(size);
 	const view = new DataView(image.buffer);
@@ -204,7 +238,9 @@ export function assembleImage(records: ReadonlyArray<Uint8Array>): Uint8Array {
 		image[index] = IMAGE_MAGIC.charCodeAt(index);
 	view.setUint32(IMAGE_MAGIC.length, PORTABLE_IMAGE_VERSION, true);
 	view.setUint32(IMAGE_MAGIC.length + 4, records.length, true);
-	let at = IMAGE_HEADER_SIZE;
+	view.setUint32(IMAGE_MAGIC.length + 8, root.length, true);
+	image.set(root, IMAGE_MAGIC.length + 12);
+	let at = header;
 	for (const record of records) {
 		image.set(record, at);
 		at += record.length;
@@ -245,6 +281,10 @@ class Writer {
 		const bytes = encoder.encode(text);
 		this.u32(bytes.length);
 		this.bytes(bytes);
+	}
+
+	get length(): number {
+		return this.#length;
 	}
 
 	finish(): Uint8Array {

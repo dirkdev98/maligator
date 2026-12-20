@@ -5,7 +5,7 @@
 
 /*
  * The C ABI a prebuilt PoC runtime pack offers to application objects, contract
- * v8: the target's own, AAPCS64 on arm64 and System V on x86-64. No helper is
+ * v9: the target's own, AAPCS64 on arm64 and System V on x86-64. No helper is
  * variadic, since Darwin arm64 passes variadic arguments on the stack where the
  * other targets use registers. MalValue is the runtime's NaN-boxed word
  * (runtime/src/value.h) and MalEnv stays opaque. Of MalVm, an application reads
@@ -115,15 +115,17 @@ typedef MalValue (*MalPocEntry)(
     MalEnv *captures, MalValue callee, void *entry_state);
 
 /*
- * The runtime function a closure family compiles to. Each closure family's object
- * holds its row in the `__DATA,__mal_poc_defs` section; before the VM starts, the
- * pack turns the section's rows into function definitions 1..n, in link order, so
- * a family needs no index assigned across the program. Rows an application adds at
- * launch (see MalPocLaunch) follow them.
+ * The runtime function a family compiles to. Each family's object holds its row in
+ * the `__DATA,__mal_poc_defs` section; before the VM starts, the pack turns the
+ * section's rows into function definitions 1..n, in link order, so a family needs
+ * no index assigned across the program. Rows an application adds at launch (see
+ * MalPocLaunch) follow them.
  *
  * The function's `name` follows the row: `name_length` Latin-1 bytes, or UTF-16
  * units when `name_wide` is 1, zero-padded to a multiple of the row's alignment.
- * Rows therefore differ in size, and the pack walks the section to find them.
+ * The module's file follows the name: `file_length` UTF-8 bytes of its URL path
+ * relative to the source root (see MalPocLaunch), padded the same way. Rows
+ * therefore differ in size, and the pack walks the section to find them.
  */
 typedef struct MalPocDefinition {
     /* A MalPocEntry. */
@@ -135,7 +137,61 @@ typedef struct MalPocDefinition {
     int32_t function;
     int32_t name_length;
     int32_t name_wide;
+    /*
+     * The rows of the function's position table, which starts `positions` bytes after
+     * `entry`, or after the row itself for a row added at launch.
+     */
+    int32_t position_count;
+    int32_t positions;
+    int32_t file_length;
+    /*
+     * The 1-based line and 0-based column where the declaration that produced the
+     * function starts, which its positions count from. A build writes them into the
+     * row last, so a declaration that moves keeps its code.
+     */
+    int32_t line;
+    int32_t column;
 } MalPocDefinition;
+
+/*
+ * A source position of a function: `line` lines after its definition row's line,
+ * at the 1-based `column`, which on the row's own line counts from the row's column.
+ * A table lies in the function's read-only text after its instructions.
+ */
+typedef struct MalPocPosition {
+    int32_t line;
+    int32_t column;
+} MalPocPosition;
+
+/*
+ * The runtime's descriptor of compiled code, MalCompiledFrameDesc in
+ * runtime/src/vm.h, sitting in the section its stack walk reads. The pack defines
+ * one, `mal_poc_frames`, which every compiled function's frame record names.
+ */
+typedef struct MalPocFrameDescriptor {
+    const void *code;
+    const int32_t *function_index_slot;
+    int32_t function_index;
+    bool record_index;
+    int32_t frame_offset;
+} MalPocFrameDescriptor;
+
+extern MalPocFrameDescriptor mal_poc_frames;
+
+/*
+ * The runtime's MalNativeFrame. A compiled function keeps one directly below its
+ * frame pointer from its prologue on, before its entry check: the descriptor, the
+ * frame pointer, the function index the pack wrote into its definition row, and one
+ * more than the position table row of the call in progress, or zero. It clears
+ * `descriptor` before it returns, so no record outlives its activation where a C
+ * frame at the same address could pass for it.
+ */
+typedef struct MalPocFrame {
+    const MalPocFrameDescriptor *descriptor;
+    uintptr_t frame;
+    int32_t function;
+    int32_t position;
+} MalPocFrame;
 
 /*
  * A name the application refers to. `key` holds the interned string once the pack
@@ -211,11 +267,23 @@ typedef struct MalPocLaunch {
     /*
      * Definition rows besides the linked ones, numbered after them, for code that
      * creates closures of functions it loaded at run time. Each row is aligned like
-     * MalPocDefinition, followed by its name, and stays in place for the process.
+     * MalPocDefinition, followed by its name and file, and stays in place for the
+     * process. Such a row has no code of its own for its position table to follow, so
+     * the table follows the row.
      */
     MalPocDefinition *const *definitions;
     int32_t definition_count;
+    /*
+     * What every row's file is relative to, so a stack trace names files the way
+     * Node does: the file URL of the package root with a trailing slash. The pack
+     * starts with `mal_poc_source_root`, which a link defines; an empty root leaves
+     * files relative.
+     */
+    const char *source_root;
 } MalPocLaunch;
+
+/* The source root a link records; the pack's own definition is empty. */
+extern const char mal_poc_source_root[];
 
 /*
  * Called once before the VM starts, with no VM to call helpers on. The pack's own
@@ -300,3 +368,16 @@ MalValue mal_poc_catch(MalVm *vm);
 bool mal_poc_enter(MalVm *vm);
 /** Throws the RangeError of a stack overflow, for a frame that would cross the stack limit. */
 void mal_poc_stack_overflow(MalVm *vm);
+
+/*
+ * Terminates the running program, like `worker.terminate()` ends a worker: the next
+ * function entry leaves a throw completion that no catch and no finally block takes,
+ * every frame unwinds, and the process exits with `status` and reports nothing.
+ * Thread-safe; any thread may call it once the VM runs, and the first request's
+ * status wins. A loop that calls no function does not reach an entry.
+ *
+ * When the environment sets MAL_POC_WATCHDOG_MS to a positive count of milliseconds,
+ * the pack requests termination with status 1, a terminated worker's exit code,
+ * once the program has run that long.
+ */
+void mal_poc_terminate(int32_t status);

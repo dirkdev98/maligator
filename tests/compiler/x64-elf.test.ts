@@ -1,11 +1,18 @@
 import { readFileSync } from "node:fs";
 import * as path from "node:path";
 import { beforeAll, describe, expect, test } from "vitest";
-import { HELPERS, SITE_SYMBOL } from "../../src/compiler/abi.ts";
+import {
+	DefinitionField,
+	FRAMES_SYMBOL,
+	HELPERS,
+	SITE_SYMBOL,
+	UNPOSITIONED_HELPERS,
+} from "../../src/compiler/abi.ts";
 import { familyInputs, solveProgram } from "../../src/compiler/compile.ts";
 import type { EmittedFamily } from "../../src/compiler/compile.ts";
 import type { X64Features } from "../../src/compiler/x64/codegen.ts";
 import { emitFamilyX64 } from "../../src/compiler/x64/compile.ts";
+import { readElf } from "../../src/compiler/x64/elf.ts";
 import { analyzeProgram, repositoryRoot } from "./program.ts";
 import { disassemble, objdump } from "./x64-disassembler.ts";
 import type { Disassembly, Instruction } from "./x64-disassembler.ts";
@@ -14,6 +21,8 @@ import type { Disassembly, Instruction } from "./x64-disassembler.ts";
 const elfName = (machO: string) => machO.replace(/^_/, "");
 const HELPER_NAMES = new Set(Object.values(HELPERS).map(elfName));
 const SITES = elfName(SITE_SYMBOL);
+const FRAMES = elfName(FRAMES_SYMBOL);
+const UNPOSITIONED = new Set([...UNPOSITIONED_HELPERS].map(elfName));
 const DEFINITION_SECTION = "mal_poc_defs";
 
 function fixture(directory: string): Record<string, string> {
@@ -146,6 +155,31 @@ function compileProgram(files: Record<string, string>, features: X64Features) {
 			),
 		),
 	);
+}
+
+/** Where a family's code ends and its position table starts, and the table's rows. */
+function positionTable(object: Uint8Array): { start: number; rows: number } {
+	const elf = readElf(object);
+	const row = elf.content(
+		elf.sections.find((section) => section.name === DEFINITION_SECTION)!,
+	);
+	const view = new DataView(row.buffer, row.byteOffset, row.byteLength);
+	return {
+		start: view.getInt32(DefinitionField.positions, true),
+		rows: view.getInt32(DefinitionField.positionCount, true),
+	};
+}
+
+/** The object's instructions, without the padding and position table after its code. */
+function disassembleCode(object: Uint8Array): Disassembly {
+	const read = disassemble(object);
+	const { start } = positionTable(object);
+	return {
+		...read,
+		instructions: read.instructions.filter(
+			(instruction) => instruction.offset < start && instruction.mnemonic !== "int3",
+		),
+	};
 }
 
 const relocationsOf = (entry: Compiled, section: string) =>
@@ -407,14 +441,14 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 	beforeAll(() => {
 		for (const [program, files] of Object.entries(PROGRAMS))
 			for (const family of compileProgram(files, { sse41: false }))
-				compiled.push({ program, family, read: disassemble(family.object) });
+				compiled.push({ program, family, read: disassembleCode(family.object) });
 		for (const sse41 of [false, true])
 			roundingBuilds.set(
 				sse41,
 				compileProgram(PROGRAMS["Math calls"]!, { sse41 }).map((family) => ({
 					program: "Math calls",
 					family,
-					read: disassemble(family.object),
+					read: disassembleCode(family.object),
 				})),
 			);
 	}, 120_000);
@@ -462,7 +496,7 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 		expect(compiled.some(callsFamily)).toBe(true);
 	});
 
-	test("a site table or definition row address is a PC32 relocation on a RIP-relative LEA", () => {
+	test("a site table, definition row or frame descriptor address is a PC32 relocation on a RIP-relative LEA", () => {
 		const problems: Array<string> = [];
 		for (const entry of compiled) {
 			const definitions = new Set(
@@ -477,7 +511,11 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 					instruction?.mnemonic !== "lea" ||
 					instruction.operands[1] !== "[rip]" ||
 					nextOffset(entry.read, instruction) - 4 !== relocation.offset ||
-					!(relocation.symbol === SITES || definitions.has(relocation.symbol))
+					!(
+						relocation.symbol === SITES ||
+						relocation.symbol === FRAMES ||
+						definitions.has(relocation.symbol)
+					)
 				)
 					problems.push(
 						`${entry.family.symbol}: ${JSON.stringify(relocation)} on ${JSON.stringify(instruction)}`,
@@ -511,12 +549,8 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 		).toBe(true);
 	});
 
-	test("a closure's definition row is a global object in mal_poc_defs holding an R_X86_64_64 to its family", () => {
-		const closures = compiled.filter((entry) =>
-			entry.read.sections.has(DEFINITION_SECTION),
-		);
-		expect(closures.length).toBeGreaterThan(0);
-		for (const entry of closures) {
+	test("a family's definition row is a global object in mal_poc_defs holding an R_X86_64_64 to its family", () => {
+		for (const entry of compiled) {
 			const { symbol } = entry.family;
 			expect(entry.read.symbols).toContainEqual(
 				expect.objectContaining({
@@ -533,7 +567,7 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 		}
 	});
 
-	test("an object defines its family as a global function over .text, keeps its site table local and marks the stack non-executable", () => {
+	test("an object defines its family as a global function over its code, keeps its site table local and marks the stack non-executable", () => {
 		for (const entry of compiled) {
 			const { symbol } = entry.family;
 			const { sections, symbols } = entry.read;
@@ -544,7 +578,7 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 				kind: "F",
 				section: ".text",
 				value: 0,
-				size: sections.get(".text")!.size,
+				size: positionTable(entry.family.object).start,
 			});
 			const defined = symbols.filter((row) => row.section !== "*UND*" && row.name !== "");
 			for (const row of defined)
@@ -554,6 +588,41 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 			for (const row of symbols.filter((candidate) => candidate.section === "*UND*"))
 				expect(row.name.startsWith("_")).toBe(false);
 		}
+	});
+
+	test("a call that may capture a stack trace first names its row of the position table in the frame record", () => {
+		const problems: Array<string> = [];
+		let named = 0;
+		for (const entry of compiled) {
+			const { rows } = positionTable(entry.family.object);
+			const relocations = relocationsOf(entry, ".text");
+			// Calls run in emission order from the store that names their position.
+			let position: number | undefined;
+			for (const instruction of entry.read.instructions) {
+				if (
+					instruction.mnemonic === "mov" &&
+					instruction.operands[0] === "dword ptr [rbp - 0x4]"
+				) {
+					position = Number(instruction.operands[1]);
+					continue;
+				}
+				if (instruction.mnemonic !== "call") continue;
+				const field = nextOffset(entry.read, instruction) - 4;
+				const symbol = relocations.find(
+					(relocation) => relocation.offset === field,
+				)?.symbol;
+				if (symbol !== undefined && !UNPOSITIONED.has(symbol)) {
+					if (position === undefined || !(position >= 0 && position <= rows))
+						problems.push(
+							`${entry.family.symbol}+${instruction.offset.toString(16)}: ${position}`,
+						);
+					else if (position > 0) named++;
+				}
+				position = undefined;
+			}
+		}
+		expect(problems).toEqual([]);
+		expect(named).toBeGreaterThan(0);
 	});
 
 	test("every call runs with RSP 16-byte aligned on every path", () => {

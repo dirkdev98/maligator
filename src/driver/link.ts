@@ -7,12 +7,17 @@ import {
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
+	realpathSync,
 	renameSync,
 	rmSync,
 	statSync,
 	writeFileSync,
 } from "node:fs";
 import * as path from "node:path";
+import { pathToFileURL } from "node:url";
+import { SOURCE_ROOT_SYMBOL } from "../compiler/abi.ts";
+import { writeObject } from "../compiler/macho.ts";
+import { elfSymbol, writeElfObject } from "../compiler/x64/elf.ts";
 import { identityOf, isAlive, isMissing, sha256 } from "../store/store.ts";
 import type { FileIdentity, Store } from "../store/store.ts";
 import { productDigest, sameIdentity } from "./image/image.ts";
@@ -66,6 +71,8 @@ export interface LinkRequest extends Publication {
 	readonly inputs: ReadonlyArray<string>;
 	/** Symbols in their required text order; `ld` places them first, in this order. */
 	readonly order: ReadonlyArray<string>;
+	/** What the program's stack traces name files relative to; see `sourceRoot`. */
+	readonly sourceRoot: string;
 	readonly store: Store;
 	/**
 	 * Links for patching: bytes of zero-filled text to place before the program, which
@@ -117,6 +124,7 @@ export function linkAndPublish(
 		]) ?? [];
 	const order = plan?.order ?? request.order;
 	const orderFile = store.putBlob(new TextEncoder().encode(`${order.join("\n")}\n`));
+	const root = store.putBlob(sourceRootObject(pack, request.sourceRoot)).path;
 	return publish(trace, request, async (staged) => {
 		const result = await trace.stageAsync("link", () => {
 			trace.count("linkJobs");
@@ -126,6 +134,7 @@ export function linkAndPublish(
 				"-order_file",
 				orderFile.path,
 				...request.inputs,
+				root,
 				...markers,
 				...pack.linkInputs,
 				...pack.linkArgs,
@@ -322,6 +331,7 @@ function linkElf(trace: Trace, request: LinkRequest): Promise<PublishedProduct> 
 	const orderFile = store.putBlob(
 		new TextEncoder().encode(`${request.order.join("\n")}\n`),
 	);
+	const root = store.putBlob(sourceRootObject(pack, request.sourceRoot)).path;
 	return publish(trace, request, async (staged) => {
 		const result = await trace
 			.stageAsync("link", () => {
@@ -332,6 +342,7 @@ function linkElf(trace: Trace, request: LinkRequest): Promise<PublishedProduct> 
 					"--symbol-ordering-file",
 					orderFile.path,
 					...request.inputs,
+					root,
 					...pack.linkInputs,
 					...pack.linkArgs,
 				]);
@@ -349,6 +360,46 @@ function linkElf(trace: Trace, request: LinkRequest): Promise<PublishedProduct> 
 			throw new Error(`ld.lld produced ${request.output} without execute permission`);
 		return sha256(readFileSync(staged));
 	});
+}
+
+/**
+ * The source root of a program whose modules lie under `directory`: its file URL with
+ * a trailing slash, so a stack trace names a module's file the way Node does. Node
+ * names a module by its real path, so the root resolves symbolic links such as
+ * macOS's `/var` first.
+ */
+export function sourceRoot(directory: string): string {
+	const url = pathToFileURL(realpathSync(directory)).href;
+	return url.endsWith("/") ? url : `${url}/`;
+}
+
+/**
+ * An object defining `mal_poc_source_root` as `root`, NUL-terminated, which replaces
+ * the pack's empty definition. It is the one link input that depends on where the
+ * program lives, so family objects stay reusable when the package moves.
+ */
+function sourceRootObject(pack: RuntimePack, root: string): Uint8Array {
+	const bytes = new TextEncoder().encode(`${root}\0`);
+	if (pack.target === "x86_64-unknown-linux-gnu") {
+		const symbol = elfSymbol(SOURCE_ROOT_SYMBOL);
+		return writeElfObject({
+			text: { bytes: new Uint8Array(0), relocations: [] },
+			data: { name: "mal_poc_source_root", bytes, relocations: [] },
+			symbols: [{ name: symbol, section: "data", offset: 0, size: bytes.length }],
+		}).bytes;
+	}
+	return writeObject({
+		text: {
+			segment: "__TEXT",
+			name: "__text",
+			bytes: new Uint8Array(0),
+			relocations: [],
+		},
+		data: { segment: "__TEXT", name: "__const", bytes, relocations: [] },
+		symbols: [{ name: SOURCE_ROOT_SYMBOL, section: "data", offset: 0 }],
+		minimumOs: pack.minimumOs,
+		sdk: pack.sdk.version,
+	}).bytes;
 }
 
 let linker: string | undefined;

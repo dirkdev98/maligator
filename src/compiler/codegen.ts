@@ -11,6 +11,10 @@ import {
 	CACHE_SLOT_OFFSET,
 	CAPTURE_SLOTS_OFFSET,
 	COMPLETION_THROW,
+	DefinitionField,
+	FRAME_RECORD_SIZE,
+	FrameRecord,
+	FRAMES_SYMBOL,
 	HEAP_TYPE_OFFSET,
 	HeapType,
 	HELPERS,
@@ -28,6 +32,7 @@ import {
 	SEMANTIC_EPOCH_INITIAL,
 	SITE_CACHE_OFFSET,
 	SITE_SIZE,
+	UNPOSITIONED_HELPERS,
 	SITE_SYMBOL,
 	STATIC_CLASS_HIGH,
 	Value,
@@ -107,10 +112,14 @@ import {
 	smulh,
 	smull,
 	SP,
+	stp,
 	stpPre,
+	stpW,
 	str,
 	strD,
 	strIndexed,
+	stur,
+	sturW,
 	sub,
 	subImm,
 	subImmHigh,
@@ -130,9 +139,10 @@ import {
 	mayThrow,
 	Op,
 	indexFamily,
+	positionRow,
 	successors,
 } from "./ir.ts";
-import type { FamilyIndex, FamilyIr } from "./ir.ts";
+import type { FamilyIndex, FamilyIr, PositionTable } from "./ir.ts";
 import {
 	allocate,
 	DOUBLE_BASE,
@@ -173,6 +183,10 @@ import { analyzeInt32, Hazard, inferInt32, inferTypes, Type } from "./types.ts";
  */
 
 export interface CodegenInputs {
+	/** The family's own definition row, whose function index its frame record holds. */
+	readonly row: string;
+	/** The family's position table, whose rows its frame record names during calls. */
+	readonly positions: PositionTable;
 	/** The symbol each `callees` entry links to. */
 	readonly callee: (index: number) => string;
 	/** The definition row symbol of each `closures` entry. */
@@ -189,7 +203,10 @@ export interface CodegenOptions {
 }
 
 export interface MachineFunction {
+	/** The instructions, then the position table at `codeSize`. */
 	readonly code: Uint8Array;
+	readonly codeSize: number;
+	readonly positionCount: number;
 	readonly relocations: ReadonlyArray<Relocation>;
 	readonly frameSize: number;
 	/**
@@ -683,7 +700,8 @@ function emit(
 
 	// Frame, from SP up: outgoing arguments, the saved entry registers, two words a
 	// `MathCall` fallback keeps its receiver and method in, destructuring outputs, the
-	// callee-saved registers, then one slot per operation.
+	// callee-saved registers, one slot per operation, then the frame record right
+	// below the frame pointer.
 	let outgoing = 0;
 	const regions = new Map<number, number>();
 	let regionBytes = 0;
@@ -716,7 +734,7 @@ function emit(
 	const saveBase = regionBase + regionBytes;
 	const slotBase = saveBase + (savedGeneral.length + savedDouble.length) * 8;
 	const slot = (value: number) => slotBase + value * 8;
-	const frameSize = Math.ceil(slot(ir.length) / 16) * 16;
+	const frameSize = Math.ceil((slot(ir.length) + FRAME_RECORD_SIZE) / 16) * 16;
 	if (frameSize > MAX_FRAME) {
 		throw new CodegenLimit(
 			`unsupported function size: ${ir.length} operations need a ${frameSize}-byte frame (limit ${MAX_FRAME})`,
@@ -781,7 +799,21 @@ function emit(
 		if (far) asm.bcondFar(cond, label);
 		else asm.bcond(cond, label);
 	};
+	/**
+	 * Names the current operation's position in the frame record, for a stack trace
+	 * captured during the call that follows. Clobbers x16.
+	 */
+	const storePosition = () => {
+		const entry = positionRow(inputs.positions, ir.position[site]!) + 1;
+		if (entry === 0) {
+			asm.emit(sturW(ZR, FP, FrameRecord.position));
+			return;
+		}
+		asm.movInt32(TAG, entry);
+		asm.emit(sturW(TAG, FP, FrameRecord.position));
+	};
 	const callHelper = (symbol: string) => {
+		if (!UNPOSITIONED_HELPERS.has(symbol)) storePosition();
 		asm.emit(mov(0, VM));
 		asm.bl(symbol);
 	};
@@ -2212,6 +2244,7 @@ function emit(
 				return;
 			case Op.Call:
 				storeArguments(b, c);
+				storePosition();
 				asm.emit(mov(0, VM));
 				asm.movConstant(1, Value.undefined);
 				asm.emit(movSp(2, SP));
@@ -2489,7 +2522,9 @@ function emit(
 		}
 	};
 
-	// Prologue: frame record, then SP lowered in probed steps so no guard page is skipped.
+	// Prologue: frame record, then SP lowered in probed steps so no guard page is
+	// skipped, then the record the runtime's stack walk reads. A frame too large for
+	// the stack throws before it has one, so its overflow names no frame of its own.
 	asm.emit(stpPre(FP, LR, SP, -16), movSp(FP, SP));
 	if (frameSize > UNCHECKED_FRAME) {
 		// No callee-saved register is in use yet, so overflowing returns through the
@@ -2511,6 +2546,14 @@ function emit(
 		remaining -= step;
 		if (frameSize > PROBE_STEP) asm.emit(str(ZR, SP, 0));
 	}
+	// Before the entry check, whose stack overflow captures a trace through this frame.
+	asm.address(TAG, FRAMES_SYMBOL);
+	asm.emit(stp(TAG, FP, FP, FrameRecord.descriptor));
+	asm.address(TAG, inputs.row);
+	asm.emit(
+		ldrW(TAG, TAG, DefinitionField.function),
+		stpW(TAG, ZR, FP, FrameRecord.function),
+	);
 	savedGeneral.forEach((reg, entry) => store(reg, saveBase + entry * 8));
 	savedDouble.forEach((reg, entry) =>
 		storeDouble(reg, saveBase + (savedGeneral.length + entry) * 8),
@@ -2547,15 +2590,35 @@ function emit(
 	epilogue();
 
 	const { code, relocations } = asm.finish();
-	return { code, relocations, frameSize, sites: sites.bytes };
+	const table = positionTableBytes(inputs.positions);
+	const text = new Uint8Array(code.length + table.length);
+	text.set(code);
+	text.set(table, code.length);
+	return {
+		code: text,
+		codeSize: code.length,
+		positionCount: inputs.positions.offsets.length,
+		relocations,
+		frameSize,
+		sites: sites.bytes,
+	};
 
 	function epilogue(): void {
+		asm.emit(stur(ZR, FP, FrameRecord.descriptor));
 		savedGeneral.forEach((reg, entry) => load(reg, saveBase + entry * 8));
 		savedDouble.forEach((reg, entry) =>
 			loadDouble(reg, saveBase + (savedGeneral.length + entry) * 8),
 		);
 		asm.emit(movSp(SP, FP), ldpPost(FP, LR, SP, 16), RET);
 	}
+}
+
+/** A position table as `MalPocPosition` rows. */
+export function positionTableBytes(table: PositionTable): Uint8Array {
+	const bytes = new Uint8Array(table.rows.length * 4);
+	const view = new DataView(bytes.buffer);
+	table.rows.forEach((value, index) => view.setInt32(index * 4, value, true));
+	return bytes;
 }
 
 /**

@@ -5,11 +5,15 @@ import {
 	DEFINITION_SECTION,
 	DEFINITION_SEGMENT,
 	DefinitionField,
+	FrameRecord,
+	FRAMES_SYMBOL,
+	POSITION_LIMIT,
+	POSITION_ROW_SIZE,
 	SITE_SECTION,
 	SITE_SEGMENT,
 	SITE_SYMBOL,
 } from "./abi.ts";
-import { decodeLocalBranch, isAddImm, isAdrp, isBl, RET } from "./arm64.ts";
+import { decodeLocalBranch, FP, isAddImm, isAdrp, isBl, RET, stur, ZR } from "./arm64.ts";
 import {
 	definesValue,
 	forEachValueOperand,
@@ -350,8 +354,8 @@ function isConstant(op: number): boolean {
 export interface ObjectExpectation {
 	/** The family's symbol, defined at the start of its code. */
 	readonly symbol: string;
-	/** A closure family's definition row symbol. */
-	readonly definition?: string;
+	/** The family's definition row symbol. */
+	readonly definition: string;
 	/** The size of the family's site section, when it has one. */
 	readonly sites?: number;
 	/** Symbols the family may reference besides the pack's helpers. */
@@ -364,6 +368,7 @@ const MOV_FP = 0x910003fd; // mov x29, sp
 const MOV_SP_FP = 0x910003bf; // mov sp, x29
 const LDP_FRAME = 0xa8c17bfd; // ldp x29, x30, [sp], #16
 const PROBE = 0xf90003ff; // str xzr, [sp]
+const CLEAR_RECORD = stur(ZR, FP, FrameRecord.descriptor);
 const SCRATCH_BASE = 17;
 const littleEndian = new Uint8Array(Uint32Array.of(1).buffer)[0] === 1;
 const instructionClass = {
@@ -405,17 +410,11 @@ export function verifyObject(bytes: Uint8Array, expected: ObjectExpectation): vo
 	const text = image.sections[0];
 	if (!text || text.segment !== "__TEXT" || text.name !== "__text")
 		fail("first section is not __TEXT,__text");
-	const data = expected.definition ? image.sections[1] : undefined;
+	const data = image.sections[1];
 	const sites = expected.sites === undefined ? undefined : image.sections.at(-1);
-	if (
-		image.sections.length !==
-		1 + (expected.definition ? 1 : 0) + (expected.sites === undefined ? 0 : 1)
-	)
+	if (image.sections.length !== 2 + (expected.sites === undefined ? 0 : 1))
 		fail(`${image.sections.length} sections`);
-	if (
-		expected.definition &&
-		(data?.segment !== DEFINITION_SEGMENT || data.name !== DEFINITION_SECTION)
-	)
+	if (data?.segment !== DEFINITION_SEGMENT || data.name !== DEFINITION_SECTION)
 		fail("missing the definition section");
 	if (sites) {
 		if (sites.segment !== SITE_SEGMENT || sites.name !== SITE_SECTION)
@@ -445,6 +444,7 @@ export function verifyObject(bytes: Uint8Array, expected: ObjectExpectation): vo
 			} else fail(`unexpected defined symbol ${symbol.name}`);
 		} else if (
 			!HELPER_SYMBOLS.has(symbol.name) &&
+			symbol.name !== FRAMES_SYMBOL &&
 			!expected.references.has(symbol.name)
 		) {
 			fail(`unresolvable reference to ${symbol.name}`);
@@ -452,13 +452,26 @@ export function verifyObject(bytes: Uint8Array, expected: ObjectExpectation): vo
 	}
 	if (!definedNames.has(expected.symbol)) fail("family symbol is not defined");
 	if (sites && !definedNames.has(SITE_SYMBOL)) fail("site symbol is not defined");
-	if (expected.definition && !definedNames.has(expected.definition))
-		fail("definition symbol is not defined");
+	if (!definedNames.has(expected.definition)) fail("definition symbol is not defined");
 
 	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-	const size = text!.size;
-	if (size % 4 !== 0 || size === 0) fail(`code size ${size}`);
+	const field = (offset: number) => view.getInt32(data!.offset + offset, true);
+	// The instructions end where the position table starts, and the table ends the text.
+	const size = field(DefinitionField.positions);
+	const positionCount = field(DefinitionField.positionCount);
+	if (size % 4 !== 0 || size <= 0 || positionCount < 0)
+		fail(`code size ${size} with ${positionCount} positions`);
+	if (text!.size !== size + positionCount * POSITION_ROW_SIZE)
+		fail(
+			`text of ${text!.size} bytes for ${size} of code and ${positionCount} positions`,
+		);
 	const word = (offset: number) => view.getUint32(text!.offset + offset, true);
+	for (let row = 0; row < positionCount; row++) {
+		const line = view.getInt32(text!.offset + size + row * POSITION_ROW_SIZE, true);
+		const column = view.getInt32(text!.offset + size + row * POSITION_ROW_SIZE + 4, true);
+		if (line < 0 || line > POSITION_LIMIT || column < 1 || column > POSITION_LIMIT)
+			fail(`position row ${row} is ${line}:${column}`);
+	}
 
 	// Collect page offsets before checking instructions. The matching PAGEOFF12
 	// can appear on either side of its PAGE21 in the relocation table.
@@ -468,8 +481,13 @@ export function verifyObject(bytes: Uint8Array, expected: ObjectExpectation): vo
 			fail(`relocation at ${address} is outside the code`);
 		if (symbol === undefined) return fail(`section relocation at ${address}`);
 		const type = info >>> 28;
-		if (symbol === SITE_SYMBOL && type === RelocationType.branch26)
-			fail(`branch into the site section at ${address}`);
+		if (
+			type === RelocationType.branch26 &&
+			(symbol === SITE_SYMBOL ||
+				symbol === FRAMES_SYMBOL ||
+				symbol === expected.definition)
+		)
+			fail(`branch into data at ${address}`);
 		if (type === RelocationType.pageoff12)
 			(pageOffsets ??= new Map()).set(address, symbol);
 	});
@@ -494,35 +512,16 @@ export function verifyObject(bytes: Uint8Array, expected: ObjectExpectation): vo
 		}
 	});
 
-	if (data) {
-		const field = (offset: number) => view.getInt32(data.offset + offset, true);
-		const nameLength = field(DefinitionField.nameLength);
-		const wide = field(DefinitionField.nameWide);
-		if (nameLength < 0 || (wide !== 0 && wide !== 1)) fail("definition row name");
-		// The pack sizes each row from its name to find the next one, so a size that
-		// disagrees would shift every later row.
-		const nameBytes = nameLength * (wide + 1);
-		if (
-			data.size !==
-			DEFINITION_HEADER_SIZE +
-				Math.ceil(nameBytes / DEFINITION_ALIGNMENT) * DEFINITION_ALIGNMENT
-		)
-			fail(`definition row of ${data.size} bytes for a name of ${nameBytes}`);
-		const rows = relocationsOf(image, data);
-		if (
-			rows.length !== 1 ||
-			rows[0]!.address !== 0 ||
-			rows[0]!.type !== RelocationType.unsigned ||
-			rows[0]!.length !== 3 ||
-			rows[0]!.symbol !== expected.symbol
-		)
-			fail("definition row does not point at the family");
-		const length = field(DefinitionField.length);
-		const params = field(DefinitionField.parameterCount);
-		if (length < 0 || params < 0 || length > params) fail("definition row counts");
-		if (field(DefinitionField.function) !== 0)
-			fail("definition row carries a function index");
-	}
+	verifyDefinitionRow(field, data!.size, fail);
+	const rows = relocationsOf(image, data!);
+	if (
+		rows.length !== 1 ||
+		rows[0]!.address !== 0 ||
+		rows[0]!.type !== RelocationType.unsigned ||
+		rows[0]!.length !== 3 ||
+		rows[0]!.symbol !== expected.symbol
+	)
+		fail("definition row does not point at the family");
 
 	// Prologue: frame record, code that runs before any frame exists, such as a check
 	// that a large frame fits, then SP lowered in steps of at most 4 KiB, each probed.
@@ -549,6 +548,68 @@ export function verifyObject(bytes: Uint8Array, expected: ObjectExpectation): vo
 	verifyInstructions(view, text!.offset, size, offset, size, frame, fail);
 }
 
+/**
+ * Checks the fields of a definition row `size` bytes long, which `field` reads. The
+ * pack sizes each row from its name and file to find the next one, so a size that
+ * disagrees would shift every later row.
+ */
+export function verifyDefinitionRow(
+	field: (offset: number) => number,
+	size: number,
+	fail: (message: string) => never,
+): void {
+	const nameLength = field(DefinitionField.nameLength);
+	const wide = field(DefinitionField.nameWide);
+	const fileLength = field(DefinitionField.fileLength);
+	if (nameLength < 0 || (wide !== 0 && wide !== 1)) fail("definition row name");
+	if (fileLength < 0) fail("definition row file");
+	const padded = (bytes: number) =>
+		Math.ceil(bytes / DEFINITION_ALIGNMENT) * DEFINITION_ALIGNMENT;
+	const nameBytes = nameLength * (wide + 1);
+	if (size !== DEFINITION_HEADER_SIZE + padded(nameBytes) + padded(fileLength))
+		fail(
+			`definition row of ${size} bytes for a name of ${nameBytes} and a file of ${fileLength}`,
+		);
+	const length = field(DefinitionField.length);
+	const params = field(DefinitionField.parameterCount);
+	if (length < 0 || params < 0 || length > params) fail("definition row counts");
+	if (field(DefinitionField.function) !== 0)
+		fail("definition row carries a function index");
+	if (field(DefinitionField.line) < 1 || field(DefinitionField.column) < 0)
+		fail("definition row origin");
+}
+
+/** A load of a saved register from the frame, directly or through x17. */
+function isRestore(instruction: number): boolean {
+	const load =
+		(instruction & 0xbfc00000) >>> 0 === 0xb9400000 ||
+		(instruction & 0xffc00000) >>> 0 === 0xfd400000;
+	const base = (instruction >>> 5) & 0x1f;
+	return (
+		(load && (base === 31 || base === SCRATCH_BASE)) ||
+		(instruction & 0xffc003ff) >>> 0 === (0x914003f1 & 0xffc003ff) >>> 0
+	);
+}
+
+/**
+ * The bytes from the frame pointer that a load or store based on it reaches, for
+ * the forms that keep the frame pointer, or undefined for any other form.
+ */
+function framePointerAccess(instruction: number): readonly [number, number] | undefined {
+	const pair = (instruction & 0xff800000) >>> 0;
+	if (pair === 0xa9000000 || pair === 0x29000000) {
+		const scale = pair === 0xa9000000 ? 8 : 4;
+		const offset = (((instruction >>> 15) & 0x7f) << 25) >> 25;
+		return [offset * scale, offset * scale + 2 * scale];
+	}
+	const unscaled = (instruction & 0xffa00c00) >>> 0;
+	if (unscaled === 0xf8000000 || unscaled === 0xb8000000) {
+		const offset = (((instruction >>> 12) & 0x1ff) << 23) >> 23;
+		return [offset, offset + (unscaled === 0xf8000000 ? 8 : 4)];
+	}
+	return undefined;
+}
+
 /** Checks the instructions from byte `start` up to `end` of a function `size` bytes long. */
 function verifyInstructions(
 	view: DataView,
@@ -571,6 +632,14 @@ function verifyInstructions(
 		const offset = index * 4;
 		const instruction = code ? code[index]! : word(offset);
 		const rd = instruction & 0x1f;
+		// Code addresses only its frame record through the frame pointer, which keeps
+		// the saved frame pointer and return address above it out of reach.
+		if (((instruction >>> 25) & 5) === 4 && ((instruction >>> 5) & 0x1f) === 29) {
+			const access = framePointerAccess(instruction);
+			if (!access || access[0] < FrameRecord.descriptor || access[1] > 0)
+				fail(`frame pointer access at ${offset} outside the frame record`);
+			continue;
+		}
 		switch (instructionClasses[instruction >>> 24]) {
 			case instructionClass.loadStore:
 				if ((instruction & 0x00800000) === 0) {
@@ -608,6 +677,16 @@ function verifyInstructions(
 					word(offset - 8) !== MOV_SP_FP
 				)
 					fail(`return at ${offset} without the epilogue`);
+				// Past the prologue a frame record exists, and a stale one could later pass
+				// for a C frame at the same address. The epilogue clears it, then restores
+				// the saved registers.
+				if (frame > 0) {
+					let back = offset - 12;
+					while (back >= start && isRestore(code ? code[back / 4]! : word(back)))
+						back -= 4;
+					if (back < start || (code ? code[back / 4]! : word(back)) !== CLEAR_RECORD)
+						fail(`return at ${offset} leaves its frame record`);
+				}
 				break;
 			case instructionClass.addSub:
 				// Moving SP would invalidate subsequent frame bounds checks.
@@ -625,7 +704,7 @@ function verifyInstructions(
 
 /**
  * Checks that a set of family objects links: every symbol one of them references is
- * defined by exactly one of them or is a pack helper, and no symbol is defined twice.
+ * defined by exactly one of them or by the pack, and no symbol is defined twice.
  */
 export function verifyLinkSet(
 	objects: ReadonlyArray<{ readonly name: string; readonly bytes: Uint8Array }>,
@@ -648,7 +727,7 @@ export function verifyLinkSet(
 		}
 	}
 	for (const { name, symbol } of referenced) {
-		if (!defined.has(symbol) && !HELPER_SYMBOLS.has(symbol))
+		if (!defined.has(symbol) && !HELPER_SYMBOLS.has(symbol) && symbol !== FRAMES_SYMBOL)
 			throw new VerificationError(name, `unresolved symbol ${symbol}`);
 	}
 }
