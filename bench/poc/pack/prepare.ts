@@ -439,6 +439,30 @@ function packSourceDigests(): Array<[string, string]> {
 	]);
 }
 
+/*
+ * The modules that decide what preparation makes of equal inputs: how members are
+ * stripped and archived, which objects and installers a pack carries, and how
+ * pack.json records them. A pack is reused only when the recipe that made it is the
+ * current one, so a change to any of them prepares packs again instead of reusing
+ * one built the old way under the same identity. A new local module this file
+ * imports belongs here.
+ */
+const recipeModules = [
+	import.meta.filename,
+	...["archive.ts", "elf-objects.ts", "glibc-link.ts", "mach-objects.ts"].map((name) =>
+		path.join(import.meta.dirname, name),
+	),
+	path.join(repositoryRoot, "src", "driver", "pack.ts"),
+	path.join(repositoryRoot, "src", "driver", "image", "installers.ts"),
+];
+
+function recipeDigests(): Array<[string, string]> {
+	return recipeModules.map((file) => [
+		path.relative(repositoryRoot, file),
+		sha256(readFileSync(file)),
+	]);
+}
+
 /** Records `files`, paths in the published `directory`, from their staged copies. */
 function stagedFiles(
 	staging: string,
@@ -607,6 +631,7 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 			schema: PACK_SCHEMA,
 			target: "aarch64-apple-darwin",
 			sources: packSourceDigests(),
+			recipe: recipeDigests(),
 			runtimeHeaders: runtimeHeaderHash(runtimeDirectory, context.cacheDirectory),
 			inputs: inputs.map(({ name, digest }) => [name, digest]),
 			compiler: context.toolchain.ccFingerprint,
@@ -893,6 +918,7 @@ export function prepareLinuxPack(options: PreparePackOptions = {}): PreparedLinu
 			glibc,
 			cpu,
 			sources: packSourceDigests(),
+			recipe: recipeDigests(),
 			runtimeHeaders: runtimeHeaderHash(runtimeDirectory, context.cacheDirectory),
 			inputs: runtime.inputs.map(({ name, digest }) => [name, digest]),
 			compiler: toolchain.ccFingerprint,
