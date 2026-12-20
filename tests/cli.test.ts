@@ -476,9 +476,9 @@ describe("command shell", () => {
 			args: ["build", "entry.mjs", "--production", "--artifact", "out"],
 		},
 		{
-			option: "engine.realms: true in the build configuration",
+			option: "engine.eval: true in the build configuration",
 			args: ["build", "entry.mjs"],
-			config: "export default { engine: { realms: true } };\n",
+			config: "export default { engine: { eval: true } };\n",
 		},
 	])(
 		"rejects $option, which the new compiler cannot honor, before touching the project",
