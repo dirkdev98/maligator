@@ -57,6 +57,12 @@ const RUNTIME_TYPES: Readonly<Record<RuntimeName, number>> = {
 	loadPrivate: ANY,
 	storePrivate: Type.undefined,
 	hasPrivate: Type.boolean,
+	newCell: Type.object,
+	rawCell: ANY,
+	readCell: ANY,
+	initializeCell: Type.undefined,
+	assignCell: Type.undefined,
+	copyCell: Type.object,
 };
 const NUMBER = Type.number;
 /** Primitives whose ToNumeric is a Number and never runs code. */

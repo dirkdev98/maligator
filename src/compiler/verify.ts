@@ -143,17 +143,12 @@ export function verifySsa(ir: FamilyIr): void {
 				if (!inRange(a, ir.bindings.length)) fail(`v${index}: binding ${a} out of range`);
 				break;
 			case Op.CaptureStore:
-				if (ir.kind === "closure") fail(`v${index}: capture store in a closure`);
 				if (!inRange(a, ir.bindings.length)) fail(`v${index}: binding ${a} out of range`);
 				if (!isVector(c)) fail(`v${index}: capture store into v${c}`);
 				break;
 			case Op.Closure:
-				if (ir.kind === "closure") fail(`v${index}: closure created in a closure`);
 				if (!inRange(a, ir.closures.length)) fail(`v${index}: closure ${a} out of range`);
 				if (!isVector(b)) fail(`v${index}: closure over v${b}`);
-				break;
-			case Op.Captures:
-				if (ir.kind === "closure") fail(`v${index}: capture vector in a closure`);
 				break;
 			case Op.Element:
 				if (ir.op[a] !== Op.Destructure || !inRange(b, ir.c[a]!))

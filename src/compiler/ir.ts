@@ -290,6 +290,12 @@ export const RUNTIME = [
 	{ name: "loadPrivate", operands: 2 },
 	{ name: "storePrivate", operands: 3 },
 	{ name: "hasPrivate", operands: 2 },
+	{ name: "newCell", operands: 0 },
+	{ name: "rawCell", operands: 1 },
+	{ name: "readCell", operands: 2 },
+	{ name: "initializeCell", operands: 2 },
+	{ name: "assignCell", operands: 3 },
+	{ name: "copyCell", operands: 1 },
 ] as const;
 
 export type RuntimeName = (typeof RUNTIME)[number]["name"];

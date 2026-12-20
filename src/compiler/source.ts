@@ -214,6 +214,7 @@ type ModuleBinding =
 
 interface ModuleContext {
 	readonly text: string;
+	readonly closureFree: WeakSet<ESTree.Node>;
 	readonly scope: ReadonlyMap<string, ModuleBinding>;
 	readonly reject: (node: ESTree._Node, message: string) => void;
 	readonly lowered: Map<
@@ -326,9 +327,10 @@ interface Binding {
 	readonly variable: number;
 	/** Unique within the declaring family; names its capture slot. */
 	readonly key: string;
+	readonly owner: string;
 	readonly kind: "const" | "let" | "param";
+	readonly cell: boolean;
 	initialized: boolean;
-	captured: boolean;
 	runtimeTdz?: boolean;
 }
 
@@ -583,12 +585,15 @@ export function analyzeModule(
 	}
 	if (diagnostics.length > 0) throw new CompileError(diagnostics);
 	const namesOf = new Map<ESTree.Node, Set<string>>();
+	const closureFree = new WeakSet<ESTree.Node>();
 	const writes = new Set<string>();
 	for (const statement of program.body) {
 		const declaration = declarationOf(statement);
 		if (declaration === null || statement.type === "ImportDeclaration") continue;
 		const names = new Set<string>();
-		collectNames(declaration, names, writes);
+		const containsClosure = { found: false };
+		collectNames(declaration, names, writes, containsClosure);
+		if (!containsClosure.found) closureFree.add(declaration);
 		namesOf.set(declaration, names);
 	}
 	shareModuleState();
@@ -921,7 +926,13 @@ export function analyzeModule(
 	function lower(batch: ReadonlyArray<LoweringUnit>, lap: (stage: string) => void): void {
 		if (batch.length === 0) return;
 		const contexts = batch.map((unit) => {
-			const context: ModuleContext = { text, scope, reject, lowered: new Map() };
+			const context: ModuleContext = {
+				text,
+				scope,
+				closureFree,
+				reject,
+				lowered: new Map(),
+			};
 			unit.run(context);
 			work.declarations++;
 			work.families += context.lowered.size;
@@ -963,10 +974,18 @@ export function analyzeModule(
 			optimized.set(name, result);
 		}
 		const created = new Set<string>();
-		for (const ir of optimized.values()) {
-			for (let index = 0; index < ir.length; index++)
-				if (ir.op[index] === Op.Closure) created.add(ir.closures[ir.a[index]!]!);
+		const reachable = [unit.name];
+		for (const family of reachable) {
+			const ir = optimized.get(family)!;
+			for (let index = 0; index < ir.length; index++) {
+				if (ir.op[index] !== Op.Closure) continue;
+				const child = ir.closures[ir.a[index]!]!;
+				if (created.has(child)) continue;
+				created.add(child);
+				reachable.push(child);
+			}
 		}
+
 		const summaries: Array<LoweredSummary> = [];
 		const positions = new Map<string, PositionTable>();
 		for (const [name, { lowering, exported }] of context.lowered) {
@@ -1466,13 +1485,24 @@ function walkSyntax(
 }
 
 /** Adds the name of every identifier in a syntax tree, whatever role it plays there. */
-function collectNames(node: unknown, names: Set<string>, writes?: Set<string>): void {
+function collectNames(
+	node: unknown,
+	names: Set<string>,
+	writes?: Set<string>,
+	containsClosure?: { found: boolean },
+): void {
 	if (Array.isArray(node)) {
-		for (const child of node) collectNames(child, names, writes);
+		for (const child of node) collectNames(child, names, writes, containsClosure);
 		return;
 	}
 	if (node === null || typeof node !== "object") return;
 	const fields = node as Record<string, unknown>;
+	if (
+		containsClosure &&
+		!containsClosure.found &&
+		(fields.type === "ArrowFunctionExpression" || fields.type === "FunctionExpression")
+	)
+		containsClosure.found = true;
 	if (fields.type === "Identifier" && typeof fields.name === "string")
 		names.add(fields.name);
 	else if (writes !== undefined) {
@@ -1490,7 +1520,8 @@ function collectNames(node: unknown, names: Set<string>, writes?: Set<string>): 
 	for (const key in fields) {
 		if (key === "loc") continue;
 		const value = fields[key];
-		if (value !== null && typeof value === "object") collectNames(value, names, writes);
+		if (value !== null && typeof value === "object")
+			collectNames(value, names, writes, containsClosure);
 	}
 }
 
@@ -1574,13 +1605,7 @@ class FamilyLowering {
 	/** Inside an optional chain: the block a nullish optional link continues at. */
 	#chainExit: number | undefined;
 	#arrows = 0;
-	/** The family's capture vector, created at entry once something needs it. */
-	#vector: number | undefined;
-	/**
-	 * The bindings of `for (let ...)` loops that closures in the loop's head read,
-	 * each with the variable holding its iteration's capture vector.
-	 */
-	readonly #iterationVectors = new Map<Binding, number>();
+	readonly #capturedNames = new Set<string>();
 
 	constructor(
 		context: ModuleContext,
@@ -1605,6 +1630,9 @@ class FamilyLowering {
 
 	lowerModuleBody(statements: ReadonlyArray<ESTree.Statement>): void {
 		this.#scopes.push(new Map());
+		for (const statement of statements)
+			if (!this.#context.closureFree.has(statement))
+				closureNames(statement, this.#capturedNames);
 		this.#statements(statements);
 		this.#finish(false);
 	}
@@ -1618,6 +1646,15 @@ class FamilyLowering {
 	): void {
 		this.#scopes.push(new Map());
 		const constructor = this.#classFunction;
+		if (!this.#context.closureFree.has(node)) {
+			closureNames(node.params, this.#capturedNames);
+			closureNames(node.body, this.#capturedNames);
+		}
+		if (constructor?.constructorKind === "derived") {
+			const receiver = this.#declare("this", "let", true);
+			this.#receiverBinding = receiver;
+			this.#initialize("this", this.builder.emit(Op.This, node.start ?? 0));
+		}
 		if (constructor?.constructorKind === "base" && constructor.fields?.length)
 			this.#instanceFields(constructor.fields, this.#this(node.start ?? 0));
 		this.#parameters(node.params);
@@ -1720,7 +1757,11 @@ class FamilyLowering {
 		return builder.read(result, position);
 	}
 
-	#declare(name: string, kind: Binding["kind"]): Binding {
+	#declare(
+		name: string,
+		kind: Binding["kind"],
+		cell = this.#capturedNames.has(name),
+	): Binding {
 		const declared = (this.#declarations.get(name) ?? 0) + 1;
 		this.#declarations.set(name, declared);
 		const key = declared === 1 ? name : `${name}#${declared}`;
@@ -1728,12 +1769,14 @@ class FamilyLowering {
 			name,
 			variable: this.builder.newVariable(),
 			key,
+			owner: this.name,
 			kind,
+			cell,
 			initialized: false,
-			captured: false,
 		};
 		this.#ordinals.set(key, this.#ordinals.size);
 		this.#scopes[this.#scopes.length - 1]!.set(name, binding);
+		if (cell) this.builder.write(binding.variable, this.#runtime("newCell", 0, []));
 		return binding;
 	}
 
@@ -1747,7 +1790,10 @@ class FamilyLowering {
 
 	/** A binding of the family that creates this closure. */
 	#outerBinding(name: string): Binding | undefined {
-		return this.#outer === undefined ? undefined : this.#outer.#lookup(name);
+		const outer = this.#outer;
+		return outer === undefined
+			? undefined
+			: (outer.#lookup(name) ?? outer.#outerBinding(name));
 	}
 
 	/** Whether `name` resolves to no local, captured or module binding. */
@@ -1855,7 +1901,6 @@ class FamilyLowering {
 				return;
 			}
 			case "WhileStatement": {
-				this.#captureAhead([statement.test]);
 				const header = builder.newBlock();
 				const body = builder.newBlock();
 				const exit = builder.newBlock();
@@ -1872,7 +1917,6 @@ class FamilyLowering {
 				return;
 			}
 			case "DoWhileStatement": {
-				this.#captureAhead([statement.test]);
 				const body = builder.newBlock();
 				const test = builder.newBlock();
 				const exit = builder.newBlock();
@@ -1903,27 +1947,13 @@ class FamilyLowering {
 						}
 					}
 				}
-				const repeated = this.#captureAhead([test, step]);
-				const named = new Set<string>();
-				closureNames(init, named);
-				// CreatePerIterationEnvironment: after the initializer and before each
-				// update, the loop's `let` bindings move to fresh copies, so a closure in the
-				// head sees the copies of the iteration it was created in. Every write and
-				// closure creation publishes to the current vector, so a new iteration's
-				// vector starts empty.
-				const copied = lets.filter(
-					(binding) => repeated.has(binding) || named.has(binding.name),
-				);
-				let iteration: number | undefined;
+				const copied = lets.filter((binding) => binding.cell);
 				const nextIteration = () => {
-					if (iteration !== undefined)
-						builder.write(iteration, builder.emit(Op.Captures, position));
+					for (const binding of copied) {
+						const cell = builder.read(binding.variable, position);
+						builder.write(binding.variable, this.#runtime("copyCell", position, [cell]));
+					}
 				};
-				if (copied.length > 0) {
-					iteration = builder.newVariable();
-					for (const binding of copied) this.#iterationVectors.set(binding, iteration);
-					nextIteration();
-				}
 				if (init?.type === "VariableDeclaration") this.#declaration(init);
 				else if (init) this.#expression(init);
 				nextIteration();
@@ -1947,7 +1977,6 @@ class FamilyLowering {
 				builder.seal(header);
 				builder.seal(exit);
 				builder.switchTo(exit);
-				for (const binding of copied) this.#iterationVectors.delete(binding);
 				this.#scopes.pop();
 				return;
 			}
@@ -2853,54 +2882,54 @@ class FamilyLowering {
 		}
 		if (!binding) throw new Error(`${this.name}: \`${name}\` was not declared`);
 		binding.initialized = true;
-		this.#assign(binding, value);
+		if (binding.cell)
+			this.#runtime("initializeCell", 0, [this.builder.read(binding.variable, 0), value]);
+		else this.builder.write(binding.variable, value);
 	}
 
-	#assign(binding: Binding, value: number): void {
-		this.builder.write(binding.variable, value);
-		if (binding.captured) this.#publish(binding, value);
+	#assign(binding: Binding, value: number, position = 0): void {
+		if (binding.cell) {
+			const cell = this.#rawBinding(binding, position);
+			if (binding.name === "this")
+				this.#runtime("initializeCell", position, [cell, value]);
+			else
+				this.#runtime("assignCell", position, [
+					cell,
+					value,
+					this.#bindingName(binding, position),
+				]);
+		} else this.builder.write(binding.variable, value);
 	}
 
-	#publish(binding: Binding, value: number, vector = this.#vectorOf(binding)): void {
-		this.builder.emit(
-			Op.CaptureStore,
-			0,
-			this.builder.binding(binding.key),
-			value,
-			vector,
+	#bindingName(binding: Binding, position: number): number {
+		return this.builder.emit(
+			Op.String,
+			position,
+			this.builder.propertyName(binding.name),
 		);
 	}
 
-	/** The capture vector holding `binding` here: its iteration's, or the family's. */
-	#vectorOf(binding: Binding): number {
-		const iteration = this.#iterationVectors.get(binding);
-		return iteration === undefined
-			? this.#familyVector()
-			: this.builder.read(iteration, 0);
+	#captureKey(binding: Binding): string {
+		return this.#outer?.name === binding.owner
+			? binding.key
+			: `\0${binding.owner}\0${binding.key}`;
 	}
 
-	#familyVector(): number {
-		this.#vector ??= this.builder.atEntry(Op.Captures, 0);
-		return this.#vector;
+	#rawBinding(binding: Binding, position: number): number {
+		if (binding.owner === this.name) return this.builder.read(binding.variable, position);
+		this.captures.add(binding);
+		return this.builder.emit(
+			Op.CaptureRead,
+			position,
+			this.builder.binding(this.#captureKey(binding)),
+		);
 	}
 
-	/**
-	 * Marks the bindings that closures in `nodes` may read as captured before the
-	 * loop that evaluates `nodes` is lowered: the loop runs code lowered before such a
-	 * closure again once the closure exists, so every write must publish. Any name a
-	 * closure mentions counts, which may mark a binding no closure reads.
-	 */
-	#captureAhead(nodes: ReadonlyArray<ESTree.Node | null | undefined>): Set<Binding> {
-		const names = new Set<string>();
-		for (const node of nodes) closureNames(node, names);
-		const captured = new Set<Binding>();
-		for (const name of names) {
-			const binding = this.#lookup(name);
-			if (binding === undefined) continue;
-			binding.captured = true;
-			captured.add(binding);
-		}
-		return captured;
+	#readBinding(binding: Binding, position: number): number {
+		const value = this.#rawBinding(binding, position);
+		return binding.cell
+			? this.#runtime("readCell", position, [value, this.#bindingName(binding, position)])
+			: value;
 	}
 
 	#expression(
@@ -3085,7 +3114,8 @@ class FamilyLowering {
 
 	#thisRaw(position: number): number {
 		const binding = this.#capturedReceiver();
-		return this.builder.read(binding.variable, position);
+		const value = this.#rawBinding(binding, position);
+		return binding.cell ? this.#runtime("rawCell", position, [value]) : value;
 	}
 
 	#this(position: number): number {
@@ -3096,15 +3126,23 @@ class FamilyLowering {
 				return this.#runtime("requireThis", position, [this.#thisRaw(position)]);
 			return builder.emit(Op.This, position);
 		}
-		const outer = this.#outer;
-		if (outer === undefined || (!outer.#receiver && !outer.#staticReceiverBinding))
-			return builder.emit(Op.Undefined, position);
+		const outer = this.#lexicalReceiver();
+		if (outer === undefined) return builder.emit(Op.Undefined, position);
 		const binding = outer.#staticReceiverBinding ?? outer.#capturedReceiver();
-		this.captures.add(binding);
-		const value = builder.emit(Op.CaptureRead, position, builder.binding(binding.key));
-		return outer.#classFunction?.constructorKind === "derived"
-			? this.#runtime("requireThis", position, [value])
+		const value = this.#rawBinding(binding, position);
+		return binding.cell
+			? this.#runtime("requireThis", position, [
+					this.#runtime("rawCell", position, [value]),
+				])
 			: value;
+	}
+
+	#lexicalReceiver(): FamilyLowering | undefined {
+		const outer = this.#outer;
+		if (outer === undefined) return undefined;
+		return outer.#receiver || outer.#staticReceiverBinding
+			? outer
+			: outer.#lexicalReceiver();
 	}
 
 	#newTarget(position: number): number {
@@ -3112,7 +3150,7 @@ class FamilyLowering {
 		if (this.#staticReceiver !== undefined || this.#initializingField)
 			return builder.emit(Op.Undefined, position);
 		if (this.#receiver) return builder.emit(Op.Invocation, position, 0);
-		const outer = this.#outer;
+		const outer = this.#lexicalReceiver();
 		if (
 			outer === undefined ||
 			!outer.#receiver ||
@@ -3120,15 +3158,21 @@ class FamilyLowering {
 			outer.#staticReceiver !== undefined
 		)
 			return builder.emit(Op.Undefined, position);
-		const binding = outer.#capturedTarget();
-		this.captures.add(binding);
-		return builder.emit(Op.CaptureRead, position, builder.binding(binding.key));
+		return this.#rawBinding(outer.#capturedTarget(), position);
 	}
 
 	#capturedTarget(): Binding {
 		if (this.#targetBinding) return this.#targetBinding;
-		const binding = this.#declare("<new.target>", "const");
-		binding.initialized = true;
+		const binding: Binding = {
+			name: "<new.target>",
+			key: "<new.target>",
+			owner: this.name,
+			variable: this.builder.newVariable(),
+			kind: "const",
+			cell: false,
+			initialized: true,
+		};
+		this.#ordinals.set(binding.key, this.#ordinals.size);
 		this.builder.writeAtEntry(binding.variable, this.builder.atEntry(Op.Invocation, 0));
 		this.#targetBinding = binding;
 		return binding;
@@ -3145,9 +3189,10 @@ class FamilyLowering {
 			name: "this",
 			variable: builder.newVariable(),
 			key: "this",
+			owner: this.name,
 			kind: "const",
+			cell: false,
 			initialized: true,
-			captured: false,
 		};
 		builder.writeAtEntry(binding.variable, builder.atEntry(Op.This, 0));
 		this.#ordinals.set(binding.key, this.#ordinals.size);
@@ -3160,27 +3205,19 @@ class FamilyLowering {
 		const position = node.start ?? 0;
 		const local = this.#lookup(node.name);
 		if (local) {
-			if (!local.initialized && local.runtimeTdz)
+			if (!local.cell && !local.initialized && local.runtimeTdz)
 				return this.#runtime("uninitialized", position, [this.#string(node, node.name)]);
-			if (!local.initialized)
+			if (!local.cell && !local.initialized)
 				return this.#reject(
 					node,
 					`unsupported read of \`${node.name}\` before its declaration`,
 				);
-			return builder.read(local.variable, position);
+			return this.#readBinding(local, position);
 		}
 		if (this.#classFunction?.constructorKind && this.#classFunction.name === node.name)
 			return builder.emit(Op.Invocation, position, 1);
 		const outer = this.#outerBinding(node.name);
-		if (outer) {
-			if (!outer.initialized)
-				return this.#reject(
-					node,
-					`unsupported capture of \`${node.name}\` before its declaration`,
-				);
-			this.captures.add(outer);
-			return builder.emit(Op.CaptureRead, position, builder.binding(outer.key));
-		}
+		if (outer) return this.#readBinding(outer, position);
 		const binding = this.#context.scope.get(node.name);
 		switch (binding?.kind) {
 			case "import":
@@ -3353,10 +3390,10 @@ class FamilyLowering {
 		let value: number;
 		if (op === undefined) value = this.#expression(node.right, node.left.name);
 		else {
-			const current = this.builder.read(binding.variable, position);
+			const current = this.#readBinding(binding, position);
 			value = this.builder.emit(op, position, current, this.#expression(node.right));
 		}
-		this.#assign(binding, value);
+		this.#assign(binding, value, position);
 		return value;
 	}
 
@@ -3391,7 +3428,7 @@ class FamilyLowering {
 		const binding = global || shared ? undefined : this.#assignable(node.argument);
 		if (!global && !shared && !binding) return this.builder.emit(Op.Undefined, position);
 		const current = binding
-			? this.builder.read(binding.variable, position)
+			? this.#readBinding(binding, position)
 			: shared
 				? this.#identifier(node.argument)
 				: this.#global(node.argument, GlobalRead.strict);
@@ -3403,28 +3440,23 @@ class FamilyLowering {
 			old,
 			this.builder.number(1, position),
 		);
-		if (binding) this.#assign(binding, value);
+		if (binding) this.#assign(binding, value, position);
 		else if (shared) this.#assignShared(node.argument, shared, value, position);
 		else this.#assignGlobal(node.argument, value, position);
 		return node.prefix ? value : old;
 	}
 
 	#assignable(node: ESTree.Identifier): Binding | undefined {
-		const binding = this.#lookup(node.name);
+		const binding = this.#lookup(node.name) ?? this.#outerBinding(node.name);
 		if (!binding) {
-			this.#reject(
-				node,
-				this.#outerBinding(node.name)
-					? `unsupported assignment to captured binding \`${node.name}\``
-					: `unsupported assignment to module binding \`${node.name}\``,
-			);
+			this.#reject(node, `unsupported assignment to module binding \`${node.name}\``);
 			return undefined;
 		}
 		if (binding.kind === "const") {
 			this.#reject(node, `unsupported assignment to constant \`${node.name}\``);
 			return undefined;
 		}
-		if (!binding.initialized) {
+		if (!binding.cell && !binding.initialized) {
 			this.#reject(
 				node,
 				`unsupported assignment to \`${node.name}\` before its declaration`,
@@ -3458,12 +3490,6 @@ class FamilyLowering {
 		receiver: boolean,
 		classFunction?: ClassFunction,
 	): number {
-		if (this.kind === "closure")
-			return this.#reject(node, "unsupported closure inside a closure");
-		// Only a `for` head gets per-iteration capture vectors; a closure in a loop body
-		// would need them for the body's own bindings too.
-		if (this.#loops.some((loop) => loop.continue !== undefined))
-			return this.#reject(node, "unsupported closure inside a loop");
 		const base = `${this.name}/${label}`;
 		let name = base;
 		for (let suffix = 2; this.closures.includes(name); suffix++)
@@ -3492,27 +3518,18 @@ class FamilyLowering {
 		child.#classFunction = classFunction;
 		child.lowerFunction(node, false);
 		const position = node.start ?? 0;
-		// A closure over a binding its loop copies per iteration takes that iteration's
-		// vector. Each of its other bindings then needs a copy there too, which only
-		// stays current for a binding that never changes.
-		const copied = [...child.captures].find((binding) =>
-			this.#iterationVectors.has(binding),
-		);
-		const changing =
-			copied &&
-			[...child.captures].find(
-				(binding) => !this.#iterationVectors.has(binding) && binding.kind !== "const",
-			);
-		if (copied && changing)
-			return this.#reject(
-				node,
-				`unsupported closure in a loop head over both \`${copied.name}\`, which each iteration copies, and \`${changing.name}\`, which is not a \`const\``,
-			);
-		const vector = copied ? this.#vectorOf(copied) : this.#familyVector();
-		// From here on the vector holds each captured binding's current value.
+		const vector = this.builder.emit(Op.Captures, position);
 		for (const binding of child.captures) {
-			binding.captured = true;
-			this.#publish(binding, this.builder.read(binding.variable, position), vector);
+			const key = child.#captureKey(binding);
+			if (!this.#ordinals.has(key)) this.#ordinals.set(key, this.#ordinals.size);
+			const value = this.#rawBinding(binding, position);
+			this.builder.emit(
+				Op.CaptureStore,
+				position,
+				this.builder.binding(key),
+				value,
+				vector,
+			);
 		}
 		return this.builder.emit(Op.Closure, position, this.builder.closure(name), vector);
 	}

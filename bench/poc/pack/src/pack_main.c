@@ -1320,6 +1320,27 @@ static void mal_poc_bad_class_heritage(MalVm *vm, MalValue value, bool prototype
     mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, (const byte *) message);
 }
 
+static MalEnv *mal_poc_cell(MalValue value) {
+    if (!mal_value_is_heap_type(value, MAL_HEAP_ENV)) abort();
+    MalEnv *cell = (MalEnv *) mal_value_to_heap(value);
+    if (cell->slot_count != 1) abort();
+    return cell;
+}
+
+/*
+ * The cell stays the same across all closures of a binding. The capture vector
+ * holds its boxed environment so the collector follows it to its current value.
+ */
+static MalValue mal_poc_new_cell(MalVm *vm, MalValue value) {
+    MalEnv *cell = mal_env_new(vm, nullptr, -1, 1);
+    if (cell == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        return MAL_VALUE_UNDEFINED;
+    }
+    mal_env_slot_store(cell, 0, value);
+    return mal_value_from_heap(&cell->header);
+}
+
 MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, int32_t count) {
     switch (function) {
     case MAL_POC_RUNTIME_CONSTRUCT:
@@ -1484,6 +1505,34 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
     case MAL_POC_RUNTIME_HAS_PRIVATE:
         if (count != 2) abort();
         return mal_vm_op_has_private(vm, operands[0], operands[1]);
+    case MAL_POC_RUNTIME_NEW_CELL:
+        if (count != 0) abort();
+        return mal_poc_new_cell(vm, MAL_VALUE_EMPTY);
+    case MAL_POC_RUNTIME_RAW_CELL:
+        if (count != 1) abort();
+        return mal_env_slot_load(mal_poc_cell(operands[0]), 0);
+    case MAL_POC_RUNTIME_READ_CELL: {
+        if (count != 2) abort();
+        MalValue value = mal_env_slot_load(mal_poc_cell(operands[0]), 0);
+        if (value == MAL_VALUE_EMPTY) mal_poc_throw_uninitialized(vm, operands[1]);
+        return value;
+    }
+    case MAL_POC_RUNTIME_INITIALIZE_CELL:
+        if (count != 2) abort();
+        mal_poc_captures_store(vm, mal_poc_cell(operands[0]), 0, operands[1]);
+        return MAL_VALUE_UNDEFINED;
+    case MAL_POC_RUNTIME_ASSIGN_CELL: {
+        if (count != 3) abort();
+        MalEnv *cell = mal_poc_cell(operands[0]);
+        if (mal_env_slot_load(cell, 0) == MAL_VALUE_EMPTY)
+            mal_poc_throw_uninitialized(vm, operands[2]);
+        else
+            mal_poc_captures_store(vm, cell, 0, operands[1]);
+        return MAL_VALUE_UNDEFINED;
+    }
+    case MAL_POC_RUNTIME_COPY_CELL:
+        if (count != 1) abort();
+        return mal_poc_new_cell(vm, mal_env_slot_load(mal_poc_cell(operands[0]), 0));
     default:
         abort();
     }

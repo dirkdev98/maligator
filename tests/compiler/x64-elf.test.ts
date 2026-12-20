@@ -94,6 +94,18 @@ const child = new Child()
 console.log(child.kind, child.measure(), child instanceof Base)
 `,
 	},
+	"nested closures with live iteration slots": {
+		"main.js": `function builders() {
+  const fs = []
+  let total = 0
+  for (let i = 0; i < 3; i++)
+    fs.push(() => () => { total += i; return total })
+  return fs
+}
+const fs = builders()
+console.log(fs[2]()(), fs[1]()(), fs[0]()())
+`,
+	},
 	"objects, accessors and arrays": {
 		"main.js": `const n = Number(process.argv[2])
 const base = {

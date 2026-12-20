@@ -375,6 +375,64 @@ new Sample()
 		);
 	});
 
+	test("nested closures read and assign a shared binding through their parent", () => {
+		agreeWithNode(
+			`
+function counter(initial) {
+  let total = initial
+  return () => {
+    let calls = 0
+    return (step) => { calls++; total += step; return calls + ":" + total }
+  }
+}
+const make = counter(2)
+const first = make()
+const second = make()
+console.log(first(3), second(5), first(-4))
+console.log(counter(99)()(1))
+`,
+			{ MAL_GC_STRESS: "1" },
+			[[]],
+		);
+	});
+
+	test("closures in loop bodies keep per-iteration bindings across mutation and continue", () => {
+		agreeWithNode(
+			`
+function collect() {
+  const closures = []
+  let shared = 10
+  for (let i = 0; i < 5; i++) {
+    if (i === 1) continue
+    let value = i * 2
+    closures.push(() => () => { i += 10; return [i, ++value, shared++] })
+  }
+  for (const [index, item] of closures.entries()) console.log(index, item()(), item()())
+}
+collect()
+`,
+			{ MAL_GC_STRESS: "1" },
+			[[]],
+		);
+	});
+
+	test("a closure created before a declaration sees its TDZ and later initialization", () => {
+		agreeWithNode(
+			`
+function factory() {
+  const read = () => () => later
+  const get = read()
+  try { get() } catch (error) { console.log(error.name, error.message) }
+  let later = 7
+  return get
+}
+console.log(factory()())
+`,
+			undefined,
+			[[]],
+		);
+	});
+
 	test("module bindings that functions read and assign keep one value and their dead zone", () => {
 		agreeWithNode(MODULE_STATE);
 	});

@@ -562,23 +562,20 @@ console.log(whiles[0](), whiles.length, dos[0](), dos.length)
 		);
 	});
 
-	test("a loop-head closure over a per-iteration binding and a changing one fails the build with a diagnostic", () => {
-		const space = workspace(
+	test("loop-head closures copy the iteration binding and share the changing outer binding", () => {
+		buildMatchingNode(
 			program(`function collect() {
   let n = 2
   const reads = []
   for (let i = 0; i < n && reads.push(() => i + n); i++) {}
-  return reads.length
+  n = 5
+  return reads.map((read) => read()).join(",")
 }
 console.log(collect())
 `),
+			pack,
+			[[]],
 		);
-		const built = build(space, pack);
-		expect(built.status).toBe(1);
-		expect(built.stderr).toContain(
-			"main.js:4:39: unsupported closure in a loop head over both `i`, which each iteration copies, and `n`, which is not a `const`",
-		);
-		expect(existsSync(space.output)).toBe(false);
 	});
 
 	test("an arrow bound by a declaration, an assignment or a default value takes the binding's name", () => {
