@@ -55,6 +55,8 @@ import type {
 	SectionHeader,
 	SymbolEntry,
 } from "./elf.ts";
+import { linkMachOTemplate, machOFixedImports } from "./macho-template.ts";
+import type { MachOTemplateFields } from "./macho-template.ts";
 import {
 	APPLICATION_ROLES,
 	APPLICATION_SYMBOLS,
@@ -66,20 +68,22 @@ import {
 import type { ApplicationSymbol, Capacities, RegionRole } from "./stub.ts";
 
 /**
- * A template is the pack's runtime linked once, with `ld.lld` and the pack's own
- * link recipe, around reserved regions where the writer later places an
- * application: code at the end of the executable segment, the rebuilt dynamic
- * relocations and the source root at the end of the first read-only segment, and
- * definition rows and property sites before `.bss`. The regions are NOBITS, so they
- * cost address space but no file bytes, and the writer trims what the application
- * does not use. Deriving it is preparation, like preparing the pack: an application
- * build only reads a prepared template.
+ * A template is the pack's runtime linked once, with the pack's own link recipe,
+ * around a place for an application that the writer later fills without a
+ * linker. Deriving it is preparation, like preparing the pack: an application
+ * build only reads a prepared template. Its record lists the fixed imports with
+ * their addresses and every place where the runtime refers to a symbol the
+ * application provides, so the writer can point them at the application. A Mach-O
+ * template is described in `macho-template.ts`.
  *
- * The record lists the template's fixed imports with their addresses and every
- * place where the runtime refers to a symbol the application provides, so the
- * writer can point them at the application without a linker. Those places come
- * from the relocations `--emit-relocs` keeps; the stored template then drops what
- * that option added, so its symbol table matches a plain link's.
+ * An ELF template is linked with `ld.lld` around reserved regions: code at the end
+ * of the executable segment, the rebuilt dynamic relocations and the source root at
+ * the end of the first read-only segment, and definition rows and property sites
+ * before `.bss`. The regions are NOBITS, so they cost address space but no file
+ * bytes, and the writer trims what the application does not use. The places that
+ * refer to the application come from the relocations `--emit-relocs` keeps; the
+ * stored template then drops what that option added, so its symbol table matches
+ * a plain link's.
  *
  * A template links the rows of exactly one set of installers, and only a program
  * that selects that set is written from it. A superset is not equivalent: an
@@ -89,7 +93,7 @@ import type { ApplicationSymbol, Capacities, RegionRole } from "./stub.ts";
  */
 
 /** Changes whenever the template layout or record changes meaning. */
-export const STANDALONE_WRITER_VERSION = 2;
+export const STANDALONE_WRITER_VERSION = 3;
 const TEMPLATE_RECORD_SCHEMA = 1;
 const TEMPLATE_KIND = "standalone-template";
 
@@ -107,7 +111,10 @@ export const DEFAULT_CAPACITIES: Capacities = {
 /** Keeps every displacement between the runtime and the application within 32 bits. */
 const MAXIMUM_CAPACITY = 256 << 20;
 
-/** Every symbol a family may reference in the runtime: the compiler's helpers and the frame descriptor. */
+/**
+ * Every symbol an ELF family may reference in the runtime: the compiler's helpers
+ * and the frame descriptor; `machOFixedImports` names them for Mach-O.
+ */
 export function fixedImports(): Array<string> {
 	return [...HELPER_SYMBOLS, FRAMES_SYMBOL].map(elfSymbol).sort();
 }
@@ -142,18 +149,28 @@ export type TemplateSite =
 			readonly delta: number;
 	  };
 
-export interface TemplateRecord {
+interface TemplateIdentity {
 	readonly writer: typeof STANDALONE_WRITER_VERSION;
 	readonly id: string;
 	readonly pack: { readonly identity: string; readonly key: string };
 	/** The linker that derived the template; provenance only. */
 	readonly linker: string;
-	readonly capacities: Capacities;
-	readonly elf: { readonly size: number; readonly sha256: string };
+	readonly image: { readonly size: number; readonly sha256: string };
 	/** The fixed imports: every runtime symbol an application may reference, by address. */
 	readonly imports: Readonly<Record<string, number>>;
 	/** The installers whose rows the template links, by name, with each row's address. */
 	readonly installers: Readonly<Record<string, number>>;
+}
+
+export interface MachOTemplateRecord extends TemplateIdentity, MachOTemplateFields {
+	readonly format: "macho";
+}
+
+export type TemplateRecord = ElfTemplateRecord | MachOTemplateRecord;
+
+export interface ElfTemplateRecord extends TemplateIdentity {
+	readonly format: "elf";
+	readonly capacities: Capacities;
 	readonly regions: Readonly<Record<RegionRole, Region>>;
 	readonly relocations: {
 		readonly section: number;
@@ -168,9 +185,9 @@ export interface TemplateRecord {
 	readonly sites: ReadonlyArray<TemplateSite>;
 }
 
-export interface PreparedTemplate {
+export interface PreparedTemplate<Record extends TemplateRecord = TemplateRecord> {
 	readonly directory: string;
-	readonly record: TemplateRecord;
+	readonly record: Record;
 }
 
 /** Where prepared templates live: the Maligator cache unless `MALIGATOR_CACHE_DIR` moves it. */
@@ -200,8 +217,9 @@ function packKey(pack: RuntimePack): string {
 }
 
 export interface PrepareTemplateOptions {
+	/** Address space an ELF template reserves per region; a Mach-O template needs none. */
 	readonly capacities?: Partial<Capacities>;
-	/** The fixed imports the template exports; `fixedImports()` by default. */
+	/** The fixed imports the template exports; every helper and the frame descriptor by default. */
 	readonly imports?: ReadonlyArray<string>;
 	/**
 	 * The installers a program written from the template selects, exactly; every
@@ -210,31 +228,35 @@ export interface PrepareTemplateOptions {
 	 */
 	readonly installers?: ReadonlyArray<string>;
 	readonly root?: string;
-	/** The `ld.lld` to run; found on PATH by default. */
+	/** The linker to run: `ld.lld` from PATH for ELF and Apple `ld` through `xcrun` by default. */
 	readonly linker?: string;
 	readonly environment?: NodeJS.ProcessEnv;
 }
 
 /**
- * Derives the template for `pack` with `ld.lld`, verifies it and stores it, or
+ * Derives the template for `pack` with its linker, verifies it and stores it, or
  * returns the stored one. Only preparation runs the linker.
  */
 export function prepareStandaloneTemplate(
 	pack: RuntimePack,
 	options: PrepareTemplateOptions = {},
 ): PreparedTemplate & { readonly hit: boolean } {
-	if (pack.target !== "x86_64-unknown-linux-gnu")
-		throw new Error(
-			`standalone templates are prepared for x86_64-unknown-linux-gnu packs, not ${pack.target}`,
-		);
+	const format = pack.target === "x86_64-unknown-linux-gnu" ? "elf" : "macho";
 	const capacities = { ...DEFAULT_CAPACITIES, ...options.capacities };
 	for (const [role, capacity] of Object.entries(capacities))
 		if (!Number.isSafeInteger(capacity) || capacity <= 0 || capacity > MAXIMUM_CAPACITY)
 			throw new Error(`the ${role} capacity must be between 1 byte and 256 MiB`);
-	const imports = [...new Set(options.imports ?? fixedImports())].sort();
+	const imports = [
+		...new Set(
+			options.imports ?? (format === "elf" ? fixedImports() : machOFixedImports()),
+		),
+	].sort();
 	const installers = installerSet(pack, options.installers ?? pack.installers);
 	const key = packKey(pack);
-	const id = recordKey(STANDALONE_WRITER_VERSION, key, capacities, imports, installers);
+	const id =
+		format === "elf"
+			? recordKey(STANDALONE_WRITER_VERSION, key, capacities, imports, installers)
+			: recordKey(STANDALONE_WRITER_VERSION, key, format, imports, installers);
 	const root = options.root ?? standaloneTemplateRoot(options.environment);
 	const directory = path.join(root, pack.identity, id);
 	const existing = readTemplateRecord(directory);
@@ -247,59 +269,47 @@ export function prepareStandaloneTemplate(
 		}
 	}
 
-	const linker = options.linker ?? "ld.lld";
 	const scratch = mkdtempSync(path.join(os.tmpdir(), "mal-standalone-template-"));
 	try {
-		const stub = path.join(scratch, "stub.o");
-		writeFileSync(stub, templateStub(capacities));
 		const environment = options.environment ?? process.env;
-		const link = (output: string, extra: ReadonlyArray<string>) => {
-			const linked = spawnSync(
-				linker,
-				[
-					"-o",
-					output,
-					...extra,
-					stub,
-					...pack.linkInputs,
-					...pack.linkArgs,
-					// Each import is a root of `--gc-sections`, so the runtime keeps every helper.
-					...imports.flatMap((name) => ["-u", name]),
-					// Links each installer's member, as a program's table referencing its row does.
-					...installers.flatMap((name) => ["-u", elfSymbol(installerSymbol(name))]),
-				],
-				{ encoding: "utf8", env: environment },
-			);
-			if (linked.error !== undefined) {
-				if ((linked.error as NodeJS.ErrnoException).code === "ENOENT")
-					throw new Error(
-						`${linker} is not on PATH; preparing a standalone template needs it`,
-					);
-				throw linked.error;
-			}
-			if (linked.status !== 0)
-				throw new Error(`${linker} exited with ${linked.status}:\n${linked.stderr}`);
-			return readFileSync(output);
-		};
-		// Keeps the runtime's relocations, which locate its references to the application.
-		const raw = link(path.join(scratch, "template"), ["--emit-relocs"]);
-		const version = spawnSync(linker, ["--version"], {
-			encoding: "utf8",
-			env: environment,
-		});
-		const { elf, record: derived } = deriveTemplate(raw, capacities, imports, installers);
-		const record: TemplateRecord = {
+		const identity: Pick<TemplateIdentity, "writer" | "id" | "pack"> = {
 			writer: STANDALONE_WRITER_VERSION,
 			id,
 			pack: { identity: pack.identity, key },
-			linker: version.stdout.trim().split("\n")[0] ?? linker,
-			capacities,
-			elf: { size: elf.length, sha256: sha256(elf) },
-			...derived,
 		};
+		let bytes: Uint8Array;
+		let record: TemplateRecord;
+		if (pack.target === "x86_64-unknown-linux-gnu") {
+			const linked = linkElfTemplate(pack, capacities, imports, installers, scratch, {
+				linker: options.linker ?? "ld.lld",
+				environment,
+			});
+			bytes = linked.elf;
+			record = {
+				...identity,
+				format: "elf",
+				linker: linked.linker,
+				image: { size: bytes.length, sha256: sha256(bytes) },
+				capacities,
+				...linked.record,
+			};
+		} else {
+			const linked = linkMachOTemplate(pack, imports, installers, scratch, {
+				...(options.linker === undefined ? {} : { linker: options.linker }),
+				environment,
+			});
+			bytes = linked.bytes;
+			record = {
+				...identity,
+				format: "macho",
+				linker: linked.linker,
+				image: { size: bytes.length, sha256: sha256(bytes) },
+				...linked.fields,
+			};
+		}
 		const staging = path.join(scratch, "staged");
 		mkdirSync(staging);
-		writeFileSync(path.join(staging, "template.elf"), elf);
+		writeFileSync(path.join(staging, imageFile(record)), bytes);
 		writeFileSync(path.join(staging, "template.json"), encodeTemplateRecord(record));
 		mkdirSync(path.dirname(directory), { recursive: true });
 		rmSync(directory, { recursive: true, force: true });
@@ -315,6 +325,55 @@ export function prepareStandaloneTemplate(
 	} finally {
 		rmSync(scratch, { recursive: true, force: true });
 	}
+}
+
+/** Links an ELF template in `scratch` with `--emit-relocs` and derives its record. */
+function linkElfTemplate(
+	pack: RuntimePack,
+	capacities: Capacities,
+	imports: ReadonlyArray<string>,
+	installers: ReadonlyArray<string>,
+	scratch: string,
+	options: { readonly linker: string; readonly environment: NodeJS.ProcessEnv },
+) {
+	const { linker, environment } = options;
+	const stub = path.join(scratch, "stub.o");
+	writeFileSync(stub, templateStub(capacities));
+	const output = path.join(scratch, "template");
+	const linked = spawnSync(
+		linker,
+		[
+			"-o",
+			output,
+			// Keeps the runtime's relocations, which locate its references to the application.
+			"--emit-relocs",
+			stub,
+			...pack.linkInputs,
+			...pack.linkArgs,
+			// Each import is a root of `--gc-sections`, so the runtime keeps every helper.
+			...imports.flatMap((name) => ["-u", name]),
+			// Links each installer's member, as a program's table referencing its row does.
+			...installers.flatMap((name) => ["-u", elfSymbol(installerSymbol(name))]),
+		],
+		{ encoding: "utf8", env: environment },
+	);
+	if (linked.error !== undefined) {
+		if ((linked.error as NodeJS.ErrnoException).code === "ENOENT")
+			throw new Error(
+				`${linker} is not on PATH; preparing a standalone template needs it`,
+			);
+		throw linked.error;
+	}
+	if (linked.status !== 0)
+		throw new Error(`${linker} exited with ${linked.status}:\n${linked.stderr}`);
+	const version = spawnSync(linker, ["--version"], {
+		encoding: "utf8",
+		env: environment,
+	});
+	return {
+		...deriveTemplate(readFileSync(output), capacities, imports, installers),
+		linker: version.stdout.trim().split("\n")[0] ?? linker,
+	};
 }
 
 /**
@@ -355,23 +414,25 @@ export function preparedTemplates(
 		templates.push({ directory, record });
 	}
 	const size = ({ record }: PreparedTemplate) =>
-		record.capacities.code + record.capacities.rodata + record.capacities.data;
+		record.format === "elf"
+			? record.capacities.code + record.capacities.rodata + record.capacities.data
+			: record.image.size;
 	return templates.sort((left, right) => size(left) - size(right));
 }
 
-export interface LoadedTemplate extends PreparedTemplate {
-	readonly bytes: Uint8Array;
-	readonly file: ElfFile;
+/** The template's bytes, once they match the record's size and digest. */
+export function loadTemplate<Record extends TemplateRecord>(
+	template: PreparedTemplate<Record>,
+): PreparedTemplate<Record> & { readonly bytes: Uint8Array } {
+	return { ...template, bytes: verifyTemplateBytes(template.directory, template.record) };
 }
 
-/** The template's bytes, once they match the record's size and digest. */
-export function loadTemplate(template: PreparedTemplate): LoadedTemplate {
-	const bytes = verifyTemplateBytes(template.directory, template.record);
-	return { ...template, bytes, file: readElfFile(bytes) };
+function imageFile(record: TemplateRecord): string {
+	return record.format === "elf" ? "template.elf" : "template.macho";
 }
 
 function verifyTemplateBytes(directory: string, record: TemplateRecord): Uint8Array {
-	const file = path.join(directory, "template.elf");
+	const file = path.join(directory, imageFile(record));
 	let bytes: Uint8Array;
 	try {
 		bytes = readFileSync(file);
@@ -381,9 +442,9 @@ function verifyTemplateBytes(directory: string, record: TemplateRecord): Uint8Ar
 		throw error;
 	}
 	const digest = sha256(bytes);
-	if (bytes.length !== record.elf.size || digest !== record.elf.sha256)
+	if (bytes.length !== record.image.size || digest !== record.image.sha256)
 		throw new Error(
-			`${file} is damaged: it has ${bytes.length} bytes with SHA-256 ${digest}, the template recorded ${record.elf.size} bytes with ${record.elf.sha256}; prepare the standalone template again`,
+			`${file} is damaged: it has ${bytes.length} bytes with SHA-256 ${digest}, the template recorded ${record.image.size} bytes with ${record.image.sha256}; prepare the standalone template again`,
 		);
 	return bytes;
 }
@@ -418,8 +479,8 @@ function readTemplateRecord(directory: string): TemplateRecord | undefined {
 }
 
 type DerivedRecord = Omit<
-	TemplateRecord,
-	"writer" | "id" | "pack" | "linker" | "capacities" | "elf"
+	ElfTemplateRecord,
+	"writer" | "id" | "pack" | "linker" | "capacities" | "image" | "format"
 >;
 
 /**

@@ -517,7 +517,8 @@ function linkElf(trace: Trace, request: LinkRequest): Promise<PublishedProduct> 
 /**
  * Writes the executable without a linker from the pack's prepared template; see
  * `writeStandaloneExecutable`. The writer runs in the link stage, so traces compare
- * it with `ld.lld` directly.
+ * it with the linker directly. A Mach-O executable's ad hoc signature names the
+ * staged file, as `ld`'s does, and its digest is `productDigest`'s.
  */
 function writeStandalone(trace: Trace, request: LinkRequest): Promise<PublishedProduct> {
 	if (request.reserve !== undefined)
@@ -531,10 +532,13 @@ function writeStandalone(trace: Trace, request: LinkRequest): Promise<PublishedP
 				order: request.order,
 				sourceRoot: request.sourceRoot,
 				installers: request.installers,
+				identifier: path.basename(staged),
 			});
 			trace.details.standalone = written.report;
 			writeFileSync(staged, written.bytes, { mode: 0o755 });
-			return sha256(written.bytes);
+			return request.pack.target === "aarch64-apple-darwin"
+				? productDigest(staged)
+				: sha256(written.bytes);
 		}),
 	);
 }

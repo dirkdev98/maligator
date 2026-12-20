@@ -1,11 +1,15 @@
-import { readFileSync } from "node:fs";
-import * as path from "node:path";
 import { ELF_DEFINITION_SECTION } from "../../compiler/abi.ts";
 import { readElf } from "../../compiler/x64/elf.ts";
 import type { ElfImage, ElfSection, ElfSymbol } from "../../compiler/x64/elf.ts";
-import { sha256 } from "../../store/store.ts";
 import { INSTALLER_ROWS_OFFSET, installerTable } from "../image/installers.ts";
-import type { RuntimePack } from "../pack.ts";
+import {
+	LINKER_HINT,
+	StandaloneRejection,
+	codeOrder,
+	extract,
+	readArchive,
+} from "./application.ts";
+import type { StandaloneReport, StandaloneRequest } from "./application.ts";
 import {
 	DYNAMIC_SIZE,
 	DynamicTag,
@@ -27,6 +31,7 @@ import {
 	content,
 	cString,
 	readDynamic,
+	readElfFile,
 	readRela,
 	readSymbol,
 	relocationName,
@@ -37,7 +42,14 @@ import {
 	writeSectionTableLocation,
 	writeSymbol,
 } from "./elf.ts";
-import type { ProgramHeader, RelaEntry, SectionHeader, SymbolEntry } from "./elf.ts";
+import type {
+	ElfFile,
+	ProgramHeader,
+	RelaEntry,
+	SectionHeader,
+	SymbolEntry,
+} from "./elf.ts";
+import { writeMachOExecutable } from "./macho-writer.ts";
 import {
 	APPLICATION_ROLES,
 	APPLICATION_SYMBOLS,
@@ -47,63 +59,24 @@ import {
 } from "./stub.ts";
 import type { ApplicationSymbol, RegionRole } from "./stub.ts";
 import { loadTemplate, preparedTemplates, standaloneTemplateRoot } from "./template.ts";
-import type { LoadedTemplate, PreparedTemplate } from "./template.ts";
+import type { ElfTemplateRecord, PreparedTemplate } from "./template.ts";
+
+export { StandaloneRejection, isStandaloneRejection } from "./application.ts";
+export type { StandaloneReport, StandaloneRequest } from "./application.ts";
 
 /**
- * An input or a request the standalone writer does not support. Strict standalone
- * output never falls back to a linker: the build fails with this reason, and the
- * full linker stays an explicit choice.
- */
-export class StandaloneRejection extends Error {
-	override readonly name = "StandaloneRejection";
-}
-
-export function isStandaloneRejection(error: unknown): error is StandaloneRejection {
-	return error instanceof StandaloneRejection;
-}
-
-const LINKER_HINT = "build with --link linker to link it with the full linker";
-
-export interface StandaloneRequest {
-	readonly pack: RuntimePack;
-	/** Module archives in link order, as the build verified them. */
-	readonly inputs: ReadonlyArray<string>;
-	/** Family symbols in their required text order. */
-	readonly order: ReadonlyArray<string>;
-	/** What the program's stack traces name files relative to; see `sourceRoot`. */
-	readonly sourceRoot: string;
-	/** The installers the program's table names, in table order; see `selectInstallers`. */
-	readonly installers: ReadonlyArray<string>;
-	/** Where prepared templates live; `standaloneTemplateRoot()` by default. */
-	readonly templates?: string;
-}
-
-export interface StandaloneReport {
-	readonly template: string;
-	readonly installers: ReadonlyArray<string>;
-	readonly codeBytes: number;
-	readonly dataBytes: number;
-	readonly rodataBytes: number;
-	readonly relocations: number;
-	readonly objects: number;
-}
-
-/**
- * Writes the x86-64 Linux executable of an application from the smallest prepared
- * template of its pack that fits it, without a linker. Only objects the compiler
- * emits are accepted: code, definition rows and property sites, referencing each
- * other and the template's fixed imports through PC-relative and absolute
- * relocations. Anything else is rejected with the reason.
+ * Writes the executable of an application from a prepared template of its pack,
+ * without a linker: an x86-64 Linux ELF executable here, an arm64 Mach-O one in
+ * `writeMachOExecutable`. Only objects the compiler emits are accepted: code,
+ * definition rows and property sites, referencing each other and the template's
+ * fixed imports. Anything else is rejected with the reason.
  */
 export function writeStandaloneExecutable(request: StandaloneRequest): {
 	readonly bytes: Uint8Array;
 	readonly report: StandaloneReport;
 } {
 	const { pack } = request;
-	if (pack.target !== "x86_64-unknown-linux-gnu")
-		throw new StandaloneRejection(
-			`standalone output writes x86_64-unknown-linux-gnu executables, not ${pack.target}`,
-		);
+	if (pack.target === "aarch64-apple-darwin") return writeMachOExecutable(request);
 	const application = readApplication(request.inputs);
 	const layout = layOut(application, request.order, request.installers);
 	const root = new TextEncoder().encode(`${request.sourceRoot}\0`);
@@ -129,6 +102,12 @@ export function writeStandaloneExecutable(request: StandaloneRequest): {
 			objects: application.objects.length,
 		},
 	};
+}
+
+interface LoadedTemplate {
+	readonly record: ElfTemplateRecord;
+	readonly bytes: Uint8Array;
+	readonly file: ElfFile;
 }
 
 type ContentRole = "code" | "rows" | "sites";
@@ -180,48 +159,10 @@ interface Application {
 }
 
 function readApplication(inputs: ReadonlyArray<string>): Application {
-	const members = inputs.flatMap((input) => readArchive(input).map(readObject));
-	// Like a linker reading archives: an object joins only when the entry reaches it,
-	// depth first in symbol table order, and the first archive defining a name wins.
-	const lazy = new Map<string, ApplicationObject>();
-	for (const member of members)
-		for (const name of member.defines) if (!lazy.has(name)) lazy.set(name, member);
-	const objects: Array<ApplicationObject> = [];
-	const extracted = new Set<ApplicationObject>();
-	const definitions = new Map<string, ApplicationObject>();
-	const extract = (member: ApplicationObject) => {
-		objects.push(member);
-		extracted.add(member);
-		for (const name of member.defines) {
-			const other = definitions.get(name);
-			if (other !== undefined)
-				throw new StandaloneRejection(
-					`${name} is defined by both ${other.label} and ${member.label}`,
-				);
-			definitions.set(name, member);
-		}
-	};
-	const entry = lazy.get(ENTRY);
-	if (entry === undefined)
-		throw new StandaloneRejection(`no input defines ${ENTRY}, the application's entry`);
-	extract(entry);
-	const stack = [{ member: entry, next: 0 }];
-	while (stack.length > 0) {
-		const frame = stack.at(-1)!;
-		const name = frame.member.undefineds[frame.next++];
-		if (name === undefined) {
-			stack.pop();
-			continue;
-		}
-		const member = lazy.get(name);
-		if (member === undefined || extracted.has(member)) continue;
-		extract(member);
-		stack.push({ member, next: 0 });
-	}
-	const imports = new Map<string, ApplicationObject>();
-	for (const object of objects)
-		for (const name of object.undefineds)
-			if (!definitions.has(name) && !imports.has(name)) imports.set(name, object);
+	const members = inputs.flatMap((input) =>
+		readArchive(input, elfPayloadEnd).map(readObject),
+	);
+	const { objects, definitions, imports } = extract(members, ENTRY);
 	let relocationCount = 0;
 	for (const object of objects)
 		for (const role of ["rows", "sites"] as const) {
@@ -229,56 +170,11 @@ function readApplication(inputs: ReadonlyArray<string>): Application {
 			if (section !== undefined)
 				relocationCount += object.elf.relocations(section.index).length;
 		}
-	return {
-		objects,
-		definitions,
-		imports,
-		relocationCount,
-	};
+	return { objects, definitions, imports, relocationCount };
 }
 
-const ARCHIVE_MAGIC = "!<arch>\n";
-const MEMBER_HEADER = 60;
-
-/** The members of a module archive the store wrote, each named by its payload's digest. */
-function readArchive(
-	file: string,
-): Array<{ readonly label: string; readonly bytes: Uint8Array }> {
-	const bytes = readFileSync(file);
-	const ascii = (at: number, length: number) => bytes.toString("latin1", at, at + length);
-	const reject = (message: string): never => {
-		throw new StandaloneRejection(`${file}: ${message}`);
-	};
-	if (ascii(0, ARCHIVE_MAGIC.length) !== ARCHIVE_MAGIC) reject("not a module archive");
-	const members: Array<{ readonly label: string; readonly bytes: Uint8Array }> = [];
-	for (let at = ARCHIVE_MAGIC.length; at < bytes.length;) {
-		const name = ascii(at, 16).trimEnd();
-		const size = Number(ascii(at + 48, 10).trimEnd());
-		const nameLength = Number(name.slice(3));
-		if (
-			at + MEMBER_HEADER > bytes.length ||
-			ascii(at + 58, 2) !== "`\n" ||
-			!name.startsWith("#1/") ||
-			!Number.isInteger(size) ||
-			!Number.isInteger(nameLength) ||
-			nameLength > size ||
-			at + MEMBER_HEADER + size > bytes.length
-		)
-			reject(`member at byte ${at} is not one the store writes`);
-		const data = bytes.subarray(at + MEMBER_HEADER, at + MEMBER_HEADER + size);
-		const digest = ascii(at + MEMBER_HEADER, nameLength).replace(/\0+$/, "");
-		const label = `${path.basename(file)}(${digest.slice(0, 16)})`;
-		members.push({
-			label,
-			bytes: verifiedPayload(data.subarray(nameLength), digest, label),
-		});
-		at += MEMBER_HEADER + size + (size % 2);
-	}
-	return members;
-}
-
-/** The ELF object a padded member holds, once its bytes match the digest naming it. */
-function verifiedPayload(padded: Uint8Array, digest: string, label: string): Uint8Array {
+/** Where an ELF object ends: its section header table or its furthest section. */
+function elfPayloadEnd(padded: Uint8Array, label: string): number {
 	const data = view(padded);
 	if (padded.length < 64 || data.getUint32(0, false) !== 0x7f454c46)
 		throw new StandaloneRejection(`${label}: not an ELF object; ${LINKER_HINT}`);
@@ -294,10 +190,7 @@ function verifiedPayload(padded: Uint8Array, digest: string, label: string): Uin
 					Number(data.getBigUint64(header + 32, true)),
 			);
 		}
-	const payload = padded.subarray(0, end);
-	if (end > padded.length || sha256(payload) !== digest)
-		throw new StandaloneRejection(`${label}: the object is damaged; build again`);
-	return payload;
+	return end;
 }
 
 function readObject(member: {
@@ -438,7 +331,9 @@ function selectTemplate(
 ): LoadedTemplate {
 	const wanted = layout.installers.toSorted().join(",");
 	const matching = templates.filter(
-		({ record }) => Object.keys(record.installers).toSorted().join(",") === wanted,
+		(template): template is PreparedTemplate<ElfTemplateRecord> =>
+			template.record.format === "elf" &&
+			Object.keys(template.record.installers).toSorted().join(",") === wanted,
 	);
 	if (matching.length === 0)
 		throw new StandaloneRejection(
@@ -473,7 +368,8 @@ function selectTemplate(
 			reason = `the application needs ${needs[overflow]} bytes in the ${overflow} region, more than the ${record.regions[overflow].capacity} bytes the largest prepared template reserves`;
 			continue;
 		}
-		return loadTemplate(template);
+		const { bytes } = loadTemplate(template);
+		return { record, bytes, file: readElfFile(bytes) };
 	}
 	throw new StandaloneRejection(reason);
 }
@@ -510,19 +406,17 @@ function layOut(
 	order: ReadonlyArray<string>,
 	installers: ReadonlyArray<string>,
 ): Layout {
-	const priority = new Map(order.map((symbol, index) => [symbol, index]));
-	const rank = (object: ApplicationObject) => {
-		const code = object.sections.get("code")!;
-		let best = order.length;
-		for (const symbol of object.elf.symbols)
-			if (symbol.section === code.index && symbol.type !== SymbolType.section)
-				best = Math.min(best, priority.get(symbol.name) ?? best);
-		return best;
-	};
-	const withCode = application.objects.filter((object) => object.sections.has("code"));
-	const ranks = new Map(withCode.map((object) => [object, rank(object)]));
-	const codeOrder = withCode.toSorted(
-		(left, right) => ranks.get(left)! - ranks.get(right)!,
+	const codeOrdered = codeOrder(
+		application.objects.filter((object) => object.sections.has("code")),
+		order,
+		(object) => {
+			const code = object.sections.get("code")!;
+			return object.elf.symbols
+				.filter(
+					(symbol) => symbol.section === code.index && symbol.type !== SymbolType.section,
+				)
+				.map((symbol) => symbol.name);
+		},
 	);
 	const offsets = new Map<ApplicationObject, Map<ContentRole, number>>(
 		application.objects.map((object) => [object, new Map()]),
@@ -547,7 +441,7 @@ function layOut(
 		}
 		return { placed, size, rowsSize };
 	};
-	const text = pieces(codeOrder, ["code"]);
+	const text = pieces(codeOrdered, ["code"]);
 	const code = new Uint8Array(text.size).fill(0xcc);
 	for (const { at, bytes } of text.placed) code.set(bytes, at);
 	const definitions = pieces(application.objects, ["rows", "sites"]);

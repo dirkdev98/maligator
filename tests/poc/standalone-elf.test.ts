@@ -207,6 +207,7 @@ describe.skipIf(!linkable)(`standalone ${LINUX_PACK_TARGET} executables`, () => 
 				order: [],
 				sourceRoot: "file:///app/",
 				installers,
+				identifier: "app",
 				templates: standaloneTemplateRoot({ MALIGATOR_CACHE_DIR: cacheDirectory }),
 			});
 	};

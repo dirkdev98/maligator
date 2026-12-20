@@ -88,7 +88,6 @@ import { bucketRecords } from "./portable.ts";
 import type { FamilyOutput, JobRequest, OutputRequest, ProductKind } from "./protocol.ts";
 import { importCandidate, RealPaths, sameResolution } from "./resolve.ts";
 import type { Resolution } from "./resolve.ts";
-import { StandaloneRejection } from "./standalone/writer.ts";
 import { Trace } from "./trace.ts";
 
 /**
@@ -742,10 +741,6 @@ function productOf(
 	if (options.target !== undefined && options.target !== pack.target)
 		throw new Error(
 			`${file} is a runtime pack for ${pack.target}, not ${options.target}`,
-		);
-	if (options.link === "standalone" && pack.target !== "x86_64-unknown-linux-gnu")
-		throw new StandaloneRejection(
-			`standalone output writes x86_64-unknown-linux-gnu executables, not ${pack.target}`,
 		);
 	if (pack.target === "x86_64-unknown-linux-gnu") {
 		if (placement === "development")

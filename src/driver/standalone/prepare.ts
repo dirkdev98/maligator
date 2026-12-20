@@ -7,15 +7,16 @@ import { prepareStandaloneTemplate } from "./template.ts";
 const usage = `usage: node src/driver/standalone/prepare.ts --pack <pack.json> [options]
 
 Derives the prelinked template that \`build --link standalone\` writes executables
-from, with ld.lld from PATH, verifies it and stores it in the Maligator cache. Prints
-the template directory. A template already prepared for the pack is reused.
+from, with the pack's linker (ld.lld from PATH for ELF, Apple ld through xcrun for
+Mach-O), verifies it and stores it in the Maligator cache. Prints the template
+directory. A template already prepared for the pack is reused.
 
   --installers <a,b>  the installers a program written from it selects, exactly, in any
                       order; empty for none (default: every installer the pack carries)
-  --code <MiB>        address space reserved for application code (default 64)
-  --rodata <MiB>      address space for the rebuilt relocations and the source root
-                      (default 8)
-  --data <MiB>        address space for definition rows, property sites and the
+  --code <MiB>        ELF: address space reserved for application code (default 64)
+  --rodata <MiB>      ELF: address space for the rebuilt relocations and the source
+                      root (default 8)
+  --data <MiB>        ELF: address space for definition rows, property sites and the
                       installer table (default 8)`;
 
 function main(): number {

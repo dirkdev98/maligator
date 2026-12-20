@@ -40,10 +40,10 @@ const usage = `usage: node src/driver/cli.ts build <entry> -o <exe> [options]
   --persist <mode>         full (default) keeps records; keys computes and encodes them
                            without writing; off links from scratch and keeps nothing
   --link <mode>            linker (default) links with the pack's linker; standalone
-                           writes an x86_64-unknown-linux-gnu executable from the
-                           template \`node src/driver/standalone/prepare.ts\` prepared
-                           for the pack, runs no linker, and fails on any input
-                           outside the template's fixed imports; native only
+                           writes the executable from the template
+                           \`node src/driver/standalone/prepare.ts\` prepared for the
+                           pack, runs no linker, and fails on any input outside the
+                           template's fixed imports; native only
   --placement <mode>       production (build's default) links every change, so the
                            executable is byte-identical to a clean build's; development
                            links with free text and patches an edit that only changes

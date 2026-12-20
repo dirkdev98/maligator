@@ -1,17 +1,20 @@
 /**
- * Compares `build --link standalone` with the ld.lld control on an x86-64 Linux
- * pack: the loader-facing ELF facts, the link stage's wall and CPU time and, in
- * Docker containers, output and exit status against Node plus startup time.
+ * Compares `build --link standalone` with the linker control: the loader-facing
+ * facts of both executables, the link stage's wall and CPU time, and output and
+ * exit status against Node plus startup time. An x86-64 Linux pack runs in Docker
+ * containers; an arm64 macOS pack runs on the host, which also verifies both
+ * signatures.
  *
  *   nice -n 15 node bench/poc/standalone/compare.ts --pack <pack.json> [--runs 5] \
  *     [--image ubuntu:20.04 --image ubuntu:24.04] [--out <dir>] <entry.js>...
  *
- * Needs ld.lld on PATH for the control and the template, and Docker for the
- * container rows. Every entry reads one number from its first argument, like the
- * two-function fixture. Timings are indicative; on a host that is not x86-64 the
- * containers run emulated.
+ * Needs the pack's linker for the control and the template: ld.lld on PATH for
+ * ELF, Apple ld for Mach-O; Linux also needs Docker. Every entry reads one number
+ * from its first argument, like the two-function fixture. Timings are indicative;
+ * on a host that is not x86-64 the containers run emulated. A Mach-O executable's
+ * first launch is reported apart, since macOS scans a new file before running it.
  */
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -28,6 +31,7 @@ import {
 	readRela,
 	relocationName,
 } from "../../../src/driver/standalone/elf.ts";
+import { LoadCommand, readExecutable } from "../../../src/driver/standalone/macho.ts";
 import { prepareStandaloneTemplate } from "../../../src/driver/standalone/template.ts";
 import { median, runCommand } from "../controls/command.ts";
 import { captureRunManifest, repositoryRoot } from "../manifest.ts";
@@ -35,7 +39,7 @@ import { captureRunManifest, repositoryRoot } from "../manifest.ts";
 const usage = `usage: node bench/poc/standalone/compare.ts --pack <pack.json> [options] <entry.js>...
 
   --runs <n>         builds per link mode, for the link-stage times (default 5)
-  --image <image>    Docker image to run both executables in; repeatable
+  --image <image>    Docker image to run x86-64 Linux executables in; repeatable
                      (default ubuntu:20.04 and ubuntu:24.04)
   --startup <n>      runs per startup measurement (default 20)
   --out <dir>        report directory (default .cache/standalone/compare)`;
@@ -124,6 +128,107 @@ function elfFacts(file: string) {
 		relocationBytes:
 			Object.values(relocations).reduce((sum, count) => sum + count, 0) * RELA_SIZE,
 	};
+}
+
+const COMMAND_NAMES = new Map<number, string>(
+	Object.entries(LoadCommand).map(([name, kind]) => [kind, name]),
+);
+
+/** What dyld sees of an executable, and whether its signature verifies. */
+function machOFacts(file: string) {
+	const bytes = readFileSync(file);
+	const executable = readExecutable(bytes);
+	if (typeof executable === "string") throw new Error(`${file} ${executable}`);
+	const tool = (option: string) =>
+		execFileSync("dyld_info", [option, file], { encoding: "utf8", maxBuffer: 1 << 28 })
+			.split("\n")
+			.slice(1)
+			.map((line) => line.trim())
+			.filter((line) => line !== "");
+	const fixups: Record<string, number> = {};
+	for (const line of tool("-fixups")) {
+		const [segment, , , kind] = line.split(/\s+/);
+		if (kind === "rebase" || kind === "bind")
+			fixups[`${segment} ${kind}`] = (fixups[`${segment} ${kind}`] ?? 0) + 1;
+	}
+	const commands: Record<string, number> = {};
+	for (const { kind } of executable.commands) {
+		const name = COMMAND_NAMES.get(kind) ?? `0x${kind.toString(16)}`;
+		commands[name] = (commands[name] ?? 0) + 1;
+	}
+	const permissions = (protection: number) =>
+		`${protection & 1 ? "r" : "-"}${protection & 2 ? "w" : "-"}${protection & 4 ? "x" : "-"}`;
+	const verified = spawnSync("codesign", ["--verify", "--strict", file], {
+		encoding: "utf8",
+	});
+	return {
+		size: bytes.length,
+		signatureVerifies: verified.status === 0,
+		commands,
+		segments: executable.segments.map((segment) => ({
+			name: segment.name,
+			permissions: permissions(segment.initialProtection),
+			vmSize: segment.vmSize,
+			fileSize: segment.fileSize,
+		})),
+		dependents: tool("-dependents"),
+		imports: tool("-imports")
+			.map((line) => line.replace(/^0x[0-9A-Fa-f]+\s+/, ""))
+			.sort(),
+		fixups,
+		exports: tool("-exports").length,
+	};
+}
+
+interface Outcome {
+	readonly stdout: string;
+	readonly stderr: string;
+	readonly status: number | null;
+}
+
+function outcome(command: string, args: ReadonlyArray<string>): Outcome {
+	const ran = spawnSync(command, args, { encoding: "utf8" });
+	return {
+		stdout: ran.stdout.replace(/\n+$/, ""),
+		stderr: ran.stderr,
+		status: ran.status,
+	};
+}
+
+/**
+ * Output and status for every input on the host, then the first launch and the
+ * median of `startupRuns` more launches of each executable, interleaved.
+ */
+function runOnHost(executables: Readonly<Record<Mode, string>>, startupRuns: number) {
+	const launch = (file: string) => {
+		const started = performance.now();
+		const ran = spawnSync(file, ["7"], { stdio: "ignore" });
+		if (ran.status !== 0) throw new Error(`${file} 7 exited with ${ran.status}`);
+		return performance.now() - started;
+	};
+	const firstLaunchMs = Object.fromEntries(
+		MODES.map((mode) => [mode, launch(executables[mode])]),
+	) as Record<Mode, number>;
+	const launches: Record<Mode, Array<number>> = { linker: [], standalone: [] };
+	for (let run = 0; run < startupRuns; run++)
+		for (const mode of MODES) launches[mode].push(launch(executables[mode]));
+	return Object.fromEntries(
+		MODES.map((mode) => [
+			mode,
+			{
+				results: INPUTS.map((args) => outcome(executables[mode], args)),
+				firstLaunchMs: firstLaunchMs[mode],
+				startupMs: median(launches[mode]),
+			},
+		]),
+	) as Record<
+		Mode,
+		{
+			results: Array<Outcome>;
+			firstLaunchMs: number;
+			startupMs: number;
+		}
+	>;
 }
 
 /** User plus system CPU of `argv` and its children, from the shell's `times`. */
@@ -219,7 +324,8 @@ function main(): number {
 	}
 	const packJson = path.resolve(values.pack);
 	const pack = readPack(packJson);
-	const images = values.image ?? ["ubuntu:20.04", "ubuntu:24.04"];
+	const darwin = pack.target === "aarch64-apple-darwin";
+	const images = darwin ? [] : (values.image ?? ["ubuntu:20.04", "ubuntu:24.04"]);
 	const outDirectory = path.resolve(
 		values.out ?? path.join(repositoryRoot, ".cache/standalone/compare"),
 	);
@@ -265,7 +371,7 @@ function main(): number {
 					link[mode].wallMs.push(stage.endMs - stage.startMs);
 					let cpuMs = stage.cpuUs / 1000;
 					if (mode === "linker") {
-						// The trace counts the coordinator's CPU; ld.lld's own comes from a rerun.
+						// The trace counts the coordinator's CPU; the linker's own comes from a rerun.
 						const argv = trace.launches!.find(
 							(launch) => launch.purpose === "link",
 						)!.argv;
@@ -274,9 +380,47 @@ function main(): number {
 					}
 					link[mode].cpuMs.push(cpuMs);
 				}
-			const expected = INPUTS.map((args) => {
-				const ran = spawnSync(process.execPath, [entry, ...args], { encoding: "utf8" });
-				return { stdout: ran.stdout.replace(/\n+$/, ""), status: ran.status };
+			const expected = INPUTS.map((args) => outcome(process.execPath, [entry, ...args]));
+			// Containers drop stderr; the host compares it too.
+			const mismatchesOf = (
+				results: ReadonlyArray<{
+					stdout: string;
+					stderr?: string;
+					status: number | null;
+				}>,
+				reference: ReadonlyArray<Outcome> = expected,
+			) =>
+				results.flatMap((result, input) =>
+					result.stdout === reference[input]!.stdout &&
+					result.status === reference[input]!.status &&
+					(result.stderr === undefined || result.stderr === reference[input]!.stderr)
+						? []
+						: [{ input: INPUTS[input], expected: reference[input], got: result }],
+				);
+			const hostRuns = darwin
+				? runOnHost(
+						{
+							linker: path.join(directory, "linker-0"),
+							standalone: path.join(directory, "standalone-0"),
+						},
+						startupRuns,
+					)
+				: undefined;
+			const host = MODES.flatMap((mode) => {
+				const run = hostRuns?.[mode];
+				if (run === undefined) return [];
+				const mismatches = mismatchesOf(run.results);
+				return [
+					{
+						mode,
+						matchesNode: mismatches.length === 0,
+						mismatches,
+						matchesControl:
+							mismatchesOf(run.results, hostRuns!.linker.results).length === 0,
+						firstLaunchMs: run.firstLaunchMs,
+						startupMs: run.startupMs,
+					},
+				];
 			});
 			const containers = images.map((image) => {
 				const modes = Object.fromEntries(
@@ -287,12 +431,7 @@ function main(): number {
 							`${mode}-0`,
 							startupRuns,
 						);
-						const mismatches = results.flatMap((result, input) =>
-							result.stdout === expected[input]!.stdout &&
-							result.status === expected[input]!.status
-								? []
-								: [{ input: INPUTS[input], expected: expected[input], got: result }],
-						);
+						const mismatches = mismatchesOf(results);
 						return [
 							mode,
 							{ matchesNode: mismatches.length === 0, mismatches, startupMs },
@@ -306,11 +445,16 @@ function main(): number {
 				template: {
 					id: template!.record.id,
 					linker: template!.record.linker,
-					capacities: template!.record.capacities,
+					...(template!.record.format === "elf"
+						? { capacities: template!.record.capacities }
+						: {}),
 					installers: Object.keys(template!.record.installers),
 				},
-				elf: Object.fromEntries(
-					MODES.map((mode) => [mode, elfFacts(path.join(directory, `${mode}-0`))]),
+				facts: Object.fromEntries(
+					MODES.map((mode) => {
+						const file = path.join(directory, `${mode}-0`);
+						return [mode, darwin ? machOFacts(file) : elfFacts(file)];
+					}),
 				),
 				link: Object.fromEntries(
 					MODES.map((mode) => [
@@ -323,6 +467,7 @@ function main(): number {
 					]),
 				),
 				containers,
+				host,
 			});
 		}
 	} finally {
@@ -345,12 +490,20 @@ function main(): number {
 	for (const fixture of fixtures) {
 		process.stdout.write(`${fixture.entry}\n`);
 		for (const mode of MODES) {
-			const elf = fixture.elf[mode]!;
+			const facts = fixture.facts[mode]!;
 			const timing = fixture.link[mode]!;
+			const shape =
+				"loads" in facts
+					? `${facts.loads.length} loads, ${facts.relocationBytes / RELA_SIZE} dynamic relocations`
+					: `${facts.segments.length} segments, ${facts.imports.length} imports, ${Object.values(facts.fixups).reduce((sum, count) => sum + count, 0)} fixups, ${facts.exports} exports, signature ${facts.signatureVerifies ? "verifies" : "FAILS"}`;
 			process.stdout.write(
-				`  ${mode}: ${elf.size} bytes, ${elf.loads.length} loads, ${elf.relocationBytes / RELA_SIZE} dynamic relocations, link ${timing.medianWallMs.toFixed(1)} ms wall / ${timing.medianCpuMs.toFixed(1)} ms CPU\n`,
+				`  ${mode}: ${facts.size} bytes, ${shape}, link ${timing.medianWallMs.toFixed(1)} ms wall / ${timing.medianCpuMs.toFixed(1)} ms CPU\n`,
 			);
 		}
+		for (const run of fixture.host)
+			process.stdout.write(
+				`  host ${run.mode}: ${run.matchesNode ? "matches Node" : "DIFFERS from Node"}${run.matchesControl ? "" : ", DIFFERS from the control"}, first launch ${run.firstLaunchMs.toFixed(2)} ms, startup ${run.startupMs.toFixed(2)} ms\n`,
+			);
 		for (const container of fixture.containers)
 			for (const mode of MODES) {
 				const result = container.modes[mode];
@@ -360,10 +513,15 @@ function main(): number {
 			}
 	}
 	process.stdout.write(`report: ${path.relative(repositoryRoot, report)}\n`);
-	const failed = fixtures.some((fixture) =>
-		fixture.containers.some((container) =>
-			MODES.some((mode) => !container.modes[mode].matchesNode),
-		),
+	const failed = fixtures.some(
+		(fixture) =>
+			fixture.containers.some((container) =>
+				MODES.some((mode) => !container.modes[mode].matchesNode),
+			) ||
+			fixture.host.some((run) => !run.matchesNode || !run.matchesControl) ||
+			Object.values(fixture.facts).some(
+				(facts) => "signatureVerifies" in facts && !facts.signatureVerifies,
+			),
 	);
 	return failed ? 1 : 0;
 }
